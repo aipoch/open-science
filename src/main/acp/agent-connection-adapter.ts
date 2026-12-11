@@ -1,5 +1,12 @@
+import { traceMainSendWait } from '../send-attempt-diagnostics'
+import { DEFAULT_AGENT_FRAMEWORK_ID } from '../../shared/agent-framework-id'
+import { HARNESS_CHECKPOINT_LOCK_METHOD, harnessCheckpointLockSchema } from '../harness-acp/config'
+import { recordCheckpointLock } from './checkpoint-lock-diagnostics'
+import { OPENCODE_CLASSIFICATION_FAILURE_EVENT } from '../diagnostics/opencode-classification'
 import { bindMainAgentConnection, spawnMainAgentProcess } from './main-agent-process-ownership'
+import { observeResourceProcess } from '../resource-diagnostics/recorder'
 import * as acp from '@agentclientprotocol/sdk'
+import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import type {
   AuthenticateRequest,
   ClientConnection,
@@ -24,24 +31,24 @@ import {
   type OpenCodeServiceLease
 } from './opencode-service'
 import { acquireOpenCodeStore, type OpenCodeStoreLease } from './opencode-store'
+import { createOpenCodeCompactionStream } from './opencode-compaction-stream'
 import type { GrantedLocalRoot } from '../../shared/local-fs'
-import { onProcessTreeReaped, terminateProcessTree } from '../process-tree'
+import { onProcessTreeReaped } from '../process-tree'
 import type {
   AcpBackendGenerationAttempt,
   AcpBackendGenerationView
 } from './backend-generation-owner'
-import type { AcpConnectionResourceAttempt } from './connection-resource-owner'
+import type {
+  AcpConnectionResourceAttempt,
+  AcpConnectionResourceOwner
+} from './connection-resource-owner'
 import { readWorkspaceTextFile, writeWorkspaceTextFile } from './filesystem'
 
 type ResponsesTransportLease = ResolvedAgentBackend['responsesTransportLease']
 type MessagesBridgeLease = ResolvedAgentBackend['messagesBridgeLease']
 type ProviderTransportLease = ResolvedAgentBackend['providerTransportLease']
-type CandidateCleanupStage =
-  | 'connection'
-  | 'agent-process'
-  | 'bridge-lease'
-  | 'anthropic-bridge-lease'
-  | 'provider-transport-lease'
+const log = createLogger('acp-connection')
+type CandidateCleanupStage = 'connection' | 'agent-process'
 type AcpProcessEventContext = Readonly<{
   process: ChildProcessWithoutNullStreams
   framework: AgentFramework['id']
@@ -59,8 +66,10 @@ type AcpAgentConnectionHooks = Readonly<{
   requestPermission: (
     request: RequestPermissionRequest
   ) => RequestPermissionResponse | Promise<RequestPermissionResponse>
+  captureUserStop?: (providerSessionId: string) => (() => boolean) | undefined
   observeSessionUpdate: (notification: SessionNotification) => void
   observeClaudeSdkMessage: (message: Record<string, unknown>) => void
+  toolLess?: boolean
   filesystem: Readonly<{
     resolveSessionCwd: (sessionId: string) => string
     protectedReadRoots: () => readonly string[]
@@ -86,15 +95,17 @@ type AcpAgentConnectionHooks = Readonly<{
     framework: AgentFramework['id'],
     epoch: number
   ) => void
-  reportProcessTreeError: (message: string, error?: unknown) => void
 }>
 
 type AcpAgentConnectionCandidateInput = Readonly<{
   epoch: number
+  resourceRuntimeId?: string
+  resourceExitExpected?: (child: ChildProcessWithoutNullStreams) => boolean | undefined
   resolveBackend: () => Promise<ResolvedAgentBackend>
   prepareBackend: (backend: ResolvedAgentBackend) => AcpBackendGenerationAttempt
   isCurrent: () => boolean
   isShuttingDown: () => boolean
+  cleanupUnattached: AcpConnectionResourceOwner['cleanupUnattached']
   spawnAgent?: () => ChildProcessWithoutNullStreams
   spawnProcess?: AgentProcessSpawner
   registerOpenCodeStoreRelease?: (release: () => void) => void
@@ -130,7 +141,8 @@ class AcpAgentConnectionAdapter {
     let openCodeStore: OpenCodeStoreLease | undefined
     let backendAttempt: AcpBackendGenerationAttempt | undefined
     let cleanupUnconfirmed = false
-    let framework: AgentFramework['id'] = 'claude-code'
+    let framework: AgentFramework['id'] = DEFAULT_AGENT_FRAMEWORK_ID
+    let startupPhase = 'resolve-backend'
     let opening = true
     let storeWriters = 0
     const releaseRecoveredStore = (): void => {
@@ -153,72 +165,36 @@ class AcpAgentConnectionAdapter {
       }
     }
     const cleanup = async (): Promise<void> => {
-      let reaped = !cleanupUnconfirmed
-      if (!reaped) hooks.onProcessTreeReaped(false)
-      try {
-        connection?.close()
-      } catch (error) {
-        reportCleanupFailure('connection', error)
-      }
-      if (process) {
-        hooks.markProcessExitExpected(process, input.epoch)
-        try {
-          const result = await terminateProcessTree(process, undefined, {
-            error: (message, error) => hooks.reportProcessTreeError(message, error)
-          })
-          reaped = reaped && result.reaped
-          hooks.onProcessTreeReaped(result.reaped)
-        } catch (error) {
-          reaped = false
-          hooks.onProcessTreeReaped(false)
-          reportCleanupFailure('agent-process', error)
-        }
-      }
-      if (openCodeService) {
-        try {
-          const result = await openCodeService.release()
-          reaped = reaped && result.reaped
-          hooks.onProcessTreeReaped(result.reaped)
-        } catch (error) {
-          reaped = false
-          hooks.onProcessTreeReaped(false)
-          reportCleanupFailure('agent-process', error)
-        }
-      }
-      if (reaped) openCodeStore?.release()
-      if (bridgeLease) {
-        try {
-          await bridgeLease.release()
-        } catch (error) {
-          reportCleanupFailure('bridge-lease', error)
-        }
-      }
-      if (messagesBridgeLease) {
-        try {
-          await messagesBridgeLease.release()
-        } catch (error) {
-          reportCleanupFailure('anthropic-bridge-lease', error)
-        }
-      }
-      if (providerTransportLease) {
-        try {
-          await providerTransportLease.release()
-        } catch (error) {
-          reportCleanupFailure('provider-transport-lease', error)
-        }
-      }
+      if (cleanupUnconfirmed) hooks.onProcessTreeReaped(false)
+      if (process) hooks.markProcessExitExpected(process, input.epoch)
+      await input.cleanupUnattached(
+        {
+          process,
+          connection,
+          bridgeLease,
+          messagesBridgeLease,
+          providerTransportLease,
+          openCodeService,
+          // A native spawn may throw without returning its child handle. Only the existing
+          // receipt recovery callback can release that unknown writer's storage ownership.
+          openCodeStore: cleanupUnconfirmed ? undefined : openCodeStore
+        },
+        reportCleanupFailure
+      )
     }
 
     try {
-      let backend = await input.resolveBackend()
+      let backend = await traceMainSendWait('resolve-agent-backend', () => input.resolveBackend())
       framework = backend.framework.id
       bridgeLease = backend.responsesTransportLease
       messagesBridgeLease = backend.messagesBridgeLease
       providerTransportLease = backend.providerTransportLease
+      startupPhase = 'prepare-backend'
       if (backend.framework.id === 'opencode' && backend.opencodeMajorVersion) {
-        openCodeStore = await acquireOpenCodeStore(
-          backend.env.XDG_DATA_HOME,
-          backend.opencodeMajorVersion
+        const { XDG_DATA_HOME } = backend.env
+        const major = backend.opencodeMajorVersion
+        openCodeStore = await traceMainSendWait('acquire-opencode-store', () =>
+          acquireOpenCodeStore(XDG_DATA_HOME, major)
         )
         input.registerOpenCodeStoreRelease?.(openCodeStore.release)
       }
@@ -234,7 +210,8 @@ class AcpAgentConnectionAdapter {
             }
           },
           input.spawnProcess,
-          retainStoreWriter()
+          retainStoreWriter(),
+          { runtimeId: input.resourceRuntimeId, epoch: input.epoch, framework }
         )
         openCodeService = service
         backend = { ...backend, opencodeUsageApi: service.api }
@@ -249,33 +226,42 @@ class AcpAgentConnectionAdapter {
       const trackWriter = (
         child: ChildProcessWithoutNullStreams
       ): ChildProcessWithoutNullStreams => {
+        observeResourceProcess(
+          child,
+          { runtimeId: input.resourceRuntimeId, epoch: input.epoch, framework, role: 'acp' },
+          () => input.resourceExitExpected?.(child)
+        )
         if (writerReaped) onProcessTreeReaped(child, writerReaped)
         return child
       }
+      startupPhase = 'framework-spawn'
       let spawnAttempted = Boolean(input.spawnAgent)
       try {
         process = input.spawnAgent
           ? trackWriter(input.spawnAgent())
-          : await spawnMainAgentProcess(
-              framework,
-              (spawnProcess) => {
-                spawnAttempted = !spawnProcess
-                return trackWriter(
-                  backend.framework.spawn({
-                    executablePath: backend.executablePath,
-                    env: backend.env,
-                    args: backend.args ?? [],
-                    proxyEnvironmentMode: backend.proxyEnvironmentMode,
-                    spawnProcess: spawnProcess
-                      ? (...args) => {
-                          spawnAttempted = true
-                          return spawnProcess(...args)
-                        }
-                      : undefined
-                  })
-                )
-              },
-              writerReaped
+          : await traceMainSendWait('spawn-agent-process', () =>
+              spawnMainAgentProcess(
+                framework,
+                (spawnProcess) => {
+                  spawnAttempted = !spawnProcess
+                  return trackWriter(
+                    backend.framework.spawn({
+                      executablePath: backend.executablePath,
+                      env: backend.env,
+                      args: backend.args ?? [],
+                      proxyEnvironmentMode: backend.proxyEnvironmentMode,
+                      spawnProcess: spawnProcess
+                        ? (...args) => {
+                            startupPhase = 'owned-process-spawn'
+                            spawnAttempted = true
+                            return spawnProcess(...args)
+                          }
+                        : undefined
+                    })
+                  )
+                },
+                writerReaped
+              )
             )
       } catch (error) {
         // A native spawn can throw after recording a starting receipt; only cancel before admission.
@@ -284,6 +270,7 @@ class AcpAgentConnectionAdapter {
         throw error
       }
       hooks.onProcessSpawned(framework)
+      startupPhase = 'publish-backend'
       if (serviceExited) throw new Error('OpenCode HTTP service exited during spawn.')
       if (input.isShuttingDown() || !input.isCurrent()) {
         throw new Error(
@@ -325,10 +312,23 @@ class AcpAgentConnectionAdapter {
           pid: spawnedProcess.pid
         })
       })
-      connection = this.createClientConnection(spawnedProcess, hooks)
+      startupPhase = 'create-connection'
+      connection = this.createClientConnection(spawnedProcess, hooks, backend)
       bindMainAgentConnection(connection, spawnedProcess)
     } catch (error) {
-      if (error instanceof OpenCodeServiceCleanupError) cleanupUnconfirmed = true
+      try {
+        log.error('agent candidate open failed', {
+          framework,
+          startupPhase,
+          ...diagnosticErrorFields(error)
+        })
+      } catch {
+        // Logging must not change cleanup or the original failure.
+      }
+      if (error instanceof OpenCodeServiceCleanupError) {
+        openCodeService = error.service
+        cleanupUnconfirmed = !error.service
+      }
       backendAttempt?.fail()
       await cleanup()
       throw error
@@ -391,20 +391,28 @@ class AcpAgentConnectionAdapter {
 
   private createClientConnection(
     process: ChildProcessWithoutNullStreams,
-    hooks: AcpAgentConnectionHooks
+    hooks: AcpAgentConnectionHooks,
+    backend: ResolvedAgentBackend
   ): ClientConnection {
-    const stream = acp.ndJsonStream(
+    let stream = acp.ndJsonStream(
       Writable.toWeb(process.stdin) as WritableStream<Uint8Array>,
       Readable.toWeb(process.stdout) as ReadableStream<Uint8Array>
     )
 
-    return acp
+    const abort = new AbortController()
+    if (backend.framework.id === 'opencode' && backend.opencodeMajorVersion === 1) {
+      stream = createOpenCodeCompactionStream(stream, {
+        api: backend.opencodeUsageApi,
+        captureUserStop: hooks.captureUserStop,
+        reportFailure: (diagnostic) => log.warn(OPENCODE_CLASSIFICATION_FAILURE_EVENT, diagnostic),
+        resolveSessionCwd: hooks.filesystem.resolveSessionCwd,
+        signal: abort.signal
+      })
+    }
+    const client = acp
       .client({ name: 'open-science' })
       .onRequest(acp.methods.client.session.requestPermission, (context) =>
         hooks.requestPermission(context.params)
-      )
-      .onRequest(acp.methods.client.elicitation.create, (context) =>
-        hooks.createElicitation(context.params)
       )
       .onNotification(acp.methods.client.session.update, (context) =>
         hooks.observeSessionUpdate(context.params)
@@ -414,22 +422,37 @@ class AcpAgentConnectionAdapter {
         (params) => params as Record<string, unknown>,
         (context) => hooks.observeClaudeSdkMessage(context.params)
       )
-      .onRequest(acp.methods.client.fs.readTextFile, async (context) =>
-        readWorkspaceTextFile(
-          hooks.filesystem.resolveSessionCwd(context.params.sessionId),
-          context.params,
-          [...hooks.filesystem.protectedReadRoots()],
-          (await hooks.filesystem.listGrantedRoots?.()) ?? []
-        )
+    if (backend.framework.id === DEFAULT_AGENT_FRAMEWORK_ID)
+      client.onNotification(
+        HARNESS_CHECKPOINT_LOCK_METHOD,
+        harnessCheckpointLockSchema,
+        ({ params }) => recordCheckpointLock(connection, params)
       )
-      .onRequest(acp.methods.client.fs.writeTextFile, async (context) =>
-        writeWorkspaceTextFile(
-          hooks.filesystem.resolveSessionCwd(context.params.sessionId),
-          context.params,
-          (await hooks.filesystem.listGrantedRoots?.()) ?? []
-        )
-      )
-      .connect(stream)
+    const connection = (
+      hooks.toolLess
+        ? client
+        : client
+            .onRequest(acp.methods.client.elicitation.create, (context) =>
+              hooks.createElicitation(context.params)
+            )
+            .onRequest(acp.methods.client.fs.readTextFile, async (context) =>
+              readWorkspaceTextFile(
+                hooks.filesystem.resolveSessionCwd(context.params.sessionId),
+                context.params,
+                [...hooks.filesystem.protectedReadRoots()],
+                (await hooks.filesystem.listGrantedRoots?.()) ?? []
+              )
+            )
+            .onRequest(acp.methods.client.fs.writeTextFile, async (context) =>
+              writeWorkspaceTextFile(
+                hooks.filesystem.resolveSessionCwd(context.params.sessionId),
+                context.params,
+                (await hooks.filesystem.listGrantedRoots?.()) ?? []
+              )
+            )
+    ).connect(stream)
+    void connection.closed.then(() => abort.abort())
+    return connection
   }
 }
 

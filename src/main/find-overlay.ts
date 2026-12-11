@@ -5,8 +5,10 @@ import {
   type WindowFindAppearance
 } from '../shared/window-controls'
 import {
+  registerFindOverlayRepositioner,
   resolveFindOverlayOwner,
   unregisterFindOverlayOwner,
+  unregisterFindOverlayRepositioner,
   type FindOverlayOwner
 } from './find-overlay-registry'
 
@@ -15,18 +17,22 @@ const OVERLAY_WIDTH = 420
 const OVERLAY_HEIGHT = 40
 const OVERLAY_MARGIN = 8
 const OVERLAY_MIN_WIDTH = 240
+const OVERLAY_BORDER_RADIUS = 10
 
 // Computes the overlay's bounds within the main window's content area: pinned to the top-right with a
-// small margin, shrinking (down to a floor) on narrow windows and never sliding off the left edge.
+// small margin (below any top chrome inset such as the Windows custom titlebar), shrinking (down to a
+// floor) on narrow windows and never sliding off the left edge.
 export const computeOverlayBounds = (
-  contentWidth: number
+  contentWidth: number,
+  topInset = 0
 ): { x: number; y: number; width: number; height: number } => {
   const width = Math.max(
     OVERLAY_MIN_WIDTH,
     Math.min(OVERLAY_WIDTH, contentWidth - OVERLAY_MARGIN * 2)
   )
   const x = Math.max(0, contentWidth - width - OVERLAY_MARGIN)
-  return { x, y: OVERLAY_MARGIN, width, height: OVERLAY_HEIGHT }
+  const y = Math.max(0, topInset) + OVERLAY_MARGIN
+  return { x, y, width, height: OVERLAY_HEIGHT }
 }
 
 // The overlay view the manager drives. Kept structural so the manager is unit-testable without
@@ -44,17 +50,20 @@ type OverlayView = {
   webContents: OverlayWebContents
   setBounds(bounds: { x: number; y: number; width: number; height: number }): void
   setBackgroundColor(color: string): void
+  setBorderRadius?(radius: number): void
   setVisible(visible: boolean): void
 }
+
+type OverlayRepositionEvent = 'resize' | 'enter-full-screen' | 'leave-full-screen'
 
 // The main window the overlay searches and attaches to. Structural for the same testability reason.
 type OverlayMainWindow = {
   contentView: { addChildView(view: OverlayView): void; removeChildView(view: OverlayView): void }
   isDestroyed(): boolean
   getContentBounds(): { width: number; height: number }
-  on(event: 'resize', listener: () => void): void
-  removeListener?(event: 'resize', listener: () => void): void
-  off?(event: 'resize', listener: () => void): void
+  on(event: OverlayRepositionEvent, listener: () => void): void
+  removeListener?(event: OverlayRepositionEvent, listener: () => void): void
+  off?(event: OverlayRepositionEvent, listener: () => void): void
   webContents: {
     focus(): void
     send(channel: string, payload?: unknown): void
@@ -69,6 +78,9 @@ export type FindOverlayDeps = {
   }) => OverlayView
   preloadPath: string
   overlayHtmlPath: string
+  // Optional top chrome inset (in DIPs) so the overlay clears hidden-titlebar window controls
+  // (for example the Windows titleBarOverlay) when not in fullscreen.
+  getTopInset?: () => number
   // Records that this overlay's webContents is owned by this main window, so the find-IPC handler can
   // route search requests to the right window and the close channel can invoke closeOverlay. Optional
   // only for tests.
@@ -80,13 +92,14 @@ export type FindOverlayManager = {
   close: () => void
   destroy: () => void
   isOpen: () => boolean
+  reposition: () => void
   updateAppearance: (appearance: WindowFindAppearance) => void
 }
 
 const ZERO_BOUNDS = { x: 0, y: 0, width: 0, height: 0 }
 const FALLBACK_APPEARANCE: WindowFindAppearance = { theme: 'light', followsSystem: true }
-const LIGHT_BACKGROUND = '#fafaf8'
-const DARK_BACKGROUND = '#1a1a18'
+const LIGHT_BACKGROUND = '#ffffff'
+const DARK_BACKGROUND = '#26251f'
 
 // Owns the find overlay WebContentsView for one main window. The view is created lazily on first open
 // and stays attached for the life of the window: open/close toggle its visibility and bounds while
@@ -114,14 +127,21 @@ export const createFindOverlayManager = (deps: FindOverlayDeps): FindOverlayMana
   const position = (): void => {
     if (!view) return
     const { width } = deps.mainWindow.getContentBounds()
-    view.setBounds(computeOverlayBounds(width))
+    const topInset = deps.getTopInset?.() ?? 0
+    view.setBounds(computeOverlayBounds(width, topInset))
     view.setVisible(true)
   }
 
-  const onResize = (): void => {
+  const onReposition = (): void => {
     if (opened && !loadPromise) position()
   }
-  deps.mainWindow.on('resize', onResize)
+  const repositionEvents: OverlayRepositionEvent[] = deps.getTopInset
+    ? ['resize', 'enter-full-screen', 'leave-full-screen']
+    : ['resize']
+  for (const event of repositionEvents) deps.mainWindow.on(event, onReposition)
+  // The BrowserWindow's webContents getter throws by the time its closed listener runs.
+  const mainWebContents = deps.mainWindow.webContents
+  registerFindOverlayRepositioner(mainWebContents, onReposition)
 
   const close = (): void => {
     if (!opened) return
@@ -162,6 +182,7 @@ export const createFindOverlayManager = (deps: FindOverlayDeps): FindOverlayMana
         pendingView.setVisible(false)
         pendingView.setBounds(ZERO_BOUNDS)
         pendingView.setBackgroundColor(backgroundFor(cachedAppearance))
+        pendingView.setBorderRadius?.(OVERLAY_BORDER_RADIUS)
         const firstLoad = view.webContents.loadFile(deps.overlayHtmlPath)
         loadPromise = firstLoad
         void firstLoad.then(
@@ -191,6 +212,8 @@ export const createFindOverlayManager = (deps: FindOverlayDeps): FindOverlayMana
 
     close,
 
+    reposition: onReposition,
+
     updateAppearance: (appearance) => {
       if (appearancesEqual(appearance, cachedAppearance)) return
       cachedAppearance = appearance
@@ -201,10 +224,13 @@ export const createFindOverlayManager = (deps: FindOverlayDeps): FindOverlayMana
     },
 
     destroy: () => {
-      if (deps.mainWindow.removeListener) {
-        deps.mainWindow.removeListener('resize', onResize)
-      } else {
-        deps.mainWindow.off?.('resize', onResize)
+      unregisterFindOverlayRepositioner(mainWebContents)
+      for (const event of repositionEvents) {
+        if (deps.mainWindow.removeListener) {
+          deps.mainWindow.removeListener(event, onReposition)
+        } else {
+          deps.mainWindow.off?.(event, onReposition)
+        }
       }
       disposeView()
       opened = false

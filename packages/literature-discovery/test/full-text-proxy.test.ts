@@ -1,6 +1,7 @@
+import { createRequire } from 'node:module'
 import { Readable } from 'node:stream'
 
-import { beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { downloadFullText as download } from '../src/full-text-download.js'
 const downloadFullText = (...args: Parameters<typeof download>): ReturnType<typeof download> =>
@@ -18,43 +19,45 @@ const fixture = vi.hoisted(() => ({
   blockEuropeRender: false
 }))
 
-vi.mock('node:dns/promises', () => ({ lookup: fixture.lookup }))
+const require = createRequire(import.meta.url)
+const https = require('node:https') as typeof import('node:https')
+const dns = require('node:dns/promises') as typeof import('node:dns/promises')
+const tls = require('node:tls') as typeof import('node:tls')
 
-vi.mock('node:tls', () => ({ connect: fixture.tls }))
-
-vi.mock('node:https', async (original) => ({
-  ...(await original<typeof import('node:https')>()),
-  get: (
-    url: URL,
-    options: { agent?: import('node:https').Agent },
-    callback: (response: Readable) => void
-  ) => {
-    fixture.requests(url.href, options)
-    let reject: (error: Error) => void = () => {}
-    queueMicrotask(() => {
-      options.agent!.createConnection({}, (error) => {
-        if (error) return reject(error)
-        callback(
-          Object.assign(Readable.from([Buffer.from('%PDF-test')]), {
-            statusCode:
-              fixture.blockEuropeRender && url.pathname.startsWith('/articles/')
-                ? 403
-                : fixture.status,
-            headers: fixture.location ? { location: fixture.location } : {}
-          })
-        )
-      })
+const mockGet = (
+  url: URL,
+  options: { agent?: import('node:https').Agent },
+  callback: (response: Readable) => void
+): { on: (_event: string, handler: (error: Error) => void) => void } => {
+  fixture.requests(url.href, options)
+  let reject: (error: Error) => void = () => {}
+  queueMicrotask(() => {
+    options.agent!.createConnection({}, (error) => {
+      if (error) return reject(error)
+      callback(
+        Object.assign(Readable.from([Buffer.from('%PDF-test')]), {
+          statusCode:
+            fixture.blockEuropeRender && url.pathname.startsWith('/articles/')
+              ? 403
+              : fixture.status,
+          headers: fixture.location ? { location: fixture.location } : {}
+        })
+      )
     })
-    return {
-      on: (_event: string, handler: (error: Error) => void) => {
-        reject = handler
-      }
+  })
+  return {
+    on: (_event: string, handler: (error: Error) => void) => {
+      reject = handler
     }
   }
-}))
+}
 
+afterEach(() => vi.restoreAllMocks())
 beforeEach(() => {
   vi.resetAllMocks()
+  vi.spyOn(https, 'get').mockImplementation(mockGet as never)
+  vi.spyOn(dns, 'lookup').mockImplementation(fixture.lookup)
+  vi.spyOn(tls, 'connect').mockImplementation(fixture.tls)
   fixture.status = 200
   fixture.location = ''
   fixture.blockEuropeRender = false
@@ -157,6 +160,59 @@ it.each([
   ])
   await expect(
     downloadFullText(url, 100, undefined, async () => 'http://127.0.0.1:1086')
+  ).rejects.toThrow('public address')
+  expect(fixture.tunnel).not.toHaveBeenCalled()
+})
+
+it('tunnels by hostname when local DNS only returns fake-ip placeholders', async () => {
+  fixture.lookup.mockResolvedValue([
+    { address: '198.18.6.119', family: 4 },
+    { address: '198.18.6.137', family: 4 }
+  ])
+  await expect(
+    downloadFullText(
+      'https://journal.example/paper.pdf',
+      100,
+      undefined,
+      async () => 'http://127.0.0.1:1086'
+    )
+  ).resolves.toEqual(Buffer.from('%PDF-test'))
+  expect(fixture.tunnel).toHaveBeenCalledWith(
+    new URL('http://127.0.0.1:1086'),
+    'journal.example',
+    443,
+    undefined,
+    expect.any(AbortSignal)
+  )
+  expect(fixture.tls).toHaveBeenCalledWith(
+    expect.objectContaining({ servername: 'journal.example', socket: { pinned: true } })
+  )
+})
+
+it.each([
+  [
+    [
+      { address: '198.18.6.119', family: 4 },
+      { address: '10.0.0.1', family: 4 }
+    ],
+    'fake-ip mixed with a private answer'
+  ],
+  [
+    [
+      { address: '198.18.6.119', family: 4 },
+      { address: '8.8.8.8', family: 4 }
+    ],
+    'fake-ip mixed with a public answer'
+  ]
+])('refuses ambiguous %s before opening any proxy tunnel', async (answers) => {
+  fixture.lookup.mockResolvedValue(answers)
+  await expect(
+    downloadFullText(
+      'https://journal.example/paper.pdf',
+      100,
+      undefined,
+      async () => 'http://127.0.0.1:1086'
+    )
   ).rejects.toThrow('public address')
   expect(fixture.tunnel).not.toHaveBeenCalled()
 })

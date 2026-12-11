@@ -43,6 +43,58 @@ afterEach(async () => {
 const readMetadata = async (directory: string): Promise<RoCrateMetadataDocument> =>
   JSON.parse(await readFile(join(directory, PACKAGE_RO_CRATE_METADATA), 'utf8'))
 
+it('exports the repository-standard English agent package guide', async () => {
+  const source = await setup()
+  await source.client.project.create({ data: { id: 'project-1', name: 'Research' } })
+  await new SessionRepository(source.storageRoot).saveSession({
+    id: 'session-1',
+    projectId: 'project-1',
+    title: 'README contract',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 2
+  })
+  const archive = join(source.storageRoot, 'readme-contract.science')
+  await source.service.exportTo({ projectId: 'project-1', sessionId: 'session-1' }, archive)
+
+  const directory = join(source.storageRoot, 'readme-contract')
+  const manifest = await readPackageArchive(archive, directory)
+  const repositoryReadme = await readFile(
+    fileURLToPath(new URL('../../../README.md', import.meta.url)),
+    'utf8'
+  )
+  const start = repositoryReadme.indexOf('### Open a .science package with an agent')
+  const end = repositoryReadme.indexOf('#### Agent import workflow', start)
+  expect(start).toBeGreaterThanOrEqual(0)
+  expect(end).toBeGreaterThan(start)
+  const repositoryGuideUrl = 'https://github.com/aipoch/open-science/blob/main/README.md'
+  const expected =
+    repositoryReadme
+      .slice(start, end)
+      .trimEnd()
+      .replace(
+        /\]\(([^)\s]+)\)/g,
+        (_, target: string) => `](${new URL(target, repositoryGuideUrl)})`
+      ) + '\n'
+  const readme = await readFile(join(directory, 'README.md'))
+  const metadata = await readMetadata(directory)
+  const readmeEntry = manifest.inventory.find((entry) => entry.path === 'README.md')
+  const readmeEntity = metadata['@graph'].find((entity) => entity['@id'] === 'README.md')
+
+  expect(readme.toString('utf8')).toBe(expected)
+  expect(readmeEntry).toMatchObject({
+    path: 'README.md',
+    sizeBytes: readme.byteLength,
+    checksum: sha256(readme)
+  })
+  expect(readmeEntity).toMatchObject({
+    sha256: sha256(readme),
+    contentSize: String(readme.byteLength)
+  })
+})
+
 it('exports checksummed RO-Crate metadata and rebuilds it after import with a narrower selection', async () => {
   const source = await setup(),
     target = await setup()
@@ -141,6 +193,7 @@ it.each(['minimal', 'artifact', 'literature'])(
       new URL(`./fixtures/session-package-v0.31.1-${name}.science`, import.meta.url)
     )
     const before = await readFile(archive)
+    expect(before[3]! & 0x10).toBe(0)
     const imported = await target.service.importFrom(archive)
     const forwarded = join(target.storageRoot, 'forwarded.science')
     await target.service.exportTo(imported, forwarded)

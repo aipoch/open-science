@@ -1,3 +1,8 @@
+import { observeSendAttemptWait } from '../../../../shared/send-attempt-diagnostics'
+import {
+  startWorkspaceStoragePhase,
+  workspaceMessageSendAttempt
+} from '../acp/workspace-send-attempt'
 import {
   useDesktopRuntimeRecoveryStore,
   getDesktopRuntimeEpoch,
@@ -9,10 +14,12 @@ import type { AcpRuntimeEvent } from '../../../../shared/acp'
 import {
   reportWorkspaceOperationError,
   clearWorkspaceOperationError,
+  confirmWorkspaceSendAdmission,
+  type WorkspaceSendCheck,
   useWorkspaceOperationErrors
 } from '../acp/workspace-operation-error'
 import { isRuntimeWriter, runtimeWriterSaveOptions } from '../acp/runtime-writer-client'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import { shallow } from 'zustand/vanilla/shallow'
 import {
@@ -20,6 +27,7 @@ import {
   usePackageOperationStore
 } from '../../stores/package-operation-store'
 
+import { parseApplicationCommandError } from '../../../../shared/application-command-contract'
 import {
   ARTIFACT_FINALIZATION_INVALID_PROOF,
   type ReconcilePendingArtifactsRequest,
@@ -31,7 +39,11 @@ import {
   resolveActiveConversationActivities,
   resolveActiveConversationMessages
 } from '../../../../shared/conversation-graph'
-import type { RendererFailureContext } from '../../../../shared/diagnostics'
+import type {
+  RendererFailureContext,
+  RendererSessionWriteDiagnostics,
+  RendererSessionWriteRecoveryDiagnostics
+} from '../../../../shared/diagnostics'
 import {
   ConversationGraphMaterializationError,
   SessionRevisionConflictError,
@@ -48,40 +60,70 @@ import {
   type PersistedChatMessage,
   type PersistedChatSession,
   type SaveSessionOptions,
+  type RenameSessionRequest,
+  type SetSessionPinnedRequest,
+  type SessionMetadataReceipt,
   type SessionConflictRebaseField,
   type SessionLoadDiagnostics,
+  type SessionSummary,
   type SaveSessionManifestRequest,
   type SessionDeletionResult
 } from '../../../../shared/session-persistence'
 import { PENDING_UPLOAD_SESSION_ID } from '../../../../shared/uploads'
 import {
   getExternallyHydratedSessionAuthority,
+  hasLocalSessionWork,
   retainSessionRecoveryDrafts,
   hydrateSession,
+  hydrateSessionSummary,
+  stripTransientMessageState,
   isExternallyHydratedSession,
   toPersistedSession,
   useSessionStore
 } from '../../stores/session-store'
+import { sessionAwaitsHistoryReplay } from '../../stores/session-actionability'
 import type { ChatSession } from '../../stores/session-store-contract'
 import type {
   SessionHydrationSelection,
   StreamingMessageContentByMessageId
 } from '../../stores/session-store'
-import { projectRendererFailure } from '../../renderer-diagnostics'
+import { projectRendererFailure, sessionWriteFailureCode } from '../../renderer-diagnostics'
 import {
   acknowledgeSessionConversationCommands,
+  discardSessionConversationIntents,
   pendingSessionConversationCommands,
   retainActivePreparationCommands
 } from '../../stores/session-conversation-intents'
+import { loadSessionHistoryPage, sessionReadErrorMessage } from './session-history'
+import type {
+  LoadSessionHistoryPageRequest,
+  SessionHistoryPage
+} from '../../../../shared/session-history'
+import {
+  hasNewPromptAdmission,
+  SessionWriteRecovery,
+  SessionWriteUnconfirmedError,
+  type RetainedSessionWrite,
+  type SessionWriteIntent,
+  type SessionSnapshotWriteIntent,
+  type SessionFieldWriteIntent,
+  type SessionPromptPreparation,
+  type SessionWriteIssue
+} from './session-write-recovery'
 
 type SessionPersistenceApi = {
   list?: () => Promise<ListSessionSummariesResult>
   loadAll: () => Promise<LoadAllSessionsResult>
   loadOne: (request: LoadSessionRequest) => Promise<PersistedChatSession | undefined>
+  loadHistoryPage?: (
+    request: LoadSessionHistoryPageRequest
+  ) => Promise<SessionHistoryPage | undefined>
   saveSession: (
     session: PersistedChatSession,
     options?: SaveSessionOptions
   ) => Promise<PersistedChatSession>
+  rename?: (request: RenameSessionRequest) => Promise<SessionMetadataReceipt>
+  setPinned?: (request: SetSessionPinnedRequest) => Promise<SessionMetadataReceipt>
   deleteSession: (request: DeleteSessionRequest) => Promise<SessionDeletionResult>
   saveManifest: (request: SaveSessionManifestRequest) => Promise<void>
 }
@@ -114,14 +156,14 @@ const resetSessionContentCacheForTests = (): void => {
 const loadPersistedSession = async (
   request: LoadSessionRequest,
   api: SessionReadApi = window.api.sessions,
-  options: { bypassCache?: boolean } = {}
+  options: { bypassCache?: boolean; recoverSessionDetails?: boolean } = {}
 ): Promise<PersistedChatSession | undefined> => {
   const storeSummary = useSessionStore
     .getState()
     .sessions.find(
       (session) => session.id === request.sessionId && session.projectId === request.projectId
     )
-  if (!options.bypassCache) {
+  if (!options.bypassCache && !options.recoverSessionDetails) {
     const cached = sessionContentCache.get(sessionContentCacheKey(request))
     if (
       cached &&
@@ -133,7 +175,10 @@ const loadPersistedSession = async (
     }
   }
   if (typeof api.loadOne === 'function') {
-    const result = await api.loadOne(request)
+    const result = await api.loadOne({
+      ...request,
+      ...(options.recoverSessionDetails ? { recoverSessionDetails: true } : {})
+    })
     if (result) cacheSessionContent(result)
     return result
   }
@@ -143,6 +188,48 @@ const loadPersistedSession = async (
   )
   if (session) cacheSessionContent(session)
   return session
+}
+
+// A metadata receipt acknowledges only the requested display fields. It never proves that a
+// loaded transcript has caught up to the receipt's revision, and never hydrates a history body.
+const metadataReceiptProjections = new WeakMap<
+  ChatSession,
+  {
+    source: ChatSession
+    receipt: SessionMetadataReceipt
+    fields: readonly ('title' | 'pinned')[]
+  }
+>()
+const applySessionMetadataReceipt = (
+  source: ChatSession,
+  receipt: SessionMetadataReceipt,
+  fields: readonly ('title' | 'pinned')[]
+): void => {
+  useSessionStore.setState((state) => ({
+    sessions: state.sessions.map((current) => {
+      if (
+        current.id !== receipt.id ||
+        current.projectId !== receipt.projectId ||
+        sessionRevision(current) > receipt.revision
+      )
+        return current
+      const projected = { ...current }
+      for (const field of fields) {
+        if (current[field] !== source[field] && current[field] !== receipt[field]) continue
+        if (field === 'title') {
+          projected.title = receipt.title
+          projected.unsavedTitle = undefined
+          projected.sessionDetailsSource = 'manual'
+          if (current.description === source.description)
+            projected.description = receipt.description
+        } else projected.pinned = receipt.pinned
+      }
+      projected.updatedAt = Math.max(current.updatedAt, receipt.updatedAt)
+      if (current.contentLoaded === false) projected.revision = receipt.revision
+      metadataReceiptProjections.set(projected, { source: current, receipt, fields })
+      return projected
+    })
+  }))
 }
 
 const hydratePersistedSessionIfPresent = (
@@ -161,11 +248,21 @@ const hydratePersistedSessionIfPresent = (
     )
 }
 
-const deleteSession = (request: DeleteSessionRequest): Promise<SessionDeletionResult> => {
+const deleteSession = async (request: DeleteSessionRequest): Promise<SessionDeletionResult> => {
   sessionContentCache.delete(
     sessionContentCacheKey({ projectId: request.projectId, sessionId: request.sessionId })
   )
-  return window.api.sessions.deleteSession(request)
+  const result = await window.api.sessions.deleteSession(request)
+  if (result.status === 'deleted') {
+    // An unconfirmed seed may never have appeared in the store for the deletion observer to see.
+    const target = `session:${request.sessionId}`
+    const write = liveSessionPersistence.recovery.get(target)
+    if (write?.intent?.session.projectId === request.projectId) {
+      liveSessionPersistence.recovery.forget(target)
+      liveSessionPersistence.clearWriteFailure(target)
+    }
+  }
+  return result
 }
 
 const MAX_HISTORY_BODY_BYTES = 64 * 1024 * 1024
@@ -216,24 +313,36 @@ const setDelegationPolicyAuthority = async (
 }
 
 type LatestSessionSaveTask = (options?: SaveSessionOptions) => Promise<PersistedChatSession>
+type LatestSessionSaveRecoveryContext = {
+  base?: PersistedChatSession
+  capture: (options: SaveSessionOptions | undefined, base?: PersistedChatSession) => void
+}
 type OrderedSessionSaveRecovery = (
   error: unknown,
   submitted: PersistedChatSession,
-  retry: SessionPersistenceApi['saveSession']
+  retry: SessionPersistenceApi['saveSession'],
+  confirm: (authority: PersistedChatSession) => boolean
 ) => Promise<PersistedChatSession>
 
 type OrderedSessionPersistence = Pick<SessionPersistenceApi, 'saveSession' | 'saveManifest'> & {
+  saveMetadata: (
+    target: string,
+    task: () => Promise<SessionMetadataReceipt>
+  ) => Promise<SessionMetadataReceipt>
+  recovery: SessionWriteRecovery
   saveLatestSession: (
     target: string,
     task: LatestSessionSaveTask,
     options?: SaveSessionOptions,
-    streaming?: boolean
+    streaming?: boolean,
+    recoveryContext?: LatestSessionSaveRecoveryContext
   ) => Promise<PersistedChatSession>
   saveSessionWithRecovery: (
     session: PersistedChatSession,
     options: SaveSessionOptions | undefined,
     recover: OrderedSessionSaveRecovery
   ) => Promise<PersistedChatSession>
+  acknowledgeSession: (session: PersistedChatSession) => void
   seedAcknowledgedSessions: (sessions: readonly PersistedChatSession[]) => void
   getAcknowledgedSession: (sessionId: string) => PersistedChatSession | undefined
   releaseAcknowledgedSessionBody: (sessionId: string) => boolean
@@ -278,6 +387,7 @@ const conflictRebaseFieldChanged = (
 }
 
 const MAIN_OWNED_SESSION_FIELDS = new Set<keyof PersistedChatSession>([
+  'recordProblems',
   'revision',
   'runtimeContext',
   'planHistoryProjections',
@@ -568,6 +678,270 @@ const sessionFieldValuesEqual = (
       )
     : jsonValuesEqual(left, right)
 
+const sessionIntentFields = (
+  intent: SessionSnapshotWriteIntent
+): (keyof PersistedChatSession)[] => {
+  const named = intent.options?.conflictRebaseFields ?? []
+  if (
+    intent.base?.runtimeTranscriptOwner === 'main' ||
+    intent.session.runtimeTranscriptOwner === 'main'
+  )
+    return [...named]
+  const ignored = new Set<keyof PersistedChatSession>([
+    ...MAIN_OWNED_SESSION_FIELDS,
+    'updatedAt',
+    'runtimeTranscriptOwner',
+    'runtimeTranscriptReviewOwner',
+    'runtimeTranscriptLastRun',
+    'runtimeSessionAdmissions',
+    'runtimeConversationCommandIds',
+    'promptPreparation',
+    'taskRunCommitId'
+  ])
+  return [
+    ...new Set([
+      ...Object.keys(intent.base ?? {}),
+      ...Object.keys(intent.session),
+      ...named
+    ] as (keyof PersistedChatSession)[])
+  ].filter(
+    (key) =>
+      !ignored.has(key) &&
+      (!(intent.base?.sessionDetailsSource || intent.base?.sessionDetailsGeneration) ||
+        !MAIN_OWNED_SESSION_DETAILS_FIELDS.has(key) ||
+        named.includes(key as SessionConflictRebaseField)) &&
+      (named.includes(key as SessionConflictRebaseField) ||
+        !sessionFieldValuesEqual(key, intent.base?.[key], intent.session[key]))
+  )
+}
+
+const sessionPreferenceValuesEqual = (
+  key: SessionConflictRebaseField,
+  left: unknown,
+  right: unknown
+): boolean => {
+  if (key === 'pinned') return Boolean(left) === Boolean(right)
+  if (key === 'memoryEnabled') return (left !== false) === (right !== false)
+  return sessionFieldValuesEqual(key, left, right)
+}
+
+const captureSessionFieldWrite = (
+  base: PersistedChatSession | undefined,
+  session: PersistedChatSession,
+  options?: SaveSessionOptions,
+  retained?: SessionWriteIntent
+): SessionFieldWriteIntent | undefined => {
+  const fields = options?.conflictRebaseFields
+  if (
+    !base ||
+    base.id !== session.id ||
+    base.projectId !== session.projectId ||
+    base.runtimeTranscriptOwner !== 'main' ||
+    session.runtimeTranscriptOwner !== 'main' ||
+    !fields?.length ||
+    options?.conversationCommands?.length ||
+    options?.runtimeWriterToken ||
+    fields.some((field) => !SESSION_CONFLICT_REBASE_FIELDS.includes(field))
+  )
+    return undefined
+  // Unknown renderer changes and transcript changes keep the full-snapshot fallback.
+  const changedFields = new Set<string>(fields)
+  const retainedFields =
+    retained?.kind === 'fields' &&
+    retained.session.id === session.id &&
+    retained.session.projectId === session.projectId
+      ? retained.changes
+      : undefined
+  for (const key of new Set([...Object.keys(base), ...Object.keys(session)]) as Set<
+    keyof PersistedChatSession
+  >) {
+    if (changedFields.has(key) || key === 'updatedAt' || MAIN_OWNED_SESSION_FIELDS.has(key))
+      continue
+    const retainedChange = retainedFields?.[key as SessionConflictRebaseField]
+    if (
+      retainedChange &&
+      sessionPreferenceValuesEqual(
+        key as SessionConflictRebaseField,
+        retainedChange.after,
+        session[key]
+      )
+    )
+      continue
+    if (!sessionFieldValuesEqual(key, base[key], session[key])) return undefined
+  }
+  const changes: SessionFieldWriteIntent['changes'] = {}
+  for (const field of fields) {
+    Object.assign(changes, {
+      [field]: {
+        before: structuredClone(base[field]),
+        after: structuredClone(session[field])
+      }
+    })
+  }
+  return {
+    kind: 'fields',
+    session: { id: session.id, projectId: session.projectId, title: session.title },
+    baseRevision: sessionRevision(base),
+    changes,
+    options: structuredClone(options)
+  }
+}
+
+const captureSessionWriteIntent = (
+  base: PersistedChatSession | undefined,
+  session: PersistedChatSession,
+  options?: SaveSessionOptions,
+  retained?: SessionWriteIntent
+): SessionWriteIntent =>
+  captureSessionFieldWrite(base, session, options, retained) ?? { base, session, options }
+
+const sessionWriteHasBase = (intent: SessionWriteIntent | undefined): boolean =>
+  intent !== undefined && (intent.kind === 'fields' || intent.base !== undefined)
+
+const sessionWriteBaseRevision = (intent: SessionWriteIntent): number =>
+  intent.kind === 'fields' ? intent.baseRevision : sessionRevision(intent.base ?? intent.session)
+
+const isSessionWriteSatisfied = (
+  intent: SessionWriteIntent,
+  authority: PersistedChatSession | SessionMetadataReceipt
+): boolean => {
+  if (authority.id !== intent.session.id || authority.projectId !== intent.session.projectId)
+    return false
+  if (!('messages' in authority)) {
+    return (
+      intent.kind === 'fields' &&
+      !intent.options?.conversationCommands?.length &&
+      Object.entries(intent.changes).every(
+        ([field, change]) =>
+          (field === 'title' || field === 'pinned') &&
+          sessionPreferenceValuesEqual(field, change.after, authority[field])
+      )
+    )
+  }
+  const acknowledged = new Set(authority.runtimeConversationCommandIds ?? [])
+  const commands = retainActivePreparationCommands(intent.options?.conversationCommands ?? [])
+  if (commands.some(({ id }) => !acknowledged.has(id))) return false
+  if (intent.kind === 'fields')
+    return Object.entries(intent.changes).every(([key, change]) =>
+      sessionPreferenceValuesEqual(
+        key as SessionConflictRebaseField,
+        change.after,
+        authority[key as SessionConflictRebaseField]
+      )
+    )
+  return sessionIntentFields(intent).every((key) =>
+    key === 'pinned'
+      ? Boolean(intent.session.pinned) === Boolean(authority.pinned)
+      : sessionFieldValuesEqual(key, intent.session[key], authority[key])
+  )
+}
+
+// Read the durable admission for this attempt. An absent or pruned receipt proves nothing.
+export async function checkWorkspaceSendStatus(
+  displaySessionId: string,
+  check: WorkspaceSendCheck
+): Promise<void> {
+  const session = await window.api.sessions.loadOne({
+    projectId: check.projectId,
+    sessionId: check.sessionId
+  })
+  if (
+    session?.projectId !== check.projectId ||
+    session.id !== check.sessionId ||
+    !hasNewPromptAdmission(session, check.promptMessageId, check.previousAdmissionIds)
+  )
+    return
+  confirmWorkspaceSendAdmission(displaySessionId, check)
+}
+
+const confirmedPromptPreparationForRollback = (
+  intent: SessionWriteIntent,
+  authority: PersistedChatSession
+): SessionPromptPreparation | undefined => {
+  const marker = authority.promptPreparation
+  if (
+    intent.kind === 'fields' ||
+    marker?.projectId !== authority.projectId ||
+    marker.sessionId !== authority.id ||
+    !intent.options?.conversationCommands?.some(
+      (command) =>
+        command.kind === 'prepare-prompt' &&
+        command.id === marker.id &&
+        command.promptMessageId === marker.promptMessageId
+    )
+  )
+    return undefined
+  const previousAdmissionIds = new Set(
+    intent.session.runtimeSessionAdmissions?.map(({ executionId }) => executionId)
+  )
+  if (hasNewPromptAdmission(authority, marker.promptMessageId, previousAdmissionIds))
+    return undefined
+  return {
+    id: marker.id,
+    sessionId: marker.sessionId,
+    promptMessageId: marker.promptMessageId,
+    authority,
+    previousAdmissionIds
+  }
+}
+
+const mergeSessionWriteIntent = (
+  retained: SessionWriteIntent,
+  next: SessionWriteIntent
+): SessionWriteIntent => {
+  const options = mergeSaveSessionOptions(retained.options, next.options)
+  if (retained.kind === 'fields' && next.kind === 'fields') {
+    const changes = structuredClone(retained.changes)
+    for (const [field, change] of Object.entries(next.changes)) {
+      const previous = changes[field as SessionConflictRebaseField]
+      Object.assign(changes, {
+        [field]: {
+          before: previous ? previous.before : change.before,
+          after: structuredClone(change.after)
+        }
+      })
+    }
+    return { ...retained, session: next.session, changes, options }
+  }
+  const snapshot = retained.kind === 'fields' ? next : retained
+  if (snapshot.kind === 'fields') throw new SessionWriteUnconfirmedError()
+  const session = structuredClone(snapshot.session)
+  const base = snapshot.base ? structuredClone(snapshot.base) : undefined
+  const retainedFields =
+    retained.kind === 'fields'
+      ? (Object.keys(retained.changes) as SessionConflictRebaseField[])
+      : sessionIntentFields(retained)
+  const nextFields =
+    next.kind === 'fields'
+      ? (Object.keys(next.changes) as SessionConflictRebaseField[])
+      : sessionIntentFields(next)
+  if (retained.kind === 'fields') {
+    for (const field of retainedFields as SessionConflictRebaseField[]) {
+      const change = retained.changes[field]!
+      if (base) Object.assign(base, { [field]: structuredClone(change.before) })
+      if (!nextFields.includes(field))
+        Object.assign(session, { [field]: structuredClone(change.after) })
+    }
+  } else {
+    for (const key of nextFields) {
+      const change =
+        next.kind === 'fields' ? next.changes[key as SessionConflictRebaseField] : undefined
+      Object.assign(session, {
+        [key]: structuredClone(
+          change ? change.after : next.kind === 'fields' ? undefined : next.session[key]
+        )
+      })
+      if (base && !retainedFields.includes(key))
+        Object.assign(base, {
+          [key]: structuredClone(
+            change ? change.before : next.kind === 'fields' ? undefined : next.base?.[key]
+          )
+        })
+    }
+  }
+  return { base, session, options }
+}
+
 // Task completion and live renderer projection can assign different IDs to the same reply.
 // Reconcile only a new leaf with identical runtime evidence and payload. The existing graph
 // rebase retains disjoint changes (such as terminal context samples on the prompt) and rejects
@@ -621,7 +995,8 @@ const reconcileCompletedTaskReply = (
     'completedAt',
     'turnUsage',
     'turnUsageUnavailable',
-    'modelCallUsage'
+    'modelCallUsage',
+    'teamTurnBilling'
   ] as const) {
     Reflect.deleteProperty(normalized, key)
     if (Object.hasOwn(durable, key)) Object.assign(normalized, { [key]: durable[key] })
@@ -858,28 +1233,114 @@ const mergeSaveSessionOptions = (
     next && Object.hasOwn(next, 'runtimeWriterToken')
       ? next.runtimeWriterToken
       : previous?.runtimeWriterToken
+  const expectedRevision = next?.expectedRevision ?? previous?.expectedRevision
+  const sendAttempt = next?.sendAttempt ?? previous?.sendAttempt
   const conversationCommands = [
     ...(previous?.conversationCommands ?? []),
     ...(next?.conversationCommands ?? [])
   ].filter(
     (command, index, commands) => commands.findIndex(({ id }) => id === command.id) === index
   )
-  return conflictRebaseFields.length > 0 || runtimeWriterToken || conversationCommands.length > 0
+  return expectedRevision !== undefined ||
+    conflictRebaseFields.length > 0 ||
+    runtimeWriterToken ||
+    sendAttempt ||
+    conversationCommands.length > 0
     ? {
+        ...(expectedRevision !== undefined ? { expectedRevision } : {}),
         ...(runtimeWriterToken ? { runtimeWriterToken } : {}),
+        ...(sendAttempt ? { sendAttempt } : {}),
         ...(conflictRebaseFields.length > 0 ? { conflictRebaseFields } : {}),
         ...(conversationCommands.length > 0 ? { conversationCommands } : {})
       }
     : undefined
 }
 
+const sendAttemptSaveOption = (
+  sessionId: string,
+  commands: NonNullable<SaveSessionOptions['conversationCommands']>
+): Pick<SaveSessionOptions, 'sendAttempt'> => {
+  const prompt = commands.find(
+    (command) =>
+      command.kind === 'prepare-prompt' ||
+      command.kind === 'append-user' ||
+      command.kind === 'start-run' ||
+      command.kind === 'resume-run'
+  )
+  const promptId =
+    prompt?.kind === 'prepare-prompt'
+      ? prompt.promptMessageId
+      : prompt?.kind === 'append-user'
+        ? prompt.message.id
+        : prompt?.kind === 'start-run' || prompt?.kind === 'resume-run'
+          ? prompt.run.promptMessageId
+          : undefined
+  const sendAttempt = workspaceMessageSendAttempt(sessionId, promptId)
+  return sendAttempt ? { sendAttempt } : {}
+}
+
+// A confirmed Stop can settle one missing IPC acknowledgement, without releasing any
+// unrelated Session writes queued before it or adopting a late reply after the next send.
+const pendingPreparationSaves = new Map<string, Set<(session: PersistedChatSession) => void>>()
+
+export const confirmStoppedPreparation = (
+  preparationId: string,
+  session: PersistedChatSession
+): void => {
+  const key = JSON.stringify([session.projectId, session.id, preparationId])
+  for (const settle of pendingPreparationSaves.get(key) ?? []) settle(session)
+}
+
+const saveSessionWithTrace = (
+  api: Pick<SessionPersistenceApi, 'saveSession'>,
+  session: PersistedChatSession,
+  options?: SaveSessionOptions
+): Promise<PersistedChatSession> => {
+  const save = (): Promise<PersistedChatSession> =>
+    options ? api.saveSession(session, options) : api.saveSession(session)
+  const write = options?.sendAttempt
+    ? observeSendAttemptWait(
+        startWorkspaceStoragePhase(options.sendAttempt, session, 'save-round-trip'),
+        save
+      )
+    : save()
+  const commands = options?.conversationCommands
+  const first = commands?.[0]
+  const id = first?.kind === 'prepare-prompt' ? first.id : first?.preparationId
+  if (
+    !id ||
+    !commands ||
+    options?.conflictRebaseFields?.length ||
+    options?.runtimeWriterToken ||
+    !commands.every((command) =>
+      command.kind === 'prepare-prompt' ? command.id === id : command.preparationId === id
+    )
+  )
+    return write
+  const key = JSON.stringify([session.projectId, session.id, id])
+  const pending = pendingPreparationSaves.get(key) ?? new Set()
+  const confirmed = Promise.withResolvers<PersistedChatSession>()
+  pending.add(confirmed.resolve)
+  pendingPreparationSaves.set(key, pending)
+  return Promise.race([write, confirmed.promise]).finally(() => {
+    pending.delete(confirmed.resolve)
+    if (!pending.size) pendingPreparationSaves.delete(key)
+  })
+}
+
 const withPendingConversationCommands = (
   session: PersistedChatSession,
   options: SaveSessionOptions | undefined
-): SaveSessionOptions | undefined =>
-  mergeSaveSessionOptions(options, {
-    conversationCommands: pendingSessionConversationCommands(session.id)
+): SaveSessionOptions | undefined => {
+  const conversationCommands = pendingSessionConversationCommands(session.id)
+  return mergeSaveSessionOptions(options, {
+    conversationCommands,
+    ...sendAttemptSaveOption(session.id, [
+      ...(options?.conversationCommands ?? []),
+      ...conversationCommands
+    ])
   })
+}
 
 const LATEST_SESSION_SAVE_INTERVAL_MS = 500
 // While a turn is streaming, intermediate flushes only bound crash loss and the terminal commit
@@ -891,6 +1352,7 @@ type PendingLatestSessionSave = {
   target: string
   task: LatestSessionSaveTask
   options: SaveSessionOptions | undefined
+  recoveryBase?: PersistedChatSession
   generation: number
   streaming?: boolean
   promise?: Promise<PersistedChatSession>
@@ -934,9 +1396,7 @@ const deferExportedSessionSave = (target: string): void => {
   )
 }
 
-// Serializes every renderer-originated Session write through one ordering seam. Store snapshots at
-// the queue tail use latest-wins coalescing; explicit Session and Manifest writes remain barriers, so
-// Artifact finalization cannot be overtaken by an older store snapshot.
+// Explicit writes delimit snapshot coalescing within a session. The database orders project and global work.
 const activePreparationSaveOptions = (
   options: SaveSessionOptions | undefined
 ): SaveSessionOptions | undefined =>
@@ -950,10 +1410,20 @@ const activePreparationSaveOptions = (
 const createOrderedSessionPersistence = (
   api: Pick<SessionPersistenceApi, 'saveSession' | 'saveManifest'>
 ): OrderedSessionPersistence => {
-  let queue: Promise<unknown> = Promise.resolve()
+  const recovery = new SessionWriteRecovery({
+    satisfied: isSessionWriteSatisfied,
+    // Reconciliation can read while writes are gated. Keep the exact prepare receipt for Retry.
+    reviewConfirmed: (intent, authority) =>
+      confirmedPromptPreparationForRollback(intent, authority)
+        ? 'prompt-rollback-required'
+        : undefined,
+    merge: mergeSessionWriteIntent,
+    ignoreError: (error) => error instanceof SessionPersistenceGenerationChangedError,
+    report: reportSessionWriteRecovery
+  })
+  const writeTails = new Map<string, Promise<void>>()
   let pendingWriteCount = 0
-  let activeFlushes = 0
-  const deferredSaves = new Set<Promise<unknown>>()
+  const activeFlushes = new Map<string | undefined, number>()
   const acknowledgedRevisions = new Map<string, number>()
   const acknowledgedSessions = new Map<string, PersistedChatSession>()
   const pendingLatestByTarget = new Map<string, PendingLatestSessionSave>()
@@ -973,7 +1443,13 @@ const createOrderedSessionPersistence = (
         ? STREAMING_SESSION_SAVE_INTERVAL_MS
         : LATEST_SESSION_SAVE_INTERVAL_MS
       const waitMs = latestSessionSaveStartedAt + intervalMs - performance.now()
-      if (waitMs <= 0 || entry.bypassCadence || activeFlushes > 0) break
+      if (
+        waitMs <= 0 ||
+        entry.bypassCadence ||
+        activeFlushes.has(entry.target) ||
+        activeFlushes.has(undefined)
+      )
+        break
       const recheck = await new Promise<boolean>((resolve) => {
         const timeout = setTimeout(() => resolve(false), waitMs)
         entry.releaseCadence = () => {
@@ -1022,8 +1498,9 @@ const createOrderedSessionPersistence = (
     else deferredConversationCommandTargets.delete(target)
   }
 
-  const releasePendingLatestCadence = (): void => {
+  const releasePendingLatestCadence = (target?: string): void => {
     for (const entry of pendingLatestByTarget.values()) {
+      if (target && entry.target !== target) continue
       entry.bypassCadence = true
       entry.releaseCadence?.()
     }
@@ -1037,7 +1514,9 @@ const createOrderedSessionPersistence = (
       const result = await task()
       failedWritesByTarget.delete(target)
       return result
-    } catch (error) {
+    } catch (cause) {
+      // Electron session writes can reject with a public command envelope across contextBridge.
+      const error = cause instanceof Error ? cause : (parseApplicationCommandError(cause) ?? cause)
       if (
         !(error instanceof SessionPersistenceGenerationChangedError) &&
         !(error instanceof SessionExportSaveDeferred)
@@ -1048,49 +1527,47 @@ const createOrderedSessionPersistence = (
     }
   }
 
-  // Exported targets wait outside the shared queue. Explicit writes for another Session and its
-  // manifest can still establish their usual durable barrier before starting a new conversation.
+  // Export pauses and unconfirmed writes hold their queue position to preserve per-session write order.
   const schedule = <Result>(
     target: string,
     task: () => Promise<Result>,
-    epoch = getDesktopRuntimeEpoch()
+    dependsOn?: string
   ): Promise<Result> => {
+    const epoch = getDesktopRuntimeEpoch()
     pendingWriteCount += 1
-    const run = queue.then(async () => {
-      try {
-        assertDesktopRuntimeWrite(epoch)
-        deferExportedSessionSave(target)
-        return { kind: 'completed' as const, value: await trackWrite(target, task) }
-      } catch (error) {
-        if (error instanceof SessionExportSaveDeferred)
-          return { kind: 'deferred' as const, released: error.released }
-        throw error
+    const run = Promise.all([
+      writeTails.get(target),
+      dependsOn === undefined ? undefined : writeTails.get(dependsOn)
+    ]).then(async () => {
+      for (;;) {
+        try {
+          assertDesktopRuntimeWrite(epoch)
+          deferExportedSessionSave(target)
+          return await trackWrite(target, task)
+        } catch (error) {
+          if (!(error instanceof SessionExportSaveDeferred)) throw error
+          await error.released
+        }
       }
     })
-    queue = run.then(
-      () => undefined,
-      () => undefined
-    )
+    const settled = (): void => {
+      pendingWriteCount -= 1
+      if (writeTails.get(target) === tail) writeTails.delete(target)
+    }
+    const tail = run.then(settled, settled)
+    writeTails.set(target, tail)
     return run
-      .then(async (result) => {
-        if (result.kind === 'completed') return result.value
-        const resumed = result.released.then(() => schedule(target, task, epoch))
-        deferredSaves.add(resumed)
-        try {
-          return await resumed
-        } finally {
-          deferredSaves.delete(resumed)
-        }
-      })
-      .finally(() => {
-        pendingWriteCount -= 1
-      })
   }
 
-  const enqueue = <Result>(target: string, task: () => Promise<Result>): Promise<Result> => {
-    releasePendingLatestCadence()
-    pendingLatestByTarget.clear()
-    return schedule(target, task)
+  const enqueue = <Result>(
+    target: string,
+    task: () => Promise<Result>,
+    dependsOn?: string
+  ): Promise<Result> => {
+    releasePendingLatestCadence(target)
+    pendingLatestByTarget.delete(target)
+    if (dependsOn) releasePendingLatestCadence(dependsOn)
+    return schedule(target, task, dependsOn)
   }
 
   const saveSubmittedSession = async (
@@ -1105,10 +1582,8 @@ const createOrderedSessionPersistence = (
       acknowledgedRevisions.get(submitted.id) ?? 0
     )
     options = activePreparationSaveOptions(options)
-    const durable = options
-      ? await api.saveSession(submitted, options)
-      : await api.saveSession(submitted)
-    assertDesktopRuntimeWrite(epoch)
+    const durable = await saveSessionWithTrace(api, submitted, options)
+    assertDesktopRuntimeWrite(epoch, 'after-submit')
     acknowledgeSession(durable)
     acknowledgeSessionConversationCommands(durable)
     trackConversationCommandOutcome(`session:${submitted.id}`, options, durable)
@@ -1119,7 +1594,8 @@ const createOrderedSessionPersistence = (
     target: string,
     task: LatestSessionSaveTask,
     options?: SaveSessionOptions,
-    streaming?: boolean
+    streaming?: boolean,
+    recoveryContext?: LatestSessionSaveRecoveryContext
   ): Promise<PersistedChatSession> => {
     const pending = pendingLatestByTarget.get(target)
     if (pending?.promise) {
@@ -1130,6 +1606,9 @@ const createOrderedSessionPersistence = (
         { ...pending.options, runtimeWriterToken: options?.runtimeWriterToken },
         options
       )
+      // Retain the same fields/commands and original base even if the queue's connection gate
+      // rejects before the latest task can serialize or load its authoritative Session.
+      recoveryContext?.capture(pending.options, pending.recoveryBase)
       if (pending.streaming && !streaming) {
         // The turn ended: flush the terminal snapshot at the normal cadence instead of waiting
         // out the relaxed streaming interval.
@@ -1143,6 +1622,7 @@ const createOrderedSessionPersistence = (
       target,
       task,
       options,
+      recoveryBase: recoveryContext?.base,
       streaming,
       generation: hydrationGeneration
     }
@@ -1158,7 +1638,7 @@ const createOrderedSessionPersistence = (
       }
       entry.options = activePreparationSaveOptions(entry.options)
       const durable = await entry.task(entry.options)
-      assertDesktopRuntimeWrite(epoch)
+      assertDesktopRuntimeWrite(epoch, 'after-submit')
       acknowledgeSession(durable)
       trackConversationCommandOutcome(entry.target, entry.options, durable)
       return durable
@@ -1170,7 +1650,10 @@ const createOrderedSessionPersistence = (
   }
 
   return {
+    recovery,
     saveLatestSession,
+    saveMetadata: (target, task) => enqueue(target, task),
+    acknowledgeSession,
     seedAcknowledgedSessions: (sessions) => {
       // A newly hydrated store invalidates delayed snapshots from the previous store generation.
       // The shared queue still preserves barriers, but stale local state can no longer write later.
@@ -1208,6 +1691,7 @@ const createOrderedSessionPersistence = (
     clearWriteFailures: () => {
       failedWritesByTarget.clear()
       deferredConversationCommandTargets.clear()
+      recovery.reset()
     },
     pruneDeferredConversationCommands: (sessions) => {
       const activeSessionTargets = new Set(sessions.map((session) => `session:${session.id}`))
@@ -1221,41 +1705,87 @@ const createOrderedSessionPersistence = (
       // Commands must be paired with the snapshot visible when the save is admitted. Reading the
       // pending buffer after an older save waits in the queue can attach a newer Message command.
       const submittedOptions = withPendingConversationCommands(session, options)
-      return enqueue(`session:${session.id}`, () => saveSubmittedSession(session, submittedOptions))
+      const base = acknowledgedSessions.get(session.id)
+      const intent = captureSessionWriteIntent(
+        base,
+        session,
+        submittedOptions,
+        recovery.get(`session:${session.id}`)?.intent
+      )
+      return recovery.trackSession(
+        `session:${session.id}`,
+        () => intent,
+        () =>
+          enqueue(`session:${session.id}`, () => saveSubmittedSession(session, submittedOptions))
+      )
     },
     saveSessionWithRecovery: (session, options, recover) => {
       const submittedOptions = withPendingConversationCommands(session, options)
-      return enqueue(`session:${session.id}`, async () => {
-        const submitted = structuredClone(session)
-        submitted.revision = Math.max(
-          sessionRevision(submitted),
-          acknowledgedRevisions.get(submitted.id) ?? 0
-        )
-        try {
-          return await saveSubmittedSession(submitted, submittedOptions)
-        } catch (error) {
-          return recover(error, submitted, (retrySession, retryOptions) =>
-            saveSubmittedSession(
-              retrySession,
-              mergeSaveSessionOptions(submittedOptions, retryOptions)
+      const finishQueue = startWorkspaceStoragePhase(
+        submittedOptions?.sendAttempt,
+        session,
+        'renderer-write-queue'
+      )
+      const base = acknowledgedSessions.get(session.id)
+      const intent = captureSessionWriteIntent(
+        base,
+        session,
+        submittedOptions,
+        recovery.get(`session:${session.id}`)?.intent
+      )
+      return recovery.trackSession(
+        `session:${session.id}`,
+        () => intent,
+        () =>
+          enqueue(`session:${session.id}`, async () => {
+            finishQueue('completed')
+            const submitted = structuredClone(session)
+            submitted.revision = Math.max(
+              sessionRevision(submitted),
+              acknowledgedRevisions.get(submitted.id) ?? 0
             )
-          )
-        }
-      })
+            try {
+              return await saveSubmittedSession(submitted, submittedOptions)
+            } catch (error) {
+              return recover(
+                error,
+                submitted,
+                (retrySession, retryOptions) =>
+                  saveSubmittedSession(
+                    retrySession,
+                    mergeSaveSessionOptions(submittedOptions, retryOptions)
+                  ),
+                (authority) => {
+                  if (!isSessionWriteSatisfied(intent, authority)) return false
+                  acknowledgeSession(authority)
+                  trackConversationCommandOutcome(
+                    `session:${submitted.id}`,
+                    submittedOptions,
+                    authority
+                  )
+                  return true
+                }
+              )
+            }
+          })
+      )
     },
-    saveManifest: (request) => enqueue('manifest', () => api.saveManifest(request)),
+    saveManifest: (request) =>
+      recovery.trackManifest(request, () =>
+        enqueue(
+          'manifest',
+          () => api.saveManifest(request),
+          request.lastSessionId ? `session:${request.lastSessionId}` : undefined
+        )
+      ),
     flush: async (target?: string) => {
-      // Runtime/store updates can admit new snapshots while earlier writes are in flight.
-      // Keep cadence disabled until every overlapping flush has finished.
-      activeFlushes += 1
+      activeFlushes.set(target, (activeFlushes.get(target) ?? 0) + 1)
       try {
-        releasePendingLatestCadence()
-        for (;;) {
-          const draining = queue
-          await draining
-          await Promise.allSettled([...deferredSaves])
-          if (queue === draining && deferredSaves.size === 0) break
-        }
+        releasePendingLatestCadence(target)
+        do {
+          await Promise.all(target ? [writeTails.get(target)] : [...writeTails.values()])
+          await recovery.whenIdle(target)
+        } while (target ? writeTails.has(target) : writeTails.size > 0)
         const failure = target
           ? failedWritesByTarget.has(target)
             ? { done: false, value: failedWritesByTarget.get(target) }
@@ -1268,8 +1798,11 @@ const createOrderedSessionPersistence = (
             : undefined
           : deferredConversationCommandTargets.values().next().value
         if (deferredTarget) throw new SessionPersistenceDeferredError(deferredTarget)
+        recovery.assertSettled(target)
       } finally {
-        activeFlushes -= 1
+        const remaining = activeFlushes.get(target)! - 1
+        if (remaining) activeFlushes.set(target, remaining)
+        else activeFlushes.delete(target)
       }
     }
   }
@@ -1295,15 +1828,98 @@ const saveSessionInOrder = async (
   session: PersistedChatSession,
   persistence: OrderedSessionPersistence = liveSessionPersistence,
   api: SessionReadApi = window.api.sessions,
-  options?: SaveSessionOptions
+  options?: SaveSessionOptions,
+  onConfirmedAfterFailure?: (
+    error: unknown,
+    submittedOptions: SaveSessionOptions | undefined
+  ) => void
 ): Promise<PersistedChatSession> => {
   const target = `session:${session.id}`
+  let saveOptions = withPendingConversationCommands(session, options)
+  const retained = persistence.recovery.get(target)
+  if (retained) {
+    const rejected = retained.intent?.options?.conversationCommands ?? []
+    const requested = saveOptions?.conversationCommands ?? []
+    // An edited prompt can reset the provider context before its write fails. Keep the exact
+    // pending segment opens for that real reset alongside rollback of the rejected edit.
+    const segments = rejected.filter(
+      (entry) => entry.kind === 'open-segment' && !entry.preparationId
+    )
+    const pendingSegments = requested.filter((entry) => entry.kind === 'open-segment')
+    const replaySegments =
+      requested[0]?.kind === 'rollback-prompt' &&
+      segments.length === pendingSegments.length &&
+      segments.every((segment, index) => segment.id === pendingSegments[index].id)
+        ? segments
+        : []
+    const segmentIds = new Set(replaySegments.map(({ id }) => id))
+    const retainedCommands = rejected.filter(({ id }) => !segmentIds.has(id))
+    const rejectedCommand = retainedCommands.length === 1 ? retainedCommands[0] : undefined
+    const commands = requested.filter(({ id }) => !segmentIds.has(id))
+    const command = commands.length === 1 ? commands[0] : undefined
+    if (
+      retained.state === 'failed' &&
+      !retained.reviewRequired &&
+      retained.intent?.kind !== 'fields' &&
+      retained.intent?.session.projectId === session.projectId &&
+      retained.intent.session.runtimeTranscriptOwner === 'main' &&
+      session.runtimeTranscriptOwner === 'main' &&
+      sessionIntentFields(retained.intent).length === 0 &&
+      !saveOptions?.conflictRebaseFields?.length &&
+      !saveOptions?.runtimeWriterToken &&
+      ((rejectedCommand?.kind === 'rollback-prompt' &&
+        command?.kind === 'rollback-prompt' &&
+        rejectedCommand.preparationId === command.preparationId &&
+        Boolean(rejectedCommand.preserveSubmittedMessage) ===
+          Boolean(command.preserveSubmittedMessage)) ||
+        (rejectedCommand?.kind === 'prepare-prompt' &&
+          command?.kind === 'prepare-prompt' &&
+          rejectedCommand.promptMessageId === command.promptMessageId &&
+          rejectedCommand.mode === command.mode) ||
+        (command?.kind === 'rollback-prompt' &&
+          session.promptPreparation?.id === command.preparationId &&
+          retainedCommands.length > 0 &&
+          retainedCommands.every((pending) => pending.preparationId === command.preparationId) &&
+          retainActivePreparationCommands(retainedCommands).length === 0))
+    ) {
+      saveOptions = {
+        ...saveOptions,
+        conversationCommands: [
+          rejectedCommand?.kind === 'prepare-prompt' || rejectedCommand?.kind === 'rollback-prompt'
+            ? rejectedCommand
+            : command!,
+          ...replaySegments
+        ]
+      }
+    } else {
+      persistence.recovery.assertSettled(target)
+    }
+  }
   try {
-    const saveOptions = withPendingConversationCommands(session, options)
     const durable = await persistence.saveSessionWithRecovery(
       session,
       saveOptions,
-      async (error, submitted, retry) => {
+      async (error, submitted, retry, confirm) => {
+        if (parseApplicationCommandError(error)?.code === 'payload-write-unconfirmed') {
+          const epoch = getDesktopRuntimeEpoch()
+          if (!desktopRuntimeWritable() || !api.loadOne) throw error
+          // Check the receipt in the write queue without replaying a potentially committed command.
+          const authority = await loadPersistedSession(
+            { projectId: submitted.projectId, sessionId: submitted.id, reportReadFailure: true },
+            api,
+            { bypassCache: true }
+          ).catch(() => undefined)
+          if (
+            !authority ||
+            !desktopRuntimeWritable() ||
+            epoch !== getDesktopRuntimeEpoch() ||
+            (authority.revision ?? 0) <= (submitted.revision ?? 0) ||
+            !confirm(authority)
+          )
+            throw error
+          onConfirmedAfterFailure?.(error, saveOptions)
+          return authority
+        }
         if (!isSessionRevisionConflictError(error)) throw error
         const base = persistence.getAcknowledgedSession(submitted.id)
         if (!base) throw error
@@ -1331,6 +1947,10 @@ const saveSessionInOrder = async (
     unresolvedSessionRevisionConflictTargets.delete(target)
     return durable
   } catch (error) {
+    reportPersistenceError(error, 'session-save', {
+      sessionId: session.id,
+      projectId: session.projectId
+    })
     if (isSessionRevisionConflictError(error)) unresolvedSessionRevisionConflictTargets.add(target)
     throw error
   }
@@ -1616,16 +2236,23 @@ type SessionPersistenceState = {
   catalogRecovery: SessionCatalogRecovery
   canDeleteSessionsAndProjects: boolean
   loadError: string | undefined
+  sessionLoadErrorsBySession: Readonly<Record<string, string>>
   loadWarning: string | undefined
   writeError: string | undefined
   writeErrorRetryable: boolean
+  isCheckingWrites: boolean
+  isRetryingWrites: boolean
+  writeIssues: readonly SessionWriteIssue[]
   persistenceBlockedSessionIds: readonly string[]
   reportSessionSizeLimit: (sessionId: string) => void
+  reviewWriteIssues: () => void
   dismissWriteWarning: () => void
   dismissLoadWarning: () => void
   startNewConversationAfterSizeLimit: () => void
+  retrySessionLoad: (projectId: string, sessionId: string) => void
   retryLoad: () => void
   retryWrites: () => void
+  discardWrite: (target: string) => Promise<void>
 }
 
 type StoreSaverOptions = {
@@ -1644,7 +2271,11 @@ type StoreSaverObserver = {
 
 type StoreSaver = {
   (state: SessionStoreSnapshot, options?: StoreSaverOptions): Promise<unknown>
-  releaseReadOnlySession: (source: ChatSession, summary: ChatSession) => boolean
+  releaseReadOnlySession: (
+    source: ChatSession,
+    summary: ChatSession,
+    verifyBody?: boolean
+  ) => boolean
 }
 
 const pruneRemovedSessionWriteTargets = (
@@ -1665,22 +2296,143 @@ const pruneRemovedSessionWriteTargets = (
   }
 }
 
-const reportedPersistenceFailures = new WeakSet<object>()
+const reportedPersistenceFailures = new WeakMap<object, Set<string>>()
+
+const sessionWriteFailurePhase = (
+  code: RendererSessionWriteDiagnostics['code']
+): RendererSessionWriteDiagnostics['phase'] =>
+  code === 'desktop-runtime-not-submitted'
+    ? 'before-submit'
+    : code === 'desktop-runtime-disconnected' || code === 'payload-write-unconfirmed'
+      ? 'result-unknown'
+      : 'rejected'
+
+// Recovery milestones share the reviewed diagnostics bridge, but Main records them separately
+// from JavaScript failures. Never send retained snapshots, titles, command payloads or raw errors.
+function reportSessionWriteDiagnostic(
+  error: unknown,
+  identity: Pick<RendererSessionWriteDiagnostics, 'target' | 'sessionId' | 'projectId'>,
+  diagnostics: RendererSessionWriteRecoveryDiagnostics
+): void {
+  try {
+    const runtime = useDesktopRuntimeRecoveryStore.getState()
+    const code = sessionWriteFailureCode(error)
+    window.api?.diagnostics?.reportRendererFailure(
+      projectRendererFailure(
+        'handled-error',
+        error,
+        'workspace',
+        identity.target === 'session' ? 'session-save' : 'session-manifest-save',
+        {
+          ...identity,
+          code,
+          epoch: runtime.epoch,
+          phase: sessionWriteFailurePhase(code),
+          recovery: {
+            ...diagnostics,
+            runtimePhase: runtime.phase
+          }
+        }
+      )
+    )
+  } catch {
+    // Logging must not affect save ordering, recovery decisions or quit/send barriers.
+  }
+}
+
+function reportSessionWriteRecovery(
+  write: RetainedSessionWrite,
+  diagnostics: RendererSessionWriteRecoveryDiagnostics
+): void {
+  try {
+    const expectedRevision =
+      write.intent?.options?.expectedRevision ??
+      (write.intent && sessionWriteHasBase(write.intent)
+        ? sessionWriteBaseRevision(write.intent)
+        : undefined)
+    reportSessionWriteDiagnostic(
+      write.error,
+      write.target === 'manifest'
+        ? { target: 'manifest' }
+        : {
+            target: 'session',
+            sessionId: write.intent?.session.id ?? write.target.slice('session:'.length),
+            projectId: write.intent?.session.projectId
+          },
+      {
+        state: write.state,
+        reviewRequired: write.reviewRequired,
+        attempt: write.version,
+        elapsedMs:
+          diagnostics.elapsedMs ?? Math.max(0, Math.round(performance.now() - write.retainedAt)),
+        ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+        commandCount: write.intent?.options?.conversationCommands?.length ?? 0,
+        ...diagnostics
+      }
+    )
+  } catch {
+    // Collecting optional context is also best-effort when the failed intent was not serializable.
+  }
+}
+
+function reportSessionWriteIssue(
+  issue: SessionWriteIssue,
+  diagnostics: RendererSessionWriteRecoveryDiagnostics
+): void {
+  const retained = liveSessionPersistence.recovery.get(issue.target)
+  if (retained) {
+    reportSessionWriteRecovery(retained, diagnostics)
+    return
+  }
+  reportSessionWriteDiagnostic(
+    {
+      code:
+        issue.kind === 'size-limit'
+          ? 'session-size-limit'
+          : issue.kind === 'conflict'
+            ? 'session-revision-conflict'
+            : 'unknown'
+    },
+    issue.target === 'manifest'
+      ? { target: 'manifest' }
+      : { target: 'session', sessionId: issue.sessionId, projectId: issue.projectId },
+    { state: issue.state, ...diagnostics }
+  )
+}
 
 // Retains full diagnostics in the local console while the main-process log receives only a bounded,
 // allowlisted phase, error category, and stack fingerprint. Never bridge raw messages or paths.
 const reportPersistenceError = (
   error: unknown,
-  context: RendererFailureContext = 'session-persistence-unknown'
+  context: RendererFailureContext = 'session-persistence-unknown',
+  identity?: { sessionId?: string; projectId?: string }
 ): void => {
   console.warn('Session persistence failed', error)
   if (error !== null && (typeof error === 'object' || typeof error === 'function')) {
-    if (reportedPersistenceFailures.has(error)) return
-    reportedPersistenceFailures.add(error)
+    const reported = reportedPersistenceFailures.get(error) ?? new Set<string>()
+    const key = `${context}:${identity?.projectId ?? ''}:${identity?.sessionId ?? ''}`
+    if (reported.has(key) || (!identity && reported.size > 0)) return
+    reported.add(key)
+    reportedPersistenceFailures.set(error, reported)
   }
   try {
+    const code = sessionWriteFailureCode(error)
     window.api.diagnostics?.reportRendererFailure(
-      projectRendererFailure('handled-error', error, 'unknown', context)
+      projectRendererFailure(
+        'handled-error',
+        error,
+        'unknown',
+        context,
+        identity
+          ? {
+              target: identity.sessionId ? 'session' : 'manifest',
+              ...identity,
+              code,
+              epoch: getDesktopRuntimeEpoch(),
+              phase: sessionWriteFailurePhase(code)
+            }
+          : undefined
+      )
     )
   } catch {
     // Diagnostics are best-effort and must never replace the persistence failure being handled.
@@ -1726,7 +2478,7 @@ const SAFE_SESSION_LOAD_ERROR =
 const SAFE_SESSION_WRITE_ERROR =
   'Open-Science could not save the latest conversation changes. Retry before closing the app.'
 const SESSION_REVISION_CONFLICT_WRITE_ERROR =
-  'This conversation changed in another window. Your local changes were not saved. Retry to reload the latest version before closing the app.'
+  'This conversation changed in another window. Local changes are retained. Review the conversation, then retry or discard the retained changes.'
 const SESSION_SIZE_LIMIT_WRITE_ERROR =
   'This conversation exceeded the 256 MiB storage limit. Its current run was stopped. Start a new conversation to keep working. Changes after the last successful save are not durable.'
 
@@ -1735,7 +2487,10 @@ const loadPersistedSessions = async (
   api: SessionPersistenceApi,
   shouldHydrate: () => boolean = () => true,
   preferredSelection?: SessionHydrationSelection | (() => SessionHydrationSelection),
-  preserveLocalDrafts = false
+  preserveLocalDrafts = false,
+  retainedNewSessionIds: ReadonlySet<string> = new Set(),
+  onSessionLoadError?: (summary: SessionSummary, error: unknown) => void,
+  reconnecting = false
 ): Promise<LoadAllSessionsResult | ListSessionSummariesResult | undefined> => {
   const previousSessions = preserveLocalDrafts ? useSessionStore.getState().sessions : []
   const restoreLocalDrafts = (): void => {
@@ -1747,7 +2502,10 @@ const loadPersistedSessions = async (
         return retainSessionRecoveryDrafts(session, previous)
       })
       for (const previous of previousSessions) {
-        if (previous.isPending && !sessions.some((session) => session.id === previous.id))
+        if (
+          (previous.isPending || retainedNewSessionIds.has(previous.id)) &&
+          !sessions.some((session) => session.id === previous.id)
+        )
           sessions.push(previous)
       }
       const preferred = currentSelection()?.sessionId
@@ -1765,39 +2523,55 @@ const loadPersistedSessions = async (
     const result = await api.list()
     if (!shouldHydrate()) return undefined
     const retrySessionId = currentSelection()?.sessionId
+    const previousSelection = reconnecting
+      ? previousSessions.find((session) => session.id === retrySessionId)
+      : undefined
+    const restoreRuntimeState =
+      previousSelection &&
+      (previousSelection.activeRun ||
+        previousSelection.status === 'running' ||
+        previousSelection.status.startsWith('waiting-'))
     const summariesToHydrate = result.sessions.filter(
-      (session) => session.needsStartupRecovery || session.id === retrySessionId
+      (session) =>
+        session.needsStartupRecovery ||
+        (session.id === retrySessionId && (restoreRuntimeState || !api.loadHistoryPage))
     )
     const hydratedSessions = new Map(
       await Promise.all(
-        summariesToHydrate.map(
-          async (summary) =>
-            [
-              summary.id,
-              await loadPersistedSession(
-                { projectId: summary.projectId, sessionId: summary.id },
-                api,
-                // Recovery must not validate cached content against the previous store revision.
-                { bypassCache: true }
+        summariesToHydrate.map(async (summary) => {
+          try {
+            const loaded = await loadPersistedSession(
+              { projectId: summary.projectId, sessionId: summary.id, reportReadFailure: true },
+              api,
+              // Recovery must not validate cached content against the previous store revision.
+              { bypassCache: true }
+            )
+            if (!loaded)
+              throw new Error(
+                'Session JSON requiring startup hydration is missing from the SQLite projection.'
               )
-            ] as const
-        )
+            return [summary.id, loaded] as const
+          } catch (error) {
+            onSessionLoadError?.(summary, error)
+            return [summary.id, undefined] as const
+          }
+        })
       )
     )
     if (!shouldHydrate()) return undefined
-    const missing = summariesToHydrate.find((summary) => !hydratedSessions.get(summary.id))
-    if (missing) {
-      throw new Error(
-        'Session JSON requiring startup hydration is missing from the SQLite projection.'
-      )
-    }
     // The retained workspace remains navigable during a reload. Do not replay the selection from
     // the Retry click over a later user navigation (including an explicitly cleared selection).
     const selection = currentSelection()
     const selected = selection?.sessionId ? hydratedSessions.get(selection.sessionId) : undefined
     useSessionStore
       .getState()
-      .hydrateSessionSummaries(result.sessions, selected, result.manifest, selection)
+      .hydrateSessionSummaries(
+        result.sessions,
+        selected,
+        result.manifest,
+        selection,
+        preserveLocalDrafts
+      )
     for (const hydrated of hydratedSessions.values()) {
       if (hydrated && hydrated.id !== selected?.id) {
         useSessionStore.getState().upsertPersistedSession(hydrated)
@@ -1832,6 +2606,26 @@ const hasStagedUploads = (session: ChatSession): boolean =>
       (upload) => upload.sessionId === PENDING_UPLOAD_SESSION_ID && !upload.versionId
     )
   )
+
+const canUnloadIdleHistory = (session: ChatSession): boolean =>
+  session.status === 'idle' &&
+  !session.activeRun &&
+  !sessionAwaitsHistoryReplay(session) &&
+  !session.unsavedTitle &&
+  !session.needsStartupRecovery &&
+  !session.recordProblems?.length &&
+  !session.firstPromptDraft &&
+  !session.agentPromptInFlight &&
+  !session.compacting &&
+  !session.fixLoopActive &&
+  !session.runtimeContext?.sideChat &&
+  !session.runtimeContext?.sideChats?.length &&
+  !session.runtimeContext?.delegatedWork &&
+  !session.liveInteractionState &&
+  !Object.values(session.interactionState ?? {}).some(Boolean) &&
+  Object.keys(session.elicitationEditDrafts ?? {}).length === 0 &&
+  !hasStagedUploads(session) &&
+  pendingArtifactRequests(session, true).length === 0
 
 // Main-owned metadata and the transient navigation guard must not enqueue a local snapshot.
 // A same-client receipt can update Main-owned fields before the save response arrives.
@@ -1869,6 +2663,15 @@ const createStoreSaver = (
   let previousSessions = initial.sessions
   let previousSelection = initial.selectedSessionId
   let previousStreamingMessages = initial.streamingMessages ?? {}
+  const acknowledgedMetadata = new Map(
+    initial.sessions.map((session) => [
+      session.id,
+      {
+        title: session.title,
+        pinned: session.pinned === true
+      }
+    ])
+  )
   const acknowledgedRevisions = new Map(
     initial.sessions
       .filter((session) => session.contentLoaded !== false)
@@ -1879,6 +2682,9 @@ const createStoreSaver = (
       .filter((session) => session.contentLoaded !== false)
       .map((session) => [session.id, toPersistedSession(session)])
   )
+  // A reconnect can retain local edits. Its synthetic diff baseline does not prove that the
+  // same body can be restored. Only a later full read or save receipt can supply that proof.
+  const initialDiffBaselines = new WeakSet(acknowledgedSessions.values())
   persistence.seedAcknowledgedSessions([...acknowledgedSessions.values()])
   // Keep an explicit local selection until its own receipt; a queued runtime update can coalesce
   // with that save, and an older receipt must not clear a newer navigation intent.
@@ -1940,6 +2746,8 @@ const createStoreSaver = (
       target: string
       run: () => Promise<unknown>
       failureContext: StoreSaverFailureContext
+      intent?: () => SessionWriteIntent
+      manifest?: SaveSessionManifestRequest
     }> = []
 
     // Persist new or mutated sessions; pending sessions never touch disk until they bind a real id. A
@@ -1951,6 +2759,22 @@ const createStoreSaver = (
       const target = `session:${session.id}`
       const isForced = options?.forceTargets?.has(target) === true
       const previousSession = previousById.get(session.id)
+      const metadataProjection = metadataReceiptProjections.get(session)
+      if (previousSession && metadataProjection?.source === previousSession && !isForced) {
+        const baseline = acknowledgedMetadata.get(session.id) ?? {
+          title: previousSession.title,
+          pinned: previousSession.pinned === true
+        }
+        acknowledgedMetadata.set(session.id, {
+          title: metadataProjection.fields.includes('title')
+            ? metadataProjection.receipt.title
+            : baseline.title,
+          pinned: metadataProjection.fields.includes('pinned')
+            ? metadataProjection.receipt.pinned
+            : baseline.pinned
+        })
+        continue
+      }
       if (session.contentLoaded === false) {
         if (previousSession === session && !isForced) continue
         const conflictRebaseFields = [
@@ -1965,6 +2789,70 @@ const createStoreSaver = (
         ].filter((field): field is 'title' | 'pinned' => field === 'title' || field === 'pinned')
         // Catalog hydration changes object identity without introducing a local metadata edit.
         if (!isForced && conflictRebaseFields.length === 0) continue
+        if (
+          conflictRebaseFields.length > 0 &&
+          api.rename &&
+          api.setPinned &&
+          pendingSessionConversationCommands(session.id).length === 0
+        ) {
+          const initialMetadata = (): { title: string; pinned: boolean } =>
+            acknowledgedMetadata.get(session.id) ?? {
+              title: previousSession?.title ?? session.title,
+              pinned: previousSession?.pinned === true
+            }
+          const intent = (): SessionFieldWriteIntent => {
+            const baseline = initialMetadata()
+            return {
+              kind: 'fields',
+              session: { id: session.id, projectId: session.projectId!, title: session.title },
+              baseRevision: sessionRevision(session),
+              changes: Object.fromEntries(
+                conflictRebaseFields.map((field) => [
+                  field,
+                  {
+                    before: baseline[field],
+                    after: session[field]
+                  }
+                ])
+              )
+            }
+          }
+          tasks.push({
+            intent,
+            target,
+            failureContext: { conflictRebaseFields },
+            run: () =>
+              persistence.saveMetadata(target, async () => {
+                let receipt: SessionMetadataReceipt | undefined
+                let baseline = initialMetadata()
+                if (conflictRebaseFields.includes('title')) {
+                  receipt = await api.rename!({
+                    projectId: session.projectId,
+                    sessionId: session.id,
+                    title: session.title,
+                    expectedTitle: baseline.title
+                  })
+                  baseline = { ...baseline, title: receipt.title }
+                  acknowledgedMetadata.set(session.id, baseline)
+                  applySessionMetadataReceipt(session, receipt, ['title'])
+                }
+                if (conflictRebaseFields.includes('pinned')) {
+                  receipt = await api.setPinned!({
+                    projectId: session.projectId,
+                    sessionId: session.id,
+                    pinned: session.pinned === true,
+                    expectedPinned: baseline.pinned
+                  })
+                  baseline = { ...baseline, pinned: receipt.pinned }
+                  acknowledgedMetadata.set(session.id, baseline)
+                  applySessionMetadataReceipt(session, receipt, ['pinned'])
+                }
+                if (!receipt) throw new Error('Session metadata update has no fields.')
+                return receipt
+              })
+          })
+          continue
+        }
         const conversationCommands = pendingSessionConversationCommands(session.id)
         const saveOptions =
           conflictRebaseFields.length > 0 || conversationCommands.length > 0
@@ -1973,9 +2861,29 @@ const createStoreSaver = (
                 ...(conversationCommands.length > 0 ? { conversationCommands } : {})
               }
             : undefined
+        let savedAuthority: PersistedChatSession | undefined
+        let submittedMetadata: PersistedChatSession | undefined
+        const metadata = (source: ChatSession): PersistedChatSession => ({
+          id: source.id,
+          projectId: source.projectId,
+          title: source.title,
+          cwd: source.cwd,
+          status: source.status,
+          createdAt: source.createdAt,
+          updatedAt: source.updatedAt,
+          pinned: source.pinned,
+          messages: []
+        })
+        let recoveryBase = metadata(previousSession ?? session)
+        let recoveryOptions: SaveSessionOptions | undefined = saveOptions
         tasks.push({
           target,
           failureContext: { conflictRebaseFields },
+          intent: () => ({
+            base: savedAuthority ?? recoveryBase,
+            session: submittedMetadata ?? metadata(session),
+            options: recoveryOptions
+          }),
           run: () =>
             persistence.saveLatestSession(
               target,
@@ -1989,6 +2897,7 @@ const createStoreSaver = (
                   { bypassCache: true }
                 )
                 if (!authority) throw new Error('Session JSON is missing for metadata persistence.')
+                savedAuthority = authority
                 const fields = new Set(coalescedOptions?.conflictRebaseFields ?? [])
                 const candidate: PersistedChatSession = {
                   ...authority,
@@ -1998,6 +2907,7 @@ const createStoreSaver = (
                     ? { updatedAt: Math.max(authority.updatedAt, session.updatedAt) }
                     : {})
                 }
+                submittedMetadata = candidate
                 const durable = coalescedOptions
                   ? await api.saveSession(candidate, coalescedOptions)
                   : await api.saveSession(candidate)
@@ -2006,7 +2916,15 @@ const createStoreSaver = (
                 useSessionStore.getState().upsertPersistedSession(durable)
                 return durable
               },
-              saveOptions
+              saveOptions,
+              undefined,
+              {
+                base: recoveryBase,
+                capture: (options, base) => {
+                  recoveryOptions = options
+                  if (base) recoveryBase = base
+                }
+              }
             )
         })
         continue
@@ -2115,6 +3033,23 @@ const createStoreSaver = (
         ]
 
         const conversationCommands = pendingSessionConversationCommands(session.id)
+        const sourceAuthority = acknowledgedSessions.get(session.id)
+        // Main persists its runtime events at the streaming cadence. Observing those events or
+        // their receipts needs no renderer snapshot; leave any queued user edit untouched.
+        if (
+          !isForced &&
+          session.runtimeTranscriptOwner === 'main' &&
+          sourceAuthority?.runtimeTranscriptOwner === 'main' &&
+          conflictRebaseFields.length === 0 &&
+          conversationCommands.length === 0 &&
+          !selectionIntent &&
+          !session.unsavedTitle &&
+          !hasUnsavedContextReset &&
+          Boolean(session.branchContextResetRequired) ===
+            Boolean(sourceAuthority.branchContextResetRequired)
+        ) {
+          continue
+        }
         const writerOptions =
           conflictRebaseFields.length > 0 ||
           hasUnsavedContextReset ||
@@ -2128,11 +3063,48 @@ const createStoreSaver = (
             ? {
                 ...(conflictRebaseFields.length > 0 ? { conflictRebaseFields } : {}),
                 ...(writerOptions ?? {}),
-                ...(conversationCommands.length > 0 ? { conversationCommands } : {})
+                ...(conversationCommands.length > 0 ? { conversationCommands } : {}),
+                ...sendAttemptSaveOption(session.id, conversationCommands)
               }
             : undefined
-        const sourceAuthority = acknowledgedSessions.get(session.id)
+        let recoveryOptions = saveOptions
         let submittedAuthority = sourceAuthority
+        let submittedSnapshot: PersistedChatSession | undefined
+        const captureFields = (
+          options: SaveSessionOptions | undefined
+        ): SessionFieldWriteIntent | undefined => {
+          if (
+            !sourceAuthority ||
+            !previousSession ||
+            selectionIntent ||
+            hasUnsavedContextReset ||
+            streamingDirtySessionIds.has(session.id) ||
+            (['messages', 'activities', 'activityGroups', 'conversationGraph'] as const).some(
+              (key) => previousSession[key] !== session[key]
+            )
+          )
+            return undefined
+          const allowed = new Set<string>([
+            ...(options?.conflictRebaseFields ?? []),
+            'updatedAt',
+            'unsavedTitle'
+          ])
+          const previous = withoutMainOwnedOrTransientSessionMetadata(previousSession)
+          const current = withoutMainOwnedOrTransientSessionMetadata(session)
+          if (
+            [...new Set([...Object.keys(previous), ...Object.keys(current)])].some(
+              (key) =>
+                !allowed.has(key) &&
+                previous[key as keyof ChatSession] !== current[key as keyof ChatSession]
+            )
+          )
+            return undefined
+          const candidate = { ...sourceAuthority }
+          for (const field of options?.conflictRebaseFields ?? [])
+            Object.assign(candidate, { [field]: session[field] })
+          return captureSessionFieldWrite(sourceAuthority, candidate, options)
+        }
+        let capturedFields = captureFields(recoveryOptions)
         let rebasedBeforeSave = false
         const serializeSession = (): PersistedChatSession => {
           let persisted = toPersistedSession(session, nextStreamingMessages)
@@ -2211,6 +3183,7 @@ const createStoreSaver = (
               activeRun: submittedAuthority.activeRun
             }
           }
+          submittedSnapshot = persisted
           return persisted
         }
 
@@ -2239,39 +3212,40 @@ const createStoreSaver = (
         tasks.push({
           target,
           failureContext: { conflictRebaseFields },
+          intent: () =>
+            capturedFields ?? {
+              base: submittedAuthority,
+              session: submittedSnapshot ?? toPersistedSession(session, nextStreamingMessages),
+              options: recoveryOptions
+            },
           run: isForced
             ? async () => {
                 const persisted = observePersistencePhase('session-serialize', serializeSession)
                 persisted.revision =
                   acknowledgedRevisions.get(session.id) ?? sessionRevision(persisted)
-                let durableSession: PersistedChatSession
                 let recoveredRevisionConflict = false
-                try {
-                  durableSession = await persistence.saveSessionWithRecovery(
-                    persisted,
-                    saveOptions,
-                    async (error, submitted, retry) => {
-                      const recovered = await recoverRevisionConflict(
-                        error,
-                        submitted,
-                        submittedAuthority,
-                        saveOptions,
-                        retry
-                      )
-                      recoveredRevisionConflict = true
-                      return recovered
-                    }
-                  )
-                } catch (finalError) {
-                  reportPersistenceError(finalError, 'session-save')
-                  throw finalError
-                }
+                const durableSession = await persistence.saveSessionWithRecovery(
+                  persisted,
+                  saveOptions,
+                  async (error, submitted, retry) => {
+                    const recovered = await recoverRevisionConflict(
+                      error,
+                      submitted,
+                      submittedAuthority,
+                      saveOptions,
+                      retry
+                    )
+                    recoveredRevisionConflict = true
+                    return recovered
+                  }
+                )
                 acknowledgedRevisions.set(session.id, sessionRevision(durableSession))
                 acknowledgedSessions.set(session.id, durableSession)
                 acknowledgeSessionConversationCommands(durableSession)
                 observePersistencePhase('session-apply-durable', () =>
                   applyDurableSession(durableSession, saveOptions, recoveredRevisionConflict)
                 )
+                return durableSession
               }
             : () =>
                 persistence.saveLatestSession(
@@ -2283,26 +3257,20 @@ const createStoreSaver = (
                     let durableSession: PersistedChatSession
                     let recoveredRevisionConflict = false
                     try {
-                      durableSession = coalescedOptions
-                        ? await api.saveSession(
-                            persisted,
-                            activePreparationSaveOptions(coalescedOptions)
-                          )
-                        : await api.saveSession(persisted)
+                      durableSession = await saveSessionWithTrace(
+                        api,
+                        persisted,
+                        activePreparationSaveOptions(coalescedOptions)
+                      )
                     } catch (error) {
-                      try {
-                        durableSession = await recoverRevisionConflict(
-                          error,
-                          persisted,
-                          submittedAuthority,
-                          coalescedOptions,
-                          api.saveSession
-                        )
-                        recoveredRevisionConflict = true
-                      } catch (finalError) {
-                        reportPersistenceError(finalError, 'session-save')
-                        throw finalError
-                      }
+                      durableSession = await recoverRevisionConflict(
+                        error,
+                        persisted,
+                        submittedAuthority,
+                        coalescedOptions,
+                        api.saveSession
+                      )
+                      recoveredRevisionConflict = true
                     }
                     acknowledgedRevisions.set(session.id, sessionRevision(durableSession))
                     acknowledgedSessions.set(session.id, durableSession)
@@ -2319,7 +3287,13 @@ const createStoreSaver = (
                   saveOptions,
                   // In-flight turns flush intermediate snapshots at the relaxed streaming cadence;
                   // the terminal commit (streaming slice empty again) reverts to the normal one.
-                  streamingSessionIds.has(session.id)
+                  streamingSessionIds.has(session.id),
+                  {
+                    capture: (options) => {
+                      recoveryOptions = options
+                      capturedFields = captureFields(options)
+                    }
+                  }
                 )
         })
       }
@@ -2338,16 +3312,11 @@ const createStoreSaver = (
         tasks.push({
           target: 'manifest',
           failureContext: {},
-          run: async () => {
-            try {
-              await persistence.saveManifest({
-                lastSessionId: state.selectedSessionId
-              })
-            } catch (error) {
-              reportPersistenceError(error, 'session-manifest-save')
-              throw error
-            }
-          }
+          manifest: { lastSessionId: state.selectedSessionId },
+          run: () =>
+            persistence.saveManifest({
+              lastSessionId: state.selectedSessionId
+            })
         })
       }
     }
@@ -2359,15 +3328,33 @@ const createStoreSaver = (
     previousSelection = state.selectedSessionId
     previousStreamingMessages = nextStreamingMessages
 
-    const scheduledTasks = tasks.map(({ target, run, failureContext }) => {
-      // Invoke every task now so it takes its place in the shared persistence queue at snapshot time.
-      return run().then(
+    const scheduledTasks = tasks.map(({ target, run, failureContext, intent, manifest }) => {
+      if (!options?.forceTargets?.has(target) && persistence.recovery.get(target)?.reviewRequired) {
+        if (intent) persistence.recovery.retainChanges(target, intent)
+        if (manifest) persistence.recovery.retainManifest(manifest)
+        return Promise.resolve()
+      }
+      // Queue the write as soon as the snapshot is captured.
+      const scheduled = intent
+        ? persistence.recovery.trackSession(
+            target,
+            intent,
+            run as () => Promise<PersistedChatSession | SessionMetadataReceipt>
+          )
+        : run()
+      return scheduled.then(
         (result) => {
           observer.onSuccess?.(target)
           return result
         },
         (error: unknown) => {
           if (error instanceof SessionPersistenceGenerationChangedError) return undefined
+          const session = nextById.get(target.slice('session:'.length))
+          reportPersistenceError(
+            error,
+            target === 'manifest' ? 'session-manifest-save' : 'session-save',
+            session ? { sessionId: session.id, projectId: session.projectId } : {}
+          )
           observer.onFailure?.(target, error, failureContext)
           throw error
         }
@@ -2376,15 +3363,75 @@ const createStoreSaver = (
 
     return Promise.all(scheduledTasks).then(() => undefined)
   }
-  save.releaseReadOnlySession = (source, summary) => {
+  const checkedHistory = new WeakMap<
+    ChatSession,
+    { durable: PersistedChatSession; matches: boolean }
+  >()
+  save.releaseReadOnlySession = (source, summary, verifyBody) => {
     const current = useSessionStore.getState()
     if (
       current.selectedSessionId === source.id ||
       current.sessions.find((session) => session.id === source.id) !== source ||
       previousSessions.find((session) => session.id === source.id) !== source ||
-      !persistence.releaseAcknowledgedSessionBody(source.id)
+      persistence.recovery.get(`session:${source.id}`) ||
+      pendingSessionConversationCommands(source.id).length > 0 ||
+      Object.values(current.streamingMessages).some((entry) => entry.sessionId === source.id)
     )
       return false
+    if (verifyBody) {
+      const durable = acknowledgedSessions.get(source.id)
+      if (!durable || initialDiffBaselines.has(durable)) return false
+      const checked = checkedHistory.get(source)
+      if (checked?.durable === durable) {
+        if (!checked.matches) return false
+      } else {
+        const restored = hydrateSession(durable)
+        // Compare the entire projection, including transient work. Normalize only presentation
+        // defaults produced by hydration and the message ordering field omitted by persistence.
+        const currentProjection = {
+          ...source,
+          conversationGraph: undefined,
+          isPending: source.isPending === true,
+          artifacts: source.artifacts ?? [],
+          activities: source.activities ?? [],
+          activityGroups: source.activityGroups ?? [],
+          elicitationEditDrafts: source.elicitationEditDrafts ?? {},
+          interactionState: source.interactionState ?? {
+            permission: false,
+            elicitation: false,
+            plan: false
+          },
+          messages: source.messages.map(stripTransientMessageState)
+        }
+        const durableProjection = {
+          ...restored,
+          conversationGraph: undefined,
+          isPending: false,
+          artifacts: restored.artifacts ?? [],
+          filesRevision: source.filesRevision,
+          recordProblems: summary.recordProblems,
+          needsStartupRecovery: source.needsStartupRecovery,
+          activities: restored.activities ?? [],
+          activityGroups: restored.activityGroups ?? [],
+          elicitationEditDrafts: {},
+          interactionState: restored.interactionState ?? {
+            permission: false,
+            elicitation: false,
+            plan: false
+          }
+        }
+        const graph =
+          source.conversationGraph ??
+          (restored.conversationGraph ? toPersistedSession(source).conversationGraph : undefined)
+        const matches =
+          jsonValuesEqual(currentProjection, durableProjection) &&
+          conversationGraphsEqualIgnoringBranchTimestamps(graph, restored.conversationGraph)
+        checkedHistory.set(source, { durable, matches })
+        if (!matches) return false
+      }
+    }
+    if (!persistence.releaseAcknowledgedSessionBody(source.id)) return false
+    checkedHistory.delete(source)
     acknowledgedSessions.delete(source.id)
     // Change the diff baseline before publishing the summary. Unloading is not a metadata edit
     // and must not enqueue a save which loads the same body straight back into the store.
@@ -2396,8 +3443,14 @@ const createStoreSaver = (
 }
 
 // Starts session persistence and returns health/recovery state so App can gate input and surface failures.
-const useSessionPersistence = (): SessionPersistenceState => {
+const useSessionPersistence = (
+  rollbackRecoveredPrompt: (preparation: SessionPromptPreparation) => Promise<void>
+): SessionPersistenceState => {
   const recovery = useDesktopRuntimeRecoveryStore()
+  const retainedWriteIssues = useSyncExternalStore(
+    liveSessionPersistence.recovery.subscribe,
+    liveSessionPersistence.recovery.getSnapshot
+  )
   const recoveryLoadEpoch =
     recovery.phase === 'connected' || recovery.phase === 'reconciling'
       ? recovery.epoch
@@ -2416,25 +3469,90 @@ const useSessionPersistence = (): SessionPersistenceState => {
   )
   const [canDeleteSessionsAndProjects, setCanDeleteSessionsAndProjects] = useState(false)
   const [loadError, setLoadError] = useState<string | undefined>(undefined)
+  const [sessionLoadErrorsBySession, setSessionLoadErrorsBySession] = useState<
+    Readonly<Record<string, string>>
+  >({})
+  // Store subscriptions can run before React effects flush, so keep the retry guard synchronous.
+  const sessionLoadErrorsBySessionRef = useRef(sessionLoadErrorsBySession)
   const [loadWarning, setLoadWarning] = useState<string | undefined>(undefined)
   const [writeError, setWriteError] = useState<string | undefined>(undefined)
   const [writeErrorRetryable, setWriteErrorRetryable] = useState(true)
+  const [isRetryingWrites, setIsRetryingWrites] = useState(false)
+  const retryingTargets = useRef(new Set<string>())
+  const sessionLoadGenerations = useRef(new Map<string, number>())
   const [persistenceBlockedSessionIds, setPersistenceBlockedSessionIds] = useState<
     readonly string[]
   >([])
   const [loadAttempt, setLoadAttempt] = useState(0)
   const retrySelection = useRef<SessionHydrationSelection | undefined>(undefined)
   const terminalWriteFailures = useRef(new Map<string, AcpRuntimeEvent>())
+  const [terminalWriteIssues, setTerminalWriteIssues] = useState<readonly SessionWriteIssue[]>([])
   const terminalFailureQuery = useRef(0)
   const terminalObserverMounted = useRef(false)
   const failedWriteTargets = useRef(new Set<string>())
   const failedConflictRebaseFields = useRef(new Map<string, SessionConflictRebaseField[]>())
   const revisionConflictTargets = useRef(new Set<string>())
   const sizeLimitTargets = useRef(new Set<string>())
+  const abandonedSizeLimitTargets = useRef(new Set<string>())
   const retryManifestWritePending = useRef(false)
+  const catalogRefreshPending = useRef(false)
   const saverRef = useRef<StoreSaver | undefined>(undefined)
+  const trackedRecoveryTargets = useRef(new Set<string>())
+  const previousWriteNotice = useRef<{
+    signature: string
+    notice: RendererSessionWriteRecoveryDiagnostics['notice']
+    issues: readonly SessionWriteIssue[]
+  }>({ signature: 'hidden:', notice: 'hidden', issues: [] })
+  useEffect(() => {
+    const notice = writeError
+      ? writeErrorRetryable
+        ? 'attention'
+        : 'size-limit'
+      : retainedWriteIssues.some(({ state }) => state === 'checking')
+        ? 'checking'
+        : 'hidden'
+    const issues = new Map(
+      [...retainedWriteIssues, ...terminalWriteIssues].map((issue) => [issue.target, issue])
+    )
+    const signature = `${notice}:${[...issues.values()]
+      .map(({ target, state, kind }) => `${target}:${state}:${kind}`)
+      .sort()
+      .join(',')}`
+    const previous = previousWriteNotice.current
+    if (previous.signature === signature) return
+    previousWriteNotice.current = {
+      signature,
+      notice,
+      issues: notice === 'hidden' ? [] : [...issues.values()]
+    }
+    if (notice === 'hidden' && previous.notice === 'hidden') return
+    // Record presentation state changes once, including Main-owned terminal failures. A warning's
+    // disappearance is useful evidence even when its retained write has already been cleared.
+    const affected = new Map(previous.issues.map((issue) => [issue.target, issue]))
+    for (const [target, issue] of issues) affected.set(target, issue)
+    for (const issue of affected.values()) {
+      reportSessionWriteIssue(issue, {
+        event: 'notice-changed',
+        notice: issues.has(issue.target) ? notice : 'hidden'
+      })
+    }
+    if (affected.size === 0)
+      reportSessionWriteDiagnostic(
+        undefined,
+        { target: 'session' },
+        { event: 'notice-changed', notice }
+      )
+  }, [retainedWriteIssues, terminalWriteIssues, writeError, writeErrorRetryable])
+
   const presentOutstandingWriteFailures = useCallback((): void => {
-    if (revisionConflictTargets.current.size > 0) {
+    const retained = liveSessionPersistence.recovery.getSnapshot()
+    const checking = new Set(
+      retained.filter(({ state }) => state === 'checking').map(({ target }) => target)
+    )
+    if (
+      revisionConflictTargets.current.size > 0 ||
+      retained.some(({ state, kind }) => state === 'failed' && kind === 'conflict')
+    ) {
       setWriteError(translateRef.current(SESSION_REVISION_CONFLICT_WRITE_ERROR))
       setWriteErrorRetryable(true)
       return
@@ -2443,13 +3561,33 @@ const useSessionPersistence = (): SessionPersistenceState => {
       [...terminalWriteFailures.current.values()].some(
         (event) => event.terminalCommitFailure === 'storage'
       ) ||
-      [...failedWriteTargets.current].some((target) => !sizeLimitTargets.current.has(target))
+      [...failedWriteTargets.current].some(
+        (target) =>
+          !checking.has(target) &&
+          !sizeLimitTargets.current.has(target) &&
+          !liveSessionPersistence.recovery.has(target)
+      ) ||
+      retained.some(({ state, kind }) => state === 'failed' && kind === 'storage')
     ) {
-      setWriteError(SAFE_SESSION_WRITE_ERROR)
+      setWriteError(translateRef.current(SAFE_SESSION_WRITE_ERROR))
       setWriteErrorRetryable(true)
       return
     }
-    if (sizeLimitTargets.current.size > 0) {
+    if (retained.some(({ state, kind }) => state === 'failed' && kind === 'connection')) {
+      setWriteError(
+        translateRef.current(
+          'Some conversation changes could not be confirmed as saved. Review the affected conversations and retry before closing the app.'
+        )
+      )
+      setWriteErrorRetryable(true)
+      return
+    }
+    if (
+      [...sizeLimitTargets.current].some(
+        (target) => !abandonedSizeLimitTargets.current.has(target)
+      ) ||
+      retained.some(({ state, kind }) => state === 'failed' && kind === 'size-limit')
+    ) {
       setWriteError(translateRef.current(SESSION_SIZE_LIMIT_WRITE_ERROR))
       setWriteErrorRetryable(false)
       return
@@ -2457,6 +3595,59 @@ const useSessionPersistence = (): SessionPersistenceState => {
     setWriteError(undefined)
     setWriteErrorRetryable(true)
   }, [])
+  useEffect(() => {
+    const next = new Set(retainedWriteIssues.map(({ target }) => target))
+    for (const target of trackedRecoveryTargets.current) {
+      if (next.has(target)) continue
+      failedWriteTargets.current.delete(target)
+      failedConflictRebaseFields.current.delete(target)
+      revisionConflictTargets.current.delete(target)
+      unresolvedSessionRevisionConflictTargets.delete(target)
+      if (!abandonedSizeLimitTargets.current.has(target)) sizeLimitTargets.current.delete(target)
+      liveSessionPersistence.clearWriteFailure(target)
+    }
+    trackedRecoveryTargets.current = next
+    setPersistenceBlockedSessionIds(
+      [...sizeLimitTargets.current].map((target) => target.slice('session:'.length))
+    )
+    presentOutstandingWriteFailures()
+  }, [retainedWriteIssues, presentOutstandingWriteFailures])
+  useEffect(() => {
+    if (
+      !isReady ||
+      recovery.phase !== 'connected' ||
+      !retainedWriteIssues.some(({ state }) => state === 'checking')
+    )
+      return
+    let current = true
+    const epoch = recovery.epoch
+    void (async () => {
+      // A rejection may cross IPC after reconnection has already finished. It still needs a fresh
+      // authoritative read, even though there will be no further runtime-state notification.
+      await liveSessionPersistence.flush().catch(() => undefined)
+      const transport = await window.api.desktopRuntime?.getState()
+      if (transport && (transport.phase !== 'connected' || transport.epoch !== epoch)) return
+      const result = await (window.api.sessions.list?.() ?? window.api.sessions.loadAll())
+      await liveSessionPersistence.recovery.reconcile(
+        ({ session }) =>
+          loadPersistedSession({ projectId: session.projectId, sessionId: session.id }, undefined, {
+            bypassCache: true
+          }),
+        { lastSessionId: result.manifest.lastSessionId },
+        () => current && desktopRuntimeWritable() && getDesktopRuntimeEpoch() === epoch
+      )
+    })().catch((error) => {
+      if (!current) return
+      for (const { target, state } of retainedWriteIssues) {
+        const write = liveSessionPersistence.recovery.get(target)
+        if (state === 'checking' && write)
+          liveSessionPersistence.recovery.fail(target, error, write, 'failed')
+      }
+    })
+    return () => {
+      current = false
+    }
+  }, [isReady, recovery.epoch, recovery.phase, retainedWriteIssues])
   // Main retains the exact failed execution. The global storage alert owns its Retry, while
   // missing records use the existing Session-local unavailable notice.
   const refreshTerminalWriteFailures = useCallback(async (): Promise<void> => {
@@ -2487,6 +3678,24 @@ const useSessionPersistence = (): SessionPersistenceState => {
       }
     }
     terminalWriteFailures.current = next
+    setTerminalWriteIssues(
+      [...next.values()].flatMap((event): SessionWriteIssue[] => {
+        if (event.terminalCommitFailure !== 'storage' || !event.sessionId || !event.terminalScope)
+          return []
+        return [
+          {
+            target: `session:${event.sessionId}`,
+            sessionId: event.sessionId,
+            projectId: event.terminalScope.projectId,
+            title: useSessionStore.getState().sessions.find(({ id }) => id === event.sessionId)
+              ?.title,
+            state: 'failed',
+            kind: 'storage',
+            terminalScopes: [event.terminalScope]
+          }
+        ]
+      })
+    )
     presentOutstandingWriteFailures()
     // Exhaustion deliberately has no durable Session write notification. Fetch Main's live
     // interrupted overlay so the renderer releases the run while raw disk still says running.
@@ -2622,19 +3831,45 @@ const useSessionPersistence = (): SessionPersistenceState => {
     [presentOutstandingWriteFailures]
   )
   // Dismiss only the presentation; failed targets still block flush and remain retryable.
-  const dismissWriteWarning = useCallback(() => setWriteError(undefined), [])
+  const dismissWriteWarning = useCallback(() => {
+    const issues = new Map(
+      [...liveSessionPersistence.recovery.getSnapshot(), ...terminalWriteIssues].map((issue) => [
+        issue.target,
+        issue
+      ])
+    )
+    for (const issue of issues.values())
+      reportSessionWriteIssue(issue, { event: 'warning-dismissed' })
+    setWriteError(undefined)
+  }, [terminalWriteIssues])
   const dismissLoadWarning = useCallback(() => setLoadWarning(undefined), [])
   const startNewConversationAfterSizeLimit = useCallback(() => {
     for (const target of sizeLimitTargets.current) {
+      abandonedSizeLimitTargets.current.add(target)
       failedWriteTargets.current.delete(target)
       failedConflictRebaseFields.current.delete(target)
       revisionConflictTargets.current.delete(target)
       unresolvedSessionRevisionConflictTargets.delete(target)
       liveSessionPersistence.clearWriteFailure(target)
+      liveSessionPersistence.recovery.forget(target)
     }
     useSessionStore.getState().clearSelection()
     setWriteError(undefined)
     setWriteErrorRetryable(true)
+  }, [])
+  const retrySessionLoad = useCallback((projectId: string, sessionId: string): void => {
+    const sessionLoadKey = `${projectId}\0${sessionId}`
+    const next = { ...sessionLoadErrorsBySessionRef.current }
+    delete next[sessionLoadKey]
+    sessionLoadErrorsBySessionRef.current = next
+    setSessionLoadErrorsBySession(next)
+    useSessionStore.setState((state) => ({
+      sessions: state.sessions.map((session) =>
+        session.projectId === projectId && session.id === sessionId
+          ? { ...session, contentLoaded: false }
+          : session
+      )
+    }))
   }, [])
   const retryLoad = useCallback(() => {
     // A partial snapshot remains interactive. Keep the session the user chose from that snapshot so
@@ -2650,14 +3885,224 @@ const useSessionPersistence = (): SessionPersistenceState => {
     setCanDeleteSessionsAndProjects(false)
     setLoadError(undefined)
     setLoadWarning(undefined)
-    setWriteError(undefined)
-    setWriteErrorRetryable(true)
-    sizeLimitTargets.current.clear()
-    setPersistenceBlockedSessionIds([])
-    retryManifestWritePending.current = false
+    const nextSessionLoadErrors = {}
+    sessionLoadErrorsBySessionRef.current = nextSessionLoadErrors
+    setSessionLoadErrorsBySession(nextSessionLoadErrors)
+    // Rechecking the catalog is not evidence that an outstanding write succeeded. Keep its
+    // notice and Session write gates until a matching acknowledgement or authoritative
+    // reconciliation resolves them.
     setLoadAttempt((attempt) => attempt + 1)
   }, [isHydrated])
+  const refreshCatalogAfterHydration = useCallback(async (): Promise<void> => {
+    if (!isHydrated || isLoading) {
+      catalogRefreshPending.current = true
+      return
+    }
+    const result = await loadPersistedSessions(
+      window.api.sessions,
+      () => true,
+      () => ({ sessionId: useSessionStore.getState().selectedSessionId }),
+      true
+    )
+    if (!result) return
+    const pending = result.diagnostics?.catalogHydrationPending === true
+    const loadWarnings = result.diagnostics?.warnings ?? []
+    const sessionWarningCount = loadWarnings.filter(
+      (warning) => warning.kind !== 'manifest-corrupt' && warning.kind !== 'manifest-unreadable'
+    ).length
+    setCatalogRecovery(deriveSessionCatalogRecovery(result.diagnostics))
+    setHasCompleteSessionCatalog(
+      !pending && result.diagnostics?.isComplete !== false && sessionWarningCount === 0
+    )
+    setCanDeleteSessionsAndProjects(
+      !pending && result.diagnostics?.isProjectDeletionRecoveryComplete === true
+    )
+    if (!pending && result.diagnostics?.isComplete === false) {
+      setIsReady(false)
+      setLoadError(
+        result.diagnostics.failure === 'startup-reconciliation-failed'
+          ? 'Saved conversations loaded, but storage recovery could not finish. Retry before creating or saving conversations.'
+          : 'Some saved conversations could not be read. Retry before creating or saving conversations.'
+      )
+    } else {
+      setLoadError(undefined)
+    }
+  }, [isHydrated, isLoading])
+  const reportCatalogRefreshFailure = useCallback((error: unknown): void => {
+    reportPersistenceError(error, 'session-load')
+    setHasCompleteSessionCatalog(false)
+    setCanDeleteSessionsAndProjects(false)
+    setIsReady(false)
+    setLoadError(SAFE_SESSION_LOAD_ERROR)
+  }, [])
+  useEffect(() => {
+    const removeCatalogChanged = window.api.sessions.onCatalogChanged?.(() => {
+      void refreshCatalogAfterHydration().catch(reportCatalogRefreshFailure)
+    })
+    return removeCatalogChanged
+  }, [refreshCatalogAfterHydration, reportCatalogRefreshFailure])
+  useEffect(() => {
+    if (!isHydrated || isLoading || !catalogRefreshPending.current) return
+    catalogRefreshPending.current = false
+    void refreshCatalogAfterHydration().catch(reportCatalogRefreshFailure)
+  }, [isHydrated, isLoading, refreshCatalogAfterHydration, reportCatalogRefreshFailure])
   const retryWrites = useCallback(() => {
+    const retained = liveSessionPersistence.recovery
+      .getSnapshot()
+      .filter(
+        ({ target, state, kind }) =>
+          state === 'failed' &&
+          kind !== 'size-limit' &&
+          liveSessionPersistence.recovery.get(target)?.reviewRequired
+      )
+    if (retained.length > 0) {
+      if (retryingTargets.current.size > 0) return
+      for (const { target } of retained) retryingTargets.current.add(target)
+      setIsRetryingWrites(true)
+      void (async () => {
+        for (const { target } of retained) {
+          const write = liveSessionPersistence.recovery.get(target)
+          if (!write) continue
+          reportSessionWriteRecovery(write, { event: 'retry-started' })
+          if (!desktopRuntimeWritable()) {
+            reportSessionWriteRecovery(write, { event: 'retry-skipped', reason: 'runtime-changed' })
+            continue
+          }
+          let reason: RendererSessionWriteRecoveryDiagnostics['reason']
+          let actualRevision: number | undefined
+          try {
+            if (write.manifest) {
+              await liveSessionPersistence.saveManifest(write.manifest)
+              continue
+            }
+            const intent = write.intent
+            if (!intent) throw new SessionWriteUnconfirmedError()
+            const authority = await loadPersistedSession(
+              {
+                projectId: intent.session.projectId,
+                sessionId: intent.session.id
+              },
+              undefined,
+              { bypassCache: true }
+            )
+            actualRevision = authority?.revision
+            if (
+              liveSessionPersistence.recovery.get(target) !== write ||
+              !desktopRuntimeWritable()
+            ) {
+              reportSessionWriteRecovery(write, {
+                event: 'retry-skipped',
+                reason: !desktopRuntimeWritable() ? 'runtime-changed' : 'write-replaced'
+              })
+              continue
+            }
+            if (authority && isSessionWriteSatisfied(intent, authority)) {
+              liveSessionPersistence.acknowledgeSession(authority)
+              acknowledgeSessionConversationCommands(authority)
+              liveSessionPersistence.recovery.clear(target, write, {
+                reason: 'authority-confirmed',
+                ...(actualRevision !== undefined ? { actualRevision } : {})
+              })
+              liveSessionPersistence.clearWriteFailure(target)
+              const preparation = confirmedPromptPreparationForRollback(intent, authority)
+              if (preparation) await rollbackRecoveredPrompt(preparation)
+              continue
+            }
+            // Missing bounded command receipts are not evidence that a command did not run.
+            if (intent.options?.conversationCommands?.length) {
+              reason = 'missing-command-receipts'
+              throw new SessionWriteUnconfirmedError()
+            }
+            if (!authority && sessionWriteHasBase(intent)) {
+              reason = 'session-missing'
+              throw new SessionWriteUnconfirmedError()
+            }
+            let candidate: PersistedChatSession | undefined
+            if (intent.kind === 'fields') {
+              if (
+                authority &&
+                (authority.runtimeTranscriptOwner === 'main' ||
+                  Object.keys(intent.changes).every(
+                    (field) => field === 'title' || field === 'pinned'
+                  ))
+              ) {
+                candidate = structuredClone(authority)
+                for (const [field, change] of Object.entries(intent.changes)) {
+                  const key = field as SessionConflictRebaseField
+                  if (
+                    !sessionPreferenceValuesEqual(key, authority[key], change.after) &&
+                    !sessionPreferenceValuesEqual(key, authority[key], change.before)
+                  ) {
+                    candidate = undefined
+                    break
+                  }
+                  Object.assign(candidate, { [key]: structuredClone(change.after) })
+                }
+              }
+            } else {
+              candidate =
+                authority && intent.base
+                  ? rebaseSessionAfterRevisionConflict(intent.base, intent.session, authority)
+                  : authority
+                    ? undefined
+                    : intent.session
+              if (authority?.runtimeTranscriptOwner === 'main' && intent.base) {
+                candidate = structuredClone(authority)
+                for (const key of sessionIntentFields(intent)) {
+                  if (
+                    !sessionFieldValuesEqual(key, authority[key], intent.session[key]) &&
+                    !sessionFieldValuesEqual(key, authority[key], intent.base[key])
+                  ) {
+                    candidate = undefined
+                    break
+                  }
+                  Object.assign(candidate, { [key]: structuredClone(intent.session[key]) })
+                }
+              }
+            }
+            if (!candidate)
+              throw new SessionRevisionConflictError(
+                sessionWriteBaseRevision(intent),
+                authority ? sessionRevision(authority) : 0
+              )
+            const durable = await liveSessionPersistence.saveSession(candidate, {
+              ...intent.options,
+              expectedRevision: authority ? sessionRevision(authority) : 0
+            })
+            const current = useSessionStore.getState().sessions.find(({ id }) => id === durable.id)
+            if (current)
+              useSessionStore.getState().applyDurableSessionProjection({
+                source: current,
+                session: durable,
+                mode: 'replace-persisted-if-current'
+              })
+          } catch (error) {
+            reportSessionWriteRecovery(
+              { ...write, error },
+              {
+                event: 'retry-failed',
+                ...(reason ? { reason } : {}),
+                ...(actualRevision !== undefined ? { actualRevision } : {})
+              }
+            )
+            liveSessionPersistence.recovery.fail(target, error, write)
+            reportPersistenceError(
+              error,
+              'session-save',
+              write.intent
+                ? { sessionId: write.intent.session.id, projectId: write.intent.session.projectId }
+                : {}
+            )
+          }
+        }
+        presentOutstandingWriteFailures()
+      })()
+        .catch(reportPersistenceError)
+        .finally(() => {
+          for (const { target } of retained) retryingTargets.current.delete(target)
+          setIsRetryingWrites(false)
+        })
+    }
     const terminalFailures = [...terminalWriteFailures.current.values()]
     if (terminalFailures.some((event) => event.terminalCommitFailure === 'storage')) {
       void (async () => {
@@ -2683,7 +4128,11 @@ const useSessionPersistence = (): SessionPersistenceState => {
         await refreshTerminalWriteFailures()
       })().catch(reportPersistenceError)
     }
-    if (revisionConflictTargets.current.size > 0) {
+    if (
+      [...revisionConflictTargets.current].some(
+        (target) => !liveSessionPersistence.recovery.has(target)
+      )
+    ) {
       retryLoad()
       return
     }
@@ -2709,13 +4158,67 @@ const useSessionPersistence = (): SessionPersistenceState => {
       return
     }
 
+    const forceTargets = new Set(
+      [...failedWriteTargets.current].filter(
+        (target) =>
+          !sizeLimitTargets.current.has(target) &&
+          !liveSessionPersistence.recovery.get(target)?.reviewRequired
+      )
+    )
+    if (forceTargets.size === 0) return
     void saver(state, {
-      forceTargets: new Set(
-        [...failedWriteTargets.current].filter((target) => !sizeLimitTargets.current.has(target))
-      ),
+      forceTargets,
       conflictRebaseFieldsByTarget: new Map(failedConflictRebaseFields.current)
     }).catch(reportPersistenceError)
-  }, [presentOutstandingWriteFailures, refreshTerminalWriteFailures, retryLoad])
+  }, [
+    presentOutstandingWriteFailures,
+    refreshTerminalWriteFailures,
+    retryLoad,
+    rollbackRecoveredPrompt
+  ])
+
+  const discardWrite = useCallback(
+    async (target: string): Promise<void> => {
+      const write = liveSessionPersistence.recovery.get(target)
+      if (!write?.intent || write.state === 'checking' || retryingTargets.current.has(target))
+        throw new SessionWriteUnconfirmedError()
+      reportSessionWriteRecovery(write, { event: 'discard-started' })
+      try {
+        const { session } = write.intent
+        const authority = await loadPersistedSession(
+          { projectId: session.projectId, sessionId: session.id },
+          undefined,
+          { bypassCache: true }
+        )
+        if (liveSessionPersistence.recovery.get(target) !== write || !desktopRuntimeWritable())
+          throw new SessionWriteUnconfirmedError()
+        discardSessionConversationIntents(session.id)
+        const source = useSessionStore.getState().sessions.find(({ id }) => id === session.id)
+        if (source && authority) {
+          useSessionStore.getState().applyDurableSessionProjection({
+            source,
+            session: authority,
+            mode: 'replace-persisted-if-current'
+          })
+        } else if (source) {
+          useSessionStore.getState().deleteSession(session.id)
+        }
+        liveSessionPersistence.recovery.forget(target, 'explicit-discard')
+        liveSessionPersistence.clearWriteFailure(target)
+        failedWriteTargets.current.delete(target)
+        failedConflictRebaseFields.current.delete(target)
+        revisionConflictTargets.current.delete(target)
+        unresolvedSessionRevisionConflictTargets.delete(target)
+        sizeLimitTargets.current.delete(target)
+        abandonedSizeLimitTargets.current.delete(target)
+        presentOutstandingWriteFailures()
+      } catch (error) {
+        reportSessionWriteRecovery({ ...write, error }, { event: 'discard-failed' })
+        throw error
+      }
+    },
+    [presentOutstandingWriteFailures]
+  )
 
   useEffect(() => {
     const recovery = useDesktopRuntimeRecoveryStore.getState()
@@ -2728,7 +4231,10 @@ const useSessionPersistence = (): SessionPersistenceState => {
     let unsubscribe: (() => void) | undefined
     let activeSaver: StoreSaver | undefined
     saverRef.current = undefined
+    const manifestWriteFailed = failedWriteTargets.current.has('manifest')
     failedWriteTargets.current.clear()
+    if (manifestWriteFailed || retryManifestWritePending.current)
+      failedWriteTargets.current.add('manifest')
     failedConflictRebaseFields.current.clear()
     sizeLimitTargets.current.clear()
 
@@ -2737,16 +4243,64 @@ const useSessionPersistence = (): SessionPersistenceState => {
       const preferredSelection = recovering
         ? { sessionId: useSessionStore.getState().selectedSessionId }
         : retrySelection.current
+      const nextSessionLoadErrors = {}
+      sessionLoadErrorsBySessionRef.current = nextSessionLoadErrors
+      setSessionLoadErrorsBySession(nextSessionLoadErrors)
       try {
+        if (recovering) {
+          // Let old requests settle into the retained registry before replacing their projection.
+          await liveSessionPersistence.flush().catch(() => undefined)
+          if (!isMounted) return
+        }
         const result = await loadPersistedSessions(
           window.api.sessions,
           () => isMounted,
           preferredSelection === undefined
             ? undefined
             : () => ({ sessionId: useSessionStore.getState().selectedSessionId }),
+          recovering || liveSessionPersistence.recovery.getSnapshot().length > 0,
+          new Set(
+            liveSessionPersistence.recovery
+              .getSnapshot()
+              .flatMap(({ target, sessionId }) =>
+                sessionId &&
+                !sessionWriteHasBase(liveSessionPersistence.recovery.get(target)?.intent)
+                  ? [sessionId]
+                  : []
+              )
+          ),
+          (summary, error) => {
+            reportPersistenceError(error, 'session-load', {
+              projectId: summary.projectId,
+              sessionId: summary.id
+            })
+            if (isMounted) {
+              const sessionLoadKey = `${summary.projectId}\0${summary.id}`
+              const next = {
+                ...sessionLoadErrorsBySessionRef.current,
+                [sessionLoadKey]: sessionReadErrorMessage(error)
+              }
+              sessionLoadErrorsBySessionRef.current = next
+              setSessionLoadErrorsBySession(next)
+            }
+          },
           recovering
         )
         if (!result || !isMounted) return
+        if (recovering || liveSessionPersistence.recovery.getSnapshot().length > 0) {
+          await liveSessionPersistence.recovery.reconcile(
+            ({ session }) =>
+              loadPersistedSession(
+                { projectId: session.projectId, sessionId: session.id },
+                undefined,
+                { bypassCache: true }
+              ),
+            { lastSessionId: result.manifest.lastSessionId },
+            () => isMounted
+          )
+          if (!isMounted) return
+          presentOutstandingWriteFailures()
+        }
         unresolvedSessionRevisionConflictTargets.clear()
         revisionConflictTargets.current.clear()
         setIsHydrated(true)
@@ -2756,15 +4310,18 @@ const useSessionPersistence = (): SessionPersistenceState => {
         const sessionWarningCount = loadWarnings.filter(
           (warning) => warning.kind !== 'manifest-corrupt' && warning.kind !== 'manifest-unreadable'
         ).length
+        const catalogHydrationPending = result.diagnostics?.catalogHydrationPending === true
         setCatalogRecovery(deriveSessionCatalogRecovery(result.diagnostics))
         setHasCompleteSessionCatalog(
-          result.diagnostics?.isComplete !== false && sessionWarningCount === 0
+          !catalogHydrationPending &&
+            result.diagnostics?.isComplete !== false &&
+            sessionWarningCount === 0
         )
         setCanDeleteSessionsAndProjects(
-          result.diagnostics?.isProjectDeletionRecoveryComplete === true
+          !catalogHydrationPending && result.diagnostics?.isProjectDeletionRecoveryComplete === true
         )
 
-        if (result.diagnostics?.isComplete === false) {
+        if (result.diagnostics?.isComplete === false && !catalogHydrationPending) {
           setIsReady(false)
           setLoadError(
             result.diagnostics.failure === 'startup-reconciliation-failed'
@@ -2879,6 +4436,10 @@ const useSessionPersistence = (): SessionPersistenceState => {
           },
           onSuccess: (target) => {
             if (!isMounted) return
+            if (liveSessionPersistence.recovery.has(target)) {
+              presentOutstandingWriteFailures()
+              return
+            }
             const removedFailedTarget = failedWriteTargets.current.delete(target)
             failedConflictRebaseFields.current.delete(target)
             revisionConflictTargets.current.delete(target)
@@ -2899,12 +4460,17 @@ const useSessionPersistence = (): SessionPersistenceState => {
       )
       activeSaver = save
       saverRef.current = save
+      let observedSessionIds = new Set(useSessionStore.getState().sessions.map(({ id }) => id))
       const loadingSessionContent = new Set<string>()
-      // ponytail: only unchanged, passively loaded history is reclaimable. Edited/runtime-owned
-      // sessions stay resident; extend this policy only with a proven save-acknowledgement contract.
+      const historySummaries = new Map(
+        useSessionStore
+          .getState()
+          .sessions.filter((session) => session.contentLoaded === false)
+          .map((session) => [session.id, session])
+      )
       const readOnlyHistory = new Map<
         string,
-        { loaded: ChatSession; summary: ChatSession; bytes: number }
+        { loaded: ChatSession; summary: ChatSession; bytes: number; verifyBody?: boolean }
       >()
       const trimReadOnlyHistory = (): void => {
         if (!isMounted || readOnlyHistory.size === 0) return
@@ -2926,13 +4492,63 @@ const useSessionPersistence = (): SessionPersistenceState => {
         for (const [id, entry] of readOnlyHistory) {
           if (readOnlyHistory.size <= 16 && retainedBytes <= MAX_HISTORY_BODY_BYTES) break
           if (id === state.selectedSessionId) continue
-          if (!save.releaseReadOnlySession(entry.loaded, entry.summary)) continue
+          if (!save.releaseReadOnlySession(entry.loaded, entry.summary, entry.verifyBody)) continue
           readOnlyHistory.delete(id)
+          historySummaries.set(id, entry.summary)
           retainedBytes -= entry.bytes
         }
       }
 
       const onStoreChange = (state: ReturnType<typeof useSessionStore.getState>): void => {
+        for (const session of state.sessions) {
+          const summary = historySummaries.get(session.id)
+          const previous = readOnlyHistory.get(session.id)
+          if (
+            previous?.loaded === session ||
+            (session.contentLoaded === false && !session.historyPage)
+          )
+            continue
+          if (!canUnloadIdleHistory(session)) continue
+          if (session.contentLoaded !== false) {
+            readOnlyHistory.set(session.id, {
+              loaded: session,
+              verifyBody: true,
+              bytes: estimateHistoryBodyBytes(session),
+              summary: hydrateSessionSummary({
+                ...session,
+                pinned: session.pinned === true,
+                presentedStatus: session.status,
+                revision: session.revision ?? 0,
+                filesRevision: session.filesRevision ?? 0,
+                needsStartupRecovery: session.needsStartupRecovery === true,
+                activeMessageCount: session.messages.length,
+                artifactCount: session.artifacts?.length ?? 0
+              })
+            })
+          } else if (summary) {
+            readOnlyHistory.set(session.id, {
+              loaded: session,
+              bytes: estimateHistoryBodyBytes(session),
+              summary: {
+                ...summary,
+                title: session.title,
+                pinned: session.pinned,
+                archivedAt: session.archivedAt,
+                revision: session.revision,
+                updatedAt: session.updatedAt,
+                filesRevision: session.filesRevision
+              }
+            })
+          }
+        }
+        const nextIds = new Set(state.sessions.map(({ id }) => id))
+        for (const id of observedSessionIds) {
+          if (!nextIds.has(id)) {
+            liveSessionPersistence.recovery.forget(`session:${id}`)
+            historySummaries.delete(id)
+          }
+        }
+        observedSessionIds = nextIds
         const failedTargetCount = failedWriteTargets.current.size
         const sizeLimitTargetCount = sizeLimitTargets.current.size
         pruneRemovedSessionWriteTargets(
@@ -2952,33 +4568,86 @@ const useSessionPersistence = (): SessionPersistenceState => {
         ) {
           presentOutstandingWriteFailures()
         }
-        const selected = state.sessions.find(
-          (session) => session.id === state.selectedSessionId && session.contentLoaded === false
-        )
+        const recoveryRequest = state.sessionDetailsRecoveryRequest
+        const selected = state.sessions.find((session) => {
+          const needsSessionDetailsRecovery =
+            recoveryRequest?.projectId === session.projectId &&
+            recoveryRequest.sessionId === session.id
+          const sessionLoadKey = `${session.projectId}\0${session.id}`
+          const hasSessionLoadError =
+            sessionLoadErrorsBySessionRef.current[sessionLoadKey] !== undefined
+          const canStartSessionDetailsRecovery =
+            needsSessionDetailsRecovery && !hasLocalSessionWork(session) && !hasSessionLoadError
+          return (
+            session.id === state.selectedSessionId &&
+            (canStartSessionDetailsRecovery ||
+              (session.contentLoaded === false &&
+                (!session.historyPage || (needsSessionDetailsRecovery && !hasSessionLoadError))))
+          )
+        })
         if (selected && !loadingSessionContent.has(selected.id)) {
           loadingSessionContent.add(selected.id)
-          void loadPersistedSession({ projectId: selected.projectId, sessionId: selected.id })
-            .then((session) => {
+          const sessionLoadKey = `${selected.projectId}\0${selected.id}`
+          const sessionLoadGeneration =
+            (sessionLoadGenerations.current.get(sessionLoadKey) ?? 0) + 1
+          sessionLoadGenerations.current.set(sessionLoadKey, sessionLoadGeneration)
+          const isCurrentSessionLoad = (): boolean =>
+            sessionLoadGenerations.current.get(sessionLoadKey) === sessionLoadGeneration
+          const supportsPages = typeof window.api.sessions.loadHistoryPage === 'function'
+          const recoveryRequest = useSessionStore.getState().sessionDetailsRecoveryRequest
+          const recoverSessionDetails =
+            recoveryRequest?.projectId === selected.projectId &&
+            recoveryRequest.sessionId === selected.id
+          const clearRecoveryRequest = (): void => {
+            const pending = useSessionStore.getState().sessionDetailsRecoveryRequest
+            if (pending?.projectId !== selected.projectId || pending.sessionId !== selected.id)
+              return
+            useSessionStore.setState((state) => ({
+              sessionDetailsRecoveryRequest: undefined,
+              sessions: state.sessions.map((session) =>
+                session.id === selected.id ? { ...session, needsStartupRecovery: false } : session
+              )
+            }))
+          }
+          const initialLoad = recoverSessionDetails
+            ? loadPersistedSession(
+                { projectId: selected.projectId, sessionId: selected.id, reportReadFailure: true },
+                undefined,
+                { bypassCache: true, recoverSessionDetails: true }
+              ).then((session) => {
+                return session
+              })
+            : supportsPages
+              ? loadSessionHistoryPage({
+                  projectId: selected.projectId,
+                  sessionId: selected.id,
+                  reportReadFailure: true
+                })
+              : loadPersistedSession({
+                  projectId: selected.projectId,
+                  sessionId: selected.id,
+                  reportReadFailure: true
+                })
+          void initialLoad
+            .then(async (session) => {
+              if (recoverSessionDetails) {
+                if (!session) throw new Error('Selected Session JSON is missing.')
+                if (supportsPages) useSessionStore.getState().upsertPersistedSession(session)
+                clearRecoveryRequest()
+              }
+              if (!isMounted || !isCurrentSessionLoad()) return
+              const next = { ...sessionLoadErrorsBySessionRef.current }
+              delete next[sessionLoadKey]
+              sessionLoadErrorsBySessionRef.current = next
+              setSessionLoadErrorsBySession(next)
+              if (supportsPages) return
               if (!session) throw new Error('Selected Session JSON is missing.')
-              if (!isMounted) return
               const unchangedSummary =
                 useSessionStore
                   .getState()
                   .sessions.find((candidate) => candidate.id === selected.id) === selected
               const loaded = hydratePersistedSessionIfPresent(session)
-              if (
-                unchangedSummary &&
-                loaded &&
-                loaded.status === 'idle' &&
-                !loaded.activeRun &&
-                !loaded.unsavedTitle &&
-                !loaded.isPending &&
-                !loaded.runtimeContext?.sideChat &&
-                !loaded.runtimeContext?.sideChats?.length &&
-                !loaded.runtimeContext?.delegatedWork &&
-                !hasStagedUploads(loaded) &&
-                pendingArtifactRequests(loaded, true).length === 0
-              ) {
+              if (unchangedSummary && loaded && canUnloadIdleHistory(loaded)) {
                 readOnlyHistory.set(loaded.id, {
                   loaded,
                   bytes: estimateHistoryBodyBytes(loaded),
@@ -2999,10 +4668,42 @@ const useSessionPersistence = (): SessionPersistenceState => {
               }
             })
             .catch((error) => {
-              reportPersistenceError(error, 'session-load')
-              if (isMounted) setLoadError(SAFE_SESSION_LOAD_ERROR)
+              reportPersistenceError(error, 'session-load', {
+                projectId: selected.projectId,
+                sessionId: selected.id
+              })
+              if (isMounted && isCurrentSessionLoad()) {
+                const next = {
+                  ...sessionLoadErrorsBySessionRef.current,
+                  [sessionLoadKey]: sessionReadErrorMessage(error)
+                }
+                sessionLoadErrorsBySessionRef.current = next
+                setSessionLoadErrorsBySession(next)
+              }
             })
-            .finally(() => loadingSessionContent.delete(selected.id))
+            .finally(() => {
+              loadingSessionContent.delete(selected.id)
+              const pendingRecovery = useSessionStore.getState().sessionDetailsRecoveryRequest
+              if (
+                isMounted &&
+                !recoverSessionDetails &&
+                pendingRecovery?.projectId === selected.projectId &&
+                pendingRecovery.sessionId === selected.id
+              ) {
+                const current = useSessionStore
+                  .getState()
+                  .sessions.find((session) => session.id === selected.id)
+                if (current && current.contentLoaded !== false && !hasLocalSessionWork(current)) {
+                  useSessionStore.setState((state) => ({
+                    sessions: state.sessions.map((session) =>
+                      session.id === selected.id ? { ...session, contentLoaded: false } : session
+                    )
+                  }))
+                } else {
+                  onStoreChange(useSessionStore.getState())
+                }
+              }
+            })
         }
         void save(state).then(trimReadOnlyHistory).catch(reportPersistenceError)
       }
@@ -3030,9 +4731,14 @@ const useSessionPersistence = (): SessionPersistenceState => {
 
       retrySelection.current = undefined
       setIsLoading(false)
-      if (retryManifestWritePending.current) return
-      setIsReady(true)
+      // A successful authoritative read releases this transport epoch. A manifest write still
+      // owns its storage gate and explicit retry even though the backend connection recovered.
       if (recovering) completeDesktopSessionRecovery(recovery.epoch, true)
+      if (retryManifestWritePending.current) {
+        presentOutstandingWriteFailures()
+        return
+      }
+      setIsReady(true)
     }
 
     void startPersistence()
@@ -3044,6 +4750,21 @@ const useSessionPersistence = (): SessionPersistenceState => {
     }
   }, [loadAttempt, presentOutstandingWriteFailures, recoveryLoadEpoch])
 
+  // A retained edit and a failed terminal commit can share a target. Keep the edit's
+  // recovery controls while exposing the executions owned by global Retry.
+  const writeIssues = new Map(retainedWriteIssues.map((issue) => [issue.target, issue]))
+  for (const issue of terminalWriteIssues) {
+    const existing = writeIssues.get(issue.target)
+    writeIssues.set(
+      issue.target,
+      existing
+        ? {
+            ...existing,
+            terminalScopes: [...(existing.terminalScopes ?? []), ...(issue.terminalScopes ?? [])]
+          }
+        : issue
+    )
+  }
   return {
     isHydrated,
     isLoading,
@@ -3052,16 +4773,30 @@ const useSessionPersistence = (): SessionPersistenceState => {
     catalogRecovery,
     canDeleteSessionsAndProjects,
     loadError,
+    sessionLoadErrorsBySession,
     loadWarning,
     writeError,
     writeErrorRetryable,
-    persistenceBlockedSessionIds,
+    isCheckingWrites: retainedWriteIssues.some(({ state }) => state === 'checking'),
+    isRetryingWrites,
+    writeIssues: [...writeIssues.values()],
+    persistenceBlockedSessionIds: [
+      ...new Set([
+        ...persistenceBlockedSessionIds,
+        ...retainedWriteIssues.flatMap(({ sessionId, kind, reviewRequired }) =>
+          sessionId && (kind === 'size-limit' || reviewRequired) ? [sessionId] : []
+        )
+      ])
+    ],
     reportSessionSizeLimit,
+    reviewWriteIssues: presentOutstandingWriteFailures,
     dismissLoadWarning,
     dismissWriteWarning,
     startNewConversationAfterSizeLimit,
+    retrySessionLoad,
     retryLoad,
-    retryWrites
+    retryWrites,
+    discardWrite
   }
 }
 
@@ -3079,6 +4814,7 @@ export {
   resetSessionPersistenceWriteFailuresForTests,
   deriveSessionCatalogRecovery,
   deleteSession,
+  applySessionMetadataReceipt,
   saveSessionInOrder,
   saveSessionFieldsInOrder,
   setDelegationPolicyAuthority,

@@ -1,3 +1,9 @@
+import type {
+  TeamCheckRequest,
+  TeamSignInChallenge,
+  TeamView,
+  SetTeamServerRequest
+} from '../../shared/team'
 import type { DeleteProviderRequest } from '../../shared/settings'
 import {
   defineApplicationCommand,
@@ -5,12 +11,14 @@ import {
   type ApplicationCommandInstallation,
   type ApplicationCommandRegistrar
 } from '../application-command-router'
-import type { CallerContext } from '../caller-context'
+import { requireDesktopCaller, type CallerContext } from '../caller-context'
 import {
   readAgentRouting,
   readIsolatedClaudeToken,
-  readReasoningEffort
+  readReasoningEffort,
+  readRestoreCodexSubscriptionTransport
 } from './transport-validation'
+import type { SettingsService } from './service'
 import type { SettingsSnapshotCommitOwner } from './settings-snapshot-commit-owner'
 import type { RuntimeSettingsWorkflows } from './workflows/runtime'
 
@@ -20,7 +28,9 @@ type RuntimeSettingsCommandWorkflows = Pick<
   | 'loginClaudeShared'
   | 'loginIsolatedClaude'
   | 'loginIsolatedClaudeBrowser'
+  | 'codeBuddyAccount'
   | 'loginIsolatedCodex'
+  | 'restoreCodexSubscriptionTransport'
   | 'logoutClaudeShared'
   | 'logoutIsolatedClaude'
   | 'logoutIsolatedCodex'
@@ -46,6 +56,18 @@ type WorkflowResult<Method extends keyof RuntimeSettingsCommandWorkflows> =
     ? Awaited<Result>
     : never
 
+type RuntimeSettingsTeamOwner = Pick<
+  SettingsService,
+  | 'setTeamServer'
+  | 'checkTeam'
+  | 'getTeamCallPoints'
+  | 'beginTeamLogin'
+  | 'waitTeamLogin'
+  | 'cancelTeamLogin'
+  | 'refreshTeam'
+  | 'logoutTeam'
+>
+
 const settingsRuntimeApplicationCommands = Object.freeze({
   uninstallClaude: defineApplicationCommand<
     'settings:uninstall-claude',
@@ -62,6 +84,11 @@ const settingsRuntimeApplicationCommands = Object.freeze({
     readonly [],
     WorkflowResult<'uninstallRuntime'>
   >('settings:uninstall-codebuddy'),
+  uninstallPi: defineApplicationCommand<
+    'settings:uninstall-pi',
+    readonly [],
+    WorkflowResult<'uninstallRuntime'>
+  >('settings:uninstall-pi'),
   uninstallOpencode: defineApplicationCommand<
     'settings:uninstall-opencode',
     readonly [],
@@ -122,11 +149,21 @@ const settingsRuntimeApplicationCommands = Object.freeze({
     readonly [],
     WorkflowResult<'logoutIsolatedClaude'>
   >('settings:logout-isolated-claude'),
+  codeBuddyAccount: defineApplicationCommand<
+    'settings:codebuddy-account',
+    WorkflowArgs<'codeBuddyAccount'>,
+    WorkflowResult<'codeBuddyAccount'>
+  >('settings:codebuddy-account'),
   loginIsolatedCodex: defineApplicationCommand<
     'settings:login-isolated-codex',
     readonly [],
     WorkflowResult<'loginIsolatedCodex'>
   >('settings:login-isolated-codex'),
+  restoreCodexSubscriptionTransport: defineApplicationCommand<
+    'settings:restore-codex-subscription-transport',
+    WorkflowArgs<'restoreCodexSubscriptionTransport'>,
+    WorkflowResult<'restoreCodexSubscriptionTransport'>
+  >('settings:restore-codex-subscription-transport'),
   logoutIsolatedCodex: defineApplicationCommand<
     'settings:logout-isolated-codex',
     readonly [],
@@ -151,13 +188,48 @@ const settingsRuntimeApplicationCommands = Object.freeze({
     'settings:logout-xai-oauth',
     readonly [],
     WorkflowResult<'logoutXaiOAuth'>
-  >('settings:logout-xai-oauth')
+  >('settings:logout-xai-oauth'),
+  // The Team panel reaches these through the runtime: credentials and tokens never cross into the
+  // renderer, and the browser build installs rejecting stubs for every one of them.
+  setTeamServer: defineApplicationCommand<
+    'settings:lab-set-server',
+    readonly [request: SetTeamServerRequest],
+    TeamView
+  >('settings:lab-set-server'),
+  checkTeam: defineApplicationCommand<
+    'settings:lab-check',
+    readonly [request?: TeamCheckRequest],
+    TeamView
+  >('settings:lab-check'),
+  getTeamCallPoints: defineApplicationCommand<
+    'settings:team-call-points',
+    readonly [reference: unknown],
+    number | undefined
+  >('settings:team-call-points'),
+  beginTeamLogin: defineApplicationCommand<
+    'settings:lab-begin-login',
+    readonly [],
+    TeamSignInChallenge
+  >('settings:lab-begin-login'),
+  waitTeamLogin: defineApplicationCommand<'settings:lab-wait-login', readonly [], TeamView>(
+    'settings:lab-wait-login'
+  ),
+  cancelTeamLogin: defineApplicationCommand<'settings:lab-cancel-login', readonly [], TeamView>(
+    'settings:lab-cancel-login'
+  ),
+  refreshTeam: defineApplicationCommand<'settings:lab-refresh', readonly [], TeamView>(
+    'settings:lab-refresh'
+  ),
+  logoutTeam: defineApplicationCommand<'settings:lab-logout', readonly [], TeamView>(
+    'settings:lab-logout'
+  )
 })
 
 const settingsRuntimeApplicationCommandGroup = defineApplicationCommandGroup('settings-runtime', [
   settingsRuntimeApplicationCommands.uninstallClaude,
   settingsRuntimeApplicationCommands.uninstallCodex,
   settingsRuntimeApplicationCommands.uninstallCodeBuddy,
+  settingsRuntimeApplicationCommands.uninstallPi,
   settingsRuntimeApplicationCommands.uninstallOpencode,
   settingsRuntimeApplicationCommands.upsertProvider,
   settingsRuntimeApplicationCommands.deleteProvider,
@@ -170,16 +242,27 @@ const settingsRuntimeApplicationCommandGroup = defineApplicationCommandGroup('se
   settingsRuntimeApplicationCommands.loginIsolatedClaude,
   settingsRuntimeApplicationCommands.loginIsolatedClaudeBrowser,
   settingsRuntimeApplicationCommands.logoutIsolatedClaude,
+  settingsRuntimeApplicationCommands.codeBuddyAccount,
   settingsRuntimeApplicationCommands.loginIsolatedCodex,
+  settingsRuntimeApplicationCommands.restoreCodexSubscriptionTransport,
   settingsRuntimeApplicationCommands.logoutIsolatedCodex,
   settingsRuntimeApplicationCommands.beginXaiOAuthLogin,
   settingsRuntimeApplicationCommands.waitXaiOAuthLogin,
   settingsRuntimeApplicationCommands.cancelXaiOAuthLogin,
-  settingsRuntimeApplicationCommands.logoutXaiOAuth
+  settingsRuntimeApplicationCommands.logoutXaiOAuth,
+  settingsRuntimeApplicationCommands.setTeamServer,
+  settingsRuntimeApplicationCommands.checkTeam,
+  settingsRuntimeApplicationCommands.getTeamCallPoints,
+  settingsRuntimeApplicationCommands.beginTeamLogin,
+  settingsRuntimeApplicationCommands.waitTeamLogin,
+  settingsRuntimeApplicationCommands.cancelTeamLogin,
+  settingsRuntimeApplicationCommands.refreshTeam,
+  settingsRuntimeApplicationCommands.logoutTeam
 ] as const)
 
 type RuntimeSettingsApplicationCommandDependencies = Readonly<{
   workflows: RuntimeSettingsCommandWorkflows
+  team: RuntimeSettingsTeamOwner
   snapshotCommits: SettingsSnapshotCommitOwner
 }>
 
@@ -213,6 +296,12 @@ const registerRuntimeSettingsApplicationCommands = (
         requireLocalCaller(callerContext, 'settings:uninstall-codebuddy')
         return dependencies.snapshotCommits.currentSnapshotAfter(
           dependencies.workflows.uninstallRuntime('uninstallCodeBuddy', 'codebuddy')
+        )
+      },
+      'settings:uninstall-pi': ({ callerContext }) => {
+        requireLocalCaller(callerContext, 'settings:uninstall-pi')
+        return dependencies.snapshotCommits.currentSnapshotAfter(
+          dependencies.workflows.uninstallRuntime('uninstallPi', 'pi')
         )
       },
       'settings:uninstall-opencode': ({ callerContext }) => {
@@ -275,10 +364,25 @@ const registerRuntimeSettingsApplicationCommands = (
           dependencies.workflows.logoutIsolatedClaude()
         )
       },
+      'settings:codebuddy-account': ({ callerContext, args: [request] }) => {
+        requireLocalCaller(callerContext, 'settings:codebuddy-account')
+        const result = dependencies.workflows.codeBuddyAccount(request)
+        return request.action !== 'status' && request.action !== 'cancel'
+          ? dependencies.snapshotCommits.projectAfter(result)
+          : result
+      },
       'settings:login-isolated-codex': ({ callerContext }) => {
         requireLocalCaller(callerContext, 'settings:login-isolated-codex')
         return dependencies.snapshotCommits.projectAfter(
           dependencies.workflows.loginIsolatedCodex()
+        )
+      },
+      'settings:restore-codex-subscription-transport': ({ args: [request], callerContext }) => {
+        requireLocalCaller(callerContext, 'settings:restore-codex-subscription-transport')
+        return dependencies.snapshotCommits.currentSnapshotAfter(
+          dependencies.workflows.restoreCodexSubscriptionTransport(
+            readRestoreCodexSubscriptionTransport(request)
+          )
         )
       },
       'settings:logout-isolated-codex': ({ callerContext }) => {
@@ -304,6 +408,42 @@ const registerRuntimeSettingsApplicationCommands = (
         return dependencies.snapshotCommits.currentSnapshotAfter(
           dependencies.workflows.logoutXaiOAuth()
         )
+      },
+      'settings:lab-set-server': ({ args, callerContext }) => {
+        requireLocalCaller(callerContext, 'settings:lab-set-server')
+        return dependencies.snapshotCommits.projectAfter(dependencies.team.setTeamServer(args[0]))
+      },
+      'settings:lab-check': ({ args, callerContext }) => {
+        requireLocalCaller(callerContext, 'settings:lab-check')
+        return dependencies.snapshotCommits.projectAfter(dependencies.team.checkTeam(args[0]))
+      },
+      'settings:team-call-points': ({ args, callerContext, callerLease }) => {
+        requireDesktopCaller(callerContext)
+        return dependencies.team.getTeamCallPoints(args[0], callerLease.signal)
+      },
+      'settings:lab-begin-login': ({ callerContext, callerLease }) => {
+        requireLocalCaller(callerContext, 'settings:lab-begin-login')
+        return dependencies.snapshotCommits.projectAfter(
+          callerContext.surface === 'web'
+            ? dependencies.team.beginTeamLogin(false, callerLease.signal)
+            : dependencies.team.beginTeamLogin()
+        )
+      },
+      'settings:lab-wait-login': ({ callerContext }) => {
+        requireLocalCaller(callerContext, 'settings:lab-wait-login')
+        return dependencies.snapshotCommits.projectAfter(dependencies.team.waitTeamLogin())
+      },
+      'settings:lab-cancel-login': ({ callerContext }) => {
+        requireLocalCaller(callerContext, 'settings:lab-cancel-login')
+        return dependencies.snapshotCommits.projectAfter(dependencies.team.cancelTeamLogin())
+      },
+      'settings:lab-refresh': ({ callerContext }) => {
+        requireLocalCaller(callerContext, 'settings:lab-refresh')
+        return dependencies.snapshotCommits.projectAfter(dependencies.team.refreshTeam())
+      },
+      'settings:lab-logout': ({ callerContext }) => {
+        requireLocalCaller(callerContext, 'settings:lab-logout')
+        return dependencies.snapshotCommits.projectAfter(dependencies.team.logoutTeam())
       }
     })
     return scope.complete()

@@ -29,7 +29,9 @@ type PreparedCodexDelegateExecution = Readonly<{
   workspace: Readonly<{ cwd: string }>
   runtimeHome: string
   capability: DelegateExecutionCapability
-  spawn: AgentSpawnInput
+  // A shared Attempt runs in a pool-owned process and has no launch of its own.
+  spawn?: AgentSpawnInput
+  sharedRuntimeKey?: string
   releaseResources?(): Promise<void> | void
   disposeResources?(): Promise<void> | void
 }>
@@ -44,7 +46,7 @@ type CodexDelegateExecutionOptions = Readonly<{
   createRuntime(
     scope: PreparedCodexDelegateExecution,
     callbacks: AcpDelegateExecutionCallbacks,
-    agentProcess: ChildProcessWithoutNullStreams
+    agentProcess?: ChildProcessWithoutNullStreams
   ): AcpDelegateRuntime
   assertProviderAvailable?(): Promise<void> | void
 }>
@@ -57,14 +59,14 @@ type CodexDelegateExecution = Readonly<{
 
 /**
  * Pin reviewed identities independently of the download target: an upgrade must not implicitly
- * certify its tool inventory. 0.157.1 was audited with ACP 1.6.2 and agents.enabled=false;
+ * certify its tool inventory. 0.166.0 was audited with ACP 2.6.0 and agents.enabled=false;
  * features.multi_agent{,_v2}=false alone does not override the new models' native delegation.
- * Upstream: rust-v0.157.1 codex-rs/core/src/config/mod.rs::multi_agent_version_override.
+ * Upstream: rust-v0.166.0 codex-rs/core/src/config/mod.rs::multi_agent_version_override.
  */
 const getCodexNativeDelegationAudit = (
   identity: CodexRuntimeIdentity
 ): readonly NativeDelegationAudit[] => {
-  const reviewed = identity.nativeVersion === '0.157.1' && identity.adapterVersion === '1.6.2'
+  const reviewed = identity.nativeVersion === '0.166.0' && identity.adapterVersion === '2.6.0'
   if (!reviewed) {
     return Object.freeze(
       (['task', 'agent', 'multi-agent'] as const).map((entryPoint) =>
@@ -83,6 +85,7 @@ const assertCodexScopeIsolated = (
   scope: PreparedCodexDelegateExecution,
   identity: CodexRuntimeIdentity
 ): void => {
+  if (!scope.spawn) throw new Error('Codex delegated launch is unavailable.')
   assertCodexLaunchIsolated(scope.spawn, scope.runtimeHome, identity)
 }
 
@@ -134,7 +137,8 @@ const createCodexDelegateExecution = (
     capacity: options.capacity,
     async prepare(input) {
       const scope = await options.prepare(input)
-      assertCodexScopeIsolated(scope, options.runtime)
+      // A shared scope launches no process of its own; the pool audits the shared launch once.
+      if (!scope.sharedRuntimeKey) assertCodexScopeIsolated(scope, options.runtime)
       if (issuedRuntimeHomes.has(scope.runtimeHome)) {
         throw new Error('Codex delegated execution cannot reuse a runtime home.')
       }
@@ -146,11 +150,14 @@ const createCodexDelegateExecution = (
     assertFrameworkNativeDelegationDisabled(scope) {
       const codexScope = prepared.get(scope)
       if (!codexScope) throw new Error('unknown Codex delegated execution scope')
+      if (codexScope.sharedRuntimeKey) return
       assertCodexScopeIsolated(codexScope, options.runtime)
     },
     createRuntime(scope, callbacks) {
       const codexScope = prepared.get(scope)
       if (!codexScope) throw new Error('unknown Codex delegated execution scope')
+      if (codexScope.sharedRuntimeKey) return options.createRuntime(codexScope, callbacks)
+      if (!codexScope.spawn) throw new Error('Codex delegated launch is unavailable.')
       const agentProcess = (options.framework ?? codexFramework).spawn(codexScope.spawn)
       let runtime: AcpDelegateRuntime
       try {

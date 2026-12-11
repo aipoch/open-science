@@ -6,6 +6,7 @@ const RUNTIME_SCHEMA_TABLE_DDLS = [
     "name" TEXT NOT NULL,
     "description" TEXT NOT NULL DEFAULT '',
     "agentContext" TEXT NOT NULL DEFAULT '',
+    "optimizationPrompt" TEXT NOT NULL DEFAULT '',
     "sessionDefaults" TEXT NOT NULL DEFAULT '{}',
     "isExample" BOOLEAN NOT NULL DEFAULT false,
     "pinned" BOOLEAN NOT NULL DEFAULT false,
@@ -116,6 +117,7 @@ const RUNTIME_SCHEMA_TABLE_DDLS = [
     CONSTRAINT "SessionNumberSequence_identity_check" CHECK ("id" = 'global' AND "nextNumber" >= 1)
 );`,
   `CREATE TABLE IF NOT EXISTS "Session" (
+    "parentSessionId" TEXT,
     "id" TEXT NOT NULL PRIMARY KEY,
     "number" INTEGER NOT NULL,
     "projectId" TEXT NOT NULL,
@@ -145,6 +147,27 @@ const RUNTIME_SCHEMA_TABLE_DDLS = [
     "projectionVersion" INTEGER NOT NULL,
     "completedAt" DATETIME NOT NULL,
     CONSTRAINT "SessionProjectionState_identity_check" CHECK ("id" = 'session-projection' AND "projectionVersion" >= 1)
+);`,
+  `CREATE TABLE IF NOT EXISTS "SessionHistoryIndex" (
+    "sessionId" TEXT NOT NULL PRIMARY KEY,
+    "projectId" TEXT NOT NULL,
+    "revision" BIGINT NOT NULL,
+    "sourceFingerprint" TEXT NOT NULL,
+    "scopeKey" TEXT NOT NULL,
+    "headerJson" TEXT NOT NULL,
+    "totalItems" INTEGER NOT NULL
+);`,
+  `CREATE TABLE IF NOT EXISTS "SessionHistoryItem" (
+    "sessionId" TEXT NOT NULL,
+    "kind" TEXT NOT NULL,
+    "itemId" TEXT NOT NULL,
+    "ordinal" INTEGER,
+    "promptMessageId" TEXT,
+    "groupId" TEXT,
+    "payloadJson" TEXT NOT NULL,
+
+    PRIMARY KEY ("sessionId", "kind", "itemId"),
+    CONSTRAINT "SessionHistoryItem_sessionId_fkey" FOREIGN KEY ("sessionId") REFERENCES "SessionHistoryIndex" ("sessionId") ON DELETE CASCADE ON UPDATE CASCADE
 );`,
   `CREATE TABLE IF NOT EXISTS "PendingSessionReconciliation" (
     "sessionId" TEXT NOT NULL PRIMARY KEY,
@@ -212,7 +235,7 @@ const RUNTIME_SCHEMA_TABLE_DDLS = [
 
     PRIMARY KEY ("sessionId", "eventId"),
     CONSTRAINT "SessionAuxiliaryTurnUsage_identity_check" CHECK (length(trim("sessionId")) > 0 AND length(trim("eventId")) > 0 AND length(trim("frameworkId")) > 0 AND ("model" IS NULL OR length(trim("model")) > 0)),
-    CONSTRAINT "SessionAuxiliaryTurnUsage_source_check" CHECK ("source" IN ('reviewer', 'side-chat', 'vision', 'session-details', 'host-llm', 'artifact-code-reconstruction', 'context-compaction', 'classification')),
+    CONSTRAINT "SessionAuxiliaryTurnUsage_source_check" CHECK ("source" IN ('reviewer', 'side-chat', 'vision', 'session-details', 'host-llm', 'artifact-code-reconstruction', 'context-compaction', 'classification', 'image-generation')),
     CONSTRAINT "SessionAuxiliaryTurnUsage_nonnegative_check" CHECK ("completedAtMs" >= 0 AND "inputTokens" >= 0 AND "cacheTokens" >= 0 AND "outputTokens" >= 0 AND (("cachedReadTokens" IS NULL AND "cachedWriteTokens" IS NULL) OR ("cachedReadTokens" IS NOT NULL AND "cachedWriteTokens" IS NOT NULL AND "cachedReadTokens" >= 0 AND "cachedWriteTokens" >= 0)) AND ("modelCallCount" IS NULL OR "modelCallCount" > 0))
 );`,
   `CREATE TABLE IF NOT EXISTS "SessionRun" (
@@ -454,6 +477,7 @@ const RUNTIME_SCHEMA_TABLE_DDLS = [
     "normalizedTitle" TEXT NOT NULL DEFAULT '',
     "normalizedAbstract" TEXT NOT NULL DEFAULT '',
     "normalizedContainerTitle" TEXT NOT NULL DEFAULT '',
+    "normalizedPersonalNote" TEXT NOT NULL DEFAULT '',
     "id" TEXT NOT NULL PRIMARY KEY,
     "itemType" TEXT NOT NULL,
     "title" TEXT NOT NULL,
@@ -752,7 +776,7 @@ const RUNTIME_SCHEMA_TABLE_DDLS = [
     CONSTRAINT "ArtifactVersion_state_check" CHECK ("state" IN ('staging', 'pending', 'finalized')),
     CONSTRAINT "ArtifactVersion_filename_check" CHECK (length("filename") > 0),
     CONSTRAINT "ArtifactVersion_originKind_check" CHECK ("originKind" IN ('agent_generated', 'user_edit', 'legacy')),
-    CONSTRAINT "ArtifactVersion_provenance_check" CHECK ((("originKind" = 'agent_generated' AND "artifactRunId" IS NOT NULL AND "rootFrameId" IS NOT NULL AND "agentFrameId" IS NOT NULL AND "messageBranchId" IS NOT NULL AND "runtimeSegmentId" IS NOT NULL AND "promptMessageId" IS NOT NULL AND "evidenceStorageKey" IS NOT NULL AND "evidenceJson" IS NOT NULL AND "evidenceChecksum" IS NOT NULL AND "evidenceSchemaVersion" IS NOT NULL) OR ("originKind" = 'user_edit' AND "state" = 'finalized' AND "basedOnVersionId" IS NOT NULL AND "storageTag" IS NOT NULL AND "storedFilename" IS NOT NULL AND "artifactRunId" IS NULL AND "writeRequestChecksum" IS NULL AND "rootFrameId" IS NULL AND "agentFrameId" IS NULL AND "messageBranchId" IS NULL AND "runtimeSegmentId" IS NULL AND "promptMessageId" IS NULL AND "notebookSessionId" IS NULL AND "producerRunId" IS NULL AND "producerRunIndex" IS NULL AND "messageId" IS NULL AND "messageSnapshotId" IS NULL AND "evidenceStorageKey" IS NULL AND "evidenceJson" IS NULL AND "evidenceChecksum" IS NULL AND "evidenceSchemaVersion" IS NULL AND "executionSnapshotJson" IS NULL AND "executionSnapshotChecksum" IS NULL AND "executionSnapshotStorageKey" IS NULL AND "executionSnapshotSchemaVersion" IS NULL) OR "originKind" = 'legacy')),
+    CONSTRAINT "ArtifactVersion_provenance_check" CHECK ((("originKind" = 'agent_generated' AND "artifactRunId" IS NOT NULL AND "rootFrameId" IS NOT NULL AND "agentFrameId" IS NOT NULL AND "messageBranchId" IS NOT NULL AND (("runtimeSegmentId" IS NOT NULL AND "promptMessageId" IS NOT NULL) OR ("runtimeSegmentId" IS NULL AND "promptMessageId" IS NULL AND "messageId" IS NULL AND "messageSnapshotId" IS NULL AND "notebookSessionId" IS NULL AND "producerRunId" IS NULL AND "producerRunIndex" IS NULL AND "evidenceSchemaVersion" = 1 AND COALESCE(json_extract("evidenceJson", '$.image_task_id') = "artifactRunId" AND json_extract("evidenceJson", '$.producer.kind') = 'connector' AND json_extract("evidenceJson", '$.producer.connector_id') = 'image-model', 0))) AND "evidenceStorageKey" IS NOT NULL AND "evidenceJson" IS NOT NULL AND "evidenceChecksum" IS NOT NULL AND "evidenceSchemaVersion" IS NOT NULL) OR ("originKind" = 'user_edit' AND "state" = 'finalized' AND "basedOnVersionId" IS NOT NULL AND "storageTag" IS NOT NULL AND "storedFilename" IS NOT NULL AND "artifactRunId" IS NULL AND "writeRequestChecksum" IS NULL AND "rootFrameId" IS NULL AND "agentFrameId" IS NULL AND "messageBranchId" IS NULL AND "runtimeSegmentId" IS NULL AND "promptMessageId" IS NULL AND "notebookSessionId" IS NULL AND "producerRunId" IS NULL AND "producerRunIndex" IS NULL AND "messageId" IS NULL AND "messageSnapshotId" IS NULL AND "evidenceStorageKey" IS NULL AND "evidenceJson" IS NULL AND "evidenceChecksum" IS NULL AND "evidenceSchemaVersion" IS NULL AND "executionSnapshotJson" IS NULL AND "executionSnapshotChecksum" IS NULL AND "executionSnapshotStorageKey" IS NULL AND "executionSnapshotSchemaVersion" IS NULL) OR "originKind" = 'legacy')),
     CONSTRAINT "ArtifactVersion_evidenceJson_check" CHECK ("evidenceJson" IS NULL OR (json_valid("evidenceJson") AND json_type("evidenceJson") = 'object')),
     CONSTRAINT "ArtifactVersion_executionSnapshotJson_check" CHECK ("executionSnapshotJson" IS NULL OR (json_valid("executionSnapshotJson") AND json_type("executionSnapshotJson") = 'object')),
     CONSTRAINT "ArtifactVersion_executionSnapshotBundle_check" CHECK ((("executionSnapshotJson" IS NULL AND "executionSnapshotChecksum" IS NULL AND "executionSnapshotStorageKey" IS NULL AND "executionSnapshotSchemaVersion" IS NULL) OR ("executionSnapshotJson" IS NOT NULL AND "executionSnapshotChecksum" IS NOT NULL AND "executionSnapshotStorageKey" IS NOT NULL AND "executionSnapshotSchemaVersion" IS NOT NULL))),
@@ -876,12 +900,14 @@ const RUNTIME_SCHEMA_TABLE_DDLS = [
     "harvestConfig" TEXT,
     "timeoutSeconds" INTEGER,
     "remoteWorkdir" TEXT,
+    "kubernetesWorkspace" TEXT,
     "remoteHandle" TEXT,
     "remoteCleanupDisposition" TEXT NOT NULL DEFAULT 'pending',
     "exitCode" INTEGER,
     "stdoutTail" TEXT,
     "stderrTail" TEXT,
     "errorCode" TEXT,
+    "errorMessage" TEXT,
     "lastPollError" TEXT,
     "harvestError" TEXT,
     "leftOnRemote" TEXT,
@@ -898,7 +924,7 @@ const RUNTIME_SCHEMA_TABLE_DDLS = [
     CONSTRAINT "ComputeJob_shape_check" CHECK ("shape" IN ('direct_ssh', 'scheduler_cluster', 'bridge_runner')),
     CONSTRAINT "ComputeJob_status_check" CHECK ("status" IN ('queued', 'submitted', 'running', 'success', 'failed', 'timeout', 'error')),
     CONSTRAINT "ComputeJob_remoteCleanupDisposition_check" CHECK ("remoteCleanupDisposition" IN ('pending', 'cleaned', 'abandoned')),
-    CONSTRAINT "ComputeJob_errorCode_check" CHECK ("errorCode" IS NULL OR "errorCode" IN ('approval_denied', 'credential_required', 'credential_conflict', 'credential_unavailable', 'secure_storage_unavailable', 'authentication_failed', 'host_key_unknown', 'host_key_changed', 'host_unreachable', 'unsupported_auth_configuration', 'dispatch_failed', 'job_failed', 'timeout', 'process_vanished')),
+    CONSTRAINT "ComputeJob_errorCode_check" CHECK ("errorCode" IS NULL OR "errorCode" IN ('approval_denied', 'credential_required', 'credential_conflict', 'credential_unavailable', 'secure_storage_unavailable', 'authentication_failed', 'host_key_unknown', 'host_key_changed', 'host_unreachable', 'unsupported_auth_configuration', 'dispatch_failed', 'job_failed', 'timeout', 'process_vanished', 'job_cancelled', 'job_status_unavailable')),
     CONSTRAINT "ComputeJob_timeoutSeconds_check" CHECK ("timeoutSeconds" IS NULL OR "timeoutSeconds" BETWEEN 1 AND 604800),
     CONSTRAINT "ComputeJob_notification_check" CHECK ("notificationConsumedAt" IS NULL OR "notifiedAt" IS NOT NULL),
     CONSTRAINT "ComputeJob_analysisState_check" CHECK ("analysisState" IS NULL OR "analysisState" IN ('dispatched', 'succeeded', 'failed', 'cancelled')),
@@ -920,6 +946,8 @@ const RUNTIME_SCHEMA_TABLE_DDLS = [
     "kind" TEXT NOT NULL,
     "phase" TEXT NOT NULL DEFAULT 'active',
     "outcome" TEXT,
+    "errorCode" TEXT,
+    "errorMessage" TEXT,
     "revision" INTEGER NOT NULL DEFAULT 1,
     "attemptCount" INTEGER NOT NULL DEFAULT 0,
     "eligibleAt" DATETIME,
@@ -933,7 +961,7 @@ const RUNTIME_SCHEMA_TABLE_DDLS = [
     CONSTRAINT "ComputeJobOperation_revision_check" CHECK ("revision" >= 1),
     CONSTRAINT "ComputeJobOperation_attemptCount_check" CHECK ("attemptCount" >= 0),
     CONSTRAINT "ComputeJobOperation_phase_check" CHECK ("phase" IN ('active', 'settled')),
-    CONSTRAINT "ComputeJobOperation_lifecycle_check" CHECK (("phase" = 'active' AND "outcome" IS NULL AND "settledAt" IS NULL) OR ("phase" = 'settled' AND "outcome" IS NOT NULL AND "outcome" IN ('fulfilled', 'superseded') AND "settledAt" IS NOT NULL)),
+    CONSTRAINT "ComputeJobOperation_lifecycle_check" CHECK (("phase" = 'active' AND "outcome" IS NULL AND "settledAt" IS NULL) OR ("phase" = 'settled' AND "outcome" IS NOT NULL AND "outcome" IN ('fulfilled', 'superseded', 'failed') AND "settledAt" IS NOT NULL)),
     CONSTRAINT "ComputeJobOperation_claim_check" CHECK (("claimToken" IS NULL AND "claimExpiresAt" IS NULL) OR ("phase" = 'active' AND "claimToken" IS NOT NULL AND "claimExpiresAt" IS NOT NULL)),
     CONSTRAINT "ComputeJobOperation_settled_implementation_check" CHECK ("phase" = 'active' OR ("eligibleAt" IS NULL AND "claimToken" IS NULL AND "claimExpiresAt" IS NULL))
 );`,
@@ -1073,6 +1101,7 @@ const RUNTIME_SCHEMA_TABLE_DDLS = [
     "id" TEXT NOT NULL PRIMARY KEY,
     "sourceKind" TEXT NOT NULL,
     "sourceId" TEXT NOT NULL,
+    "sourceSnapshot" TEXT,
     "projectId" TEXT NOT NULL,
     "sessionId" TEXT NOT NULL,
     "agentFrameId" TEXT,
@@ -1083,7 +1112,7 @@ const RUNTIME_SCHEMA_TABLE_DDLS = [
     "continuationMessageId" TEXT,
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" DATETIME NOT NULL,
-    CONSTRAINT "BackgroundResultDelivery_sourceKind_check" CHECK ("sourceKind" IN ('local-run', 'compute-job')),
+    CONSTRAINT "BackgroundResultDelivery_sourceKind_check" CHECK ("sourceKind" IN ('local-run', 'compute-job', 'compute-cancellation')),
     CONSTRAINT "BackgroundResultDelivery_state_check" CHECK ("state" IN ('waiting-result', 'pending', 'claimed', 'dispatching', 'consumed', 'needs-attention')),
     CONSTRAINT "BackgroundResultDelivery_identity_check" CHECK (length(trim("id")) > 0 AND length(trim("sourceId")) > 0 AND length(trim("projectId")) > 0 AND length(trim("sessionId")) > 0),
     CONSTRAINT "BackgroundResultDelivery_attemptCount_check" CHECK ("attemptCount" >= 0),
@@ -1280,6 +1309,56 @@ const RUNTIME_SCHEMA_TABLE_DDLS = [
     PRIMARY KEY ("translationId", "sourceIndex"),
     CONSTRAINT "PdfTranslationBlock_translationId_fkey" FOREIGN KEY ("translationId") REFERENCES "PdfTranslation" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT "PdfTranslationBlock_values_check" CHECK ("sourceIndex" >= -1 AND "sourceIndex" < 10000 AND "revision" > 0 AND (("sourceIndex" = -1 AND "translation" IS NULL) OR ("sourceIndex" >= 0 AND ("translation" IS NULL OR (length(trim("translation")) > 0 AND length("translation") <= 100000)))))
+);`,
+  `CREATE TABLE IF NOT EXISTS "SessionSchedule" (
+    "originPromptId" TEXT,
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "projectId" TEXT NOT NULL,
+    "sessionId" TEXT,
+    "agentFrameId" TEXT,
+    "messageBranchId" TEXT,
+    "name" TEXT NOT NULL,
+    "actionJson" TEXT NOT NULL,
+    "permissionProfile" TEXT,
+    "ruleJson" TEXT NOT NULL,
+    "nextDueAt" DATETIME,
+    "revision" INTEGER NOT NULL DEFAULT 1,
+    "pausedAt" DATETIME,
+    "pauseReason" TEXT,
+    "finishedAt" DATETIME,
+    "finishReason" TEXT,
+    "endAt" DATETIME,
+    "maxRuns" INTEGER,
+    "admittedCount" INTEGER NOT NULL DEFAULT 0,
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" DATETIME NOT NULL,
+    CONSTRAINT "SessionSchedule_values_check" CHECK (("finishReason" IS NULL OR ("finishedAt" IS NOT NULL AND "finishReason" IN ('completed', 'cancelled'))) AND "revision" >= 1 AND "admittedCount" >= 0 AND ("maxRuns" IS NULL OR "maxRuns" > 0) AND ("permissionProfile" IS NULL OR ("sessionId" IS NULL AND "permissionProfile" IN ('ask', 'auto', 'full'))) AND json_valid("actionJson") AND json_valid("ruleJson") AND (("sessionId" IS NOT NULL AND "agentFrameId" IS NOT NULL AND "messageBranchId" IS NOT NULL) OR ("sessionId" IS NULL AND "agentFrameId" IS NULL AND "messageBranchId" IS NULL AND json_extract("actionJson", '$.kind') IS 'send_session_message')))
+);`,
+  `CREATE TABLE IF NOT EXISTS "ScheduleOccurrence" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "scheduleId" TEXT NOT NULL,
+    "scheduleRevision" INTEGER NOT NULL,
+    "scheduledAt" DATETIME NOT NULL,
+    "actionSnapshot" TEXT NOT NULL,
+    "phase" TEXT NOT NULL,
+    "dispatchAuthorizedAt" DATETIME,
+    "nextAttemptAt" DATETIME,
+    "attemptCount" INTEGER NOT NULL DEFAULT 1,
+    "promptMessageId" TEXT,
+    "runSessionId" TEXT,
+    "scriptRunId" TEXT,
+    "reason" TEXT,
+    "outcome" TEXT,
+    "admittedAt" DATETIME,
+    "settledAt" DATETIME,
+    CONSTRAINT "ScheduleOccurrence_scheduleId_fkey" FOREIGN KEY ("scheduleId") REFERENCES "SessionSchedule" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT "ScheduleOccurrence_values_check" CHECK ("phase" IN ('dispatching', 'admitted', 'settled') AND "attemptCount" > 0 AND "scheduleRevision" > 0 AND json_valid("actionSnapshot") AND (("phase" = 'settled') = ("settledAt" IS NOT NULL)))
+);`,
+  `CREATE TABLE IF NOT EXISTS "ScheduleMutationReceipt" (
+    "requestKey" TEXT NOT NULL PRIMARY KEY,
+    "scheduleId" TEXT NOT NULL,
+    "inputHash" TEXT NOT NULL,
+    "expiresAt" DATETIME NOT NULL
 );`
 ] as const
 
@@ -1304,6 +1383,8 @@ const RUNTIME_SCHEMA_INDEX_DDLS = [
   `CREATE INDEX IF NOT EXISTS "Session_projectId_deletedAtMs_archivedAtMs_updatedAtMs_id_idx" ON "Session"("projectId", "deletedAtMs", "archivedAtMs", "updatedAtMs", "id");`,
   `CREATE INDEX IF NOT EXISTS "Session_deletedAtMs_archivedAtMs_updatedAtMs_id_idx" ON "Session"("deletedAtMs", "archivedAtMs", "updatedAtMs", "id");`,
   `CREATE INDEX IF NOT EXISTS "Session_createdAtMs_idx" ON "Session"("createdAtMs");`,
+  `CREATE INDEX IF NOT EXISTS "SessionHistoryIndex_projectId_idx" ON "SessionHistoryIndex"("projectId");`,
+  `CREATE INDEX IF NOT EXISTS "SessionHistoryItem_sessionId_ordinal_idx" ON "SessionHistoryItem"("sessionId", "ordinal");`,
   `CREATE INDEX IF NOT EXISTS "PendingSessionReconciliation_projectId_idx" ON "PendingSessionReconciliation"("projectId");`,
   `CREATE INDEX IF NOT EXISTS "SessionTurnUsage_completedAtMs_idx" ON "SessionTurnUsage"("completedAtMs");`,
   `CREATE UNIQUE INDEX IF NOT EXISTS "SessionModelCallUsage_sessionId_messageId_callIndex_key" ON "SessionModelCallUsage"("sessionId", "messageId", "callIndex");`,
@@ -1450,10 +1531,17 @@ const RUNTIME_SCHEMA_INDEX_DDLS = [
   `CREATE INDEX IF NOT EXISTS "PdfTranslationUsage_runId_idx" ON "PdfTranslationUsage"("runId");`,
   `CREATE INDEX IF NOT EXISTS "PdfTranslationUsage_attachmentVersionId_idx" ON "PdfTranslationUsage"("attachmentVersionId");`,
   `CREATE INDEX IF NOT EXISTS "PdfTranslation_pdfDocumentId_createdAt_id_idx" ON "PdfTranslation"("pdfDocumentId", "createdAt", "id");`,
+  `CREATE INDEX IF NOT EXISTS "SessionSchedule_projectId_sessionId_idx" ON "SessionSchedule"("projectId", "sessionId");`,
+  `CREATE INDEX IF NOT EXISTS "SessionSchedule_nextDueAt_idx" ON "SessionSchedule"("nextDueAt");`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS "ScheduleOccurrence_promptMessageId_key" ON "ScheduleOccurrence"("promptMessageId");`,
+  `CREATE INDEX IF NOT EXISTS "ScheduleOccurrence_phase_nextAttemptAt_idx" ON "ScheduleOccurrence"("phase", "nextAttemptAt");`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS "ScheduleOccurrence_scheduleId_scheduledAt_key" ON "ScheduleOccurrence"("scheduleId", "scheduledAt");`,
+  `CREATE INDEX IF NOT EXISTS "ScheduleMutationReceipt_expiresAt_idx" ON "ScheduleMutationReceipt"("expiresAt");`,
   `CREATE UNIQUE INDEX IF NOT EXISTS "MemoryEntry_global_contentKey_key" ON "MemoryEntry"("contentKey") WHERE "projectId" IS NULL`,
   `CREATE UNIQUE INDEX IF NOT EXISTS "LiteratureCollection_root_nameKey_key" ON "LiteratureCollection"("nameKey") WHERE "parentId" IS NULL`,
   `CREATE INDEX IF NOT EXISTS "BackgroundResultDelivery_project_visible_idx" ON "BackgroundResultDelivery"("projectId", "updatedAt" DESC, "id") WHERE "state" IN ('waiting-result', 'pending', 'claimed', 'dispatching', 'needs-attention')`,
-  `CREATE INDEX IF NOT EXISTS "BackgroundResultDelivery_recoverable_claim_idx" ON "BackgroundResultDelivery"("claimExpiresAt", "id") WHERE "state" IN ('claimed', 'dispatching')`
+  `CREATE INDEX IF NOT EXISTS "BackgroundResultDelivery_recoverable_claim_idx" ON "BackgroundResultDelivery"("claimExpiresAt", "id") WHERE "state" IN ('claimed', 'dispatching')`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS "ScheduleOccurrence_unresolved_key" ON "ScheduleOccurrence"("scheduleId") WHERE "phase" <> 'settled'`
 ] as const
 
 const RUNTIME_SCHEMA_TARGET_SQL = [
@@ -1473,6 +1561,8 @@ const RUNTIME_SCHEMA_TABLES = [
   'SessionNumberSequence',
   'Session',
   'SessionProjectionState',
+  'SessionHistoryIndex',
+  'SessionHistoryItem',
   'PendingSessionReconciliation',
   'SessionTurnUsage',
   'SessionModelCallUsage',
@@ -1543,7 +1633,10 @@ const RUNTIME_SCHEMA_TABLES = [
   'JournalItemBinding',
   'PdfTranslationUsage',
   'PdfTranslation',
-  'PdfTranslationBlock'
+  'PdfTranslationBlock',
+  'SessionSchedule',
+  'ScheduleOccurrence',
+  'ScheduleMutationReceipt'
 ] as const
 
 export {

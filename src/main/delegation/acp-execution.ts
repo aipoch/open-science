@@ -1,3 +1,4 @@
+import { notebookExecutionIntent, markNotebookExecutionIntent } from '../notebook/execution-intent'
 import type { PromptResponse } from '@agentclientprotocol/sdk'
 import { randomUUID } from 'node:crypto'
 
@@ -55,6 +56,11 @@ type PreparedDelegateExecution = Readonly<{
   artifactCurrentRunFile?: string
   runtimeConstructionIsProcessFree?: boolean
   releaseResources?(): Promise<void> | void
+  /**
+   * Set when this Attempt runs inside a runtime that several Attempts share. The pool owns the
+   * process, so the Attempt neither spawns one nor proves its exit; it releases its Session lease.
+   */
+  sharedRuntimeKey?: string
   // Return true only when recovery positively reaped recorded process ownership.
   // A void result asserts no pending receipts but cannot override a failed runtime shutdown.
   confirmProcessCleanup?(): Promise<void | true>
@@ -92,6 +98,7 @@ type AcpDelegateRuntime = Readonly<{
     profile: PermissionProfileId
   }): Promise<unknown>
   respondToPermission(response: AcpPermissionResponse): Promise<unknown>
+  respondTaskPermission?: import('../acp/runtime').AcpRuntime['respondTaskPermission']
   deleteSession(request: { sessionId: string }): Promise<unknown>
   shutdownForQuit(): Promise<{ reaped: boolean }>
 }>
@@ -445,6 +452,9 @@ const createAcpDelegateExecution = (options: AcpDelegateExecutionOptions): Deleg
           providerToolName: request.providerToolName,
           isMcp: request.isMcp,
           toolKind: request.toolKind,
+          ...(!request.appOwned && runtime?.respondTaskPermission
+            ? { taskBranchId: activeTurn?.messageBranchId ?? scope?.provenance.messageBranchId }
+            : {}),
           options: request.options.map(({ optionId, name, kind, scope }) => ({
             optionId,
             name,
@@ -463,8 +473,8 @@ const createAcpDelegateExecution = (options: AcpDelegateExecutionOptions): Deleg
       activeMessage = undefined
       for (const pending of queuedPrompts.splice(0)) pending.acceptance.reject(deliveryError)
       if (scope && !capabilityRevoked) {
-        capabilityRevoked = true
         await scope.capability.revoke()
+        capabilityRevoked = true
       }
     }
     let runtimeCreationStarted = false
@@ -517,20 +527,26 @@ const createAcpDelegateExecution = (options: AcpDelegateExecutionOptions): Deleg
           firstError ??= error
         }
         listeners.clear()
+        // Provider receipts do not own Notebook kernels. A confirmed ACP exit must not release
+        // capacity or dispose the workspace while the Attempt's Notebook lane is still alive.
+        const providerUnreaped = slot.unreaped
+        if (scope && !capabilityRevoked) slot.unreaped = true
         if (slot.unreaped) {
           quarantined.set(input.attemptId, async () => {
-            if (!scope?.confirmProcessCleanup)
+            await revokeWrites()
+            if (providerUnreaped && !scope?.confirmProcessCleanup)
               throw new DelegateExecutionCleanupError(
                 'Process cleanup cannot be retried without ownership evidence.'
               )
-            await scope.confirmProcessCleanup()
+            await scope?.confirmProcessCleanup?.()
             if (
+              scope &&
               (ownsRuntimeHome || !activeRuntimeHomes.has(scope.runtimeHome)) &&
               (ownsWorkspace || !activeWorkspaces.has(scope.workspace.cwd))
             )
               await scope.disposeResources?.()
-            if (ownsRuntimeHome) activeRuntimeHomes.delete(scope.runtimeHome)
-            if (ownsWorkspace) activeWorkspaces.delete(scope.workspace.cwd)
+            if (scope && ownsRuntimeHome) activeRuntimeHomes.delete(scope.runtimeHome)
+            if (scope && ownsWorkspace) activeWorkspaces.delete(scope.workspace.cwd)
             delete slot.unreaped
             releaseSlot(slotId)
             quarantined.delete(input.attemptId)
@@ -583,27 +599,37 @@ const createAcpDelegateExecution = (options: AcpDelegateExecutionOptions): Deleg
 
     const promptRequest = (
       text: string
-    ): Parameters<AcpDelegateRuntime['sendAppContinuation']>[0] => ({
-      sessionId: providerSessionId!,
-      text,
-      suppressUserMessage: true,
-      ...(scope?.permissionPrompts ? { permissionPrompts: scope.permissionPrompts } : {}),
-      ...((activeTurn?.promptMessageId ?? scope?.provenance.promptMessageId)
-        ? {
-            provenanceContext: {
-              promptMessageId: activeTurn?.promptMessageId ?? scope!.provenance.promptMessageId!,
-              agentFrameId: scope!.provenance.agentFrameId,
-              ...((activeTurn?.messageBranchId ?? scope!.provenance.messageBranchId)
-                ? {
-                    messageBranchId:
-                      activeTurn?.messageBranchId ?? scope!.provenance.messageBranchId
-                  }
-                : {}),
-              runtimeSegmentId: activeTurn?.runtimeSegmentId ?? scope!.provenance.runtimeSegmentId
+    ): Parameters<AcpDelegateRuntime['sendAppContinuation']>[0] => {
+      const request: Parameters<AcpDelegateRuntime['sendAppContinuation']>[0] = {
+        sessionId: providerSessionId!,
+        text,
+        suppressUserMessage: true,
+        ...(scope?.permissionPrompts ? { permissionPrompts: scope.permissionPrompts } : {}),
+        ...((activeTurn?.promptMessageId ?? scope?.provenance.promptMessageId)
+          ? {
+              provenanceContext: {
+                promptMessageId: activeTurn?.promptMessageId ?? scope!.provenance.promptMessageId!,
+                agentFrameId: scope!.provenance.agentFrameId,
+                ...((activeTurn?.messageBranchId ?? scope!.provenance.messageBranchId)
+                  ? {
+                      messageBranchId:
+                        activeTurn?.messageBranchId ?? scope!.provenance.messageBranchId
+                    }
+                  : {}),
+                runtimeSegmentId: activeTurn?.runtimeSegmentId ?? scope!.provenance.runtimeSegmentId
+              }
             }
-          }
-        : {})
-    })
+          : {})
+      }
+      // A cold continuation has no inherited intent. Use the first connection's own blocked
+      // intent so the provider can receive the answer without restarting Notebook execution.
+      const intent =
+        (activeTurn && notebookExecutionIntent(activeTurn)) ??
+        notebookExecutionIntent(input) ??
+        (scope && !activeMessage ? notebookExecutionIntent(scope.capability) : undefined)
+      if (intent) markNotebookExecutionIntent(request, intent)
+      return request
+    }
 
     const work = (async (): Promise<void> => {
       try {
@@ -776,12 +802,27 @@ const createAcpDelegateExecution = (options: AcpDelegateExecutionOptions): Deleg
         }
         await runtime.setPermissionProfile({ sessionId: providerSessionId, profile })
       },
-      async respondToPermission(response: DelegatePermissionResponse) {
+      async respondToPermission(response: DelegatePermissionResponse, decision) {
         if (!writable || !runtime || !pendingPermissions.delete(response.requestId)) {
           throw new Error(`permission request is not active: ${response.requestId}`)
         }
         try {
-          await runtime.respondToPermission(response)
+          if (decision) {
+            const prompt = activeTurn?.promptMessageId ?? scope?.provenance.promptMessageId
+            if (
+              !providerSessionId ||
+              !prompt ||
+              !response.optionId ||
+              !(await runtime.respondTaskPermission?.(
+                providerSessionId,
+                prompt,
+                response.requestId,
+                response.optionId,
+                decision
+              ))
+            )
+              throw new Error('The child permission is no longer active.')
+          } else await runtime.respondToPermission(response)
         } catch (error) {
           if (writable && !terminalSettled && !cancelRequested) {
             pendingPermissions.add(response.requestId)

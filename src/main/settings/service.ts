@@ -1,10 +1,13 @@
+import type { RestoreCodexSubscriptionTransportRequest } from '../../shared/settings-types'
+import { TeamSkillService } from '../team-skills/service'
+import type { CodeBuddyAccountRequest } from '../../shared/codebuddy-subscription'
+import { ProviderAcpValidator } from './provider-acp-validation'
 import { SkillSourceRepository } from '../skills/source-repository'
 import type {
   SavedSkillSource,
   AddSkillSourceRequest,
   RemoveSkillSourceRequest
 } from '../../shared/skill-sources'
-import type { SetSemanticScholarCredentialRequest } from '../../shared/settings'
 import { SkillReleaseInstallConflict as MarketplaceInstallConflict } from '@aipoch/skills'
 import { readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -39,6 +42,22 @@ import { ClaudeCodeSkillMaterializer } from '../skills/materializer'
 import { ClassificationSettingsOwner } from './classification-settings'
 import { ClassificationUsageRecorder } from './classification-usage'
 import { ProviderRuntimeHealthOwner } from './provider-runtime-health-owner'
+import type {
+  ListTeamCasesQuery,
+  TeamCaseDetail,
+  TeamCaseDownloadTicket,
+  TeamCasesPage
+} from '../../shared/team-cases'
+import { TeamAccountOwner } from './team-account-owner'
+import type { UploadTeamCaseInput } from './team-api'
+import { ProviderTransportOwner } from './provider-transport-owner'
+import type { ResponsesReasoningReplayStore } from './responses-reasoning-replay-store'
+import { providerNetworkDestinationIsTrusted } from '../../shared/provider-network-authorization'
+import {
+  HarnessSessionOwner,
+  type HarnessSession,
+  type HarnessSessionRequest
+} from './harness-session-owner'
 
 import {
   createLogger,
@@ -65,6 +84,13 @@ import type { NotebookNetworkStatus } from '../../shared/notebook-network'
 import type { NotebookNetworkSettings } from '../../shared/notebook-network-settings'
 import type { RuntimeEnablement } from '../../shared/notebook-runtime'
 import type { PermissionProfileId } from '../../shared/permission-profiles'
+import type {
+  TeamCheckRequest,
+  TeamSignInChallenge,
+  TeamView,
+  SetTeamServerRequest
+} from '../../shared/team'
+import { TEAM_PROVIDER_ID } from '../../shared/team'
 
 import type {
   AddCustomServerRequest,
@@ -93,6 +119,7 @@ import type {
   ImportSkillZipRequest,
   InstallClaudeRequest,
   InstallCodeBuddyRequest,
+  InstallPiRequest,
   InstallCodexRequest,
   InstallOpencodeRequest,
   OpenAlexCredentialValidation,
@@ -109,6 +136,7 @@ import type {
   ResolveSkillDocumentRequest,
   ResolvedSkillDocument,
   ReviewerModelConfiguration,
+  PromptOptimizationModelConfiguration,
   SaveValidatedProviderResult,
   ScanRepoRequest,
   ScanRepoResult,
@@ -139,6 +167,11 @@ import type {
   ValidateProviderResult,
   VisionModelConfiguration as VisionModel
 } from '../../shared/settings'
+import {
+  isCodexSubscriptionProvider,
+  isProviderUsableByFramework
+} from '../../shared/settings-runtime'
+import { KILO_FREE_MODEL_ID } from '../../shared/provider-model-catalog'
 import type { CloseActionPreference } from '../../shared/window-controls'
 import type {
   InstallMissingWslDependenciesRequest,
@@ -158,6 +191,7 @@ import type {
 } from '../../shared/wsl-setup'
 import {
   DEFAULT_AGENT_FRAMEWORK_ID,
+  getAgentFramework,
   type AgentFrameworkId,
   type AgentModelChangeTarget,
   type ResolvedAgentBackend
@@ -170,7 +204,11 @@ import { SkillCatalogModule, type SkillCatalogEntry } from '../skills/catalog'
 import { UserSkillRepository } from '../skills/user-skill-repository'
 import { resolveConfigRoot } from '../storage-root'
 import { wsl2BashPreviewStatus } from '../wsl/wsl2-preview-gate'
-import { AgentRuntimeManager, type ExecuteClaudeProbe } from './agent-runtime-manager'
+import {
+  AgentRuntimeManager,
+  type AgentRuntimeManagerOptions,
+  type ExecuteClaudeProbe
+} from './agent-runtime-manager'
 import {
   AgentBackendResolver,
   type AgentBackendResolutionContext,
@@ -187,6 +225,7 @@ import type {
   CustomServerRuntimeProjectionProvider,
   DeviceCredentialConsumerMutation
 } from './connector-settings'
+import type { ConnectorTemplateExport } from './connector-template'
 import { ConnectorSettingsModule, type CustomServerSecurityChangeGuard } from './connector-settings'
 import { getCredentialStore } from './credential-store-mode'
 import { isCredentialStorageAvailable, isEncryptionAvailable } from './crypto'
@@ -220,6 +259,7 @@ export type UninstallResult = {
 }
 
 export type SettingsServiceOptions = {
+  reasoningReplayStore?: () => ResponsesReasoningReplayStore
   repository?: SettingsRepository
   configRoot?: string
   installCoordinator?: SettingsInstallCoordinator
@@ -249,6 +289,8 @@ export type SettingsServiceOptions = {
   withMarketplaceImpactLock?: <T>(operation: () => Promise<T>) => Promise<T>
   // OpenAlex validation transport. Production injects Electron net.fetch so proxy settings apply.
   onProviderHealthChanged?: () => Promise<void>
+  // Fired after a background Team status change so the renderer receives a fresh settings snapshot.
+  onTeamStateChanged?: () => Promise<void>
   onNotebookNetworkDomainAllowed?: () => Promise<void>
   openAlexFetch?: typeof fetch
   // One-shot Claude command runner, injectable so validation tests can inspect the exact auth env.
@@ -258,12 +300,15 @@ export type SettingsServiceOptions = {
     options: InstallManagedClaudeOptions
   ) => Promise<ManagedInstallOutcome>
   // Same for the managed OpenCode installer.
+  installManagedClaudeAcpImpl?: AgentRuntimeManagerOptions['installManagedClaudeAcpImpl']
   installManagedOpencodeImpl?: (
     options: InstallManagedOpencodeOptions
   ) => Promise<ManagedInstallOutcome>
   installManagedCodexImpl?: (
     options: InstallManagedCodexOptions
   ) => Promise<ManagedCodexInstallOutcome>
+  installManagedPiImpl?: AgentRuntimeManagerOptions['installManagedPiImpl']
+  probeRegistry?: AgentRuntimeManagerOptions['probeRegistry']
   codexAuth?: CodexAuthControllerPort
   // Resolves the user's current native/PAC proxy for Codex subscription traffic. Injectable so
   // tests do not depend on the host machine's Electron session configuration.
@@ -462,10 +507,15 @@ class SettingsService {
   private readonly notebookRuntimeSettings: NotebookRuntimeSettingsModule
   private readonly skills: SkillCatalogModule
   private readonly connectors: ConnectorSettingsModule
+  private readonly teamSkills: TeamSkillService
+  private readonly team: TeamAccountOwner
   private readonly providers: ProviderAccountsModule
+  private readonly deviceCredentials: DeviceCredentialStore
   private readonly runtimeManager: AgentRuntimeManager
   private readonly installCoordinator: SettingsInstallCoordinator
+  private readonly providerAcpValidator: ProviderAcpValidator
   private readonly backendResolver: AgentBackendResolver
+  private readonly harnessSessions: HarnessSessionOwner
   private readonly scenarioModels: ScenarioModelOwner
   private readonly skillSources: SkillSourceRepository
   private readonly configRoot: string
@@ -506,14 +556,22 @@ class SettingsService {
     return this.installCoordinator.holdAdmission()
   }
 
+  quiesceAuthentication(): ReturnType<ProviderAccountsModule['quiesceAuthentication']> {
+    return this.providers.quiesceAuthentication()
+  }
+
   private readonly detachSkillDiagnostics: () => void
 
   async dispose(): Promise<void> {
+    this.teamSkills.dispose()
     const outcomes = await Promise.allSettled([
       this.skillMarketplaceQueue.dispose(),
+      this.providerAcpValidator.dispose(),
       this.providers.dispose(),
+      this.team.dispose(),
       this.classification.flushUsage(false),
-      this.runtimeManager.dispose()
+      this.runtimeManager.dispose(),
+      this.harnessSessions.dispose()
     ])
     this.detachSkillDiagnostics()
     for (const outcome of outcomes) {
@@ -575,10 +633,11 @@ class SettingsService {
     this.log = options.log ?? createLogger('settings')
     this.preferences = new SettingsPreferencesModule(this.repository)
     this.notebookRuntimeSettings = new NotebookRuntimeSettingsModule(this.repository)
+    this.deviceCredentials = new DeviceCredentialStore(this.configRoot)
     this.connectors = new ConnectorSettingsModule(
       this.repository,
       options.openAlexFetch,
-      new DeviceCredentialStore(this.configRoot)
+      this.deviceCredentials
     )
     this.userClaudeDir = options.userClaudeDir ?? getUserClaudeConfigDir()
     const userCodexDir = options.userCodexDir ?? join(homedir(), '.codex')
@@ -611,30 +670,76 @@ class SettingsService {
       allocateOpenCodeUsagePort: options.allocateOpenCodeUsagePort,
       executeClaudeProbe: options.executeClaudeProbe,
       installManagedClaudeImpl: options.installManagedClaudeImpl,
+      installManagedClaudeAcpImpl: options.installManagedClaudeAcpImpl,
       installManagedOpencodeImpl: options.installManagedOpencodeImpl,
       installManagedCodexImpl: options.installManagedCodexImpl,
+      installManagedPiImpl: options.installManagedPiImpl,
+      probeRegistry: options.probeRegistry,
       resolveCodexProxyEnvironment: options.resolveCodexProxyEnvironment
     })
+    this.team = new TeamAccountOwner({
+      configRoot: this.configRoot,
+      repository: this.repository,
+      onChange: () => {
+        this.teamSkills?.handleTeamViewChanged()
+        Promise.resolve()
+          .then(() => options.onTeamStateChanged?.())
+          .catch(() => undefined)
+      }
+    })
+    this.teamSkills = new TeamSkillService(this.team, this.skills, this.configRoot)
     this.providers = new ProviderAccountsModule({
+      commitSharedDestination: (write) => this.notebookNetwork.commitSharedDestination(write),
       repository: this.repository,
       storageRoot: this.configRoot,
       userClaudeDir: this.userClaudeDir,
       userCodexDir,
       allocateSettingsIdSequence,
-      resolveCodexExecutable: (adapterPath, nativePath) =>
-        this.runtimeManager.resolveCodexExecutable(adapterPath, nativePath),
+      resolveCodeBuddyExecutable: (path) => this.runtimeManager.resolveCodeBuddyExecutable(path),
+      resolveCodexExecutable: async (adapterPath, nativePath, prepareForHarness) => {
+        if (
+          prepareForHarness ||
+          (await this.repository.getSettings()).agentFrameworkId === 'open-science-agent'
+        )
+          return this.runtimeManager.prepareCodexAuthenticationRuntime()
+        return this.runtimeManager.resolveCodexExecutable(adapterPath, nativePath)
+      },
       resolveCodexProxyEnvironment: () => this.runtimeManager.resolveCodexProxyEnvironment(),
+      runAcpValidation: (provider, settings, codexAuthenticationHome) =>
+        codexAuthenticationHome === undefined
+          ? this.providerAcpValidator.validate(provider, settings)
+          : this.providerAcpValidator.validate(provider, settings, codexAuthenticationHome),
       runClaudeSubscriptionProbe: (provider, settings) =>
         this.runtimeManager.runClaudeSubscriptionProbe(provider, settings),
       codexAuth: options.codexAuth,
       claudeIsolatedAuth: options.claudeIsolatedAuth,
-      claudeSharedAuth: options.claudeSharedAuth
+      claudeSharedAuth: options.claudeSharedAuth,
+      team: { isUsable: () => this.team.isUsable() }
     })
     const providerHealth = new ProviderRuntimeHealthOwner(
       this.repository,
+      this.providers,
       options.onProviderHealthChanged
     )
+    this.harnessSessions = new HarnessSessionOwner(
+      this.repository,
+      new ProviderTransportOwner({
+        onProviderFailure: (target, failure) => providerHealth.observe(target, failure),
+        isProviderHttpAllowed: async (url) => {
+          const settings = await this.repository.getSettings()
+          return providerNetworkDestinationIsTrusted(
+            url,
+            settings.notebookNetwork?.trustedPrivateDestinations ?? []
+          )
+        },
+        getXaiOAuthAccessToken: (forceRefresh) =>
+          this.providers.getXaiOAuthAccessToken(forceRefresh),
+        getTeamAccessToken: (forceRefresh, expectedServerUrl) =>
+          this.team.getAccessToken(forceRefresh, expectedServerUrl)
+      })
+    )
     this.backendResolver = new AgentBackendResolver({
+      reasoningReplayStore: options.reasoningReplayStore,
       onProviderFailure: (target, failure) => providerHealth.observe(target, failure),
       readSettings: () => this.repository.getSettings(),
       providers: this.providers,
@@ -643,8 +748,21 @@ class SettingsService {
       storageRoot: this.configRoot,
       userClaudeDir: this.userClaudeDir,
       skillRuntimeMcpEntryPath: options.skillRuntimeMcpEntryPath ?? process.argv[1] ?? '',
-      getXaiOAuthAccessToken: (forceRefresh) => this.providers.getXaiOAuthAccessToken(forceRefresh)
+      bindCodexHarnessConnection: (target) => this.providers.bindCodexHarnessConnection(target),
+      getXaiOAuthAccessToken: (forceRefresh) => this.providers.getXaiOAuthAccessToken(forceRefresh),
+      getTeamAccessToken: (forceRefresh, expectedServerUrl) =>
+        this.team.getAccessToken(forceRefresh, expectedServerUrl)
     })
+    this.providerAcpValidator = new ProviderAcpValidator(
+      this.configRoot,
+      (provider, settings, storageRoot, codexAuthenticationHome) =>
+        this.backendResolver.resolveValidationTarget(
+          provider,
+          settings,
+          storageRoot,
+          codexAuthenticationHome
+        )
+    )
     this.detachSkillDiagnostics = attachSkillDiagnostics()
     this.scenarioModels = createScenarioModels(
       this.repository,
@@ -664,14 +782,27 @@ class SettingsService {
     const operation = startDiagnosticOperation(this.log, { operation: 'settings-load' })
     try {
       operation.phase('read-authority')
+      // Publish the durable one-time network migration before any renderer takes its baseline.
+      await this.notebookNetwork.get()
       const stored = await this.repository.getSettings()
       operation.phase('migrate-legacy-key-refs')
       const settings = await this.migrateLegacyKeyRefs(stored)
       operation.phase('build-renderer-view')
       const snapshot = {
         ...buildSettingsSnapshot(settings, this.runtimeManager, this.providers),
-        credentialStore: getCredentialStore()
+        credentialStore: getCredentialStore(),
+        lab: this.team.getView()
       }
+      await Promise.all(
+        snapshot.providers.map(async (view) => {
+          if (!isCodexSubscriptionProvider(view.type)) return
+          const provider = settings.providers.find(({ id }) => id === view.id)!
+          view.codexHarnessAvailable = await this.providers.isProviderKeyUsable(
+            provider,
+            'open-science-agent'
+          )
+        })
+      )
       operation.complete({ providerCount: settings.providers.length })
       return snapshot
     } catch (error) {
@@ -720,6 +851,20 @@ class SettingsService {
 
   async setAgentEnvironmentCreationEnabled(enabled: boolean): Promise<boolean> {
     return this.notebookRuntimeSettings.setAgentEnvironmentCreationEnabled(enabled)
+  }
+
+  async getComputePythonRuntime(
+    provider: import('../../shared/compute-accounts').ComputeAccountProvider
+  ): Promise<import('../../shared/compute-python-runtime').ComputePythonSelection | undefined> {
+    const settings = await this.repository.getSettings()
+    return provider === 'modal' ? settings.modalRuntime : settings.huggingFaceRuntime
+  }
+
+  setComputePythonRuntime(
+    provider: import('../../shared/compute-accounts').ComputeAccountProvider,
+    selection: import('../../shared/compute-python-runtime').ComputePythonSelection
+  ): Promise<void> {
+    return this.repository.setComputePythonRuntime(provider, selection)
   }
 
   async getManualInterpreters(language: NotebookLanguage): Promise<string[]> {
@@ -790,6 +935,20 @@ class SettingsService {
       )
     }
     return settings
+  }
+
+  async allowNotebookNetworkDestination(
+    grant: import('../../shared/network-destination-grants').NetworkDestinationGrant,
+    assertCurrent?: () => Promise<void>,
+    finalize?: () => Promise<void>
+  ): Promise<NotebookNetworkSettings> {
+    const result = await this.notebookNetwork.allowDestination(grant, assertCurrent, finalize)
+    try {
+      await this.onNotebookNetworkDomainAllowed?.()
+    } catch (error) {
+      this.log.warn('Network settings publication failed.', diagnosticErrorFields(error))
+    }
+    return result
   }
 
   getNotebookNetworkStatus(): Promise<NotebookNetworkStatus> {
@@ -1012,6 +1171,13 @@ class SettingsService {
     return this.getSettingsView()
   }
 
+  async setPromptOptimizationModel(
+    configuration: PromptOptimizationModelConfiguration
+  ): Promise<SettingsSnapshot> {
+    await this.repository.setPromptOptimizationModel(configuration)
+    return this.getSettingsView()
+  }
+
   async setSessionDetailsModel(configuration: SessionDetailsModel): Promise<SettingsSnapshot> {
     await this.scenarioModels.sessionDetails.set(configuration)
     return this.getSettingsView()
@@ -1030,6 +1196,13 @@ class SettingsService {
 
   async admitVisionModel(): ReturnType<ScenarioModelOwner['vision']['admit']> {
     return this.scenarioModels.vision.admit()
+  }
+
+  get imageModels(): Pick<
+    ScenarioModelOwner['image'],
+    'snapshot' | 'mutate' | 'resolve' | 'test' | 'refreshCatalog'
+  > {
+    return this.scenarioModels.image
   }
 
   async admitReviewerExecutionModel(): ReturnType<ScenarioModelOwner['reviewer']['admit']> {
@@ -1477,8 +1650,8 @@ class SettingsService {
     return this.skills.importAgentHomeSkills(request)
   }
   // Computes the startup gates from a fresh or immediate startup-chain runtime probe.
-  async getPreflight(): Promise<ReadinessPreflight> {
-    return this.runtimeManager.getPreflight(this.providers)
+  async getPreflight(signal?: AbortSignal): Promise<ReadinessPreflight> {
+    return this.runtimeManager.getPreflight(this.providers, signal)
   }
 
   async bootstrap(
@@ -1491,42 +1664,66 @@ class SettingsService {
     try {
       if (request.action === 'status') {
         const settings = await this.repository.getSettings()
-        const canPrepareCodex =
-          settings.agentFrameworkId === 'codex' ||
-          (!settings.agentFrameworkId && settings.providers.length === 0)
+        const selectedFramework = settings.agentFrameworkId ?? null
+        const framework = selectedFramework ?? DEFAULT_AGENT_FRAMEWORK_ID
+        const usingCodex = framework === 'codex'
+        const activeProvider = settings.providers.find(({ id }) => id === settings.activeProviderId)
         const provider =
-          settings.providers.find(({ id }) => id === settings.activeProviderId) ??
-          settings.providers[0]
-        const providerArgv = !provider
-          ? ['codex', 'login']
-          : provider.type === 'codex-isolated' && provider.codexAuthMode === 'isolated'
-            ? ['codex', 'login', '--force']
-            : provider.id === 'cli-openai' &&
-                provider.type === 'official' &&
-                provider.vendorId === 'openai' &&
-                provider.model
-              ? [
-                  'provider',
-                  'add',
-                  '--type',
-                  'official',
-                  '--vendor',
-                  'openai',
-                  '--model',
-                  settings.activeModel ?? provider.model,
-                  '--api-key-env',
-                  'OPENAI_API_KEY',
-                  '--json'
-                ]
+          activeProvider ?? (settings.providers.length === 1 ? settings.providers[0] : undefined)
+        const providerArgv =
+          (usingCodex || framework === DEFAULT_AGENT_FRAMEWORK_ID) &&
+          provider?.id === 'cli-openai' &&
+          provider.type === 'official' &&
+          provider.vendorId === 'openai' &&
+          provider.model
+            ? [
+                'provider',
+                'add',
+                '--type',
+                'official',
+                '--vendor',
+                'openai',
+                '--model',
+                settings.activeModel ?? provider.model,
+                '--api-key-env',
+                'OPENAI_API_KEY',
+                '--json'
+              ]
+            : usingCodex &&
+                provider?.type === 'codex-isolated' &&
+                provider.codexAuthMode === 'isolated'
+              ? ['codex', 'login', '--force']
               : undefined
         return {
           ok: true,
-          next: canPrepareCodex
-            ? { runtime: ['runtime', 'install', 'codex', '--json'], provider: providerArgv }
-            : {}
+          selectedFramework,
+          keylessKiloAvailable: !activeProvider && this.supportsKeylessKilo(framework),
+          next: {
+            ...(usingCodex ? { runtime: ['runtime', 'install', 'codex', '--json'] } : {}),
+            ...(providerArgv ? { provider: providerArgv } : {})
+          }
         }
       }
-      if (request.action === 'runtime' || request.action === 'codex-prepare') {
+      if (
+        request.action === 'provider-options' ||
+        request.action === 'provider-import-subscription' ||
+        request.action === 'provider-credential-target' ||
+        request.action === 'provider-save' ||
+        request.action === 'provider-activate'
+      ) {
+        return await this.providers.bootstrapApiProvider(request, this.deviceCredentials)
+      }
+      if (request.action === 'agent-runtime') {
+        if (!(await this.prepareAgentRuntime(request.framework, onEvent)))
+          throw new BootstrapError('runtime_unavailable')
+      } else if (request.action === 'kilo-free') {
+        if (!this.supportsKeylessKilo(request.framework))
+          throw new BootstrapError('invalid_request')
+        await this.repository.addOnboardingKiloProvider(request.framework)
+        const { activeProviderId: providerId } = await this.repository.getSettings()
+        if (!providerId) throw new BootstrapError('configuration_conflict')
+        await this.providers.validateProvider({ providerId, model: KILO_FREE_MODEL_ID })
+      } else if (request.action === 'runtime' || request.action === 'codex-prepare') {
         await this.runtimeManager.bootstrapCodex(onEvent)
         if (request.action === 'codex-prepare') await this.providers.prepareBootstrapCodex()
       } else if (request.action === 'codex-complete') {
@@ -1540,7 +1737,47 @@ class SettingsService {
       return { ok: true }
     } catch (error) {
       // Installer/provider exceptions can contain secret inputs. Only return our closed codes.
-      return { ok: false, code: error instanceof BootstrapError ? error.code : 'bootstrap_failed' }
+      return error instanceof BootstrapError
+        ? { ok: false, code: error.code, ...(error.category ? { category: error.category } : {}) }
+        : { ok: false, code: 'bootstrap_failed' }
+    }
+  }
+
+  private supportsKeylessKilo(framework: AgentFrameworkId): boolean {
+    const kilo = {
+      id: 'keyless-kilo',
+      type: 'official',
+      vendorId: 'kilo',
+      name: 'Kilo Gateway'
+    } as const
+    return isProviderUsableByFramework(
+      {
+        type: kilo.type,
+        apiEndpoints: this.providers.resolveProviderApiEndpoints(kilo, KILO_FREE_MODEL_ID)
+      },
+      getAgentFramework(framework)
+    )
+  }
+
+  private async prepareAgentRuntime(
+    framework: AgentFrameworkId,
+    onEvent: (event: ClaudeInstallEvent) => void
+  ): Promise<boolean> {
+    const preflight = await this.getPreflight()
+    const request = { source: 'managed' } as const
+    switch (framework) {
+      case 'open-science-agent':
+        return preflight.openScienceAgentReady === true
+      case 'claude-code':
+        return preflight.claudeReady || (await this.installClaude(request, onEvent)).ok
+      case 'opencode':
+        return preflight.opencodeReady || (await this.installOpencode(request, onEvent)).ok
+      case 'codex':
+        return preflight.codexReady || (await this.installCodex(request, onEvent)).ok
+      case 'codebuddy':
+        return preflight.codebuddyReady || (await this.installCodeBuddy(request, onEvent)).ok
+      case 'pi':
+        return preflight.piReady === true || (await this.installPi(request, onEvent)).ok
     }
   }
 
@@ -1584,6 +1821,13 @@ class SettingsService {
     return this.runtimeManager.installCodeBuddy(request, onEvent)
   }
 
+  async installPi(
+    request: InstallPiRequest,
+    onEvent: (event: ClaudeInstallEvent) => void
+  ): Promise<ClaudeInstallResult> {
+    return this.runtimeManager.installPi(request, onEvent)
+  }
+
   async installCodex(
     request: InstallCodexRequest,
     onEvent: (event: ClaudeInstallEvent) => void
@@ -1616,9 +1860,18 @@ class SettingsService {
     return { snapshot: await this.getSettingsView(), activeBackendAffected }
   }
 
+  async uninstallPi(): Promise<UninstallResult> {
+    const { activeBackendAffected } = await this.runtimeManager.uninstallPi()
+    return { snapshot: await this.getSettingsView(), activeBackendAffected }
+  }
+
   async uninstallCodex(): Promise<UninstallResult> {
     const { activeBackendAffected } = await this.runtimeManager.uninstallCodex()
     return { snapshot: await this.getSettingsView(), activeBackendAffected }
+  }
+
+  async addOnboardingKiloProvider(): Promise<void> {
+    await this.repository.addOnboardingKiloProvider()
   }
 
   // Records that first-run onboarding finished so later launches skip the wizard.
@@ -1666,8 +1919,18 @@ class SettingsService {
     }
   }
 
-  async rememberCodexAutoHttpsFallback(): Promise<boolean> {
-    return this.repository.rememberCodexAutoHttpsFallback()
+  async initializeCodexAutoFallbackMigration(): Promise<void> {
+    try {
+      await this.providers.initializeCodexAutoFallbackMigration()
+    } catch {
+      this.log.warn('Legacy Codex automatic fallback could not be reconciled')
+    }
+  }
+
+  setCodexSubscriptionTransport(
+    request: RestoreCodexSubscriptionTransportRequest
+  ): Promise<boolean> {
+    return this.providers.setCodexSubscriptionTransport(request)
   }
 
   async deleteProvider(
@@ -1695,12 +1958,90 @@ class SettingsService {
     return this.getSettingsView()
   }
 
-  cancelCodexLogin(): void {
+  // Optional Team enterprise provider. Every method is local-only and bounded; failures are returned
+  // as TeamView status instead of throwing a global error.
+  initializeTeam(): Promise<void> {
+    return this.team.initialize()
+  }
+
+  getTeamView(): TeamView {
+    return this.team.getView()
+  }
+
+  getTeamCallPoints(reference: unknown, signal: AbortSignal): Promise<number | undefined> {
+    return this.team.callPoints(reference, signal)
+  }
+
+  executeTeamSkill(
+    request: unknown,
+    connection: string,
+    signal: AbortSignal
+  ): ReturnType<TeamSkillService['execute']> {
+    return this.teamSkills.execute(request, connection, signal)
+  }
+
+  listTeamCases(query: ListTeamCasesQuery = {}, signal?: AbortSignal): Promise<TeamCasesPage> {
+    return this.team.listCases(query, signal)
+  }
+
+  getTeamCase(caseId: string, signal?: AbortSignal): Promise<TeamCaseDetail> {
+    return this.team.getCase(caseId, signal)
+  }
+
+  getTeamCaseDownload(caseId: string, signal?: AbortSignal): Promise<TeamCaseDownloadTicket> {
+    return this.team.getCaseDownload(caseId, signal)
+  }
+
+  uploadTeamCase(input: UploadTeamCaseInput, signal?: AbortSignal): Promise<TeamCaseDetail> {
+    return this.team.uploadCase(input, signal)
+  }
+
+  async setTeamServer(request: SetTeamServerRequest): Promise<TeamView> {
+    return this.team.setServerUrl(request.serverUrl)
+  }
+
+  checkTeam(request?: TeamCheckRequest): Promise<TeamView> {
+    return this.team.check(request)
+  }
+
+  beginTeamLogin(openBrowser = true, signal?: AbortSignal): Promise<TeamSignInChallenge> {
+    return this.team.beginLogin(openBrowser, signal)
+  }
+
+  waitTeamLogin(): Promise<TeamView> {
+    return this.team.waitLogin()
+  }
+
+  cancelTeamLogin(): Promise<TeamView> {
+    return this.team.cancelLogin()
+  }
+
+  refreshTeam(): Promise<TeamView> {
+    return this.team.refreshCatalog()
+  }
+
+  logoutTeam(): Promise<TeamView> {
+    return this.team.logout()
+  }
+
+  cancelCodexLogin(signInInstallId?: string): void | Promise<void> {
+    if (signInInstallId !== undefined)
+      return this.runtimeManager.cancelSignInInstall(signInInstallId)
     this.providers.cancelCodexLogin()
   }
 
-  cancelClaudeLogin(): void {
+  cancelClaudeLogin(signInInstallId?: string): void | Promise<void> {
+    if (signInInstallId !== undefined)
+      return this.runtimeManager.cancelSignInInstall(signInInstallId)
     this.providers.cancelClaudeLogin()
+  }
+
+  async codeBuddyAccount(request: CodeBuddyAccountRequest): Promise<ValidateProviderResult> {
+    if (request.action === 'cancel' && request.signInAttemptId) {
+      await this.runtimeManager.cancelSignInInstall(request.signInAttemptId)
+      return { ok: true, category: 'ok' }
+    }
+    return this.providers.codeBuddyAccount(request)
   }
 
   async loginIsolatedCodex(): Promise<ValidateProviderResult> {
@@ -1736,6 +2077,15 @@ class SettingsService {
   }
 
   async setActiveProvider(id: string, model?: string): Promise<SettingsSnapshot> {
+    if (id === TEAM_PROVIDER_ID) {
+      const settings = await this.repository.getSettings()
+      if (settings.activeProviderId && settings.activeProviderId !== TEAM_PROVIDER_ID) {
+        await this.team.capturePreviousSelection({
+          providerId: settings.activeProviderId,
+          ...(settings.activeModel ? { model: settings.activeModel } : {})
+        })
+      }
+    }
     await this.providers.setActiveProvider(id, model)
     return this.getSettingsView()
   }
@@ -1837,13 +2187,11 @@ class SettingsService {
   }
 
   async previewCustomServerTemplateExport(id: string): Promise<ConnectorTemplateExportPreview> {
-    return (await this.connectors.buildCustomServerTemplateExport(id)).preview
+    const { preview, contents, mcpClientContents } = await this.buildCustomServerTemplateExport(id)
+    return { ...preview, contents, mcpClientContents }
   }
 
-  async buildCustomServerTemplateExport(id: string): Promise<{
-    preview: ConnectorTemplateExportPreview
-    contents?: string
-  }> {
+  async buildCustomServerTemplateExport(id: string): Promise<ConnectorTemplateExport> {
     return this.connectors.buildCustomServerTemplateExport(id)
   }
 
@@ -1875,12 +2223,6 @@ class SettingsService {
   // Sets or clears the shared contact email and NCBI API key (encrypted at rest), returning state.
   async setNcbiCredentials(request: SetNcbiCredentialsRequest): Promise<ConnectorsSnapshot> {
     return this.connectors.setNcbiCredentials(request)
-  }
-
-  async setSemanticScholarCredential(
-    request: SetSemanticScholarCredentialRequest
-  ): Promise<ConnectorsSnapshot> {
-    return this.connectors.setSemanticScholarCredential(request)
   }
 
   async setOpenAlexCredential(request: SetOpenAlexCredentialRequest): Promise<ConnectorsSnapshot> {
@@ -2056,6 +2398,13 @@ class SettingsService {
     context: AgentBackendResolutionContext = {}
   ): Promise<ResolvedAgentBackend> {
     return this.backendResolver.resolveSelection(selection, context)
+  }
+
+  openHarnessSession(
+    request: HarnessSessionRequest,
+    lifetime: AbortSignal
+  ): Promise<HarnessSession> {
+    return this.harnessSessions.open(request, lifetime)
   }
 }
 

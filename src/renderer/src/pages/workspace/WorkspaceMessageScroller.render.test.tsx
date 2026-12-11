@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import type { JSX, PropsWithChildren } from 'react'
 import type { ChatMessage, ChatSession, ToolActivity } from '@/stores/session-store'
 import { hydrateToolActivity } from '@/stores/session-store-persistence-owner'
-import type { UploadedAttachment } from '../../../../shared/uploads'
+import type { PersistedUploadedAttachment } from '../../../../shared/uploads'
 import type { JobSummary } from '../../../../shared/compute'
 import type { ActivePlanProjection } from '../../../../shared/session-plan/contract'
 import {
@@ -29,6 +29,15 @@ vi.mock('./WorkspaceActivityGroup', async (importOriginal) => {
         isExpanded={groupPresentation.expanded || props.isExpanded}
       />
     )
+  }
+})
+
+vi.mock('./schedules/ScheduleMessageCard', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./schedules/ScheduleMessageCard')>()
+  return {
+    ...actual,
+    SessionScheduleBanner: ({ promptId, latest }: { promptId?: string; latest?: boolean }) =>
+      latest ? <div data-testid="schedule-association" data-prompt={promptId} /> : null
   }
 })
 
@@ -212,7 +221,9 @@ const createActivity = (overrides: Partial<ToolActivity>): ToolActivity => ({
   ...overrides
 })
 
-const createUpload = (overrides: Partial<UploadedAttachment> = {}): UploadedAttachment => ({
+const createUpload = (
+  overrides: Partial<PersistedUploadedAttachment> = {}
+): PersistedUploadedAttachment => ({
   id: 'upload-1',
   sessionId: 'session-1',
   name: 'first.png',
@@ -1247,7 +1258,7 @@ describe('WorkspaceMessageScroller loading render', () => {
               kind: 'failed',
               settledAt: 1710000002000,
               error: 'Artifact publication failed.',
-              errorReportable: true,
+              failure: { category: 'internal' as const, diagnostics: {} },
               recovery: 'retry-artifact-publication'
             }
           }),
@@ -1271,6 +1282,35 @@ describe('WorkspaceMessageScroller loading render', () => {
     expect(html).toContain('Retry Artifact publication')
     expect(html).toContain('Report error')
     expect(html).not.toContain('Resume session')
+  })
+
+  it('shows a denial explanation beneath the collapsed tools of the interrupted turn', async () => {
+    const html = await renderScroller(
+      createSession({
+        status: 'idle',
+        messages: [
+          createMessage({
+            id: 'prompt-1',
+            turnOutcome: { kind: 'cancelled', settledAt: 1710000002000, recovery: 'resume' }
+          })
+        ],
+        activities: [
+          createActivity({
+            id: 'save-memory',
+            title: 'Save memory',
+            toolKind: 'other',
+            providerToolName: 'mcp__open_science_notebook__remember_memory',
+            promptMessageId: 'prompt-1',
+            toolDisposition: 'declined'
+          })
+        ]
+      }),
+      { turnOutcomeActions }
+    )
+
+    expect(html).toMatch(
+      /activity-group-save-memory.*data-message-id="permission-denial-prompt-1".*Permission was denied\. The blocked actions were not performed\./
+    )
   })
 
   it('uses an explicit failed outcome even when its response fragment completed', async () => {
@@ -2073,6 +2113,35 @@ describe('WorkspaceMessageScroller loading render', () => {
     expect(html).toContain('report.pdf')
     expect(html).not.toContain('@report.pdf')
     expect(html).toContain('aria-label="Preview uploaded attachment report.pdf"')
+  })
+
+  it('marks an unreadable image upload with a warning and an accessible explanation', async () => {
+    const html = await renderScroller(
+      createSession({
+        status: 'idle',
+        messages: [
+          createMessage({
+            id: 'prompt-1',
+            content: 'Look at p.png',
+            uploads: [
+              createUpload({
+                id: 'upload-1',
+                name: 'p.png',
+                originalName: 'p.png',
+                imageUnreadable: true
+              })
+            ]
+          })
+        ]
+      })
+    )
+
+    expect(html).toContain(
+      'aria-label="Preview uploaded attachment p.png. Image could not be read"'
+    )
+    expect(html).toContain('lucide-triangle-alert')
+    expect(html).toContain('text-status-warning-foreground')
+    expect(html).toContain('title="Image could not be read"')
   })
 
   it('renders search activities as compact chips with details collapsed by default', async () => {
@@ -3041,5 +3110,34 @@ describe('settled process presentation', () => {
       const isolated = await renderScroller(input)
       expect(isolated).toContain('Intermediate explanation')
     }
+  )
+})
+
+it('attaches the schedule association only below the last reply in the transcript', async () => {
+  const messages = [
+    createMessage({ id: 'first', createdAt: 1 }),
+    createMessage({
+      id: 'reply-first',
+      role: 'agent',
+      responseToMessageId: 'first',
+      content: 'First reply',
+      completedAt: 2,
+      createdAt: 2
+    }),
+    createMessage({ id: 'last', createdAt: 3 }),
+    createMessage({
+      id: 'reply-last',
+      role: 'agent',
+      responseToMessageId: 'last',
+      content: 'Last reply',
+      completedAt: 4,
+      createdAt: 4
+    })
+  ]
+  const html = await renderScroller(createSession({ status: 'idle', messages }))
+  expect(html.match(/data-testid="schedule-association"/g)).toHaveLength(1)
+  expect(html).toContain('data-prompt="last"')
+  expect(html.indexOf('data-testid="schedule-association"')).toBeGreaterThan(
+    html.indexOf('Last reply')
   )
 })

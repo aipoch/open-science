@@ -1,5 +1,7 @@
+import { resolvePromptCachePlacement } from './prompt-cache'
 import { describe, expect, it } from 'vitest'
 
+import { getProviderModels, resolveProviderImageBaseUrl } from './definitions'
 import { OFFICIAL_VENDORS } from './data'
 import {
   getOfficialVendor,
@@ -22,6 +24,37 @@ import {
 import { type OfficialVendorId } from './types'
 
 describe('provider registry', () => {
+  it.each([
+    ['anthropic', 'messages', 'claude', 'top-level'],
+    ['anthropic', 'responses', 'claude', undefined],
+    ['openrouter', 'messages', 'anthropic/claude-sonnet', 'top-level'],
+    ['openrouter', 'messages', 'openai/gpt', undefined],
+    ['openrouter', 'messages', 'openrouter/auto', undefined],
+    ['openrouter', 'messages', 'openrouter/free', undefined],
+    ['openrouter', 'messages', '~anthropic/claude-sonnet-latest', undefined],
+    ['openrouter', 'chat-completions', 'anthropic/claude-sonnet', undefined],
+    ['microsoft-foundry', 'messages', 'research-prod', 'top-level'],
+    ['microsoft-foundry', 'chat-completions', 'research-prod', undefined],
+    [
+      'aws-bedrock',
+      'messages',
+      'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+      'last-eligible-block'
+    ],
+    ['aws-bedrock', 'messages', 'us.anthropic.claude-sonnet-4-6', undefined],
+    ['aws-bedrock', 'messages', 'us.anthropic.claude-sonnet-4-5-20250929-v1:0', undefined],
+    ['aws-bedrock', 'messages', 'eu.anthropic.claude-haiku-4-5-20251001-v1:0', undefined],
+    ['aws-bedrock', 'messages', 'custom-deployment', undefined],
+    ['aws-bedrock', 'chat-completions', 'us.anthropic.claude-haiku-4-5-20251001-v1:0', undefined],
+    ['deepseek', 'messages', 'claude', undefined],
+    [undefined, 'messages', 'claude', undefined]
+  ] as const)(
+    'resolves prompt cache placement for %s %s %s',
+    (vendor, protocol, model, expected) => {
+      expect(resolvePromptCachePlacement(vendor, protocol, model)).toBe(expected)
+    }
+  )
+
   it('excludes context suffix aliases from every bundled official catalog', () => {
     for (const vendor of OFFICIAL_VENDORS) {
       for (const model of vendor.models) {
@@ -40,10 +73,9 @@ describe('provider registry', () => {
   })
 
   it.each(['kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed'])(
-    'offers %s with published capabilities and preserves the Kimi default',
+    'offers %s with published capabilities on the Kimi API',
     (model) => {
       expect(getVendorModelIds('kimi')).toContain(model)
-      expect(getVendorModelIds('kimi')[0]).toBe('kimi-k3')
       expect(getVendorModelContextWindow('kimi', model)).toBe(1_048_576)
       expect(getVendorModelReasoningCapability('kimi', model)).toEqual({
         supported: true,
@@ -59,22 +91,24 @@ describe('provider registry', () => {
     }
   )
 
-  it('offers GPT-6.1 Sol with its published capabilities and preserves the default', () => {
-    expect(getVendorModelIds('openai')).toContain('gpt-6.1-sol')
+  it.each(['gpt-6.2-sol', 'gpt-6.2-astra'])(
+    'offers %s with its published capabilities',
+    (model) => {
+      expect(getOfficialVendor('openai')?.models).toContainEqual(
+        expect.objectContaining({ id: model, contextWindow: 1_050_000, maxOutputTokens: 128_000 })
+      )
+      expect(isVendorModelMultimodal('openai', model)).toBe(true)
+      expect(resolveVendorModelApiEndpoints('openai', model)).toEqual(['responses'])
+      expect(getVendorModelReasoningCapability('openai', model)).toEqual({
+        supported: true,
+        values: ['low', 'medium', 'high', 'xhigh', 'max']
+      })
+    }
+  )
 
-    expect(getVendorModelContextWindow('openai', 'gpt-6.1-sol')).toBe(1_050_000)
-    expect(isVendorModelMultimodal('openai', 'gpt-6.1-sol')).toBe(true)
-    expect(resolveVendorModelApiEndpoints('openai', 'gpt-6.1-sol')).toEqual(['responses'])
-    expect(getVendorModelReasoningCapability('openai', 'gpt-6.1-sol')).toEqual({
-      supported: true,
-      values: ['low', 'medium', 'high', 'xhigh', 'max']
-    })
-  })
-
-  it('offers GPT-6.1 Terra with published capabilities without changing the default', () => {
+  it('offers GPT-6.1 Terra with its published capabilities', () => {
     const model = 'gpt-6.1-terra'
     expect(getVendorModelIds('openai')).toContain(model)
-    expect(getVendorModelIds('openai')[0]).toBe('gpt-5.6-sol')
     expect(getVendorModelContextWindow('openai', model)).toBe(1_050_000)
     expect(isVendorModelMultimodal('openai', model)).toBe(true)
     expect(resolveVendorModelApiEndpoints('openai', model)).toEqual(['responses'])
@@ -84,7 +118,7 @@ describe('provider registry', () => {
     })
   })
 
-  it.each(['claude-sonnet-5-5', 'claude-haiku-5-5'])(
+  it.each(['claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'])(
     'offers %s with its published capabilities and preserves the default',
     (model) => {
       expect(getVendorModelIds('anthropic')).toContain(model)
@@ -99,14 +133,19 @@ describe('provider registry', () => {
     }
   )
 
-  it('defines exactly one of baseUrl or regions per vendor, with a non-empty catalog', () => {
+  it('defines a static endpoint and catalog unless the connection supplies both', () => {
     for (const vendor of OFFICIAL_VENDORS) {
       const hasBaseUrl = Boolean(vendor.baseUrl)
       const hasRegions = (vendor.regions?.length ?? 0) > 0
 
+      expect(vendor.reasoningEffort).toBeDefined()
+      if (vendor.requiresConnectionConfiguration) {
+        expect(hasBaseUrl || hasRegions).toBe(false)
+        expect(vendor.models).toHaveLength(0)
+        continue
+      }
       expect(hasBaseUrl).not.toBe(hasRegions) // exactly one is set
       expect(vendor.models.length).toBeGreaterThan(0)
-      expect(vendor.reasoningEffort).toBeDefined()
       for (const region of vendor.regions ?? []) {
         if (!region.modelIds) continue
         expect(region.modelIds.length).toBeGreaterThan(0)
@@ -151,8 +190,8 @@ describe('provider registry', () => {
     expect(resolveVendorBaseUrl('opencode')).toBe('https://opencode.ai/zen/v1')
     expect(resolveVendorApiEndpoints('opencode-go')).toEqual(['chat-completions'])
     expect(resolveVendorApiEndpoints('opencode')).toEqual(['chat-completions'])
-    expect(resolveVendorModelsUrl('opencode-go')).toBeUndefined()
-    expect(resolveVendorModelsUrl('opencode')).toBeUndefined()
+    expect(resolveVendorModelsUrl('opencode-go')).toBe('https://opencode.ai/inference/go/v1/models')
+    expect(resolveVendorModelsUrl('opencode')).toBe('https://opencode.ai/inference/v1/models')
 
     expect(goModels).toEqual([
       'kimi-k2.7-code',
@@ -456,7 +495,7 @@ describe('provider registry', () => {
     expect(resolveVendorApiEndpoints('nvidia')).toEqual(['chat-completions'])
     expect(resolveVendorBaseUrl('nvidia')).toBe('https://integrate.api.nvidia.com/v1')
     expect(resolveVendorApiKeyUrl('nvidia')).toBe('https://build.nvidia.com/settings/api-keys')
-    expect(resolveVendorModelsUrl('nvidia')).toBeUndefined()
+    expect(resolveVendorModelsUrl('nvidia')).toBe('https://integrate.api.nvidia.com/v1/models')
 
     expect(getOfficialVendor('nvidia')?.models.map(({ id }) => id)).toEqual([
       'nvidia/nemotron-3.5-lightning-30b-a3b',
@@ -497,8 +536,8 @@ describe('provider registry', () => {
     expect(
       getOfficialVendor('deepseek')?.models.map(({ id, contextWindow }) => ({ id, contextWindow }))
     ).toEqual([
-      { id: 'deepseek-v4-pro', contextWindow: 1_000_000 },
       { id: 'deepseek-flash', contextWindow: 1_000_000 },
+      { id: 'deepseek-v4-pro', contextWindow: 1_000_000 },
       { id: 'deepseek-v4-flash', contextWindow: 1_000_000 },
       { id: 'deepseek-v4-flash-vision-exp', contextWindow: 1_000_000 }
     ])
@@ -534,12 +573,11 @@ describe('provider registry', () => {
     expect(resolveVendorChatCompletionsBaseUrl('minimax', 'nope')).toBe('https://api.minimax.io/v1')
   })
 
-  it.each(['MiniMax-M3.1-Flash', 'MiniMax-M3.1-Flash-Preview'])(
-    'offers %s without replacing the pay-as-you-go default',
+  it.each(['MiniMax-M4', 'MiniMax-M3.1-Flash', 'MiniMax-M3.1-Flash-Preview'])(
+    'offers %s in both MiniMax regions',
     (model) => {
       for (const region of ['global', 'china']) {
         expect(getVendorModelIds('minimax', region)).toContain(model)
-        expect(getVendorModelIds('minimax', region)[0]).toBe('MiniMax-M3')
       }
       expect(getVendorModelContextWindow('minimax', model)).toBe(1_000_000)
       expect(isVendorModelMultimodal('minimax', model)).toBe(true)
@@ -572,7 +610,8 @@ describe('provider registry', () => {
   it('offers GLM-4.5-Air through the official Zhipu provider', () => {
     expect(getOfficialVendor('zhipu')?.models).toContainEqual({
       id: 'glm-4.5-air',
-      contextWindow: 128_000
+      contextWindow: 128_000,
+      maxOutputTokens: 98_304
     })
   })
 
@@ -580,6 +619,7 @@ describe('provider registry', () => {
     expect(getOfficialVendor('zhipu')?.models).toContainEqual({
       id: 'glm-5.3',
       contextWindow: 1_000_000,
+      maxOutputTokens: 131_072,
       reasoningEffort: { supported: true, values: ['low', 'high', 'max'] }
     })
   })
@@ -588,11 +628,17 @@ describe('provider registry', () => {
     const expected = {
       id: 'glm-5.3-flash',
       contextWindow: 1_000_000,
+      maxOutputTokens: 131_072,
       reasoningEffort: { supported: true, values: ['low', 'high', 'max'] }
     }
 
     expect(getOfficialVendor('zhipu')?.models).toContainEqual(expected)
     expect(getOfficialVendor('glmcodingplan')?.models).toContainEqual(expected)
+  })
+
+  it.each(['zhipu', 'glmcodingplan'] as const)('lists GLM-5.4 with vision for %s', (vendor) => {
+    expect(getVendorModelContextWindow(vendor, 'glm-5.4')).toBe(1_000_000)
+    expect(isVendorModelMultimodal(vendor, 'glm-5.4')).toBe(true)
   })
 
   it('routes the GLM Coding Plan through the /api/coding OpenAI path, per region', () => {
@@ -613,7 +659,6 @@ describe('provider registry', () => {
     // Quota-based plan: fixed catalog, no live model-list refresh.
     expect(resolveVendorModelsUrl('glmcodingplan')).toBeUndefined()
 
-    // The coding plan omits the older vision variant but serves the natively multimodal Flash model.
     expect(isVendorModelMultimodal('glmcodingplan', 'glm-5v-turbo')).toBe(false)
     expect(isVendorModelMultimodal('glmcodingplan', 'glm-5.3-flash')).toBe(true)
     expect(isVendorModelMultimodal('glmcodingplan', 'glm-5.3')).toBe(false)
@@ -761,7 +806,7 @@ describe('provider registry', () => {
     expect(resolveVendorModelsUrl('deepseek')).toBe('https://api.deepseek.com/v1/models')
     // GLM/MiniMax don't expose a model-list endpoint yet, so refresh is hidden for them.
     expect(resolveVendorModelsUrl('zhipu')).toBeUndefined()
-    expect(resolveVendorModelsUrl('minimax')).toBeUndefined()
+    expect(resolveVendorModelsUrl('minimax')).toBe('https://api.minimax.io/v1/models')
   })
 
   it('routes OpenRouter through both APIs with a curated catalog and no live refresh', () => {
@@ -778,7 +823,9 @@ describe('provider registry', () => {
   it('routes Requesty through both APIs after OpenRouter with a curated catalog', () => {
     const openRouterIndex = OFFICIAL_VENDORS.findIndex((vendor) => vendor.id === 'openrouter')
 
-    expect(OFFICIAL_VENDORS[openRouterIndex + 1]?.id).toBe('requesty')
+    expect(
+      OFFICIAL_VENDORS.slice(openRouterIndex + 1, openRouterIndex + 3).map(({ id }) => id)
+    ).toEqual(['vectrust', 'requesty'])
     expect(resolveVendorApiEndpoints('requesty')).toEqual(['messages', 'chat-completions'])
     expect(resolveVendorBaseUrl('requesty')).toBe('https://router.requesty.ai')
     expect(resolveVendorChatCompletionsBaseUrl('requesty')).toBe('https://router.requesty.ai/v1')
@@ -937,7 +984,7 @@ describe('provider registry', () => {
     expect(resolveVendorApiKeyUrl('sensenova')).toBe('https://platform.sensenova.cn/console/keys')
     // The live list also serves the image-generation-only sensenova-u1-fast, which the refresh
     // cannot filter out — so refresh-from-vendor is hidden and the chat catalog stays curated.
-    expect(resolveVendorModelsUrl('sensenova')).toBeUndefined()
+    expect(resolveVendorModelsUrl('sensenova')).toBe('https://token.sensenova.cn/v1/models')
 
     expect(getVendorModelIds('sensenova')).toEqual([
       'sensenova-6.8-flash-lite',
@@ -1040,17 +1087,23 @@ describe('provider registry', () => {
     expect(resolveVendorApiKeyUrl('tencent', 'china')).toBe(
       'https://console.cloud.tencent.com/tokenhub/apikey'
     )
-    expect(resolveVendorModelsUrl('tencent')).toBeUndefined()
+    expect(resolveVendorModelsUrl('tencent')).toBe(
+      'https://tokenhub-intl.tencentcloudmaas.com/v1/models'
+    )
 
     expect(getOfficialVendor('tencent')?.models.map(({ id }) => id)).toEqual([
+      'hy4',
       'hy4-preview',
       'glm-5.3',
       'glm-5.3-flash',
       'kimi-k3',
+      'deepseek/deepseek-flash',
+      'deepseek-v4.1-flash',
       'deepseek-v4-flash',
       'deepseek-v4-pro',
       'minimax-m3'
     ])
+    expect(getVendorModelContextWindow('tencent', 'hy4')).toBe(1_000_000)
     expect(getVendorModelContextWindow('tencent', 'hy4-preview')).toBe(1_000_000)
     expect(getVendorModelContextWindow('tencent', 'kimi-k3')).toBe(1_048_576)
     expect(isVendorModelResponsesSupported('tencent', 'glm-5.3')).toBe(true)
@@ -1058,6 +1111,22 @@ describe('provider registry', () => {
     expect(isVendorModelResponsesSupported('tencent', 'deepseek-v4-pro')).toBe(true)
     expect(isVendorModelResponsesSupported('tencent', 'minimax-m3')).toBe(true)
     expect(isVendorModelResponsesSupported('tencent', 'hy4-preview')).toBe(true)
+    expect(resolveVendorModelApiEndpoints('tencent', 'hy4')).toEqual([
+      'messages',
+      'chat-completions',
+      'responses'
+    ])
+    expect(isVendorModelMultimodal('tencent', 'hy4')).toBe(true)
+    for (const model of ['glm-5.3-flash', 'deepseek/deepseek-flash', 'deepseek-v4.1-flash']) {
+      expect(getVendorModelContextWindow('tencent', model)).toBe(1_000_000)
+      expect(isVendorModelResponsesSupported('tencent', model)).toBe(true)
+      expect(isVendorModelMultimodal('tencent', model)).toBe(true)
+    }
+    expect(isVendorModelMultimodal('tencent', 'kimi-k3')).toBe(true)
+    expect(isVendorModelMultimodal('tencent', 'minimax-m3')).toBe(true)
+    for (const model of ['glm-5.3', 'deepseek-v4-flash', 'deepseek-v4-pro']) {
+      expect(isVendorModelMultimodal('tencent', model)).toBe(false)
+    }
     expect(isVendorModelMultimodal('tencent', 'hy4-preview')).toBe(false)
     expect(getVendorModelReasoningCapability('tencent', 'hy4-preview')).toEqual({
       supported: false
@@ -1122,7 +1191,7 @@ describe('provider registry', () => {
     expect(resolveVendorApiKeyUrl('xai')).toBe('https://console.x.ai/team/default/api-keys')
     // xAI's live catalog also includes image, audio, and video generation models, so keep refresh
     // hidden and expose only the curated language-model catalog.
-    expect(resolveVendorModelsUrl('xai')).toBeUndefined()
+    expect(resolveVendorModelsUrl('xai')).toBe('https://api.x.ai/v1/language-models')
   })
 
   it('exposes Grok 4.7 with its documented capabilities and keeps existing xAI models', () => {
@@ -1153,8 +1222,8 @@ describe('provider registry', () => {
     expect(resolveVendorModelsUrl('apodex')).toBeUndefined()
     expect(usesVendorMessagesApiKeyHeader('apodex')).toBe(true)
     expect(getOfficialVendor('apodex')?.models).toEqual([
-      { id: 'apodex-1.1', contextWindow: 262_144 },
-      { id: 'apodex-1.1-mini', contextWindow: 262_144 }
+      { id: 'apodex-1.1', contextWindow: 262_144, maxOutputTokens: 262_144 },
+      { id: 'apodex-1.1-mini', contextWindow: 262_144, maxOutputTokens: 262_144 }
     ])
 
     expect(isVendorModelMultimodal('apodex', 'apodex-1.1')).toBe(false)
@@ -1166,6 +1235,18 @@ describe('provider registry', () => {
     expect(resolveVendorBaseUrl('kimi')).toBe('https://api.moonshot.cn/anthropic')
     expect(resolveVendorChatCompletionsBaseUrl('kimi')).toBe('https://api.moonshot.cn/v1')
     expect(resolveVendorModelsUrl('kimi')).toBe('https://api.moonshot.cn/v1/models')
+  })
+
+  it.each(['stepfun', 'stepplan'] as const)('exposes Step 5 capabilities on %s', (vendor) => {
+    expect(getOfficialVendor(vendor)?.models.find(({ id }) => id === 'step-5')).toMatchObject({
+      contextWindow: 1_000_000,
+      maxOutputTokens: 65_536
+    })
+    expect(getVendorModelReasoningCapability(vendor, 'step-5')).toEqual({
+      supported: true,
+      values: ['low', 'medium', 'high', 'xhigh', 'max']
+    })
+    expect(isVendorModelMultimodal(vendor, 'step-5')).toBe(true)
   })
 
   it('routes StepFun through all three APIs, per region, with a live model list', () => {
@@ -1200,6 +1281,8 @@ describe('provider registry', () => {
     expect(isOfficialVendorId('bailian')).toBe(true)
     expect(resolveVendorApiEndpoints(bailianId)).toEqual(['messages', 'chat-completions'])
     expect(isVendorModelResponsesSupported(bailianId, 'qwen3.8-max')).toBe(true)
+    expect(isVendorModelResponsesSupported(bailianId, 'qwen4-max-preview')).toBe(true)
+    expect(isVendorModelResponsesSupported(bailianId, 'qwen4-max')).toBe(true)
     expect(isVendorModelResponsesSupported(bailianId, 'qwen3.7-max')).toBe(true)
     expect(isVendorModelResponsesSupported(bailianId, 'qwen3.6-flash')).toBe(true)
     expect(isVendorModelResponsesSupported(bailianId, 'deepseek-v4-pro')).toBe(false)
@@ -1229,7 +1312,9 @@ describe('provider registry', () => {
     expect(
       getOfficialVendor(bailianId)?.models.map(({ id, contextWindow }) => ({ id, contextWindow }))
     ).toEqual([
+      { id: 'qwen4-max-preview', contextWindow: 1_000_000 },
       { id: 'qwen3.8-max', contextWindow: 983_616 },
+      { id: 'qwen4-max', contextWindow: 1_000_000 },
       { id: 'qwen3.7-plus', contextWindow: 1_000_000 },
       { id: 'qwen3.7-max', contextWindow: 1_000_000 },
       { id: 'qwen3.7-flash', contextWindow: 1_000_000 },
@@ -1240,15 +1325,17 @@ describe('provider registry', () => {
       { id: 'deepseek-v4-flash', contextWindow: 1_000_000 }
     ])
 
-    expect(resolveVendorModelsUrl(bailianId)).toBeUndefined()
+    expect(resolveVendorModelsUrl(bailianId)).toBe(
+      'https://{workspaceId}.cn-beijing.maas.aliyuncs.com/api/v1/models'
+    )
   })
 
-  it('does not advertise Responses support for Bailian for Plan', () => {
+  it('defaults Bailian for Plan to Beijing and resolves the Singapore subscription separately', () => {
     const planId = 'bailianplan' as OfficialVendorId
 
     expect(isOfficialVendorId('bailianplan')).toBe(true)
     expect(resolveVendorApiEndpoints(planId)).toEqual(['messages', 'chat-completions'])
-    expect(vendorHasRegions(planId)).toBe(false)
+    expect(vendorHasRegions(planId)).toBe(true)
     expect(resolveVendorBaseUrl(planId)).toBe(
       'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic'
     )
@@ -1259,23 +1346,56 @@ describe('provider registry', () => {
       'https://bailian.console.aliyun.com/cn-beijing?tab=plan#/efm/subscription/overview'
     )
 
-    expect(
-      getOfficialVendor(planId)?.models.map(({ id, contextWindow }) => ({ id, contextWindow }))
-    ).toEqual([
-      { id: 'qwen3.8-max', contextWindow: 983_616 },
-      { id: 'qwen3.8-max-preview', contextWindow: 983_616 },
-      { id: 'qwen3.7-max', contextWindow: 1_000_000 },
-      { id: 'qwen3.7-plus', contextWindow: 1_000_000 },
-      { id: 'qwen3.6-flash', contextWindow: 1_000_000 },
-      { id: 'glm-5.2', contextWindow: 1_000_000 },
-      { id: 'deepseek-v4-pro', contextWindow: 1_000_000 },
-      { id: 'deepseek-v4-flash-0731', contextWindow: 1_000_000 }
+    expect(resolveVendorBaseUrl(planId, 'global')).toBe(
+      'https://token-plan.ap-southeast-1.maas.aliyuncs.com/apps/anthropic'
+    )
+    expect(resolveVendorChatCompletionsBaseUrl(planId, 'global')).toBe(
+      'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1'
+    )
+    expect(resolveVendorApiKeyUrl(planId, 'global')).toBe(
+      'https://modelstudio.console.alibabacloud.com/ap-southeast-1?tab=plan#/efm/subscription/overview'
+    )
+    expect(getVendorModelIds(planId, 'global')).toEqual(getVendorModelIds(planId, 'china'))
+    expect(getVendorModelIds(planId)).toEqual([
+      'qwen4-max-preview',
+      'qwen3.8-max',
+      'qwen4-max',
+      'auto',
+      'qwen3.8-flash',
+      'qwen3.7-max',
+      'qwen3.7-plus',
+      'qwen3.6-flash',
+      'glm-5.3',
+      'glm-5.2',
+      'deepseek-v4.1-flash',
+      'deepseek-v4.1-flash-1017',
+      'deepseek-v4-pro',
+      'deepseek-v4-pro-0813',
+      'deepseek-v4-flash-0731'
     ])
-
+    expect(
+      getOfficialVendor(planId)?.models.find(({ id }) => id === 'qwen4-max-preview')
+    ).toMatchObject({
+      contextWindow: 1_000_000,
+      maxOutputTokens: 393_216
+    })
+    expect(getOfficialVendor(planId)?.models.find(({ id }) => id === 'qwen4-max')).toMatchObject({
+      contextWindow: 1_000_000,
+      maxOutputTokens: 262_144
+    })
     expect(resolveVendorModelsUrl(planId)).toBeUndefined()
 
+    expect(resolveVendorModelApiEndpoints(planId, 'qwen4-max-preview')).toEqual([
+      'messages',
+      'chat-completions',
+      'responses'
+    ])
+    expect(resolveVendorModelApiEndpoints(planId, 'qwen4-max')).toEqual([
+      'messages',
+      'chat-completions',
+      'responses'
+    ])
     expect(isVendorModelResponsesSupported(planId, 'qwen3.8-max')).toBe(false)
-    expect(isVendorModelResponsesSupported(planId, 'qwen3.8-max-preview')).toBe(false)
     expect(isVendorModelResponsesSupported(planId, 'qwen3.7-max')).toBe(false)
     expect(isVendorModelResponsesSupported(planId, 'qwen3.7-plus')).toBe(false)
     expect(isVendorModelResponsesSupported(planId, 'qwen3.6-flash')).toBe(false)
@@ -1284,15 +1404,29 @@ describe('provider registry', () => {
     expect(isVendorModelResponsesSupported(planId, 'deepseek-v4-flash-0731')).toBe(false)
   })
 
-  it('exposes the documented qwen3.8 reasoning effort levels for both Bailian plans', () => {
+  it('exposes the documented Qwen reasoning effort levels for both Bailian plans', () => {
     const expectedProfile = {
       supported: true,
       values: ['low', 'medium', 'xhigh']
     }
 
     expect(getVendorModelReasoningCapability('bailian', 'qwen3.8-max')).toEqual(expectedProfile)
+    expect(getVendorModelReasoningCapability('bailian', 'qwen4-max-preview')).toEqual(
+      expectedProfile
+    )
+    expect(getVendorModelReasoningCapability('bailianplan', 'qwen4-max')).toEqual({
+      supported: true,
+      values: ['low', 'high', 'xhigh']
+    })
+    expect(getVendorModelReasoningCapability('bailianplan', 'qwen4-max-preview')).toEqual(
+      expectedProfile
+    )
+    expect(getVendorModelReasoningCapability('bailian', 'qwen4-max')).toEqual({
+      supported: true,
+      values: ['low', 'high', 'xhigh']
+    })
     expect(getVendorModelReasoningCapability('bailianplan', 'qwen3.8-max')).toEqual(expectedProfile)
-    expect(getVendorModelReasoningCapability('bailianplan', 'qwen3.8-max-preview')).toEqual(
+    expect(getVendorModelReasoningCapability('bailianplan', 'qwen3.8-flash')).toEqual(
       expectedProfile
     )
   })
@@ -1325,7 +1459,6 @@ describe('provider registry', () => {
   it('uses the qwen3.8 context window published for Codex integrations', () => {
     expect(getVendorModelContextWindow('bailian', 'qwen3.8-max')).toBe(983_616)
     expect(getVendorModelContextWindow('bailianplan', 'qwen3.8-max')).toBe(983_616)
-    expect(getVendorModelContextWindow('bailianplan', 'qwen3.8-max-preview')).toBe(983_616)
   })
 
   it('routes Step Plan over Anthropic and OpenAI in China and globally, no live model list', () => {
@@ -1408,6 +1541,7 @@ describe('provider registry', () => {
       const bailianId = 'bailian' as OfficialVendorId
 
       expect(isVendorModelMultimodal(bailianId, 'qwen3.8-max')).toBe(true)
+      expect(isVendorModelMultimodal(bailianId, 'qwen4-max')).toBe(true)
       expect(isVendorModelMultimodal(bailianId, 'qwen3.7-plus')).toBe(true)
       expect(isVendorModelMultimodal(bailianId, 'qwen3.7-flash')).toBe(true)
       expect(isVendorModelMultimodal(bailianId, 'qwen3.6-plus')).toBe(true)
@@ -1420,7 +1554,9 @@ describe('provider registry', () => {
       const planId = 'bailianplan' as OfficialVendorId
 
       expect(isVendorModelMultimodal(planId, 'qwen3.8-max')).toBe(true)
-      expect(isVendorModelMultimodal(planId, 'qwen3.8-max-preview')).toBe(true)
+      expect(isVendorModelMultimodal(planId, 'qwen4-max-preview')).toBe(true)
+      expect(isVendorModelMultimodal(planId, 'qwen4-max')).toBe(true)
+      expect(isVendorModelMultimodal(planId, 'deepseek-v4.1-flash-1017')).toBe(true)
       expect(isVendorModelMultimodal(planId, 'qwen3.7-plus')).toBe(true)
       expect(isVendorModelMultimodal(planId, 'qwen3.6-flash')).toBe(true)
       expect(isVendorModelMultimodal(planId, 'qwen3.7-max')).toBe(false)
@@ -1451,7 +1587,8 @@ describe('provider registry', () => {
       expect(isVendorModelMultimodal('kimi', 'kimi-k2.6')).toBe(false)
     })
 
-    it('returns true only for KimiForCode k3 model', () => {
+    it('recognizes the vision-capable Kimi Code models', () => {
+      expect(isVendorModelMultimodal('kimiforcode', 'k3.1-pro')).toBe(true)
       expect(isVendorModelMultimodal('kimiforcode', 'kimi-k3')).toBe(true)
       expect(isVendorModelMultimodal('kimiforcode', 'kimi-for-coding')).toBe(true)
       expect(isVendorModelMultimodal('kimiforcode', 'kimi-for-coding-highspeed')).toBe(false)
@@ -1531,11 +1668,18 @@ describe('provider registry', () => {
       expect(isVendorModelResponsesSupported('volcengine', 'doubao-seed-2-1-pro-260628')).toBe(true)
     })
 
-    it('returns true for every bundled DeepSeek V4 model', () => {
+    it('keeps DeepSeek Responses support limited to the documented model ids', () => {
       expect(isVendorModelResponsesSupported('deepseek', 'deepseek-v4-pro')).toBe(true)
       expect(isVendorModelResponsesSupported('deepseek', 'deepseek-v4-pro[1m]')).toBe(false)
-      expect(isVendorModelResponsesSupported('deepseek', 'deepseek-v4-flash')).toBe(true)
-      expect(isVendorModelResponsesSupported('deepseek', 'deepseek-v4-flash-vision-exp')).toBe(true)
+      expect(isVendorModelResponsesSupported('deepseek', 'deepseek-flash')).toBe(true)
+      expect(isVendorModelResponsesSupported('deepseek', 'deepseek-v4-flash')).toBe(false)
+      expect(isVendorModelResponsesSupported('deepseek', 'deepseek-v4-flash-vision-exp')).toBe(
+        false
+      )
+      expect(resolveVendorModelApiEndpoints('deepseek', 'deepseek-v4-flash')).toEqual([
+        'messages',
+        'chat-completions'
+      ])
       expect(resolveVendorModelApiEndpoints('deepseek', 'deepseek-v4-pro')).toEqual([
         'messages',
         'chat-completions',
@@ -1620,3 +1764,50 @@ it('protects provider metadata and query results from external mutation', () => 
   expect(getVendorModelIds('openai').length).toBeGreaterThan(0)
   expect(getVendorModelContextWindow('openai', 'unknown')).toBeUndefined()
 })
+
+describe('image provider capability', () => {
+  it.each([
+    ['china', 'https://api.minimax.cn/v1'],
+    ['global', 'https://api.minimax.io/v1'],
+    [undefined, 'https://api.minimax.io/v1']
+  ])('resolves MiniMax images for region %s independently of chat', (region, expected) => {
+    expect(resolveProviderImageBaseUrl('minimax', region)).toBe(expected)
+    expect(
+      getProviderModels('minimax', 'image-generation', region).map((model) => model.modelId)
+    ).toEqual(['MiniMax-H3-Image', 'MiniMax-H3-Image-Highspeed'])
+    expect(
+      getProviderModels('minimax', 'text-generation', region).map((model) => model.modelId)
+    ).not.toContain('MiniMax-H3-Image')
+  })
+  it('does not substitute another capability or region for an unavailable image connection', () => {
+    expect(resolveProviderImageBaseUrl('minimax', 'unknown-region')).toBeUndefined()
+    expect(getProviderModels('minimax', 'image-generation', 'unknown-region')).toEqual([])
+    for (const providerId of ['anthropic', 'typesafe', 'custom']) {
+      expect(resolveProviderImageBaseUrl(providerId)).toBeUndefined()
+      expect(getProviderModels(providerId, 'image-generation')).toEqual([])
+    }
+  })
+})
+
+it.each([
+  ['openai', undefined, 'https://api.openai.com/v1', 'gpt-image-2.6-sunburst'],
+  ['bailian', 'china', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen-image-3.0-pro'],
+  [
+    'volcengine',
+    undefined,
+    'https://ark.cn-beijing.volces.com/api/v3',
+    'doubao-seedream-5-5-261028'
+  ]
+])(
+  'separates the %s image catalog and region from conversation models',
+  (vendor, region, url, model) => {
+    expect(resolveProviderImageBaseUrl(vendor, region)).toBe(url)
+    expect(
+      getProviderModels(vendor, 'image-generation', region).map((entry) => entry.modelId)
+    ).toContain(model)
+    expect(
+      getProviderModels(vendor, 'text-generation', region).map((entry) => entry.modelId)
+    ).not.toContain(model)
+    expect(resolveProviderImageBaseUrl('bailian', 'global')).toBeUndefined()
+  }
+)

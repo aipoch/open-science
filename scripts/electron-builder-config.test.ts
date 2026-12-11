@@ -12,7 +12,8 @@ import { describe, expect, it } from 'vitest'
 import {
   assertElectronHostDependencies,
   backendOnlyElectronDependencies,
-  electronHostDependencyGuard
+  electronHostDependencyGuard,
+  platformBackendOnlyElectronDependencies
 } from './electron-host-dependencies.mjs'
 
 import {
@@ -20,10 +21,7 @@ import {
   matchesWsl2BashPreviewManifest
 } from '../src/shared/wsl2-preview-manifest'
 
-import {
-  WINDOWS_CACHE_DANGEROUS_RIGHT_NAMES,
-  WINDOWS_CACHE_TRUSTED_OWNER_SIDS
-} from '@aipoch/environment'
+import { WINDOWS_CACHE_TRUSTED_OWNER_SIDS } from '@aipoch/environment'
 
 describe('macOS native privacy purpose descriptions', () => {
   it.each([
@@ -62,6 +60,7 @@ describe('electron-builder local evidence exclusion', () => {
       '@aipoch/diagnostics',
       '@aipoch/providers',
       '@aipoch/connector-core',
+      '@aipoch/research-sources',
       '@aipoch/connector-mcp-client',
       '@aipoch/process-tree-native',
       '@aipoch/safe-file-publisher-native',
@@ -87,6 +86,14 @@ describe('electron-builder local evidence exclusion', () => {
     try {
       for (const name of backendOnlyElectronDependencies)
         expect(() => assertElectronHostDependencies([`${name}/subpath`], root)).toThrow(name)
+      const audited = platformBackendOnlyElectronDependencies('darwin', 'arm64')
+      expect(audited).toContain('diff')
+      for (const name of audited) {
+        expect(() => assertElectronHostDependencies([name], root, 'darwin')).toThrow(name)
+        expect(() => assertElectronHostDependencies([name], root, 'win32', 'x64')).toThrow(name)
+      }
+      expect(() => assertElectronHostDependencies(['diff'], root, 'win32', 'arm64')).not.toThrow()
+      expect(() => assertElectronHostDependencies(['diff'], root, 'linux')).not.toThrow()
       await put('@fixture/desktop', {
         dependencies: { bridge: '1' },
         devDependencies: { 'styled-exceljs': '1' }
@@ -101,6 +108,10 @@ describe('electron-builder local evidence exclusion', () => {
           root
         )
       ).not.toThrow()
+      await put('bridge', { dependencies: { diff: '1' } })
+      expect(() =>
+        assertElectronHostDependencies(['@fixture/desktop'], root, 'win32', 'x64')
+      ).toThrow('@fixture/desktop -> bridge -> diff')
       for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
         await put('bridge', { [field]: { 'styled-exceljs': '1' } })
         expect(() => assertElectronHostDependencies(['@fixture/desktop'], root)).toThrow(
@@ -256,6 +267,45 @@ describe('electron-builder local evidence exclusion', () => {
     }
   })
 
+  it('copies bundled npm and its nested dependencies through the real builder filter', async () => {
+    const config = load(readFileSync('electron-builder.yml', 'utf8')) as {
+      extraResources: Array<{ from: string; to: string; filter?: string[] }>
+    }
+    const root = await mkdtemp(join(tmpdir(), 'desktop-npm-package-'))
+    const files = [
+      'node',
+      'version.json',
+      'npm',
+      'node_modules/npm/bin/npx-cli.js',
+      'node_modules/npm/node_modules/package/lib/index.js',
+      'node_modules/npm/LICENSE'
+    ]
+    try {
+      for (const file of files) {
+        const path = join(root, 'out/node-runtime/darwin-arm64', file)
+        await mkdir(dirname(path), { recursive: true })
+        await writeFile(path, file)
+      }
+      await copyFiles(
+        config.extraResources
+          .filter((entry) => entry.to.startsWith('node-runtime'))
+          .map(
+            (entry) =>
+              new FileMatcher(
+                join(root, entry.from.replace('${platform}', 'darwin').replace('${arch}', 'arm64')),
+                join(root, 'resources', entry.to),
+                (value) => value,
+                entry.filter
+              )
+          )
+      )
+      for (const file of files)
+        expect(await readFile(join(root, 'resources/node-runtime', file), 'utf8')).toBe(file)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('loads the installed providers protocol through the desktop filter without host tokenizer dependencies', async () => {
     const config = load(readFileSync('electron-builder.yml', 'utf8')) as { files: string[] }
     const root = await mkdtemp(join(tmpdir(), 'desktop-providers-'))
@@ -323,12 +373,7 @@ describe('electron-builder local evidence exclusion', () => {
 
   it('declares the native PDF worker imports as production dependencies', () => {
     const manifest = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8'))
-    for (const dependency of [
-      'fontkit',
-      '@embedpdf/pdfium',
-      'pdf-lib',
-      '@huggingface/transformers'
-    ])
+    for (const dependency of ['fontkit', '@embedpdf/pdfium', 'pdf-lib'])
       expect(manifest.dependencies[dependency]).toEqual(expect.stringMatching(/\S/))
   })
 
@@ -368,7 +413,6 @@ describe('electron-builder local evidence exclusion', () => {
     for (const file of [
       'out/main/index.js',
       'out/renderer/index.html',
-      'resources/pdf-translation-local/worker.mjs',
       'resources/notebook/python_loop.py',
       'node_modules/@aipoch/credential-identity-probe-native/build/Release/credential_secret',
       'node_modules/@aipoch/diagnostics/dist/node.js',
@@ -470,7 +514,11 @@ describe('electron-builder native image processing', () => {
       from: 'packages/notebook-network-sandbox/vendor/wsl2/manifest.json',
       to: 'notebook-network-sandbox/wsl2/manifest.json'
     })
-    expect(config.mac?.extraResources).toBeUndefined()
+    expect(config.mac?.extraResources).toEqual([
+      { from: 'build/mac-quit-handoff.cjs', to: 'mac-quit-handoff.cjs' },
+      { from: 'build/microphone-locales', to: '.', filter: ['**/InfoPlist.strings'] },
+      { from: 'out/desktop-service-launcher', to: 'backend/desktop-service-launcher' }
+    ])
     expect(config.linux?.extraResources).toEqual([
       { from: 'build/deb-cli-launcher', to: 'open-science-cli' }
     ])
@@ -546,77 +594,58 @@ describe('electron-builder Windows targets', () => {
   })
 
   it('ships and invokes the owned managed-runtime cache cleanup on uninstall', () => {
-    const config = readFileSync(join(process.cwd(), 'electron-builder.yml'), 'utf8')
     const include = readFileSync(join(process.cwd(), 'build', 'installer.nsh'), 'utf8')
-    const cleanup = readFileSync(
-      join(process.cwd(), 'build', 'windows-runtime-cache-uninstall.ps1'),
-      'utf8'
-    )
+    const helper = readFileSync(join(process.cwd(), 'build', 'windows-uninstall-helper.cs'), 'utf8')
 
-    expect(config).toContain('from: build/windows-runtime-cache-uninstall.ps1')
-    expect(config).toContain('include: build/installer-license.nsh')
+    expect(include).toContain('windows-uninstall-helper.exe" runtime-cache')
+    expect(readFileSync(join(process.cwd(), 'electron-builder.yml'), 'utf8')).toContain(
+      'include: build/installer-license.nsh'
+    )
     expect(readFileSync(join(process.cwd(), 'build', 'installer-license.nsh'), 'utf8')).toContain(
       '!include "${BUILD_RESOURCES_DIR}\\installer.nsh"'
     )
-    expect(include).toContain('windows-runtime-cache-uninstall.ps1')
     const customUninstall = include.match(/!macro customUnInstall\n([\s\S]*?)!macroend/)?.[1]
-    expect(customUninstall).toContain('$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe')
-    expect(customUninstall).not.toMatch(/ExecToLog 'powershell\.exe\b/)
-    expect(cleanup).toContain('.open-science-cache.json')
-    expect(cleanup).toContain('Get-CompactCacheLeaf')
-    expect(cleanup).toContain('$compactLeaf = Get-CompactCacheLeaf $canonicalRoot $userIdentity')
-    expect(cleanup).toContain('Get-WorkingCacheLeaf')
-    expect(cleanup).toContain('$workingLeaf = Get-WorkingCacheLeaf $canonicalRoot $userIdentity')
-    expect(cleanup).toContain('foreach ($configuredTemp in @($env:TEMP, $env:TMP))')
-    expect(cleanup).toContain("(Join-Path $configuredTemp 'OpenScienceTmp')")
-    expect(cleanup).toContain("(Join-Path $env:USERPROFILE 'os-tmp')")
-    expect(cleanup).toContain('Test-TrustedManagedParent')
-    expect(cleanup).toContain('Test-NoReparsePointInPath')
-    expect(cleanup).toContain("'.open-science-temp.json'")
-    expect(cleanup).toContain('$env:TMP')
-    expect(cleanup).toContain('$trustedOwnerSids -notcontains $ownerSid')
-    expect(cleanup).toContain('elseif ($candidate.ManagedParent')
-    expect(cleanup).toContain('(Join-Path $env:PUBLIC $leaf)')
-    expect(cleanup).toContain('(Join-Path $env:USERPROFILE $compactLeaf)')
+    expect(customUninstall).not.toMatch(/ExecToLog ['"][^'"]*powershell\.exe/)
+    expect(helper).toContain('.open-science-cache.json')
+    expect(helper).toContain('CompactCacheLeaf')
+    expect(helper).toContain('WorkingCacheLeaf')
+    expect(helper).toContain('Variable("TEMP"), Variable("TMP")')
+    expect(helper).toContain('OpenScienceTmp')
+    expect(helper).toContain('TrustedManagedParent')
+    expect(helper).toContain('NoReparsePointInPath')
+    expect(helper).toContain('.open-science-temp.json')
+    expect(helper).toContain('Variable("PUBLIC")')
+    expect(helper).toContain('os-tmp')
     for (const sid of WINDOWS_CACHE_TRUSTED_OWNER_SIDS) {
-      expect(cleanup).toContain("'" + sid + "'")
+      expect(helper).toContain('"' + sid + '"')
     }
-    expect(cleanup).toContain('$trustedWriteSids -notcontains $sid')
-    for (const right of WINDOWS_CACHE_DANGEROUS_RIGHT_NAMES) {
-      expect(cleanup).toContain(`[System.Security.AccessControl.FileSystemRights]::${right}`)
-    }
-    expect(cleanup).toContain('Remove-Item -LiteralPath $candidate')
+    // The runtime matches names; the helper checks bit overlap. Composite Modify/FullControl
+    // include read rights and must not enter this mask. Write includes CreateFiles and AppendData.
+    const writeMask = helper.match(/const FileSystemRights writeMask = ([\s\S]*?);/)?.[1] ?? ''
+    expect(Array.from(writeMask.matchAll(/FileSystemRights\.(\w+)/g), (match) => match[1])).toEqual(
+      ['Write', 'Delete', 'DeleteSubdirectoriesAndFiles', 'ChangePermissions', 'TakeOwnership']
+    )
+    expect(helper).toContain('RemoveTree')
   })
 
   it('ships and enforces owned Notebook AppContainer cleanup on uninstall', () => {
-    const config = readFileSync(join(process.cwd(), 'electron-builder.yml'), 'utf8')
     const include = readFileSync(join(process.cwd(), 'build', 'installer.nsh'), 'utf8')
-    const cleanup = readFileSync(
-      join(process.cwd(), 'build', 'windows-notebook-sandbox-uninstall.ps1'),
-      'utf8'
-    )
+    const helper = readFileSync(join(process.cwd(), 'build', 'windows-uninstall-helper.cs'), 'utf8')
 
-    expect(config).toContain('from: build/windows-notebook-sandbox-uninstall.ps1')
-    expect(include).toContain('windows-notebook-sandbox-uninstall.ps1')
+    expect(include).toContain('windows-uninstall-helper.exe" notebook-sandbox')
     expect(include).toContain('${ifNot} ${isUpdated}')
     expect(include).toContain('notebookSandboxCleanupComplete')
     expect(include).toContain('The uninstall was stopped so the cleanup can be retried.')
-    expect(cleanup).toContain('-ArgumentList $quotedArguments')
-    expect(cleanup).toContain(
-      '@($Command, $installationId, $ownershipRoot) | ForEach-Object { ConvertTo-WindowsArgument $_ }'
-    )
-    expect(cleanup).toContain('OPEN_SCIENCE_E2E_STORAGE_ROOT')
-    expect(cleanup).not.toContain('OPEN_SCIENCE_E2E_ROOT')
-    expect(cleanup).toContain('& $HostPath $Command $installationId $ownershipRoot')
-    expect(cleanup).toContain('& $HostPath prepare-remove $installationId $ownershipRoot')
-    expect(cleanup).toContain('& $HostPath finish-remove $installationId $ownershipRoot')
-    expect(cleanup).toContain('Test-CurrentUserIsAdministrator')
-    expect(cleanup).toContain('Stop-SandboxHostProcesses')
-    expect(cleanup).toContain('notebook-sandbox\\$installationId')
-    expect(cleanup).toContain("$installationId = '0f3cd2a44c3d4e4e9f1e2a5b'")
-    expect(cleanup.indexOf('$ownershipRoot =')).toBeLessThan(cleanup.indexOf('$HostPath ='))
-    expect(cleanup).toContain('-Verb RunAs')
-    expect(include).toContain('taskkill /F /IM "notebook-appcontainer-host.exe"')
+    expect(helper).toContain('HostArguments')
+    expect(helper).toContain('OPEN_SCIENCE_E2E_STORAGE_ROOT')
+    expect(helper).not.toContain('OPEN_SCIENCE_E2E_ROOT')
+    expect(helper).toContain('RunHost(hostPath, "prepare-remove"')
+    expect(helper).toContain('RunHost(hostPath, "finish-remove"')
+    expect(helper).toContain('CurrentUserIsAdministrator')
+    expect(helper).toContain('StopProcessesUnder')
+    expect(helper).toContain('notebook-sandbox')
+    expect(helper).toContain('const string NotebookInstallationId = "0f3cd2a44c3d4e4e9f1e2a5b"')
+    expect(helper).toContain('Verb = "runas"')
   })
 
   it('does not claim a Windows publisher while packages remain unsigned', () => {

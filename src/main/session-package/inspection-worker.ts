@@ -1,9 +1,14 @@
+import type { VerifiedArchive } from './archive'
 import type { Worker, WorkerOptions } from 'node:worker_threads'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { PackageProgress, SessionPackagePreview } from '../../shared/session-package'
 import { PackageCapacityError } from './capacity'
-import { PackageCleanupPendingError, withPackageCleanup } from './cleanup'
+import {
+  createOwnedTemporaryDirectory,
+  PackageCleanupPendingError,
+  withPackageCleanup
+} from './cleanup'
 import { withPackageTransfer } from './transfer'
 import type { inspectSessionPackage } from './inspection'
 
@@ -11,14 +16,16 @@ export type InspectionWorkerInput = {
   path: string
   directory: string
   temporaryRoot: string
+  verifySource?: boolean
 }
 export type InspectionWorkerMessage =
   | { kind: 'pace'; id: number; bytes: number }
-  | { kind: 'result'; preview: SessionPackagePreview }
+  | { kind: 'result'; preview: SessionPackagePreview; verified?: VerifiedArchive }
   | { kind: 'progress'; progress: PackageProgress }
   | {
       kind: 'error'
       message: string
+      tarCode?: 'TAR_BAD_ARCHIVE'
       capacity?: { directory: string; requiredBytes: number; freeBytes: number }
     }
 
@@ -26,12 +33,16 @@ export type InspectionWorkerMessage =
 // DB access nor a Session graph crosses this boundary; the caller owns source staging.
 export const createPackageInspector =
   (createWorker: (options: WorkerOptions) => Worker): typeof inspectSessionPackage =>
-  async (path, directory, signal, _temporaryRoot, onProgress) =>
+  async (path, directory, signal, temporaryRoot, onProgress, onVerified) =>
     withPackageTransfer(async (transfer) => {
       signal = AbortSignal.any([signal, transfer.signal])
       signal.throwIfAborted()
       await mkdir(directory, { recursive: true, mode: 0o700 })
-      const temporaryRoot = await mkdtemp(join(directory, '.inspection-'))
+      const inspectionParent = temporaryRoot ?? directory
+      await mkdir(inspectionParent, { recursive: true, mode: 0o700 })
+      const inspectionRoot = temporaryRoot
+        ? await createOwnedTemporaryDirectory(inspectionParent, 'open-science-package-inspection-')
+        : await mkdtemp(join(inspectionParent, '.inspection-'))
       try {
         return await withPackageCleanup(
           async () => {
@@ -39,7 +50,12 @@ export const createPackageInspector =
             const worker = createWorker({
               execArgv: [],
               resourceLimits: { maxOldGenerationSizeMb: 1024, maxYoungGenerationSizeMb: 32 },
-              workerData: { path, directory, temporaryRoot } satisfies InspectionWorkerInput
+              workerData: {
+                path,
+                directory,
+                temporaryRoot: inspectionRoot,
+                ...(onVerified ? { verifySource: true } : {})
+              } satisfies InspectionWorkerInput
             })
             let active = true
             let detach = (): void => undefined
@@ -49,8 +65,10 @@ export const createPackageInspector =
                 const exited = (): void => reject(new Error('Session package inspection stopped.'))
                 const message = (value: InspectionWorkerMessage): void => {
                   if (!active) return
-                  if (value.kind === 'result') resolve(value.preview)
-                  else if (value.kind === 'progress') onProgress?.(value.progress)
+                  if (value.kind === 'result') {
+                    if (value.verified) onVerified?.(value.verified)
+                    resolve(value.preview)
+                  } else if (value.kind === 'progress') onProgress?.(value.progress)
                   else if (value.kind === 'error') {
                     const capacity = value.capacity
                     reject(
@@ -61,7 +79,10 @@ export const createPackageInspector =
                             capacity.freeBytes,
                             new Error(value.message)
                           )
-                        : new Error(value.message)
+                        : Object.assign(
+                            new Error(value.message),
+                            value.tarCode ? { tarCode: value.tarCode } : {}
+                          )
                     )
                   } else if (value.kind === 'pace') {
                     // Use the parent's live rate, speed meter and inactivity budget. AsyncLocalStorage
@@ -94,7 +115,7 @@ export const createPackageInspector =
               detach()
             }
           },
-          () => rm(temporaryRoot, { recursive: true, force: true })
+          () => rm(inspectionRoot, { recursive: true, force: true })
         )
       } catch (error) {
         if (error instanceof PackageCleanupPendingError && 'value' in error.outcome) {

@@ -1,4 +1,5 @@
-import { createLogger, errorLogFields } from '@aipoch/diagnostics/node'
+import { traceMainSendWait } from '../send-attempt-diagnostics'
+import { createLogger, diagnosticErrorFields, errorLogFields } from '@aipoch/diagnostics/node'
 import { MAIN_PERMISSION_WAIT_LIFECYCLE_CLIENT_ID } from '../../shared/lifecycle-events'
 import { SandboxNetworkApprovalOwner } from '../acp/sandbox-network-approval-owner'
 import { broadcastToRenderers } from '../renderer-broadcast'
@@ -24,7 +25,12 @@ import {
   withSessionDeletionCleanup,
   type SessionPersistenceBackend
 } from '../session-persistence/ipc'
+import {
+  DeferredSessionRecovery,
+  type RecoveredSessionReference
+} from '../session-persistence/deferred-recovery'
 import { SessionProjectionDiagnostics } from '../session-persistence/projection-diagnostics'
+import { selectSessionDetailsStartupCandidates } from '../session-details/startup-catalog'
 import { SettingsService } from '../settings/service'
 import { WslSetupSessionOwner } from '../wsl/wsl-setup-session-owner'
 
@@ -51,6 +57,13 @@ export function composeSessionProjection({
     | 'loadSessionForContinuation'
     | 'containsMessageOnActiveBranch'
     | 'deleteSession'
+    | 'recoverStartupSession'
+    | 'prepareSessionRecovery'
+    | 'commitSessionRecovery'
+    | 'recoveryCatalogGeneration'
+    | 'reconcileRecoveryCatalog'
+    | 'cleanupRecoveredSession'
+    | 'runSessionMutation'
     | 'loadAll'
     | 'loadAllReadOnly'
     | 'replaceSessionMetadata'
@@ -71,14 +84,25 @@ export function composeSessionProjection({
   sandboxNetworkApprovalOwner: SandboxNetworkApprovalOwner
   pendingSpecialistBindings: PendingSessionSpecialistBindings
   loadAllSessions: () => Promise<LoadAllSessionsResult>
-  startupSessionDetails: { current: LoadAllSessionsResult['sessions'] | undefined }
+  loadStartupSessions: () => Promise<PersistedChatSession[]>
+  beginStartupProjection: () => Promise<unknown>
+  createDeferredRecovery: (
+    recoverDetails: (session: PersistedChatSession) => Promise<void>,
+    complete?: (
+      sessions: readonly RecoveredSessionReference[],
+      cancelled: () => boolean
+    ) => Promise<void>
+  ) => DeferredSessionRecovery
   ensureSessionProjection: () => Promise<{
     result?: LoadAllSessionsResult
+    recoveredSessions?: PersistedChatSession[]
     sessions: SessionSummary[]
   }>
+  findSessionAfterCatalogHydration: (sessionId: string) => Promise<SessionSummary | undefined>
   sessionPersistenceBackend: ReturnType<typeof coordinateSessionPersistenceWithProjectDeletions>
 } {
   const log = createLogger('session-network-approval')
+  const recoveryStartupCutoff = Date.now()
   // One host owner is shared by hydration and every provider runtime. Recovery must not
   // mistake another runtime's in-flight Settings transaction for an abandoned decision.
   const sandboxNetworkApprovalOwner = new SandboxNetworkApprovalOwner(
@@ -93,7 +117,8 @@ export function composeSessionProjection({
         log.warn('network approval Session publication failed', errorLogFields(error))
       }
     },
-    settingsService.allowNotebookNetworkDomain.bind(settingsService)
+    settingsService.allowNotebookNetworkDomain.bind(settingsService),
+    settingsService.allowNotebookNetworkDestination.bind(settingsService)
   )
   // Stashed host.agents.switch bindings for sessions that are not yet durable (fresh unsent drafts),
   // flushed to disk on the session's first save so an approved switch survives an app restart before
@@ -128,9 +153,11 @@ export function composeSessionProjection({
     if (canReconcileSessionAbsences(result)) {
       for (let index = 0; index < result.sessions.length; index++) {
         try {
-          result.sessions[index] = await sandboxNetworkApprovalOwner.recoverSession(
-            result.sessions[index]
-          )
+          const candidate = result.sessions[index]
+          if (candidate.projectId)
+            result.sessions[index] = await sandboxNetworkApprovalOwner.recoverSession(
+              result.sessions[index]
+            )
         } catch (error) {
           // Keep healthy transcripts navigable and the saved decision available for a later retry.
           log.warn('saved network approval recovery failed', errorLogFields(error))
@@ -149,11 +176,11 @@ export function composeSessionProjection({
     sessionProjectionDiagnostics.resolve(result.diagnostics)
     return result
   }
-  // Consume only during composition, before client adapters are installed. Keep just details
-  // recovery candidates, not a long-lived cache of every historical transcript.
-  const startupSessionDetails: { current: LoadAllSessionsResult['sessions'] | undefined } = {
-    current: undefined
-  }
+  type SessionProjectionLoad = Awaited<ReturnType<typeof sessionRepository.ensureSessionProjection>>
+  let startupProjection: Promise<SessionProjectionLoad> | undefined
+  let startupProjectionSettled = false
+  let metadataCompleteGeneration: number | undefined
+  let metadataWriteTail = Promise.resolve()
   let wslSetupSessionsReconciliation: Promise<void> | undefined
   const reconcileWslSetupSessions = async (sessions: readonly SessionSummary[]): Promise<void> => {
     wslSetupSessionsReconciliation ??= wslSetupSessions.reconcileBoundSessions(
@@ -168,8 +195,10 @@ export function composeSessionProjection({
   }
   const ensureSessionProjection = async (): Promise<{
     result?: LoadAllSessionsResult
+    recoveredSessions?: PersistedChatSession[]
     sessions: SessionSummary[]
   }> => {
+    const metadataGeneration = sessionPersistenceCoordinator.recoveryCatalogGeneration()
     // Reconcile a JSON write from a committed Project tombstone before deletion recovery removes
     // that temporary authority. Its SQLite facts remain part of retained Project history.
     await sessionRepository.reconcilePendingSessionProjection()
@@ -177,19 +206,90 @@ export function composeSessionProjection({
     if (!recovery.isComplete) {
       const result = recovery.result
       const sessions = await sessionRepository.summarizeReadOnlyAuthority(result)
-      await sessionPersistenceCoordinator.replaceSessionMetadata(sessions, false)
+      await replaceSessionMetadata(sessions, false, metadataGeneration)
       return { result, sessions: await wslSetupSessions.projectSessionSummaries(sessions) }
     }
     const projection = await sessionRepository.ensureSessionProjection(loadAllSessions)
     const result = projection.result
     const catalogComplete = result ? canReconcileSessionAbsences(result) : true
-    await sessionPersistenceCoordinator.replaceSessionMetadata(projection.sessions, catalogComplete)
+    await replaceSessionMetadata(projection.sessions, catalogComplete, metadataGeneration)
     if (catalogComplete) await reconcileWslSetupSessions(projection.sessions)
     return {
       ...projection,
       result,
       sessions: await wslSetupSessions.projectSessionSummaries(projection.sessions)
     }
+  }
+  const replaceSessionMetadata = (
+    sessions: readonly SessionSummary[],
+    isComplete: boolean,
+    expectedGeneration: number
+  ): Promise<void> => {
+    const write = metadataWriteTail.then(async () => {
+      if (!isComplete && metadataCompleteGeneration === expectedGeneration) return
+      const generationMatches =
+        sessionPersistenceCoordinator.recoveryCatalogGeneration() === expectedGeneration
+      await sessionPersistenceCoordinator.replaceSessionMetadata(
+        sessions,
+        isComplete,
+        expectedGeneration
+      )
+      if (
+        isComplete &&
+        generationMatches &&
+        sessionPersistenceCoordinator.recoveryCatalogGeneration() === expectedGeneration
+      )
+        metadataCompleteGeneration = expectedGeneration
+    })
+    metadataWriteTail = write.catch(() => undefined)
+    return write
+  }
+  const beginStartupProjection = (): Promise<SessionProjectionLoad> => {
+    if (startupProjection) return startupProjection
+    startupProjectionSettled = false
+    startupProjection = ensureSessionProjection()
+    void startupProjection.then(
+      () => {
+        startupProjectionSettled = true
+        broadcastToRenderers('sessions:catalog-changed', undefined)
+      },
+      () => {
+        startupProjectionSettled = true
+        broadcastToRenderers('sessions:catalog-changed', undefined)
+      }
+    )
+    return startupProjection
+  }
+  const findSessionAfterCatalogHydration = async (
+    sessionId: string
+  ): Promise<SessionSummary | undefined> => {
+    // Share the initial build if it is still running. If it settled after a partial read,
+    // consult the current authority rather than relying on the retained startup snapshot.
+    const catalog = await (startupProjectionSettled
+      ? ensureSessionProjection()
+      : beginStartupProjection())
+    return catalog.sessions.find((session) => session.id === sessionId)
+  }
+  const listSessionProjection = async (): Promise<{
+    projection: SessionProjectionLoad
+    catalogHydrationPending: boolean
+  }> => {
+    const startup = startupProjection ?? beginStartupProjection()
+    if (startupProjectionSettled) {
+      const projection = await ensureSessionProjection()
+      return { projection, catalogHydrationPending: false }
+    }
+    const sessions = await sessionRepository.listProjectionSummaries()
+    if (startup !== startupProjection || startupProjectionSettled) {
+      const projection = await ensureSessionProjection()
+      return { projection, catalogHydrationPending: false }
+    }
+    await replaceSessionMetadata(
+      sessions,
+      false,
+      sessionPersistenceCoordinator.recoveryCatalogGeneration()
+    )
+    return { projection: { sessions }, catalogHydrationPending: true }
   }
   const uncoordinatedSessionPersistenceBackend: SessionPersistenceBackend = {
     listRuntimeTerminalFailures: () => sessionPersistenceCoordinator.listRuntimeTerminalFailures(),
@@ -205,13 +305,16 @@ export function composeSessionProjection({
       }
     },
     list: async () => {
-      const projection = await ensureSessionProjection()
+      const { projection, catalogHydrationPending } = await listSessionProjection()
+      const diagnostics = sessionProjectionDiagnostics.resolve(projection.result?.diagnostics)
       return {
         sessions: await sessionPersistenceCoordinator.projectRuntimeSessionSummaries(
           projection.sessions
         ),
         manifest: projection.result?.manifest ?? (await sessionRepository.loadManifest()),
-        diagnostics: sessionProjectionDiagnostics.resolve(projection.result?.diagnostics)
+        diagnostics: catalogHydrationPending
+          ? { ...diagnostics, catalogHydrationPending: true }
+          : diagnostics
       }
     },
     loadUsage: async () => {
@@ -220,18 +323,27 @@ export function composeSessionProjection({
       await settingsService.classification.flushUsage()
       return sessionRepository.loadSessionUsageProjection()
     },
-    loadOne: async ({ projectId, sessionId }) => {
+    loadOne: async ({ projectId, sessionId, reportReadFailure }) => {
       const recovery = await recoverProjectDeletionsForSessionRead(
         projectDeletionCoordinator,
         sessionPersistenceCoordinator
       )
       if (!recovery.isComplete) {
         const session = recovery.result.sessions.find(
-          (session) => session.projectId === projectId && session.id === sessionId
+          (session) =>
+            session.id === sessionId && (projectId === undefined || session.projectId === projectId)
         )
         return session && sessionPersistenceCoordinator.projectRuntimeSession(session)
       }
-      const session = await sessionRepository.loadSession(projectId, sessionId)
+      const resolvedProjectId =
+        projectId ?? (await sessionRepository.locateSession(sessionId))?.projectId
+      if (!resolvedProjectId) return undefined
+      const session = await sessionRepository.loadSession(
+        resolvedProjectId,
+        sessionId,
+        reportReadFailure
+      )
+      if (!session || (projectId !== undefined && session.projectId !== projectId)) return undefined
       const reconciled =
         session && sessionEnabledComputeHostsOwnerRef.current
           ? await sessionEnabledComputeHostsOwnerRef.current.reconcileSession(session)
@@ -243,9 +355,19 @@ export function composeSessionProjection({
         )
       )
     },
+    loadHistoryPage: async (request) => {
+      const recovery = await recoverProjectDeletionsForSessionRead(
+        projectDeletionCoordinator,
+        sessionPersistenceCoordinator
+      )
+      if (!recovery.isComplete) return undefined
+      return sessionRepository.loadSessionHistoryPage(request)
+    },
     saveSession: async (session, options, authority) => {
       const created =
-        (await sessionRepository.loadSession(session.projectId, session.id)) === undefined
+        (await traceMainSendWait('check-existing-session', () =>
+          sessionRepository.loadSession(session.projectId, session.id)
+        )) === undefined
       const save = (candidate: PersistedChatSession): Promise<PersistedChatSession> =>
         authority
           ? sessionPersistenceCoordinator.saveSession(candidate, options, authority)
@@ -288,6 +410,153 @@ export function composeSessionProjection({
       return sessionPersistenceCoordinator.saveManifest(request)
     }
   }
+  // Retained for recovery integration tests and explicit maintenance flows. Production startup
+  // does not call this path because Session Details recovery is local to an opened Session.
+  const loadStartupSessions = async (): Promise<PersistedChatSession[]> => {
+    const startedAt = performance.now()
+    const projection = await beginStartupProjection()
+    // An exceptional complete rebuild has already performed recovery. Never reinterpret a
+    // failed/incomplete catalog as a complete candidate set for mutating details recovery.
+    if (projection.result && !canReconcileSessionAbsences(projection.result)) return []
+    const candidates =
+      projection.recoveredSessions ??
+      (projection.result ? selectSessionDetailsStartupCandidates(projection.result) : undefined) ??
+      []
+    const manifest = projection.result?.manifest ?? (await sessionRepository.loadManifest())
+    const selected = projection.sessions.find((summary) => summary.id === manifest.lastSessionId)
+    if (selected && !candidates.some((session) => session.id === selected.id)) {
+      const session = selected.needsStartupRecovery
+        ? await sessionPersistenceCoordinator.recoverStartupSession(selected.projectId, selected.id)
+        : await uncoordinatedSessionPersistenceBackend.loadOne({
+            projectId: selected.projectId,
+            sessionId: selected.id
+          })
+      if (session) candidates.push(session)
+    }
+    createLogger('session-persistence').info('startup Session catalog hydrated', {
+      mode: 'startup',
+      durationMs: performance.now() - startedAt,
+      summaryCount: projection.sessions.length,
+      hydratedCount: candidates.length,
+      rebuiltCatalog: projection.result !== undefined
+    })
+    return candidates
+  }
+  const completeRecoveryCatalog = async (
+    references: readonly RecoveredSessionReference[],
+    cancelled: () => boolean
+  ): Promise<void> => {
+    const recoveryLog = createLogger('session-persistence')
+    const skipped = (reason: string, sessionId?: string): void => {
+      recoveryLog.info('deferred Session catalog cleanup skipped', {
+        mode: 'background',
+        reason,
+        sessionId,
+        sessionCount: references.length
+      })
+    }
+    await projectDeletionCoordinator.recoverPendingDeletions()
+    if (cancelled()) return
+    const generation = sessionPersistenceCoordinator.recoveryCatalogGeneration()
+    const snapshot = await sessionRepository.scanSessionIdentities()
+    if (cancelled()) return
+    if (!snapshot.isComplete) {
+      skipped('incomplete-catalog')
+      return
+    }
+    const summaries = await sessionRepository.loadSessionSummaries()
+    const refs = new Map(references.map((session) => [session.id, session]))
+    // Earlier sweep entries may already be stale. Completeness alone is insufficient for cwd
+    // cleanup; every reference must still describe the latest durable revision and identity.
+    if (
+      snapshot.sessions.length !== refs.size ||
+      summaries.length !== refs.size ||
+      !snapshot.sessions.every(({ projectId, id }) => refs.get(id)?.projectId === projectId) ||
+      !summaries.every((summary) => refs.get(summary.id)?.revision === summary.revision)
+    ) {
+      skipped('stale-references')
+      return
+    }
+    const guard = (operation: () => Promise<void>): Promise<boolean> =>
+      sessionRepository.runWithSessionCatalogSnapshot(snapshot, operation)
+    const failures: unknown[] = []
+    for (const reference of references) {
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      if (cancelled()) return
+      try {
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          if (cancelled()) return
+          const prepared = await sessionPersistenceCoordinator.prepareSessionRecovery(
+            reference.projectId,
+            reference.id
+          )
+          if (prepared?.status !== 'prepared' || prepared.expectedRevision !== reference.revision) {
+            skipped('session-authority-changed', reference.id)
+            return
+          }
+          const result = await sessionPersistenceCoordinator.cleanupRecoveredSession(
+            prepared,
+            generation,
+            guard,
+            recoveryStartupCutoff,
+            cancelled
+          )
+          if (result === 'stale') {
+            skipped('catalog-or-session-changed', reference.id)
+            return
+          }
+          if (result === 'complete') break
+          if (attempt === 2) throw new Error('Deferred Session source cleanup remains busy.')
+          await new Promise<void>((resolve) => setTimeout(resolve, attempt === 0 ? 250 : 1000))
+        }
+      } catch (error) {
+        recoveryLog.warn('deferred Session source cleanup failed', {
+          ...diagnosticErrorFields(error),
+          mode: 'background',
+          projectId: reference.projectId,
+          sessionId: reference.id
+        })
+        failures.push(error)
+      }
+    }
+    const reconciled = await sessionPersistenceCoordinator.reconcileRecoveryCatalog(
+      references,
+      generation,
+      guard,
+      cancelled
+    )
+    if (reconciled && !cancelled()) broadcastToRenderers('sessions:catalog-changed', undefined)
+    if (!reconciled && !cancelled()) skipped('catalog-changed')
+    if (failures.length)
+      throw new AggregateError(failures, 'Deferred Session source cleanup is incomplete.')
+  }
+
+  const createDeferredRecovery = (
+    recoverDetails: (session: PersistedChatSession) => Promise<void>,
+    complete: (
+      sessions: readonly RecoveredSessionReference[],
+      cancelled: () => boolean
+    ) => Promise<void> = completeRecoveryCatalog
+  ): DeferredSessionRecovery =>
+    new DeferredSessionRecovery({
+      list: async () => (await ensureSessionProjection()).sessions,
+      prepare: (projectId, sessionId) =>
+        sessionPersistenceCoordinator.prepareSessionRecovery(projectId, sessionId),
+      missing: (projectId, sessionId) =>
+        sessionPersistenceCoordinator.runSessionMutation(projectId, sessionId, () =>
+          sessionRepository.reconcileMissingSessionProjection(projectId, sessionId)
+        ),
+      commit: (prepared) => sessionPersistenceCoordinator.commitSessionRecovery(prepared),
+      recovered: async (session) => {
+        const reconciled = sessionEnabledComputeHostsOwnerRef.current
+          ? await sessionEnabledComputeHostsOwnerRef.current.reconcileSession(session)
+          : session
+        const recovered = await sandboxNetworkApprovalOwner.recoverSession(reconciled)
+        await recoverDetails(recovered)
+        return recovered
+      },
+      complete
+    })
   const sessionPersistenceBackend = coordinateSessionPersistenceWithProjectDeletions(
     uncoordinatedSessionPersistenceBackend,
     projectDeletionCoordinator
@@ -296,8 +565,11 @@ export function composeSessionProjection({
     sandboxNetworkApprovalOwner,
     pendingSpecialistBindings,
     loadAllSessions,
-    startupSessionDetails,
+    loadStartupSessions,
+    beginStartupProjection,
+    createDeferredRecovery,
     ensureSessionProjection,
+    findSessionAfterCatalogHydration,
     sessionPersistenceBackend
   }
 }

@@ -1,3 +1,4 @@
+import { mergeCitationSourceMetadata } from './citation-provenance'
 import {
   getPublicationCheckDoi,
   literaturePublicationCheckSnapshotSchema,
@@ -7,6 +8,12 @@ import { journalBindingIdentity } from '@aipoch/journal-catalog/contracts'
 import {
   LibraryTransaction,
   canonicalJson,
+  importIdentityMap,
+  importIdentity,
+  rememberImportIdentity,
+  supplementLiteratureMetadata,
+  type ImportIdentityRecord,
+  type ImportIdentityIndex,
   mergeLiteratureDuplicates,
   normalizeIdentifier,
   normalizeSpace,
@@ -35,7 +42,17 @@ import { createLogger } from '@aipoch/diagnostics/node'
 import { findLiteratureDuplicateGroups } from '@aipoch/literature-library'
 import { Prisma, type PrismaClient } from '@prisma/client'
 import { normalizeLiteratureSearchTextV1 as normalizeSearchText } from '../../shared/literature-search-text'
-import { searchTitleRank } from '../../shared/search-text'
+import { normalizeSearchText as normalizeTitleRankText } from '../../shared/search-text'
+import {
+  collectedReferenceSchema,
+  collectedCollectionPathsSchema,
+  type CollectedReference,
+  type CollectedIdentity,
+  ZOTERO_PREVIEW_CHANGED,
+  ZOTERO_BATCH_POLICY_CONFLICT,
+  ZOTERO_FILL_TYPE_CONFLICT
+} from '../../shared/literature-collector'
+import { ensureTag } from '../tags/tag-write'
 
 import {
   normalizeLiteratureIdentifierValue,
@@ -44,6 +61,8 @@ import {
 } from '@aipoch/literature-citations/contracts'
 import {
   LITERATURE_COLLECTION_NAME_CONFLICT,
+  LITERATURE_IMPORT_IDENTITY_CONFLICT,
+  literatureDuplicatePolicySchema,
   literatureCandidateInputSchema,
   literatureCandidateOriginSchema,
   literaturePdfProvenanceSchema,
@@ -95,6 +114,9 @@ type LiteratureCatalogClient = Pick<
   | 'pdfAnnotationSourceBinding'
   | 'pdfAnnotation'
 >
+
+// Kept in the main-process preview snapshot, never accepted from the renderer.
+export type CollectedReferenceInspection = CollectedIdentity & { reviewedTargets: string[] }
 
 const log = createLogger('literature-catalog')
 
@@ -153,11 +175,12 @@ const searchIdentifiers = (
     ['issn', /^\d{7}[\dX]$/u]
   ]
   return forms.flatMap(([scheme, pattern]) => {
+    const value = scheme === 'doi' ? text : normalizeSpace(text)
     // A bare number denotes a PMID, not an implicitly prefixed PMCID.
-    if (scheme === 'pmcid' && /^\d+$/u.test(text)) return []
+    if (scheme === 'pmcid' && /^\d+$/u.test(value)) return []
     // ISBN/ISSN normalization strips arbitrary characters; admit only explicit numeric forms.
-    if ((scheme === 'isbn' || scheme === 'issn') && !/^[\dX\s-]+$/iu.test(text)) return []
-    const normalizedValue = normalizeIdentifier(scheme, text)
+    if ((scheme === 'isbn' || scheme === 'issn') && !/^[\dX\s-]+$/iu.test(value)) return []
+    const normalizedValue = normalizeIdentifier(scheme, value)
     return pattern.test(normalizedValue) ? [{ scheme, normalizedValue }] : []
   })
 }
@@ -335,7 +358,153 @@ const attachProjectIfPresent = async (
   })
 }
 
-// Include all owners, including Trash and explicitly independent duplicates.
+const restoreExistingItem = (
+  transaction: Prisma.TransactionClient,
+  itemId: string
+): Promise<{ count: number }> =>
+  transaction.literatureItem.updateMany({
+    where: { id: itemId },
+    data: { deletedAt: null }
+  })
+
+const identityKey = (scheme: string, value: string): string => `${scheme}:${value}`
+
+const identityItemSelect = {
+  id: true,
+  title: true,
+  identifiers: true,
+  deletedAt: true,
+  itemType: true,
+  metadataRevision: true,
+  issuedYear: true,
+  issuedText: true,
+  containerTitle: true,
+  creators: { orderBy: { ordinal: 'asc' }, include: { creator: true } }
+} satisfies Prisma.LiteratureItemSelect
+
+const storedImportIdentity = (
+  row: Prisma.LiteratureItemGetPayload<{ select: typeof identityItemSelect }>
+): ImportIdentityRecord => ({
+  title: row.title,
+  itemType: row.itemType as LiteratureItemInput['itemType'],
+  metadataRevision: row.metadataRevision,
+  inTrash: row.deletedAt !== null,
+  issuedYear: row.issuedYear ?? undefined,
+  issuedText: row.issuedText,
+  containerTitle: row.containerTitle,
+  creators: row.creators.map(({ creator, creatorType }) =>
+    creator.nameMode === 'organization'
+      ? { nameMode: 'organization', literalName: creator.literalName, creatorType }
+      : {
+          nameMode: 'person',
+          givenName: creator.givenName,
+          familyName: creator.familyName,
+          creatorType
+        }
+  ),
+  identifiers: row.identifiers.map((identifier) => ({
+    scheme: identifier.scheme as LiteratureIdentifierScheme,
+    value: identifier.rawValue,
+    isPrimary: identifier.isPrimary
+  }))
+})
+
+const creatorIdentity = (creators: readonly LiteratureCreatorInput[] = []): string =>
+  JSON.stringify(
+    creators.map((creator) =>
+      creator.nameMode === 'organization'
+        ? [creator.creatorType, normalizeSearchText(creator.literalName)]
+        : [
+            creator.creatorType,
+            normalizeSearchText(creator.familyName),
+            normalizeSearchText(creator.givenName)
+          ]
+    )
+  )
+
+const readImportIdentityRecords = async (
+  transaction: Prisma.TransactionClient,
+  identifiers: Parameters<LibraryStore['importIdentityRecords']>[0]
+): Promise<{ id: string; item: ImportIdentityRecord }[]> => {
+  if (!identifiers.length) return []
+  const rows = await transaction.literatureItem.findMany({
+    where: {
+      mergedIntoItemId: null,
+      identifiers: {
+        some: {
+          OR: identifiers.map(({ scheme, normalizedValue }) => ({ scheme, normalizedValue }))
+        }
+      }
+    },
+    select: identityItemSelect
+  })
+  return rows.map((row) => ({ id: row.id, item: storedImportIdentity(row) }))
+}
+
+const collectedTargetProof = (index: ImportIdentityIndex, itemId: string): string => {
+  const record = index.records.get(itemId)!
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        itemId,
+        record.title,
+        record.inTrash ?? false,
+        record.metadataRevision,
+        record.itemType,
+        creatorIdentity(record.creators),
+        record.issuedYear,
+        record.issuedText ?? '',
+        record.containerTitle ?? '',
+        normalizedIdentifiers(record.identifiers)
+          .map(({ scheme, normalizedValue }) => identityKey(scheme, normalizedValue))
+          .sort()
+      ])
+    )
+    .digest('hex')
+}
+
+const collectedIdentity = async (
+  tx: Prisma.TransactionClient,
+  reference: CollectedReference,
+  previous?: ImportIdentityIndex,
+  sourceTarget?: string | number
+): Promise<{
+  index: ImportIdentityIndex
+  resolution: ReturnType<typeof importIdentity>
+  sourceMatch: boolean
+}> => {
+  const { item, source } = reference
+  if (!source.externalId) throw new Error('Collector source identity is required.')
+  const sourceRecords = await tx.literatureSourceRecord.findMany({
+    where: {
+      provider: source.provider,
+      externalId: source.externalId,
+      item: { mergedIntoItemId: null }
+    },
+    select: { itemId: true, item: { select: identityItemSelect } },
+    orderBy: { fetchedAt: 'asc' }
+  })
+  const owners = sourceRecords.flatMap(({ item, itemId }) =>
+    item && itemId ? [{ itemId, item }] : []
+  )
+  const prior = owners[0]
+  const identities = await importIdentityMap(
+    { importIdentityRecords: (identifiers) => readImportIdentityRecords(tx, identifiers) },
+    [item]
+  )
+  for (const owner of owners)
+    rememberImportIdentity(identities, owner.itemId, storedImportIdentity(owner.item))
+  if (previous)
+    for (const [target, record] of previous.records)
+      rememberImportIdentity(identities, target, record)
+  const resolution = importIdentity(
+    identities,
+    item,
+    prior?.itemId ?? sourceTarget,
+    owners.map(({ itemId }) => itemId)
+  )
+  return { index: identities, resolution, sourceMatch: !!prior || sourceTarget !== undefined }
+}
 
 // Plan the entire batch before any write. Virtual targets retain input indexes,
 // so bridges between earlier rows are checked identically in preview and commit.
@@ -354,6 +523,7 @@ const createItem = async (
       normalizedTitle: normalizeSearchText(item.title),
       normalizedAbstract: normalizeSearchText(item.abstract),
       normalizedContainerTitle: normalizeSearchText(item.containerTitle),
+      normalizedPersonalNote: normalizeSearchText(item.personalNote ?? ''),
       abstract: item.abstract,
       issuedText: item.issuedText,
       issuedYear: item.issuedYear,
@@ -439,6 +609,7 @@ const replaceItemMetadata = async (
       normalizedTitle: normalizeSearchText(item.title),
       normalizedAbstract: normalizeSearchText(item.abstract),
       normalizedContainerTitle: normalizeSearchText(item.containerTitle),
+      normalizedPersonalNote: normalizeSearchText(item.personalNote ?? ''),
       abstract: item.abstract,
       issuedText: item.issuedText,
       issuedYear: item.issuedYear ?? null,
@@ -532,14 +703,23 @@ const transferSourceRecords = async (
       }
     })
     if (existing) {
-      if (source.fetchedAt > existing.fetchedAt) {
+      const latest = source.fetchedAt > existing.fetchedAt ? source : existing
+      const older = latest === source ? existing : source
+      const rawMetadataJson = canonicalJson(
+        mergeCitationSourceMetadata(
+          source.provider,
+          JSON.parse(older.rawMetadataJson),
+          JSON.parse(latest.rawMetadataJson)
+        )
+      )
+      if (latest === source || rawMetadataJson !== existing.rawMetadataJson) {
         await transaction.literatureSourceRecord.update({
           where: { id: existing.id },
           data: {
-            rawMetadataJson: source.rawMetadataJson,
-            metadataChecksum: source.metadataChecksum,
-            sourceUrl: source.sourceUrl,
-            fetchedAt: source.fetchedAt
+            rawMetadataJson,
+            metadataChecksum: sha256(rawMetadataJson),
+            sourceUrl: latest.sourceUrl,
+            fetchedAt: latest.fetchedAt
           }
         })
       }
@@ -865,9 +1045,10 @@ class LiteratureCatalog {
         contains(Prisma.sql`i."normalizedTitle"`, text),
         contains(Prisma.sql`i."normalizedAbstract"`, text),
         contains(Prisma.sql`i."normalizedContainerTitle"`, text),
+        contains(Prisma.sql`i."normalizedPersonalNote"`, text),
         creatorMatches(text)
       ]
-      const identifiers = searchIdentifiers(normalizeSpace(text))
+      const identifiers = searchIdentifiers(text)
       if (identifiers.length)
         alternatives.push(Prisma.sql`EXISTS (
         SELECT 1 FROM "LiteratureIdentifier" identifier WHERE identifier."itemId" = i.id AND (
@@ -928,64 +1109,56 @@ class LiteratureCatalog {
       AND (lower(v."contentType") = 'application/pdf' OR lower(v.filename) LIKE '%.pdf'))`)
     const where = Prisma.join(predicates, ' AND ')
     if (request.scope === 'global-search') {
-      // Rank lightweight identities across both kinds, then hydrate only the requested page.
-      const [papers, collections] = await Promise.all([
-        request.entryKind === 'collection' || request.entryKind === 'note'
-          ? []
-          : client.$queryRaw<{ id: string; title: string; updatedAt: Date }[]>(
-              Prisma.sql`SELECT i.id, i.title, i."updatedAt" FROM "LiteratureItem" i WHERE ${where}`
-            ),
-        request.entryKind && request.entryKind !== 'collection'
-          ? []
-          : client.literatureCollection.findMany({
-              where: {
-                ...(request.updatedAfter === undefined
-                  ? {}
-                  : { updatedAt: { gte: new Date(request.updatedAfter) } }),
-                ...(request.projectId
-                  ? {
-                      AND: [
-                        {
-                          OR: [
-                            {
-                              id: {
-                                in:
-                                  (await this.smart?.matchingCollections(
-                                    undefined,
-                                    request.projectId,
-                                    client
-                                  )) ?? []
-                              }
-                            },
-                            {
-                              items: {
-                                some: {
-                                  item: {
-                                    deletedAt: null,
-                                    projects: {
-                                      some: {
-                                        projectId: request.projectId,
-                                        project: await availableProjectWhere(client)
-                                      }
-                                    }
-                                  }
-                                }
-                              }
-                            }
-                          ]
-                        }
-                      ]
-                    }
-                  : {}),
-                ...(query
-                  ? { OR: [{ name: { contains: query } }, { description: { contains: query } }] }
-                  : {})
-              },
-              select: { id: true, name: true, updatedAt: true }
-            })
-      ])
-      // Search stored annotation text only; PDF bytes/rendering are never needed here.
+      // Count in the database and rank only each source's candidate window. Hydration stays limited
+      // to the requested page, so broad searches never return every matching identity to Node.
+      const includePapers = request.entryKind !== 'collection' && request.entryKind !== 'note'
+      const includeCollections = !request.entryKind || request.entryKind === 'collection'
       const includeNotes = !request.entryKind || request.entryKind === 'note'
+      const candidateLimit = offset + limit
+      const rankNeedle = query ? normalizeTitleRankText(query) : ''
+      const titleRank = (normalizedTitle: Prisma.Sql): Prisma.Sql =>
+        !rankNeedle || request.searchSort === 'recent'
+          ? Prisma.sql`0`
+          : Prisma.sql`CASE
+          WHEN ${normalizedTitle} = ${rankNeedle} THEN 3
+          WHEN instr(${normalizedTitle}, ${rankNeedle}) = 1 THEN 2
+          WHEN instr(${normalizedTitle}, ${rankNeedle}) > 0 THEN 1 ELSE 0 END`
+      // Search normalization lower-cases and folds the final sigma. Paper titles are already
+      // normalized; collection names persist only a lower-cased comparison key.
+      const paperTitle = Prisma.sql`replace(i."normalizedTitle", 'ς', 'σ')`
+      const collectionTitle = Prisma.sql`replace(c."nameKey", 'ς', 'σ')`
+      const collectionPredicates: Prisma.Sql[] = []
+      if (includeCollections) {
+        if (request.updatedAfter !== undefined)
+          collectionPredicates.push(Prisma.sql`c."updatedAt" >= ${new Date(request.updatedAfter)}`)
+        if (request.projectId) {
+          const smartIds =
+            (await this.smart?.matchingCollections(undefined, request.projectId, client)) ?? []
+          collectionPredicates.push(Prisma.sql`(${
+            smartIds.length
+              ? Prisma.sql`c.id IN (SELECT value FROM json_each(${JSON.stringify(smartIds)}))`
+              : Prisma.sql`0 = 1`
+          } OR EXISTS (
+          SELECT 1 FROM "LiteratureCollectionItem" collectionItem
+          JOIN "LiteratureItem" item ON item.id = collectionItem."itemId"
+          JOIN "ProjectLiterature" link ON link."itemId" = item.id
+          JOIN "Project" project ON project.id = link."projectId"
+          WHERE collectionItem."collectionId" = c.id
+            AND item."deletedAt" IS NULL AND item."mergedIntoItemId" IS NULL
+            AND link."projectId" = ${request.projectId}
+            AND project."deletedAt" IS NULL
+            AND NOT EXISTS (SELECT 1 FROM "ProjectDeletionIntent" d WHERE d."projectId" = project.id)
+        ))`)
+        }
+        if (query)
+          collectionPredicates.push(
+            Prisma.sql`(c.name LIKE ${`%${query}%`} OR c.description LIKE ${`%${query}%`})`
+          )
+      }
+      const collectionWhere = collectionPredicates.length
+        ? Prisma.join(collectionPredicates, ' AND ')
+        : Prisma.sql`1 = 1`
+      // Search stored annotation text only; PDF bytes/rendering are never needed here.
       const quote = Prisma.sql`COALESCE(json_extract(a."selectorJson", '$.selector.exact'), json_extract(a."selectorJson", '$.selector.text'), '')`
       const needle = query.toLowerCase()
       const notePredicates = [
@@ -1020,47 +1193,77 @@ class LiteratureCatalog {
       if (request.updatedAfter !== undefined)
         notePredicates.push(Prisma.sql`a."updatedAt" >= ${new Date(request.updatedAfter)}`)
       const noteWhere = Prisma.join(notePredicates, ' AND ')
-      const score =
+      const noteScore =
         !needle || request.searchSort === 'recent'
           ? Prisma.sql`0`
           : Prisma.sql`CASE
         WHEN lower(a.note) = ${needle} OR lower(${quote}) = ${needle} THEN 3
         WHEN instr(lower(a.note), ${needle}) = 1 OR instr(lower(${quote}), ${needle}) = 1 THEN 2 ELSE 1 END`
-      const [noteCount, notes] = includeNotes
-        ? await Promise.all([
-            client.$queryRaw<{ total: bigint }[]>(
-              Prisma.sql`SELECT COUNT(*) AS total FROM "PdfAnnotation" a WHERE ${noteWhere}`
-            ),
-            request.countOnly
-              ? []
-              : client.$queryRaw<{ id: string; updatedAt: Date; score: number }[]>(Prisma.sql`
-          SELECT a.id, a."updatedAt", ${score} AS score FROM "PdfAnnotation" a WHERE ${noteWhere}
-          ORDER BY score DESC, a."updatedAt" DESC, a.id ASC LIMIT ${offset + limit}`)
-          ])
-        : [[], []]
-      const totalCount = papers.length + collections.length + Number(noteCount[0]?.total ?? 0)
+      const [paperCount, papers, collectionCount, collections, noteCount, notes] =
+        await Promise.all([
+          includePapers
+            ? client.$queryRaw<{ total: bigint }[]>(
+                Prisma.sql`SELECT COUNT(*) AS total FROM "LiteratureItem" i WHERE ${where}`
+              )
+            : [],
+          includePapers && !request.countOnly
+            ? client.$queryRaw<{ id: string; updatedAt: Date; score: number }[]>(Prisma.sql`
+                SELECT i.id, i."updatedAt", ${titleRank(paperTitle)} AS score
+                FROM "LiteratureItem" i WHERE ${where}
+                ORDER BY score DESC, i."updatedAt" DESC, i.id ASC LIMIT ${candidateLimit}`)
+            : [],
+          includeCollections
+            ? client.$queryRaw<{ total: bigint }[]>(
+                Prisma.sql`SELECT COUNT(*) AS total FROM "LiteratureCollection" c WHERE ${collectionWhere}`
+              )
+            : [],
+          includeCollections && !request.countOnly
+            ? client.$queryRaw<{ id: string; updatedAt: Date; score: number }[]>(Prisma.sql`
+                SELECT c.id, c."updatedAt", ${titleRank(collectionTitle)} AS score
+                FROM "LiteratureCollection" c WHERE ${collectionWhere}
+                ORDER BY score DESC, c."updatedAt" DESC, c.id ASC LIMIT ${candidateLimit}`)
+            : [],
+          includeNotes
+            ? client.$queryRaw<{ total: bigint }[]>(
+                Prisma.sql`SELECT COUNT(*) AS total FROM "PdfAnnotation" a WHERE ${noteWhere}`
+              )
+            : [],
+          includeNotes && !request.countOnly
+            ? client.$queryRaw<{ id: string; updatedAt: Date; score: number }[]>(Prisma.sql`
+                SELECT a.id, a."updatedAt", ${noteScore} AS score FROM "PdfAnnotation" a WHERE ${noteWhere}
+                ORDER BY score DESC, a."updatedAt" DESC, a.id ASC LIMIT ${candidateLimit}`)
+            : []
+        ])
+      const totalCount =
+        Number(paperCount[0]?.total ?? 0) +
+        Number(collectionCount[0]?.total ?? 0) +
+        Number(noteCount[0]?.total ?? 0)
       const ranked = [
         ...papers.map((item) => ({
           id: item.id,
-          title: item.title,
           updatedAt: item.updatedAt.getTime(),
           kind: 'paper' as const,
-          score: request.searchSort === 'recent' ? 0 : searchTitleRank(item.title, query)
+          score: Number(item.score)
         })),
         ...collections.map((item) => ({
           id: item.id,
-          title: item.name,
           updatedAt: item.updatedAt.getTime(),
           kind: 'collection' as const,
-          score: request.searchSort === 'recent' ? 0 : searchTitleRank(item.name, query)
+          score: Number(item.score)
         })),
         ...notes.map((note) => ({
-          ...note,
+          id: note.id,
           updatedAt: note.updatedAt.getTime(),
-          score: Number(note.score),
-          kind: 'note' as const
+          kind: 'note' as const,
+          score: Number(note.score)
         }))
-      ].sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
+      ].sort(
+        (a, b) =>
+          b.score - a.score ||
+          b.updatedAt - a.updatedAt ||
+          // Match SQLite's BINARY id ordering so page boundaries stay stable across requests.
+          (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+      )
       if (request.countOnly) return { entries: [], totalCount }
       const page = ranked.slice(offset, offset + limit)
       const paperIds = page.filter((item) => item.kind === 'paper').map((item) => item.id)
@@ -1821,18 +2024,302 @@ class LiteratureCatalog {
   async importItems(
     inputs: readonly LiteratureItemInput[],
     collectionId?: string,
-    duplicatePolicy: LiteratureDuplicatePolicy = 'reuse'
+    duplicatePolicy: LiteratureDuplicatePolicy = 'reuse',
+    onTrashedMatch?: 'reject'
   ): Promise<LiteratureRecordImportReceipt> {
     const client = await this.getClient()
     return this.commit(
       client,
-      (tx) => this.domain(tx).importItems(inputs, collectionId, duplicatePolicy),
+      (tx) => this.domain(tx).importItems(inputs, collectionId, duplicatePolicy, onTrashedMatch),
       (result) => ({
         itemIds: result.itemIds,
         collectionIds: collectionId ? [collectionId] : undefined
       }),
       { timeout: 60_000 }
     ).finally(() => duplicateGroups.delete(client))
+  }
+
+  // Read-only identity analysis uses the same resolver as the committing transaction.
+  async inspectCollectedReferences(
+    inputs: readonly CollectedReference[]
+  ): Promise<CollectedReferenceInspection[]> {
+    if (inputs.length > 1000) throw new Error('Select at most 1,000 references.')
+    const references = inputs.map((input) => collectedReferenceSchema.parse(input))
+    const client = await this.getClient()
+    return client.$transaction(
+      async (tx) => {
+        let previous: ImportIdentityIndex | undefined
+        const sources = new Map<string, string | number>()
+        const result: CollectedReferenceInspection[] = []
+        for (const [inputIndex, reference] of references.entries()) {
+          const sourceKey = JSON.stringify([reference.source.provider, reference.source.externalId])
+          const { index, resolution, sourceMatch } = await collectedIdentity(
+            tx,
+            reference,
+            previous,
+            sources.get(sourceKey)
+          )
+          previous = index
+          const target = resolution.target
+          const matches = resolution.conflict
+            ? resolution.conflict.matches.map((match) =>
+                index.records.get(match.itemId ?? match.inputIndex!)!
+              )
+            : target === undefined
+              ? []
+              : [index.records.get(target)!]
+          const titleChanged = matches.some(
+            (match) =>
+              normalizeSearchText(match.title) !== normalizeSearchText(reference.item.title)
+          )
+          const metadataChanged = matches.some(
+            (match) =>
+              (match.creators?.length &&
+                reference.item.creators.length &&
+                creatorIdentity(match.creators) !== creatorIdentity(reference.item.creators)) ||
+              (match.issuedYear !== undefined &&
+                reference.item.issuedYear !== undefined &&
+                match.issuedYear !== reference.item.issuedYear) ||
+              (match.issuedText &&
+                reference.item.issuedText &&
+                normalizeSearchText(match.issuedText) !==
+                  normalizeSearchText(reference.item.issuedText)) ||
+              (match.containerTitle &&
+                reference.item.containerTitle &&
+                normalizeSearchText(match.containerTitle) !==
+                  normalizeSearchText(reference.item.containerTitle))
+          )
+          const inTrash = matches.some((match) => match.inTrash)
+          result.push({
+            status: resolution.conflict
+              ? 'conflict'
+              : target === undefined
+                ? 'new'
+                : titleChanged || metadataChanged || inTrash
+                  ? 'review'
+                  : 'reuse',
+            reason: resolution.conflict
+              ? 'conflict'
+              : target === undefined
+                ? 'new'
+                : inTrash
+                  ? 'trash'
+                  : titleChanged
+                    ? 'title'
+                    : metadataChanged
+                      ? 'metadata'
+                      : sourceMatch
+                        ? 'source'
+                        : 'identifier',
+            identifiers: reference.item.identifiers,
+            matches: matches.map(
+              ({
+                title,
+                identifiers,
+                itemType,
+                creators,
+                issuedYear,
+                issuedText,
+                containerTitle
+              }) => ({
+                title,
+                identifiers,
+                itemType,
+                creators,
+                issuedYear,
+                issuedText,
+                containerTitle
+              })
+            ),
+            reviewedTargets: (resolution.conflict
+              ? resolution.conflict.matches.flatMap(({ itemId }) => (itemId ? [itemId] : []))
+              : typeof target === 'string'
+                ? [target]
+                : []
+            )
+              .map((itemId) => collectedTargetProof(index, itemId))
+              .sort()
+          })
+          if (!resolution.conflict) {
+            const owner = target ?? inputIndex
+            const existing = index.records.get(owner)
+            rememberImportIdentity(index, owner, existing ?? reference.item)
+            sources.set(sourceKey, owner)
+          }
+        }
+        return result
+      },
+      { timeout: 60_000 }
+    )
+  }
+
+  // Metadata and organization commit atomically; PDF failures are handled separately.
+  async collectReferences(
+    inputs: readonly CollectedReference[],
+    collectionPaths: readonly string[][] = [],
+    reviewed?: readonly CollectedReferenceInspection[],
+    policies: readonly LiteratureDuplicatePolicy[] = []
+  ): Promise<{ itemIds: string[]; metadataRevisions: number[] }> {
+    if (inputs.length > 1000 || (inputs.length === 0 && collectionPaths.length === 0))
+      throw new Error('Select references or collections to import.')
+    const references = inputs.map((input) => collectedReferenceSchema.parse(input))
+    if (reviewed && reviewed.length !== references.length) throw new Error(ZOTERO_PREVIEW_CHANGED)
+    if (policies.length && policies.length !== references.length)
+      throw new Error('Collector policies are invalid.')
+    const modes = references.map((_, index) =>
+      literatureDuplicatePolicySchema.parse(policies[index] ?? 'reuse')
+    )
+    if (!reviewed && modes.some((policy) => policy !== 'reuse'))
+      throw new Error('Preview is required for collector policies.')
+    const paths = collectedCollectionPathsSchema.parse(collectionPaths)
+    const client = await this.getClient()
+    const receipt = await this.commit(
+      client,
+      async (tx) => {
+        const itemIds: string[] = []
+        const createdIds = new Set<string>()
+        const verifiedTargets = new Map<string, string>()
+        const collections = new Map<string, string>()
+        const ensurePath = async (path: readonly string[]): Promise<string> => {
+          let parentId: string | null = null
+          for (const rawName of path) {
+            const name = normalizeSpace(rawName)
+            const nameKey = name.toLowerCase()
+            const key = JSON.stringify([parentId, nameKey])
+            const cached = collections.get(key)
+            if (cached) {
+              parentId = cached
+              continue
+            }
+            const existing: { id: string; smart: { collectionId: string } | null } | null =
+              await tx.literatureCollection.findFirst({
+                where: { parentId, nameKey },
+                select: { id: true, smart: { select: { collectionId: true } } }
+              })
+            if (existing?.smart) throw new Error('Use an explicit smart collection override.')
+            const collection: { id: string } =
+              existing ??
+              (await tx.literatureCollection.create({
+                data: { name, nameKey, parentId },
+                select: { id: true }
+              }))
+            parentId = collection.id
+            collections.set(key, parentId)
+          }
+          return parentId!
+        }
+        for (const path of paths) await ensurePath(path)
+        for (const [inputIndex, reference] of references.entries()) {
+          const { item, source } = reference
+          const { index, resolution } = await collectedIdentity(tx, reference)
+          const policy = modes[inputIndex]
+          if (resolution.conflict && policy !== 'separate') {
+            const changedByBatch = resolution.conflict.matches.some(
+              ({ itemId }) => itemId && (createdIds.has(itemId) || verifiedTargets.has(itemId))
+            )
+            throw new Error(
+              changedByBatch
+                ? ZOTERO_BATCH_POLICY_CONFLICT
+                : reviewed
+                  ? ZOTERO_PREVIEW_CHANGED
+                  : LITERATURE_IMPORT_IDENTITY_CONFLICT
+            )
+          }
+          const existingId =
+            policy !== 'separate' && typeof resolution.target === 'string'
+              ? resolution.target
+              : undefined
+          if (reviewed) {
+            const localTargets = resolution.conflict
+              ? resolution.conflict.matches.flatMap(({ itemId }) => (itemId ? [itemId] : []))
+              : typeof resolution.target === 'string'
+                ? [resolution.target]
+                : []
+            const proofs = localTargets
+              .filter((id) => !createdIds.has(id))
+              .map((id) => ({
+                id,
+                proof: verifiedTargets.get(id) ?? collectedTargetProof(index, id)
+              }))
+            const expected = reviewed[inputIndex]
+            if (
+              (expected.status === 'conflict' && policy !== 'separate') ||
+              JSON.stringify(proofs.map(({ proof }) => proof).sort()) !==
+                JSON.stringify(expected.reviewedTargets)
+            )
+              throw new Error(
+                localTargets.some((id) => verifiedTargets.has(id))
+                  ? ZOTERO_BATCH_POLICY_CONFLICT
+                  : ZOTERO_PREVIEW_CHANGED
+              )
+            // Our own restore/fill operations do not invalidate another reviewed row in this batch.
+            for (const { id, proof } of proofs) verifiedTargets.set(id, proof)
+          }
+          if (
+            existingId &&
+            policy === 'fill-missing' &&
+            index.records.get(existingId)?.itemType !== item.itemType
+          )
+            throw new Error(ZOTERO_FILL_TYPE_CONFLICT)
+          const itemId = existingId ?? (await createItem(tx, item))
+          if (!existingId) createdIds.add(itemId)
+          if (existingId) {
+            await restoreExistingItem(tx, existingId)
+            if (policy === 'fill-missing') {
+              const current = await tx.literatureItem.findUniqueOrThrow({
+                where: { id: existingId },
+                include: await activeItemInclude(tx)
+              })
+              const existing = toItemView(current)
+              const supplemented = supplementLiteratureMetadata(existing.item, item).item
+              if (canonicalJson(existing.item) !== canonicalJson(supplemented))
+                await replaceItemMetadata(tx, existingId, existing.metadataRevision, supplemented)
+            }
+          }
+          await this.attachSource(tx, { itemId, source })
+          itemIds.push(itemId)
+          for (const path of reference.collectionPaths) {
+            const collectionId = await ensurePath(path)
+            await tx.literatureCollectionItem.upsert({
+              where: { collectionId_itemId: { collectionId, itemId } },
+              create: { collectionId, itemId },
+              update: {}
+            })
+          }
+          for (const rawName of reference.tags) {
+            const tag = await ensureTag(tx, rawName)
+            await tx.tagAssignment.upsert({
+              where: {
+                tagId_resourceType_resourceId: {
+                  tagId: tag.id,
+                  resourceType: 'literature.item',
+                  resourceId: itemId
+                }
+              },
+              create: { tagId: tag.id, resourceType: 'literature.item', resourceId: itemId },
+              update: {}
+            })
+          }
+        }
+        const items = await tx.literatureItem.findMany({
+          where: { id: { in: [...new Set(itemIds)] } },
+          select: { id: true, metadataRevision: true }
+        })
+        const revisions = new Map(items.map(({ id, metadataRevision }) => [id, metadataRevision]))
+        return {
+          itemIds,
+          metadataRevisions: itemIds.map((id) => {
+            const revision = revisions.get(id)
+            if (revision === undefined) throw new Error('Literature Item is unavailable.')
+            return revision
+          })
+        }
+      },
+      ({ itemIds }) => ({ itemIds }),
+      { timeout: 60_000 }
+    ).finally(() => duplicateGroups.delete(client))
+    if (references.some(({ tags }) => tags.length)) await this.publishTagAssignmentsChanged()
+    return receipt
   }
 
   async inspectImportItems(
@@ -2253,31 +2740,7 @@ class LiteratureCatalog {
           orderBy: [{ deletedAt: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
           select: { id: true, identifiers: true }
         }),
-      importIdentityRecords: async (identifiers) => {
-        if (!identifiers.length) return []
-        const rows = await transaction.literatureItem.findMany({
-          where: {
-            mergedIntoItemId: null,
-            identifiers: {
-              some: {
-                OR: identifiers.map(({ scheme, normalizedValue }) => ({ scheme, normalizedValue }))
-              }
-            }
-          },
-          select: { id: true, title: true, identifiers: true }
-        })
-        return rows.map((row) => ({
-          id: row.id,
-          item: {
-            title: row.title,
-            identifiers: row.identifiers.map((id) => ({
-              scheme: id.scheme as LiteratureIdentifierScheme,
-              value: id.rawValue,
-              isPrimary: id.isPrimary
-            }))
-          }
-        }))
-      },
+      importIdentityRecords: (identifiers) => readImportIdentityRecords(transaction, identifiers),
       collection: async (id) => {
         const row = await transaction.literatureCollection.findUnique({
           where: { id },
@@ -2623,67 +3086,48 @@ class LiteratureCatalog {
       | { source: LiteratureSourceInput; candidateId: string; itemId?: never }
       | { source: LiteratureSourceInput; candidateId?: never; itemId: string }
   ): Promise<void> {
-    const rawMetadataJson = canonicalJson(input.source.rawMetadata)
-    const data = {
-      itemId: input.itemId,
-      inboxCandidateId: input.candidateId,
-      provider: normalizeSpace(input.source.provider),
-      externalId: input.source.externalId,
-      sourceUrl: input.source.sourceUrl,
-      rawMetadataJson,
-      metadataChecksum: sha256(rawMetadataJson)
-    }
-    if (data.externalId) {
-      await transaction.literatureSourceRecord.upsert({
-        where: {
-          ...(input.itemId !== undefined
-            ? {
-                itemId_provider_externalId: {
-                  itemId: input.itemId,
-                  provider: data.provider,
-                  externalId: data.externalId
-                }
-              }
-            : {
-                inboxCandidateId_provider_externalId: {
-                  inboxCandidateId: input.candidateId,
-                  provider: data.provider,
-                  externalId: data.externalId
-                }
-              })
-        },
-        create: data,
-        update: {
-          rawMetadataJson: data.rawMetadataJson,
-          metadataChecksum: data.metadataChecksum,
-          sourceUrl: data.sourceUrl,
-          fetchedAt: new Date()
-        }
-      })
-      return
-    }
+    const provider = normalizeSpace(input.source.provider)
     const existing = await transaction.literatureSourceRecord.findFirst({
       where: {
-        provider: data.provider,
-        externalId: null,
-        sourceUrl: data.sourceUrl ?? null,
-        itemId: data.itemId ?? null,
-        inboxCandidateId: data.inboxCandidateId ?? null
-      },
-      select: { id: true }
+        itemId: input.itemId ?? null,
+        inboxCandidateId: input.candidateId ?? null,
+        provider,
+        externalId: input.source.externalId ?? null,
+        ...(input.source.externalId ? {} : { sourceUrl: input.source.sourceUrl ?? null })
+      }
     })
+    const frozen = input.candidateId !== undefined && existing
+    const previousMetadata = existing ? JSON.parse(existing.rawMetadataJson) : undefined
+    const rawMetadataJson = canonicalJson(
+      mergeCitationSourceMetadata(
+        provider,
+        frozen ? input.source.rawMetadata : previousMetadata,
+        frozen ? previousMetadata : input.source.rawMetadata
+      )
+    )
+    if (frozen && rawMetadataJson === existing.rawMetadataJson) return
+    const data = {
+      rawMetadataJson,
+      metadataChecksum: sha256(rawMetadataJson),
+      sourceUrl: frozen ? existing.sourceUrl : input.source.sourceUrl
+    }
     if (existing) {
       await transaction.literatureSourceRecord.update({
         where: { id: existing.id },
+        // Appending discovery evidence does not refresh the frozen source snapshot.
+        data: { ...data, fetchedAt: frozen ? existing.fetchedAt : new Date() }
+      })
+    } else {
+      await transaction.literatureSourceRecord.create({
         data: {
-          rawMetadataJson: data.rawMetadataJson,
-          metadataChecksum: data.metadataChecksum,
-          fetchedAt: new Date()
+          ...data,
+          itemId: input.itemId,
+          inboxCandidateId: input.candidateId,
+          provider,
+          externalId: input.source.externalId
         }
       })
-      return
     }
-    await transaction.literatureSourceRecord.create({ data })
   }
 }
 

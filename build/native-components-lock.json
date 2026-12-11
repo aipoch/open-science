@@ -2,95 +2,95 @@
   "darwin-arm64": {
     "schema": 1,
     "target": "darwin-arm64",
-    "source": "9da56fb2cea8b5d899b3cf7668d7ea2c809813c62db160cdcb421c20a8f98264",
+    "source": "12de5b9944790adbc70f64b568dd670b565e2ea98b044bda044b98d61abd3ba5",
     "node": "22.23.3",
     "signing": "release",
     "files": [
       {
         "package": "credential-identity-probe-native",
         "name": "credential_identity_probe",
-        "sha256": "ed19590ca2ce3ee180fc3d43e10e8d59f0829abb985a5f1912531ef4793674a8",
-        "size": 78288,
-        "url": "https://statics.aipoch.com/open-science/native-components/darwin-arm64/ed19590ca2ce3ee180fc3d43e10e8d59f0829abb985a5f1912531ef4793674a8/credential_identity_probe"
+        "sha256": "76a22d52a16b4e0f59f324550765ac8caf18d7276000becb4c55fadd363aeb7c",
+        "size": 78304,
+        "url": "https://statics.aipoch.com/open-science/native-components/darwin-arm64/76a22d52a16b4e0f59f324550765ac8caf18d7276000becb4c55fadd363aeb7c/credential_identity_probe"
       },
       {
         "package": "credential-identity-probe-native",
         "name": "credential_key_validator",
-        "sha256": "2031597581f528099f04525768861c127ee70115d0905cf28bc524249b5f151c",
+        "sha256": "e547365498c08c7966727923444982deb1cd6041d03877ad345b3bc3520a790e",
         "size": 71968,
-        "url": "https://statics.aipoch.com/open-science/native-components/darwin-arm64/2031597581f528099f04525768861c127ee70115d0905cf28bc524249b5f151c/credential_key_validator"
+        "url": "https://statics.aipoch.com/open-science/native-components/darwin-arm64/e547365498c08c7966727923444982deb1cd6041d03877ad345b3bc3520a790e/credential_key_validator"
       },
       {
         "package": "credential-identity-probe-native",
         "name": "credential_secret",
-        "sha256": "7e12ffeeccccea2e6fa235887f0e744319647108db6f6fb19be90056cc9f583d",
-        "size": 70640,
-        "url": "https://statics.aipoch.com/open-science/native-components/darwin-arm64/7e12ffeeccccea2e6fa235887f0e744319647108db6f6fb19be90056cc9f583d/credential_secret"
+        "sha256": "b21af886835254aa5359427cb8f54804ae09b1b488444ff1bfd2ca1269914b8a",
+        "size": 70784,
+        "url": "https://statics.aipoch.com/open-science/native-components/darwin-arm64/b21af886835254aa5359427cb8f54804ae09b1b488444ff1bfd2ca1269914b8a/credential_secret"
       },
       {
         "package": "process-tree-native",
         "name": "process_tree_native.node",
-        "sha256": "2c4f47b70776aff3fe8570237c211f70d0acb599c07ea4ed485dce98be7a2a5e",
-        "size": 72704,
-        "url": "https://statics.aipoch.com/open-science/native-components/darwin-arm64/2c4f47b70776aff3fe8570237c211f70d0acb599c07ea4ed485dce98be7a2a5e/process_tree_native.node"
+        "sha256": "d13ecac1c79eda116d49e571d0596783cde0626c7657b92a9f182aa66970f4ab",
+        "size": 101904,
+        "url": "https://statics.aipoch.com/open-science/native-components/darwin-arm64/d13ecac1c79eda116d49e571d0596783cde0626c7657b92a9f182aa66970f4ab/process_tree_native.node"
       },
       {
         "package": "safe-file-publisher-native",
         "name": "safe_file_publisher_native.node",
-        "sha256": "4df14b09bfacefcbc064b4f1b23b110f5af6b03c5d385489a0a8add5c7b1df25",
-        "size": 100576,
-        "url": "https://statics.aipoch.com/open-science/native-components/darwin-arm64/4df14b09bfacefcbc064b4f1b23b110f5af6b03c5d385489a0a8add5c7b1df25/safe_file_publisher_native.node"
+        "sha256": "53b6a60f90f612d7a44f585c75670a1725b047209ae4bd92d995b39bfc19e72d",
+        "size": 103264,
+        "url": "https://statics.aipoch.com/open-science/native-components/darwin-arm64/53b6a60f90f612d7a44f585c75670a1725b047209ae4bd92d995b39bfc19e72d/safe_file_publisher_native.node"
       }
     ]
   },
   "darwin-x64": {
     "schema": 1,
     "target": "darwin-x64",
-    "source": "9da56fb2cea8b5d899b3cf7668d7ea2c809813c62db160cdcb421c20a8f98264",
+    "source": "12de5b9944790adbc70f64b568dd670b565e2ea98b044bda044b98d61abd3ba5",
     "node": "22.23.3",
     "signing": "release",
     "files": [
       {
         "package": "credential-identity-probe-native",
         "name": "credential_identity_probe",
-        "sha256": "3c99f3eaa759589f7c72d5cfcde6dbe8cfe93391d38a9cbf8d5f11249e0ae16d",
+        "sha256": "ab527f86a8cc7ba804e246da6efec04e5d751ed4fbc12fc7fae20910487c0322",
         "size": 53568,
-        "url": "https://statics.aipoch.com/open-science/native-components/darwin-x64/3c99f3eaa759589f7c72d5cfcde6dbe8cfe93391d38a9cbf8d5f11249e0ae16d/credential_identity_probe"
+        "url": "https://statics.aipoch.com/open-science/native-components/darwin-x64/ab527f86a8cc7ba804e246da6efec04e5d751ed4fbc12fc7fae20910487c0322/credential_identity_probe"
       },
       {
         "package": "credential-identity-probe-native",
         "name": "credential_key_validator",
-        "sha256": "40d49ecf936e8224aeb2c733461801742bfab068e61a056e587a39d42a5d1c8c",
+        "sha256": "60e31a943903b4d2df8da4802f9aded2cf1d61111c7645af7388404e59e9ae0e",
         "size": 38976,
-        "url": "https://statics.aipoch.com/open-science/native-components/darwin-x64/40d49ecf936e8224aeb2c733461801742bfab068e61a056e587a39d42a5d1c8c/credential_key_validator"
+        "url": "https://statics.aipoch.com/open-science/native-components/darwin-x64/60e31a943903b4d2df8da4802f9aded2cf1d61111c7645af7388404e59e9ae0e/credential_key_validator"
       },
       {
         "package": "credential-identity-probe-native",
         "name": "credential_secret",
-        "sha256": "b14b8ea086594ccce1be17fbc7c1a56eb50de4a15c93d0d633729f757ec9463a",
-        "size": 37616,
-        "url": "https://statics.aipoch.com/open-science/native-components/darwin-x64/b14b8ea086594ccce1be17fbc7c1a56eb50de4a15c93d0d633729f757ec9463a/credential_secret"
+        "sha256": "fe6ea7ae25f3a7dd65f75a3713a302f4bbe74c8b9fd72d880ae7428d278c5ec1",
+        "size": 37760,
+        "url": "https://statics.aipoch.com/open-science/native-components/darwin-x64/fe6ea7ae25f3a7dd65f75a3713a302f4bbe74c8b9fd72d880ae7428d278c5ec1/credential_secret"
       },
       {
         "package": "process-tree-native",
         "name": "process_tree_native.node",
-        "sha256": "8d85ffecba9824fd46be2bd1e250d41ed56c2e7a4feaf80f3e24a69ec7c471a0",
-        "size": 39680,
-        "url": "https://statics.aipoch.com/open-science/native-components/darwin-x64/8d85ffecba9824fd46be2bd1e250d41ed56c2e7a4feaf80f3e24a69ec7c471a0/process_tree_native.node"
+        "sha256": "18ab54c74be5305c4698febf13d1e6e16f3e4bdb38dfacefde29650a68c25fd3",
+        "size": 65520,
+        "url": "https://statics.aipoch.com/open-science/native-components/darwin-x64/18ab54c74be5305c4698febf13d1e6e16f3e4bdb38dfacefde29650a68c25fd3/process_tree_native.node"
       },
       {
         "package": "safe-file-publisher-native",
         "name": "safe_file_publisher_native.node",
-        "sha256": "fd65cb15a147c88d39914093cec2830970d608c610626103075091044a62a898",
-        "size": 71504,
-        "url": "https://statics.aipoch.com/open-science/native-components/darwin-x64/fd65cb15a147c88d39914093cec2830970d608c610626103075091044a62a898/safe_file_publisher_native.node"
+        "sha256": "ae971181b642f34eb0dacf21f73e4c3876f962adfc2294d324961031aef464ea",
+        "size": 82688,
+        "url": "https://statics.aipoch.com/open-science/native-components/darwin-x64/ae971181b642f34eb0dacf21f73e4c3876f962adfc2294d324961031aef464ea/safe_file_publisher_native.node"
       }
     ]
   },
   "linux-arm64": {
     "schema": 1,
     "target": "linux-arm64",
-    "source": "9da56fb2cea8b5d899b3cf7668d7ea2c809813c62db160cdcb421c20a8f98264",
+    "source": "12de5b9944790adbc70f64b568dd670b565e2ea98b044bda044b98d61abd3ba5",
     "node": "22.23.3",
     "signing": "none",
     "files": [
@@ -111,30 +111,30 @@
       {
         "package": "credential-identity-probe-native",
         "name": "credential_secret",
-        "sha256": "94a9ef3e6ad6e8f37b28dd30e6a2bfebfa523bee7f9508dc6edfeaa2b9b410f5",
-        "size": 73376,
-        "url": "https://statics.aipoch.com/open-science/native-components/linux-arm64/94a9ef3e6ad6e8f37b28dd30e6a2bfebfa523bee7f9508dc6edfeaa2b9b410f5/credential_secret"
+        "sha256": "3c021518b0a124d7e05eea25f6ae9ae98a4f3af400da03db5f3b1f6b0abac526",
+        "size": 73432,
+        "url": "https://statics.aipoch.com/open-science/native-components/linux-arm64/3c021518b0a124d7e05eea25f6ae9ae98a4f3af400da03db5f3b1f6b0abac526/credential_secret"
       },
       {
         "package": "process-tree-native",
         "name": "process_tree_native.node",
-        "sha256": "738134cf4629fd0baac61d6c9d6dd45b12de96dbb3a89ad57f74fad51c028dc9",
-        "size": 70536,
-        "url": "https://statics.aipoch.com/open-science/native-components/linux-arm64/738134cf4629fd0baac61d6c9d6dd45b12de96dbb3a89ad57f74fad51c028dc9/process_tree_native.node"
+        "sha256": "48e73bc3f6341822a7a02e434e5564c91dcf8b9a73ca9beaf568f35188e3f292",
+        "size": 74440,
+        "url": "https://statics.aipoch.com/open-science/native-components/linux-arm64/48e73bc3f6341822a7a02e434e5564c91dcf8b9a73ca9beaf568f35188e3f292/process_tree_native.node"
       },
       {
         "package": "safe-file-publisher-native",
         "name": "safe_file_publisher_native.node",
-        "sha256": "dbd00448c908ad1eb9f7cced2fc594ed38382672587e3eb1be02afd23dbb4b30",
-        "size": 77208,
-        "url": "https://statics.aipoch.com/open-science/native-components/linux-arm64/dbd00448c908ad1eb9f7cced2fc594ed38382672587e3eb1be02afd23dbb4b30/safe_file_publisher_native.node"
+        "sha256": "409e91084b246556288270010f9daa46cb0b4d1059ccce806fe7b99bbac0ba45",
+        "size": 78896,
+        "url": "https://statics.aipoch.com/open-science/native-components/linux-arm64/409e91084b246556288270010f9daa46cb0b4d1059ccce806fe7b99bbac0ba45/safe_file_publisher_native.node"
       }
     ]
   },
   "linux-x64": {
     "schema": 1,
     "target": "linux-x64",
-    "source": "9da56fb2cea8b5d899b3cf7668d7ea2c809813c62db160cdcb421c20a8f98264",
+    "source": "12de5b9944790adbc70f64b568dd670b565e2ea98b044bda044b98d61abd3ba5",
     "node": "22.23.3",
     "signing": "none",
     "files": [
@@ -155,67 +155,67 @@
       {
         "package": "credential-identity-probe-native",
         "name": "credential_secret",
-        "sha256": "116570bb9ddf0643602d345ad6eed9f0e552c8c0663a4df6a2a8cf61c4e18f92",
-        "size": 26952,
-        "url": "https://statics.aipoch.com/open-science/native-components/linux-x64/116570bb9ddf0643602d345ad6eed9f0e552c8c0663a4df6a2a8cf61c4e18f92/credential_secret"
+        "sha256": "cd056a6ff9f66500f63910ed3770a67276937305e5ea5eb216fc945b55e734ba",
+        "size": 27000,
+        "url": "https://statics.aipoch.com/open-science/native-components/linux-x64/cd056a6ff9f66500f63910ed3770a67276937305e5ea5eb216fc945b55e734ba/credential_secret"
       },
       {
         "package": "process-tree-native",
         "name": "process_tree_native.node",
-        "sha256": "97debaccaa3b8d400c56aa2588870f3fab32d5c08a1c2afc601c7db25facb487",
-        "size": 16376,
-        "url": "https://statics.aipoch.com/open-science/native-components/linux-x64/97debaccaa3b8d400c56aa2588870f3fab32d5c08a1c2afc601c7db25facb487/process_tree_native.node"
+        "sha256": "55ad2e9e4c440dfdee5eaa64120328f2cc9bcd50064644ec46edd457db1cf636",
+        "size": 32544,
+        "url": "https://statics.aipoch.com/open-science/native-components/linux-x64/55ad2e9e4c440dfdee5eaa64120328f2cc9bcd50064644ec46edd457db1cf636/process_tree_native.node"
       },
       {
         "package": "safe-file-publisher-native",
         "name": "safe_file_publisher_native.node",
-        "sha256": "62dc41d38bc14807bdd9bff97527c227a046d6d8d8c86bee78ceb14483f74085",
-        "size": 55592,
-        "url": "https://statics.aipoch.com/open-science/native-components/linux-x64/62dc41d38bc14807bdd9bff97527c227a046d6d8d8c86bee78ceb14483f74085/safe_file_publisher_native.node"
+        "sha256": "13cad9a39940db27026e1779981a4d4bdde1cff828e6d91c5bf7363758e0cb0e",
+        "size": 73664,
+        "url": "https://statics.aipoch.com/open-science/native-components/linux-x64/13cad9a39940db27026e1779981a4d4bdde1cff828e6d91c5bf7363758e0cb0e/safe_file_publisher_native.node"
       }
     ]
   },
   "win32-x64": {
     "schema": 1,
     "target": "win32-x64",
-    "source": "9da56fb2cea8b5d899b3cf7668d7ea2c809813c62db160cdcb421c20a8f98264",
+    "source": "12de5b9944790adbc70f64b568dd670b565e2ea98b044bda044b98d61abd3ba5",
     "node": "22.23.3",
     "signing": "release",
     "files": [
       {
         "package": "credential-identity-probe-native",
         "name": "credential_identity_probe.exe",
-        "sha256": "26ada3240a11df1054418a59bdae9dab53d0cd295152373c190cb9da832bcd9e",
-        "size": 233216,
-        "url": "https://statics.aipoch.com/open-science/native-components/win32-x64/26ada3240a11df1054418a59bdae9dab53d0cd295152373c190cb9da832bcd9e/credential_identity_probe.exe"
+        "sha256": "a3c60a527926074ac299ae919f88d861ffc77dfa4c89bc0ec2d0d451deb6d02f",
+        "size": 233208,
+        "url": "https://statics.aipoch.com/open-science/native-components/win32-x64/a3c60a527926074ac299ae919f88d861ffc77dfa4c89bc0ec2d0d451deb6d02f/credential_identity_probe.exe"
       },
       {
         "package": "credential-identity-probe-native",
         "name": "credential_key_validator.exe",
-        "sha256": "927f3319d796eb7282f51640606180d466dd33918d16d1c1042b1e1e6cceca1c",
+        "sha256": "464b1b11aeddb95036edba7dc0bcb0fbb6b379444a1ab73fdbf4b8be8d1999f7",
         "size": 235256,
-        "url": "https://statics.aipoch.com/open-science/native-components/win32-x64/927f3319d796eb7282f51640606180d466dd33918d16d1c1042b1e1e6cceca1c/credential_key_validator.exe"
+        "url": "https://statics.aipoch.com/open-science/native-components/win32-x64/464b1b11aeddb95036edba7dc0bcb0fbb6b379444a1ab73fdbf4b8be8d1999f7/credential_key_validator.exe"
       },
       {
         "package": "credential-identity-probe-native",
         "name": "credential_secret.exe",
-        "sha256": "407bc825ca9844ac2e24f010902e6bfd2943b213856dc81069388d9504181e2d",
-        "size": 229632,
-        "url": "https://statics.aipoch.com/open-science/native-components/win32-x64/407bc825ca9844ac2e24f010902e6bfd2943b213856dc81069388d9504181e2d/credential_secret.exe"
+        "sha256": "227a15e67b4c76c3ae77ff856f9adb5fdacba1fff7204c62e000a280352ff4fe",
+        "size": 277752,
+        "url": "https://statics.aipoch.com/open-science/native-components/win32-x64/227a15e67b4c76c3ae77ff856f9adb5fdacba1fff7204c62e000a280352ff4fe/credential_secret.exe"
       },
       {
         "package": "process-tree-native",
         "name": "process_tree_native.node",
-        "sha256": "72a2386c1eb5427b2f41d3cb80157629af07aedc2b4692070b1d1ed18ca441ca",
-        "size": 159480,
-        "url": "https://statics.aipoch.com/open-science/native-components/win32-x64/72a2386c1eb5427b2f41d3cb80157629af07aedc2b4692070b1d1ed18ca441ca/process_tree_native.node"
+        "sha256": "6d06597128009b7c1fc6ef4dcf650efafd578547742ced09a634097a1c89b95d",
+        "size": 260856,
+        "url": "https://statics.aipoch.com/open-science/native-components/win32-x64/6d06597128009b7c1fc6ef4dcf650efafd578547742ced09a634097a1c89b95d/process_tree_native.node"
       },
       {
         "package": "safe-file-publisher-native",
         "name": "safe_file_publisher_native.node",
-        "sha256": "df36f2e5a21baa0b3865d0f5a58127c2646243d38b7d069b7ada501c25bbc40e",
-        "size": 177912,
-        "url": "https://statics.aipoch.com/open-science/native-components/win32-x64/df36f2e5a21baa0b3865d0f5a58127c2646243d38b7d069b7ada501c25bbc40e/safe_file_publisher_native.node"
+        "sha256": "859fa7ce404731e2139e0f6c0295bd739827d28dd9163872c2b92ef3110bec00",
+        "size": 186616,
+        "url": "https://statics.aipoch.com/open-science/native-components/win32-x64/859fa7ce404731e2139e0f6c0295bd739827d28dd9163872c2b92ef3110bec00/safe_file_publisher_native.node"
       }
     ]
   }

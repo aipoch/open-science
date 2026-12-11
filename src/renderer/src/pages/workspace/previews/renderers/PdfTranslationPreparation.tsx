@@ -223,14 +223,17 @@ export function PdfTranslationPreparation({
                   {showReadyStatus ? (
                     <span
                       role="status"
-                      className="shrink-0 text-xs font-normal text-status-success-foreground"
+                      className="shrink-0 text-xs font-normal text-status-success-foreground dark:text-status-success-dark-foreground"
                     >
                       {t('Full text prepared')}
                     </span>
                   ) : (
                     <span aria-hidden="true" />
                   )}
-                  <Check aria-hidden="true" className="size-4 text-status-success-foreground" />
+                  <Check
+                    aria-hidden="true"
+                    className="size-4 text-status-success-foreground dark:text-status-success-dark-foreground"
+                  />
                 </Button>
               </Collapsible.Trigger>
             </div>
@@ -403,7 +406,9 @@ export function PdfTranslationPreparation({
                                   ? t('Unsupported text direction')
                                   : reason === 'outside-page'
                                     ? t('Text outside page bounds')
-                                    : t('Invalid text geometry')}
+                                    : reason === 'occluded-native-text'
+                                      ? t('Text hidden beneath other page content')
+                                      : t('Invalid text geometry')}
                               </span>
                               <span className="shrink-0 tabular-nums">{count}</span>
                             </div>

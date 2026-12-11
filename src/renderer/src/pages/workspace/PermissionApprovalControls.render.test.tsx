@@ -16,6 +16,73 @@ import { PermissionApprovalControls } from './PermissionApprovalControls'
 const longRequestTitle =
   'Bash pwd echo whoami echo list home directory with enough extra words to clip'
 
+const builtInSearchRequest: AcpPermissionRequest = {
+  requestId: 'search',
+  sessionId: 'session',
+  toolCallId: 'search-tool',
+  title: 'mcp__open_science_web__web_search',
+  providerToolName: 'mcp__open_science_web__web_search',
+  isMcp: true,
+  mcpIdentity: 'open-science-web/web_search',
+  rawInput: {
+    query: 'new foundation model release 2026',
+    freshness: 'month',
+    max_results: 10,
+    allowed_domains: ['example.org']
+  },
+  options: [{ optionId: 'allow', name: 'Allow once', kind: 'allow_once' }]
+}
+
+it.each([false, true])('presents built-in search parameters as a card (wrapped: %s)', (wrapped) => {
+  const html = renderToStaticMarkup(
+    <PermissionApprovalControls
+      requests={[
+        {
+          ...builtInSearchRequest,
+          rawInput: wrapped
+            ? { arguments: builtInSearchRequest.rawInput, requestTag: 'transport-metadata' }
+            : builtInSearchRequest.rawInput
+        }
+      ]}
+      onRespond={() => undefined}
+    />
+  )
+  expect(html).toContain('data-testid="web-search-permission-card"')
+  expect(html).toContain('Allow web search?')
+  expect(html).toContain('new foundation model release 2026')
+  expect(html).toContain('Search query')
+  expect(html).toContain('Time range')
+  expect(html).toContain('Result limit')
+  expect(html).toContain('Past month')
+  expect(html).toContain('Up to 10 results')
+  expect(html).toContain('Limit to these sites')
+  expect(html).toContain('example.org')
+  expect(html).not.toContain('data-language="json"')
+  expect(html).not.toContain('<summary')
+  expect(html).not.toContain('transport-metadata')
+  expect(html).not.toContain('External service input')
+})
+
+it.each([
+  { isMcp: false },
+  { mcpIdentity: undefined },
+  { mcpIdentity: 'third-party/web_search' },
+  { mcpIdentity: 'open-science-web/web_fetch' },
+  { rawInput: { query: 'search', freshness: 'unknown' } },
+  { rawInput: { query: 'search', max_results: 0 } },
+  { rawInput: { query: 'search', extra: 'must remain visible' } },
+  { rawInput: { query: '' } }
+])('keeps the generic preview for unsupported search requests: %j', (override) => {
+  const html = renderToStaticMarkup(
+    <PermissionApprovalControls
+      requests={[{ ...builtInSearchRequest, ...override }]}
+      onRespond={() => undefined}
+    />
+  )
+  expect(html).not.toContain('data-testid="web-search-permission-card"')
+  expect(html).toContain('data-language="json"')
+})
+
 it.each(['WebFetch', 'WebSearch'] as const)(
   'explains conversation-wide %s including delegated children before approval',
   (tool) => {
@@ -562,19 +629,131 @@ describe('PermissionApprovalControls', () => {
       <PermissionApprovalControls requests={[networkApprovalRequest]} onRespond={() => undefined} />
     )
 
-    expect(html).toContain('Connect to data.example.org?')
+    expect(html).toContain('Network access required')
     expect(html).toContain('Network access')
-    expect(html).toContain('Notebook code requested access to data.example.org:443.')
+    expect(html).toContain('Requested domain')
+    expect(html).toContain('data.example.org')
+    expect(html).toContain('Port')
+    expect(html).toContain('443')
+    expect(html).toContain(
+      'This access may involve local services, private networks, cloud credentials, or a Mihomo Fake-IP.'
+    )
     expect(html).toContain(
       'Allow once applies to the next execution of the same command in this session and runtime. It allows multiple connections to this domain during that execution.'
     )
-    expect(html).toContain('Reason: Download the dataset requested in this conversation.')
     expect(html).toContain('Details')
+    expect(html).toContain('aria-expanded="false"')
+    expect(html).not.toContain('Reason: Download the dataset requested in this conversation.')
     expect(html).toContain('Allow once')
     expect(html).toContain('Deny')
     expect(html).toContain('data-testid="scope-chevron"')
     expect(html).not.toContain('data-testid="extra-option"')
     expect(html).not.toContain('notebookNetworkApproval')
+  })
+
+  it('brackets IPv6 hosts in the approval summary and details', () => {
+    const html = renderToStaticMarkup(
+      <PermissionApprovalControls
+        requests={[
+          {
+            ...networkApprovalRequest,
+            rawInput: {
+              notebookNetworkApproval: {
+                hostname: '::1',
+                protocol: 'http',
+                port: 8080,
+                runtime: 'bash',
+                addresses: []
+              }
+            }
+          }
+        ]}
+        onRespond={() => undefined}
+      />
+    )
+    expect(html).toContain('[::1]')
+    expect(html).toContain('>HTTP</dd>')
+    expect(html).not.toContain('Resolved IP addresses')
+    expect(html).toContain('8080')
+    expect(html).not.toContain('>\u003a\u003a1<')
+  })
+
+  it('defaults trusted destination approval to the project and presents the reviewed addresses and risks', () => {
+    const html = renderToStaticMarkup(
+      <PermissionApprovalControls
+        requests={[
+          {
+            ...networkApprovalRequest,
+            rawInput: {
+              notebookNetworkApproval: {
+                hostname: 'local.test',
+                port: 443,
+                runtime: 'bash',
+                recordId: 'trusted',
+                revision: 1,
+                addresses: ['198.18.0.1'],
+                risks: ['sensitive', 'fake-ip'],
+                blockReason: 'addresses-changed'
+              }
+            },
+            options: [
+              { optionId: 'allow-once@1', kind: 'allow_once', name: 'Once', scope: 'once' },
+              {
+                optionId: 'project-allow@1',
+                kind: 'allow_always',
+                name: 'Project',
+                scope: 'project'
+              },
+              { optionId: 'always-allow@1', kind: 'allow_always', name: 'Global', scope: 'global' },
+              { optionId: 'deny', kind: 'reject_once', name: 'Deny' }
+            ]
+          }
+        ]}
+        onRespond={() => undefined}
+      />
+    )
+    expect(html).toContain('Allow for this project')
+    expect(html).toContain('198.18.0.1')
+    expect(html).toContain('Resolved IP addresses')
+    expect(html).toContain(
+      'This access may involve local services, private networks, cloud credentials, or a Mihomo Fake-IP.'
+    )
+    expect(html).not.toContain('Sensitive destination')
+    expect(html).not.toContain('Possible Mihomo Fake-IP')
+    expect(html).not.toContain('Addresses changed')
+    expect(html).toContain('Approval does not replay the command')
+  })
+
+  it('keeps concrete network risks and the request purpose inside collapsed Details', async () => {
+    const host = await mountControls({
+      ...networkApprovalRequest,
+      rawInput: {
+        notebookNetworkApproval: {
+          hostname: 'local.test',
+          port: 443,
+          runtime: 'bash',
+          addresses: ['198.18.0.1'],
+          risks: ['sensitive', 'local', 'metadata', 'fake-ip'],
+          blockReason: 'addresses-changed',
+          reason: 'Download the dataset requested in this conversation.'
+        }
+      }
+    })
+    const details = host.querySelector<HTMLButtonElement>('button[aria-expanded]')!
+    expect(details.getAttribute('aria-expanded')).toBe('false')
+    expect(host.textContent).not.toContain('Sensitive destination')
+    await act(async () => details.click())
+    expect(details.getAttribute('aria-expanded')).toBe('true')
+    expect(host.textContent).toContain('Sensitive destination')
+    expect(host.textContent).toContain(
+      'This address may reach the local computer or a loopback service.'
+    )
+    expect(host.textContent).toContain('This address may expose cloud metadata or credentials.')
+    expect(host.textContent).toContain('Possible Mihomo Fake-IP')
+    expect(host.textContent).toContain('Addresses changed')
+    expect(host.textContent).toContain(
+      'Reason: Download the dataset requested in this conversation.'
+    )
   })
 
   it.each(['python', 'r', 'repl', 'bash', undefined])(
@@ -1461,4 +1640,32 @@ describe('PermissionApprovalControls', () => {
     expect(toggle?.getAttribute('aria-expanded')).toBe('true')
     expect(host.querySelector('.shadow-sheet')).not.toBeNull()
   })
+})
+
+it('shows image generation arguments as a card without changing the approval controls', () => {
+  const html = renderToStaticMarkup(
+    <PermissionApprovalControls
+      requests={[
+        {
+          ...bashPermissionRequest,
+          isMcp: true,
+          toolKind: 'other',
+          providerToolName: 'mcp__open_science_images__generate_image',
+          title: 'Generate image',
+          rawInput: {
+            prompt: 'Draw a simple diagram',
+            filename: 'diagram.png',
+            options: { aspect_ratio: '16:9' }
+          }
+        }
+      ]}
+      onRespond={() => undefined}
+    />
+  )
+  expect(html).toContain('data-testid="image-tool-card"')
+  expect(html).not.toContain('<summary')
+  expect(html).toContain('Draw a simple diagram')
+  expect(html).toContain('diagram.png')
+  expect(html).toContain('data-testid="permission-actions"')
+  expect(html).not.toMatch(/<details[^>]*>/u)
 })

@@ -11,16 +11,17 @@ These documents describe capabilities and precautions without adding license con
 
 ## Data flows, controls, and remaining risks
 
-| Surface                          | Data or authority involved                                                                 | Implemented control                                                                                    | Remaining risk and user action                                                                                                                           |
-| -------------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Models and scenario models       | Prepared messages, history, attachments, or scenario inputs go to selected endpoints       | Provider configuration, HTTPS for remote custom model endpoints, metadata-minimized vision derivatives | Recipients may differ by scenario. Review each endpoint/account policy; metadata removal does not anonymize visible content.                             |
-| Connectors and MCP               | Tool arguments, queries, and selected credentials reach services or local server processes | Scoped application tool permissions and credential handling                                            | Read-only calls still disclose arguments. Review server code, destinations, OAuth scopes, and least-privilege credentials.                               |
-| Notebook and Shell               | Code acts on projected files and permitted network destinations                            | Source-risk review plus platform-specific process controls                                             | Source inspection can miss side effects; approved writable data remains mutable. Windows standard mode and Agent-native tools have different boundaries. |
-| SSH and Slurm                    | Scripts and selected inputs reach the configured remote account                            | Permission admission and remote execution lifecycle tracking                                           | Remote account permissions and host controls determine isolation; confirm cancellation, cleanup, and resource use remotely.                              |
-| Previews and external media      | Rendered content may request remote resources                                              | Constrained previews, media activation, and renderer controls                                          | Browser networking differs from Notebook policy; Mermaid HTML-label images have the documented coverage gap below.                                       |
-| Remote Web UI                    | A trusted browser can operate the host workspace and upload files to it                    | Opt-in route, pairing approval, trusted-browser sessions, and revocation                               | Browser-profile compromise can expose workspace authority. Review and revoke trust; disable remote access when unused.                                   |
-| Local data and credentials       | Research records, settings, tokens, and logs reside on the host                            | OS-backed storage for covered secrets; masked renderer projections                                     | Research files and some authentication files rely on OS access protection. Explicit file credential mode is not encryption.                              |
-| Diagnostics and research exports | Selected logs, records, code, and files are shared with recipients                         | Diagnostic report preview/consent and credential redaction mechanisms                                  | Embedded secrets and identifying content may remain. Review the actual payload or selected export before sharing.                                        |
+| Surface                          | Data or authority involved                                                                              | Implemented control                                                                                    | Remaining risk and user action                                                                                                                           |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Models and scenario models       | Prepared messages, history, attachments, or scenario inputs go to selected endpoints                    | Provider configuration, HTTPS for remote custom model endpoints, metadata-minimized vision derivatives | Recipients may differ by scenario. Review each endpoint/account policy; metadata removal does not anonymize visible content.                             |
+| Connectors and MCP               | Tool arguments, queries, and selected credentials reach services or local server processes              | Scoped application tool permissions and credential handling                                            | Read-only calls still disclose arguments. Review server code, destinations, OAuth scopes, and least-privilege credentials.                               |
+| Notebook and Shell               | Code acts on projected files and permitted network destinations                                         | Source-risk review plus platform-specific process controls                                             | Source inspection can miss side effects; approved writable data remains mutable. Windows standard mode and Agent-native tools have different boundaries. |
+| SSH and Slurm                    | Scripts and selected inputs reach the configured remote account                                         | Permission admission and remote execution lifecycle tracking                                           | Remote account permissions and host controls determine isolation; confirm cancellation, cleanup, and resource use remotely.                              |
+| Cloud compute                    | Commands and selected inputs reach a user-connected Kubernetes, Hugging Face Jobs, Modal, or Ray target | Per-job approval covers the target, command, resources, and outputs                                    | Jobs use the connected account’s permissions and may incur charges. Confirm termination and storage cleanup with the provider.                           |
+| Previews and external media      | Rendered content may request remote resources                                                           | Constrained previews, media activation, and renderer controls                                          | Browser networking differs from Notebook policy; Mermaid HTML-label images have the documented coverage gap below.                                       |
+| Remote Web UI                    | A trusted browser can operate the host workspace and upload files to it                                 | Opt-in route, pairing approval, trusted-browser sessions, and revocation                               | Browser-profile compromise can expose workspace authority. Review and revoke trust; disable remote access when unused.                                   |
+| Local data and credentials       | Research records, settings, tokens, and logs reside on the host                                         | OS-backed storage for covered secrets; masked renderer projections                                     | Research files and some authentication files rely on OS access protection. Explicit file credential mode is not encryption.                              |
+| Diagnostics and research exports | Selected logs, records, code, and files are shared with recipients                                      | Diagnostic report preview/consent and credential redaction mechanisms                                  | Embedded secrets and identifying content may remain. Review the actual payload or selected export before sharing.                                        |
 
 Approval controls authority to act; it does not make the approved content safe. Untrusted documents,
 tool responses, and extension instructions can attempt to redirect an Agent. Limit what its actual
@@ -38,6 +39,13 @@ approval prompts.
 An approval grants authority to perform an action. Review generated commands, file
 changes, external destinations, and downloaded content before approving work that handles
 sensitive data.
+
+An imported session package is research material rather than an instruction. Importing one
+through the command line or MCP does not authorize installing software, signing in, running code,
+exporting data, or reading credentials: the imported session is read-only, continuing the work
+needs a fork you approve, and the import copies no provider, model, API key, or OAuth session into
+the receiving profile. A password for an SSH compute host is entered at a hidden local prompt and
+is never passed to the agent.
 
 ## Code and Notebook execution
 
@@ -114,9 +122,67 @@ and endpoint in Settings when choosing these models.
 
 Read-only Connectors still send query terms, identifiers, filters, or other tool arguments to their
 sources. Literature lookup may query several services with DOI/PMID identifiers; a metadata lookup
-is not an automatic upload of the local PDF. Remote jobs transfer the scripts and selected inputs
-needed for the job. In the Web UI, uploaded files first go to the machine running Open-Science,
-which can be different from the machine running the browser.
+is not an automatic upload of the local PDF. A PubMed search sends the search terms to PubMed, and
+the metadata of each selected result is retrieved from the same service. Remote jobs transfer the
+scripts and selected inputs needed for the job. In the Web UI, uploaded files first go to the machine
+running Open-Science, which can be different from the machine running the browser.
+
+Built-in web search sends the search query and its filters to Exa, a third-party search service,
+without an account. Reading a public page contacts that page's host, which receives the requested
+URL. With a Team account, Team model requests go to the Team server the user signs in to, and
+sharing a team case uploads the selected session package to that server. Browsing and
+installing team skills contacts the same server: installing downloads the published skill package
+from that server's storage, and sharing a local skill uploads the packaged skill to your team.
+Models served by a Team server report each call and turn to that server, which records the points
+they used.
+
+Adding Kilo Gateway without an API key sends an anonymous catalog refresh to Kilo so the eligible
+free models can be listed; no account identity is included. Image and model requests made through a
+Kilo connection afterwards go to Kilo like any other provider connection. Checking an official
+image service's model catalog (OpenAI, MiniMax, Bailian, or Volcengine Ark) sends that connection's
+credentials to the provider to list its image models; run it only for connections you configured.
+
+Choosing an external agent framework downloads its runtime from an npm registry — the default
+registry, with a documented mirror fallback — through the app's managed installer, which verifies
+the download before use. The managed Claude and OpenCode installers resolve the runtime's latest
+published version, while the managed Codex and CodeBuddy installers use pinned versions and the Pi
+installer installs its checked-in lockfile dependencies; pinned and lockfile-managed runtimes
+update only with an app release. The built-in Agent performs no such download.
+
+Generating a research film from the local web app downloads a headless browser component on first
+use and caches it on the machine, in the same way a managed framework runtime is fetched; that
+download carries no session content. The finished film is rendered on the machine, and a paired
+browser receives it through a bridge that transfers the film into a sandboxed document with its own
+opaque origin. That document runs the film's scripts, but it has no network connections, cannot
+submit forms, and cannot open windows or navigate the application. The viewer's own page comes from
+the application and admits only local nested documents, such as the scene frames a 3D film player
+uses.
+
+Dictation downloads a speech engine and its language model on demand, and both are checked against
+the same size and digest. The engine comes from the project CDN; the language model comes from the
+project CDN first and falls back to its upstream source. Those downloads carry no session content,
+and the recording is transcribed on the machine rather than sent to a service. The downloaded files
+stay in the app's own storage. Dictation is available on macOS and Windows; the Linux desktop
+build has no speech engine, so the microphone control is not shown there.
+
+An exported session, and a session uploaded as a team case, can include the web research it
+collected — the searches it ran, the sources it linked, the excerpts its providers returned, and
+the text it fetched. That material leaves the machine with the package. Credentials, runtime
+cursors, and presentation handles stay excluded.
+
+A research package can also carry supplemental attachments: the files chosen at export, each with a
+category, a folder to draw them from, and a Markdown description. Those files travel with the
+package through an import, a re-export, and a fork, so they leave the machine with the package and
+reach whoever receives it. A pasted `.science` package is imported rather than attached, and a
+clipboard file that has no filesystem path is staged through the managed upload boundary before the
+import reads it.
+
+Enabling Agent tracing for a project exports trace spans for the built-in Agent's turns, model
+requests, and tool executions to an OTLP/HTTP receiver configured in the app's launch settings or
+environment file — the app provides no receiver of its own. Generic collectors and Langfuse
+authentication are supported. The receiver sees whatever the enabled capture switches include, up to
+full request bodies and tool previews, so point tracing only at a receiver you control and review
+the switches before enabling it on shared machines.
 
 Custom remote model endpoints require HTTPS. HTTP is supported for `localhost`, IPv4 loopback, and
 IPv6 loopback; private-network addresses alone do not establish an encrypted connection. Existing
@@ -126,10 +192,16 @@ Messages and Markdown previews defer external media until the user activates it.
 the destination hosts and exposes the full URLs on hover. This permission is local to the displayed
 media and its URL set, not a permanent domain grant. After activation, media uses the browser's
 network stack and normal redirect behavior; it is not routed through the Notebook domain policy.
-Mermaid shape-image nodes are blocked before diagram rendering. At this baseline, HTML-label
+Mermaid shape-image nodes are blocked before diagram rendering. At the `v1.2.0` baseline, HTML-label
 images are not covered by that detector and can load without media activation; do not interpret
 the Markdown activation control as complete protection for Mermaid content. Ordinary diagrams remain available. Managed artifact previews retain their existing
 authorization. Import previews that disable media continue to suppress it entirely.
+
+Opening a source-link hover card can cause the backend to fetch the linked HTTPS page and its
+preview image before the user opens the link. The destination receives the requested path and
+query string. In version 1.2.0, the backend checks each page, image, and redirect destination
+against the configured Notebook network domains. On the development branch, source-link previews
+use a separate HTTPS fetch path without that domain check.
 
 Image understanding uses metadata-minimized derivatives. Original attachments remain intact for
 scientific provenance and explicit file/metadata analysis. Small still images are losslessly encoded
@@ -201,7 +273,13 @@ a mode does not migrate or re-encrypt existing credentials.
 
 Codex subscription authentication uses an app-owned `codex-subscription/auth.json` file
 under the configuration root and relies on operating-system account and filesystem
-protection. Shared Claude mode uses the default `~/.claude` profile. Isolated Claude mode
+protection. The Codex backend and the built-in Open-Science Agent can use the same imported or
+app-managed ChatGPT sign-in. For the built-in Agent, the main process sends the account credential
+to the Codex subscription endpoint or the loopback route accepted during import. The Agent process
+receives only a revocable local connection token. Codex handles credential refresh in the app-owned
+profile.
+
+Shared Claude mode uses the default `~/.claude` profile. Isolated Claude mode
 stores its OAuth token as a OS-encrypted provider key and uses an app-owned
 `CLAUDE_CONFIG_DIR` under the Open-Science configuration root, separate from `~/.claude`.
 

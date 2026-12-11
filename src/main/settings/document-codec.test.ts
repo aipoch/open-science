@@ -2,7 +2,10 @@ import { resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { CODEX_SUBSCRIPTION_PROVIDER_ID, SETTINGS_FILE_VERSION } from '../../shared/settings'
+import {
+  CODEX_SUBSCRIPTION_PROVIDER_ID,
+  SETTINGS_FILE_VERSION
+} from '../../shared/settings-runtime'
 import { sanitizeSettings } from './document-codec'
 import { PROVIDER_RESOURCE_LIMITS } from './provider-resource-limits'
 
@@ -40,6 +43,35 @@ describe('settings document codec', () => {
       providers: []
     })
   })
+
+  it.each([
+    { activeModel: undefined, hasCatalog: true, expected: 'synced-model' },
+    { activeModel: 'retired-model', hasCatalog: true, expected: 'synced-model' },
+    { activeModel: 'retired-model', hasCatalog: false, expected: 'legacy-sync' },
+    { activeModel: 'manual-default', hasCatalog: true, expected: 'manual-default' }
+  ])(
+    'restores the local model as $expected with saved selection $activeModel and catalog $hasCatalog',
+    ({ activeModel, hasCatalog, expected }) => {
+      const provider = {
+        id: 'magpie',
+        type: 'custom',
+        name: 'Magpie',
+        localPresetId: 'magpie',
+        model: 'manual-default',
+        localModels: [{ id: 'manual-default' }, { id: 'synced-model' }, { id: 'legacy-sync' }],
+        fetchedModels: ['legacy-sync'],
+        modelCatalog: hasCatalog ? { fetchedAt: 1, models: [{ id: 'synced-model' }] } : undefined
+      }
+
+      const settings = sanitizeSettings({
+        providers: [provider],
+        activeProviderId: provider.id,
+        activeModel
+      })
+      expect(settings.activeModel).toBe(expected)
+      expect(settings.providers[0].model).toBe('manual-default')
+    }
+  )
 
   it('bounds providers and keeps the first valid record for duplicate IDs', () => {
     const providers = Array.from(
@@ -202,3 +234,25 @@ describe('sanitizeSessionDetailsModel', () => {
     expect(sanitizeSessionDetailsModel({ mode: 'disabled' })).toEqual({ mode: 'disabled' })
   })
 })
+
+it.each(['modalRuntime', 'huggingFaceRuntime'] as const)(
+  'preserves explicit %s independently of account credentials and ignores malformed shapes',
+  (field) => {
+    expect(sanitizeSettings({})[field]).toBeUndefined()
+    for (const modalRuntime of [
+      { kind: 'managed' },
+      { kind: 'custom', pythonPath: '/missing/venv/bin/python' }
+    ]) {
+      const settings = sanitizeSettings({ [field]: modalRuntime })
+      expect(settings[field]).toEqual(modalRuntime)
+      expect(sanitizeSettings(JSON.parse(JSON.stringify(settings)))[field]).toEqual(modalRuntime)
+    }
+    for (const modalRuntime of [
+      null,
+      { kind: 'custom' },
+      { kind: 'unknown' },
+      { kind: 'managed', token: 'secret' }
+    ])
+      expect(sanitizeSettings({ [field]: modalRuntime })[field]).toBeUndefined()
+  }
+)

@@ -6,6 +6,65 @@ meet the [PR requirements](../CONTRIBUTING.md#pull-requests) and follow the
 
 ## PR, merge queue and scheduled coverage
 
+### PR automation events
+
+`PR Automation Signal` runs a permissionless, checkout-free `pull_request` job.
+Default-branch `workflow_run` listeners resolve its run through the GitHub API,
+validate the workflow path, attempt, repository and current PR head, and then run
+CI Integrity, PR labeling and AI review independently. Fork runs without an attached
+PR are matched by source repository ID, branch and head SHA; ambiguous matches are
+ignored. Signal titles are routing hints, never authorization. No signal artifacts,
+caches or contributor scripts are consumed by privileged listeners.
+
+| Activity                             | Behavior                                                                                                                            |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Open, reopen or push commits         | Integrity, classification/stale-label cleanup and eligible AI review                                                                |
+| Edit PR metadata                     | Integrity and classification; no AI review or review-outcome reset                                                                  |
+| Mark ready                           | Integrity and eligible AI review                                                                                                    |
+| Convert to draft                     | Integrity runs; AI workflow cancels its previous automatic run for the same head and skips review; publication rechecks draft state |
+| Submit approval or changes requested | Separate PR Review Signal and trusted PR Review Status listener refresh handoff labels                                              |
+| Enter merge queue                    | Existing `merge_group: checks_requested` validation remains independent of the PR signal                                            |
+
+The listeners start after the lightweight signal completes, without waiting for PR
+Gate's tests. This adds a workflow scheduling hop. Unlike `pull_request_target`,
+`pull_request` does not run while a PR has merge conflicts, and fork runs may wait
+for maintainer approval. Labels and automatic AI review can therefore be delayed.
+Resolving a conflict and pushing starts a fresh signal. Skipped, failed or stale
+signals do not publish a successful required check. The existing PR Gate test
+selection, platform coverage and merge-queue policy are unchanged.
+
+`workflow_run` job checks belong to the default branch. The integrity listener
+therefore creates an in-progress **CI Integrity** check on the resolved PR head
+and completes it only after trusted validation. Failed validation or a changed
+head/title cannot publish success. A runner failure can leave this check pending;
+rerun the signal to retry. Both required check names and their GitHub Actions
+integration remain unchanged. Editing these workflows in a PR does not activate
+their automatic listeners; they must first land on the default branch.
+
+Manual previews reuse the production paths without writes:
+
+- **PR automation preview** accepts a successful PR Automation Signal run ID and
+  calls the real CI Integrity workflow without creating or completing a required
+  check. Its native jobs carry the `Preview /` prefix, so a preview cannot satisfy
+  the dispatch revision's required `CI Integrity` check.
+- **PR Labels** accepts the same run ID and logs proposed classification changes
+  without resetting, creating, adding or removing labels.
+- **AI PR Review (Single)** accepts a PR number and `dry_run: true` to resolve
+  metadata and review policy without invoking the model or publishing feedback.
+
+For the staged migration, land the trigger-policy transition and signal/resolver
+first, then the consumer migration. Keep the old trigger until its trusted-base
+replacement policy is on main. Rerun a successful signal for open PRs after rollout
+when current-head automation needs refreshing; there is no bulk history replay.
+No application data migration or new application states are involved. GitHub check
+runs and labels retain their existing roles, and no Actions event allowance is
+needed once all target triggers have been removed.
+
+See GitHub's [event reference](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)
+and [pull request security guidance](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target).
+Changing the trigger does not make execution of untrusted PR code with secrets safe;
+the AI review sandbox and credential isolation remain required.
+
 ### Pull requests
 
 The independent **Impact registration** job runs a
@@ -18,19 +77,25 @@ PR commits retain policy/CI Integrity, CodeQL (GitHub default setup, not a repos
 workflow), AI review, static checks and selective portable tests on Ubuntu.
 PRs and merge queue run affected host/package tests separately and skip unaffected packages.
 Failed selected checks block merging; full portable suites run in scheduled/manual Source
-Regression instead. See [Package workflows](package-workflows.md) for selection details.
-Desktop changes run the Windows
-mainline E2E journeys on one test runner, selected from the changed modules and their declared
-consumers: projects/sessions, conversation/approval, files/previews, Notebook analysis, and native
-Windows behavior. The Notebook journey uploads CSV data, runs real Python through the Agent/MCP
-path, previews the generated report, and resumes the saved research after relaunch. Only the Agent
-responses are deterministic; computation and persistence use the production application.
-Keep one reviewed `@pr-mainline-<group>` representative per group: project creation/relaunch,
-Agent Allow/Deny, uploaded Markdown editing/preview, real Python analysis/resumption, and
-Windows tray/second-launch lifecycle. New cases and additional variants stay untagged in
-complete scheduled/manual regression; adding a mainline tag requires CI policy review.
-The discovery guard asserts these five exact test identities to prevent silent growth.
-PR Windows E2E installs, builds and runs on one runner; the three-runner scheduled regression
+Regression instead. A full plan still runs, as a blocking floor (`unitFloor`), the declared module
+tests of each changed path that has its own bounded selection. A rename joins only when both sides
+are bounded and selects both owners; deleted, type-changed, unmerged, unowned and global paths add
+no floor.
+See [Package workflows](package-workflows.md) for selection details.
+Desktop changes select Windows mainline E2E groups from the changed modules and their declared
+consumers. Each selected group runs its tagged cases on a Windows runner.
+
+| Mainline group   | Reviewed desktop cases                                                                                                                                                                                                   |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Projects (1)     | Create a project and find it in the home catalog after relaunch.                                                                                                                                                         |
+| Conversation (5) | Grant HTTP access, recover blocked drafts and sessions, allow and deny permissions, and resume a Plan-approved CSV analysis to publish its chosen cohort chart.                                                          |
+| Files (2)        | Edit an uploaded Markdown file and navigate its version diffs. Replace a published Markdown head and retain edits, restoration and drafts.                                                                               |
+| Notebook (1)     | Attach a CSV in a new project, plot its measurements in real Python, publish the chart as an Artifact Version and open it from the conversation. Reopen the chart after relaunch. Only the Agent's choices are scripted. |
+| Windows (1)      | Persist minimize-to-tray behavior across titlebar close, relaunch and Ctrl+W.                                                                                                                                            |
+
+The [discovery guard](../scripts/ci/windows-e2e-regression.test.ts) checks the exact test identities.
+New cases and additional variants stay untagged in complete scheduled/manual regression;
+adding a mainline tag requires CI policy review. The six-runner scheduled regression
 retains its shared setup snapshot. Selection uses the trusted base module owners and consumer graph and explains every chosen group
 in the preflight summary. Unknown/shared/build changes select all mainline groups, never complete
 E2E suites. Windows core checks remain blocking when selected. The trusted selector uses the existing module
@@ -39,18 +104,46 @@ Direct process/framework, Notebook/sandbox and environment changes retain their 
 checks in PRs. The bounded check inventory is `scripts/ci/windows-core-checks.json`; its explicit input
 prefixes preserve security/runtime boundaries beyond static imports. Path and general Windows behavior
 checks also retain affected consumer evidence in PRs. Other affected consumer-only integration groups
-run in queue. Unknown/full plans or missing selection metadata retain all existing lane checks; a
+run in queue. The historical scheduled-failure replay runs in merge groups that select the Windows
+runtime lane and in manual Windows runtime validation. Classified PRs defer the replay even on
+full plans. Unknown/full plans retain all other selected-lane checks. Legacy plans without selection
+metadata retain all lane checks. A
 platform overlay without mapped check evidence also retains its complete inventory. The selected
 set and deferred groups appear in preflight reason chains. Checks retain complete test files within
 each selected group, so this is group selection rather than individual-test pruning. Native supervisor
 consumers keep their Rust source/build prerequisites, and selected-but-skipped steps fail the gate. Complete Windows business/browser variants run
 in the independent Windows E2E Regression workflow.
-PR Gate does not allocate Mac runners, including for platform-sensitive changes;
-its Mac validation happens in merge queue. The separate Process Lifecycle workflow runs
-three native platforms for its declared lifecycle owner and harness paths, as described below.
+PR Gate selects a short native update-occupancy check on macOS, Linux and Windows for runtime/CLI
+lanes and full fallback plans. It reuses the read-only Update Occupancy workflow and rejects a
+selected job that fails, is cancelled, or is skipped. The desktop/CLI fixture also checks that a
+backend self-restart uses the production restart path to transfer the same reader to the new runtime
+generation. A controlled delayed EOF verifies that handoff joins reader exit after stopping the
+backend; the production wait is bounded to five seconds and retains the final occupancy check with
+its independent platform budget. Preparing checks allow up to 60 seconds for transient external holders,
+while pinning the backend and reader birth identities so their exit cannot produce a false pass.
+The same source gate also exercises a live registration from another profile and an unreadable live
+registration, preserving the conservative `other-runtime` and recovery-blocking decisions in PRs.
+Changes to the installation occupancy/protection implementation and its startup helper, or to the
+Update Occupancy workflow, select a dedicated `update_occupancy_source` lane so the source gate cannot
+be silently skipped by change classification. Unrelated updater changes stay on their normal lanes.
+Other Mac validation runs in merge queue.
+The separate Process Lifecycle workflow also covers its declared lifecycle owners and harness paths.
 PR and queue business E2E rely on one Playwright retry to absorb single-attempt flakes; the
 merged E2E summary reports retry-passed tests, and scheduled Source Regression keeps
 `--fail-on-flaky-tests`.
+
+### CodeQL
+
+GitHub default setup uses [codeql-config.yml](../.github/codeql/codeql-config.yml)
+to exclude development tests from security analysis while retaining production code,
+runtime resources and fixtures. Test execution is unchanged. Audit shipping paths before
+extending exclusions; files under `resources/` may ship even with test suffixes.
+
+Activate the configuration with the repository-only `github-codeql-config-file` property:
+`remote=aipoch/open-science@main:.github/codeql/codeql-config.yml`.
+Before merge, use a verified unique commit abbreviation instead of `main` (75-character
+property limit). Verify a main scan saves the JavaScript baseline and a later PR restores
+it; clear the property to restore default scope.
 
 ### Static check groups
 
@@ -89,17 +182,141 @@ diagnosis. Classification and gate validation continue to use trusted base code.
 
 ### Scheduled regression and publication
 
+Package Smoke runs `e2e/certification/update-occupancy.spec.ts` against the exact candidate package
+on all five platform/architecture rows. In-place candidates' real `update.recheck()` must admit their
+own runtime and pass again after restart. A foreign bundled-Node process blocks update readiness on
+Linux until it exits. Windows defers live file locks to the installer, and macOS records foreign
+processes as diagnostics while admitting the update. Ad-hoc macOS nightlies use the manual
+installer strategy, which has no
+update admission API: those candidates instead verify the actual packaged reader's owner identity,
+held SQLite lease and native occupancy, distinguish an unregistered foreign Node, and repeat after
+restart. Reports identify this narrower coverage explicitly; a stable macOS candidate selecting the
+manual fallback fails. Signed stable macOS packages must pass the real updater path. IPC and OS
+occupancy are not mocked. Positive readiness checks wait at most 60 seconds for real admission,
+including transient provisioning processes. The test checks the controlled foreign Node by exact PID
+on Linux and macOS. Missing packaged identity or prerequisites fail
+the job. Nightly and Release already require Package Smoke before publication, so this is a blocking
+pre-publication check. The existing post-release Windows Upgrade Smoke still covers actual binary
+replacement from older versions; its failure is advisory and cannot retroactively stop a release.
+A fixed target cannot repair the updater already running in an older source version. Clients with
+the unregistered reader may need a complete service shutdown and manual package installation for
+that first upgrade. Use Package Smoke's `artifact_run_id` dispatch to replay a candidate without
+rebuilding or publishing; diagnostic replays never emit release certification.
+
+Windows Upgrade Smoke also runs daily at 19:23 UTC. It rebuilds the latest stable source
+and the candidate with a runner-local test certificate, applies a differential update, then
+reinstalls the original version on the same profile. When the migration ledger grows, the old
+version must report `database_newer_than_app` on that launch. Otherwise it must reopen the
+preserved profile. Changes to the updater or installer since the last successful scheduled run
+also exercise a second update from the candidate. Scheduled failures share a tracking issue
+until a scheduled certification succeeds.
+
+Before publishing a stable release, Release runs the same upgrade and rollback against the
+already signed Windows build artifact and the previous stable installer. To exercise either
+path on a branch, dispatch Windows Upgrade Smoke with `candidate_dry_run=true` for temporary
+signing, or with `signed_run_id` set to a Release run for its existing signed bytes.
+
+Stable Windows x64 installers include `resources/windows-delta/windows-delta.exe`. Packaging
+builds the helper from pinned HDiffPatch, Zstandard and 7-Zip sources using Python 3, CMake and
+the Visual Studio C++ toolchain. Azure signing covers the helper with the other packaged PE files.
+
+After validating a signed upgrade, Release publishes a patch from the previous stable installer.
+Release generates the patch after signing and verifies that applying it reproduces the exact target
+bytes. The mirror validates the patch before promoting the feed. To replay the release transform
+without publishing, point `node build/windows-delta/publish.mjs OLD NEW WORKER HDIFFZ [7Z]` at
+two local release directories containing their installers and original `latest.yml`. Use a copy
+for `NEW` because the transform writes the verified sidecar and updates the feed there.
+
+Clients first acquire the capable updater via the existing blockmap. Subsequent eligible updates
+reuse the cached old installer, reconstruct the new installer in the pending cache and verify its
+SHA-512 and publisher. Cancel stops reconstruction. Missing patches, unsupported pairs or
+insufficient space use the existing download path.
+
+Stable macOS releases always publish the final stapled ZIP and its blockmap for arm64 and x64.
+The mirror reads the current and preceding stable blockmaps from the CDN before promoting the feed.
+PR Gate runs the ZIP differential smoke with a real MacUpdater on macOS.
+
+After installed-package qualification, release owners can enable standard Sparkle updates by setting
+the repository Actions variable `MAC_SPARKLE_PUBLIC_KEY` to the base64 Ed25519 public key and the
+Actions secret `MAC_SPARKLE_PRIVATE_KEY` to its Sparkle private key. The signed bridge release embeds
+the public key and framework. Subsequent releases generate a patch per eligible architecture from
+the previous stable release with the same key. Release checks the reconstructed app's signature,
+notarization ticket and code directory hash. Clearing the public variable returns future releases
+to ZIP/blockmap delivery. A key rotation uses another bridge release.
+
+The desktop authenticates the delta and applies it to a separate application under the
+installation-specific `~/Library/Caches/com.aipoch.open-science.sparkle/` directory. It verifies the
+publisher, bundle identifier, architecture, version, build and code signature before offering the
+application in Finder or marking the update ready. An interrupted preparation preserves the installed
+application and the authenticated delta. On restart the updater can verify and reuse a completed
+bundle, or restart an unfinished reconstruction from the cached delta.
+
+Explicit installation and eligible ordinary quit record external file references and scan failures,
+verify the prepared bundle, and recheck the bundle identities and operation record under the
+installation lock before exchanging the bundles. Across filesystems the updater copies and verifies
+the prepared bundle on the installation volume before the exchange. Subsequent clients reclaim superseded bundles
+and abandoned preparation directories at startup. A failed reconstruction falls back to the signed ZIP.
+
+### Reviewed macOS self-update acceptance
+
+Run **Self-update acceptance** from the Actions tab once the workflow is on the default branch.
+Quick mode runs on a fork with read-only permissions. For signed evidence of a fork PR,
+a maintainer dispatches an upstream branch pointing to the exact independently reviewed PR SHA.
+
+Configure the `macos-self-update-acceptance` environment with CI maintainers as required reviewers.
+Enable prevention of self-review and disable administrator bypass. Store
+`ACCEPTANCE_MAC_CSC_LINK`, `ACCEPTANCE_MAC_CSC_KEY_PASSWORD`,
+`ACCEPTANCE_APPLE_API_KEY_P8_BASE64`, `ACCEPTANCE_APPLE_API_KEY_ID` and
+`ACCEPTANCE_APPLE_API_ISSUER` in that environment. For prepared delta add the acceptance-only Ed25519 secret
+`ACCEPTANCE_MAC_SPARKLE_PRIVATE_KEY` (base64 PKCS#8 DER) and matching environment variable
+`ACCEPTANCE_MAC_SPARKLE_PUBLIC_KEY` (base64 raw 32-byte public key). Keep signing keys scoped
+to this environment.
+The deployment reviewer checks the fixed run SHA, including its workflow and build changes, against
+the approved PR head before releasing signing credentials. The plan requires an approval
+on that commit and GitHub's aggregate PR approval. A changed head invalidates the run's summary.
+
+Select a branch using **Use workflow from**. **Run workflow** runs the native admission checks on one Mac. It exercises a live mapped resource and the directory exchange, scan failures, cancellation, invalid candidates and competing writers. Opening or updating a PR does not dispatch this workflow.
+
+For the reviewed final candidate, select **Also verify real signed upgrades** and supply:
+
+- `source_version` — the stable version to assign to the build of the reviewed PR.
+- `target_version` — a newer stable version with official ZIPs for both Mac architectures.
+- `target_sha256_arm64` and `target_sha256_x64` — the SHA-256 digests of those exact release ZIPs.
+
+The build signs and notarizes the source app with a loopback update feed. Its provenance artifact
+records the changes to the checkout. The macOS jobs verify the target ZIP for each architecture
+against its supplied digest. The signed matrix exercises a live resource mapping, an interrupted
+scan, overlapping submissions and an invalid candidate. Successful upgrades must reopen the
+workspace from the original installation. Rejected candidates must leave the source app usable.
+
+The signed option runs the quick checks first. It then verifies both native architectures and
+both installation paths. Every required case needs evidence for the selected SHA and run attempt;
+the summary links the run and its artifacts. Rerun the manual check if the candidate changes.
+
 Process Lifecycle runs its fixed source process collection daily on
 macOS, Linux and Windows at **19:23 UTC** (02:23 the next day in Asia/Saigon), even when the
-default-branch SHA is unchanged. Its manual `core` and `detector` modes are focused no-publish
-dry-runs. It does not add PR required checks or replace resource/packaged-runtime certification.
+default-branch SHA is unchanged. Its manual `core`, `detector` and `update-occupancy` modes are focused no-publish
+dry-runs. Daily `core` additionally checks real desktop/CLI launch readers, reattachment, rejection
+of a real foreign installation occupant, and complete installation release on shutdown. PR Gate
+calls only the short occupancy mode; its existing required check aggregates the result.
 Its runner selects the independent `scripts/ci/process-lifecycle/vitest.config.ts`; ordinary
 module tests do not collect its native suite or count it as portable consumer evidence.
-PRs changing its harness, tested process owners, dynamic Notebook host or declared setup inputs
-also run the same collection at the exact PR head. The workflow's path inventory and discovery
-contract must be updated when scenario dependencies change; it is not an exhaustive transitive
-dependency selector. Unrelated UI/documentation changes do not allocate these native runners.
-The 14 source scenarios retain immediate MCP cancellation/timeout cleanup checks, owned/borrowed
+PRs changing its harness, explicit lifecycle owners, process identity/stop helpers, dynamic
+Notebook host or direct harness setup inputs run the same collection at the exact PR head.
+The workflow lists individual source files instead of whole delegation/runtime directories;
+ordinary unit tests, unrelated business code, root dependency manifests, generic patches and
+Prisma changes do not independently trigger these three native runners. Shared dependency and
+other indirect changes receive lifecycle coverage in the daily default-branch run; use manual
+`core` when earlier feedback is needed. This is an intentional bounded PR policy, not an exhaustive
+transitive dependency selector. Update the workflow inventory and its positive/negative contract
+when scenario dependencies change. PR filtering does not reduce the daily collection.
+The 21 source scenarios include ACP candidate disposal, post-spawn failure cleanup, main-agent
+shutdown, Codex direct/bridged connection disposal and OpenCode companion release/startup-failure
+cleanup using controlled real subprocesses. The bridged case checks transport-lease release, not
+the bridge server or protocol.
+They exercise production ownership and cleanup with an independent OS observer; external CLI
+workloads are substituted, so these scenarios do not certify vendor protocols, model calls, history
+replay or subscriptions. The collection retains immediate MCP cancellation/timeout cleanup checks, owned/borrowed
 runtime behavior and recovery. Twelve detector controls verify the observer itself, including
 delayed/failed initial capture, capture deadlines and spawn failure. Workloads start only after their runner has
 been observed, and the orphan control waits for descendant readiness before reparenting.
@@ -108,9 +325,9 @@ checkpoint inventory. Failure is recorded before emergency cleanup and cannot be
 These fixtures do not certify installed upgrades, OS reboot, real provider protocols or Electron
 quit/persistence UI; those retain their existing dedicated validation paths.
 
-Complete Mac Source Regression runs twice daily on `main`, at **01:37 and 13:37 Singapore time**
-(Asia/Singapore, UTC+8), including when main is unchanged. Each round builds once and restores that exact-revision snapshot into eight isolated Mac test jobs:
-functional, workspace, presentation (browser/visual/accessibility), delegation, three ordinary
+Complete Mac Source Regression runs twice daily on `main`, at **10:37 and 22:37 Singapore time**
+(Asia/Singapore, UTC+8), including when main is unchanged. Each round builds once and restores that exact-revision snapshot into twelve isolated Mac test jobs:
+functional, two workspace shards, presentation (browser/visual/accessibility), delegation, six ordinary
 supplemental regression shards, and capacity. Electron retains one worker per runner; matrix
 fail-fast is disabled so every group can report its own failures. Capacity is selected from the
 same regression command with `@capacity`, while ordinary shards exclude that tag. No tests are
@@ -121,17 +338,17 @@ the scheduled outcome.
 
 Source Regression manual modes `functional`, `workspace`, `presentation`, `regressions`, `capacity`
 and `delegation` select the same production jobs. In `regressions` mode, `shard` can select `1`,
-`2`, `3`, or `all`; `full` always runs all three shards regardless of that diagnostic input.
+`2`, `3`, `4`, `5`, `6`, or `all`; `full` always runs all six shards regardless of that diagnostic input.
 Existing focused diagnostic modes remain available and never publish or change scheduled issues.
 PR Gate retains its existing groups and non-capacity selection.
-Windows E2E Regression runs daily at **02:17 Singapore time**
-(Asia/Singapore, UTC+8), with the complete functional/workspace/browser suites on three Windows
+Windows E2E Regression runs daily at **23:17 Singapore time**
+(Asia/Singapore, UTC+8), with the complete functional/workspace/browser suites on six Windows
 test runners and `--fail-on-flaky-tests`. It has its own failure-tracking issue and does not run
 Windows Full Test or Notebook mutation checks. PR Gate manual `windows-e2e-mainline`, `windows-e2e` and the Windows part of `e2e` run all
 mainline groups. The independent regression workflow is the manual entry point for complete
 Windows E2E. PR Gate never expands Windows E2E to the full suites. The existing WSL development-preview journey remains
 opt-in with its dedicated build and is not claimed as ordinary PR/scheduled coverage. Nightly packaging, Windows Full Test and Runtime Resource
-Soak retain their daily 23:17, 00:47 and 03:23 Singapore schedules and, like Windows E2E Regression,
+Soak now run daily at 20:17, 21:47 and 00:53 Singapore time and, like Windows E2E Regression,
 skip a head that the last successful scheduled run already covered (shared `skip-unchanged-scheduled` action); Nightly additionally requires that head to
 be published under the rolling `nightly` tag, and manual runs never count as coverage because
 the runs API cannot report which dispatch mode they selected. Manual runs always execute.
@@ -159,10 +376,16 @@ See [nightly recovery](../release-notes/README.md#recovering-a-stale-nightly).
 
 ## PR and issue labels
 
-[`.github/labels.json`](../.github/labels.json) defines PR type, `size:*`, and issue intake labels.
-PR labels refresh on opening, reopening, new commits and title edits; size counts added/deleted
+[`.github/labels.json`](../.github/labels.json) defines PR type, `size:*`, review, and issue intake labels.
+PR type and size labels refresh on opening, reopening, new commits and title edits; size counts added/deleted
 lines excluding lockfiles. File-based area labels are not generated. Other human/bot labels remain
 untouched. Labels do not control CI or merges.
+
+On open PRs to `main`, a formal GitHub **Request changes** review from a reviewer with write access
+sets `needs-author-action`. Pushing an updated commit switches it to `needs-review`. A new request
+for changes on that commit switches it back. Approval of the current commit clears both labels once
+no requests for changes remain. Ordinary comments leave the status alone. The review signal follows
+GitHub's normal Actions approval policy for forks; push handling runs from the trusted base.
 
 New template issues receive `needs-triage` and their category; maintainers remove `needs-triage`
 after assessment. Existing issues and PRs are not assigned intake labels in bulk.
@@ -238,7 +461,7 @@ directly: it lacks the generated platform dependency manifest.
 
 ## Supplemental desktop coverage
 
-Complete Mac regression and Delegation suites run in Source Regression at 01:37 and 13:37
+Complete Mac regression and Delegation suites run in Source Regression at 10:37 and 22:37
 Asia/Singapore, as well as focused manual validation. Its manual `presentation` mode runs the real
 Mac browser, visual and accessibility steps without functional, workspace, capacity or Delegation
 suites. Browser and visual outcomes are both collected, and any failure remains blocking.
@@ -246,6 +469,32 @@ Automatic PRs use the affected Windows mainline groups;
 queue uses short Mac core plus focused native checks for sensitive changes. Full Mac presentation,
 regression and Delegation matrices are not repeated in the queue. Capacity profiling remains in
 Source Regression; manual callers without an explicit capacity input retain complete coverage.
+
+## Default Agent conversation release certification
+
+Every normal Release and publishable Nightly runs eleven mandatory default-Agent conversation
+journeys inside Package Smoke, against each downloaded native candidate: macOS arm64/x64,
+Windows x64, and Linux x64/arm64. The real packaged UI, backend, built-in Agent and Notebook
+permission boundary run with a deterministic localhost model fixture. First/second turns and
+provider failure recovery cover Chat Completions, Responses and Messages; shared lifecycle cases
+cover approval, denial/cancel, user questions, plan approval, normal restart and crash recovery
+without repeated tool effects. Other frameworks retain their existing validation; this gate does
+not certify all live vendors, subscriptions or models.
+
+The gate requires exactly the eleven selected cases, one worker and zero retries. Missing,
+skipped, failed, cancelled, interrupted or retried execution cannot generate certification.
+Platform evidence binds the passing inventory and report digest to the package source, platform
+and certifying workflow attempt. Release aggregation and both Nightly publication paths reject
+missing conversation evidence, including older otherwise-successful source runs. Existing updater,
+database, signing and other publication requirements remain mandatory.
+
+For a nonpublishing focused dry-run, dispatch Package Smoke with `conversation_only=true`,
+`install_only=false`, `artifact_run_id=<same-repository build run>`, and a native platform or `all`.
+Release exposes the same path using `package_smoke_run_id` plus `conversation_only=true`.
+This reuses the production installer preparation, test runner and report verifier, skips unrelated
+smoke scenarios, and emits diagnostic artifacts only. It cannot certify different-source packages
+for publication. Reuse immutable packages after diagnosis; do not enable Playwright retries to
+turn a failed case into passing release evidence.
 
 ## Focused macOS release diagnostics
 
@@ -291,6 +540,13 @@ Shared changes or uncertain evidence retain all package tests. Local `npm test` 
 Registry changes require CI owner review.
 
 Installed package checks run selectively in merge queue and fully in scheduled Source Regression.
+Queue retains isolated builds and all installed-consumer assertions but omits the verifier's source
+Vitest rerun. Source suites run in the portable package shards; when platform policy defers the general
+portable suite, two blocking package-only shards run the trusted selected packages instead. They do
+not allocate host test shards or duplicate an already selected portable job. Scheduled/manual full
+verification retains complete isolated source suites. Isolation-only source failures can therefore
+first appear in scheduled certification. The existing aggregate gate also rejects failed, cancelled
+or unexpectedly skipped selected package-source shards.
 Use the manual package dry-run for focused diagnostics; see [Package workflows](package-workflows.md).
 
 For pure registered-package edits, the default `queue` tier can further omit host tests added only
@@ -615,6 +871,20 @@ required checks. It runs for both PR admission and merge-group validation. Passi
 and owner approval precede normal merge-queue admission. Never remove the Integrity `merge_group`
 trigger while its check is required; the `required-check-triggers` rule rejects a PR Gate or CI
 Integrity revision that drops its `merge_group` or pull request trigger.
+
+CI Integrity may replace `pull_request_target` with the default-branch
+`workflow_run` completion listener for **PR Automation Signal**. The listener must
+not filter source branches: those are contributor branches, including forks.
+The policy accepting this successor must land before the workflow migration.
+The successor must validate GitHub run/PR metadata, inspect candidate Git objects
+using trusted code, and publish **CI Integrity** on the inspected PR head. Retain
+`merge_group: checks_requested` and the existing required-check names throughout
+the rollout; policy approval alone does not activate or verify the successor.
+Integrity also validates the candidate signal and resolver even when those files
+are unchanged in the diff. Removing or disabling the signal, narrowing its PR
+activities, or disconnecting the reusable resolver blocks the migration and later
+changes. Runtime check-publication behavior still requires workflow tests and
+CI-owner review.
 
 Trusted policy may retire a historical cross-package contract test registration only when
 its existing package selector already excludes that test package for every owner path. Both Git

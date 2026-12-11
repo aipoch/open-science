@@ -7,6 +7,12 @@ import sharp from 'sharp'
 import type { PdfStructureEngine, PdfStructureEngineOptions } from './types.js'
 import { nodeProcessRuntime } from './node-runtime.js'
 import { readWorkerResult } from './worker-result.js'
+import { PDF_STRUCTURE_RESOURCE_LIMIT_CODE } from './errors.js'
+
+const isPdfResourceLimitMessage = (message: string): boolean =>
+  message.includes('PDF execution resource limit exceeded.') ||
+  message.includes('PDF execution deadline exceeded.') ||
+  /(?:JavaScript|JS) heap out of memory|reached heap limit|reaching memory limit/i.test(message)
 
 // Internal resource override is used only by package lifecycle tests.
 export const createEngineAt = (
@@ -21,16 +27,17 @@ export const createEngineAt = (
         .update(JSON.stringify(options.modelRecipe))
       const require = createRequire(pathToFileURL(join(resources, 'host.mjs')))
       hash.update(JSON.stringify(sharp.versions))
-      for (const dependency of ['pdfjs-dist', '@napi-rs/canvas']) {
+      for (const dependency of ['pdfjs-dist', '@napi-rs/canvas', 'tesseract.js']) {
         hash
           .update(dependency)
           .update(await readFile(require.resolve(`${dependency}/package.json`)))
       }
-      for (const name of (await readdir(resources))
-        .filter((name) => name.endsWith('.mjs'))
-        .sort()) {
-        hash.update(name).update(await readFile(join(resources, name)))
-      }
+      // Mirrors resources/shared/resource-modules.mjs, which the extractor uses for its evidence.
+      const modules = (await readdir(resources, { recursive: true }))
+        .map((entry) => entry.split('\\').join('/'))
+        .filter((entry) => entry.endsWith('.mjs'))
+        .sort()
+      for (const name of modules) hash.update(name).update(await readFile(join(resources, name)))
       return { fingerprint: hash.digest('hex'), modelRevision: options.modelRecipe.revision }
     },
     start(request) {
@@ -45,6 +52,7 @@ export const createEngineAt = (
         return {
           thumbnails,
           result: Promise.reject(new Error('PDF resources or request limits are unsupported.')),
+          pid: null,
           stop: async () => undefined
         }
       }
@@ -59,8 +67,14 @@ export const createEngineAt = (
         child.once('error', (error) => {
           failure = error
         })
-        child.once('close', (code) => {
-          if (code !== 0 && !failure) failure = new Error(stderr.trim() || 'PDF extraction failed.')
+        child.once('close', (code, signal) => {
+          if (code !== 0 && !failure) {
+            const message = stderr.trim() || 'PDF extraction failed.'
+            const error = new Error(`${message} (exitCode=${code}, signal=${signal})`)
+            if (isPdfResourceLimitMessage(message))
+              Object.assign(error, { code: PDF_STRUCTURE_RESOURCE_LIMIT_CODE })
+            failure = error
+          }
           resolve()
         })
       })
@@ -77,9 +91,7 @@ export const createEngineAt = (
       const stop = (): Promise<void> => {
         if (stopped) return Promise.resolve()
         stopping ??= (async () => {
-          if (child.exitCode === null && child.signalCode === null) {
-            await runtimeHost.stop(child)
-          }
+          await runtimeHost.stop(child)
           await closed
           await converting?.catch(() => undefined)
           const cleanup = await import(pathToFileURL(join(resources, 'scratch.mjs')).href)
@@ -103,7 +115,8 @@ export const createEngineAt = (
           output,
           assets: dirname(runtime.path),
           runtime: runtime.path,
-          pages: request.identity.requestedPages
+          pages: request.identity.requestedPages,
+          ...(request.ocr ? { ocr: request.ocr } : {})
         }) + '\n'
       )
       if (request.signal.aborted) abort()
@@ -128,7 +141,7 @@ export const createEngineAt = (
         return value
       })().finally(() => request.signal.removeEventListener('abort', abort))
       void result.catch(() => undefined)
-      return { result, thumbnails, stop }
+      return { result, thumbnails, pid: child.pid ?? null, stop }
     }
   }
 }

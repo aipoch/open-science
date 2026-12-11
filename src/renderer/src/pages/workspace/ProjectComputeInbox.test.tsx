@@ -1,16 +1,23 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 
 import { createI18nTestStub } from '../../../../../test/i18n-test-stub'
 import type { JobSummary } from '../../../../shared/compute'
-import type { NotebookProjectActivity } from '../../../../shared/notebook'
+import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../shared/web-caller-location'
+import type { NotebookProjectResources } from '../../../../shared/notebook-resources'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { useSessionStore, type ChatSession } from '@/stores/session-store'
 import { ProjectComputeInbox } from './ProjectComputeInbox'
 
 vi.mock('react-i18next', () => createI18nTestStub())
+vi.mock('./ComputeProcessMonitor', () => ({
+  ComputeProcessMonitor: ({ isActive }: { isActive?: boolean }) => (
+    <div data-testid="process-monitor" data-active={isActive} />
+  )
+}))
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const session = (id: string, title: string): ChatSession => ({
@@ -46,10 +53,37 @@ const computeJob = (overrides: Partial<JobSummary> = {}): JobSummary => ({
   ...overrides
 })
 
+const notebookResources = (label = 'research'): NotebookProjectResources => ({
+  groups: [
+    {
+      projectId: 'project-1',
+      sessionId: 'session-current',
+      revision: 'original',
+      resources: [
+        {
+          id: 'python-original',
+          group: 'kernel',
+          kind: 'python',
+          environment: label,
+          phase: 'running',
+          memory: { metric: 'rss', coverage: 'unknown', sampledAt: Date.now() }
+        }
+      ]
+    }
+  ],
+  pendingDecisions: [],
+  releases: []
+})
+const emptyResources = (): NotebookProjectResources => ({
+  groups: [],
+  pendingDecisions: [],
+  releases: []
+})
+
 describe('Project Compute inbox', () => {
   let root: Root | undefined
 
-  type Snapshot = NotebookProjectActivity | JobSummary[]
+  type Snapshot = NotebookProjectResources | JobSummary[]
   type Listener = (event: { projectId: string; project_id: string }) => void
   const refreshHarness = async (
     source: 'notebook' | 'jobs'
@@ -62,23 +96,10 @@ describe('Project Compute inbox', () => {
     unsubscribe: Mock
   }> => {
     vi.useFakeTimers()
+    if (source === 'notebook')
+      document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'remote')
     const snapshot = (label: string): Snapshot =>
-      source === 'jobs'
-        ? [computeJob({ intent: label })]
-        : {
-            kernels: [
-              {
-                projectId: 'project-1',
-                sessionId: 'session-current',
-                processKey: 'python:research',
-                kind: 'python',
-                environment: label,
-                status: 'running',
-                lastActivityAt: Date.now()
-              }
-            ],
-            backgroundRuns: []
-          }
+      source === 'jobs' ? [computeJob({ intent: label })] : notebookResources(label)
     const read = vi.fn<() => Promise<Snapshot>>().mockResolvedValue(snapshot('initial result'))
     const listeners: Array<(event: { projectId: string; project_id: string }) => void> = []
     const unsubscribe = vi.fn()
@@ -89,10 +110,9 @@ describe('Project Compute inbox', () => {
     Object.assign(window, {
       api: {
         notebook: {
-          getProjectActivity:
-            source === 'notebook'
-              ? read
-              : vi.fn().mockResolvedValue({ kernels: [], backgroundRuns: [] }),
+          getProjectActivity: vi.fn().mockResolvedValue({ kernels: [], backgroundRuns: [] }),
+          getProjectResources:
+            source === 'notebook' ? read : vi.fn().mockResolvedValue(emptyResources()),
           onChanged: source === 'notebook' ? subscribe : () => () => undefined
         },
         compute: {
@@ -124,6 +144,7 @@ describe('Project Compute inbox', () => {
   afterEach(() => {
     act(() => root?.unmount())
     document.body.innerHTML = ''
+    document.documentElement.removeAttribute(WEB_CALLER_LOCATION_ATTRIBUTE)
     vi.unstubAllGlobals()
     vi.useRealTimers()
   })
@@ -166,7 +187,7 @@ describe('Project Compute inbox', () => {
       h.read.mockRejectedValue(new Error('offline'))
       await act(async () => h.emit())
       await act(async () => vi.advanceTimersByTimeAsync(60_000))
-      expect(h.read).toHaveBeenCalledTimes(5)
+      expect(h.read).toHaveBeenCalledTimes(source === 'notebook' ? 16 : 5)
       h.read.mockResolvedValue(h.snapshot('reconnected result'))
       await act(async () => h.emit())
       expect(h.container.textContent).toContain('reconnected result')
@@ -205,7 +226,8 @@ describe('Project Compute inbox', () => {
     })
   })
 
-  it('shows only the latest Kernel per Session with its matching active background Run', async () => {
+  it('shows every environment with all managed background Runs in its Session', async () => {
+    document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'remote')
     const getProjectActivity = vi.fn().mockResolvedValue({
       kernels: [
         {
@@ -272,6 +294,25 @@ describe('Project Compute inbox', () => {
         api: {
           notebook: {
             getProjectActivity,
+            getProjectResources: vi.fn().mockResolvedValue({
+              ...notebookResources(),
+              groups: [
+                {
+                  ...notebookResources().groups[0],
+                  resources: [
+                    ...notebookResources().groups[0].resources,
+                    {
+                      id: 'r-original',
+                      group: 'kernel',
+                      kind: 'r',
+                      environment: 'previous',
+                      phase: 'idle',
+                      memory: { metric: 'rss', coverage: 'unknown', sampledAt: Date.now() }
+                    }
+                  ]
+                }
+              ]
+            }),
             onChanged: vi.fn(() => () => undefined)
           },
           compute: { jobsList, onJobUpdated: vi.fn(() => () => undefined) }
@@ -285,20 +326,163 @@ describe('Project Compute inbox', () => {
     await act(async () => root?.render(<ProjectComputeInbox />))
     await vi.waitFor(() => expect(container.textContent).toContain('Donor-level QC'))
 
-    expect(container.textContent).toContain('Active kernels')
+    expect(container.textContent).toContain('Notebook resources')
     expect(container.textContent).toContain('Current analysis')
     expect(container.textContent).toContain('Python · research')
     expect(container.textContent).toContain('Running')
     expect(container.textContent).toContain('Background')
-    expect(container.textContent).not.toContain('R · previous')
-    expect(container.textContent).not.toContain('Earlier donor QC')
-    expect(container.textContent).not.toContain('Previous export')
+    expect(container.textContent).toContain('R · previous')
+    expect(container.textContent).toContain('Earlier donor QC')
+    expect(container.textContent).toContain('Previous export')
     expect(container.textContent).not.toContain('Unattached task')
     expect(container.textContent).not.toContain('Background tasks')
     expect(getProjectActivity).toHaveBeenCalledWith({ projectId: 'project-1' })
   })
 
-  it('presents responsive Compute rows and navigates to each Kernel or Job Session', async () => {
+  it('preserves remote kernel activity without mounting local process controls', async () => {
+    document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'remote')
+    const getProjectActivity = vi.fn().mockResolvedValue({
+      kernels: [
+        {
+          projectId: 'project-1',
+          sessionId: 'session-current',
+          processKey: 'python:research',
+          kind: 'python',
+          environment: 'research',
+          status: 'running',
+          lastActivityAt: Date.now()
+        }
+      ],
+      backgroundRuns: []
+    })
+    const jobsList = vi.fn().mockResolvedValue([])
+    const openSession = vi.fn()
+    useNavigationStore.setState({ openSession })
+    vi.stubGlobal(
+      'window',
+      Object.assign(window, {
+        api: {
+          sessions: { list: vi.fn().mockResolvedValue({ sessions: [] }) },
+          notebook: {
+            getProjectActivity,
+            getProjectResources: vi.fn().mockResolvedValue(emptyResources()),
+            onChanged: vi.fn(() => () => undefined)
+          },
+          compute: { jobsList, onJobUpdated: vi.fn(() => () => undefined) }
+        }
+      })
+    )
+    const container = document.createElement('div')
+    document.body.append(container)
+    root = createRoot(container)
+
+    await act(async () => root?.render(<ProjectComputeInbox />))
+    await vi.waitFor(() => expect(container.textContent).toContain('Active kernels'))
+
+    expect(container.querySelector('[data-testid="process-monitor"]')).toBeNull()
+    expect(container.textContent).toContain('Current analysis')
+    expect(container.textContent).toContain('Python · research')
+    const button = container.querySelector<HTMLButtonElement>('button[aria-label="Go to Session"]')
+    expect(button).toBeTruthy()
+    act(() => button?.click())
+    expect(openSession).toHaveBeenCalledWith('project-1', 'session-current', 'user')
+  })
+
+  it('forwards retained preview activity to the local process monitor', async () => {
+    const jobsList = vi.fn().mockResolvedValue([])
+    vi.stubGlobal(
+      'window',
+      Object.assign(window, {
+        api: {
+          sessions: { list: vi.fn().mockResolvedValue({ sessions: [] }) },
+          notebook: {
+            getProjectActivity: vi.fn().mockResolvedValue({ kernels: [], backgroundRuns: [] }),
+            getProjectResources: vi.fn().mockResolvedValue(emptyResources()),
+            onChanged: vi.fn(() => () => undefined)
+          },
+          compute: { jobsList, onJobUpdated: vi.fn(() => () => undefined) }
+        }
+      })
+    )
+    const container = document.createElement('div')
+    document.body.append(container)
+    root = createRoot(container)
+
+    await act(async () => root?.render(<ProjectComputeInbox isActive={false} />))
+    expect(
+      container.querySelector('[data-testid="process-monitor"]')?.getAttribute('data-active')
+    ).toBe('false')
+    await act(async () => root?.render(<ProjectComputeInbox isActive />))
+    expect(
+      container.querySelector('[data-testid="process-monitor"]')?.getAttribute('data-active')
+    ).toBe('true')
+  })
+
+  it('does not show archived output files in the Compute tab', async () => {
+    const h = await refreshHarness('jobs')
+    h.read.mockResolvedValueOnce([
+      computeJob({
+        harvested_at: Date.now(),
+        featured_files: ['hpc/job-1/featured/result.csv'],
+        hidden_files: ['hpc/job-1/hidden/run.log']
+      }),
+      computeJob({
+        job_id: 'job-2',
+        intent: 'Second job',
+        harvested_at: Date.now(),
+        featured_files: ['hpc/job-2/featured/single.txt']
+      })
+    ])
+    await act(async () => h.emit())
+
+    expect(h.container.textContent).toContain('Fit remote model')
+    expect(h.container.textContent).toContain('Second job')
+    expect(h.container.textContent).not.toContain('result.csv')
+    expect(h.container.textContent).not.toContain('run.log')
+    expect(h.container.textContent).not.toContain('single.txt')
+    expect(h.container.textContent).not.toContain('Outputs')
+  })
+
+  it('distinguishes identically named targets in compact and expanded layouts', async () => {
+    const h = await refreshHarness('jobs')
+    const jobs = [
+      computeJob({
+        job_id: 'ray-job',
+        provider_id: 'ray:1',
+        execution_mode: 'ray_jobs',
+        display_name: 'Research',
+        harvested_at: Date.now(),
+        featured_files: ['hpc/ray-job/featured/report.csv']
+      }),
+      computeJob({
+        job_id: 'modal-job',
+        provider_id: 'modal:8d820b1a-ff41-494c-812b-f80ee28eb733',
+        display_name: 'Research',
+        featured_files: ['hpc/modal-job/featured/unpublished.csv']
+      }),
+      computeJob({ job_id: 'legacy-job', provider_id: 'ssh:old', display_name: 'Legacy' })
+    ]
+    h.read.mockResolvedValueOnce(jobs)
+    await act(async () => h.emit('project-1'))
+    const buttons = [...h.container.querySelectorAll('button')].map((button) =>
+      button.textContent?.trim()
+    )
+    expect(buttons).not.toContain('report.csv')
+    expect(buttons).not.toContain('unpublished.csv')
+    const labels = ['Ray Jobs · Research', 'Modal Sandboxes · Research', 'Legacy']
+    const details = h.container.querySelectorAll('details')
+    expect(details).toHaveLength(labels.length)
+    labels.forEach((label, index) => {
+      expect(details[index].querySelector('summary')?.textContent).toContain(label)
+      const wideTarget = [...details[index].nextElementSibling!.querySelectorAll('dt')].find(
+        (term) => term.textContent === 'Target'
+      )
+      expect(wideTarget?.nextElementSibling?.textContent).toBe(label)
+    })
+  })
+
+  it('opens the sessions for remote Kernels and Compute Jobs', async () => {
+    document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'remote')
     vi.useFakeTimers({ shouldAdvanceTime: true })
     vi.setSystemTime(new Date('2026-09-07T08:00:00.000Z'))
     const openSession = vi.fn()
@@ -322,7 +506,11 @@ describe('Project Compute inbox', () => {
       'window',
       Object.assign(window, {
         api: {
-          notebook: { getProjectActivity, onChanged: vi.fn(() => () => undefined) },
+          notebook: {
+            getProjectActivity,
+            getProjectResources: vi.fn().mockResolvedValue(notebookResources()),
+            onChanged: vi.fn(() => () => undefined)
+          },
           compute: { jobsList, onJobUpdated: vi.fn(() => () => undefined) }
         }
       })
@@ -334,21 +522,14 @@ describe('Project Compute inbox', () => {
     await act(async () => root?.render(<ProjectComputeInbox />))
     await vi.waitFor(() => expect(container.textContent).toContain('Fit remote model'))
 
-    expect(
-      Array.from(container.querySelectorAll('[role="columnheader"]'), (cell) => cell.textContent)
-    ).toEqual(['Session', 'Kernel', 'Status', 'Task', 'Session', 'Host', 'Status', 'Updated'])
-    const navigationButtons = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('button[aria-label="Go to Session"]')
-    )
-    expect(navigationButtons).toHaveLength(2)
-    expect(navigationButtons.every((button) => button.title === 'Go to Session')).toBe(true)
-    expect(navigationButtons.every((button) => button.textContent === '')).toBe(true)
-    const jobDetails = container.querySelector('details')
-    expect(jobDetails?.open).toBe(false)
-    act(() => jobDetails?.querySelector('summary')?.click())
-    expect(jobDetails?.open).toBe(true)
-    act(() => navigationButtons[0]?.click())
-    act(() => navigationButtons[1]?.click())
+    const kernels = within(container).getByRole('region', { name: /^Active kernels/ })
+    const jobs = within(container).getByRole('region', { name: 'Compute jobs' })
+    const jobDetails = jobs.querySelector('details')!
+    expect(jobDetails.open).toBe(false)
+    act(() => jobDetails.querySelector('summary')!.click())
+    expect(jobDetails.open).toBe(true)
+    act(() => within(kernels).getByRole('button', { name: 'Go to Session' }).click())
+    act(() => within(jobs).getByRole('button', { name: 'Go to Session' }).click())
     expect(openSession).toHaveBeenNthCalledWith(1, 'project-1', 'session-current', 'user')
     expect(openSession).toHaveBeenNthCalledWith(2, 'project-1', 'session-attention', 'user')
     expect(jobsList).toHaveBeenCalledWith({
@@ -369,6 +550,7 @@ describe('Project Compute inbox', () => {
         api: {
           notebook: {
             getProjectActivity: vi.fn().mockResolvedValue({ kernels: [], backgroundRuns: [] }),
+            getProjectResources: vi.fn().mockResolvedValue(emptyResources()),
             onChanged: vi.fn(() => () => undefined)
           },
           compute: { jobsList, onJobUpdated: vi.fn(() => () => undefined) }
@@ -387,7 +569,82 @@ describe('Project Compute inbox', () => {
     expect(container.textContent).not.toContain('Fit remote model')
   })
 
+  it.each([
+    { execution_mode: 'direct_ssh' as const, expected: 'Unable to confirm cancellation' },
+    { execution_mode: undefined, expected: 'Unable to confirm cancellation' },
+    { execution_mode: 'slurm' as const, expected: 'Running' }
+  ])(
+    'keeps an old $execution_mode cancellation failure visible and openable as $expected',
+    async ({ execution_mode, expected }) => {
+      vi.useFakeTimers()
+      const now = Date.parse('2026-09-07T08:00:00.000Z')
+      vi.setSystemTime(now)
+      const openSession = vi.fn()
+      useNavigationStore.setState({ openSession })
+      const oldJob = computeJob({
+        execution_mode,
+        status: 'running',
+        created_at: now - 72 * 60 * 60 * 1_000,
+        started_at: now - 72 * 60 * 60 * 1_000,
+        finished_at: undefined,
+        cancellation_status: 'failed',
+        cancellation_error: {
+          code: 'cancel_confirmation_failed',
+          message: 'Remote cancellation could not be confirmed.'
+        }
+      })
+      const jobsList = vi.fn().mockResolvedValue([oldJob])
+      let onJobUpdated: ((job: JobSummary) => void) | undefined
+      Object.assign(window, {
+        api: {
+          notebook: {
+            getProjectActivity: vi.fn().mockResolvedValue({ kernels: [], backgroundRuns: [] }),
+            getProjectResources: vi.fn().mockResolvedValue(emptyResources()),
+            onChanged: vi.fn(() => () => undefined)
+          },
+          compute: {
+            jobsList,
+            onJobUpdated: (listener: typeof onJobUpdated) => {
+              onJobUpdated = listener
+              return () => undefined
+            }
+          }
+        }
+      })
+      const container = document.createElement('div')
+      document.body.append(container)
+      root = createRoot(container)
+
+      await act(async () => root?.render(<ProjectComputeInbox />))
+
+      // Mobile and desktop both report the unresolved cancellation, without expiring it
+      // as a completed job or removing the route to its Session and Retry action.
+      expect(container.querySelector('summary')?.textContent).toContain(expected)
+      expect(container.querySelector('dl.hidden')?.textContent).toContain(expected)
+      const goToSession = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Go to Session"]'
+      )!
+      expect(goToSession.disabled).toBe(false)
+      act(() => goToSession.click())
+      expect(openSession).toHaveBeenCalledWith('project-1', 'session-attention', 'user')
+      await act(async () => vi.advanceTimersByTimeAsync(48 * 60 * 60 * 1_000))
+      expect(jobsList).toHaveBeenCalledOnce()
+      expect(container.textContent).toContain('Fit remote model')
+
+      const retryingJob: JobSummary = {
+        ...oldJob,
+        cancellation_status: 'cancelling',
+        cancellation_error: undefined
+      }
+      jobsList.mockResolvedValue([retryingJob])
+      await act(async () => onJobUpdated?.(retryingJob))
+      expect(container.querySelector('summary')?.textContent).toContain('Cancelling')
+      expect(container.textContent).not.toContain('Unable to confirm cancellation')
+    }
+  )
+
   it('refreshes Kernel and Compute Job queries only from their matching Project events', async () => {
+    document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'remote')
     const calls: string[] = []
     let notebookChanged: ((event: { projectId: string }) => void) | undefined
     let jobUpdated: ((job: { project_id?: string }) => void) | undefined
@@ -413,7 +670,11 @@ describe('Project Compute inbox', () => {
       'window',
       Object.assign(window, {
         api: {
-          notebook: { getProjectActivity, onChanged: onNotebookChanged },
+          notebook: {
+            getProjectActivity,
+            getProjectResources: vi.fn().mockResolvedValue(emptyResources()),
+            onChanged: onNotebookChanged
+          },
           compute: { jobsList, onJobUpdated }
         }
       })

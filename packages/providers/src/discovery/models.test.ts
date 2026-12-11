@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import { magpieCatalog } from '../providers/catalog-configurations'
+import {
+  hasLocalModelOverrides,
+  mergeLocalCatalogModels,
+  resolveLocalModelCapabilities,
+  resolveLocalModelCatalogOptions
+} from '../providers/local-connection'
 import { listProviderModels, parseModelIds } from './models'
 
 describe('parseModelIds', () => {
@@ -50,6 +57,7 @@ describe('listProviderModels', () => {
     const headers = fetchImpl.mock.calls[0][1].headers as Record<string, string>
     expect(headers.authorization).toBeUndefined()
     expect(headers['x-api-key']).toBe('sk-ant-1')
+    expect(headers['anthropic-version']).toBe('2023-06-01')
   })
 
   it('reports a non-2xx status without throwing', async () => {
@@ -61,7 +69,7 @@ describe('listProviderModels', () => {
     )
 
     expect(result.ok).toBe(false)
-    expect(result.status).toBe(401)
+    expect(result).toMatchObject({ status: 401, code: 'authentication' })
   })
 
   it('cancels an unread error body before returning the failure', async () => {
@@ -71,8 +79,37 @@ describe('listProviderModels', () => {
     )
     await expect(
       listProviderModels({ url: 'https://example.test/models' }, { fetchImpl })
-    ).resolves.toMatchObject({ ok: false, status: 429 })
+    ).resolves.toMatchObject({ ok: false, status: 429, code: 'rate-limit' })
     expect(cancel).toHaveBeenCalledOnce()
+  })
+
+  it('requires at least one usable advertised route across the complete catalog', async () => {
+    const target = {
+      url: 'https://example.test/models',
+      options: { auth: 'none', routes: { type: 'map', path: 'api', baseUrlPath: 'base_url' } }
+    } as const
+    const unknown = { id: 'unknown', api: { future: { base_url: target.url } } }
+    const supported = { id: 'supported', api: { messages: { base_url: target.url } } }
+    for (const data of [
+      [unknown],
+      [{ id: 'missing' }],
+      [{ id: 'malformed', api: { messages: { base_url: '?' } } }]
+    ]) {
+      expect(
+        await listProviderModels(target, { fetchImpl: async () => Response.json({ data }) })
+      ).toMatchObject({ ok: false, code: 'invalid-response' })
+    }
+    expect(
+      await listProviderModels(target, {
+        fetchImpl: async () => Response.json({ data: [unknown, supported] })
+      })
+    ).toMatchObject({
+      ok: true,
+      catalog: [
+        { id: 'unknown', routes: {} },
+        { id: 'supported', routes: { messages: target.url } }
+      ]
+    })
   })
 
   it('fails on an invalid model-list URL', async () => {
@@ -93,9 +130,35 @@ describe('listProviderModels', () => {
       )
     ).resolves.toEqual({
       ok: false,
+      code: 'resource-limit',
       message: 'Model list response exceeded 2097152 bytes.'
     })
   })
+
+  it.each(['declared', 'streamed'] as const)(
+    'classifies an oversized configured catalog as a resource limit (%s bytes)',
+    async (source) => {
+      const response =
+        source === 'declared'
+          ? new Response(null, { headers: { 'content-length': '10' } })
+          : new Response(
+              new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.enqueue(new TextEncoder().encode('{"data":'))
+                  controller.enqueue(new TextEncoder().encode('[]}'))
+                  controller.close()
+                }
+              })
+            )
+
+      const result = await listProviderModels(
+        { url: 'https://example.test/models', options: { auth: 'none' } },
+        { fetchImpl: async () => response, limits: { modelListResponseBytes: 8 } }
+      )
+
+      expect(result).toMatchObject({ ok: false, code: 'resource-limit' })
+    }
+  )
 
   it('rejects a model catalog with more than 2000 model ids', async () => {
     const fetchImpl = vi.fn().mockResolvedValue(
@@ -112,6 +175,7 @@ describe('listProviderModels', () => {
     ).resolves.toEqual({
       ok: false,
       status: 200,
+      code: 'resource-limit',
       message: 'The vendor returned more than 2000 models.'
     })
   })
@@ -127,6 +191,7 @@ describe('listProviderModels', () => {
     ).resolves.toEqual({
       ok: false,
       status: 200,
+      code: 'resource-limit',
       message: 'The vendor returned a model ID longer than 512 characters.'
     })
   })
@@ -141,7 +206,7 @@ it('does not send a pre-cancelled discovery request', async () => {
       signal: AbortSignal.abort(new Error('caller cancelled'))
     }
   )
-  expect(result).toEqual({ ok: false, message: 'caller cancelled' })
+  expect(result).toEqual({ ok: false, code: 'network', message: 'caller cancelled' })
   expect(fetchImpl).not.toHaveBeenCalled()
 })
 
@@ -184,7 +249,11 @@ it.each(['modelListResponseBytes', 'fetchedModels', 'modelIdCharacters'] as cons
           { url: 'https://example.test/models' },
           { fetchImpl, limits: { [field]: value } }
         )
-      ).toEqual({ ok: false, message: 'Invalid model-list resource limits.' })
+      ).toEqual({
+        ok: false,
+        code: 'resource-limit',
+        message: 'Invalid model-list resource limits.'
+      })
       expect(fetchImpl).not.toHaveBeenCalled()
     }
   }
@@ -203,7 +272,171 @@ it('retains default limits for undefined options and rejects overflowing timeout
   for (const timeoutMs of [0, -1, Infinity, 2_147_483_648]) {
     expect(
       await listProviderModels({ url: 'https://example.test/models' }, { fetchImpl, timeoutMs })
-    ).toEqual({ ok: false, message: 'Invalid model-list resource limits.' })
+    ).toEqual({ ok: false, code: 'resource-limit', message: 'Invalid model-list resource limits.' })
   }
   expect(fetchImpl).toHaveBeenCalledOnce()
+})
+
+describe('Magpie catalog metadata parsing and local capability merge', () => {
+  it('parses Magpie /v1/models capabilities, fallbacks, and unknown vs explicit modalities', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        object: 'list',
+        data: [
+          {
+            id: 'openai/gpt-5.4',
+            display_name: 'GPT-5.4',
+            context_window: 1_000_000,
+            max_input_tokens: 900_000,
+            max_output_tokens: 128_000,
+            tool_call: true,
+            reasoning: true,
+            reasoning_levels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'unknown-level'],
+            modalities: { input: ['text', 'image', 'video', 'audio'], output: ['text'] }
+          },
+          {
+            id: 'anthropic/claude-fallback',
+            display_name: 'Claude Fallback',
+            context_length: 200_000,
+            max_output_tokens: 64_000,
+            reasoning: true,
+            supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }, { effort: 'low' }],
+            modalities: { input: ['text'] }
+          },
+          {
+            id: 'local/thinking-no-levels',
+            reasoning: true,
+            reasoning_levels: [],
+            modalities: {}
+          },
+          {
+            id: 'local/minimal-metadata'
+          }
+        ]
+      })
+    )
+
+    const result = await listProviderModels(
+      { url: 'http://127.0.0.1:3425/v1/models', options: magpieCatalog },
+      { fetchImpl }
+    )
+
+    expect(result.ok).toBe(true)
+    expect(result.models).toEqual([
+      'openai/gpt-5.4',
+      'anthropic/claude-fallback',
+      'local/thinking-no-levels',
+      'local/minimal-metadata'
+    ])
+    expect(result.catalog).toEqual([
+      {
+        id: 'openai/gpt-5.4',
+        name: 'GPT-5.4',
+        contextWindow: 1_000_000,
+        maxInputTokens: 900_000,
+        maxOutputTokens: 128_000,
+        supportsImageInput: true,
+        supportsTools: true,
+        supportsReasoning: true,
+        reasoningEffort: { supported: true, values: ['minimal', 'low', 'medium', 'high', 'xhigh'] },
+        source: 'http://127.0.0.1:3425/v1/models'
+      },
+      {
+        id: 'anthropic/claude-fallback',
+        name: 'Claude Fallback',
+        contextWindow: 200_000,
+        maxOutputTokens: 64_000,
+        supportsImageInput: false,
+        supportsReasoning: true,
+        reasoningEffort: { supported: true, values: ['low', 'high'] },
+        source: 'http://127.0.0.1:3425/v1/models'
+      },
+      {
+        id: 'local/thinking-no-levels',
+        supportsReasoning: true,
+        reasoningEffort: { supported: false },
+        source: 'http://127.0.0.1:3425/v1/models'
+      },
+      {
+        id: 'local/minimal-metadata',
+        source: 'http://127.0.0.1:3425/v1/models'
+      }
+    ])
+    expect(resolveLocalModelCatalogOptions('magpie')).toBe(magpieCatalog)
+    expect(resolveLocalModelCatalogOptions('ollama')).toBeUndefined()
+  })
+
+  it('resolves local capabilities with explicit override > synced > fallback precedence', () => {
+    const synced = {
+      id: 'openai/gpt-5.4',
+      name: 'GPT-5.4',
+      contextWindow: 1_000_000,
+      maxInputTokens: 900_000,
+      maxOutputTokens: 128_000,
+      supportsImageInput: true,
+      reasoningEffort: {
+        supported: true as const,
+        values: ['minimal', 'low', 'medium', 'high', 'xhigh'] as const
+      }
+    }
+
+    expect(resolveLocalModelCapabilities({ id: 'openai/gpt-5.4' }, synced)).toEqual({
+      displayName: 'GPT-5.4',
+      contextWindow: 1_000_000,
+      maxInputTokens: 900_000,
+      maxOutputTokens: 128_000,
+      reasoningEffort: synced.reasoningEffort,
+      supportsImageInput: true
+    })
+
+    expect(
+      resolveLocalModelCapabilities(
+        {
+          id: 'openai/gpt-5.4',
+          displayName: 'My GPT',
+          contextWindow: 256_000,
+          maxOutputTokens: 16_000,
+          reasoningEffortPreset: 'unsupported',
+          supportsImageInput: false
+        },
+        synced
+      )
+    ).toEqual({
+      displayName: 'My GPT',
+      contextWindow: 256_000,
+      maxInputTokens: 900_000,
+      maxOutputTokens: 16_000,
+      reasoningEffortPreset: 'unsupported',
+      supportsImageInput: false
+    })
+  })
+
+  it('merges refreshed local catalogs while preserving overrides and manual rows and pruning untouched removed synced rows', () => {
+    const previousCatalog = [
+      { id: 'synced-kept' },
+      { id: 'synced-removed' },
+      { id: 'synced-customized' }
+    ]
+    const nextCatalog = [{ id: 'synced-kept' }, { id: 'synced-added' }]
+    const existing = [
+      { id: 'synced-kept' },
+      { id: 'synced-removed' },
+      { id: 'synced-customized', contextWindow: 500_000 },
+      { id: 'manual-only' }
+    ]
+
+    const merged = mergeLocalCatalogModels(existing, nextCatalog, {
+      previousCatalog,
+      createModel: ({ id }) => ({ id })
+    })
+
+    expect(merged).toEqual([
+      { id: 'synced-kept' },
+      { id: 'synced-customized', contextWindow: 500_000 },
+      { id: 'manual-only' },
+      { id: 'synced-added' }
+    ])
+    expect(hasLocalModelOverrides({ id: 'synced-kept' })).toBe(false)
+    expect(hasLocalModelOverrides({ id: 'synced-customized', contextWindow: 500_000 })).toBe(true)
+  })
 })

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ArtifactReproducibilityCheckRequest } from '../../shared/artifact-reproducibility'
+import { withNotebookUserOperation } from '../notebook/execution-intent'
 import { registerArtifactReproducibilityIpcHandlers } from './artifact-reproducibility-ipc'
 
 const handlers = new Map<string, (event: never, request: never) => unknown>()
@@ -133,7 +134,11 @@ describe('artifact reproducibility IPC', () => {
       { attemptId: 'attempt-1' } as never
     )
 
-    expect(owner.start).toHaveBeenCalledWith(request, 17, expect.any(Function))
+    expect(owner.start).toHaveBeenCalledWith(
+      withNotebookUserOperation(request, { assertCurrent: expect.any(Function) }),
+      17,
+      expect.any(Function)
+    )
     expect(
       handlers.get('artifacts:get-reproducibility-check')?.({ sender } as never, request as never)
     ).toEqual({ attemptId: 'attempt-1' })
@@ -154,18 +159,24 @@ describe('artifact reproducibility IPC', () => {
         { ...request, receiptChecksum: 'a'.repeat(64), suggestedName: 'result.csv' } as never
       )
     ).resolves.toEqual({ saved: true })
-    expect(exportReceipt).toHaveBeenCalledWith('17', {
-      ...request,
-      receiptChecksum: 'a'.repeat(64),
-      suggestedName: 'result.csv'
-    })
+    expect(exportReceipt).toHaveBeenCalledWith(
+      '17',
+      {
+        ...request,
+        receiptChecksum: 'a'.repeat(64),
+        suggestedName: 'result.csv'
+      },
+      { browserDownload: false }
+    )
     await expect(
       handlers.get('artifacts:export-environment-lock')?.(
         { sender } as never,
         environmentLockRequest as never
       )
     ).resolves.toEqual({ saved: true })
-    expect(exportEnvironmentLock).toHaveBeenCalledWith('17', environmentLockRequest)
+    expect(exportEnvironmentLock).toHaveBeenCalledWith('17', environmentLockRequest, {
+      browserDownload: false
+    })
     await handlers.get('artifacts:describe-environment-lock')?.(
       { sender } as never,
       environmentLockRequest as never
@@ -180,7 +191,13 @@ describe('artifact reproducibility IPC', () => {
       { sender } as never,
       { projectId: 'project-1' } as never
     )
-    expect(importEnvironmentLock).toHaveBeenCalledWith('17', { projectId: 'project-1' })
+    expect(importEnvironmentLock).toHaveBeenCalledWith(
+      '17',
+      { projectId: 'project-1' },
+      {
+        browserUpload: false
+      }
+    )
     await expect(
       handlers.get('artifacts:get-reproducibility-check-log')?.(
         { sender } as never,

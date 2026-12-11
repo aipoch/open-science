@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import type { NotebookKernelEpochOwnership } from './execution-model-contract'
+import type { NotebookOwnedResource } from './owned-resources'
+import type {
+  NotebookExecutionIntentReference,
+  NotebookKernelEpochOwnership
+} from './execution-model-contract'
 export type { NotebookKernelEpochOwnership } from './execution-model-contract'
 
 import type {
@@ -30,7 +34,7 @@ import type { NotebookRuntimeBinding } from '../../shared/notebook-runtime'
 import { resolveProjectId, type ProjectIdScope } from '../../shared/project-scope'
 import type { NotebookHelperModuleInjection } from './helper-module-host'
 import type { TransientViewImage } from './execution-model-contract'
-import { notebookLaneScope, type NotebookLaneIdentity } from './lane-identity'
+import { notebookLaneKey, notebookLaneScope, type NotebookLaneIdentity } from './lane-identity'
 
 export type NotebookSessionResolvedInterpreter = {
   command: string
@@ -94,6 +98,7 @@ export type NotebookSessionRuntimeBinding = NotebookRuntimeBinding & {
 }
 
 export type NotebookSessionExecutionRequest = {
+  executionAdmission?: import('./execution-admission').NotebookExecutionAdmission
   // App-owned identity used to seal per-run file evidence. Optional keeps injected executors and
   // direct tests source-compatible; production execution always supplies it.
   runId?: string
@@ -132,6 +137,7 @@ export type NotebookSessionExecutionRequest = {
   // Opaque per-control invocation identity forwarded through the REPL request frame. It binds a
   // host.agents.switch approval to this exact outer repl_execute completion.
   controlInvocationId?: string
+  controlInvocationNonce?: string
 }
 
 export type NotebookSessionExecutionResult = {
@@ -193,6 +199,17 @@ export type NotebookSessionExecutor<
   shutdown: () => Promise<{ reaped: boolean }>
   restart?: () => Promise<void>
   terminate?: (kind: 'python' | 'r' | 'repl', env: string) => Promise<void>
+  restartProcess?: (kind: 'python' | 'r' | 'repl', env: string) => Promise<void>
+  resources?: () => NotebookOwnedResource[]
+  monitoredProcesses?: () => import('./process-monitor').MonitoredKernelProcess[]
+  idleProcesses?: () => Array<{
+    identity: object
+    processKey: string
+    executionDomain?: 'host'
+    release: () => Promise<boolean>
+    // Detaches the idle process while its executor retains responsibility for reaping it.
+    retire?: () => boolean
+  }>
 }
 
 export type NotebookSessionExecutorGeneration = symbol
@@ -204,6 +221,7 @@ export type NotebookSessionExecutorGeneration = symbol
 type NotebookKernelEpochSlot = {
   ownership: NotebookKernelEpochOwnership
   interpreterIdentity?: string
+  cleanupResource?: NotebookOwnedResource
 }
 
 export type NotebookSessionOwnedExecutor<
@@ -218,9 +236,15 @@ export type NotebookSessionMcpRpcConnection = {
   endpoint: string
   socketPath?: string
   token: string
-  beginControlInvocation?: (context: TrustedControlInvocationIdentity) => () => void
+  beginControlInvocation?(
+    context: TrustedControlInvocationIdentity,
+    intent?: NotebookExecutionIntentReference,
+    credential?: string,
+    recordInputRead?: (input: NotebookRunInputFile) => void
+  ): (() => readonly string[] | void) & { readonly nonce?: string }
   completeControlInvocation?: (
-    controlInvocationId: string
+    controlInvocationId: string,
+    signal?: AbortSignal
   ) => Promise<readonly TransientViewImage[]>
   discardControlInvocation?: (controlInvocationId: string) => void
   // Revoke process authority without discarding output awaiting invocation completion.
@@ -276,7 +300,7 @@ const cloneCell = (cell: NotebookCell): NotebookCell => ({ ...cell })
 const cloneBinding = (binding: NotebookSessionRuntimeBinding): NotebookSessionRuntimeBinding => ({
   ...binding,
   resolvedInterpreter: binding.resolvedInterpreter
-    ? { ...binding.resolvedInterpreter, args: binding.resolvedInterpreter.args?.slice() }
+    ? structuredClone(binding.resolvedInterpreter)
     : undefined
 })
 
@@ -305,6 +329,11 @@ export class NotebookSessionAggregate<
   private executorValue: NotebookSessionExecutor<Request, Result>
   private executorGenerationValue: NotebookSessionExecutorGeneration
   private executorGenerationActive = true
+  // A reusable stop can leave physical cleanup owned by an executor whose callbacks are retired.
+  private readonly retiredExecutors = new Map<
+    NotebookSessionExecutor<Request, Result>,
+    NotebookSessionExecutorGeneration
+  >()
   // Serializes lifecycle callback commits with executor teardown. Teardown synchronously closes
   // admission, then drains the callbacks that already proved ownership before replacing/removing the
   // executor, so their persistence cannot land on a successor.
@@ -602,6 +631,87 @@ export class NotebookSessionAggregate<
     return Array.from(this.kernelStatuses.keys())
   }
 
+  idleProcesses(): ReturnType<NonNullable<NotebookSessionExecutor['idleProcesses']>> {
+    return this.executorValue.idleProcesses?.() ?? []
+  }
+
+  resources(
+    afterRelease?: (resource: NotebookOwnedResource) => Promise<void>
+  ): NotebookOwnedResource[] {
+    const resources = new Map<
+      object,
+      { resource: NotebookOwnedResource; generation: NotebookSessionExecutorGeneration }
+    >()
+    for (const [executor, generation] of this.ownedExecutors()) {
+      for (const resource of executor.resources?.() ?? []) {
+        resources.set(resource.identity, { resource, generation })
+      }
+    }
+    for (const slot of this.kernelEpochs.values()) {
+      const resource = slot.cleanupResource
+      if (resource)
+        resources.set(resource.identity, { resource, generation: this.executorGenerationValue })
+    }
+    return Array.from(resources.values(), ({ resource, generation }) => {
+      const slot = resource.processKey ? this.kernelEpochs.get(resource.processKey) : undefined
+      const ownedSlot = slot?.ownership.id === resource.kernelEpochId ? slot : undefined
+      return {
+        ...resource,
+        projectId: this.projectId,
+        sessionId: this.sessionId,
+        laneKey: notebookLaneKey(this.lane),
+        executorGeneration: generation,
+        ...(ownedSlot?.cleanupResource ? { phase: 'cleanup-pending' as const } : {}),
+        retainForRelease: () => {
+          if (ownedSlot && this.kernelEpochs.get(ownedSlot.ownership.processKey) === ownedSlot)
+            ownedSlot.cleanupResource = resource
+        },
+        release: async (force) => {
+          if (ownedSlot && this.kernelEpochs.get(ownedSlot.ownership.processKey) === ownedSlot) {
+            ownedSlot.cleanupResource = resource
+          }
+          const result = await resource.release(force)
+          const currentSlot = resource.processKey
+            ? this.kernelEpochs.get(resource.processKey)
+            : undefined
+          if (
+            !ownedSlot ||
+            currentSlot !== ownedSlot ||
+            this.executorGenerationValue !== generation
+          )
+            return result.reaped ? { ...result, projection: 'complete' as const } : result
+
+          // A detached epoch is no longer runnable even if the executor still owns its cleanup.
+          // Project that transition once, while this slot still owns the process key.
+          ownedSlot.cleanupResource = resource
+          try {
+            await afterRelease?.(resource)
+            await this.onKernelEpochsRetired?.([ownedSlot.ownership])
+            if (this.kernelEpochs.get(ownedSlot.ownership.processKey) === ownedSlot) {
+              await this.retireKernelEpochs([ownedSlot.ownership.processKey], false)
+            }
+            return result.reaped ? { ...result, projection: 'complete' as const } : result
+          } catch (error) {
+            return { ...result, projection: 'failed' as const, error }
+          }
+        }
+      }
+    })
+  }
+
+  monitoredProcesses(): import('./process-monitor').MonitoredKernelProcess[] {
+    return Array.from(this.ownedExecutors().keys()).flatMap(
+      (executor) => executor.monitoredProcesses?.() ?? []
+    )
+  }
+
+  private ownedExecutors(): Map<
+    NotebookSessionExecutor<Request, Result>,
+    NotebookSessionExecutorGeneration
+  > {
+    return new Map(this.retiredExecutors).set(this.executorValue, this.executorGenerationValue)
+  }
+
   setKernelStatus(processKey: string, status: NotebookKernelMetadata['lastKnownStatus']): void {
     this.kernelStatuses.set(processKey, status)
     this.kernelStatusLastActivityAt.set(processKey, Date.now())
@@ -669,6 +779,8 @@ export class NotebookSessionAggregate<
   }
 
   execute(request: Request): Promise<Result> {
+    if (!this.executorGenerationActive)
+      return Promise.reject(new Error('Notebook executor cleanup is incomplete.'))
     return this.executorValue.execute(request)
   }
 
@@ -692,6 +804,10 @@ export class NotebookSessionAggregate<
     if (reset) void this.retireKernelEpoch(processKey).catch(() => undefined)
     const existing = this.kernelEpochs.get(processKey)
     if (existing) {
+      if (existing.cleanupResource)
+        throw new Error(
+          'Notebook kernel cleanup projection is incomplete. Retry cleanup before executing.'
+        )
       if (interpreterIdentity === undefined) return existing.ownership
       if (existing.interpreterIdentity === undefined) {
         existing.interpreterIdentity = interpreterIdentity
@@ -713,9 +829,26 @@ export class NotebookSessionAggregate<
     await this.retireKernelEpochs([processKey])
   }
 
-  private async retireKernelEpochs(processKeys: readonly string[]): Promise<void> {
+  async retireKernelEpochAndProject(
+    processKey: string,
+    project: () => Promise<void>
+  ): Promise<void> {
+    // Detach synchronously, then put persistence on the lifecycle queue that existing FIFO
+    // entries drain before they dispatch a replacement.
+    const generation = this.executorGenerationValue
+    const retirement = this.retireKernelEpoch(processKey)
+    const projection = this.runExecutorLifecycleCallback(generation, async () => {
+      await retirement
+      await project()
+    })
+    await Promise.all([retirement, projection])
+  }
+
+  private async retireKernelEpochs(processKeys: readonly string[], finalize = true): Promise<void> {
     const epochs = processKeys.flatMap((processKey) => {
-      const epoch = this.kernelEpochs.get(processKey)?.ownership
+      const slot = this.kernelEpochs.get(processKey)
+      if (finalize && slot?.cleanupResource) return []
+      const epoch = slot?.ownership
       this.kernelEpochs.delete(processKey)
       if (epoch && this.mcpRpcConnection?.epoch === epoch) {
         const connection = this.mcpRpcConnection.connection
@@ -725,7 +858,7 @@ export class NotebookSessionAggregate<
       }
       return epoch ? [epoch] : []
     })
-    if (epochs.length > 0) await this.onKernelEpochsRetired?.(epochs)
+    if (finalize && epochs.length > 0) await this.onKernelEpochsRetired?.(epochs)
   }
 
   ownsExecutorGeneration(generation: NotebookSessionExecutorGeneration): boolean {
@@ -754,9 +887,19 @@ export class NotebookSessionAggregate<
   }
 
   async terminateExecutor(kind: 'python' | 'r' | 'repl', env: string): Promise<void> {
-    const processKey = kind === 'repl' ? 'repl' : `${kind}:${env}`
-    await (this.executorValue.terminate?.(kind, env) ?? Promise.resolve())
-    await this.retireKernelEpoch(processKey)
+    const results = await Promise.allSettled(
+      Array.from(this.ownedExecutors().keys(), async (executor) => executor.terminate?.(kind, env))
+    )
+    const failure = results.find((result) => result.status === 'rejected')
+    if (failure) throw failure.reason
+    await this.retireKernelEpoch(kind === 'repl' ? 'repl' : `${kind}:${env}`)
+  }
+
+  async restartExecutorProcess(kind: 'python' | 'r' | 'repl', env: string): Promise<void> {
+    const executor = this.executorValue
+    if (executor.restartProcess) await executor.restartProcess(kind, env)
+    else await executor.terminate?.(kind, env)
+    await this.retireKernelEpoch(kind === 'repl' ? 'repl' : `${kind}:${env}`)
   }
 
   async restartExecutor(
@@ -767,29 +910,54 @@ export class NotebookSessionAggregate<
       await this.retireKernelEpochs([...this.kernelEpochs.keys()])
       return
     }
-    this.executorGenerationActive = false
-    const lifecycleDrain = this.executorLifecycleQueue
-    await lifecycleDrain
-    await this.executorValue.shutdown()
+    await this.shutdownExecutor()
+    await this.resumeExecutor(replacement)
+  }
+
+  // Admission calls this after the registry's reusable teardown gate has settled.
+  resumeExecutor(replacement: () => NotebookSessionOwnedExecutor<Request, Result>): Promise<void> {
+    if (this.executorGenerationActive) return Promise.resolve()
     const next = replacement()
     this.executorValue = next.executor
     this.executorGenerationValue = next.generation
     this.executorGenerationActive = true
-    await this.retireKernelEpochs([...this.kernelEpochs.keys()])
+    const epochs = Array.from(this.kernelEpochs.values(), ({ ownership }) => ownership)
+    const retirement = this.retireKernelEpochs([...this.kernelEpochs.keys()], false).then(
+      async () => {
+        if (epochs.length > 0) await this.onKernelEpochsRetired?.(epochs)
+      }
+    )
+    this.executorLifecycleQueue = retirement.catch(() => undefined)
+    this.releaseMcpRpcConnection()
+    return retirement
   }
 
   async shutdownExecutor(): Promise<{ reaped: boolean }> {
     if (this.activeWriteValue) {
       this.abortCellWrite(this.activeWriteValue.cellId, this.activeWriteValue.writeId)
     }
-    const executor = this.executorValue
     this.executorGenerationActive = false
-    const lifecycleDrain = this.executorLifecycleQueue
-    await lifecycleDrain
-    const result = await executor.shutdown()
+    for (const processKey of this.kernelStatuses.keys())
+      this.setKernelStatus(processKey, 'terminated')
+    await this.executorLifecycleQueue
+    const results = await Promise.allSettled(
+      Array.from(this.ownedExecutors(), async ([executor, generation]) => {
+        this.retiredExecutors.set(executor, generation)
+        const result = await executor.shutdown()
+        if (result.reaped) this.retiredExecutors.delete(executor)
+        return result
+      })
+    )
+    const failure = results.find((result) => result.status === 'rejected')
+    if (failure) throw failure.reason
+    if (results.some((result) => result.status !== 'fulfilled' || !result.value.reaped))
+      return { reaped: false }
     this.releaseMcpRpcConnection()
-    await this.retireKernelEpochs([...this.kernelEpochs.keys()])
-    return result
+    await this.onKernelEpochsRetired?.(
+      Array.from(this.kernelEpochs.values(), ({ ownership }) => ownership)
+    )
+    await this.retireKernelEpochs([...this.kernelEpochs.keys()], false)
+    return { reaped: true }
   }
 
   async resolveMcpRpcConnection(
@@ -850,15 +1018,20 @@ export class NotebookSessionAggregate<
   }
 
   async completeControlInvocation(
-    controlInvocationId: string
+    controlInvocationId: string,
+    signal?: AbortSignal
   ): Promise<readonly TransientViewImage[]> {
     const connection = this.controlInvocationConnections.get(controlInvocationId)
     if (!connection) return []
     try {
-      const images = (await connection.completeControlInvocation?.(controlInvocationId)) ?? []
-      // Shutdown may dispose this invocation while its image producer is completing.
-      return this.controlInvocationConnections.get(controlInvocationId) === connection ? images : []
+      const images =
+        (await connection.completeControlInvocation?.(controlInvocationId, signal)) ?? []
+      // Shutdown may retire the connection while image analysis is settling.
+      if (this.controlInvocationConnections.get(controlInvocationId) !== connection) return []
+      if (images.length > 0) signal?.throwIfAborted()
+      return images
     } catch (error) {
+      if (this.controlInvocationConnections.get(controlInvocationId) !== connection) return []
       connection.discardControlInvocation?.(controlInvocationId)
       throw error
     } finally {

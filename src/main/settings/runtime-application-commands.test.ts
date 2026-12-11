@@ -6,7 +6,7 @@ import {
   type ApplicationCallerLease,
   type ApplicationInvocation
 } from '../application-command-router'
-import { createWebCallerContext } from '../caller-context'
+import { createElectronCallerContext, createWebCallerContext } from '../caller-context'
 import {
   registerRuntimeSettingsApplicationCommands,
   settingsRuntimeApplicationCommandGroup,
@@ -24,6 +24,7 @@ const expectedChannels = [
   'settings:uninstall-claude',
   'settings:uninstall-codex',
   'settings:uninstall-codebuddy',
+  'settings:uninstall-pi',
   'settings:uninstall-opencode',
   'settings:upsert-provider',
   'settings:delete-provider',
@@ -36,12 +37,22 @@ const expectedChannels = [
   'settings:login-isolated-claude',
   'settings:login-isolated-claude-browser',
   'settings:logout-isolated-claude',
+  'settings:codebuddy-account',
   'settings:login-isolated-codex',
+  'settings:restore-codex-subscription-transport',
   'settings:logout-isolated-codex',
   'settings:begin-xai-oauth-login',
   'settings:wait-xai-oauth-login',
   'settings:cancel-xai-oauth-login',
-  'settings:logout-xai-oauth'
+  'settings:logout-xai-oauth',
+  'settings:lab-set-server',
+  'settings:lab-check',
+  'settings:team-call-points',
+  'settings:lab-begin-login',
+  'settings:lab-wait-login',
+  'settings:lab-cancel-login',
+  'settings:lab-refresh',
+  'settings:lab-logout'
 ] as const
 
 const callerLease = (): ApplicationCallerLease =>
@@ -67,6 +78,9 @@ const createDependencies = (): Readonly<{
   workflowMethod: (
     name: keyof RuntimeSettingsApplicationCommandDependencies['workflows']
   ) => ReturnType<typeof vi.fn>
+  teamMethod: (
+    name: keyof RuntimeSettingsApplicationCommandDependencies['team']
+  ) => ReturnType<typeof vi.fn>
 }> => {
   const methods = new Map<PropertyKey, ReturnType<typeof vi.fn>>()
   const workflows = new Proxy(
@@ -82,15 +96,52 @@ const createDependencies = (): Readonly<{
       }
     }
   ) as RuntimeSettingsApplicationCommandDependencies['workflows']
+  const teamMethods = new Map<PropertyKey, ReturnType<typeof vi.fn>>()
+  const team = new Proxy(
+    {},
+    {
+      get: (_target, property) => {
+        let method = teamMethods.get(property)
+        if (!method) {
+          method = vi.fn()
+          teamMethods.set(property, method)
+        }
+        return method
+      }
+    }
+  ) as RuntimeSettingsApplicationCommandDependencies['team']
 
   return {
-    dependencies: { workflows, snapshotCommits: passThroughSnapshotCommits },
-    workflowMethod: (name) => workflows[name] as ReturnType<typeof vi.fn>
+    dependencies: { workflows, team, snapshotCommits: passThroughSnapshotCommits },
+    workflowMethod: (name) => workflows[name] as ReturnType<typeof vi.fn>,
+    teamMethod: (name) => team[name] as ReturnType<typeof vi.fn>
   }
 }
 
 describe('Settings runtime application commands', () => {
-  it('installs the exact 21-command inventory and keeps Task-only routing off renderer IPC', async () => {
+  it('accepts only known local Codex transport recovery requests', async () => {
+    const { dependencies, workflowMethod } = createDependencies()
+    const restore = workflowMethod('restoreCodexSubscriptionTransport')
+    const router = createApplicationCommandRouter()
+    registerRuntimeSettingsApplicationCommands(router.registrar, dependencies)
+    const command = settingsRuntimeApplicationCommands.restoreCodexSubscriptionTransport
+    const request = { transport: 'auto', currentProvider: 'open-science-chatgpt-https' } as const
+
+    await expect(
+      router.dispatcher.invoke(command, invocation([request], 'remote'))
+    ).rejects.toThrow('only available from the local app')
+    await expect(
+      router.dispatcher.invoke(
+        command,
+        invocation([{ ...request, currentProvider: 'external-route' }])
+      )
+    ).rejects.toThrow('Invalid Codex subscription transport recovery request')
+    expect(restore).not.toHaveBeenCalled()
+    await router.dispatcher.invoke(command, invocation([request]))
+    expect(restore).toHaveBeenCalledWith(request)
+  })
+
+  it('installs the exact command inventory and keeps Task-only routing off renderer IPC', async () => {
     const { dependencies, workflowMethod } = createDependencies()
     const selected = { activeProviderId: 'provider-1' }
     workflowMethod('setActiveProvider').mockResolvedValue(selected)
@@ -186,8 +237,8 @@ describe('Settings runtime application commands', () => {
     expect(workflowMethod('setReasoningEffort')).toHaveBeenCalledWith({ effort: 'high' })
   })
 
-  it('rejects all fifteen local-only commands before a runtime workflow can run', async () => {
-    const { dependencies, workflowMethod } = createDependencies()
+  it('rejects all twenty-two local-only commands before a runtime workflow can run', async () => {
+    const { dependencies, workflowMethod, teamMethod } = createDependencies()
     const router = createApplicationCommandRouter()
     registerRuntimeSettingsApplicationCommands(router.registrar, dependencies)
 
@@ -206,7 +257,14 @@ describe('Settings runtime application commands', () => {
       [settingsRuntimeApplicationCommands.beginXaiOAuthLogin, []],
       [settingsRuntimeApplicationCommands.waitXaiOAuthLogin, []],
       [settingsRuntimeApplicationCommands.cancelXaiOAuthLogin, []],
-      [settingsRuntimeApplicationCommands.logoutXaiOAuth, []]
+      [settingsRuntimeApplicationCommands.logoutXaiOAuth, []],
+      [settingsRuntimeApplicationCommands.setTeamServer, [{ serverUrl: 'https://lab.example' }]],
+      [settingsRuntimeApplicationCommands.checkTeam, []],
+      [settingsRuntimeApplicationCommands.beginTeamLogin, []],
+      [settingsRuntimeApplicationCommands.waitTeamLogin, []],
+      [settingsRuntimeApplicationCommands.cancelTeamLogin, []],
+      [settingsRuntimeApplicationCommands.refreshTeam, []],
+      [settingsRuntimeApplicationCommands.logoutTeam, []]
     ] as const
 
     for (const [command, args] of attempts) {
@@ -227,10 +285,17 @@ describe('Settings runtime application commands', () => {
     expect(workflowMethod('waitXaiOAuthLogin')).not.toHaveBeenCalled()
     expect(workflowMethod('cancelXaiOAuthLogin')).not.toHaveBeenCalled()
     expect(workflowMethod('logoutXaiOAuth')).not.toHaveBeenCalled()
+    expect(teamMethod('setTeamServer')).not.toHaveBeenCalled()
+    expect(teamMethod('checkTeam')).not.toHaveBeenCalled()
+    expect(teamMethod('beginTeamLogin')).not.toHaveBeenCalled()
+    expect(teamMethod('waitTeamLogin')).not.toHaveBeenCalled()
+    expect(teamMethod('cancelTeamLogin')).not.toHaveBeenCalled()
+    expect(teamMethod('refreshTeam')).not.toHaveBeenCalled()
+    expect(teamMethod('logoutTeam')).not.toHaveBeenCalled()
   })
 
   it('delegates local runtime and authentication requests without taking effect ownership', async () => {
-    const { dependencies, workflowMethod } = createDependencies()
+    const { dependencies, workflowMethod, teamMethod } = createDependencies()
     const router = createApplicationCommandRouter()
     registerRuntimeSettingsApplicationCommands(router.registrar, dependencies)
 
@@ -294,6 +359,34 @@ describe('Settings runtime application commands', () => {
       settingsRuntimeApplicationCommands.logoutXaiOAuth,
       invocation([] as const)
     )
+    await router.dispatcher.invoke(
+      settingsRuntimeApplicationCommands.setTeamServer,
+      invocation([{ serverUrl: 'https://lab.example' }] as const)
+    )
+    await router.dispatcher.invoke(
+      settingsRuntimeApplicationCommands.checkTeam,
+      invocation([] as const)
+    )
+    await router.dispatcher.invoke(
+      settingsRuntimeApplicationCommands.beginTeamLogin,
+      invocation([] as const)
+    )
+    await router.dispatcher.invoke(
+      settingsRuntimeApplicationCommands.waitTeamLogin,
+      invocation([] as const)
+    )
+    await router.dispatcher.invoke(
+      settingsRuntimeApplicationCommands.cancelTeamLogin,
+      invocation([] as const)
+    )
+    await router.dispatcher.invoke(
+      settingsRuntimeApplicationCommands.refreshTeam,
+      invocation([] as const)
+    )
+    await router.dispatcher.invoke(
+      settingsRuntimeApplicationCommands.logoutTeam,
+      invocation([] as const)
+    )
 
     expect(workflowMethod('uninstallRuntime').mock.calls).toEqual([
       ['uninstallClaude', 'claude-code'],
@@ -312,6 +405,37 @@ describe('Settings runtime application commands', () => {
     expect(workflowMethod('waitXaiOAuthLogin')).toHaveBeenCalledOnce()
     expect(workflowMethod('cancelXaiOAuthLogin')).toHaveBeenCalledOnce()
     expect(workflowMethod('logoutXaiOAuth')).toHaveBeenCalledOnce()
+    expect(teamMethod('setTeamServer')).toHaveBeenCalledWith({ serverUrl: 'https://lab.example' })
+    expect(teamMethod('checkTeam')).toHaveBeenCalledWith(undefined)
+    expect(teamMethod('beginTeamLogin')).toHaveBeenCalledExactlyOnceWith(
+      false,
+      expect.any(AbortSignal)
+    )
+    expect(teamMethod('waitTeamLogin')).toHaveBeenCalledOnce()
+    expect(teamMethod('cancelTeamLogin')).toHaveBeenCalledOnce()
+    expect(teamMethod('refreshTeam')).toHaveBeenCalledOnce()
+    expect(teamMethod('logoutTeam')).toHaveBeenCalledOnce()
+  })
+
+  it('routes call billing from Electron with its caller lifetime and refuses browser invocation', async () => {
+    const { dependencies, teamMethod } = createDependencies()
+    const router = createApplicationCommandRouter()
+    registerRuntimeSettingsApplicationCommands(router.registrar, dependencies)
+    const lookup = settingsRuntimeApplicationCommands.getTeamCallPoints
+    const args = ['reference'] as const
+    const callerContext = createElectronCallerContext(1)
+    const caller = { ...callerLease(), leaseId: callerContext.leaseId }
+    teamMethod('getTeamCallPoints').mockResolvedValue(0)
+    await expect(
+      router.dispatcher.invoke(lookup, {
+        args,
+        callerContext,
+        callerLease: caller
+      })
+    ).resolves.toBe(0)
+    expect(teamMethod('getTeamCallPoints')).toHaveBeenCalledWith('reference', caller.signal)
+    await expect(router.dispatcher.invoke(lookup, invocation(args))).rejects.toThrow('desktop app')
+    expect(teamMethod('getTeamCallPoints')).toHaveBeenCalledOnce()
   })
 
   it('preserves reasoning and isolated-token transport validation before workflow delegation', async () => {

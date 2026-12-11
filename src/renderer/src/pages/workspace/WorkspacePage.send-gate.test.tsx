@@ -21,10 +21,22 @@ import { useProjectStore } from '@/stores/project-store'
 import { createInitialReviewState, useReviewStore } from '@/stores/review-store'
 import {
   createInitialSessionState,
+  hydrateSession,
+  toPersistedSession,
   useSessionStore,
   type ChatSession
 } from '@/stores/session-store'
-import type { PersistedChatSession } from '../../../../shared/session-persistence'
+import {
+  materializeSessionConversationGraph,
+  type PersistedChatSession
+} from '../../../../shared/session-persistence'
+import {
+  resolveActiveConversationActivities,
+  resolveActiveConversationMessages,
+  projectConversationMessage
+} from '../../../../shared/conversation-graph'
+import { canAdmitExistingWorkspacePrompt } from '@/lib/acp/workspace-runtime-prompt-preparation-owner'
+import type { SessionWriteIssue } from '@/lib/session-persistence/session-write-recovery'
 import {
   reportWorkspaceOperationError,
   useWorkspaceOperationErrors
@@ -44,6 +56,10 @@ let conversationProps: Parameters<(typeof import('./ConversationPanel'))['Conver
 
 const runtime = vi.hoisted(() => ({
   actionError: null as string | null,
+  sessionCleanups: {} as ReturnType<
+    (typeof import('@/lib/acp/useWorkspaceAgentRuntime'))['useWorkspaceAgentRuntime']
+  >['sessionCleanups'],
+  retrySessionCleanup: vi.fn().mockResolvedValue(undefined),
   promptInFlightSessionIds: [] as string[],
   sendPreparationInFlightSessionIds: [] as string[],
   nativeContextCompactionSessionIds: ['sess-a'] as string[],
@@ -69,6 +85,8 @@ vi.mock('@/components/ui/resizable', () => ({
 
 vi.mock('@/lib/acp/useWorkspaceAgentRuntime', () => ({
   useWorkspaceAgentRuntime: () => ({
+    sessionCleanups: runtime.sessionCleanups,
+    retrySessionCleanup: runtime.retrySessionCleanup,
     actionError: runtime.actionError,
     pendingPermissions: [],
     promptInFlightSessionIds: runtime.promptInFlightSessionIds,
@@ -213,6 +231,7 @@ describe('WorkspacePage send gate while compacting', () => {
     })
     vi.clearAllMocks()
     runtime.actionError = null
+    runtime.sessionCleanups = {}
     useWorkspaceOperationErrors.setState({
       errors: {},
       providerValidations: {},
@@ -268,7 +287,9 @@ describe('WorkspacePage send gate while compacting', () => {
   })
 
   const renderPage = async (
-    persistenceBlockedSessionIds: readonly string[] = []
+    persistenceBlockedSessionIds: readonly string[] = [],
+    persistenceWriteIssues: readonly SessionWriteIssue[] = [],
+    onReviewPersistence?: () => void
   ): Promise<void> => {
     root = createRoot(container)
     await act(async () => {
@@ -277,11 +298,71 @@ describe('WorkspacePage send gate while compacting', () => {
           isSessionPersistenceHydrated={true}
           isSessionPersistenceReady={true}
           persistenceBlockedSessionIds={persistenceBlockedSessionIds}
+          persistenceWriteIssues={persistenceWriteIssues}
+          onReviewPersistence={onReviewPersistence}
           canDeleteConversations={true}
         />
       )
     })
   }
+
+  it('keeps cleanup recovery available without a Session row and scopes it to the Project', async () => {
+    useSessionStore.setState({ sessions: [], selectedSessionId: undefined })
+    const cleanup = {
+      projectId: 'proj-1',
+      sessionId: 'late-real-session',
+      result: { status: 'failed', reason: 'runtime', runtimeDetached: false } as const,
+      retrying: false
+    }
+    runtime.sessionCleanups = {
+      current: cleanup,
+      other: { ...cleanup, projectId: 'proj-2', sessionId: 'other-project-cleanup' }
+    }
+    await renderPage()
+    expect(container.textContent).toContain('Session cleanup needs attention')
+    expect(container.textContent).toContain('late-real-session')
+    expect(container.textContent).not.toContain('other-project-cleanup')
+    const retryButton = (): HTMLButtonElement =>
+      Array.from(container.querySelectorAll('button')).find(
+        (button) => button.textContent === 'Retry cleanup'
+      )!
+    await act(async () => retryButton().click())
+    expect(runtime.retrySessionCleanup).toHaveBeenCalledExactlyOnceWith({
+      projectId: 'proj-1',
+      sessionId: 'late-real-session'
+    })
+    const present = async (ready = true): Promise<void> => {
+      await act(async () => {
+        root.render(
+          <WorkspacePage
+            isSessionPersistenceHydrated={true}
+            isSessionPersistenceReady={ready}
+            canDeleteConversations={ready}
+          />
+        )
+      })
+    }
+    runtime.sessionCleanups = { current: { ...cleanup, retrying: true } }
+    await present()
+    expect(retryButton().disabled).toBe(true)
+    expect(retryButton().getAttribute('aria-busy')).toBe('true')
+    runtime.sessionCleanups = {
+      current: {
+        ...cleanup,
+        result: { status: 'deleted', runtimeDetached: true, cleanupPending: true }
+      }
+    }
+    await present(false)
+    expect(container.textContent).toContain(
+      'The Session was deleted, but some cleanup could not be completed.'
+    )
+    expect(retryButton().disabled).toBe(true)
+    await present()
+    expect(retryButton().disabled).toBe(false)
+    runtime.sessionCleanups = {}
+    await present()
+    expect(container.textContent).not.toContain('Session cleanup needs attention')
+  })
 
   it('binds header pin actions to the existing Session owner and disables mutations before persistence is ready', async () => {
     const togglePinned = vi
@@ -560,6 +641,77 @@ describe('WorkspacePage send gate while compacting', () => {
     expect(conversationProps.conversation.availability.submit).toBe(true)
   })
 
+  it('allows sending on a branch with only another branch’s pending question', async () => {
+    const active = createReviewableSession()
+    const original = materializeSessionConversationGraph({
+      ...toPersistedSession(active),
+      status: 'waiting-for-user',
+      activities: [
+        {
+          id: 'ask-other',
+          kind: 'tool',
+          status: 'in_progress',
+          title: 'Other question',
+          eventIds: [],
+          sortIndex: 1,
+          createdAt: 1,
+          updatedAt: 1,
+          promptMessageId: active.messages[0].id,
+          elicitation: {
+            state: 'pending',
+            message: 'Other question',
+            fields: [],
+            durable: { kind: 'agent-user-choice', requestId: 'other' }
+          }
+        }
+      ]
+    })
+    const graph = original.conversationGraph!
+    const sibling = { ...graph.branches[0], id: 'sibling', headMessageId: 'sibling-prompt' }
+    const selectedGraph = {
+      ...graph,
+      frames: graph.frames.map((frame) => ({ ...frame, activeBranchId: sibling.id })),
+      branches: [...graph.branches, sibling],
+      messages: [
+        ...graph.messages,
+        { ...graph.messages[0], id: sibling.headMessageId, introducedOnBranchId: sibling.id }
+      ]
+    }
+    const session = hydrateSession({
+      ...original,
+      conversationGraph: selectedGraph,
+      messages: resolveActiveConversationMessages(selectedGraph).map(projectConversationMessage),
+      ...resolveActiveConversationActivities(selectedGraph)
+    })
+    expect(session.activities ?? []).toHaveLength(0)
+    useSessionStore.setState({ sessions: [session], selectedSessionId: active.id })
+    expect(
+      canAdmitExistingWorkspacePrompt(
+        { pendingPermissions: [], promptInFlightSessionIds: [] },
+        { sessionId: active.id }
+      )
+    ).toBe(true)
+    await renderPage()
+    await act(async () =>
+      conversationProps.composer.actions.changeDoc(textDoc('Active branch draft'))
+    )
+    expect(conversationProps.elicitation.requests).toEqual([])
+    expect(conversationProps.conversation.availability.submit).toBe(true)
+    // A newly announced live wait may belong to this branch before its request arrives.
+    await act(async () =>
+      useSessionStore.setState({
+        sessions: [{ ...session, liveInteractionState: { permission: false, elicitation: true } }]
+      })
+    )
+    expect(conversationProps.conversation.availability.submit).toBe(false)
+    expect(
+      canAdmitExistingWorkspacePrompt(
+        { pendingPermissions: [], promptInFlightSessionIds: [] },
+        { sessionId: active.id }
+      )
+    ).toBe(false)
+  })
+
   it('blocks further sends after an active Session exceeds the storage limit', async () => {
     useSessionStore.setState({
       ...createInitialSessionState(),
@@ -587,6 +739,31 @@ describe('WorkspacePage send gate while compacting', () => {
     await act(async () => conversationProps.composer.actions.changeDoc(textDoc('Keep working')))
     expect(conversationProps.view.persistenceBlocked).toBe(false)
     expect(conversationProps.conversation.availability.submit).toBe(true)
+  })
+
+  it('projects the active conversation write issue and its recovery action while send stays blocked', async () => {
+    runtime.nativeContextCompactionSessionIds = []
+    const issue: SessionWriteIssue = {
+      target: 'session:sess-a',
+      sessionId: 'sess-a',
+      projectId: 'proj-1',
+      kind: 'connection',
+      state: 'failed',
+      canDiscard: true,
+      reviewRequired: true
+    }
+    const review = vi.fn()
+    await renderPage(
+      ['sess-a'],
+      [{ ...issue, target: 'session:other', sessionId: 'other', kind: 'size-limit' }, issue],
+      review
+    )
+    expect(conversationProps.view.persistenceIssue).toBe(issue)
+    expect(conversationProps.view.persistenceBlocked).toBe(true)
+    await act(async () => conversationProps.composer.actions.changeDoc(textDoc('Keep my draft')))
+    expect(conversationProps.conversation.availability.submit).toBe(false)
+    conversationProps.sessionTools.reviewPersistence?.()
+    expect(review).toHaveBeenCalledOnce()
   })
 
   it('defaults Memory off and explains the global gate when Memory is off in Settings', async () => {
@@ -1343,6 +1520,47 @@ describe('WorkspacePage send gate while compacting', () => {
     expect(conversationProps.conversation.availability.submit).toBe(true)
   })
 
+  it('reports an automatic Stop failure on the affected Session when Lab sign-in expires', async () => {
+    runtime.cancelRun.mockRejectedValueOnce(new Error('Cancellation unavailable'))
+    runtime.promptInFlightSessionIds = ['sess-a']
+    useSessionStore.setState({
+      sessions: [
+        createSession({
+          agentConfiguration: {
+            providerId: 'builtin-lab',
+            model: 'team:research-default',
+            reasoningEffort: 'default'
+          }
+        })
+      ],
+      selectedSessionId: 'sess-a'
+    })
+    useSettingsStore.setState({
+      activeProviderId: 'builtin-lab',
+      activeModel: 'team:research-default',
+      providers: [
+        {
+          id: 'builtin-lab',
+          type: 'lab',
+          name: 'team',
+          models: ['team:research-default'],
+          supportsImageInput: false,
+          hasKey: false,
+          needsKey: false
+        }
+      ],
+      team: {
+        state: 'expired',
+        serverUrl: 'https://lab.example.com',
+        error: { code: 'expired' }
+      }
+    })
+    await renderPage()
+
+    expect(runtime.cancelRun).toHaveBeenCalledWith('sess-a')
+    expect(useWorkspaceOperationErrors.getState().errors['sess-a']).toBe('Cancellation unavailable')
+  })
+
   it('locks draft submission and message editing while a send prepares runtime adoption', async () => {
     await renderPage()
 
@@ -1467,7 +1685,12 @@ describe('WorkspacePage send gate while compacting', () => {
   it('allows repair and sending after initial connection failure without clearing the error', async () => {
     useSessionStore.setState({
       sessions: [
-        createSession({ status: 'error', isPending: true, error: 'Agent startup failed' })
+        createSession({
+          status: 'error',
+          isPending: true,
+          pendingRetryable: true,
+          error: 'Agent startup failed'
+        })
       ],
       selectedSessionId: 'sess-a'
     })
@@ -1589,6 +1812,69 @@ describe('WorkspacePage send gate while compacting', () => {
 
     expect(runtime.setMemoryEnabled).toHaveBeenCalledWith('sess-a', false)
     expect(conversationProps.view.actionError).toBe('Memory update failed')
+  })
+
+  it('hydrates a displayed page before changing automatic review', async () => {
+    const complete = toPersistedSession(createReviewableSession())
+    let resolve!: (session: PersistedChatSession) => void
+    const loadOne = vi.fn(
+      () =>
+        new Promise<PersistedChatSession>((done) => {
+          resolve = done
+        })
+    )
+    window.api.sessions = { loadOne } as never
+    useSessionStore.setState({
+      sessions: [
+        {
+          ...createReviewableSession(),
+          contentLoaded: false,
+          historyPage: { revision: 0, hasMore: true, totalItems: 80 }
+        }
+      ],
+      selectedSessionId: 'sess-a'
+    })
+    await renderPage()
+    act(() => conversationProps.agentControls.toggleAutoReview?.(true))
+    expect(loadOne).toHaveBeenCalledOnce()
+    expect(useSessionStore.getState().sessions[0].autoReviewEnabled).not.toBe(true)
+    await act(async () => {
+      resolve(complete)
+    })
+    const saved = toPersistedSession(useSessionStore.getState().sessions[0])
+    expect(saved.autoReviewEnabled).toBe(true)
+    expect(saved.messages).toEqual(complete.messages)
+  })
+
+  it('hydrates complete history before assembling a manual review from a displayed page', async () => {
+    const complete = toPersistedSession(createReviewableSession())
+    let resolve!: (session: PersistedChatSession) => void
+    const loadOne = vi.fn(
+      () =>
+        new Promise<PersistedChatSession>((done) => {
+          resolve = done
+        })
+    )
+    window.api.sessions = { loadOne } as never
+    useSessionStore.setState({
+      sessions: [
+        {
+          ...createReviewableSession(),
+          contentLoaded: false,
+          historyPage: { revision: 0, hasMore: true, totalItems: 80 }
+        }
+      ],
+      selectedSessionId: 'sess-a'
+    })
+    await renderPage()
+    act(() => conversationProps.workflows.review.request())
+    expect(loadOne).toHaveBeenCalledOnce()
+    expect(window.api.reviewer.run).not.toHaveBeenCalled()
+    await act(async () => {
+      resolve(complete)
+    })
+    expect(window.api.reviewer.run).toHaveBeenCalledOnce()
+    expect(useSessionStore.getState().sessions[0].contentLoaded).not.toBe(false)
   })
 
   it('locks a manual review request before the running event arrives', async () => {

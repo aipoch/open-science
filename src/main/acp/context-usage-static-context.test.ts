@@ -10,6 +10,7 @@ import {
   NOTEBOOK_SYSTEM_PROMPT_APPEND
 } from '../notebook/mcp-server'
 import type { AgentFrameworkId } from '../agent-framework/types'
+import { AGENT_FRAMEWORK_ID_VALUES } from '../../shared/agent-framework-id'
 import { contextUsageMcpSections } from './context-usage-static-context'
 
 describe('contextUsageMcpSections', () => {
@@ -55,10 +56,8 @@ describe('contextUsageMcpSections', () => {
         frameworkId: AgentFrameworkId
         codexBridgeAliases?: boolean
       }> = [
-        { frameworkId: 'codex' },
-        { frameworkId: 'codex', codexBridgeAliases: true },
-        { frameworkId: 'claude-code' },
-        { frameworkId: 'opencode' }
+        ...AGENT_FRAMEWORK_ID_VALUES.map((frameworkId) => ({ frameworkId })),
+        { frameworkId: 'codex', codexBridgeAliases: true }
       ]
 
       // Baseline before deduplication was about 5.2k cl100k tokens (3.6k schema + 1.6k prompt).
@@ -70,6 +69,8 @@ describe('contextUsageMcpSections', () => {
       // Shell runtime binding and recovery guidance adds ~31 tokens so retries preserve the selected
       // dialect and recovery prerequisite instead of guessing from the host platform.
       // Scoped recovery keeps selectors and tool behavior here; failure-specific advice is dynamic.
+      // Optional option pros/cons, their bounds and meaningful-trade-off guidance add ~130 tokens.
+      // Retain the existing guidance and bound the complete largest platform/framework variant.
       for (const { frameworkId, codexBridgeAliases } of frameworks) {
         const [{ text: schema }] = contextUsageMcpSections(frameworkId, {
           artifacts: false,
@@ -89,7 +90,7 @@ describe('contextUsageMcpSections', () => {
             tokenCount(`${NOTEBOOK_SYSTEM_PROMPT_APPEND}\n${JSON.stringify(tools)}`),
             `${frameworkId}${codexBridgeAliases ? ' (bridge aliases)' : ''}`
           )
-          .toBeLessThanOrEqual(4_800)
+          .toBeLessThanOrEqual(4_950)
       }
     }
   )

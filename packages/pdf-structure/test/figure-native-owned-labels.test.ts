@@ -3,23 +3,22 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const {
   nativeFigureMarginPageNumber,
   nativeRepeatedFigureHeader,
   nativeOwnedFigureLabels,
+  nativeOwnedFigureBottomLabels,
   nativeOwnedFigureGlyphTails,
   nativePanelTopHeading,
   nativeTableDividerGraphic
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-owned-figure-labels.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native-owned-figure-labels.mjs')).href)
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 const { nativeFigureLabelBounds } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-crop-geometry.mjs')).href
+  pathToFileURL(resolve('resources/figure/crop-geometry.mjs')).href
 )
 
 function repeatedNativeHeader(kind: string): ReturnType<typeof JSON.parse> {
@@ -552,3 +551,118 @@ it.each([
   if (missing === 'outside-segment') f.rules.at(-1)[3] = f.tables[0][3] + 1
   expect(nativeTableDividerGraphic(f.page, f.graphic, f.tables, f.rules)).toBe(false)
 })
+
+const { anonymousCertifiedPicture } = await import('./fixtures/figure-recovery-program.mjs')
+const { createNativeVectorFigureLabelCertificate, nativeVectorFigureLabelCertificateData } =
+  await import(pathToFileURL(resolve('resources/figure/native-owned-figure-labels.mjs')).href)
+const vectorLabelArguments = (f: ReturnType<typeof JSON.parse>): unknown[] => [
+  f.page,
+  f.figure,
+  f.captions,
+  f.tables,
+  f.tokens,
+  f.context,
+  f.peers,
+  f.crop
+]
+
+it('keeps complete paired descriptive captions translatable while retaining body labels', () => {
+  const f = anonymousCertifiedPicture(['(a) First sample viewed', '(b) Second sample viewed']),
+    args = vectorLabelArguments(f),
+    handle = createNativeVectorFigureLabelCertificate(...args),
+    data = nativeVectorFigureLabelCertificateData(handle, ...args)
+  expect(data.sourceItems.map((s: { text: string }) => s.text)).toEqual(['Axis', 'Value'])
+})
+
+it.each([
+  ['(a)', '(b)'],
+  ['(a) Error', '(b) Rate']
+])('does not treat bare panel keys or short labels as descriptive caption packets', (a, b) => {
+  const f = anonymousCertifiedPicture([a, b]),
+    args = vectorLabelArguments(f),
+    handle = createNativeVectorFigureLabelCertificate(...args),
+    data = nativeVectorFigureLabelCertificateData(handle, ...args)
+  expect(data.sourceItems.map((s: { text: string }) => s.text)).toEqual([
+    'Axis',
+    'Value',
+    ...(/\p{L}{2}/u.test(a) ? [a, b] : [])
+  ])
+})
+
+it('certifies only original whole label Source items inside one closed vector body', () => {
+  const f = anonymousCertifiedPicture(),
+    args = vectorLabelArguments(f),
+    h = createNativeVectorFigureLabelCertificate(...args),
+    d = nativeVectorFigureLabelCertificateData(h, ...args)
+  expect(d.sourceItems.map((s: { text: string }) => s.text)).toEqual(['Axis', 'Value'])
+  expect(d.sourceItems[0]).toBe(f.context.content.items[1].sourceItem)
+  expect(f.figure.sourceItems).toBeUndefined()
+  const original = f.context.operators.argsArray
+  f.context.operators.argsArray = structuredClone(original)
+  expect(nativeVectorFigureLabelCertificateData(h, ...args)).toBeUndefined()
+  f.context.operators.argsArray = original
+  expect(nativeVectorFigureLabelCertificateData(h, ...args)).toBe(d)
+  d.sourceItems = [...d.sourceItems]
+  expect(nativeVectorFigureLabelCertificateData(h, ...args)).toBeUndefined()
+})
+
+it.each(['existing-owner', 'caption', 'table', 'peer', 'font', 'partial-source', 'whole-form'])(
+  'preserves an unproved vector label scope: %s',
+  (mode) => {
+    const f = anonymousCertifiedPicture()
+    if (mode === 'existing-owner') f.figure.sourceItems = [f.tokens[0].sourceItem]
+    if (mode === 'caption') f.captions.push({ ...f.captions[0], rect: [70, 80, 100, 100] })
+    if (mode === 'table') f.tables.push([70, 80, 100, 100])
+    if (mode === 'peer') f.peers.push({ ...f.figure })
+    if (mode === 'font') delete f.context.content.styles.F.descent
+    if (mode === 'partial-source') f.context.content.items[1].str = 'Axi'
+    if (mode === 'whole-form')
+      f.context.operators.argsArray[
+        f.context.operators.fnArray.indexOf(f.OPS.paintFormXObjectBegin)
+      ][1] = null
+    expect(createNativeVectorFigureLabelCertificate(...vectorLabelArguments(f))).toBeUndefined()
+  }
+)
+
+it.each(['axis', 'unordered ticks', 'foreign table'])(
+  'completes a cut vector frame only below a proven numeric axis (%s)',
+  (kind) => {
+    const caption = { page: 1, lines: ['Figure 1. Response curves.'], rect: [300, 200, 550, 210] }
+    const page = {
+      pageNumber: 1,
+      width: 600,
+      height: 800,
+      invalidGraphicsBounds: 0,
+      graphicsBounds: [],
+      lines: [
+        { text: caption.lines[0], x: 300, y: 200, width: 250, height: 10, fontSize: 10 },
+        {
+          text: kind === 'unordered ticks' ? '-10 -5 5 0 10' : '-10 -5 0 5 10',
+          x: 345,
+          y: 166,
+          width: 170,
+          height: 8,
+          fontSize: 8
+        }
+      ]
+    }
+    const title = {
+      text: 'x',
+      rect: [425, 178, 430, 186],
+      horizontal: true,
+      height: 8,
+      baseline: 186,
+      fontDescent: -0.2
+    }
+    const bounds = nativeOwnedFigureBottomLabels(
+      page,
+      caption,
+      [caption],
+      kind === 'foreign table' ? [[355, 175, 450, 188]] : [],
+      [325, 50, 515, 145],
+      [[350, 55, 510, 165]],
+      [title]
+    )
+    expect(bounds).toEqual(kind === 'axis' ? [[325, 145, 515, 187.6]] : [])
+  }
+)

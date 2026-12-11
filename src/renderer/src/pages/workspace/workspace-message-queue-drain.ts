@@ -126,6 +126,10 @@ const dispatchQueuedSession = (
           })
         : await current.runtime.sendMessage({
             sessionId,
+            ...(item.snapshot ? { composerSnapshot: item.snapshot } : {}),
+            ...(item.kind === 'user' && item.notebookSubmission
+              ? { notebookSubmission: item.notebookSubmission }
+              : {}),
             onMessageAppended: () => {
               if (owner.dispatches.get(sessionId) !== activeDispatch) return
               owner.replaceItem(sessionId, item.id, { messageAppended: true })
@@ -133,7 +137,6 @@ const dispatchQueuedSession = (
             text: item.text,
             attachments: item.snapshot?.attachments,
             annotations: item.snapshot?.annotations,
-            discussionFocus: item.snapshot?.discussionFocus,
             referencedArtifacts: item.snapshot ? docToArtifactRefs(item.snapshot.doc) : undefined,
             parts: item.snapshot ? docToMessageParts(item.snapshot.doc) : undefined,
             pdfContext: item.snapshot?.pdfContext,
@@ -234,7 +237,8 @@ const sendQueuedItemNow = async (
   if (!sessionId) return
   const items = owner.itemsFor(sessionId)
   const item = items.find((candidate) => candidate.id === itemId)
-  if (!item?.snapshot || queueItemIsBusy(item)) return
+  if (!item?.snapshot || queueItemIsBusy(item) || item.error?.kind === 'delivery-unconfirmed')
+    return
   const hasPayload = queuedItemHasPayload(item)
   owner.queues.set(sessionId, [
     { ...item, phase: 'sending', error: undefined, deferredUntilIdle: false },
@@ -279,8 +283,7 @@ const sendQueuedItemNow = async (
         liveSession.conversationGraphSyncBlocked ||
         liveSession.compacting ||
         liveSession.specialistBindingPending === true ||
-        current.isBarrierInFlight(sessionId) ||
-        current.isSideChatOpen(sessionId)
+        current.isBarrierInFlight(sessionId)
       ) {
         owner.replaceItem(sessionId, itemId, {
           phase: 'queued',
@@ -320,6 +323,8 @@ const sendQueuedItemNow = async (
         deferredUntilIdle: false
       })
       owner.emit(MESSAGE_QUEUE_ANNOUNCEMENTS.steering)
+      const steeringFramework = item.agentFrameworkId ?? liveSession?.agentFrameworkId
+      let deliveryUnconfirmed: boolean
       try {
         const steered = await current.runtime.steerFollowUp({
           sessionId,
@@ -346,8 +351,25 @@ const sendQueuedItemNow = async (
           owner.emit(MESSAGE_QUEUE_ANNOUNCEMENTS.sent)
           return
         }
+        deliveryUnconfirmed = steered.reason === 'delivery-unconfirmed'
       } catch {
-        // Native follow-up is fail-closed. Keep the current run and send after it finishes.
+        // A renderer transport rejection may follow successful delivery in the built-in run.
+        deliveryUnconfirmed = steeringFramework === 'open-science-agent'
+      }
+      if (deliveryUnconfirmed) {
+        if (owner.dispatches.get(sessionId) === displacedDispatch)
+          owner.dispatches.delete(sessionId)
+        owner.replaceItem(
+          sessionId,
+          item.id,
+          {
+            phase: 'error',
+            error: { kind: 'delivery-unconfirmed' },
+            deferredUntilIdle: false
+          },
+          MESSAGE_QUEUE_ANNOUNCEMENTS.deliveryUnconfirmed
+        )
+        return
       }
     }
     if (liveTurn && hasPayload) {

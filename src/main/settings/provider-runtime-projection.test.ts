@@ -1,7 +1,10 @@
+import { join } from 'node:path'
+import { codeBuddyAccounts } from '../../shared/codebuddy-subscription'
 import { configureTestElectronHost } from '../../../test/runtime-host'
 import { describe, expect, it, vi } from 'vitest'
 
 import { getAgentFramework } from '../agent-framework'
+import { resolveResponsesBaseUrl } from '../agent-framework/codex'
 import type { StoredProvider } from './types'
 import { resolveProviderDraft } from './provider-draft-projection'
 
@@ -17,6 +20,104 @@ const { ProviderRuntimeProjectionOwner } = await import('./provider-runtime-proj
 const { encryptKey } = await import('./crypto')
 
 describe('ProviderRuntimeProjectionOwner', () => {
+  it.each([
+    ['internal', 'hy4std', 'default-model'],
+    ['external', 'default-model', 'hy4std']
+  ] as const)(
+    'uses the %s base catalog until an account catalog is available',
+    (site, first, otherSite) => {
+      const owner = new ProviderRuntimeProjectionOwner()
+      const provider: StoredProvider = {
+        ...codeBuddyAccounts[site],
+        type: 'codebuddy-subscription',
+        fetchedModels: []
+      }
+      const base = owner.toProviderView(provider).models
+      expect(base[0]).toBe(first)
+      expect(base).not.toContain(otherSite)
+      expect(owner.resolveActiveModel(provider)).toBe(first)
+      expect(owner.toProviderView({ ...provider, model: 'older-model' }).models).toEqual([
+        'older-model',
+        ...base
+      ])
+      const refreshed = { ...provider, fetchedModels: ['account-only'] }
+      expect(owner.toProviderView(refreshed).models).toEqual(['account-only'])
+      expect(owner.resolveActiveModel(refreshed)).toBe('account-only')
+    }
+  )
+
+  it('routes the same model to the saved CodeBuddy account when both sites are configured', () => {
+    const owner = new ProviderRuntimeProjectionOwner()
+    const framework = getAgentFramework('codebuddy')
+    const targets = (['internal', 'external'] as const).map((site) => {
+      const record: StoredProvider = {
+        ...codeBuddyAccounts[site],
+        type: 'codebuddy-subscription',
+        model: 'same-model',
+        apiEndpoints: ['chat-completions']
+      }
+      const selection = { kind: 'required', model: 'same-model' } as const
+      expect(
+        owner.resolveRuntimeTarget(record, selection, getAgentFramework('codex'))
+          .frameworkCompatible
+      ).toBe(false)
+      const target = owner.resolveRuntimeTarget(record, selection, framework)
+      expect(target.providerId).toBe(record.id)
+      const config = framework.prepareModelConfig(target.provider, {
+        storageRoot: 'profiles',
+        executablePath: 'codebuddy'
+      })
+      expect(config.env?.CODEBUDDY_INTERNET_ENVIRONMENT).toBe(site)
+      expect(config.env).not.toHaveProperty('CODEBUDDY_API_KEY')
+      expect(config.configFiles?.some((file) => file.path.endsWith('models.json'))).toBe(false)
+      return config.env?.HOME
+    })
+    expect(targets).toEqual([join('profiles', 'codebuddy-cn'), join('profiles', 'codebuddy-intl')])
+  })
+  it.each([
+    { type: 'codex-shared', codexAuthMode: undefined },
+    { type: 'codex-isolated', codexAuthMode: 'imported' },
+    { type: 'codex-isolated', codexAuthMode: 'isolated' }
+  ] as const)('projects $type/$codexAuthMode through the built-in subscription route', (auth) => {
+    const owner = new ProviderRuntimeProjectionOwner()
+    const provider: StoredProvider = {
+      id: 'builtin-codex-subscription',
+      name: 'Codex subscription',
+      ...auth
+    }
+    const framework = getAgentFramework('open-science-agent')
+    const target = owner.resolveRuntimeTarget(provider, { kind: 'configured' }, framework)
+    expect(target.frameworkCompatible).toBe(true)
+    expect(target.effectiveModel).toBeTruthy()
+    expect(target.apiEndpoints).toEqual(['responses'])
+    expect(target.provider).toMatchObject({
+      model: target.effectiveModel,
+      apiEndpoints: ['responses']
+    })
+    expect(
+      owner.resolveRuntimeTarget(provider, { kind: 'configured' }, getAgentFramework('codex'))
+        .effectiveModel
+    ).toBeUndefined()
+    const catalog = owner.resolveRuntimeModelCatalog(provider, framework)
+    expect(catalog.length).toBeGreaterThan(0)
+    expect(
+      catalog.every((entry) => entry.frameworkCompatible && entry.apiEndpoints[0] === 'responses')
+    ).toBe(true)
+    const fixed = owner.resolveRuntimeTarget(
+      provider,
+      { kind: 'required', model: target.effectiveModel! },
+      framework
+    )
+    expect(fixed.effectiveModel).toBe(target.effectiveModel)
+    expect(() =>
+      owner.resolveRuntimeTarget(
+        provider,
+        { kind: 'required', model: 'unavailable-model' },
+        framework
+      )
+    ).toThrow(/not available/)
+  })
+
   it.each(['claude-code', 'opencode', 'codex', 'codebuddy'] as const)(
     'offers only the base DeepSeek model and rejects removed selections for %s',
     (frameworkId) => {
@@ -78,6 +179,145 @@ describe('ProviderRuntimeProjectionOwner', () => {
         model: 'manual-model[1m]',
         contextWindow: type === 'custom' ? 200_000 : 1_000_000
       })
+    }
+  )
+
+  it.each([undefined, { fetchedAt: 1, models: [{ id: 'gpt-6.1-sol' }] }])(
+    'uses the versioned official OpenAI route with a bundled or refreshed model catalog',
+    (modelCatalog) => {
+      const provider: StoredProvider = {
+        id: 'openai',
+        type: 'official',
+        vendorId: 'openai',
+        name: 'OpenAI',
+        modelCatalog
+      }
+      const target = new ProviderRuntimeProjectionOwner().resolveRuntimeTarget(
+        provider,
+        { kind: 'configured' },
+        getAgentFramework('codex')
+      )
+      expect(resolveResponsesBaseUrl(target.provider)).toBe('https://api.openai.com/v1')
+    }
+  )
+
+  it('restores only trusted protocol routes from a saved official catalog', () => {
+    const owner = new ProviderRuntimeProjectionOwner()
+    const provider: StoredProvider = {
+      id: 'saved',
+      type: 'official',
+      name: 'OpenCode',
+      vendorId: 'opencode',
+      modelCatalog: {
+        fetchedAt: 1,
+        models: [
+          {
+            id: 'mixed',
+            routes: {
+              responses: 'https://opencode.ai/inference/v1',
+              messages: 'https://other.example.invalid/v1'
+            }
+          },
+          { id: 'foreign-only', routes: { responses: 'https://other.example.invalid/v1' } }
+        ]
+      }
+    }
+    expect(owner.toProviderView(provider).models).toEqual(['mixed'])
+    const [target] = owner.resolveRuntimeModelCatalog(provider, getAgentFramework('codex'))
+    expect(target.apiEndpoints).toEqual(['responses'])
+    expect(resolveResponsesBaseUrl(target.provider)).toBe('https://opencode.ai/inference/v1')
+    expect(owner.toProviderView({ ...provider, vendorId: 'openai' }).models).toEqual([])
+  })
+
+  it('configures full context limits for discovered Anthropic models in OpenCode', () => {
+    const owner = new ProviderRuntimeProjectionOwner()
+    const framework = getAgentFramework('opencode')
+    const model = 'claude-sonnet-4-6'
+    const maxInputTokens = 990_000
+    const maxOutputTokens = 128_000
+    const provider: StoredProvider = {
+      id: 'anthropic',
+      type: 'official',
+      vendorId: 'anthropic',
+      name: 'Anthropic',
+      modelCatalog: {
+        fetchedAt: 1,
+        models: [
+          ...[model, 'claude-opus-4-6', 'claude-opus-4-7'].map((id) => ({
+            id,
+            maxInputTokens,
+            maxOutputTokens
+          })),
+          { id: 'directory-only-model', maxInputTokens }
+        ]
+      }
+    }
+    const target = owner.resolveRuntimeTarget(provider, { kind: 'required', model }, framework)
+    const config = framework.prepareModelConfig(target.provider, {
+      storageRoot: 'profiles',
+      executablePath: 'opencode',
+      providerModelCatalog: owner.resolveRuntimeModelCatalog(provider, framework)
+    })
+    const models = JSON.parse(config.env!.OPENCODE_CONFIG_CONTENT).provider.anthropic.models
+    const limit = { context: 1_000_000, input: maxInputTokens, output: maxOutputTokens }
+    expect(models).toMatchObject({
+      [model]: { limit },
+      'claude-opus-4-6': { limit },
+      'claude-opus-4-7': { limit }
+    })
+    expect(models['directory-only-model']).not.toHaveProperty('limit')
+  })
+
+  it('reads a large inventory once while enumerating its runtime targets', () => {
+    const models = Array.from({ length: 1000 }, (_, index) => ({ id: 'model-' + index }))
+    const readModels = vi.fn(() => models)
+    const stored: StoredProvider = {
+      id: 'directory',
+      type: 'official',
+      vendorId: 'opencode',
+      name: 'Directory',
+      modelCatalog: {
+        fetchedAt: 1,
+        get models() {
+          return readModels()
+        }
+      }
+    }
+    const targets = new ProviderRuntimeProjectionOwner().resolveRuntimeModelCatalog(
+      stored,
+      getAgentFramework('pi')
+    )
+    expect(targets.map((target) => target.effectiveModel)).toEqual(models.map((model) => model.id))
+    expect(readModels).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['openrouter', 'requesty'] as const)(
+    'excludes a historical full %s snapshot from views and runtime targets',
+    (vendorId) => {
+      const owner = new ProviderRuntimeProjectionOwner()
+      const stored: StoredProvider = {
+        id: vendorId,
+        name: vendorId,
+        type: 'official',
+        vendorId
+      }
+      const models = owner.toProviderView(stored).models
+      const historical = {
+        ...stored,
+        fetchedModels: ['directory-only'],
+        modelCatalogStatus: { attemptedAt: 1, ok: true },
+        modelCatalog: { fetchedAt: 1, models: [{ id: 'directory-only' }] }
+      }
+      expect(owner.toProviderView(historical)).toMatchObject({
+        models,
+        modelCatalog: undefined,
+        modelCatalogStatus: undefined
+      })
+      expect(
+        owner
+          .resolveRuntimeModelCatalog(historical, getAgentFramework('codex'))
+          .map((target) => target.effectiveModel)
+      ).toEqual(models)
     }
   )
 
@@ -188,15 +428,15 @@ describe('ProviderRuntimeProjectionOwner', () => {
     }
 
     expect(owner.toProviderView(openai).models).toEqual(
-      expect.arrayContaining(['gpt-6-sol', 'gpt-6-luna'])
+      expect.arrayContaining(['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6-sol', 'gpt-6-luna'])
     )
     expect(owner.toProviderView(codex).models).toEqual(
-      expect.arrayContaining(['gpt-6-sol', 'gpt-6-luna'])
+      expect.arrayContaining(['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6-sol', 'gpt-6-luna'])
     )
   })
 
   it.each(['official', 'codex-isolated', 'codex-shared'] as const)(
-    'offers GPT-6.1 Sol only as an explicit selection for %s',
+    'resolves the default and explicit GPT models for %s',
     (type) => {
       const owner = new ProviderRuntimeProjectionOwner()
       const provider: StoredProvider = {
@@ -206,13 +446,11 @@ describe('ProviderRuntimeProjectionOwner', () => {
         name: 'OpenAI',
         apiEndpoints: ['responses']
       }
-      const model = 'gpt-6.1-sol'
+      const model = 'gpt-6.2-sol'
 
       expect(owner.toProviderView(provider).models).toContain(model)
-      expect(owner.resolveActiveModel(provider)).toBe(
-        type === 'official' ? 'gpt-5.6-sol' : undefined
-      )
-      expect(owner.resolveActiveModel(provider, 'gpt-6-sol')).toBe('gpt-6-sol')
+      expect(owner.resolveActiveModel(provider)).toBe(type === 'official' ? model : undefined)
+      expect(owner.resolveActiveModel(provider, 'gpt-5.6-sol')).toBe('gpt-5.6-sol')
 
       for (const frameworkId of ['codex', 'opencode', 'claude-code'] as const) {
         const target = owner.resolveRuntimeTarget(
@@ -443,6 +681,51 @@ describe('ProviderRuntimeProjectionOwner', () => {
     )
   })
 
+  it('projects Lab per-model context, output and image capabilities', () => {
+    const owner = new ProviderRuntimeProjectionOwner()
+    const provider: StoredProvider = {
+      id: 'builtin-lab',
+      type: 'lab',
+      name: 'team',
+      baseUrl: 'https://lab.example/v1',
+      teamServerUrl: 'https://lab.example.com',
+      fetchedModels: ['team:vision-model', 'team:text-model'],
+      modelCapabilities: {
+        'team:vision-model': {
+          reasoning_options: [{ type: 'effort', values: ['low', 'high', 'max'] }],
+          modalities: { input: ['text', 'image'] },
+          limit: { context: 1_000_000, output: 64_000 }
+        },
+        'team:text-model': { modalities: { input: ['text'] } }
+      }
+    }
+
+    expect(owner.resolveProvider(provider, 'team:vision-model')).toMatchObject({
+      contextWindow: 1_000_000,
+      maxOutputTokens: 64_000,
+      supportsImageInput: true
+    })
+    expect(owner.resolveProvider(provider, 'team:text-model')).toMatchObject({
+      supportsImageInput: false
+    })
+    expect(owner.resolveProvider(provider, 'team:text-model')).not.toHaveProperty('contextWindow')
+    expect(owner.toProviderView(provider, 'team:vision-model')).toMatchObject({
+      labServerUrl: provider.teamServerUrl,
+      modelCapabilities: provider.modelCapabilities,
+      supportsImageInput: true
+    })
+    expect(owner.toProviderView(provider)).toMatchObject({ supportsImageInput: false })
+    const target = owner.resolveRuntimeTarget(
+      provider,
+      { kind: 'required', model: 'team:vision-model' },
+      getAgentFramework('open-science-agent')
+    )
+    expect(target.reasoningEffortProfile).toEqual({
+      supported: true,
+      slots: ['low', 'high', 'max', 'max', 'max']
+    })
+  })
+
   it('projects a configured target without mutating or exposing the stored credential', () => {
     const owner = new ProviderRuntimeProjectionOwner()
     const provider: StoredProvider = {
@@ -508,15 +791,18 @@ describe('ProviderRuntimeProjectionOwner', () => {
         name: 'DeepSeek',
         fetchedModels: ['deepseek-flash', 'deepseek-v4-pro']
       }
-      for (const model of ['deepseek-v4-flash', 'deepseek-v4-flash-vision-exp']) {
-        expect(owner.toProviderView(provider).models).toContain(model)
-        expect(
-          owner.resolveRuntimeTarget(
-            provider,
-            { kind: 'required', model },
-            getAgentFramework(frameworkId)
-          )
-        ).toMatchObject({ effectiveModel: model, provider: { model }, frameworkCompatible: true })
+      const modelCatalog = { fetchedAt: 1, models: provider.fetchedModels!.map((id) => ({ id })) }
+      for (const record of [provider, { ...provider, modelCatalog }]) {
+        for (const model of ['deepseek-v4-flash', 'deepseek-v4-flash-vision-exp']) {
+          expect(owner.toProviderView(record).models).toContain(model)
+          expect(
+            owner.resolveRuntimeTarget(
+              record,
+              { kind: 'required', model },
+              getAgentFramework(frameworkId)
+            )
+          ).toMatchObject({ effectiveModel: model, provider: { model }, frameworkCompatible: true })
+        }
       }
     }
   )
@@ -686,7 +972,7 @@ describe('ProviderRuntimeProjectionOwner', () => {
     }
   )
 
-  it('enables image input for DeepSeek V4.1 Flash and aliases while keeping native Responses', () => {
+  it('enables image input for DeepSeek V4.1 Flash and aliases while keeping Flash aliases on Chat Completions', () => {
     const owner = new ProviderRuntimeProjectionOwner()
     const provider: StoredProvider = {
       id: 'deepseek',
@@ -695,7 +981,19 @@ describe('ProviderRuntimeProjectionOwner', () => {
       name: 'DeepSeek'
     }
 
-    for (const model of ['deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp']) {
+    expect(
+      owner.resolveRuntimeTarget(
+        provider,
+        { kind: 'required', model: 'deepseek-flash' },
+        getAgentFramework('codex')
+      )
+    ).toMatchObject({
+      apiEndpoints: ['messages', 'chat-completions', 'responses'],
+      needsNativeResponsesCompatibility: true,
+      provider: { supportsImageInput: true, model: 'deepseek-flash' }
+    })
+
+    for (const model of ['deepseek-v4-flash', 'deepseek-v4-flash-vision-exp']) {
       expect(
         owner.resolveRuntimeTarget(
           provider,
@@ -703,57 +1001,67 @@ describe('ProviderRuntimeProjectionOwner', () => {
           getAgentFramework('codex')
         )
       ).toMatchObject({
-        apiEndpoints: ['messages', 'chat-completions', 'responses'],
-        needsNativeResponsesCompatibility: true,
+        apiEndpoints: ['messages', 'chat-completions'],
+        needsNativeResponsesCompatibility: false,
         provider: { supportsImageInput: true, model }
       })
     }
-    expect(owner.toProviderView(provider).supportsImageInput).toBe(false)
+    expect(owner.toProviderView(provider).supportsImageInput).toBe(true)
   })
 
-  it('projects regional Tencent Hy4 across every supported framework', () => {
-    const owner = new ProviderRuntimeProjectionOwner()
-    const provider: StoredProvider = {
-      id: 'tencent-tokenhub',
-      type: 'official',
-      vendorId: 'tencent',
-      region: 'international',
-      name: 'Tencent TokenHub'
-    }
+  it.each([
+    ['hy4', true],
+    ['glm-5.3-flash', true],
+    ['deepseek/deepseek-flash', true],
+    ['deepseek-v4.1-flash', true],
+    ['minimax-m3', true],
+    ['hy4-preview', false]
+  ] as const)(
+    'projects regional Tencent %s across every supported framework',
+    (model, supportsImageInput) => {
+      const owner = new ProviderRuntimeProjectionOwner()
+      const provider: StoredProvider = {
+        id: 'tencent-tokenhub',
+        type: 'official',
+        vendorId: 'tencent',
+        region: 'international',
+        name: 'Tencent TokenHub'
+      }
 
-    for (const frameworkId of ['claude-code', 'opencode', 'codex', 'codebuddy'] as const) {
+      for (const frameworkId of ['claude-code', 'opencode', 'codex', 'codebuddy'] as const) {
+        expect(
+          owner.resolveRuntimeTarget(
+            provider,
+            { kind: 'required', model },
+            getAgentFramework(frameworkId)
+          )
+        ).toMatchObject({
+          effectiveModel: model,
+          apiEndpoints: ['messages', 'chat-completions', 'responses'],
+          frameworkCompatible: true,
+          provider: {
+            vendorId: 'tencent',
+            baseUrl: 'https://tokenhub-intl.tencentcloudmaas.com',
+            chatCompletionsBaseUrl: 'https://tokenhub-intl.tencentcloudmaas.com/v1',
+            model,
+            contextWindow: 1_000_000,
+            supportsImageInput
+          }
+        })
+      }
+
       expect(
         owner.resolveRuntimeTarget(
           provider,
-          { kind: 'required', model: 'hy4-preview' },
-          getAgentFramework(frameworkId)
+          { kind: 'required', model },
+          getAgentFramework('codex')
         )
       ).toMatchObject({
-        effectiveModel: 'hy4-preview',
-        apiEndpoints: ['messages', 'chat-completions', 'responses'],
-        frameworkCompatible: true,
-        provider: {
-          vendorId: 'tencent',
-          baseUrl: 'https://tokenhub-intl.tencentcloudmaas.com',
-          chatCompletionsBaseUrl: 'https://tokenhub-intl.tencentcloudmaas.com/v1',
-          model: 'hy4-preview',
-          contextWindow: 1_000_000,
-          supportsImageInput: false
-        }
+        needsChatResponsesToChatCompletionsBridge: false,
+        needsNativeResponsesCompatibility: true
       })
     }
-
-    expect(
-      owner.resolveRuntimeTarget(
-        provider,
-        { kind: 'required', model: 'hy4-preview' },
-        getAgentFramework('codex')
-      )
-    ).toMatchObject({
-      needsChatResponsesToChatCompletionsBridge: false,
-      needsNativeResponsesCompatibility: true
-    })
-  })
+  )
 
   it.each([
     {
@@ -923,6 +1231,51 @@ describe('ProviderRuntimeProjectionOwner', () => {
     })
   })
 
+  it.each(['open-science-agent', 'opencode'] as const)(
+    'excludes non-streaming Lab models from the %s runtime catalog',
+    (frameworkId) => {
+      const owner = new ProviderRuntimeProjectionOwner()
+      const provider: StoredProvider = {
+        id: 'builtin-lab',
+        type: 'lab',
+        name: 'team',
+        baseUrl: 'https://lab.example.com/v1',
+        model: 'team:stream',
+        fetchedModels: ['team:stream', 'team:batch'],
+        modelStreaming: { 'team:stream': true, 'team:batch': false },
+        apiEndpoints: ['chat-completions']
+      }
+      const framework = getAgentFramework(frameworkId)
+      expect(owner.resolveRuntimeModelCatalog(provider, framework)).toEqual([
+        expect.objectContaining({ effectiveModel: 'team:stream' })
+      ])
+      expect(() =>
+        owner.resolveRuntimeTarget(provider, { kind: 'required', model: 'team:batch' }, framework)
+      ).toThrow(/does not support streaming/)
+    }
+  )
+
+  it('rejects every Lab runtime target when the fetched catalog is empty', () => {
+    const owner = new ProviderRuntimeProjectionOwner()
+    const provider: StoredProvider = {
+      id: 'builtin-lab',
+      type: 'lab',
+      name: 'team',
+      baseUrl: 'https://lab.example.com/v1',
+      model: 'team:removed',
+      fetchedModels: []
+    }
+    const framework = getAgentFramework('open-science-agent')
+    expect(owner.resolveRuntimeModelCatalog(provider, framework)).toEqual([])
+    expect(() =>
+      owner.resolveRuntimeTarget(
+        provider,
+        { kind: 'configured', requestedModel: 'team:removed' },
+        framework
+      )
+    ).toThrow(/no longer available/)
+  })
+
   it('builds a catalog and reasoning profile through the same effective-model policy', () => {
     const owner = new ProviderRuntimeProjectionOwner()
     const provider: StoredProvider = {
@@ -954,8 +1307,42 @@ it('rejects a persisted remote HTTP provider before projecting credentials into 
     model: 'model',
     keyRef: encryptKey('PRIVACY_CANARY')
   }
-  expect(() => owner.resolveProvider(provider)).toThrow(/HTTPS/)
+  expect(() => owner.resolveProvider(provider)).toThrow(
+    expect.objectContaining({ code: 'MODEL_HTTP_DESTINATION_NOT_ALLOWED' })
+  )
+  for (const baseUrl of [
+    'http://user:pass@gateway.example',
+    'http://gateway.example?token=x',
+    'invalid'
+  ]) {
+    expect(() => owner.resolveProvider({ ...provider, baseUrl })).toThrow()
+    expect(() => owner.resolveProvider({ ...provider, baseUrl })).not.toThrow(
+      expect.objectContaining({ code: 'MODEL_HTTP_DESTINATION_NOT_ALLOWED' })
+    )
+  }
   expect(owner.toProviderView(provider).baseUrl).toBe(provider.baseUrl)
 })
 
 await configureTestElectronHost(await import('electron'))
+
+it('projects the shared HTTP grant only when the backend supplies it', () => {
+  const owner = new ProviderRuntimeProjectionOwner()
+  const provider: StoredProvider = {
+    id: 'http-gateway',
+    type: 'custom',
+    name: 'HTTP gateway',
+    baseUrl: 'http://gateway.example:8080/v1',
+    model: 'model',
+    keyRef: 'enc:key',
+    apiEndpoints: ['messages']
+  }
+  const framework = getAgentFramework('claude-code')
+  expect(() => owner.resolveRuntimeTarget(provider, { kind: 'configured' }, framework)).toThrow(
+    expect.objectContaining({ code: 'MODEL_HTTP_DESTINATION_NOT_ALLOWED' })
+  )
+  expect(
+    owner.resolveRuntimeTarget(provider, { kind: 'configured' }, framework, {
+      allowInsecureHttp: true
+    }).provider.allowInsecureHttp
+  ).toBe(true)
+})

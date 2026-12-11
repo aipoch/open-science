@@ -1,17 +1,30 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 
 import * as acp from '@agentclientprotocol/sdk'
+import optimizationFixture from '../../test/fixtures/prompt-optimization/plain-draft.json' with { type: 'json' }
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import JSZip from 'jszip'
 import { utils as spreadsheetUtils, write as writeSpreadsheet } from 'styled-exceljs'
 import { randomUUID } from 'node:crypto'
-import { appendFile, chmod, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import {
+  appendFile,
+  chmod,
+  lstat,
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  writeFile
+} from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { Readable, Writable } from 'node:stream'
+import { macAcceptance } from './macos-acceptance.mjs'
 import { researchPrompt, runResearchAnalysis } from './research-analysis.mjs'
+import { kernelRecoveryRequest, exerciseKernelRecovery } from './kernel-fence.mjs'
 
-const autoReviewResumeCounts = new Map()
 // A provider-boundary fault used by the Resume recovery journey. Application state and IPC stay real.
 const failResumeAttachmentWhenRequested = async (cwd) => {
   let message
@@ -23,6 +36,7 @@ const failResumeAttachmentWhenRequested = async (cwd) => {
   }
   throw acp.RequestError.internalError({}, message)
 }
+const coldRecoverySessions = new Set()
 const planRecoveryScenarios = new Set()
 const PLAN_DISMISS_PROMPT = 'Create the live dismissal regression Plan.'
 const PLAN_RECOVERY_PROMPT = 'Create the feedback Stop Resume regression Plan.'
@@ -31,6 +45,8 @@ const VERSION = '1.0.0'
 const WSL_SETUP_DIAGNOSTICS_PROMPT = 'Verify WSL setup diagnostic tools.'
 const WSL_SETUP_UNAVAILABLE_PROMPT = 'Verify WSL setup tools are unavailable.'
 const PERMISSION_PROMPT = 'Request fixture permission.'
+const MEMORY_DENIAL_PROMPT = '请把测试用的周报格式保存到项目记忆里。'
+const PARTIAL_MEMORY_PROMPT = '请先读取记忆分类，再把测试用的周报格式保存到项目记忆里。'
 const SKILL_PERMISSION_PROMPT = 'Request fixture skill permission.'
 const MEMORY_RECALL_PROMPT = 'Verify automatic memory recall.'
 const MEMORY_RECALL_ENTRY = 'Keep every response concise and welcoming.'
@@ -43,6 +59,7 @@ const NOTEBOOK_LONG_MUTATION_PROMPT = 'Verify a long Notebook mutation.'
 const NOTEBOOK_REAL_ENVIRONMENT_PROMPT = 'Verify a real Notebook environment.'
 const NOTEBOOK_PACKAGE_CANCELLATION_PROMPT = 'Verify Notebook package cancellation.'
 const ARTIFACT_PROVENANCE_PROMPT = 'Create a provenance artifact.'
+const PDF_CHART_ARTIFACTS_PROMPT = 'Create the PDF chart preview fixtures.'
 const PREVIEW_CONTEXT_MENU_ARTIFACTS_PROMPT = 'Create preview context menu artifacts.'
 const SPREADSHEET_SEARCH_ARTIFACT_PROMPT = 'Create spreadsheet search fixture.'
 const PREVIEW_CONTEXT_MENU_DOCX_BASE64 =
@@ -92,6 +109,7 @@ const RELIABLE_FAILURE_OBSERVE_PROMPT = 'Observe the reliable messaging post-fen
 const RELIABLE_FAIRNESS_PROMPT = 'Start the reliable messaging fairness journey.'
 const LONG_STREAM_PROMPT = 'Stream the long scroll journey.'
 const RUNTIME_RESOURCE_STRESS_PROMPT = 'Run the runtime resource stress journey.'
+const OFFICIAL_SCIENCE_UI_STREAM_PROMPT = 'Run the official science UI storage stream.'
 const MARKDOWN_PARSER_PROMPT = 'Run the native Markdown parser journey.'
 const QUEUE_GATE_PROMPT = 'Hold the queue until the reveal finishes.'
 const TOOL_ORDER_PROMPT = 'Run the ordered slow tool journey.'
@@ -134,8 +152,17 @@ const DELEGATED_RELIABLE_FAILURE_NAME = 'Post-fence reliable question'
 const DELEGATED_RELIABLE_FAIRNESS_TASK_A = 'Queue reliable fairness question A.'
 const DELEGATED_RELIABLE_FAIRNESS_TASK_B = 'Queue reliable fairness question B.'
 const RELIABLE_CHILD_DIRECTIVE = 'Use the renderer-visible reliable evidence.'
+const DELEGATION_SETTLEMENT_PROMPT =
+  'Delegated work settlement update (application-owned context, not a user message).'
 const RELIABLE_CONTROL_MARKERS = [
+  DELEGATION_SETTLEMENT_PROMPT,
+  DELEGATION_TERMINAL_PROMPT,
+  DELEGATION_BOUNDED_COLLECT_PROMPT,
+  DELEGATION_BOUNDED_RECOLLECT_PROMPT,
+  DELEGATION_PERMISSION_PROMPT,
+  DELEGATION_STOP_PROMPT,
   RELIABLE_CHILD_DIRECTIVE,
+  DELEGATION_INHERITED_SPECIALIST_PROMPT,
   'Child reliable question reached Main',
   'Main answered the reliable child question',
   'Parked reliable child question',
@@ -154,7 +181,7 @@ const CITATION_PREVIEW_PROMPT = 'Preview a cited source.'
 
 const sessionRoutes = new Map()
 const sessionCancellationResolvers = new Map()
-const reliableMessagingChildren = new Map()
+const notebookMemoryContinuationGates = new Map()
 
 const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds))
 
@@ -171,14 +198,104 @@ const waitForReleaseFile = async (releaseFile, timeout = 30_000) => {
   }
 }
 
+// Claim the one-shot gate across provider processes; a follow-up create must remain unblocked.
+const holdFirstSessionCreateWhenRequested = async (sessionId) => {
+  const storageRoot = process.env.OPEN_SCIENCE_STORAGE_ROOT
+  if (!storageRoot) return undefined
+  const control = join(storageRoot, 'e2e-session-create-gate.json')
+  const claimed = `${control}.claimed`
+  try {
+    await rename(control, claimed)
+  } catch (error) {
+    if (error.code === 'ENOENT') return undefined
+    throw error
+  }
+  const gate = JSON.parse(await readFile(claimed, 'utf8'))
+  await writeFile(gate.started, sessionId, 'utf8')
+  await waitForReleaseFile(gate.release)
+  return gate.closed
+}
+
 const suspendSessionWrites = async () => {
-  const sessionsRoot = join(process.env.OPEN_SCIENCE_STORAGE_ROOT ?? '', 'sessions')
+  const storageRoot = process.env.OPEN_SCIENCE_STORAGE_ROOT
+  if (
+    !storageRoot ||
+    storageRoot !== process.env.OPEN_SCIENCE_E2E_STORAGE_ROOT ||
+    !storageRoot.includes('open-science-electron-e2e-')
+  )
+    throw new Error('Session write faults require isolated E2E storage.')
+  const sessionsRoot = join(storageRoot, 'sessions')
+  for (const path of [storageRoot, sessionsRoot]) {
+    const stat = await lstat(path)
+    if (!stat.isDirectory() || stat.isSymbolicLink())
+      throw new Error('Session write faults require real E2E storage directories.')
+  }
   const projects = await readdir(sessionsRoot, { withFileTypes: true })
-  const directories = projects
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => join(sessionsRoot, entry.name))
-  await Promise.all(directories.map((directory) => chmod(directory, 0o500)))
-  return async () => Promise.all(directories.map((directory) => chmod(directory, 0o700)))
+  const directories = []
+  const files = []
+  for (const project of projects) {
+    if (project.isSymbolicLink()) throw new Error('Session write faults cannot follow symlinks.')
+    if (!project.isDirectory()) continue
+    const directory = join(sessionsRoot, project.name)
+    const stat = await lstat(directory)
+    if (!stat.isDirectory() || stat.isSymbolicLink())
+      throw new Error('Session write faults cannot follow symlinks.')
+    directories.push({ path: directory, mode: stat.mode & 0o7777, dev: stat.dev, ino: stat.ino })
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) throw new Error('Session write faults cannot follow symlinks.')
+      if (!entry.isFile()) continue
+      const path = join(directory, entry.name)
+      const stat = await lstat(path)
+      if (!stat.isFile() || stat.isSymbolicLink())
+        throw new Error('Session write faults require regular Session files.')
+      files.push({ path, mode: stat.mode & 0o7777, dev: stat.dev, ino: stat.ino })
+    }
+  }
+  const changed = []
+  let restored = false
+  const restore = async () => {
+    if (restored) return
+    const errors = []
+    for (const original of [...changed].reverse()) {
+      try {
+        const current = await lstat(original.path)
+        // Never apply an old file's permissions to a replacement or a symlink target.
+        if (
+          !current.isSymbolicLink() &&
+          current.dev === original.dev &&
+          current.ino === original.ino
+        )
+          await chmod(original.path, original.mode)
+      } catch (error) {
+        if (error.code !== 'ENOENT') errors.push(error)
+      }
+    }
+    if (errors.length) throw new AggregateError(errors, 'Failed to restore E2E Session modes.')
+    restored = true
+  }
+  try {
+    // Directory permissions block replacement/new generations. Existing JSONL files must also
+    // lose their write bits, because append does not require a writable parent directory.
+    for (const target of [...directories, ...files]) {
+      await chmod(target.path, target.mode & ~0o222)
+      changed.push(target)
+    }
+  } catch (error) {
+    try {
+      await restore()
+    } catch (restoreError) {
+      throw new AggregateError([error, restoreError], 'E2E Session write fault setup failed.')
+    }
+    throw error
+  }
+  return restore
+}
+
+// A fixture gate occupies one line. The provider may receive more context after the user text.
+const releaseGateFromPrompt = (prompt, marker) => {
+  const start = prompt.indexOf(marker)
+  if (start < 0) throw new Error(`Missing fixture gate: ${marker.trim()}`)
+  return JSON.parse(prompt.slice(start + marker.length).split(/\r?\n/u, 1)[0])
 }
 
 const stringEnvironment = (overrides = []) => {
@@ -189,159 +306,104 @@ const stringEnvironment = (overrides = []) => {
   return environment
 }
 
-const toolResult = (name, result) => {
+const toolResult = (name, result, { allowToolError = false } = {}) => {
   const text = result.content
     .filter((item) => item.type === 'text')
     .map((item) => item.text)
     .join('\n')
-  if (result.isError) throw new Error(`${name} failed: ${text}`)
+  if (result.isError && !allowToolError) throw new Error(`${name} failed: ${text}`)
   return JSON.parse(text)
 }
 
 const frameworkServerName = (name) => name.replaceAll('-', '_')
 
-const delegatedArtifactHandoff = async (mcpServers) => {
-  const currentRunFile = mcpServers
-    .flatMap((server) => server.env ?? [])
-    .find((entry) => entry.name === 'OPEN_SCIENCE_ARTIFACT_CURRENT_RUN_FILE')?.value
-  if (!currentRunFile) return {}
-  const executionId = await readFile(currentRunFile, 'utf8')
-    .then((content) => JSON.parse(content).executionId)
-    .catch(() => undefined)
-  return { artifactCurrentRunFile: currentRunFile, artifactExecutionId: executionId }
-}
-
-const parseMcpResponse = (body) => {
-  const dataLine = body.split('\n').find((line) => line.startsWith('data:'))
-  const json = dataLine ? dataLine.slice('data:'.length).trim() : body.trim()
-  return json ? JSON.parse(json) : {}
-}
-
-const submitReviewerPass = async (mcpServers, prompt = '') => {
-  const server = mcpServers.find(
-    (candidate) =>
-      candidate.type === 'http' &&
-      (candidate.name === 'open-science-reviewer' ||
-        candidate.name === frameworkServerName('open-science-reviewer'))
-  )
-  if (!server?.url) return false
-  const token =
-    server.headers
-      ?.find((header) => header.name?.toLowerCase() === 'authorization')
-      ?.value?.replace('Bearer ', '') ?? ''
-  const baseHeaders = {
-    accept: 'application/json, text/event-stream',
-    authorization: `Bearer ${token}`,
-    'content-type': 'application/json'
-  }
-  const initialize = await fetch(server.url, {
-    method: 'POST',
-    headers: baseHeaders,
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'initialize',
-      params: {
-        protocolVersion: '2024-11-05',
-        capabilities: {},
-        clientInfo: { name: 'open-science-e2e-reviewer', version: '1.0' }
-      }
-    })
-  })
-  if (!initialize.ok) throw new Error(`Reviewer MCP initialize failed: ${initialize.status}`)
-  const initialized = parseMcpResponse(await initialize.text())
-  const sessionId = initialize.headers.get('mcp-session-id')
-  if (!sessionId || !initialized.result) {
-    throw new Error('Reviewer MCP initialize did not return a session.')
-  }
-  const headers = { ...baseHeaders, 'mcp-session-id': sessionId }
-  await fetch(server.url, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} })
-  })
-  let nextId = 2
-  const callTool = async (name, args) => {
-    const response = await fetch(server.url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: nextId++,
-        method: 'tools/call',
-        params: { name, arguments: args }
-      })
-    })
-    if (!response.ok) throw new Error(`${name} failed: ${response.status}`)
-    const payload = parseMcpResponse(await response.text())
-    if (payload.error) throw new Error(`${name} failed: ${payload.error.message ?? 'unknown'}`)
-    if (payload.result?.isError) {
-      throw new Error(payload.result.content?.[0]?.text ?? `${name} returned an error`)
+const submitReviewerPass = async (sessionId, prompt = '') => {
+  const server = sessionRoutes
+    .get(sessionId)
+    ?.mcpServers?.find(
+      (candidate) =>
+        candidate.name === 'open-science-reviewer' ||
+        candidate.name === frameworkServerName('open-science-reviewer')
+    )
+  if (!server) return false
+  return withMcpClient(sessionId, 'open-science-reviewer', async (client) => {
+    const callTool = async (name, args) => {
+      const result = await client.callTool({ name, arguments: args })
+      if (result.isError) throw new Error(result.content?.[0]?.text ?? name + ' returned an error')
+      return result
     }
-    return payload.result
-  }
-  const turn = await callTool('read_turn', {})
-  const blocks = JSON.parse(turn.content?.[0]?.text ?? '[]')
-  const reproBlock = blocks.find(
-    (block) => block.role === 'agent' && block.content?.startsWith('AUTO_REVIEW_REPRO_')
-  )
-  if (reproBlock) {
+    const turn = await callTool('read_turn', {})
+    const blocks = JSON.parse(turn.content?.[0]?.text ?? '[]')
+    const reproBlock = blocks.find(
+      (block) => block.role === 'agent' && block.content?.startsWith('AUTO_REVIEW_REPRO_')
+    )
+    if (reproBlock) {
+      await callTool('submit_findings', {
+        checks: [
+          {
+            status: 'fail',
+            claim: reproBlock.content,
+            evidence: 'Controlled reviewer finding for Stop / Resume reproduction.',
+            locator: {
+              blockRef: { blockIndex: reproBlock.blockIndex },
+              contentHash: reproBlock.contentHash
+            }
+          }
+        ]
+      })
+      return true
+    }
+    const trackedIds = [...prompt.matchAll(/"sourceFindingId":"([^"]+)"/gu)].map(
+      (match) => match[1]
+    )
+    if (trackedIds.length > 0) {
+      const unresolvedBlock = blocks.find(
+        (block) => block.content === 'Recovered execution still needs correction.'
+      )
+      await callTool('submit_findings', {
+        checks: [...new Set(trackedIds)].map((sourceFindingId) => ({
+          sourceFindingId,
+          ...(unresolvedBlock
+            ? {
+                locator: {
+                  blockRef: { blockIndex: unresolvedBlock.blockIndex },
+                  contentHash: unresolvedBlock.contentHash
+                }
+              }
+            : {}),
+          status: blocks.some(
+            (block) => block.content === 'Recovered execution still needs correction.'
+          )
+            ? 'fail'
+            : 'pass',
+          claim: blocks.some(
+            (block) => block.content === 'Recovered execution still needs correction.'
+          )
+            ? 'AUTO_REVIEW_REPRO_REFLAG: remaining issue'
+            : 'The controlled correction completed.',
+          evidence: 'The corrected answer is present in the frozen turn.'
+        }))
+      })
+      return true
+    }
     await callTool('submit_findings', {
       checks: [
         {
-          status: 'fail',
-          claim: reproBlock.content,
-          evidence: 'Controlled reviewer finding for Stop / Resume reproduction.',
-          locator: {
-            blockRef: { blockIndex: reproBlock.blockIndex },
-            contentHash: reproBlock.contentHash
-          }
+          status: 'pass',
+          claim: 'The completed turn follows the requested production path.',
+          evidence: 'The Reviewer read the frozen turn through its scoped evidence server.'
         }
       ]
     })
     return true
-  }
-  const trackedIds = [...prompt.matchAll(/"sourceFindingId":"([^"]+)"/gu)].map((match) => match[1])
-  if (trackedIds.length > 0) {
-    const unresolvedBlock = blocks.find(
-      (block) => block.content === 'Recovered execution still needs correction.'
-    )
-    await callTool('submit_findings', {
-      checks: [...new Set(trackedIds)].map((sourceFindingId) => ({
-        sourceFindingId,
-        ...(unresolvedBlock
-          ? {
-              locator: {
-                blockRef: { blockIndex: unresolvedBlock.blockIndex },
-                contentHash: unresolvedBlock.contentHash
-              }
-            }
-          : {}),
-        status: blocks.some(
-          (block) => block.content === 'Recovered execution still needs correction.'
-        )
-          ? 'fail'
-          : 'pass',
-        claim: blocks.some(
-          (block) => block.content === 'Recovered execution still needs correction.'
-        )
-          ? 'AUTO_REVIEW_REPRO_REFLAG: remaining issue'
-          : 'The controlled correction completed.',
-        evidence: 'The corrected answer is present in the frozen turn.'
-      }))
-    })
-    return true
-  }
-  await callTool('submit_findings', {
-    checks: [
-      {
-        status: 'pass',
-        claim: 'The completed turn follows the requested production path.',
-        evidence: 'The Reviewer read the frozen turn through its scoped evidence server.'
-      }
-    ]
   })
-  return true
+}
+
+const recordMutationStage = async (stage) => {
+  const path = process.env.OPEN_SCIENCE_E2E_MICROMAMBA_EVENTS
+  if (path && path !== 'enabled') {
+    await appendFile(path, JSON.stringify({ at: new Date().toISOString(), stage }) + '\n')
+  }
 }
 
 const withMcpClient = async (sessionId, serverName, operation) => {
@@ -350,23 +412,36 @@ const withMcpClient = async (sessionId, serverName, operation) => {
     (candidate) =>
       candidate.name === serverName || candidate.name === frameworkServerName(serverName)
   )
-  if (!route || !server?.command) {
+  if (!route || (!server?.command && !(server?.type === 'http' && server.url))) {
     const routed = route?.mcpServers?.map((candidate) => candidate.name).join(', ') || 'none'
     throw new Error(`${serverName} was not routed to ${sessionId}; routed servers: ${routed}.`)
   }
 
-  const transport = new StdioClientTransport({
-    command: server.command,
-    args: server.args ?? [],
-    cwd: route.cwd,
-    env: stringEnvironment(server.env)
-  })
+  const transport =
+    server.type === 'http'
+      ? new StreamableHTTPClientTransport(new URL(server.url), {
+          requestInit: {
+            headers: Object.fromEntries(
+              (server.headers ?? []).map(({ name, value }) => [name, value])
+            )
+          }
+        })
+      : new StdioClientTransport({
+          command: server.command,
+          args: server.args ?? [],
+          cwd: route.cwd,
+          env: stringEnvironment(server.env)
+        })
   const client = new Client({ name: 'open-science-e2e-agent', version: VERSION })
+  await recordMutationStage('mcp-connect-start')
   await client.connect(transport)
+  await recordMutationStage('mcp-connected')
   try {
     return await operation(client)
   } finally {
+    await recordMutationStage('mcp-close-start')
     await client.close()
+    await recordMutationStage('mcp-closed')
   }
 }
 
@@ -465,14 +540,15 @@ const verifyRuntimeApproval = async (context, prompt) =>
     return `Runtime ${language} ${continued ? 'continued' : 'first'} cell verified: ${continued ? '42' : '41'}.`
   })
 
-const executeControlCode = async (sessionId, code) =>
+const executeControlCode = async (sessionId, code, options) =>
   withMcpClient(sessionId, 'open-science-notebook', async (client) =>
     toolResult(
       'repl_execute',
       await client.callTool({
         name: 'repl_execute',
         arguments: { code, timeoutMs: 120_000 }
-      })
+      }),
+      options
     )
   )
 
@@ -595,6 +671,9 @@ const planRecoveryJourney = async (context, prompt) => {
       content: { type: 'text', text }
     })
   if (prompt.includes('Continue the interrupted turn from where it stopped.')) {
+    const result = controlResultValue(
+      await executeControlCode(sessionId, 'return { value: 6 * 7 }')
+    )
     await notify({
       sessionUpdate: 'tool_call',
       toolCallId: 'e2e-plan-recovery-continued',
@@ -608,7 +687,7 @@ const planRecoveryJourney = async (context, prompt) => {
       toolCallId: 'e2e-plan-recovery-continued',
       status: 'completed'
     })
-    await say('Plan recovery: continued the pending execution without repeating the checkpoint.')
+    await say(`Plan recovery: Notebook returned ${result.value} after Resume.`)
     return { stopReason: 'end_turn' }
   }
   if (prompt.includes('The user rejected the pending Session Plan.')) {
@@ -616,6 +695,9 @@ const planRecoveryJourney = async (context, prompt) => {
     return { stopReason: 'end_turn' }
   }
   if (prompt.includes('The user approved the pending Session Plan.')) {
+    const result = controlResultValue(
+      await executeControlCode(sessionId, 'return { value: 6 * 6 }')
+    )
     await notify({
       sessionUpdate: 'tool_call',
       toolCallId: 'e2e-plan-recovery-checkpoint',
@@ -637,7 +719,7 @@ const planRecoveryJourney = async (context, prompt) => {
       status: 'in_progress',
       rawInput: { checkpoint: 'after-completed-tool' }
     })
-    await say('Plan recovery: the checkpoint is complete and execution is running; ready for Stop.')
+    await say(`Plan recovery: Notebook returned ${result.value} before Stop.`)
     await waitForSessionCancellation(sessionId)
     return { stopReason: 'cancelled' }
   }
@@ -701,49 +783,13 @@ const planRecoveryJourney = async (context, prompt) => {
   throw new Error('The Plan regression fixture expected an explicit review decision.')
 }
 
-const captureDelegatedHandoff = async (sessionId, task) => {
-  const captureRoot = process.env.OPEN_SCIENCE_E2E_HANDOFF_CAPTURE_ROOT
-  if (!captureRoot) throw new Error('The delegated handoff capture root is unavailable.')
-  const route = sessionRoutes.get(sessionId)
-  const currentRunFile = route?.artifactCurrentRunFile
-  if (!currentRunFile)
-    throw new Error('The delegated Artifact handoff was not routed to the Agent.')
-  await mkdir(captureRoot, { recursive: true })
-  const delegateName = task.includes(DELEGATED_BRANCH_B_TASK_TWO)
-    ? DELEGATED_BRANCH_B_NAME_TWO
-    : task.includes(DELEGATED_BRANCH_B_TASK)
-      ? DELEGATED_BRANCH_B_NAME
-      : task.includes(DELEGATED_BRANCH_A_TASK)
-        ? DELEGATED_BRANCH_A_NAME
-        : task.includes(DELEGATED_WAIT_TASK_TWO)
-          ? DELEGATED_WAIT_NAME_TWO
-          : task.includes(DELEGATED_WAIT_TASK)
-            ? DELEGATED_WAIT_NAME
-            : task
-  const captureKey = Buffer.from(delegateName).toString('base64url')
-  const sabotagePlan = join(captureRoot, `${captureKey}.sabotage`)
-  const shouldSabotage = await readFile(sabotagePlan, 'utf8')
-    .then(() => true)
-    .catch(() => false)
-  if (!shouldSabotage) return
-  await rm(sabotagePlan, { force: true })
-  await writeFile(
-    join(captureRoot, `${captureKey}.json`),
-    JSON.stringify({ executionId: route.artifactExecutionId, handoffPath: currentRunFile })
-  )
-}
-
 const captureProviderPrompt = async (sessionId, prompt) => {
   const captureRoot = process.env.OPEN_SCIENCE_E2E_HANDOFF_CAPTURE_ROOT
   if (!captureRoot) return
   await mkdir(captureRoot, { recursive: true })
   await appendFile(
     join(captureRoot, 'provider-prompts.jsonl'),
-    `${JSON.stringify({
-      sessionId,
-      role: sessionRoutes.get(sessionId)?.artifactCurrentRunFile ? 'delegate' : 'main',
-      prompt
-    })}\n`,
+    `${JSON.stringify({ sessionId, prompt })}\n`,
     'utf8'
   )
 }
@@ -836,6 +882,47 @@ const inlineThinkingModelOptions = () => {
   ]
 }
 
+// Only the provider is deterministic; the MCP bridge, runtimes, monitor and cleanup are real.
+const verifyComputeMonitor = async (sessionId, feedback = false) =>
+  withMcpClient(sessionId, 'open-science-notebook', async (client) => {
+    if (feedback) {
+      const response = await client.callTool({ name: 'notebook_state', arguments: {} })
+      const text = response.content
+        .filter((block) => block.type === 'text')
+        .map((block) => block.text)
+        .join('\n')
+      if (!text.includes('Use smaller batches') || !text.includes('"status":"stopped"'))
+        throw new Error(`Missing settled user stop feedback: ${text}`)
+      return 'Compute stop feedback received: Use smaller batches; stopped.'
+    }
+    const call = async (name, args = {}) =>
+      toolResult(
+        name,
+        await client.callTool({ name, arguments: args }, undefined, { timeout: 120_000 })
+      )
+    const listed = await call('list_notebook_runtimes')
+    for (const language of ['python', 'r']) {
+      const runtime = listed.runtimes.find((row) => row.language === language && row.runnable)
+      if (!runtime) continue
+      await call('notebook_bind_runtime', { language, runtimeId: runtime.runtimeId })
+      const result = await call('notebook_execute', {
+        language,
+        code:
+          language === 'r'
+            ? '# Compute monitor preview\n'.repeat(40) +
+              'monitor_values <- c(19, 23); print(sum(monitor_values))'
+            : 'monitor_values = [19, 23]\nprint(sum(monitor_values))'
+      })
+      if (result.status !== 'completed' || !result.stdout?.includes('42'))
+        throw new Error(`Compute ${language} failed: ${JSON.stringify(result)}`)
+    }
+    await call('repl_execute', {
+      code: "var monitorValues = [19, 23]; console.log('monitor REPL', monitorValues)"
+    })
+    await call('bash_execute', { command: "printf 'monitor shell\\n'" })
+    return 'Compute kernels ready.'
+  })
+
 const verifyNotebookLifecycle = async (sessionId, delayMs = 0) =>
   withMcpClient(sessionId, 'open-science-notebook', async (client) => {
     const initial = toolResult(
@@ -873,10 +960,11 @@ const verifyWindowsReplLifecycle = async (sessionId) =>
   withMcpClient(sessionId, 'open-science-notebook', async (client) => {
     // Hosted runners need 30-80s per AppContainer launch; the MCP SDK's default per-request
     // timeout (-32001) is far below the certification's per-cell budget.
-    const call = async (name, arguments_ = {}) =>
+    const call = async (name, arguments_ = {}, options) =>
       toolResult(
         name,
-        await client.callTool({ name, arguments: arguments_ }, undefined, { timeout: 240_000 })
+        await client.callTool({ name, arguments: arguments_ }, undefined, { timeout: 240_000 }),
+        options
       )
     const execute = async (code) =>
       controlResultValue(await call('repl_execute', { code, timeoutMs: 180_000 }))
@@ -903,8 +991,19 @@ const verifyWindowsReplLifecycle = async (sessionId) =>
     if (second.marker !== 'second-cell' || !second.reset)
       throw new Error('REPL restart did not produce a fresh interpreter.')
     // Exercise an actual child exit, then verify cleanup does not fence the next Shell run.
-    const exited = await call('repl_execute', { code: 'process.exit(23)', timeoutMs: 180_000 })
-    if (exited.status !== 'failed') throw new Error('The deliberate REPL exit was not reported.')
+    const exited = await call(
+      'repl_execute',
+      { code: 'process.exit(23)', timeoutMs: 180_000 },
+      { allowToolError: true }
+    )
+    const kernel = exited.recovery?.kernel
+    if (
+      exited.status !== 'failed' ||
+      kernel?.kind !== 'repl' ||
+      kernel.exitCode !== 23 ||
+      exited.recovery?.retryAfter !== 'runtime-ready'
+    )
+      throw new Error(`Unexpected result for the deliberate REPL exit: ${JSON.stringify(exited)}`)
     const shell = await call('bash_execute', { command: "Write-Output 'REPL_CLEANUP_SHELL_OK'" })
     if (shell.exitCode !== 0 || !shell.stdout?.includes('REPL_CLEANUP_SHELL_OK'))
       throw new Error('Shell remained blocked after REPL exit.')
@@ -917,13 +1016,19 @@ const verifyWindowsReplLifecycle = async (sessionId) =>
 
 const verifyGlobalNpmTools = async (sessionId, mode) =>
   withMcpClient(sessionId, 'open-science-notebook', async (client) => {
+    // Hosted Windows runners can spend 30-80s launching each AppContainer-backed
+    // Shell operation. Keep the MCP request alive for the certification cell budget.
     const execute = async (command) => {
       const result = toolResult(
         'bash_execute',
-        await client.callTool({
-          name: 'bash_execute',
-          arguments: { command }
-        })
+        await client.callTool(
+          {
+            name: 'bash_execute',
+            arguments: { command }
+          },
+          undefined,
+          { timeout: 240_000 }
+        )
       )
       if (result.exitCode !== 0)
         throw new Error(`npm application check failed: ${JSON.stringify(result)}`)
@@ -1010,17 +1115,24 @@ const waitForProcessesToExit = async (pids, timeoutMs = 10_000) => {
 
 const verifyNotebookMutationCancellation = async (sessionId) =>
   withMcpClient(sessionId, 'open-science-notebook', async (client) => {
+    await recordMutationStage('warmup-start')
     const warmup = toolResult(
       'manage_environments',
-      await client.callTool(
-        {
-          name: 'manage_environments',
-          arguments: { action: 'create', language: 'python', name: 'e2e-warm' }
-        },
-        undefined,
-        { timeout: 60_000, resetTimeoutOnProgress: true, onprogress: () => undefined }
-      )
+      await client
+        .callTool(
+          {
+            name: 'manage_environments',
+            arguments: { action: 'create', language: 'python', name: 'e2e-warm' }
+          },
+          undefined,
+          { timeout: 60_000 }
+        )
+        .catch(async (error) => {
+          await recordMutationStage('warmup-failed')
+          throw new Error(`Mutation warm-up failed: ${String(error)}`, { cause: error })
+        })
     )
+    await recordMutationStage('warmup-complete')
     if (warmup.created?.runnable !== true) {
       throw new Error(`Mutation warm-up did not succeed: ${JSON.stringify(warmup)}`)
     }
@@ -1311,60 +1423,142 @@ const verifyNotebookPackageCancellation = async (sessionId) =>
     return `Notebook package cancellation verified; stopped PIDs ${started.pid} and ${started.descendantPid}.`
   })
 
-const createProvenanceArtifact = async (sessionId) => {
-  const producerRunId = await withMcpClient(sessionId, 'open-science-notebook', async (client) => {
-    const before = toolResult(
-      'notebook_state',
-      await client.callTool({ name: 'notebook_state', arguments: {} })
-    )
-    const existingRunIds = new Set(
-      before.recentRuns?.map((candidate) => candidate.runId).filter(Boolean) ?? []
-    )
-    const execution = toolResult(
-      'bash_execute',
-      await client.callTool({
-        name: 'bash_execute',
-        arguments: { command: "echo 'artifact-provenance-e2e'" }
+const createProvenanceArtifact = async (sessionId, markdown = false, withoutExecution = false) => {
+  const producerRunId = withoutExecution
+    ? undefined
+    : await withMcpClient(sessionId, 'open-science-notebook', async (client) => {
+        const before = toolResult(
+          'notebook_state',
+          await client.callTool({ name: 'notebook_state', arguments: {} })
+        )
+        const existingRunIds = new Set(
+          before.recentRuns?.map((candidate) => candidate.runId).filter(Boolean) ?? []
+        )
+        const execution = toolResult(
+          'bash_execute',
+          await client.callTool({
+            name: 'bash_execute',
+            arguments: { command: "echo 'artifact-provenance-e2e'" }
+          })
+        )
+        const state = toolResult(
+          'notebook_state',
+          await client.callTool({ name: 'notebook_state', arguments: {} })
+        )
+        const run = state.recentRuns
+          ?.toReversed()
+          .find(
+            (candidate) =>
+              candidate.kernelKind === 'bash' &&
+              candidate.status === 'completed' &&
+              !existingRunIds.has(candidate.runId)
+          )
+        if (!execution.stdout?.includes('artifact-provenance-e2e') || !run?.runId) {
+          throw new Error(
+            `The Notebook did not persist the Bash producer run: ${JSON.stringify({ execution, recentRuns: state.recentRuns })}`
+          )
+        }
+        return run.runId
       })
-    )
-    const state = toolResult(
-      'notebook_state',
-      await client.callTool({ name: 'notebook_state', arguments: {} })
-    )
-    const run = state.recentRuns
-      ?.toReversed()
-      .find(
-        (candidate) =>
-          candidate.kernelKind === 'bash' &&
-          candidate.status === 'completed' &&
-          !existingRunIds.has(candidate.runId)
-      )
-    if (!execution.stdout?.includes('artifact-provenance-e2e') || !run?.runId) {
-      throw new Error(
-        `The Notebook did not persist the Bash producer run: ${JSON.stringify({ execution, recentRuns: state.recentRuns })}`
-      )
-    }
-    return run.runId
-  })
   const stored = await withMcpClient(sessionId, 'open-science-artifacts', async (client) =>
     toolResult(
       'write_artifact_file',
       await client.callTool({
         name: 'write_artifact_file',
         arguments: {
-          filename: 'provenance-evidence.txt',
-          mimeType: 'text/plain',
-          content: 'artifact provenance e2e',
-          encoding: 'utf8',
+          filename: markdown ? 'publication-policy.md' : 'provenance-evidence.txt',
+          mimeType: markdown ? 'text/markdown' : 'text/plain',
+          source: {
+            kind: 'inline',
+            content: markdown
+              ? '# Publication report\n\nOriginal result.\n'
+              : 'artifact provenance e2e',
+            encoding: 'utf8'
+          },
           producerRunId
         }
       })
     )
   )
-  if (!stored.artifact?.version_id || stored.artifact.producer_run_id !== producerRunId) {
+  if (
+    !stored.artifact?.version_id ||
+    (producerRunId && stored.artifact.producer_run_id !== producerRunId)
+  ) {
     throw new Error('The artifact Version did not retain its Notebook producer run.')
   }
   return `Artifact provenance verified for session ${sessionId}, artifact ${stored.artifact.artifact_id}, version ${stored.artifact.version_id}.`
+}
+
+const createLongFilenameArtifacts = async (sessionId) => {
+  await withMcpClient(sessionId, 'open-science-artifacts', async (client) => {
+    const stem = '非小细胞肺癌免疫治疗耐药与肿瘤相关巨噬细胞_综述'
+    for (const filename of [
+      stem + '.md',
+      stem + '.docx',
+      '研究'.repeat(30) + '.md',
+      'a'.repeat(252) + '.md',
+      'demo_chart.md',
+      'study_analysis_results.docx'
+    ]) {
+      const word = filename.endsWith('.docx')
+      const stored = toolResult(
+        'write_artifact_file',
+        await client.callTool({
+          name: 'write_artifact_file',
+          arguments: {
+            filename,
+            mimeType: word
+              ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+              : 'text/markdown',
+            source: {
+              kind: 'inline',
+              content: word
+                ? PREVIEW_CONTEXT_MENU_DOCX_BASE64
+                : '# Long filename report\n\n中文附件完整内容。\n',
+              encoding: word ? 'base64' : 'utf8'
+            }
+          }
+        })
+      )
+      if (!stored.artifact?.version_id) throw new Error('Long filename artifact was not staged.')
+    }
+  })
+  return 'Long filename artifacts published.'
+}
+
+const createPdfChartArtifacts = async (sessionId) => {
+  const { PDFDocument, rgb } = await import('pdf-lib')
+  await withMcpClient(sessionId, 'open-science-artifacts', async (client) => {
+    for (const [filename, dotCount] of [
+      ['dense-scatter-a.pdf', 12150],
+      ['dense-scatter-b.pdf', 11125],
+      ['ordinary-scatter.pdf', 120]
+    ]) {
+      const pdf = await PDFDocument.create()
+      const page = pdf.addPage([600, 400])
+      for (let i = 0; i < dotCount; i++) {
+        page.drawCircle({
+          x: 20 + ((i * 2117) % 56000) / 100,
+          y: 20 + ((i * 1013) % 36000) / 100,
+          size: 1.4,
+          color: i % 2 ? rgb(0.15, 0.4, 0.7) : rgb(0.65, 0.2, 0.25)
+        })
+      }
+      const result = toolResult(
+        'write_artifact_file',
+        await client.callTool({
+          name: 'write_artifact_file',
+          arguments: {
+            filename,
+            mimeType: 'application/pdf',
+            source: { kind: 'inline', content: await pdf.saveAsBase64(), encoding: 'base64' }
+          }
+        })
+      )
+      if (!result.artifact?.version_id) throw new Error('PDF chart was not staged.')
+    }
+  })
+  return 'PDF chart files published.'
 }
 
 const createPreviewContextMenuArtifacts = async (sessionId) => {
@@ -1376,9 +1570,12 @@ const createPreviewContextMenuArtifacts = async (sessionId) => {
         arguments: {
           filename: 'context-menu.html',
           mimeType: 'text/html',
-          content:
-            '<!doctype html><html><body><main><h1>HTML context menu fixture</h1><p data-preview-context-menu-passthrough>Managed native context area</p><p>Managed frame content.</p></main></body></html>',
-          encoding: 'utf8'
+          source: {
+            kind: 'inline',
+            content:
+              '<!doctype html><html><body><main><h1>HTML context menu fixture</h1><p data-preview-context-menu-passthrough>Managed native context area</p><p>Managed frame content.</p></main></body></html>',
+            encoding: 'utf8'
+          }
         }
       })
     )
@@ -1389,8 +1586,7 @@ const createPreviewContextMenuArtifacts = async (sessionId) => {
         arguments: {
           filename: 'context-menu.docx',
           mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-          content: PREVIEW_CONTEXT_MENU_DOCX_BASE64,
-          encoding: 'base64'
+          source: { kind: 'inline', content: PREVIEW_CONTEXT_MENU_DOCX_BASE64, encoding: 'base64' }
         }
       })
     )
@@ -1401,8 +1597,11 @@ const createPreviewContextMenuArtifacts = async (sessionId) => {
         arguments: {
           filename: 'context-menu.xlsx',
           mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-          content: await createPreviewContextMenuXlsxBase64(),
-          encoding: 'base64'
+          source: {
+            kind: 'inline',
+            content: await createPreviewContextMenuXlsxBase64(),
+            encoding: 'base64'
+          }
         }
       })
     )
@@ -1462,8 +1661,7 @@ const createSpreadsheetSearchArtifacts = async (sessionId) => {
             arguments: {
               filename: file.filename,
               mimeType: file.mimeType,
-              content,
-              encoding: 'base64'
+              source: { kind: 'inline', content, encoding: 'base64' }
             }
           })
         )
@@ -1542,11 +1740,12 @@ if (process.argv.includes('--version')) {
     .onRequest(acp.methods.agent.session.new, async (context) => {
       await failResumeAttachmentWhenRequested(context.params.cwd)
       const sessionId = `e2e-session-${fixtureInstanceId}${nextSessionId++}`
+      const createGateClosedFile = await holdFirstSessionCreateWhenRequested(sessionId)
       const mcpServers = context.params.mcpServers ?? []
       sessionRoutes.set(sessionId, {
         cwd: context.params.cwd,
-        mcpServers,
-        ...(await delegatedArtifactHandoff(mcpServers))
+        createGateClosedFile,
+        mcpServers
       })
       return { sessionId, configOptions: inlineThinkingModelOptions() }
     })
@@ -1558,8 +1757,7 @@ if (process.argv.includes('--version')) {
       const mcpServers = context.params.mcpServers ?? []
       sessionRoutes.set(context.params.sessionId, {
         cwd: context.params.cwd,
-        mcpServers,
-        ...(await delegatedArtifactHandoff(mcpServers))
+        mcpServers
       })
       return {}
     })
@@ -1574,8 +1772,42 @@ if (process.argv.includes('--version')) {
       const controlStart = Math.max(
         ...RELIABLE_CONTROL_MARKERS.map((marker) => rawPrompt.lastIndexOf(marker))
       )
-      const prompt = controlStart >= 0 ? rawPrompt.slice(controlStart) : rawPrompt
+      const specialistCheck = rawPrompt.lastIndexOf(
+        'Verify specialist switch runtime remains usable.'
+      )
+      const prompt =
+        specialistCheck >= 0 &&
+        specialistCheck > rawPrompt.lastIndexOf('Continue the original user task as ')
+          ? rawPrompt.slice(specialistCheck)
+          : controlStart >= 0
+            ? rawPrompt.slice(controlStart)
+            : rawPrompt
       await captureProviderPrompt(context.params.sessionId, prompt)
+      // Keep real imported history in the request, but route this opt-in performance turn before
+      // any historical text can match another fixture. This branch never executes a tool.
+      if (rawPrompt.includes(OFFICIAL_SCIENCE_UI_STREAM_PROMPT)) {
+        const messageId = `e2e-official-ui-${fixtureInstanceId}${nextMessageId++}`
+        for (let chunk = 0; chunk < 64; chunk += 1) {
+          const prefix =
+            chunk === 0
+              ? 'Official science UI stream begins.\n\n'
+              : `### Observation ${chunk + 1}\n\n`
+          const suffix = chunk === 63 ? '\n\nOfficial science UI stream complete.\n' : '\n\n'
+          const sentence = 'The recorded analysis remains available while this response is saved. '
+          const text =
+            prefix + sentence.repeat(10).slice(0, 512 - prefix.length - suffix.length) + suffix
+          await context.client.notify(acp.methods.client.session.update, {
+            sessionId: context.params.sessionId,
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              messageId,
+              content: { type: 'text', text }
+            }
+          })
+          await delay(250)
+        }
+        return { stopReason: 'end_turn' }
+      }
       if (prompt.includes('Run the framework Resume acceptance journey.')) {
         const resumed = prompt.includes('Continue the interrupted turn from where it stopped.')
         await context.client.notify(acp.methods.client.session.update, {
@@ -1594,7 +1826,9 @@ if (process.argv.includes('--version')) {
       }
       if (
         !prompt.includes('Generate Session metadata only from the following JSON data:') &&
-        (prompt.includes(PLAN_DISMISS_PROMPT) || prompt.includes(PLAN_RECOVERY_PROMPT))
+        (prompt.includes(PLAN_DISMISS_PROMPT) ||
+          prompt.includes(PLAN_RECOVERY_PROMPT) ||
+          prompt.includes(PLAN_RECOVERY_FEEDBACK))
       ) {
         planRecoveryScenarios.add(context.params.sessionId)
       }
@@ -1605,12 +1839,23 @@ if (process.argv.includes('--version')) {
         await waitForSessionCancellation(context.params.sessionId)
         return { stopReason: 'cancelled' }
       }
-      if (prompt.includes('Run delegated cold recovery regression.')) {
-        const resumed = prompt.includes('Continue the interrupted turn from where it stopped.')
-        const code = resumed
+      const continueChild =
+        coldRecoverySessions.has(context.params.sessionId) &&
+        prompt.includes('Continue the cold recovery child.')
+      if (continueChild || prompt.includes('Run delegated cold recovery regression.')) {
+        const reportOnly =
+          !continueChild && prompt.includes('Continue the interrupted turn from where it stopped.')
+        if (reportOnly) coldRecoverySessions.add(context.params.sessionId)
+        const code = continueChild
           ? 'const children = await host.children(); const child = children.find(c => c.name === "Cold recovery child"); if (!child) throw new Error("missing original child"); const receipt = await host.sendFrameMessage(child.frameId, "Continue explicitly after application restart."); return { before: child.status, receipt };'
           : 'return await host.delegate({ task: "Cold recovery held child.", name: "Cold recovery child" }, { wait: false })'
-        const value = controlResultValue(await executeControlCode(context.params.sessionId, code))
+        let text = 'Cold recovery is waiting for a new user instruction.'
+        if (!reportOnly) {
+          const value = controlResultValue(await executeControlCode(context.params.sessionId, code))
+          text = continueChild
+            ? 'Cold recovery resumed: ' + JSON.stringify(value)
+            : 'Cold recovery ready for exit.'
+        }
         await context.client.notify(acp.methods.client.session.update, {
           sessionId: context.params.sessionId,
           update: {
@@ -1618,13 +1863,11 @@ if (process.argv.includes('--version')) {
             messageId: `e2e-message-${fixtureInstanceId}${nextMessageId++}`,
             content: {
               type: 'text',
-              text: resumed
-                ? 'Cold recovery resumed: ' + JSON.stringify(value)
-                : 'Cold recovery ready for exit.'
+              text
             }
           }
         })
-        if (!resumed) {
+        if (!reportOnly && !continueChild) {
           await waitForSessionCancellation(context.params.sessionId)
           return { stopReason: 'cancelled' }
         }
@@ -1651,11 +1894,11 @@ if (process.argv.includes('--version')) {
               'return await host.delegate({ task: "Delegation resume held child task.", name: "Interrupted child" }, { wait: false })'
             )
           )
-          globalThis.delegationResumeChild = created.children[0]
+          if (!created.children?.[0]) throw new Error('Delegation resume child was not created.')
         }
         if (shouldDelegate) {
           const code = continuation
-            ? `const before = await host.children(); const receipt = await host.sendFrameMessage(${JSON.stringify(globalThis.delegationResumeChild?.frameId)}, "Finish the explicitly continued task."); return { outcome: "continued", before, receipt };`
+            ? 'const before = await host.children(); const child = before.find(child => child.name === "Interrupted child"); if (!child) throw new Error("missing original child"); const receipt = await host.sendFrameMessage(child.frameId, "Finish the explicitly continued task."); return { outcome: "continued", before, receipt };'
             : 'const value = await host.delegate({ task: "Return a short confirmation for the resume audit.", name: "Resume audit child" }, { wait: false }); return { outcome: "admitted", value };'
           const result = await executeControlCode(
             context.params.sessionId,
@@ -1693,10 +1936,17 @@ if (process.argv.includes('--version')) {
       if (reproScenario) {
         const resumed = prompt.includes('Continue the interrupted turn from where it stopped.')
         const correction = prompt.includes('[Auditor] A fresh-context reviewer')
-        const resumeCount = resumed
-          ? (autoReviewResumeCounts.get(context.params.sessionId) ?? 0) + 1
-          : 0
-        if (resumed) autoReviewResumeCounts.set(context.params.sessionId, resumeCount)
+        // Provider replacement changes both process globals and provider Session IDs.
+        const counterPath = join(
+          sessionRoutes.get(context.params.sessionId).cwd,
+          '.e2e-review-resumes'
+        )
+        const previousResumes = await readFile(counterPath, 'utf8').then(Number, (error) => {
+          if (error.code === 'ENOENT') return 0
+          throw error
+        })
+        const resumeCount = previousResumes + (resumed ? 1 : 0)
+        if (resumed) await writeFile(counterPath, String(resumeCount))
         const repeatedStop =
           resumed && prompt.includes('AUTO_REVIEW_REPRO_REPEAT_STOP') && resumeCount === 1
         const waitForStop =
@@ -1705,10 +1955,7 @@ if (process.argv.includes('--version')) {
             (prompt.includes('Run auto review ordinary stop scenario.') ||
               (correction &&
                 /AUTO_REVIEW_REPRO_(?:REPEAT_|DISABLED_|REFLAG_)?STOP/u.test(prompt) &&
-                !(
-                  prompt.includes('AUTO_REVIEW_REPRO_REFLAG_STOP') &&
-                  (autoReviewResumeCounts.get(context.params.sessionId) ?? 0) > 0
-                ))))
+                !(prompt.includes('AUTO_REVIEW_REPRO_REFLAG_STOP') && resumeCount > 0))))
         const text = resumed
           ? repeatedStop
             ? 'Recovered correction is running; ready for Stop.'
@@ -1747,7 +1994,10 @@ if (process.argv.includes('--version')) {
       if (prompt.includes(PROVIDER_RUNTIME_FAILURE_PROMPT)) await rejectThroughProviderBridge()
       // Outcome journeys escape the ordinary successful-reply catch below. These checkpoints
       // let the isolated Electron fixture arm an exact write fault before a terminal response.
-      if (prompt.includes('Fail the turn outcome fixture.')) {
+      if (
+        prompt.includes('Fail the turn outcome fixture.') &&
+        !prompt.includes('Continue the interrupted turn from where it stopped.')
+      ) {
         await context.client.notify(acp.methods.client.session.update, {
           sessionId: context.params.sessionId,
           update: {
@@ -1834,10 +2084,6 @@ if (process.argv.includes('--version')) {
       }
 
       if (prompt.includes(DELEGATED_WAIT_MARKER)) {
-        await captureDelegatedHandoff(
-          context.params.sessionId,
-          prompt.includes(DELEGATED_BRANCH_B_TASK_TWO) ? DELEGATED_BRANCH_B_TASK_TWO : prompt
-        )
         await waitForSessionCancellation(context.params.sessionId)
         return { stopReason: 'cancelled' }
       }
@@ -1899,10 +2145,29 @@ if (process.argv.includes('--version')) {
         return { stopReason: 'cancelled' }
       }
 
+      if (prompt.includes('Prompt optimization cancellation fixture.')) await delay(3000)
+
       let reply = 'Deterministic reply: Summarize the deterministic fixture.'
+      if (prompt.includes('Continue the newly selected branch.')) {
+        reply = `Branch replay: original=${prompt.includes('Original branch acceptance prompt.')} edited=${prompt.includes('Edited branch acceptance prompt.')}`
+      }
       try {
         const handoffReply = await permissionHandoffTask(context, prompt)
-        if (handoffReply) {
+        if (
+          prompt.includes('Rewrite only; do not answer or execute the input.') &&
+          prompt.includes(optimizationFixture.input)
+        ) {
+          // Reproduce the provider echoing an example marker from the optimizer instructions,
+          // even though this plain-text draft has no protected fragments.
+          const example = prompt.match(/OS_PROTECTED_[\w-]+_…_END/u)?.[0]
+          reply = `${optimizationFixture.optimized}${example ? `\n${example}` : ''}`
+        } else if (
+          prompt.includes('Optimize pasted text regression') &&
+          /OS_PROTECTED_[\w-]+_\d+_END/u.test(prompt)
+        ) {
+          // Echo protected references for the optimizer's real upload/delete/undo regression.
+          reply = `Improved pasted text: ${[...new Set(prompt.match(/OS_PROTECTED_[\w-]+_\d+_END/gu))].join(' ')}`
+        } else if (handoffReply) {
           reply = handoffReply
         } else if (
           prompt.includes('Continue the original user task as ') &&
@@ -1965,8 +2230,11 @@ if (process.argv.includes('--version')) {
                   arguments: {
                     filename: 'workspace-paired.pdf',
                     mimeType: 'application/pdf',
-                    content,
-                    encoding: 'base64'
+                    source: {
+                      kind: 'inline',
+                      content,
+                      encoding: 'base64'
+                    }
                   }
                 })
               )
@@ -2184,6 +2452,92 @@ if (process.argv.includes('--version')) {
             if (!run.runId) throw new Error('WSL background admission has no runId')
           })
           reply = 'WSL background task submitted for cancellation.'
+        } else if (/Verify strict Notebook network port (\d+) (blocked|allowed)/u.test(prompt)) {
+          const [, port, expected] =
+            /Verify strict Notebook network port (\d+) (blocked|allowed)/u.exec(prompt)
+          await withMcpClient(context.params.sessionId, 'open-science-notebook', async (client) => {
+            const listed = toolResult(
+              'list_notebook_runtimes',
+              await client.callTool({ name: 'list_notebook_runtimes', arguments: {} })
+            )
+            const python = listed.runtimes.find(
+              (runtime) =>
+                runtime.language === 'python' && runtime.source === 'external' && runtime.runnable
+            )
+            if (!python) throw new Error('No runnable external Python')
+            toolResult(
+              'notebook_bind_runtime',
+              await client.callTool({
+                name: 'notebook_bind_runtime',
+                arguments: { language: 'python', runtimeId: python.runtimeId }
+              })
+            )
+            const code = `import urllib.request, urllib.error\ntry:\n    print(urllib.request.urlopen("http://localhost:${port}/", timeout=10).read().decode())\nexcept urllib.error.HTTPError as error:\n    print(error.read().decode())`
+            const result = toolResult(
+              'notebook_execute',
+              await client.callTool(
+                { name: 'notebook_execute', arguments: { language: 'python', code } },
+                undefined,
+                { timeout: 120000, resetTimeoutOnProgress: true }
+              ),
+              { allowToolError: true }
+            )
+            const output = JSON.stringify(result)
+            if (
+              !output.includes(
+                expected === 'allowed' ? 'strict-e2e-ok' : 'OPEN_SCIENCE_NETWORK_POLICY_BLOCKED'
+              )
+            )
+              throw new Error(`Unexpected strict Notebook result: ${output}`)
+          })
+          reply = `Strict Notebook ${expected} verified.`
+        } else if (/Verify network destination approval port (\d+)/u.test(prompt)) {
+          const port = /Verify network destination approval port (\d+)/u.exec(prompt)[1]
+          const command = `/usr/bin/curl --noproxy '' --max-time 10 --silent --show-error --fail -X POST http://127.0.0.1:${port}/`
+          let retried = false
+          await withMcpClient(context.params.sessionId, 'open-science-notebook', async (client) => {
+            const run = async (options) =>
+              toolResult(
+                'bash_execute',
+                await client.callTool({ name: 'bash_execute', arguments: { command } }),
+                options
+              )
+            // A blocked curl exits nonzero. Its structured stderr carries the trusted record.
+            const first = await run({ allowToolError: true })
+            if (first.exitCode === 0) return
+            const recordId = /OPEN_SCIENCE_NETWORK_BLOCK_RECORD: ([^\s]+)/u.exec(
+              first.stderr ?? ''
+            )?.[1]
+            if (!recordId) throw new Error(`No trusted block record: ${JSON.stringify(first)}`)
+            const decision = toolResult(
+              'request_network_access',
+              await client.callTool({
+                name: 'request_network_access',
+                arguments: {
+                  recordId,
+                  reason: 'Send the requested test payload to the local fixture.'
+                }
+              })
+            )
+            if (
+              decision.status !== 'allowed' &&
+              decision.status !== 'allowedOnce' &&
+              decision.status !== 'alreadyAllowed' &&
+              decision.status !== 'projectAllowed' &&
+              decision.status !== 'alwaysAllowed'
+            ) {
+              throw new Error(`Destination was not approved: ${JSON.stringify(decision)}`)
+            }
+            // The test server confirmed no payload was received before consent. The Agent now
+            // explicitly retries this known fixture command; the application never replays it.
+            const retry = await run()
+            if (retry.exitCode !== 0)
+              throw new Error(`Explicit retry failed: ${JSON.stringify(retry)}`)
+            retried = true
+          })
+          reply = retried
+            ? 'Network destination explicit retry verified.'
+            : 'Network destination saved access verified.'
         } else if (prompt.includes('Verify real WSL Bash execution.')) {
           await withMcpClient(context.params.sessionId, 'open-science-notebook', async (client) => {
             const execution = toolResult(
@@ -2330,7 +2684,9 @@ if (process.argv.includes('--version')) {
           })
           reply = ''
         } else if (prompt.includes('Run the tool collapse scroll probe.')) {
-          const gates = JSON.parse(prompt.split('Probe gates: ')[1])
+          const gatesPayload = prompt.match(/Probe gates: (\{[^\r\n]+\})/u)?.[1]
+          if (!gatesPayload) throw new Error('Missing collapse probe gates.')
+          const gates = JSON.parse(gatesPayload)
           await context.client.notify(acp.methods.client.session.update, {
             sessionId: context.params.sessionId,
             update: {
@@ -2485,7 +2841,7 @@ if (process.argv.includes('--version')) {
             })
             await delay(50)
           }
-          await waitForReleaseFile(JSON.parse(prompt.split('Release file: ')[1]))
+          await waitForReleaseFile(releaseGateFromPrompt(prompt, 'Release file: '))
           reply = 'Native Markdown parser journey complete.'
         } else if (prompt.includes(RUNTIME_RESOURCE_STRESS_PROMPT)) {
           const stressMessageId = `e2e-message-${fixtureInstanceId}${nextMessageId++}`
@@ -2518,10 +2874,13 @@ if (process.argv.includes('--version')) {
                   arguments: {
                     filename: 'sanitized-performance.png',
                     mimeType: 'image/png',
-                    content: (
-                      await readFile(new URL('./sanitized-performance.png', import.meta.url))
-                    ).toString('base64'),
-                    encoding: 'base64'
+                    source: {
+                      kind: 'inline',
+                      content: (
+                        await readFile(new URL('./sanitized-performance.png', import.meta.url))
+                      ).toString('base64'),
+                      encoding: 'base64'
+                    }
                   }
                 })
               )
@@ -2556,7 +2915,7 @@ if (process.argv.includes('--version')) {
           await streamSegment(1, 12)
           // Let scroll-intent tests release the remaining stream after real reader input.
           if (prompt.includes('Release file: '))
-            await waitForReleaseFile(JSON.parse(prompt.split('Release file: ')[1]))
+            await waitForReleaseFile(releaseGateFromPrompt(prompt, 'Release file: '))
           await context.client.notify(acp.methods.client.session.update, {
             sessionId: context.params.sessionId,
             update: {
@@ -2597,7 +2956,7 @@ if (process.argv.includes('--version')) {
             await delay(50)
           }
           // Hold only the fake stream until the test has queued the follow-up through the UI.
-          const releaseFile = JSON.parse(prompt.split('Release file: ')[1])
+          const releaseFile = releaseGateFromPrompt(prompt, 'Release file: ')
           await waitForReleaseFile(releaseFile)
           await context.client.notify(acp.methods.client.session.update, {
             sessionId: context.params.sessionId,
@@ -2622,12 +2981,7 @@ if (process.argv.includes('--version')) {
         } else if (prompt.includes('Expand a table with source links.')) {
           reply =
             '| PMID | Journal |\n| --- | --- |\n| [42668673](https://citation.example/paper) | Bioact Mater |\n| [42537459](https://unadmitted.example/paper) | Biomaterials |'
-        } else if (
-          await submitReviewerPass(
-            sessionRoutes.get(context.params.sessionId)?.mcpServers ?? [],
-            prompt
-          )
-        ) {
+        } else if (await submitReviewerPass(context.params.sessionId, prompt)) {
           reply = ''
         } else if (prompt.includes(CONTEXT_COMPACTION_PROMPT)) {
           await context.client.notify(acp.methods.client.session.update, {
@@ -2653,6 +3007,8 @@ if (process.argv.includes('--version')) {
             }
           })
           reply = 'Compaction preview complete.'
+        } else if (prompt.includes('MACOS_ACCEPTANCE_REQUEST:')) {
+          reply = await macAcceptance(context.params.sessionId, prompt, withMcpClient, toolResult)
         } else if (prompt.includes('Verify Runtime approval ')) {
           reply = await verifyRuntimeApproval(context, prompt)
         } else if (prompt.includes('Verify risky code Home wait status.')) {
@@ -2725,17 +3081,27 @@ if (process.argv.includes('--version')) {
           })
           reply = 'Background execution submitted.'
         } else if (prompt.includes('Verify SSH background completion delivery.')) {
-          const providerId = `ssh:${process.env.COMPUTE_TEST_SSH_ALIAS}`
           await withMcpClient(context.params.sessionId, 'open-science-notebook', async (client) => {
-            toolResult(
-              'repl_execute',
-              await client.callTool({
-                name: 'repl_execute',
-                arguments: {
-                  code: `console.log(JSON.stringify(await host.compute.create(${JSON.stringify(providerId)}).submitJob('background-completion-e2e', "sleep 3; printf 'background-completion-e2e\\n'", { timeoutSeconds: 30 })))`
-                }
-              })
+            const submitted = controlResultValue(
+              toolResult(
+                'repl_execute',
+                await client.callTool({
+                  name: 'repl_execute',
+                  arguments: {
+                    code: `
+                    const hosts = await host.compute.listHosts();
+                    if (hosts.length !== 1) throw new Error('Expected one enabled SSH test host');
+                    return await host.compute.create(hosts[0].provider_id).submitJob(
+                      'background-completion-e2e',
+                      "sleep 3; printf 'background-completion-e2e\\n'",
+                      { timeoutSeconds: 30 }
+                    );
+                  `
+                  }
+                })
+              )
             )
+            if (!submitted?.job_id) throw new Error('SSH background submission has no job ID')
           })
           reply = 'Background execution submitted.'
         } else if (prompt.includes('Verify background completion delivery.')) {
@@ -2748,7 +3114,10 @@ if (process.argv.includes('--version')) {
                 await client.callTool({
                   name: 'bash_execute',
                   arguments: {
-                    command: `node -e "setTimeout(() => console.log('background-completion-e2e'), 3000)"`,
+                    command:
+                      process.platform === 'win32'
+                        ? "Start-Sleep -Seconds 3; Write-Output 'background-completion-e2e'"
+                        : "sleep 3; printf 'background-completion-e2e\\n'",
                     background: true
                   }
                 })
@@ -2763,8 +3132,158 @@ if (process.argv.includes('--version')) {
             withMcpClient,
             toolResult
           )
+        } else if (prompt.includes('Prepare Notebook for Windows update.')) {
+          reply = await withMcpClient(
+            context.params.sessionId,
+            'open-science-notebook',
+            async (client) => {
+              const call = async (name, args) =>
+                toolResult(
+                  name,
+                  await client.callTool({ name, arguments: args }, undefined, { timeout: 240_000 })
+                )
+              const repl = controlResultValue(
+                await call('repl_execute', {
+                  code: 'globalThis.updateWitness = 42; return { pid: process.pid, value: globalThis.updateWitness };',
+                  timeoutMs: 180_000
+                })
+              )
+              const shell = await call('bash_execute', {
+                command: "Write-Output ('UPDATE_SHELL_PID=' + $PID)",
+                timeoutMs: 180_000
+              })
+              const shellPid = Number(shell.stdout?.match(/UPDATE_SHELL_PID=(\d+)/)?.[1])
+              if (
+                repl.value !== 42 ||
+                !Number.isSafeInteger(repl.pid) ||
+                shell.exitCode !== 0 ||
+                !shellPid
+              )
+                throw new Error(
+                  `Notebook update preparation failed: ${JSON.stringify({ repl, shell })}`
+                )
+              return `Notebook update ready: ${JSON.stringify({ replPid: repl.pid, shellPid })}`
+            }
+          )
+        } else if (prompt.includes(kernelRecoveryRequest)) {
+          reply = await withMcpClient(context.params.sessionId, 'open-science-notebook', (client) =>
+            exerciseKernelRecovery(client, prompt, toolResult)
+          )
         } else if (prompt.includes('Verify Windows REPL lifecycle.')) {
           reply = await verifyWindowsReplLifecycle(context.params.sessionId)
+        } else if (prompt.includes('Start busy Compute kernel.')) {
+          reply = await withMcpClient(
+            context.params.sessionId,
+            'open-science-notebook',
+            async (client) => {
+              const response = await client.callTool(
+                {
+                  name: 'bash_execute',
+                  arguments: { command: "printf 'busy monitor kernel\\n'; sleep 120" }
+                },
+                undefined,
+                { timeout: 150_000 }
+              )
+              const text = response.content
+                .filter((block) => block.type === 'text')
+                .map((block) => block.text)
+                .join('\n')
+              if (
+                !text.includes('Use smaller batches') ||
+                !text.includes('User manually requested kernel termination.')
+              )
+                throw new Error(`Missing in-flight stop feedback: ${text}`)
+              return 'Compute running stop feedback received.'
+            }
+          )
+        } else if (prompt.includes('Warm the Notebook benchmark kernel.')) {
+          await withMcpClient(context.params.sessionId, 'open-science-notebook', async (client) => {
+            const call = async (name, args = {}) =>
+              toolResult(name, await client.callTool({ name, arguments: args }))
+            const { runtimes } = await call('list_notebook_runtimes')
+            const runtime = runtimes.find(
+              (row) => row.language === 'python' && row.source === 'external' && row.runnable
+            )
+            if (!runtime) throw new Error('Benchmark Python is unavailable.')
+            await call('notebook_bind_runtime', {
+              language: 'python',
+              runtimeId: runtime.runtimeId
+            })
+            const run = await call('notebook_execute', { language: 'python', code: 'print(42)' })
+            if (run.status !== 'completed') throw new Error('Benchmark kernel did not start.')
+          })
+          reply = 'Notebook benchmark kernel ready.'
+        } else if (prompt.includes('Start Compute monitor kernels.')) {
+          reply = await verifyComputeMonitor(context.params.sessionId)
+        } else if (prompt.includes('Read Compute stop feedback.')) {
+          reply = await verifyComputeMonitor(context.params.sessionId, true)
+        } else if (prompt.includes('Try the Notebook again with a smaller dataset.')) {
+          const sessionId = context.params.sessionId
+          const gate = notebookMemoryContinuationGates.get(sessionId)
+          if (!gate) {
+            await delay(8000)
+            reply = 'The Notebook continuation reached the original session.'
+          } else {
+            await waitForReleaseFile(gate.proceed, 120_000)
+            reply = await withMcpClient(sessionId, 'open-science-notebook', async (client) => {
+              if (gate.outcome === 'reply') {
+                toolResult(
+                  'notebook_state',
+                  await client.callTool({ name: 'notebook_state', arguments: {} })
+                )
+                return 'Notebook status checked. Which dataset should I use?'
+              }
+              const result = await client.callTool(
+                {
+                  name: 'repl_execute',
+                  arguments: { code: 'return { marker: "memory-continuation-new-cell" }' }
+                },
+                undefined,
+                { timeout: 120_000 }
+              )
+              if (gate.outcome === 'pressured') {
+                if (
+                  !result.isError ||
+                  !JSON.stringify(result.content).includes('NOTEBOOK_MEMORY_PRESSURE')
+                )
+                  throw new Error(
+                    `Expected a fresh Notebook memory refusal: ${JSON.stringify(result)}`
+                  )
+                return 'Memory pressure prevented the continuation cell from running.'
+              }
+              const value = controlResultValue(toolResult('repl_execute', result))
+              if (value.marker !== 'memory-continuation-new-cell')
+                throw new Error('The new Notebook continuation cell did not run.')
+              return 'The new Notebook continuation cell ran.'
+            })
+            if (gate.outcome === 'execute') await waitForReleaseFile(gate.finish, 120_000)
+          }
+        } else if (prompt.includes('Verify Notebook history before a memory continuation.')) {
+          const run = await executeControlCode(
+            context.params.sessionId,
+            'return { marker: "memory-continuation-history" }'
+          )
+          if (controlResultValue(run).marker !== 'memory-continuation-history')
+            throw new Error('The historical Notebook cell did not run.')
+          reply = 'The historical Notebook cell ran.'
+        } else if (prompt.includes('Verify a Notebook memory refusal.')) {
+          if (prompt.includes('Continuation fixture: '))
+            notebookMemoryContinuationGates.set(
+              context.params.sessionId,
+              releaseGateFromPrompt(prompt, 'Continuation fixture: ')
+            )
+          await withMcpClient(context.params.sessionId, 'open-science-notebook', async (client) => {
+            const refused = await client.callTool({
+              name: 'repl_execute',
+              arguments: { code: 'return { marker: "memory-refusal-must-not-run" }' }
+            })
+            if (
+              !refused.isError ||
+              !JSON.stringify(refused.content).includes('NOTEBOOK_MEMORY_PRESSURE')
+            )
+              throw new Error(`Expected a real Notebook memory refusal: ${JSON.stringify(refused)}`)
+          })
+          reply = 'The original Notebook request was refused.'
         } else if (prompt.includes(NOTEBOOK_LIFECYCLE_PROMPT)) {
           reply = await verifyNotebookLifecycle(context.params.sessionId)
         } else if (prompt.includes(PERFORMANCE_NOTEBOOK_LIFECYCLE_PROMPT)) {
@@ -2809,9 +3328,12 @@ if (process.argv.includes('--version')) {
                       // Fixed 160 × 112 chart makes manual full-preview acceptance visible.
                       filename: 'resumed-figure.png',
                       mimeType: 'image/png',
-                      content:
-                        'iVBORw0KGgoAAAANSUhEUgAAAKAAAABwCAIAAAAWk+xVAAABGUlEQVR42u3RsQmAMBRAwfTiRA7gBA7hGlYOYO2WikgKXcBCviAJB2+Cd+k4syouWQBYgAVYgAVYgAUYsAALsAALsAALMOBX9cN4Zx9gARZgARZgwIABA35sW5t4gAEDBgwYMGDAgAEDBgwYMGDAgAEDBgwYMGDAgAEDBgwYMGDAgAGXCtxNezzAgAEDBgwYMGDAgAEDBgwYMGDAgAEDBgwYMGDAgAEDBgwYMGDAgAEDBgwYMOCPgdtljgcYMGDAgAEDBgwYMGDAgAEDBgwYMGDAgAEDBgwYMGDAgAEDBgwYMGDAgAEDBgwYMGDAgAEDBgwYMOBKgPVXgAHHgFVKgAELsAALsAALsAADFmABFmABFmABBizAKrALzKf11GbKuOoAAAAASUVORK5CYII=',
-                      encoding: 'base64'
+                      source: {
+                        kind: 'inline',
+                        content:
+                          'iVBORw0KGgoAAAANSUhEUgAAAKAAAABwCAIAAAAWk+xVAAABGUlEQVR42u3RsQmAMBRAwfTiRA7gBA7hGlYOYO2WikgKXcBCviAJB2+Cd+k4syouWQBYgAVYgAVYgAUYsAALsAALsAALMOBX9cN4Zx9gARZgARZgwIABA35sW5t4gAEDBgwYMGDAgAEDBgwYMGDAgAEDBgwYMGDAgAEDBgwYMGDAgAGXCtxNezzAgAEDBgwYMGDAgAEDBgwYMGDAgAEDBgwYMGDAgAEDBgwYMGDAgAEDBgwYMOCPgdtljgcYMGDAgAEDBgwYMGDAgAEDBgwYMGDAgAEDBgwYMGDAgAEDBgwYMGDAgAEDBgwYMGDAgAEDBgwYMOBKgPVXgAHHgFVKgAELsAALsAALsAADFmABFmABFmABBizAKrALzKf11GbKuOoAAAAASUVORK5CYII=',
+                        encoding: 'base64'
+                      }
                     }
                   })
                 )
@@ -2820,15 +3342,46 @@ if (process.argv.includes('--version')) {
               ? 'PNG artifact created.'
               : 'Resumed PNG artifact created.'
           }
+        } else if (prompt.includes('Verify Markdown task reads.')) {
+          const expected = prompt.includes('Expected: restored')
+            ? '# Publication report\n\nManually corrected result.\n'
+            : '# Publication report\n\nOriginal result.\n'
+          const historicalId = prompt.match(/Historical version: ([a-zA-Z0-9_-]+)/)?.[1]
+          if (!historicalId) throw new Error('Missing historical version')
+          const result = await executeControlCode(
+            context.params.sessionId,
+            `{
+            const files = await host.artifacts({ filename: 'publication-policy.md', exact: true });
+            if (files.artifacts.length !== 1) throw new Error('Expected one logical file');
+            const fs = require('node:fs/promises');
+            const latest = await fs.readFile(await host.artifactPath(files.artifacts[0].latestVersionId), 'utf8');
+            const historical = await fs.readFile(await host.artifactPath(${JSON.stringify(historicalId)}), 'utf8');
+            if (latest !== ${JSON.stringify(expected)} || historical !== '# Publication report\\n\\nManually corrected result.\\n') throw new Error('Task read selected incorrect bytes');
+            return { marker: 'markdown-task-read-verified' };
+          }`
+          )
+          if (controlResultValue(result).marker !== 'markdown-task-read-verified')
+            throw new Error(JSON.stringify(result))
+          reply = 'Markdown task read verified.'
+        } else if (prompt.includes(PDF_CHART_ARTIFACTS_PROMPT)) {
+          reply = await createPdfChartArtifacts(context.params.sessionId)
+        } else if (prompt.includes('Create long filename artifacts.')) {
+          reply = await createLongFilenameArtifacts(context.params.sessionId)
         } else if (prompt.includes(ARTIFACT_PROVENANCE_PROMPT)) {
           if (prompt.includes('Observe the Task before publication.')) {
             await new Promise((resolve) => setTimeout(resolve, 8_000))
           }
-          reply = await createProvenanceArtifact(context.params.sessionId)
+          reply = await createProvenanceArtifact(
+            context.params.sessionId,
+            prompt.includes('Markdown publication policy'),
+            prompt.includes('Without execution evidence')
+          )
         } else if (prompt.includes(PREVIEW_CONTEXT_MENU_ARTIFACTS_PROMPT)) {
           reply = await createPreviewContextMenuArtifacts(context.params.sessionId)
         } else if (prompt.includes(SPREADSHEET_SEARCH_ARTIFACT_PROMPT)) {
           reply = await createSpreadsheetSearchArtifacts(context.params.sessionId)
+        } else if (prompt.includes(DELEGATION_SETTLEMENT_PROMPT)) {
+          reply = 'Delegated settlement received.'
         } else if (prompt.includes(DELEGATION_TERMINAL_PROMPT)) {
           const delegated = await runProductionDelegation(
             context.params.sessionId,
@@ -2843,12 +3396,12 @@ if (process.argv.includes('--version')) {
         } else if (prompt.includes(DELEGATION_ARTIFACT_VERSION_INPUT_PROMPT)) {
           reply = await runArtifactVersionInputDelegation(context.params.sessionId)
         } else if (prompt.includes(DELEGATION_BOUNDED_COLLECT_PROMPT)) {
-          const releaseFile = JSON.parse(prompt.split('Release file: ')[1])
+          const releaseFile = releaseGateFromPrompt(prompt, 'Release file: ')
           const slowTask = `${DELEGATED_BOUNDED_SLOW_TASK}\nRelease file: ${JSON.stringify(releaseFile)}`
           const dispatched = controlResultValue(
             await executeControlCode(
               context.params.sessionId,
-              `globalThis.s2Pending = await host.delegate([{ task: ${JSON.stringify(DELEGATED_TERMINAL_TASK)}, name: "Bounded terminal child" }, { task: ${JSON.stringify(slowTask)}, name: ${JSON.stringify(DELEGATED_BOUNDED_SLOW_TASK)} }], { timeoutSeconds: 1 }); return globalThis.s2Pending`
+              `globalThis.s2Pending = await host.delegate([{ task: ${JSON.stringify(DELEGATED_TERMINAL_TASK)}, name: "Bounded terminal child" }, { task: ${JSON.stringify(slowTask)}, name: "Complete the bounded fixture after a delay." }], { timeoutSeconds: 1 }); return globalThis.s2Pending`
             )
           )
           if (
@@ -2881,7 +3434,7 @@ if (process.argv.includes('--version')) {
           const terminal = controlResultValue(
             await executeControlCode(
               context.params.sessionId,
-              `const slow = globalThis.s2Pending.children[1]; return await host.collect([{ frameId: slow.frameId, attemptId: slow.attemptId }], { timeoutSeconds: 30 })`
+              `const slow = (await host.children()).find((child) => child.name === "Complete the bounded fixture after a delay."); return await host.collect([{ frameId: slow.frameId, attemptId: slow.attemptId }], { timeoutSeconds: 30 })`
             )
           )
           if (terminal.length !== 1 || terminal[0].status !== 'completed') {
@@ -2889,7 +3442,7 @@ if (process.argv.includes('--version')) {
           }
           reply = 'Production bounded collect journey completed.'
         } else if (prompt.includes(DELEGATION_SCROLL_INTENT_PROMPT)) {
-          const releaseFiles = JSON.parse(prompt.split('Release files: ')[1])
+          const releaseFiles = releaseGateFromPrompt(prompt, 'Release files: ')
           await runProductionDelegationRequest(
             context.params.sessionId,
             {
@@ -2936,10 +3489,14 @@ if (process.argv.includes('--version')) {
         } else if (prompt.includes(DELEGATION_UNAVAILABLE_PROMPT)) {
           const delegated = await executeControlCode(
             context.params.sessionId,
-            `return await host.delegate({ task: ${JSON.stringify(DELEGATED_TERMINAL_TASK)}, name: ${JSON.stringify(DELEGATED_TERMINAL_NAME)}, profile: "missing-e2e-specialist" }, { wait: true })`
+            `return await host.delegate({ task: ${JSON.stringify(DELEGATED_TERMINAL_TASK)}, name: ${JSON.stringify(DELEGATED_TERMINAL_NAME)}, profile: "missing-e2e-specialist" }, { wait: true })`,
+            { allowToolError: true }
           )
-          if (delegated.status !== 'failed') {
-            throw new Error(`Unsupported delegation was admitted: ${JSON.stringify(delegated)}`)
+          if (
+            delegated.status !== 'failed' ||
+            !delegated.traceback?.includes('Requested Specialist is unknown')
+          ) {
+            throw new Error(`Unexpected Specialist rejection result: ${JSON.stringify(delegated)}`)
           }
           reply = 'Subagents are unavailable for this session configuration.'
         } else if (prompt.includes(DELEGATION_INHERITED_SPECIALIST_PROMPT)) {
@@ -2971,7 +3528,6 @@ if (process.argv.includes('--version')) {
           if (!child?.frameId || !child?.attemptId) {
             throw new Error(`Reliable child admission failed: ${JSON.stringify(dispatched)}`)
           }
-          reliableMessagingChildren.set(context.params.sessionId, child.frameId)
           const downward = controlResultValue(
             await executeControlCode(
               context.params.sessionId,
@@ -3024,7 +3580,7 @@ if (process.argv.includes('--version')) {
               content: { type: 'text', text: 'Two upward lanes are starting.' }
             }
           })
-          await waitForReleaseFile(JSON.parse(prompt.split('Release file: ')[1]))
+          await waitForReleaseFile(releaseGateFromPrompt(prompt, 'Release file: '))
           reply = 'Reliable fairness source turn completed.'
         } else if (prompt.includes(SUBAGENT_MODEL_BATCH_PROMPT)) {
           const delegated = controlResultValue(
@@ -3064,15 +3620,12 @@ if (process.argv.includes('--version')) {
           if (delegated.kind !== 'results' || child?.status !== 'completed') {
             throw new Error(`Subagent model initial Attempt failed: ${JSON.stringify(delegated)}`)
           }
-          globalThis.subagentModelContinuationFrameId = child.frameId
           reply = 'Subagent model initial Attempt completed.'
         } else if (prompt.includes(SUBAGENT_MODEL_CONTINUATION_FINISH_PROMPT)) {
-          const frameId = globalThis.subagentModelContinuationFrameId
-          if (!frameId) throw new Error('Subagent model continuation Frame was not captured.')
           const continued = controlResultValue(
             await executeControlCode(
               context.params.sessionId,
-              `const receipt = await host.sendFrameMessage(${JSON.stringify(frameId)}, "Continue after Settings changed"); return await host.collect([{ frameId: receipt.targetFrameId, attemptId: receipt.continuationAttemptId }], { timeoutSeconds: 30 })`
+              `const children = await host.children(); const child = children.find(child => child.name === ${JSON.stringify(DELEGATED_MODEL_CONTINUATION_NAME)}); if (!child) throw new Error("missing original model continuation child"); const receipt = await host.sendFrameMessage(child.frameId, "Continue after Settings changed"); return await host.collect([{ frameId: receipt.targetFrameId, attemptId: receipt.continuationAttemptId }], { timeoutSeconds: 30 })`
             )
           )
           if (continued.length !== 1 || continued[0].status !== 'completed') {
@@ -3082,10 +3635,16 @@ if (process.argv.includes('--version')) {
         } else if (prompt.includes(SUBAGENT_MODEL_UNAVAILABLE_PROMPT)) {
           const delegated = await executeControlCode(
             context.params.sessionId,
-            'return await host.delegate([{ task: "Unavailable batch A", name: "Unavailable batch A" }, { task: "Unavailable batch B", name: "Unavailable batch B" }], { wait: false })'
+            'return await host.delegate([{ task: "Unavailable batch A", name: "Unavailable batch A" }, { task: "Unavailable batch B", name: "Unavailable batch B" }], { wait: false })',
+            { allowToolError: true }
           )
-          if (delegated.status !== 'failed') {
-            throw new Error(`Unavailable Subagent model was admitted: ${JSON.stringify(delegated)}`)
+          if (
+            delegated.status !== 'failed' ||
+            !delegated.traceback?.includes('configured Subagent model is unavailable')
+          ) {
+            throw new Error(
+              `Unexpected Subagent model rejection result: ${JSON.stringify(delegated)}`
+            )
           }
           reply = 'Unavailable Subagent model rejected the whole batch.'
         } else if (prompt.includes(SUBAGENT_MODEL_INHERITED_PROMPT)) {
@@ -3173,8 +3732,13 @@ if (process.argv.includes('--version')) {
         } else if (prompt.includes(RELIABLE_CHILD_DIRECTIVE)) {
           reply = 'Child received the reliable Main directive.'
         } else if (prompt.includes('Child reliable question reached Main')) {
-          const childFrameId = reliableMessagingChildren.get(context.params.sessionId)
-          if (!childFrameId) throw new Error('Reliable messaging child Frame was not retained.')
+          const { frameId: childFrameId } = controlResultValue(
+            await executeControlCode(
+              context.params.sessionId,
+              'const child = (await host.children()).find((child) => child.name === "Send a reliable question to Main."); return { frameId: child?.frameId }'
+            )
+          )
+          if (!childFrameId) throw new Error('Reliable messaging child Frame was not found.')
           const answered = controlResultValue(
             await executeControlCode(
               context.params.sessionId,
@@ -3190,30 +3754,14 @@ if (process.argv.includes('--version')) {
         } else if (prompt.includes('Parked reliable child question')) {
           reply = 'Main rendered the parked child question after branch restoration.'
         } else if (prompt.includes('Trigger reliable post-fence persistence failure')) {
-          const restoreWrites = await suspendSessionWrites()
-          try {
-            await context.client.notify(acp.methods.client.session.update, {
-              sessionId: context.params.sessionId,
-              update: {
-                sessionUpdate: 'agent_message_chunk',
-                messageId: `e2e-message-${fixtureInstanceId}${nextMessageId++}`,
-                content: { type: 'text', text: 'Provider acceptance crossed the durable fence.' }
-              }
-            })
-            await delay(1_000)
-          } finally {
-            await restoreWrites()
-            await writeFile(
-              join(process.env.OPEN_SCIENCE_E2E_HANDOFF_CAPTURE_ROOT, 'post-fence-released'),
-              'released'
-            )
-          }
+          // Playwright owns restoration because persistence failure can terminate this provider.
+          await suspendSessionWrites()
           await context.client.notify(acp.methods.client.session.update, {
             sessionId: context.params.sessionId,
             update: {
               sessionUpdate: 'agent_message_chunk',
               messageId: `e2e-message-${fixtureInstanceId}${nextMessageId++}`,
-              content: { type: 'text', text: 'Persistence sabotage released.' }
+              content: { type: 'text', text: 'Provider acceptance crossed the durable fence.' }
             }
           })
           // Keep the provider call in flight until the test crashes Main. Completing it would
@@ -3227,10 +3775,10 @@ if (process.argv.includes('--version')) {
         } else if (prompt.includes(RELIABLE_FAIRNESS_USER_PROMPT)) {
           reply = 'Concurrent real user prompt completed.'
         } else if (prompt.includes(DELEGATED_BOUNDED_SLOW_TASK)) {
-          await waitForReleaseFile(JSON.parse(prompt.split('Release file: ')[1]), 120_000)
+          await waitForReleaseFile(releaseGateFromPrompt(prompt, 'Release file: '), 120_000)
           reply = 'Delayed bounded child completed.'
         } else if (prompt.includes(DELEGATED_SCROLL_INTENT_TASK)) {
-          const releaseFiles = JSON.parse(prompt.split('Release files: ')[1])
+          const releaseFiles = releaseGateFromPrompt(prompt, 'Release files: ')
           const messageId = `e2e-message-${fixtureInstanceId}${nextMessageId++}`
           const emit = async (text) =>
             context.client.notify(acp.methods.client.session.update, {
@@ -3363,6 +3911,91 @@ if (process.argv.includes('--version')) {
           } else {
             reply = 'Delegated answer continuation completed.'
           }
+        } else if (
+          prompt.includes(MEMORY_DENIAL_PROMPT) &&
+          prompt.includes('Do not retry the denied operations or use another tool or route')
+        ) {
+          reply = '保存记忆的授权被拒绝，这次没有保存。'
+        } else if (
+          prompt.includes(MEMORY_DENIAL_PROMPT) ||
+          prompt.includes(PARTIAL_MEMORY_PROMPT)
+        ) {
+          const partialReply = prompt.includes('测试情形：只回复已读部分。')
+          if (partialReply) {
+            await context.client.notify(acp.methods.client.session.update, {
+              sessionId: context.params.sessionId,
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                messageId: `e2e-message-${fixtureInstanceId}${nextMessageId++}`,
+                content: { type: 'text', text: '我会先读取记忆分类。' }
+              }
+            })
+          }
+          if (prompt.includes(PARTIAL_MEMORY_PROMPT)) {
+            const categories = await withMcpClient(
+              context.params.sessionId,
+              'open-science-notebook',
+              async (client) =>
+                toolResult(
+                  'list_memory_categories',
+                  await client.callTool({ name: 'list_memory_categories', arguments: {} })
+                )
+            )
+            await context.client.notify(acp.methods.client.session.update, {
+              sessionId: context.params.sessionId,
+              update: {
+                sessionUpdate: 'tool_call',
+                toolCallId: makeToolCallId('memory-categories'),
+                title: 'mcp__open_science_notebook__list_memory_categories',
+                kind: 'other',
+                status: 'completed',
+                rawOutput: categories
+              }
+            })
+          }
+          const input = {
+            content: '周报按本周进展、当前阻塞、下周计划三个小节组织。',
+            analysis: {
+              scope: 'project',
+              durability: 'cross-session',
+              evidence: 'user-stated',
+              subject: '周报格式',
+              reason: '用户要求后续会话沿用该格式。'
+            }
+          }
+          const permission = await context.client.request(
+            acp.methods.client.session.requestPermission,
+            {
+              sessionId: context.params.sessionId,
+              toolCall: {
+                toolCallId: makeToolCallId('save-memory'),
+                title: 'mcp__open_science_notebook__remember_memory',
+                kind: 'other',
+                status: 'pending',
+                rawInput: input
+              },
+              options: [
+                { kind: 'allow_once', name: 'Allow once', optionId: 'allow-once' },
+                { kind: 'reject_once', name: 'Deny', optionId: 'deny-once' }
+              ]
+            }
+          )
+          if (
+            permission.outcome.outcome === 'selected' &&
+            permission.outcome.optionId === 'allow-once'
+          ) {
+            await withMcpClient(context.params.sessionId, 'open-science-notebook', async (client) =>
+              toolResult(
+                'remember_memory',
+                await client.callTool({ name: 'remember_memory', arguments: input })
+              )
+            )
+            reply = '已保存周报格式。'
+          } else if (partialReply) {
+            reply = '已读取记忆分类。'
+          } else {
+            return { stopReason: 'cancelled' }
+          }
         } else if (prompt.includes(PERMISSION_PROMPT)) {
           const permission = await context.client.request(
             acp.methods.client.session.requestPermission,
@@ -3441,10 +4074,154 @@ if (process.argv.includes('--version')) {
       sessionCancellationResolvers.delete(context.params.sessionId)
       resolve?.()
     })
-    .onRequest(acp.methods.agent.session.close, () => ({}))
+    .onRequest(acp.methods.agent.session.close, async (context) => {
+      const closed = sessionRoutes.get(context.params.sessionId)?.createGateClosedFile
+      if (closed) await writeFile(closed, context.params.sessionId, 'utf8')
+      return {}
+    })
 
-  const connection = app.connect(
-    acp.ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin))
-  )
-  await connection.closed
+  // OpenCode 1.x exposes native message metadata alongside ACP. Register each emitted
+  // reply before delivery so the application's compaction guard can classify it.
+  const nativeMessages = new Map()
+  const stream = acp.ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin))
+  const writer = stream.writable.getWriter()
+  const classificationFaultAttempts = new Map()
+  const portIndex = process.argv.indexOf('--port')
+  const server =
+    portIndex === -1
+      ? undefined
+      : createServer(async (request, response) => {
+          const authorization = `Basic ${Buffer.from(`opencode:${process.env.OPENCODE_SERVER_PASSWORD}`).toString('base64')}`
+          if (request.headers.authorization !== authorization) {
+            response.writeHead(401).end()
+            return
+          }
+          const url = new URL(request.url, 'http://127.0.0.1')
+          if (url.pathname === '/mcp') {
+            // The ACP fixture registers servers in session/new and session/resume. Reflect
+            // those routes in the native discovery API as OpenCode 1.x does.
+            const directory = url.searchParams.get('directory')
+            const statuses = Object.fromEntries(
+              [...sessionRoutes.values()]
+                .filter((route) => route.cwd === directory)
+                .flatMap((route) =>
+                  route.mcpServers.map(({ name }) => [name, { status: 'connected' }])
+                )
+            )
+            if (request.method === 'POST') {
+              try {
+                const chunks = []
+                for await (const chunk of request) chunks.push(chunk)
+                const { name } = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+                if (typeof name !== 'string' || !Object.hasOwn(statuses, name)) {
+                  response.writeHead(400).end()
+                  return
+                }
+              } catch {
+                response.writeHead(400).end()
+                return
+              }
+            } else if (request.method !== 'GET') {
+              response.writeHead(405).end()
+              return
+            }
+            response.writeHead(200, { 'content-type': 'application/json' })
+            response.end(JSON.stringify(statuses))
+            return
+          }
+          const match = /^\/session\/([^/]+)\/message\/([^/]+)$/.exec(url.pathname)
+          const sessionId = match && decodeURIComponent(match[1])
+          const messageId = match && decodeURIComponent(match[2])
+          const info = nativeMessages.get(JSON.stringify([sessionId, messageId]))
+          if (
+            request.method !== 'GET' ||
+            !info ||
+            sessionRoutes.get(sessionId)?.cwd !== url.searchParams.get('directory')
+          ) {
+            response.writeHead(404).end()
+            return
+          }
+          // Fault only the external Agent's auxiliary HTTP boundary. ACP output, application
+          // adapters, persistence and renderer remain real; never close the ACP process here.
+          const faultRoot = process.env.OPEN_SCIENCE_E2E_CLASSIFICATION_FAULT_ROOT
+          if (faultRoot) {
+            const { mode } = JSON.parse(await readFile(join(faultRoot, 'fault.json'), 'utf8'))
+            const faultKey = `${faultRoot}:${mode}`
+            const attempt = (classificationFaultAttempts.get(faultKey) ?? 0) + 1
+            classificationFaultAttempts.set(faultKey, attempt)
+            if (mode === 'timeout') {
+              const receivedAt = performance.now()
+              response.once('close', () => {
+                const elapsedMs = performance.now() - receivedAt
+                void writeFile(
+                  join(faultRoot, `timeout-${attempt}.json`),
+                  JSON.stringify(elapsedMs)
+                ).catch((error) => console.error('Could not record classification timeout.', error))
+              })
+            }
+            await appendFile(
+              join(faultRoot, 'requests.jsonl'),
+              `${JSON.stringify({
+                timestamp: Date.now(),
+                mode,
+                attempt,
+                sessionId,
+                messageId,
+                pid: process.pid,
+                infoPresent: true
+              })}\n`
+            )
+            if (
+              mode === 'http-500' ||
+              mode === 'not-yet-visible' ||
+              (attempt === 1 && mode === 'transient-500')
+            ) {
+              response.writeHead(mode.endsWith('500') ? 500 : 404).end()
+              return
+            }
+            // Leave each attempt unanswered so the real client deadline closes it.
+            if (mode === 'timeout') return
+            if (mode === 'body-reset' || (mode === 'transient-body-reset' && attempt === 1)) {
+              response.writeHead(200, { 'content-type': 'application/json' })
+              response.write('{"info":')
+              await delay(30)
+              response.destroy()
+              return
+            }
+          }
+          if (response.destroyed) return
+          response.writeHead(200, { 'content-type': 'application/json' })
+          response.end(JSON.stringify({ info, parts: [] }))
+        })
+  if (server) {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(Number(process.argv[portIndex + 1]), '127.0.0.1', resolve)
+    })
+  }
+  try {
+    const connection = app.connect({
+      readable: stream.readable,
+      writable: new WritableStream({
+        write(message) {
+          const params = message.method === 'session/update' ? message.params : undefined
+          const update = params?.update
+          if (['agent_message_chunk', 'agent_thought_chunk'].includes(update?.sessionUpdate)) {
+            nativeMessages.set(JSON.stringify([params.sessionId, update.messageId]), {
+              id: update.messageId,
+              sessionID: params.sessionId,
+              role: 'assistant',
+              summary: false
+            })
+          }
+          return writer.write(message)
+        },
+        close: () => writer.close(),
+        abort: (reason) => writer.abort(reason)
+      })
+    })
+    await connection.closed
+  } finally {
+    if (server) await new Promise((resolve) => server.close(resolve))
+  }
 }

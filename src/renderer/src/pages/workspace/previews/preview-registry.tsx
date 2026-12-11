@@ -15,6 +15,11 @@ const OfficePreviewRenderer = lazy(() =>
     default: OfficePreviewRenderer
   }))
 )
+const PptxAnnotatedPreviewRenderer = lazy(() =>
+  import('./renderers/PptxAnnotatedPreview').then(({ PptxAnnotatedPreviewRenderer }) => ({
+    default: PptxAnnotatedPreviewRenderer
+  }))
+)
 const PdfPreviewRenderer = lazy(() =>
   import('./renderers/PdfPreview').then(({ PdfPreviewRenderer }) => ({
     default: PdfPreviewRenderer
@@ -35,6 +40,11 @@ const TiffPreviewRenderer = lazy(() =>
     default: TiffPreviewRenderer
   }))
 )
+const VideoPreviewRenderer = lazy(() =>
+  import('./renderers/VideoPreview').then(({ VideoPreviewRenderer }) => ({
+    default: VideoPreviewRenderer
+  }))
+)
 const NotebookFilePreview = lazy(() =>
   import('./renderers/NotebookFilePreview').then(({ NotebookFilePreview }) => ({
     default: NotebookFilePreview
@@ -44,8 +54,13 @@ const NotebookFilePreview = lazy(() =>
 // Keeps the registry as the single routing point while avoiding dynamic component creation in render.
 export const renderPreviewFile = ({
   item,
+  imageEditPresentation,
+  onPinImageSource,
+  onImageEditorVersionChange,
+  onImageEditActionChange,
   presentation,
   readOnly,
+  onOpenPackageNoteLink,
   annotationVersionId,
   annotationBlockedByHistoricalVersion,
   annotationVersionPending,
@@ -88,11 +103,19 @@ export const renderPreviewFile = ({
     case 'html':
       return <HtmlPreviewRenderer {...props} />
     case 'image':
-      return <ImagePreviewRenderer {...props} />
+      return (
+        <ImagePreviewRenderer
+          {...props}
+          imageEditPresentation={imageEditPresentation}
+          onPinImageSource={onPinImageSource}
+          onImageEditorVersionChange={onImageEditorVersionChange}
+          onImageEditActionChange={onImageEditActionChange}
+        />
+      )
     case 'json':
       return <PlanJsonPreview item={item} readOnly={readOnly} />
     case 'markdown':
-      return <MarkdownPreviewRenderer {...props} />
+      return <MarkdownPreviewRenderer {...props} onOpenPackageNoteLink={onOpenPackageNoteLink} />
     case 'pdb':
       return <PdbPreviewRenderer item={item} />
     case 'molecule':
@@ -101,6 +124,8 @@ export const renderPreviewFile = ({
       return <TextPreviewRenderer {...props} />
     case 'tiff':
       return <TiffPreviewRenderer item={item} />
+    case 'video':
+      return <VideoPreviewRenderer item={item} />
     case 'pdf':
       return (
         <PdfPreviewRenderer
@@ -112,9 +137,10 @@ export const renderPreviewFile = ({
           onPdfTranslationChange={onPdfTranslationChange}
         />
       )
+    case 'presentation':
+      return <PptxAnnotatedPreviewRenderer {...props} />
     case 'word':
     case 'spreadsheet':
-    case 'presentation':
       return <OfficePreviewRenderer item={item} />
     case 'unknown':
       return undefined

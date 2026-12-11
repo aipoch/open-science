@@ -10,13 +10,14 @@ import type {
   ConnectorView,
   CustomServerView
 } from '../../../shared/settings'
-import { CODEX_SUBSCRIPTION_PROVIDER_ID } from '../../../shared/settings'
+import { CODEX_SUBSCRIPTION_PROVIDER_ID } from '../../../shared/settings-runtime'
 import {
   createInitialSettingsState,
   selectAnyInstalling,
   selectProviderModelOptions,
   useSettingsStore
 } from './settings-store'
+import { useNavigationStore } from './navigation-store'
 
 // Minimal window.api.settings surface the store calls.
 type SettingsApi = {
@@ -142,6 +143,7 @@ let callLog: string[]
 
 beforeEach(() => {
   callLog = []
+  useNavigationStore.setState({ view: 'home', resourceCenterIntent: undefined })
   api = {
     getSettings: vi.fn().mockResolvedValue(snapshot([])),
     getPreflight: vi.fn().mockResolvedValue({ claudeReady: true, activeProviderReady: true }),
@@ -308,7 +310,7 @@ beforeEach(() => {
   }
   ;(globalThis as { window?: unknown }).window = { api: { settings: api, acp } }
   useSettingsStore.getState().clearSettingsWriteError()
-  useSettingsStore.setState(createInitialSettingsState())
+  useSettingsStore.setState({ ...createInitialSettingsState(), agentFrameworkId: 'claude-code' })
 })
 
 afterEach(() => {
@@ -317,8 +319,12 @@ afterEach(() => {
 
 describe('settings store: saveAndActivateProvider', () => {
   it('creates, validates, then activates a new provider on success', async () => {
-    api.upsertProvider.mockResolvedValue(snapshot([providerView('p_new')]))
-    api.validateProvider.mockResolvedValue({ ok: true, category: 'ok' } as ValidateProviderResult)
+    const apiSaveValidatedProvider = vi.fn().mockResolvedValue({
+      providerId: 'p_new',
+      validation: { ok: true, category: 'ok' },
+      snapshot: snapshot([providerView('p_new')])
+    })
+    Object.assign(api, { saveValidatedProvider: apiSaveValidatedProvider })
     api.setActiveProvider.mockResolvedValue({
       ...snapshot([providerView('p_new')]),
       activeProviderId: 'p_new'
@@ -333,17 +339,19 @@ describe('settings store: saveAndActivateProvider', () => {
     })
 
     expect(result).toEqual({ providerId: 'p_new', validation: { ok: true, category: 'ok' } })
-    expect(api.validateProvider).toHaveBeenCalledWith({ providerId: 'p_new', model: 'model-a' })
+    expect(apiSaveValidatedProvider).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'model-a' })
+    )
     expect(api.setActiveProvider).toHaveBeenCalledWith({ id: 'p_new', model: 'model-a' })
     expect(useSettingsStore.getState().activeProviderId).toBe('p_new')
   })
 
-  it('activates even when validation fails (probe is advisory, not a gate)', async () => {
-    api.upsertProvider.mockResolvedValue(snapshot([providerView('p_new')]))
-    api.validateProvider.mockResolvedValue({
-      ok: false,
-      category: 'network'
-    } as ValidateProviderResult)
+  it('keeps the active model when onboarding validation fails', async () => {
+    Object.assign(api, {
+      saveValidatedProvider: vi.fn().mockResolvedValue({
+        validation: { ok: false, category: 'network' }
+      })
+    })
 
     const result = await useSettingsStore.getState().saveAndActivateProvider({
       type: 'custom',
@@ -353,9 +361,8 @@ describe('settings store: saveAndActivateProvider', () => {
     })
 
     expect(result.validation.ok).toBe(false)
-    // A failed probe no longer blocks activation — the provider is configured in and can be tested
-    // live; it is still kept (flagged as unverified), not rolled back.
-    expect(api.setActiveProvider).toHaveBeenCalledWith({ id: 'p_new', model: undefined })
+    expect(api.setActiveProvider).not.toHaveBeenCalled()
+    expect(api.upsertProvider).not.toHaveBeenCalled()
     expect(api.deleteProvider).not.toHaveBeenCalled()
   })
 
@@ -1503,44 +1510,24 @@ describe('settings store: refreshProviderModels', () => {
 })
 
 describe('settings store: openSettingsToSkill', () => {
-  it('opens the dialog on a skill; consume and close both clear the pending intent', () => {
+  it('redirects to the Resource Center skill detail', () => {
     useSettingsStore.getState().openSettingsToSkill('x')
-    expect(useSettingsStore.getState().isSettingsOpen).toBe(true)
-    expect(useSettingsStore.getState().pendingSettingsIntent?.route).toEqual({
-      panel: 'skills',
-      view: { kind: 'detail', id: 'x' }
-    })
-
-    const requestId = useSettingsStore.getState().pendingSettingsIntent!.requestId
-    useSettingsStore.getState().consumePendingSettingsIntent(requestId)
-    expect(useSettingsStore.getState().pendingSettingsIntent).toBeUndefined()
-
-    // Closing after a fresh open-to-skill clears the intent so a later open starts fresh.
-    useSettingsStore.getState().openSettingsToSkill('y')
-    useSettingsStore.getState().closeSettings()
     expect(useSettingsStore.getState().isSettingsOpen).toBe(false)
-    expect(useSettingsStore.getState().pendingSettingsIntent).toBeUndefined()
+    expect(useNavigationStore.getState().resourceCenterIntent).toEqual({
+      resource: 'skills',
+      skillId: 'x'
+    })
   })
 })
 
 describe('settings store: openSettingsToSpecialist', () => {
-  it('opens the dialog on a specialist; consume and close both clear the pending intent', () => {
+  it('redirects to the Resource Center specialist detail', () => {
     useSettingsStore.getState().openSettingsToSpecialist('spc-1')
-    expect(useSettingsStore.getState().isSettingsOpen).toBe(true)
-    expect(useSettingsStore.getState().pendingSettingsIntent?.route).toEqual({
-      panel: 'specialists',
-      view: { kind: 'edit', id: 'spc-1' }
-    })
-
-    const requestId = useSettingsStore.getState().pendingSettingsIntent!.requestId
-    useSettingsStore.getState().consumePendingSettingsIntent(requestId)
-    expect(useSettingsStore.getState().pendingSettingsIntent).toBeUndefined()
-
-    // Closing after a fresh open-to-specialist clears the intent so a later open starts fresh.
-    useSettingsStore.getState().openSettingsToSpecialist('spc-2')
-    useSettingsStore.getState().closeSettings()
     expect(useSettingsStore.getState().isSettingsOpen).toBe(false)
-    expect(useSettingsStore.getState().pendingSettingsIntent).toBeUndefined()
+    expect(useNavigationStore.getState().resourceCenterIntent).toEqual({
+      resource: 'specialists',
+      specialistId: 'spc-1'
+    })
   })
 })
 
@@ -1884,7 +1871,7 @@ describe('settings store: connectors slice', () => {
 
 describe('settings store: setAgentFramework', () => {
   beforeEach(() => {
-    useSettingsStore.setState(createInitialSettingsState())
+    useSettingsStore.setState({ ...createInitialSettingsState(), agentFrameworkId: 'claude-code' })
   })
 
   it('switches, then live-detects the selected framework and refreshes preflight', async () => {
@@ -2700,6 +2687,15 @@ describe('settings store: setDefaultPermissionProfile', () => {
 
     expect(api.setDefaultPermissionProfile).toHaveBeenCalledWith({ profile: 'auto' })
     expect(useSettingsStore.getState().defaultPermissionProfile).toBe('auto')
+  })
+
+  it('maps the settings IPC connection field to the internal team state', async () => {
+    const team = { state: 'signedOut', serverUrl: 'https://team.example.com' } as const
+    api.getSettings.mockResolvedValue({ ...snapshot([]), lab: team })
+
+    await useSettingsStore.getState().load()
+
+    expect(useSettingsStore.getState().team).toEqual(team)
   })
 
   it('reverts and exposes a visible failure when main rejects', async () => {

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -41,7 +41,9 @@ import {
   runProcess,
   terminateDirectoryProcesses,
   terminateProcessTree,
+  uninstallAndVerify,
   waitForShutdownExit,
+  watchRollbackLog,
   windowsProfileEnvironment,
   writeUpgradeSentinel
 } from './windows-installer-smoke.mjs'
@@ -77,7 +79,7 @@ describe('Windows installer smoke plan', () => {
       await expect(installApplication('setup.exe', installDirectory, {}, run)).rejects.toBe(failure)
       expect(run).toHaveBeenCalledWith('setup.exe', ['/S', `/D=${installDirectory}`], {
         env: {},
-        timeoutMs: 300_000
+        timeoutMs: 330_000
       })
       expect(JSON.parse(log.mock.calls[0][0])).toMatchObject({
         installer: 'setup.exe',
@@ -104,23 +106,183 @@ describe('Windows installer smoke plan', () => {
     await expect(findSetupInstaller(root)).rejects.toThrow(/exactly one Windows setup executable/)
   })
 
-  it('force-kills leftover processes whose executable still lives under the install directory', async () => {
-    const run = vi.fn().mockResolvedValue({ code: 0, stdout: '', stderr: '' })
+  it.each(['', '.', 'C:\\', '\\\\server\\share\\'])(
+    'rejects broad or relative process cleanup paths: %s',
+    async (directory) => {
+      const run = vi.fn()
+      await expect(terminateDirectoryProcesses(directory, run)).rejects.toThrow(
+        'absolute directory below a volume root'
+      )
+      expect(run).not.toHaveBeenCalled()
+    }
+  )
 
-    await terminateDirectoryProcesses('D:\\installed app 程序\\', run)
-
-    expect(run).toHaveBeenCalledWith(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        "$root = $args[0]; Get-CimInstance -ClassName Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root, 'CurrentCultureIgnoreCase') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }",
-        'D:\\installed app 程序\\'
-      ],
-      { allowNonZero: true }
-    )
+  it('reaps detached uninstaller helpers before waiting for install files', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'open-science-uninstall-root-'))
+    const installDirectory = join(root, 'installed app')
+    const uninstaller = join(installDirectory, 'Uninstall open-science.exe')
+    const terminated: string[] = []
+    const terminate = vi.fn(async (directory: string) => {
+      terminated.push(directory)
+    })
+    const run = vi.fn(async (executable: string) => {
+      expect(executable).toBe(uninstaller)
+      return { code: 0, stdout: '', stderr: '' }
+    })
+    try {
+      await mkdir(installDirectory, { recursive: true })
+      await writeFile(uninstaller, '')
+      await uninstallAndVerify(installDirectory, {}, { processRoot: root, terminate, run })
+      expect(terminated).toEqual([installDirectory, root])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
+
+  it.each([
+    ['1.3.4', 'file', true],
+    ['1.3.5', 'file', false],
+    [undefined, 'file', false],
+    ['1.3.4', 'directory', false]
+  ] as const)(
+    'checks debug.log after rollback to %s (%s)',
+    async (rollbackVersion, kind, allowed) => {
+      const root = await mkdtemp(join(tmpdir(), 'open-science-uninstall-residue-'))
+      try {
+        await writeFile(join(root, 'Uninstall open-science.exe'), '')
+        const log = join(root, 'debug.log')
+        if (kind === 'file') await writeFile(log, '')
+        else await mkdir(log)
+        const result = uninstallAndVerify(
+          root,
+          {},
+          {
+            rollbackVersion,
+            terminate: async () => {},
+            run: async () => {
+              // Let the real cleanup poll inspect the directory once before its deadline.
+              vi.spyOn(Date, 'now')
+                .mockReturnValueOnce(0)
+                .mockReturnValueOnce(0)
+                .mockReturnValue(60_000)
+              return { code: 0 }
+            }
+          }
+        )
+        if (allowed) await expect(result).resolves.toBeUndefined()
+        else await expect(result).rejects.toThrow(/Install directory entries: .*debug\.log/)
+      } finally {
+        vi.restoreAllMocks()
+        await rm(root, { recursive: true, force: true })
+      }
+    }
+  )
+
+  it.skipIf(process.platform !== 'win32')(
+    'passes the exact cleanup directory through actual PowerShell parsing',
+    async () => {
+      let result: Awaited<ReturnType<typeof runProcess>> | undefined
+      const directory = "D:\\installed app's files\\"
+      await terminateDirectoryProcesses(directory, async (executable, args, options) => {
+        // Keep the real argument binding, but replace process enumeration/termination with a
+        // read-only probe. This must never inspect or stop processes on the test host.
+        const script = args[3].replace(/Get-CimInstance[\s\S]*$/, '[Console]::Write($root)')
+        result = await runProcess(executable, [...args.slice(0, 3), script, ...args.slice(4)], {
+          ...options,
+          allowNonZero: true
+        })
+        return result
+      })
+      expect(result?.code, result?.stderr).toBe(0)
+      expect(result?.stdout).toBe(directory)
+    }
+  )
+
+  it.skipIf(process.platform !== 'win32')(
+    'does not terminate an external process whose command line mentions the owned root',
+    async () => {
+      let result: Awaited<ReturnType<typeof runProcess>> | undefined
+      await terminateDirectoryProcesses(
+        'D:\\owned smoke root',
+        async (executable, args, options) => {
+          const script = args[3]
+          const probe = `
+function Get-CimInstance {
+  param([string]$ClassName)
+  @(
+    [pscustomobject]@{
+      ExecutablePath = 'D:\\other\\windows-uninstall-helper.exe'
+      CommandLine = '"D:\\owned smoke root\\windows-uninstall-helper.exe" cleanup'
+      ProcessId = 101
+    }
+    [pscustomobject]@{
+      ExecutablePath = 'D:\\owned smoke root\\open-science.exe'
+      CommandLine = '"D:\\owned smoke root\\open-science.exe"'
+      ProcessId = 202
+    }
+  )
+}
+function Stop-Process {
+  param([int]$Id, [switch]$Force, [string]$ErrorAction)
+  [Console]::Write("$Id,")
+}
+${script}`
+          result = await runProcess(executable, [...args.slice(0, 3), probe, ...args.slice(4)], {
+            ...options,
+            allowNonZero: true
+          })
+          return result
+        }
+      )
+      expect(result?.code, result?.stderr).toBe(0)
+      expect(result?.stdout).toBe('202,')
+    }
+  )
+
+  it('limits directory process cleanup to executable paths below the owned root', async () => {
+    let script
+    await terminateDirectoryProcesses('D:\\owned smoke root', async (_executable, args) => {
+      script = args[3]
+      return { code: 0, stdout: '', stderr: '' }
+    })
+    expect(script).toContain('ExecutablePath.StartsWith')
+    expect(script).not.toContain('CommandLine')
+    expect(script).toContain('Wait-Process')
+    expect(script).toContain('Start-Sleep -Milliseconds 300')
+  })
+
+  it.skipIf(process.platform !== 'win32')(
+    'waits for matched processes to exit before returning',
+    async () => {
+      let result: Awaited<ReturnType<typeof runProcess>> | undefined
+      await terminateDirectoryProcesses(
+        'D:\\owned smoke root',
+        async (executable, args, options) => {
+          const script = args[3]
+          const probe = `
+function Get-CimInstance {
+  [pscustomobject]@{ ExecutablePath = 'D:\\owned smoke root\\open-science.exe'; ProcessId = 202 }
+}
+function Stop-Process {
+  param([int]$Id, [switch]$Force, [string]$ErrorAction)
+  [Console]::Write("stop:$Id,")
+}
+function Wait-Process {
+  param([int]$Id, [int]$Timeout, [string]$ErrorAction)
+  [Console]::Write("wait:\${Id}:\${Timeout},")
+}
+${script}`
+          result = await runProcess(executable, [...args.slice(0, 3), probe, ...args.slice(4)], {
+            ...options,
+            allowNonZero: true
+          })
+          return result
+        }
+      )
+      expect(result?.code, result?.stderr).toBe(0)
+      expect(result?.stdout).toBe('stop:202,wait:202:10,')
+    }
+  )
 
   it('derives the packaged version from stable and nightly installer names', () => {
     expect(installerVersion('aipoch-open-science-0.8.0-win-x64-setup.exe')).toBe('0.8.0')
@@ -587,6 +749,39 @@ Open-Science Web: http://127.0.0.1:52378/?token=iUFHGSACwBz2k1kSJfPixHbclDywVg0C
     expect(parsePackagedAppEndpoint(legacyOutput)).toEqual(legacyService)
     await expect(authenticatePackagedAppEndpoint(legacyOutput)).resolves.toEqual(legacyService)
     expect(parsePackagedAppEndpoint('[main] app starting')).toBeUndefined()
+  })
+
+  it('reads only a matching rollback record written after launch, including after log rotation', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'rollback-log-'))
+    const log = join(root, 'logs', 'main.log')
+    const record = {
+      scope: 'main',
+      msg: 'database startup blocked',
+      data: { appVersion: '1.2.2', code: 'database_newer_than_app' }
+    }
+    try {
+      await mkdir(join(root, 'logs'))
+      await writeFile(log, JSON.stringify(record) + '\n')
+      const readBlock = await watchRollbackLog(root, '1.2.2')
+      await appendFile(
+        log,
+        JSON.stringify({ ...record, data: { ...record.data, appVersion: '1.3.0' } }) + '\n'
+      )
+      expect(await readBlock()).toBeUndefined()
+      await rename(log, log + '.old')
+      await writeFile(
+        log,
+        JSON.stringify({
+          ...record,
+          data: { ...record.data, code: 'database_runtime_unavailable' }
+        }) + '\n'
+      )
+      expect(await readBlock()).toBeUndefined()
+      await appendFile(log, JSON.stringify(record) + '\n')
+      expect(await readBlock()).toEqual(record)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   it('accepts a blocked database downgrade regardless of process exit status', () => {
@@ -1072,7 +1267,7 @@ Open-Science Web: http://127.0.0.1:52378/?token=iUFHGSACwBz2k1kSJfPixHbclDywVg0C
       return { code: 0, stdout: output, stderr: '' }
     })
 
-    await cleanupOwnedSmokeRegistrations(root, '0.25.1', { run })
+    await cleanupOwnedSmokeRegistrations(root, ['0.25.1'], { run })
 
     expect(run.mock.calls.filter(([, args]) => args[0] === 'delete')).toEqual([
       [
@@ -1109,7 +1304,7 @@ Open-Science Web: http://127.0.0.1:52378/?token=iUFHGSACwBz2k1kSJfPixHbclDywVg0C
       return { code: 0, stdout: output, stderr: '' }
     })
 
-    await expect(cleanupOwnedSmokeRegistrations(root, '0.25.1', { run })).resolves.toBeUndefined()
+    await expect(cleanupOwnedSmokeRegistrations(root, ['0.25.1'], { run })).resolves.toBeUndefined()
   })
 
   it('still reports unexpected delete failures from registration cleanup', async () => {
@@ -1125,7 +1320,7 @@ Open-Science Web: http://127.0.0.1:52378/?token=iUFHGSACwBz2k1kSJfPixHbclDywVg0C
       return { code: 0, stdout: output, stderr: '' }
     })
 
-    await expect(cleanupOwnedSmokeRegistrations(root, '0.25.1', { run })).rejects.toThrow(
+    await expect(cleanupOwnedSmokeRegistrations(root, ['0.25.1'], { run })).rejects.toThrow(
       'reg.exe delete exited with 5'
     )
   })
@@ -1141,38 +1336,43 @@ Open-Science Web: http://127.0.0.1:52378/?token=iUFHGSACwBz2k1kSJfPixHbclDywVg0C
       return { code: 0, stdout: output, stderr: '' }
     })
 
-    await cleanupOwnedSmokeRegistrations(root, '0.25.1', { run })
+    await cleanupOwnedSmokeRegistrations(root, ['0.25.1'], { run })
 
     expect(run.mock.calls.filter(([, args]) => args[0] === 'delete')).toEqual([])
   })
 
-  it('removes the observed owned uninstall registration with an empty install location', async () => {
-    const root = 'C:\\Temp\\open-science-installer-smoke-owned'
-    const uninstall = join(root, 'installed app 程序', 'Uninstall open-science.exe')
-    const run = vi.fn(async (_executable: string, args: string[]) => {
-      if (args[0] === 'delete') return { code: 0, stdout: '', stderr: '' }
-      if (!args[1].includes('CurrentVersion')) return { code: 1, stdout: '', stderr: '' }
-      return {
-        code: 0,
-        stdout: `DisplayName    REG_SZ    Open-Science\r\nDisplayVersion    REG_SZ    0.25.1\r\nInstallLocation    REG_SZ    \r\nUninstallString    REG_SZ    "${uninstall}"\r\nQuietUninstallString    REG_SZ    "${uninstall}" /S\r\n`,
-        stderr: ''
-      }
-    })
+  it.each([
+    { versions: ['0.25.2', '0.25.1'], removed: true },
+    { versions: ['0.25.2'], removed: false }
+  ])(
+    'cleans up an owned registration only for a version in $versions',
+    async ({ versions, removed }) => {
+      const root = 'C:\\Temp\\open-science-installer-smoke-owned'
+      const uninstall = join(root, 'installed app 程序', 'Uninstall open-science.exe')
+      const run = vi.fn(async (_executable: string, args: string[]) => {
+        if (args[0] === 'delete') return { code: 0, stdout: '', stderr: '' }
+        if (!args[1].includes('CurrentVersion')) return { code: 1, stdout: '', stderr: '' }
+        return {
+          code: 0,
+          stdout: `DisplayName    REG_SZ    Open-Science\r\nDisplayVersion    REG_SZ    0.25.1\r\nInstallLocation    REG_SZ    \r\nUninstallString    REG_SZ    "${uninstall}"\r\nQuietUninstallString    REG_SZ    "${uninstall}" /S\r\n`,
+          stderr: ''
+        }
+      })
 
-    await cleanupOwnedSmokeRegistrations(root, '0.25.1', { run })
+      await cleanupOwnedSmokeRegistrations(root, versions, { run })
 
-    expect(run.mock.calls.filter(([, args]) => args[0] === 'delete')).toEqual([
-      [
-        'reg.exe',
-        [
-          'delete',
-          'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\a65c5229-0b29-5716-a0fe-d8755e62f3ca',
-          '/f'
-        ],
-        { allowNonZero: true }
-      ]
-    ])
-  })
+      const deletedKeys = run.mock.calls
+        .filter(([, args]) => args[0] === 'delete')
+        .map(([, args]) => args[1])
+      expect(deletedKeys).toEqual(
+        removed
+          ? [
+              'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\a65c5229-0b29-5716-a0fe-d8755e62f3ca'
+            ]
+          : []
+      )
+    }
+  )
 
   it('preserves an incomplete registration even when one path is under the smoke root', async () => {
     const root = 'C:\\Temp\\open-science-installer-smoke-owned'
@@ -1187,7 +1387,7 @@ Open-Science Web: http://127.0.0.1:52378/?token=iUFHGSACwBz2k1kSJfPixHbclDywVg0C
       }
     })
 
-    await cleanupOwnedSmokeRegistrations(root, '0.25.1', { run })
+    await cleanupOwnedSmokeRegistrations(root, ['0.25.1'], { run })
 
     expect(run.mock.calls.filter(([, args]) => args[0] === 'delete')).toEqual([])
   })
@@ -1197,11 +1397,11 @@ Open-Science Web: http://127.0.0.1:52378/?token=iUFHGSACwBz2k1kSJfPixHbclDywVg0C
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
 
     await expect(
-      cleanupSmokeRegistrations('safe-smoke-root', '0.25.1', new Error('startup failed'), cleanup)
+      cleanupSmokeRegistrations('safe-smoke-root', ['0.25.1'], new Error('startup failed'), cleanup)
     ).resolves.toBeUndefined()
     expect(warning).toHaveBeenCalledWith(expect.stringContaining('registry unavailable'))
     await expect(
-      cleanupSmokeRegistrations('safe-smoke-root', '0.25.1', undefined, cleanup)
+      cleanupSmokeRegistrations('safe-smoke-root', ['0.25.1'], undefined, cleanup)
     ).rejects.toThrow('registry unavailable')
 
     warning.mockRestore()
@@ -1211,7 +1411,7 @@ Open-Science Web: http://127.0.0.1:52378/?token=iUFHGSACwBz2k1kSJfPixHbclDywVg0C
     const run = vi.fn()
 
     await expect(
-      cleanupOwnedSmokeRegistrations('C:\\Temp\\unrelated', '0.25.1', { run })
+      cleanupOwnedSmokeRegistrations('C:\\Temp\\unrelated', ['0.25.1'], { run })
     ).rejects.toThrow('unexpected smoke root')
     expect(run).not.toHaveBeenCalled()
   })

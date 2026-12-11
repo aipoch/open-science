@@ -12,7 +12,7 @@ export {
 } from './tool-input-contract'
 // In-process MCP server that exposes scope-bounded evidence reads and `submit_findings` to the
 // reviewer ACP session. It is the reviewer's only approved capability. Streamable HTTP remains the
-// protocol; Windows carries it over a named pipe through the stdio proxy instead of loopback TCP.
+// protocol. A Windows named pipe is used directly or through the stdio proxy, depending on the agent.
 // The server is created per review run and shut down after the reviewer session disposes.
 //
 // v2 (issue 12): submit_findings now accepts a single `checks[]` array with status pass|warn|fail.
@@ -21,8 +21,10 @@ export {
 
 import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import type { Socket } from 'node:net'
 
 import { McpServer as ModelContextProtocolServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { installToolErrorRecovery } from '../../shared/tool-error-recovery'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { z } from 'zod'
 
@@ -288,6 +290,7 @@ export type SubmitFindingsHandler = (
 // The per-run reviewer MCP server: exposes submit_findings and starts/stops with the review.
 export class ReviewerMcpServer {
   private readonly httpServer: ReturnType<typeof createServer>
+  private readonly connections = new Set<Socket>()
   private readonly token: string
   private _endpoint: string | undefined
   private _socketPath: string | undefined
@@ -323,6 +326,10 @@ export class ReviewerMcpServer {
         }
       })
     })
+    this.httpServer.on('connection', (socket) => {
+      this.connections.add(socket)
+      socket.once('close', () => this.connections.delete(socket))
+    })
   }
 
   // Starts the MCP server on loopback TCP or a Windows named pipe.
@@ -350,7 +357,14 @@ export class ReviewerMcpServer {
     }
     this.transports.clear()
 
-    await new Promise<void>((resolve) => this.httpServer.close(() => resolve()))
+    await new Promise<void>((resolve) => {
+      this.httpServer.close(() => resolve())
+      // An HTTP client can preconnect after closing its SSE stream. Node can wait for the
+      // peer's idle timeout on these sockets. Let any request that sent bytes drain normally.
+      for (const socket of this.connections) {
+        if (socket.bytesRead === 0) socket.destroy()
+      }
+    })
 
     log.info('reviewer MCP server stopped', {
       ...connection,
@@ -389,7 +403,7 @@ export class ReviewerMcpServer {
     }
   }
 
-  // Returns the native HTTP config, or the Windows stdio proxy config for a named pipe.
+  // Describes the listener to the Reviewer session owner, which adapts it to the selected backend.
   toAcpMcpServerConfig(): McpServer {
     if (!this._endpoint) throw new Error('ReviewerMcpServer not started')
 
@@ -414,10 +428,9 @@ export class ReviewerMcpServer {
   }
 
   private buildMcpServer(): ModelContextProtocolServer {
-    const server = new ModelContextProtocolServer({
-      name: REVIEWER_MCP_SERVER_NAME,
-      version: '1.0.0'
-    })
+    const server = installToolErrorRecovery(
+      new ModelContextProtocolServer({ name: REVIEWER_MCP_SERVER_NAME, version: '1.0.0' })
+    )
 
     const trackedCheckAllowance = this.trackedFindingIds.size
     const submitFindingsObjectSchema = createSubmitFindingsObjectSchema(
@@ -703,8 +716,8 @@ export class ReviewerMcpServer {
         if (this.findingsSubmissionState !== 'idle') {
           const message =
             this.findingsSubmissionState === 'submitted'
-              ? 'Validation error: a submission was already accepted; submit_findings was already called successfully.'
-              : 'Validation error: submit_findings was already called and is still in progress.'
+              ? 'Validation error: a submission was already accepted; submit_findings was already called successfully. Do not call submit_findings again; stop.'
+              : 'Validation error: submit_findings was already called and is still in progress. Do not call submit_findings again; wait for that submission.'
           return {
             content: [{ type: 'text', text: message }],
             isError: true
@@ -718,10 +731,7 @@ export class ReviewerMcpServer {
         } catch (err) {
           const message = toErrorMessage(err)
           log.warn('submit_findings validation failed', { error: message })
-          return {
-            content: [{ type: 'text', text: `Validation error: ${message}` }],
-            isError: true
-          }
+          return this.submissionValidationError(message)
         }
 
         log.info('submit_findings received', { count: parsed.checks.length })
@@ -740,10 +750,7 @@ export class ReviewerMcpServer {
         const trackingError = this.validateTrackedDispositions(trackedChecks)
         if (trackingError) {
           log.warn('submit_findings tracking validation failed', { error: trackingError })
-          return {
-            content: [{ type: 'text', text: `Validation error: ${trackingError}` }],
-            isError: true
-          }
+          return this.submissionValidationError(trackingError)
         }
 
         try {
@@ -751,10 +758,7 @@ export class ReviewerMcpServer {
         } catch (err) {
           const message = toErrorMessage(err)
           log.warn('submit_findings evidence access validation failed', { error: message })
-          return {
-            content: [{ type: 'text', text: `Validation error: ${message}` }],
-            isError: true
-          }
+          return this.submissionValidationError(message)
         }
 
         // Reconstruct each locator identity from its scope block, verify the supplied frozen hash,
@@ -765,10 +769,7 @@ export class ReviewerMcpServer {
         } catch (err) {
           const message = toErrorMessage(err)
           log.warn('submit_findings locator out of scope', { error: message })
-          return {
-            content: [{ type: 'text', text: `Validation error: ${message}` }],
-            isError: true
-          }
+          return this.submissionValidationError(message)
         }
 
         this.findingsSubmissionState = 'submitting'
@@ -823,6 +824,22 @@ export class ReviewerMcpServer {
   } {
     const message = toErrorMessage(error)
     return { content: [{ type: 'text', text: message }], isError: true }
+  }
+
+  // Rejected submissions are not recorded, so the Reviewer can correct them in the same Review Turn.
+  private submissionValidationError(message: string): {
+    content: Array<{ type: 'text'; text: string }>
+    isError: true
+  } {
+    return {
+      content: [
+        {
+          type: 'text',
+          text: `Validation error: ${message}\nNothing was recorded. Fix the reported issue (read the required evidence first if the message says so) and call submit_findings again.`
+        }
+      ],
+      isError: true
+    }
   }
 
   private async handleHttpRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {

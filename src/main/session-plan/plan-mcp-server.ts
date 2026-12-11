@@ -1,6 +1,7 @@
 import { nodeRuntimeEnvironmentEntries } from '../node-process-host'
 import type { McpServerStdio } from '@agentclientprotocol/sdk'
 import { McpServer as ModelContextProtocolServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { installToolErrorRecovery } from '../../shared/tool-error-recovery'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
 
@@ -9,6 +10,7 @@ import {
   formatPlanSchemaIssue,
   generatePlanContentToolSchema,
   isPlanCommandErrorCode,
+  resolvePlanToolDecision,
   PlanCommandError,
   type GeneratePlanContent,
   type PlanLifecycle,
@@ -31,12 +33,12 @@ const generatePlanToolSchema = z.strictObject(
     decision: z
       .enum(['approved', 'rejected'], { error: formatPlanSchemaIssue })
       .describe(
-        'A final explicit user decision for the pending Plan. Use this field by itself; approved permits execution and rejected ends the Plan.'
+        'A final explicit user decision for the pending Plan. Takes precedence over legacy approve. Approved permits execution and rejected ends the Plan.'
       )
       .optional(),
     approve: z
       .literal(true, { error: formatPlanSchemaIssue })
-      .describe('Legacy spelling for decision:"approved". Use this field by itself.')
+      .describe('Legacy spelling for decision:"approved" when decision is absent.')
       .optional(),
     ...generatePlanContentToolSchema.shape
   },
@@ -133,6 +135,8 @@ const OUTCOME_UNCONFIRMED_GUIDANCE =
   'Stop automatic retries. Do not assume the operation failed or repeat it until later Session Plan context confirms whether it took effect. Do not repeat confirmed writes; report unresolved state for application recovery.'
 const AUTHENTICATION_REJECTED_GUIDANCE =
   "Do not retry automatically or bypass the rejection. Report it so Open-Science can refresh this Session's Plan capability; retry only after the application provides a fresh capability."
+const INVALID_PLAN_GUIDANCE =
+  'When the message names a field or shape, correct only that and call generate_plan again with complete Plan content or decision alone. Otherwise do not retry; follow the message.'
 
 const boundedRedactedMessage = (message: string): string => {
   const redacted = redactSensitiveText(message)
@@ -141,7 +145,7 @@ const boundedRedactedMessage = (message: string): string => {
 
 const guidanceForPlanError = (error: PlanCommandError): string | undefined => {
   if (error.code === 'invalid-backend-result') return OUTCOME_UNCONFIRMED_GUIDANCE
-  if (error.code === 'invalid-plan') return undefined
+  if (error.code === 'invalid-plan') return INVALID_PLAN_GUIDANCE
   if (error.code === 'plan-unavailable') {
     return 'The operation was not attempted. Do not rebuild or resubmit the Plan. Open-Science must provide the Session Plan capability before another Plan call.'
   }
@@ -380,10 +384,9 @@ const projectionVersionId = (result: unknown): string | undefined => {
 
 const createPlanMcpServer = (handler: PlanMcpHandler): ModelContextProtocolServer => {
   let executionArtifactVersionId: string | undefined
-  const server = new ModelContextProtocolServer({
-    name: PLAN_MCP_SERVER_NAME,
-    version: '1.0.0'
-  })
+  const server = installToolErrorRecovery(
+    new ModelContextProtocolServer({ name: PLAN_MCP_SERVER_NAME, version: '1.0.0' })
+  )
   server.registerTool(
     'generate_plan',
     {
@@ -398,15 +401,7 @@ const createPlanMcpServer = (handler: PlanMcpHandler): ModelContextProtocolServe
         phases !== undefined ||
         desired_outputs !== undefined ||
         feasibility !== undefined
-      if (approve === true && decision !== undefined) {
-        return handlePlanToolCall(async () => {
-          throw new PlanCommandError(
-            'invalid-plan',
-            'Use either decision or legacy approve:true, not both.'
-          )
-        })
-      }
-      const resolvedDecision = decision ?? (approve === true ? 'approved' : undefined)
+      const resolvedDecision = resolvePlanToolDecision(decision, approve)
       if (resolvedDecision !== undefined) {
         return handlePlanToolCall(
           async () => {
@@ -439,9 +434,35 @@ const createPlanMcpServer = (handler: PlanMcpHandler): ModelContextProtocolServe
           // A review pause cancels this transport before an approval result can rebind the cache.
           // Pending updates remain rejected by the service; the next approved Plan is server-bound.
           executionArtifactVersionId = undefined
-          const result = await handler.generate(document, extra.signal)
-          executionArtifactVersionId = projectionVersionId(result) ?? executionArtifactVersionId
-          return result
+          const progressToken = extra._meta?.progressToken
+          let progress = 0
+          const heartbeat =
+            progressToken === undefined
+              ? undefined
+              : setInterval(() => {
+                  void extra
+                    .sendNotification({
+                      method: 'notifications/progress',
+                      params: {
+                        progressToken,
+                        progress: ++progress,
+                        message: 'Waiting for Plan review.'
+                      }
+                    })
+                    .catch(() => undefined)
+                }, 20_000)
+          heartbeat?.unref()
+          const stopHeartbeat = (): void => clearInterval(heartbeat)
+          extra.signal.addEventListener('abort', stopHeartbeat, { once: true })
+          try {
+            extra.signal.throwIfAborted()
+            const result = await handler.generate(document, extra.signal)
+            executionArtifactVersionId = projectionVersionId(result) ?? executionArtifactVersionId
+            return result
+          } finally {
+            stopHeartbeat()
+            extra.signal.removeEventListener('abort', stopHeartbeat)
+          }
         },
         (result) => presentPlanToolOutcome(result, { kind: 'generation-result' })
       )
@@ -612,6 +633,7 @@ const runPlanMcpServer = async (): Promise<void> => {
 }
 
 export {
+  INVALID_PLAN_GUIDANCE,
   PLAN_MCP_SERVER_NAME,
   callPlanRpc,
   createPlanMcpServer,

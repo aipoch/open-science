@@ -1,6 +1,6 @@
 import { NotebookTextOutput } from '../NotebookRunOutputs'
 import { GeneratedFileCard, artifactGalleryClassName } from '../GeneratedFileCard'
-import { formatByteSize } from '@/lib/utils'
+import { cn, formatByteSize } from '@/lib/utils'
 import { isReviewerCorrectionAttribution } from '../../../../../shared/session-persistence'
 import { ReplayReviewRecord } from './ReplayReviewRecord'
 import {
@@ -26,7 +26,15 @@ import type {
   ReplayNotebookRunDetails
 } from '../../../../../shared/replay'
 import type { NotebookRunRecord } from '../../../../../shared/notebook'
-import { ArrowLeft, ChevronUp, ChevronDown, X, BookOpen, Files as FilesIcon } from 'lucide-react'
+import {
+  ArrowLeft,
+  ChevronUp,
+  ChevronDown,
+  X,
+  BookOpen,
+  Files as FilesIcon,
+  MessageSquare
+} from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { TooltipProvider, Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip'
 import { getPreviewFormatForFile } from '../preview-support'
@@ -87,6 +95,8 @@ export type ReplayStageProps = {
   onCloseFiles?: () => void
   onCloseMaterials?: () => void
   onSeek?: (positionMs: number) => void
+  onAskHistorical?: (step: ReplayStep, run?: { id: string; title: string }) => void
+  revealedRun?: string
   notebookRuns?: ReplayRunIndex[]
   fileResources?: ReplayResource[]
   notebookHistoryControl?: React.ReactNode
@@ -340,6 +350,27 @@ export const ResourceTable = ({
   )
 }
 
+const HistoricalAskButton = ({ onClick }: { onClick: () => void }): React.JSX.Element => {
+  const { t } = useReplayTranslation()
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          type="button"
+          size="icon"
+          variant="ghost"
+          aria-label={t('Ask')}
+          className="pointer-events-none absolute top-2 right-0 text-text-300 opacity-0 transition-opacity group-hover/replay-record:pointer-events-auto group-hover/replay-record:opacity-100 group-focus-within/replay-record:pointer-events-auto group-focus-within/replay-record:opacity-100 [@media(hover:none),(any-pointer:coarse)]:pointer-events-auto [@media(hover:none),(any-pointer:coarse)]:size-11 [@media(hover:none),(any-pointer:coarse)]:opacity-100"
+          onClick={onClick}
+        >
+          <MessageSquare size={16} aria-hidden="true" />
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{t('Ask about this step')}</TooltipContent>
+    </Tooltip>
+  )
+}
+
 const StepConversation = memo(function StepConversation({
   step,
   active,
@@ -350,8 +381,10 @@ const StepConversation = memo(function StepConversation({
   artifactResources,
   resources,
   visibleResourceIds,
-  onSelectResource
+  onSelectResource,
+  onAskHistorical
 }: {
+  onAskHistorical?: ReplayStageProps['onAskHistorical']
   resources: ReplayResourceMap
   visibleResourceIds: readonly string[]
   artifactResources: ReplayResource[]
@@ -388,7 +421,11 @@ const StepConversation = memo(function StepConversation({
       tabIndex={interactive ? -1 : undefined}
       className={
         interactive
-          ? 'min-w-0 py-2'
+          ? cn(
+              'min-w-0 py-2',
+              onAskHistorical &&
+                'group/replay-record relative pr-12 [@media(hover:none),(any-pointer:coarse)]:min-h-13'
+            )
           : `rounded-xl border p-4 ${active ? 'border-border-100 bg-bg-000' : 'border-border-200 bg-bg-10'}`
       }
     >
@@ -529,6 +566,9 @@ const StepConversation = memo(function StepConversation({
             (step.runs.length ? t('Saved Notebook execution') : t('Recorded file version'))}
         </p>
       ) : null}
+      {interactive && !active && onAskHistorical && (
+        <HistoricalAskButton onClick={() => onAskHistorical(step)} />
+      )}
     </article>
   )
 })
@@ -596,6 +636,8 @@ const ReplayStageContent = ({
   onCloseFiles,
   onCloseMaterials,
   onSeek,
+  onAskHistorical,
+  revealedRun,
   notebookRuns,
   fileResources,
   notebookHistoryControl,
@@ -802,6 +844,14 @@ const ReplayStageContent = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [preparationKey, resourcesSettled, runsSettled, readinessTimeoutMs])
 
+  useLayoutEffect(() => {
+    if (!revealedRun || !materialsOpen) return
+    const row = Array.from(
+      notebookViewport.current?.querySelectorAll<HTMLElement>('[data-replay-run-item]') ?? []
+    ).find((node) => node.dataset.replayRunItem === revealedRun)
+    row?.focus({ preventScroll: true })
+    row?.scrollIntoView({ block: 'start' })
+  }, [revealedRun, conversationFocusRequest, materialsOpen, runsSettled])
   useLayoutEffect(() => {
     // Absolute target scroll positions make direct seeks and sequential playback identical.
     const element = captureTranscript.current
@@ -1066,6 +1116,7 @@ const ReplayStageContent = ({
             {transcriptSteps.map((step) => (
               <StepConversation
                 interactive={fitContainer}
+                onAskHistorical={onAskHistorical}
                 artifactResources={replayDocument.resources}
                 resources={resources}
                 visibleResourceIds={scene.visibleResourceIds}
@@ -1235,8 +1286,32 @@ const ReplayStageContent = ({
                     </p>
                   )
                 return fitContainer ? (
-                  <div key={index.runId} data-replay-run-item={index.runId}>
+                  <div
+                    key={index.runId}
+                    data-replay-run-item={index.runId}
+                    tabIndex={-1}
+                    className={cn(
+                      'min-w-0',
+                      onAskHistorical && 'group/replay-record relative pr-12'
+                    )}
+                  >
                     {content}
+                    {onAskHistorical && detail?.status === 'ready' && (
+                      <HistoricalAskButton
+                        onClick={() => {
+                          const step = scene.visibleSteps.find((item) =>
+                            item.runs.some((run) => run.runId === index.runId)
+                          )
+                          if (step)
+                            onAskHistorical(step, {
+                              id: index.runId,
+                              title: t('Notebook run {{number}}', {
+                                number: notebookIndices.get(index.runId) ?? runOffset
+                              })
+                            })
+                        }}
+                      />
+                    )}
                   </div>
                 ) : (
                   content

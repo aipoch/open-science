@@ -1,16 +1,38 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 
+import { rejects } from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { mkdir, mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises'
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  stat,
+  writeFile
+} from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { createServer } from 'node:http'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
+import { setTimeout as delay } from 'node:timers/promises'
 import { basename, join, resolve, win32 } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { gunzipSync } from 'node:zlib'
 
 import { dump, load } from 'js-yaml'
+import { chromium } from '@playwright/test'
+import {
+  prepareOwnedAgentFixture,
+  startOwnedAgentFixture,
+  assertOwnedAgentReaped,
+  prepareStaleNotebookFixture,
+  startUpdateNotebook,
+  assertUpdateNotebookReaped
+} from './windows-updater-owned-processes.mjs'
 
 import {
   cleanupSmokeRoot,
@@ -18,19 +40,73 @@ import {
   fetchWithTimeout,
   findSetupInstaller,
   installerVersion,
+  installApplication,
   installAndProbe,
+  launchAndExpectDatabaseBlocked,
   launchAndProbe,
-  authenticatePackagedAppEndpoint,
+  drillLockedUpgrade,
+  launchUninstallerLockHolder,
   runProcess,
+  terminateDirectoryProcesses,
   terminateProcessTree,
   uninstallAndVerify,
   waitFor,
-  waitForShutdownExit,
-  windowsProfileEnvironment
+  waitForShutdownExit
 } from './windows-installer-smoke.mjs'
 
 const UPDATE_TIMEOUT_MS = 180_000
 const SMOKE_ROOT_PREFIX = 'open-science-installer-smoke-updater-'
+const WINDOWS_SIGNING_PUBLISHER_DN = 'CN=AIPOCH PTE. LTD., O=AIPOCH PTE. LTD., L=Singapore, C=SG'
+const compileWindowsInstallPublication = createRequire(import.meta.url)(
+  '../build/compile-windows-install-publication.cjs'
+)
+
+const buildWindowsUninstallHelper = (destination) => {
+  compileWindowsInstallPublication.uninstallHelper(destination)
+  return destination
+}
+
+const sha512Base64 = async (path) =>
+  createHash('sha512')
+    .update(await readFile(path))
+    .digest('base64')
+
+// Model a cached package without duplicating a full extracted installer on the runner.
+const seedPreparedFixture = async (root, executable, version, fileName, marker, digest) => {
+  const canonical = await realpath(executable)
+  const sha512 = digest ?? createHash('sha512').update(randomUUID()).digest('base64')
+  const id = createHash('sha256')
+    .update(canonical.toLowerCase())
+    .update('\0')
+    .update(sha512)
+    .digest('hex')
+    .slice(0, 32)
+  const stage = join(root, id)
+  await mkdir(join(stage, 'payload'), { recursive: true })
+  await writeFile(join(stage, 'payload', 'sample'), 'prepared payload')
+  await writeFile(
+    join(stage, marker),
+    JSON.stringify({ executable: canonical, version, fileName, sha512 }),
+    { flag: 'wx' }
+  )
+  return stage
+}
+
+const verifyCachedInstaller = async (source, cached) => {
+  const [sourceHash, cachedHash] = await Promise.all([sha512Base64(source), sha512Base64(cached)])
+  if (sourceHash !== cachedHash) {
+    throw new Error(
+      `The previous NSIS install retained an unexpected installer cache. Expected ${sourceHash}, found ${cachedHash}.`
+    )
+  }
+  return sourceHash
+}
+
+const normalizeLegacyPublisherName = (value) => {
+  const names = Array.isArray(value) ? value : [value]
+  if (!names.some((name) => name === 'AIPOCH PTE. LTD.')) return undefined
+  return names.map((name) => (name === 'AIPOCH PTE. LTD.' ? WINDOWS_SIGNING_PUBLISHER_DN : name))
+}
 
 const singleFile = async (directory, pattern, description) => {
   const matches = (await readdir(directory))
@@ -56,7 +132,13 @@ const parseArguments = (argv) => {
   return {
     currentDirectory: resolve(currentDirectory),
     previousDirectory: resolve(previousDirectory),
-    output: resolve(output)
+    output: resolve(output),
+    ...(argv.includes('--rollback') ? { rollback: true } : {}),
+    ...(argv.includes('--cold-launch') ? { coldLaunch: true } : {}),
+    ...(argv.includes('--foreign-process') ? { foreignProcess: true } : {}),
+    ...(argv.includes('--owned-processes') ? { ownedProcesses: true } : {}),
+    ...(argv.includes('--windows-recovery') ? { windowsRecovery: true } : {}),
+    ...(argv.includes('--notebook') ? { notebook: true } : {})
   }
 }
 
@@ -74,12 +156,14 @@ const buildLocalUpdaterConfig = (source, url) => {
   ) {
     throw new Error('Installed app-update.yml has an unsafe updaterCacheDirName.')
   }
+  const publisherName = normalizeLegacyPublisherName(parsed.publisherName)
   const config = {
     ...parsed,
     provider: 'generic',
     url,
     channel: 'latest',
-    useMultipleRangeRequest: false
+    useMultipleRangeRequest: false,
+    ...(publisherName ? { publisherName } : {})
   }
   return { source: dump(config, { lineWidth: -1 }), updaterCacheDirName }
 }
@@ -180,9 +264,11 @@ const startAssetServer = async ({ assets, currentInstallerRoute }) => {
     metrics,
     url: `http://127.0.0.1:${address.port}`,
     close: () =>
-      new Promise((resolveClose, rejectClose) =>
+      new Promise((resolveClose, rejectClose) => {
         server.close((error) => (error ? rejectClose(error) : resolveClose()))
-      )
+        // The fixture owns every connection; no download remains after updater certification.
+        server.closeAllConnections()
+      })
   }
 }
 
@@ -211,6 +297,55 @@ const observeChildExit = (child) =>
   })
 
 const redactPackagedAppOutput = (output) => output.replace(/([?&]token=)[^\s&#]+/gi, '$1<redacted>')
+
+const summarizeUpdateStatus = ({ state, current, latest, reason, error, recovery }) => ({
+  state,
+  current,
+  latest,
+  reason,
+  error,
+  recovery
+})
+
+const inspectUpdaterSuccessor = async ({
+  appDataRoots,
+  executable,
+  parentPid,
+  expectedVersion
+}) => {
+  for (const appData of new Set(appDataRoots.filter(Boolean))) {
+    for (const suffix of ['Open-Science/UpdateHandoffs', 'Open-Science-UpdateHandoffs']) {
+      const root = join(appData, suffix)
+      for (const name of await readdir(root).catch(() => [])) {
+        if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(name)) continue
+        const directory = join(root, name)
+        const request = await readFile(join(directory, 'request.json'), 'utf8')
+          .then(JSON.parse)
+          .catch(() => undefined)
+        if (
+          !request ||
+          request.schema !== 1 ||
+          request.operationId !== name ||
+          request.parentPid !== parentPid ||
+          request.targetVersion !== expectedVersion ||
+          typeof request.applicationPath !== 'string' ||
+          win32.normalize(request.applicationPath).toLowerCase() !==
+            win32.normalize(executable).toLowerCase()
+        )
+          continue
+        for (const stage of ['installed', 'ready']) {
+          const receipt = await readFile(join(directory, `${stage}.receipt`), 'utf8').catch(
+            () => ''
+          )
+          if (receipt !== `${name}\r\n${stage}\r\n`)
+            throw new Error(`Update ${name} has no valid ${stage} receipt in ${directory}.`)
+        }
+        return { operationId: name, successorReadyVerified: true }
+      }
+    }
+  }
+  throw new Error('No handoff request matches the source process, executable and target version.')
+}
 
 const invokeWebRpc = async ({ endpoint, auth, protocolVersion, channel, fetchImpl = fetch }) => {
   const response = await fetchWithTimeout(
@@ -281,7 +416,7 @@ $target = [IO.Path]::GetFullPath($env:OPEN_SCIENCE_INSTALLER_WATCH_TARGET)
 Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $PID" | Out-Null
 [Console]::Out.WriteLine('OPEN_SCIENCE_INSTALLER_OBSERVER_READY')
 [Console]::Out.Flush()
-$deadline = [DateTime]::UtcNow.AddMinutes(1)
+$deadline = [DateTime]::UtcNow.AddMinutes(3)
 $candidate = $null
 $handle = [IntPtr]::Zero
 do {
@@ -330,7 +465,7 @@ exit $exitCode
       allowNonZero: true,
       env: { ...env, OPEN_SCIENCE_INSTALLER_WATCH_TARGET: installer },
       signal,
-      timeoutMs: 370_000,
+      timeoutMs: 490_000,
       onStdout: (output) => {
         if (output.split(/\r?\n/).includes('OPEN_SCIENCE_INSTALLER_OBSERVER_READY')) markReady()
       }
@@ -346,19 +481,230 @@ exit $exitCode
   return { ready, exit }
 }
 
+const waitForInstalledApplicationsToExit = (installDirectory, env) =>
+  runProcess(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      [
+        "$ErrorActionPreference = 'Stop'",
+        "$prefix = $env:OPEN_SCIENCE_SMOKE_INSTALL_DIR + '\\'",
+        '$deadline = [DateTime]::UtcNow.AddSeconds(60)',
+        'do {',
+        '  $owners = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) })',
+        '  if (!$owners.Count) { exit 0 }',
+        '  Start-Sleep -Milliseconds 250',
+        '} while ([DateTime]::UtcNow -lt $deadline)',
+        'throw ("Desktop quit left installation processes running: " + (($owners | Select-Object Name, ProcessId, ParentProcessId | ConvertTo-Json -Compress)))'
+      ].join('\n')
+    ],
+    { env: { ...env, OPEN_SCIENCE_SMOKE_INSTALL_DIR: installDirectory } }
+  )
+
+// The isolated profile survives successive launches. Keep only this launch's records,
+// including any that rotated while NSIS handed off to the new desktop.
+const readShortcutEvidence = async (env, since) => {
+  const directory = join(env.OPEN_SCIENCE_USER_DATA, 'desktop-logs')
+  const scans = []
+  const decisions = []
+  for (const name of await readdir(directory)) {
+    if (!/^main(?:\.\d+)?\.log$/.test(name)) continue
+    const lines = (await readFile(join(directory, name), 'utf8')).split('\n').slice(0, -1)
+    for (const line of lines) {
+      if (
+        !line.includes('Windows installation occupancy inspected') &&
+        !line.includes('"windows-prepared-update"')
+      )
+        continue
+      const { t, scope, msg, data } = JSON.parse(line)
+      if (!(Date.parse(t) >= since)) continue
+      if (scope === 'windows-prepared-update') decisions.push({ t, msg, data })
+      if (scope === 'update' && msg === 'Windows installation occupancy inspected') {
+        const { fileCount, resourceCount, enumMs, rmMs, durationMs } = data
+        scans.push({ t, fileCount, resourceCount, enumMs, rmMs, durationMs })
+      }
+    }
+  }
+  const byTime = (a, b) => a.t.localeCompare(b.t)
+  return { scans: scans.sort(byTime), decisions: decisions.sort(byTime) }
+}
+
+// Launch the installer-created link itself. Its unchanged target and the version reported by
+// the healthy renderer distinguish activation from a harness that launched the staged exe.
+const launchAndCheckInstalledDesktop = async (
+  installDirectory,
+  env,
+  expectedVersion,
+  operationId
+) => {
+  const portFile = join(env.OPEN_SCIENCE_USER_DATA, 'DevToolsActivePort')
+  await rm(portFile, { force: true })
+  const startedAt = Date.now()
+  let restartPort
+  let child
+  let diagnostics = ''
+  if (operationId) {
+    // A handoff can restore a different profile. Connect independently of its port file.
+    const reservation = createServer()
+    await new Promise((resolve, reject) =>
+      reservation.once('error', reject).listen(0, '127.0.0.1', resolve)
+    )
+    restartPort = reservation.address().port
+    await new Promise((resolve) => reservation.close(resolve))
+    child = spawn(
+      join(installDirectory, 'open-science.exe'),
+      [
+        `--remote-debugging-port=${restartPort}`,
+        '--updated',
+        `--open-science-update-operation=${operationId}`
+      ],
+      { env, windowsHide: true }
+    )
+    for (const stream of [child.stderr, child.stdout]) {
+      stream.setEncoding('utf8').on('data', (chunk) => {
+        diagnostics = (diagnostics + chunk).slice(-4096)
+      })
+    }
+  } else {
+    await runProcess(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        [
+          "$ErrorActionPreference = 'Stop'",
+          "$shortcut = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Open-Science.lnk'",
+          '$target = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath',
+          "if ($target -ne $env:OPEN_SCIENCE_EXPECTED_SHORTCUT) { throw 'Unexpected desktop shortcut' }",
+          "Start-Process -FilePath $shortcut -ArgumentList '--remote-debugging-port=0'"
+        ].join('\n')
+      ],
+      {
+        env: { ...env, OPEN_SCIENCE_EXPECTED_SHORTCUT: join(installDirectory, 'open-science.exe') }
+      }
+    )
+  }
+  const connect = waitFor(
+    'the restarted installed workspace',
+    async () => {
+      const port = restartPort ?? (await readFile(portFile, 'utf8')).split('\n')[0]
+      const pages = await (await fetchWithTimeout(`http://127.0.0.1:${port}/json/list`)).json()
+      if (!pages.some((target) => target.type === 'page' && target.url.startsWith('file:'))) return
+      return chromium.connectOverCDP(`http://127.0.0.1:${port}`)
+    },
+    UPDATE_TIMEOUT_MS
+  )
+  const browser = await (child
+    ? Promise.race([
+        connect,
+        observeChildExit(child).then((code) => {
+          throw new Error(`Restarted desktop exited before the workspace opened (${code}).`)
+        })
+      ]).catch((error) => {
+        throw new Error(`${error.message}\n${redactPackagedAppOutput(diagnostics)}`, {
+          cause: error
+        })
+      })
+    : connect)
+  try {
+    const page = browser
+      .contexts()
+      .flatMap((context) => context.pages())
+      .find((page) => page.url().startsWith('file:'))
+    await page.waitForFunction(
+      async () => (await window.api?.databaseStartup.getState())?.phase === 'ready'
+    )
+    const status = await page.evaluate(() => window.api.update.getStatus())
+    const { current } = status
+    if (
+      operationId &&
+      (current !== expectedVersion ||
+        status.retryInstallation ||
+        (status.latest === current && status.state === 'ready'))
+    )
+      throw new Error('Already-installed update offered on restart: ' + JSON.stringify(status))
+    const { scans, decisions } = await readShortcutEvidence(env, startedAt)
+    console.log('Shortcut occupancy scans:', JSON.stringify({ expectedVersion, current, scans }))
+    // The database can already be ready while the renderer is still hydrating. Quit from the
+    // interactive home screen so its normal persistence and confirmation handlers are mounted.
+    await page
+      .locator('[data-home-scroll]')
+      .waitFor({ state: 'attached', timeout: UPDATE_TIMEOUT_MS })
+    console.log(`Installed desktop opened the home screen on ${current}.`)
+    page.on('console', (message) => {
+      if (message.text().startsWith('Smoke quit confirmation:')) console.log(message.text())
+    })
+    await page.evaluate(() => {
+      window.api.window.onCloseConfirmRequest(({ requestId, variant }) => {
+        console.info('Smoke quit confirmation:', variant)
+        if (variant === 'quit')
+          window.api.window.sendCloseConfirmResponse({ requestId, choice: 'quit' })
+      })
+      void window.api.databaseStartup.quit()
+    })
+    try {
+      await waitForInstalledApplicationsToExit(installDirectory, env)
+    } catch (error) {
+      const dialogs = await page
+        .locator('[role="alertdialog"], [role="alert"]')
+        .allTextContents()
+        .catch(() => [])
+      throw new Error(
+        `Shortcut version ${current} did not exit. Visible notices: ${JSON.stringify(dialogs)}`,
+        { cause: error }
+      )
+    }
+    return { current, scans, decisions }
+  } finally {
+    await browser.close()
+  }
+}
+
 const runElectronUpdater = async ({
   executable,
   env,
-  configRoots,
   expectedVersion,
   expectedInstaller,
-  onDownloaded
+  onDownloaded,
+  transferMetrics,
+  coldLaunch,
+  ownedAgentFixture,
+  windowsRecovery,
+  notebook,
+  evidencePath
 }) => {
   // Playwright attaches a Node debugger to Electron. On Windows that debugger can keep the old
   // process alive after quitAndInstall, racing the detached NSIS handoff. Drive the same production
-  // update commands through the app's authenticated loopback RPC instead, with no debugger attached.
-  const child = spawn(executable, ['--open-science-headless', '--serve=0'], {
-    env,
+  // update commands through renderer IPC over CDP, without attaching the Node debugger. The Node
+  // backend's web RPC intentionally does not own desktop updates.
+  const appEnv = windowsRecovery
+    ? {
+        ...Object.fromEntries(Object.entries(env).filter(([key]) => key.toLowerCase() !== 'path')),
+        PATH: ''
+      }
+    : env
+  const preparedRoot = join(
+    win32.dirname(win32.dirname(expectedInstaller)),
+    'open-science-prepared'
+  )
+  let claimedFixture
+  if (coldLaunch) {
+    // Model an already-claimed, superseded build of the same version. Only the SDK's current
+    // installer is genuine; the desktop must leave this receipt alone until the new app starts.
+    const directory = await seedPreparedFixture(
+      preparedRoot,
+      executable,
+      expectedVersion,
+      basename(expectedInstaller),
+      'installing.json'
+    )
+    claimedFixture = join(directory, 'installing.json')
+  }
+  const child = spawn(executable, ['--remote-debugging-port=0'], {
+    env: appEnv,
     windowsHide: true
   })
   let stdout = ''
@@ -376,55 +722,201 @@ const runElectronUpdater = async ({
   const exit = observeChildExit(child)
   const installerObserver = new AbortController()
   let installerExit
+  let browser
+  let page
+  let staleNotebookFixture
+  let phase = 'desktop-startup'
   try {
-    const { endpoint, auth } = await Promise.race([
-      waitFor('the updater app web service', async () =>
-        authenticatePackagedAppEndpoint(output(), configRoots)
-      ),
+    const port = await Promise.race([
+      waitFor('the updater renderer CDP port', async () => {
+        const portFile = join(env.OPEN_SCIENCE_USER_DATA, 'DevToolsActivePort')
+        return (await readFile(portFile, 'utf8')).split('\n')[0] || undefined
+      }),
       exit.then((code) => {
         throw new Error(
           `Updater app exited before becoming healthy (${code}).\n${diagnosticOutput()}`
         )
       })
     ])
-    const bootstrapResponse = await fetchWithTimeout(`${endpoint}/api/bootstrap?${auth}`)
-    if (!bootstrapResponse.ok) {
-      throw new Error(`Updater app bootstrap returned HTTP ${bootstrapResponse.status}.`)
+    browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`)
+    page = await waitFor('the updater desktop window', () =>
+      browser
+        .contexts()
+        .flatMap((context) => context.pages())
+        .find((page) => page.url().startsWith('file:'))
+    )
+    page.setDefaultTimeout(60_000)
+    console.log('Updater desktop window connected.')
+    await page.waitForFunction(() => Boolean(window.api?.update))
+    await waitFor(
+      'the updater database',
+      async () =>
+        (await page.evaluate(() => window.api.databaseStartup.getState())).phase === 'ready'
+    )
+    await page.evaluate(() => window.api.settings.markOnboardingComplete())
+    await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
+    const ownedEvidence = ownedAgentFixture
+      ? await startOwnedAgentFixture(page, ownedAgentFixture)
+      : undefined
+    const notebookEvidence = notebook ? await startUpdateNotebook(page, evidencePath) : undefined
+    if (windowsRecovery) {
+      const { dataRoot } = await page.evaluate(() => window.api.storage.getStatus())
+      staleNotebookFixture = await prepareStaleNotebookFixture(dataRoot)
+      console.log(
+        'Seeded a stale Notebook host receipt with a live unrelated PID; app PATH is empty.'
+      )
     }
-    const bootstrap = await bootstrapResponse.json()
-    if (bootstrap.platform !== 'win32' || !Number.isInteger(bootstrap.rpcProtocolVersion)) {
-      throw new Error(`Unexpected updater app bootstrap: ${JSON.stringify(bootstrap)}`)
+    const invoke = async (action) => {
+      phase = action
+      console.log(`Updater command started: ${action}`)
+      const status = await withTimeout(
+        page.evaluate((name) => window.api.update[name](), action),
+        `desktop update ${action}`
+      )
+      console.log(
+        `Updater command completed: ${action} ${JSON.stringify(summarizeUpdateStatus(status))}`
+      )
+      return status
     }
 
-    const checked = await withTimeout(
-      invokeWebRpc({
-        endpoint,
-        auth,
-        protocolVersion: bootstrap.rpcProtocolVersion,
-        channel: 'update:check'
-      }),
-      'electron-updater check'
-    )
+    const checked = coldLaunch
+      ? await waitFor('scheduled startup offer', async () => {
+          const status = await page.evaluate(() => window.api.update.getStatus())
+          return status.state === 'available' && status.automaticDownloads ? status : undefined
+        })
+      : await withTimeout(invoke('check'), 'electron-updater check')
     if (checked.state !== 'available' || checked.latest !== expectedVersion) {
       throw new Error(`Unexpected updater check result: ${JSON.stringify(checked)}`)
+    }
+    let admission
+    if (coldLaunch) {
+      // CI can start the desktop without a foreground HWND. The product admission rule is
+      // lack of focus. Use the actual tray action only when a foreground window needs hiding.
+      phase = 'background-download'
+      const connection = await runProcess(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          [
+            "$ErrorActionPreference = 'Stop'",
+            '$profileInfo = [Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType=WindowsRuntime]::GetInternetConnectionProfile()',
+            "if (!$profileInfo) { throw 'Runner has no Internet connection profile' }",
+            '$cost = $profileInfo.GetConnectionCost()',
+            '$cost | Select-Object NetworkCostType, Roaming, OverDataLimit, ApproachingDataLimit, BackgroundDataUsageRestricted | ConvertTo-Json -Compress'
+          ].join('\n')
+        ],
+        { env }
+      )
+      console.log('Windows connection cost at download admission:', connection.stdout.trim())
+      const cost = JSON.parse(connection.stdout)
+      admission =
+        cost.NetworkCostType === 1 &&
+        !cost.Roaming &&
+        !cost.OverDataLimit &&
+        !cost.ApproachingDataLimit &&
+        !cost.BackgroundDataUsageRestricted
+          ? 'unrestricted'
+          : 'restricted-or-unknown'
+      if (await page.evaluate(() => document.hasFocus())) {
+        await page.evaluate(async () => {
+          await window.api.settings.setClosePreference({ preference: 'minimize' })
+          await window.api.window.close()
+        })
+      }
+      if (admission === 'restricted-or-unknown') {
+        // Hosted Windows Server commonly reports Unknown. Observe a full admission interval,
+        // then exercise the real user's Download action to certify preparation and cold launch.
+        await delay(65_000)
+        const status = await page.evaluate(() => window.api.update.getStatus())
+        if (
+          status.state !== 'available' ||
+          transferMetrics.blockmapRequests ||
+          transferMetrics.downloadedInstallerBytes
+        )
+          throw new Error(
+            'An ineligible connection started a background transfer: ' +
+              JSON.stringify(transferMetrics)
+          )
+        await invoke('download')
+      }
     }
     await waitFor(
       'electron-updater differential download',
       async () => {
-        const status = await invokeWebRpc({
-          endpoint,
-          auth,
-          protocolVersion: bootstrap.rpcProtocolVersion,
-          channel: 'update:download'
-        })
+        const status = coldLaunch
+          ? await page.evaluate(() => window.api.update.getStatus())
+          : await invoke('download')
         const classification = classifyUpdaterDownloadStatus(status, expectedVersion)
         if (classification === 'ready') return status
         if (classification === 'pending') return undefined
         throw new Error(`Unexpected updater download result: ${JSON.stringify(status)}`)
       },
-      UPDATE_TIMEOUT_MS
+      coldLaunch ? UPDATE_TIMEOUT_MS + 60_000 : UPDATE_TIMEOUT_MS
     )
-    await onDownloaded()
+    if (
+      windowsRecovery &&
+      (!output().includes('LiteralPath:') || /Ignoring signature validation/i.test(output()))
+    )
+      throw new Error(
+        'The installed updater did not complete Authenticode verification with an empty PATH.'
+      )
+    await onDownloaded(ownedEvidence)
+    if (coldLaunch || windowsRecovery) {
+      const { child: holder } = await launchUninstallerLockHolder(
+        win32.dirname(executable),
+        env,
+        undefined,
+        undefined,
+        undefined,
+        'Read'
+      )
+      try {
+        const checked = await invoke('recheck')
+        if (checked.reason === 'installation-busy' || holder.exitCode !== null)
+          throw new Error('Desktop deferred to a file holder before installer handoff.')
+      } finally {
+        await terminateProcessTree(holder)
+      }
+    }
+
+    if (coldLaunch) {
+      phase = 'background-extraction'
+      await waitFor(
+        'verified background extraction',
+        async () => {
+          const sdk = JSON.parse(
+            await readFile(join(win32.dirname(expectedInstaller), 'update-info.json'), 'utf8')
+          )
+          for (const name of await readdir(preparedRoot)) {
+            if (name === basename(win32.dirname(claimedFixture))) continue
+            const receipt = JSON.parse(
+              await readFile(join(preparedRoot, name, 'ready.json'), 'utf8')
+            )
+            if (
+              receipt.version === expectedVersion &&
+              receipt.fileName === basename(expectedInstaller) &&
+              receipt.sha512 === sdk.sha512
+            )
+              return true
+          }
+          return false
+        },
+        UPDATE_TIMEOUT_MS
+      )
+      await stat(claimedFixture)
+      await page.evaluate(() => {
+        void window.api.databaseStartup.quit()
+      })
+      const code = await waitForShutdownExit(exit, child, diagnosticOutput)
+      if (code !== 0) throw new Error(`Normal desktop quit failed (${code})`)
+      return {
+        normalQuit: true,
+        admission,
+        downloadInitiator: admission === 'unrestricted' ? 'scheduler' : 'manual'
+      }
+    }
 
     // electron-updater intentionally detaches NSIS, so the app exit is not evidence that the
     // installation handoff finished. Attach a read-only watcher before applying the update to avoid
@@ -439,19 +931,23 @@ const runElectronUpdater = async ({
     // handled immediately; the original promise is still awaited below or during failure cleanup.
     void installerExit.catch(() => undefined)
     await withTimeout(observer.ready, 'installer observer readiness', 60_000)
-    const closed = waitForShutdownExit(exit, child, diagnosticOutput)
-    const applied = await invokeWebRpc({
-      endpoint,
-      auth,
-      protocolVersion: bootstrap.rpcProtocolVersion,
-      channel: 'update:apply'
-    })
-    if (applied.state !== 'applying') {
-      throw new Error(`Unexpected updater apply result: ${JSON.stringify(applied)}`)
-    }
-    const exitCode = await closed
+    await applyWithOccupancyRecheck(invoke)
+    // Preflight can perform a cold resource scan. Its time must not consume the app-exit budget.
+    const exitCode = await waitForShutdownExit(exit, child, diagnosticOutput)
     if (exitCode !== 0)
       throw new Error(`Updater app exited with ${exitCode}.\n${diagnosticOutput()}`)
+    const ownedProcessRecovery = ownedEvidence
+      ? await assertOwnedAgentReaped(ownedEvidence)
+      : undefined
+    const notebookRecovery = notebookEvidence
+      ? await assertUpdateNotebookReaped(notebookEvidence)
+      : undefined
+    if (notebookRecovery)
+      console.log(`Notebook processes released: ${JSON.stringify(notebookRecovery)}`)
+    if (ownedProcessRecovery)
+      console.log(
+        `Application-owned processes released before installer completion: ${JSON.stringify(ownedProcessRecovery)}`
+      )
     const installerResult = await installerExit
     console.log(`Updater installer observation: ${installerResult.stdout}`)
     if (installerResult.code !== 0) {
@@ -459,7 +955,38 @@ const runElectronUpdater = async ({
         `Updater installer exited with ${installerResult.code}.${installerResult.stderr ? `\n${installerResult.stderr}` : ''}`
       )
     }
+    const successor = await waitFor(
+      'the updated application readiness receipt',
+      () =>
+        inspectUpdaterSuccessor({
+          appDataRoots: [env.APPDATA, process.env.APPDATA],
+          executable,
+          parentPid: child.pid,
+          expectedVersion
+        }),
+      UPDATE_TIMEOUT_MS
+    )
+    console.log(`Updated application presentation and backend ready: ${JSON.stringify(successor)}`)
+    const windowsRecoveryEvidence = staleNotebookFixture
+      ? {
+          applicationPathEmpty: true,
+          downloadSignatureVerified: true,
+          ...(await staleNotebookFixture.assertRecovered())
+        }
+      : undefined
+    return {
+      ...successor,
+      ...(notebookRecovery ? { notebookRecovery } : {}),
+      ...(ownedProcessRecovery ? { ownedProcessRecovery } : {}),
+      ...(windowsRecoveryEvidence ? { windowsRecovery: windowsRecoveryEvidence } : {})
+    }
   } catch (error) {
+    console.error(`Updater failed during ${phase}.`)
+    if (page && evidencePath) {
+      await page
+        .screenshot({ path: `${evidencePath}.failed.png`, timeout: 10_000 })
+        .catch(() => undefined)
+    }
     installerObserver.abort(
       new Error('Updater installer observation cancelled after updater failure.')
     )
@@ -471,7 +998,46 @@ const runElectronUpdater = async ({
         error.message += `\n${processOutput}`
     }
     throw error
+  } finally {
+    if (evidencePath) await writeFile(`${evidencePath}.application.log`, diagnosticOutput(), 'utf8')
+    await browser?.close()
+    await staleNotebookFixture?.cleanup()
   }
+}
+
+const isForeignOccupancy = (status) =>
+  status.state === 'ready' &&
+  status.reason === 'installation-busy' &&
+  status.recovery?.detail === 'foreign-process'
+
+const isTransientRuntimeDisconnect = (status) =>
+  status.state === 'ready' &&
+  status.reason === 'runtime-not-controlled' &&
+  status.error === 'Desktop runtime is disconnected.'
+
+const waitForInstallRetry = async (invoke) => {
+  const status = await waitFor(
+    'external file holder to release installation files',
+    async () => {
+      const checked = await invoke('recheck')
+      return isForeignOccupancy(checked) || isTransientRuntimeDisconnect(checked)
+        ? undefined
+        : checked
+    },
+    30_000
+  )
+  if (status.state !== 'ready' || status.reason || !status.recovery?.canRetryInstall)
+    throw new Error(`Unexpected updater recheck result: ${JSON.stringify(status)}`)
+}
+
+const applyWithOccupancyRecheck = async (invoke) => {
+  let applied = await invoke('apply')
+  if (isForeignOccupancy(applied)) {
+    await waitForInstallRetry(invoke)
+    applied = await invoke('apply')
+  }
+  if (applied.state !== 'applying')
+    throw new Error(`Unexpected updater apply result: ${JSON.stringify(applied)}`)
 }
 
 const assertDifferentialObservation = (observation) => {
@@ -528,19 +1094,24 @@ const main = async () => {
   const root = await mkdtemp(join(process.env.RUNNER_TEMP || tmpdir(), SMOKE_ROOT_PREFIX))
   const installDirectory = join(root, 'app')
   const profileDirectory = join(root, 'profile')
-  const env = windowsProfileEnvironment(profileDirectory)
-  const legacyConfigRoots = [
-    win32.join(homedir(), '.open-science'),
-    win32.join(profileDirectory, '.open-science')
-  ]
+  // NSIS relaunches through the user's Windows shell. Preserve its native user folders so the
+  // source, installer and successor resolve the same handoff and updater-cache directories.
+  // The disposable runner still isolates application state through the explicit profile below.
+  const env = { ...process.env }
+  env.OPEN_SCIENCE_USER_DATA = join(profileDirectory, 'electron-profile')
+  env.OPEN_SCIENCE_E2E_STORAGE_ROOT = join(profileDirectory, 'config')
+  console.log(`Updater isolated root: ${root}`)
+  const legacyConfigRoots = [env.OPEN_SCIENCE_E2E_STORAGE_ROOT]
   const profileGuard = createUpgradeProfileGuard(true, `updater-${randomUUID()}`)
   await Promise.all([
     mkdir(env.APPDATA, { recursive: true }),
     mkdir(env.LOCALAPPDATA, { recursive: true }),
-    mkdir(env.TEMP, { recursive: true })
+    mkdir(env.TEMP, { recursive: true }),
+    mkdir(join(profileDirectory, 'Downloads'), { recursive: true })
   ])
 
   let installed = false
+  let nextPreparation
   let assetServer
   let primaryError
   let observation
@@ -553,7 +1124,25 @@ const main = async () => {
       legacyConfigRoots
     })
     installed = true
+    let lockedUpgrade
+    if (options.foreignProcess || options.coldLaunch) {
+      await drillLockedUpgrade({ installer: currentInstaller, installDirectory, env })
+      await launchAndProbe({
+        installDirectory,
+        expectedVersion: previousVersion,
+        env,
+        legacyConfigRoots
+      })
+      lockedUpgrade = { restoredVersion: previousVersion, ready: true }
+    }
     await profileGuard.verifyCycle('previous', previousConfigRoot)
+    const ownedAgentFixture = options.ownedProcesses
+      ? await prepareOwnedAgentFixture({
+          installDirectory,
+          configRoot: previousConfigRoot,
+          directory: join(root, 'owned-agent')
+        })
+      : undefined
 
     const localFeed = join(root, 'latest.yml')
     await writeFile(
@@ -596,25 +1185,30 @@ const main = async () => {
         'The previous NSIS install did not retain its installer for differential use.'
       )
     }
+    const previousInstallerSha512 = await verifyCachedInstaller(previousInstaller, cachedInstaller)
 
     const installerBytes = (await stat(currentInstaller)).size
-    const persistObservation = async () => {
+    const persistObservation = async (ownedEvidence) => {
       observation = assertDifferentialObservation({
         schemaVersion: 1,
         mode: 'electron-updater-differential',
         previousVersion,
         currentVersion,
         installerBytes,
+        ...(lockedUpgrade ? { lockedUpgrade } : {}),
         ...assetServer.metrics,
         versionedFeed: true,
-        previousInstallerCacheVerified: true
+        previousInstallerCacheVerified: true,
+        previousInstallerSha512
       })
+      if (ownedEvidence)
+        observation.ownedProcessRecovery = { ...ownedEvidence, processTreeReaped: false }
       await writeFile(options.output, `${JSON.stringify(observation, null, 2)}\n`, 'utf8')
     }
-    await runElectronUpdater({
+    const successor = await runElectronUpdater({
       executable: join(installDirectory, 'open-science.exe'),
       env,
-      configRoots: [previousConfigRoot],
+      evidencePath: options.output,
       expectedVersion: currentVersion,
       expectedInstaller: join(
         env.LOCALAPPDATA,
@@ -622,7 +1216,12 @@ const main = async () => {
         'pending',
         basename(currentInstaller)
       ),
-      onDownloaded: persistObservation
+      onDownloaded: persistObservation,
+      transferMetrics: assetServer.metrics,
+      coldLaunch: options.coldLaunch,
+      ownedAgentFixture,
+      windowsRecovery: options.windowsRecovery,
+      notebook: options.notebook
     })
 
     const installedExecutable = join(installDirectory, 'open-science.exe')
@@ -641,11 +1240,71 @@ const main = async () => {
       },
       UPDATE_TIMEOUT_MS
     )
-    await runProcess('taskkill.exe', ['/IM', 'open-science.exe', '/T', '/F'], {
-      allowNonZero: true,
-      env,
-      timeoutMs: 10_000
-    })
+    if (options.coldLaunch) await waitForInstalledApplicationsToExit(installDirectory, env)
+    else await terminateDirectoryProcesses(installDirectory)
+    if (options.rollback && !options.coldLaunch) {
+      if (!successor.operationId) throw new Error('Missing confirmed Windows update handoff.')
+      // Restart the signed installed app with its real confirmed handoff. Keep a valid
+      // same-version claim in an isolated SDK cache so absence of a Retry action cannot
+      // be explained by an empty cache or by ordinary cold-start reclamation.
+      const originalConfig = await readFile(updateConfigPath, 'utf8')
+      const cache = await mkdtemp(join(env.LOCALAPPDATA, 'open-science-smoke-restart-'))
+      try {
+        // Scope only the updater cache. Chromium, DPAPI and the configuration lease must
+        // see the same native Windows user directories as the installer-launched desktop.
+        const config = load(buildLocalUpdaterConfig(originalConfig, assetServer.url).source)
+        await writeFile(updateConfigPath, dump({ ...config, updaterCacheDirName: basename(cache) }))
+        const pending = join(cache, 'pending')
+        const fileName = basename(currentInstaller)
+        const sha512 = await sha512Base64(currentInstaller)
+        await mkdir(pending)
+        await copyFile(currentInstaller, join(pending, fileName))
+        await writeFile(join(pending, 'update-info.json'), JSON.stringify({ fileName, sha512 }))
+        const stage = await seedPreparedFixture(
+          join(cache, 'open-science-prepared'),
+          installedExecutable,
+          currentVersion,
+          fileName,
+          'installing.json',
+          sha512
+        )
+        await launchAndCheckInstalledDesktop(
+          installDirectory,
+          env,
+          currentVersion,
+          successor.operationId
+        )
+        await stat(join(stage, 'installing.json'))
+      } finally {
+        await writeFile(updateConfigPath, originalConfig)
+        await rm(cache, { recursive: true, force: true })
+      }
+      successor.installedRetrySuppressedOnRestart = true
+    }
+    if (options.coldLaunch) {
+      // The upgrade's nested uninstall must leave a future preparation for this installation.
+      const nextVersion = currentVersion.replace(/\d+$/, (patch) => String(Number(patch) + 1))
+      const prepared = join(updaterCache, 'open-science-prepared')
+      nextPreparation = await seedPreparedFixture(
+        prepared,
+        installedExecutable,
+        nextVersion,
+        basename(currentInstaller),
+        'ready.json'
+      )
+      const shortcut = await launchAndCheckInstalledDesktop(installDirectory, env, currentVersion)
+      if (shortcut.current !== currentVersion)
+        throw new Error('Unexpected prepared update handoff: ' + JSON.stringify(shortcut))
+      successor.nextDeltaBasisSha512 = await verifyCachedInstaller(
+        currentInstaller,
+        cachedInstaller
+      )
+      successor.shortcutVersions = [shortcut.current]
+      const remaining = await readdir(prepared)
+      if (remaining.length !== 1 || remaining[0] !== basename(nextPreparation))
+        throw new Error('Expected only the future preparation to survive the upgrade.')
+      await stat(join(nextPreparation, 'payload', 'sample'))
+    }
     const currentConfigRoot = await launchAndProbe({
       installDirectory,
       expectedVersion: currentVersion,
@@ -653,6 +1312,36 @@ const main = async () => {
       legacyConfigRoots: [previousConfigRoot]
     })
     await profileGuard.verifyCycle('current', currentConfigRoot)
+    Object.assign(observation, successor)
+    observation.installedVersionVerified = currentVersion
+    if (options.rollback) {
+      await installApplication(previousInstaller, installDirectory, env)
+      if (profileGuard.shouldExpectDowngradeBlock()) {
+        const record = await launchAndExpectDatabaseBlocked({
+          installDirectory,
+          env,
+          configRoot: currentConfigRoot,
+          expectedVersion: previousVersion
+        })
+        if (!record) throw new Error('Missing structured database block from the rollback launch.')
+        observation.rollback = {
+          version: previousVersion,
+          code: record.data.code,
+          runId: record.runId
+        }
+        await profileGuard.verifyCycle('rollback', currentConfigRoot)
+      } else {
+        const root = await launchAndProbe({
+          installDirectory,
+          env,
+          expectedVersion: previousVersion,
+          legacyConfigRoots
+        })
+        await profileGuard.verifyCycle('rollback', root)
+        observation.rollback = { version: previousVersion, healthy: true }
+      }
+    }
+    await writeFile(options.output, `${JSON.stringify(observation, null, 2)}\n`)
     console.log('Windows electron-updater differential certification completed successfully.')
   } catch (error) {
     primaryError = error
@@ -664,21 +1353,55 @@ const main = async () => {
       await operation()
     } catch (error) {
       cleanupErrors.push(error)
+      console.error('Updater cleanup failed:', error)
     }
   }
-  await cleanup(() =>
-    runProcess('taskkill.exe', ['/IM', 'open-science.exe', '/T', '/F'], {
-      allowNonZero: true,
-      env,
-      timeoutMs: 10_000
-    })
-  )
+  await cleanup(() => terminateDirectoryProcesses(installDirectory))
+  await cleanup(async () => {
+    const logDirectory = join(env.OPEN_SCIENCE_E2E_STORAGE_ROOT, 'logs')
+    for (const name of await readdir(logDirectory).catch(() => [])) {
+      if (name.endsWith('.log'))
+        await copyFile(join(logDirectory, name), `${options.output}.${name}`)
+    }
+  })
+  console.log('Updater cleanup: closing asset server.')
   if (assetServer) await cleanup(() => assetServer.close())
+  console.log('Updater cleanup: asset server closed; cleaning profile and uninstalling.')
   await cleanup(() => profileGuard.cleanup(primaryError))
-  if (installed) await cleanup(() => uninstallAndVerify(installDirectory, env))
+  // A completed update can retain an NSIS helper in the fixture Temp. It must release the
+  // uninstaller mutex before starting the separate cleanup uninstall.
+  await cleanup(() => terminateDirectoryProcesses(root))
+  if (installed)
+    await cleanup(async () => {
+      // Surface the real uninstall guard's reason without leaving an unattended NSIS message box.
+      // Compile the helper from the repository source so certification does not depend on a
+      // pre-existing out/windows-installer directory or the caller's current working directory.
+      const uninstallHelper = buildWindowsUninstallHelper(
+        join(root, 'windows-uninstall-helper.exe')
+      )
+      await runProcess(uninstallHelper, ['update-handoff', '--install-path', installDirectory], {
+        env
+      })
+      await uninstallAndVerify(installDirectory, env, {
+        processRoot: root,
+        rollbackVersion: observation?.rollback?.version
+      })
+      if (nextPreparation) {
+        await rejects(
+          stat(nextPreparation),
+          { code: 'ENOENT' },
+          'Manual uninstall retained the prepared update.'
+        )
+      }
+    })
+  // NSIS can leave its Un_A helper in this fixture's Temp after the installation and uninstall
+  // have finished. Reap only executables inside our owned root before removing their files.
+  await cleanup(() => terminateDirectoryProcesses(root))
+  console.log('Updater cleanup: removing fixture root.')
   await cleanup(() => cleanupSmokeRoot(root, primaryError ?? cleanupErrors[0]))
   if (primaryError) throw primaryError
   if (cleanupErrors[0]) throw cleanupErrors[0]
+  console.log('Windows updater certification and cleanup completed.')
 }
 
 const invokedAsScript =
@@ -691,13 +1414,19 @@ if (invokedAsScript) {
 }
 
 export {
+  applyWithOccupancyRecheck,
   assertDifferentialObservation,
   buildLocalUpdaterConfig,
+  buildWindowsUninstallHelper,
   classifyUpdaterDownloadStatus,
   invokeWebRpc,
+  inspectUpdaterSuccessor,
   redactPackagedAppOutput,
   observeInstaller,
   parseArguments,
   parseSingleRange,
-  rewriteFeedPaths
+  rewriteFeedPaths,
+  sha512Base64,
+  verifyCachedInstaller,
+  startAssetServer
 }

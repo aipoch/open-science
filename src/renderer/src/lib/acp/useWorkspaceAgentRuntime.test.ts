@@ -4,7 +4,11 @@ import { visibleProjectSessions } from '../../pages/workspace/visible-project-se
 import { sanitizeRendererSaveSessionOptions } from '../../../../main/session-persistence/renderer-save-options'
 import { LiteratureDocumentReader } from '../../../../main/literature/document-reader'
 import { initI18n, prepareI18nLocale } from '../../i18n'
-import { useWorkspaceOperationErrors } from './workspace-operation-error'
+import {
+  reportWorkspaceOperationError,
+  useWorkspaceOperationErrors
+} from './workspace-operation-error'
+import { CODEX_SESSION_PROVIDER_MISMATCH } from '../../../../shared/application-command-contract'
 import { RuntimeSessionOwner } from '../../../../main/session-persistence/runtime-session-owner'
 import { SessionPromptPreparationOwner } from '../../../../main/session-persistence/prompt-preparation-owner'
 import { SessionPersistenceStateOwner } from '../../../../main/session-persistence/state-owner'
@@ -16,7 +20,8 @@ import {
 } from '../../stores/session-conversation-intents'
 import type { ArtifactReference } from '../../../../shared/artifacts'
 import { SessionPdfContextOwner } from '../../../../main/session-persistence/pdf-context-owner'
-import { extractPdfText, inspectPdfPageCount } from '../../../../main/uploads/attachment-media'
+import { inspectPdfPageCount } from '../../../../main/uploads/attachment-media'
+import { extractPdfText } from '../../../../main/uploads/pdf-text-extraction'
 import type {
   AcpContinueInterruptedTurnRequest,
   AcpPromptRequest,
@@ -63,7 +68,10 @@ import {
   resetSessionContentCacheForTests,
   resetSessionPersistenceWriteFailuresForTests
 } from '../session-persistence/session-persistence'
-import { applyWorkspaceRuntimeEvent } from './workspace-events'
+import {
+  applyWorkspaceRuntimeEvent,
+  scheduleCommittedRuntimeTranscriptAutoReview
+} from './workspace-events'
 import {
   clearLinkedPendingPdfContext,
   createWorkspaceRuntimeEventProcessor,
@@ -78,6 +86,7 @@ import {
   resendEditedWorkspaceMessage,
   sendWorkspaceMessage
 } from './workspace-runtime-command-owner'
+import { resetWorkspacePromptRollbacksForTests } from './workspace-prompt-preparation'
 import { respondToWorkspaceElicitation } from './workspace-elicitation-runtime'
 import { pendingWorkspaceElicitations } from './useWorkspaceElicitation'
 import { AcpDurableContinuationContextOwner } from '../../../../main/acp/durable-continuation-context-owner'
@@ -94,12 +103,14 @@ import {
   createWorkspaceRuntimeSessionLifecycleOwner,
   processContextOverflowRecovery,
   recoverContextOverflowWorkspaceSession,
+  recoverCodexWorkspaceSession,
   resumeInterruptedWorkspaceSession
 } from './workspace-runtime-session-lifecycle-owner'
 
+vi.mock('../../../../main/uploads/pdf-text-extraction', () => ({ extractPdfText: vi.fn() }))
+
 vi.mock('../../../../main/uploads/attachment-media', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../../main/uploads/attachment-media')>()),
-  extractPdfText: vi.fn(),
   inspectPdfPageCount: vi.fn()
 }))
 
@@ -164,7 +175,7 @@ const acknowledgeTestSessionCommands = (
           ...session,
           status: baseline.status,
           error: baseline.error,
-          errorReportable: baseline.errorReportable,
+          failure: baseline.failure,
           activeRun: baseline.activeRun,
           resumeRecovery: baseline.resumeRecovery,
           // Provider reset/open-segment is an ambient Main fact, outside the tagged prompt undo.
@@ -186,7 +197,7 @@ const acknowledgeTestSessionCommands = (
       const previousState = {
         status: result.status,
         error: result.error,
-        errorReportable: result.errorReportable,
+        failure: result.failure,
         resumeRecovery: result.resumeRecovery
       }
       result.promptPreparation = {
@@ -241,7 +252,13 @@ const createSessionPolicyApi = (): {
     ) => Promise<PersistedChatSession>
   >
   loadOne: Mock<(request: { sessionId: string }) => Promise<PersistedChatSession | undefined>>
+  deleteSession: Mock<typeof window.api.sessions.deleteSession>
 } => ({
+  deleteSession: vi.fn(async ({ sessionId }) => {
+    testDurableSessions.delete(sessionId)
+    useSessionStore.getState().deleteSession(sessionId)
+    return { status: 'deleted' as const, runtimeDetached: true }
+  }),
   loadOne: vi.fn(async ({ sessionId }) => {
     const durable = testDurableSessions.get(sessionId)
     const source = useSessionStore.getState().sessions.find(({ id }) => id === sessionId)
@@ -306,18 +323,20 @@ const acceptTestMainContinuation = async (
     finalizeArtifacts: async () => []
   })
   await owner.begin(scope)
+  // Admission can advance the logical clock beyond wall time; fixture events belong to this run.
+  const startedAt = durable.activeRun!.startedAt
   // Main's accepted continuation releases the legacy recovery aliases alongside admission.
   durable = {
     ...durable,
     error: undefined,
-    errorReportable: undefined,
+    failure: undefined,
     resumeRecovery: undefined,
     pendingHistoryReplay: undefined
   }
   owner.accept(
     createEvent({
       id: crypto.randomUUID(),
-      timestamp: Date.now(),
+      timestamp: Math.max(Date.now(), startedAt),
       kind: 'raw',
       sessionId,
       promptMessageId,
@@ -329,7 +348,7 @@ const acceptTestMainContinuation = async (
     await owner.commitTerminal(
       createEvent({
         id: crypto.randomUUID(),
-        timestamp: Date.now(),
+        timestamp: Math.max(Date.now(), startedAt),
         sessionId,
         promptMessageId,
         ...terminal
@@ -353,7 +372,7 @@ const projectTestMainAttachment = (sessionId: string): void => {
     ...toPersistedSession(source),
     status: 'idle' as const,
     error: undefined,
-    errorReportable: undefined,
+    failure: undefined,
     resumeRecovery: undefined,
     runtimeTranscriptOwner: 'main' as const
   }
@@ -387,11 +406,47 @@ beforeEach(() => {
   resetSessionConversationIntentsForTests()
   resetSessionContentCacheForTests()
   resetSessionPersistenceWriteFailuresForTests()
-  useWorkspaceOperationErrors.setState({ errors: {} })
+  resetWorkspacePromptRollbacksForTests()
+  useWorkspaceOperationErrors.setState({ errors: {}, codexResumeRecoveries: {} })
   vi.stubGlobal('window', { api: { sessions: createSessionPolicyApi() } })
 })
 
 describe('A03 unavailable permission downgrade projection', () => {
+  it('hydrates complete history before changing a permission profile from a displayed page', async () => {
+    useSessionStore.setState(createInitialSessionState())
+    useSessionStore.getState().appendUserMessage({
+      sessionId: 'session-1',
+      content: 'Earlier question',
+      permissionProfile: 'full'
+    })
+    useSessionStore.getState().finishRun('session-1')
+    const original = useSessionStore.getState().sessions[0]
+    const complete = toPersistedSession(original)
+    useSessionStore.setState({
+      sessions: [{ ...original, messages: [], conversationGraph: undefined, contentLoaded: false }]
+    })
+    let resolve!: (session: PersistedChatSession) => void
+    const loadOne = vi.fn(
+      () =>
+        new Promise<PersistedChatSession>((done) => {
+          resolve = done
+        })
+    )
+    window.api.sessions.loadOne = loadOne
+    const changed = setWorkspacePermissionProfile(
+      { state: createSnapshot([]), setPermissionProfile: vi.fn() },
+      'session-1',
+      'ask'
+    )
+    expect(loadOne).toHaveBeenCalledOnce()
+    expect(useSessionStore.getState().sessions[0].permissionProfile).toBe('full')
+    resolve(complete)
+    await expect(changed).resolves.toBe(true)
+    const saved = toPersistedSession(useSessionStore.getState().sessions[0])
+    expect(saved.messages).toEqual(complete.messages)
+    expect(saved.permissionProfile).toBe('ask')
+  })
+
   it.each(['empty snapshot', 'rejection'] as const)(
     'preserves the stored profile without notifying the saver after %s',
     async (failure) => {
@@ -453,6 +508,7 @@ describe('workspace permission wait recovery', () => {
       executionId: 'execution-fixture',
       commandFingerprint: 'a'.repeat(64),
       hostname,
+      protocol: 'http' as const,
       port: 443,
       runtime: 'bash' as const,
       originatingPromptMessageId: source.messages[0].id,
@@ -779,14 +835,17 @@ describe('workspace agent runtime event processing', () => {
         presentation: createTimerPresentation()
       })
 
-      const drain = processor.process(createTextEvents(24))
+      const singleGraphemes = ['x', '\r\n', '👩‍🔬', '字']
+      const events = createTextEvents(24).map((event, i) => ({
+        ...event,
+        text: singleGraphemes[i % singleGraphemes.length]
+      }))
+      const drain = processor.process(events)
       await vi.advanceTimersByTimeAsync(200)
       await drain
 
       expect(visibleBatches.map(({ ids }) => ids.length)).toEqual([8, 8, 8])
-      expect(visibleBatches.flatMap(({ ids }) => ids)).toEqual(
-        createTextEvents(24).map((event) => event.id)
-      )
+      expect(visibleBatches.flatMap(({ ids }) => ids)).toEqual(events.map((event) => event.id))
       expect(
         visibleBatches
           .slice(1)
@@ -797,6 +856,31 @@ describe('workspace agent runtime event processing', () => {
       vi.useRealTimers()
     }
   })
+
+  it.each([
+    { extra: '', batches: [1, 1] },
+    { extra: '字', batches: [2] }
+  ])(
+    'bypasses pacing only above the Unicode backlog limit ($batches)',
+    async ({ extra, batches }) => {
+      const observed: number[] = []
+      const record = async (size: number): Promise<boolean> => {
+        observed.push(size)
+        return true
+      }
+      const processor = createWorkspaceRuntimeEventProcessor(() => record(1), {
+        applyEventBatch: (events) => record(events.length),
+        presentation: createTimerPresentation()
+      })
+      const text = 'e\u0301'.repeat(16_384)
+      const events = createTextEvents(2).map((event, i) => ({
+        ...event,
+        text: i === 0 ? text : text + extra
+      }))
+      await processor.process(events)
+      expect(observed).toEqual(batches)
+    }
+  )
 
   it('catches up before an ordinary tool boundary within four presentation frames', async () => {
     vi.useFakeTimers()
@@ -1540,11 +1624,17 @@ describe('workspace durable elicitation', () => {
 
   it.each(
     [true, false].flatMap((mainOwned) =>
-      [false, true].map((failSecondMutation) => ({ mainOwned, failSecondMutation }))
+      [false, true].flatMap((failSecondMutation) =>
+        (failSecondMutation ? [false, true] : [true]).map((attachmentFailed) => ({
+          mainOwned,
+          failSecondMutation,
+          attachmentFailed
+        }))
+      )
     )
   )(
-    'retains a cold response and a usable exit after failure (Main-owned: $mainOwned, second mutation fails: $failSecondMutation)',
-    async ({ mainOwned, failSecondMutation }) => {
+    'retains a cold response and a usable exit after failure (Main-owned: $mainOwned, second mutation fails: $failSecondMutation, attachment failed: $attachmentFailed)',
+    async ({ mainOwned, failSecondMutation, attachmentFailed }) => {
       const source = useSessionStore.getState().sessions[0]
       const promptMessageId = source.messages[0].id
       let stored: PersistedChatSession = materializeSessionConversationGraph({
@@ -1571,10 +1661,10 @@ describe('workspace durable elicitation', () => {
           }
         ]
       })
-      const publish = (): void =>
+      const publish = (session = stored): void =>
         useSessionStore.getState().applyDurableSessionProjection({
           source: useSessionStore.getState().sessions[0],
-          session: stored,
+          session,
           mode: 'runtime-transcript-authority'
         })
       publish()
@@ -1604,8 +1694,10 @@ describe('workspace durable elicitation', () => {
       let savedBeforeResume = false
       const resumeSession = vi.fn(async () => {
         savedBeforeResume = stored.activities?.[0].elicitation?.state === 'answered'
-        throw new Error('The bound specialist is unavailable.')
+        if (attachmentFailed) throw new Error('The bound specialist is unavailable.')
+        return { sessionId: stored.id }
       })
+      let prepared = false
       const runtime = {
         state: createSnapshot([]),
         resumeSession,
@@ -1618,19 +1710,20 @@ describe('workspace durable elicitation', () => {
             sessionId: stored.id,
             toolCallId: request.toolCallId
           }
+          const continuePrepared = !response.prepareContinuation && prepared
+          if (continuePrepared) prepared = false
           await owner.prepareElicitation({
             ...input,
-            continuePrepared: !!response.continuationFailure,
-            ...(response.continuationFailure || response.prepareContinuation
+            continuePrepared,
+            ...(response.continuationFailure
               ? {
                   recovery: {
-                    error:
-                      response.continuationFailure ??
-                      'The task could not continue. Your response is saved.'
+                    error: response.continuationFailure
                   }
                 }
               : {})
           })
+          if (response.prepareContinuation) prepared = true
           return createSnapshot([])
         }
       }
@@ -1649,9 +1742,18 @@ describe('workspace durable elicitation', () => {
       expect(stored.activities?.[0].elicitation?.answers).toEqual(answers)
       if (!failSecondMutation) expect(resumeSession).toHaveBeenCalledTimes(1)
       if (resumeSession.mock.calls.length > 0) expect(savedBeforeResume).toBe(true)
-      expect
-        .soft(stored.activities?.[0].elicitation?.continuationRecovery)
-        .toEqual(expect.objectContaining({ error: expect.any(String) }))
+      if (failSecondMutation)
+        expect(stored.activities?.[0].elicitation?.continuationPending).toBe(true)
+      expect(stored.activities?.[0].elicitation?.continuationRecovery).toEqual(
+        failSecondMutation ? undefined : { error: 'The bound specialist is unavailable.' }
+      )
+      expect(
+        useSessionStore.getState().sessions[0].activities?.[0].elicitation?.continuationRecovery
+      ).toEqual({
+        error: attachmentFailed
+          ? 'The bound specialist is unavailable.'
+          : 'Injected recovery persistence failure'
+      })
       expect
         .soft(pendingWorkspaceElicitations(useSessionStore.getState().sessions[0]))
         .toHaveLength(1)
@@ -2100,7 +2202,13 @@ describe('workspace durable elicitation', () => {
     ['Claude Code', 'claude-code', 'claude-code:anthropic', 'claude-code'],
     ['OpenCode', 'opencode', 'opencode:provider-1', 'opencode'],
     ['Codex Responses', 'codex', 'codex:responses-provider', 'codex-response'],
-    ['Codex Bridge', 'codex', 'codex:bridge-provider', 'codex-bridge']
+    ['Codex Bridge', 'codex', 'codex:bridge-provider', 'codex-bridge'],
+    [
+      'Built-in harness',
+      'open-science-agent',
+      'open-science-agent:provider-1',
+      'open-science-agent'
+    ]
   ])(
     'reattaches a restored session before submitting its durable answer through %s',
     async (_path, frameworkId, backendId, historyReplayTarget) => {
@@ -5687,7 +5795,7 @@ describe('workspace agent message sending', () => {
     expect(runtime.sendPrompt).toHaveBeenCalledOnce()
   })
 
-  it('clears Branch replay after filtering images for a text-only model', async () => {
+  it('keeps uploaded image references in Branch replay for a text-only model', async () => {
     useSessionStore.getState().appendUserMessage({
       sessionId: 'transport-session-1',
       content: 'Inspect this upload',
@@ -5738,7 +5846,9 @@ describe('workspace agent message sending', () => {
     await flushRuntimeTasks()
 
     expect(runtime.sendPrompt).toHaveBeenCalledOnce()
-    expect(runtime.sendPrompt.mock.calls[0]?.[6]).toBeUndefined()
+    expect(runtime.sendPrompt.mock.calls[0]?.[6]).toEqual([
+      expect.objectContaining({ id: 'upload-1', versionId: 'upload-version-1' })
+    ])
     expect(runtime.sendPrompt.mock.calls[0]?.[7]).toBeUndefined()
     expect(useSessionStore.getState().sessions[0].branchContextResetRequired).toBeFalsy()
   })
@@ -6015,13 +6125,14 @@ describe('workspace agent message sending', () => {
             : undefined
         continuePreparation.resolve()
         await sending
+        await flushRuntimeTasks()
         expect(runtime.sendPrompt).not.toHaveBeenCalled()
         expect(runtime.cancel).not.toHaveBeenCalled()
         if (sessionKind === 'cancel-rollback-error') {
           expect(durable?.promptPreparation).toBeDefined()
-          expect(useWorkspaceOperationErrors.getState().errors['transport-session-1']).toContain(
-            'Rollback write failed'
-          )
+          expect(
+            useWorkspaceOperationErrors.getState().errors['transport-session-1']
+          ).toBeUndefined()
           failRollback = false
           await cancelWorkspaceRun(runtime, 'transport-session-1')
           expect(runtime.cancel).not.toHaveBeenCalled()
@@ -6033,18 +6144,14 @@ describe('workspace agent message sending', () => {
           expect(
             useSessionStore.getState().sessions.find(({ id }) => id === pending.id)
           ).toMatchObject({
-            isPending: true,
             activeRun: { promptMessageId: replacement.messageId }
           })
           return
         }
+        // Stop binds an already prepared upload owner before restoring its retry draft.
         expect(
           useSessionStore.getState().sessions.find(({ id }) => id === 'transport-session-1')
-        ).toMatchObject({
-          isPending: false,
-          status: 'idle',
-          activeRun: undefined
-        })
+        ).toMatchObject({ isPending: false, status: 'idle', activeRun: undefined })
         return
       }
       const sent = await sending
@@ -6778,7 +6885,11 @@ describe('workspace agent message sending', () => {
     expect(sessions.find((session) => session.isPending)?.pendingBindingSessionId).toBeUndefined()
     expect(
       visibleProjectSessions(sessions, 'project-1').some((session) => session.id === 'stopped-seed')
-    ).toBe(true)
+    ).toBe(false)
+    expect(api.deleteSession).toHaveBeenCalledWith({
+      projectId: 'project-1',
+      sessionId: 'stopped-seed'
+    })
     expect(runtime.sendPrompt).not.toHaveBeenCalled()
   })
 
@@ -6874,6 +6985,7 @@ describe('workspace agent message sending', () => {
     )
 
     expect(sent).toBeUndefined()
+    await flushRuntimeTasks()
     expect(deleteSession).toHaveBeenCalledWith('transport-session-denied')
     expect(runtime.sendPrompt).not.toHaveBeenCalled()
     expect(useSessionStore.getState().sessions[0]).toMatchObject({
@@ -6968,6 +7080,7 @@ describe('workspace agent message sending', () => {
     expect(onSessionSizeLimit).toHaveBeenCalledWith('transport-session-pdf-denied')
 
     runtime.state = createSnapshot(['transport-session-pdf-denied'])
+    await flushRuntimeTasks()
     const retried = await sendWorkspaceMessage(runtime, {
       sessionId: 'transport-session-pdf-denied',
       text: 'Retry the reading',
@@ -7012,7 +7125,7 @@ describe('workspace agent message sending', () => {
     })
 
     await flushRuntimeTasks()
-    expect(deleteSession).not.toHaveBeenCalled()
+    expect(deleteSession).toHaveBeenCalledWith('transport-session-1')
     expect(runtime.sendPrompt).not.toHaveBeenCalled()
     expect(useSessionStore.getState().sessions[0]).toMatchObject({
       status: 'idle',
@@ -7608,10 +7721,8 @@ describe('workspace agent message sending', () => {
     expect(runtime.cancel).not.toHaveBeenCalled()
 
     finalization.resolve([finalizedHistory])
-    await expect(branching).resolves.toEqual({
-      sessionId: pending.id,
-      messageId: pending.activeRun?.promptMessageId
-    })
+    await expect(branching).resolves.toBeUndefined()
+    await flushRuntimeTasks()
     await flushRuntimeTasks()
 
     expect(runtime.createSession).not.toHaveBeenCalled()
@@ -8283,7 +8394,7 @@ describe('workspace agent message sending', () => {
       "The active model isn't compatible with Codex. Open Settings → Model to pick a compatible model or switch the agent framework."
     )
     // A wrong-config start failure hides the report button.
-    expect(session.errorReportable).toBeUndefined()
+    expect(session.failure).toBeUndefined()
     expect(
       useWorkspaceOperationErrors.getState().errors[useSessionStore.getState().sessions[0].id]
     ).toEqual(expect.any(String))
@@ -8822,7 +8933,7 @@ describe('workspace agent message sending', () => {
       kind: 'error',
       level: 'error',
       sessionId: 'session-1',
-      providerError: true,
+      failure: { category: 'service' as const, diagnostics: {} },
       title: 'Prompt failed',
       text: 'Invalid API key'
     }
@@ -8846,7 +8957,12 @@ describe('workspace agent message sending', () => {
         const promptMessageId = (args[8] as RuntimeSessionScope).promptMessageId
         await acceptTestMainContinuation(
           { sessionId, promptMessageId },
-          { kind: 'error', level: 'error', text: 'Invalid API key', providerError: true }
+          {
+            kind: 'error',
+            level: 'error',
+            text: 'Invalid API key',
+            failure: { category: 'service' as const, diagnostics: {} }
+          }
         )
         throw new Error('Invalid API key')
       })
@@ -8869,12 +8985,11 @@ describe('workspace agent message sending', () => {
 
     const session = useSessionStore.getState().sessions[0]
     expect(session.status).toBe('error')
-    expect(session.errorReportable).toBe(false)
+    expect(session.failure?.category).toBe('service')
   })
 
-  it('marks an untagged (ACP-layer) prompt failure reportable', async () => {
-    // No providerError tag on the run's error event → an app-layer failure the user should be able to
-    // report as a bug.
+  it('preserves an internal ACP prompt failure classification', async () => {
+    // The main runtime classifies unknown ACP failures before renderer projection.
     const acpErrorEvent: AcpRuntimeEvent = {
       id: 'error-acp-1',
       timestamp: Date.now(),
@@ -8882,7 +8997,8 @@ describe('workspace agent message sending', () => {
       level: 'error',
       sessionId: 'session-1',
       title: 'Prompt failed',
-      text: 'Something unexpected broke'
+      text: 'Something unexpected broke',
+      failure: { category: 'internal', diagnostics: { raw: 'Something unexpected broke' } }
     }
     vi.stubGlobal('window', {
       api: {
@@ -8904,7 +9020,12 @@ describe('workspace agent message sending', () => {
         const promptMessageId = (args[8] as RuntimeSessionScope).promptMessageId
         await acceptTestMainContinuation(
           { sessionId, promptMessageId },
-          { kind: 'error', level: 'error', text: 'Something unexpected broke' }
+          {
+            kind: 'error',
+            level: 'error',
+            text: 'Something unexpected broke',
+            failure: { category: 'internal', diagnostics: { raw: 'Something unexpected broke' } }
+          }
         )
         throw new Error('Something unexpected broke')
       })
@@ -8927,7 +9048,7 @@ describe('workspace agent message sending', () => {
 
     const session = useSessionStore.getState().sessions[0]
     expect(session.status).toBe('error')
-    expect(session.errorReportable).toBe(true)
+    expect(session.failure?.category).toBe('internal')
   })
 
   it('uses fallback message when error is empty or whitespace-only', async () => {
@@ -9003,18 +9124,21 @@ describe('workspace agent message sending', () => {
       cwd: '/workspace/project'
     })
 
-    await expect(second).resolves.toBeUndefined()
-    expect(useSessionStore.getState().sessions[0]).toMatchObject({
-      status: 'idle',
-      activeRun: undefined,
-      messages: [expect.objectContaining({ content: 'Previous prompt' })]
-    })
-    expect(runtime.resumeSession).toHaveBeenCalledTimes(1)
-    expect(preparationChanged).toHaveBeenCalledWith('session-1', true)
+    try {
+      await expect(second).resolves.toBeUndefined()
+      await vi.waitFor(() => expect(runtime.resumeSession).toHaveBeenCalledTimes(1))
+      expect(useSessionStore.getState().sessions[0]).toMatchObject({
+        status: 'idle',
+        activeRun: undefined,
+        messages: [expect.objectContaining({ content: 'Previous prompt' })]
+      })
+      expect(preparationChanged).toHaveBeenCalledWith('session-1', true)
+    } finally {
+      resumeCanFinish.resolve({ sessionId: 'session-1', cwd: '/workspace/project' })
+      await first
+    }
 
-    resumeCanFinish.resolve({ sessionId: 'session-1', cwd: '/workspace/project' })
-    const firstResult = await first
-    expect(firstResult).toMatchObject({ sessionId: 'session-1' })
+    await expect(first).resolves.toMatchObject({ sessionId: 'session-1' })
     expect(preparationChanged).toHaveBeenLastCalledWith('session-1', false)
     expect(runtime.sendPrompt).toHaveBeenCalledTimes(1)
   })
@@ -9562,7 +9686,7 @@ describe('resuming an interrupted session on demand', () => {
           workflows.continueInterruptedTurn(request)
         )
       }
-      const resume = (): Promise<void> =>
+      const resume = (): ReturnType<typeof resumeInterruptedWorkspaceSession> =>
         resumeInterruptedWorkspaceSession(runtime, 'session-1', undefined, {
           agentTarget: { frameworkId: to, providerId: to, reasoningEffort: 'default' },
           historyReplayDescriptor: { target },
@@ -9646,6 +9770,106 @@ describe('resuming an interrupted session on demand', () => {
     expect(userMessages[0].interrupted).toBeUndefined()
     expect(session.activeRun?.promptMessageId).toBe(originalUserMessageId)
     expect(session.interrupted).toBeUndefined()
+  })
+
+  it('leaves a lost Notebook turn for a new message instead of continuing its old prompt', async () => {
+    useSessionStore.getState().appendUserMessage({
+      sessionId: 'session-1',
+      content: 'Run the original Notebook cell',
+      cwd: '/workspace/project',
+      projectId: 'default-project',
+      permissionProfile: 'ask'
+    })
+    const originalUserMessageId = useSessionStore.getState().sessions[0].messages[0].id
+    useSessionStore.getState().markDisconnected('session-1')
+    useSessionStore.setState((state) => ({
+      sessions: state.sessions.map((session) => ({
+        ...session,
+        resumeRecovery: {
+          kind: 'resume-required' as const,
+          promptMessageId: originalUserMessageId,
+          cause: 'notebook-authority-lost' as const
+        }
+      }))
+    }))
+
+    const runtime = {
+      state: createSnapshot(),
+      createSession: vi.fn(),
+      resumeSession: vi
+        .fn()
+        .mockResolvedValue({ sessionId: 'session-1', cwd: '/workspace/project' }),
+      resetSessionContext: vi.fn(),
+      continueInterruptedTurn: vi.fn(acceptTestMainContinuation),
+      sendPrompt: vi.fn().mockResolvedValue(createSnapshot(['session-1']))
+    }
+
+    await expect(resumeInterruptedWorkspaceSession(runtime, 'session-1')).resolves.toEqual({
+      continued: false,
+      resumeRecovery: expect.objectContaining({
+        promptMessageId: originalUserMessageId,
+        cause: 'notebook-authority-lost'
+      })
+    })
+    expect(runtime.continueInterruptedTurn).not.toHaveBeenCalled()
+    expect(useSessionStore.getState().sessions[0].messages).toHaveLength(1)
+  })
+
+  it('auto-reviews a resumed turn when the refresh precedes its lifecycle event', async ({
+    onTestFinished
+  }) => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+    onTestFinished(() => clock.mockRestore())
+    const store = useSessionStore.getState()
+    store.appendUserMessage({
+      sessionId: 'session-1',
+      content: 'Continue the analysis',
+      cwd: '/workspace/project',
+      projectId: 'default-project',
+      permissionProfile: 'ask'
+    })
+    store.appendAgentMessageChunk({
+      sessionId: 'session-1',
+      streamId: 'answer',
+      eventId: 'answer',
+      content: 'Analysis result.'
+    })
+    store.markDisconnected('session-1')
+    store.setAutoReviewEnabled('session-1', true)
+    const reviewerRun = vi.fn().mockResolvedValue({ started: true })
+    vi.stubGlobal('window', {
+      api: { sessions: createSessionPolicyApi(), reviewer: { run: reviewerRun } }
+    })
+    const runtime = {
+      state: createSnapshot(['session-1']),
+      createSession: vi.fn(),
+      resumeSession: vi.fn(),
+      resetSessionContext: vi.fn(),
+      sendPrompt: vi.fn(),
+      continueInterruptedTurn: vi.fn(async (request: AcpContinueInterruptedTurnRequest) => {
+        const beforeEvent = useSessionStore.getState().sessions
+        const result = await acceptTestMainContinuation(request, { kind: 'stop', text: 'end_turn' })
+        const committed = testDurableSessions.get('session-1')!
+        committed.runtimeTranscriptLastRun = {
+          promptMessageId: request.promptMessageId,
+          startedAt: Date.now()
+        }
+        committed.runtimeTranscriptReviewOwner = {
+          promptMessageId: request.promptMessageId,
+          owner: 'renderer'
+        }
+        // The durable refresh can arrive before the same terminal lifecycle broadcast.
+        useSessionStore.setState({ sessions: beforeEvent })
+        return result
+      })
+    }
+    await resumeInterruptedWorkspaceSession(runtime, 'session-1')
+    expect(useSessionStore.getState().sessions[0].status).toBe('idle')
+    scheduleCommittedRuntimeTranscriptAutoReview(
+      useSessionStore.getState().sessions[0],
+      testDurableSessions.get('session-1')!
+    )
+    await vi.waitFor(() => expect(reviewerRun).toHaveBeenCalledOnce(), { timeout: 1500 })
   })
 
   it('continues an interrupted turn that is still attached without reconnecting', async () => {
@@ -11124,12 +11348,14 @@ describe('recovering from a request-size overflow', () => {
   const seedOverflowedConversation = (
     includeHistoryImage = false,
     pdfContext?: SessionPdfContext,
-    annotations?: ChatMessage['annotations']
+    annotations?: ChatMessage['annotations'],
+    historyAttachments?: UploadedAttachment[]
   ): void => {
     // A completed prior turn (replayed as text) followed by the unanswered turn that overflowed.
     useSessionStore.getState().appendUserMessage({
       sessionId: 'session-1',
       content: 'Analyze the first screenshot',
+      attachments: historyAttachments,
       cwd: '/workspace/project',
       projectId: 'default-project',
       permissionProfile: 'ask'
@@ -11581,6 +11807,14 @@ describe('recovering from a request-size overflow', () => {
         seedOverflowedConversation()
         const original = useSessionStore.getState().sessions[0].messages.at(-1)!
         if (failure === 'replay') {
+          // Claude replays legacy upload paths; the reference-only frameworks deliberately
+          // pass metadata-only historical uploads through for later resolution.
+          useSessionStore.setState((state) => ({
+            sessions: state.sessions.map((session) => ({
+              ...session,
+              agentFrameworkId: 'claude-code'
+            }))
+          }))
           useSessionStore.getState().replaceMessageUploads({
             sessionId: 'session-1',
             messageId: useSessionStore.getState().sessions[0].messages[0].id,
@@ -11605,7 +11839,15 @@ describe('recovering from a request-size overflow', () => {
             throw new Error('Synchronous dispatch failed')
           })
         }
-        expect(await recoverContextOverflowWorkspaceSession(runtime, 'session-1')).toBe(false)
+        expect(
+          await recoverContextOverflowWorkspaceSession(
+            runtime,
+            'session-1',
+            undefined,
+            undefined,
+            failure === 'replay' ? { target: 'claude-code' } : undefined
+          )
+        ).toBe(false)
         const session = useSessionStore.getState().sessions[0]
         expect.soft(session.status).toBe('error')
         expect.soft(session.activeRun).toBeUndefined()
@@ -11712,16 +11954,20 @@ describe('recovering from a request-size overflow', () => {
         const api = createSessionPolicyApi()
         const saveSession = vi.fn(
           async (submitted: PersistedChatSession, options?: SaveSessionOptions) => {
-            if (options?.conversationCommands?.some(({ kind }) => kind === 'rollback-prompt')) {
+            const commands = options?.conversationCommands ?? []
+            const rollbackCommand = commands.find(({ kind }) => kind === 'rollback-prompt')
+            if (rollbackCommand) {
               rollbackStarted()
               await rollback.promise
-              // Main's conditional receipt sees a newer concurrent result and preserves its run/graph.
+              // Main clears the matching marker while preserving the newer run and graph.
               const authority = toPersistedSession(useSessionStore.getState().sessions[0])
+              if (authority.promptPreparation?.id === rollbackCommand.preparationId)
+                delete authority.promptPreparation
               return {
                 ...authority,
                 runtimeConversationCommandIds: [
                   ...(authority.runtimeConversationCommandIds ?? []),
-                  ...options.conversationCommands.map(({ id }) => id)
+                  ...commands.map(({ id }) => id)
                 ]
               }
             }
@@ -12710,7 +12956,19 @@ describe('recovering from a request-size overflow', () => {
       sendPrompt: vi.fn().mockResolvedValue(compactedSnapshot)
     }
 
-    const recovered = await recoverContextOverflowWorkspaceSession(runtime, 'session-1')
+    const recovered = await recoverContextOverflowWorkspaceSession(
+      runtime,
+      'session-1',
+      false,
+      undefined,
+      { target: 'opencode' },
+      {
+        frameworkId: 'opencode',
+        providerId: 'provider',
+        model: 'model',
+        reasoningEffort: 'default'
+      }
+    )
     await flushRuntimeTasks()
 
     expect(recovered).toBe(true)
@@ -12864,7 +13122,48 @@ describe('recovering from a request-size overflow', () => {
   })
 
   it('falls back to context reset and history replay when native compaction fails', async () => {
-    seedOverflowedConversation()
+    const historyAttachments: UploadedAttachment[] = [
+      {
+        id: 'pdf',
+        versionId: 'pdf-v2',
+        versionNumber: 2,
+        sessionId: 'session-1',
+        name: 'paper.pdf',
+        originalName: 'paper.pdf',
+        path: '/private/INFLATED_BODY_MARKER',
+        mimeType: 'application/pdf',
+        size: 20
+      },
+      {
+        id: 'data',
+        versionId: 'data-v1',
+        versionNumber: 1,
+        sessionId: 'session-1',
+        name: 'data.csv',
+        originalName: 'data.csv',
+        path: '/private/data',
+        mimeType: 'text/csv',
+        size: 30
+      },
+      {
+        id: 'image',
+        versionId: 'image-v3',
+        versionNumber: 3,
+        sessionId: 'session-1',
+        name: 'figure.png',
+        originalName: 'figure.png',
+        path: '/private/figure',
+        mimeType: 'image/png',
+        size: 40
+      }
+    ]
+    seedOverflowedConversation(false, undefined, undefined, historyAttachments)
+    const before = useSessionStore.getState().sessions[0]
+    const followUpId = before.messages.at(-1)!.id
+    const frameId = before.conversationGraph?.activeFrameId
+    const branchId = before.conversationGraph?.frames.find(
+      (frame) => frame.id === frameId
+    )?.activeBranchId
     const nativeSnapshot = {
       ...createSnapshot(['session-1']),
       nativeContextCompactionSessionIds: ['session-1']
@@ -12889,7 +13188,110 @@ describe('recovering from a request-size overflow', () => {
     expect(runtime.compactSession).toHaveBeenCalledWith('session-1', 'overflow-recovery')
     expect(runtime.resetSessionContext).toHaveBeenCalledTimes(1)
     expect(runtime.sendPrompt.mock.calls[0]?.[5]).toContain('Analyze the first screenshot')
+    expect(runtime.sendPrompt.mock.calls[0]?.[6]).toEqual(
+      historyAttachments.map((attachment) =>
+        expect.objectContaining({
+          id: attachment.id,
+          versionId: attachment.versionId,
+          versionNumber: attachment.versionNumber,
+          path: `upload-version:default-project/session-1/${attachment.id}/${attachment.versionId}`
+        })
+      )
+    )
+    expect(JSON.stringify(runtime.sendPrompt.mock.calls[0])).not.toContain('INFLATED_BODY_MARKER')
+    expect(JSON.stringify(runtime.sendPrompt.mock.calls[0])).not.toContain('/private/')
+    const after = useSessionStore.getState().sessions[0]
+    expect(after.id).toBe('session-1')
+    expect(after.messages.filter((message) => message.id === followUpId)).toHaveLength(1)
+    expect(after.conversationGraph?.activeFrameId).toBe(frameId)
+    expect(
+      after.conversationGraph?.frames.find((frame) => frame.id === frameId)?.activeBranchId
+    ).toBe(branchId)
   })
+
+  it.each([false, true])(
+    'binds historical versions after native compaction with diagnostics=%s',
+    async (diagnosticsEnabled) => {
+      if (diagnosticsEnabled) {
+        vi.stubGlobal('window', {
+          api: { ...window.api, diagnostics: { reportRendererFailure: vi.fn() } }
+        })
+      }
+      const attachment: UploadedAttachment = {
+        id: 'paper',
+        versionId: 'paper-v2',
+        versionNumber: 2,
+        sessionId: 'session-1',
+        name: 'paper.pdf',
+        originalName: 'paper.pdf',
+        path: '/private/paper',
+        mimeType: 'application/pdf',
+        size: 20
+      }
+      const attachments = Array.from({ length: 10 }, (_, index) => ({
+        ...attachment,
+        id: `paper-${index}`,
+        versionId: `paper-v${index}`,
+        name: `${index}-${'x'.repeat(190)}.pdf`,
+        originalName: `${index}-${'x'.repeat(190)}.pdf`
+      }))
+      seedOverflowedConversation(false, undefined, undefined, attachments)
+      const snapshot = {
+        ...createSnapshot(['session-1']),
+        nativeContextCompactionSessionIds: ['session-1']
+      }
+      const runtime = {
+        state: snapshot,
+        createSession: vi.fn(),
+        resumeSession: vi.fn(),
+        resetSessionContext: vi.fn(),
+        compactSession: vi.fn().mockResolvedValue(snapshot),
+        sendPrompt: vi.fn().mockResolvedValue(snapshot)
+      }
+      const followUpId = useSessionStore.getState().sessions[0].messages.at(-1)!.id
+      expect(
+        await recoverContextOverflowWorkspaceSession(
+          runtime,
+          'session-1',
+          false,
+          undefined,
+          { target: 'opencode', budget: 2000 },
+          {
+            frameworkId: 'opencode',
+            providerId: 'provider',
+            model: 'model',
+            reasoningEffort: 'default'
+          }
+        )
+      ).toBe(true)
+      await flushRuntimeTasks()
+      expect(runtime.resetSessionContext).not.toHaveBeenCalled()
+      expect(runtime.sendPrompt.mock.calls[0]?.[5]).toBeUndefined()
+      expect(runtime.sendPrompt.mock.calls[0]?.[6]).toBeUndefined()
+      expect(runtime.sendPrompt.mock.calls[0]?.[17]).toEqual(
+        diagnosticsEnabled
+          ? expect.objectContaining({
+              sendAttemptId: expect.any(String),
+              promptMessageId: followUpId
+            })
+          : undefined
+      )
+      expect(runtime.sendPrompt.mock.calls[0]?.[18]).toEqual(
+        attachments.map(({ id, versionId }) =>
+          expect.objectContaining({
+            id,
+            versionId,
+            path: `upload-version:default-project/session-1/${id}/${versionId}`
+          })
+        )
+      )
+      expect(
+        useSessionStore
+          .getState()
+          .sessions[0].messages.filter((message) => message.id === followUpId)
+      ).toHaveLength(1)
+    }
+  )
 
   it('does not reset or retry after native overflow recovery is cancelled', async () => {
     seedOverflowedConversation()
@@ -12978,7 +13380,7 @@ describe('recovering from a request-size overflow', () => {
     expect(current.compacting).toBeUndefined()
     expect(current.status).toBe(before.status)
     expect(current.error).toBe(before.error)
-    expect(current.errorReportable).toBe(before.errorReportable)
+    expect(current.failure).toBe(before.failure)
     expect(current.messages).toEqual(before.messages)
   })
 
@@ -13029,7 +13431,8 @@ describe('recovering from a request-size overflow', () => {
       level: 'error',
       sessionId: 'session-1',
       title: 'Prompt failed',
-      text: 'Internal error: Request too large (max 32MB).'
+      text: 'Internal error: Request too large (max 32MB).',
+      failure: { category: 'input', reason: 'input/context-overflow', diagnostics: {} }
     })
 
     processContextOverflowRecovery(runtime, [event], handled, cooldown, active, recover)
@@ -13357,7 +13760,7 @@ describe('manual native context compaction', () => {
     })
     expect(
       useWorkspaceOperationErrors.getState().errors[useSessionStore.getState().sessions[0].id]
-    ).toEqual(expect.any(String))
+    ).toBeUndefined()
   })
 })
 
@@ -13725,83 +14128,87 @@ describe('resendEditedWorkspaceMessage', () => {
     expect(runtime.sendPrompt.mock.calls[0]?.[3]).toEqual(['skill-forecast'])
   })
 
-  it('routes a cross-session source Upload Version as a current attachment after branching', async () => {
-    const sourceUpload = {
-      id: 'upload-source',
-      versionId: 'upload-version-source',
-      versionNumber: 1,
-      sessionId: 'source-session',
-      name: 'measurements.csv',
-      originalName: 'measurements.csv',
-      mimeType: 'text/csv',
-      size: 24,
-      sha256: 'source-checksum'
-    }
-    useSessionStore.setState({
-      ...createInitialSessionState(),
-      sessions: [
-        {
-          id: 'session-1',
-          projectId: 'default-project',
-          title: 'Conversation',
-          cwd: '/workspace/project',
-          status: 'idle' as const,
-          messages: [
-            createMessage('user-1', 'user', 'first prompt', baseTime),
-            createMessage('agent-1', 'agent', 'first answer', baseTime + 100),
-            createMessage('user-2', 'user', 'second prompt', baseTime + 200, {
-              uploads: [sourceUpload]
-            }),
-            createMessage('agent-2', 'agent', 'second answer', baseTime + 300)
-          ],
-          createdAt: baseTime,
-          updatedAt: baseTime + 300
-        }
-      ],
-      selectedSessionId: 'session-1'
-    })
-    const finalizeSession = vi.fn(
-      async ({ attachments }: FinalizeUploadSessionRequest) => attachments
-    )
-    vi.stubGlobal('window', {
-      api: { sessions: createSessionPolicyApi(), uploads: { finalizeSession } }
-    })
-    const runtime = {
-      state: createSnapshot(['session-1']),
-      createSession: vi.fn(),
-      resumeSession: vi.fn(),
-      resetSessionContext: vi.fn().mockResolvedValue({ contextReset: true }),
-      sendPrompt: vi.fn().mockResolvedValue(createSnapshot(['session-1']))
-    }
-
-    const resent = await resendEditedWorkspaceMessage(runtime, {
-      sessionId: 'session-1',
-      messageId: 'user-2',
-      text: 'second prompt, edited'
-    })
-    await flushRuntimeTasks()
-
-    expect(resent).toBe(true)
-    expect(finalizeSession).not.toHaveBeenCalled()
-    expect(runtime.sendPrompt.mock.calls[0]?.[2]).toEqual([
-      expect.objectContaining({
+  it.each(['second prompt, edited', ''])(
+    'routes a source Upload Version during retry with text %j',
+    async (text) => {
+      const sourceUpload = {
         id: 'upload-source',
         versionId: 'upload-version-source',
-        path: 'upload-version:default-project/source-session/upload-source/upload-version-source'
+        versionNumber: 1,
+        sessionId: 'source-session',
+        name: 'measurements.csv',
+        originalName: 'measurements.csv',
+        mimeType: 'text/csv',
+        size: 24,
+        sha256: 'source-checksum'
+      }
+      useSessionStore.setState({
+        ...createInitialSessionState(),
+        sessions: [
+          {
+            id: 'session-1',
+            projectId: 'default-project',
+            title: 'Conversation',
+            cwd: '/workspace/project',
+            status: 'idle' as const,
+            messages: [
+              createMessage('user-1', 'user', 'first prompt', baseTime),
+              createMessage('agent-1', 'agent', 'first answer', baseTime + 100),
+              createMessage('user-2', 'user', 'second prompt', baseTime + 200, {
+                uploads: [sourceUpload]
+              }),
+              createMessage('agent-2', 'agent', 'second answer', baseTime + 300)
+            ],
+            createdAt: baseTime,
+            updatedAt: baseTime + 300
+          }
+        ],
+        selectedSessionId: 'session-1'
       })
-    ])
-    expect(runtime.sendPrompt.mock.calls[0]?.[6]).toBeUndefined()
+      const finalizeSession = vi.fn(
+        async ({ attachments }: FinalizeUploadSessionRequest) => attachments
+      )
+      vi.stubGlobal('window', {
+        api: { sessions: createSessionPolicyApi(), uploads: { finalizeSession } }
+      })
+      const runtime = {
+        state: createSnapshot(['session-1']),
+        createSession: vi.fn(),
+        resumeSession: vi.fn(),
+        resetSessionContext: vi.fn().mockResolvedValue({ contextReset: true }),
+        sendPrompt: vi.fn().mockResolvedValue(createSnapshot(['session-1']))
+      }
 
-    const editedSession = useSessionStore.getState().sessions[0]
-    expect(editedSession.messages.at(-1)).toMatchObject({
-      content: 'second prompt, edited',
-      uploads: [expect.objectContaining({ versionId: 'upload-version-source' })]
-    })
-    expect(
-      editedSession.conversationGraph?.messages.find((message) => message.id === 'user-2')?.uploads
-    ).toEqual([expect.objectContaining({ versionId: 'upload-version-source' })])
-    expect(editedSession.conversationGraph?.branches).toHaveLength(2)
-  })
+      const resent = await resendEditedWorkspaceMessage(runtime, {
+        sessionId: 'session-1',
+        messageId: 'user-2',
+        text
+      })
+      await flushRuntimeTasks()
+
+      expect(resent).toBe(true)
+      expect(finalizeSession).not.toHaveBeenCalled()
+      expect(runtime.sendPrompt.mock.calls[0]?.[2]).toEqual([
+        expect.objectContaining({
+          id: 'upload-source',
+          versionId: 'upload-version-source',
+          path: 'upload-version:default-project/source-session/upload-source/upload-version-source'
+        })
+      ])
+      expect(runtime.sendPrompt.mock.calls[0]?.[6]).toBeUndefined()
+
+      const editedSession = useSessionStore.getState().sessions[0]
+      expect(editedSession.messages.at(-1)).toMatchObject({
+        content: text,
+        uploads: [expect.objectContaining({ versionId: 'upload-version-source' })]
+      })
+      expect(
+        editedSession.conversationGraph?.messages.find((message) => message.id === 'user-2')
+          ?.uploads
+      ).toEqual([expect.objectContaining({ versionId: 'upload-version-source' })])
+      expect(editedSession.conversationGraph?.branches).toHaveLength(2)
+    }
+  )
 
   it('keeps edited attachments newest within the Composer replay limit', async () => {
     const versionedUpload = (id: string): NonNullable<ChatMessage['uploads']>[number] => ({
@@ -14277,7 +14684,7 @@ describe('resendEditedWorkspaceMessage', () => {
     expect(useSessionStore.getState().sessions[0].messages[0].images).toEqual([originalImage])
   })
 
-  it('classifies generic image uploads by extension before a text-only edited resend', async () => {
+  it('retains generic image references before a text-only edited resend', async () => {
     useSessionStore.setState({
       ...createInitialSessionState(),
       sessions: [
@@ -14328,6 +14735,7 @@ describe('resendEditedWorkspaceMessage', () => {
     expect(runtime.resetSessionContext).toHaveBeenCalledOnce()
     expect(runtime.sendPrompt).toHaveBeenCalledOnce()
     expect(runtime.sendPrompt.mock.calls[0]?.[6]).toEqual([
+      expect.objectContaining({ id: 'photo', name: 'photo.png' }),
       expect.objectContaining({ id: 'notes', name: 'notes.txt' })
     ])
     expect(runtime.sendPrompt.mock.calls[0]?.[7]).toBeUndefined()
@@ -14678,60 +15086,68 @@ describe('sendWorkspaceMessage replay image filtering', () => {
     vi.unstubAllGlobals()
   })
 
-  it('omits uploaded images but keeps other files when replaying into a text-only model', async () => {
-    useSessionStore.setState({
-      ...createInitialSessionState(),
-      sessions: [
-        {
-          id: 'session-1',
-          projectId: 'default-project',
-          title: 'Conversation',
-          cwd: '/workspace/project',
-          status: 'idle' as const,
-          messages: [
-            {
-              ...createMessage('user-1', 'user', 'first prompt', baseTime),
-              uploads: [
-                createAttachment({ id: 'photo', name: 'photo.png', mimeType: 'image/png' }),
-                createAttachment({ id: 'notes', name: 'notes.txt', mimeType: 'text/plain' })
-              ]
-            },
-            createMessage('agent-1', 'agent', 'first answer', baseTime + 100)
-          ],
-          createdAt: baseTime,
-          updatedAt: baseTime + 100
-        }
-      ],
-      selectedSessionId: 'session-1'
-    })
+  it.each([
+    ['open-science-agent', true],
+    ['claude-code', false]
+  ] as const)(
+    'handles image references for text-only %s replay',
+    async (frameworkId, keepsImages) => {
+      useSessionStore.setState({
+        ...createInitialSessionState(),
+        sessions: [
+          {
+            id: 'session-1',
+            agentFrameworkId: frameworkId,
+            projectId: 'default-project',
+            title: 'Conversation',
+            cwd: '/workspace/project',
+            status: 'idle' as const,
+            messages: [
+              {
+                ...createMessage('user-1', 'user', 'first prompt', baseTime),
+                uploads: [
+                  createAttachment({ id: 'photo', name: 'photo.png', mimeType: 'image/png' }),
+                  createAttachment({ id: 'notes', name: 'notes.txt', mimeType: 'text/plain' })
+                ]
+              },
+              createMessage('agent-1', 'agent', 'first answer', baseTime + 100)
+            ],
+            createdAt: baseTime,
+            updatedAt: baseTime + 100
+          }
+        ],
+        selectedSessionId: 'session-1'
+      })
 
-    const runtime = {
-      state: createSnapshot(['session-1']),
-      createSession: vi.fn(),
-      resumeSession: vi.fn(),
-      resetSessionContext: vi.fn(),
-      sendPrompt: vi.fn().mockResolvedValue(createSnapshot(['session-1']))
+      const runtime = {
+        state: createSnapshot(['session-1']),
+        createSession: vi.fn(),
+        resumeSession: vi.fn(),
+        resetSessionContext: vi.fn(),
+        sendPrompt: vi.fn().mockResolvedValue(createSnapshot(['session-1']))
+      }
+
+      const sent = await sendWorkspaceMessage(runtime, {
+        sessionId: 'session-1',
+        text: 'follow up',
+        cwd: '/workspace/project',
+        forceHistoryReplay: true,
+        supportsImageInput: false
+      })
+      await flushRuntimeTasks()
+
+      expect(sent).toBeDefined()
+      expect(runtime.sendPrompt).toHaveBeenCalledOnce()
+      expect(runtime.sendPrompt.mock.calls[0]?.[5]).toContain('first prompt')
+      expect(runtime.sendPrompt.mock.calls[0]?.[6]).toEqual([
+        ...(keepsImages ? [expect.objectContaining({ id: 'photo', name: 'photo.png' })] : []),
+        expect.objectContaining({ id: 'notes', name: 'notes.txt' })
+      ])
+      expect(runtime.sendPrompt.mock.calls[0]?.[7]).toBeUndefined()
+      const session = useSessionStore.getState().sessions[0]
+      expect(session?.error).toBeUndefined()
     }
-
-    const sent = await sendWorkspaceMessage(runtime, {
-      sessionId: 'session-1',
-      text: 'follow up',
-      cwd: '/workspace/project',
-      forceHistoryReplay: true,
-      supportsImageInput: false
-    })
-    await flushRuntimeTasks()
-
-    expect(sent).toBeDefined()
-    expect(runtime.sendPrompt).toHaveBeenCalledOnce()
-    expect(runtime.sendPrompt.mock.calls[0]?.[5]).toContain('first prompt')
-    expect(runtime.sendPrompt.mock.calls[0]?.[6]).toEqual([
-      expect.objectContaining({ id: 'notes', name: 'notes.txt' })
-    ])
-    expect(runtime.sendPrompt.mock.calls[0]?.[7]).toBeUndefined()
-    const session = useSessionStore.getState().sessions[0]
-    expect(session?.error).toBeUndefined()
-  })
+  )
 
   it('resets native image context but replays originals through the Vision relay', async () => {
     const originalImage = {
@@ -14785,4 +15201,128 @@ describe('sendWorkspaceMessage replay image filtering', () => {
       { ...originalImage, sourceMessageId: 'user-1', sourceImageId: 'img-1' }
     ])
   })
+})
+
+describe('Codex conversation recovery', () => {
+  const sessionId = 'codex-mismatch'
+  const priorProviderSessionId = 'original-provider-session'
+  type RecoveryRuntime = Parameters<typeof recoverCodexWorkspaceSession>[0]
+  const seed = (
+    recoverableTransport?: 'auto'
+  ): RecoveryRuntime & {
+    resetSessionContext: Mock<RecoveryRuntime['resetSessionContext']>
+  } => {
+    useSessionStore.setState({ sessions: [] })
+    useSessionStore.getState().appendUserMessage({
+      sessionId,
+      cwd: '/workspace/project',
+      content: 'Existing conversation history',
+      agentFrameworkId: 'codex',
+      agentBackendId: 'codex:current-provider'
+    })
+    useSessionStore.getState().finishRun(sessionId)
+    useSessionStore.getState().markResumed(sessionId, { providerSessionId: priorProviderSessionId })
+    const rawError = {
+      code: CODEX_SESSION_PROVIDER_MISMATCH,
+      message: 'Provider mismatch details',
+      parameters: {
+        savedProvider: 'openai',
+        currentProvider: recoverableTransport ? 'open-science-chatgpt-https' : 'imported',
+        ...(recoverableTransport ? { recoverableTransport } : {})
+      }
+    }
+    reportWorkspaceOperationError(sessionId, getResumeFailureMessage(rawError), { rawError })
+    return {
+      state: createSnapshot(),
+      createSession: vi.fn(),
+      resumeSession: vi.fn(),
+      resetSessionContext: vi.fn(),
+      sendPrompt: vi.fn()
+    }
+  }
+
+  it('waits for the connection change before resuming the original subscription thread', async () => {
+    const runtime = seed('auto')
+    const sequence: string[] = []
+    const restore = vi.fn(async () => {
+      sequence.push('restore')
+    })
+    const resume = vi.fn(async () => {
+      sequence.push('resume')
+    })
+    vi.stubGlobal('window', {
+      api: {
+        sessions: createSessionPolicyApi(),
+        settings: {
+          restoreCodexSubscriptionTransport: restore
+        }
+      }
+    })
+    await recoverCodexWorkspaceSession(
+      runtime,
+      sessionId,
+      'restore-transport',
+      {
+        frameworkId: 'codex',
+        providerId: 'builtin-codex-subscription',
+        reasoningEffort: 'default'
+      },
+      resume
+    )
+    expect(sequence).toEqual(['restore', 'resume'])
+    expect(restore).toHaveBeenCalledWith({
+      transport: 'auto',
+      currentProvider: 'open-science-chatgpt-https'
+    })
+    expect(runtime.resetSessionContext).not.toHaveBeenCalled()
+    expect(useSessionStore.getState().sessions[0].providerSessionId).toBe(priorProviderSessionId)
+  })
+
+  it.each([true, false])(
+    'updates history replay only after the user-approved reset succeeds (%s)',
+    async (succeeds) => {
+      const runtime = seed()
+      const target = {
+        frameworkId: 'codex',
+        providerId: 'current-provider',
+        reasoningEffort: 'default'
+      } as const
+      if (succeeds) {
+        runtime.resetSessionContext.mockResolvedValueOnce({
+          sessionId,
+          frameworkId: 'codex',
+          backendId: 'codex:current-provider',
+          providerSessionId: 'replacement-provider-session'
+        })
+      } else runtime.resetSessionContext.mockRejectedValueOnce(new Error('Replacement failed'))
+
+      const recover = recoverCodexWorkspaceSession(
+        runtime,
+        sessionId,
+        'continue-with-current-setup',
+        target,
+        vi.fn()
+      )
+      if (succeeds) await recover
+      else await expect(recover).rejects.toThrow('Replacement failed')
+
+      expect(runtime.resetSessionContext).toHaveBeenCalledWith(
+        sessionId,
+        '/workspace/project',
+        expect.any(String),
+        expect.any(String),
+        true,
+        target,
+        undefined,
+        { persistAttachment: true }
+      )
+      const session = useSessionStore.getState().sessions[0]
+      expect(session.providerSessionId).toBe(
+        succeeds ? 'replacement-provider-session' : priorProviderSessionId
+      )
+      expect(session.pendingHistoryReplay).toEqual(succeeds ? { kind: 'all' } : undefined)
+      expect(session.messages[0].content).toBe('Existing conversation history')
+      expect(runtime.sendPrompt).not.toHaveBeenCalled()
+    }
+  )
 })

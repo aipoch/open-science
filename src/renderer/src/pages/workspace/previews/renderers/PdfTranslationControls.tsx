@@ -1,5 +1,6 @@
 /* Hallmark · component: translation controls · theme: existing Open-Science tokens */
 import { ErrorNotice } from '@/components/error-notice'
+import { DiagnosticDetails } from '@/components/diagnostic-details'
 import { Button } from '@/components/ui/button'
 import * as Dialog from '@/components/ui/dialog'
 import {
@@ -17,7 +18,7 @@ import {
 } from '@/components/ui/select'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
-import { selectFrameworkApiEndpoints, useSettingsStore } from '@/stores/settings-store'
+import { useSettingsStore } from '@/stores/settings-store'
 import {
   formatPdfTranslationGlossary,
   pdfTranslationGlossarySchema
@@ -38,16 +39,10 @@ import {
   TriangleAlert
 } from 'lucide-react'
 import { Collapsible } from 'radix-ui'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { configuredModelKey } from '../../../../../../shared/configured-model-catalog'
-import type { ModelProtocol } from '@aipoch/providers'
-import {
-  pdfTranslationAgentModels,
-  pdfTranslationApiModels
-} from '../../../../../../shared/pdf-translation-models'
 import { resolveProviderEffectiveModel } from '../../../../../../shared/provider-reasoning-effort'
-import type { AgentFrameworkId, ProviderView } from '../../../../../../shared/settings'
 import { modelUnavailableReason } from '../../composer-model-picker-utils'
 import { LocalPdfTranslationModel } from './LocalPdfTranslationModel'
 import { PdfTranslationActionHint } from './PdfTranslationActionHint'
@@ -59,29 +54,13 @@ import type {
   PdfTranslationOptions
 } from './use-pdf-translation-job'
 
-const TARGET_LANGUAGES = PDF_TRANSLATION_LANGUAGES
+import {
+  defaultTargetLanguage,
+  useAvailableApiModels,
+  useAgentModels
+} from './pdf-translation-model-options'
 
-function defaultTargetLanguage(locale?: string): string {
-  const language = locale?.toLocaleLowerCase().split(/[-_]/)[0]
-  return (
-    (
-      {
-        ar: 'Arabic',
-        de: 'German',
-        es: 'Spanish',
-        fr: 'French',
-        hi: 'Hindi',
-        it: 'Italian',
-        ja: 'Japanese',
-        ko: 'Korean',
-        nl: 'Dutch',
-        pt: 'Portuguese',
-        ru: 'Russian',
-        zh: 'Chinese'
-      } as Record<string, string>
-    )[language ?? ''] ?? 'English'
-  )
-}
+const TARGET_LANGUAGES = PDF_TRANSLATION_LANGUAGES
 
 function TargetLanguageCombobox({
   inputId,
@@ -241,51 +220,6 @@ function TargetLanguageCombobox({
   )
 }
 
-function useAvailableApiModels(): ReturnType<typeof pdfTranslationApiModels> {
-  const providers = useSettingsStore((store) => store.providers)
-  return useMemo(() => pdfTranslationApiModels(providers), [providers])
-}
-
-function useAgentModels(overrideFramework?: AgentFrameworkId): {
-  models: ReturnType<typeof pdfTranslationAgentModels>
-  providers: ProviderView[]
-  frameworkId: AgentFrameworkId
-  frameworkEndpoints: ModelProtocol[]
-  activeProviderId?: string
-  frameworkName: string
-} {
-  const providers = useSettingsStore((store) => store.providers)
-  const activeProviderId = useSettingsStore((store) => store.activeProviderId)
-  const claudeSubscriptionProviderId = useSettingsStore(
-    (store) => store.claudeSubscriptionProviderId
-  )
-  const activeFramework = useSettingsStore((store) => store.agentFrameworkId)
-  const frameworks = useSettingsStore((store) => store.agentFrameworks)
-  const activeEndpoints = useSettingsStore(selectFrameworkApiEndpoints)
-  const frameworkId = overrideFramework ?? activeFramework
-  const framework = frameworks.find((entry) => entry.id === frameworkId)
-  const frameworkEndpoints = framework?.supportedApiTypes ?? activeEndpoints
-  const models = useMemo(
-    () =>
-      pdfTranslationAgentModels({
-        providers,
-        activeProviderId,
-        claudeSubscriptionProviderId,
-        frameworkId,
-        frameworkEndpoints
-      }),
-    [providers, activeProviderId, claudeSubscriptionProviderId, frameworkId, frameworkEndpoints]
-  )
-  return {
-    models,
-    providers,
-    frameworkId,
-    frameworkEndpoints,
-    activeProviderId,
-    frameworkName: framework?.displayName ?? frameworkId
-  }
-}
-
 function AgentModelDetails({
   state,
   direct,
@@ -317,6 +251,10 @@ function AgentModelDetails({
       {direct ? ` · ${t('Direct API')}` : framework ? ` · ${framework.displayName}` : ''}
     </p>
   )
+}
+
+function openModelSettings(): void {
+  useSettingsStore.getState().openSettingsToPanel('model')
 }
 
 function TranslationSettingsFields({
@@ -450,7 +388,7 @@ function TranslationSettingsFields({
                     variant="ghost"
                     size="icon-sm"
                     className="size-6 text-muted-foreground"
-                    aria-label={t('Model settings')}
+                    aria-label={t('More information')}
                   >
                     <Info aria-hidden="true" className="size-3.5" />
                   </Button>
@@ -462,6 +400,9 @@ function TranslationSettingsFields({
                   {apiModelHint}
                 </TooltipContent>
               </Tooltip>
+              <Button variant="link" size="xs" className="ml-auto" onClick={openModelSettings}>
+                {t('Model settings')}
+              </Button>
             </div>
             <Select
               value={
@@ -551,7 +492,12 @@ function TranslationSettingsFields({
       ) : null}
       {target?.id === 'agent' ? (
         <div className="flex flex-col gap-1.5">
-          <label id={apiModelId}>{t('Model')}</label>
+          <div className="flex items-center justify-between">
+            <label id={apiModelId}>{t('Model')}</label>
+            <Button variant="link" size="xs" onClick={openModelSettings}>
+              {t('Model settings')}
+            </Button>
+          </div>
           <PdfTranslationActionHint
             reason={lockedSettingsReason}
             className="w-full [&>button]:w-full"
@@ -611,8 +557,7 @@ function TranslationSettingsFields({
                             options.agentModel.modelId ?? ''
                           )}
                         >
-                          {options.agentModel.modelId ?? options.agentModel.providerId} ·{' '}
-                          {t('Unavailable')}
+                          {options.agentModel.modelId ?? t('Model')} · {t('Unavailable')}
                         </SelectItem>
                       </TooltipTrigger>
                       <TooltipContent
@@ -638,7 +583,7 @@ function TranslationSettingsFields({
                           agentCatalog.providers.find(
                             (provider) => provider.id === entry.providerId
                           )!,
-                          agentCatalog.frameworkName,
+                          { id: agentCatalog.frameworkId, displayName: agentCatalog.frameworkName },
                           agentCatalog.frameworkEndpoints,
                           t
                         )
@@ -839,6 +784,7 @@ export function PdfTranslationControls({
   const agentCatalog = useAgentModels(pinned?.agentModel?.frameworkId)
   const [draftOwner, setDraftOwner] = useState(pinned)
   const [settingsOpen, setSettingsOpen] = useState(!pinned)
+  const globalSettingsOpen = useSettingsStore((store) => store.isSettingsOpen)
   const [newOptions, setNewOptions] = useState<PdfTranslationOptions>()
   const newAgentCatalog = useAgentModels(newOptions?.agentModel?.frameworkId)
   const localModel = useLocalPdfTranslationModel(
@@ -1071,7 +1017,7 @@ export function PdfTranslationControls({
     ) : null
   return (
     <Dialog.Root
-      open={Boolean(newOptions)}
+      open={Boolean(newOptions) && !globalSettingsOpen}
       onOpenChange={(open) => {
         if (!open) {
           setNewOptions(undefined)
@@ -1120,12 +1066,12 @@ export function PdfTranslationControls({
                   {state.status === 'completed' && state.results?.failedUnitIds?.length ? (
                     <TriangleAlert
                       aria-label={t('Translation failed')}
-                      className="size-4 text-status-warning-foreground"
+                      className="size-4 text-status-warning-foreground dark:text-status-warning-dark-foreground"
                     />
                   ) : state.status === 'completed' ? (
                     <Check
                       aria-label={t('Text translation complete')}
-                      className="size-4 text-status-success-foreground"
+                      className="size-4 text-status-success-foreground dark:text-status-success-dark-foreground"
                     />
                   ) : null}
                 </Button>
@@ -1202,11 +1148,17 @@ export function PdfTranslationControls({
                 role={providerFailure ? 'status' : 'alert'}
                 tone={providerFailure ? 'teal' : 'amber'}
                 title={providerFailure ? undefined : t('Could not finish translation')}
-                errorCode={
-                  state.errorDetails ||
-                  (providerFailure?.status ? `HTTP ${providerFailure.status}` : undefined)
+                content={
+                  <DiagnosticDetails
+                    copyable
+                    detail={
+                      state.errorDetails?.trim() ||
+                      (providerFailure?.status
+                        ? `HTTP ${providerFailure.status}`
+                        : state.failure && `pdf-translation:${state.failure}`)
+                    }
+                  />
                 }
-                diagnosticsLabel={t('Details')}
                 description={
                   providerDescription ??
                   (state.failure === 'model-changed'
@@ -1250,6 +1202,17 @@ export function PdfTranslationControls({
                                   : t(
                                       'Completed paragraphs are kept. Check the model connection in Settings, then retry.'
                                     ))
+                }
+                primaryButton={
+                  target?.id !== 'local' &&
+                  (providerFailure
+                    ? ['authentication', 'permission', 'request', 'http'].includes(
+                        providerFailure.kind
+                      )
+                    : !state.failure ||
+                      ['model-changed', 'unsupported-model', 'unknown'].includes(state.failure))
+                    ? { label: t('Model settings'), onClick: openModelSettings }
+                    : undefined
                 }
                 secondaryButton={
                   state.failedUnitId && onSkip
@@ -1349,6 +1312,9 @@ export function PdfTranslationControls({
         <Dialog.Portal>
           <Dialog.Overlay className={cn(dialogOverlayClassName, 'z-[110]')} />
           <Dialog.Content
+            onCloseAutoFocus={(event) => {
+              if (useSettingsStore.getState().isSettingsOpen) event.preventDefault()
+            }}
             onEscapeKeyDown={(event) => {
               if (
                 event.target instanceof HTMLInputElement &&

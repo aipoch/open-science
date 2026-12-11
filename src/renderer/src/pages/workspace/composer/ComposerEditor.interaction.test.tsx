@@ -1,9 +1,13 @@
 // @vitest-environment jsdom
 import { createLiteratureTestRenderer } from '../../../../../../test/renderer/literature'
-import { act } from 'react'
+import { act, createRef } from 'react'
 import { type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ComposerEditor } from './ComposerEditor'
+import {
+  ComposerEditor,
+  type ComposerEditorHandle,
+  type DictationInsertion
+} from './ComposerEditor'
 import {
   domToDoc,
   emptyDoc,
@@ -248,6 +252,8 @@ afterEach(() => {
 const noop = (): void => {}
 
 type Overrides = Partial<{
+  editorHandleRef: React.Ref<ComposerEditorHandle>
+  dictationRef: React.Ref<DictationInsertion>
   doc: ComposerDoc
   onDocChange: (doc: ComposerDoc) => void
   onSubmit: () => void
@@ -271,6 +277,8 @@ const renderEditor = (overrides: Overrides = {}): void => {
   act(() => {
     root.render(
       <ComposerEditor
+        editorHandleRef={overrides.editorHandleRef}
+        dictationRef={overrides.dictationRef}
         doc={overrides.doc ?? emptyDoc}
         onDocChange={overrides.onDocChange ?? noop}
         onSubmit={overrides.onSubmit ?? noop}
@@ -294,6 +302,35 @@ const renderEditor = (overrides: Overrides = {}): void => {
     )
   })
 }
+
+it('opens a Skill reference in the project pane without changing the draft or conversation', () => {
+  const doc: ComposerDoc = {
+    nodes: [
+      { type: 'skill', id: 'lit', name: 'Literature' },
+      { type: 'text', text: ' keep this draft' }
+    ]
+  }
+  const onDocChange = vi.fn()
+  usePreviewWorkbenchStore.getState().activateProject('default')
+  useNavigationStore.setState({ view: 'workspace', activeProjectId: 'default' })
+  const sessions = useSessionStore.getState().sessions
+  renderEditor({ doc, onDocChange })
+  act(() => editor().querySelector<HTMLElement>('[data-skill-id]')!.click())
+  expect(usePreviewWorkbenchStore.getState()).toMatchObject({
+    panelState: 'open',
+    activeItemId: 'tool:project:marketplace',
+    items: [
+      expect.objectContaining({ resourceDetailRequest: { resource: 'skills', skillId: 'lit' } })
+    ]
+  })
+  expect(domToDoc(editor())).toEqual(doc)
+  expect(onDocChange).not.toHaveBeenCalled()
+  expect(useNavigationStore.getState()).toMatchObject({
+    view: 'workspace',
+    activeProjectId: 'default'
+  })
+  expect(useSessionStore.getState().sessions).toBe(sessions)
+})
 
 const editor = (): HTMLElement =>
   document.body.querySelector<HTMLElement>('[role="textbox"]') as HTMLElement
@@ -541,9 +578,61 @@ describe('ComposerEditor mention input safety', () => {
 })
 
 describe('ComposerEditor', () => {
+  it('restores the dictation undo caret inside the slot after a replay reference', () => {
+    const dictation = createRef<DictationInsertion>()
+    const change = vi.fn()
+    const prefix = { type: 'text', text: 'Before [step](#session-replay:abc) after ' } as const
+    const slot = { type: 'slot', placeholder: 'subject', value: 'AB' } as const
+    const doc = { nodes: [prefix, slot] }
+    renderEditor({ doc, dictationRef: dictation, onDocChange: change })
+    setCaret(editor().querySelector('[data-slot-placeholder]')!.firstChild!, 1)
+    const capture = dictation.current!.capture()!
+    act(() => {
+      expect(capture.commit('spoken')).toBe(true)
+    })
+    const [after, undoCaret] = change.mock.calls[0]
+    expect(after.nodes).toEqual([prefix, { ...slot, value: 'AspokenB' }])
+    renderEditor({ doc, caretRequest: { key: 1, position: undoCaret } })
+    const range = window.getSelection()!.getRangeAt(0)
+    range.insertNode(document.createTextNode('X'))
+    expect(domToDoc(editor()).nodes).toEqual([prefix, { ...slot, value: 'AXB' }])
+  })
+
+  it('dictates at the saved caret and discards a result after the draft changes', () => {
+    const dictation = createRef<DictationInsertion>()
+    const change = vi.fn()
+    renderEditor({
+      doc: { nodes: [{ type: 'text', text: 'a b' }] },
+      dictationRef: dictation,
+      onDocChange: change
+    })
+    setCaret(editor().firstChild!, 2)
+    const insert = dictation.current!.capture()!
+    setCaret(editor().firstChild!, 0)
+    act(() => insert.preview('研究'))
+    act(() => insert.preview('研究小组'))
+    expect(editor().textContent).toBe('a b')
+    expect(
+      editor().querySelector('[data-dictation-preview]')?.getAttribute('data-dictation-preview')
+    ).toBe('研究小组')
+    expect(change).not.toHaveBeenCalled()
+    act(() => {
+      expect(insert.commit('你好')).toBe(true)
+    })
+    expect(editor().textContent).toBe('a 你好b')
+    expect(change.mock.calls[0]?.[1]).toEqual({ nodeIndex: 0, offset: 2 })
+    expect(change).toHaveBeenCalledOnce()
+    const late = dictation.current!.capture()!
+    editor().textContent = 'updated'
+    act(() => {
+      expect(late.commit('stale')).toBe(false)
+    })
+    expect(editor().textContent).toBe('updated')
+    expect(change).toHaveBeenCalledOnce()
+  })
+
   it('shows the placeholder when the doc is empty and hides it once there is content', () => {
     renderEditor({ doc: emptyDoc })
-    // The only aria-hidden node in the editor is the placeholder overlay.
     expect(
       Array.from(document.body.querySelectorAll('[aria-hidden="true"]')).some(
         (node) => node.textContent === 'Ask anything'
@@ -562,7 +651,11 @@ describe('ComposerEditor', () => {
         />
       )
     })
-    expect(document.body.querySelector('[aria-hidden="true"]')).toBeNull()
+    expect(
+      Array.from(document.body.querySelectorAll('[aria-hidden="true"]')).some(
+        (node) => node.textContent === 'Ask anything'
+      )
+    ).toBe(false)
   })
 
   it('exposes complete input help semantically and through a dismissible popover', () => {
@@ -613,11 +706,17 @@ describe('ComposerEditor', () => {
         />
       )
     })
-    expect(document.body.querySelector('button[aria-label="Input help"]')).toBeNull()
+    expect(document.body.querySelector('button[aria-label="Input help"]')).toBe(trigger)
+    act(() => trigger.click())
+    expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain(placeholder)
+    dispatchKey(document, 'Escape')
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+    expect(editor().textContent).toBe('Draft')
   })
 
   it('hides the placeholder while an IME composition is active', () => {
     renderEditor({ doc: emptyDoc })
+    const inputHelp = document.body.querySelector('button[aria-label="Input help"]')
     const hasPlaceholder = (): boolean =>
       Array.from(document.body.querySelectorAll('[aria-hidden="true"]')).some(
         (node) => node.textContent === 'Ask anything'
@@ -629,11 +728,13 @@ describe('ComposerEditor', () => {
       editor().dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
     })
     expect(hasPlaceholder()).toBe(false)
+    expect(document.body.querySelector('button[aria-label="Input help"]')).toBe(inputHelp)
 
     act(() => {
       editor().dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
     })
     expect(hasPlaceholder()).toBe(true)
+    expect(document.body.querySelector('button[aria-label="Input help"]')).toBe(inputHelp)
   })
 
   it('keeps an inline placeholder and a visible caret host after a pasted-text marker', () => {
@@ -650,6 +751,7 @@ describe('ComposerEditor', () => {
     expect(root.getAttribute('data-inline-placeholder')).toBe('true')
     expect(root.className).toContain('after:content-[attr(data-placeholder)]')
     expect(root.querySelector('[data-pasted-text-id="paste-1"]')?.textContent).toBe('…')
+    expect(document.body.querySelector('button[aria-label="Input help"]')).not.toBeNull()
     expect(
       Array.from(document.body.querySelectorAll('[aria-hidden="true"]')).some(
         (node) => node.textContent === 'Ask anything'
@@ -917,6 +1019,95 @@ describe('ComposerEditor', () => {
       { nodes: [{ type: 'text', text: '你' }] },
       { nodeIndex: 0, offset: 0 }
     )
+  })
+
+  it('recovers Enter-to-send and full text sync when compositionstart is orphaned before paste, non-composing input, blur, or submit flush', () => {
+    let latestDoc: ComposerDoc = emptyDoc
+    const onDocChange = vi.fn((next: ComposerDoc) => {
+      latestDoc = next
+    })
+    const onSubmit = vi.fn()
+    const handleRef: { current: ComposerEditorHandle | null } = { current: null }
+    renderEditor({ editorHandleRef: handleRef, doc: latestDoc, onDocChange, onSubmit })
+    setCaret(editor(), 0)
+
+    // 1. Orphaned compositionstart followed by non-composing InputEvent heals composition state.
+    act(() => {
+      editor().dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+      editor().textContent = '“Notebook/连接器执行目前处于停止状态”是什么原因'
+      editor().dispatchEvent(
+        new InputEvent('input', {
+          bubbles: true,
+          inputType: 'insertText',
+          isComposing: false,
+          data: '是什么原因'
+        })
+      )
+    })
+    expect(latestDoc).toEqual({
+      nodes: [{ type: 'text', text: '“Notebook/连接器执行目前处于停止状态”是什么原因' }]
+    })
+    const enterAfterInput = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true
+    })
+    act(() => editor().dispatchEvent(enterAfterInput))
+    expect(enterAfterInput.defaultPrevented).toBe(true)
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+
+    // 2. Orphaned compositionstart healed by blur flushes DOM edits and restores placeholder when cleared.
+    onSubmit.mockClear()
+    renderEditor({ editorHandleRef: handleRef, doc: emptyDoc, onDocChange, onSubmit })
+    act(() => {
+      editor().focus()
+      editor().dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+      editor().textContent = '待发送内容'
+      editor().blur()
+    })
+    expect(latestDoc).toEqual({ nodes: [{ type: 'text', text: '待发送内容' }] })
+
+    // 3. Clicking Send before compositionend flushes live DOM through editorHandleRef without truncation.
+    renderEditor({
+      editorHandleRef: handleRef,
+      doc: { nodes: [{ type: 'text', text: '“Notebook/连接器执行目前处于停止状态' }] },
+      onDocChange,
+      onSubmit
+    })
+    act(() => {
+      editor().dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+      editor().textContent = '“Notebook/连接器执行目前处于停止状态”是什么原因'
+    })
+    let flushed: ComposerDoc | undefined
+    act(() => {
+      flushed = handleRef.current?.flush()
+    })
+    expect(flushed).toEqual({
+      nodes: [{ type: 'text', text: '“Notebook/连接器执行目前处于停止状态”是什么原因' }]
+    })
+    expect(latestDoc).toEqual(flushed)
+
+    // 4. Clearing doc or disabling resets orphaned composition so placeholder returns and Enter works.
+    act(() => {
+      editor().dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    })
+    renderEditor({
+      editorHandleRef: handleRef,
+      doc: emptyDoc,
+      disabled: true,
+      onDocChange,
+      onSubmit
+    })
+    renderEditor({
+      editorHandleRef: handleRef,
+      doc: emptyDoc,
+      disabled: false,
+      onDocChange,
+      onSubmit
+    })
+    expect(container.textContent).toContain('Ask anything')
+    dispatchKey(editor(), 'Enter')
+    expect(onSubmit).toHaveBeenCalledTimes(1)
   })
 
   it('enters history with ArrowUp only from a collapsed caret at the logical start', () => {

@@ -3,23 +3,27 @@ import { useTranslation } from 'react-i18next'
 import {
   ArrowRight,
   BookOpen,
+  Bug,
   ChartNoAxesCombined,
   ChartScatter,
   ChevronLeft,
   ChevronRight,
-  CodeXml,
+  CircleHelp,
+  Database,
   FileSearch,
   Files,
-  FlaskConical,
   GitFork,
   Info,
+  Languages,
+  MessageSquareReply,
   NotebookPen,
-  PackageOpen
+  PackageOpen,
+  Sparkles
 } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { sessionPackageImportAvailable } from '@/lib/session-package-capabilities'
 import { importSessionPackage } from '@/lib/session-package-import'
 
@@ -35,48 +39,7 @@ const SessionPackageEntryRow = ({
   const { t } = useTranslation()
   const pickerRef = useRef<HTMLInputElement>(null)
   const [guideOpen, setGuideOpen] = useState(false)
-  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const triggerHoveredRef = useRef(false)
-  const contentHoveredRef = useRef(false)
-  const triggerFocusedRef = useRef(false)
-  const contentFocusedRef = useRef(false)
-  // Radix reports Escape and outside-pointer dismissal through onOpenChange(false). Keep that
-  // dismissal authoritative until the pointer/focus enters the trigger again; otherwise a hover
-  // state that is still true can immediately reopen the controlled popover.
-  const dismissedRef = useRef(false)
-
   const browse = (): void => pickerRef.current?.click()
-  const cancelGuideClose = (): void => {
-    if (closeTimerRef.current === null) return
-    clearTimeout(closeTimerRef.current)
-    closeTimerRef.current = null
-  }
-  const openGuide = (): void => {
-    cancelGuideClose()
-    if (dismissedRef.current) return
-    setGuideOpen(true)
-  }
-  const scheduleGuideClose = (): void => {
-    cancelGuideClose()
-    closeTimerRef.current = setTimeout(() => {
-      closeTimerRef.current = null
-      if (
-        !triggerHoveredRef.current &&
-        !contentHoveredRef.current &&
-        !triggerFocusedRef.current &&
-        !contentFocusedRef.current
-      ) {
-        setGuideOpen(false)
-      }
-    }, 120)
-  }
-
-  useEffect(
-    () => () => {
-      if (closeTimerRef.current !== null) clearTimeout(closeTimerRef.current)
-    },
-    []
-  )
 
   return (
     <div
@@ -122,111 +85,70 @@ const SessionPackageEntryRow = ({
           </span>
         </span>
       </button>
-      <Popover
-        open={guideOpen}
-        onOpenChange={(open) => {
-          if (open) {
-            dismissedRef.current = false
-            setGuideOpen(true)
-          } else {
-            dismissedRef.current = true
-            cancelGuideClose()
-            setGuideOpen(false)
-          }
-        }}
-      >
-        <PopoverTrigger asChild>
-          <button
-            type="button"
-            aria-label={t('What is a .science research package?')}
-            className="flex size-[22px] shrink-0 cursor-help items-center justify-center rounded-full text-text-300 transition-colors hover:bg-bg-300 hover:text-text-100 focus-visible:keyboard-focus"
-            onClick={(event) => event.stopPropagation()}
-            onMouseEnter={() => {
-              dismissedRef.current = false
-              triggerHoveredRef.current = true
-              openGuide()
-            }}
-            onMouseLeave={() => {
-              triggerHoveredRef.current = false
-              dismissedRef.current = false
-              scheduleGuideClose()
-            }}
-            onFocus={() => {
-              dismissedRef.current = false
-              triggerFocusedRef.current = true
-              openGuide()
-            }}
-            onBlur={() => {
-              triggerFocusedRef.current = false
-              scheduleGuideClose()
-            }}
+      <TooltipProvider>
+        <Tooltip open={guideOpen} onOpenChange={setGuideOpen}>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              aria-label={t('What is a .science research package?')}
+              className="flex size-[22px] shrink-0 cursor-help items-center justify-center rounded-full text-text-300 transition-colors hover:bg-bg-300 hover:text-text-100 focus-visible:keyboard-focus"
+              onClick={(event) => {
+                event.stopPropagation()
+                // Keep tap access without pinning ordinary mouse or keyboard activation.
+                if (
+                  'pointerType' in event.nativeEvent &&
+                  event.nativeEvent.pointerType === 'touch'
+                ) {
+                  event.preventDefault()
+                  setGuideOpen(true)
+                }
+              }}
+            >
+              <Info className="size-3.5" aria-hidden="true" />
+            </button>
+          </TooltipTrigger>
+          <TooltipContent
+            side="top"
+            align="center"
+            sideOffset={10}
+            className="w-[330px] max-w-[calc(100vw-1rem)] rounded-[10px] border border-border bg-bg-000 p-3 text-text-000 shadow-menu"
           >
-            <Info className="size-3.5" aria-hidden="true" />
-          </button>
-        </PopoverTrigger>
-        <PopoverContent
-          side="top"
-          align="center"
-          sideOffset={10}
-          className="w-[330px] rounded-[10px] border border-border bg-bg-000 p-3 text-text-000"
-          onOpenAutoFocus={(event) => {
-            // Hover should not steal focus from the page; keyboard focus can move into the guide.
-            if (!triggerFocusedRef.current) event.preventDefault()
-          }}
-          onMouseEnter={() => {
-            dismissedRef.current = false
-            contentHoveredRef.current = true
-            openGuide()
-          }}
-          onMouseLeave={() => {
-            contentHoveredRef.current = false
-            dismissedRef.current = false
-            scheduleGuideClose()
-          }}
-          onFocus={() => {
-            contentFocusedRef.current = true
-            openGuide()
-          }}
-          onBlur={() => {
-            contentFocusedRef.current = false
-            scheduleGuideClose()
-          }}
-        >
-          <p className="text-[12.5px] font-semibold text-text-000">
-            {t('What is a .science research package?')}
-          </p>
-          <p className="mt-1.5 text-xs leading-normal text-text-100">
-            {t(
-              'A .science research package contains the exported research history and any files included at export. Import opens read-only history; fork the imported history to continue researching in your own copy.'
-            )}
-          </p>
-          <div className="mt-2.5 flex items-center gap-2 border-t border-bg-300 pt-2.5">
-            <span className="flex items-center gap-1.5">
-              <PackageOpen className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
-              <span>
-                <span className="block whitespace-nowrap text-xs font-medium text-text-000">
-                  {t('Import')}
-                </span>
-                <span className="block whitespace-nowrap text-[11.5px] text-text-300">
-                  {t('read-only history')}
+            <p className="text-[12.5px] font-semibold text-text-000">
+              {t('What is a .science research package?')}
+            </p>
+            <p className="mt-1.5 text-xs leading-normal text-text-100">
+              {t(
+                'A .science research package contains the exported research history and any files included at export. Import opens read-only history; fork the imported history to continue researching in your own copy.'
+              )}
+            </p>
+            <div className="mt-2.5 flex items-center gap-2 border-t border-bg-300 pt-2.5">
+              <span className="flex items-center gap-1.5">
+                <PackageOpen className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                <span>
+                  <span className="block whitespace-nowrap text-xs font-medium text-text-000">
+                    {t('Import')}
+                  </span>
+                  <span className="block whitespace-nowrap text-[11.5px] text-text-300">
+                    {t('read-only history')}
+                  </span>
                 </span>
               </span>
-            </span>
-            <ArrowRight className="size-3.5 shrink-0 text-text-300" aria-hidden="true" />
-            <span className="flex items-center gap-1.5">
-              <GitFork className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
-              <span>
-                <span className="block whitespace-nowrap text-xs font-medium text-text-000">
-                  {t('Fork')}
-                </span>
-                <span className="block whitespace-nowrap text-[11.5px] text-text-300">
-                  {t('continue research')}
+              <ArrowRight className="size-3.5 shrink-0 text-text-300" aria-hidden="true" />
+              <span className="flex items-center gap-1.5">
+                <GitFork className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                <span>
+                  <span className="block whitespace-nowrap text-xs font-medium text-text-000">
+                    {t('Fork')}
+                  </span>
+                  <span className="block whitespace-nowrap text-[11.5px] text-text-300">
+                    {t('continue research')}
+                  </span>
                 </span>
               </span>
-            </span>
-          </div>
-        </PopoverContent>
-      </Popover>
+            </div>
+          </TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
     </div>
   )
 }
@@ -287,52 +209,98 @@ const EmptyConversationBanner = ({
 
 // Native scrolling preserves trackpad/touch behavior and the user's position while editing.
 const NewConversationStart = ({
-  onStartResearch
+  onStartResearch,
+  onPreviewResearch
 }: {
   onStartResearch?: (prompt: string) => void
+  onPreviewResearch?: (prompt: string | null) => void
 }): React.JSX.Element => {
   const { t } = useTranslation()
   const railRef = useRef<HTMLDivElement>(null)
   const [edges, setEdges] = useState({ start: true, end: true })
   const scenarios = [
     {
-      label: t('Analyze data'),
-      prompt: t('Analyze my data and explain the main findings.'),
-      Icon: ChartNoAxesCombined
-    },
-    {
-      label: t('Compare papers'),
-      prompt: t('Compare these papers and summarize their evidence.'),
-      Icon: Files
-    },
-    {
       label: t('Find literature'),
-      prompt: t('Find research papers on my topic and summarize the relevant evidence.'),
+      prompt: t(
+        'Search for the 5 most relevant representative biomedical papers from the past [[5 years]] on [[research topic]]. List the title, year, study subject, main findings, and DOI or source link, and briefly explain why each paper is worth reading; if fewer than 5 are found, state so honestly.'
+      ),
       Icon: FileSearch
     },
     {
-      label: t('Create charts'),
-      prompt: t('Create clear charts from my data and explain what they show.'),
-      Icon: ChartScatter
-    },
-    {
-      label: t('Explain a paper'),
-      prompt: t('Explain this paper’s research question, methods, findings, and limitations.'),
+      label: t('Deep paper reading'),
+      prompt: t(
+        'Read [[paper title or pasted content]] in depth, outline its research question, study design, and main findings, and explain the evidence using key figures and tables. Point out the main limitations and implications for future research, and cite the corresponding locations in the original text.'
+      ),
       Icon: BookOpen
     },
     {
-      label: t('Design an experiment'),
-      prompt: t('Help me design an experiment, including controls, measurements, and analysis.'),
-      Icon: FlaskConical
+      label: t('Statistical analysis'),
+      prompt: t(
+        'Analyze [[data file or description]], select appropriate statistical methods for [[research question]], and run the analysis. Output result tables, necessary figures, and reproducible code, and explain the main findings and their scope of applicability.'
+      ),
+      Icon: ChartNoAxesCombined
     },
     {
-      label: t('Write code'),
-      prompt: t('Help me write reproducible code for my analysis and explain each step.'),
-      Icon: CodeXml
+      label: t('Scientific plotting'),
+      prompt: t(
+        'Create a clear scientific figure based on [[data file or description]] and [[relationship to show]]. Choose an appropriate plot type, label groups, units, and necessary legends, include a brief caption, and save both the image and plotting code.'
+      ),
+      Icon: ChartScatter
+    },
+    {
+      label: t('Academic translation'),
+      prompt: t(
+        'Translate [[paste scientific text to translate]] between Chinese and English (Chinese to English, English to Chinese). Accurately preserve technical terms, numerical values, units, figure and table numbers, and the original strength of evidence, and include the original term in parentheses on first occurrence of key terminology.'
+      ),
+      Icon: Languages
+    },
+    {
+      label: t('Paper polishing'),
+      prompt: t(
+        'Polish [[paste manuscript text to polish]] into accurate, concise academic English, improving logical flow and terminology consistency while preserving the original meaning, data, and strength of evidence. Provide the revised text, briefly explain the main changes, and flag any phrasing that needs confirmation.'
+      ),
+      Icon: Sparkles
+    },
+    {
+      label: t('Compare papers'),
+      prompt: t(
+        'Compare [[2–3 paper titles or attachments]] in a concise table listing study subjects, study design, key methods, main conclusions, and limitations. Focus on explaining agreements and discrepancies in their conclusions with source citations, and note any metrics that cannot be directly compared.'
+      ),
+      Icon: Files
+    },
+    {
+      label: t('Method Q&A'),
+      prompt: t(
+        'Based on [[research method or question]], explain the basic principles, applicability conditions, and interpretation of results of the relevant research method in plain language. Give a simple example from biomedical research and point out the most common misconceptions.'
+      ),
+      Icon: CircleHelp
+    },
+    {
+      label: t('Public datasets'),
+      prompt: t(
+        'Find [[3]] relevant public biomedical datasets for [[research topic]]. List the database, accession number, study subject, data type, sample size and grouping, and source link, note access conditions and details still needing verification, and focus on candidate screening first.'
+      ),
+      Icon: Database
+    },
+    {
+      label: t('Debug code'),
+      prompt: t(
+        'Inspect [[Python or R code and error message]], identify the root cause, and make the necessary fixes for the current issue. Provide the corrected code and verification steps, briefly explain the changes, and report the results of any checks actually run.'
+      ),
+      Icon: Bug
+    },
+    {
+      label: t('Reviewer response'),
+      prompt: t(
+        'Draft a polite, clear point-by-point response based on [[reviewer comments, original manuscript, and revision notes]]. List each comment, response, and revision location separately; mark any unfinished experiments, analyses, or revisions as pending rather than stating them as completed.'
+      ),
+      Icon: MessageSquareReply
     },
     {
       label: t('Draft a report'),
-      prompt: t('Help me draft a research report with methods, results, and limitations.'),
+      prompt: t(
+        'Draft a concise report for [[lab meeting or progress update]] based on [[research progress, experimental notes, or analysis materials]]. Summarize completed work, key results, current issues, and planned next steps, and mark any unsupported items as to be added.'
+      ),
       Icon: NotebookPen
     }
   ]
@@ -372,6 +340,7 @@ const NewConversationStart = ({
           ref={railRef}
           data-testid="research-scenario-rail"
           onScroll={updateEdges}
+          onMouseLeave={() => onPreviewResearch?.(null)}
           className="flex min-w-0 scroll-px-12 gap-2 overflow-x-auto overscroll-x-contain py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
           {scenarios.map(({ label, prompt, Icon }) => (
@@ -389,7 +358,14 @@ const NewConversationStart = ({
                   behavior: 'instant'
                 })
               }
-              onClick={() => onStartResearch?.(prompt)}
+              onMouseEnter={() => {
+                if (onStartResearch) onPreviewResearch?.(prompt)
+              }}
+              onMouseLeave={() => onPreviewResearch?.(null)}
+              onClick={() => {
+                onPreviewResearch?.(null)
+                onStartResearch?.(prompt)
+              }}
             >
               <Icon className="size-4 text-text-300" aria-hidden="true" />
               {label}

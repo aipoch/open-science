@@ -1,4 +1,4 @@
-import { access, copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { access, copyFile, mkdir, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createDatabaseAtReleasedManifest } from '../../../test/fixtures/application-database'
@@ -11,7 +11,11 @@ import { grantedLocalRootsMigration } from './migrations/0003-granted-local-root
 
 import { literatureCandidateInputSchema } from '@aipoch/literature-library/contracts'
 import { LiteratureCatalog } from '../literature/catalog'
-import { createProjectDbClient } from '../projects/prisma-client'
+import {
+  createProjectDbClient,
+  disconnectProjectDbClient,
+  getProjectDbClient
+} from '../projects/prisma-client'
 import { adaptMigrationOperationsForCurrentSchema } from './legacy-baseline-adapter'
 import {
   BASELINE_CHECKSUM,
@@ -319,7 +323,9 @@ describe('application database migrations', () => {
       (id, "itemType", title, "containerTitle", "updatedAt")
       VALUES ('synthetic-history', 'journalArticle', 'Independent migration fixture',
         'Imaginary Planetary Review', CURRENT_TIMESTAMP)`
-    const before = await client.literatureItem.findMany({ omit: { readingStatus: true } })
+    const before = await client.literatureItem.findMany({
+      omit: { readingStatus: true, normalizedPersonalNote: true }
+    })
     await expect(migrateApplicationDatabase(client)).resolves.toMatchObject({
       applied: [
         '0046_journal_attributes',
@@ -327,10 +333,23 @@ describe('application database migrations', () => {
         '0048_pdf_annotation_sharing',
         '0049_pascalcase_table_names',
         '0050_literature_translation',
-        '0051_literature_reading_status'
+        '0051_literature_reading_status',
+        '0052_literature_personal_note_search',
+        '0053_literature_doi_identity',
+        '0054_slurm_job_reliability',
+        '0055_session_discussion_parent',
+        '0056_compute_kubernetes_workspace',
+        '0057_project_optimization_prompt',
+        '0058_session_schedules',
+        '0059_session_history',
+        '0060_image_models'
       ]
     })
-    expect(await client.literatureItem.findMany({ omit: { readingStatus: true } })).toEqual(before)
+    expect(
+      await client.literatureItem.findMany({
+        omit: { readingStatus: true, normalizedPersonalNote: true }
+      })
+    ).toEqual(before)
     expect(await client.$queryRawUnsafe('SELECT * FROM "Journal"')).toEqual([])
     expect(await client.$queryRawUnsafe('SELECT * FROM "JournalDataset"')).toEqual([])
     expect(await client.$queryRawUnsafe('PRAGMA foreign_key_check')).toEqual([])
@@ -345,7 +364,9 @@ describe('application database migrations', () => {
       (id, "itemType", title, "containerTitle", "metadataRevision", "updatedAt")
       VALUES ('historical-reference', 'journalArticle', 'Historical paper',
         'Already populated', 7, CURRENT_TIMESTAMP)`
-    const before = await client.literatureItem.findMany({ omit: { readingStatus: true } })
+    const before = await client.literatureItem.findMany({
+      omit: { readingStatus: true, normalizedPersonalNote: true }
+    })
     await client.$executeRawUnsafe('DROP TABLE "JournalItemBinding"')
     await client.$executeRawUnsafe('DROP TABLE "JournalDatasetEntry"')
     await client.$executeRawUnsafe('DROP TABLE "JournalDataset"')
@@ -359,7 +380,7 @@ describe('application database migrations', () => {
     )
     await expect(migrateApplicationDatabase(client)).resolves.toMatchObject({
       from: '0038_literature_search_text',
-      to: '0051_literature_reading_status',
+      to: '0060_image_models',
       applied: [
         '0039_literature_metadata_commit_receipt',
         '0040_literature_collection_revision',
@@ -373,14 +394,27 @@ describe('application database migrations', () => {
         '0048_pdf_annotation_sharing',
         '0049_pascalcase_table_names',
         '0050_literature_translation',
-        '0051_literature_reading_status'
+        '0051_literature_reading_status',
+        '0052_literature_personal_note_search',
+        '0053_literature_doi_identity',
+        '0054_slurm_job_reliability',
+        '0055_session_discussion_parent',
+        '0056_compute_kubernetes_workspace',
+        '0057_project_optimization_prompt',
+        '0058_session_schedules',
+        '0059_session_history',
+        '0060_image_models'
       ]
     })
     expect(await client.literatureMetadataCommitReceipt.count()).toBe(0)
-    expect(await client.literatureItem.findMany({ omit: { readingStatus: true } })).toEqual(before)
+    expect(
+      await client.literatureItem.findMany({
+        omit: { readingStatus: true, normalizedPersonalNote: true }
+      })
+    ).toEqual(before)
     expect(
       await client.$queryRawUnsafe(
-        `SELECT * FROM "_open_science_migrations" WHERE id NOT IN ('0039_literature_metadata_commit_receipt', '0040_literature_collection_revision', '0041_bookmarks', '0042_classification_usage', '0043_pdf_annotations', '0044_literature_smart_collections', '0045_literature_smart_pause_run', '0046_journal_attributes', '0047_session_replay', '0048_pdf_annotation_sharing', '0049_pascalcase_table_names', '0050_literature_translation', '0051_literature_reading_status') ORDER BY id`
+        `SELECT * FROM "_open_science_migrations" WHERE id NOT IN ('0039_literature_metadata_commit_receipt', '0040_literature_collection_revision', '0041_bookmarks', '0042_classification_usage', '0043_pdf_annotations', '0044_literature_smart_collections', '0045_literature_smart_pause_run', '0046_journal_attributes', '0047_session_replay', '0048_pdf_annotation_sharing', '0049_pascalcase_table_names', '0050_literature_translation', '0051_literature_reading_status', '0052_literature_personal_note_search', '0053_literature_doi_identity', '0054_slurm_job_reliability', '0055_session_discussion_parent', '0056_compute_kubernetes_workspace', '0057_project_optimization_prompt', '0058_session_schedules', '0059_session_history', '0060_image_models') ORDER BY id`
       )
     ).toEqual(ledger)
     await expect(migrateApplicationDatabase(client)).resolves.toMatchObject({ applied: [] })
@@ -771,10 +805,19 @@ describe('application database migrations', () => {
         '0048_pdf_annotation_sharing',
         '0049_pascalcase_table_names',
         '0050_literature_translation',
-        '0051_literature_reading_status'
+        '0051_literature_reading_status',
+        '0052_literature_personal_note_search',
+        '0053_literature_doi_identity',
+        '0054_slurm_job_reliability',
+        '0055_session_discussion_parent',
+        '0056_compute_kubernetes_workspace',
+        '0057_project_optimization_prompt',
+        '0058_session_schedules',
+        '0059_session_history',
+        '0060_image_models'
       ],
       from: null,
-      to: '0051_literature_reading_status'
+      to: '0060_image_models'
     })
     expect(compatibility).toEqual([{ sqliteVersion: expect.stringMatching(/^\d+\.\d+\.\d+$/) }])
     await expect(
@@ -787,8 +830,8 @@ describe('application database migrations', () => {
     await expect(migrateApplicationDatabase(client)).resolves.toEqual({
       adoptedLegacy: false,
       applied: [],
-      from: '0051_literature_reading_status',
-      to: '0051_literature_reading_status'
+      from: '0060_image_models',
+      to: '0060_image_models'
     })
   })
 
@@ -831,10 +874,19 @@ describe('application database migrations', () => {
         '0048_pdf_annotation_sharing',
         '0049_pascalcase_table_names',
         '0050_literature_translation',
-        '0051_literature_reading_status'
+        '0051_literature_reading_status',
+        '0052_literature_personal_note_search',
+        '0053_literature_doi_identity',
+        '0054_slurm_job_reliability',
+        '0055_session_discussion_parent',
+        '0056_compute_kubernetes_workspace',
+        '0057_project_optimization_prompt',
+        '0058_session_schedules',
+        '0059_session_history',
+        '0060_image_models'
       ],
       from: '0033_compute_job_harvest_retry',
-      to: '0051_literature_reading_status'
+      to: '0060_image_models'
     })
     await expect(
       client.$queryRaw<Array<{ name: string }>>`
@@ -915,7 +967,7 @@ describe('application database migrations', () => {
       await client.$executeRawUnsafe(
         'ALTER TABLE "ComputeJob" DROP COLUMN "sensitiveDataEncrypted"'
       )
-      await client.project.create({ data: { id: 'project-1', name: 'Project' } })
+      await client.$executeRaw`INSERT INTO "Project" ("id", "name", "updatedAt") VALUES ('project-1', 'Project', CURRENT_TIMESTAMP)`
       await client.$executeRawUnsafe(`INSERT INTO "Session" (
       "id", "number", "projectId", "title", "status", "presentedStatus", "createdAtMs", "updatedAtMs"
     ) VALUES ('session-1', 1, 'project-1', 'Session', 'idle', 'idle', 1, 2)`)
@@ -961,7 +1013,16 @@ describe('application database migrations', () => {
           '0048_pdf_annotation_sharing',
           '0049_pascalcase_table_names',
           '0050_literature_translation',
-          '0051_literature_reading_status'
+          '0051_literature_reading_status',
+          '0052_literature_personal_note_search',
+          '0053_literature_doi_identity',
+          '0054_slurm_job_reliability',
+          '0055_session_discussion_parent',
+          '0056_compute_kubernetes_workspace',
+          '0057_project_optimization_prompt',
+          '0058_session_schedules',
+          '0059_session_history',
+          '0060_image_models'
         ]
       })
       await expect(
@@ -1068,7 +1129,16 @@ describe('application database migrations', () => {
         '0048_pdf_annotation_sharing',
         '0049_pascalcase_table_names',
         '0050_literature_translation',
-        '0051_literature_reading_status'
+        '0051_literature_reading_status',
+        '0052_literature_personal_note_search',
+        '0053_literature_doi_identity',
+        '0054_slurm_job_reliability',
+        '0055_session_discussion_parent',
+        '0056_compute_kubernetes_workspace',
+        '0057_project_optimization_prompt',
+        '0058_session_schedules',
+        '0059_session_history',
+        '0060_image_models'
       ]
     })
     await expect(migrateApplicationDatabase(client)).resolves.toMatchObject({ applied: [] })
@@ -1113,7 +1183,7 @@ describe('application database migrations', () => {
 
     await expect(migrateApplicationDatabase(client)).resolves.toMatchObject({
       applied: expect.arrayContaining(['0010_compute_password_auth']),
-      to: '0051_literature_reading_status'
+      to: '0060_image_models'
     })
     await expect(
       client.$executeRawUnsafe(
@@ -1187,10 +1257,19 @@ describe('application database migrations', () => {
         '0048_pdf_annotation_sharing',
         '0049_pascalcase_table_names',
         '0050_literature_translation',
-        '0051_literature_reading_status'
+        '0051_literature_reading_status',
+        '0052_literature_personal_note_search',
+        '0053_literature_doi_identity',
+        '0054_slurm_job_reliability',
+        '0055_session_discussion_parent',
+        '0056_compute_kubernetes_workspace',
+        '0057_project_optimization_prompt',
+        '0058_session_schedules',
+        '0059_session_history',
+        '0060_image_models'
       ],
       from: '0005_project_preview_state_owner_fk',
-      to: '0051_literature_reading_status'
+      to: '0060_image_models'
     })
     await expect(verifyCurrentApplicationSchema(client)).resolves.toBeUndefined()
   })
@@ -1292,10 +1371,19 @@ describe('application database migrations', () => {
         '0048_pdf_annotation_sharing',
         '0049_pascalcase_table_names',
         '0050_literature_translation',
-        '0051_literature_reading_status'
+        '0051_literature_reading_status',
+        '0052_literature_personal_note_search',
+        '0053_literature_doi_identity',
+        '0054_slurm_job_reliability',
+        '0055_session_discussion_parent',
+        '0056_compute_kubernetes_workspace',
+        '0057_project_optimization_prompt',
+        '0058_session_schedules',
+        '0059_session_history',
+        '0060_image_models'
       ],
       from: '0005_project_preview_state_owner_fk',
-      to: '0051_literature_reading_status'
+      to: '0060_image_models'
     })
     await expect(
       client.$queryRaw<
@@ -1418,7 +1506,7 @@ describe('application database migrations', () => {
       })
     ).rejects.toMatchObject({
       code: 'database_validation_failed',
-      migrationId: '0051_literature_reading_status'
+      migrationId: '0060_image_models'
     })
     expect(retired).toEqual([])
     await expect(access(backupPath)).resolves.toBeUndefined()
@@ -1435,7 +1523,7 @@ describe('application database migrations', () => {
     ).resolves.toEqual({
       adoptedLegacy: false,
       applied: ['9997_test_suffix'],
-      from: '0051_literature_reading_status',
+      from: '0060_image_models',
       to: '9997_test_suffix'
     })
     await expect(
@@ -1494,6 +1582,15 @@ describe('application database migrations', () => {
       { id: '0049_pascalcase_table_names' },
       { id: '0050_literature_translation' },
       { id: '0051_literature_reading_status' },
+      { id: '0052_literature_personal_note_search' },
+      { id: '0053_literature_doi_identity' },
+      { id: '0054_slurm_job_reliability' },
+      { id: '0055_session_discussion_parent' },
+      { id: '0056_compute_kubernetes_workspace' },
+      { id: '0057_project_optimization_prompt' },
+      { id: '0058_session_schedules' },
+      { id: '0059_session_history' },
+      { id: '0060_image_models' },
       { id: '9997_test_suffix' }
     ])
   })
@@ -1597,10 +1694,19 @@ describe('application database migrations', () => {
         '0048_pdf_annotation_sharing',
         '0049_pascalcase_table_names',
         '0050_literature_translation',
-        '0051_literature_reading_status'
+        '0051_literature_reading_status',
+        '0052_literature_personal_note_search',
+        '0053_literature_doi_identity',
+        '0054_slurm_job_reliability',
+        '0055_session_discussion_parent',
+        '0056_compute_kubernetes_workspace',
+        '0057_project_optimization_prompt',
+        '0058_session_schedules',
+        '0059_session_history',
+        '0060_image_models'
       ],
       from: '0001_runtime_schema_baseline',
-      to: '0051_literature_reading_status'
+      to: '0060_image_models'
     })
     expect(backupEvents).toEqual([
       {
@@ -1705,7 +1811,16 @@ describe('application database migrations', () => {
       { id: '0048_pdf_annotation_sharing' },
       { id: '0049_pascalcase_table_names' },
       { id: '0050_literature_translation' },
-      { id: '0051_literature_reading_status' }
+      { id: '0051_literature_reading_status' },
+      { id: '0052_literature_personal_note_search' },
+      { id: '0053_literature_doi_identity' },
+      { id: '0054_slurm_job_reliability' },
+      { id: '0055_session_discussion_parent' },
+      { id: '0056_compute_kubernetes_workspace' },
+      { id: '0057_project_optimization_prompt' },
+      { id: '0058_session_schedules' },
+      { id: '0059_session_history' },
+      { id: '0060_image_models' }
     ])
   })
 
@@ -1850,6 +1965,15 @@ describe('application database migrations', () => {
         '0049_pascalcase_table_names',
         '0050_literature_translation',
         '0051_literature_reading_status',
+        '0052_literature_personal_note_search',
+        '0053_literature_doi_identity',
+        '0054_slurm_job_reliability',
+        '0055_session_discussion_parent',
+        '0056_compute_kubernetes_workspace',
+        '0057_project_optimization_prompt',
+        '0058_session_schedules',
+        '0059_session_history',
+        '0060_image_models',
         '9997_test_suffix'
       ],
       to: '9997_test_suffix'
@@ -1985,9 +2109,9 @@ describe('application database migrations', () => {
 
     await expect(migrateApplicationDatabase(client)).resolves.toEqual({
       adoptedLegacy: false,
-      applied: MIGRATION_MANIFEST.slice(computePasswordAuthIndex).map(({ id }) => id),
-      from: '0009_vision_evidence',
-      to: '0051_literature_reading_status'
+      applied: MIGRATION_MANIFEST.slice(computePasswordAuthIndex - 1).map(({ id }) => id),
+      from: '0008_database_json_constraints',
+      to: '0060_image_models'
     })
     await expect(
       client.$queryRaw<Array<{ projectId: string }>>`
@@ -2126,7 +2250,16 @@ describe('application database migrations', () => {
         '0048_pdf_annotation_sharing',
         '0049_pascalcase_table_names',
         '0050_literature_translation',
-        '0051_literature_reading_status'
+        '0051_literature_reading_status',
+        '0052_literature_personal_note_search',
+        '0053_literature_doi_identity',
+        '0054_slurm_job_reliability',
+        '0055_session_discussion_parent',
+        '0056_compute_kubernetes_workspace',
+        '0057_project_optimization_prompt',
+        '0058_session_schedules',
+        '0059_session_history',
+        '0060_image_models'
       ]
     })
     await expect(
@@ -2274,7 +2407,16 @@ describe('application database migrations', () => {
         '0048_pdf_annotation_sharing',
         '0049_pascalcase_table_names',
         '0050_literature_translation',
-        '0051_literature_reading_status'
+        '0051_literature_reading_status',
+        '0052_literature_personal_note_search',
+        '0053_literature_doi_identity',
+        '0054_slurm_job_reliability',
+        '0055_session_discussion_parent',
+        '0056_compute_kubernetes_workspace',
+        '0057_project_optimization_prompt',
+        '0058_session_schedules',
+        '0059_session_history',
+        '0060_image_models'
       ]
     })
     await expect(migrateApplicationDatabase(client)).resolves.toMatchObject({ applied: [] })
@@ -2374,7 +2516,16 @@ describe('application database migrations', () => {
         '0048_pdf_annotation_sharing',
         '0049_pascalcase_table_names',
         '0050_literature_translation',
-        '0051_literature_reading_status'
+        '0051_literature_reading_status',
+        '0052_literature_personal_note_search',
+        '0053_literature_doi_identity',
+        '0054_slurm_job_reliability',
+        '0055_session_discussion_parent',
+        '0056_compute_kubernetes_workspace',
+        '0057_project_optimization_prompt',
+        '0058_session_schedules',
+        '0059_session_history',
+        '0060_image_models'
       ]
     })
     await expect(
@@ -2477,7 +2628,16 @@ describe('application database migrations', () => {
         '0048_pdf_annotation_sharing',
         '0049_pascalcase_table_names',
         '0050_literature_translation',
-        '0051_literature_reading_status'
+        '0051_literature_reading_status',
+        '0052_literature_personal_note_search',
+        '0053_literature_doi_identity',
+        '0054_slurm_job_reliability',
+        '0055_session_discussion_parent',
+        '0056_compute_kubernetes_workspace',
+        '0057_project_optimization_prompt',
+        '0058_session_schedules',
+        '0059_session_history',
+        '0060_image_models'
       ]
     })
     await expect(verifyCurrentApplicationSchema(client)).resolves.toBeUndefined()
@@ -2614,7 +2774,16 @@ describe('application database migrations', () => {
         '0048_pdf_annotation_sharing',
         '0049_pascalcase_table_names',
         '0050_literature_translation',
-        '0051_literature_reading_status'
+        '0051_literature_reading_status',
+        '0052_literature_personal_note_search',
+        '0053_literature_doi_identity',
+        '0054_slurm_job_reliability',
+        '0055_session_discussion_parent',
+        '0056_compute_kubernetes_workspace',
+        '0057_project_optimization_prompt',
+        '0058_session_schedules',
+        '0059_session_history',
+        '0060_image_models'
       ]
     })
     await expect(
@@ -3122,8 +3291,9 @@ describe('application database migrations', () => {
     await client.$executeRawUnsafe(
       `DELETE FROM "_open_science_migrations" WHERE id >= '0047_session_replay'`
     )
-    await client.project.create({ data: { id: 'project', name: 'Project' } })
+    await client.$executeRaw`INSERT INTO "Project" ("id", "name", "updatedAt") VALUES ('project', 'Project', CURRENT_TIMESTAMP)`
     const session = await client.session.create({
+      omit: { parentSessionId: true },
       data: {
         id: 'ordinary',
         number: 1,
@@ -3141,10 +3311,22 @@ describe('application database migrations', () => {
         '0048_pdf_annotation_sharing',
         '0049_pascalcase_table_names',
         '0050_literature_translation',
-        '0051_literature_reading_status'
+        '0051_literature_reading_status',
+        '0052_literature_personal_note_search',
+        '0053_literature_doi_identity',
+        '0054_slurm_job_reliability',
+        '0055_session_discussion_parent',
+        '0056_compute_kubernetes_workspace',
+        '0057_project_optimization_prompt',
+        '0058_session_schedules',
+        '0059_session_history',
+        '0060_image_models'
       ]
     })
-    expect(await client.session.findUnique({ where: { id: 'ordinary' } })).toEqual(session)
+    expect(await client.session.findUnique({ where: { id: 'ordinary' } })).toEqual({
+      ...session,
+      parentSessionId: null
+    })
     await client.sessionReplayProgress.create({
       data: {
         projectId: 'project',
@@ -3196,6 +3378,7 @@ describe('application database migrations', () => {
     await expect(
       migrateApplicationDatabase(client, {
         databasePath,
+        verificationMode: 'fast',
         onBackupRetired: (event) => retired.push(event)
       })
     ).resolves.toMatchObject({ applied: [] })
@@ -3205,8 +3388,7 @@ describe('application database migrations', () => {
         entries.filter((entry) => entry.endsWith('.backup')).sort()
       )
     ).resolves.toEqual([
-      'open-science.db.before-0050_literature_translation.backup',
-      'open-science.db.before-0051_literature_reading_status.backup',
+      ...MIGRATION_MANIFEST.slice(-2).map(({ id }) => `open-science.db.before-${id}.backup`),
       unknownBackupName
     ])
     expect(retired).toHaveLength(MIGRATION_MANIFEST.length - 2)
@@ -3526,10 +3708,19 @@ describe('application database migrations', () => {
         '0048_pdf_annotation_sharing',
         '0049_pascalcase_table_names',
         '0050_literature_translation',
-        '0051_literature_reading_status'
+        '0051_literature_reading_status',
+        '0052_literature_personal_note_search',
+        '0053_literature_doi_identity',
+        '0054_slurm_job_reliability',
+        '0055_session_discussion_parent',
+        '0056_compute_kubernetes_workspace',
+        '0057_project_optimization_prompt',
+        '0058_session_schedules',
+        '0059_session_history',
+        '0060_image_models'
       ],
       from: '0024_compute_job_file_evidence',
-      to: '0051_literature_reading_status'
+      to: '0060_image_models'
     })
     await expect(
       client.$queryRawUnsafe<Array<{ currentVersionId: string | null }>>(
@@ -3588,7 +3779,7 @@ describe('application database migrations', () => {
         MIGRATION_MANIFEST.findIndex(({ id }) => id === '0009_vision_evidence')
       ).map(({ id }) => id),
       from: '0008_database_json_constraints',
-      to: '0051_literature_reading_status'
+      to: '0060_image_models'
     })
     await expect(verifyCurrentApplicationSchema(client)).resolves.toBeUndefined()
   })
@@ -3671,10 +3862,19 @@ describe('application database migrations', () => {
         '0048_pdf_annotation_sharing',
         '0049_pascalcase_table_names',
         '0050_literature_translation',
-        '0051_literature_reading_status'
+        '0051_literature_reading_status',
+        '0052_literature_personal_note_search',
+        '0053_literature_doi_identity',
+        '0054_slurm_job_reliability',
+        '0055_session_discussion_parent',
+        '0056_compute_kubernetes_workspace',
+        '0057_project_optimization_prompt',
+        '0058_session_schedules',
+        '0059_session_history',
+        '0060_image_models'
       ],
       from: '0024_compute_job_file_evidence',
-      to: '0051_literature_reading_status'
+      to: '0060_image_models'
     })
     await expect(
       client.$queryRaw<Array<{ uploadVersionId: string }>>`
@@ -3748,5 +3948,222 @@ describe('application database migrations', () => {
       expect.arrayContaining(['originKind', 'basedOnVersionId', 'storageTag', 'storedFilename'])
     )
     expect(table('ComputeHost').columns).not.toContain('authenticationMode')
+  })
+
+  it('batches schema introspection in verifyCurrentApplicationSchema into a bounded query set', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'open-science-database-batched-verify-'))
+    client = createProjectDbClient(storageRoot)
+    await migrateApplicationDatabase(client)
+
+    const executedQueries: string[] = []
+    const originalQuery = migrationSqlExecutor.query
+    vi.spyOn(migrationSqlExecutor, 'query').mockImplementation((db, sql, ...values) => {
+      executedQueries.push(sql)
+      return originalQuery(db, sql, ...values)
+    })
+
+    await expect(verifyCurrentApplicationSchema(client)).resolves.toBeUndefined()
+
+    expect(executedQueries.length).toBeLessThanOrEqual(12)
+    expect(executedQueries.some((sql) => sql.includes('pragma_table_info('))).toBe(true)
+    expect(executedQueries.some((sql) => sql.includes('pragma_foreign_key_list('))).toBe(true)
+    expect(executedQueries.some((sql) => sql.includes('pragma_index_list('))).toBe(true)
+    expect(executedQueries.some((sql) => sql.includes('pragma_index_info('))).toBe(true)
+    expect(executedQueries.filter((sql) => sql === 'PRAGMA integrity_check')).toHaveLength(1)
+    expect(executedQueries.filter((sql) => sql === 'PRAGMA foreign_key_check')).toHaveLength(1)
+  })
+
+  it('skips full-database scans on fast getProjectDbClient reopen while honoring explicit full mode', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'open-science-database-fast-reopen-'))
+    const initialQueries: string[] = []
+    const reopenQueries: string[] = []
+    const explicitFullQueries: string[] = []
+    const originalQuery = migrationSqlExecutor.query
+    let bucket = initialQueries
+    vi.spyOn(migrationSqlExecutor, 'query').mockImplementation((db, sql, ...values) => {
+      bucket.push(sql)
+      return originalQuery(db, sql, ...values)
+    })
+
+    try {
+      await getProjectDbClient(storageRoot)
+      await disconnectProjectDbClient()
+
+      expect(initialQueries).toContain('PRAGMA integrity_check')
+      expect(initialQueries).toContain('PRAGMA foreign_key_check')
+      expect(initialQueries.some((sql) => sql.includes('FROM "ArtifactLineage"'))).toBe(true)
+
+      bucket = reopenQueries
+      const onCompatibilityVerified = vi.fn()
+      const onCompleted = vi.fn()
+      await getProjectDbClient(storageRoot, { onCompatibilityVerified, onCompleted })
+      await disconnectProjectDbClient()
+
+      expect(onCompatibilityVerified).toHaveBeenCalledWith({
+        sqliteVersion: expect.stringMatching(/^\d+\.\d+\.\d+$/)
+      })
+      expect(onCompleted).toHaveBeenCalledWith(
+        expect.objectContaining({ applied: [], adoptedLegacy: false })
+      )
+      expect(reopenQueries.length).toBeLessThanOrEqual(10)
+      expect(reopenQueries).not.toContain('PRAGMA integrity_check')
+      expect(reopenQueries).not.toContain('PRAGMA foreign_key_check')
+      expect(reopenQueries.some((sql) => sql.includes('FROM "ArtifactLineage"'))).toBe(false)
+
+      bucket = explicitFullQueries
+      await getProjectDbClient(storageRoot, { verificationMode: 'full' })
+
+      expect(explicitFullQueries).toContain('PRAGMA integrity_check')
+      expect(explicitFullQueries).toContain('PRAGMA foreign_key_check')
+      expect(explicitFullQueries.some((sql) => sql.includes('FROM "ArtifactLineage"'))).toBe(true)
+    } finally {
+      await disconnectProjectDbClient()
+    }
+  })
+
+  it('runs full integrity verification in fast mode when migrations run or legacy schema is adopted', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'open-science-database-fast-pending-'))
+    const databasePath = join(storageRoot, 'open-science.db')
+    client = createProjectDbClient(storageRoot)
+    const previousManifest = MIGRATION_MANIFEST.slice(0, -1)
+    await createDatabaseAtReleasedManifest(client, previousManifest)
+
+    const appliedRunQueries: string[] = []
+    const originalQuery = migrationSqlExecutor.query
+    vi.spyOn(migrationSqlExecutor, 'query').mockImplementation((db, sql, ...values) => {
+      appliedRunQueries.push(sql)
+      return originalQuery(db, sql, ...values)
+    })
+
+    const appliedResult = await migrateApplicationDatabase(client, {
+      databasePath,
+      verificationMode: 'fast'
+    })
+    expect(appliedResult.applied).toEqual([MIGRATION_MANIFEST.at(-1)!.id])
+    expect(appliedRunQueries).toContain('PRAGMA integrity_check')
+    expect(appliedRunQueries).toContain('PRAGMA foreign_key_check')
+    expect(appliedRunQueries.some((sql) => sql.includes('FROM "ArtifactLineage"'))).toBe(true)
+    await client.$disconnect()
+    client = undefined
+
+    const legacyRoot = await mkdtemp(join(tmpdir(), 'open-science-database-fast-legacy-'))
+    const legacySeed = createProjectDbClient(legacyRoot)
+    try {
+      await legacySeed.$executeRawUnsafe(`CREATE TABLE "Project" (
+        "id" TEXT NOT NULL PRIMARY KEY,
+        "name" TEXT NOT NULL,
+        "description" TEXT NOT NULL DEFAULT '',
+        "isExample" BOOLEAN NOT NULL DEFAULT false,
+        "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        "updatedAt" DATETIME NOT NULL
+      )`)
+      await legacySeed.$disconnect()
+
+      appliedRunQueries.length = 0
+      await getProjectDbClient(legacyRoot)
+      expect(appliedRunQueries).toContain('PRAGMA integrity_check')
+      expect(appliedRunQueries).toContain('PRAGMA foreign_key_check')
+      expect(appliedRunQueries.some((sql) => sql.includes('FROM "ArtifactLineage"'))).toBe(true)
+    } finally {
+      await disconnectProjectDbClient()
+      await legacySeed.$disconnect().catch(() => undefined)
+      await rm(legacyRoot, { force: true, recursive: true })
+    }
+  })
+
+  it('retries the final migration until its data audit succeeds', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'open-science-final-audit-retry-'))
+    client = createProjectDbClient(storageRoot)
+    await createDatabaseAtReleasedManifest(client, manifestBefore('0060_image_models'))
+    await client.$executeRaw`INSERT INTO FileOriginSession (projectId, sessionId, updatedAt)
+      VALUES ('p', 's', CURRENT_TIMESTAMP)`
+    await client.$executeRaw`INSERT INTO UploadFile
+      (id, projectId, sessionId, filename, originalFilename, updatedAt)
+      VALUES ('u', 'p', 's', 'f', 'f', CURRENT_TIMESTAMP)`
+    await client.$executeRaw`INSERT INTO UploadVersion
+      (id, uploadFileId, versionNumber, state, contentStorageKey, filename, originalFilename,
+       sizeBytes, checksum, updatedAt)
+      VALUES ('v', 'u', 1, 'staging', 'key', 'f', 'f', 1, 'checksum', CURRENT_TIMESTAMP)`
+    await client.$executeRaw`UPDATE UploadFile SET currentVersionId = 'v' WHERE id = 'u'`
+
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await expect(getProjectDbClient(storageRoot)).rejects.toMatchObject({
+          code: 'database_validation_failed',
+          cause: { message: expect.stringContaining('upload-head') }
+        })
+        expect(
+          await client.$queryRaw`SELECT id FROM _open_science_migrations ORDER BY id DESC LIMIT 1`
+        ).toEqual([{ id: '0059_session_history' }])
+      }
+      // An operator repairing data must preserve the old snapshot separately so the new
+      // pre-migration backup can match the repaired database.
+      const snapshot = join(storageRoot, 'open-science.db.before-0060_image_models.backup')
+      await rename(snapshot, snapshot + '.before-repair')
+      await client.$executeRaw`UPDATE UploadVersion SET state = 'ready' WHERE id = 'v'`
+      await getProjectDbClient(storageRoot)
+      expect(
+        await client.$queryRaw`SELECT id FROM _open_science_migrations WHERE id = '0060_image_models'`
+      ).toHaveLength(1)
+    } finally {
+      await disconnectProjectDbClient()
+    }
+  })
+
+  it('rejects a partial unique index with the wrong predicate on full and fast opens', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'open-science-partial-index-drift-'))
+    client = createProjectDbClient(storageRoot)
+    await migrateApplicationDatabase(client)
+    await client.$executeRawUnsafe('DROP INDEX "MemoryEntry_global_contentKey_key"')
+    await client.$executeRawUnsafe(
+      'CREATE UNIQUE INDEX "MemoryEntry_global_contentKey_key" ON "MemoryEntry"("contentKey") WHERE "projectId" IS NOT NULL'
+    )
+    for (const verificationMode of ['full', 'fast'] as const) {
+      await expect(migrateApplicationDatabase(client, { verificationMode })).rejects.toMatchObject({
+        code: 'database_validation_failed',
+        cause: {
+          data: {
+            kind: 'index-definition-mismatch',
+            constraint: 'MemoryEntry_global_contentKey_key'
+          }
+        }
+      })
+    }
+  })
+
+  it('detects external schema drift and FTS tampering even on fast cold startup', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'open-science-database-fast-drift-'))
+    const databasePath = join(storageRoot, 'open-science.db')
+    client = createProjectDbClient(storageRoot)
+    await migrateApplicationDatabase(client, { databasePath })
+
+    await client.$executeRawUnsafe('CREATE TABLE "RogueDriftTable" ("id" TEXT PRIMARY KEY)')
+    await client.$disconnect()
+    client = undefined
+
+    try {
+      await expect(getProjectDbClient(storageRoot)).rejects.toMatchObject({
+        code: 'database_validation_failed',
+        cause: {
+          data: {
+            kind: 'unexpected-tables',
+            actual: ['RogueDriftTable']
+          }
+        }
+      })
+    } finally {
+      await disconnectProjectDbClient()
+    }
+
+    client = createProjectDbClient(storageRoot)
+    await client.$executeRawUnsafe('DROP TABLE "RogueDriftTable"')
+    await client.$executeRawUnsafe(
+      `INSERT INTO "MemoryEntryFts"("MemoryEntryFts", "rank") VALUES('secure-delete', 0)`
+    )
+    await expect(
+      migrateApplicationDatabase(client, { databasePath, verificationMode: 'fast' })
+    ).rejects.toMatchObject({
+      code: 'database_validation_failed'
+    })
   })
 })

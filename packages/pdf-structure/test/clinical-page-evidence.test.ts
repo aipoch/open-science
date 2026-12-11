@@ -2,12 +2,11 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 import { readPdfFixture } from './read-fixture'
-const runtime = (name: string): string =>
-  pathToFileURL(resolve(`resources/literature-pdf-${name}.mjs`)).href
-const { associateFigures } = await import(runtime('association'))
-const { findCaptionCandidates } = await import(runtime('caption-group'))
-const { associateTableNotes } = await import(runtime('table-notes'))
-const { refineTable } = await import(runtime('table-refine'))
+const runtime = (name: string): string => pathToFileURL(resolve(`resources/${name}.mjs`)).href
+const { associateFigures } = await import(runtime('figure/association'))
+const { findCaptionCandidates } = await import(runtime('caption/group'))
+const { associateTableNotes } = await import(runtime('table/notes/associate'))
+const { refineTable } = await import(runtime('table/refine'))
 const load = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/source-grids', `${name}.jsonl`))
 

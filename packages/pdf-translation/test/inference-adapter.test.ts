@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { PdfTranslationOwner } from '../src/index.js'
-import { pdfTranslationAgentModelSchema } from '../src/contracts.js'
+import { pdfTranslationAgentModelSchema } from '../src/contracts/contracts.js'
 import { TestCallerRegistry } from './support/callers.js'
 
 it('translates through an independently supplied framework without a host framework registry', async () => {

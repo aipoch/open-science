@@ -1,6 +1,55 @@
+import { createPackageAttachmentDropControl } from './session-package/package-attachment-drop'
+import {
+  packageAttachmentCommandContracts,
+  type PackageAttachmentApi
+} from '../shared/package-attachment'
+import type { createPackageAttachmentCommands } from './session-package/package-attachment-commands'
+import { caseAttachmentCommandContracts, type CaseAttachmentApi } from '../shared/case-attachments'
+import type { CaseAttachmentPreviews } from './session-package/case-attachments'
+import {
+  SESSION_HISTORY_CURSOR_STALE,
+  SessionHistoryCursorStaleError,
+  loadSessionHistoryPageRequestSchema
+} from '../shared/session-history'
+import type {
+  ImageTask,
+  ImageTaskStart,
+  ImageTaskList,
+  ImageTaskStartResult,
+  ImageTaskIdentity
+} from '../shared/image-task'
+import type { ImageTaskOwner } from './image-model/tasks'
+import { ImageModelError } from './image-model/contract'
+import type { LocalModelSnapshot } from '../shared/local-models'
+import type {
+  ResearchVideoActiveSession,
+  ResearchVideoPresentationRequest,
+  ResearchVideoStartRequest,
+  ResearchVideoStatusRequest,
+  ResearchVideoPresentationStatus
+} from '../shared/research-video-presentation'
+import {
+  filmPreviewRequestSchema,
+  type FilmClientStatus,
+  type FilmPreviewRequest
+} from '../shared/research-video-presentation'
+import type { createResearchVideoPresentationOwner } from './research-video/presentation'
+import type {
+  ResearchVideoProgress,
+  ResearchVideoExportResult,
+  ResearchVideoResolution
+} from '@aipoch/research-film/contracts'
+import type { createVideoExportTools } from '@aipoch/research-film'
+import { createResearchVideoExportControl } from './research-video/export-control'
 import type { UseCaseCatalog } from './session-package/use-case-catalog'
-import { useCaseCatalogContract, type UseCase } from '../shared/use-cases'
+import {
+  useCaseCatalogContract,
+  useCaseIntroductionContract,
+  type UseCase
+} from '../shared/use-cases'
 import type { OfficePreviewCommands } from './office-preview/application-commands'
+import type { PptxEditCommands } from './pptx-edit/application-commands'
+import type { PptxDraftCommands } from './pptx-edit/draft-commands'
 import type { FileSaveCommands } from './file-save'
 import type { ArtifactReproducibilityCommands } from './artifacts/artifact-reproducibility-commands'
 import type { ManagedFileVersionCommandOwner } from './managed-file-versions/ipc'
@@ -24,7 +73,11 @@ import type { ProjectFilesHandlers } from './project-files/ipc'
 import type { ProjectHandlers } from './projects/ipc'
 import type { SessionPersistenceHandlers } from './session-persistence/ipc'
 import type { ManagedPreviewOwnerRegistry } from './managed-preview-ipc'
-import { canMutateSessionDelegationPolicy } from './caller-context'
+import {
+  canMutateSessionDelegationPolicy,
+  canRelayTaskInteraction,
+  hasCallerAuthority
+} from './caller-context'
 import { preserveSessionSizeLimitCode } from './session-persistence/application-command-errors'
 
 import {
@@ -33,6 +86,7 @@ import {
 } from '../shared/application-command-contract'
 import * as Artifacts from '../shared/artifacts'
 import type * as ConversationExport from '../shared/conversation-export'
+import * as TeamCases from '../shared/team-cases'
 import * as SessionPackage from '../shared/session-package'
 import type * as SessionDiagnostics from '../shared/session-diagnostics'
 import { sessionDiagnosticCommandContracts } from '../shared/session-diagnostics-contracts'
@@ -130,6 +184,12 @@ type SessionApplicationCommandOwner = Omit<SessionPersistenceHandlers, 'deleteSe
   editDetails(
     request: SessionPersistence.EditSessionDetailsRequest
   ): Promise<SessionPersistence.PersistedChatSession>
+  rename(
+    request: SessionPersistence.RenameSessionRequest
+  ): Promise<SessionPersistence.SessionMetadataReceipt>
+  setPinned(
+    request: SessionPersistence.SetSessionPinnedRequest
+  ): Promise<SessionPersistence.SessionMetadataReceipt>
   updateSessionConfiguration(
     session: SessionPersistence.PersistedChatSession,
     expectedRevision: number
@@ -168,7 +228,7 @@ type ElectronDataContentApplicationCommandAdapter = InvocationOwner<{
   importSessionPackage: (
     request?: SessionPackage.SessionPackageImportRequest,
     sourcePath?: string | import('../shared/use-cases').UseCaseSource,
-    options?: { readonly nonInteractive: true }
+    options?: { readonly nonInteractive?: true; readonly stagedUpload?: true }
   ) => Promise<SessionPackage.SessionPackageImportResult>
   sessionPackageOperation: (
     request: SessionPackage.PackageOperationRequest
@@ -213,7 +273,16 @@ type DataRootWrite = <Result>(operation: () => Promise<Result>) => Promise<Resul
 
 type DataContentApplicationCommandDependencies = Readonly<{
   useCaseCatalog: UseCaseCatalog
+  caseAttachments?: Pick<CaseAttachmentPreviews, 'open' | 'read' | 'close' | 'progress'>
+  teamCases: {
+    listCases(query?: TeamCases.ListTeamCasesQuery): Promise<TeamCases.ListTeamCasesResult>
+    getCase(caseId: string): Promise<TeamCases.GetTeamCaseDetailResult>
+    importCase(caseId: string): Promise<TeamCases.ImportTeamCaseResult>
+    cancelImport(caseId?: string): TeamCases.CancelTeamCaseImportResult
+  }
   officePreviewCommands: OfficePreviewCommands
+  pptxEditCommands: PptxEditCommands
+  pptxDraftCommands: PptxDraftCommands
   fileSaveCommands: FileSaveCommands
   reproducibility: ArtifactReproducibilityCommands
   runtimeWriter?: RuntimeWriterOwner
@@ -221,8 +290,12 @@ type DataContentApplicationCommandDependencies = Readonly<{
   electron: ElectronDataContentApplicationCommandAdapter
   events: ApplicationEventPublisher
   managedFileVersions: ManagedFileVersionCommandOwner
+  imageTasks?: ImageTaskOwner
+  researchVideoPresentation?: ReturnType<typeof createResearchVideoPresentationOwner>
+  videoExportTools?: ReturnType<typeof createVideoExportTools<LocalModelSnapshot>>
   managedPreview: ManagedPreviewApplicationCommandOwner
   preview: PreviewApplicationCommandOwner
+  packageAttachments?: ReturnType<typeof createPackageAttachmentCommands>
   projectFiles: ProjectFilesHandlers
   projects: ProjectHandlers
   sessions: SessionApplicationCommandOwner
@@ -243,12 +316,59 @@ const sessionCommand = commandFor<SessionApplicationCommandOwner>()
 const electronCommand = invocationCommandFor<ElectronDataContentApplicationCommandAdapter>()
 const uploadCommand = invocationCommandFor<UploadApplicationCommandOwner>()
 
+const caseAttachmentCommand = commandFor<CaseAttachmentApi>()
+
 const dataContentApplicationCommands = Object.freeze({
+  caseAttachmentOpen: caseAttachmentCommand(
+    'caseAttachments:open',
+    'open',
+    caseAttachmentCommandContracts.open
+  ),
+  caseAttachmentRead: caseAttachmentCommand(
+    'caseAttachments:read',
+    'read',
+    caseAttachmentCommandContracts.read
+  ),
+  caseAttachmentClose: caseAttachmentCommand(
+    'caseAttachments:close',
+    'close',
+    caseAttachmentCommandContracts.close
+  ),
+  caseAttachmentProgress: caseAttachmentCommand(
+    'caseAttachments:progress',
+    'progress',
+    caseAttachmentCommandContracts.progress
+  ),
+  useCaseIntroduction: defineApplicationCommand<
+    'sessions:use-case-introduction',
+    readonly [string],
+    string | null
+  >('sessions:use-case-introduction', useCaseIntroductionContract),
   useCaseCatalog: defineApplicationCommand<
     'sessions:use-case-catalog',
-    readonly ['cached' | 'refreshed'],
+    readonly ['cached' | 'refreshed' | 'reload'],
     UseCase[]
   >('sessions:use-case-catalog', useCaseCatalogContract),
+  teamCasesList: defineApplicationCommand<
+    'sessions:org-cases-list',
+    readonly [query?: TeamCases.ListTeamCasesQuery],
+    TeamCases.ListTeamCasesResult
+  >('sessions:org-cases-list', TeamCases.teamCaseCommandContracts.list),
+  teamCaseDetail: defineApplicationCommand<
+    'sessions:org-case-detail',
+    readonly [caseId: string],
+    TeamCases.GetTeamCaseDetailResult
+  >('sessions:org-case-detail', TeamCases.teamCaseCommandContracts.detail),
+  teamCaseImport: defineApplicationCommand<
+    'sessions:org-case-import',
+    readonly [caseId: string],
+    TeamCases.ImportTeamCaseResult
+  >('sessions:org-case-import', TeamCases.teamCaseCommandContracts.import),
+  teamCaseCancelImport: defineApplicationCommand<
+    'sessions:org-case-cancel-import',
+    readonly [caseId?: string],
+    TeamCases.CancelTeamCaseImportResult
+  >('sessions:org-case-cancel-import', TeamCases.teamCaseCommandContracts.cancelImport),
   officePreviewOpen: invocationCommandFor<OfficePreviewCommands>()('office-preview:open', 'open'),
   officePreviewAttachFrame: invocationCommandFor<OfficePreviewCommands>()(
     'office-preview:attach-frame',
@@ -262,6 +382,13 @@ const dataContentApplicationCommands = Object.freeze({
     'office-preview:report-state',
     'reportState'
   ),
+  pptxEditOpen: invocationCommandFor<PptxEditCommands>()('pptx-edit:open', 'open'),
+  pptxEditApply: invocationCommandFor<PptxEditCommands>()('pptx-edit:apply', 'apply'),
+  pptxEditSave: invocationCommandFor<PptxEditCommands>()('pptx-edit:save', 'save'),
+  pptxEditClose: invocationCommandFor<PptxEditCommands>()('pptx-edit:close', 'close'),
+  pptxDraftGet: invocationCommandFor<PptxDraftCommands>()('pptx-draft:get', 'get'),
+  pptxDraftAccept: invocationCommandFor<PptxDraftCommands>()('pptx-draft:accept', 'accept'),
+  pptxDraftReject: invocationCommandFor<PptxDraftCommands>()('pptx-draft:reject', 'reject'),
 
   sessionOpenRecoveryFolder: electronCommand('sessions:open-recovery-folder', 'openRecoveryFolder'),
   artifactSaveProgress: invocationCommandFor<FileSaveCommands>()(
@@ -369,6 +496,7 @@ const dataContentApplicationCommands = Object.freeze({
   ),
   artifactGetVersionReview: artifactCommand('artifacts:get-version-review', 'getVersionReview'),
   artifactOpenFile: artifactCommand('artifacts:open-file', 'openFile'),
+  artifactOpenInBrowser: artifactCommand('artifacts:open-in-browser', 'openInBrowser'),
   artifactReadPreview: artifactCommand('artifacts:read-preview', 'readPreview'),
   artifactReconcilePending: artifactCommand(
     'artifacts:reconcile-pending',
@@ -382,6 +510,10 @@ const dataContentApplicationCommands = Object.freeze({
   managedFileSaveTextEdit: managedFileCommand(
     'managed-file-versions:save-text-edit',
     'saveTextEdit'
+  ),
+  managedFileSaveBinaryEdit: managedFileCommand(
+    'managed-file-versions:save-binary-edit',
+    'saveBinaryEdit'
   ),
   managedFileDiffText: managedFileInvocationCommand('managed-file-versions:diff-text', 'diffText'),
   managedFileCancelDiff: managedFileInvocationCommand(
@@ -409,11 +541,106 @@ const dataContentApplicationCommands = Object.freeze({
     readonly [request: PreviewResources.ReadManagedPreviewRangeRequest],
     PreviewResources.ManagedPreviewRangeResult
   >('preview-resources:read-range'),
+  previewResearchVideoExport: defineApplicationCommand<
+    'preview-resources:export-research-video',
+    readonly [request: { resourceId: string; resolution?: ResearchVideoResolution }],
+    ResearchVideoExportResult
+  >('preview-resources:export-research-video'),
+  imageTaskStart: defineApplicationCommand<
+    'image-tasks:start',
+    readonly [request: ImageTaskStart],
+    ImageTaskStartResult
+  >('image-tasks:start'),
+  imageTaskGet: defineApplicationCommand<
+    'image-tasks:get',
+    readonly [request: ImageTaskIdentity],
+    ImageTask | undefined
+  >('image-tasks:get'),
+  imageTaskList: defineApplicationCommand<
+    'image-tasks:list',
+    readonly [request: ImageTaskList],
+    ImageTask[]
+  >('image-tasks:list'),
+  imageTaskCancel: defineApplicationCommand<
+    'image-tasks:cancel',
+    readonly [request: ImageTaskIdentity],
+    void
+  >('image-tasks:cancel'),
+  researchVideoPresentationActive: defineApplicationCommand<
+    'research-video:active-sessions',
+    readonly [],
+    readonly ResearchVideoActiveSession[]
+  >('research-video:active-sessions'),
+  filmPreview: defineApplicationCommand<
+    'research-video:acquire-preview',
+    readonly [request: FilmPreviewRequest],
+    PreviewResources.ManagedPreviewResource
+  >('research-video:acquire-preview'),
+  researchVideoPresentationStart: defineApplicationCommand<
+    'research-video:start',
+    readonly [request: ResearchVideoStartRequest],
+    FilmClientStatus
+  >('research-video:start'),
+  researchVideoPresentationStatus: defineApplicationCommand<
+    'research-video:status',
+    readonly [request: ResearchVideoStatusRequest],
+    FilmClientStatus
+  >('research-video:status'),
+  researchVideoPresentationRemove: defineApplicationCommand<
+    'research-video:remove',
+    readonly [request: ResearchVideoPresentationRequest],
+    ResearchVideoPresentationStatus
+  >('research-video:remove'),
+  researchVideoPresentationCancel: defineApplicationCommand<
+    'research-video:cancel',
+    readonly [request: ResearchVideoPresentationRequest],
+    void
+  >('research-video:cancel'),
+  previewResearchVideoProgress: defineApplicationCommand<
+    'preview-resources:research-video-progress',
+    readonly [request: { resourceId: string }],
+    ResearchVideoProgress | null
+  >('preview-resources:research-video-progress'),
+  previewResearchVideoCancel: defineApplicationCommand<
+    'preview-resources:cancel-research-video-export',
+    readonly [request: { resourceId: string }],
+    void
+  >('preview-resources:cancel-research-video-export'),
   previewResourceRelease: defineApplicationCommand<
     'preview-resources:release',
     readonly [request: PreviewResources.ReleaseManagedPreviewRequest],
     void
   >('preview-resources:release'),
+  packageAttachmentExpand: defineApplicationCommand<
+    'packageAttachments:expand-dropped-paths',
+    readonly [string[], string],
+    import('../shared/package-attachment').PackageAttachmentDropResult
+  >('packageAttachments:expand-dropped-paths'),
+  packageAttachmentCancelDrop: defineApplicationCommand<
+    'packageAttachments:cancel-dropped-paths',
+    readonly [string],
+    void
+  >('packageAttachments:cancel-dropped-paths'),
+  packageAttachmentList: commandFor<PackageAttachmentApi>()(
+    'packageAttachments:list',
+    'list',
+    packageAttachmentCommandContracts.list
+  ),
+  packageAttachmentRead: commandFor<PackageAttachmentApi>()(
+    'packageAttachments:read',
+    'read',
+    packageAttachmentCommandContracts.read
+  ),
+  packageAttachmentDelete: commandFor<PackageAttachmentApi>()(
+    'packageAttachments:delete',
+    'delete',
+    packageAttachmentCommandContracts.delete
+  ),
+  packageAttachmentStageForChat: commandFor<PackageAttachmentApi>()(
+    'packageAttachments:stage-for-chat',
+    'stageForChat',
+    packageAttachmentCommandContracts.stageForChat
+  ),
   projectFilesGetOverview: projectFilesCommand('project-files:get-overview', 'getOverview'),
   projectFilesListArtifactGroups: projectFilesCommand(
     'project-files:list-artifact-groups',
@@ -429,6 +656,21 @@ const dataContentApplicationCommands = Object.freeze({
   projectFilesSearchArtifacts: projectFilesCommand(
     'project-files:search-artifacts',
     'searchArtifacts'
+  ),
+  projectOptimizePrompt: projectCommand(
+    'projects:optimize-prompt',
+    'optimizePrompt',
+    Projects.projectApplicationCommandContracts.optimizePrompt
+  ),
+  projectCancelPromptOptimization: projectCommand(
+    'projects:cancel-prompt-optimization',
+    'cancelPromptOptimization',
+    Projects.projectApplicationCommandContracts.cancelPromptOptimization
+  ),
+  projectRecordOptimizationEvent: projectCommand(
+    'projects:record-optimization-event',
+    'recordOptimizationEvent',
+    Projects.projectApplicationCommandContracts.recordOptimizationEvent
   ),
   projectCreate: projectCommand(
     'projects:create',
@@ -490,6 +732,16 @@ const dataContentApplicationCommands = Object.freeze({
     'editDetails',
     SessionPersistence.sessionApplicationCommandContracts.editDetails
   ),
+  sessionRename: sessionCommand(
+    'sessions:rename',
+    'rename',
+    SessionPersistence.sessionApplicationCommandContracts.rename
+  ),
+  sessionSetPinned: sessionCommand(
+    'sessions:set-pinned',
+    'setPinned',
+    SessionPersistence.sessionApplicationCommandContracts.setPinned
+  ),
   sessionExportConversation: electronCommand(
     'sessions:export-conversation',
     'exportConversationFromInvokingWindow'
@@ -542,6 +794,7 @@ const dataContentApplicationCommands = Object.freeze({
   ),
   sessionLoadAll: sessionCommand('sessions:load-all', 'loadAll'),
   sessionLoadOne: sessionCommand('sessions:load-one', 'loadOne'),
+  sessionLoadHistoryPage: sessionCommand('sessions:load-history-page', 'loadHistoryPage'),
   sessionListRuntimeTerminalFailures: sessionCommand(
     'sessions:list-runtime-terminal-failures',
     'listRuntimeTerminalFailures'
@@ -651,6 +904,7 @@ const dataContentApplicationCommandGroups = Object.freeze([
     dataContentApplicationCommands.artifactGetVersionProvenance,
     dataContentApplicationCommands.artifactGetVersionReview,
     dataContentApplicationCommands.artifactOpenFile,
+    dataContentApplicationCommands.artifactOpenInBrowser,
     dataContentApplicationCommands.artifactReadPreview,
     dataContentApplicationCommands.artifactReconcilePending,
     dataContentApplicationCommands.artifactResolveVersionDescriptors
@@ -667,9 +921,28 @@ const dataContentApplicationCommandGroups = Object.freeze([
   defineApplicationCommandGroup('preview-resources', [
     dataContentApplicationCommands.previewResourceAcquire,
     dataContentApplicationCommands.previewResourceReadRange,
-    dataContentApplicationCommands.previewResourceRelease
+    dataContentApplicationCommands.previewResourceRelease,
+    dataContentApplicationCommands.previewResearchVideoExport,
+    dataContentApplicationCommands.previewResearchVideoCancel,
+    dataContentApplicationCommands.imageTaskStart,
+    dataContentApplicationCommands.imageTaskGet,
+    dataContentApplicationCommands.imageTaskList,
+    dataContentApplicationCommands.imageTaskCancel,
+    dataContentApplicationCommands.researchVideoPresentationActive,
+    dataContentApplicationCommands.filmPreview,
+    dataContentApplicationCommands.researchVideoPresentationStart,
+    dataContentApplicationCommands.researchVideoPresentationStatus,
+    dataContentApplicationCommands.researchVideoPresentationRemove,
+    dataContentApplicationCommands.researchVideoPresentationCancel,
+    dataContentApplicationCommands.previewResearchVideoProgress
   ] as const),
   defineApplicationCommandGroup('project-files', [
+    dataContentApplicationCommands.packageAttachmentExpand,
+    dataContentApplicationCommands.packageAttachmentCancelDrop,
+    dataContentApplicationCommands.packageAttachmentList,
+    dataContentApplicationCommands.packageAttachmentRead,
+    dataContentApplicationCommands.packageAttachmentDelete,
+    dataContentApplicationCommands.packageAttachmentStageForChat,
     dataContentApplicationCommands.projectFilesGetOverview,
     dataContentApplicationCommands.projectFilesListArtifactGroups,
     dataContentApplicationCommands.projectFilesListFiles,
@@ -679,6 +952,9 @@ const dataContentApplicationCommandGroups = Object.freeze([
     dataContentApplicationCommands.projectFilesSearchArtifacts
   ] as const),
   defineApplicationCommandGroup('projects', [
+    dataContentApplicationCommands.projectOptimizePrompt,
+    dataContentApplicationCommands.projectCancelPromptOptimization,
+    dataContentApplicationCommands.projectRecordOptimizationEvent,
     dataContentApplicationCommands.projectCreate,
     dataContentApplicationCommands.projectUpdateArchive,
     dataContentApplicationCommands.projectDelete,
@@ -694,6 +970,8 @@ const dataContentApplicationCommandGroups = Object.freeze([
     dataContentApplicationCommands.sessionDelete,
     dataContentApplicationCommands.sessionDeleteRecoveryFile,
     dataContentApplicationCommands.sessionEditDetails,
+    dataContentApplicationCommands.sessionRename,
+    dataContentApplicationCommands.sessionSetPinned,
     dataContentApplicationCommands.sessionExportConversation,
     dataContentApplicationCommands.sessionInspectDiagnostics,
     dataContentApplicationCommands.sessionExportDiagnostics,
@@ -702,12 +980,22 @@ const dataContentApplicationCommandGroups = Object.freeze([
     dataContentApplicationCommands.sessionExportPackage,
     dataContentApplicationCommands.sessionImportPackage,
     dataContentApplicationCommands.sessionPackageOperation,
+    dataContentApplicationCommands.caseAttachmentOpen,
+    dataContentApplicationCommands.caseAttachmentRead,
+    dataContentApplicationCommands.caseAttachmentClose,
+    dataContentApplicationCommands.caseAttachmentProgress,
+    dataContentApplicationCommands.teamCasesList,
+    dataContentApplicationCommands.teamCaseDetail,
+    dataContentApplicationCommands.teamCaseImport,
+    dataContentApplicationCommands.teamCaseCancelImport,
     dataContentApplicationCommands.useCaseCatalog,
+    dataContentApplicationCommands.useCaseIntroduction,
     dataContentApplicationCommands.sessionFilterPdfContextCandidates,
     dataContentApplicationCommands.sessionLinkPdfContext,
     dataContentApplicationCommands.sessionList,
     dataContentApplicationCommands.sessionLoadAll,
     dataContentApplicationCommands.sessionLoadOne,
+    dataContentApplicationCommands.sessionLoadHistoryPage,
     dataContentApplicationCommands.sessionListRuntimeTerminalFailures,
     dataContentApplicationCommands.sessionRetryRuntimeTerminalCommit,
     dataContentApplicationCommands.sessionSearchMessages,
@@ -741,6 +1029,7 @@ const dataContentApplicationCommandGroups = Object.freeze([
   defineApplicationCommandGroup('managed-file-versions', [
     dataContentApplicationCommands.managedFileInspect,
     dataContentApplicationCommands.managedFileSaveTextEdit,
+    dataContentApplicationCommands.managedFileSaveBinaryEdit,
     dataContentApplicationCommands.managedFileDiffText,
     dataContentApplicationCommands.managedFileCancelDiff
   ] as const),
@@ -773,6 +1062,15 @@ const dataContentApplicationCommandGroups = Object.freeze([
     dataContentApplicationCommands.officePreviewAttachFrame,
     dataContentApplicationCommands.officePreviewClose,
     dataContentApplicationCommands.officePreviewReportState
+  ]),
+  defineApplicationCommandGroup('pptx-edit', [
+    dataContentApplicationCommands.pptxEditOpen,
+    dataContentApplicationCommands.pptxEditApply,
+    dataContentApplicationCommands.pptxEditSave,
+    dataContentApplicationCommands.pptxEditClose,
+    dataContentApplicationCommands.pptxDraftGet,
+    dataContentApplicationCommands.pptxDraftAccept,
+    dataContentApplicationCommands.pptxDraftReject
   ])
 ] as const)
 
@@ -805,6 +1103,58 @@ const assertElectronOrLocalWebCaller = (
   if (surface === 'electron') return
   if (surface === 'web' && location === 'local') return
   throw new Error(`Channel only available from the desktop app or local Web session: ${name}`)
+}
+
+const assertCaseAttachmentCaller = (
+  invocation: ApplicationInvocation<readonly unknown[]>,
+  name: string
+): void => {
+  assertElectronOrLocalWebCaller(invocation, name)
+  const { callerContext, callerLease } = invocation
+  if (
+    callerContext.principalKind !== 'human' ||
+    callerContext.actionOrigin !== 'human' ||
+    !callerContext.isAuthorizationCurrent() ||
+    !callerLease.isCurrent()
+  )
+    throw new Error('Case attachment preview is unavailable.')
+}
+
+const assertFilmCaller = (invocation: ApplicationInvocation<readonly unknown[]>): void => {
+  const { surface, isAuthorizationCurrent } = invocation.callerContext
+  if ((surface !== 'electron' && surface !== 'web') || !isAuthorizationCurrent())
+    throw new Error('Research film access is unavailable.')
+}
+
+async function filmStatusForCaller(
+  invocation: ApplicationInvocation<readonly unknown[]>,
+  read: () => Promise<ResearchVideoPresentationStatus>
+): Promise<FilmClientStatus> {
+  assertFilmCaller(invocation)
+  if (invocation.callerContext.location === 'local') return read()
+  try {
+    const { result, error, preflightError, generationBlock, progress, canResume, filmStep } =
+      await read()
+    return {
+      generationBlock,
+      progress,
+      canResume,
+      filmStep,
+      ...(error && { error: 'Research film generation failed.' }),
+      ...(preflightError && { preflightError: 'Research film generation is unavailable.' }),
+      ...(result && {
+        result: {
+          id: result.id,
+          title: result.title,
+          duration: result.duration,
+          scriptScore: result.scriptScore,
+          sessionAppMode: result.sessionAppMode
+        }
+      })
+    }
+  } catch {
+    throw new Error('Research film generation is unavailable.')
+  }
 }
 
 const assertSessionDelegationPolicyCaller = (
@@ -846,8 +1196,47 @@ const registerDataContentApplicationCommands = (
   registrar: ApplicationCommandRegistrar,
   dependencies: DataContentApplicationCommandDependencies
 ): ApplicationCommandInstallation => {
+  const videoExports = createResearchVideoExportControl(
+    dependencies.managedPreview,
+    dependencies.videoExportTools,
+    dependencies.researchVideoPresentation?.isSceneVideoFile
+  )
   const scope = registrar.createScope()
+  const attachmentDrops = createPackageAttachmentDropControl()
   const runtimeWriter = dependencies.runtimeWriter ?? new RuntimeWriterOwner()
+  const caseAttachmentsFor = (
+    invocation: ApplicationInvocation<readonly unknown[]>,
+    name: string
+  ): {
+    previews: NonNullable<DataContentApplicationCommandDependencies['caseAttachments']>
+    ownerId: number
+  } => {
+    assertCaseAttachmentCaller(invocation, name)
+    const previews = dependencies.caseAttachments
+    if (!previews) throw new Error('Case attachment preview is unavailable.')
+    const { ownerId } = dependencies.managedPreview.register(invocation.callerLease)
+    return { previews, ownerId }
+  }
+  const withPackageAttachments = <Result>(
+    {
+      callerContext,
+      callerLease
+    }: Pick<ApplicationInvocation<readonly unknown[]>, 'callerContext' | 'callerLease'>,
+    use: (
+      owner: NonNullable<DataContentApplicationCommandDependencies['packageAttachments']>
+    ) => Promise<Result>
+  ): Promise<Result> => {
+    const owner = dependencies.packageAttachments
+    if (
+      callerContext.surface === 'task' ||
+      callerContext.principalKind !== 'human' ||
+      !callerContext.isAuthorizationCurrent() ||
+      !callerLease.isCurrent() ||
+      !owner
+    )
+      throw new Error('Package attachments unavailable.')
+    return dependencies.withDataRootWrite(() => use(owner))
+  }
 
   try {
     scope.registerGroup(dataContentApplicationCommandGroups[0], {
@@ -895,6 +1284,10 @@ const registerDataContentApplicationCommands = (
         assertLocalCaller(invocation, dataContentApplicationCommands.artifactOpenFile.name)
         return dependencies.artifacts.openFile(invocation.args[0])
       },
+      'artifacts:open-in-browser': (invocation) => {
+        assertLocalCaller(invocation, dataContentApplicationCommands.artifactOpenInBrowser.name)
+        return dependencies.artifacts.openInBrowser(invocation.args[0])
+      },
       'artifacts:read-preview': ({ args }) => dependencies.artifacts.readPreview(args[0]),
       'artifacts:reconcile-pending': ({ args }) =>
         dependencies.artifacts.reconcilePendingArtifacts(args[0]),
@@ -917,11 +1310,112 @@ const registerDataContentApplicationCommands = (
       'preview:save': ({ args }) => dependencies.preview.save(args[0])
     })
     scope.registerGroup(dataContentApplicationCommandGroups[3], {
+      'research-video:acquire-preview': async (invocation) => {
+        assertFilmCaller(invocation)
+        const { filmId, ...scope } = filmPreviewRequestSchema.parse(invocation.args[0])
+        try {
+          const status = await dependencies.researchVideoPresentation?.status(scope)
+          if (!status?.result || status.result.id !== filmId) throw new Error()
+          assertFilmCaller(invocation)
+          return await dependencies.managedPreview.acquire(invocation.callerLease, {
+            source: 'local',
+            path: status.result.playerPath,
+            purpose: 'download'
+          })
+        } catch {
+          throw new Error('Research film preview is unavailable.')
+        }
+      },
       'preview-resources:acquire': (invocation) => {
         if (invocation.args[0].source === 'local') {
           assertLocalCaller(invocation, 'preview-resources:acquire')
         }
+        if (invocation.args[0].source === 'caseAttachment') {
+          assertCaseAttachmentCaller(invocation, 'preview-resources:acquire')
+        }
+        if (invocation.args[0].source === 'packageAttachment') {
+          return withPackageAttachments(invocation, () =>
+            dependencies.managedPreview.acquire(invocation.callerLease, invocation.args[0])
+          )
+        }
         return dependencies.managedPreview.acquire(invocation.callerLease, invocation.args[0])
+      },
+      'preview-resources:export-research-video': (invocation) => {
+        assertElectronOrLocalWebCaller(invocation, 'preview-resources:export-research-video')
+        return videoExports.export(
+          invocation.callerLease,
+          invocation.args[0],
+          invocation.callerContext.clientId,
+          invocation.callerContext.surface === 'web'
+        )
+      },
+      'image-tasks:start': async (invocation) => {
+        if (!dependencies.imageTasks) throw new Error('Image tasks are unavailable.')
+        try {
+          return await dependencies.imageTasks.start(invocation.args[0])
+        } catch (error) {
+          if (!(error instanceof ImageModelError)) throw error
+          return { error: error.detail }
+        }
+      },
+      'image-tasks:get': (invocation) => {
+        if (!dependencies.imageTasks) throw new Error('Image tasks are unavailable.')
+        return dependencies.imageTasks.get(invocation.args[0])
+      },
+      'image-tasks:list': (invocation) => {
+        if (!dependencies.imageTasks) throw new Error('Image tasks are unavailable.')
+        return dependencies.imageTasks.list(invocation.args[0])
+      },
+      'image-tasks:cancel': (invocation) => {
+        if (!dependencies.imageTasks) throw new Error('Image tasks are unavailable.')
+        return dependencies.imageTasks.cancel(invocation.args[0])
+      },
+      'research-video:active-sessions': (invocation) => {
+        assertElectronOrLocalWebCaller(invocation, 'research-video:active-sessions')
+        if (!dependencies.researchVideoPresentation)
+          throw new Error('Research explanation service is unavailable.')
+        return dependencies.researchVideoPresentation.activeSessions()
+      },
+      'research-video:start': (invocation) => {
+        assertFilmCaller(invocation)
+        if (invocation.callerContext.location !== 'local' && invocation.args[0].installNarration)
+          throw new Error('Film component installation requires a local caller.')
+        if (!dependencies.researchVideoPresentation)
+          throw new Error('Research explanation service is unavailable.')
+        const owner = dependencies.researchVideoPresentation
+        return filmStatusForCaller(invocation, () =>
+          owner.start(
+            invocation.args[0],
+            invocation.callerContext.surface === 'web' ? 'web' : 'electron'
+          )
+        )
+      },
+      'research-video:status': (invocation) => {
+        assertFilmCaller(invocation)
+        if (!dependencies.researchVideoPresentation)
+          throw new Error('Research explanation service is unavailable.')
+        const owner = dependencies.researchVideoPresentation
+        return filmStatusForCaller(invocation, () => owner.status(invocation.args[0]))
+      },
+      'research-video:remove': (invocation) => {
+        assertElectronOrLocalWebCaller(invocation, 'research-video:remove')
+        if (!dependencies.researchVideoPresentation)
+          throw new Error('Research explanation service is unavailable.')
+        return dependencies.researchVideoPresentation.remove(invocation.args[0])
+      },
+      'research-video:cancel': (invocation) => {
+        assertFilmCaller(invocation)
+        if (!dependencies.researchVideoPresentation)
+          throw new Error('Research explanation service is unavailable.')
+        return dependencies.researchVideoPresentation.cancel(invocation.args[0])
+      },
+      'preview-resources:research-video-progress': (invocation) => {
+        assertElectronOrLocalWebCaller(invocation, 'preview-resources:research-video-progress')
+        return videoExports.progress(invocation.callerLease, invocation.args[0])
+      },
+      'preview-resources:cancel-research-video-export': (invocation) => {
+        assertElectronOrLocalWebCaller(invocation, 'preview-resources:cancel-research-video-export')
+        return videoExports.cancel(invocation.callerLease, invocation.args[0])
       },
       'preview-resources:read-range': ({ args, callerLease }) =>
         dependencies.managedPreview.readRange(callerLease, args[0]),
@@ -929,6 +1423,22 @@ const registerDataContentApplicationCommands = (
         dependencies.managedPreview.release(callerLease, args[0])
     })
     scope.registerGroup(dataContentApplicationCommandGroups[4], {
+      'packageAttachments:expand-dropped-paths': (invocation) => {
+        assertElectronCaller(invocation, 'packageAttachments:expand-dropped-paths')
+        return attachmentDrops.expand(invocation.callerLease, ...invocation.args)
+      },
+      'packageAttachments:cancel-dropped-paths': (invocation) => {
+        assertElectronCaller(invocation, 'packageAttachments:cancel-dropped-paths')
+        attachmentDrops.cancel(invocation.callerLease, invocation.args[0])
+      },
+      'packageAttachments:list': (invocation) =>
+        withPackageAttachments(invocation, (owner) => owner.list(invocation.args[0])),
+      'packageAttachments:read': (invocation) =>
+        withPackageAttachments(invocation, (owner) => owner.read(invocation.args[0])),
+      'packageAttachments:delete': (invocation) =>
+        withPackageAttachments(invocation, (owner) => owner.delete(invocation.args[0])),
+      'packageAttachments:stage-for-chat': (invocation) =>
+        withPackageAttachments(invocation, (owner) => owner.stageForChat(invocation)),
       'project-files:get-overview': ({ args }) => dependencies.projectFiles.getOverview(args[0]),
       'project-files:list-artifact-groups': ({ args }) =>
         dependencies.projectFiles.listArtifactGroups(args[0]),
@@ -941,6 +1451,11 @@ const registerDataContentApplicationCommands = (
         dependencies.projectFiles.searchArtifacts(args[0])
     })
     scope.registerGroup(dataContentApplicationCommandGroups[5], {
+      'projects:optimize-prompt': ({ args }) => dependencies.projects.optimizePrompt(args[0]),
+      'projects:cancel-prompt-optimization': ({ args }) =>
+        dependencies.projects.cancelPromptOptimization(args[0]),
+      'projects:record-optimization-event': ({ args }) =>
+        dependencies.projects.recordOptimizationEvent(args[0]),
       'projects:create': ({ args }) =>
         dependencies.withDataRootWrite(async () => {
           const project = await dependencies.projects.create(args[0])
@@ -1026,11 +1541,52 @@ const registerDataContentApplicationCommands = (
           })
         )
       },
+      'sessions:rename': (invocation) =>
+        dependencies.withDataRootWrite(() =>
+          preserveSessionSizeLimitCode(async () => {
+            try {
+              return await dependencies.sessions.rename(invocation.args[0])
+            } catch (error) {
+              if (SessionPersistence.isSessionDetailsConflictError(error)) {
+                throw new ApplicationCommandError(
+                  SessionPersistence.SESSION_DETAILS_CONFLICT_ERROR_CODE,
+                  error instanceof Error ? error.message : 'Session details changed elsewhere.'
+                )
+              }
+              if (SessionPersistence.isSessionRevisionConflictError(error)) {
+                throw new ApplicationCommandError(
+                  SessionPersistence.SESSION_REVISION_CONFLICT_ERROR_CODE,
+                  error instanceof Error ? error.message : 'Session revision conflict.'
+                )
+              }
+              throw error
+            }
+          })
+        ),
+      'sessions:set-pinned': (invocation) =>
+        dependencies.withDataRootWrite(() =>
+          preserveSessionSizeLimitCode(async () => {
+            try {
+              return await dependencies.sessions.setPinned(invocation.args[0])
+            } catch (error) {
+              if (SessionPersistence.isSessionDetailsConflictError(error)) {
+                throw new ApplicationCommandError(
+                  SessionPersistence.SESSION_DETAILS_CONFLICT_ERROR_CODE,
+                  error instanceof Error ? error.message : 'Session pin changed elsewhere.'
+                )
+              }
+              if (SessionPersistence.isSessionRevisionConflictError(error)) {
+                throw new ApplicationCommandError(
+                  SessionPersistence.SESSION_REVISION_CONFLICT_ERROR_CODE,
+                  error instanceof Error ? error.message : 'Session revision conflict.'
+                )
+              }
+              throw error
+            }
+          })
+        ),
       'sessions:export-conversation': (invocation) => {
-        assertElectronCaller(
-          invocation,
-          dataContentApplicationCommands.sessionExportConversation.name
-        )
+        assertLocalCaller(invocation, dataContentApplicationCommands.sessionExportConversation.name)
         return dependencies.electron.exportConversationFromInvokingWindow(invocation)
       },
       'sessions:inspect-diagnostics': (invocation) => {
@@ -1055,7 +1611,7 @@ const registerDataContentApplicationCommands = (
         return dependencies.electron.cancelSessionDiagnostics(invocation)
       },
       'sessions:fork': (invocation) => {
-        assertElectronCaller(invocation, dataContentApplicationCommands.sessionFork.name)
+        assertElectronOrLocalWebCaller(invocation, dataContentApplicationCommands.sessionFork.name)
         return dependencies.electron.forkSession(invocation)
       },
       'sessions:export-package': (invocation) => {
@@ -1072,17 +1628,110 @@ const registerDataContentApplicationCommands = (
         )
         return dependencies.electron.importSessionPackage(invocation)
       },
+      'sessions:use-case-introduction': (invocation) => {
+        assertLocalCaller(invocation, dataContentApplicationCommands.useCaseIntroduction.name)
+        return dependencies.useCaseCatalog.introduction(invocation.args[0])
+      },
       'sessions:use-case-catalog': (invocation) => {
         assertLocalCaller(invocation, dataContentApplicationCommands.useCaseCatalog.name)
         return invocation.args[0] === 'cached'
           ? dependencies.useCaseCatalog.cached()
-          : dependencies.useCaseCatalog.refresh()
+          : dependencies.useCaseCatalog.refresh(invocation.args[0] === 'reload')
+      },
+      'caseAttachments:open': (invocation) => {
+        const { previews, ownerId } = caseAttachmentsFor(invocation, 'caseAttachments:open')
+        return previews.open(
+          ownerId,
+          {
+            signal: invocation.callerLease.signal,
+            isCurrent: () =>
+              invocation.callerLease.isCurrent() &&
+              invocation.callerContext.isAuthorizationCurrent()
+          },
+          invocation.args[0]
+        )
+      },
+      'caseAttachments:read': (invocation) => {
+        const { previews, ownerId } = caseAttachmentsFor(invocation, 'caseAttachments:read')
+        return previews.read(ownerId, invocation.args[0])
+      },
+      'caseAttachments:close': (invocation) => {
+        const { previews, ownerId } = caseAttachmentsFor(invocation, 'caseAttachments:close')
+        return previews.close(ownerId, invocation.args[0])
+      },
+      'caseAttachments:progress': (invocation) => {
+        const { previews, ownerId } = caseAttachmentsFor(invocation, 'caseAttachments:progress')
+        return previews.progress(ownerId, invocation.args[0])
+      },
+      'sessions:org-cases-list': (invocation) => {
+        assertElectronOrLocalWebCaller(
+          invocation,
+          dataContentApplicationCommands.teamCasesList.name
+        )
+        return dependencies.teamCases.listCases(invocation.args[0])
+      },
+      'sessions:org-case-detail': (invocation) => {
+        assertElectronOrLocalWebCaller(
+          invocation,
+          dataContentApplicationCommands.teamCaseDetail.name
+        )
+        return dependencies.teamCases.getCase(invocation.args[0])
+      },
+      'sessions:org-case-import': (invocation) => {
+        assertElectronOrLocalWebCaller(
+          invocation,
+          dataContentApplicationCommands.teamCaseImport.name
+        )
+        return dependencies.teamCases.importCase(invocation.args[0])
+      },
+      'sessions:org-case-cancel-import': (invocation) => {
+        assertElectronOrLocalWebCaller(
+          invocation,
+          dataContentApplicationCommands.teamCaseCancelImport.name
+        )
+        return dependencies.teamCases.cancelImport(invocation.args[0])
       },
       'sessions:package-operation': (invocation) => {
+        if (invocation.args[0].action === 'lookup-agent-operation') {
+          if (
+            !canRelayTaskInteraction(invocation.callerContext) ||
+            !invocation.callerLease.isCurrent()
+          )
+            throw new ApplicationCommandError(
+              'command-unavailable',
+              'Looking up a package receipt requires the authenticated local Agent interface.'
+            )
+          return dependencies.electron.sessionPackageOperation(invocation)
+        }
+        if (invocation.args[0].action === 'respond-export-review') {
+          if (
+            !canRelayTaskInteraction(invocation.callerContext) ||
+            !invocation.callerLease.isCurrent()
+          )
+            throw new ApplicationCommandError(
+              'command-unavailable',
+              'Relaying a sensitive export decision requires the authenticated local Agent interface.'
+            )
+          return dependencies.electron.sessionPackageOperation(invocation)
+        }
         assertElectronOrLocalWebCaller(
           invocation,
           dataContentApplicationCommands.sessionPackageOperation.name
         )
+        if (invocation.args[0].action === 'delete-attachment') {
+          return withPackageAttachments(invocation, async () =>
+            dependencies.electron.sessionPackageOperation(invocation)
+          )
+        }
+        if (
+          invocation.args[0].action === 'agent-import' &&
+          !hasCallerAuthority(invocation.callerContext, 'import-local-package-path')
+        ) {
+          throw new ApplicationCommandError(
+            'command-unavailable',
+            'Importing an explicit path requires the authenticated local Agent interface.'
+          )
+        }
         return dependencies.electron.sessionPackageOperation(invocation)
       },
       'sessions:filter-pdf-context-candidates': ({ args }) =>
@@ -1110,6 +1759,18 @@ const registerDataContentApplicationCommands = (
         ),
       'sessions:load-one': ({ args }) =>
         dependencies.withDataRootWrite(() => dependencies.sessions.loadOne(args[0])),
+      'sessions:load-history-page': ({ args }) =>
+        dependencies.withDataRootWrite(async () => {
+          try {
+            return await dependencies.sessions.loadHistoryPage(
+              loadSessionHistoryPageRequestSchema.parse(args[0])
+            )
+          } catch (error) {
+            if (error instanceof SessionHistoryCursorStaleError)
+              throw new ApplicationCommandError(SESSION_HISTORY_CURSOR_STALE, error.message)
+            throw error
+          }
+        }),
       'sessions:list-runtime-terminal-failures': () =>
         dependencies.sessions.listRuntimeTerminalFailures(),
       'sessions:retry-runtime-terminal-commit': ({ args }) =>
@@ -1168,8 +1829,10 @@ const registerDataContentApplicationCommands = (
                 invocation.callerContext.surface === 'task'
                   ? undefined
                   : sanitizeRendererSaveSessionOptions(invocation.args[1], invocation.args[0])
-              const preparesPrompt = rendererOptions?.conversationCommands?.some(
-                ({ kind }) => kind === 'prepare-prompt'
+              const needsPreparationLease = rendererOptions?.conversationCommands?.some(
+                (command) =>
+                  command.kind === 'prepare-prompt' ||
+                  (command.kind === 'rollback-prompt' && command.cancelUnconfirmed === true)
               )
               result =
                 invocation.callerContext.surface === 'task'
@@ -1180,10 +1843,11 @@ const registerDataContentApplicationCommands = (
                         taskRunCommit: true
                       }
                     )
-                  : preparesPrompt
+                  : needsPreparationLease
                     ? await dependencies.sessions.saveSession(invocation.args[0], rendererOptions, {
                         taskRunCommit: false,
-                        callerSignal: invocation.callerLease.signal
+                        callerSignal: invocation.callerLease.signal,
+                        callerDocument: invocation.callerLease.owner ?? invocation.callerLease
                       })
                     : await dependencies.sessions.saveSession(invocation.args[0], rendererOptions)
             } catch (error) {
@@ -1351,22 +2015,24 @@ const registerDataContentApplicationCommands = (
       'managed-file-versions:inspect': async (invocation) => {
         const [request] = invocation.args
         const result = await dependencies.managedFileVersions.inspect(request)
-        // The command may be reached from a remote Web caller. Never return a Version whose
-        // resolved Project or logical File identity differs from the requested scope.
+        // Artifact-only browser URLs let the service resolve the Project. Still reject any
+        // mismatch with an explicitly requested Project or the required logical File identity.
         if (
           result.ok &&
-          (result.value.projectId !== request.projectId || result.value.fileId !== request.fileId)
+          ((request.projectId !== undefined && result.value.projectId !== request.projectId) ||
+            result.value.fileId !== request.fileId)
         ) {
           throw new Error('Managed file version identity does not match the requested scope.')
         }
-        // Web can inspect versions, but its renderer has no edit or diff commands.
-        if (result.ok && invocation.callerContext.surface === 'web') {
+        if (result.ok && invocation.callerContext.location === 'remote') {
           return { ...result, value: { ...result.value, canEdit: false, canDiff: false } }
         }
         return result
       },
       'managed-file-versions:save-text-edit': ({ args }) =>
         dependencies.managedFileVersions.saveTextEdit(args[0]),
+      'managed-file-versions:save-binary-edit': ({ args }) =>
+        dependencies.managedFileVersions.saveBinaryEdit(args[0]),
       'managed-file-versions:diff-text': (invocation) =>
         dependencies.managedFileVersions.diffText(invocation),
       'managed-file-versions:cancel-diff': (invocation) =>
@@ -1423,7 +2089,21 @@ const registerDataContentApplicationCommands = (
       'office-preview:report-state': (invocation) =>
         dependencies.officePreviewCommands.reportState(invocation)
     })
-    return scope.complete(() => dependencies.reproducibility?.dispose())
+    scope.registerGroup(dataContentApplicationCommandGroups[12], {
+      'pptx-edit:open': (invocation) => dependencies.pptxEditCommands.open(invocation),
+      'pptx-edit:apply': (invocation) => dependencies.pptxEditCommands.apply(invocation),
+      'pptx-edit:save': (invocation) => dependencies.pptxEditCommands.save(invocation),
+      'pptx-edit:close': (invocation) => dependencies.pptxEditCommands.close(invocation),
+      'pptx-draft:get': (invocation) => dependencies.pptxDraftCommands.get(invocation),
+      'pptx-draft:accept': (invocation) => dependencies.pptxDraftCommands.accept(invocation),
+      'pptx-draft:reject': (invocation) => dependencies.pptxDraftCommands.reject(invocation)
+    })
+    return scope.complete(() => {
+      attachmentDrops.close()
+      return Promise.all([videoExports.close(), dependencies.reproducibility?.dispose()]).then(
+        () => undefined
+      )
+    })
   } catch (error) {
     scope.rollback()
     throw error

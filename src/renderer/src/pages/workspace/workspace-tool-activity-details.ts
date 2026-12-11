@@ -1,3 +1,14 @@
+import {
+  scheduleToolPresentation,
+  scheduleToolResult
+} from './schedules/schedule-tool-presentation'
+import type { ImageErrorDetail } from '../../../../shared/image-model-error'
+import {
+  imageToolOperation,
+  readImageToolResult,
+  readImageToolError,
+  type ImageToolResult
+} from './image-tool-presentation'
 import type { ContentBlock, ToolCallContent, ToolKind } from '@agentclientprotocol/sdk'
 
 import { formatByteSize } from '@/lib/utils'
@@ -15,16 +26,18 @@ import {
 } from './notebook-tool-presentation'
 import type { ToolActivity } from '@/stores/session-store-contract'
 import { memoryAgentRememberResultSchema, memoryAgentResultSchema } from '../../../../shared/memory'
-import type { NotebookRunStatus } from '../../../../shared/notebook'
+import type { NotebookRunRecord, NotebookRunStatus } from '../../../../shared/notebook'
 import {
   getNotebookMemoryToolDisplayName,
   isAuthorizedDirectoryTool,
   isNotebookManagePackagesToolName,
+  matchNotebookControlTool,
   matchNotebookMemoryTool,
   resolveNotebookLanguage,
   resolveNotebookRunToolName
 } from './notebook-tool-names'
 import { identityTranslate, type TranslateClause } from './workspace-translate-clause'
+import { isBuiltinWebFetchActivity } from './workspace-web-fetch-details'
 import {
   extractSkillLoadDocument,
   getLoadedSkillName,
@@ -32,7 +45,9 @@ import {
 } from './workspace-skill-load'
 import {
   buildLiteratureLibraryToolSummary,
+  buildPdfAnnotationToolSummary,
   pdfElementToolAction,
+  pdfAnnotationToolAction,
   buildPdfElementToolSummary,
   buildLiteratureToolSummary,
   getLiteratureLibraryToolAction,
@@ -68,7 +83,12 @@ type ToolLiteratureSection = {
   summary: LiteratureToolSummary
 }
 
-type ToolSummarySection = { kind: 'summary'; summary: ToolSummary; file?: boolean }
+type ToolSummarySection = {
+  kind: 'summary'
+  summary: ToolSummary
+  file?: boolean
+  schedule?: boolean
+}
 type ToolDetailSection =
   | ToolCodeSection
   | ToolDiffSection
@@ -77,6 +97,7 @@ type ToolDetailSection =
   | { kind: 'authorized-directories'; snapshot: AuthorizedDirectorySnapshot }
 
 type ToolActivityDetails = {
+  image?: { operation: 'generate' | 'edit'; result?: ImageToolResult; error?: ImageErrorDetail }
   codeReview?: NotebookCodeReview
   defaultExpanded?: boolean
   displayName: string
@@ -124,6 +145,7 @@ const TRANSLATABLE_TOOL_DETAIL_COPY = new Set([
   'Output',
   'Packages',
   'Prompt',
+  'Read tool result',
   'Request',
   'Result',
   'Reading',
@@ -286,6 +308,16 @@ const stringifyRaw = (value: unknown): string | undefined => {
 // Prefers the explicit provider tool name, falling back to a readable tool-kind label.
 const getToolDisplayName = (activity: ToolActivity): string => {
   const provider = trimDetail(activity.providerToolName)
+
+  // The harness exposes its intrinsic result-reader as a bare name, while MCP bridges may
+  // namespace the same call. Keep both forms on the shared card surface instead of leaking the
+  // transport-specific identity into the transcript.
+  if (
+    [provider, trimDetail(activity.title)].some((value) =>
+      value ? /(?:^|__|[./_])read_tool_result$/iu.test(value) : false
+    )
+  )
+    return 'Read tool result'
 
   if (provider) return provider
   if (activity.toolKind) return TOOL_KIND_LABELS[activity.toolKind] ?? 'Tool'
@@ -474,15 +506,18 @@ const buildLiteratureDetails = (activity: ToolActivity): ToolActivityDetails | u
     : getLiteratureLibraryToolAction(activity.providerToolName, activity.title)
   const isReading = isLiteratureReadDocumentTool(activity.providerToolName, activity.title)
   const elementAction = pdfElementToolAction(activity.providerToolName, activity.title)
-  if (!libraryAction && !isReading && !elementAction) return undefined
+  const annotationAction = pdfAnnotationToolAction(activity.providerToolName, activity.title)
+  if (!libraryAction && !isReading && !elementAction && !annotationAction) return undefined
 
   const contentTexts = collectToolTexts(activity)
   const output = [...contentTexts, activity.rawOutput]
-  const summary = elementAction
-    ? buildPdfElementToolSummary(elementAction, output)
-    : libraryAction
-      ? buildLiteratureLibraryToolSummary(libraryAction, activity.rawInput, output)
-      : buildLiteratureToolSummary(activity.rawInput, output)
+  const summary = annotationAction
+    ? buildPdfAnnotationToolSummary(annotationAction, activity.rawInput, output)
+    : elementAction
+      ? buildPdfElementToolSummary(elementAction, output)
+      : libraryAction
+        ? buildLiteratureLibraryToolSummary(libraryAction, activity.rawInput, output)
+        : buildLiteratureToolSummary(activity.rawInput, output)
   // Only replace acquisition output when a pending receipt provides an actionable destination.
   // Keep generic diagnostics for not-found, already-reviewed, failures and unknown outcomes.
   if (isAcquiringPdf && !summary.pdfDownloaded) {
@@ -929,7 +964,10 @@ const getNotebookRunStatusFromActivity = (
 
 // Renders a notebook run as its code plus execution output, not the raw summary JSON. Handles every
 // kernel: python/r cells, the repl control-plane (Agent SDK), and bash shell runs.
-const buildNotebookDetails = (activity: ToolActivity): ToolActivityDetails | undefined => {
+const buildNotebookDetails = (
+  activity: ToolActivity,
+  run?: NotebookRunRecord
+): ToolActivityDetails | undefined => {
   const summary = parseNotebookRunSummary(activity)
   const language = getNotebookLanguage(activity, summary)
   const code = getNotebookCode(activity, summary)
@@ -946,7 +984,7 @@ const buildNotebookDetails = (activity: ToolActivity): ToolActivityDetails | und
       showLineNumbers: true
     })
 
-  const output = getNotebookOutput(summary)
+  const output = (run && getNotebookOutput(run)) ?? getNotebookOutput(summary)
   const outputSection = output ? createCodeSection('Output', output) : undefined
 
   // The code leads the cell; keep the output tucked behind a collapsed toggle like the sidebar.
@@ -1169,12 +1207,12 @@ const buildManagePackagesDetails = (
   }
 }
 
-// Detects Claude's tool-discovery (ToolSearch) rows by provider name or synthetic title.
+// Detects structured discovery identities; human-readable Pi titles include the query.
 const isToolSearchActivity = (activity: ToolActivity): boolean => {
   const providerName = trimDetail(activity.providerToolName)?.toLowerCase()
   const title = trimDetail(activity.title)?.toLowerCase()
 
-  return providerName === 'toolsearch' || title === 'toolsearch'
+  return providerName === 'toolsearch' || providerName === 'tool_search' || title === 'toolsearch'
 }
 
 // Reads the "Tools found: A, B, C" summary the tool-search feature emits in its result content.
@@ -1191,16 +1229,27 @@ const extractFoundTools = (activity: ToolActivity): string | undefined => {
 // Summarizes a tool-search step by the tools it discovered instead of a bare "ToolSearch" label.
 const buildToolSearchDetails = (activity: ToolActivity): ToolActivityDetails | undefined => {
   const output = getOutputText(activity)
+  const query = isRecord(activity.rawInput)
+    ? getRecordString(activity.rawInput, 'query')
+    : undefined
 
   // A wrapper row with no result carries nothing useful; let it fall back to a plain chip.
-  if (!output) return undefined
+  if (!output) {
+    return activity.providerToolName === 'tool_search'
+      ? { displayName: 'Tool search', subtitle: query, sections: [] }
+      : undefined
+  }
 
   const foundTools = extractFoundTools(activity)
-  const section = createCodeSection('Tools found', output.code, output.language)
+  const section = createCodeSection(
+    activity.status === 'failed' ? 'Output' : 'Tools found',
+    output.code,
+    output.language
+  )
 
   return {
     displayName: 'Tool search',
-    subtitle: foundTools,
+    subtitle: foundTools ?? query,
     sections: section ? [section] : []
   }
 }
@@ -1282,7 +1331,8 @@ const getSkillLoadDocument = (activity: ToolActivity): string | undefined => {
 // Projects one tool activity into the structured, expandable detail model, or nothing for chips.
 const buildToolActivityDetails = (
   activity: ToolActivity,
-  t: TranslateClause = identityTranslate
+  t: TranslateClause = identityTranslate,
+  run?: NotebookRunRecord
 ): ToolActivityDetails | undefined => {
   // App-owned review receipts retain their original payload and correlation id in history.
   // Provider lookalikes must keep all generic arguments visible.
@@ -1331,6 +1381,44 @@ const buildToolActivityDetails = (
         : (buildGenericDetails(activity)?.sections ?? [])
     }
   }
+  const schedule =
+    scheduleToolPresentation(activity.providerToolName, activity.rawInput, t) ??
+    scheduleToolPresentation(activity.title, activity.rawInput, t)
+  if (schedule) {
+    const summary = scheduleToolResult(
+      schedule.summary,
+      activity.rawOutput ?? getOutputText(activity)?.code,
+      activity.status === 'failed',
+      t
+    )
+    const sections: ToolDetailSection[] = [{ kind: 'summary', summary, schedule: true }]
+    if (schedule.script) {
+      const script = createCodeSection('Script', schedule.script.code, schedule.script.language)
+      if (script) sections.push({ ...script, collapsible: true })
+    }
+    return { displayName: summary.title, subtitle: summary.subtitle, sections }
+  }
+  const imageOperation = imageToolOperation(activity.providerToolName, activity.title)
+  if (imageOperation) {
+    const result =
+      activity.status === 'completed'
+        ? [activity.rawOutput, ...(activity.toolContent ?? [])]
+            .map((value) => readImageToolResult(value))
+            .find(Boolean)
+        : undefined
+    const error = [activity.rawOutput, ...(activity.toolContent ?? [])]
+      .map((value) => readImageToolError(value))
+      .find(Boolean)
+    return {
+      displayName: imageOperation === 'edit' ? t('Edit image') : t('Image generation'),
+      defaultExpanded: true,
+      image: { operation: imageOperation, result, error },
+      sections:
+        activity.status === 'failed' && !error
+          ? [createCodeSection('Error', getOutputText(activity)?.code ?? t('Failed'))!]
+          : []
+    }
+  }
   const literatureDetails = buildLiteratureDetails(activity)
   if (literatureDetails) return literatureDetails
   // Saved files show a metadata summary instead of dumping their (possibly base64) content.
@@ -1341,9 +1429,22 @@ const buildToolActivityDetails = (
         .map((value) => readNotebookToolResult(value))
         .find(Boolean)
     : undefined
+  const notebookControlTool = notebookIdentity
+    ? matchNotebookControlTool(notebookIdentity)
+    : undefined
   const confirmedNotebookResult =
-    activity.status === 'failed' && notebookResult?.status === 'restarted'
-      ? { ...notebookResult, status: undefined }
+    activity.status === 'failed' && notebookResult
+      ? {
+          ...notebookResult,
+          ...((notebookControlTool === 'notebook_restart' &&
+            notebookResult.status === 'restarted') ||
+          (notebookControlTool === 'notebook_shutdown' && notebookResult.status === 'shutdown')
+            ? { status: undefined }
+            : {}),
+          ...(notebookControlTool === 'manage_environments'
+            ? { created: undefined, removed: undefined }
+            : {})
+        }
       : notebookResult
   const notebookSummary = buildNotebookToolSummary(
     notebookIdentity,
@@ -1380,13 +1481,19 @@ const buildToolActivityDetails = (
   }
   // Notebook runs (python/r cells, repl, bash) show their code and output, not the run-summary JSON.
   if (isNotebookKernelRunActivity(activity)) {
-    return buildNotebookDetails(activity) ?? buildGenericDetails(activity)
+    return buildNotebookDetails(activity, run) ?? buildGenericDetails(activity)
   }
   if (activity.toolKind === 'execute') return buildExecuteDetails(activity, t)
   // Tool-discovery steps summarize the tools they found rather than repeating "ToolSearch".
   if (isToolSearchActivity(activity)) return buildToolSearchDetails(activity)
-  // WebFetch shows the URL and fetched result; other fetches without a URL stay plain chips.
-  if (activity.toolKind === 'fetch') return buildFetchDetails(activity)
+  // Preserve unknown built-in envelopes and SDK errors even when invalid input has no URL.
+  // Other legacy fetch tools retain their privacy-safe URL-less chip behavior.
+  if (activity.toolKind === 'fetch') {
+    return (
+      buildFetchDetails(activity) ??
+      (isBuiltinWebFetchActivity(activity) ? buildGenericDetails(activity) : undefined)
+    )
+  }
 
   return buildGenericDetails(activity)
 }
@@ -1401,7 +1508,8 @@ export {
   isEditActivity,
   getManagePackagesFallbackText,
   parseManagePackagesResult,
-  isSkillActivity
+  isSkillActivity,
+  isToolSearchActivity
 }
 export type {
   ToolActivityDetails,

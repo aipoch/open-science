@@ -9,17 +9,21 @@ import {
   useSyncExternalStore
 } from 'react'
 import { useTranslation } from 'react-i18next'
+import type { ClassifiedFailure } from '../../../../shared/failure/contract'
+import { VISION_MODEL_NOT_CONFIGURED_MESSAGE } from '../../../../shared/failure/messages'
+import { annotationValidationMessage } from './annotations/annotation-validation-message'
 import { replayAnnotationTarget } from '../../../../shared/replay-reference'
-import type { SessionReadingContext } from '../../../../shared/session-reading'
-import type { ComposerSendSnapshot } from './composer-contract'
+import type { ComposerSendSnapshot, ComposerSessionContext } from './composer-contract'
 import {
+  availableDraftAnnotations,
   composerDraftStorageFailed,
   readComposerDraft,
   registerComposerDraftWriter,
   removeComposerDrafts,
+  subscribeDraftSourceDeletion,
   writeComposerDraft
 } from './composer-draft-storage'
-import { captureDiscussionSendContext } from './discussion-send-context'
+import { discussionDraftAnnotations } from './discussion-send-context'
 export { type ComposerSendSnapshot } from './composer-contract'
 export { useWorkspaceComposerController, type WorkspaceComposerController }
 
@@ -33,7 +37,6 @@ import {
 import type { Annotation } from '../../../../shared/annotation-contract'
 import { validateAnnotations, type AnnotationValidationError } from '../../../../shared/annotations'
 import type {
-  MessagePdfContextSnapshot,
   SessionPdfBinding,
   SessionPdfContext,
   SessionPdfContextSource
@@ -44,7 +47,6 @@ import {
 } from '../../../../shared/session-persistence'
 import type { LiteratureReference } from '../../../../shared/session-message-contract'
 import type { UploadedAttachment } from '../../../../shared/uploads'
-import type { PersistedConversationGraph } from '../../../../shared/conversation-graph'
 import {
   pdfProseReadingSelectionsFromContext,
   type PdfProseReadingSelection,
@@ -80,19 +82,6 @@ type ComposerHistoryNavigation = {
   entries: ComposerHistoryEntry[]
   cursorId: string
   scratch: ComposerDoc
-}
-
-type ComposerSessionContext = {
-  id: string
-  projectId: string
-  isPending?: boolean
-  conversationGraph?: PersistedConversationGraph
-  messages?: readonly { id: string; pdfContext?: MessagePdfContextSnapshot }[]
-  runtimeContext?: {
-    revision: number
-    pdfContext?: SessionPdfContext
-    sessionContext?: SessionReadingContext
-  }
 }
 
 type ComposerReadingContextBinding =
@@ -275,6 +264,7 @@ type WorkspaceComposerControllerInput = {
   }
   canStageAttachments: boolean
   supportsImageInput: boolean | undefined
+  uploadReferencesEnabled?: boolean
   uploads: ComposerUploadApi
   onSessionSizeLimit?: (sessionId: string) => void
 }
@@ -287,6 +277,8 @@ type WorkspaceComposerController = {
     attachments: UploadedAttachment[]
     transfers: ComposerUploadTransfer[]
     error: string | null
+    attachmentNotice?: { title: string; description?: string }
+    errorFailure?: ClassifiedFailure
     errorDetail?: string
     errorProviderValidations?: ProviderValidationSnapshot
     historyStatus: string
@@ -330,6 +322,7 @@ type WorkspaceComposerController = {
     dismissAutomaticReading: () => void
   }
   lifecycle: {
+    discussionDraftConflict: (projectId: string, sourceId: string) => boolean
     captureSend: (includeReadingContext?: boolean) => ComposerSendSnapshot
     consumePdfProseReading: (snapshot: ComposerSendSnapshot) => void
     preserveAdmissionContext: (snapshot: ComposerSendSnapshot) => void
@@ -395,6 +388,7 @@ const useWorkspaceComposerController = ({
   historyPolicy,
   canStageAttachments,
   supportsImageInput,
+  uploadReferencesEnabled,
   uploads,
   onSessionSizeLimit
 }: WorkspaceComposerControllerInput): WorkspaceComposerController => {
@@ -417,7 +411,14 @@ const useWorkspaceComposerController = ({
   )
   const retryMessage = t('Upload interrupted or unavailable. Remove it and select the file again.')
   const projectIdRef = useRef(activeProjectId ?? 'default-project')
-  const { draftsRef, versionsRef, deletedDraftKeysRef } = useWorkspaceComposerDrafts()
+  const {
+    draftsRef,
+    versionsRef,
+    deletedDraftKeysRef,
+    clearDraftRef,
+    restoreFailedSendRef,
+    dictation
+  } = useWorkspaceComposerDrafts()
   // Read the parked memory snapshot once at mount; subsequent edits use live controller state.
   const [initialDraft] = useState(
     // eslint-disable-next-line react-hooks/refs
@@ -451,7 +452,9 @@ const useWorkspaceComposerController = ({
     setQueuedEdit(intent)
   }, [])
   const [doc, setDoc] = useState<ComposerDoc>(initialDraft.doc)
-  const [annotations, setAnnotations] = useState<Annotation[]>(initialDraft.annotations)
+  const [annotations, setAnnotations] = useState<Annotation[]>(() =>
+    availableDraftAnnotations(initialDraft.annotations)
+  )
   const [historyBrowsingKey, setHistoryBrowsingKey] = useState<string>()
   const [historyStatus, setHistoryStatus] = useState('')
   const [skillCatalogReady, setSkillCatalogReady] = useState(historyPolicy.skillCatalogReady)
@@ -550,9 +553,18 @@ const useWorkspaceComposerController = ({
   }, [])
 
   const setActiveAnnotations = useCallback((next: Annotation[]): void => {
-    annotationsRef.current = next
-    setAnnotations(next)
+    const retained = availableDraftAnnotations(next)
+    annotationsRef.current = retained
+    setAnnotations(retained)
   }, [])
+
+  useLayoutEffect(
+    () =>
+      subscribeDraftSourceDeletion(() => {
+        setActiveAnnotations(annotationsRef.current)
+      }),
+    [setActiveAnnotations]
+  )
 
   const setActiveAutomaticReadingEnabled = useCallback((enabled: boolean): void => {
     automaticReadingEnabledRef.current = enabled
@@ -580,6 +592,7 @@ const useWorkspaceComposerController = ({
   }, [])
 
   const uploadController = useWorkspaceComposerUploadController({
+    attachmentTarget: activeSession,
     initialDraft,
     activeDraftKeyRef,
     docRef,
@@ -592,6 +605,7 @@ const useWorkspaceComposerController = ({
     requestCaret,
     canStageAttachments,
     supportsImageInput,
+    uploadReferencesEnabled,
     uploads,
     readingContextSourcesRef,
     restoreReadingContextSources,
@@ -1516,20 +1530,23 @@ const useWorkspaceComposerController = ({
         proseSources,
         pdfProseRegionsByBindingId ?? {}
       )
+      const turnAnnotations = discussionDraftAnnotations(
+        includeReadingContext ? activeSession : undefined,
+        annotationsRef.current
+      )
+      const draftVersion = versionsRef.current[activeDraftKeyRef.current] ?? 0
+      const retry = retrySessionOwnerRef.current
+      const retrySessionOwner =
+        retry?.messageId && retry.draftVersion !== draftVersion
+          ? { sessionId: retry.sessionId, projectId: retry.projectId }
+          : retry
       const snapshot = {
-        retrySessionOwner: retrySessionOwnerRef.current,
+        retrySessionOwner,
         setupSessionToken: setupSessionTokenRef.current,
         draftKey: activeDraftKeyRef.current,
-        version: versionsRef.current[activeDraftKeyRef.current] ?? 0,
+        version: draftVersion,
         doc: docRef.current,
-        annotations: [...annotationsRef.current],
-        discussionFocus: captureDiscussionSendContext(
-          annotationsRef.current,
-          includeReadingContext
-            ? activeSession?.runtimeContext?.sessionContext?.bindings.at(-1)
-            : undefined,
-          activeSession?.id
-        ),
+        annotations: [...turnAnnotations],
         attachments,
         queuedEdit: queuedEditRef.current,
         automaticReadingEnabled: automaticReadingEnabledRef.current,
@@ -1654,10 +1671,20 @@ const useWorkspaceComposerController = ({
     },
     [setAdmissionProjectionState]
   )
-  const clearDraft = useCallback(
+  useLayoutEffect(() => {
+    if (activeDraftKeyRef.current !== currentDraftKey || docRef.current !== doc) return
+    const undo = dictation.parkedUndo.get(doc)
+    if (!undo) return
+    dictation.parkedUndo.delete(doc)
+    captureUndo(currentDraftKey, undo.caret, undo.before)
+    clearPastedTextUndo(currentDraftKey)
+  }, [doc, currentDraftKey, dictation, captureUndo, clearPastedTextUndo])
+
+  const clearDraftHere = useCallback(
     (draftKey: string, expectedVersion?: number): boolean => {
       const currentVersion = versionsRef.current[draftKey] ?? 0
       if (expectedVersion !== undefined && currentVersion !== expectedVersion) return false
+      dictation.reset(draftKey)
       clearHistory(draftKey)
       clearPastedTextUndo(draftKey)
       clearUndo(draftKey)
@@ -1682,6 +1709,7 @@ const useWorkspaceComposerController = ({
     [
       draftsRef,
       versionsRef,
+      dictation,
       clearActiveAttachments,
       clearHistory,
       clearPastedTextUndo,
@@ -1693,6 +1721,16 @@ const useWorkspaceComposerController = ({
       setActiveSetupSessionToken,
       setError
     ]
+  )
+  useLayoutEffect(() => {
+    clearDraftRef.current = clearDraftHere
+    return () => {
+      if (clearDraftRef.current === clearDraftHere) clearDraftRef.current = undefined
+    }
+  }, [clearDraftRef, clearDraftHere])
+  const clearDraft = useCallback<WorkspaceComposerController['lifecycle']['clearDraft']>(
+    (...args) => (clearDraftRef.current ?? clearDraftHere)(...args),
+    [clearDraftRef, clearDraftHere]
   )
   const reportNewerDraftKept = useCallback(
     (snapshot: ComposerSendSnapshot): void => {
@@ -1710,7 +1748,7 @@ const useWorkspaceComposerController = ({
     },
     [releaseHistoryResources, setError, t]
   )
-  const restoreFailedSend = useCallback(
+  const restoreFailedSendHere = useCallback(
     (
       snapshot: ComposerSendSnapshot,
       preserveOnConflict = false,
@@ -1721,6 +1759,12 @@ const useWorkspaceComposerController = ({
       if (projection?.draftKey === snapshot.draftKey && projection.version === snapshot.version)
         clearAdmissionProjection()
       const draftKey = boundDraftKey ?? snapshot.draftKey
+      const active =
+        restoreFailedSendRef.current !== undefined && activeDraftKeyRef.current === draftKey
+      const retryOwnerForDraft = (key: string): ComposerDraft['retrySessionOwner'] =>
+        snapshot.retrySessionOwner?.messageId
+          ? { ...snapshot.retrySessionOwner, draftVersion: versionsRef.current[key] ?? 0 }
+          : snapshot.retrySessionOwner
       const restoredReadingForDraft = (key: string): ComposerPdfProseReadingRestore => {
         const scope =
           key !== snapshot.draftKey
@@ -1739,25 +1783,32 @@ const useWorkspaceComposerController = ({
       // Read live draft content: callers may hold this callback from submit time, before the
       // composer was cleared.
       const liveDraft = captureDraftAttachments()
+      const hasNewAttachments = (attachments: UploadedAttachment[]): boolean =>
+        attachments.some(
+          ({ id }) =>
+            !snapshot.retrySessionOwner?.messageId ||
+            !snapshot.attachments.some((attachment) => attachment.id === id)
+        )
       const activeDraftConflicts =
         !docIsEmpty(docRef.current) ||
         annotationsRef.current.length > 0 ||
-        liveDraft.attachments.length > 0 ||
+        hasNewAttachments(liveDraft.attachments) ||
         liveDraft.attachmentTransfers.length > 0 ||
         Boolean(queuedEditRef.current)
-      if (preserveOnConflict && (activeDraftKeyRef.current !== draftKey || activeDraftConflicts)) {
+      if (preserveOnConflict && (!active || activeDraftConflicts)) {
         const retainIfEmpty = (key: string): void => {
           const previous = draftsRef.current[key]
           if (
             !previous ||
             (docIsEmpty(previous.doc) &&
               !previous.annotations.length &&
-              !previous.attachments.length &&
+              !hasNewAttachments(previous.attachments) &&
               !previous.attachmentTransfers.length &&
               !previous.queuedEdit)
           ) {
+            markChanged(key)
             draftsRef.current[key] = {
-              retrySessionOwner: snapshot.retrySessionOwner,
+              retrySessionOwner: retryOwnerForDraft(key),
               restoredPdfProseReading: restoredReadingForDraft(key),
               setupSessionToken: snapshot.setupSessionToken,
               queuedEdit: snapshot.queuedEdit,
@@ -1767,10 +1818,11 @@ const useWorkspaceComposerController = ({
               attachmentTransfers: [],
               automaticReadingEnabled: snapshot.automaticReadingEnabled !== false
             }
-            markChanged(key)
+            const projectId = snapshot.retrySessionOwner?.projectId ?? draftProjectsRef.current[key]
+            if (projectId) writeComposerDraft(projectId, key, draftsRef.current[key])
           }
         }
-        if (activeDraftKeyRef.current !== draftKey) retainIfEmpty(draftKey)
+        if (!active) retainIfEmpty(draftKey)
         else if (boundDraftKey && boundDraftKey !== snapshot.draftKey)
           retainIfEmpty(snapshot.draftKey)
         else if (reportConflict) reportNewerDraftKept(snapshot)
@@ -1787,8 +1839,8 @@ const useWorkspaceComposerController = ({
       clearUndo(draftKey)
       clearPastedTextUndo(draftKey)
       clearHistory(draftKey)
-      if (activeDraftKeyRef.current === draftKey) {
-        retrySessionOwnerRef.current = snapshot.retrySessionOwner
+      if (active) {
+        retrySessionOwnerRef.current = retryOwnerForDraft(draftKey)
         restoredPdfProseReadingRef.current = projectRestoredPdfProseReading(
           restoredReadingForDraft(draftKey),
           pdfProseRegionsScopeRef.current,
@@ -1803,7 +1855,7 @@ const useWorkspaceComposerController = ({
         return true
       }
       draftsRef.current[draftKey] = {
-        retrySessionOwner: snapshot.retrySessionOwner,
+        retrySessionOwner: retryOwnerForDraft(draftKey),
         restoredPdfProseReading: restoredReadingForDraft(draftKey),
         setupSessionToken: snapshot.setupSessionToken,
         queuedEdit: snapshot.queuedEdit,
@@ -1826,6 +1878,7 @@ const useWorkspaceComposerController = ({
       clearPastedTextUndo,
       clearHistory,
       markChanged,
+      restoreFailedSendRef,
       setActiveQueuedEdit,
       setActiveSetupSessionToken,
       releaseHistoryResources,
@@ -1834,6 +1887,19 @@ const useWorkspaceComposerController = ({
       setActiveDoc,
       setActiveAutomaticReadingEnabled
     ]
+  )
+  useLayoutEffect(() => {
+    restoreFailedSendRef.current = restoreFailedSendHere
+    return () => {
+      if (restoreFailedSendRef.current === restoreFailedSendHere)
+        restoreFailedSendRef.current = undefined
+    }
+  }, [restoreFailedSendRef, restoreFailedSendHere])
+  const restoreFailedSend = useCallback<
+    WorkspaceComposerController['lifecycle']['restoreFailedSend']
+  >(
+    (...args) => (restoreFailedSendRef.current ?? restoreFailedSendHere)(...args),
+    [restoreFailedSendRef, restoreFailedSendHere]
   )
 
   const captureRevision = useCallback(
@@ -1852,18 +1918,23 @@ const useWorkspaceComposerController = ({
   const addAnnotation = useCallback(
     (annotation: Annotation): AnnotationValidationError | undefined => {
       const source = replayAnnotationTarget(annotation)
+      if (
+        source &&
+        (activeSession?.parentSessionId
+          ? source.projectId !== activeSession.projectId ||
+            source.sourceSessionId !== activeSession.parentSessionId
+          : annotationsRef.current.some((item) => {
+              const previous = replayAnnotationTarget(item)
+              return (
+                previous &&
+                (previous.projectId !== source.projectId ||
+                  previous.sourceSessionId !== source.sourceSessionId)
+              )
+            }))
+      )
+        return 'invalid'
       const retained = source
-        ? annotationsRef.current.filter((item) => {
-            const previous = replayAnnotationTarget(item)
-            return (
-              !previous ||
-              (previous.projectId === source.projectId &&
-                previous.sourceSessionId === source.sourceSessionId &&
-                previous.scope !== 'session' &&
-                source.scope !== 'session' &&
-                (previous.branchId !== source.branchId || previous.stepId !== source.stepId))
-            )
-          })
+        ? annotationsRef.current.filter((item) => !replayAnnotationTarget(item))
         : annotationsRef.current
       const next = [...retained, annotation]
       const validation = validateAnnotations(next, docToText(docRef.current))
@@ -1874,6 +1945,45 @@ const useWorkspaceComposerController = ({
       markChanged()
       setActiveAnnotations(next)
       return undefined
+    },
+    [
+      activeSession,
+      captureUndo,
+      clearHistory,
+      clearPastedTextUndo,
+      markChanged,
+      setActiveAnnotations
+    ]
+  )
+  const updateAnnotationNote = useCallback(
+    (id: string, note: string): AnnotationValidationError | undefined => {
+      const next = annotationsRef.current.map((annotation) =>
+        annotation.id === id
+          ? annotation.kind === 'text'
+            ? { ...annotation, note: note.trim() || undefined }
+            : { ...annotation, note: note.trim() }
+          : annotation
+      )
+      const validation = validateAnnotations(next, docToText(docRef.current))
+      if (validation) return validation
+      clearPastedTextUndo()
+      clearHistory(activeDraftKeyRef.current)
+      captureUndo()
+      markChanged()
+      setActiveAnnotations(next)
+      return undefined
+    },
+    [captureUndo, clearHistory, clearPastedTextUndo, markChanged, setActiveAnnotations]
+  )
+  const removeAnnotation = useCallback(
+    (id: string): void => {
+      const next = annotationsRef.current.filter((annotation) => annotation.id !== id)
+      if (next.length === annotationsRef.current.length) return
+      clearPastedTextUndo()
+      clearHistory(activeDraftKeyRef.current)
+      captureUndo()
+      markChanged()
+      setActiveAnnotations(next)
     },
     [captureUndo, clearHistory, clearPastedTextUndo, markChanged, setActiveAnnotations]
   )
@@ -1914,6 +2024,7 @@ const useWorkspaceComposerController = ({
         }))
       : []
 
+  const visionModelMissing = error === VISION_MODEL_NOT_CONFIGURED_MESSAGE
   return {
     view: {
       queuedEdit,
@@ -1921,7 +2032,11 @@ const useWorkspaceComposerController = ({
       annotations: visibleAnnotations,
       attachments,
       transfers,
-      error,
+      error: visionModelMissing ? annotationValidationMessage('visual-model-required', t) : error,
+      errorFailure: visionModelMissing
+        ? { category: 'configuration', reason: 'configuration/vision-model', diagnostics: {} }
+        : undefined,
+      attachmentNotice: uploadController.view.attachmentNotice,
       errorDetail,
       errorProviderValidations,
       historyStatus,
@@ -1959,32 +2074,8 @@ const useWorkspaceComposerController = ({
         return true
       },
       addAnnotation,
-      updateAnnotationNote: (id, note): AnnotationValidationError | undefined => {
-        const next = annotationsRef.current.map((annotation) =>
-          annotation.id === id
-            ? annotation.kind === 'text'
-              ? { ...annotation, note: note.trim() || undefined }
-              : { ...annotation, note: note.trim() }
-            : annotation
-        )
-        const validation = validateAnnotations(next, docToText(docRef.current))
-        if (validation) return validation
-        clearPastedTextUndo()
-        clearHistory(activeDraftKeyRef.current)
-        captureUndo()
-        markChanged()
-        setActiveAnnotations(next)
-        return undefined
-      },
-      removeAnnotation: (id): void => {
-        const next = annotationsRef.current.filter((annotation) => annotation.id !== id)
-        if (next.length === annotationsRef.current.length) return
-        clearPastedTextUndo()
-        clearHistory(activeDraftKeyRef.current)
-        captureUndo()
-        markChanged()
-        setActiveAnnotations(next)
-      },
+      updateAnnotationNote,
+      removeAnnotation,
       navigateHistory,
       stageFiles,
       stagePastedText,
@@ -2001,6 +2092,23 @@ const useWorkspaceComposerController = ({
       dismissAutomaticReading
     },
     lifecycle: {
+      discussionDraftConflict: (projectId, sourceId) => {
+        const targets = annotationsRef.current.map(replayAnnotationTarget).filter(Boolean)
+        if (targets.length)
+          return targets.some(
+            (target) => target!.projectId !== projectId || target!.sourceSessionId !== sourceId
+          )
+        const media = captureDraftAttachments()
+        return (
+          docRef.current.nodes.some((node) => node.type !== 'text' || node.text.length > 0) ||
+          annotationsRef.current.length > 0 ||
+          media.attachments.length > 0 ||
+          media.attachmentTransfers.length > 0 ||
+          Boolean(
+            queuedEditRef.current || retrySessionOwnerRef.current || setupSessionTokenRef.current
+          )
+        )
+      },
       captureSend,
       consumePdfProseReading,
       preserveAdmissionContext,
@@ -2015,6 +2123,7 @@ const useWorkspaceComposerController = ({
       settleSessionDeletion: (draftKey, deleted): void => {
         settleSessionDeletion(draftKey, deleted)
         if (!deleted) return
+        dictation.reset(draftKey, true)
         removeComposerDrafts(draftProjectsRef.current[draftKey] ?? projectIdRef.current, draftKey)
         delete draftsRef.current[draftKey]
         delete versionsRef.current[draftKey]

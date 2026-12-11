@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { waitFor } from '@testing-library/react'
-import { act, StrictMode } from 'react'
+import { fireEvent, waitFor, within } from '@testing-library/react'
+import { act, StrictMode, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -24,6 +24,7 @@ import {
 } from '@/stores/session-store'
 import type { ArtifactPreviewResult } from '../../../../shared/artifacts'
 import type { ProjectFileItem, ProjectFilesChangedEvent } from '../../../../shared/project-files'
+import type { PackageAttachmentGroup } from '../../../../shared/package-attachment'
 import {
   createUploadVersionReference,
   getUploadedAttachmentName,
@@ -233,6 +234,7 @@ describe('ProjectFilesView', () => {
   let container: HTMLDivElement
   let root: Root
   let projectFilesChangedListener: ((event: ProjectFilesChangedEvent) => void) | undefined
+  const projectFilesChangedSubscribers = new Set<(event: ProjectFilesChangedEvent) => void>()
 
   beforeEach(() => {
     usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
@@ -241,6 +243,7 @@ describe('ProjectFilesView', () => {
       setProjectFilesFilter: vi.fn()
     } as unknown as typeof useSettingsStore extends { getState: () => infer S } ? S : never)
     projectFilesChangedListener = undefined
+    projectFilesChangedSubscribers.clear()
     container = document.createElement('div')
     document.body.appendChild(container)
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(createCachedImageFetchResponse()))
@@ -374,8 +377,12 @@ describe('ProjectFilesView', () => {
       }),
       repairIndex: vi.fn().mockResolvedValue(undefined),
       onChanged: vi.fn((listener) => {
-        projectFilesChangedListener = listener
-        return () => undefined
+        projectFilesChangedSubscribers.add(listener)
+        projectFilesChangedListener = (event) =>
+          projectFilesChangedSubscribers.forEach((subscriber) => subscriber(event))
+        return () => {
+          projectFilesChangedSubscribers.delete(listener)
+        }
       })
     }
     // The view lists only the active project's files; test sessions use the 'default' projectId.
@@ -583,6 +590,135 @@ describe('ProjectFilesView', () => {
         search: { filenameContains: 'timeline' }
       })
     )
+  })
+
+  it('counts only the package attachments shown by the file search', async () => {
+    window.api.packageAttachments = {
+      list: vi.fn<Window['api']['packageAttachments']['list']>().mockResolvedValue([
+        {
+          title: 'Imported session',
+          readOnly: true,
+          index: {
+            schemaVersion: 1,
+            projectId: 'default',
+            sessionId: 'session-1',
+            revision: 1,
+            categories: [],
+            files: ['notes.md', 'results.csv'].map((name, index) => ({
+              id: `att_${index + 1}`,
+              name,
+              originalName: name,
+              categoryId: null,
+              size: 12,
+              sha256: 'a'.repeat(64),
+              mimeType: 'text/plain',
+              addedAt: '2026-01-01T00:00:00Z'
+            }))
+          }
+        }
+      ]),
+      read: vi.fn(),
+      delete: vi.fn(),
+      stageForChat: vi.fn()
+    }
+    await renderView([createSession({})])
+    await act(async () =>
+      clickDropdownTrigger(container.querySelector('[aria-label="Filter project files"]'))
+    )
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>('[data-filter-id="package-attachments"]')?.click()
+    )
+    expect(container.textContent).toContain('2 files')
+    const search = container.querySelector<HTMLInputElement>('[aria-label="Search project files"]')!
+    const setValue = Object.getOwnPropertyDescriptor(
+      window.HTMLInputElement.prototype,
+      'value'
+    )!.set!
+    await act(async () => {
+      setValue.call(search, ' NOTES ')
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(container.textContent).toContain('notes.md')
+    expect(container.textContent).not.toContain('results.csv')
+    expect(container.textContent).toContain('1 file')
+    await act(async () => {
+      setValue.call(search, 'no such attachment')
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(container.textContent).toContain('No results found')
+  })
+
+  it('opens each copy’s attachment menu and confirms deletion for the writable session', async () => {
+    const { PackageAttachmentList } = await import('./PackageAttachmentList')
+    const group = (
+      sessionId: string,
+      title: string,
+      readOnly: boolean
+    ): PackageAttachmentGroup => ({
+      title,
+      readOnly,
+      index: {
+        schemaVersion: 1,
+        projectId: 'default',
+        sessionId,
+        revision: 1,
+        categories: [],
+        files: [
+          {
+            id: 'att_shared',
+            name: 'notes.txt',
+            originalName: 'notes.txt',
+            categoryId: null,
+            size: 1,
+            sha256: 'a'.repeat(64),
+            mimeType: 'text/plain',
+            addedAt: '2026-01-01T00:00:00Z'
+          }
+        ]
+      }
+    })
+    const deferred = Promise.withResolvers<void>()
+    const remove = vi.fn(() => deferred.promise)
+    const refresh = vi.fn()
+    window.api.packageAttachments = {
+      list: vi.fn(),
+      read: vi.fn(),
+      delete: remove,
+      stageForChat: vi.fn()
+    }
+    container = document.createElement('div')
+    document.body.append(container)
+    root = createRoot(container)
+    await act(async () =>
+      root.render(
+        <PackageAttachmentList
+          groups={[group('import', 'Imported', true), group('copy', 'Writable copy', false)]}
+          refresh={refresh}
+        />
+      )
+    )
+    const [first, second] = within(container).getAllByRole('button', { name: 'notes.txt' })
+    const ui = within(document.body)
+    await act(async () => fireEvent.contextMenu(first))
+    expect(ui.getByRole('menuitem', { name: 'Preview' })).toBeDefined()
+    expect(ui.queryByRole('menuitem', { name: 'Delete' })).toBeNull()
+    await act(async () => fireEvent.keyDown(ui.getByRole('menu'), { key: 'Escape' }))
+    await act(async () => fireEvent.contextMenu(second))
+    await act(async () => ui.getByRole('menuitem', { name: 'Delete' }).click())
+    const prompt = within(ui.getByRole('alertdialog', { name: 'Remove “notes.txt”?' }))
+    const confirm = prompt.getByRole('button', { name: 'Delete' })
+    await act(async () => {
+      confirm.click()
+      confirm.click()
+    })
+    expect(remove).toHaveBeenCalledExactlyOnceWith({
+      projectId: 'default',
+      sessionId: 'copy',
+      attachmentId: 'att_shared',
+      expectedSha256: 'a'.repeat(64)
+    })
+    await act(async () => deferred.resolve())
+    expect(refresh).toHaveBeenCalledOnce()
   })
 
   it('mirrors the repository ASCII-only case folding in search results', async () => {
@@ -1025,9 +1161,15 @@ describe('ProjectFilesView', () => {
     expect(countLabel?.textContent).toBe('1 file')
   })
 
-  it('shows an actionable incomplete-index state instead of an empty state', async () => {
+  it('checks an uncertain repair without submitting it again', async () => {
     await renderView([])
-    const repairIndex = vi.fn().mockResolvedValue(undefined)
+    const repairIndex = vi
+      .fn()
+      .mockRejectedValue(
+        new Error(
+          "Error invoking remote method 'project-files:repair-index': DesktopRuntimeDisconnectedError: connection closed"
+        )
+      )
     Object.assign(window.api.projectFiles, { repairIndex })
     vi.mocked(window.api.projectFiles.getOverview).mockResolvedValue({
       totalCount: 0,
@@ -1064,19 +1206,40 @@ describe('ProjectFilesView', () => {
       await Promise.resolve()
     })
     expect(repairIndex).toHaveBeenCalledWith({ projectId: 'default' })
+    expect(container.textContent).toContain('Reconnect to check whether indexing finished.')
+    const check = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Check index status'
+    )!
+    const overview = vi.mocked(window.api.projectFiles.getOverview)
+    overview.mockRejectedValueOnce(new Error('command-failed'))
+    await act(async () => check.click())
+    expect(container.textContent).toContain('Could not check the file index status.')
+    overview.mockResolvedValueOnce({
+      totalCount: 0,
+      uploadCount: 0,
+      artifactCount: 0,
+      artifactGroupCount: 0,
+      isIndexComplete: true
+    })
+    await act(async () => check.click())
+    expect(container.textContent).not.toContain('Check index status')
+    expect(repairIndex).toHaveBeenCalledTimes(1)
   })
 
-  it('wraps and announces a long file loading error while keeping retry available', async () => {
-    const message =
-      'Could not load project files because the remote catalog returned a detailed error that must remain readable on narrow screens.'
+  it('announces the failed read and keeps the command detail out of the alert', async () => {
+    const message = 'Error invoking remote method: ApplicationCommandError: command-failed'
 
     await renderView([], false, () => {
       vi.mocked(window.api.projectFiles.getOverview).mockRejectedValue(new Error(message))
     })
 
     await vi.waitFor(() => {
-      expect(container.querySelector('[role="alert"]')?.textContent).toContain(message)
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        'Could not load project files'
+      )
     })
+    expect(container.textContent).not.toContain(message)
+    expect(container.textContent).not.toContain('Reconnect')
 
     const alert = container.querySelector<HTMLElement>('[role="alert"]')
     const errorText = alert?.querySelector('p')
@@ -1675,7 +1838,7 @@ describe('ProjectFilesView', () => {
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
 
-    expect(container.textContent).toContain('Upload page unavailable')
+    expect(container.textContent).toContain('Could not load project files')
     const retry = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
       (button) => button.textContent === 'Retry'
     )
@@ -1687,8 +1850,48 @@ describe('ProjectFilesView', () => {
     })
 
     expect(attempts).toBe(2)
-    expect(container.textContent).not.toContain('Upload page unavailable')
+    expect(container.textContent).not.toContain('Could not load project files')
     expect(container.textContent).toContain('retry.txt')
+  })
+
+  it('keeps search hits and retries the same continuation after a disconnect', async () => {
+    const first = createUpload({ originalName: 'report.csv' })
+    const fixture = [createSession({ messages: [createMessage({ uploads: [first] })] })]
+    const item = projectFileFixturesFromSessions(fixture).uploadFiles[0]
+    await renderView(fixture)
+    const list = vi.mocked(window.api.projectFiles.listFiles)
+    list
+      .mockResolvedValueOnce({ items: [item], totalCount: 2, nextCursor: 'next-hit' })
+      .mockRejectedValueOnce({ code: 'desktop-runtime-disconnected', message: 'read interrupted' })
+      .mockResolvedValueOnce({
+        items: [{ ...item, id: 'second', name: 'report-2.csv' }],
+        totalCount: 2
+      })
+    const search = container.querySelector<HTMLInputElement>('input[type="search"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(
+        search,
+        'report'
+      )
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await vi.waitFor(() =>
+      expect(container.querySelector('[aria-label="Load more uploaded files"]')).not.toBeNull()
+    )
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[aria-label="Load more uploaded files"]')!.click()
+    )
+    expect(container.textContent).toContain('Could not load more search results.')
+    expect(container.textContent).toContain('Reconnect to the local service and try again.')
+    expect(container.textContent).toContain('report.csv')
+    const retry = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Retry'
+    )!
+    await act(async () => retry.click())
+    const tail = list.mock.calls.slice(-2).map(([request]) => request)
+    expect(tail[0]).toMatchObject({ cursor: 'next-hit', search: { filenameContains: 'report' } })
+    expect(tail[1]).toEqual(tail[0])
+    expect(container.textContent).toContain('report-2.csv')
   })
 
   it('opens a filter menu with a "this computer" entry', async () => {
@@ -2975,14 +3178,14 @@ describe('ProjectFilesView', () => {
       projectId: 'default',
       fileId: 'artifact-1',
       mimeType: 'image/png',
-      imagePreview: true
+      imagePreview: 'thumbnail'
     })
     expect(window.api.previewResources.acquire).toHaveBeenCalledWith({
       source: 'upload',
       projectId: 'default',
       fileId: 'upload-1',
       mimeType: 'image/png',
-      imagePreview: true
+      imagePreview: 'thumbnail'
     })
     expect(
       vi
@@ -3071,7 +3274,7 @@ describe('ProjectFilesView', () => {
       projectId: 'default',
       fileId: 'artifact-1',
       mimeType: 'image/png',
-      imagePreview: true
+      imagePreview: 'thumbnail'
     })
   })
 
@@ -3156,6 +3359,7 @@ describe('ProjectFilesView', () => {
       projectId: 'default',
       sessionId: 'session-1',
       fileId: 'artifact-csv',
+      versionId: 'artifact-csv',
       maxBytes: 32768,
       encoding: 'utf8'
     })
@@ -3197,6 +3401,56 @@ describe('ProjectFilesView', () => {
 
     // The existence probe rejected with ENOENT, so the tile carries the "Missing" tag.
     expect(container.textContent).toContain('Missing')
+  })
+
+  it('refreshes file previews when only the selected version changes', async () => {
+    const { useProjectFilePreviewReader, useProjectFilePreviews } =
+      await import('./project-files-preview-owner')
+    const file: ProjectFileItem = {
+      id: 'artifact:diagram',
+      source: 'artifact',
+      sourceFileId: 'diagram',
+      sourceVersionId: 'version-1',
+      projectId: 'default',
+      sessionId: 'session-1',
+      name: 'diagram.treefile',
+      path: '/workspace/diagram.treefile',
+      mimeType: 'text/plain',
+      size: 100,
+      mtimeMs: 1710000000000,
+      sortAtMs: 1710000000000
+    }
+    vi.mocked(window.api.artifacts.readPreview)
+      .mockResolvedValueOnce({
+        content: 'first version',
+        encoding: 'utf8',
+        size: 100,
+        truncated: false
+      })
+      .mockResolvedValueOnce({
+        content: 'second version',
+        encoding: 'utf8',
+        size: 100,
+        truncated: false
+      })
+    const Preview = ({ files }: { files: ProjectFileItem[] }): ReactElement => {
+      const reader = useProjectFilePreviewReader()
+      const previews = useProjectFilePreviews(files, reader)
+      return <span>{previews.get(file.id)?.content}</span>
+    }
+
+    root = createRoot(container)
+    await act(async () => {
+      root.render(<Preview files={[file]} />)
+    })
+    await waitFor(() => expect(container.textContent).toBe('first version'))
+    await act(async () => {
+      root.render(<Preview files={[{ ...file, sourceVersionId: 'version-2' }]} />)
+    })
+    await waitFor(() => expect(container.textContent).toBe('second version'))
+    expect(window.api.artifacts.readPreview).toHaveBeenLastCalledWith(
+      expect.objectContaining({ fileId: 'diagram', versionId: 'version-2' })
+    )
   })
 
   it('keeps previews for every currently rendered file beyond the hidden cache limit', async () => {

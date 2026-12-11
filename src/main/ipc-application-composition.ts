@@ -1,9 +1,29 @@
-import { hasPendingLifecycleSettlement, waitForLifecycleSettlement } from './lifecycle-settlement'
+import { createSessionJobHistoryReader } from './compute/job-repository'
+import { readImportedComputeJobs, readImportedFilm } from './session-package/stored-origin'
+import { createFilmFileAccess } from './research-video/stored-presentation'
+import { composeImageTasks } from './composition/image-tasks'
+import { RestrictedInferenceRunner } from './acp/restricted-inference-runner'
+import { PromptOptimizationService } from './projects/prompt-optimization'
+import { ScheduleRunSessions } from './schedules/run-session'
+import { ScheduleMcp } from './schedules/mcp'
+import { ScheduleManagement } from './schedules/management'
+import { ScheduleRepository } from './schedules/repository'
+import { ScheduleDispatcher } from './schedules/dispatcher'
+import { createScheduleExecution } from './schedules/execution'
+import { getProjectDbClient } from './projects/prisma-client'
+import { resolveConfigRoot as scheduleConfigRoot, resolveDataRoot } from './storage-root'
+import { composeResearchFilm } from './composition/research-film'
+import { composeImageModel } from './composition/image-model'
+import { createDictationOwner } from './dictation/owner'
+import { selectDictationEngines, whisperRevision } from './dictation/models'
+import { createLocalModelOwner, createLocalModelApi } from './local-models/owner'
+import { registerLocalModelIpcHandlers } from './desktop-surface-declarations'
 import { type DiagnosticOperation } from '@aipoch/diagnostics/node'
 import type { ArtifactReproducibilityCheckState } from '../shared/artifact-reproducibility'
 import type { SessionSummary } from '../shared/session-persistence'
 import { type AppIconPreview, type AppIconVariant } from '../shared/settings'
-import type { UploadTransferProgress } from '../shared/uploads'
+import { createUploadVersionReference, type UploadTransferProgress } from '../shared/uploads'
+import type { ReadProjectFileRequest, UploadProjectFileRequest } from '../shared/project-files'
 import { createAcpRuntime } from './acp/runtime-composition'
 import type { ApplicationCommandComposition } from './application-command-composition-contract'
 import { createApplicationEventModule, type ApplicationEventSource } from './application-events'
@@ -19,13 +39,16 @@ import { composeBackendLifecycle } from './composition/backend-lifecycle'
 import { composeBackgroundResults } from './composition/background-results'
 import { composeCommandDependencies } from './composition/command-dependencies'
 import { composeComputeAdmission, composeComputeServices } from './composition/compute'
+import type { ComputeHandlers } from './compute/handler-contract'
 import { composeComputeRecovery } from './composition/compute-recovery'
 import { composeConnectorRecovery, composeConnectors } from './composition/connectors'
+import { composeResearchSources } from './composition/research-sources'
 import { composeDelegation } from './composition/delegation'
 import { composeDesktopUtilities } from './composition/desktop-utilities'
 import { composeDocumentReading } from './composition/document-reading'
 import { composeHandoff, composeStorageHandoff } from './composition/handoff'
 import { composeManagedFiles } from './composition/managed-files'
+import { toPptxDraftChangedEvent } from './pptx-edit/draft-summary'
 import { composeNotebookBridge } from './composition/notebook-bridge'
 import { composeNotebookRuntime } from './composition/notebook-runtime'
 import { composeNotebookSurfaces } from './composition/notebook-surfaces'
@@ -58,10 +81,18 @@ import {
   createElectronSurfaceAdapter
 } from './desktop-surface-declarations'
 import { LocalePreferenceOwner } from './locale/owner'
+import { netFetchStandard } from './network-fetch'
+import { TeamCaseService } from './session-package/team-cases'
+import { CaseAttachmentPreviews } from './session-package/case-attachments'
 import { createManagedPreviewProtocolHandler } from './managed-preview-handler'
 import { runtimeMetadata } from './runtime-metadata'
+import { uploadProjectFile } from './web-service/project-file-upload'
 
-import { QUIT_SHUTDOWN_BUDGET_MS, type ShutdownStepOutcome } from './lifecycle-shutdown'
+import {
+  createQuitPreparation,
+  QUIT_SHUTDOWN_BUDGET_MS,
+  type ShutdownStepOutcome
+} from './lifecycle-shutdown'
 import { type NativeTranslator } from './locale/main-process-messages'
 import type { PreviewProtocolRegistrar } from './managed-preview-protocol'
 import { TaskNotificationService } from './notifications/task-notifications'
@@ -87,7 +118,9 @@ import {
 } from './storage/migration-state'
 import type { TaskControlPorts } from './tasks/task-control-ports'
 import type { TaskAgentPort } from './tasks/task-runner'
+import { readProjectFile } from './tasks/project-files'
 import type { TrayNavigationSession } from './tray-navigation'
+import { defaultOcrLanguagesForLocale } from '../shared/local-models'
 
 export type IpcRegistrationOptions = {
   notificationDelivery?: (
@@ -104,7 +137,7 @@ export type IpcRegistrationOptions = {
     clientId: string,
     state: import('../shared/office-preview').OfficePreviewRuntimeState
   ) => void
-  canRequestDesktopCredential?: () => boolean
+  canRequestCredential?: () => boolean
   reportMarketplaceProgress?: (
     clientId: string,
     progress: import('../shared/specialist-marketplace').MarketplaceDownloadProgress
@@ -132,7 +165,7 @@ export type IpcRegistrationOptions = {
 }
 
 export type ApplicationRuntimeInterfaces = {
-  fetchPreview: (request: Request) => Promise<Response>
+  fetchPreview: (request: Request, remote?: boolean) => Promise<Response>
   openSessionPackageFile: (path: string | null) => void
   beginBrowserPackageImport: (url: unknown, cancelled?: boolean) => Promise<void>
   cancelBrowserPackageImport: (id: string) => Promise<void>
@@ -141,9 +174,11 @@ export type ApplicationRuntimeInterfaces = {
   startBrowserPackageImportDiscovery: (port?: number) => Promise<void>
   applicationCommands: Pick<
     ApplicationCommandComposition,
-    'localWeb' | 'remoteWeb' | 'task' | 'desktop' | 'beginStopping'
+    'localWeb' | 'remoteWeb' | 'task' | 'desktop' | 'beginStopping' | 'holdUpdateAdmission'
   >
   applicationEvents: ApplicationEventSource
+  // Independent of whether the compatible engine and model have been downloaded.
+  dictationAvailable: boolean
   permissionApprovalPresence: PermissionApprovalPresence
   bindRemoteAccess: ApplicationCommandComposition['bindRemoteAccess']
   taskNotifications: Pick<
@@ -155,18 +190,29 @@ export type ApplicationRuntimeInterfaces = {
     'configureDesktop' | 'syncViewState' | 'handleAppFocus' | 'handleWindowCreated' | 'refreshBadge'
   >
   settingsService: WindowSettingsCapabilities
+  initializeDesktopKiloDefaults: (upgrading: boolean) => Promise<void>
   commitClosePreference: (
     preference: Parameters<WindowSettingsCapabilities['setClosePreference']>[0]
   ) => Promise<void>
   taskAgent: TaskAgentPort
+  taskNotebook: Pick<
+    import('./notebook/runtime-service').NotebookRuntimeService,
+    'inspectTaskExecution' | 'readAgentRunIndex' | 'readAgentRun'
+  >
+  sessionFilms: import('./web-service/session-film').SessionFilmPorts
+  taskNotebookEnvironment: import('./notebook/environment-lifecycle-workflows').ManagedNotebookSetup
+  taskNotebookRuntimes: import('./web-service/task-api').TaskNotebookRuntimes
   taskControls: TaskControlPorts
   computePreferences: Pick<SessionEnabledComputeHostsOwner, 'withReservation' | 'set'>
+  computeHosts?: Pick<ComputeHandlers, 'list' | 'save' | 'probe' | 'delete' | 'deletionStatus'>
   sessionDeletionCapability: Pick<SessionDeletion, 'setSessionDeletionHandlers'>
   archiveCapability: Pick<ArchiveCoordinator, 'isSessionAvailableById' | 'setMarkReadSessions'>
   detectActiveSessions: () => ReturnType<typeof detectActiveSessions>
   listTrayNavigationSessions: () => Promise<readonly TrayNavigationSession[]>
   prepareDesktopUpdate: import('./update/strategy').InstallGate
-  inspectDesktopUpdate: () => Promise<import('./update/strategy').InstallReadiness>
+  inspectDesktopUpdate: (
+    signal?: AbortSignal
+  ) => Promise<import('./update/strategy').InstallReadiness>
   abortDesktopUpdate: () => void
   hasActivePackageTransfer: () => boolean
   hasActiveReviewerWork: () => boolean
@@ -197,7 +243,7 @@ export const createApplicationModules = async (
     systemLanguageTags,
     reportUploadProgress,
     reportOfficePreviewState,
-    canRequestDesktopCredential,
+    canRequestCredential,
     reportMarketplaceProgress,
     reportReproducibilityCheck,
     notificationDelivery,
@@ -284,23 +330,48 @@ export const createApplicationModules = async (
     runtimeRef,
     modules
   })
+  const imageModel = await composeImageModel({
+    managedFileVersionService: uploadStorage.managedFileVersionService,
+    ...settingsBootstrap,
+    ...sessionFoundation,
+    modules
+  })
+  const filmFileAccess = createFilmFileAccess()
   const sessionPackages = await composeSessionPackages({
+    filmFileAccess,
     ...settingsBootstrap,
     ...storageStartup,
     uploadRepository: uploadStorage.uploadRepository,
     ...sessionFoundation,
     getDetectSessionExportBlockingSessions: () =>
       projectLifecycle.detectSessionExportBlockingSessions,
+    listSpecialists: () => specialistCatalog.specialistService.listCatalog(),
+    getSpecialistPackages: () => specialistPackages.specialistPackageService,
+    getSessionExportOwners: () => ({
+      archiveCoordinator: projectLifecycle.archiveCoordinator,
+      sessionPersistenceCoordinator: sessionAuthority.sessionPersistenceCoordinator,
+      notebookService: notebookRuntime.notebookService
+    }),
+    readImageTasks: (scope) => imageTasks.list(scope, true),
     modules
   })
   const managedFiles = composeManagedFiles({
+    projectRepository: sessionPackages.projectRepository,
+    packageAttachments: sessionPackages.sessionPackageService.packageAttachments,
+    openCaseAttachment: (ownerId, path) => caseAttachments.openFile(ownerId, path),
     ...settingsBootstrap,
     managedFileVersionService: uploadStorage.managedFileVersionService,
     ...sessionFoundation,
     getNotebookInputRegistry: () => sessionAuthority.notebookInputRegistry,
+    isSceneVideoFile: (file) => researchFilm.researchVideoPresentation.isSceneVideoFile(file),
+    captureImageGenerationPreviewScope: (request) =>
+      notebookBridge.notebookRpcServer.captureImageGenerationPreviewScope(request),
     // Catalog access begins after composition, sharing the application's sole Literature owner.
     readLiteratureItems: (itemIds) => researchCatalog.literatureCatalog.getMany(itemIds)
   })
+  managedFiles.pptxDrafts.subscribe((event) =>
+    applicationEvents.publish('pptx-draft:changed', toPptxDraftChangedEvent(event))
+  )
   const sessionAuthority = await composeSessionAuthority({
     uploadRepository: uploadStorage.uploadRepository,
     managedFileVersionService: uploadStorage.managedFileVersionService,
@@ -313,7 +384,6 @@ export const createApplicationModules = async (
   })
   const documentReading = await composeDocumentReading({
     sessionPackageService: sessionPackages.sessionPackageService,
-    declareElectronAdapter,
     applicationEvents,
     pdfUploadImporter: uploadStorage.pdfUploadImporter,
     uploadRepository: uploadStorage.uploadRepository,
@@ -321,9 +391,107 @@ export const createApplicationModules = async (
     ...managedFiles,
     ...sessionAuthority,
     modules,
-    settingsService: settingsBootstrap.settingsService
+    settingsService: settingsBootstrap.settingsService,
+    defaultOcrLanguages: () => defaultOcrLanguagesForLocale(localeOwner.snapshot().locale)
   })
+  const optimizationRunner = new RestrictedInferenceRunner({
+    appVersion: runtimeMetadata().version,
+    configRoot: sessionAuthority.configRoot,
+    profileNamespace: 'prompt-optimization',
+    taskOnly: true,
+    allowNativeCodexSubscription: true,
+    resolveTarget: (target, context) =>
+      settingsBootstrap.settingsService.resolveExplicitAgentBackend(target, context)
+  })
+  await modules.add({ optimizationRunner }, ({ optimizationRunner: runner }) => ({
+    name: 'prompt-optimization',
+    capability: undefined,
+    start: () => runner.sweepStaleProfiles(),
+    dispose: () => runner.shutdown()
+  }))
+  const promptOptimization = new PromptOptimizationService({
+    getProject: (id) => sessionPackages.projectRepository.get(id),
+    resolveTarget: settingsBootstrap.resolveSessionAgentTarget,
+    runner: optimizationRunner
+  })
+  const imageTasks = await composeImageTasks({
+    imageModel,
+    managedFiles,
+    sessionAuthority,
+    sessionRepository: sessionFoundation.sessionRepository,
+    modules
+  })
+  const notifications = composeNotifications({
+    surfaceAdapters,
+    settingsBootstrap,
+    storageStartup,
+    sessionAuthority,
+    notificationDelivery,
+    headless,
+    translate
+  })
+  const researchFilm = await composeResearchFilm({
+    translate,
+    applicationEvents,
+    taskNotifications: notifications.taskNotifications,
+    previewResources: managedFiles.previewResources,
+    ...settingsBootstrap,
+    ...sessionFoundation,
+    ...sessionAuthority,
+    filmFileAccess,
+    readSessionJobs: createSessionJobHistoryReader(
+      () => getProjectDbClient(sessionAuthority.configRoot),
+      (scope) => readImportedComputeJobs(resolveDataRoot(), scope)
+    ),
+    loadImportedFilm: (request, options) =>
+      readImportedFilm(resolveDataRoot(), sessionAuthority.configRoot, request, options),
+    modules
+  })
+  const engines = selectDictationEngines()
+  const speechModels = engines.recognized.length
+    ? createLocalModelOwner({
+        namespace: 'speech-recognition',
+        revisions: engines.recommended ? [engines.recommended] : [],
+        recognizedRevisions: engines.recognized,
+        requireRecommendedRevision: true
+      })
+    : undefined
+  const whisper =
+    speechModels &&
+    createLocalModelOwner({
+      namespace: 'speech-recognition-whisper',
+      revisions: engines.recommended ? [whisperRevision] : [],
+      recognizedRevisions: [whisperRevision],
+      requireRecommendedRevision: true
+    })
+  const dictation =
+    engines.recommended && speechModels ? createDictationOwner(speechModels, whisper) : undefined
+  if (speechModels)
+    await modules.add(speechModels, (owner) => ({
+      name: 'composer-dictation',
+      capability: undefined,
+      dispose: async () => {
+        if (dictation) await dictation.close()
+        else await Promise.all([owner.close(), whisper?.close()])
+      }
+    }))
+  const localModels = createLocalModelApi(
+    documentReading.localModelOwner,
+    documentReading.localTranslationModels,
+    documentReading.ocrModels,
+    researchFilm.researchNarrationModels,
+    researchFilm.videoExportModels,
+    speechModels,
+    whisper
+  )
+  declareElectronAdapter('local-models', () =>
+    registerLocalModelIpcHandlers(localModels, dictation)
+  )
+  const scheduleRepository = new ScheduleRepository(() => getProjectDbClient(scheduleConfigRoot()))
   const projectLifecycle = composeProjectLifecycle({
+    imageTasks,
+    promptOptimization,
+    scheduleRepository,
     applicationEvents,
     ...storageStartup,
     uploadRepository: uploadStorage.uploadRepository,
@@ -388,17 +556,9 @@ export const createApplicationModules = async (
     ...specialistCatalog,
     modules
   })
-  const notifications = composeNotifications({
-    surfaceAdapters,
-    settingsBootstrap,
-    storageStartup,
-    sessionAuthority,
-    notificationDelivery,
-    headless,
-    translate
-  })
+  const researchSources = composeResearchSources(settingsBootstrap)
   const connectors = await composeConnectors({
-    canRequestDesktopCredential,
+    canRequestCredential,
     ...settingsBootstrap,
     uploadRepository: uploadStorage.uploadRepository,
     managedFileVersionService: uploadStorage.managedFileVersionService,
@@ -475,6 +635,7 @@ export const createApplicationModules = async (
     ...computeAdmission,
     ...agentControls,
     ...delegation,
+    imageModel,
     modules,
     composition
   })
@@ -500,7 +661,19 @@ export const createApplicationModules = async (
     sessionAuthority,
     translate
   })
+  let wakeSchedules = (): void => {}
+  const publishScheduleChange = (projectId: string, sessionId: string | null): void => {
+    applicationEvents.publish('schedules:changed', { projectId, sessionId })
+    wakeSchedules()
+  }
+  const schedules = new ScheduleManagement(
+    scheduleRepository,
+    sessionAuthority.sessionPersistenceCoordinator,
+    projectLifecycle.archiveCoordinator,
+    publishScheduleChange
+  )
   const agentRuntime = await composeAgentRuntime({
+    schedules: new ScheduleMcp(schedules),
     sandboxNetworkApprovalOwner: sessionProjection.sandboxNetworkApprovalOwner,
     ...settingsBootstrap,
     ...storageStartup,
@@ -584,7 +757,8 @@ export const createApplicationModules = async (
   })
   const handoff = await composeHandoff({
     holdUpdateAdmission: () => applicationCommandComposition.holdUpdateAdmission(),
-    loadSessionSummaries: () => sessionFoundation.sessionRepository.loadSessionSummaries(),
+    loadSessionSummaries: (signal) =>
+      sessionFoundation.sessionRepository.loadSessionSummaries(signal),
     declareElectronAdapter,
     webSessionPersistenceFlush,
     ...settingsBootstrap,
@@ -661,6 +835,7 @@ export const createApplicationModules = async (
   })
   const artifactSurfaces = composeArtifactSurfaces({
     reportReproducibilityCheck,
+    sessionPackageService: sessionPackages.sessionPackageService,
     surfaceAdapters,
     declareElectronAdapter,
     ...storageStartup,
@@ -761,7 +936,60 @@ export const createApplicationModules = async (
     declareElectronAdapter
   })
   sessionAuthority.reviewerCommandOwnerRef.current = reviewerCommandOwner
+  const packageService = sessionPackages.sessionPackageService
+  const teamCases = new TeamCaseService({
+    tempRootDir: packageService.packageTemporaryRoot,
+    getTeamView: () =>
+      settingsBootstrap.settingsService.getTeamView?.() ?? { state: 'unconfigured' },
+    listTeamCases: (query, signal) =>
+      settingsBootstrap.settingsService.listTeamCases(query, signal),
+    getTeamCase: (caseId, signal) => settingsBootstrap.settingsService.getTeamCase(caseId, signal),
+    getTeamCaseDownload: (caseId, signal) =>
+      settingsBootstrap.settingsService.getTeamCaseDownload(caseId, signal),
+    uploadTeamCase: (input, signal) =>
+      settingsBootstrap.settingsService.uploadTeamCase(input, signal),
+    enqueuePackageFile: (path, onReleased) =>
+      sessionPackageSurfaces.sessionPackageDesktop.enqueueFile(path, onReleased, true),
+    isImportBusy: () =>
+      sessionPackageSurfaces.sessionPackageDesktop.operations.active ||
+      sessionPackageSurfaces.browserPackageImport.active,
+    cancelQueuedFile: (path) =>
+      sessionPackageSurfaces.sessionPackageDesktop.cancelReceivedFile(path),
+    publishDownloadChanged: (snapshot) =>
+      applicationEvents.publish('sessions:org-case-download-changed', snapshot),
+    downloadFetch: netFetchStandard
+  })
+  const caseAttachments = new CaseAttachmentPreviews({
+    team: teamCases,
+    tempRoot: packageService.packageTemporaryRoot,
+    prepareTempRoot: () => packageService.preparePackageTemporaryRoot()
+  })
+  const unregisterTeamCaseUploader =
+    sessionPackageSurfaces.sessionPackageDesktop.registerTeamCaseUploader?.((input, signal) =>
+      teamCases.uploadCase(input, signal)
+    )
+  const unregisterTeamTransferCheck = sessionPackageSurfaces.registerExternalTransferCheck?.(() =>
+    teamCases.hasActiveDownload()
+  )
+  const unsubscribeTeamCaseConnectionSync = applicationEvents.subscribe?.((event) => {
+    if (event.channel === 'settings:changed') {
+      teamCases.handleTeamViewChanged(event.payload.lab)
+    }
+  })
+  await modules.add(teamCases, (cases) => ({
+    name: 'team-cases',
+    capability: cases,
+    dispose: async () => {
+      unregisterTeamCaseUploader?.()
+      unregisterTeamTransferCheck?.()
+      unsubscribeTeamCaseConnectionSync?.()
+      cases.dispose()
+      await caseAttachments.dispose()
+    }
+  }))
   const commandDependencies = composeCommandDependencies({
+    schedules,
+    imageTasks,
     localeOwner,
     reportUploadProgress,
     sideChatCommands,
@@ -775,11 +1003,15 @@ export const createApplicationModules = async (
     managedFiles,
     sessionAuthority,
     documentReading,
+    researchFilm,
+    localModels,
+    dictation,
     projectLifecycle,
     notebookRuntime,
     researchCatalog,
     ...notifications,
     connectors,
+    researchSources,
     computeServices,
     computeAdmission,
     delegation,
@@ -794,10 +1026,13 @@ export const createApplicationModules = async (
     storageHandoff,
     artifactSurfaces,
     sessionPackageSurfaces,
+    teamCases,
+    caseAttachments,
     reviewerCommandOwner,
     listAppIconPreviews
   })
   await composeBackendLifecycle({
+    notebookService: notebookRuntime.notebookService,
     settingsBootstrap,
     managedFiles,
     sessionAuthority,
@@ -818,8 +1053,59 @@ export const createApplicationModules = async (
     dispose: () => owner.dispose(),
     disposeTimeoutMs: QUIT_SHUTDOWN_BUDGET_MS
   }))
+  // Deferred catalog cleanup starts after foreground commands are ready. Session Details recovery
+  // is triggered by the Session load path when the user opens a Session.
+  await modules.add(sessionProjection, (projection) => {
+    const recovery = projection.createDeferredRecovery(async () => undefined)
+    return {
+      name: 'deferred-session-recovery',
+      capability: recovery,
+      start: () => recovery.start(),
+      dispose: () => recovery.dispose(),
+      disposeTimeoutMs: QUIT_SHUTDOWN_BUDGET_MS
+    }
+  })
+  const scheduleDispatcher = await modules.add(undefined, () => {
+    const owner = new ScheduleDispatcher(
+      () => getProjectDbClient(scheduleConfigRoot()),
+      createScheduleExecution({
+        runSessions: new ScheduleRunSessions(
+          sessionAuthority.sessionPersistenceCoordinator,
+          projectLifecycle.archiveCoordinator,
+          (id) => sessionPackages.projectRepository.get(id),
+          () => settingsBootstrap.settingsService.getSettingsView()
+        ),
+        sessions: sessionAuthority.sessionPersistenceCoordinator,
+        runtime: agentRuntime.runtime,
+        notebook: notebookRuntime.notebookService,
+        archive: projectLifecycle.archiveCoordinator,
+        resolveAgentTarget: settingsBootstrap.resolveSessionAgentTarget
+      }),
+      publishScheduleChange
+    )
+    wakeSchedules = () => owner.wake()
+    owner.start()
+    return {
+      name: 'session-schedules',
+      capability: owner,
+      dispose: () => owner.dispose(QUIT_SHUTDOWN_BUDGET_MS),
+      disposeTimeoutMs: QUIT_SHUTDOWN_BUDGET_MS
+    }
+  })
   composition.phase('commands')
-  let quitPreparationGeneration = 0
+  const quitPreparation = createQuitPreparation({
+    quiesceAuthentication: () => settingsBootstrap.settingsService.quiesceAuthentication(),
+    prepareAgent: () => {
+      scheduleDispatcher.suspend()
+      return agentRuntime.runtime.prepareForQuit()
+    },
+    prepareBackends: () => handoff.shutdownCoordinator.runForQuitPreparation(),
+    abortAgent: () => {
+      agentRuntime.runtime.abortQuitPreparation()
+      scheduleDispatcher.start()
+    },
+    resumeSideChat: () => sideChat.sideChatRuntime.resumeAfterHandoff()
+  })
 
   return {
     fetchPreview: createManagedPreviewProtocolHandler(managedFiles.previewResources),
@@ -836,30 +1122,112 @@ export const createApplicationModules = async (
       sessionPackageSurfaces.browserPackageImport.startDiscovery(port),
     applicationCommands: {
       beginStopping: applicationCommandComposition.beginStopping,
+      holdUpdateAdmission: applicationCommandComposition.holdUpdateAdmission,
       localWeb: applicationCommandComposition.localWeb,
       remoteWeb: applicationCommandComposition.remoteWeb,
       task: applicationCommandComposition.task,
       desktop: applicationCommandComposition.desktop
     },
     applicationEvents,
+    dictationAvailable: Boolean(dictation),
     permissionApprovalPresence,
     bindRemoteAccess: applicationCommandComposition.bindRemoteAccess,
     taskNotifications: notifications.taskNotifications,
     notificationInbox: storageStartup.notificationInbox,
     settingsService: settingsBootstrap.settingsService,
+    initializeDesktopKiloDefaults: async (upgrading) => {
+      const added =
+        await settingsBootstrap.settingsRepository.initializeDesktopKiloDefaults(upgrading)
+      if (added) await settingsBootstrap.settingsSnapshotCommits.projectAfter(Promise.resolve())
+    },
     commitClosePreference: async (preference) => {
       await settingsBootstrap.settingsSnapshotCommits.currentSnapshotAfter(
         settingsBootstrap.settingsService.setClosePreference(preference)
       )
     },
     taskAgent: agentWorkflows.taskAgent,
+    taskNotebook: notebookRuntime.notebookService,
+    sessionFilms: { ...researchFilm, filmFileAccess },
+    taskNotebookEnvironment: notebookSurfaces.notebookEnvironmentLifecycle.managedSetup,
+    taskNotebookRuntimes: notebookSurfaces.runtimeWorkflows,
     taskControls: {
+      findSessionAfterCatalogHydration: (sessionId) =>
+        withDataRootWrite(() => sessionProjection.findSessionAfterCatalogHydration(sessionId)),
+      findArtifactSessions: (artifactId) =>
+        withDataRootWrite(() =>
+          sessionFoundation.sessionRepository.findArtifactSessions(
+            artifactId,
+            sessionProjection.ensureSessionProjection
+          )
+        ),
+      projectFiles: {
+        listFiles: (request) => sessionAuthority.projectFilesRepository.listFiles(request),
+        resolveUploadReference: async (projectId, versionId) => {
+          const [entry] = await sessionAuthority.projectFilesRepository.readHostArtifactCatalog({
+            projectId,
+            versionId
+          })
+          if (entry?.source !== 'upload' || !entry.sessionId) return undefined
+          return {
+            id: `upload:${entry.sourceFileId}`,
+            source: 'upload',
+            sourceFileId: entry.sourceFileId,
+            versionId: entry.versionId,
+            name: entry.filename,
+            mimeType: entry.contentType,
+            path: createUploadVersionReference(entry.versionId, {
+              projectId,
+              sessionId: entry.sessionId,
+              fileId: entry.sourceFileId
+            })
+          }
+        },
+        readFile: (request: ReadProjectFileRequest) =>
+          readProjectFile(uploadStorage.managedFileVersionService, request),
+        uploadFile: async (request: UploadProjectFileRequest, startPublication) => {
+          const session = await sessionAuthority.sessionPersistenceCoordinator.readSessionSnapshot(
+            request.projectId,
+            request.sessionId
+          )
+          if (!session) throw new Error('The target Session was not found.')
+          if (session.packageOrigin)
+            throw new Error('Imported read-only Sessions cannot receive uploads.')
+          return withDataRootWrite(() =>
+            projectLifecycle.archiveCoordinator.withSessionAvailable(
+              request.projectId,
+              request.sessionId,
+              () =>
+                uploadProjectFile(request, {
+                  repository: uploadStorage.uploadRepository,
+                  startPublication,
+                  withSessionMutation: (projectId, sessionId, mutation) =>
+                    sessionAuthority.sessionPersistenceCoordinator.runSessionMutation(
+                      projectId,
+                      sessionId,
+                      async () => {
+                        const current = await sessionFoundation.sessionRepository.loadSession(
+                          projectId,
+                          sessionId
+                        )
+                        if (!current || current.projectId !== projectId)
+                          throw new Error('The target Session was not found in this Project.')
+                        if (current.packageOrigin)
+                          throw new Error('Imported read-only Sessions cannot receive uploads.')
+                        return mutation()
+                      }
+                    )
+                })
+            )
+          )
+        }
+      },
       specialists: {
         resolve: (reference) =>
           specialistCatalog.specialistService.resolveRunnableByReference(reference)
       }
     },
     computePreferences: computeAdmission.sessionEnabledComputeHostsOwner,
+    computeHosts: computeServices.computeIpcModule.handlers,
     sessionDeletionCapability: sessionAuthority.sessionPersistenceCoordinator,
     archiveCapability: projectLifecycle.archiveCoordinator,
     detectActiveSessions: () =>
@@ -879,8 +1247,8 @@ export const createApplicationModules = async (
         } catch (error) {
           if (!(error instanceof Error) || error.message !== 'Session projection is not ready.')
             throw error
-          await sessionProjection.ensureSessionProjection()
-          summaries = await sessionFoundation.sessionRepository.loadSessionSummaries()
+          // Recovery can return readable sessions while the projection is still incomplete.
+          summaries = (await sessionProjection.ensureSessionProjection()).sessions
         }
         const projects = await sessionPackages.projectRepository.list()
         const projectsById = new Map(
@@ -908,30 +1276,14 @@ export const createApplicationModules = async (
     abortDesktopUpdate: handoff.abortDesktopUpdate,
     hasActivePackageTransfer: () =>
       sessionPackageSurfaces.browserPackageImport.active ||
-      sessionPackageSurfaces.sessionPackageDesktop.hasActiveTransfer(),
+      sessionPackageSurfaces.sessionPackageDesktop.hasActiveTransfer() ||
+      teamCases.hasActiveDownload(),
     hasActiveReviewerWork: () =>
       handoff.reviewerModelRuntimeShutdown.current?.hasActiveWork() ?? false,
     getActiveSettingsInstallId: () => settingsBootstrap.settingsService.getActiveInstallId(),
     holdSettingsInstallAdmission: () => settingsBootstrap.settingsService.holdInstallAdmission(),
-    prepareForQuit: async () => {
-      quitPreparationGeneration += 1
-      const outcome = await agentRuntime.runtime.prepareForQuit()
-      if (outcome !== 'completed') return outcome
-      return handoff.shutdownCoordinator.runForQuitPreparation()
-    },
-    abortQuitPreparation: () => {
-      try {
-        agentRuntime.runtime.abortQuitPreparation()
-      } finally {
-        const generation = quitPreparationGeneration
-        const resume = (): void => {
-          if (generation === quitPreparationGeneration)
-            sideChat.sideChatRuntime.resumeAfterHandoff()
-        }
-        if (hasPendingLifecycleSettlement()) void waitForLifecycleSettlement().then(resume)
-        else resume()
-      }
-    },
+    prepareForQuit: quitPreparation.prepareForQuit,
+    abortQuitPreparation: quitPreparation.abortQuitPreparation,
     electronAdapters: {
       beforeCompute: beforeComputeAdapters,
       compute: {

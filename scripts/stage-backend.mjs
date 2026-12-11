@@ -5,15 +5,29 @@ import {
   desktopBackendDependencies,
   desktopBackendPeerDependencies,
   desktopBundledDependencies,
+  desktopExternalClosure,
   generatedPrismaIncludes,
+  inlineDesktopDependencyMaps,
   isBackendRuntimeDependency,
   isElectronPackage,
-  prismaEngineFilenames
+  missingOptionalDependencies,
+  prismaEngineFilenames,
+  usesPackedDesktopPdfJs
 } from './backend-dependencies.mjs'
+import { prepareBackendStage } from './build-notebook-host.mjs'
 import { cp, mkdir, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve, relative, sep } from 'node:path'
 import { parseArgs } from 'node:util'
+import { packDesktopPdfJs } from './desktop-pdfjs.mjs'
+import { shareDesktopPdfLibPako, stageDesktopPdfLib } from './desktop-pdf-lib.mjs'
+import { bundleDesktopFilmCompiler } from './desktop-film-compiler.mjs'
+import { packWebAssets } from './pack-web-assets.mjs'
+import { syncFileEvidenceCodec } from './sync-file-evidence-codec.mjs'
+import {
+  assertPrivateDependencyChain,
+  stageDesktopDependencyChain
+} from './desktop-dependency-chains.mjs'
 
 const root = resolve(import.meta.dirname, '..')
 const { values } = parseArgs({ options: { desktop: { type: 'boolean', default: false } } })
@@ -25,39 +39,65 @@ const cliManifest = JSON.parse(
 )
 const forbidden = isElectronPackage
 const metadata = JSON.parse(await readFile(join(backend, 'dependencies.json'), 'utf8'))
-const bundledDependencies = desktopBundledDependencies(metadata)
+// External agent runtimes belong to the user's managed installation. Check both compiled
+// inputs and copied packages, including nested dependencies and platform-specific binaries.
+const optionalAgentPackages = new Set([
+  '@agentclientprotocol/claude-agent-acp',
+  '@agentclientprotocol/codex-acp',
+  '@anthropic-ai/claude-code',
+  '@anthropic-ai/claude-agent-sdk',
+  '@openai/codex',
+  'opencode-ai',
+  '@tencent-ai/codebuddy-code',
+  '@openma/pi-acp',
+  '@earendil-works/pi-coding-agent'
+])
+function assertBaseBackendPackage(name) {
+  if (
+    optionalAgentPackages.has(name) ||
+    /^@anthropic-ai\/claude-(?:agent-sdk|code)-/.test(name) ||
+    /^(?:opencode-|@openai\/codex-)(?:darwin|linux|win32|windows)-/.test(name)
+  )
+    throw new Error('Optional agent runtime leaked into the backend: ' + name)
+}
+for (const meta of metadata)
+  for (const file of Object.keys(meta.inputs))
+    for (const [, name] of file
+      .replaceAll('\\', '/')
+      .matchAll(/(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)/g))
+      assertBaseBackendPackage(name)
+
+const bundledDependencies = desktopBundledDependencies(metadata, undefined, root)
 const dependencyRoots = values.desktop
-  ? desktopBackendDependencies(manifest.dependencies, metadata)
+  ? desktopBackendDependencies(
+      manifest.dependencies,
+      metadata,
+      new Set([...desktopExternalClosure(root), ...missingOptionalDependencies(root, metadata)]),
+      root
+    )
   : Object.keys(manifest.dependencies)
-await rm(stage, { recursive: true, force: true })
+await prepareBackendStage({ stage, removeStage: rm })
 await mkdir(stage, { recursive: true })
 await cp(backend, join(stage, 'out/backend'), {
   recursive: true,
   // Dependency analysis is consumed above; it is not a runtime or diagnostic source map.
   filter: (path) => !values.desktop || path !== join(backend, 'dependencies.json')
 })
-await cp(join(root, 'out/web'), join(stage, 'out/web'), { recursive: true })
+// Pi dependencies are downloaded only after an explicit runtime install.
+await cp(join(root, 'out/pi-bootstrap'), join(stage, 'out/pi-bootstrap'), { recursive: true })
+if (values.desktop) await packWebAssets(join(root, 'out/web'), join(stage, 'out/web'))
+else await cp(join(root, 'out/web'), join(stage, 'out/web'), { recursive: true })
 await cp(join(root, 'resources'), join(stage, 'resources'), {
   recursive: true,
-  filter: (path) => !relative(join(root, 'resources'), path).split(sep).includes('bin')
+  filter: (path) =>
+    !relative(join(root, 'resources'), path)
+      .split(sep)
+      .some((part) => ['bin', 'node_modules'].includes(part))
 })
-const localTranslation = manifest.dependencies['@huggingface/transformers']
-  ? await (
-      await import('./build-backend.mjs')
-    ).buildLocalTranslationWorker(root, join(stage, 'resources/pdf-translation-local'))
-  : undefined
-if (localTranslation) {
-  if (
-    metadata.some((meta) =>
-      Object.values(meta.outputs).some((output) =>
-        output.imports.some(
-          (item) => item.external && item.path.startsWith('@huggingface/transformers')
-        )
-      )
-    )
-  )
-    throw new Error('Transformers has a backend consumer outside the local translation worker.')
-}
+await syncFileEvidenceCodec({
+  root,
+  target: join(stage, 'resources/notebook/file_evidence_codec.mjs')
+})
 const platformDirectory = { darwin: 'mac', win32: 'win', linux: 'linux' }[process.platform]
 const micromamba = process.platform === 'win32' ? 'micromamba.exe' : 'micromamba'
 await cp(
@@ -91,6 +131,8 @@ await cp(join(root, 'packages/open-science/README.md'), join(stage, 'README.md')
 await cp(join(root, 'packages/open-science/CLI.md'), join(stage, 'CLI.md'))
 
 const installed = new Map()
+const packageEdges = new Map()
+const privateDependencies = new Set()
 async function packageDirectory(name, from) {
   let directory = from
   while (true) {
@@ -107,10 +149,8 @@ async function packageDirectory(name, from) {
   }
 }
 async function copyDependency(name, from, destinationParent = stage) {
-  if (localTranslation && name === '@huggingface/transformers')
-    throw new Error(
-      'Transformers has another runtime consumer; retain its external dependency closure.'
-    )
+  assertBaseBackendPackage(name)
+  assertPrivateDependencyChain(name, privateDependencies)
   if (forbidden(name)) throw new Error(`Standalone dependency closure includes ${name}`)
   if (bundledDependencies.has(name))
     throw new Error(
@@ -120,24 +160,41 @@ async function copyDependency(name, from, destinationParent = stage) {
   const pkg = JSON.parse(await readFile(join(source, 'package.json'), 'utf8'))
   let destination = join(destinationParent, 'node_modules', name)
   const atRoot = installed.get(join(stage, 'node_modules', name))
-  if (atRoot === pkg.version) return
-  if (!atRoot) destination = join(stage, 'node_modules', name)
+  if (!atRoot || atRoot === pkg.version) destination = join(stage, 'node_modules', name)
+  if (values.desktop) {
+    if (!packageEdges.has(destinationParent)) packageEdges.set(destinationParent, new Map())
+    packageEdges.get(destinationParent).set(name, destination)
+  }
   if (installed.get(destination) === pkg.version) return
   installed.set(destination, pkg.version)
-  const desktopIncludes = values.desktop
-    ? createDesktopDependencyFilter(pkg, { localTranslationWasm: Boolean(localTranslation) })
+  const desktopIncludes = values.desktop ? createDesktopDependencyFilter(pkg) : undefined
+  const chain = values.desktop
+    ? await stageDesktopDependencyChain(pkg, source, destination)
     : undefined
-  await cp(source, destination, {
-    recursive: true,
-    dereference: true,
-    filter: async (path) => {
-      const file = relative(source, path)
-      return (
-        backendDependencyIncludes(pkg, file) &&
-        (!desktopIncludes || desktopIncludes(file, (await stat(path)).isDirectory()))
+  if (chain) {
+    for (const dependency of chain) privateDependencies.add(dependency)
+    for (const path of installed.keys())
+      assertPrivateDependencyChain(
+        path.split(`${sep}node_modules${sep}`).at(-1).split(sep).join('/'),
+        privateDependencies
       )
-    }
-  })
+  }
+  if (!chain && !(values.desktop && (await stageDesktopPdfLib(pkg, source, destination))))
+    await cp(source, destination, {
+      recursive: true,
+      dereference: true,
+      filter: async (path) => {
+        const file = relative(source, path)
+        return (
+          backendDependencyIncludes(pkg, file) &&
+          (!desktopIncludes || desktopIncludes(file, (await stat(path)).isDirectory()))
+        )
+      }
+    })
+  if (values.desktop) {
+    if (usesPackedDesktopPdfJs(pkg)) await packDesktopPdfJs(source, destination)
+    await inlineDesktopDependencyMaps(pkg, destination)
+  }
   // These are prebuilt target artifacts. npm must not reinterpret them as a source installation.
   if (name.startsWith('@aipoch/') || name === '@prisma/client') {
     delete pkg.scripts
@@ -145,6 +202,7 @@ async function copyDependency(name, from, destinationParent = stage) {
     await writeFile(join(destination, 'package.json'), JSON.stringify(pkg, null, 2) + '\n')
   }
   for (const dependency of Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies })) {
+    if (chain?.has(dependency)) continue
     if (!isBackendRuntimeDependency(dependency, name)) continue
     try {
       await copyDependency(dependency, source, destination)
@@ -174,20 +232,17 @@ async function copyDependency(name, from, destinationParent = stage) {
 }
 const dependencies = {}
 for (const name of dependencyRoots) {
-  if (localTranslation && name === '@huggingface/transformers') continue
   if (forbidden(name) || name === '@aipoch/notebook-network-sandbox') continue
   await copyDependency(name, root)
   dependencies[name] = installed.get(join(stage, 'node_modules', name))
 }
-if (localTranslation) {
-  for (const name of localTranslation.dependencies) {
-    await copyDependency(name, localTranslation.directory)
-    dependencies[name] = installed.get(join(stage, 'node_modules', name))
-  }
-}
 // This HTTP implementation is a direct standalone dependency, independent of incidental hoisting.
-await copyDependency('undici', root)
-dependencies.undici = installed.get(join(stage, 'node_modules/undici'))
+// The desktop backend may compile it into the bundle instead; then it has no installed copy.
+if (!bundledDependencies.has('undici')) {
+  await copyDependency('undici', root)
+  dependencies.undici = installed.get(join(stage, 'node_modules/undici'))
+}
+if (values.desktop) await bundleDesktopFilmCompiler(stage, packageEdges)
 // Fail if a new peer edge reintroduces development tooling into a shipped dependency closure.
 for (const name of ['prisma', '@prisma/engines', 'typescript']) {
   if ([...installed.keys()].some((path) => path.endsWith(join('node_modules', name))))
@@ -202,15 +257,29 @@ if (
   !/"engineType"\s*:\s*"library"/.test(generatedPrisma)
 )
   throw new Error('Prisma runtime pruning requires a generated native library client.')
-for (const engine of prismaEngines) await stat(join(root, 'node_modules/.prisma/client', engine))
-await cp(join(root, 'node_modules/.prisma/client'), join(stage, 'resources/prisma-client'), {
+const clientSource = join(root, 'node_modules/.prisma/client')
+const clientDestination = join(stage, 'resources/prisma-client')
+const sourceEngine = !values.desktop && process.env.PRISMA_QUERY_ENGINE_LIBRARY
+if (sourceEngine) {
+  const require = createRequire(import.meta.url)
+  const { enginesVersion } = require('@prisma/engines-version')
+  if (require(resolve(sourceEngine)).version().commit !== enginesVersion)
+    throw new Error('Standalone Prisma query engine does not match the generated client version.')
+}
+await cp(clientSource, clientDestination, {
   recursive: true,
   dereference: true,
   filter: (path) => {
-    const file = relative(join(root, 'node_modules/.prisma/client'), path)
+    const file = relative(clientSource, path)
+    if (sourceEngine && prismaEngines.includes(file)) return false
     return generatedPrismaIncludes(file, { desktop: values.desktop })
   }
 })
+for (const engine of prismaEngines) {
+  const output = join(clientDestination, engine)
+  if (sourceEngine) await cp(resolve(sourceEngine), output)
+  else await stat(output)
+}
 for (const entry of ['index.js', 'default.js']) {
   await writeFile(
     join(stage, 'node_modules/@prisma/client', entry),
@@ -235,14 +304,6 @@ const assertNoBuildIntermediates = async (directory) => {
 }
 await assertNoBuildIntermediates(join(stage, 'node_modules'))
 const nativeRequire = createRequire(join(stage, 'package.json'))
-// GPU providers are pruned only on Linux x64; its native binding must still load.
-// Do not add a gate on other targets: ONNX 1.24.3 ships no Darwin x64 binding.
-if (
-  process.platform === 'linux' &&
-  process.arch === 'x64' &&
-  (!localTranslation || installed.has(join(stage, 'node_modules/onnxruntime-node')))
-)
-  nativeRequire('onnxruntime-node')
 for (const name of ['@aipoch/process-tree-native', '@aipoch/safe-file-publisher-native'])
   nativeRequire(name)
 for (const path of Object.values(nativeRequire('@aipoch/credential-identity-probe-native')))
@@ -254,7 +315,7 @@ await writeFile(
       ...cliManifest,
       version: manifest.version,
       description: 'Open-Science standalone Node backend, CLI and SDK',
-      files: ['*.mjs', '*.d.ts', '*.d.mts', 'LICENSE', 'README.md', 'CLI.md', 'out', 'resources'],
+      files: [...cliManifest.files, '*.d.mts', '*.d.cts', 'out', 'resources'],
       os: [process.platform],
       cpu: [process.arch],
       engines: { node: '>=22.13.0' },
@@ -265,6 +326,11 @@ await writeFile(
     2
   ) + '\n'
 )
+if (values.desktop) {
+  const { compactDesktopPackageModules } = await import('./desktop-package-modules.mjs')
+  await compactDesktopPackageModules(stage, installed)
+  await shareDesktopPdfLibPako(stage, installed)
+}
 console.log(
   `Staged ${process.platform}/${process.arch} ${values.desktop ? 'desktop' : 'standalone'} artifact at ${stage}; ${installed.size} dependency placements, no Electron.`
 )

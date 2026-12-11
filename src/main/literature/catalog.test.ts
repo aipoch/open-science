@@ -1,17 +1,26 @@
 import { persistentContentReferences } from '../storage/prisma-content-references'
+import { randomUUID } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PdfAnnotationRepository } from '../pdf-annotations/repository'
 
-import type { PrismaClient } from '@prisma/client'
+import type { Prisma, PrismaClient } from '@prisma/client'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
+import { LiteratureReferenceResolver } from '@aipoch/literature-discovery'
+import { createLiteratureCreation } from '@aipoch/literature-library/client'
 import { LiteratureCitationFormatter } from '@aipoch/literature-citations'
-import { createLiteratureIdentifierUrl } from '@aipoch/literature-citations/contracts'
+import { journalBindingIdentity } from '@aipoch/journal-catalog/contracts'
+import {
+  createLiteratureIdentifierUrl,
+  literatureIssuedYear
+} from '@aipoch/literature-citations/contracts'
+import { normalizeIdentifier } from '@aipoch/literature-library'
 import { toCslItem } from '@aipoch/literature-citations/csl'
 import {
   LITERATURE_IMPORT_IDENTITY_CONFLICT,
+  LITERATURE_IMPORT_TRASHED_MATCH,
   literatureCandidateInputSchema,
   literatureCatalogCommandSchema,
   literatureCatalogSearchRequestSchema,
@@ -20,6 +29,7 @@ import {
 } from '@aipoch/literature-library/contracts'
 import { literatureItemInputSchema } from '@aipoch/literature-library/item'
 import { buildLiteratureMergeItem } from '../../renderer/src/pages/literature/duplicates/literature-merge'
+import { searchTitleRank } from '../../shared/search-text'
 import { migrateApplicationDatabase } from '../database/migration-service'
 import { createProjectDbClient } from '../projects/prisma-client'
 import { ProjectRepository } from '../projects/repository'
@@ -31,6 +41,16 @@ import type { LiteratureScreening } from './screening-adapter'
 import { createLiteratureCommandOwner } from './command-owner'
 import { ContentRepository } from '../storage/content-repository'
 import { createTestPdf } from '../../../test/fixtures/literature-pdf'
+import {
+  collectedReferenceSchema,
+  type CollectedReference
+} from '../../shared/literature-collector'
+
+describe('Literature identifier normalization', () => {
+  it('preserves an explicit opaque DOI suffix before provider lookup', () => {
+    expect(normalizeIdentifier('doi', '10.1234/exampleCopyright')).toBe('10.1234/examplecopyright')
+  })
+})
 
 const candidate = (
   overrides: {
@@ -71,6 +91,41 @@ const candidate = (
     },
     origin: { kind: 'agent', projectId: 'project-1', sessionId: 'session-1' }
   })
+
+// Records how many rows each raw query returns, so a page test can prove search pushes counts and
+// limits into SQL instead of materializing every candidate before slicing.
+const observeRawRows = (client: PrismaClient): { client: PrismaClient; rowCounts: number[] } => {
+  const rowCounts: number[] = []
+  const wrapTransaction = (transaction: Prisma.TransactionClient): Prisma.TransactionClient =>
+    new Proxy(transaction, {
+      get(target, property, receiver) {
+        if (property === '$queryRaw') {
+          return async (...args: unknown[]): Promise<unknown> => {
+            const rows = await (
+              target.$queryRaw as unknown as (...input: unknown[]) => Promise<unknown>
+            )(...args)
+            if (Array.isArray(rows)) rowCounts.push(rows.length)
+            return rows
+          }
+        }
+        const value = Reflect.get(target, property, receiver) as unknown
+        return typeof value === 'function' ? value.bind(target) : value
+      }
+    }) as Prisma.TransactionClient
+  const observed = new Proxy(client, {
+    get(target, property, receiver) {
+      if (property === '$transaction') {
+        return (
+          operation: (transaction: Prisma.TransactionClient) => Promise<unknown>,
+          options?: { maxWait?: number; timeout?: number }
+        ) => target.$transaction((transaction) => operation(wrapTransaction(transaction)), options)
+      }
+      const value = Reflect.get(target, property, receiver) as unknown
+      return typeof value === 'function' ? value.bind(target) : value
+    }
+  })
+  return { client: observed, rowCounts }
+}
 
 describe('LiteratureCatalog', () => {
   let schemaRoot: string
@@ -315,33 +370,138 @@ describe('LiteratureCatalog', () => {
     ).toMatchObject({ itemIds: [ids[1]], totalCount: 1 })
   })
 
-  it('deduplicates manually discovered Semantic Scholar papers and preserves dismissal and provenance', async () => {
+  it.each([
+    ['europe-pmc', undefined],
+    ['opencitations', undefined],
+    ['opencitations', 'index']
+  ] as const)(
+    'deduplicates manually discovered %s papers in mode %s and preserves dismissal and provenance',
+    async (provider, lookupMode) => {
+      const catalog = await setup()
+      const externalId =
+        provider === 'opencitations'
+          ? 'opencitations:br/06180349574'
+          : provider === 'europe-pmc'
+            ? 'europe-pmc:MED:10647931'
+            : 'a'.repeat(40)
+      const input = candidate({ provider, externalId })
+      if (lookupMode) input.source.rawMetadata.lookupMode = lookupMode
+      input.origin = { kind: 'manual-discovery' }
+      const staged = await catalog.transact({ kind: 'stage-candidate', candidate: input })
+      expect(staged).toMatchObject({ kind: 'candidate', state: 'pending' })
+      expect(await catalog.transact({ kind: 'stage-candidate', candidate: input })).toMatchObject({
+        id: staged.id,
+        state: 'pending'
+      })
+      await catalog.transact({ kind: 'dismiss-candidate', candidateId: staged.id })
+      expect(await catalog.transact({ kind: 'stage-candidate', candidate: input })).toMatchObject({
+        id: staged.id,
+        state: 'dismissed'
+      })
+      await catalog.transact({ kind: 'restore-candidates', candidateIds: [staged.id] })
+      const accepted = await catalog.transact({ kind: 'accept-candidate', candidateId: staged.id })
+      expect(await catalog.transact({ kind: 'stage-candidate', candidate: input })).toMatchObject({
+        kind: 'item',
+        id: accepted.id,
+        state: 'present'
+      })
+      expect(await catalog.sources(accepted.id)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            provider,
+            externalId,
+            ...(lookupMode ? { rawMetadata: expect.objectContaining({ lookupMode }) } : {})
+          })
+        ])
+      )
+    }
+  )
+
+  it('retains citation discovery paths across rediscovery, legacy snapshots and acceptance collisions', async () => {
     const catalog = await setup()
-    const input = candidate({ provider: 'semantic-scholar', externalId: 'a'.repeat(40) })
+    const input = candidate({ provider: 'europe-pmc', externalId: 'europe-pmc:MED:123' })
     input.origin = { kind: 'manual-discovery' }
-    const staged = await catalog.transact({ kind: 'stage-candidate', candidate: input })
-    expect(staged).toMatchObject({ kind: 'candidate', state: 'pending' })
-    expect(await catalog.transact({ kind: 'stage-candidate', candidate: input })).toMatchObject({
-      id: staged.id,
-      state: 'pending'
+    const context = (rootItemId: string): Record<string, unknown> => ({
+      rootItemId,
+      rootMetadataRevision: 1,
+      seedPaperId: 'europe-pmc:MED:100',
+      direction: 'references'
     })
+    input.source.rawMetadata = context('root-A')
+    const staged = await catalog.transact({ kind: 'stage-candidate', candidate: input })
+    // Simulate a source written before citationContexts existed.
+    await client!.literatureSourceRecord.updateMany({
+      where: { inboxCandidateId: staged.id },
+      data: {
+        rawMetadataJson: JSON.stringify(context('root-A')),
+        fetchedAt: new Date('2020-01-01')
+      }
+    })
+    input.source.rawMetadata = context('root-B')
+    for (let i = 0; i < 2; i++)
+      expect(await catalog.transact({ kind: 'stage-candidate', candidate: input })).toMatchObject({
+        id: staged.id,
+        state: 'pending'
+      })
+    await catalog.transact({
+      kind: 'stage-candidate',
+      candidate: {
+        ...input,
+        source: {
+          ...input.source,
+          provider: 'opencitations',
+          externalId: 'opencitations:br/456',
+          rawMetadata: { ...context('root-C'), lookupMode: 'index' }
+        }
+      }
+    })
+    expect(
+      await client!.literatureSourceRecord.count({ where: { inboxCandidateId: staged.id } })
+    ).toBe(2)
+    const reviewedJson = (
+      await client!.literatureInboxCandidate.findUniqueOrThrow({ where: { id: staged.id } })
+    ).candidateJson
     await catalog.transact({ kind: 'dismiss-candidate', candidateId: staged.id })
+    input.source.rawMetadata = context('root-D')
     expect(await catalog.transact({ kind: 'stage-candidate', candidate: input })).toMatchObject({
-      id: staged.id,
       state: 'dismissed'
     })
-    await catalog.transact({ kind: 'restore-candidates', candidateIds: [staged.id] })
-    const accepted = await catalog.transact({ kind: 'accept-candidate', candidateId: staged.id })
-    expect(await catalog.transact({ kind: 'stage-candidate', candidate: input })).toMatchObject({
-      kind: 'item',
-      id: accepted.id,
-      state: 'present'
+    expect(
+      (await client!.literatureInboxCandidate.findUniqueOrThrow({ where: { id: staged.id } }))
+        .candidateJson
+    ).toBe(reviewedJson)
+    // The paper enters Library by another route before this Inbox item is accepted.
+    const existing = await catalog.transact({ kind: 'create-item', item: input.item })
+    input.source.rawMetadata = context('root-E')
+    input.source.sourceUrl = 'https://europepmc.org/article/MED/123?latest=true'
+    await catalog.transact({ kind: 'stage-candidate', candidate: input })
+    await client!.literatureSourceRecord.updateMany({
+      where: { itemId: existing.id, provider: 'europe-pmc' },
+      data: { fetchedAt: new Date('2021-01-01') }
     })
-    expect(await catalog.sources(accepted.id)).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ provider: 'semantic-scholar', externalId: 'a'.repeat(40) })
-      ])
-    )
+    await catalog.transact({ kind: 'restore-candidates', candidateIds: [staged.id] })
+    expect(
+      await catalog.transact({ kind: 'accept-candidate', candidateId: staged.id })
+    ).toMatchObject({ id: existing.id })
+    const sources = await catalog.sources(existing.id)
+    expect(sources).toHaveLength(2)
+    expect(sources.find((source) => source.provider === 'europe-pmc')).toMatchObject({
+      sourceUrl: input.source.sourceUrl,
+      savedAt: new Date('2021-01-01').getTime(),
+      rawMetadata: { rootItemId: 'root-E' }
+    })
+    const paths = sources.find((source) => source.provider === 'europe-pmc')!.rawMetadata
+      .citationContexts as Array<{ rootItemId: string; directions: string[] }>
+    expect(paths.map((path) => path.rootItemId).sort()).toEqual([
+      'root-A',
+      'root-B',
+      'root-D',
+      'root-E'
+    ])
+    expect(paths.every((path) => JSON.stringify(path.directions) === '["references"]')).toBe(true)
+    expect(
+      await client!.literatureSourceRecord.count({ where: { inboxCandidateId: staged.id } })
+    ).toBe(0)
   })
 
   it('reads current candidate states without changing receipts and follows import, merge, and deletion', async () => {
@@ -815,6 +975,656 @@ describe('LiteratureCatalog', () => {
     expect((await catalog.search(request)).totalCount).toBe(0)
   })
 
+  it.each([{ path: ['Smart'] }, { path: ['Smart', 'Child'] }])(
+    'preserves smart collection ownership for collector path $path',
+    async ({ path }) => {
+      const catalog = await setup()
+      await client!.literatureCollection.create({
+        data: { name: 'Smart', nameKey: 'smart', smart: { create: { scopeKind: 'library' } } }
+      })
+      const reference = collectedReferenceSchema.parse({
+        item: { ...candidate().item, url: 'https://example.test/smart-collector' },
+        source: { ...candidate().source, provider: 'zotero', externalId: 'smart-collector' },
+        tags: ['Must roll back'],
+        collectionPaths: [['Created before rejection'], path]
+      })
+      await expect(catalog.collectReferences([reference])).rejects.toThrow(
+        'Use an explicit smart collection override.'
+      )
+      expect(await client!.literatureItem.count()).toBe(0)
+      expect(await client!.literatureSourceRecord.count()).toBe(0)
+      expect(await client!.literatureCollectionItem.count()).toBe(0)
+      expect(await client!.tagAssignment.count()).toBe(0)
+      expect(await client!.literatureCollection.count()).toBe(1)
+      expect(await client!.literatureSmartCollection.count()).toBe(1)
+    }
+  )
+
+  it('collects source identity, tags and nested collections atomically and reuses repeated imports', async () => {
+    const catalog = await setup()
+    const reference = collectedReferenceSchema.parse({
+      item: {
+        itemType: 'journalArticle',
+        title: 'Collected paper',
+        url: 'https://example.test/collected',
+        issuedText: '2024-01-02',
+        issuedYear: literatureIssuedYear('2024-01-02'),
+        identifiers: []
+      },
+      source: {
+        provider: 'zotero',
+        externalId: 'https://example.test/collected',
+        sourceUrl: 'https://example.test/collected',
+        rawMetadata: {}
+      },
+      tags: ['Read later'],
+      collectionPaths: [['Research', 'Review']]
+    })
+    const [id] = (await catalog.collectReferences([reference])).itemIds
+    expect((await catalog.collectReferences([reference])).itemIds).toEqual([id])
+    expect(await client!.literatureItem.count()).toBe(1)
+    expect(await client!.literatureSourceRecord.count()).toBe(1)
+    expect(await client!.tagAssignment.findMany()).toMatchObject([
+      { resourceType: 'literature.item', resourceId: id }
+    ])
+    expect(await client!.literatureCollection.count()).toBe(2)
+    expect(await client!.literatureCollectionItem.count()).toBe(1)
+    const filtered = await catalog.search({
+      scope: 'library',
+      filter: { yearFrom: 2024, yearTo: 2024 }
+    })
+    expect(filtered.entries).toHaveLength(1)
+    const collection = await client!.literatureCollection.findFirst({
+      where: { name: 'Review' },
+      include: { parent: true }
+    })
+    expect(collection?.parent?.name).toBe('Research')
+  })
+  it('keeps Zotero fill-missing compatible with official reading and journal state', async () => {
+    await setup()
+    const content = new ContentRepository({
+      references: persistentContentReferences,
+      storageRoot: storageRoot!,
+      getClient: async () => client!
+    })
+    const catalog = new LiteratureCatalog(async () => client!, undefined, content)
+    const reference = collectedReferenceSchema.parse({
+      item: {
+        ...candidate().item,
+        abstract: '',
+        containerTitle: '',
+        url: 'https://example.test/zotero-journal-fill',
+        personalNote: 'Zotero reviewed evidence'
+      },
+      source: {
+        ...candidate().source,
+        provider: 'zotero',
+        externalId: 'zotero-journal-fill'
+      },
+      tags: [],
+      collectionPaths: []
+    })
+    const [itemId] = (await catalog.collectReferences([reference])).itemIds
+    await catalog.transact({ kind: 'set-reading-status', itemIds: [itemId], readingStatus: 'read' })
+    await client!.journal.create({
+      data: {
+        id: 'manual-journal',
+        name: 'Manual fixture journal',
+        normalizedName: 'manual fixture journal'
+      }
+    })
+    const bind = async (): Promise<void> => {
+      const current = (await catalog.get(itemId))!
+      const data = {
+        journalId: 'manual-journal',
+        identityFingerprint: journalBindingIdentity(current.item),
+        revision: 'confirmed-fixture'
+      }
+      await client!.journalItemBinding.upsert({
+        where: { itemId },
+        create: { itemId, ...data },
+        update: data
+      })
+    }
+    await bind()
+    const binding = await client!.journalItemBinding.findUniqueOrThrow({ where: { itemId } })
+    const path = join(storageRoot!, 'journal-fill.pdf')
+    await writeFile(path, createTestPdf())
+    const blob = await content.publish({ sourcePath: path, contentType: 'application/pdf' })
+    const attachment = await catalog.attachContent({
+      itemId,
+      contentBlobId: blob.id,
+      filename: 'journal-fill.pdf',
+      contentType: 'application/pdf',
+      checksum: blob.checksum,
+      sizeBytes: Number(blob.sizeBytes)
+    })
+    const annotations = new PdfAnnotationRepository(async () => client!)
+    await annotations.create({
+      id: 'journal-fill-note',
+      literatureVersionId: attachment.versionId,
+      kind: 'document-note',
+      tagIds: [],
+      note: 'Preserved annotated evidence',
+      target: {
+        source: {
+          kind: 'literature-attachment-version',
+          sourceFileId: attachment.attachmentId,
+          versionId: attachment.versionId,
+          checksum: blob.checksum,
+          name: 'journal-fill.pdf',
+          path: `literature-attachment-version:${attachment.versionId}`
+        },
+        selector: { kind: 'document-note', coordinateVersion: 1 }
+      }
+    })
+    const attachments = await client!.literatureAttachment.findMany({
+      where: { itemId },
+      include: { versions: true }
+    })
+    const notes = await client!.pdfAnnotation.findMany()
+    const sources = await client!.pdfAnnotationSourceBinding.findMany()
+    const fill = async (fields: Partial<CollectedReference['item']>): Promise<void> => {
+      const incoming = collectedReferenceSchema.parse({
+        ...reference,
+        item: { ...reference.item, ...fields }
+      })
+      const reviewed = await catalog.inspectCollectedReferences([incoming])
+      expect(
+        (await catalog.collectReferences([incoming], [], reviewed, ['fill-missing'])).itemIds
+      ).toEqual([itemId])
+    }
+    expect(
+      await catalog.search({ scope: 'library', query: 'Zotero reviewed evidence' })
+    ).toMatchObject({ totalCount: 1 })
+    await fill({ abstract: 'Imported abstract', personalNote: 'Incoming conflicting note' })
+    expect(await catalog.get(itemId)).toMatchObject({
+      readingStatus: 'read',
+      item: { abstract: 'Imported abstract', personalNote: 'Zotero reviewed evidence' }
+    })
+    expect(
+      await catalog.search({ scope: 'library', query: 'Zotero reviewed evidence' })
+    ).toMatchObject({ totalCount: 1 })
+    expect(
+      await catalog.search({ scope: 'library', query: 'Incoming conflicting note' })
+    ).toMatchObject({ totalCount: 0 })
+    expect(await client!.journalItemBinding.findUnique({ where: { itemId } })).toEqual(binding)
+
+    await fill({ containerTitle: 'Verified source journal' })
+    expect(await client!.journalItemBinding.findUnique({ where: { itemId } })).toBeNull()
+    await bind()
+    await fill({
+      identifiers: [
+        ...reference.item.identifiers,
+        { scheme: 'issn', value: '1234-5679', isPrimary: false }
+      ]
+    })
+    expect(await client!.journalItemBinding.findUnique({ where: { itemId } })).toBeNull()
+    expect(await catalog.get(itemId)).toMatchObject({
+      readingStatus: 'read',
+      item: {
+        abstract: 'Imported abstract',
+        containerTitle: 'Verified source journal',
+        identifiers: expect.arrayContaining([
+          expect.objectContaining({ scheme: 'issn', value: '1234-5679' })
+        ])
+      }
+    })
+    expect(
+      await client!.literatureAttachment.findMany({
+        where: { itemId },
+        include: { versions: true }
+      })
+    ).toEqual(attachments)
+    expect(await client!.pdfAnnotation.findMany()).toEqual(notes)
+    expect(await client!.pdfAnnotationSourceBinding.findMany()).toEqual(sources)
+  })
+
+  it('returns final revisions for repeated collector IDs after fill-then-reuse for every returned item', async () => {
+    const catalog = await setup()
+    const original = collectedReferenceSchema.parse({
+      item: {
+        itemType: 'journalArticle',
+        title: 'Paper',
+        url: 'https://example.test/receipt',
+        identifiers: [{ scheme: 'doi', value: '10.1234/receipt' }]
+      },
+      source: {
+        provider: 'zotero',
+        externalId: 'https://example.test/receipt',
+        sourceUrl: 'https://example.test/receipt',
+        rawMetadata: {}
+      },
+      tags: [],
+      collectionPaths: []
+    })
+    const [id] = (await catalog.collectReferences([original])).itemIds
+    const before = (await catalog.get(id))!.metadataRevision
+    const references = [
+      { ...original, item: { ...original.item, abstract: 'Filled abstract' } },
+      { ...original, item: { ...original.item, language: 'en' } },
+      original
+    ]
+    const reviewed = await catalog.inspectCollectedReferences(references)
+    const receipt = await catalog.collectReferences(references, [], reviewed, [
+      'fill-missing',
+      'fill-missing',
+      'reuse'
+    ])
+    expect(receipt).toEqual({
+      itemIds: [id, id, id],
+      metadataRevisions: [before + 2, before + 2, before + 2]
+    })
+    expect((await catalog.get(id))!.metadataRevision).toBe(before + 2)
+    expect((await catalog.collectReferences([original])).itemIds).toEqual([id])
+  })
+
+  it('previews collector identities without writes and imports only the reviewed subset', async () => {
+    const catalog = await setup()
+    const reference = (title: string, url: string, doi: string): CollectedReference =>
+      collectedReferenceSchema.parse({
+        item: {
+          itemType: 'journalArticle',
+          title,
+          url,
+          identifiers: doi ? [{ scheme: 'doi', value: doi }] : []
+        },
+        source: { provider: 'zotero', externalId: url, sourceUrl: url, rawMetadata: {} },
+        tags: ['Review'],
+        collectionPaths: [['Papers']]
+      })
+    const original = reference('Local title', 'https://example.test/existing', '10.1234/one')
+    const [id] = (await catalog.collectReferences([original])).itemIds
+    const newRow = reference('New paper', 'https://example.test/new', '10.1234/new')
+    const changedTitle = reference(
+      'Different source title',
+      'https://example.test/other',
+      '10.1234/one'
+    )
+    const conflict = reference('Wrong DOI', 'https://example.test/existing', '10.1234/wrong')
+    const before = await client!.literatureSourceRecord.count()
+    const preview = await catalog.inspectCollectedReferences([
+      newRow,
+      original,
+      changedTitle,
+      conflict
+    ])
+    expect(preview.map(({ status, reason }) => [status, reason])).toEqual([
+      ['new', 'new'],
+      ['reuse', 'source'],
+      ['review', 'title'],
+      ['conflict', 'conflict']
+    ])
+    expect(preview[3].matches).toMatchObject([
+      { title: 'Local title', identifiers: [{ scheme: 'doi', value: '10.1234/one' }] }
+    ])
+    expect(await client!.literatureItem.count()).toBe(1)
+    expect(await client!.literatureSourceRecord.count()).toBe(before)
+    await expect(catalog.collectReferences([newRow, conflict])).rejects.toThrow(
+      'conflicting identifiers'
+    )
+    expect(await client!.literatureItem.count()).toBe(1)
+    const saved = (await catalog.collectReferences([newRow, changedTitle])).itemIds
+    expect(saved[1]).toBe(id)
+    expect((await catalog.get(id))!.item.title).toBe('Local title')
+    expect(await client!.literatureItem.count()).toBe(2)
+  })
+
+  it('previews batch source and identifier reuse and detects bridges to multiple owners', async () => {
+    const catalog = await setup()
+    const row = (title: string, url: string, doi: string): CollectedReference =>
+      collectedReferenceSchema.parse({
+        item: {
+          itemType: 'journalArticle',
+          title,
+          url,
+          identifiers: doi ? [{ scheme: 'doi', value: doi }] : []
+        },
+        source: { provider: 'zotero', externalId: url, sourceUrl: url, rawMetadata: {} },
+        tags: [],
+        collectionPaths: []
+      })
+    const first = row('Paper', 'https://example.test/one', '10.1234/one')
+    const repeated = row('Paper', 'https://example.test/two', 'https://doi.org/10.1234/ONE')
+    const second = row('Other', 'https://example.test/three', '10.1234/two')
+    const bridge = row('Paper', 'https://example.test/one', '10.1234/two')
+    expect(
+      (await catalog.inspectCollectedReferences([first, first, repeated, second, bridge])).map(
+        ({ status }) => status
+      )
+    ).toEqual(['new', 'reuse', 'reuse', 'new', 'conflict'])
+    expect(await client!.literatureItem.count()).toBe(0)
+    const saved = (await catalog.collectReferences([first, repeated, second])).itemIds
+    expect(saved[0]).toBe(saved[1])
+    const preview = await catalog.inspectCollectedReferences([bridge])
+    expect(preview[0].status).toBe('conflict')
+    expect(preview[0].matches.map(({ title }) => title)).toEqual(
+      expect.arrayContaining(['Paper', 'Other'])
+    )
+  })
+
+  it('requires review before a collector match restores a trashed reference', async () => {
+    const catalog = await setup()
+    const reference = collectedReferenceSchema.parse({
+      item: {
+        itemType: 'journalArticle',
+        title: 'Paper',
+        url: 'https://example.test/trash',
+        identifiers: [{ scheme: 'doi', value: '10.1234/trash' }]
+      },
+      source: {
+        provider: 'zotero',
+        externalId: 'https://example.test/trash',
+        sourceUrl: 'https://example.test/trash',
+        rawMetadata: {}
+      },
+      tags: [],
+      collectionPaths: []
+    })
+    const [id] = (await catalog.collectReferences([reference])).itemIds
+    await client!.literatureItem.update({ where: { id }, data: { deletedAt: new Date() } })
+    expect((await catalog.inspectCollectedReferences([reference]))[0]).toMatchObject({
+      status: 'review',
+      reason: 'trash'
+    })
+    expect((await client!.literatureItem.findUnique({ where: { id } }))!.deletedAt).not.toBeNull()
+    expect((await catalog.collectReferences([reference])).itemIds).toEqual([id])
+    expect((await client!.literatureItem.findUnique({ where: { id } }))!.deletedAt).toBeNull()
+  })
+
+  it('rechecks collector identity on commit after a successful preview', async () => {
+    const catalog = await setup()
+    const reference = collectedReferenceSchema.parse({
+      item: {
+        itemType: 'journalArticle',
+        title: 'Paper',
+        url: 'https://example.test/race',
+        identifiers: [{ scheme: 'doi', value: '10.1234/one' }]
+      },
+      source: {
+        provider: 'zotero',
+        externalId: 'https://example.test/race',
+        sourceUrl: 'https://example.test/race',
+        rawMetadata: {}
+      },
+      tags: [],
+      collectionPaths: []
+    })
+    expect((await catalog.inspectCollectedReferences([reference]))[0].status).toBe('new')
+    await catalog.collectReferences([
+      {
+        ...reference,
+        item: {
+          ...reference.item,
+          identifiers: [{ scheme: 'doi', value: '10.1234/two', isPrimary: true }]
+        }
+      }
+    ])
+    await expect(catalog.collectReferences([reference])).rejects.toThrow('conflicting identifiers')
+    expect(await client!.literatureItem.count()).toBe(1)
+  })
+
+  it('shares manual tag identity and global ordering with collector tag writes', async () => {
+    const catalog = await setup()
+    const tags = new TagRepository(async () => client!)
+    await tags.create({ name: 'Ｒesearch   Notes', iconKey: 'star', colorKey: 'blue' })
+    const [id] = (
+      await catalog.collectReferences([
+        collectedReferenceSchema.parse({
+          item: {
+            itemType: 'journalArticle',
+            title: 'Paper',
+            url: 'https://example.test/tags',
+            issuedText: '',
+            issuedYear: literatureIssuedYear(''),
+            identifiers: []
+          },
+          source: {
+            provider: 'zotero',
+            externalId: 'https://example.test/tags',
+            sourceUrl: 'https://example.test/tags',
+            rawMetadata: {}
+          },
+          tags: ['research notes', 'Next'],
+          collectionPaths: []
+        })
+      ])
+    ).itemIds
+    const rows = await client!.tag.findMany({
+      where: { systemKey: null },
+      orderBy: { sortOrder: 'asc' }
+    })
+    expect(rows).toMatchObject([
+      {
+        name: 'Research Notes',
+        nameKey: 'research notes',
+        iconKey: 'star',
+        colorKey: 'blue',
+        sortOrder: 1
+      },
+      { name: 'Next', nameKey: 'next', iconKey: 'tag', colorKey: 'gray', sortOrder: 2 }
+    ])
+    expect(rows).toHaveLength(2)
+    expect(await client!.tagAssignment.count({ where: { resourceId: id } })).toBe(2)
+    await expect(tags.create({ name: 'NEXT', iconKey: 'tag', colorKey: 'amber' })).rejects.toThrow(
+      'already exists'
+    )
+  })
+
+  it('rolls back collector metadata and tags when a normalized tag exceeds the shared limit', async () => {
+    const catalog = await setup()
+    const first = collectedReferenceSchema.parse({
+      item: {
+        itemType: 'journalArticle',
+        title: 'Paper',
+        url: 'https://example.test/first',
+        identifiers: []
+      },
+      source: {
+        provider: 'zotero',
+        externalId: 'https://example.test/first',
+        sourceUrl: 'https://example.test/first',
+        rawMetadata: {}
+      },
+      tags: ['Transient'],
+      collectionPaths: [['Research']]
+    })
+    const invalid = collectedReferenceSchema.parse({
+      item: {
+        itemType: 'journalArticle',
+        title: 'Invalid',
+        url: 'https://example.test/invalid',
+        identifiers: []
+      },
+      source: {
+        provider: 'zotero',
+        externalId: 'https://example.test/invalid',
+        sourceUrl: 'https://example.test/invalid',
+        rawMetadata: {}
+      },
+      tags: ['İ'.repeat(64)],
+      collectionPaths: []
+    })
+    await expect(catalog.collectReferences([first, invalid])).rejects.toThrow(
+      'Tag name is too long.'
+    )
+    expect(await client!.literatureItem.count()).toBe(0)
+    expect(await client!.literatureSourceRecord.count()).toBe(0)
+    expect(await client!.literatureCollection.count()).toBe(0)
+    expect(await client!.tag.count({ where: { systemKey: null } })).toBe(0)
+    expect(await client!.tagAssignment.count()).toBe(0)
+  })
+
+  it('preserves empty collection hierarchies during collection-only imports', async () => {
+    const catalog = await setup()
+    expect(
+      (await catalog.collectReferences([], [['Empty parent'], ['Empty parent', 'Empty child']]))
+        .itemIds
+    ).toEqual([])
+    expect(
+      (await catalog.collectReferences([], [['Empty parent', 'Empty child']])).itemIds
+    ).toEqual([])
+    expect(await client!.literatureCollection.count()).toBe(2)
+    expect(await client!.literatureItem.count()).toBe(0)
+  })
+
+  it.each([false, true])(
+    'rolls back all imported organization and records when any source is invalid (notifications: %s)',
+    async (notifications) => {
+      const base = await setup()
+      const changed = vi.fn()
+      const catalog = notifications
+        ? new LiteratureCatalog(async () => client!, undefined, undefined, undefined, changed)
+        : base
+      const reference = collectedReferenceSchema.parse({
+        item: {
+          itemType: 'journalArticle',
+          title: 'Paper',
+          url: 'https://example.test/paper',
+          identifiers: []
+        },
+        source: {
+          provider: 'zotero',
+          externalId: 'https://example.test/paper',
+          sourceUrl: 'https://example.test/paper',
+          rawMetadata: {}
+        },
+        tags: ['Read'],
+        collectionPaths: [['Research']]
+      })
+      const invalid = { ...reference, source: { ...reference.source, externalId: undefined } }
+      await expect(catalog.collectReferences([reference, invalid])).rejects.toThrow(
+        'source identity is required'
+      )
+      expect(await client!.literatureItem.count()).toBe(0)
+      expect(await client!.literatureCollection.count()).toBe(0)
+      expect(await client!.tag.count({ where: { systemKey: null } })).toBe(0)
+      expect(changed).not.toHaveBeenCalled()
+    }
+  )
+
+  it('rejects Zotero source reuse when an unseen DOI contradicts its item', async () => {
+    const catalog = await setup()
+    const first = collectedReferenceSchema.parse({
+      item: {
+        itemType: 'journalArticle',
+        title: 'First paper',
+        url: 'https://example.test/current',
+        identifiers: [{ scheme: 'doi', value: '10.1234/first' }]
+      },
+      source: {
+        provider: 'zotero',
+        externalId: 'https://example.test/current',
+        sourceUrl: 'https://example.test/current',
+        rawMetadata: {}
+      },
+      tags: [],
+      collectionPaths: []
+    })
+    first.source.externalId = 'server-1:ABCDEFGH'
+    const [id] = (await catalog.collectReferences([first])).itemIds
+    const before = await catalog.sources(id)
+    const incoming = collectedReferenceSchema.parse({
+      item: {
+        itemType: 'journalArticle',
+        title: 'Different paper',
+        url: 'https://example.test/current',
+        identifiers: [{ scheme: 'doi', value: '10.1234/unseen' }]
+      },
+      source: {
+        provider: 'zotero',
+        externalId: 'https://example.test/current',
+        sourceUrl: 'https://example.test/current',
+        rawMetadata: {}
+      },
+      tags: ['Wrong paper'],
+      collectionPaths: [['Wrong collection']]
+    })
+    incoming.source.externalId = first.source.externalId
+    await expect(catalog.collectReferences([incoming], [['Wrong collection']])).rejects.toThrow(
+      'conflicting identifiers'
+    )
+    expect(await client!.literatureItem.count()).toBe(1)
+    expect(await client!.literatureCollection.count()).toBe(0)
+    expect(await client!.tag.count({ where: { systemKey: null } })).toBe(0)
+    expect(await catalog.sources(id)).toEqual(before)
+    expect((await catalog.get(id))!.item.identifiers).toMatchObject([
+      { scheme: 'doi', value: '10.1234/first' }
+    ])
+  })
+
+  it('reuses collector source when DOI spelling changes but normalized identity agrees', async () => {
+    const catalog = await setup()
+    const reference = collectedReferenceSchema.parse({
+      item: {
+        itemType: 'journalArticle',
+        title: 'Paper',
+        url: 'https://example.test/same',
+        identifiers: [{ scheme: 'doi', value: '10.1234/same' }]
+      },
+      source: {
+        provider: 'zotero',
+        externalId: 'https://example.test/same',
+        sourceUrl: 'https://example.test/same',
+        rawMetadata: {}
+      },
+      tags: [],
+      collectionPaths: []
+    })
+    const [id] = (await catalog.collectReferences([reference])).itemIds
+    const repeated = {
+      ...reference,
+      item: {
+        ...reference.item,
+        identifiers: [
+          { scheme: 'doi' as const, value: 'https://doi.org/10.1234/SAME', isPrimary: true }
+        ]
+      }
+    }
+    expect((await catalog.collectReferences([repeated])).itemIds).toEqual([id])
+    expect(await client!.literatureItem.count()).toBe(1)
+  })
+
+  it('reuses DOI matches without replacing edited metadata and rejects conflicting identities', async () => {
+    const catalog = await setup()
+    const reference = collectedReferenceSchema.parse({
+      item: {
+        itemType: 'journalArticle',
+        title: 'Paper',
+        url: 'https://example.test/paper',
+        identifiers: [{ scheme: 'doi', value: '10.1234/paper' }]
+      },
+      source: {
+        provider: 'zotero',
+        externalId: 'https://example.test/paper',
+        sourceUrl: 'https://example.test/paper',
+        rawMetadata: {}
+      },
+      tags: [],
+      collectionPaths: []
+    })
+    const [id] = (await catalog.collectReferences([reference])).itemIds
+    const repeated = {
+      ...reference,
+      item: { ...reference.item, title: 'Changed source title' },
+      source: { ...reference.source, externalId: 'different-page' }
+    }
+    expect((await catalog.collectReferences([repeated])).itemIds).toEqual([id])
+    expect((await catalog.get(id))?.item.title).toBe('Paper')
+    const other = {
+      ...reference,
+      item: {
+        ...reference.item,
+        identifiers: [{ scheme: 'doi' as const, value: '10.1234/other', isPrimary: true }]
+      },
+      source: { ...reference.source, externalId: 'other' }
+    }
+    await catalog.collectReferences([other])
+    await expect(
+      catalog.collectReferences([{ ...other, source: reference.source }])
+    ).rejects.toThrow('conflicting identifiers')
+  })
+
   it('pages global search across collections and literature without duplicates', async () => {
     const catalog = await setup()
     const collection = await catalog.transact({
@@ -876,6 +1686,305 @@ describe('LiteratureCatalog', () => {
         limit: 1
       })
     ).toMatchObject({ entries: [{ id: paper.id }] })
+  })
+
+  it('counts global search candidates in SQL and limits pages to the requested window', async () => {
+    const catalog = await setup()
+    const created = await catalog.transact({
+      kind: 'create-item',
+      item: literatureItemInputSchema.parse({ itemType: 'journalArticle', title: 'Same title' })
+    })
+    if (created.kind !== 'item') throw new Error('Expected an item')
+    const template = await client!.literatureItem.findUniqueOrThrow({
+      where: { id: created.id }
+    })
+    await client!.literatureItem.createMany({
+      data: Array.from({ length: 25 }, () => ({ ...template, id: randomUUID() }))
+    })
+    const { client: observed, rowCounts } = observeRawRows(client!)
+    const observedCatalog = new LiteratureCatalog(async () => observed)
+
+    const counted = await observedCatalog.search({
+      scope: 'global-search',
+      entryKind: 'paper',
+      countOnly: true,
+      limit: 5
+    })
+    expect(counted).toEqual({ entries: [], totalCount: 26 })
+    // Only the COUNT aggregate may cross the database boundary during a count-only search.
+    expect(rowCounts).toEqual([1])
+
+    rowCounts.length = 0
+    const page = await observedCatalog.search({
+      scope: 'global-search',
+      entryKind: 'paper',
+      limit: 5
+    })
+    expect(page).toMatchObject({ totalCount: 26, nextOffset: 5 })
+    expect(page.entries).toHaveLength(5)
+    // The count plus the five candidate identities, never all 26 matching rows.
+    expect(rowCounts.sort((a, b) => a - b)).toEqual([1, 5])
+  })
+
+  it('pages same-score and same-timestamp papers and collections in stable order', async () => {
+    const catalog = await setup()
+    const papers: { id: string; title: string }[] = []
+    const collections: { id: string; name: string }[] = []
+    for (const suffix of ['A', 'B', 'C']) {
+      const title = `Alpha paper ${suffix}`
+      const paper = await catalog.transact({
+        kind: 'create-item',
+        item: literatureItemInputSchema.parse({ itemType: 'journalArticle', title })
+      })
+      papers.push({ id: paper.id, title })
+      const name = `Alpha collection ${suffix}`
+      const collection = await catalog.transact({ kind: 'create-collection', name })
+      collections.push({ id: collection.id, name })
+    }
+    await client!.literatureItem.updateMany({
+      where: { id: { in: papers.map(({ id }) => id) } },
+      data: { updatedAt: new Date(100) }
+    })
+    await client!.literatureCollection.updateMany({
+      where: { id: { in: collections.map(({ id }) => id) } },
+      data: { updatedAt: new Date(100) }
+    })
+    const expected = [
+      ...papers.map(({ id, title }) => ({ id, score: searchTitleRank(title, 'alpha') })),
+      ...collections.map(({ id, name }) => ({ id, score: searchTitleRank(name, 'alpha') }))
+    ]
+      .sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .map(({ id }) => id)
+    expect(new Set(expected).size).toBe(6)
+
+    const ids: string[] = []
+    let offset: number | undefined
+    let pages = 0
+    do {
+      const page = await catalog.search({
+        scope: 'global-search',
+        query: 'alpha',
+        limit: 2,
+        offset
+      })
+      expect(page.totalCount).toBe(6)
+      ids.push(...page.entries.flatMap((entry) => ('id' in entry ? [entry.id] : [])))
+      offset = page.nextOffset
+      pages++
+    } while (offset !== undefined)
+    expect(pages).toBe(3)
+    expect(ids).toEqual(expected)
+    expect(new Set(ids).size).toBe(6)
+  })
+
+  it.each(['library', 'global-search'] as const)(
+    'searches personal notes with normalized literal text in %s',
+    async (scope) => {
+      const catalog = await setup()
+      const paper = await catalog.transact({
+        kind: 'create-item',
+        item: literatureItemInputSchema.parse({
+          itemType: 'book',
+          title: 'Methods comparison',
+          personalNote:
+            "这个方法适合我的数据。 ＲＮＡ\n\t  ÉTUDE БИОЛОГИЯ U\u0308berblick gene_A 50% O'Brien"
+        })
+      })
+      await catalog.transact({
+        kind: 'create-item',
+        item: literatureItemInputSchema.parse({ itemType: 'book', title: 'Unrelated reference' })
+      })
+      for (const query of [
+        '适合我的数据',
+        'rna étude',
+        'биология',
+        'überblick',
+        'gene_A',
+        '50%',
+        "O'Brien"
+      ]) {
+        expect.soft(await catalog.search({ scope, query }), `${scope}: ${query}`).toMatchObject({
+          totalCount: 1,
+          entries: [{ id: paper.id }]
+        })
+        expect
+          .soft(await catalog.search({ scope, query, countOnly: true }), `count: ${query}`)
+          .toEqual({
+            totalCount: 1,
+            entries: []
+          })
+        expect
+          .soft(await catalog.search({ scope, filter: { query } }), `filter: ${query}`)
+          .toMatchObject({
+            totalCount: 1,
+            entries: [{ id: paper.id }]
+          })
+      }
+      for (const query of ['geneXA', '50X', 'etude', "' OR 1=1 --"])
+        expect((await catalog.search({ scope, query })).totalCount).toBe(0)
+      expect(
+        await catalog.search({ scope, query: 'rna', filter: { query: 'missing phrase' } })
+      ).toMatchObject({ totalCount: 0, entries: [] })
+      // Item notes remain paper results; the Notes kind continues to mean PDF annotations.
+      if (scope === 'global-search')
+        expect(await catalog.search({ scope, query: 'rna', entryKind: 'note' })).toEqual({
+          totalCount: 0,
+          entries: []
+        })
+    }
+  )
+
+  it('keeps personal-note search current after imports, edits and clearing a note', async () => {
+    const catalog = await setup()
+    const {
+      itemIds: [id]
+    } = await catalog.importItems([
+      literatureItemInputSchema.parse({
+        itemType: 'book',
+        title: 'Imported method',
+        personalNote: 'Original observation'
+      })
+    ])
+    expect(await catalog.search({ scope: 'library', query: 'original observation' })).toMatchObject(
+      {
+        totalCount: 1,
+        entries: [{ id }]
+      }
+    )
+    for (const personalNote of ['Revised observation', '']) {
+      const view = (await catalog.get(id))!
+      await catalog.transact({
+        kind: 'update-item',
+        itemId: id,
+        expectedMetadataRevision: view.metadataRevision,
+        item: { ...view.item, personalNote }
+      })
+      const restarted = new LiteratureCatalog(async () => client!)
+      for (const scope of ['library', 'global-search'] as const) {
+        expect
+          .soft((await restarted.search({ scope, query: 'original observation' })).totalCount)
+          .toBe(0)
+        expect
+          .soft((await restarted.search({ scope, query: 'revised observation' })).totalCount)
+          .toBe(personalNote ? 1 : 0)
+      }
+    }
+  })
+
+  it('keeps personal-note matches within the agent search project and explicit item scopes', async () => {
+    const catalog = await setup()
+    const ids: string[] = []
+    for (const title of ['Scoped method', 'Outside method'])
+      ids.push(
+        (
+          await catalog.transact({
+            kind: 'create-item',
+            item: literatureItemInputSchema.parse({
+              itemType: 'book',
+              title,
+              personalNote: '这个方法适合我的数据'
+            })
+          })
+        ).id
+      )
+    await catalog.transact({
+      kind: 'set-project-items',
+      projectId: 'project-1',
+      itemIds: [ids[0]],
+      included: true,
+      source: 'manual'
+    })
+    const request = {
+      scope: 'library' as const,
+      query: '适合我的数据',
+      projectId: 'project-1',
+      limit: 1
+    }
+    expect(await catalog.searchForAgent(request)).toMatchObject({
+      totalCount: 1,
+      entries: [{ id: ids[0] }]
+    })
+    expect(await catalog.searchForAgent({ ...request, countOnly: true })).toEqual({
+      totalCount: 1,
+      entries: []
+    })
+    expect(await catalog.searchForAgent({ ...request, itemIds: [ids[1]] })).toMatchObject({
+      totalCount: 0,
+      entries: []
+    })
+    expect(
+      await catalog.searchForAgent({ ...request, projectId: 'missing-project' })
+    ).toMatchObject({ totalCount: 0, entries: [] })
+  })
+
+  it('preserves personal-note search scopes, pagination, counts and selected IDs', async () => {
+    const catalog = await setup()
+    const ids: string[] = []
+    for (const title of ['A evidence', 'B method', 'C method'])
+      ids.push(
+        (
+          await catalog.transact({
+            kind: 'create-item',
+            item: literatureItemInputSchema.parse({
+              itemType: 'book',
+              title,
+              personalNote: 'Shared evidence'
+            })
+          })
+        ).id
+      )
+    const collection = await catalog.transact({ kind: 'create-collection', name: 'Methods' })
+    await catalog.transact({
+      kind: 'set-collection-item',
+      collectionId: collection.id,
+      itemId: ids[1],
+      included: true
+    })
+    await catalog.transact({
+      kind: 'set-project-items',
+      projectId: 'project-1',
+      itemIds: [ids[1]],
+      included: true,
+      source: 'manual'
+    })
+    const request = {
+      scope: 'library' as const,
+      query: 'evidence',
+      sortBy: 'title' as const,
+      limit: 1
+    }
+    expect(await catalog.search(request)).toMatchObject({
+      totalCount: 3,
+      entries: [{ id: ids[0] }]
+    })
+    expect(await catalog.search({ ...request, offset: 1 })).toMatchObject({
+      totalCount: 3,
+      entries: [{ id: ids[1] }]
+    })
+    expect(await catalog.search({ ...request, allItemIds: true })).toMatchObject({
+      itemIds: ids,
+      totalCount: 3
+    })
+    expect(
+      await catalog.search({ ...request, allItemIds: true, itemIds: [ids[1], ids[2]] })
+    ).toMatchObject({ itemIds: [ids[1], ids[2]], totalCount: 2 })
+    for (const scope of ['library', 'global-search'] as const) {
+      for (const filter of [{ collectionId: collection.id }, { projectId: 'project-1' }])
+        expect(await catalog.search({ scope, query: 'evidence', ...filter })).toMatchObject({
+          totalCount: 1,
+          entries: [{ id: ids[1] }]
+        })
+      expect(
+        (await catalog.search({ scope, query: 'evidence', projectId: 'missing' })).totalCount
+      ).toBe(0)
+    }
+    await catalog.transact({ kind: 'set-item-lifecycle', itemIds: [ids[2]], state: 'deleted' })
+    for (const scope of ['library', 'global-search'] as const)
+      expect((await catalog.search({ scope, query: 'evidence' })).totalCount).toBe(2)
+    expect(await catalog.search({ ...request, lifecycle: 'deleted' })).toMatchObject({
+      totalCount: 1,
+      entries: [{ id: ids[2] }]
+    })
   })
 
   it('retains normalized matching and mixed-kind counts in global search', async () => {
@@ -1365,6 +2474,53 @@ describe('LiteratureCatalog', () => {
       expect((await catalog.search({ ...request, offset: 999 })).entries).toEqual([])
     }
   })
+
+  it.each([
+    { duplicatePolicy: 'reuse', existingType: 'journalArticle', expectedAbstract: '' },
+    {
+      duplicatePolicy: 'fill-missing',
+      existingType: 'preprint',
+      expectedAbstract: 'Preprint abstract'
+    },
+    { duplicatePolicy: 'fill-missing', existingType: 'journalArticle', expectedAbstract: '' }
+  ] as const)(
+    'reuses a published DOI reference when saving reviewed arXiv metadata ($duplicatePolicy, $existingType)',
+    async ({ duplicatePolicy, existingType, expectedAbstract }) => {
+      const catalog = await setup()
+      const published = await catalog.transact({
+        kind: 'create-item',
+        item: literatureItemInputSchema.parse({
+          itemType: existingType,
+          title: 'Published title',
+          identifiers: [{ scheme: 'doi', value: '10.1234/published', isPrimary: true }]
+        })
+      })
+      const xml = `<feed xmlns="http://www.w3.org/2005/Atom"><entry>
+      <id>http://arxiv.org/abs/2401.12345v2</id><title>Different preprint title</title>
+      <summary>Preprint abstract</summary>
+      <arxiv:doi xmlns:arxiv="http://arxiv.org/schemas/atom">10.1234/PUBLISHED</arxiv:doi>
+      </entry></feed>`
+      const draft = await new LiteratureReferenceResolver(
+        vi.fn<typeof fetch>().mockResolvedValue(new Response(xml))
+      ).lookup('arxiv:2401.12345')
+      const creation = createLiteratureCreation({
+        transact: (command) => catalog.transact(command),
+        read: (id) => catalog.get(id)
+      })
+      const attachPdf = vi.fn()
+      const saved = await creation.complete(
+        { item: draft.item, duplicatePolicy, projectId: 'project-1' },
+        attachPdf
+      )
+      expect(saved.item.id).toBe(published.id)
+      expect(saved.item.item.title).toBe('Published title')
+      // A different reference type is an existing conflict boundary, not an empty field.
+      expect(saved.item.item.itemType).toBe(existingType)
+      expect(saved.item.item.abstract).toBe(expectedAbstract)
+      expect((await catalog.search({ scope: 'library' })).entries).toHaveLength(1)
+      expect(attachPdf).not.toHaveBeenCalled()
+    }
+  )
 
   it('does not reinterpret a bare PMID as a different PMCID identity', async () => {
     const catalog = await setup()
@@ -2339,11 +3495,16 @@ describe('LiteratureCatalog', () => {
       itemIds: [id]
     } = await catalog.importItems([input])
     await catalog.transact({ kind: 'set-item-lifecycle', itemIds: [id], state: 'deleted' })
-    for (const identifiers of [input.identifiers, [...input.identifiers].reverse()]) {
-      expect((await catalog.inspectImportItems([{ ...input, identifiers }], []))[0]).toMatchObject({
+    for (const [index, identifiers] of [
+      input.identifiers,
+      [...input.identifiers].reverse()
+    ].entries()) {
+      const preview = (await catalog.inspectImportItems([{ ...input, identifiers }], []))[0]
+      expect(preview).toMatchObject({
         status: 'existing',
         existingItemId: id
       })
+      expect(preview.existingItemInTrash).toBe(index === 0 ? true : undefined)
       await expect(catalog.importItems([{ ...input, identifiers }])).resolves.toMatchObject({
         itemIds: [id],
         reusedCount: 1
@@ -2352,6 +3513,60 @@ describe('LiteratureCatalog', () => {
     expect(await client!.literatureItem.findUnique({ where: { id } })).toMatchObject({
       deletedAt: null
     })
+  })
+
+  it('rejects a newly trashed match in the write transaction without partially importing its batch', async () => {
+    const catalog = await setup()
+    const original = candidate().item
+    const {
+      itemIds: [id]
+    } = await catalog.importItems([original])
+    const collection = await catalog.transact({ kind: 'create-collection', name: 'Race target' })
+    const owner = createLiteratureCommandOwner({
+      literatureCatalog: catalog
+    } as unknown as Parameters<typeof createLiteratureCommandOwner>[0])
+    const items = [
+      candidate({ doi: '10.1234/new-before-trash', title: 'New reference' }).item,
+      original
+    ]
+    const preview = await owner.importRecords({ mode: 'preview', items })
+    expect(preview.entries[1]).toMatchObject({ status: 'existing', existingItemId: id })
+    expect(preview.entries[1].existingItemInTrash).toBeUndefined()
+    // Simulate another window trashing the match after the command owner's own read-only
+    // inspection but before its separate committing transaction starts.
+    const inspect = catalog.inspectImportItems.bind(catalog)
+    vi.spyOn(catalog, 'inspectImportItems').mockImplementationOnce(async (...args) => {
+      const entries = await inspect(...args)
+      expect(entries[1].existingItemInTrash).toBeUndefined()
+      await catalog.transact({ kind: 'set-item-lifecycle', itemIds: [id], state: 'deleted' })
+      return entries
+    })
+    const before = await client!.literatureItem.findUnique({ where: { id } })
+    await expect(
+      owner.importRecords({
+        mode: 'commit',
+        items,
+        collectionId: collection.id,
+        onTrashedMatch: 'reject'
+      })
+    ).rejects.toMatchObject({ code: 'command-failed', message: LITERATURE_IMPORT_TRASHED_MATCH })
+    expect(await client!.literatureItem.count()).toBe(1)
+    const trashed = await client!.literatureItem.findUnique({ where: { id } })
+    expect(trashed!.deletedAt).not.toBeNull()
+    expect(trashed!.metadataRevision).toBe(before!.metadataRevision)
+    expect(await client!.literatureCollectionItem.count()).toBe(0)
+    const refreshed = await owner.importRecords({ mode: 'preview', items })
+    expect(refreshed.entries[1].existingItemInTrash).toBe(true)
+    // Existing import entrypoints retain their historical restore-and-reuse behavior.
+    const restored = await owner.importRecords({
+      mode: 'commit',
+      items,
+      collectionId: collection.id
+    })
+    expect(restored.imported).toMatchObject({ createdCount: 1, reusedCount: 1 })
+    expect(await client!.literatureItem.count()).toBe(2)
+    expect((await client!.literatureItem.findUnique({ where: { id } }))!.deletedAt).toBeNull()
+    expect(await client!.literatureCollectionItem.count()).toBe(2)
   })
 
   it('rechecks the current database after preview and preserves Trash and collection links on conflict', async () => {
@@ -2378,25 +3593,38 @@ describe('LiteratureCatalog', () => {
     expect((await client!.literatureItem.findUnique({ where: { id } }))!.deletedAt).not.toBeNull()
   })
 
-  it('keeps preview and commit aligned when later rows use an earlier matching row alias', async () => {
-    const catalog = await setup()
-    const a = candidate().item
-    const {
-      itemIds: [id]
-    } = await catalog.importItems([a])
-    const pmid = { scheme: 'pmid' as const, value: '12345', isPrimary: false }
-    const inputs = [
-      { ...a, identifiers: [...a.identifiers, pmid] },
-      { ...a, identifiers: [pmid] }
-    ]
-    expect(
-      (await catalog.inspectImportItems(inputs, [])).map(({ existingItemId }) => existingItemId)
-    ).toEqual([id, id])
-    await expect(catalog.importItems(inputs)).resolves.toMatchObject({
-      itemIds: [id],
-      reusedCount: 2
-    })
-  })
+  it.each([false, true])(
+    'keeps preview and commit aligned when later rows use an earlier matching row alias in Trash=%s',
+    async (inTrash) => {
+      const catalog = await setup()
+      const a = candidate().item
+      const {
+        itemIds: [id]
+      } = await catalog.importItems([a])
+      if (inTrash)
+        await catalog.transact({ kind: 'set-item-lifecycle', itemIds: [id], state: 'deleted' })
+      const pmid = { scheme: 'pmid' as const, value: '12345', isPrimary: false }
+      const inputs = [
+        { ...a, identifiers: [...a.identifiers, pmid] },
+        { ...a, identifiers: [pmid] }
+      ]
+      const preview = await catalog.inspectImportItems(inputs, [])
+      expect(preview.map(({ existingItemId }) => existingItemId)).toEqual([id, id])
+      expect(preview.map(({ existingItemInTrash }) => existingItemInTrash)).toEqual([
+        inTrash ? true : undefined,
+        inTrash ? true : undefined
+      ])
+      expect((await client!.literatureItem.findUnique({ where: { id } }))!.deletedAt !== null).toBe(
+        inTrash
+      )
+      await expect(catalog.importItems(inputs)).resolves.toMatchObject({
+        itemIds: [id],
+        reusedCount: 2
+      })
+      const restored = await catalog.inspectImportItems(inputs, [])
+      expect(restored.every((entry) => entry.existingItemInTrash === undefined)).toBe(true)
+    }
+  )
 
   it('normalizes multiple primary flags per scheme on explicit writes without discarding history', async () => {
     const catalog = await setup()
@@ -2845,6 +4073,29 @@ describe('LiteratureCatalog', () => {
     }
   })
 
+  it.each(['query', 'filter'] as const)(
+    'searches DOI Unicode width without folding it through %s',
+    async (field) => {
+      const catalog = await setup()
+      const first = await catalog.transact({
+        kind: 'create-item',
+        item: candidate({ title: 'Wide DOI record', doi: '10.1234/Ａ' }).item
+      })
+      const second = await catalog.transact({
+        kind: 'create-item',
+        item: candidate({ title: 'ASCII DOI record', doi: '10.1234/A' }).item
+      })
+      const result = await catalog.search({
+        scope: 'library',
+        ...(field === 'query' ? { query: '10.1234/Ａ' } : { filter: { query: '10.1234/Ａ' } })
+      })
+      expect(result.entries.map((entry) => ('id' in entry ? entry.id : undefined))).toEqual([
+        first.id
+      ])
+      expect(result.entries.some((entry) => 'id' in entry && entry.id === second.id)).toBe(false)
+    }
+  )
+
   it('stores and returns canonical identifier values', async () => {
     const catalog = await setup()
     const created = await catalog.transact({
@@ -2855,7 +4106,11 @@ describe('LiteratureCatalog', () => {
     await expect(catalog.get(created.id)).resolves.toMatchObject({
       item: {
         identifiers: [
-          expect.objectContaining({ scheme: 'doi', value: '10.1234/example', isPrimary: true })
+          expect.objectContaining({
+            scheme: 'doi',
+            value: '10.1234/exampleCopyright',
+            isPrimary: true
+          })
         ]
       }
     })

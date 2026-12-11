@@ -2,6 +2,7 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { gzipSync } from 'node:zlib'
 
+import { createMessagesModel } from '@aipoch/agent-harness/messages'
 import { fetch as nodeFetch } from 'undici'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -68,6 +69,141 @@ describe('MessagesBridge', () => {
     await Promise.all(bridges.splice(0).map((bridge) => bridge.close()))
     await Promise.all(servers.splice(0).map(close))
   })
+
+  it.each(['top-level', 'last-eligible-block'] as const)(
+    'forwards the harness %s marker exactly once',
+    async (placement) => {
+      const upstream = vi.fn<typeof fetch>(
+        async () =>
+          new Response(
+            'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\ndata: {"type":"message_stop"}\n\n',
+            { headers: { 'content-type': 'text/event-stream' } }
+          )
+      )
+      const target = {
+        id: 'route',
+        model: 'actual-deployment',
+        baseUrl: 'https://upstream.invalid'
+      }
+      const bridge = new MessagesBridge([target], target.id, upstream)
+      bridges.push(bridge)
+      const connection = await bridge.start()
+      const model = createMessagesModel({
+        endpoint: connection.baseUrl + '/v1/messages',
+        apiKey: () => connection.token,
+        model: 'local-name',
+        promptCachePlacement: placement,
+        parameters: { output_config: { effort: 'high' } }
+      })
+      const events = await Array.fromAsync(
+        model.stream(
+          {
+            requestId: 'r',
+            instructions: 'system',
+            tools: [],
+            maxOutputTokens: 64,
+            messages: [{ id: 'u', role: 'user', content: [{ type: 'text', text: 'question' }] }]
+          },
+          new AbortController().signal
+        )
+      )
+      expect(events.at(-1)?.type).toBe('finish')
+      expect(upstream).toHaveBeenCalledTimes(1)
+      const serialized = String(upstream.mock.calls[0][1]?.body)
+      expect(serialized.match(/"cache_control":/g)).toHaveLength(1)
+      const marker = { cache_control: { type: 'ephemeral' } }
+      expect(JSON.parse(serialized)).toMatchObject({
+        model: target.model,
+        output_config: { effort: 'high' },
+        ...(placement === 'top-level' && marker),
+        messages: [
+          {
+            content: [
+              { type: 'text', text: 'question', ...(placement === 'last-eligible-block' && marker) }
+            ]
+          }
+        ]
+      })
+    }
+  )
+
+  it('blocks an open Messages session after revocation before reaching the upstream', async () => {
+    let allowed = true
+    const upstream = vi.fn<typeof fetch>(async () =>
+      Response.json({ type: 'message', content: [] })
+    )
+    const target = {
+      id: 'messages',
+      baseUrl: 'http://gateway.invalid',
+      model: 'fixture',
+      isInsecureHttpAllowed: async () => allowed
+    }
+    const bridge = new MessagesBridge([target], target.id, upstream)
+    bridges.push(bridge)
+    const connection = await bridge.start()
+    const request = (): Promise<Response> =>
+      fetch(connection.baseUrl + '/v1/messages', {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer ' + connection.token,
+          'content-type': 'application/json'
+        },
+        body: JSON.stringify({ messages: [], stream: false })
+      })
+    expect((await request()).status).toBe(200)
+    expect(upstream).toHaveBeenCalledTimes(1)
+    allowed = false
+    const blocked = await request()
+    expect(blocked.status).toBe(403)
+    expect(await blocked.json()).toMatchObject({
+      error: { code: 'MODEL_HTTP_DESTINATION_NOT_ALLOWED' }
+    })
+    expect(upstream).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([false, true])(
+    'marks only host connection failures (disconnected=%s)',
+    async (disconnected) => {
+      const upstream = createServer((request, response) => {
+        request.resume()
+        request.on('end', () => {
+          if (disconnected) {
+            response.destroy()
+            return
+          }
+          response.writeHead(502, {
+            'content-type': 'application/json',
+            'x-open-science-provider-failure': 'connection',
+            'x-open-science-upstream-status': 'vendor-metadata'
+          })
+          response.end('{"error":{"message":"Upstream gateway unavailable"}}')
+        })
+      })
+      servers.push(upstream)
+      const target = {
+        id: 'connection-boundary',
+        baseUrl: await listen(upstream),
+        model: 'model-a'
+      }
+      const bridge = new MessagesBridge([target], target.id)
+      bridges.push(bridge)
+      const connection = await bridge.start()
+      const response = await fetch(`${connection.baseUrl}/v1/messages`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${connection.token}`,
+          'content-type': 'application/json'
+        },
+        body: JSON.stringify({ messages: [], stream: true })
+      })
+      expect(response.status).toBe(502)
+      expect(response.headers.has('x-open-science-upstream-status')).toBe(false)
+      expect(response.headers.get('x-open-science-provider-failure')).toBe(
+        disconnected ? 'connection' : null
+      )
+      await response.body?.cancel()
+    }
+  )
 
   it.each([false, true])(
     'decodes upstream compression when the client accepts zstd (stream=%s)',

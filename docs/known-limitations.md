@@ -8,16 +8,17 @@ for suspected vulnerabilities; do not add undisclosed exploit details here.
 
 ## Review baseline
 
-The entries below were reviewed against source and documentation at `975c787f0b` on **2026-10-18**.
-The application package version at that revision is **1.0.0**. Each entry's scope applies to that
+The entries below were reviewed against source and documentation at [`v1.4.2`](https://github.com/aipoch/open-science/tree/v1.4.2)
+(commit `b2f0b8ddf`, application version **1.4.2**) on **2026-12-09**. Each entry's scope applies to that
 baseline; historical affected ranges and later fixes must be established separately. Independent
 packages retain their own versions. This review does not constitute new runtime testing, a security
 certification, or a claim that every release/platform combination has been exercised.
 
-All entries share that review date unless an entry records a newer one. **Documented boundary** means
-the limitation remains relevant at this baseline, not that a fix is scheduled. **Verification gap**
-means the stated assurance has not been established by this review. Release-specific changes belong
-in the [release notes](../release-notes/README.md).
+All entries share that review date unless an entry records a newer one. An entry that covers a
+feature added after that baseline names the release it was reviewed against and links that
+release's notes. **Documented boundary** means the limitation remains relevant at this baseline, not
+that a fix is scheduled. **Verification gap** means the stated assurance has not been established by
+this review. Release-specific changes belong in the [release notes](../release-notes/1.4.2/en.md).
 
 ## Source risk detection is bounded
 
@@ -31,32 +32,41 @@ in the [release notes](../release-notes/README.md).
 
 ## Isolation depends on platform and execution path
 
-- **Scope / status:** Local Notebook processes, Agent-native tools, and remote compute; documented boundary.
+- **Scope / status:** Local Notebook processes, Agent-native tools, remote compute, and paired
+  Remote Web browsers; documented boundary.
 - **Trigger and impact:** Windows standard mode inherits host-user filesystem access and provides a
   proxy only for compatible software. Agent-native file tools execute outside the Notebook sandbox;
-  remote commands execute with the configured remote account's authority.
+  remote commands execute with the configured remote account's authority, and a paired browser can
+  operate the host workspace with that same authority.
 - **Precautions:** Enable Windows protected mode when relying on its enforced boundary, check the
   selected framework's restrictions, and use dedicated remote accounts. Do not treat approval prompts
   or Notebook protection as a universal sandbox.
-- **Details:** [Execution security model](security.md#code-and-notebook-execution).
+- **Details:** [Execution security model](security.md#code-and-notebook-execution) and
+  [remote control](remote-control.md#security-notes).
 
 ## Public HTTPS reads are not an allowlist-only boundary
 
 - **Scope / status:** The Notebook gateway's public read channel, excluding the separate WSL2 path;
   documented boundary.
-- **Trigger and impact:** When its local CA is available, the gateway can admit restricted GET/HEAD
-  requests to otherwise unknown public DNS hosts on port 443. URL paths and query parameters can
-  carry sensitive data even without a request body. The 8192-byte target limit is not an aggregate
-  data limit; there is no per-command request-count quota.
+- **Trigger and impact:** In the default Relaxed mode, when its local CA is available, the gateway can
+  admit restricted GET/HEAD requests to otherwise unknown public DNS hosts on port 443. URL paths and
+  query parameters can carry sensitive data even without a request body. The 8192-byte target limit is
+  not an aggregate
+  data limit; there is no per-command request-count quota. In Strict mode, unmatched requests are
+  blocked without an authorization offer, so this channel admits only whitelisted destinations; the
+  whitelist is managed manually and its built-in destinations are seeded once.
 - **Precautions:** Do not assume an unlisted public host cannot receive data. Use explicit deny rules
   for known destinations and an externally enforced restricted environment when the task requires
-  strict egress control. Review the TLS inspection behavior before using this channel.
+  strict egress control, or switch Notebook networking to Strict mode and review its seeded whitelist
+  rules. Review the TLS inspection behavior before using this channel.
 - **Details:** [Gateway policy](../packages/notebook-network-sandbox/README.md#scope) and
   [execution security model](security.md#code-and-notebook-execution).
 
 ## Local-first storage does not prevent external disclosure
 
-- **Scope / status:** Model/scenario requests, Connectors, MCP servers, remote jobs, and exports;
+- **Scope / status:** Model/scenario requests, image generation and editing, built-in web search and page fetch,
+  Connectors, MCP servers, source-link previews, remote jobs, research-film narration resources,
+  team case sharing, and exports;
   documented boundary.
 - **Trigger and impact:** Requests disclose the content prepared for their recipients. Read-only
   calls still disclose arguments. Cancelling a request or deleting local content cannot retract
@@ -88,7 +98,8 @@ in the [release notes](../release-notes/README.md).
 
 ## Local storage and exports require content-level review
 
-- **Scope / status:** Research files, credentials, diagnostics, and exported research records;
+- **Scope / status:** Research files, credentials, resource-recording diagnostics, research films,
+  and exported research records;
   documented boundary.
 - **Trigger and impact:** Research content remains user-readable local files. Explicit Linux
   headless file credential mode stores reversible base64. OS-vault protection for some credentials
@@ -102,8 +113,8 @@ in the [release notes](../release-notes/README.md).
 
 ## Research assistance and replay do not validate conclusions
 
-- **Scope / status:** Literature screening, PDF extraction/translation, model/reviewer outputs,
-  provenance, and artifact reproduction; documented boundary.
+- **Scope / status:** Literature screening, resumable batch overviews, PDF extraction/translation,
+  research-film narration, model/reviewer outputs, provenance, and artifact reproduction; documented boundary.
 - **Trigger and impact:** Extraction, translation, or classification can omit or distort evidence.
   Matching replay outputs does not establish sound methods or scientific validity. Missing inputs,
   runtime differences, and nondeterminism can limit or prevent reproduction.
@@ -112,18 +123,180 @@ in the [release notes](../release-notes/README.md).
 - **Details:** [Research use](usage-scope.md#research-judgment-and-high-consequence-uses) and
   [traceability and replay](ROADMAP.md#traceability-replay-and-scientific-validity).
 
+## Research films present a recorded session
+
+- **Scope / status:** Research film generation, 3D scene videos, web export, paired-browser
+  playback, and film generation started by a script or an external agent, reviewed against the
+  **v1.4.3** sources on **2026-12-09**; documented boundary.
+- **Trigger and impact:** A film is prepared from a recorded conversation branch; it does not
+  re-execute the work and it adds no new evidence. Producing one needs a scene that is ready to
+  render, a rendering component that the browser build downloads on first use, and the locally
+  configured narration model. A script or an external agent can start a film for a branch and export
+  the finished player or video, so the branch it names and the export it writes matter as much as
+  they do in the desktop app. Playback in a paired browser runs in a sandboxed document, so the film
+  cannot reach the network or navigate to another page, and cannot be enriched while it plays.
+- **Precautions:** Present a film as a summary of the record and keep the session and its
+  verification records with it. Name the branch explicitly when a script or an agent starts a film,
+  and check the exported file before sharing it. Prepare the first export on a connected machine, and
+  review the exported player before sharing it.
+- **Details:** [Research use](usage-scope.md#research-judgment-and-high-consequence-uses),
+  [data recipients](security.md#data-recipients), and the
+  [v1.4.3 release notes](../release-notes/1.4.3/en.md).
+
+## An imported session package is material, not authority
+
+- **Scope / status:** Agent-driven `.science` package import, fork and export through the command
+  line and MCP, the supplemental attachments a package can carry, and a package pasted from the
+  clipboard, reviewed against the **v1.4.3** sources on **2026-12-09**; documented boundary.
+- **Trigger and impact:** An agent can now import a package into a profile on your request. The
+  package text is research material: receiving it does not authorize installing software, signing
+  in, forking, running code, exporting data, or uploading files. The imported session is read-only,
+  and continuing the work needs a fork you approve. An import without a preset project now asks for
+  a destination project first, so the place a package lands is chosen before anything is written.
+  A package can also carry supplemental attachments — the files chosen at export, each with a
+  category and a Markdown description — and those files are material too. They travel with the
+  package through an import, a re-export, and a fork, so a fork carries them onward to whoever
+  receives it. A package pasted from the clipboard is imported rather than attached, so it arrives
+  the same way a dropped package does. The import copies no provider, model, API key, or OAuth
+  session into the receiving profile, and an installation that predates a package feature may not
+  read it.
+- **Precautions:** Check a package's origin before handing it to an agent, keep the sending
+  installation's provider and credentials out of the receiving profile, approve a fork before the
+  agent continues the work, check the destination project the import asks for, review the
+  attachments a package carries before passing it on, and check the compatibility policy when a
+  package is meant for an older installation.
+- **Details:** [Public interfaces](compatibility.md#public-interfaces) and the
+  [v1.4.3 release notes](../release-notes/1.4.3/en.md).
+
 ## Extensions and remote work retain their granted authority
 
-- **Scope / status:** Skills, Specialist packages, MCP servers, environment installers, and SSH/Slurm jobs;
+- **Scope / status:** Skills, Specialist packages, MCP servers, environment installers, SSH/Slurm jobs,
+  and jobs on user-connected Kubernetes, Hugging Face Jobs, Modal, and Ray targets;
   documented boundary.
 - **Trigger and impact:** Imported instructions can influence tool use; executable components and
   remote scripts can modify data or consume resources within their process/account permissions.
   Source integrity or schema validation does not establish harmless behavior. Disconnecting a client
   or stopping observation does not establish that a remote job has stopped.
 - **Precautions:** Review sources and updates, limit credentials and writable data, set resource
-  budgets, and confirm remote termination and cleanup separately.
+  budgets, and confirm remote termination and cleanup separately. For cloud jobs, check the
+  target, command, resources, and outputs in the per-job approval.
 - **Details:** [Extension and automation precautions](usage-scope.md#extensions-remote-access-and-automation)
-  and [Compute safety](../packages/compute/README.md#safety-and-integration).
+  and [Compute safety](../packages/compute/README.md#safety-and-integration). Skills published by
+  your team are covered in
+  [Team skills are extensions from your team](#team-skills-are-extensions-from-your-team).
+
+## Scheduled tasks run unattended with project-granted authority
+
+- **Scope / status:** Scheduled session and Notebook tasks (v1.3.0); documented boundary.
+- **Trigger and impact:** While the app is running, a schedule launches its session or Notebook
+  run without a further confirmation. The run acts with the project's identity and the folders,
+  credentials, and network access already granted to that project, and it consumes the configured
+  provider quota.
+- **Precautions:** Review each schedule's target and cadence, and keep the owning project's grants
+  scoped to what the recurring run needs. Pause or delete schedules that are no longer wanted
+  instead of relying on grants to expire.
+- **Details:** [Agent actions and permissions](security.md#agent-actions-and-permissions) and
+  [automation](usage-scope.md#extensions-remote-access-and-automation). The permission a newly
+  created task starts with is covered in
+  [A new independent scheduled task starts with full access](#a-new-independent-scheduled-task-starts-with-full-access).
+
+## Team skills are extensions from your team
+
+- **Scope / status:** The team skill marketplace, installing and updating team skills, and sharing a
+  local skill with the team, reviewed against the **v1.4.2** sources on **2026-12-09**; documented
+  boundary.
+- **Trigger and impact:** A team skill is a package your team published, and it is downloaded from
+  that team's storage when you install it. Installing it places the files the publisher packaged
+  under the local skill catalog, and a skill that contains scripts is installed without running
+  them. The publisher is your own team, but the package still arrives over the network and is
+  still an extension; sharing a local skill uploads it, and every member of the team can then
+  install it.
+- **Precautions:** Preview a team skill before installing it, review it under the same rules as any
+  other downloaded extension, and check what a shared skill contains before you upload it.
+- **Details:** [Extension and automation precautions](usage-scope.md#extensions-remote-access-and-automation),
+  [data recipients](security.md#data-recipients), and the
+  [v1.4.2 release notes](../release-notes/1.4.2/en.md).
+
+## A new independent scheduled task starts with full access
+
+- **Scope / status:** The permission default for newly created independent scheduled tasks,
+  reviewed against the **v1.4.2** sources on **2026-12-09**; documented boundary.
+- **Trigger and impact:** An independent scheduled task runs without an interactive approval prompt,
+  so a task created now starts with **Full access** instead of **Existing permissions only** and can
+  complete an operation that would otherwise be declined. The run acts with the project's identity
+  and the folders, credentials, and network access already granted to that project. A saved
+  permission profile, and a task bound to a conversation, keep the permissions they were given.
+- **Precautions:** Create a new scheduled task with the narrowest permission profile that lets it
+  finish, and give the owning project only the grants that the recurring run needs. Check the
+  permission a task carries after it is created, and narrow it if the default is broader than the
+  task requires.
+- **Details:** [Agent actions and permissions](security.md#agent-actions-and-permissions),
+  [automation](usage-scope.md#extensions-remote-access-and-automation), and the
+  [v1.4.2 release notes](../release-notes/1.4.2/en.md).
+
+## A shared session can carry your web research
+
+- **Scope / status:** Local session exports, team case uploads, and the web research a session
+  collected, reviewed against the **v1.4.3** sources on **2026-12-09**; documented boundary.
+- **Trigger and impact:** An exported or uploaded session can now include the searches it ran, the
+  sources it linked, the excerpts its providers returned, and the text it fetched. That material
+  leaves your machine with the package, and the recipient can read it. A session without web
+  research gains nothing, and the export still excludes credentials, runtime cursors, and
+  presentation handles.
+- **Precautions:** Review what a shared session collected before you share it, and treat the fetched
+  text as material you are redistributing rather than as a citation.
+- **Details:** [Data recipients](security.md#data-recipients),
+  [sharing precautions](usage-scope.md#sharing-and-reporting), and the
+  [v1.4.3 release notes](../release-notes/1.4.3/en.md).
+
+## The local browser interface reaches local-only workflows
+
+- **Scope / status:** The localhost web interface, paired browsers, and the local-only research,
+  skill, connector, specialist and Team workflows it now offers, reviewed against the **v1.4.3**
+  sources on **2026-12-09**; documented boundary.
+- **Trigger and impact:** Starting Open-Science in a browser on the same machine now exposes
+  workflows that previously required the desktop app, including skill and specialist packages,
+  connector credentials, and Team sign-in. Anything that can reach that local service can attempt
+  them, and a sign-in stays bound to the page that started it. The existing authorization is
+  unchanged: a remote browser still cannot reach local-only workflows.
+- **Precautions:** Keep the local service on the loopback interface, and do not expose it to a
+  shared network. Review a page that asks for a connector credential or a Team sign-in before you
+  enter one, and sign out of Team when the machine is shared.
+- **Details:** [Desktop, previews, and browser access](security.md#desktop-previews-and-browser-access),
+  [data recipients](security.md#data-recipients), and the
+  [v1.4.3 release notes](../release-notes/1.4.3/en.md).
+
+## Dictation downloads a speech engine and a model
+
+- **Scope / status:** Offline dictation in the composer on macOS and Windows, the speech engine and
+  language model it downloads on demand, and the recorded audio, reviewed against the **v1.4.3**
+  sources on **2026-12-09**; documented boundary.
+- **Trigger and impact:** The first dictation downloads a speech engine and a language model, and
+  both are checked against the same size and digest. The engine is downloaded from the project CDN;
+  the language model comes from the project CDN first and falls back to its upstream source. The
+  download carries no session content, and the recording is transcribed on the machine rather than
+  sent to a service. The downloaded engine and model are local files under the app's own storage, so
+  they remain after dictation has been used. A denied microphone or a disconnected device stops the
+  recording, and granting access afterwards does not resume it. A speech engine is published for
+  macOS and Windows only, so the Linux desktop build shows no microphone control.
+- **Precautions:** Review the download sources before the first use, keep the microphone permission
+  for the app under your own control, and check that a dictation stays on the machine before
+  recording anything sensitive.
+- **Details:** [Local data and credentials](security.md#local-data-and-credentials),
+  [data recipients](security.md#data-recipients), and the
+  [v1.4.3 release notes](../release-notes/1.4.3/en.md).
+
+## The first update from 1.3.0 may need a manual installation
+
+- **Scope / status:** In-app updates that start from version 1.3.0, all platforms; documented
+  boundary for that transition, addressed for updates that start from 1.3.1.
+- **Trigger and impact:** The 1.3.0 updater can treat the app's own background log process as
+  another program using the installation and refuse to install. A fixed target version cannot
+  change the updater that is already running in 1.3.0.
+- **Precautions:** If the update reports that another process is using the installation, fully
+  quit Open-Science and its background service, then install the downloaded 1.3.1 package
+  manually. Profiles and research data need no migration or deletion.
+- **Details:** [Updating from an affected 1.3.0 client](compatibility.md#updating-from-an-affected-130-client).
 
 ## Maintaining this register
 

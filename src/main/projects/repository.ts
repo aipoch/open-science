@@ -76,6 +76,7 @@ const toProject = (row: PrismaProject): Project => ({
   description: row.description,
   // An empty Agent Context is omitted on the wire, matching the optional shared schema field.
   ...(row.agentContext ? { agentContext: row.agentContext } : {}),
+  ...(row.optimizationPrompt ? { optimizationPrompt: row.optimizationPrompt } : {}),
   sessionDefaults: decodeProjectSessionDefaults(row.sessionDefaults),
   isExample: row.isExample,
   ...(row.pinned ? { pinned: true } : {}),
@@ -150,7 +151,8 @@ class ProjectRepository {
       data: {
         name,
         description: request.description?.trim() ?? '',
-        agentContext: request.agentContext?.trim() ?? ''
+        agentContext: request.agentContext?.trim() ?? '',
+        optimizationPrompt: request.optimizationPrompt?.trim() ?? ''
       }
     })
 
@@ -164,6 +166,7 @@ class ProjectRepository {
       name?: string
       description?: string
       agentContext?: string
+      optimizationPrompt?: string
       sessionDefaults?: string
       pinned?: boolean
       updatedAt?: Date
@@ -187,10 +190,8 @@ class ProjectRepository {
       data.agentContext = request.agentContext.trim()
     }
 
-    if (request.sessionDefaults !== undefined) {
-      data.sessionDefaults = JSON.stringify(
-        projectSessionDefaultsSchema.parse(request.sessionDefaults)
-      )
+    if (request.optimizationPrompt !== undefined) {
+      data.optimizationPrompt = request.optimizationPrompt.trim()
     }
 
     if (!Number.isSafeInteger(request.expectedUpdatedAt) || request.expectedUpdatedAt <= 0) {
@@ -199,12 +200,30 @@ class ProjectRepository {
 
     const client = await this.getClient()
 
+    if (request.sessionDefaults !== undefined || request.agentTracingEnabled !== undefined) {
+      const defaults =
+        request.sessionDefaults ??
+        decodeProjectSessionDefaults(
+          (await client.project.findUnique({ where: { id: request.id } }))?.sessionDefaults ?? null
+        )
+      data.sessionDefaults = JSON.stringify(
+        projectSessionDefaultsSchema.parse({
+          ...defaults,
+          ...(request.agentTracingEnabled !== undefined
+            ? { agentTracingEnabled: request.agentTracingEnabled }
+            : {})
+        })
+      )
+    }
+
     if (
       request.pinned !== undefined &&
       request.name === undefined &&
       request.description === undefined &&
       request.agentContext === undefined &&
-      request.sessionDefaults === undefined
+      request.optimizationPrompt === undefined &&
+      request.sessionDefaults === undefined &&
+      request.agentTracingEnabled === undefined
     ) {
       // Prisma's @updatedAt automation also runs for administrative changes. Updating only the pin
       // column in SQL avoids both a fake activity bump and a read/write race that could restore an

@@ -1,5 +1,14 @@
+import {
+  registerScheduleCommands,
+  scheduleCommandGroup,
+  type ScheduleCommands
+} from './schedules/application-commands'
 import { allowedDuringServiceStop } from './service-command-admission'
 import { ApplicationCommandError } from '../shared/application-command-contract'
+import {
+  resourceRecordingCommandGroup,
+  registerResourceRecordingCommands
+} from './ipc-surfaces/resource-recording'
 import {
   ELECTRON_APPLICATION_COMMAND_CHANNELS,
   RENDERER_CONTRACT_CATALOG
@@ -156,6 +165,7 @@ type ApplicationCommandCompositionDependencies = Readonly<{
   memory: MemoryCommandOwner
   specialist: SpecialistApplicationOwner
   literature: LiteratureCommandOwner
+  schedules: ScheduleCommands
   bookmarks: BookmarkCommandOwner
   sessionReplay: SessionReplayCommandOwner
   pdfAnnotations: PdfAnnotationCommandOwner
@@ -164,80 +174,54 @@ type ApplicationCommandCompositionDependencies = Readonly<{
 }>
 
 const ELECTRON_NATIVE_COMMAND_NAMES = Object.freeze([
+  'acp:continue-notebook-execution',
+  'resource-recording:get-state',
+  'resource-recording:start',
+  'resource-recording:stop',
   ...pdfTranslationApplicationCommandGroup.commands.map(({ name }) => name),
   'office-preview:open',
+  'packageAttachments:expand-dropped-paths',
+  'packageAttachments:cancel-dropped-paths',
   'office-preview:attach-frame',
   'office-preview:close',
   'office-preview:report-state',
+  'pptx-edit:open',
+  'pptx-edit:apply',
+  'pptx-edit:save',
+  'pptx-edit:close',
+  'pptx-draft:get',
+  'pptx-draft:accept',
+  'pptx-draft:reject',
 
   'sessions:open-recovery-folder',
-  'specialist:get-handoff-events',
-  'specialist:retry-handoff',
-  'specialist:cancel-handoff',
   'file:save-blob',
   'file:save-managed',
   'file:artifact-save-progress',
   'file:cancel-artifact-save',
   'file:save-session-artifacts',
   'file:save-project-artifacts',
-  'specialist:create',
-  'specialist:duplicate',
-  'specialist:delete',
-  'specialist:delete-preview',
-  'specialist:export-preview',
-  'specialist:export-save',
   'specialist:package-select',
   'specialist:package-report-save',
   'specialist:export-contribution-template',
-  'specialist:resolve-session-specialist',
-  'specialist:marketplace-source-inspect-github',
-  'specialist:marketplace-source-add',
-  'specialist:marketplace-source-remove',
-  'specialist:marketplace-install-prepare',
-  'specialist:marketplace-install',
-  'specialist:marketplace-candidate-cancel',
-  'settings:export-skill',
+  'settings:team-call-points',
   'settings:select-custom-server-template',
   'settings:export-custom-server-template',
 
-  'settings:resolve-skill-document',
-  'settings:list-agent-home-skills',
-  'settings:preview-custom-server-template-export',
-  'settings:import-agent-home-skills',
-  'connectors:credential-respond',
-  'connectors:credential-replay-pending',
   'notifications:get-desktop-availability',
   'notifications:send-test',
-  'artifacts:session-reproducibility',
-  'artifacts:get-reproducibility-output-storage',
-  'artifacts:clear-reproducibility-outputs',
-  'artifacts:read-reproducibility-output',
-  'artifacts:describe-environment-lock',
-  'artifacts:create-environment-from-lock',
-  'artifacts:export-environment-lock',
-  'artifacts:export-reproducibility-receipt',
-  'artifacts:import-environment-lock',
-  'artifacts:get-reproducibility-check',
-  'artifacts:get-reproducibility-check-log',
-  'artifacts:list-reproducibility-receipts',
-  'artifacts:start-reproducibility-check',
-  'artifacts:cancel-reproducibility-check',
+  'artifacts:open-in-browser',
 
   'locale:initialize',
   'locale:set-preference',
   'network:get-info',
   'network:check-connectivity',
-  'managed-file-versions:save-text-edit',
-  'managed-file-versions:diff-text',
-  'managed-file-versions:cancel-diff',
-  'background-result-delivery:session-activity',
-  'background-result-delivery:project-activity',
-  ...sideChatApplicationCommandGroup.commands.map(({ name }) => name),
   'remote-access:detect',
   'remote-access:disable',
   'remote-access:set-mode',
-  'sessions:export-conversation',
-  'sessions:fork',
+  'remote-access:refresh-offer',
+  'remote-access:select-lan-address',
+  'remote-access:set-pinggy-token',
+  'remote-access:set-pinggy-region',
   'sessions:inspect-diagnostics',
   'sessions:export-diagnostics',
   'sessions:cancel-diagnostics',
@@ -262,6 +246,11 @@ const TASK_COMMAND_NAMES = Object.freeze([
   'settings:bootstrap',
   'cli:install',
   'settings:get-preflight',
+  'notebook-env:status',
+  'notebook-env:provision',
+  'settings:get-notebook-network-status',
+  'settings:install-notebook-network',
+  'notebook:memory-policy-state',
   'settings:list-skills',
   'settings:list-connectors',
   'settings:get-connector-detail',
@@ -278,10 +267,12 @@ const TASK_COMMAND_NAMES = Object.freeze([
   'projects:list',
   'projects:create',
   'projects:update',
+  'projects:update-archive',
   'projects:update-session-defaults',
   'settings:get-settings',
   'settings:set-agent-routing',
   'sessions:load-all',
+  'sessions:load-one',
   'sessions:save-session',
   'sessions:bind-task-session',
   'sessions:admit-task-turn',
@@ -289,6 +280,7 @@ const TASK_COMMAND_NAMES = Object.freeze([
   'sessions:settle-task-completion',
   'sessions:fail-task-run',
   'sessions:set-delegation-policy',
+  'sessions:update-archive',
   'sessions:update-configuration',
   'acp:get-plan-projection',
   'acp:respond-plan',
@@ -297,6 +289,7 @@ const TASK_COMMAND_NAMES = Object.freeze([
   'reviewer:run',
   'artifacts:finalize-run',
   'artifacts:resolve-version-descriptors',
+  'managed-file-versions:inspect',
   'preview-resources:acquire',
   'preview-resources:release'
 ])
@@ -382,6 +375,9 @@ const createApplicationCommandModules = (
     defineApplicationCommandModule([literatureApplicationCommandGroup], (registrar) =>
       registerLiteratureApplicationCommands(registrar, dependencies.literature)
     ),
+    defineApplicationCommandModule([scheduleCommandGroup], (registrar) =>
+      registerScheduleCommands(registrar, dependencies.schedules)
+    ),
     defineApplicationCommandModule([bookmarkApplicationCommandGroup], (registrar) =>
       registerBookmarkApplicationCommands(registrar, dependencies.bookmarks)
     ),
@@ -393,6 +389,9 @@ const createApplicationCommandModules = (
     ),
     defineApplicationCommandModule(dataContentApplicationCommandGroups, (registrar) =>
       registerDataContentApplicationCommands(registrar, dependencies.dataContent)
+    ),
+    defineApplicationCommandModule([resourceRecordingCommandGroup], (registrar) =>
+      registerResourceRecordingCommands(registrar)
     ),
     defineApplicationCommandModule(hostApplicationCommandGroups, (registrar) =>
       registerHostApplicationCommands(registrar, { ...dependencies.host, remoteAccess })
@@ -415,6 +414,10 @@ const createRemoteAccessSlot = (): Readonly<{
     snapshot: (...args) => current().snapshot(...args),
     probe: (...args) => current().probe(...args),
     detect: (...args) => current().detect(...args),
+    refreshOffer: (...args) => current().refreshOffer(...args),
+    selectLanAddress: (...args) => current().selectLanAddress(...args),
+    setPinggyToken: (...args) => current().setPinggyToken(...args),
+    setPinggyRegion: (...args) => current().setPinggyRegion(...args),
     setMode: (...args) => current().setMode(...args),
     disable: (...args) => current().disable(...args),
     approve: (...args) => current().approve(...args),
@@ -460,7 +463,7 @@ const certifyInventory = (
   const electronNames = ELECTRON_APPLICATION_COMMAND_CHANNELS
   const remoteWebNames = collectCatalogCommands(({ remoteWeb }) => remoteWeb === 'web-rpc')
   const remoteRejectedNames = collectCatalogCommands(
-    ({ localWeb, remoteWeb }) => localWeb === 'web-rpc' && remoteWeb === 'rejecting-stub'
+    ({ localWeb, remoteWeb }) => localWeb === 'web-rpc' && remoteWeb !== 'web-rpc'
   )
   const surfaceInventories = [
     [electronNames, 'validated Electron commands'],
@@ -525,13 +528,27 @@ const createApplicationCommandComposition = (
   onDiagnostic?: (diagnostic: ApplicationCommandDiagnostic) => void
 ): ApplicationCommandComposition => {
   const remoteAccess = createRemoteAccessSlot()
-  const modules = createApplicationCommandModules(dependencies, remoteAccess.owner)
+  let stopping = false
+  let updateHolds = 0
+  const modules = createApplicationCommandModules(
+    {
+      ...dependencies,
+      notebook: {
+        ...dependencies.notebook,
+        resourceReleaseBlockedReason: () =>
+          stopping
+            ? 'application-stopping'
+            : updateHolds > 0
+              ? 'application-updating'
+              : dependencies.notebook.resourceReleaseBlockedReason?.()
+      }
+    },
+    remoteAccess.owner
+  )
   const certified = certifyInventory(modules.flatMap(({ groups }) => groups))
   const router = createApplicationCommandRouter(onDiagnostic)
   const installations: CommandModuleInstallation[] = []
   let disposal: Promise<void> | undefined
-  let stopping = false
-  let updateHolds = 0
 
   try {
     for (const module of modules) installations.push(module.install(router.registrar))

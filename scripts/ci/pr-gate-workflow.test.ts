@@ -120,7 +120,10 @@ describe('PR Gate workflow', () => {
           head: string,
           event = 'pull_request',
           dir = trustedDir,
-          trustedBase = base
+          trustedBase = base,
+          bundles = ['unit'],
+          comparisonBase = base,
+          fixturePackages: string[] = []
         ): string[] => {
           const output = join(cwd, 'output')
           writeFileSync(output, '')
@@ -130,7 +133,8 @@ describe('PR Gate workflow', () => {
             env: {
               ...process.env,
               EVENT_NAME: event,
-              BASE_SHA: base,
+              EXECUTION_PLAN: JSON.stringify({ bundles }),
+              BASE_SHA: comparisonBase,
               HEAD_SHA: head,
               TRUSTED_BASE_SHA: trustedBase,
               TRUSTED_CLASSIFIER_DIR: dir,
@@ -139,7 +143,14 @@ describe('PR Gate workflow', () => {
             }
           })
           expect(result.status, result.stderr).toBe(0)
-          const matrix = JSON.parse(readFileSync(output, 'utf8').trim().slice('matrix='.length))
+          const [matrixLine, sourceLine, fixtureLine] = readFileSync(output, 'utf8')
+            .trim()
+            .split('\n')
+          const matrix = JSON.parse(matrixLine.slice('matrix='.length))
+          expect(JSON.parse(fixtureLine.slice('fixture_packages='.length))).toEqual(fixturePackages)
+          expect(sourceLine).toBe(
+            `package_sources=${['pull_request', 'merge_group'].includes(event) && !bundles.includes('unit') && matrix.include.some(({ scope }: { scope: string }) => scope === 'packages')}`
+          )
           return matrix.include.map(
             ({ scope, shard, total }: { scope: string; shard: number; total: number }) =>
               `${scope}:${shard}/${total}`
@@ -162,12 +173,26 @@ describe('PR Gate workflow', () => {
           git('reset', '--hard', base)
           write(path)
           git('add', path)
+          const mixedFixture = path === 'packages/compute/src/index.ts'
+          if (mixedFixture) {
+            write('test/fixtures/pdf-translation/reader.json')
+            git('add', 'test/fixtures/pdf-translation/reader.json')
+          }
           git('commit', '--quiet', '-m', 'changed input')
           const head = git('rev-parse', 'HEAD')
           // Candidate selector code cannot authorize a skip.
           write('scripts/ci/package-test-impact.mjs', 'throw new Error("candidate executed")')
           for (const event of ['pull_request', 'merge_group']) {
-            expect(run(head, event), `${event}: ${path}`).toEqual(selected ? both : host)
+            // Exercise ordinary portable coverage and deferred host coverage without duplicating fixtures.
+            const bundles = event === 'pull_request' ? ['unit'] : []
+            const readers =
+              mixedFixture || path.startsWith('test/fixtures/pdf-translation/')
+                ? ['packages/pdf-translation']
+                : []
+            expect(
+              run(head, event, trustedDir, base, bundles, base, readers),
+              `${event}: ${path}`
+            ).toEqual(selected ? both : host)
           }
         }
         git('reset', '--hard', base)
@@ -183,10 +208,37 @@ describe('PR Gate workflow', () => {
         git('commit', '--quiet', '-m', 'delete package source')
         expect(run(head)).toEqual(both)
         expect(run(git('rev-parse', 'HEAD'), 'merge_group')).toEqual(both)
+        // Main advancing after a docs branch fork must not become package evidence for that PR.
+        git('reset', '--hard', base)
+        write('docs/ROADMAP.md')
+        git('add', 'docs/ROADMAP.md')
+        git('commit', '--quiet', '-m', 'docs only')
+        const docsHead = git('rev-parse', 'HEAD')
+        git('checkout', '-b', 'advanced-main', base)
+        write('.github/workflows/package-smoke.yml')
+        write('packages/compute/src/main-only.ts')
+        git('add', '.github', 'packages')
+        git('commit', '--quiet', '-m', 'advance main')
+        const targetTip = git('rev-parse', 'HEAD')
+        git('merge', '--no-ff', docsHead, '-m', 'synthetic docs merge')
+        // PR preflight passes the fork point as base and the target tip as trusted-base.
+        expect(run(docsHead, 'pull_request', trustedDir, targetTip, ['docs'])).toEqual(host)
+        // GitHub can recreate the synthetic merge on a newer main than the event's base.sha.
+        expect(run(docsHead, 'pull_request', trustedDir, base, ['docs'])).toEqual(host)
+        expect(
+          run(git('rev-parse', 'HEAD'), 'merge_group', trustedDir, targetTip, ['docs'], targetTip)
+        ).toEqual(host)
+        // Changes introduced by the merge itself must still select package coverage.
+        write('packages/compute/src/merge-only.ts')
+        git('add', 'packages')
+        git('commit', '--amend', '--no-edit')
+        expect(run(docsHead, 'pull_request', trustedDir, targetTip, ['docs'])).toEqual(both)
+        expect(run(docsHead, 'pull_request', trustedDir, base, ['docs'])).toEqual(both)
       } finally {
         rmSync(cwd, { recursive: true, force: true })
       }
-    }
+    },
+    30000
   )
 
   it('requires selective execution for every affected-test step', () => {
@@ -283,6 +335,44 @@ describe('PR Gate workflow', () => {
     }
   })
 
+  it('partitions discovered Ubuntu host specs exactly once regardless of discovery order', () => {
+    const result = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `
+      import { createVitest } from 'vitest/node'
+      const ctx = await createVitest('test', { config: 'scripts/ci/vitest.ubuntu-host.config.ts', watch: false })
+      try {
+        const filters = ['LiteratureLibraryPage.render.test.tsx', 'src/main/session-package/service.test.ts',
+          'scripts/ci/package-test-impact.test.ts', 'scripts/ci/module-test-impact.test.ts']
+        const specs = await ctx.globTestSpecifications(filters)
+        const sequencer = new ctx.config.sequence.sequencer(ctx)
+        const key = spec => spec.project.name + ':' + spec.moduleId
+        const shards = []
+        for (let index = 1; index <= 4; index++) {
+          ctx.config.shard = { index, count: 4 }
+          const selected = await sequencer.shard([...specs].reverse())
+          const repeated = await sequencer.shard([...specs])
+          if (JSON.stringify(selected.map(key)) !== JSON.stringify(repeated.map(key))) throw Error('unstable shard')
+          shards.push(selected.map(key))
+        }
+        console.log(JSON.stringify({ specs: specs.map(key), shards }))
+      } finally { await ctx.close() }
+    `
+      ],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, VITEST_PORTABLE_CI: '1', OPEN_SCIENCE_CI_PORTABLE_SCOPE: 'host' }
+      }
+    )
+    const { specs, shards } = JSON.parse(result) as { specs: string[]; shards: string[][] }
+    expect(specs).toHaveLength(4)
+    expect(shards.flat().sort()).toEqual(specs.sort())
+    expect(shards[0]).toEqual([expect.stringContaining('LiteratureLibraryPage.render.test.tsx')])
+  })
+
   it('runs affected module coverage in the existing portable shards before enforcing merged thresholds', () => {
     const shards = workflow.jobs.unit_shard
     for (const event of ['pull_request', 'merge_group']) {
@@ -294,11 +384,33 @@ describe('PR Gate workflow', () => {
     expect(selected?.run).toContain('--shard=${{ matrix.shard }}/${{ matrix.total }}')
     expect(selected?.run).toContain('--reporter=dot')
     expect(selected?.run).toContain('--reporter=blob')
+    expect(selected?.run).toContain(
+      "matrix.scope == 'host' && '--config=scripts/ci/vitest.ubuntu-host.config.ts'"
+    )
+    for (const job of [shards, workflow.jobs.package_source]) {
+      expect(job.env?.OPEN_SCIENCE_CI_FIXTURE_PACKAGES).toBe(
+        '${{ needs.preflight.outputs.fixture_packages }}'
+      )
+    }
     expect(shards.env?.VITEST_DEFER_COVERAGE_THRESHOLDS).toBe('1')
     const merge = workflow.jobs.unit.steps?.find(({ id }) => id === 'unit_macos_related_merge')
     expect(merge?.run).toContain(
-      '--coverage-changed "$BASE_SHA" --tier "$TEST_TIER" --require-selective -- --merge-reports=vitest-reports'
+      '--coverage-changed "$BASE_SHA" --tier "$TEST_TIER" --require-selective ${FULL_FLOOR:+--full-floor} -- --merge-reports=vitest-reports'
     )
+    // Trusted preflight marks deferred full plans that keep a declared module test floor. The
+    // runner selects the same floor, never the complete suite, and still refuses full plans.
+    const floor = 'fromJSON(needs.preflight.outputs.plan).unitFloor == true'
+    const serialFloor = workflow.jobs.unit.steps?.find(({ id }) => id === 'unit_macos_related')
+    for (const step of [selected, merge, serialFloor]) {
+      expect(step?.if).toContain(floor)
+      expect(step?.env?.FULL_FLOOR).toBe(`\${{ ${floor} && '1' || '' }}`)
+      expect(step?.run).toContain('--require-selective ${FULL_FLOOR:+--full-floor}')
+    }
+    const completeShard = shards.steps?.find(({ id }) => id === 'unit_macos_shard')
+    const completeMerge = workflow.jobs.unit.steps?.find(({ id }) => id === 'unit_macos_full')
+    for (const step of [completeShard, completeMerge]) {
+      expect(step?.if).toContain('fromJSON(needs.preflight.outputs.plan).unitFloor != true')
+    }
     expect(workflow.jobs.unit.env?.VITEST_DEFER_COVERAGE_THRESHOLDS).toBeUndefined()
     const serial = workflow.jobs.unit.steps?.find(({ id }) => id === 'unit_macos_related')
     expect(serial?.if).toContain("needs.unit_shard.result == 'skipped'")
@@ -396,8 +508,8 @@ describe('PR Gate workflow', () => {
         mkdirSync(join(root, path, '..'), { recursive: true })
         writeFileSync(join(root, path), contents)
       }
-      const source = 'packages/connector-core/src/engine.ts'
-      const test = 'packages/connector-core/src/engine.test.ts'
+      const source = 'packages/connector-core/src/url-admission.ts'
+      const test = 'packages/connector-core/src/url-admission.test.ts'
       try {
         git('init', '--quiet', '-b', 'main')
         git('config', 'user.email', 'ci@example.com')
@@ -458,8 +570,7 @@ describe('PR Gate workflow', () => {
           git('checkout', '--quiet', '-b', 'topic', ancestor)
         }
         if (scenario === 'deleted') git('rm', source)
-        else if (scenario === 'renamed')
-          git('mv', source, source.replace('engine', 'renamed-engine'))
+        else if (scenario === 'renamed') git('mv', source, source.replace('.ts', '-renamed.ts'))
         else if (scenario === 'ci-edit') put('.github/workflows/pr-gate.yml', '# PR CI update\n')
         else {
           put(source, 'export const value = 2\n')
@@ -574,7 +685,7 @@ describe('PR Gate workflow', () => {
           )
         }
       } finally {
-        rmSync(root, { recursive: true, force: true })
+        rmSync(root, { recursive: true, force: true, maxRetries: 3 })
       }
     }
   )
@@ -670,7 +781,8 @@ describe('PR Gate workflow', () => {
             'linux-notebook-isolation',
             'e2e',
             'source-regressions',
-            'macos-smoke'
+            'macos-smoke',
+            'update-occupancy'
           ]
         },
         comparison_base_sha: {
@@ -700,7 +812,10 @@ describe('PR Gate workflow', () => {
       lanes: '${{ steps.classify.outputs.lanes }}',
       plan: '${{ steps.classify.outputs.plan }}',
       windows_e2e_grep: '${{ steps.windows_mainline.outputs.grep }}',
-      portable_matrix: '${{ steps.portable_matrix.outputs.matrix }}'
+      windows_e2e_groups: '${{ steps.windows_mainline.outputs.groups }}',
+      portable_matrix: '${{ steps.portable_matrix.outputs.matrix }}',
+      package_sources: '${{ steps.portable_matrix.outputs.package_sources }}',
+      fixture_packages: '${{ steps.portable_matrix.outputs.fixture_packages }}'
     })
 
     for (const bundle of manifest.bundleOrder) {
@@ -795,7 +910,16 @@ describe('PR Gate workflow', () => {
             }
           })
           expect(result.status, result.stderr).toBe(0)
-          const selected = readFileSync(output, 'utf8').trim().split('\n').at(-1)!.slice(5)
+          const selected = readFileSync(output, 'utf8')
+            .split('\n')
+            .find((line) => line.startsWith('grep='))!
+            .slice(5)
+          const groups = JSON.parse(
+            readFileSync(output, 'utf8')
+              .split('\n')
+              .find((line) => line.startsWith('groups='))!
+              .slice(7)
+          ) as string[]
           if (grep) expect(selected).toBe(grep)
           else {
             const pattern = new RegExp(selected)
@@ -806,6 +930,11 @@ describe('PR Gate workflow', () => {
             expect(pattern.test('extended regression case')).toBe(false)
             expect(pattern.test('journey @pr-mainline-notebook-extra')).toBe(false)
           }
+          expect(groups).toEqual(
+            grep
+              ? [grep.match(/@pr-mainline-([a-z]+)/)?.[1]]
+              : ['projects', 'conversation', 'files', 'notebook', 'windows']
+          )
         }
       } finally {
         rmSync(cwd, { recursive: true, force: true })
@@ -974,6 +1103,10 @@ describe('PR Gate workflow', () => {
           RUNTIME_REQUIRED: 'false',
           RUNTIME_RESULT: 'skipped',
           PACKAGE_RESULT: 'skipped',
+          PACKAGE_SOURCE_REQUIRED: 'false',
+          PACKAGE_SOURCE_RESULT: 'skipped',
+          UPDATE_OCCUPANCY_REQUIRED: 'false',
+          UPDATE_OCCUPANCY_RESULT: 'skipped',
           EVENT_NAME: 'pull_request',
           PR_GATE_PLAN: planJson,
           PR_GATE_NEEDS: needsJson,
@@ -1012,7 +1145,10 @@ describe('PR Gate workflow', () => {
       lanes: '${{ steps.classify.outputs.lanes }}',
       plan: '${{ steps.classify.outputs.plan }}',
       windows_e2e_grep: '${{ steps.windows_mainline.outputs.grep }}',
-      portable_matrix: '${{ steps.portable_matrix.outputs.matrix }}'
+      windows_e2e_groups: '${{ steps.windows_mainline.outputs.groups }}',
+      portable_matrix: '${{ steps.portable_matrix.outputs.matrix }}',
+      package_sources: '${{ steps.portable_matrix.outputs.package_sources }}',
+      fixture_packages: '${{ steps.portable_matrix.outputs.fixture_packages }}'
     })
     expect(prepare?.['continue-on-error']).toBeUndefined()
     // The authority marks a trusted base; the whole base tree is exported, never a file list.
@@ -1419,6 +1555,15 @@ describe('PR Gate workflow', () => {
     expect(steps.indexOf(generate!)).toBe(steps.indexOf(guard!) - 1)
   })
 
+  it('runs runtime helper registration before the unconditional registration suite', () => {
+    const job = workflow.jobs.registration
+    const guard = job.steps?.find(({ name }) => name === 'Check runtime helper registration')
+    const install = job.steps?.find(({ name }) => name === 'Install registration toolchain')
+    expect(guard?.run).toBe('node scripts/ci/check-installation-helper-registration.mjs')
+    expect(job.needs).toBeUndefined()
+    expect(job.steps?.indexOf(guard!)).toBeLessThan(job.steps?.indexOf(install!))
+  })
+
   it('runs manifest-reading contracts as a blocking check for registration and full plans', () => {
     const step = workflow.jobs.static.steps?.find(
       ({ name }) => name === 'Check module registration policy and architecture contracts'
@@ -1584,7 +1729,7 @@ describe('PR Gate workflow', () => {
     expect(merge).toMatchObject({
       id: 'unit_macos_full',
       'continue-on-error': true,
-      if: "${{ needs.unit_shard.result != 'skipped' && (fromJSON(needs.preflight.outputs.plan).mode == 'full' || !contains(fromJSON(needs.preflight.outputs.plan).lanes, 'unit_macos')) }}",
+      if: "${{ needs.unit_shard.result != 'skipped' && fromJSON(needs.preflight.outputs.plan).unitFloor != true && (fromJSON(needs.preflight.outputs.plan).mode == 'full' || !contains(fromJSON(needs.preflight.outputs.plan).lanes, 'unit_macos')) }}",
       run: 'npx vitest run --merge-reports=vitest-reports --coverage --passWithNoTests'
     })
     expect(unit.steps?.some(({ name }) => name === 'Test Renderer (blocking)')).toBe(false)
@@ -1601,7 +1746,7 @@ describe('PR Gate workflow', () => {
     })
   })
 
-  it.each(['macos'])(
+  it.each(['macos', 'windows'])(
     'prepares %s E2E once and restores its exact artifact in every consumer',
     (platform) => {
       const bundle = `${platform}_e2e`
@@ -1639,6 +1784,7 @@ describe('PR Gate workflow', () => {
       })
       expect(producer.steps?.filter(({ run }) => run === 'npm run build:e2e')).toHaveLength(1)
       expect(producer.steps?.some(({ run }) => /npm run build:web\b/.test(run ?? ''))).toBe(false)
+      const pack = producer.steps?.find(({ name }) => name === 'Pack E2E setup')
       const upload = producer.steps?.find(({ id }) => id === 'upload')
       expect(upload?.['continue-on-error']).not.toBe(true)
       expect(upload?.with).toMatchObject({
@@ -1671,6 +1817,10 @@ describe('PR Gate workflow', () => {
       const restore = consumer.steps?.find(({ id }) => id === 'setup')
       expect(restore?.run).toContain('e2e-setup-snapshot.mjs restore')
       expect(restore?.['continue-on-error']).not.toBe(true)
+      if (platform === 'windows') {
+        expect(pack?.shell).toBe('bash')
+        expect(restore?.shell).toBe('bash')
+      }
       expect(
         consumer.steps?.some(
           ({ run, if: condition }) =>
@@ -1701,17 +1851,18 @@ describe('PR Gate workflow', () => {
   it.each([
     ['runtime_checks', 'Install dependencies'],
     ['linux_runtime', 'Install application dependencies'],
-    ['unit_shard', 'Install dependencies']
-  ])('avoids optional GPU downloads while retaining native loading in %s', (job, installStep) => {
-    const steps = workflow.jobs[job].steps
-    expect(steps?.find(({ name }) => name === installStep)).toMatchObject({
-      env: { ONNXRUNTIME_NODE_INSTALL: 'skip' },
-      run: 'node scripts/ci/npm-ci.mjs'
-    })
-    expect(steps?.find(({ name }) => name === 'Verify ONNX native loading')?.run).toBe(
-      `node -e "require('onnxruntime-node')"`
-    )
-  })
+    ['unit_shard', 'Install dependencies'],
+    ['package_source', 'Install dependencies']
+  ])(
+    'installs locked dependencies without the retired local translation runtime in %s',
+    (job, installStep) => {
+      const steps = workflow.jobs[job].steps
+      const install = steps?.find(({ name }) => name === installStep)
+      expect(install?.run).toBe('node scripts/ci/npm-ci.mjs')
+      expect(install?.env?.ONNXRUNTIME_NODE_INSTALL).toBeUndefined()
+      expect(steps?.some(({ run }) => run?.includes('onnxruntime-node'))).toBe(false)
+    }
+  )
 
   it('preserves test commands while moving matrix setup into platform producers', () => {
     for (const bundle of ['static', 'unit_shard', 'windows_core', 'macos_e2e_setup']) {
@@ -1726,7 +1877,7 @@ describe('PR Gate workflow', () => {
       )
     ).toHaveLength(2)
     expect(
-      workflow.jobs.windows_e2e.steps?.filter(({ name }) => name === 'Install dependencies')
+      workflow.jobs.windows_e2e_setup.steps?.filter(({ name }) => name === 'Install dependencies')
     ).toEqual([
       expect.objectContaining({
         run: 'node scripts/ci/npm-ci.mjs --prefer-offline --no-audit --fund=false'
@@ -1745,11 +1896,14 @@ describe('PR Gate workflow', () => {
     )
 
     const windowsRuns = workflow.jobs.windows_e2e.steps?.map(({ run }) => run).filter(Boolean)
-    expect(windowsRuns?.filter((run) => run === 'npm run build:e2e')).toHaveLength(1)
+    expect(windowsRuns?.some((run) => run?.includes('npm run build:e2e'))).toBe(false)
+    expect(
+      workflow.jobs.windows_e2e_setup.steps?.filter(({ run }) => run === 'npm run build:e2e')
+    ).toHaveLength(1)
     expect(windowsRuns).toEqual(
       expect.arrayContaining([
         expect.stringContaining(
-          'npm run test:e2e -- --workers=1 --global-timeout=600000 --grep "$env:E2E_GREP"'
+          'npm run test:e2e -- --workers=1 --global-timeout=900000 --grep "$env:E2E_GREP"'
         )
       ])
     )
@@ -1758,12 +1912,15 @@ describe('PR Gate workflow', () => {
 
   it('selects Windows mainline groups with trusted base policy on every entry point', () => {
     const job = workflow.jobs.windows_e2e
-    expect(job.env!.E2E_GREP).toBe('${{ needs.preflight.outputs.windows_e2e_grep }}')
-    expect(job.strategy).toBeUndefined()
-    expect(workflow.jobs.windows_e2e_setup).toBeUndefined()
-    expect(job.needs).toEqual(['preflight', 'windows_notebook_runtime'])
-    expect(job.steps?.filter(({ run }) => run === 'npm run build:e2e')).toHaveLength(1)
-    expect(job.steps?.some(({ run }) => run?.includes('e2e-setup-snapshot'))).toBe(false)
+    expect(job.env!.E2E_GREP).toBe('@pr-mainline-${{ matrix.group }}(?:\\s|$)')
+    expect(job.strategy).toEqual({
+      'fail-fast': false,
+      matrix: { group: '${{ fromJSON(needs.preflight.outputs.windows_e2e_groups) }}' }
+    })
+    expect(workflow.jobs.windows_e2e_setup).toBeDefined()
+    expect(job.needs).toEqual(['preflight', 'windows_e2e_setup'])
+    expect(job.steps?.filter(({ run }) => run === 'npm run build:e2e')).toHaveLength(0)
+    expect(job.steps?.some(({ run }) => run?.includes('e2e-setup-snapshot.mjs restore'))).toBe(true)
     const selector = workflow.jobs.preflight.steps!.find(({ id }) => id === 'windows_mainline')!
     expect(selector.run).toContain('git show "$TRUSTED_BASE_SHA:$selector"')
     expect(selector.run).toContain('node "$TRUSTED_DIR/windows-e2e-mainline.mjs"')
@@ -1771,7 +1928,7 @@ describe('PR Gate workflow', () => {
     expect(selector.run).not.toContain('grep=.*')
     const commands = job.steps!.map(({ run }) => run ?? '').join('\n')
     expect(commands).toContain(
-      'npm run test:e2e -- --workers=1 --global-timeout=600000 --grep "$env:E2E_GREP"'
+      'npm run test:e2e -- --workers=1 --global-timeout=900000 --grep "$env:E2E_GREP"'
     )
     expect(commands).not.toContain('test:e2e:browser')
     expect(commands).not.toContain('test:e2e:workspace')
@@ -1798,7 +1955,8 @@ describe('PR Gate workflow', () => {
   })
 
   it('budgets the complete Windows E2E path beyond dependency and build setup', () => {
-    expect(workflow.jobs.windows_e2e['timeout-minutes']).toBe(35)
+    expect(workflow.jobs.windows_e2e_setup['timeout-minutes']).toBe(20)
+    expect(workflow.jobs.windows_e2e['timeout-minutes']).toBe(20)
   })
 
   it('budgets the combined macOS builds and all four E2E groups', () => {
@@ -1807,19 +1965,20 @@ describe('PR Gate workflow', () => {
 
   it('runs affected Windows mainlines on one isolated desktop with the stable aggregate gate', () => {
     const job = workflow.jobs.windows_e2e
-    expect(job.strategy).toBeUndefined()
-    expect(workflow.jobs.windows_e2e_setup).toBeUndefined()
-    expect(job.needs).toEqual(['preflight', 'windows_notebook_runtime'])
-    expect(job.steps?.filter(({ run }) => run === 'npm run build:e2e')).toHaveLength(1)
-    expect(job.steps?.some(({ run }) => run?.includes('e2e-setup-snapshot'))).toBe(false)
+    expect(job.strategy).toBeDefined()
+    expect(workflow.jobs.windows_e2e_setup).toBeDefined()
+    expect(job.needs).toEqual(['preflight', 'windows_e2e_setup'])
+    expect(job.steps?.filter(({ run }) => run === 'npm run build:e2e')).toHaveLength(0)
+    expect(job.steps?.some(({ run }) => run?.includes('e2e-setup-snapshot.mjs restore'))).toBe(true)
     expect(job.steps?.find(({ id }) => id === 'e2e_functional_windows')).toMatchObject({
       if: "${{ steps.setup.outcome == 'success' }}",
       run: expect.stringContaining(
-        'npm run test:e2e -- --workers=1 --global-timeout=600000 --grep "$env:E2E_GREP"'
+        'npm run test:e2e -- --workers=1 --global-timeout=900000 --grep "$env:E2E_GREP"'
       )
     })
     expect(job.steps?.find(({ id }) => id === 'renderer_layout')).toBeUndefined()
     expect(job.steps?.find(({ id }) => id === 'e2e_workspace_windows')).toBeUndefined()
+    expect(workflow.jobs.gate.needs).toContain('windows_e2e_setup')
     expect(workflow.jobs.gate.needs).toContain('windows_e2e')
   })
 
@@ -1840,7 +1999,7 @@ describe('PR Gate workflow', () => {
             (step) => step.id === id
           )
           expect(step?.env?.RUN_DEDICATED_TESTS).toBe(
-            "${{ fromJSON(needs.preflight.outputs.plan).mode != 'full' || !contains(fromJSON(needs.preflight.outputs.plan).bundles, 'unit') }}"
+            "${{ fromJSON(needs.preflight.outputs.plan).mode != 'full' || !contains(fromJSON(needs.preflight.outputs.plan).bundles, 'unit') || fromJSON(needs.preflight.outputs.plan).unitFloor == true }}"
           )
           const log = join(directory, id)
           const run = spawnSync('bash', ['-e', '-c', step!.run!], {
@@ -1914,12 +2073,15 @@ describe('PR Gate workflow', () => {
   it('runs the native typechecker on Windows without expanding the process dry-run', () => {
     const steps = workflow.jobs.windows_core.steps ?? []
     const install = steps.find(({ name }) => name === 'Install dependencies')
+    const verify = steps.find(({ name }) => name === 'Verify generated test dependencies')
     const typecheck = steps.find(({ name }) => name === 'Typecheck sandbox on Windows')
 
+    expect(verify?.run).toBe('node scripts/check-prisma-client.mjs')
     expect(typecheck?.run).toBe('npm run typecheck:sandbox')
     expect(typecheck?.if).toBe("${{ inputs.dry_run != 'windows-process' }}")
     expect(typecheck?.['continue-on-error']).not.toBe(true)
-    expect(steps.indexOf(install!)).toBeLessThan(steps.indexOf(typecheck!))
+    expect(steps.indexOf(install!)).toBeLessThan(steps.indexOf(verify!))
+    expect(steps.indexOf(verify!)).toBeLessThan(steps.indexOf(typecheck!))
   })
 
   it('rebuilds the Windows sandbox host before the native lifecycle smoke', () => {
@@ -1931,7 +2093,7 @@ describe('PR Gate workflow', () => {
     )
 
     expect(rustTest?.run).toBe(
-      'cargo test --locked --manifest-path packages/notebook-network-sandbox/vendor/windows-src/Cargo.toml'
+      'cargo test --locked --manifest-path packages/notebook-network-sandbox/vendor/windows-src/Cargo.toml -- --test-threads=1'
     )
     expect(build?.run).toBe('node packages/notebook-network-sandbox/vendor/windows/build.mjs x64')
     expect(steps.indexOf(rustTest!)).toBeLessThan(steps.indexOf(build!))
@@ -2099,9 +2261,13 @@ describe('PR Gate workflow', () => {
       ({ name }) => name === 'Install Linux sandbox dependency'
     )
     expect(linuxDependencies?.env?.DEBIAN_FRONTEND).toBe('noninteractive')
-    expect(linuxDependencies?.run).toContain('apt-get install --yes --no-install-recommends')
-    expect(linuxDependencies?.run).toContain('apparmor-profiles')
+    expect(linuxDependencies?.run).toContain('if ! command -v bwrap')
+    expect(linuxDependencies?.run).toContain('! command -v apparmor_parser')
+    expect(linuxDependencies?.run).toContain(
+      'apt-get install --reinstall --yes --no-install-recommends apparmor bubblewrap'
+    )
     expect(linuxDependencies?.run).toContain('bwrap-userns-restrict')
+    expect(linuxDependencies?.run).toContain('scripts/ci/bwrap-userns-restrict')
     expect(linuxDependencies?.run).toContain('bwrap --unshare-all')
     expect(linuxDependencies?.run).not.toContain('apparmor_restrict_unprivileged_userns=0')
     expect(
@@ -2138,7 +2304,19 @@ describe('PR Gate workflow', () => {
     const runtime = workflow.jobs.windows_core.steps?.find(
       ({ name }) => name === 'Test Windows-specific behavior'
     )
-    expect(runtime?.run).not.toContain('\n')
+    const regressions = workflow.jobs.windows_core.steps?.find(
+      ({ name }) => name === 'Test scheduled Windows validation regressions'
+    )
+    const wheelEvidenceRun = workflow.jobs.windows_core.steps?.find(
+      ({ name }) => name === 'Test Windows wheel evidence recovery'
+    )
+    const commands = runtime?.run?.split('\n').filter((line) => line.startsWith('npx vitest run'))
+    expect(commands).toHaveLength(2)
+    expect(commands?.[0]).toBe('npx vitest run scripts/electron-app-fixture.test.ts')
+    expect(commands?.[1]).toContain('build/packaging.test.ts')
+    expect(commands?.[1]).not.toContain('scripts/electron-app-fixture.test.ts')
+    expect(regressions?.run).toContain('npx vitest run')
+    expect(wheelEvidenceRun?.run).toContain('npx vitest run')
     for (const testFile of [
       'scripts/windows-updater-certification.test.ts',
       'src/main/windows.test.ts',
@@ -2343,6 +2521,28 @@ describe('PR Gate workflow', () => {
 })
 
 describe('E2E throughput contracts', () => {
+  it('exposes focused Windows browser and functional diagnostics', () => {
+    const windows = load(
+      readFileSync('.github/workflows/windows-e2e-regression.yml', 'utf8')
+    ) as Workflow
+    const raw = readFileSync('.github/workflows/windows-e2e-regression.yml', 'utf8')
+    expect(raw).toContain('diagnostic_suite:')
+    expect(raw).toContain('test_pattern:')
+    const steps = windows.jobs.windows_e2e.steps ?? []
+    expect(steps.find((step) => step.id === 'browser_diagnostic')?.run).toContain(
+      'npm run test:e2e:browser'
+    )
+    expect(steps.find((step) => step.id === 'functional_diagnostic')?.run).toContain(
+      'npm run test:e2e:journey'
+    )
+    expect(steps.find((step) => step.id === 'workspace_diagnostic')?.run).toContain(
+      'npm run test:e2e:workspace'
+    )
+    expect(steps.find((step) => step.name === 'Enforce selected diagnostic')?.run).toContain(
+      'case "$SUITE"'
+    )
+  })
+
   it('dispatches the real E2E bundles with a valid focused plan', () => {
     const classify = workflow.jobs.preflight.steps?.find(({ id }) => id === 'classify')
     const dir = mkdtempSync(join(tmpdir(), 'e2e-plan-'))
@@ -2388,6 +2588,20 @@ describe('E2E throughput contracts', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  it('installs the headless browser before macOS browser journeys and presentation tests', () => {
+    const steps = workflow.jobs.macos_e2e.steps!
+    const browser = steps.findIndex(({ name }) => name === 'Install headless Chromium')
+    expect(browser).toBeGreaterThan(steps.findIndex(({ id }) => id === 'setup'))
+    // Electron-only smoke/workspace lanes do not need Playwright's browser fixture.
+    expect(steps[browser].if).toBe(
+      "${{ matrix.group == 'presentation' || (matrix.group == 'journeys' && steps.setup.outcome == 'success' && contains(fromJSON(needs.preflight.outputs.plan).lanes, 'e2e_functional_macos')) }}"
+    )
+    expect(steps[browser]['continue-on-error']).not.toBe(true)
+    for (const id of ['e2e_functional_macos', 'e2e_workspace_macos', 'renderer_layout'])
+      expect(browser).toBeLessThan(steps.findIndex((step) => step.id === id))
+    expect(steps[browser].run).toBe('npx playwright install chromium --only-shell')
   })
 
   it('partitions macOS groups while preserving the stable aggregate gate', () => {
@@ -2543,7 +2757,23 @@ it('verifies installed packages only in the queue and skips installation for an 
   })
   const check = job.steps!.find((step) => step.uses === './.github/actions/verify-packages')!
   expect(check.if).toBe("${{ env.OPEN_SCIENCE_CI_SELECTED_PACKAGE_ROOTS != '[]' }}")
-  expect(check.with).toEqual({ selection: 'ci' })
+  expect(check.with).toEqual({ selection: 'ci', 'source-tests': 'false' })
+  const sources = workflow.jobs.package_source
+  expect(sources.if).toBe(
+    "${{ needs.preflight.result == 'success' && needs.preflight.outputs.package_sources == 'true' }}"
+  )
+  expect(sources).toMatchObject({
+    strategy: { 'fail-fast': false, matrix: { shard: [1, 2] } },
+    env: { VITEST_PORTABLE_CI: '1', OPEN_SCIENCE_CI_PORTABLE_SCOPE: 'packages' }
+  })
+  expect(
+    sources.steps!.find((step) => step.uses === './.github/actions/select-package-tests')?.with
+  ).toMatchObject({ 'trusted-base': '${{ needs.preflight.outputs.trusted_base }}' })
+  expect(
+    sources.steps!.find((step) => step.name === 'Test selected package sources')?.run
+  ).toContain('vitest run --shard=${{ matrix.shard }}/2')
+  expect(workflow.jobs.gate.needs).toContain('package_source')
+
   expect(job.steps!.indexOf(selector)).toBeLessThan(job.steps!.indexOf(check))
   expect(workflow.jobs.gate.needs).toEqual(
     expect.arrayContaining(['runtime_checks', 'package_verification'])
@@ -2570,12 +2800,20 @@ it.each(['failure', 'cancelled', 'skipped', ''])(
           RUNTIME_REQUIRED: 'true',
           RUNTIME_RESULT: 'success',
           PACKAGE_RESULT: 'success',
+          PACKAGE_SOURCE_REQUIRED: 'true',
+          PACKAGE_SOURCE_RESULT: 'success',
+          UPDATE_OCCUPANCY_REQUIRED: 'true',
+          UPDATE_OCCUPANCY_RESULT: 'success',
           ...extra
         }
       }).status
     expect(run({})).toBe(0)
+    expect(run({ UPDATE_OCCUPANCY_RESULT: outcome })).toBe(1)
+    expect(run({ UPDATE_OCCUPANCY_REQUIRED: 'false', UPDATE_OCCUPANCY_RESULT: 'skipped' })).toBe(0)
     expect(run({ RUNTIME_RESULT: outcome })).toBe(1)
     expect(run({ PACKAGE_RESULT: outcome })).toBe(1)
+    expect(run({ PACKAGE_SOURCE_RESULT: outcome })).toBe(1)
+    expect(run({ PACKAGE_SOURCE_REQUIRED: 'false', PACKAGE_SOURCE_RESULT: 'skipped' })).toBe(0)
     expect(
       run({
         EVENT_NAME: 'pull_request',
@@ -2584,6 +2822,13 @@ it.each(['failure', 'cancelled', 'skipped', ''])(
         PACKAGE_RESULT: 'skipped'
       })
     ).toBe(0)
+    expect(workflow.jobs.gate.needs).toContain('update_occupancy')
+    expect(workflow.jobs.update_occupancy.if).toContain(
+      "contains(fromJSON(needs.preflight.outputs.plan).lanes, 'update_occupancy_source')"
+    )
+    expect(step.env?.UPDATE_OCCUPANCY_REQUIRED).toBe(
+      workflow.jobs.update_occupancy.if?.replace("needs.preflight.result == 'success' && ", '')
+    )
     expect(step.env?.RUNTIME_REQUIRED).toBe(
       workflow.jobs.runtime_checks.if?.replace("needs.preflight.result == 'success' && ", '')
     )

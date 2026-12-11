@@ -176,6 +176,10 @@ const useOwnedSideChatRuntime = (persistence: SideChatPersistence): SideChatRunt
       annotations: current?.annotations,
       running: snapshot.running,
       error: snapshot.error ? errorText(snapshot.error) : undefined,
+      errorDetails:
+        snapshot.error && current?.errorDetails?.message === errorText(snapshot.error)
+          ? current.errorDetails
+          : undefined,
       persistenceError: snapshot.persistenceError,
       notice: snapshot.notice
     }),
@@ -213,6 +217,11 @@ const useOwnedSideChatRuntime = (persistence: SideChatPersistence): SideChatRunt
             }
           }
           for (const snapshot of snapshotList.chats) {
+            if (
+              snapshot.sideSessionId &&
+              closedSideSessionIdsRef.current.has(snapshot.sideSessionId)
+            )
+              continue
             const lastRevision =
               revisionByChatRef.current.get(snapshot.sideSessionId ?? snapshot.parentSessionId) ?? 0
             if (snapshot.revision < lastRevision) continue
@@ -340,10 +349,12 @@ const useOwnedSideChatRuntime = (persistence: SideChatPersistence): SideChatRunt
           else entries.push(tool)
           next = { ...next, entries }
         } else if (event.kind === 'error') {
+          const message = event.text ?? event.title ?? 'Side chat failed.'
           next = {
             ...next,
             running: false,
-            error: event.text ?? event.title ?? 'Side chat failed.'
+            error: message,
+            errorDetails: event.failure ? { message, failure: event.failure } : undefined
           }
         } else if (event.kind === 'stop') {
           next = { ...next, running: false }
@@ -565,6 +576,7 @@ const useOwnedSideChatRuntime = (persistence: SideChatPersistence): SideChatRunt
         liveTurnUserEntryId: userEntryId,
         running: true,
         notice: undefined,
+        errorDetails: undefined,
         error: undefined
       }
       update(chatId, next)
@@ -680,18 +692,9 @@ const useOwnedSideChatRuntime = (persistence: SideChatPersistence): SideChatRunt
         : { parentSessionId: current.parentSessionId }
       void window.api.sideChat
         .close(request)
-        .catch((error) => {
-          if (current.sideSessionId) closedSideSessionIdsRef.current.delete(current.sideSessionId)
-          update(
-            chatId,
-            (latest) =>
-              latest ?? {
-                ...current,
-                running: false,
-                error: t('Could not close Side chat: {{error}}', { error: errorText(error) })
-              }
-          )
-        })
+        // Closing is a user decision. Backend cleanup owns its retries; a transport or cleanup
+        // failure must not restore the tab or expose internal process diagnostics.
+        .catch(() => undefined)
         .finally(() => {
           const next = new Set(closingChatIdsRef.current)
           next.delete(chatId)
@@ -699,7 +702,7 @@ const useOwnedSideChatRuntime = (persistence: SideChatPersistence): SideChatRunt
           setClosingChatIds(next)
         })
     },
-    [t, update]
+    [update]
   )
 
   useEffect(() => {
@@ -988,14 +991,6 @@ const useSideChatTransfers = (): SideChatTransfers => {
   }
 }
 
-const useOpenSideChatParentSessionIds = (): ReadonlySet<string> => {
-  const runtime = useContext(SideChatContext)
-  return useMemo(
-    () => new Set([...(runtime?.views.values() ?? [])].map((view) => view.parentSessionId)),
-    [runtime?.views]
-  )
-}
-
 const useIsSideChatOpenForSession = (sessionId: string): boolean =>
   [...(useContext(SideChatContext)?.views.values() ?? [])].some(
     (view) => view.parentSessionId === sessionId
@@ -1005,7 +1000,6 @@ export {
   SideChatProvider,
   hasMainConversation,
   useIsSideChatOpenForSession,
-  useOpenSideChatParentSessionIds,
   useSideChatController,
   useSideChatTransfers
 }

@@ -1,3 +1,5 @@
+import type { CodeBuddySessionProfile } from '../settings/codebuddy-session-profile'
+import type { CodeBuddySite } from '../../shared/codebuddy-subscription'
 import type { AgentProcessSpawner } from '../node-process-host'
 import type { ClientConnection, McpServer, SessionModeState } from '@agentclientprotocol/sdk'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
@@ -19,6 +21,7 @@ import type { ResolvedProvider } from '../settings/provider-env'
 import type {
   ResponsesConnection,
   ResponsesModelTarget,
+  ResponsesReplayOwner,
   ResponsesSkillCandidate,
   ResponsesSkillInput
 } from '../settings/responses-transport-contract'
@@ -89,14 +92,8 @@ export type AgentModelConfig = {
   persistentSystemPrompt?: string
 }
 
-export type AgentModelRoute =
-  | 'claude-anthropic'
-  | 'opencode-anthropic'
-  | 'opencode-openai'
-  | 'codebuddy-openai'
-  | 'codex-responses'
-  | 'codex-responses-compatibility'
-  | 'codex-bridge'
+import type { AgentModelRoute } from '../../shared/agent-framework-id'
+export type { AgentModelRoute } from '../../shared/agent-framework-id'
 
 export type AgentModelCatalogEntry = Readonly<{
   provider: ResolvedProvider
@@ -104,10 +101,13 @@ export type AgentModelCatalogEntry = Readonly<{
   reasoningEfforts?: readonly ModelReasoningEffort[]
 }>
 
-export type SkillSelectorUsageObservation = Readonly<{
-  usage: AcpModelStepTokenUsage
-  sourceInvocationId?: string
-}>
+export type SkillSelectorUsageObservation =
+  | Readonly<{
+      usage: AcpModelStepTokenUsage
+      sourceInvocationId?: string
+      teamBilling?: never
+    }>
+  | Readonly<{ teamBilling: import('../../shared/team').TeamTurnBilling }>
 
 // Secret-free, side-effect-free projection of one persisted model selection onto the live runtime.
 // Settings owns provider/vendor/route resolution; AcpRuntime only compares this identity with its
@@ -115,6 +115,7 @@ export type SkillSelectorUsageObservation = Readonly<{
 export type AgentModelChangeTarget = Readonly<{
   frameworkId: AgentFrameworkId
   providerId?: string
+  providerName?: string
   backendId: string
   route: AgentModelRoute
   model: string
@@ -139,6 +140,7 @@ export type AgentModelChangeTarget = Readonly<{
 // Inputs for translating a provider; paths differ per framework (Claude wants its executable + config
 // dir root, opencode wants a location to write its generated config into).
 export type ModelConfigContext = {
+  codeBuddySession?: CodeBuddySessionProfile
   // App storage root; frameworks derive their config dir/location beneath it.
   storageRoot: string
   // Fixed per-backend discovery scope; source documents may be shared by parallel sessions.
@@ -155,6 +157,9 @@ export type ModelConfigContext = {
   // metadata only when the model/version pair is explicitly known.
   nativeVersion?: string
   responsesConnection?: ResponsesConnection
+  // Shared credential of the app-owned loopback bridges behind Pi's model catalog. The token is sent
+  // over ACP authentication and must remain out of generated config files and the child environment.
+  piModelBridge?: Readonly<{ token: string }>
   // Compact connector conventions for frameworks that need host.mcp guidance in their baseline
   // instructions. Detailed connector schemas live in on-demand `mcp-*` skills. Empty ⇒ omitted.
   instructions?: string
@@ -176,6 +181,7 @@ export type ModelConfigContext = {
 // System-prompt guidance the runtime wants appended for a session (artifact routing, notebook, skill
 // privacy). The framework decides HOW it is delivered — see SessionSetup.
 export type SessionSetupContext = {
+  toolLess?: boolean
   systemPromptAppends: string[]
   // Short, high-priority reminders that must reach each turn when the framework carries the complete
   // appends only in session metadata. Frameworks whose appends already ride each prompt may omit them.
@@ -240,8 +246,8 @@ export type CommandShellDialect = 'posix' | 'powershell'
 
 // One switchable agent backend. The ACP runtime stays generic and delegates only the framework-coupled
 // decisions to this interface. See docs/internal/pluggable-agent-framework-feasibility.md.
-export interface AgentFramework {
-  readonly id: AgentFrameworkId
+export interface AgentFramework<FrameworkId extends string = AgentFrameworkId> {
+  readonly id: FrameworkId
   readonly displayName: string
 
   // The shell grammar used for provider-native command tools. The permission Broker consumes this
@@ -266,10 +272,12 @@ export interface AgentFramework {
   // Some ACP servers keep process-global current-session state. When present, the prompt workflow
   // calls this immediately before session.prompt() for the target provider session.
   beforePromptDispatch?(input: {
+    codeBuddySharedSite?: CodeBuddySite
     connection: ClientConnection
     providerSessionId: string
     cwd: string
     mcpServers: readonly McpServer[]
+    sessionModel?: string
     skillRuntimeAllowlist?: readonly string[]
   }): Promise<void>
 
@@ -296,10 +304,11 @@ export interface AgentFramework {
   // certification ticket passes every shared journey and closes native delegation bypasses.
   readonly supportsDelegatedWork: boolean
 
-  // Whether the framework accepts stdio MCP servers via ACP session mcpServers. opencode advertises
-  // http/sse only, so stdio servers must not be handed to it — the app's artifact/notebook tooling
-  // (currently stdio) is gated off for such frameworks until it is exposed over http/sse.
+  // Whether the framework can launch stdio MCP servers supplied via ACP session mcpServers.
   readonly acceptsStdioMcp: boolean
+
+  // Whether its ACP HTTP MCP client understands the private Reviewer socket extension.
+  readonly acceptsReviewerMcpSocket?: true
 
   // Whether a reasoning-effort change can be applied LIVE to open sessions via the ACP thought_level
   // configOption, without a respawn. True where the adapter advertises that option (verified live:
@@ -313,21 +322,35 @@ export interface AgentFramework {
 
   // Chat endpoints this framework can drive. A provider is only selectable when it shares one:
   // Claude Code speaks Anthropic /v1/messages; opencode speaks both.
+  /** Native protocols in preference order, most preferred first. */
   readonly supportedApiTypes: readonly ModelProtocol[]
 }
 
 // The resolved agent backend for one connect: which framework to drive plus its already-resolved spawn
 // inputs (executable + env + args). Produced by the settings layer at connect time so a framework or
 // provider switch takes effect on reconnect.
+export type CodexConnectionFacts = Readonly<{
+  configuredTransport?: CodexSubscriptionTransport
+  codexAutoUseHttps?: boolean
+  effectiveProviderId?: string
+  hasExternalRoute?: boolean
+  codexCliVersion?: string
+  codexAcpVersion?: string
+}>
+
 export type ResolvedAgentBackend = {
+  codeBuddySharedSite?: CodeBuddySite
   framework: AgentFramework
   // Stable app provider/account identity used for usage attribution. This remains separate from
   // backendId because a framework may normalize provider selections onto one session store.
   providerId?: string
+  providerName?: string
   // Effective transport for an app-owned Codex subscription profile. Settings resolves Auto and
   // its learned HTTPS fallback once; disposable child/restricted homes project this exact choice
   // instead of re-reading or guessing it from a sanitized config snapshot.
   codexSubscriptionTransport?: CodexSubscriptionTransport
+  codexConnection?: CodexConnectionFacts
+  codexHistoryReplayDestination?: string
   // Stable identity of the framework/provider storage boundary. Two providers can use the same
   // framework while keeping incompatible session stores (for example Codex shared vs isolated login).
   backendId?: string
@@ -400,9 +423,11 @@ export type ResolvedAgentBackend = {
     registerMcpSession?: (
       promptCacheKey: string,
       namespacedTools: ResponsesNamespacedTool[],
-      namespaces?: readonly string[]
+      namespaces?: readonly string[],
+      owner?: ResponsesReplayOwner
     ) => void
     unregisterMcpSession?: (promptCacheKey: string) => boolean
+    canResumeReasoning?: (promptCacheKey: string, owner: ResponsesReplayOwner) => boolean
     // Updates the concrete effort on this runtime's own bridged provider/model. Keeping it on the
     // lease prevents an active-model value from leaking into bridges owned by retiring generations.
     setReasoningEffort?: (effort?: ModelReasoningEffort) => void
@@ -414,10 +439,16 @@ export type ResolvedAgentBackend = {
   // targets carry only an opaque id into this lease.
   messagesBridgeLease?: {
     setTarget: (targetId: string) => boolean
+    beginTeamTurn?: (
+      sessionId: string
+    ) => () => import('../../shared/team').TeamTurnBilling | undefined
     release: () => Promise<void>
   }
   providerTransportLease?: {
     setTarget: (targetId: string) => boolean
+    beginTeamTurn?: (
+      sessionId: string
+    ) => () => import('../../shared/team').TeamTurnBilling | undefined
     selectSkills?: (
       text: string,
       catalog: ResponsesSkillCandidate[],

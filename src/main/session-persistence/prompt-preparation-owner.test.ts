@@ -32,7 +32,7 @@ const fixture = (): PersistedChatSession =>
     cwd: '/workspace',
     status: 'error',
     error: 'Earlier failure',
-    errorReportable: false,
+    failure: { category: 'service' as const, diagnostics: {} },
     resumeRecovery: { kind: 'resume-required', promptMessageId: 'old', cause: 'app-restart' },
     messages: [
       {
@@ -113,6 +113,29 @@ const commit = (
 }
 
 describe('Main prompt preparation rollback authority', () => {
+  it('scopes cancellation before a prepare arrives to the issuing document and Session', () => {
+    const owner = new SessionPromptPreparationOwner()
+    const caller = new AbortController().signal
+    const other = new AbortController().signal
+    const base = fixture()
+    const command = prepare()
+    const cancel = {
+      kind: 'rollback-prompt' as const,
+      id: 'stop',
+      timestamp: 2,
+      preparationId: command.id,
+      cancelUnconfirmed: true as const
+    }
+    expect(owner.apply(base, [cancel], caller)).toBe(base)
+    expect(() => owner.apply(base, [command], caller)).toThrow()
+    const prepared = owner.apply(base, [command], new AbortController().signal, other)
+    expect(prepared.promptPreparation?.id).toBe(command.id)
+    expect(() => owner.apply(prepared, [cancel], caller)).toThrow()
+    expect(
+      owner.apply(prepared, [cancel], new AbortController().signal, other).promptPreparation
+    ).toBeUndefined()
+  })
+
   it.each([
     null,
     [[]],
@@ -422,7 +445,7 @@ describe('Main prompt preparation rollback authority', () => {
     const concurrent = {
       ...state,
       error: 'Independent Main failure',
-      errorReportable: true,
+      failure: { category: 'internal' as const, diagnostics: {} },
       resumeRecovery: {
         kind: 'resume-required' as const,
         promptMessageId: 'old',
@@ -432,7 +455,7 @@ describe('Main prompt preparation rollback authority', () => {
     state = commit(owner, concurrent, [append(branchId(state), 'old'), start()])
     const restored = commit(owner, state, [rollback()])
     expect(restored.error).toBe(concurrent.error)
-    expect(restored.errorReportable).toBe(true)
+    expect(restored.failure?.category).toBe('internal')
     expect(restored.resumeRecovery).toEqual(concurrent.resumeRecovery)
   })
 
@@ -440,11 +463,15 @@ describe('Main prompt preparation rollback authority', () => {
     const owner = new SessionPromptPreparationOwner()
     const original = fixture()
     let state = commit(owner, original, [prepare(), append(branchId(original), 'old')])
-    state = { ...state, error: 'New independent failure', errorReportable: true }
+    state = {
+      ...state,
+      error: 'New independent failure',
+      failure: { category: 'internal' as const, diagnostics: {} }
+    }
     state = commit(owner, state, [start()])
     const restored = commit(owner, state, [rollback()])
     expect(restored.error).toBe('New independent failure')
-    expect(restored.errorReportable).toBe(true)
+    expect(restored.failure?.category).toBe('internal')
   })
 
   it('returns to the selected branch immediately before this edit fork', () => {
@@ -570,7 +597,11 @@ describe('Main prompt preparation rollback authority', () => {
     const prepared = commit(owner, original, [prepare('resume'), start('old')])
     expect(prepared.status).toBe('running')
     const restored = commit(owner, prepared, [rollback()])
-    expect(restored.messages).toEqual(original.messages)
+    expect(restored.messages[0]).toMatchObject(original.messages[0])
+    expect(restored.messages[0].turnOutcome).toMatchObject({
+      kind: 'interrupted',
+      cause: 'app-restart'
+    })
     expect(restored.status).toBe(original.status)
     expect(restored.error).toBe(original.error)
     expect(restored.resumeRecovery).toEqual(original.resumeRecovery)
@@ -707,12 +738,17 @@ describe('Main prompt preparation rollback authority', () => {
   )
 
   it('sanitizes the wire markers but refuses to execute them in the renderer projection helper', () => {
-    expect(sanitizeSessionConversationCommands([prepare(), rollback()])).toEqual([
+    const retained = { ...rollback('release'), preserveSubmittedMessage: true }
+    expect(sanitizeSessionConversationCommands([prepare(), rollback(), retained])).toEqual([
       prepare(),
-      rollback()
+      rollback(),
+      retained
     ])
     expect(() =>
       sanitizeSessionConversationCommands([{ ...rollback(), preparationId: '' }])
+    ).toThrow()
+    expect(() =>
+      sanitizeSessionConversationCommands([{ ...retained, preserveSubmittedMessage: 'yes' }])
     ).toThrow()
     expect(() => applySessionConversationCommands(fixture(), [prepare()])).toThrow(
       'Invalid Session conversation command'

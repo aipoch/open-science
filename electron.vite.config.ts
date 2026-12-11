@@ -1,3 +1,4 @@
+import { buildMacosServiceLauncher } from './scripts/build-macos-service-launcher.mjs'
 import { windowsSigningBuildDefines } from './scripts/windows-signing-policy.mjs'
 import { createRequire } from 'node:module'
 import { resolve } from 'path'
@@ -16,9 +17,19 @@ import { wsl2BuildDefines } from './scripts/wsl2-build-flags.mjs'
 // renderer visibility and the main-process runtime gate.
 export { resolveWsl2BashPreviewBuildEnabled } from './scripts/wsl2-build-flags.mjs'
 
-export default defineConfig(({ command }) => ({
+export default defineConfig(({ command, mode }) => ({
   main: {
-    plugins: [nativeLocaleAssets(), electronHostDependencyGuard(process.cwd())],
+    plugins: [
+      nativeLocaleAssets(),
+      electronHostDependencyGuard(process.cwd()),
+      process.platform === 'darwin' && {
+        name: 'macos-service-launcher',
+        buildStart() {
+          this.addWatchFile(resolve('build/macos-service-launcher.c'))
+          buildMacosServiceLauncher(resolve('out/desktop-service-launcher'))
+        }
+      }
+    ],
     define: {
       __OPEN_SCIENCE_NATIVE_LOCALE_DIRECTORY__: JSON.stringify('native-locales'),
       ...windowsSigningBuildDefines(process.env),
@@ -28,7 +39,12 @@ export default defineConfig(({ command }) => ({
       // This workspace package is TypeScript source, not a separately built runtime dependency.
       // Bundle it into the Electron main process so development and packaged builds never ask
       // Electron's CommonJS loader to resolve the package directly.
-      externalizeDeps: { exclude: ['@aipoch/notebook-network-sandbox'] }
+      externalizeDeps: {
+        // The recovery diagnostics worker runs in the Electron-owned bundle while the backend is
+        // unavailable. Keep its archive writer inside the emitted worker chunk instead of making
+        // the Electron host depend on the backend-only tar package at runtime.
+        exclude: ['@aipoch/notebook-network-sandbox', '@aipoch/research-film', 'tar']
+      }
     }
   },
   preload: {
@@ -120,6 +136,10 @@ export default defineConfig(({ command }) => ({
       tailwindcss()
     ],
     build: {
+      minify:
+        mode === 'production' && process.platform === 'win32' && process.arch === 'x64'
+          ? true
+          : undefined,
       // Local npm packages resolve outside node_modules through their file: links.
       commonjsOptions: {
         include: [

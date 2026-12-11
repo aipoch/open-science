@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { JobSummary } from '../../../../shared/compute'
-import type { NotebookRunRecord, NotebookSessionReference } from '../../../../shared/notebook'
+import type { NotebookBackgroundTask, NotebookSessionReference } from '../../../../shared/notebook'
 import { makeJob } from '@/test-utils/compute-job'
 import { SessionBackgroundActivity } from './SessionBackgroundActivity'
 
@@ -20,21 +20,13 @@ const notebook: NotebookSessionReference = {
   runJsonPath: '/notebook/run.json'
 }
 
-const run = (overrides: Partial<NotebookRunRecord> = {}): NotebookRunRecord => ({
+const run = (overrides: Partial<NotebookBackgroundTask> = {}): NotebookBackgroundTask => ({
   runId: 'run-1',
   agentFrameId: 'frame-1',
-  executionMode: 'background',
-  cellId: 'cell-1',
-  source: 'agent',
   kernelKind: 'python',
-  script: 'donor_level_qc()',
+  title: 'donor_level_qc()',
   status: 'running',
   startedAt: Date.now() - 5_000,
-  text: { stdout: '', stderr: '', traceback: '', plain: [] },
-  outputs: [],
-  artifacts: [],
-  workingFiles: [],
-  inputFiles: [],
   environment: 'Python 3.12',
   ...overrides
 })
@@ -173,6 +165,58 @@ describe('Session background activity ledger', () => {
     expect(openJobList).toHaveBeenCalledWith('session-1')
   })
 
+  it('ends optimistic cancellation when the persisted attempt fails and allows retry', async () => {
+    const jobsCancel = vi.fn().mockResolvedValue({ status: 'running' })
+    vi.stubGlobal('window', { ...window, api: { compute: { jobsCancel } } })
+    const container = await renderLedger(baseProps({ jobs: [job()] }))
+    await act(async () => buttonByText(container, 'Cancel')?.click())
+    expect(buttonByText(container, 'Cancel')?.disabled).toBe(true)
+    await act(async () =>
+      roots[0].render(
+        <SessionBackgroundActivity
+          {...baseProps({
+            jobs: [
+              job({
+                cancellation_status: 'failed',
+                cancellation_error: {
+                  code: 'cancel_request_rejected',
+                  message: 'Permission denied'
+                }
+              })
+            ]
+          })}
+        />
+      )
+    )
+    expect(buttonByText(container, 'Cancel')?.disabled).toBe(false)
+    expect(container.textContent).toContain('Cancellation failed')
+    expect(container.textContent).toContain('Running')
+    expect(container.textContent).not.toContain('Cancelling')
+    await act(async () => buttonByText(container, 'Cancel')?.click())
+    expect(jobsCancel).toHaveBeenCalledTimes(2)
+  })
+
+  it('leaves an unconfirmed SSH cancellation openable without a live timer or cancel action', async () => {
+    const container = await renderLedger(
+      baseProps({
+        jobs: [
+          job({
+            execution_mode: 'direct_ssh',
+            status: 'submitted',
+            started_at: undefined,
+            cancellation_status: 'failed',
+            cancellation_error: { code: 'cancel_confirmation_failed', message: 'No handle' }
+          })
+        ]
+      })
+    )
+    expect(container.textContent).toContain('Unable to confirm cancellation')
+    expect(container.textContent).toContain('—')
+    expect(container.querySelector('.animate-spin')).toBeNull()
+    expect(buttonByText(container, 'Cancel')).toBeUndefined()
+    expect(buttonByText(container, 'Open')).toBeDefined()
+  })
+
   it('keeps a terminal Compute Job openable without an extra status group', async () => {
     const openComputeJob = vi.fn()
     const terminalJob = job({ status: 'success', finished_at: Date.now() })
@@ -253,7 +297,7 @@ describe('Session background activity ledger', () => {
           run({
             runId: 'repl-run-1',
             kernelKind: 'repl',
-            script: 'await host.llm("summarize")',
+            title: 'await host.llm("summarize")',
             environment: undefined
           })
         ]
@@ -281,13 +325,13 @@ describe('Session background activity ledger', () => {
           run({
             runId: 'shell-running',
             kernelKind: 'bash',
-            script: 'long-command',
+            title: 'long-command',
             shellConcurrency: { limit: 2, slot: 1 }
           }),
           run({
             runId: 'shell-queued',
             kernelKind: 'bash',
-            script: 'next-command',
+            title: 'next-command',
             status: 'queued',
             shellConcurrency: { limit: 2 }
           })

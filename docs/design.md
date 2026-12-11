@@ -95,8 +95,9 @@ Workspace-only tokens without a shadcn counterpart, plus shadow tokens. For shar
 | Token                               | Tailwind class                                                                         | Light value                                                       | Usage                                                |
 | ----------------------------------- | -------------------------------------------------------------------------------------- | ----------------------------------------------------------------- | ---------------------------------------------------- |
 | `--bg-400`                          | `bg-bg-400`                                                                            | `hsl(45 10% 88%)`                                                 | Sidebar row action hover                             |
-| `--text-300`                        | `text-text-300`                                                                        | `hsl(43 3% 57%)`                                                  | Action icon default color and loading dots           |
+| `--text-300`                        | `text-text-300`                                                                        | `hsl(43 3% 38%)`                                                  | Quiet metadata, action icons and loading dots        |
 | `--rail-card-bg`                    | `bg-rail-card-bg`                                                                      | `hsl(0 0% 100%)`                                                  | Sidebar rail card                                    |
+| `--danger-foreground`               | `text-danger-foreground`                                                               | `hsl(0 0% 100%)` (dark: `hsl(0 30% 14%)`)                         | Labels on filled `bg-danger-000` surfaces            |
 | `--danger-000` / `--danger-900`     | `text-danger-000`, `bg-danger-900`                                                     | `hsl(0 45% 38%)`, `hsl(0 55% 95%)`                                | Destructive session menu and dialog actions          |
 | `--action-panel-toggle`             | `text-action-panel-toggle`                                                             | `hsl(0 0% 42%)`                                                   | Collapsed preview toggle                             |
 | `--surface-control-hover`           | `hover:bg-surface-control-hover`                                                       | `hsl(38 20% 90%)`                                                 | Header icon control hover                            |
@@ -106,13 +107,33 @@ Workspace-only tokens without a shadcn counterpart, plus shadow tokens. For shar
 | `--shadow-card`                     | `shadow-card`                                                                          | `0 0 0 1px rgb(10 10 10 / 0.06), 0 4px 24px rgb(10 10 10 / 0.04)` | Sidebar rail card and composer dock                  |
 | `--shadow-card-opaque`              | `shadow-card-opaque`                                                                   | `0 0 0 1px rgb(10 10 10 / 0.08), 0 8px 28px rgb(10 10 10 / 0.1)`  | Composer form                                        |
 | `--shadow-menu` / `--shadow-dialog` | `shadow-menu`, `shadow-dialog`                                                         | `0 2px 8px rgb(0 0 0 / 0.08)`, `0 8px 32px rgb(10 10 10 / 12%)`   | Menus and modal dialogs                              |
+| `--shadow-notice`                   | `shadow-notice`                                                                        | `0 2px 4px rgb(10 10 10 / 0.08), 0 6px 12px rgb(10 10 10 / 0.08)` | Floating notices and snackbars                       |
 | `--shadow-sheet`                    | `shadow-sheet`                                                                         | `0 4px 24px rgb(10 10 10 / 0.04)`                                 | Borderless document sheets (SKILL.md panel)          |
+
+Shared `text-100/200/300` and muted text retain ordinary-text contrast on the full workspace
+surface ramp, including hover surfaces. Their icon consumers share that stronger hierarchy.
+The success foreground and destructive accent also support small counts and custom status prose
+on tinted surfaces; a shared color that conveys text cannot be calibrated for icons alone.
+Primary and filled destructive actions use 90% hover backgrounds so inverse labels retain text
+contrast. Filled danger controls pair `bg-danger-000` with `text-danger-foreground`; soft destructive Button
+and Badge variants use the existing strong failure text roles instead of their background accent.
+
+Notebook standard ANSI foreground/background roles (`--notebook-ansi-*`) use `light-dark()` and
+follow the element's local `color-scheme`. Explicit backgrounds use paired tints; faint SGR spans
+retain 90% opacity so recorded diagnostic text stays readable. Recorded escapes and persisted
+output remain unchanged. Read-only Shiki lines select their dual-theme colors by the same local
+scheme, using GitHub's high-contrast palettes on inset code surfaces. Replay fixes its scheme and
+semantic surface/text pairs to light even when embedded in a dark application.
+The [CSS Color specification](https://www.w3.org/TR/css-color-5/#light-dark) defines this selection
+by the element's used color scheme; it does not require changing the application theme.
 
 ### Settings Status and Category Tokens
 
 Settings views use named aliases for categorical data and host status. The aliases in `main.css`
-resolve to the established Tailwind palette values, so semantic cleanup does not change the rendered
-colors.
+resolve to established Tailwind palette values. Keep each semantic foreground paired with its
+surface and local theme. Status foregrounds on theme-changing surfaces must include their matching dark role;
+fixed light status blocks retain their paired light surface and foreground. The warning foreground
+uses amber-800 for readable copy on tinted surfaces.
 
 | Semantic role        | Tailwind classes                                                                                                                                                                                                                                   | Usage                                          |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
@@ -249,6 +270,7 @@ roles remain explicit in the tables above.
 - Inline action reveal: `transition-opacity duration-150`, default `opacity-0`, then `opacity-100` on hover or focus-visible. Keyboard focus reveals the action immediately (`focus-within:transition-none` for an action group).
 - Keep purposeful transforms and dialog entry/exit motion, with reduced-motion support.
 - Session row action reveal uses `transition-opacity duration-200 ease-out`; its hover colors update immediately.
+- A Session generating a research film rests its film mark in the action slot. On hover or keyboard focus (`:focus-visible`) the mark slides left over `150ms` and the action reveal waits `100ms` before fading in and enabling pointer hits; on leave the action drops pointer hits immediately while fading out and the mark returns after `200ms`, so the two never overlap. Reduced motion skips both transitions, which swaps them instantly.
 - Dialog open: `data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95`.
 - Dialog close: `data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95`.
 - Overlay: `fade-in-0 / fade-out-0`; the light scrim is `rgb(0 0 0 / 0.5)`.
@@ -262,9 +284,11 @@ roles remain explicit in the tables above.
 
 ### PDF reading and annotations
 
+- PDF reading order is automatic. The reader shows no manual body-region configuration panel or overlays. Extraction uses complete PDF logical structure when available, then page layout; ambiguous untagged layouts retain native order. Historical manual body selections no longer control extraction.
+
 - All single-page PDFs, including Literature attachments, use an image-style preview with centered fit, pan and zoom controls. Hide reading tabs, annotations, translation, search and page navigation; do not offer a full-reader switch. Existing saved annotations and translations remain stored. Multi-page PDFs retain the complete reader.
 
-- PDF floating toolbars use 28px fine-pointer buttons, at least 24px-wide split disclosures, compact gaps and 44px coarse-pointer targets. Keep selected states, focus indicators and tooltips. Notes & Annotations uses 32px controls, 12px utility text and 4px vertical toolbar padding, matching Replay density.
+- PDF floating toolbars use 28px fine-pointer buttons, at least 24px-wide split disclosures, compact gaps and 44px coarse-pointer targets. In the reader dock, keep dividers between tool groups. Each split tool has no internal divider and shares one background on hover or while open. The interaction and view controls fit on one row at the default reading width and wrap in narrower panes. Keep selected states, focus indicators and tooltips. Notes & Annotations uses 32px controls, 12px utility text and 4px vertical toolbar padding, matching Replay density.
 - Completed PDF analysis shows the figures/tables directly, including cached results on reopen, with a screen-reader completion announcement. Keep analysis options (parallel pages and explicit re-analysis) in the result header's overflow popover, or beside the empty-result message. Loading, active progress, cancellation, partial results and failures retain their existing visible feedback and recovery actions.
 
 - Original PDF, Figures & Tables, and Notes & Annotations use distinct leading document, image, and notebook icons with visible labels. Figures & Tables also accepts finalized upload/artifact PDF versions independently of Literature membership, Agent context, or annotation write access. Opening Figures & Tables restores cached results only. New analysis requires an explicit Analyze PDF or Download and continue action; uploading, opening a preview, and switching tabs never start analysis. Cancellation does not automatically restart analysis.
@@ -282,6 +306,8 @@ roles remain explicit in the tables above.
 - Unavailable area actions remain focusable and hoverable with `aria-disabled`, a reason tooltip, and guarded activation. A Library preview without a conversation explains how to enable sending an area to Agent.
 
 ## Component Guidelines
+
+Choose a shared renderer component in the [component guide](components.md).
 
 ### App Shell
 
@@ -379,7 +405,7 @@ inside `SplitButton`. Labels arrive translated from the caller.
 - Examples: [QuestionSkipButton](../src/renderer/src/pages/workspace/QuestionSkipButton.tsx)
   for actions, [PermissionScopeButton](../src/renderer/src/pages/workspace/PermissionScopeButton.tsx)
   for radio choices, and [LibraryChatButton](../src/renderer/src/pages/workspace/previews/LibraryChatButton.tsx)
-  for search and hover/pinning. Preserve the Tooltip focus guard described in `AGENTS.md`.
+  for search and hover/pinning. Preserve the [Tooltip focus guard](#tooltip-on-menu-and-dialog-triggers).
 
 ### External Link
 
@@ -407,8 +433,9 @@ inside `SplitButton`. Labels arrive translated from the caller.
 - Titles, description/content, actions and diagnostics are optional sections of the same component. Notices with description or content place actions below the summary so explanations retain the full available text width; title-only notices may keep trailing actions on the same row when space permits. Compact errors and Notebook provisioning failures compose ErrorNotice; narrow cards place trailing actions below the summary. Technical errors remain scrollable and fully selectable, with existing recovery callbacks.
 - Warning text, badges and confirmation icons use the status-warning token family in both themes. Unrelated amber chart series and favorite stars retain their own palette.
 - Title-only ActionToast feedback and Undo snackbars share noticeCapsuleClassName and reuse the shared surface colors and controls with a compact 24px-radius capsule, 8px vertical padding and vertically centered content. Short ActionToast and Undo text stays on one line with an ellipsis when it overflows. Keep the full text in the DOM and native hover title. Existing business action buttons remain visible; messages without a business action do not gain one. Do not add an expand/collapse row to a capsule. Title-only ActionToast capsules fit their content up to 24rem or the viewport minus 24px; the shared stack centers them horizontally without stretching them. The viewport-wide stack reserves space below the cards for a natural shadow fade; nested Undo wrappers do not clip shadows.
-- Arrow anchoring, event icons, timers, unread state, receipt expiry, recovery and dismissal remain with each existing owner. Embedded cards have no floating shadow; floating notices retain shadow-dialog, except Undo capsules use the lighter shadow-menu. Undo enters with a 4px upward offset and 180ms fade, exits over 140ms, and skips motion under reduced-motion preferences. The notice stack does not own business state.
+- Arrow anchoring, event icons, timers, unread state, receipt expiry, recovery and dismissal remain with each existing owner. Embedded cards have no floating shadow; floating notices use the lower `shadow-notice` elevation, while dialogs retain `shadow-dialog` and Undo capsules use `shadow-menu`. Undo enters with a 4px upward offset and 180ms fade, exits over 140ms, and skips motion under reduced-motion preferences. The notice stack does not own business state.
 - Notebook background upgrade progress and environment errors use the bottom-right `BottomNoticeStack`, alongside catalog, remote-job and notification-render recovery errors. Quit recovery stays outside that background stacking context so its existing emergency controls remain above active modals. Its cards flow vertically with an 8px gap, a viewport-bounded scroll area, and 12px edge spacing; it owns no state. Error cards use shared notice chrome; progress stays a compact capsule. Keep Notebook pane recovery local, and preserve the desktop message-center panel, mobile notification sheet, full-page startup gate and native OS surfaces.
+- Background Notebook memory pressure uses a title-only `ActionToast` in that bottom stack. It can be closed and expires after six seconds, pausing while hovered or focused. Dismissal suppresses repeated samples in the same pressure episode until recovery; it never changes execution policy. Do not place this notice in the workspace grid or open a modal for background pressure. Actual execution refusals keep the retry dialog. Fresh macOS warning and normal-recovery samples permit new work; critical or unavailable samples still block it, without automatically retrying stopped work.
 
 ### Dialog / AlertDialog
 
@@ -435,7 +462,7 @@ inside `SplitButton`. Labels arrive translated from the caller.
 
 - Use DropdownMenu for action menus, Popover for lightweight auxiliary layers, and Select for single-value selection.
 - `DropdownMenuContent`: `overscroll-contain rounded-[15px] border border-border bg-popover p-1.5 text-popover-foreground shadow-menu`; `shadow-menu` is `0 2px 8px rgb(0 0 0 / 0.08)`. Popovers may keep their domain-specific layout.
-- Shared `PopoverContent` uses `border border-border bg-popover text-popover-foreground shadow-menu`. Nested notices, forms and secondary copy use normal foreground and muted tokens; do not depend on inverse Tooltip colors. Compact Tooltips retain the shared theme-aware inverse treatment; callers must not replace it with fixed black/white colors.
+- Use the shared borderless `PopoverPanel` surface for anchored popovers. Nested notices, forms and secondary copy use normal foreground and muted tokens; do not depend on inverse Tooltip colors. Compact Tooltips retain the shared theme-aware inverse treatment; callers must not replace it with fixed black/white colors.
 - Shared menu label: `px-2 py-1 text-xs text-muted-foreground`.
 - Shared menu items have `min-h-8`, 8px horizontal padding and 6px vertical padding; labels may wrap without a forced 32px height.
 - Shared item hover / keyboard highlight: `bg-muted text-foreground`; disabled items are non-interactive at `opacity-50`.
@@ -447,6 +474,66 @@ inside `SplitButton`. Labels arrive translated from the caller.
 - Select trigger: `h-8 rounded-lg border border-border bg-card px-2.5`; hover and `data-state=open` use `bg-muted`, and keyboard focus uses the shared 3px ring.
 - Select content uses the same overscroll containment, surface, border, radius, and shadow as DropdownMenu. Options are `min-h-8 rounded-lg`; keyboard highlight uses `bg-muted text-foreground`.
 - Menus do not use a page scrim.
+
+#### PopoverPanel
+
+For composition and caller responsibilities, see [PopoverPanel in the component guide](components.md#popoverpanel).
+
+The panel uses borderless surfaces and a shadow in both themes. The arrow follows the final placement
+and matches the surface it touches, including the footer when a side panel shifts near a window edge.
+Group bottom actions in the full-width, subtly tinted footer and use
+`Button size="xs"` for commands. Keep row-specific controls beside the item they act on.
+When a scrollable list has an active editor, keep its save errors visible and let keyboard users move
+directly between that editor and its footer actions. Notebook network settings use this layout to
+confirm address removal and access revocation.
+
+### Shared context menus
+
+Renderer context menus integrate through `src/renderer/src/components/action-menu/`; do not build a
+surface-specific Radix menu. Define actions in a capability catalog, order them in recipes, keep
+effects in owner-provided bindings, mount one `ActionMenuProvider`, and register each region with
+`ActionMenuTarget`. Use a stable resource identity for `identityKey`; the provider owns menu
+snapshots, pending-action deduplication, dismissal, error handling, and focus restoration.
+
+Preview integrations extend
+`src/renderer/src/pages/workspace/preview-actions/preview-action-model.ts` and use
+`PreviewActionMenuAdapterProvider`. Iframe previews register through
+`useRegisterPreviewContextMenuFrame`; retain the main-process protocol/frame/editability checks,
+stale-frame rejection, and `[data-preview-context-menu-passthrough]` behavior. Electron supplies
+child-frame coordinates in the root viewport: normalize DIP `x`/`y` by zoom exactly once in the main
+bridge, then anchor with the resulting renderer CSS pixels. Keep the original `frame` reference,
+add no iframe offset or coordinate heuristic, and keep the pointer menu portal under `document.body`.
+
+Cover catalog/recipe/binding resolution and target lifecycle with unit tests. For iframe changes,
+also use a real Playwright right-click at non-100% Electron zoom and verify passthrough; a synthetic
+`webContents.emit()` event is not sufficient as the only regression test.
+
+### Tooltip on menu and dialog triggers
+
+Radix `Tooltip.Trigger` opens on **focus** as well as hover, and `DropdownMenu`/`Dialog` return
+focus to their trigger on close. Dismissing the menu by clicking elsewhere therefore reopens the
+tooltip even though the pointer is elsewhere (upstream: radix-ui/primitives#2248; no React-side prop
+exists — `ignoreNonKeyboardFocus` was only merged into Radix Vue).
+
+Guard `TooltipTrigger`'s `onFocus` with a `:focus-visible` check on every `Tooltip` +
+`DropdownMenuTrigger` (or `DialogTrigger`) combination. Keyboard Tab can still expose hints, and
+Radix's composed event handlers skip the internal open logic when the event is default-prevented.
+
+```tsx
+<TooltipTrigger
+  asChild
+  onFocus={(event) => {
+    if (!event.currentTarget.matches(':focus-visible')) event.preventDefault()
+  }}
+>
+```
+
+This guard is a mitigation, not a universal modality proof: Chromium can retain `:focus-visible`
+during pointer-origin modal focus restoration, so that case needs a real-browser regression and
+input-modality handling. Avoid the alternatives: `onCloseAutoFocus={(e) => e.preventDefault()}`
+breaks focus return for keyboard/screen reader users, and fully controlled `open` state is more code
+for the same behavior. Reference implementation: `ConversationPanel.tsx` (composer "+" and
+split-send triggers, commit `b363657fd`, PR #798).
 
 ### Tabs / ToggleGroup
 
@@ -474,12 +561,13 @@ inside `SplitButton`. Labels arrive translated from the caller.
 - `Cmd+B` on macOS and `Ctrl+B` on Windows/Linux toggle the Workspace sidebar. At mobile widths, the same shortcut toggles the navigation drawer.
 - Sessions nav uses `aria-label="Sessions"` and a scroll body `min-h-0 flex-1 overflow-y-auto py-1`.
 - Holding `Cmd` on macOS or `Ctrl` on Windows/Linux reveals numbered shortcut pills beside the first nine Sessions in their current visual order. `Cmd+1`–`Cmd+9` or `Ctrl+1`–`Ctrl+9` opens the matching Session; modal dialogs and modified Alt/Shift chords retain priority.
+- The Session toolbar offers Collapse all / Expand all on the leading edge, with view options and title search on the trailing edge. View options filter the four existing groups and sort within them by last update or locale-aware numeric title. Imported sources and their continuations stay together. The client remembers the sort mode across projects. Filters and disclosures apply to the current project view. A title query opens matching groups temporarily; clearing it restores browsing disclosures. Numbered shortcuts follow the filtered, expanded rows.
 - Session row wrapper owns hover/active visuals only: `group mx-1.5 rounded-md px-2.5 py-1.5 text-sm text-text-000 hover:bg-bg-300 select-none`; active adds `bg-bg-300`.
 - Session title button is the row click target: `flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left`.
 - Session titles stay still on one line with an ellipsis; the preview wraps the complete title. A right-edge gradient from transparent to the current row surface covers overflowing text and leaves the Session action trigger legible; it ends in `rail-card-bg` at rest and `bg-bg-300` on hovered or selected rows.
 - In the `Active` group, running and user-waiting Session titles use `font-semibold`; recently completed idle Sessions keep the regular title weight.
 - Session status dots are decorative and `aria-hidden`; provide adjacent `sr-only` text such as `Session status: Running`.
-- Session groups appear in `Pinned`, `Active`, `Today`, `Yesterday`, `This week`, `Older` order and omit empty headings. Pinning has priority over every activity or date group. `Active` includes running and user-waiting Sessions plus idle Sessions for 15 minutes after their latest activity; selection and Side chat activity alone do not make a Session active. Date groups use the device's local calendar, with `This week` beginning Monday at 00:00, and refresh at local midnight.
+- Session groups appear in `Pinned`, `Imported research`, `Active`, and `Recents` order and omit empty headings. Imported research and its continuations stay together. Other pinned Sessions stay in `Pinned`. `Active` includes running and user-waiting Sessions, Sessions generating a research film, and idle Sessions within 15 minutes of their latest activity. In-progress films show a video icon named `Research film in progress`. On desktop it rests in the Session action slot and moves into a reserved slot left of the actions whenever the actions are shown, the action menu is open, or a shortcut pill is displayed, so the title truncation never changes; when a shortcut pill is shown, the pill stays at the row end and the film mark takes its own flex slot beside it so wider pills (`Ctrl+1`) never overlap the icon. Mobile keeps the actions visible and shows the icon left of them, as does an imported row, whose read-only lock keeps the action slot. A research film dialog blocked by another generation can open the Session that owns it. Session selection and Side chat activity alone preserve the current group.
 - Footer settings area uses a top fade `bg-gradient-to-t from-rail-card-bg to-rail-card-bg/0` and a `h-8 w-8` icon button.
 
 - Desktop Session previews wait 300ms on the first hover, then switch immediately within a browsing burst. Allow 300ms to cross into the card and reset the first-hover delay 300ms after closing. Load details only when the preview opens through the existing branch-aware owner.
@@ -687,6 +775,11 @@ The upper-right pin toggles the current Session through the shared Session contr
 
 ### Composer
 
+- Switching Sessions stops desktop microphone capture without waiting for recognition. Final text
+  belongs only to the originating draft, never to the newly selected Session. Changed or sent
+  drafts offer the text for explicit insertion; deleted drafts are not recreated. Escape discards
+  the current recording. Dictation never submits a message or grants another microphone request.
+
 - Outer shell: `mx-auto w-full max-w-[520px] px-6 pb-4`.
 - Panel: `rounded-2xl bg-card px-3 py-2 shadow-sm`; target size is approximately `502px x 92px`.
 - Text area: `min-h-10 max-h-[200px] resize-none bg-transparent px-0 py-1.5 text-[15px] leading-6 outline-none`.
@@ -707,6 +800,7 @@ The upper-right pin toggles the current Session through the shared Session contr
   attachments, permission profile, Specialist, Session, Agent Frame, and Message Branch into a
   renderer-memory queue instead of overlapping the active runtime prompt. The queue drains one item
   at a time after the bound Session becomes sendable, including while another Session is selected.
+  An open or running Side chat allows both automatic dispatch and Send now in its parent Session.
 - Show the queue disclosure at the right edge of the Notebook chrome above the ordinary composer.
   Expanded rows render as a compact list at the top of the form using its existing surface with
   hairline separators rather than nested cards. Dragging over another row moves neighboring rows
@@ -738,13 +832,15 @@ The upper-right pin toggles the current Session through the shared Session contr
   right-hand Preview panel tab and does not take over this lane.
 - Permission, credential, Ask User, and Plan surfaces overlay the ordinary composer lane and the
   transcript above it. Keep the ordinary composer and its status chrome in layout but visually and
-  interactively hidden while the overlay is open, so opening, resizing, resolving, or closing a
+  interactively hidden while the overlay is open. When a Session is waiting but its request details
+  are unavailable, keep the ordinary composer visible and inert. Mount the overlay with its content,
+  so opening, resizing, resolving, or closing a
   blocking surface never changes the message viewport height or the reader's scroll position.
 - Hide both the Notebook-chrome queue disclosure and its expanded composer rows while Permission,
   credential, Ask User, or Plan owns the lane; keep the transient queue in memory so it reappears when
   the ordinary composer returns.
 - Permission approval uses the shared bottom resize handle and replaces the ordinary composer while
-  pending. Its embedded content uses the panel's single border rather than nesting another card. The
+  pending. Its embedded content uses the panel's single border rather than nesting another card. Show the resize handle and reserve space for it only when the height can change. The
   panel can grow upward only by the amount of currently hidden scroll overflow, never beyond
   `min(70dvh, 44rem)`; content that already fits cannot be stretched into empty space. At the maximum
   height, remaining content scrolls inside the panel while the title banner and Allow/Deny action bar
@@ -933,7 +1029,7 @@ The upper-right pin toggles the current Session through the shared Session contr
 
 ### Settings
 
-- **Network / Notebook network access** retains shared Settings history and breadcrumbs. Explain
+- **Network / Agent & Notebook network** retains shared Settings history and breadcrumbs. Explain
   restricted public HTTPS reads and broad domain grants before the custom-public-domain editor.
   Built-in services use collapsed groups with explicit expand affordances; switches mean automatic
   access, while disabled groups require approval and required package services remain locked.
@@ -956,7 +1052,7 @@ The upper-right pin toggles the current Session through the shared Session contr
 - Nav item: `h-8 w-full rounded-lg px-2 text-sm gap-2 hover:bg-muted`, with a `size-4` leading icon (`text-muted-foreground`) and a truncating label.
 - Active: `bg-muted text-foreground font-medium`; the neutral selection keeps deep green reserved for primary actions, focus, links, enabled switches, and success.
 - Content header: `h-12 border-b border-border px-3`, a space-between row. Left cluster: back / forward `size-7` icon buttons (`ArrowLeft` / `ArrowRight`, `disabled:opacity-40`), a `h-4 w-px bg-border` divider, then either a breadcrumb or a plain `h2 text-sm font-semibold` title. Center: the settings-wide search field (`min-w-0 flex-1 max-w-xs`), a combobox whose results list deep-links across panels through the dialog's own navigation and briefly rings the landed panel's first content block with `--primary`; it is not mounted below the `md` breakpoint, so the search shortcut never targets an invisible field. Right cluster: a maximize / restore `size-7` toggle (`Maximize2` / `Minimize2`) and a `size-7` close (`X`); both use `hover:bg-muted hover:text-foreground`.
-- Workspace navigation places a `ChartNoAxesCombined` **Usage** panel between **Compute** and **Archived**. Electron and Web read the SQLite Session Usage projection without opening Session JSON. The renderer reuses that projection for 10 minutes across panel switches; reopening Usage after expiry reloads it, while the visible refresh action always reloads it on demand. If that projection cannot be loaded, the panel shows a retryable error instead of calculating potentially incomplete totals from the currently hydrated Sessions. The projection duplicates provider-reported per-turn Usage from authoritative Session JSON and is not a separately editable UI ledger. Summary periods use local calendar boundaries, while the full-width heatmap and **Daily token usage** Input / Cache / Output bars show the latest 30 local days without horizontal scrolling. The daily chart states its 30-day total and uses rounded 100% / 50% / 0 axis marks with compact `k` / `M` / `B` labels. Conversation graphs are authoritative over their flat active-Branch compatibility view, and all graph branches contribute actual incurred token cost. Token totals include reported conversation and auxiliary usage. A fixed note explains that only reported usage is included and that older Sessions or some providers may not report usage; the page does not estimate missing tokens or display a per-run coverage ratio. Total Session / Project / Run / Artifact values are cumulative through now, while New Session / Project / Run / Artifact values are scoped to the selected period and vertically paired with their corresponding totals. New Artifact records persist `createdAt`; historical records without it fall back to the timestamp of their first associated message. Archived Sessions and Projects remain included. Individually deleting a Session removes its Usage contribution, while deleting a Project retains that Project's metadata and the Usage facts of Sessions not previously deleted individually so historical Project and global totals remain cumulative.
+- Workspace navigation places a `ChartNoAxesCombined` **Usage** panel between **Compute** and **Archived**. Electron and Web read the SQLite Session Usage projection without opening Session files. The renderer reuses that projection for 10 minutes across panel switches; reopening Usage after expiry reloads it, while the visible refresh action always reloads it on demand. If that projection cannot be loaded, the panel shows a retryable error instead of calculating potentially incomplete totals from the currently hydrated Sessions. The projection duplicates provider-reported per-turn Usage from authoritative Session files and is not a separately editable UI ledger. Summary periods use local calendar boundaries, while the full-width heatmap and **Daily token usage** Input / Cache / Output bars show the latest 30 local days without horizontal scrolling. The daily chart states its 30-day total and uses rounded 100% / 50% / 0 axis marks with compact `k` / `M` / `B` labels. Conversation graphs are authoritative over their flat active-Branch compatibility view, and all graph branches contribute actual incurred token cost. Token totals include reported conversation and auxiliary usage. A fixed note explains that only reported usage is included and that older Sessions or some providers may not report usage; the page does not estimate missing tokens or display a per-run coverage ratio. Total Session / Project / Run / Artifact values are cumulative through now, while New Session / Project / Run / Artifact values are scoped to the selected period and vertically paired with their corresponding totals. New Artifact records persist `createdAt`; historical records without it fall back to the timestamp of their first associated message. Archived Sessions and Projects remain included. Individually deleting a Session removes its Usage contribution, while deleting a Project retains that Project's metadata and the Usage facts of Sessions not previously deleted individually so historical Project and global totals remain cumulative.
 - Breadcrumb: a clickable root segment (`text-muted-foreground hover:text-foreground`), a muted `/` separator, and the truncated current page label in `text-foreground`, all at `text-sm font-semibold`.
 - Right content column uses `bg-card`; its content area scrolls independently (`min-h-0 flex-1 overflow-y-auto`). Panels pad with `p-5`, and maximize mode constrains inner content to `max-w-[880px]`.
 - First-level groups use `SettingsSection`: `text-base font-semibold` title, optional `text-[13px] leading-5 text-muted-foreground` description, and a hairline separator between groups. Do not wrap ordinary sections in cards. General and Tags open with `SettingsPanelHeader` — a fixed panel-top layout of title, description, and an optional panel-scoped search plus primary action pinned to the trailing edge.
@@ -1080,7 +1176,7 @@ The upper-right pin toggles the current Session through the shared Session contr
 - `storageRoot` is the historical code name for this fixed, non-relocatable `configRoot`; it is not the user-selectable `dataRoot`. Personal and Imported source packages, Settings, and the app-owned agent profiles live below `configRoot`. `dataRoot` holds relocatable artifacts, notebooks, and rebuildable compute/runtime assets and does not participate in user-Skill discovery.
 - Personal and Imported directories are the writable source of truth. The app scans those two sources into one central catalog; agent frameworks do not independently scan them in place. The user-Skill catalog observer watches `<configRoot>/skills`, coalesces bursts to at most one running and one pending reconciliation, and falls back to reconciliation every 30 seconds when recursive watching is unavailable. A catalog fingerprint change refreshes Settings and retires the current agent runtime generation. An active turn finishes against its existing generation, while every later turn resumes through a freshly provisioned generation.
 - User-Skill compatibility hashing is incremental. A rebuildable index at `<configRoot>/runtime-support/user-skill-compatibility-v1.json` stores only relative package/file paths, file size and timestamps, and SHA-256 hashes; it never stores file contents or absolute paths. Unchanged files reuse their hashes, changed files are streamed through the hasher, deleted entries are pruned, and a missing or corrupt index is rebuilt from the Personal and Imported sources. The index lives outside `<configRoot>/skills`, so persisting it cannot trigger the catalog observer.
-- Before an agent runtime starts, the enabled central catalog is copied into that framework's isolated, rebuildable Skill projection. Claude keeps its private profile at `<configRoot>/claude` and publishes Agent-readable Skills at `<configRoot>/runtime-support/agent-skills/claude/v1/<revision>/.claude/skills/<skill-name>`. Shared, isolated, and custom Claude sessions mount that revision as an additional directory for supporting-file access while keeping the workspace `project` settings source disabled. A primary-session-only, allowlisted loader aliases Claude's native `Skill { skill, args? }` call to the selected immutable package; its short always-loaded tool description points Claude to scoped canonical names and descriptions encoded as described constants in the `skill` input schema, avoiding Claude Code's per-tool-description truncation while keeping Featured, Personal, Imported, Connector, and Compute Skills discoverable without enabling workspace project settings. Discovery metadata is bounded to 256 Skills and 64 KiB per session; overflow packages remain explicitly invocable by canonical name through the schema's string fallback. Its Agent-facing server name is the neutral `skills`, so discovery and invocation expose neither an application plugin namespace nor an `os-` catalog marker. Reviewer, Side chat, and restricted inference sessions do not receive this loader or catalog: Claude gets an isolated empty projection, while OpenCode and Codex skip application Skill and Connector materialization before their restricted profiles are applied. Specialists see only their exact Skill scope. The projection root permits only `.claude/skills`, preventing project settings, hooks, agents, commands, or `CLAUDE.md` from entering through this mount. OpenCode and Codex continue to project primary-session content into `<configRoot>/opencode/config/opencode/skills/os-<catalog-id>`, `<configRoot>/codex/skills/os-<catalog-id>`, or `<configRoot>/codex-subscription/skills/os-<catalog-id>`; for those backends the internal `os-<catalog-id>` directory remains a projection identity, not the user package name. Projections are normalized and made read-only while preserving executable bits; the Personal/Imported source package remains authoritative. Claude revisions are immutable snapshots so a running session never observes a half-updated Skill tree. The single-instance desktop runtime retains every revision published by its current process for active-session safety, then removes those rebuildable revisions on the next process's first provision.
+- Before an agent runtime starts, the enabled central catalog is copied into that framework's isolated, rebuildable Skill projection. Claude keeps its private profile at `<configRoot>/claude` and publishes Agent-readable Skills at `<configRoot>/runtime-support/agent-skills/claude/v1/<revision>/.claude/skills/<skill-name>`. Shared, isolated, and custom Claude sessions mount that revision as an additional directory for supporting-file access while keeping the workspace `project` settings source disabled. A primary-session-only, allowlisted loader aliases Claude's native `Skill { skill, args? }` call to the selected immutable package; its short always-loaded tool description points Claude to scoped canonical names and descriptions encoded as described constants in the `skill` input schema, avoiding Claude Code's per-tool-description truncation while keeping Featured, Personal, Imported, Connector, and Compute Skills discoverable without enabling workspace project settings. Discovery metadata is bounded to 256 Skills and 64 KiB per session; overflow packages remain explicitly invocable by canonical name through the schema's string fallback. Its Agent-facing server name is the neutral `skills`, so discovery and invocation expose neither an application plugin namespace nor an `os-` catalog marker. Reviewer, Side chat, and restricted inference sessions do not receive this loader or catalog: Claude gets an isolated empty projection, OpenCode and Codex skip application Skill and Connector materialization before their restricted profiles are applied, and Pi drops its Skill runtime server and runs in a per-runtime Pi home, agent directory, and session store instead of Main's. Specialists see only their exact Skill scope. The projection root permits only `.claude/skills`, preventing project settings, hooks, agents, commands, or `CLAUDE.md` from entering through this mount. OpenCode and Codex continue to project primary-session content into `<configRoot>/opencode/config/opencode/skills/os-<catalog-id>`, `<configRoot>/codex/skills/os-<catalog-id>`, or `<configRoot>/codex-subscription/skills/os-<catalog-id>`; for those backends the internal `os-<catalog-id>` directory remains a projection identity, not the user package name. Projections are normalized and made read-only while preserving executable bits; the Personal/Imported source package remains authoritative. Claude revisions are immutable snapshots so a running session never observes a half-updated Skill tree. The single-instance desktop runtime retains every revision published by its current process for active-session safety, then removes those rebuildable revisions on the next process's first provision.
 - Notebook processes receive built-in read-only access to existing application-managed Skill projections: `<configRoot>/codex/skills`, `codex-subscription/skills`, `opencode/config/opencode/skills`, `runtime-support/agent-skills/claude`, and `codebuddy/skill-runtime/.claude/skills`. This directory policy makes supporting references, scripts, and assets readable without a folder grant; it does not filter files by the current Agent's Skill discovery scope. Provider credentials and private profile directories are outside the built-in grant. Missing projections are skipped, and symlinked/junction projection paths are not promoted into grants. Protected execution retains explicit write denials even under a broader writable folder grant; Windows standard mode retains its existing OS-permission behavior. Existing processes receive the policy when restarted; no permission records, migration, or new persisted state are introduced.
 - Specialist switching follows the provider's identity boundary. Claude replaces its provider Session because Specialist identity and Skill metadata are Session-level, then the renderer replays the bounded visible conversation history on the next turn. Codex and OpenCode retain their provider Session and do not replay history; every Specialist turn declares the current identity and exact scope as superseding all earlier Specialist identities and scopes, while every Main turn carries a compact declaration that revokes any earlier Specialist identity and Specialist-only Skill or Connector scope. If a switch wins while compatible resume is in flight, these turn-prefix routes re-resolve the latest binding locally and publish the already-resumed provider Session without a second resume, disposal, or replay.
 - Names beginning with `os-` or `mcp-`, names matching a bundled Featured/Internal Skill, Specialist sidecar IDs colliding with a bundled ID, and duplicate user sidecar IDs are logged and excluded so app-owned packages and user identities stay authoritative. Unsafe sidecar IDs are ignored. Existing newest-wins behavior remains for out-of-band Personal/Imported name duplicates; normal create/import flows prevent those collisions.
@@ -1234,6 +1330,37 @@ expanded state and controls the diagnostic region; the copy action belongs in th
 and appears only while expanded. Keep diagnostics selectable, keyboard-scrollable, and bounded in
 height. Report copy success inline and copy failures next to the diagnostic text. The error summary's
 alert region excludes the diagnostic payload so opening it does not announce the entire JSON blob.
+
+### ErrorNotice API
+
+`src/renderer/src/components/error-notice.tsx` is the generic error facade over `Notice`. Optional
+presentation props are `fullPage`, `inline`, `role`, `level`, `content`, `children`,
+`diagnosticsLabel`, and `dismissButton`. Levels are `info`, `success`, `warning`, and `error`; an
+explicit level overrides the legacy tone. Other sections render only when provided:
+
+- `icon` + `tone` — `teal` (update the app), `amber` (transient / retryable), `red` (data or
+  installation integrity). Tones resolve to the `status-info` / `status-warning` /
+  `status-failure` token families registered in `main.css`; do not reintroduce inline
+  `oklch()`/hex values.
+- `title`, `description`, `errorCode`
+- `help` — `{ whyLabel, why, howLabel, how }`
+- `issueLink` — `{ label, tooltip, onClick }`
+- `secondaryButton` / `primaryButton` — `{ label, onClick, disabled?, loading? }`; `loading` shows
+  a spinner and disables the button.
+
+The component holds no user-visible copy of its own. Consumers include `DatabaseStartupGate`,
+Settings, previews, and conversation recovery.
+
+### Startup issue drafts
+
+`src/renderer/src/lib/startup-issue.ts` provides:
+
+- `buildStartupIssueUrl(error, diagnostics?)` — GitHub `issues/new` URL with a prefilled title and
+  body (What happened / Environment / Steps to reproduce / Error stack). Oversized stacks are
+  trimmed by binary search against the real percent-encoded URL length (~7800-char budget).
+- `StartupIssueDialog` owns the editable diagnostics preview and exact-payload consent. Keep the
+  external GitHub link disabled until the user has reviewed the current URL; editing diagnostics
+  invalidates prior consent.
 
 ## Clickable Area Guidelines
 

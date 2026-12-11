@@ -12,7 +12,8 @@ import {
   type PermissionProfileApplication
 } from '../acp/permission-profile-controller'
 import type { PermissionProfileId } from '../../shared/permission-profiles'
-import { preferredEndpoint } from '../../shared/settings'
+import { isTeamProvider, preferredEndpoint } from '../../shared/settings-runtime'
+import { TEAM_USAGE_SESSION_HEADER } from '../../shared/team'
 import type { ModelReasoningEffort } from '@aipoch/providers'
 import {
   resolveMessagesBaseUrl,
@@ -20,7 +21,7 @@ import {
   resolveChatReasoningTransport
 } from '@aipoch/providers/protocol'
 import { augmentedPathEnv } from '../settings/shell-path'
-import type { ResolvedProvider } from '../settings/provider-env'
+import { resolveProviderOutputLimit, type ResolvedProvider } from '../settings/provider-env'
 
 import type {
   AgentFramework,
@@ -32,7 +33,11 @@ import type {
   SessionSetupContext
 } from './types'
 import { isProductionDelegatedWorkFramework } from '../delegation/production-readiness'
-import { appMcpServerNames, renderAppMcpToolReferences } from './app-mcp-names'
+import {
+  appMcpServerNames,
+  modelFacingAppMcpServerName,
+  renderAppMcpToolReferences
+} from './app-mcp-names'
 
 type SpawnProcess = (
   command: string,
@@ -102,13 +107,18 @@ const OPENCODE_API_KEY_ENV = 'OPENCODE_APP_API_KEY'
 // id, so generate one inside the isolated app-owned config and scope it to Go-backed provider ids.
 const OPENCODE_GO_SESSION_PLUGIN = 'open-science-opencode-go-session.js'
 
+const OPENCODE_ENDPOINT_ORDER = ['chat-completions', 'messages'] as const
+
 // OpenCode rejects a model limit that declares context without output. Keep maxOutputTokens optional
 // in the provider model, but reserve a conservative adapter-only output budget when it is absent so
 // the generated config remains valid and OpenCode can calculate its native compaction threshold.
 const OPENCODE_DEFAULT_OUTPUT_LIMIT = 32_000
 
-const opencodeOutputLimit = (contextWindow: number, configured?: number): number =>
-  Math.min(configured ?? OPENCODE_DEFAULT_OUTPUT_LIMIT, contextWindow)
+const opencodeOutputLimit = (provider: ResolvedProvider): number =>
+  Math.min(
+    resolveProviderOutputLimit(provider) ?? OPENCODE_DEFAULT_OUTPUT_LIMIT,
+    provider.contextWindow ?? Infinity
+  )
 
 const opencodeApiKeyEnv = (provider: ResolvedProvider): string =>
   provider.agentProviderId
@@ -192,8 +202,7 @@ const resolveOpencodeEndpoint = (
   const bareModel = provider.model
   // opencode drives both endpoints; pick the one for this provider (openai wins when it offers both).
   const endpoint =
-    preferredEndpoint(provider.apiEndpoints ?? ['messages'], ['messages', 'chat-completions']) ??
-    'messages'
+    preferredEndpoint(provider.apiEndpoints ?? ['messages'], OPENCODE_ENDPOINT_ORDER) ?? 'messages'
   const { id: defaultProviderId, npm } = OPENCODE_ENDPOINT_PROVIDER[endpoint]
   const providerId = provider.agentProviderId ?? defaultProviderId
   // The @ai-sdk/openai-compatible client appends `/chat/completions` to baseURL, so hand it the
@@ -274,24 +283,32 @@ const opencodeModelCatalog = (
   return [...models.values()]
 }
 
-const buildOpencodeGoSessionPlugin = (
+const buildOpencodeSessionPlugin = (
   provider: ResolvedProvider,
   reasoningEffort: ModelReasoningEffort | undefined,
   catalog: readonly AgentModelCatalogEntry[]
 ): string => {
+  const models = opencodeModelCatalog(provider, reasoningEffort, catalog)
   const providerIds = [
     ...new Set(
-      opencodeModelCatalog(provider, reasoningEffort, catalog)
+      models
         .filter((entry) => entry.provider.vendorId === 'opencode-go')
         .map((entry) => resolveOpencodeEndpoint(entry.provider).providerId)
     )
   ]
+  const teamProviderIds = models
+    .filter((entry) => isTeamProvider(entry.provider.type))
+    .map((entry) => resolveOpencodeEndpoint(entry.provider).providerId)
 
   return [
     `const providerIDs = new Set(${JSON.stringify(providerIds)})`,
+    `const teamProviderIDs = new Set(${JSON.stringify(teamProviderIds)})`,
     '',
     'export const OpenScienceOpencodeGoSession = async () => ({',
     '  "chat.headers": async (input, output) => {',
+    '    if (teamProviderIDs.has(input.model.providerID) && !["title", "summary", "compaction"].includes(input.agent)) {',
+    `      output.headers["${TEAM_USAGE_SESSION_HEADER}"] = input.sessionID`,
+    '    }',
     '    if (!providerIDs.has(input.model.providerID)) return',
     '    output.headers["x-opencode-session"] = input.sessionID',
     '  }',
@@ -300,21 +317,52 @@ const buildOpencodeGoSessionPlugin = (
   ].join('\n')
 }
 
+export const OPENCODE_NOTEBOOK_CHECK_COMMAND = 'open-science-notebook-check'
+
 const buildOpencodeV2Plugin = (provider: ResolvedProvider, ctx: ModelConfigContext): string => {
-  const providerIds = opencodeModelCatalog(provider, ctx.reasoningEffort, ctx.providerModelCatalog)
+  const models = opencodeModelCatalog(provider, ctx.reasoningEffort, ctx.providerModelCatalog)
+  const providerIds = models
     .filter((entry) => entry.provider.vendorId === 'opencode-go')
+    .map((entry) => resolveOpencodeEndpoint(entry.provider).providerId)
+  const teamProviderIds = models
+    .filter((entry) => isTeamProvider(entry.provider.type))
     .map((entry) => resolveOpencodeEndpoint(entry.provider).providerId)
   return [
     'import { Plugin } from "@opencode/plugin"',
     `const servers = new Set(${JSON.stringify(appMcpServerNames('opencode'))})`,
     `const providerIDs = new Set(${JSON.stringify(providerIds)})`,
+    `const teamProviderIDs = new Set(${JSON.stringify(teamProviderIds)})`,
     'export default Plugin.define({',
     '  id: "open-science-compatibility",',
     '  async setup(ctx) {',
+    `    const notebook = ${JSON.stringify(modelFacingAppMcpServerName('opencode', 'open-science-notebook'))}`,
+    '    let notebookDiscoveryRevision = 0',
     '    await ctx.mcp.transform(editor => {',
     '      for (const [name, server] of editor.list()) {',
     '        if (servers.has(name)) server.codemode = false',
+    '        if (name !== notebook || !notebookDiscoveryRevision) continue',
+    // Changing only Notebook's configuration makes reload reconnect the failed client.
+    '        const revision = String(notebookDiscoveryRevision)',
+    '        if (server.type === "local") server.environment = { ...server.environment, OPEN_SCIENCE_NOTEBOOK_DISCOVERY_REVISION: revision }',
+    '        else server.headers = { ...server.headers, "x-open-science-notebook-discovery-revision": revision }',
     '      }',
+    '    })',
+    '    await ctx.command.transform(editor => {',
+    `      editor.add({ name: ${JSON.stringify(OPENCODE_NOTEBOOK_CHECK_COMMAND)}, description: "Check Notebook tools", async execute() {`,
+    '        const deadline = Date.now() + 4000',
+    '        let reloaded = false',
+    '        do {',
+    '          const status = (await ctx.mcp.list()).data.find(server => server.name === notebook)?.status?.status',
+    '          if (status === "connected" && (await ctx.tool.list()).some(tool => tool.options?.namespace === notebook && tool.options?.codemode === false)) return',
+    '          if (status === "failed" && !reloaded) {',
+    '            reloaded = true',
+    '            notebookDiscoveryRevision++',
+    '            await ctx.mcp.reload()',
+    '          }',
+    '          await new Promise(resolve => setTimeout(resolve, 50))',
+    '        } while (Date.now() < deadline)',
+    '        throw new Error("Notebook discovery failed")',
+    '      }})',
     '    })',
     // 2.x returns session/new before async MCP discovery and its tool catalog debounce settle.
     '    await ctx.session.hook("prompt", async () => {',
@@ -330,6 +378,7 @@ const buildOpencodeV2Plugin = (provider: ResolvedProvider, ctx: ModelConfigConte
     '    })',
     '    await ctx.session.hook("model.request", event => {',
     '      if (providerIDs.has(event.model.providerID)) event.headers["x-opencode-session"] = event.sessionID',
+    `      if (event.kind === "primary" && teamProviderIDs.has(event.model.providerID)) event.headers["${TEAM_USAGE_SESSION_HEADER}"] = event.sessionID`,
     '    })',
     '  }',
     '})',
@@ -345,6 +394,14 @@ const buildOpencodeModelConfig = (
   const baseModelWithoutLimit = { ...baseModel }
   delete baseModelWithoutLimit.limit
   const modelCapabilities = buildModelCapabilities(provider, reasoningEffort)
+  const output = opencodeOutputLimit(provider)
+  // Without an input limit, OpenCode v1 uses context minus max output as its compaction
+  // threshold. Raising its process ceiling must not turn that threshold into zero.
+  const input =
+    provider.maxInputTokens ??
+    (output > OPENCODE_DEFAULT_OUTPUT_LIMIT && output === provider.contextWindow
+      ? provider.contextWindow
+      : undefined)
   return {
     ...baseModelWithoutLimit,
     ...modelCapabilities,
@@ -361,8 +418,8 @@ const buildOpencodeModelConfig = (
       : {
           limit: {
             context: provider.contextWindow,
-            ...(provider.maxInputTokens === undefined ? {} : { input: provider.maxInputTokens }),
-            output: opencodeOutputLimit(provider.contextWindow, provider.maxOutputTokens)
+            ...(input === undefined ? {} : { input }),
+            output
           }
         })
   }
@@ -559,7 +616,7 @@ export const createOpencodeFramework = ({
   // generated config's per-model options, so a change must respawn to take effect.
   supportsLiveEffortChange: false,
   // opencode speaks both Anthropic /v1/messages and OpenAI /v1/chat/completions.
-  supportedApiTypes: ['messages', 'chat-completions'],
+  supportedApiTypes: OPENCODE_ENDPOINT_ORDER,
 
   spawn(input: AgentSpawnInput): ChildProcessWithoutNullStreams {
     return spawnOpenCodeProcess(input, 'acp', { platform, sourceEnv, spawnProcess })
@@ -576,6 +633,15 @@ export const createOpencodeFramework = ({
     const v2PluginDir = ctx.nativeVersion?.startsWith('2.')
       ? join(opencodeDir, 'open-science-v2')
       : undefined
+    // OpenCode 1.x independently clamps requests to 32k, even with a higher model limit.
+    // Raise its process ceiling only as far as the configured catalog needs; each model still
+    // supplies its own limit. OpenCode 2.x handles output limits per model.
+    const runtimeOutputLimit = v2PluginDir
+      ? undefined
+      : opencodeModelCatalog(provider, ctx.reasoningEffort, ctx.providerModelCatalog).reduce(
+          (limit, entry) => Math.max(limit, opencodeOutputLimit(entry.provider)),
+          OPENCODE_DEFAULT_OUTPUT_LIMIT
+        )
     const configFiles: NonNullable<AgentModelConfig['configFiles']> = [
       { path: configPath, content: '' },
       {
@@ -586,7 +652,7 @@ export const createOpencodeFramework = ({
         // away from Go cannot leave a previously generated provider match active on disk.
         content: v2PluginDir
           ? buildOpencodeV2Plugin(provider, ctx)
-          : buildOpencodeGoSessionPlugin(
+          : buildOpencodeSessionPlugin(
               provider,
               ctx.reasoningEffort,
               ctx.providerModelCatalog ?? []
@@ -642,6 +708,9 @@ export const createOpencodeFramework = ({
       env: {
         XDG_CONFIG_HOME: configHome,
         XDG_DATA_HOME: dataHome,
+        ...(runtimeOutputLimit !== undefined && runtimeOutputLimit > OPENCODE_DEFAULT_OUTPUT_LIMIT
+          ? { OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX: String(runtimeOutputLimit) }
+          : {}),
         // Redirect opencode's Global.Path.home (= `OPENCODE_TEST_HOME ?? os.homedir()`) to an app-owned,
         // empty dir so the user's `~/.opencode` cannot inject config/providers/permissions — the last
         // non-repo override surface left after OPENCODE_DISABLE_PROJECT_CONFIG closes project config. This

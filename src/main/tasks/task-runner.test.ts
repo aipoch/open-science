@@ -1,3 +1,5 @@
+import { TaskRunTracingError } from './task-control-ports'
+import { classifyFailure } from '../../shared/failure/classify'
 import { configureTestElectronHost } from '../../../test/runtime-host'
 import {
   rebaseTaskSessionBinding,
@@ -14,6 +16,7 @@ import type { AcpRuntimeEvent } from '../../shared/acp'
 import type { ArtifactFile } from '../../shared/artifacts'
 import { ComputeHostPreferenceValidationError } from '../../shared/compute'
 import type { Project } from '../../shared/projects'
+import type { UpdateProjectArchiveRequest } from '../../shared/projects'
 import { resolveProviderEffectiveModel } from '../../shared/provider-reasoning-effort'
 import type { SettingsSnapshot } from '../../shared/settings'
 import {
@@ -33,16 +36,22 @@ import {
 import { EnabledComputeHostsRegistry } from '../compute/enabled-hosts-registry'
 import { SessionEnabledComputeHostsOwner } from '../compute/session-enabled-hosts-owner'
 import { loadManagedCodexErrorHandler } from '../settings/codex-error.test-utils'
-import { isProviderPromptError } from '../acp/prompt-error'
+import { collectPromptFailureFacts } from '../acp/prompt-error'
 import { randomUUID } from 'node:crypto'
 import { NotebookExecutionStopError } from '../../shared/notebook-execution-error'
 import { fetchLocalRpc } from '../local-rpc-transport'
 import { NotebookLocalRpcServer } from '../notebook/local-rpc-server'
+import { healthyNotebookMemoryPolicy } from '../notebook/memory-policy.test-support'
 import { NotebookRuntimeService } from '../notebook/runtime-service'
 import { NotebookRunRepository } from '../notebook/repository'
 import { loadSessionMutationAuthority, SessionRepository } from '../session-persistence/repository'
 import { initDataRoot } from '../storage-root'
 import { SessionPersistenceCoordinator } from '../session-persistence/coordinator'
+import {
+  RuntimeSessionOwner,
+  type RuntimeSessionTurnScope
+} from '../session-persistence/runtime-session-owner'
+import { AcpDurableContinuationContextOwner } from '../acp/durable-continuation-context-owner'
 import { FileTaskRunJournal, type TaskRunJournalEntry } from './task-run-journal'
 import {
   TASK_RUN_DISPOSAL_BUDGET_MS,
@@ -53,6 +62,9 @@ import {
   type TaskRunnerDependencies,
   type TaskSessionPort
 } from './task-runner'
+import { TaskSubmissions } from './task-submissions'
+import { TaskRunnerError } from './task-runner-error'
+import { DelegationSettlementAdmissionError } from '../../shared/task-continuation'
 
 vi.mock('electron', () => ({ app: { getPath: () => tmpdir(), isPackaged: true } }))
 
@@ -123,6 +135,87 @@ const configuredSettings: SettingsSnapshot = {
 
 class RetainedRunEventPayload {}
 
+it('retains safe causes for a failed Task continuation after reopening its journal', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'task-continuation-failure-'))
+  temporaryRoots.push(root)
+  const journal = new FileTaskRunJournal(root)
+  await journal.replace([
+    {
+      id: 'original-run',
+      projectId: project.id,
+      sessionId: session.id,
+      cwd: session.cwd,
+      status: 'completed',
+      startedAt: 1,
+      completedAt: 2,
+      promptMessageId: 'originating-prompt',
+      artifacts: [],
+      preferredComputeHostIds: []
+    }
+  ])
+  const runner = createRunner({ createId: randomUUID, runJournal: journal })
+  const cases = [
+    {
+      expected: {
+        failureCode: undefined,
+        error: expect.stringContaining('parent prompt')
+      },
+      error: new TaskRunnerError('interaction_revision_conflict', 'Private branch details')
+    },
+    {
+      expected: { error: expect.stringContaining('parent prompt') },
+      error: new Error('Private wrapper details', {
+        cause: new DelegationSettlementAdmissionError()
+      })
+    },
+    {
+      expected: { error: expect.stringContaining('waiting for network approval') },
+      error: new Error('Private wrapper details', {
+        cause: new DelegationSettlementAdmissionError('network_approval_pending')
+      })
+    },
+    {
+      expected: { error: expect.stringContaining('before the Provider accepted') },
+      error: new Error('Private details')
+    },
+    {
+      expected: { error: expect.stringContaining('turn limit') },
+      accepted: true,
+      stopReason: 'max_turn_requests'
+    }
+  ]
+  const outcomes: Array<{ id: string; expected: object }> = []
+  try {
+    for (const [index, { expected, error, accepted, stopReason }] of cases.entries()) {
+      const next = await runner.beginContinuation(
+        'original-run',
+        'originating-prompt',
+        `next-${index}`
+      )
+      if (accepted) next.onProviderDispatched()
+      await next.settle({ error, stopReason })
+      outcomes.push({ id: next.run.id, expected })
+    }
+  } finally {
+    await runner.dispose()
+  }
+  const restored = createRunner({ runJournal: journal })
+  try {
+    await restored.initialize()
+    for (const { id, expected } of outcomes) {
+      const run = restored.getRun(id)
+      expect(run).toMatchObject({
+        status: 'failed',
+        continuedFromRunId: 'original-run',
+        ...expected
+      })
+      expect(run.error).not.toContain('Private')
+    }
+  } finally {
+    await restored.dispose()
+  }
+})
+
 type TaskRunnerOverrides = Omit<
   Partial<TaskRunnerDependencies>,
   'agent' | 'sessions' | 'artifacts'
@@ -153,6 +246,14 @@ const createRunner = (overrides: TaskRunnerOverrides = {}): TaskRunner => {
     return structuredClone(current)
   }
   const defaultSessions: TaskSessionPort = {
+    findArtifact: async (artifactId) => {
+      for (const session of await defaultSessions.list()) {
+        const artifact = session.artifacts?.find((item) => item.id === artifactId)
+        if (artifact) return { session, artifact }
+      }
+      return undefined
+    },
+    find: async (id) => (await defaultSessions.list()).find((session) => session.id === id),
     list: async () => {
       const loaded = (await overrides.sessions?.list?.()) ?? []
       for (const value of loaded) sessions.set(value.id, structuredClone(value))
@@ -208,7 +309,7 @@ const createRunner = (overrides: TaskRunnerOverrides = {}): TaskRunner => {
         activeRun: undefined,
         taskRunCommitId: request.taskRunCommitId,
         error: request.error,
-        errorReportable: request.errorReportable,
+        failure: request.failure,
         artifacts: [...(current.artifacts ?? []), ...request.artifacts],
         updatedAt: request.updatedAt
       })
@@ -232,8 +333,12 @@ const createRunner = (overrides: TaskRunnerOverrides = {}): TaskRunner => {
       create: async (request) => ({ ...project, ...request })
     },
     previewResources: {
-      acquire: async () => ({ id: 'resource-1', url: 'preview://resource-1', size: 0 }),
-      release: async () => undefined
+      acquire: async () => ({
+        id: 'resource-1',
+        url: 'preview://resource-1',
+        size: 0,
+        release: async () => undefined
+      })
     },
     runtimeEvents: { subscribe: () => () => undefined },
     settings: { get: async () => settings },
@@ -266,7 +371,362 @@ const createRunner = (overrides: TaskRunnerOverrides = {}): TaskRunner => {
     }
   })
 }
+
+it('validates exact upload versions before starting and passes only the resolved Project reference to the turn', async () => {
+  const reference = {
+    id: 'upload:file-1',
+    source: 'upload' as const,
+    sourceFileId: 'file-1',
+    versionId: 'version-old',
+    name: 'observations.csv',
+    path: 'upload-version:version-old'
+  }
+  const prompt = vi.fn<TaskAgentPort['prompt']>(async () => undefined)
+  const runner = createRunner({
+    resolveUploadReference: async (projectId, versionId) =>
+      projectId === project.id && versionId === reference.versionId ? reference : undefined,
+    agent: { prompt }
+  })
+  const request = { project: project.id, prompt: 'Analyze my CSV.' }
+  try {
+    for (const uploadVersionIds of [
+      ['foreign-version'],
+      ['version-old', 'version-old'],
+      ['/tmp/observations.csv']
+    ]) {
+      await expect(runner.startRun({ ...request, uploadVersionIds })).rejects.toMatchObject({
+        code: 'invalid_request'
+      })
+    }
+    expect(prompt).not.toHaveBeenCalled()
+    const run = await runner.startRun({ ...request, uploadVersionIds: ['version-old'] })
+    await expect(runner.waitForRun(run.id)).resolves.toMatchObject({ status: 'completed' })
+    expect(prompt).toHaveBeenCalledWith(
+      expect.objectContaining({ uploadReferences: [reference] }),
+      expect.anything()
+    )
+  } finally {
+    runner.dispose()
+  }
+})
+
 describe('TaskRunner', () => {
+  it.each(['new', 'resumed', 'attached'])(
+    'requires a durable request and scopes tracing to the %s Run',
+    async (route) => {
+      const saved = vi.fn(async (value: PersistedChatSession) => value)
+      const createSession = vi.fn(async () => ({ sessionId: session.id }))
+      const resumeSession = vi.fn(async () => ({ sessionId: session.id }))
+      const assertAttachedTracingReady = vi.fn(async () => undefined)
+      const prompt = vi.fn<TaskAgentPort['prompt']>(async (_request, observer) => {
+        await observer?.onPromptAdmitted?.()
+      })
+      const runner = createRunner({
+        sessions: { list: async () => (route === 'new' ? [] : [session]), save: saved },
+        agent: {
+          createSession,
+          resumeSession,
+          assertAttachedTracingReady,
+          listAttachedSessionIds: async () => (route === 'attached' ? [session.id] : []),
+          prompt
+        }
+      })
+      const input = {
+        project: project.id,
+        prompt: 'Trace this turn',
+        ...(route === 'new' ? {} : { sessionId: session.id })
+      }
+      const traced = { ...input, otelTraces: true as const }
+      await expect(runner.startRun(traced)).rejects.toMatchObject({ code: 'invalid_request' })
+      await expect(
+        runner.startRun(
+          {
+            ...input,
+            otelTraces: { endpoint: 'http://example.invalid' }
+          } as unknown as typeof traced,
+          'malformed'
+        )
+      ).rejects.toMatchObject({ code: 'invalid_request' })
+      const run = await runner.startRun(traced, 'trace-request')
+      await runner.waitForRun(run.id)
+      expect(prompt.mock.calls[0][0].otelTraces).toBe(true)
+      if (route === 'new')
+        expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ otelTraces: true }))
+      if (route === 'resumed')
+        expect(resumeSession).toHaveBeenCalledWith(expect.objectContaining({ otelTraces: true }))
+      if (route === 'attached') expect(assertAttachedTracingReady).toHaveBeenCalledWith(session.id)
+      expect(saved.mock.calls.every(([value]) => !('otelTraces' in value))).toBe(true)
+      const ordinary = await runner.startRun(input)
+      await runner.waitForRun(ordinary.id)
+      expect(prompt.mock.calls[1][0]).not.toHaveProperty('otelTraces')
+    }
+  )
+
+  it('releases a refused trace submission without changing the attached Session', async () => {
+    const set = vi.fn()
+    const setPermissionProfile = vi.fn()
+    let reserved = false
+    const prompt = vi.fn<TaskAgentPort['prompt']>(async (_request, observer) => {
+      await observer?.onPromptAdmitted?.()
+    })
+    const runner = createRunner({
+      sessions: { list: async () => [session] },
+      agent: {
+        listAttachedSessionIds: async () => [session.id],
+        assertAttachedTracingReady: async () => {
+          expect(reserved).toBe(true)
+          throw new TaskRunTracingError()
+        },
+        setPermissionProfile,
+        prompt
+      },
+      computePreferences: {
+        set,
+        withReservation: async (ids, operation) => {
+          if (ids.includes('unknown'))
+            throw new ComputeHostPreferenceValidationError('host_not_found', 'unknown')
+          reserved = true
+          try {
+            return await operation([...ids])
+          } finally {
+            reserved = false
+          }
+        }
+      }
+    })
+    const input = { project: project.id, sessionId: session.id, prompt: 'Trace' }
+    await expect(
+      runner.startRun({ ...input, otelTraces: true, computeHostIds: ['unknown'] }, 'invalid-host')
+    ).rejects.toMatchObject({
+      code: 'invalid_request',
+      message: 'Compute Host not found: unknown'
+    })
+    await expect(
+      runner.startRun({ ...input, otelTraces: true, computeHostIds: [] }, 'refused')
+    ).rejects.toMatchObject({
+      code: 'invalid_configuration',
+      message: expect.stringContaining('OPEN_SCIENCE_AGENT_OTLP_TRACES_ENDPOINT')
+    })
+    expect(reserved).toBe(false)
+    expect(set).not.toHaveBeenCalled()
+    expect(setPermissionProfile).not.toHaveBeenCalled()
+    expect(prompt).not.toHaveBeenCalled()
+    const retry = await runner.startRun(input)
+    await runner.waitForRun(retry.id)
+    expect(prompt).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    { delayed: false, settlementFails: false },
+    { delayed: true, settlementFails: false },
+    { delayed: true, settlementFails: true }
+  ])(
+    'preserves an answered question continuation (delayed=$delayed, settlementFails=$settlementFails)',
+    async ({ delayed, settlementFails }) => {
+      const root = await mkdtemp(join(tmpdir(), 'task-question-settlement-'))
+      temporaryRoots.push(root)
+      initDataRoot(root)
+      const repository = new SessionRepository(root, {
+        hasLiveRuntimeSession: () => true,
+        hasActiveRuntimePrompt: () => true
+      })
+      const coordinator = new SessionPersistenceCoordinator(repository, {
+        syncSession: async () => [],
+        softDeleteSession: async () => 'deleted',
+        restoreSession: async () => undefined,
+        softDeleteProject: async () => 'deleted',
+        reconcileActiveSessions: async () => undefined,
+        reconcileProjectSessions: async () => undefined,
+        markReconciliationIncomplete: () => undefined
+      })
+      let clock = Date.now()
+      const now = (): number => ++clock
+      const owner = new RuntimeSessionOwner({
+        loadSession: (identity) =>
+          coordinator.loadSessionForContinuation(identity.projectId, identity.sessionId),
+        mutateSession: (identity, mutate) => coordinator.mutateRuntimeSession(identity, mutate),
+        finalizeArtifacts: async () => [],
+        scheduleFlush: () => () => undefined,
+        now
+      })
+      let scope!: RuntimeSessionTurnScope
+      let emit: ((event: AcpRuntimeEvent) => void) | undefined
+      let enterSettlement!: () => void
+      const settlementEntered = new Promise<void>((resolve) => {
+        enterSettlement = resolve
+      })
+      let releaseSettlement!: () => void
+      const settlementReleased = new Promise<void>((resolve) => {
+        releaseSettlement = resolve
+      })
+      const runner = createRunner({
+        createId: randomUUID,
+        now,
+        sessions: {
+          list: async () => (await coordinator.loadAll()).sessions,
+          find: async (sessionId) => {
+            const projectId = await coordinator.sessionProjectId(sessionId)
+            return projectId ? coordinator.readSessionSnapshot(projectId, sessionId) : undefined
+          },
+          findArtifact: async () => undefined,
+          save: (candidate) => coordinator.saveSession(candidate, {}, { taskRunCommit: true }),
+          bindSession: (request) => coordinator.bindTaskSession(request),
+          admitTurn: (request) => coordinator.admitTaskTurn(request),
+          stageCompletion: (request) => coordinator.stageTaskCompletion(request),
+          settleCompletion: async (request) => {
+            enterSettlement()
+            if (delayed) await settlementReleased
+            if (settlementFails) throw new Error('Original Task settlement failed.')
+            return coordinator.settleTaskCompletion(request)
+          },
+          failRun: (request) => coordinator.failTaskRun(request)
+        },
+        runtimeEvents: {
+          subscribe: (listener) => {
+            emit = listener
+            return () => {
+              emit = undefined
+            }
+          }
+        },
+        agent: {
+          prompt: async (request) => {
+            const saved = await coordinator.loadSessionForContinuation(
+              project.id,
+              request.sessionId
+            )
+            const graph = saved.conversationGraph!
+            scope = {
+              projectId: project.id,
+              sessionId: request.sessionId,
+              promptMessageId: request.promptMessageId!,
+              agentFrameId: graph.activeFrameId,
+              messageBranchId: graph.frames.find(({ id }) => id === graph.activeFrameId)!
+                .activeBranchId,
+              runtimeSegmentId: graph.runtimeSegments.at(-1)!.id,
+              executionId: 'original-execution'
+            }
+            await owner.begin(scope)
+            owner.accept({
+              id: 'question',
+              timestamp: now(),
+              kind: 'tool',
+              level: 'info',
+              sessionId: scope.sessionId,
+              promptMessageId: scope.promptMessageId,
+              promptExecutionId: scope.executionId,
+              toolCallId: 'ask-model',
+              providerToolName: 'ask_user_question',
+              title: 'Build a prognosis model?',
+              status: 'in_progress',
+              elicitation: {
+                state: 'pending',
+                message: 'Build a prognosis model?',
+                fields: [
+                  {
+                    id: 'model',
+                    label: 'Model',
+                    kind: 'single-select',
+                    required: true,
+                    options: [
+                      { value: 'No', label: 'No' },
+                      { value: 'Yes', label: 'Yes' }
+                    ]
+                  }
+                ],
+                durable: {
+                  kind: 'agent-user-choice',
+                  requestId: 'model-choice',
+                  promptMessageId: scope.promptMessageId
+                }
+              }
+            })
+            await owner.commitTerminal(
+              {
+                id: 'stop',
+                timestamp: now(),
+                kind: 'stop',
+                level: 'info',
+                text: 'end_turn',
+                sessionId: scope.sessionId,
+                promptMessageId: scope.promptMessageId,
+                promptExecutionId: scope.executionId
+              },
+              (event) => emit?.(event)
+            )
+          }
+        }
+      })
+      try {
+        const started = await runner.startRun({
+          project: project.id,
+          prompt: 'Help plan the research.'
+        })
+        await settlementEntered
+        if (!delayed) await runner.waitForRun(started.id)
+        // This is the renderer's reload boundary; the host and original Task Run stay alive.
+        await coordinator.loadAll()
+        const decisions = new AcpDurableContinuationContextOwner(coordinator)
+        await decisions.prepareElicitation({
+          projectId: project.id,
+          sessionId: scope.sessionId,
+          requestId: 'model-choice',
+          toolCallId: 'ask-model',
+          action: 'accept',
+          answers: [{ fieldId: 'model', value: 'No' }]
+        })
+        const continued = await owner.begin({ ...scope, executionId: 'answer-execution' })
+        await owner.consumeReplay(scope.sessionId, scope.promptMessageId)
+        releaseSettlement()
+        const completed = await runner.waitForRun(started.id)
+        const latest = await coordinator.loadSessionForContinuation(project.id, scope.sessionId)
+        // Revalidate the still-running continuation through the public admission boundary.
+        const admissionError = await owner
+          .begin({ ...scope, executionId: 'answer-execution' })
+          .then(
+            () => undefined,
+            (error: Error) => error.message
+          )
+        const result = {
+          taskStatus: completed.status,
+          taskError: completed.error,
+          activeRun: latest.activeRun,
+          admissionError
+        }
+        expect(result).toEqual({
+          taskStatus: settlementFails ? 'failed' : 'completed',
+          taskError: settlementFails ? 'Original Task settlement failed.' : undefined,
+          activeRun: continued.activeRun,
+          admissionError: undefined
+        })
+      } finally {
+        releaseSettlement()
+        await runner.dispose()
+      }
+    }
+  )
+
+  it('does not dispatch a late prepared prompt after disposal', async () => {
+    let finish!: (session: { sessionId: string }) => void
+    const createSession = vi.fn(
+      () =>
+        new Promise<{ sessionId: string }>((resolve) => {
+          finish = resolve
+        })
+    )
+    const prompt = vi.fn()
+    const save = vi.fn()
+    const runner = createRunner({ agent: { createSession, prompt }, sessions: { save } })
+    const pending = runner.startRun({ project: project.id, prompt: 'Research' })
+    const assertion = expect(pending).rejects.toMatchObject({ code: 'submission_unavailable' })
+    await vi.waitFor(() => expect(createSession).toHaveBeenCalledOnce())
+    await runner.dispose()
+    finish({ sessionId: 'late-session' })
+    await assertion
+    expect(prompt).not.toHaveBeenCalled()
+    expect(save).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['invalid', undefined],
     ['none', 'plan-first']
@@ -286,6 +746,50 @@ describe('TaskRunner', () => {
       expect(createSession).not.toHaveBeenCalled()
     }
   )
+
+  it('keeps task delegation on the original Run across a restart', async () => {
+    let journal: TaskRunJournalEntry[] = []
+    const runJournal = {
+      load: async () => structuredClone(journal),
+      replace: async (runs: readonly TaskRunJournalEntry[]) => {
+        journal = structuredClone([...runs])
+      }
+    }
+    const release = Promise.withResolvers<void>()
+    const runner = createRunner({ runJournal, agent: { prompt: async () => release.promise } })
+    try {
+      const run = await runner.startRun({ project: project.id, prompt: 'Compare groups.' })
+      expect(run.interactionPolicy).toEqual({ mode: 'relay', revision: 0 })
+      await expect(runner.setRunInteractionMode(run.id, 0, 'delegate')).resolves.toEqual({
+        mode: 'delegate',
+        revision: 1
+      })
+      await expect(runner.setRunInteractionMode(run.id, 0, 'relay')).rejects.toMatchObject({
+        code: 'interaction_revision_conflict'
+      })
+      const copy = structuredClone(journal)
+      const recovered = createRunner({
+        runJournal: { load: async () => copy, replace: async () => {} }
+      })
+      try {
+        await recovered.initialize()
+        expect(recovered.getRun(run.id)).toMatchObject({
+          status: 'failed',
+          failureCode: 'process_restarted',
+          interactionPolicy: { mode: 'delegate', revision: 1 }
+        })
+      } finally {
+        await recovered.dispose()
+      }
+      await expect(runner.setRunInteractionMode(run.id, 1, 'relay')).resolves.toEqual({
+        mode: 'relay',
+        revision: 2
+      })
+    } finally {
+      release.resolve()
+      await runner.dispose()
+    }
+  })
 
   it('passes unattended policy to the prompt without persisting it as a Session preference', async () => {
     const saved: PersistedChatSession[] = []
@@ -313,6 +817,53 @@ describe('TaskRunner', () => {
     )
     expect(saved.length).toBeGreaterThan(0)
     expect(saved.every((session) => !('permissionPrompts' in session))).toBe(true)
+  })
+
+  it('reads and revokes one task delegation through either the original or continuation Run', async () => {
+    const run = {
+      id: 'original',
+      sessionId: 'session-1',
+      projectId: project.id,
+      cwd: '/workspace',
+      status: 'failed',
+      failureCode: 'process_restarted',
+      startedAt: 1,
+      completedAt: 2,
+      artifacts: [],
+      preferredComputeHostIds: [],
+      interactionPolicy: { mode: 'delegate', revision: 2 }
+    } satisfies TaskRunJournalEntry
+    const continuation = {
+      ...run,
+      id: 'continuation',
+      continuedFromRunId: run.id,
+      startedAt: 3,
+      completedAt: 4,
+      interactionPolicy: undefined
+    } satisfies TaskRunJournalEntry
+    const runner = createRunner({
+      runJournal: { load: async () => [run, continuation], replace: async () => {} }
+    })
+    try {
+      await runner.initialize()
+      expect(runner.getRun(continuation.id).interactionPolicy).toEqual({
+        mode: 'delegate',
+        revision: 2
+      })
+      expect(() =>
+        runner.assertTaskInteractionDecision(continuation.id, 'delegated_agent', 2)
+      ).not.toThrow()
+      await expect(runner.setRunInteractionMode(continuation.id, 2, 'relay')).resolves.toEqual({
+        mode: 'relay',
+        revision: 3
+      })
+      expect(runner.getRun(run.id).interactionPolicy).toEqual({ mode: 'relay', revision: 3 })
+      expect(() =>
+        runner.assertTaskInteractionDecision(continuation.id, 'delegated_agent', 2)
+      ).toThrow()
+    } finally {
+      await runner.dispose()
+    }
   })
 
   it.each([
@@ -363,7 +914,7 @@ describe('TaskRunner', () => {
               const latest = await coordinator.loadSessionForContinuation(project.id, candidate.id)
               await coordinator.saveSession({ ...latest, title: 'Title from Web' })
             }
-            return coordinator.saveSession(candidate)
+            return coordinator.saveSession(candidate, {}, { taskRunCommit: true })
           },
           bindSession: async (request) => {
             if (injectWebSave) {
@@ -567,7 +1118,7 @@ describe('TaskRunner', () => {
                 kind: 'error',
                 level: 'error',
                 text: failure.message,
-                providerError: isProviderPromptError(failure)
+                failure: classifyFailure(collectPromptFailureFacts(failure))
               })
               throw failure
             }
@@ -584,7 +1135,7 @@ describe('TaskRunner', () => {
         expect(result.error).toContain(capacityError)
         expect(savedSessions.at(-1)).toMatchObject({
           status: 'error',
-          errorReportable: false
+          failure: { category: 'service' as const, diagnostics: {} }
         })
       }
     }
@@ -1368,6 +1919,39 @@ describe('TaskRunner', () => {
     await expect(runner.listProjects()).resolves.toEqual([{ ...project, hasAgentContext: false }])
   })
 
+  it('filters archived projects unless requested and updates archive state with its CAS token', async () => {
+    const archived = { ...project, id: 'project-archived', archivedAt: 10, archiveRevision: 1 }
+    const updateArchive = vi.fn(async (request: UpdateProjectArchiveRequest) => ({
+      ...(request.archived ? { ...archived, id: request.id } : project),
+      archiveRevision: request.expectedArchiveRevision + 1
+    }))
+    const runner = createRunner({
+      projects: {
+        list: async () => [project, archived],
+        create: async (request) => ({ ...project, ...request }),
+        updateArchive
+      }
+    })
+
+    await expect(runner.listProjects()).resolves.toEqual([{ ...project, hasAgentContext: false }])
+    await expect(runner.listProjects({ includeArchived: true })).resolves.toEqual([
+      { ...project, hasAgentContext: false },
+      { ...archived, archiveRevision: 1, hasAgentContext: false }
+    ])
+    await expect(
+      runner.updateProjectArchive({
+        id: project.id,
+        archived: true,
+        expectedArchiveRevision: 0
+      })
+    ).resolves.toMatchObject({ archivedAt: 10, archiveRevision: 1 })
+    expect(updateArchive).toHaveBeenCalledWith({
+      id: project.id,
+      archived: true,
+      expectedArchiveRevision: 0
+    })
+  })
+
   it('projects and updates Agent Context without exposing its contents', async () => {
     const contextualProject = { ...project, agentContext: 'Always cite sources.' }
     const update = vi.fn(async (request) => ({ ...contextualProject, ...request, updatedAt: 2 }))
@@ -1442,6 +2026,116 @@ describe('TaskRunner', () => {
     ])
   })
 
+  it('filters archived sessions and preserves the session revision in archive results', async () => {
+    const archived = { ...session, id: 'session-archived', archivedAt: 10, revision: 3 }
+    const updateArchive = vi.fn(
+      async (request: {
+        projectId: string
+        sessionId: string
+        archived: boolean
+        expectedRevision: number
+      }) => (request.archived ? archived : session)
+    )
+    const runner = createRunner({
+      sessions: {
+        list: async () => [session, archived],
+        updateArchive
+      }
+    })
+
+    await expect(runner.listSessions(project.id)).resolves.toEqual([
+      expect.objectContaining({ id: session.id })
+    ])
+    await expect(runner.listSessions(project.id, { includeArchived: true })).resolves.toEqual([
+      expect.objectContaining({ id: session.id }),
+      expect.objectContaining({ id: archived.id, archivedAt: 10, revision: 3 })
+    ])
+    await expect(
+      runner.updateSessionArchive({
+        projectId: project.id,
+        sessionId: session.id,
+        archived: true,
+        expectedRevision: 0
+      })
+    ).resolves.toMatchObject({ id: archived.id, archivedAt: 10, revision: 3 })
+    expect(updateArchive).toHaveBeenCalledWith({
+      projectId: project.id,
+      sessionId: session.id,
+      archived: true,
+      expectedRevision: 0
+    })
+  })
+
+  it('rejects archive changes to imported read-only Sessions before invoking persistence', async () => {
+    const updateArchive = vi.fn()
+    const imported = {
+      ...session,
+      packageOrigin: {
+        importId: 'import-1',
+        sourceProjectId: 'source-project',
+        sourceSessionId: 'source-session',
+        importedAt: 1,
+        manifestChecksum: 'a'.repeat(64)
+      }
+    }
+    const runner = createRunner({
+      sessions: { list: async () => [imported], updateArchive }
+    })
+
+    await expect(
+      runner.updateSessionArchive({
+        projectId: project.id,
+        sessionId: imported.id,
+        archived: true,
+        expectedRevision: 0
+      })
+    ).rejects.toMatchObject({ code: 'session_read_only' })
+    expect(updateArchive).not.toHaveBeenCalled()
+  })
+
+  it('uses targeted Session reads for direct queries without hydrating the catalog', async () => {
+    const list = vi.fn(async () => {
+      throw new Error('full Session hydration must not run')
+    })
+    const get = vi.fn(async ({ sessionId }: { projectId?: string; sessionId: string }) => ({
+      ...structuredClone(session),
+      id: sessionId
+    }))
+    const runner = createRunner({ sessions: { list, get } })
+
+    await expect(runner.getSession(session.id, project.id)).resolves.toMatchObject({
+      id: session.id,
+      projectId: project.id
+    })
+    await expect(runner.getSessionConfiguration(session.id, project.id)).resolves.toMatchObject({
+      sessionId: session.id,
+      projectId: project.id
+    })
+    await expect(runner.listArtifacts(session.id)).resolves.toEqual([])
+
+    expect(list).not.toHaveBeenCalled()
+    expect(get).toHaveBeenCalledWith({ projectId: project.id, sessionId: session.id })
+    expect(get).toHaveBeenCalledWith({ sessionId: session.id })
+  })
+
+  it('preserves an existing-session project mismatch without a catalog scan', async () => {
+    const list = vi.fn(async () => {
+      throw new Error('full Session hydration must not run')
+    })
+    const get = vi.fn(async ({ projectId }: { projectId?: string; sessionId: string }) =>
+      projectId ? undefined : { ...structuredClone(session), projectId: 'project-other' }
+    )
+    const runner = createRunner({ sessions: { list, get } })
+
+    await expect(
+      runner.startRun({ project: project.id, sessionId: session.id, prompt: 'Continue research.' })
+    ).rejects.toMatchObject({ code: 'session_project_mismatch' })
+
+    expect(list).not.toHaveBeenCalled()
+    expect(get).toHaveBeenNthCalledWith(1, { projectId: project.id, sessionId: session.id })
+    expect(get).toHaveBeenNthCalledWith(2, { sessionId: session.id })
+  })
+
   it('does not route headless requests by project display name', async () => {
     const projects: TaskProjectPort = {
       list: async () => [project],
@@ -1500,24 +2194,23 @@ describe('TaskRunner', () => {
         }
       ]
     }
-    const released: string[] = []
+    const release = vi.fn(async () => undefined)
     const previewResources: TaskPreviewResourcePort = {
       acquire: vi.fn(async () => ({
         id: 'resource-1',
         url: 'open-science-preview://resource-1/report.md',
         size: 12,
-        mimeType: 'text/markdown'
-      })),
-      release: async (resourceId) => {
-        released.push(resourceId)
-      }
+        mimeType: 'text/markdown',
+        release
+      }))
     }
     const runner = createRunner({
       sessions: { list: async () => [artifactSession], save: async () => undefined },
       previewResources
     })
 
-    await expect(runner.acquireArtifact('version-1')).resolves.toMatchObject({
+    const acquired = await runner.acquireArtifact('version-1')
+    expect(acquired).toMatchObject({
       resourceId: 'resource-1',
       name: 'report.md',
       mimeType: 'text/markdown'
@@ -1529,8 +2222,8 @@ describe('TaskRunner', () => {
       versionId: 'version-1',
       mimeType: 'text/markdown'
     })
-    await runner.releaseArtifact('resource-1')
-    expect(released).toEqual(['resource-1'])
+    await acquired.release()
+    expect(release).toHaveBeenCalledOnce()
   })
 
   it('rejects malformed run requests before crossing a port', async () => {
@@ -2347,6 +3040,108 @@ describe('TaskRunner', () => {
     }
   })
 
+  it('exposes imported history for inspection and rejects configuration changes and turns', async () => {
+    const origin = {
+      importId: 'import-1',
+      sourceProjectId: 'source-project',
+      sourceSessionId: 'source-session',
+      importedAt: 1,
+      manifestChecksum: 'checksum'
+    }
+    const imported = { ...session, packageOrigin: { ...origin, excludedFiles: [] } }
+    const forked = { ...session, id: 'fork-1', forkOrigin: imported.packageOrigin }
+    const resumeSession = vi.fn()
+    const save = vi.fn()
+    const updateConfiguration = vi.fn()
+    const runner = createRunner({
+      projects: {
+        list: async () => [project, { ...project, id: origin.sourceProjectId }],
+        create: async () => project
+      },
+      sessions: {
+        list: async () => [imported, forked],
+        save,
+        updateConfiguration
+      },
+      agent: { resumeSession }
+    })
+    const inspected = await runner.getSession(imported.id, project.id)
+    expect(inspected).toMatchObject({ id: imported.id, projectId: project.id, readOnly: true })
+    expect(inspected.packageOrigin).toEqual(origin)
+    await expect(runner.getSession(forked.id, project.id)).resolves.toMatchObject({
+      id: forked.id,
+      readOnly: false,
+      forkOrigin: origin
+    })
+    await expect(runner.getSession(imported.id, origin.sourceProjectId)).rejects.toMatchObject({
+      code: 'session_project_mismatch'
+    })
+    await expect(
+      runner.startRun({
+        project: origin.sourceProjectId,
+        sessionId: imported.id,
+        prompt: 'Continue'
+      })
+    ).rejects.toMatchObject({ code: 'session_project_mismatch' })
+    await expect(
+      runner.updateSessionConfiguration(imported.id, {
+        projectId: project.id,
+        expectedRevision: imported.revision ?? 0,
+        memoryEnabled: false
+      })
+    ).rejects.toMatchObject({ code: 'session_read_only' })
+    await expect(
+      runner.startRun({ project: project.id, sessionId: session.id, prompt: 'Continue' })
+    ).rejects.toMatchObject({ code: 'session_read_only' })
+    expect(resumeSession).not.toHaveBeenCalled()
+    expect(save).not.toHaveBeenCalled()
+    expect(updateConfiguration).not.toHaveBeenCalled()
+    await expect(runner.getSession(imported.id)).resolves.toEqual(inspected)
+    await runner.dispose()
+  })
+
+  it('allows the next turn immediately when the completion event is published', async () => {
+    let current = session
+    let sequence = 0
+    const runner = createRunner({
+      createId: () => `followup-${++sequence}`,
+      agent: {
+        prompt: async (_request, observer) => {
+          await observer?.onPromptAdmitted?.()
+        }
+      },
+      sessions: {
+        list: async () => [current],
+        save: async (saved) => {
+          current = saved
+        }
+      }
+    })
+    let followup: Promise<TaskRun> | undefined
+    let firstId: string | undefined
+    runner.subscribeProgress((event) => {
+      if (event.phase === 'accepted' && !firstId) firstId = event.runId
+      if (event.phase === 'completed' && event.runId === firstId) {
+        expect(runner.getRun(event.runId).status).toBe('completed')
+        followup = runner.startRun({
+          project: project.id,
+          sessionId: session.id,
+          prompt: 'Continue'
+        })
+      }
+    })
+    const first = await runner.startRun({
+      project: project.id,
+      sessionId: session.id,
+      prompt: 'Begin'
+    })
+    await runner.waitForRun(first.id)
+    expect(followup).toBeDefined()
+    const next = await followup!
+    expect((await runner.waitForRun(next.id)).status).toBe('completed')
+    await runner.dispose()
+  })
+
   it('publishes ordered Run progress from acceptance through completion', async () => {
     const runner = createRunner()
     const progress: Array<{ phase: string; heartbeat: boolean }> = []
@@ -3011,6 +3806,7 @@ describe('TaskRunner', () => {
     expect(prompts).toEqual([
       {
         sessionId: existing.id,
+        taskRunId: started.id,
         promptMessageId: 'new-user',
         provenanceContext: {
           rootFrameId: 'root-frame-session-1',
@@ -3425,6 +4221,7 @@ describe('TaskRunner', () => {
       expect(prompts).toEqual([
         {
           sessionId: existing.id,
+          taskRunId: started.id,
           promptMessageId: 'skill-user',
           provenanceContext: {
             rootFrameId: 'root-frame-session-1',
@@ -3926,7 +4723,7 @@ describe('TaskRunner', () => {
               sessionId: authoritative.id,
               promptMessageId: request.promptMessageId,
               text: 'provider unavailable',
-              providerError: true
+              failure: { category: 'service' as const, diagnostics: {} }
             })
             throw new Error('raw provider failure')
           }
@@ -4547,7 +5344,7 @@ describe('TaskRunner', () => {
             level: 'error',
             sessionId: 'session-tool',
             text: 'Provider quota exceeded.',
-            providerError: true
+            failure: { category: 'service' as const, diagnostics: {} }
           })
           throw new Error('opaque provider error')
         }
@@ -4572,7 +5369,7 @@ describe('TaskRunner', () => {
     expect(savedSessions.at(-1)).toMatchObject({
       status: 'error',
       error: 'Provider quota exceeded.',
-      errorReportable: false,
+      failure: { category: 'service' as const, diagnostics: {} },
       activities: [
         {
           id: 'tool-call-1',
@@ -5130,6 +5927,7 @@ describe('TaskRunner', () => {
     })
     const failure = new NotebookExecutionStopError()
     const notebook = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: project.id,
@@ -5147,7 +5945,9 @@ describe('TaskRunner', () => {
     const connection = await rpc.issueSessionConnection(
       session.id,
       project.id,
-      `root-frame-${session.id}`
+      `root-frame-${session.id}`,
+      true,
+      notebook.createExecutionIntent({ projectId: project.id, sessionId: session.id })
     )
     const bind = (executionId: string): void =>
       rpc.setArtifactTurnBinding(session.id, {
@@ -6318,9 +7118,14 @@ describe('TaskRunner', () => {
 })
 
 describe('runtime terminal outcomes and recovery retention', () => {
-  it.each(['cancelled', 'end_turn'] as const)(
+  it.each([
+    ['cancelled', 'cancelled', undefined],
+    ['end_turn', 'completed', undefined],
+    ['max_turn_requests', 'failed', 'turn limit'],
+    ['max_tokens', 'failed', 'output token limit']
+  ] as const)(
     'honors a prompt-scoped %s stop when the prompt resolves normally',
-    async (stopReason) => {
+    async (stopReason, expectedStatus, errorMessage) => {
       let emit: ((event: AcpRuntimeEvent) => void) | undefined
       const review = vi.fn(async () => ({ started: true }))
       const root = await mkdtemp(join(tmpdir(), 'task-outcome-'))
@@ -6365,7 +7170,8 @@ describe('runtime terminal outcomes and recovery retention', () => {
           autoReviewEnabled: true
         })
         const result = await runner.waitForRun(started.id)
-        expect.soft(result.status).toBe(stopReason === 'cancelled' ? 'cancelled' : 'completed')
+        expect.soft(result.status).toBe(expectedStatus)
+        if (errorMessage) expect.soft(result.error).toContain(errorMessage)
         expect.soft(result.output).toBe('Partial output.')
         expect
           .soft(result.cancelledAt)
@@ -6381,7 +7187,7 @@ describe('runtime terminal outcomes and recovery retention', () => {
         expect((await runJournal.load()).find((run) => run.id === result.id)?.cancelledAt).toBe(
           result.cancelledAt
         )
-        expect.soft(review).toHaveBeenCalledTimes(stopReason === 'cancelled' ? 0 : 1)
+        expect.soft(review).toHaveBeenCalledTimes(expectedStatus === 'completed' ? 1 : 0)
       } finally {
         await runner.dispose()
       }
@@ -6735,6 +7541,7 @@ describe('runtime terminal outcomes and recovery retention', () => {
 
 const RESTART_PROMPT = 'task-prompt'
 const RESTART_RUN = 'task-run'
+const RESTART_REQUEST = 'task-request'
 
 // Reproduces the real restart path: the Session JSON still carries the crashed turn's activeRun,
 // the Task journal still holds the running Run, and the first process-wide load is the startup load.
@@ -6782,6 +7589,7 @@ const crashedRestartTaskRun = async (owner?: 'main') => {
   let journal: TaskRunJournalEntry[] = [
     {
       id: RESTART_RUN,
+      requestId: RESTART_REQUEST,
       sessionId: 'session',
       projectId: 'project',
       cwd: '/workspace',
@@ -6796,8 +7604,12 @@ const crashedRestartTaskRun = async (owner?: 'main') => {
     new TaskRunner({
       projects: { list: async () => [], create: async () => ({}) as never },
       previewResources: {
-        acquire: async () => ({ id: 'r', url: 'preview://r', size: 0 }),
-        release: async () => undefined
+        acquire: async () => ({
+          id: 'r',
+          url: 'preview://r',
+          size: 0,
+          release: async () => undefined
+        })
       },
       runtimeEvents: { subscribe: () => () => undefined },
       settings: { get: async () => ({}) as never },
@@ -6828,7 +7640,13 @@ const crashedRestartTaskRun = async (owner?: 'main') => {
       },
       sessions: {
         list: async () => (await coordinator.loadAll()).sessions,
-        save: (session: PersistedChatSession) => coordinator.saveSession(session),
+        find: async (sessionId) => {
+          const projectId = await coordinator.sessionProjectId(sessionId)
+          return projectId ? coordinator.readSessionSnapshot(projectId, sessionId) : undefined
+        },
+        findArtifact: async () => undefined,
+        save: (session: PersistedChatSession) =>
+          coordinator.saveSession(session, {}, { taskRunCommit: true }),
         bindSession: (request) => coordinator.bindTaskSession(request),
         admitTurn: (request) => coordinator.admitTaskTurn(request),
         stageCompletion: (request) => coordinator.stageTaskCompletion(request),
@@ -6854,16 +7672,30 @@ const crashedRestartTaskRun = async (owner?: 'main') => {
     if (loaded.status !== 'found') throw new Error('Expected durable Session')
     return loaded.session
   }
-  return { makeRunner, raw, journal: () => journal, failRunOnce }
+  return { root, makeRunner, raw, journal: () => journal, failRunOnce }
 }
 
 it.each([undefined, 'main'] as const)(
   'recovers a Task Run interrupted by app restart through the real startup load (owner=%s)',
   async (owner) => {
     const h = await crashedRestartTaskRun(owner)
+    const preparation = Promise.withResolvers<TaskRun>()
+    const start = vi.fn(() => preparation.promise)
+    const request = { project: 'project', sessionId: 'session', prompt: 'Run the analysis' }
+    const ports = { loadRuns: async () => h.journal(), startRun: start }
+    const submissions = new TaskSubmissions(h.root, ports)
+    expect(await submissions.submit(RESTART_REQUEST, request)).toMatchObject({ status: 'pending' })
+    await submissions.dispose()
+    const restarted = new TaskSubmissions(h.root, ports)
+    await restarted.initialize()
     const runner = h.makeRunner()
     await expect(runner.initialize()).resolves.toBeUndefined()
+    const receipt = await restarted.get(RESTART_REQUEST)
+    expect(receipt).toMatchObject({ status: 'accepted', runId: RESTART_RUN })
+    expect(await restarted.submit(RESTART_REQUEST, request)).toEqual(receipt)
+    expect(start).toHaveBeenCalledOnce()
     expect(runner.getRun(RESTART_RUN)).toMatchObject({
+      requestId: RESTART_REQUEST,
       status: 'failed',
       failureCode: 'process_restarted'
     })

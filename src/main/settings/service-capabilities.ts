@@ -15,15 +15,18 @@ export type AcpSettingsCapabilities = Pick<
   | 'codeBuddySkillCatalog'
   | 'getConversationSkillImportEnabled'
   | 'admitVisionModel'
+  | 'imageModels'
   | 'getConnectors'
   | 'listSpecialistSkillCatalog'
   | 'provisionedConnectorSkillNames'
-  | 'rememberCodexAutoHttpsFallback'
 > &
   Partial<
     Pick<
       SettingsService,
-      'resolveAdmittedSubagentBackend' | 'prepareDelegatedSkills' | 'allowNotebookNetworkDomain'
+      | 'resolveAdmittedSubagentBackend'
+      | 'prepareDelegatedSkills'
+      | 'allowNotebookNetworkDomain'
+      | 'allowNotebookNetworkDestination'
     >
   >
 

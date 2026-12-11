@@ -9,6 +9,7 @@ import {
   toApplicationCommandErrorEnvelope
 } from '../shared/application-command-contract'
 import { createElectronRendererContractAdapter } from './electron-renderer-contract-adapter'
+import { literatureItemInputSchema } from '@aipoch/literature-library/item'
 
 type MockPort = Readonly<{
   invoke: Mock<(channel: string, ...args: unknown[]) => Promise<unknown>>
@@ -96,6 +97,74 @@ describe('electron renderer contract adapter', () => {
     expect(port.invoke).not.toHaveBeenCalled()
   })
 
+  it('passes a staged upload path through without resolving it as a File', async () => {
+    const port = createPort()
+    port.invoke.mockResolvedValue({ ok: true, result: null })
+    const adapter = createElectronRendererContractAdapter(port)
+    await adapter.invoke(
+      'sessions.importPackage',
+      { projectId: 'target' },
+      '/uploads/study.science',
+      { stagedUpload: true }
+    )
+    expect(port.getPathForFile).not.toHaveBeenCalled()
+    expect(port.invoke).toHaveBeenCalledExactlyOnceWith(
+      'sessions:import-package',
+      { projectId: 'target' },
+      '/uploads/study.science',
+      { stagedUpload: true }
+    )
+  })
+
+  it('rejects an unmarked string package path instead of crossing the File boundary', async () => {
+    const port = createPort()
+    const adapter = createElectronRendererContractAdapter(port)
+    await expect(
+      adapter.invoke('sessions.importPackage', { projectId: 'target' }, '/uploads/study.science')
+    ).rejects.toThrow('no native path')
+    expect(port.invoke).not.toHaveBeenCalled()
+  })
+
+  it('dispatches a Zotero revision and its reviewed result through the shared contract', async () => {
+    const port = createPort()
+    const item = literatureItemInputSchema.parse({ itemType: 'journalArticle', title: 'Corrected' })
+    const request = {
+      kind: 'zotero-revise',
+      snapshotId: 'original',
+      key: 'ABCDEFGH',
+      item,
+      policy: 'separate'
+    }
+    const result = {
+      snapshotId: 'revised',
+      entries: [
+        {
+          key: 'ABCDEFGH',
+          title: item.title,
+          item,
+          policy: 'separate',
+          pdfCount: 0,
+          identity: { status: 'new', reason: 'new', identifiers: [], matches: [] }
+        }
+      ],
+      savedItemIds: [],
+      failures: [],
+      pdfCount: 0
+    }
+    port.invoke.mockResolvedValue({ ok: true, result })
+    const adapter = createElectronRendererContractAdapter(port)
+    await expect(adapter.invoke('literature.collect', request)).resolves.toEqual(result)
+    expect(port.invoke).toHaveBeenCalledWith('literature:collect', request)
+  })
+  it('dispatches collector requests through the validated application command envelope', async () => {
+    const port = createPort()
+    const result = { entries: [], savedItemIds: ['item-1'], failures: [], pdfCount: 0 }
+    port.invoke.mockResolvedValue({ ok: true, result })
+    const adapter = createElectronRendererContractAdapter(port)
+    const request = { kind: 'zotero-preview' }
+    await expect(adapter.invoke('literature.collect', request)).resolves.toEqual(result)
+    expect(port.invoke).toHaveBeenCalledWith('literature:collect', request)
+  })
   it.each([
     {
       publicPath: 'diagnostics.reportRendererFailure',
@@ -171,6 +240,34 @@ describe('electron renderer contract adapter', () => {
       .catch((error) => error)
     expect(result).toBeInstanceOf(Error)
     expect(parseLiteratureDeletionError(result)).toEqual(diagnostic)
+  })
+
+  it.each(['sessions.loadOne', 'sessions.loadHistoryPage'])(
+    'preserves the read failure across the Electron bridge for %s',
+    async (name) => {
+      const port = createPort()
+      const error = { code: 'response-too-large', message: 'Response exceeds the limit.' }
+      port.invoke.mockResolvedValue({ ok: false, error })
+      await expect(
+        createElectronRendererContractAdapter(port).invoke(name, { projectId: 'p', sessionId: 's' })
+      ).rejects.toEqual(error)
+    }
+  )
+
+  it('preserves package import contention across the Electron context bridge', async () => {
+    const error = toApplicationCommandErrorEnvelope(
+      new ApplicationCommandError(
+        'session-package-busy',
+        'A Session package operation is already in progress.'
+      )
+    )
+    const port = createPort()
+    port.invoke.mockResolvedValue({ ok: false, error })
+    const adapter = createElectronRendererContractAdapter(port)
+
+    await expect(
+      adapter.invoke('sessions.importPackage', {}, { useCase: 'research' })
+    ).rejects.toEqual(error)
   })
 
   it('rejects lifecycle-managed contracts from generic send and subscribe paths', () => {
@@ -489,4 +586,15 @@ it('passes a catalog slug to main without treating it as a dropped File', async 
   )
   expect(port.getPathForFile).not.toHaveBeenCalled()
   expect(port.invoke).toHaveBeenCalledWith('sessions:import-package', {}, { useCase: 'research' })
+})
+
+it('preserves schedule error codes as plain rejections through contextBridge', async () => {
+  const port = createPort()
+  const error = { code: 'schedule-limit-reached', message: 'Run limit reached.' }
+  port.invoke.mockResolvedValue({ ok: false, error })
+  const rejected = await createElectronRendererContractAdapter(port)
+    .invoke('schedules.edit', {})
+    .catch((error) => error)
+  expect(rejected).toEqual(error)
+  expect(rejected).not.toBeInstanceOf(Error)
 })

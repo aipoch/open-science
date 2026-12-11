@@ -23,19 +23,35 @@ describe('renderer contract catalog', () => {
     })
     expect(WEB_INVOKE_CHANNELS['remoteAccess.revokeBrowsers']).toBe('remote-access:revoke-browsers')
   })
-  it('registers all four local model methods across the intended surfaces', () => {
+  it('registers all local model methods across the intended surfaces', () => {
     const group = RENDERER_CONTRACT_GROUPS.find(({ capability }) => capability === 'local-models')
     expect(group?.contracts.map(({ publicPath }) => publicPath).sort()).toEqual([
       'localModels.cancel',
+      'localModels.cancelTranscription',
       'localModels.getSnapshot',
       'localModels.install',
-      'localModels.remove'
+      'localModels.prepareTranscription',
+      'localModels.remove',
+      'localModels.setOcrLanguages',
+      'localModels.transcribe'
     ])
     for (const contract of group!.contracts) {
+      if (
+        [
+          'localModels.prepareTranscription',
+          'localModels.transcribe',
+          'localModels.cancelTranscription'
+        ].includes(contract.publicPath)
+      ) {
+        expect(contract.surfaceInstallation.electron).toBe('preload')
+        expect(contract.surfaceInstallation.localWeb).toBe('web-rpc')
+        expect(contract.surfaceInstallation.remoteWeb).not.toBe('web-rpc')
+        continue
+      }
       expect(contract.surfaceInstallation).toMatchObject({
         electron: 'preload',
         localWeb: 'web-rpc',
-        remoteWeb: 'rejecting-stub'
+        remoteWeb: 'web-rpc'
       })
     }
   })
@@ -56,6 +72,20 @@ describe('renderer contract catalog', () => {
       })
     }
   })
+  it('exposes organization Skill operations to local Web and Electron', () => {
+    expect(
+      RENDERER_CONTRACT_CATALOG.find(
+        ({ publicPath }) => publicPath === 'settings.organizationSkill'
+      )
+    ).toMatchObject({
+      surfaceInstallation: {
+        electron: 'preload',
+        localWeb: 'web-rpc',
+        remoteWeb: 'unavailable'
+      }
+    })
+    expect(Object.values(WEB_INVOKE_CHANNELS)).toContain('settings:organization-skill')
+  })
   it('exposes managed file inspection to remote Web without exposing edits', () => {
     const contracts = new Map(
       RENDERER_CONTRACT_CATALOG.map((contract) => [contract.publicPath, contract])
@@ -66,15 +96,25 @@ describe('renderer contract catalog', () => {
     })
     for (const publicPath of [
       'managedFileVersions.saveTextEdit',
+      'managedFileVersions.saveBinaryEdit',
       'managedFileVersions.diffText',
       'managedFileVersions.cancelDiff'
     ]) {
       expect(contracts.get(publicPath)?.surfaceInstallation.remoteWeb).not.toBe('web-rpc')
     }
     expect(WEB_INVOKE_CHANNELS['managedFileVersions.inspect']).toBe('managed-file-versions:inspect')
-    expect(Object.values(WEB_INVOKE_CHANNELS)).not.toContain('managed-file-versions:save-text-edit')
-    expect(Object.values(WEB_INVOKE_CHANNELS)).not.toContain('managed-file-versions:diff-text')
-    expect(Object.values(WEB_INVOKE_CHANNELS)).not.toContain('managed-file-versions:cancel-diff')
+    expect(WEB_INVOKE_CHANNELS['managedFileVersions.saveTextEdit']).toBe(
+      'managed-file-versions:save-text-edit'
+    )
+    expect(WEB_INVOKE_CHANNELS['managedFileVersions.saveBinaryEdit']).toBe(
+      'managed-file-versions:save-binary-edit'
+    )
+    expect(WEB_INVOKE_CHANNELS['managedFileVersions.diffText']).toBe(
+      'managed-file-versions:diff-text'
+    )
+    expect(WEB_INVOKE_CHANNELS['managedFileVersions.cancelDiff']).toBe(
+      'managed-file-versions:cancel-diff'
+    )
   })
 
   it('does not expose the retired Runtime Selection API', () => {
@@ -181,7 +221,13 @@ describe('renderer contract catalog', () => {
   it('separates actual Web installation from the generated compatibility projection', () => {
     expect(
       paths(({ surfaceInstallation }) => surfaceInstallation.localWeb === 'browser-native')
-    ).toEqual(['getRuntimeVersions', 'saveBlobFile', 'saveManagedFile', 'window.close'])
+    ).toEqual([
+      'artifacts.openInBrowser',
+      'getRuntimeVersions',
+      'saveBlobFile',
+      'saveManagedFile',
+      'window.close'
+    ])
     expect(
       RENDERER_CONTRACT_CATALOG.filter(({ publicPath }) =>
         ['saveBlobFile', 'window.close'].includes(publicPath)
@@ -274,6 +320,7 @@ describe('renderer contract catalog', () => {
         parameterCodec.web !== 'surface-native'
     )
     expect(explicitEquivalentTransforms).toEqual([
+      'packageAttachments.expandDroppedPaths',
       'runtime.describeUsage',
       'runtime.getEnablement',
       'runtime.listPackageCounts',
@@ -297,7 +344,7 @@ describe('renderer contract catalog', () => {
     const specialist = RENDERER_CONTRACT_CATALOG.filter(({ publicPath }) =>
       publicPath.startsWith('specialist.')
     )
-    expect(specialist).toHaveLength(34)
+    expect(specialist).toHaveLength(35)
     expect(
       specialist
         .filter(({ surfaceInstallation }) => surfaceInstallation.remoteWeb !== 'unavailable')
@@ -305,12 +352,17 @@ describe('renderer contract catalog', () => {
     ).toEqual([
       'specialist.abortPackageUpload',
       'specialist.beginPackageUpload',
+      'specialist.cancelMarketplaceCandidate',
       'specialist.cancelPackage',
+      'specialist.delete',
       'specialist.getMarketplaceRelease',
+      'specialist.installMarketplace',
       'specialist.installPackage',
       'specialist.list',
       'specialist.listMarketplace',
       'specialist.onCatalogChanged',
+      'specialist.prepareMarketplaceInstall',
+      'specialist.previewDelete',
       'specialist.previewPackageUpload',
       'specialist.setEnabled',
       'specialist.setSessionSpecialist',
@@ -339,19 +391,35 @@ describe('renderer contract catalog', () => {
     const compute = RENDERER_CONTRACT_CATALOG.filter(({ publicPath }) =>
       publicPath.startsWith('compute.')
     )
-    expect(compute).toHaveLength(39)
+    expect(compute).toHaveLength(60)
     expect(
       compute
         .filter(({ surfaceInstallation }) => surfaceInstallation.remoteWeb === 'rejecting-stub')
         .map(({ publicPath }) => publicPath)
     ).toEqual([
+      'compute.accountStatus',
+      'compute.cancelAccountConnection',
       'compute.changeAuthentication',
+      'compute.connectAccount',
+      'compute.createHostedTarget',
+      'compute.createKubernetesTarget',
+      'compute.createModalTarget',
       'compute.createPassword',
+      'compute.createRayTarget',
+      'compute.disconnectAccount',
       'compute.download',
+      'compute.getComputePythonRuntime',
       'compute.jobsSetRemoteCleanup',
+      'compute.listRayTokens',
       'compute.passwordCapability',
+      'compute.removeRayToken',
       'compute.resetPassword',
-      'compute.revealInFolder'
+      'compute.revealInFolder',
+      'compute.selectComputePythonRuntime',
+      'compute.setRayToken',
+      'compute.updateTarget',
+      'compute.useLocalAccount',
+      'compute.verifyTarget'
     ])
   })
 
@@ -516,10 +584,16 @@ describe('renderer contract catalog', () => {
       'bookmarks.list',
       'bookmarks.resolvePdfSource',
       'bookmarks.updateNote',
+      'caseAttachments.close',
+      'caseAttachments.open',
+      'caseAttachments.progress',
+      'caseAttachments.read',
       'lifecycle.claimRuntimeWriter',
       'literature.addPdf',
       'literature.cancelPdfImport',
+      'literature.cancelRelated',
       'literature.citationStyles',
+      'literature.collect',
       'literature.completeMetadata',
       'literature.exportRecord',
       'literature.formatDocument',
@@ -532,10 +606,13 @@ describe('renderer contract catalog', () => {
       'literature.jobs',
       'literature.journals',
       'literature.lookupMetadata',
+      'literature.overviewBatch',
       'literature.publicationCheck',
       'literature.related',
       'literature.search',
+      'literature.searchSource',
       'literature.sources',
+      'literature.studySnapshot',
       'literature.supplementAttachment',
       'literature.supplementAttachmentProgress',
       'literature.supplements',
@@ -561,14 +638,26 @@ describe('renderer contract catalog', () => {
       'pdfStructure.parse',
       'pdfStructure.readCached',
       'pdfStructure.readThumbnail',
+      'projects.cancelPromptOptimization',
       'projects.create',
       'projects.delete',
       'projects.get',
       'projects.list',
       'projects.listDeletionCleanup',
+      'projects.optimizePrompt',
+      'projects.recordOptimizationEvent',
       'projects.retryDeletionCleanup',
       'projects.update',
       'projects.updateArchive',
+      'resourceRecording.getState',
+      'resourceRecording.start',
+      'resourceRecording.stop',
+      'schedules.create',
+      'schedules.delete',
+      'schedules.edit',
+      'schedules.get',
+      'schedules.history',
+      'schedules.list',
       'sessionReplay.get',
       'sessionReplay.getSelectionSnapshot',
       'sessionReplay.list',
@@ -587,12 +676,19 @@ describe('renderer contract catalog', () => {
       'sessions.importPackage',
       'sessions.inspectDiagnostics',
       'sessions.linkPdfContext',
+      'sessions.orgCaseCancelImport',
+      'sessions.orgCaseDetail',
+      'sessions.orgCaseImport',
+      'sessions.orgCasesList',
       'sessions.packageOperation',
+      'sessions.rename',
       'sessions.retryRuntimeTerminalCommit',
       'sessions.setDelegationPolicy',
+      'sessions.setPinned',
       'sessions.unlinkPdfContext',
       'sessions.updateArchive',
       'sessions.useCaseCatalog',
+      'sessions.useCaseIntroduction',
       'settings.getSettings',
       'tags.create',
       'tags.delete',
@@ -613,10 +709,16 @@ describe('renderer contract catalog', () => {
       'bookmarks:list',
       'bookmarks:resolve-pdf-source',
       'bookmarks:update-note',
+      'caseAttachments:close',
+      'caseAttachments:open',
+      'caseAttachments:progress',
+      'caseAttachments:read',
       'lifecycle:claim-runtime-writer',
       'literature:add-pdf',
       'literature:cancel-pdf-import',
+      'literature:cancel-related',
       'literature:citation-styles',
+      'literature:collect',
       'literature:complete-metadata',
       'literature:export-record',
       'literature:format-document',
@@ -629,10 +731,13 @@ describe('renderer contract catalog', () => {
       'literature:jobs',
       'literature:journals',
       'literature:lookup-metadata',
+      'literature:overview-batch',
       'literature:publication-check',
       'literature:related',
       'literature:search',
+      'literature:search-source',
       'literature:sources',
+      'literature:study-snapshot',
       'literature:supplement-attachment',
       'literature:supplement-attachment-progress',
       'literature:supplements',
@@ -658,14 +763,26 @@ describe('renderer contract catalog', () => {
       'pdf-structure:parse',
       'pdf-structure:read-cached',
       'pdf-structure:read-thumbnail',
+      'projects:cancel-prompt-optimization',
       'projects:create',
       'projects:delete',
       'projects:get',
       'projects:list',
       'projects:list-deletion-cleanup',
+      'projects:optimize-prompt',
+      'projects:record-optimization-event',
       'projects:retry-deletion-cleanup',
       'projects:update',
       'projects:update-archive',
+      'resource-recording:get-state',
+      'resource-recording:start',
+      'resource-recording:stop',
+      'schedules:create',
+      'schedules:delete',
+      'schedules:edit',
+      'schedules:get',
+      'schedules:history',
+      'schedules:list',
       'session-replay:get',
       'session-replay:get-selection-snapshot',
       'session-replay:list',
@@ -684,12 +801,19 @@ describe('renderer contract catalog', () => {
       'sessions:import-package',
       'sessions:inspect-diagnostics',
       'sessions:link-pdf-context',
+      'sessions:org-case-cancel-import',
+      'sessions:org-case-detail',
+      'sessions:org-case-import',
+      'sessions:org-cases-list',
       'sessions:package-operation',
+      'sessions:rename',
       'sessions:retry-runtime-terminal-commit',
       'sessions:set-delegation-policy',
+      'sessions:set-pinned',
       'sessions:unlink-pdf-context',
       'sessions:update-archive',
       'sessions:use-case-catalog',
+      'sessions:use-case-introduction',
       'settings:get-settings',
       'tags:create',
       'tags:delete',

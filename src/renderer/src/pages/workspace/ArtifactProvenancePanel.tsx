@@ -1,3 +1,5 @@
+import { WorkspaceImageToolCard } from './WorkspaceImageToolCard'
+import { ErrorNotice } from '@/components/error-notice'
 import { InlineNotice } from '@/components/ui/inline-notice'
 import { useSessionStore } from '@/stores/session-store'
 import { usePackageOperationStore, sessionExportLocked } from '../../stores/package-operation-store'
@@ -12,6 +14,7 @@ import {
 import { useVersionHistoryPages } from './use-version-history-pages'
 import { ExecutionContextDetails } from './ExecutionContextDetails'
 import { VersionHistoryLoadButton } from './VersionHistoryLoadButton'
+import { saveBrowserExport } from '@/lib/save-browser-export'
 import {
   provenanceReadFailure,
   unwrapProvenanceRead,
@@ -26,15 +29,23 @@ import {
   Circle,
   CircleAlert,
   Download,
+  Info,
   LoaderCircle,
   PackagePlus,
+  TriangleAlert,
   X
 } from 'lucide-react'
 import type { TFunction } from 'i18next'
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
+import {
+  noticeIconClassNames,
+  noticeToneClassNames,
+  type NoticeLevel
+} from '@/components/ui/notice-chrome'
+import { cn } from '@/lib/utils'
 import { EnvironmentPackageSearch } from './EnvironmentPackageSearch'
 import {
   MessageScroller,
@@ -124,22 +135,14 @@ type ArtifactProvenancePanelProps = {
   item: PreviewFileItem
   projectId: string
   onClose: () => void
+  lockVersion?: boolean
   onVersionChange?: (item: PreviewFileItem) => boolean
+  preserveVersionSelection?: boolean
   initialTab?: ProvenanceTab
   selectedTab?: ProvenanceTab
   onTabChange?: (tab: ProvenanceTab) => void
   tooltipClassName?: string
 }
-
-const tabs: Array<{ id: ProvenanceTab; label: string }> = [
-  { id: 'code', label: 'Code' },
-  { id: 'execution', label: 'Execution Log' },
-  { id: 'messages', label: 'Messages' },
-  { id: 'environment', label: 'Environment' },
-  { id: 'reproducibility', label: 'Reproducibility' },
-  { id: 'review', label: 'Review' }
-]
-const sourcesTab = { id: 'sources', label: 'Literature' } as const
 
 const tabActionBarClassName = 'flex items-center gap-3 border-b border-border-300/50 px-4 py-2'
 
@@ -311,8 +314,16 @@ const codeReconstructionUnavailableLabel = (
   t: TFunction
 ): string => {
   switch (reason) {
+    case 'script-not-applicable':
+      return t('This version was produced by a connector without a Notebook script.')
+    case 'artifact-content-unavailable':
+      return t(
+        'Restore the original file or publish a new version. Script generation requires verified artifact content; this does not mean the execution records are invalid.'
+      )
+    case 'record-invalid':
+      return t('The records for this version failed integrity validation.')
     case 'execution-unavailable':
-      return t('A reconstruction needs an immutable Execution Log for this version.')
+      return t('No immutable Execution Log is available for this version.')
     case 'producer-unavailable':
       return t('The producer run could not be identified from the captured evidence.')
     case 'producer-script-missing':
@@ -324,6 +335,223 @@ const codeReconstructionUnavailableLabel = (
         'Supporting code is incomplete. Failed or interrupted cells may have changed kernel state before stopping.'
       )
   }
+}
+
+type CodeReconstructionUnavailableReason = Extract<
+  ArtifactCodeReconstructionState,
+  { state: 'unavailable' }
+>['reason']
+
+const executionEvidenceScenarios = (
+  reason: CodeReconstructionUnavailableReason | 'legacy',
+  t: TFunction
+): string[] => {
+  switch (reason) {
+    case 'execution-unavailable':
+      return [
+        t('The file content was published directly, without a Notebook execution.'),
+        t('An existing file was republished without linking the run that originally created it.'),
+        t(
+          'The file came from an older version or an import that did not include execution evidence.'
+        )
+      ]
+    case 'producer-unavailable':
+      return [
+        t('An existing file was republished without linking the run that originally created it.')
+      ]
+    case 'producer-script-missing':
+      return [t('A result was published from a run whose script text was empty or unavailable.')]
+    case 'helper-evidence-incomplete':
+      return [
+        t('The producing code imported helper files whose source could not be captured completely.')
+      ]
+    case 'supporting-code-incomplete':
+      return [
+        t(
+          'A cell failed or was interrupted after changing Notebook state, or the retained code was truncated.'
+        )
+      ]
+    case 'legacy':
+      return [
+        t(
+          'The file came from an older version or an import that did not include execution evidence.'
+        )
+      ]
+    default:
+      return []
+  }
+}
+
+// Keep plausible usage scenarios separate from the exact evidence failure for this version.
+const ExecutionEvidenceDetails = ({
+  reason
+}: {
+  reason: CodeReconstructionUnavailableReason | 'legacy'
+}): React.JSX.Element | null => {
+  const { t } = useTranslation()
+  const scenarios = executionEvidenceScenarios(reason, t)
+  if (scenarios.length === 0) return null
+  return (
+    <details className="group/evidence min-w-0 text-sm">
+      <summary className="flex w-fit max-w-full cursor-pointer list-none items-center gap-1 rounded-sm text-text-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+        <ChevronRight
+          className="size-3.5 shrink-0 group-open/evidence:rotate-90"
+          aria-hidden="true"
+        />
+        {t('Details and possible scenarios')}
+      </summary>
+      <div className="mt-3 space-y-3">
+        <div>
+          <p className="font-medium">{t('Confirmed finding')}</p>
+          <p>
+            {reason === 'legacy'
+              ? t('Provenance is not available for this legacy version.')
+              : codeReconstructionUnavailableLabel(reason, t)}
+          </p>
+          <p>
+            {t(
+              'Script reconstruction requires execution evidence linked to this exact version. Matching content in another version is not a substitute.'
+            )}
+          </p>
+        </div>
+        <div>
+          <p className="font-medium">{t('Possible scenarios (not confirmed for this version)')}</p>
+          <ul className="list-disc space-y-1 pl-5">
+            {scenarios.map((scenario) => (
+              <li key={scenario}>{scenario}</li>
+            ))}
+          </ul>
+        </div>
+        <div>
+          <p className="font-medium">{t('What to do')}</p>
+          <p>
+            {t(
+              'Run the producing task again to capture complete evidence for a new version. Historical records remain unchanged.'
+            )}
+          </p>
+        </div>
+      </div>
+    </details>
+  )
+}
+
+const CodeReconstructionUnavailableTip = ({
+  reason,
+  versionNumber,
+  tooltipClassName
+}: {
+  reason: CodeReconstructionUnavailableReason
+  versionNumber?: number
+  tooltipClassName?: string
+}): React.JSX.Element => {
+  const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
+
+  const level: NoticeLevel =
+    reason === 'record-invalid' ? 'error' : reason === 'script-not-applicable' ? 'info' : 'warning'
+
+  const title =
+    reason === 'artifact-content-unavailable'
+      ? t('Artifact content is unavailable for v{{version}}', { version: versionNumber })
+      : reason === 'record-invalid'
+        ? t('Record validation failed for v{{version}}', { version: versionNumber })
+        : reason === 'script-not-applicable'
+          ? t('Script reconstruction is not applicable to v{{version}}', { version: versionNumber })
+          : t('Execution evidence is incomplete for v{{version}}', { version: versionNumber })
+
+  const description = codeReconstructionUnavailableLabel(reason, t)
+  const scenarios = executionEvidenceScenarios(reason, t)
+  const StatusIcon = level === 'error' ? CircleAlert : level === 'info' ? Info : TriangleAlert
+  const liveRole = reason === 'record-invalid' ? 'alert' : 'status'
+
+  return (
+    <TooltipProvider delayDuration={150}>
+      <span className="sr-only" role={liveRole}>
+        {title} {description}
+      </span>
+      <Tooltip open={open} onOpenChange={setOpen}>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            data-notice-level={level}
+            aria-label={title}
+            className={cn(
+              'inline-flex size-5 shrink-0 cursor-help items-center justify-center rounded-full transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              noticeToneClassNames[level]
+            )}
+            onClick={(event) => {
+              event.stopPropagation()
+              if ('pointerType' in event.nativeEvent && event.nativeEvent.pointerType === 'touch') {
+                event.preventDefault()
+                setOpen((prev) => !prev)
+              }
+            }}
+          >
+            <StatusIcon className="size-3.5 shrink-0" aria-hidden="true" />
+          </button>
+        </TooltipTrigger>
+        <TooltipContent
+          side="bottom"
+          align="start"
+          sideOffset={6}
+          className={cn(
+            'max-h-[min(24rem,calc(100vh-2rem))] w-[340px] max-w-[calc(100vw-1rem)] overflow-auto overflow-x-hidden rounded-[10px] border border-border bg-bg-000 p-3 text-left text-xs text-text-000 shadow-menu',
+            tooltipClassName
+          )}
+        >
+          <div className="space-y-2.5 whitespace-normal [overflow-wrap:anywhere]">
+            <div className="flex items-start gap-2">
+              <StatusIcon
+                className={cn('mt-0.5 size-3.5 shrink-0', noticeIconClassNames[level])}
+                aria-hidden="true"
+              />
+              <div className="min-w-0 flex-1 space-y-1">
+                <p className="text-[12.5px] font-semibold leading-snug text-text-000">{title}</p>
+                <p className="leading-normal text-text-100">{description}</p>
+              </div>
+            </div>
+            {scenarios.length > 0 ? (
+              <div className="space-y-2 border-t border-border-300/60 pt-2 text-text-100">
+                <p className="leading-normal">
+                  {t(
+                    'Script reconstruction requires execution evidence linked to this exact version. Matching content in another version is not a substitute.'
+                  )}
+                </p>
+                <div>
+                  <p className="font-medium text-text-000">
+                    {t('Possible scenarios (not confirmed for this version)')}
+                  </p>
+                  <ul className="mt-1 list-disc space-y-1 pl-4 leading-normal">
+                    {scenarios.map((scenario) => (
+                      <li key={scenario}>{scenario}</li>
+                    ))}
+                  </ul>
+                </div>
+                <div>
+                  <p className="font-medium text-text-000">{t('What to do')}</p>
+                  <p className="mt-0.5 leading-normal">
+                    {t(
+                      'Run the producing task again to capture complete evidence for a new version. Historical records remain unchanged.'
+                    )}
+                  </p>
+                </div>
+              </div>
+            ) : reason === 'record-invalid' ? (
+              <p className="border-t border-border-300/60 pt-2 leading-normal text-text-100">
+                {t(
+                  'Keep this version and its diagnostics for investigation. Do not use its records to generate a script.'
+                )}
+              </p>
+            ) : reason === 'script-not-applicable' ? (
+              <p className="border-t border-border-300/60 pt-2 leading-normal text-text-100">
+                {t('Review the connector execution details for this version.')}
+              </p>
+            ) : null}
+          </div>
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  )
 }
 
 const packageKey = (value: string): string =>
@@ -630,6 +858,7 @@ const ProvenanceMessagesTimeline = ({
                     conversationItem.type === 'handoff' ||
                     conversationItem.type === 'subagent-message' ||
                     conversationItem.type === 'session-config-change' ||
+                    conversationItem.type === 'permission-denial' ||
                     conversationItem.type === 'turn-outcome'
                   )
                     return null
@@ -707,7 +936,9 @@ const ArtifactProvenancePanel = ({
   item,
   projectId,
   onClose,
+  lockVersion,
   onVersionChange,
+  preserveVersionSelection = false,
   initialTab,
   selectedTab,
   onTabChange,
@@ -721,8 +952,15 @@ const ArtifactProvenancePanel = ({
     artifactId: string
     versionId: string
   }>()
+  const lastItemVersionId = useRef(item.selectedVersionId)
+  useEffect(() => {
+    if (lastItemVersionId.current === item.selectedVersionId) return
+    lastItemVersionId.current = item.selectedVersionId
+    setSelectedVersion(undefined)
+  }, [item.selectedVersionId])
+  const canUseLocalVersionSelection = !onVersionChange || preserveVersionSelection
   const requestedVersionId =
-    !onVersionChange && selectedVersion && selectedVersion.artifactId === item.artifactId
+    canUseLocalVersionSelection && selectedVersion && selectedVersion.artifactId === item.artifactId
       ? selectedVersion.versionId
       : item.selectedVersionId
   const lineageRequestKey = `${lineageKey}:${requestedVersionId ?? ''}`
@@ -736,6 +974,11 @@ const ArtifactProvenancePanel = ({
     key: string
     value?: ArtifactVersionProvenance
     error?: ProvenanceReadFailure
+    item?: Pick<
+      PreviewFileItem,
+      'artifactId' | 'selectedVersionId' | 'name' | 'projectId' | 'versionNumber'
+    >
+    originSession?: ArtifactLineageProvenance['originSession']
   }>()
   const [requestedTab, setRequestedTab] = useState<ProvenanceTab | undefined>(initialTab)
   const setActiveTab = (tab: ProvenanceTab): void => {
@@ -833,10 +1076,53 @@ const ArtifactProvenancePanel = ({
   )
   const coreProvenance =
     provenanceResult?.key === provenanceKey ? provenanceResult.value : undefined
-  const activeTab =
+  const previousProducer = provenanceResult?.value?.evidence.producer
+  const retainedImage =
+    !coreProvenance &&
+    provenanceResult?.key !== provenanceKey &&
+    provenanceResult?.item?.projectId === projectId &&
+    previousProducer?.state === 'available' &&
+    'kind' in previousProducer &&
+    previousProducer.kind === 'connector' &&
+    previousProducer.connector_id === 'image-model' &&
+    !lineageUnavailable &&
+    !selectedVersionUnavailable &&
+    !(lineageResult?.key === lineageRequestKey && lineageResult.error) &&
+    !isUserEdit &&
+    !isLegacyVersion
+      ? provenanceResult
+      : undefined
+  const displayedCore = coreProvenance ?? retainedImage?.value
+  const imageProducer = displayedCore?.evidence.producer
+  const isImageGeneration =
+    imageProducer?.state === 'available' &&
+    'kind' in imageProducer &&
+    imageProducer.kind === 'connector' &&
+    imageProducer.connector_id === 'image-model'
+  const inapplicableImageTabs = [
+    'code',
+    'environment',
+    'reproducibility',
+    ...(displayedCore?.evidence.image_task_id ? ['messages'] : [])
+  ]
+  const requestedActiveTab =
     selectedTab ??
     requestedTab ??
     (selectedVersionDescriptor?.hasLiterature || coreProvenance?.literature ? 'sources' : 'code')
+  const activeTab =
+    isImageGeneration && inapplicableImageTabs.includes(requestedActiveTab)
+      ? 'execution'
+      : requestedActiveTab
+  const imageArguments = isImageGeneration
+    ? displayedCore?.evidence.connector_execution?.normalized_arguments
+    : undefined
+  const retainingImageCard = Boolean(retainedImage && activeTab === 'execution' && imageArguments)
+  const displayedVersionNumber = retainedImage
+    ? retainedImage.item?.versionNumber
+    : selectedVersionDescriptor?.versionNumber
+  const displayedOriginSession = retainedImage
+    ? retainedImage.originSession
+    : lineage?.originSession
   const showAllPackages = showAllPackagesKey === provenanceKey
   const notebookExportError =
     notebookExportFailure?.key === provenanceKey ? notebookExportFailure.message : undefined
@@ -905,6 +1191,14 @@ const ArtifactProvenancePanel = ({
     let active = true
     if (!item.artifactId || !selectedVersionId || !initialLineage || isUserEdit || isLegacyVersion)
       return
+    const loadedItem = {
+      artifactId: item.artifactId,
+      selectedVersionId,
+      name: item.name,
+      projectId,
+      versionNumber: resolveArtifactVersionDescriptor(initialLineage, selectedVersionId)
+        ?.versionNumber
+    }
     void window.api.artifacts
       .getVersionProvenance({
         projectId,
@@ -914,7 +1208,13 @@ const ArtifactProvenancePanel = ({
       })
       .then(unwrapProvenanceRead)
       .then((value) => {
-        if (active) setProvenanceResult({ key: provenanceKey, value })
+        if (active)
+          setProvenanceResult({
+            key: provenanceKey,
+            value,
+            item: loadedItem,
+            originSession: initialLineage.originSession
+          })
       })
       .catch((failure: unknown) => {
         if (active) {
@@ -932,6 +1232,7 @@ const ArtifactProvenancePanel = ({
     isUserEdit,
     isLegacyVersion,
     item.artifactId,
+    item.name,
     item.sessionId,
     initialLineage,
     projectId,
@@ -1026,11 +1327,13 @@ const ArtifactProvenancePanel = ({
 
   const reviewReloadKey = activeTab === 'review' ? reviewRevision : 0
   const deferredTab = (
-    activeTab === 'reproducibility' || activeTab === 'environment'
-      ? 'execution'
-      : activeTab === 'execution' || activeTab === 'messages' || activeTab === 'review'
-        ? activeTab
-        : undefined
+    isImageGeneration && activeTab === 'execution'
+      ? undefined
+      : activeTab === 'reproducibility' || activeTab === 'environment'
+        ? 'execution'
+        : activeTab === 'execution' || activeTab === 'messages' || activeTab === 'review'
+          ? activeTab
+          : undefined
   ) as DeferredProvenanceTab | undefined
   const deferredSectionKey = deferredTab
     ? `${provenanceKey}:${deferredTab}:${deferredTab === 'review' ? reviewReloadKey : 0}`
@@ -1077,13 +1380,27 @@ const ArtifactProvenancePanel = ({
       ? literatureResult.value
       : undefined
     : provenance?.literature
+  const tabs: Array<{ id: ProvenanceTab; label: string }> = [
+    { id: 'code', label: t('Code') },
+    { id: 'execution', label: t('Execution Log') },
+    { id: 'messages', label: t('Messages') },
+    { id: 'environment', label: t('Environment') },
+    { id: 'reproducibility', label: t('Reproducibility') },
+    { id: 'review', label: t('Review', { context: 'audit' }) }
+  ]
+  const sourcesTab = { id: 'sources', label: t('Literature') } as const
+  const applicableTabs = isImageGeneration
+    ? tabs.filter(({ id }) => !inapplicableImageTabs.includes(id))
+    : tabs
   const visibleTabs = isUserEdit
     ? literature
       ? [sourcesTab]
       : []
     : literature
-      ? [tabs[0]!, sourcesTab, ...tabs.slice(1)]
-      : tabs
+      ? isImageGeneration
+        ? [sourcesTab, ...applicableTabs]
+        : [tabs[0]!, sourcesTab, ...tabs.slice(1)]
+      : applicableTabs
   useEffect(() => {
     if ((selectedTab ?? requestedTab) === 'sources' && provenance && !provenance.literature) {
       setRequestedTab(undefined)
@@ -1091,7 +1408,6 @@ const ArtifactProvenancePanel = ({
     }
   }, [selectedTab, requestedTab, provenance, onTabChange])
   const deferredTabLabel = deferredTab ? tabs.find((tab) => tab.id === activeTab)?.label : undefined
-  const translatedDeferredTabLabel = deferredTabLabel ? t(deferredTabLabel) : undefined
   const deferredSectionLoading = Boolean(deferredSectionKey && deferredSectionState === undefined)
   const deferredSectionReady = !deferredSectionKey || deferredSectionState === 'loaded'
   const hasLoadedProvenance = Boolean(coreProvenance)
@@ -1345,16 +1661,18 @@ const ArtifactProvenancePanel = ({
   }
 
   const selectVersion = (versionId: string): void => {
-    if (!item.artifactId) return
+    if (lockVersion || !item.artifactId) return
     const version = lineage ? resolveArtifactVersionDescriptor(lineage, versionId) : undefined
     if (!version) return
 
     const nextItem = createPreviewFileItemForArtifactVersion({ item, version, projectId })
     const committed = onVersionChange
       ? onVersionChange(nextItem)
-      : usePreviewWorkbenchStore.getState().upsertItem(nextItem)
+      : preserveVersionSelection
+        ? true
+        : usePreviewWorkbenchStore.getState().upsertItem(nextItem)
     if (!committed) return
-    if (!onVersionChange) setSelectedVersion({ artifactId: item.artifactId, versionId })
+    if (canUseLocalVersionSelection) setSelectedVersion({ artifactId: item.artifactId, versionId })
   }
 
   const downloadExecutionNotebook = async (): Promise<void> => {
@@ -1408,13 +1726,19 @@ const ArtifactProvenancePanel = ({
     setExportingEnvironmentLockChecksum(lock.lockChecksum)
     setEnvironmentLockExportFailure(undefined)
     try {
-      await exportEnvironmentLock({
+      const result = await exportEnvironmentLock({
         projectId,
         appSessionId: item.sessionId,
         artifactId: item.artifactId,
         versionId: selectedVersionId,
         lockChecksum: lock.lockChecksum
       })
+      if (!(await saveBrowserExport(result)).saved) {
+        setEnvironmentLockExportFailure({
+          key: provenanceKey,
+          message: t('Environment lock could not be exported.')
+        })
+      }
     } catch {
       setEnvironmentLockExportFailure({
         key: provenanceKey,
@@ -1518,28 +1842,39 @@ const ArtifactProvenancePanel = ({
     codeReconstructionState?.state === 'cached' ? codeReconstructionState.value : undefined
 
   const editSummary = isUserEdit ? (
-    <div className="space-y-1.5 text-xs text-text-300">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span>{t('Edited in Open-Science')}</span>
-        {basedOnVersionId && basedOnVersionNumber !== undefined ? (
-          <button
-            type="button"
-            aria-label={t('Open source version v{{version}}', { version: basedOnVersionNumber })}
-            className="rounded text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            onClick={() => selectVersion(basedOnVersionId)}
-          >
-            {t('View source provenance · v{{version}}', { version: basedOnVersionNumber })}
-          </button>
-        ) : (
-          <span>{t('Based on an earlier immutable version.')}</span>
-        )}
-      </div>
-      <p>
-        {t(
-          'This edited version has no new agent execution. View the source version for its code, messages and execution evidence.'
-        )}
-      </p>
-    </div>
+    <ErrorNotice
+      level="info"
+      className="w-full min-w-0 whitespace-normal [overflow-wrap:anywhere]"
+      title={t('v{{version}} contains manual edits', {
+        version: selectedVersionDescriptor?.versionNumber
+      })}
+      content={
+        <div className="space-y-1.5 text-xs">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span>{t('Manually edited in Open-Science')}</span>
+            {!lockVersion && basedOnVersionId && basedOnVersionNumber !== undefined ? (
+              <button
+                type="button"
+                aria-label={t('Open source version v{{version}}', {
+                  version: basedOnVersionNumber
+                })}
+                className="rounded text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                onClick={() => selectVersion(basedOnVersionId)}
+              >
+                {t('View source provenance · v{{version}}', { version: basedOnVersionNumber })}
+              </button>
+            ) : (
+              <span>{t('Based on an earlier immutable version.')}</span>
+            )}
+          </div>
+          <p>
+            {t(
+              'This version contains manual edits with no corresponding agent execution record, so script reconstruction is unavailable for this version. View the source version for the code, messages and execution evidence before editing.'
+            )}
+          </p>
+        </div>
+      }
+    />
   ) : undefined
 
   return (
@@ -1549,6 +1884,7 @@ const ArtifactProvenancePanel = ({
       onValueChange={(value) => setActiveTab(value as ProvenanceTab)}
       className="flex size-full min-h-0 flex-col bg-bg-000"
       data-testid="artifact-provenance"
+      aria-busy={retainingImageCard || undefined}
     >
       <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border-300/60 px-2">
         <Button
@@ -1556,7 +1892,7 @@ const ArtifactProvenancePanel = ({
           variant="ghost"
           size="icon-xs"
           aria-label={t('Previous Artifact version')}
-          disabled={selectedIndex <= 0 && !lineage?.previousVersion}
+          disabled={lockVersion || (selectedIndex <= 0 && !lineage?.previousVersion)}
           onClick={() => {
             const versionId = (
               selectedIndex > 0 ? lineage?.versions[selectedIndex - 1] : lineage?.previousVersion
@@ -1567,7 +1903,7 @@ const ArtifactProvenancePanel = ({
           <ChevronLeft aria-hidden="true" />
         </Button>
         <span className="text-xs font-medium text-text-100">
-          {selectedVersionDescriptor ? `v${selectedVersionDescriptor.versionNumber}` : t('Version')}
+          {displayedVersionNumber !== undefined ? `v${displayedVersionNumber}` : t('Version')}
         </span>
         <Button
           type="button"
@@ -1575,6 +1911,7 @@ const ArtifactProvenancePanel = ({
           size="icon-xs"
           aria-label={t('Next Artifact version')}
           disabled={
+            lockVersion ||
             !lineage ||
             ((selectedIndex < 0 || selectedIndex >= lineage.versions.length - 1) &&
               !lineage.nextVersion)
@@ -1591,17 +1928,17 @@ const ArtifactProvenancePanel = ({
           <ChevronRight aria-hidden="true" />
         </Button>
         <span className="min-w-0 flex-1 truncate text-xs text-text-300">
-          {lineage?.originSession.state === 'deleted'
+          {displayedOriginSession?.state === 'deleted'
             ? [
                 t('Source session deleted'),
-                lineage.originSession.title,
-                lineage.originSession.deletedAt
-                  ? formatDate(lineage.originSession.deletedAt, 'dateTime')
+                displayedOriginSession.title,
+                displayedOriginSession.deletedAt
+                  ? formatDate(displayedOriginSession.deletedAt, 'dateTime')
                   : undefined
               ]
                 .filter(Boolean)
                 .join(' · ')
-            : lineage?.originSession.title}
+            : displayedOriginSession?.title}
         </span>
         <Button
           type="button"
@@ -1625,11 +1962,11 @@ const ArtifactProvenancePanel = ({
             <Tabs.Trigger
               key={tab.id}
               value={tab.id}
-              title={t(tab.label)}
+              title={tab.label}
               onClick={() => setActiveTab(tab.id)}
               className={`min-w-0 truncate whitespace-nowrap rounded px-2 py-1 text-xs focus-visible:keyboard-focus focus-visible:-outline-offset-2 ${isUserEdit || activeTab === tab.id ? 'bg-bg-300 text-text-000' : 'text-text-200 hover:text-text-100'}`}
             >
-              {t(tab.label)}
+              {tab.label}
             </Tabs.Trigger>
           ))}
         </Tabs.List>
@@ -1650,6 +1987,7 @@ const ArtifactProvenancePanel = ({
       >
         {error ? (
           <ProvenanceLoadNotice
+            versionNumber={selectedVersionDescriptor?.versionNumber}
             key={provenanceKey + ':core'}
             failure={error}
             diagnostics={diagnosticsFor(error, lineageResult?.error ? 'lineage' : 'core')}
@@ -1669,11 +2007,22 @@ const ArtifactProvenancePanel = ({
           <section className="px-4 py-3">{editSummary}</section>
         ) : null}
         {!error && isLegacyVersion ? (
-          <p className="p-5 text-sm text-text-300">
-            {t('Provenance is not available for this legacy version.')}
-          </p>
+          <ErrorNotice
+            level="warning"
+            className="w-full rounded-none"
+            title={t('Execution evidence is incomplete for v{{version}}', {
+              version: selectedVersionDescriptor?.versionNumber
+            })}
+            description={t('Provenance is not available for this legacy version.')}
+            content={<ExecutionEvidenceDetails key={provenanceKey + ':legacy'} reason="legacy" />}
+          />
         ) : null}
-        {!error && !lineageUnavailable && !isUserEdit && !isLegacyVersion && !provenance ? (
+        {!error &&
+        !lineageUnavailable &&
+        !isUserEdit &&
+        !isLegacyVersion &&
+        !provenance &&
+        !retainingImageCard ? (
           <div className="flex h-full items-center justify-center text-text-300">
             <LoaderCircle className="size-4 animate-spin" aria-label={t('Loading Provenance')} />
           </div>
@@ -1686,17 +2035,18 @@ const ArtifactProvenancePanel = ({
             <LoaderCircle className="size-4 animate-spin" aria-label={t('Loading Provenance')} />
           </div>
         ) : null}
-        {provenance && translatedDeferredTabLabel && deferredSectionLoading ? (
+        {provenance && deferredTabLabel && deferredSectionLoading ? (
           <div
             className="flex h-full items-center justify-center gap-2 text-sm text-text-300"
-            aria-label={t('Loading {{label}}', { label: translatedDeferredTabLabel })}
+            aria-label={t('Loading {{label}}', { label: deferredTabLabel })}
           >
             <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
-            {t('Loading {{label}}', { label: translatedDeferredTabLabel })}
+            {t('Loading {{label}}', { label: deferredTabLabel })}
           </div>
         ) : null}
         {provenance && deferredSectionResult?.state === 'error' ? (
           <ProvenanceLoadNotice
+            versionNumber={selectedVersionDescriptor?.versionNumber}
             key={deferredSectionKey}
             failure={deferredSectionResult}
             diagnostics={diagnosticsFor(deferredSectionResult, activeTab)}
@@ -1709,13 +2059,17 @@ const ArtifactProvenancePanel = ({
           <section>
             {provenance.contentStatus.state === 'unavailable' ? (
               <ProvenanceLoadNotice
+                versionNumber={selectedVersionDescriptor?.versionNumber}
                 key={provenanceKey + ':content'}
+                contentFailure={provenance.contentStatus.reason}
                 failure={{
                   kind: 'integrity-failed',
-                  message: t(
-                    'Artifact content is {{reason}}; captured provenance remains available.',
-                    { reason: provenance.contentStatus.reason }
-                  )
+                  message:
+                    provenance.contentStatus.reason === 'missing'
+                      ? t('The artifact file is missing. Captured provenance remains available.')
+                      : t(
+                          'The artifact content failed validation. Captured provenance remains available.'
+                        )
                 }}
                 diagnostics={diagnosticsFor(
                   { kind: 'integrity-failed', message: provenance.contentStatus.reason },
@@ -1724,7 +2078,11 @@ const ArtifactProvenancePanel = ({
               />
             ) : null}
             <div className={tabActionBarClassName}>
-              {generatedCode ? (
+              {provenance.contentStatus.state === 'unavailable' ? (
+                <Button type="button" variant="outline" size="sm" disabled>
+                  {t('Generate script')}
+                </Button>
+              ) : generatedCode ? (
                 <Button
                   type="button"
                   size="sm"
@@ -1810,27 +2168,8 @@ const ArtifactProvenancePanel = ({
                 >
                   {codeReconstructionResult.message}
                 </p>
-              ) : codeReconstructionState?.state === 'unavailable' ? (
-                <TooltipProvider delayDuration={100}>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <div
-                        role="status"
-                        tabIndex={0}
-                        className="flex min-w-0 flex-1 items-center gap-2 rounded-sm text-status-warning-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring dark:text-status-warning-dark-foreground"
-                      >
-                        <CircleAlert className="size-3.5 shrink-0" aria-hidden="true" />
-                        <p className="min-w-0 truncate text-xs leading-5">
-                          {codeReconstructionUnavailableLabel(codeReconstructionState.reason, t)}
-                        </p>
-                      </div>
-                    </TooltipTrigger>
-                    <TooltipContent side="bottom" align="start">
-                      {codeReconstructionUnavailableLabel(codeReconstructionState.reason, t)}
-                    </TooltipContent>
-                  </Tooltip>
-                </TooltipProvider>
-              ) : codeReconstructionResult?.status === 'generating' ? (
+              ) : codeReconstructionState?.state ===
+                'unavailable' ? null : codeReconstructionResult?.status === 'generating' ? (
                 <p className="min-w-0 flex-1 truncate text-sm text-text-200">
                   {codeReconstructionState?.state === 'ready' &&
                   codeReconstructionState.origin === 'app-replay'
@@ -1887,9 +2226,21 @@ const ArtifactProvenancePanel = ({
             ) : (
               <div className="space-y-3 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-sm font-semibold text-text-000">
-                    {t('Captured producer block')}
-                  </h3>
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-semibold text-text-000">
+                      {t('Captured producer block')}
+                    </h3>
+                    {codeReconstructionState?.state === 'unavailable' &&
+                    (codeReconstructionState.reason !== 'artifact-content-unavailable' ||
+                      provenance.contentStatus.state === 'available') ? (
+                      <CodeReconstructionUnavailableTip
+                        key={provenanceKey + ':' + codeReconstructionState.reason}
+                        reason={codeReconstructionState.reason}
+                        versionNumber={selectedVersionDescriptor?.versionNumber}
+                        tooltipClassName={tooltipClassName}
+                      />
+                    ) : null}
+                  </div>
                   {reproductionCode ? (
                     <div className="flex items-center gap-1">
                       <Button
@@ -1950,8 +2301,32 @@ const ArtifactProvenancePanel = ({
             }
           />
         ) : null}
-        {provenance && activeTab === 'execution' && deferredSectionReady ? (
-          executionRuns.length > 0 ? (
+        {activeTab === 'execution' && deferredSectionReady ? (
+          displayedCore && isImageGeneration && imageArguments ? (
+            <div className="p-3" inert={retainingImageCard}>
+              <WorkspaceImageToolCard
+                operation={imageProducer.tool_id === 'edit_image' ? 'edit' : 'generate'}
+                input={{ options: imageArguments.parameters }}
+                inputFilename={
+                  displayedCore.evidence.inputs.find(
+                    (entry) => entry.input_file_version_id === imageArguments.sourceVersionId
+                  )?.filename
+                }
+                variant="provenance"
+                result={{
+                  artifactId: retainedImage?.item?.artifactId ?? item.artifactId!,
+                  versionId: retainedImage?.item?.selectedVersionId ?? selectedVersionId!,
+                  filename: retainedImage?.item?.name ?? item.name,
+                  model:
+                    typeof imageArguments.model === 'string' ? imageArguments.model : undefined,
+                  width:
+                    typeof imageArguments.width === 'number' ? imageArguments.width : undefined,
+                  height:
+                    typeof imageArguments.height === 'number' ? imageArguments.height : undefined
+                }}
+              />
+            </div>
+          ) : !provenance ? null : executionRuns.length > 0 ? (
             <div>
               {executionTruncation ? (
                 <InlineNotice className="m-2">

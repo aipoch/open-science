@@ -29,6 +29,8 @@ files:
   - '!**/{.worktree,.worktrees,.codegraph,.agents}{,/**/*}'
   # Runtime source builds, diagnostic traces and internal plans are local-only artifacts.
   - '!tmp{,/**/*}'
+  # An output-directory override only excludes that destination. Never package old default outputs.
+  - '!dist{,/**/*}'
   # electron-builder does not apply .gitignore: local papers, model spikes, screenshots and
   # traces must never enter an installer built from a developer checkout.
   - '!docs/{internal,superpowers}{,/**/*}'
@@ -45,12 +47,15 @@ files:
   - '!node_modules/{@prisma,.prisma,prisma,typescript}{,/**/*}'
   - '!node_modules/{@huggingface,onnxruntime-*,pdfjs-dist,sharp,@img,@napi-rs,fontkit,pdf-lib,@embedpdf,@pdf-lib}{,/**/*}'
   - '!node_modules/@aipoch/{pdf-structure,pdf-translation}{,/**/*}'
+  - '!node_modules/{tesseract.js,tesseract.js-core,@tesseract.js-data}{,/**/*}'
   - '!node_modules/@anthropic-ai{,/**/*}'
   - '!node_modules/@agentclientprotocol/claude-agent-acp{,/**/*}'
+  # The Node backend owns Claude ACP install assets. Keep the Electron host copy out of app.asar.
+  - '!resources/claude-acp{,/**/*}'
   - '!node_modules/{tiktoken,js-tiktoken,web-tree-sitter,openchemlib,citeme-engine-wasm}{,/**/*}'
   # These feature packages run in resources/backend; renderer imports are already bundled.
   # electronHostDependencyGuard rejects new direct/transitive Electron consumers before packaging.
-  - '!node_modules/@aipoch/{connector-builtins,notebook-analysis,notebook-code-risk,notebook-syntax,environment,compute,skills,specialists,journal-catalog,literature-citations,literature-discovery,literature-library,literature-reading,literature-screening,reproducibility}{,/**/*}'
+  - '!node_modules/@aipoch/{connector-builtins,notebook-analysis,notebook-code-risk,notebook-syntax,environment,compute,skills,specialists,journal-catalog,literature-citations,literature-discovery,literature-library,literature-reading,literature-screening,reproducibility,research-film}{,/**/*}'
   - '!node_modules/{styled-exceljs,tar,brotli,pako,unicode-trie,protobufjs,flatbuffers,guid-typescript,fflate}{,/**/*}'
   # The internal Notebook sandbox is bundled into the main process by electron-vite. Keep its
   # vendored source/native trees out of app.asar; the executable resources are copied explicitly per
@@ -77,12 +82,16 @@ extraResources:
     to: backend/node_modules
   - from: out/node-runtime/${platform}-${arch}
     to: node-runtime
+  - from: out/node-runtime/${platform}-${arch}/node_modules
+    to: node-runtime/node_modules
   # Keep the project license readable outside app.asar on every platform.
   - from: LICENSE
     to: LICENSE.txt
   # Keep the copied third-party provider icon paths' MIT notice readable in every packaged app.
   - from: src/renderer/src/assets/provider-icons/LobeHub-icons-LICENSE
     to: LobeHub-icons-LICENSE
+  - from: src/renderer/src/assets/provider-icons/provider-icon-credits.txt
+    to: provider-icon-credits.txt
   # Ship the `open-science` CLI as plain files (not in the asar) so the installed command-line launcher
   # can run it with the app's own Electron in Node mode. Only the runtime .mjs files; tests are excluded.
   - from: cli
@@ -123,12 +132,8 @@ win:
   target:
     - nsis
   extraResources:
-    - from: build/windows-update-handoff-uninstall.ps1
-      to: windows-update-handoff-uninstall.ps1
-    - from: build/windows-runtime-cache-uninstall.ps1
-      to: windows-runtime-cache-uninstall.ps1
-    - from: build/windows-notebook-sandbox-uninstall.ps1
-      to: windows-notebook-sandbox-uninstall.ps1
+    - from: out/windows-delta/${arch}/bin
+      to: windows-delta
     - from: packages/notebook-network-sandbox/vendor/windows/${arch}/notebook-appcontainer-host.exe
       to: notebook-network-sandbox/windows/${arch}/notebook-appcontainer-host.exe
     - from: packages/notebook-network-sandbox/vendor/wsl2/manifest.json
@@ -147,6 +152,15 @@ nsis:
   license: LICENSE
   include: build/installer-license.nsh
 mac:
+  extraResources:
+    - from: build/mac-quit-handoff.cjs
+      to: mac-quit-handoff.cjs
+    - from: build/microphone-locales
+      to: .
+      filter:
+        - '**/InfoPlist.strings'
+    - from: out/desktop-service-launcher
+      to: backend/desktop-service-launcher
   # Windows ProgID is a persisted association identity; other platforms use a display name.
   fileAssociations:
     - ext: science
@@ -173,7 +187,7 @@ mac:
     CFBundleName: Open-Science
     CFBundleDisplayName: Open-Science
     NSCameraUsageDescription: Application requests access to the device's camera.
-    NSMicrophoneUsageDescription: Application requests access to the device's microphone.
+    NSMicrophoneUsageDescription: Use the microphone to dictate text into your draft. Audio is processed on this device.
     NSDesktopFolderUsageDescription: Open-Science needs access to Desktop files to browse, open, and save your research files.
     NSDocumentsFolderUsageDescription: Open-Science needs access to Documents files to browse, open, and save your research files.
     NSDownloadsFolderUsageDescription: Open-Science needs access to Downloads files to browse, open, and save your research files.

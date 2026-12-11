@@ -47,6 +47,8 @@ import {
 } from '../storage/migration-state'
 import { createNotebookArtifactSourceScopeProvider } from './artifact-source-scope'
 import { NotebookLocalRpcServer } from './local-rpc-server'
+import { healthyNotebookMemoryPolicy } from './memory-policy.test-support'
+import { NotebookExecutionIntent, notebookExecutionIntent } from './execution-intent'
 import {
   NotebookControlCompletionCapturedError,
   NotebookRuntimeService,
@@ -123,11 +125,119 @@ afterEach(async () => {
 })
 
 describe('notebook local RPC server', () => {
+  it('activates the installed connection only for its current first-send owner', async () => {
+    const root = await createStorageRoot()
+    const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
+      configRoot: root,
+      dataRoot: root,
+      projectId: 'project'
+    })
+    const execute = vi.spyOn(service, 'executeControl').mockImplementation(async () => {
+      throw new Error('admitted')
+    })
+    const server = new NotebookLocalRpcServer(service, { transport: 'tcp' })
+    try {
+      const connection = await server.issueSessionConnection('session', 'project', 'root')
+      const prepare = connection.prepareInitialExecution!
+      const intent = (): NotebookExecutionIntent => {
+        const value = service.createExecutionIntent({ projectId: 'project', sessionId: 'session' })
+        value.prepareUserExecution()
+        return value
+      }
+      const dispatch = (): Promise<Response> =>
+        fetchLocalRpc(
+          connection,
+          {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${connection.token}`,
+              'content-type': 'application/json'
+            },
+            body: JSON.stringify({
+              method: 'executeControl',
+              params: { sessionId: 'session', workspaceCwd: root, code: 'return 1' }
+            })
+          },
+          'initial Notebook authority'
+        )
+      await dispatch()
+      expect(execute).not.toHaveBeenCalled()
+      expect(() =>
+        prepare(new NotebookExecutionIntent({ projectId: 'other', sessionId: 'session' }))
+      ).toThrow('does not belong')
+      const cancelled = prepare(intent())
+      expect((await dispatch()).status).toBe(409)
+      cancelled.release()
+      const current = prepare(intent())
+      expect(() => cancelled.commit()).toThrow('superseded')
+      current.commit()
+      cancelled.release()
+      expect((await dispatch()).status).toBe(500)
+      expect(execute).toHaveBeenCalledTimes(1)
+      await server.issueSessionConnection('session', 'project', 'root')
+      expect(() => prepare(intent())).toThrow('superseded')
+      expect((await dispatch()).status).toBe(401)
+    } finally {
+      await server.close()
+      await service.dispose()
+    }
+  })
+
+  it('retries failed delegated lane cleanup without restoring its revoked capability', async () => {
+    const root = await createStorageRoot()
+    const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
+      configRoot: root,
+      dataRoot: root,
+      projectId: 'project',
+      repository: new NotebookRunRepository(root)
+    })
+    const shutdown = vi.spyOn(service, 'shutdown').mockRejectedValueOnce(new Error('not reaped'))
+    const server = new NotebookLocalRpcServer(service, { transport: 'tcp' })
+    try {
+      const child = await server.issueDelegatedNotebookConnection({
+        projectId: 'project',
+        sessionId: 'session',
+        rootFrameId: 'root',
+        agentFrameId: 'child',
+        attemptId: 'attempt',
+        messageBranchId: 'branch',
+        runtimeSegmentId: 'segment',
+        promptMessageId: 'prompt',
+        workspaceCwd: root,
+        isAttemptWritable: () => true
+      })
+      await expect(child.revoke()).rejects.toThrow('not reaped')
+      await expect(child.revoke()).resolves.toBeUndefined()
+      expect(shutdown).toHaveBeenCalledTimes(2)
+      expect(shutdown.mock.calls[1][0]).toMatchObject({
+        sessionId: 'session',
+        delegatedWorkAttemptId: 'attempt',
+        provenanceContext: { agentFrameId: 'child' }
+      })
+      const response = await fetchLocalRpc(
+        child,
+        {
+          method: 'POST',
+          headers: { authorization: `Bearer ${child.token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ method: 'state', params: { sessionId: 'session' } })
+        },
+        'revoked delegated cleanup test'
+      )
+      expect(response.status).toBe(401)
+    } finally {
+      await server.close()
+      await service.shutdownAll()
+    }
+  })
+
   it('does not recreate a missing data root before empty-folder acceptance', async () => {
     const parentRoot = await createStorageRoot()
     const missingDataRoot = join(parentRoot, 'missing-data-root')
     initializeDataRootWriteAvailability(true)
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: parentRoot,
       dataRoot: missingDataRoot,
       projectId: 'default-project',
@@ -179,11 +289,13 @@ describe('notebook local RPC server', () => {
 
   it.each(
     (['execute', 'runCell', 'executeControl', 'executeShell', 'restart'] as const).flatMap(
-      (method) => (['ended', 'replaced', 'active'] as const).map((turn) => ({ method, turn }))
+      (method) =>
+        (['ended', 'replaced', 'activated', 'active'] as const).map((turn) => ({ method, turn }))
     )
   )('scopes a slow $method body to its $turn turn', async ({ method, turn }) => {
     const root = await createStorageRoot()
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -196,7 +308,9 @@ describe('notebook local RPC server', () => {
     const connection = await server.issueSessionConnection(
       'session-1',
       'default-project',
-      'root-frame-session-1'
+      'root-frame-session-1',
+      true,
+      service.createExecutionIntent({ projectId: 'default-project', sessionId: 'session-1' })
     )
     const binding = {
       ownerExecutionId: 'turn-1',
@@ -250,6 +364,16 @@ describe('notebook local RPC server', () => {
     try {
       request.write(payload.slice(0, -1))
       await accepted
+      if (turn === 'activated') {
+        const activation = connection.prepareInitialExecution?.(
+          service.createExecutionIntent({
+            projectId: 'default-project',
+            sessionId: 'session-1'
+          })
+        )
+        expect(activation).toBeDefined()
+        activation!.commit()
+      }
       if (turn === 'ended') await server.clearArtifactTurnBinding('session-1', 'turn-1')
       if (turn === 'replaced') {
         server.setArtifactTurnBinding('session-1', { ...binding, ownerExecutionId: 'turn-2' })
@@ -285,6 +409,7 @@ describe('notebook local RPC server', () => {
     const finished = createDeferred()
     const heartbeat = join(root, 'cancellation-heartbeat.txt')
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -333,13 +458,19 @@ describe('notebook local RPC server', () => {
             messageBranchId: 'child-branch',
             runtimeSegmentId: 'child-runtime',
             promptMessageId: 'child-prompt',
+            executionIntent: service.createExecutionIntent({
+              projectId: 'default-project',
+              sessionId: 'session-1'
+            }),
             workspaceCwd: root,
             isAttemptWritable: () => true
           })
         : await server.issueSessionConnection(
             'session-1',
             'default-project',
-            'root-frame-session-1'
+            'root-frame-session-1',
+            true,
+            service.createExecutionIntent({ projectId: 'default-project', sessionId: 'session-1' })
           )
     server.setArtifactTurnBinding('session-1', {
       ownerExecutionId: 'turn-1',
@@ -453,6 +584,7 @@ describe('notebook local RPC server', () => {
       { cause: original }
     )
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -476,7 +608,9 @@ describe('notebook local RPC server', () => {
     const connection = await server.issueSessionConnection(
       'session-1',
       'default-project',
-      'root-frame-session-1'
+      'root-frame-session-1',
+      true,
+      service.createExecutionIntent({ projectId: 'default-project', sessionId: 'session-1' })
     )
     const bind = (id: string): void =>
       server.setArtifactTurnBinding('session-1', {
@@ -515,7 +649,13 @@ describe('notebook local RPC server', () => {
     try {
       bind('turn-1')
       expect((await call()).body).toMatchObject({
-        error: { recovery: { kernel: { cleanup: 'unverified' } } }
+        error: {
+          recovery: {
+            execution: 'may-have-run',
+            retryAfter: 'runtime-ready',
+            kernel: { kind: 'repl', signal: 'SIGKILL' }
+          }
+        }
       })
       if (['other-interpreter', 'newer-epoch', 'older-epoch', 'other-turn'].includes(scenario)) {
         if (scenario === 'other-turn') bind('turn-2')
@@ -560,6 +700,7 @@ describe('notebook local RPC server', () => {
     const failStop = createDeferred()
     const stopError = new NotebookExecutionStopError()
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -579,7 +720,9 @@ describe('notebook local RPC server', () => {
     const connection = await server.issueSessionConnection(
       'session-1',
       'default-project',
-      'root-frame-session-1'
+      'root-frame-session-1',
+      true,
+      service.createExecutionIntent({ projectId: 'default-project', sessionId: 'session-1' })
     )
     server.setArtifactTurnBinding('session-1', {
       ownerExecutionId: 'turn-1',
@@ -667,6 +810,7 @@ describe('notebook local RPC server', () => {
       const root = await createStorageRoot()
       const execute = vi.fn()
       const service = new NotebookRuntimeService({
+        memoryPolicy: healthyNotebookMemoryPolicy(),
         configRoot: root,
         dataRoot: root,
         projectId: 'default-project',
@@ -678,7 +822,9 @@ describe('notebook local RPC server', () => {
       const connection = await server.issueSessionConnection(
         'session-1',
         'default-project',
-        'root-frame-session-1'
+        'root-frame-session-1',
+        true,
+        service.createExecutionIntent({ projectId: 'default-project', sessionId: 'session-1' })
       )
       server.setArtifactTurnBinding('session-1', {
         ownerExecutionId: 'turn-1',
@@ -749,7 +895,9 @@ describe('notebook local RPC server', () => {
     const connection = await server.issueSessionConnection(
       'session-1',
       'project-1',
-      'root-frame-session-1'
+      'root-frame-session-1',
+      true,
+      new NotebookExecutionIntent({ projectId: 'project-1', sessionId: 'session-1' })
     )
 
     try {
@@ -772,6 +920,7 @@ describe('notebook local RPC server', () => {
                 sessionId: 'session-1',
                 workspaceCwd: '/workspace',
                 source: 'user',
+                historicalInputCandidates: [{ inputFileVersionId: 'forged' }],
                 ...methodParams
               }
             })
@@ -780,6 +929,9 @@ describe('notebook local RPC server', () => {
         )
         expect(response.status).toBe(200)
         await expect(response.json()).resolves.toMatchObject({ result: { source: 'agent' } })
+      }
+      for (const handler of [beginCodeCell, runCell, execute]) {
+        expect(handler.mock.calls[0]?.[0]).not.toHaveProperty('historicalInputCandidates')
       }
       expect(beginCodeCell).toHaveBeenCalledWith(
         expect.objectContaining({ source: 'agent' }),
@@ -1386,6 +1538,7 @@ describe('notebook local RPC server', () => {
       { role: 'main' },
       '/trusted/workspace'
     )
+    let invocationNonce: string | undefined
     const call = (params: Record<string, unknown>): Promise<Response> =>
       fetchLocalRpc(
         connection,
@@ -1393,7 +1546,8 @@ describe('notebook local RPC server', () => {
           method: 'POST',
           headers: {
             authorization: `Bearer ${connection.token}`,
-            'content-type': 'application/json'
+            'content-type': 'application/json',
+            ...(invocationNonce ? { 'x-open-science-control-invocation': invocationNonce } : {})
           },
           body: JSON.stringify({ method: 'viewImageCall', params })
         },
@@ -1406,7 +1560,8 @@ describe('notebook local RPC server', () => {
           method: 'POST',
           headers: {
             authorization: `Bearer ${connection.token}`,
-            'content-type': 'application/json'
+            'content-type': 'application/json',
+            ...(invocationNonce ? { 'x-open-science-control-invocation': invocationNonce } : {})
           },
           body: JSON.stringify({ method: 'capabilitiesCall', params: {} })
         },
@@ -1419,7 +1574,8 @@ describe('notebook local RPC server', () => {
           method: 'POST',
           headers: {
             authorization: `Bearer ${connection.token}`,
-            'content-type': 'application/json'
+            'content-type': 'application/json',
+            ...(invocationNonce ? { 'x-open-science-control-invocation': invocationNonce } : {})
           },
           body: JSON.stringify({
             method: 'hostSdkHelp',
@@ -1444,6 +1600,7 @@ describe('notebook local RPC server', () => {
         controlInvocationGeneration: 3,
         toolInvocationId: 'run-1'
       })
+      invocationNonce = release.nonce
       await expect(capabilities().then((response) => response.json())).resolves.toMatchObject({
         result: { viewImage: true }
       })
@@ -1458,6 +1615,8 @@ describe('notebook local RPC server', () => {
           sessionId: 'session-1',
           executionCwd: '/trusted/workspace',
           controlInvocationId: 'run-1',
+          agentFrameId: 'root-frame-session-1',
+          role: 'main',
           signal: {}
         }
       })
@@ -1469,7 +1628,9 @@ describe('notebook local RPC server', () => {
           sessionId: 'session-1',
           executionCwd: '/trusted/workspace',
           controlInvocationId: 'run-1'
-        })
+        }),
+        undefined,
+        expect.any(Function)
       )
       await expect(
         call({ source: { path: 'plot.png' }, options: {}, projectId: 'forged' })
@@ -1585,7 +1746,9 @@ describe('notebook local RPC server', () => {
     const connection = await server.issueSessionConnection(
       'session-1',
       'project-1',
-      'root-frame-session-1'
+      'root-frame-session-1',
+      true,
+      new NotebookExecutionIntent({ projectId: 'project-1', sessionId: 'session-1' })
     )
 
     try {
@@ -1622,6 +1785,27 @@ describe('notebook local RPC server', () => {
   })
 
   it('injects only a fresh unambiguous app-owned execution authorization', async () => {
+    // Each trusted user turn owns one intent; repeated RPC dispatches keep that reference.
+    const executionIntents = new Map<string, NotebookExecutionIntent>(
+      [
+        'fresh',
+        'missing',
+        'stale',
+        'duplicate',
+        'mismatch',
+        'helper-mismatch',
+        'helper-normalized',
+        'repl-default',
+        'repl-background-mismatch',
+        'repl-background',
+        'shell-default',
+        'shell-background-mismatch',
+        'shell-background'
+      ].map((sessionId) => [
+        sessionId,
+        new NotebookExecutionIntent({ projectId: 'project-1', sessionId })
+      ])
+    )
     const server = new NotebookLocalRpcServer({
       execute: vi.fn(async (request: unknown) => request),
       executeControl: vi.fn(async (request: unknown) => request),
@@ -1638,7 +1822,9 @@ describe('notebook local RPC server', () => {
       const connection = await server.issueSessionConnection(
         sessionId,
         'project-1',
-        `root-frame-${sessionId}`
+        `root-frame-${sessionId}`,
+        true,
+        executionIntents.get(sessionId)
       )
       connections.push(connection)
       const response = await fetchLocalRpc(
@@ -1785,7 +1971,9 @@ describe('notebook local RPC server', () => {
       const replConnection = await server.issueSessionConnection(
         'repl-default',
         'project-1',
-        'root-frame-repl-default'
+        'root-frame-repl-default',
+        true,
+        executionIntents.get('repl-default')
       )
       connections.push(replConnection)
       const replResponse = await fetchLocalRpc(
@@ -1847,7 +2035,9 @@ describe('notebook local RPC server', () => {
       const mismatchConnection = await server.issueSessionConnection(
         'repl-background-mismatch',
         'project-1',
-        'root-frame-repl-background-mismatch'
+        'root-frame-repl-background-mismatch',
+        true,
+        executionIntents.get('repl-background-mismatch')
       )
       connections.push(mismatchConnection)
       const backgroundMismatch = await fetchLocalRpc(
@@ -1885,7 +2075,9 @@ describe('notebook local RPC server', () => {
       const backgroundConnection = await server.issueSessionConnection(
         'repl-background',
         'project-1',
-        'root-frame-repl-background'
+        'root-frame-repl-background',
+        true,
+        executionIntents.get('repl-background')
       )
       connections.push(backgroundConnection)
       const backgroundResponse = await fetchLocalRpc(
@@ -1924,7 +2116,9 @@ describe('notebook local RPC server', () => {
       const shellConnection = await server.issueSessionConnection(
         'shell-default',
         'project-1',
-        'root-frame-shell-default'
+        'root-frame-shell-default',
+        true,
+        executionIntents.get('shell-default')
       )
       connections.push(shellConnection)
       const shellResponse = await fetchLocalRpc(
@@ -1941,7 +2135,7 @@ describe('notebook local RPC server', () => {
               sessionId: 'shell-default',
               workspaceCwd: '/workspace',
               command: 'echo hi',
-              timeoutMs: 120_000
+              timeoutMs: 300_000
             }
           })
         },
@@ -1965,7 +2159,7 @@ describe('notebook local RPC server', () => {
               sessionId: 'shell-default',
               workspaceCwd: '/workspace',
               command: 'echo hi',
-              timeoutMs: 120_000
+              timeoutMs: 300_000
             }
           })
         },
@@ -1986,7 +2180,9 @@ describe('notebook local RPC server', () => {
       const shellMismatchConnection = await server.issueSessionConnection(
         'shell-background-mismatch',
         'project-1',
-        'root-frame-shell-background-mismatch'
+        'root-frame-shell-background-mismatch',
+        true,
+        executionIntents.get('shell-background-mismatch')
       )
       connections.push(shellMismatchConnection)
       const shellBackgroundMismatch = await fetchLocalRpc(
@@ -2023,7 +2219,9 @@ describe('notebook local RPC server', () => {
       const shellBackgroundConnection = await server.issueSessionConnection(
         'shell-background',
         'project-1',
-        'root-frame-shell-background'
+        'root-frame-shell-background',
+        true,
+        executionIntents.get('shell-background')
       )
       connections.push(shellBackgroundConnection)
       const dispatchShellBackground = async (): Promise<Record<string, unknown>> => {
@@ -2067,7 +2265,13 @@ describe('notebook local RPC server', () => {
   it('does not claim a delayed execution authorization after the owning turn is replaced', async () => {
     const execute = vi.fn(async (request: unknown) => request)
     const server = new NotebookLocalRpcServer({ execute } as never, { transport: 'tcp' })
-    const connection = await server.issueSessionConnection('session-1', 'project-1', 'root-frame-1')
+    const connection = await server.issueSessionConnection(
+      'session-1',
+      'project-1',
+      'root-frame-1',
+      true,
+      new NotebookExecutionIntent({ projectId: 'project-1', sessionId: 'session-1' })
+    )
     const provenanceContext: NotebookRunProvenanceContext = {
       rootFrameId: 'root-frame-1',
       agentFrameId: 'root-frame-1',
@@ -2136,6 +2340,7 @@ describe('notebook local RPC server', () => {
   it('does not let a root Frame capability write through another active Frame lane', async () => {
     const root = await createStorageRoot()
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -2146,7 +2351,9 @@ describe('notebook local RPC server', () => {
     const connection = await server.issueSessionConnection(
       'session-1',
       'default-project',
-      'root-frame-session-1'
+      'root-frame-session-1',
+      true,
+      service.createExecutionIntent({ projectId: 'default-project', sessionId: 'session-1' })
     )
     server.setArtifactTurnBinding('session-1', {
       ownerExecutionId: 'execution-1',
@@ -2191,6 +2398,7 @@ describe('notebook local RPC server', () => {
     const root = await createStorageRoot()
     const call = vi.fn(async (input: unknown) => input)
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -2251,6 +2459,7 @@ describe('notebook local RPC server', () => {
     const root = await createStorageRoot()
     let callSignal: AbortSignal | undefined
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -2307,6 +2516,7 @@ describe('notebook local RPC server', () => {
       const callStarted = createDeferred<AbortSignal>()
       const pendingCall = createDeferred<unknown>()
       const service = new NotebookRuntimeService({
+        memoryPolicy: healthyNotebookMemoryPolicy(),
         configRoot: root,
         dataRoot: root,
         projectId: 'default-project',
@@ -2359,6 +2569,7 @@ describe('notebook local RPC server', () => {
     const callStarted = createDeferred<AbortSignal>()
     const pendingCall = createDeferred<unknown>()
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -2429,7 +2640,13 @@ describe('notebook local RPC server', () => {
       (method === 'execute' ? { execute } : { executeControl: execute }) as never,
       { transport }
     )
-    const connection = await server.ensureStarted()
+    const connection = await server.issueSessionConnection(
+      'session-1',
+      'default-project',
+      'root-frame-session-1',
+      true,
+      new NotebookExecutionIntent({ projectId: 'default-project', sessionId: 'session-1' })
+    )
     const disconnect = new AbortController()
 
     try {
@@ -2475,7 +2692,13 @@ describe('notebook local RPC server', () => {
       const server = new NotebookLocalRpcServer({ [method]: operation } as never, {
         transport: 'tcp'
       })
-      const connection = await server.ensureStarted()
+      const connection = await server.issueSessionConnection(
+        'session-1',
+        'default-project',
+        'root-frame-session-1',
+        true,
+        new NotebookExecutionIntent({ projectId: 'default-project', sessionId: 'session-1' })
+      )
       const disconnect = new AbortController()
 
       try {
@@ -2519,6 +2742,7 @@ describe('notebook local RPC server', () => {
     const callStarted = createDeferred<AbortSignal>()
     const pendingCall = createDeferred<unknown>()
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -2579,6 +2803,7 @@ describe('notebook local RPC server', () => {
     const callStarted = createDeferred<AbortSignal>()
     const pendingCall = createDeferred<unknown>()
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -2651,6 +2876,7 @@ describe('notebook local RPC server', () => {
     const root = await createStorageRoot()
     const call = vi.fn(async () => undefined)
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -2711,6 +2937,7 @@ describe('notebook local RPC server', () => {
     const callStarted = createDeferred<AbortSignal>()
     const pendingCall = createDeferred<unknown>()
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -2773,6 +3000,7 @@ describe('notebook local RPC server', () => {
     const callStarted = createDeferred<void>()
     const pendingCall = createDeferred<unknown>()
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -2833,6 +3061,7 @@ describe('notebook local RPC server', () => {
       const callStarted = createDeferred<void>()
       const pendingCall = createDeferred<unknown>()
       const service = new NotebookRuntimeService({
+        memoryPolicy: healthyNotebookMemoryPolicy(),
         configRoot: root,
         dataRoot: root,
         projectId: 'default-project',
@@ -2902,6 +3131,7 @@ describe('notebook local RPC server', () => {
     async (transport) => {
       const root = await createStorageRoot()
       const service = new NotebookRuntimeService({
+        memoryPolicy: healthyNotebookMemoryPolicy(),
         configRoot: root,
         dataRoot: root,
         projectId: 'default-project',
@@ -2953,6 +3183,7 @@ describe('notebook local RPC server', () => {
   it('preserves structured Plan error codes across the session-bound RPC transport', async () => {
     const root = await createStorageRoot()
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -2998,6 +3229,7 @@ describe('notebook local RPC server', () => {
   it('propagates a local socket through every issued capability connection', async () => {
     const root = await createStorageRoot()
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -3047,6 +3279,7 @@ describe('notebook local RPC server', () => {
     const root = await createStorageRoot()
     const executions: NotebookExecutionRequest[] = []
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -3087,7 +3320,13 @@ describe('notebook local RPC server', () => {
       resolveSpecialistSkillIds
     })
     server.registerSessionSpecialist('session-1', 'specialist-1')
-    const connection = await server.ensureStarted()
+    const connection = await server.issueSessionConnection(
+      'session-1',
+      'default-project',
+      'root-frame-session-1',
+      true,
+      service.createExecutionIntent({ projectId: 'default-project', sessionId: 'session-1' })
+    )
 
     try {
       const unauthorized = await fetch(connection.endpoint, {
@@ -3104,7 +3343,7 @@ describe('notebook local RPC server', () => {
       const authorized = await fetch(connection.endpoint, {
         method: 'POST',
         headers: {
-          authorization: 'Bearer secret-token',
+          authorization: `Bearer ${connection.token}`,
           'content-type': 'application/json'
         },
         body: JSON.stringify({
@@ -3147,6 +3386,7 @@ describe('notebook local RPC server', () => {
     await writeFile(interpreter, '', 'utf8')
     writeReadyMarker(runtimeRoot, DEFAULT_ENV_VERSION, 'ready')
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -3210,6 +3450,7 @@ describe('notebook local RPC server', () => {
   it('maps pre-start notebook session aliases to the final ACP session id', async () => {
     const root = await createStorageRoot()
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -3231,7 +3472,16 @@ describe('notebook local RPC server', () => {
       transport: 'tcp',
       token: 'secret-token'
     })
-    const connection = await server.ensureStarted()
+    const connection = await server.issueSessionConnection(
+      'notebook-session-1',
+      'default-project',
+      'root-frame-notebook-session-1',
+      true,
+      service.createExecutionIntent({
+        projectId: 'default-project',
+        sessionId: 'notebook-session-1'
+      })
+    )
 
     server.registerSessionAlias('notebook-session-1', 'real-session-1')
 
@@ -3239,7 +3489,7 @@ describe('notebook local RPC server', () => {
       const response = await fetch(connection.endpoint, {
         method: 'POST',
         headers: {
-          authorization: 'Bearer secret-token',
+          authorization: `Bearer ${connection.token}`,
           'content-type': 'application/json'
         },
         body: JSON.stringify({
@@ -3267,6 +3517,7 @@ describe('notebook local RPC server', () => {
     const connectorCall = vi.fn(async () => ({ ok: true }))
     const onSessionReleased = vi.fn()
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -3321,6 +3572,7 @@ describe('notebook local RPC server', () => {
     const root = await createStorageRoot()
     const connectorCall = vi.fn(async () => ({ ok: true }))
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -3376,6 +3628,7 @@ describe('notebook local RPC server', () => {
     const root = await createStorageRoot()
     const agentsRead = vi.fn(async () => ({ ok: true }))
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -3432,6 +3685,7 @@ describe('notebook local RPC server', () => {
     const root = await createStorageRoot()
     const agentsRead = vi.fn(async () => ({ ok: true }))
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -3486,6 +3740,7 @@ describe('notebook local RPC server', () => {
     const root = await createStorageRoot()
     const agentsRead = vi.fn(async () => ({ ok: true }))
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -3539,6 +3794,7 @@ describe('notebook local RPC server', () => {
     const root = await createStorageRoot()
     const agentsRead = vi.fn(async () => ({ status: 'approved' }))
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -3605,6 +3861,7 @@ describe('notebook local RPC server', () => {
     const releaseInvocation = control.beginControlInvocation({
       turnId: 'trusted-turn-1',
       controlInvocationGeneration: 7,
+      originatingUserMessageId: 'prompt-1',
       toolInvocationId: 'trusted-tool-1'
     })
 
@@ -3613,6 +3870,7 @@ describe('notebook local RPC server', () => {
         method: 'POST',
         headers: {
           authorization: `Bearer ${control.token}`,
+          'x-open-science-control-invocation': releaseInvocation.nonce,
           'content-type': 'application/json'
         },
         body: JSON.stringify({
@@ -3660,7 +3918,13 @@ describe('notebook local RPC server', () => {
       } as unknown as NotebookRuntimeService,
       { transport: 'tcp', token: 'secret-token' }
     )
-    const connection = await server.ensureStarted()
+    const connection = await server.issueSessionConnection(
+      'session-1',
+      'default-project',
+      'root-frame-session-1',
+      true,
+      new NotebookExecutionIntent({ projectId: 'default-project', sessionId: 'session-1' })
+    )
 
     try {
       await expect(
@@ -3685,6 +3949,7 @@ describe('notebook local RPC server', () => {
     const root = await createStorageRoot()
     const connectorCall = vi.fn(async () => ({ ok: true }))
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -3732,6 +3997,7 @@ describe('notebook local RPC server', () => {
   it('binds complete Artifact saves to immutable capability scope and drains accepted work', async () => {
     const root = await createStorageRoot()
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'project-1',
@@ -3760,7 +4026,8 @@ describe('notebook local RPC server', () => {
       ...artifactCapabilityBinding,
       sourceScope: { allowedImportRoots: roots, workspaceCwd: root }
     }
-    const token = server.issueArtifactRunCapability(binding)
+    let isOwnerActive = true
+    const token = server.issueArtifactRunCapability(binding, undefined, () => isOwnerActive)
     roots.push('/forged-after-issuance')
     const params = {
       ...artifactCapabilityBinding,
@@ -3793,6 +4060,12 @@ describe('notebook local RPC server', () => {
         expect.any(Function)
       )
       let drained = false
+      isOwnerActive = false
+      const closedOwnerResponse = await call()
+      expect(closedOwnerResponse.status).toBe(401)
+      expect(await closedOwnerResponse.json()).toEqual({
+        error: 'Artifact RPC capability is no longer active.'
+      })
       const drain = server.revokeArtifactRunCapability(token).then(() => {
         drained = true
       })
@@ -3811,6 +4084,7 @@ describe('notebook local RPC server', () => {
   it('rejects mismatched, expired, missing-scope and old split Artifact protocols before dispatch', async () => {
     const root = await createStorageRoot()
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'project-1',
@@ -3865,7 +4139,7 @@ describe('notebook local RPC server', () => {
         const legacy = server.issueArtifactRunCapability({ ...binding, allowedMethods: [method] })
         const response = await call(legacy, method)
         expect(response.status).toBe(409)
-        expect(await response.text()).toContain('Restart')
+        expect(await response.text()).toContain('Artifact save protocol changed')
       }
       now = 101
       expect((await call(token, 'artifactSaveVersion')).status).toBe(401)
@@ -3909,6 +4183,7 @@ describe('notebook local RPC server', () => {
       } as never
     })
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -3958,7 +4233,13 @@ describe('notebook local RPC server', () => {
         clearSession: () => undefined
       }
     })
-    const connection = await server.ensureStarted()
+    const connection = await server.issueSessionConnection(
+      'session-1',
+      'default-project',
+      'root-frame-session-1',
+      true,
+      service.createExecutionIntent({ projectId: 'default-project', sessionId: 'session-1' })
+    )
     rpcEndpoint = connection.endpoint
     rpcToken = connection.token
     server.setArtifactTurnBinding('session-1', {
@@ -3985,7 +4266,7 @@ describe('notebook local RPC server', () => {
       const response = await fetch(connection.endpoint, {
         method: 'POST',
         headers: {
-          authorization: 'Bearer secret-token',
+          authorization: `Bearer ${connection.token}`,
           'content-type': 'application/json'
         },
         body: JSON.stringify({
@@ -4066,7 +4347,13 @@ describe('notebook local RPC server', () => {
         clearSession: vi.fn()
       }
     })
-    const connection = await server.issueSessionConnection('session-1', 'project-1', 'root-frame-1')
+    const connection = await server.issueSessionConnection(
+      'session-1',
+      'project-1',
+      'root-frame-1',
+      true,
+      new NotebookExecutionIntent({ projectId: 'project-1', sessionId: 'session-1' })
+    )
     server.setArtifactTurnBinding('session-1', {
       ownerExecutionId: 'execution-1',
       projectId: 'project-1',
@@ -4161,7 +4448,9 @@ describe('notebook local RPC server', () => {
     const connection = await server.issueSessionConnection(
       'session-1',
       'project-from-root-owner',
-      'root-frame-1'
+      'root-frame-1',
+      true,
+      new NotebookExecutionIntent({ projectId: 'project-from-root-owner', sessionId: 'session-1' })
     )
 
     try {
@@ -4222,7 +4511,13 @@ describe('notebook local RPC server', () => {
         }
       }
     )
-    const connection = await server.issueSessionConnection('session-1', 'project-1', 'root-frame-1')
+    const connection = await server.issueSessionConnection(
+      'session-1',
+      'project-1',
+      'root-frame-1',
+      true,
+      new NotebookExecutionIntent({ projectId: 'project-1', sessionId: 'session-1' })
+    )
     const provenanceContext = (promptMessageId: string): NotebookRunProvenanceContext => ({
       rootFrameId: 'root-frame-1',
       agentFrameId: 'root-frame-1',
@@ -4308,7 +4603,13 @@ describe('notebook local RPC server', () => {
         clearSession: vi.fn()
       }
     })
-    const connection = await server.issueSessionConnection('session-1', 'project-1', 'root-frame-1')
+    const connection = await server.issueSessionConnection(
+      'session-1',
+      'project-1',
+      'root-frame-1',
+      true,
+      new NotebookExecutionIntent({ projectId: 'project-1', sessionId: 'session-1' })
+    )
     server.setArtifactTurnBinding('session-1', {
       ownerExecutionId: 'execution-1',
       projectId: 'project-1',
@@ -4360,6 +4661,7 @@ describe('notebook local RPC server', () => {
     let inputRunLeaseId: string | undefined
     const close = vi.fn()
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -4383,7 +4685,13 @@ describe('notebook local RPC server', () => {
         clearSession: vi.fn()
       }
     })
-    const connection = await server.ensureStarted()
+    const connection = await server.issueSessionConnection(
+      'session-1',
+      'default-project',
+      'root-frame-session-1',
+      true,
+      service.createExecutionIntent({ projectId: 'default-project', sessionId: 'session-1' })
+    )
     server.setArtifactTurnBinding('session-1', {
       ownerExecutionId: 'execution-1',
       projectId: 'default-project',
@@ -4407,7 +4715,7 @@ describe('notebook local RPC server', () => {
       const response = await fetch(connection.endpoint, {
         method: 'POST',
         headers: {
-          authorization: 'Bearer secret-token',
+          authorization: `Bearer ${connection.token}`,
           'content-type': 'application/json'
         },
         body: JSON.stringify({
@@ -4469,7 +4777,13 @@ describe('notebook local RPC server', () => {
           }
         }
       )
-      const connection = await server.ensureStarted()
+      const connection = await server.issueSessionConnection(
+        'session-1',
+        'default-project',
+        'root-frame-session-1',
+        true,
+        new NotebookExecutionIntent({ projectId: 'default-project', sessionId: 'session-1' })
+      )
       server.setArtifactTurnBinding('session-1', {
         ownerExecutionId: 'execution-1',
         projectId: 'default-project',
@@ -4493,7 +4807,7 @@ describe('notebook local RPC server', () => {
         const response = await fetch(connection.endpoint, {
           method: 'POST',
           headers: {
-            authorization: 'Bearer secret-token',
+            authorization: `Bearer ${connection.token}`,
             'content-type': 'application/json'
           },
           body: JSON.stringify({
@@ -4544,6 +4858,7 @@ describe('notebook local RPC server', () => {
         method: 'POST',
         headers: {
           authorization: `Bearer ${connection.token}`,
+          'x-open-science-control-invocation': release.nonce,
           'content-type': 'application/json'
         },
         body: JSON.stringify({ method: 'agentsCall', params: { op: 'switch', name: null } })
@@ -4564,6 +4879,7 @@ describe('notebook local RPC server', () => {
         method: 'POST',
         headers: {
           authorization: `Bearer ${connection.token}`,
+          'x-open-science-control-invocation': release.nonce,
           'content-type': 'application/json'
         },
         body: JSON.stringify({
@@ -4609,7 +4925,13 @@ describe('notebook local RPC server', () => {
         }
       }
     )
-    const connection = await server.ensureStarted()
+    const connection = await server.issueSessionConnection(
+      'session-shell',
+      'default-project',
+      'root-frame-session-shell',
+      true,
+      new NotebookExecutionIntent({ projectId: 'default-project', sessionId: 'session-shell' })
+    )
     server.setArtifactTurnBinding('session-shell', {
       ownerExecutionId: 'execution-shell',
       projectId: 'default-project',
@@ -4626,7 +4948,7 @@ describe('notebook local RPC server', () => {
       const response = await fetch(connection.endpoint, {
         method: 'POST',
         headers: {
-          authorization: 'Bearer secret-token',
+          authorization: `Bearer ${connection.token}`,
           'content-type': 'application/json'
         },
         body: JSON.stringify({
@@ -4754,6 +5076,7 @@ describe('notebook local RPC server', () => {
     const root = await createStorageRoot()
     const server = new NotebookLocalRpcServer(
       new NotebookRuntimeService({
+        memoryPolicy: healthyNotebookMemoryPolicy(),
         configRoot: root,
         dataRoot: root,
         projectId: 'default-project',
@@ -4798,6 +5121,7 @@ describe('notebook local RPC server', () => {
     const root = await createStorageRoot()
     const calls: unknown[] = []
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -4818,13 +5142,19 @@ describe('notebook local RPC server', () => {
       transport: 'tcp',
       token: 'secret-token'
     })
-    const connection = await server.ensureStarted()
+    const connection = await server.issueSessionConnection(
+      'session-1',
+      'default-project',
+      'root-frame-session-1',
+      true,
+      service.createExecutionIntent({ projectId: 'default-project', sessionId: 'session-1' })
+    )
 
     try {
       const response = await fetch(connection.endpoint, {
         method: 'POST',
         headers: {
-          authorization: 'Bearer secret-token',
+          authorization: `Bearer ${connection.token}`,
           'content-type': 'application/json'
         },
         body: JSON.stringify({
@@ -4860,6 +5190,7 @@ describe('notebook local RPC server', () => {
   it('dispatches manageEnvironments to the runtime service', async () => {
     const root = await createStorageRoot()
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -4913,6 +5244,7 @@ describe('notebook local RPC server', () => {
   it('list_compute op returns the enabled hosts for the given session', async () => {
     const root = await createStorageRoot()
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -5000,6 +5332,7 @@ describe('notebook local RPC server', () => {
   it('set_concurrency_limit op calls setSessionConcurrencyLimit with session_id and limit', async () => {
     const root = await createStorageRoot()
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -5061,6 +5394,7 @@ describe('notebook local RPC server', () => {
   it('concurrency_status op calls getSessionConcurrencyStatus and returns the status dict', async () => {
     const root = await createStorageRoot()
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -5225,6 +5559,7 @@ describe('real ACP / RPC / Runtime approval wiring', () => {
       })
     )
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'project',
@@ -5245,7 +5580,9 @@ describe('real ACP / RPC / Runtime approval wiring', () => {
     const connection = await server.issueSessionConnection(
       'session',
       'project',
-      'root-frame-session'
+      'root-frame-session',
+      true,
+      service.createExecutionIntent({ projectId: 'project', sessionId: 'session' })
     )
     const setTurn = (): void =>
       server.setArtifactTurnBinding('session', {
@@ -5300,8 +5637,12 @@ describe('real ACP / RPC / Runtime approval wiring', () => {
         ({
           getState: () => ({ permissionProfiles: { session: { selectedProfile: state.profile } } }),
           requestAppApproval: (input: Parameters<AcpPermissionContext['requestAppApproval']>[0]) =>
-            context.requestAppApproval(input)
-        }) as unknown as Pick<AcpRuntimeCoordinator, 'getState' | 'requestAppApproval'>
+            context.requestAppApproval(input),
+          pendingNotebookReviews: (sessionId: string) => context.pendingNotebookReviews(sessionId)
+        }) as unknown as Pick<
+          AcpRuntimeCoordinator,
+          'getState' | 'requestAppApproval' | 'pendingNotebookReviews'
+        >
     )
     let call = 0
     const outer = async (
@@ -5418,6 +5759,18 @@ describe('real ACP / RPC / Runtime approval wiring', () => {
       expect(h.emitted).toHaveLength(0)
       const pending = h.rpc()
       await vi.waitFor(() => expect(h.emitted).toHaveLength(1))
+      const scope = { projectId: 'project', sessionId: 'session', promptMessageId: h.state.prompt }
+      expect(await h.service.inspectTaskExecution(scope)).toMatchObject({
+        status: 'waiting_for_user',
+        reasonCode: 'notebook_runtime_review_required',
+        language,
+        messageBranchId: 'branch',
+        kernelDispatched: false,
+        next: {
+          action: 'review_notebook_runtime_in_app',
+          message: expect.stringContaining('get_setup_status')
+        }
+      })
       expect(
         (
           await h.service.listRuntimes({
@@ -5431,6 +5784,7 @@ describe('real ACP / RPC / Runtime approval wiring', () => {
       await h.respond()
       const bound = await pending
       expect(bound.body.result?.bound?.runtimeId, JSON.stringify(bound)).toBe(h.interpreterPath)
+      expect((await h.service.inspectTaskExecution(scope)).status).toBe('unconfirmed')
       await h.outer()
       expect((await h.rpc()).body.result?.bound?.runtimeId).toBe(h.interpreterPath)
       expect(h.emitted).toHaveLength(1)
@@ -5526,7 +5880,8 @@ describe('real ACP / RPC / Runtime approval wiring', () => {
     h.state.profile = 'auto'
     await h.outer()
     h.runtimes[0] = { ...h.runtimes[0], provenance: 'user-own', condaEnv: undefined }
-    expect((await h.rpc()).body.result?.ok).toBe(false)
+    const response = await h.rpc()
+    expect(response.body.result?.ok, JSON.stringify(response)).toBe(false)
     expect(h.emitted).toHaveLength(0)
   })
 
@@ -5607,6 +5962,7 @@ describe('real ACP / RPC / Runtime approval wiring', () => {
         runtimeSegmentId: 'segment',
         promptMessageId: `prompt-${frame}`,
         workspaceCwd: h.root,
+        executionIntent: notebookExecutionIntent(h.connection),
         isAttemptWritable: () => true
       })
     const child = await createChild('child')
@@ -5729,6 +6085,7 @@ describe('real ACP / RPC / Runtime approval wiring', () => {
         runtimeSegmentId: 'segment',
         promptMessageId: 'child-prompt',
         workspaceCwd: h.root,
+        executionIntent: notebookExecutionIntent(h.connection),
         permissionPrompts: 'none',
         isAttemptWritable: () => true
       })
@@ -5760,6 +6117,7 @@ describe('real ACP / RPC / Runtime approval wiring', () => {
       runtimeSegmentId: 'segment',
       promptMessageId: 'child-prompt',
       workspaceCwd: h.root,
+      executionIntent: notebookExecutionIntent(h.connection),
       isAttemptWritable: () => true
     })
     const pending = h.rpc(
@@ -5808,5 +6166,82 @@ describe('real ACP / RPC / Runtime approval wiring', () => {
     expect(h.execute).not.toHaveBeenCalled()
     expect(provisioner.provisionPython).not.toHaveBeenCalled()
     expect(h.emitted).toHaveLength(0)
+  })
+})
+
+it('rejects research generation through a conversation Artifact capability', async () => {
+  const root = await createStorageRoot()
+  const runtime = new NotebookRuntimeService({
+    memoryPolicy: healthyNotebookMemoryPolicy(),
+    configRoot: root,
+    dataRoot: root,
+    projectId: 'project-1',
+    repository: new NotebookRunRepository(root)
+  })
+  const server = new NotebookLocalRpcServer(runtime, { transport: 'tcp' })
+  const connection = await server.ensureStarted()
+  const token = server.issueArtifactRunCapability(artifactCapabilityBinding)
+  try {
+    const response = await fetch(connection.endpoint, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ method: 'researchVideoGenerate', params: { specPath: 'video.json' } })
+    })
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({
+      error: 'Unknown notebook RPC method: researchVideoGenerate'
+    })
+  } finally {
+    await server.close()
+  }
+})
+
+describe('manual kernel feedback transport', () => {
+  it('uses the authenticated session for feedback on success and failure', async () => {
+    const event = {
+      id: 'event',
+      instanceId: 'kernel',
+      projectId: 'p1',
+      sessionId: 's1',
+      kind: 'python',
+      requestedAt: 1,
+      comment: 'Use smaller batches',
+      status: 'stopped'
+    }
+    const state = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true })
+      .mockRejectedValueOnce(new Error('Kernel stopped'))
+    const manualKernelTerminations = vi.fn(() => [event])
+    const server = new NotebookLocalRpcServer({ state, manualKernelTerminations } as never, {
+      transport: 'tcp'
+    })
+    try {
+      const connection = await server.issueSessionConnection('s1', 'p1', 'root')
+      for (const expected of [200, 500]) {
+        const response = await fetchLocalRpc(
+          connection,
+          {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${connection.token}`,
+              'content-type': 'application/json'
+            },
+            body: JSON.stringify({
+              method: 'state',
+              params: { sessionId: 's1', projectId: 'p1', workspaceCwd: '/workspace' }
+            })
+          },
+          'manual kernel feedback test'
+        )
+        const body = await response.json()
+        expect(response.status, JSON.stringify(body)).toBe(expected)
+        expect(body).toMatchObject({ manualKernelTerminations: [event] })
+      }
+      expect(manualKernelTerminations).toHaveBeenCalledWith('p1', 's1')
+      expect(manualKernelTerminations).not.toHaveBeenCalledWith('forged', 'forged')
+    } finally {
+      await server.close()
+    }
   })
 })

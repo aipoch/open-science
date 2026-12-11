@@ -1,107 +1,77 @@
 import { spawnSync } from 'node:child_process'
-import { readFileSync, readlinkSync, readdirSync, realpathSync } from 'node:fs'
+import { readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, join, sep } from 'node:path'
+import { dirname, join, sep, win32 } from 'node:path'
 import { UpdateLifecycleError } from '../../shared/update'
-import { createLogger } from '@aipoch/diagnostics/node'
+import { createLogger, runtimeChildProcessErrorFields } from '@aipoch/diagnostics/node'
+import { resolveWindowsPowerShellExecutable } from '../windows-powershell'
+import {
+  listWindowsProcesses,
+  splitWindowsCommandLine,
+  windowsParentProcessId,
+  windowsProcessCommandLine
+} from '../windows-process-query'
 
 const requireNative = createRequire(__filename)
+const MAC_OCCUPANCY_PROBE_TIMEOUT_MS = 5_000
 
-// Query the actual files as Restart Manager resources. This is read-only: no RmShutdown,
-// process-name matching, or termination authority is granted by the returned PIDs.
-// https://learn.microsoft.com/windows/win32/api/restartmanager/nf-restartmanager-rmgetlist
-function windowsInstallationQuery(installationRoot: string): string[] {
-  const root = Buffer.from(installationRoot, 'utf8').toString('base64')
-  const script = `
+// Request DELETE access without deleting anything. A successful handle shares all access
+// and closes immediately. Ask Restart Manager about conflicts and files whose ACL prevents
+// this unelevated probe (for example, a machine-wide installation under Program Files).
+const probeDeleteSharing = String.raw`
 $ErrorActionPreference = 'Stop'
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-Add-Type -TypeDefinition @'
-using System; using System.Text; using System.Linq; using System.Collections.Generic; using System.Runtime.InteropServices;
-public static class OpenScienceInstallationResources {
-  [StructLayout(LayoutKind.Sequential)] public struct UniqueProcess { public uint Pid; public System.Runtime.InteropServices.ComTypes.FILETIME Started; }
-  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] public struct ProcessInfo {
-    public UniqueProcess Process;
-    [MarshalAs(UnmanagedType.ByValTStr, SizeConst=256)] public string AppName;
-    [MarshalAs(UnmanagedType.ByValTStr, SizeConst=64)] public string ServiceName;
-    public uint ApplicationType; public uint Status; public uint SessionId;
-    [MarshalAs(UnmanagedType.Bool)] public bool Restartable;
-  }
-  [DllImport("rstrtmgr.dll", CharSet=CharSet.Unicode)] static extern uint RmStartSession(out uint session, uint flags, StringBuilder key);
-  [DllImport("rstrtmgr.dll", CharSet=CharSet.Unicode)] static extern uint RmRegisterResources(uint session, uint count, string[] files, uint apps, IntPtr processes, uint services, IntPtr names);
-  [DllImport("rstrtmgr.dll")] static extern uint RmGetList(uint session, out uint needed, ref uint count, [In, Out] ProcessInfo[] processes, out uint reasons);
-  [DllImport("rstrtmgr.dll")] static extern uint RmEndSession(uint session);
-  static void Check(uint result) { if (result != 0) throw new InvalidOperationException("Installation resource query failed: " + result); }
-  public static uint[] Query(string[] files) {
-    if (files.Length == 0) return new uint[0];
-    uint session; Check(RmStartSession(out session, 0, new StringBuilder(33)));
-    try {
-      for (int offset=0; offset<files.Length; offset+=256) {
-        string[] batch = files.Skip(offset).Take(256).ToArray();
-        Check(RmRegisterResources(session, (uint)batch.Length, batch, 0, IntPtr.Zero, 0, IntPtr.Zero));
-      }
-      uint count=0, needed=0, reasons;
-      for (int retry=0; retry<3; retry++) {
-        ProcessInfo[] rows = count == 0 ? null : new ProcessInfo[count];
-        uint result = RmGetList(session, out needed, ref count, rows, out reasons);
-        if (result == 234) { count=needed; continue; }
-        Check(result);
-        return rows == null ? new uint[0] : rows.Take((int)count).Select(row => row.Process.Pid).Distinct().ToArray();
-      }
-      throw new InvalidOperationException("Installation resource occupants kept changing.");
-    } finally { Check(RmEndSession(session)); }
+[Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$blocked = foreach ($file in (ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd()))) {
+  try {
+    $handle = [IO.FileStream]::new($file, 'Open', [Security.AccessControl.FileSystemRights]::Delete,
+      ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete), 4096, [IO.FileOptions]::None)
+    $handle.Dispose()
+  } catch {
+    $code = $_.Exception.GetBaseException().HResult -band 65535
+    if ($code -in 5,32,33) { $file }
+    elseif ($code -notin 2,3) { throw }
   }
 }
-'@
-$root = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${root}'))
-$item = Get-Item -LiteralPath $root -Force
-$files = if ($item.PSIsContainer) { @(Get-ChildItem -LiteralPath $root -File -Recurse -Force | ForEach-Object { $_.FullName }) } else { @($item.FullName) }
-$users = @([OpenScienceInstallationResources]::Query([string[]]$files))
-$processes = @(Get-CimInstance Win32_Process | Select-Object ProcessId,ExecutablePath)
-ConvertTo-Json -InputObject @{resourcePids=$users;processes=$processes} -Depth 4 -Compress
+[Console]::Write((ConvertTo-Json -InputObject @($blocked | Where-Object { $_ }) -Compress))
 `
-  return ['-NoProfile', '-NonInteractive', '-Command', script]
-}
 
-function parseWindowsInstallationQuery(stdout: string, root: string): number[] {
-  const data: unknown = JSON.parse(stdout)
-  if (
-    !data ||
-    typeof data !== 'object' ||
-    !('resourcePids' in data) ||
-    !Array.isArray(data.resourcePids) ||
-    !('processes' in data) ||
-    !Array.isArray(data.processes)
-  )
-    throw new Error('Incomplete installation resource inspection.')
+function windowsInstallationOccupants(resourcePids: readonly number[], root: string): number[] {
   const pids = new Set<number>()
-  for (const pid of data.resourcePids) {
+  for (const pid of resourcePids) {
     if (!Number.isSafeInteger(pid) || pid <= 0)
       throw new Error('Invalid installation resource PID.')
     pids.add(pid)
   }
   root = root.toLowerCase().replace(/[\\/]+$/, '')
-  for (const row of data.processes) {
-    if (!row || typeof row !== 'object') throw new Error('Invalid installation process row.')
-    const path = typeof row.ExecutablePath === 'string' ? row.ExecutablePath.toLowerCase() : ''
+  for (const row of listWindowsProcesses()) {
+    const path = row.executablePath?.toLowerCase() ?? ''
     if (path === root || path.startsWith(root + '\\') || path.startsWith(root + '/')) {
-      const pid = Number(row.ProcessId)
-      if (!Number.isSafeInteger(pid) || pid <= 0)
+      if (!Number.isSafeInteger(row.pid) || row.pid <= 0)
         throw new Error('Invalid installation executable PID.')
-      pids.add(pid)
+      pids.add(row.pid)
     }
   }
   return [...pids]
 }
 
+function windowsInspectionFailure(cause: unknown): UpdateLifecycleError {
+  return new UpdateLifecycleError(
+    'installation-busy',
+    'Installation process occupancy could not be inspected.',
+    undefined,
+    { cause }
+  )
+}
+
+function belongsToLinuxInstallation(path: string, roots: string[]): boolean {
+  const file = path.replace(/ \(deleted\)$/, '')
+  return roots.some((root) => file === root || file.startsWith(root + '/'))
+}
+
 // Node can rewrite argv, hiding its installation from ps. procfs retains the executable identity.
-function isLinuxInstallationExecutable(pid: number, installationRoot: string): boolean {
+function isLinuxInstallationExecutable(pid: number, roots: string[]): boolean {
   try {
-    const executable = readlinkSync(`/proc/${pid}/exe`)
-    return (
-      executable === installationRoot ||
-      executable === `${installationRoot} (deleted)` ||
-      executable.startsWith(`${installationRoot}/`)
-    )
+    return belongsToLinuxInstallation(readlinkSync(`/proc/${pid}/exe`), roots)
   } catch (cause) {
     // Exited processes/kernel threads have no executable. Other users' executable links may be
     // protected; their command lines and live installation registrations are still checked.
@@ -118,11 +88,7 @@ function isLinuxInstallationExecutable(pid: number, installationRoot: string): b
   }
 }
 
-function isLinuxInstallationFileUser(pid: number, root: string): boolean {
-  const belongs = (path: string): boolean => {
-    path = path.replace(/ \(deleted\)$/, '')
-    return path === root || path.startsWith(root + '/')
-  }
+function isLinuxInstallationMappingUser(pid: number, roots: string[]): boolean {
   let unknown: unknown
   const inspect = <T>(read: () => T): T | undefined => {
     try {
@@ -136,165 +102,425 @@ function isLinuxInstallationFileUser(pid: number, root: string): boolean {
   const maps = inspect(() => readFileSync(`/proc/${pid}/maps`, 'utf8'))
   for (const line of maps?.split('\n') ?? []) {
     const path = /^\S+\s+\S+\s+\S+\s+\S+\s+\d+\s+(.+)$/.exec(line)?.[1]
-    if (path && belongs(path.replace(/\\012/g, '\n'))) return true
-  }
-  for (const fd of inspect(() => readdirSync(`/proc/${pid}/fd`)) ?? []) {
-    const path = inspect(() => readlinkSync(`/proc/${pid}/fd/${fd}`))
-    if (path && belongs(path)) return true
+    if (path && belongsToLinuxInstallation(path.replace(/\\012/g, '\n'), roots)) return true
   }
   // This helper runs only after argv/exe yielded no installation candidate. An unrelated user's
   // protected process cannot make every ordinary Linux update permanently unavailable. Record
-  // the coverage limitation rather than claim whole-machine absence of file users. A registered
+  // the coverage limitation rather than claim whole-machine absence of mapping users. A registered
   // or path-matched installation candidate remains an occupant in the caller regardless of this
   // optional supplement. Complete cross-user evidence is still a platform acceptance gap.
   if (unknown && ['EACCES', 'EPERM'].includes((unknown as NodeJS.ErrnoException).code ?? '')) {
-    createLogger('update').warn('Linux installation file scan coverage limited', {
+    createLogger('update').warn('Linux installation mapping scan coverage limited', {
       pid,
       code: (unknown as NodeJS.ErrnoException).code
     })
   } else if (unknown)
     throw new UpdateLifecycleError(
       'installation-busy',
-      `Installation file use could not be verified for process ${pid}. Retry the occupancy check or cancel this update.`,
+      `Installation mapping use could not be verified for process ${pid}. Retry the occupancy check or cancel this update.`,
       undefined,
       { cause: unknown }
     )
   return false
 }
 
-// Detect pre-registration runtimes as well as current protocol participants. Process-list failure is
-// unknown occupancy, never an empty list. The caller excludes only its own Desktop and exact Runtime.
+// On macOS only the executable path is evidence. A shell or file picker may mention
+// the bundle in its arguments without loading anything from it.
+function installationPsArgs(): string[] {
+  return ['-axo', process.platform === 'darwin' ? 'pid=,comm=' : 'pid=,command=']
+}
+
+// Extract-and-run uses one shared directory per image. A second launcher can remove it
+// while this Desktop is alive. procfs still identifies the mapped executable and its parent.
+function deletedLinuxExtraction(): string | undefined {
+  const directory = process.env.APPDIR
+  if (
+    process.platform !== 'linux' ||
+    !directory ||
+    !process.env.APPIMAGE ||
+    dirname(process.execPath) !== directory
+  )
+    return undefined
+  try {
+    if (
+      readlinkSync('/proc/self/exe') === process.execPath + ' (deleted)' &&
+      readlinkSync(`/proc/${process.ppid}/exe`) === realpathSync(process.env.APPIMAGE)
+    )
+      return directory
+  } catch {
+    // Unproven ownership must not exempt a process.
+  }
+  return undefined
+}
+
+function installationPsOccupants(
+  stdout: string,
+  installationRoot: string,
+  signal?: AbortSignal
+): Set<number> {
+  const pids = new Set<number>()
+  const roots = [installationRoot]
+  // A mounted executable lives under APPDIR while registrations use the stable outer image.
+  if (
+    process.platform === 'linux' &&
+    process.env.APPIMAGE &&
+    process.env.APPDIR &&
+    realpathSync(process.env.APPIMAGE) === installationRoot
+  )
+    roots.push(deletedLinuxExtraction() ?? realpathSync(process.env.APPDIR))
+  for (const line of stdout.split('\n')) {
+    signal?.throwIfAborted()
+    const match = /^\s*(\d+)\s+(.+)$/.exec(line)
+    if (!match) continue
+    const [, pid, command] = match
+    if (process.platform === 'darwin') {
+      if (command === installationRoot || command.startsWith(installationRoot + '/'))
+        pids.add(Number(pid))
+    } else if (
+      command.includes(installationRoot) ||
+      (process.platform === 'linux' &&
+        (isLinuxInstallationExecutable(Number(pid), roots) ||
+          isLinuxInstallationMappingUser(Number(pid), roots)))
+    )
+      pids.add(Number(pid))
+  }
+  return pids
+}
+
+// Detect pre-registration runtimes as well as current protocol participants. Report failures
+// separately so callers can distinguish an unavailable scan from an empty result.
 export function inspectInstallationProcesses(installationRoot: string): number[] {
   try {
     installationRoot = realpathSync(installationRoot) || installationRoot
   } catch {
     /* The installation may already have moved. */
   }
-  if (process.platform === 'win32') {
-    const result = spawnSync('powershell.exe', windowsInstallationQuery(installationRoot), {
-      encoding: 'utf8',
-      timeout: 15_000,
-      maxBuffer: 16 * 1024 * 1024,
-      windowsHide: true
-    })
-    if (result.status !== 0)
-      throw new UpdateLifecycleError(
-        'installation-busy',
-        'Installation process occupancy could not be inspected.'
-      )
-    try {
-      return parseWindowsInstallationQuery(result.stdout, installationRoot)
-    } catch (cause) {
-      throw new UpdateLifecycleError(
-        'installation-busy',
-        'Installation process occupancy could not be inspected.',
-        undefined,
-        { cause }
-      )
-    }
-  }
-  const result = spawnSync('/bin/ps', ['-axo', 'pid=,command='], {
+  if (process.platform === 'win32')
+    // A cold Restart Manager scan can take 70 seconds, so it is never run on this thread.
+    // Windows callers use inspectInstallationProcessesAsync, which bounds it in a worker process.
+    throw windowsInspectionFailure(
+      new Error('Windows installation occupancy requires the bounded asynchronous scanner.')
+    )
+  const result = spawnSync('/bin/ps', installationPsArgs(), {
     encoding: 'utf8',
-    maxBuffer: 16 * 1024 * 1024
+    maxBuffer: 16 * 1024 * 1024,
+    ...(process.platform === 'darwin' ? { timeout: MAC_OCCUPANCY_PROBE_TIMEOUT_MS } : {})
   })
   if (result.status !== 0)
     throw new UpdateLifecycleError(
       'installation-busy',
-      'Installation process occupancy could not be inspected.'
+      'Installation process occupancy could not be inspected.',
+      undefined,
+      { cause: result.error }
     )
-  const pids = new Set<number>()
-  for (const line of result.stdout.split('\n')) {
-    const match = /^\s*(\d+)\s+(.+)$/.exec(line)
-    if (
-      match &&
-      (match[2].includes(installationRoot) ||
-        (process.platform === 'linux' &&
-          (isLinuxInstallationExecutable(Number(match[1]), installationRoot) ||
-            isLinuxInstallationFileUser(Number(match[1]), installationRoot))))
-    )
-      pids.add(Number(match[1]))
-  }
+  const pids = installationPsOccupants(result.stdout, installationRoot)
   if (process.platform === 'darwin') {
-    // Inspect ordinary open files as well as executable mappings, including processes whose
-    // command line does not mention the installation (for example a loaded helper file).
-    const mappings = spawnSync('/usr/sbin/lsof', ['-n', '-P', '-Fpn'], {
+    const mappings = spawnSync('/usr/sbin/lsof', ['-n', '-P', '-Fpfn'], {
       encoding: 'utf8',
-      maxBuffer: 32 * 1024 * 1024
+      maxBuffer: 32 * 1024 * 1024,
+      timeout: MAC_OCCUPANCY_PROBE_TIMEOUT_MS
     })
     if (mappings.status !== 0)
       throw new UpdateLifecycleError(
         'installation-busy',
-        'Mapped installation files could not be inspected.'
+        'Open installation files could not be inspected.',
+        undefined,
+        { cause: mappings.error }
       )
-    let pid = 0
-    for (const line of mappings.stdout.split('\n')) {
-      if (line.startsWith('p')) pid = Number(line.slice(1))
-      if (
-        line.startsWith('n') &&
-        (line.slice(1) === installationRoot || line.slice(1).startsWith(`${installationRoot}/`))
-      )
-        pids.add(pid)
-    }
+    for (const pid of parseDarwinOpenFiles(mappings.stdout, installationRoot)) pids.add(pid)
   }
   return [...pids]
+}
+
+function parseDarwinOpenFiles(lsofOutput: string, installationRoot: string): number[] {
+  const pids: number[] = []
+  let pid = 0
+  let isFileReference = false
+  for (const line of lsofOutput.split('\n')) {
+    if (line.startsWith('p')) {
+      pid = Number(line.slice(1))
+      isFileReference = false
+    } else if (line.startsWith('f')) {
+      isFileReference = line === 'ftxt' || /^f\d+$/.test(line)
+    } else if (
+      line.startsWith('n') &&
+      Number.isSafeInteger(pid) &&
+      pid > 0 &&
+      isFileReference &&
+      (line.slice(1) === installationRoot || line.slice(1).startsWith(`${installationRoot}/`))
+    ) {
+      pids.push(pid)
+      isFileReference = false
+    }
+  }
+  return pids
 }
 
 export async function inspectInstallationProcessesAsync(
   installationRoot: string,
   signal?: AbortSignal
 ): Promise<number[]> {
+  signal?.throwIfAborted()
+  const { runVerificationProcess } = await import('./verification-process.js')
+  const run = (command: string, args: string[]): ReturnType<typeof runVerificationProcess> =>
+    runVerificationProcess(command, args, {
+      signal,
+      timeoutMs: process.platform === 'darwin' ? MAC_OCCUPANCY_PROBE_TIMEOUT_MS : 15_000
+    })
+  if (process.platform === 'win32') {
+    // Query the actual files as Restart Manager resources. This is read-only: no RmShutdown,
+    // process-name matching, or termination authority is granted by the returned PIDs.
+    // https://learn.microsoft.com/windows/win32/api/restartmanager/nf-restartmanager-rmgetlist
+    // A cold Restart Manager scan can take 70 seconds. Keep enumeration and the native call in
+    // an owned process: abort/timeout must reap the scan, not just abandon a libuv work item.
+    const started = Date.now()
+    try {
+      // Load the unpacked Node-API binary directly: plain Node cannot resolve an ASAR archive.
+      const nativePath = requireNative
+        .resolve('@aipoch/process-tree-native/build/Release/process_tree_native.node')
+        .replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2')
+      const { stdout } = await runVerificationProcess(
+        process.execPath,
+        [
+          '-e',
+          String.raw`
+          const fs = require('node:fs')
+          const { join, toNamespacedPath } = require('node:path')
+          const native = require(process.argv[1])
+          const started = Date.now()
+          let root = process.argv[2]
+          try { root = fs.realpathSync(root) } catch { /* The installation may have moved. */ }
+          const files = []
+          if (!fs.statSync(root).isDirectory()) files.push(root)
+          else {
+            // Node's recursive readdir stats every non-directory, including known regular files.
+            // Reuse Dirent types while retaining its directory-link traversal and file-link exclusion.
+            // Keep physical ASAR archives as resources; Electron recursive readdir expands virtual entries.
+            const directories = [root]
+            const visited = new Set()
+            for (let index = 0; index < directories.length; index++) {
+              // Canonical paths stop self/ancestor junction cycles without dropping distinct targets.
+              // Resolution failures remain unknown occupancy, not proof that a directory is empty.
+              const canonical = fs.realpathSync.native(directories[index])
+              if (visited.has(canonical)) continue
+              visited.add(canonical)
+              for (const entry of fs.readdirSync(directories[index], { withFileTypes: true })) {
+                const file = join(entry.parentPath, entry.name)
+                if (entry.isFile()) files.push(file)
+                else if (entry.isDirectory()) directories.push(file)
+                else {
+                  // Match recursive readdir's best-effort directory probe for other entry types.
+                  try { if (fs.statSync(file).isDirectory()) directories.push(file) } catch {}
+                }
+              }
+            }
+          }
+          const resources = []
+          const ordinary = []
+          for (const file of files) {
+            if (/\.(?:exe|dll|node|wasm|asar|pyd|pak|dat|bin)$/i.test(file)) resources.push(file)
+            else ordinary.push(file)
+          }
+          if (ordinary.length) {
+            // This child inherits the scanner's bounded Windows job. Paths travel on stdin.
+            const output = require('node:child_process').execFileSync(process.argv[3],
+              ['-NoProfile', '-NonInteractive', '-Command', process.argv[4]], {
+                input: JSON.stringify(ordinary.map(toNamespacedPath)),
+                windowsHide: true, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024
+              })
+            resources.push(...JSON.parse(output))
+          }
+          const stats = { fileCount: files.length, resourceCount: resources.length, enumMs: Date.now() - started }
+          // A timed-out scanner has no stdout; stderr progress identifies the stage that was reached.
+          process.stderr.write(JSON.stringify({ stage: 'resource-query', ...stats }) + '\n')
+          const queried = Date.now()
+          // Only this short-lived scanner is exempt; the parent and other occupants remain.
+          const pids = native.listWindowsInstallationOccupants(resources).filter(pid => pid !== process.pid)
+          process.stdout.write(JSON.stringify({ root, pids, ...stats, rmMs: Date.now() - queried }))
+        `,
+          nativePath,
+          installationRoot,
+          resolveWindowsPowerShellExecutable(),
+          probeDeleteSharing
+        ],
+        { signal, timeoutMs: 120_000, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } }
+      )
+      signal?.throwIfAborted()
+      const result: unknown = JSON.parse(stdout)
+      if (
+        !result ||
+        typeof result !== 'object' ||
+        !('root' in result) ||
+        typeof result.root !== 'string' ||
+        !('pids' in result) ||
+        !Array.isArray(result.pids)
+      )
+        throw new Error('Invalid installation resource scan result.')
+      // Stage timings are diagnostic only; malformed values are omitted, never trusted.
+      const stat = (key: string): number | undefined => {
+        const value = (result as Record<string, unknown>)[key]
+        return Number.isSafeInteger(value) ? (value as number) : undefined
+      }
+      createLogger('update').info('Windows installation occupancy inspected', {
+        fileCount: stat('fileCount'),
+        resourceCount: stat('resourceCount'),
+        enumMs: stat('enumMs'),
+        rmMs: stat('rmMs'),
+        durationMs: Date.now() - started
+      })
+      return windowsInstallationOccupants(result.pids, result.root)
+    } catch (cause) {
+      if (signal?.aborted) throw cause
+      createLogger('update').warn('Windows installation occupancy inspection failed', {
+        ...runtimeChildProcessErrorFields(cause),
+        durationMs: Date.now() - started,
+        message: cause instanceof Error ? cause.message : 'Unknown inspection error'
+      })
+      throw windowsInspectionFailure(cause)
+    }
+  }
   try {
     installationRoot = realpathSync(installationRoot) || installationRoot
   } catch {
     /* The installation may already have moved. */
   }
-  const { runVerificationProcess } = await import('./verification-process')
-  const run = (command: string, args: string[]): ReturnType<typeof runVerificationProcess> =>
-    runVerificationProcess(command, args, { signal, timeoutMs: 15_000 })
-  if (process.platform === 'win32') {
-    const { stdout } = await run('powershell.exe', windowsInstallationQuery(installationRoot))
-    return parseWindowsInstallationQuery(stdout, installationRoot)
-  }
-  const { stdout } = await run('/bin/ps', ['-axo', 'pid=,command='])
-  const pids = new Set<number>()
-  for (const line of stdout.split('\n')) {
-    signal?.throwIfAborted()
-    const match = /^\s*(\d+)\s+(.+)$/.exec(line)
-    if (
-      match &&
-      (match[2].includes(installationRoot) ||
-        (process.platform === 'linux' &&
-          (isLinuxInstallationExecutable(Number(match[1]), installationRoot) ||
-            isLinuxInstallationFileUser(Number(match[1]), installationRoot))))
-    )
-      pids.add(Number(match[1]))
-  }
+  const { stdout } = await run('/bin/ps', installationPsArgs())
+  const pids = installationPsOccupants(stdout, installationRoot, signal)
   if (process.platform === 'darwin') {
-    const maps = await run('/usr/sbin/lsof', ['-n', '-P', '-Fpn'])
-    let pid = 0
-    for (const line of maps.stdout.split('\n')) {
-      if (line.startsWith('p')) pid = Number(line.slice(1))
-      if (
-        line.startsWith('n') &&
-        (line.slice(1) === installationRoot || line.slice(1).startsWith(`${installationRoot}/`))
-      )
-        pids.add(pid)
-    }
+    const maps = await run('/usr/sbin/lsof', ['-n', '-P', '-Fpfn'])
+    for (const pid of parseDarwinOpenFiles(maps.stdout, installationRoot)) pids.add(pid)
   }
   return [...pids]
 }
 
-/** AppImage extract-and-run keeps its runtime parent alive until Electron exits.
- * Exempt only our direct parent executing the exact outer image for our extracted executable. */
+// macOS `ps -o comm=` prints the full executable path; show the executable name only.
+export function parseDarwinProcessNames(psOutput: string): Map<number, string> {
+  const names = new Map<number, string>()
+  for (const line of psOutput.split('\n')) {
+    const match = /^\s*(\d+)\s+(.+)$/.exec(line)
+    const name = match?.[2].trim().split('/').pop()
+    if (match && name) names.set(Number(match[1]), name)
+  }
+  return names
+}
+
+/** Synchronous process name lookup for diagnostics only; macOS uses the async variant. */
+export function inspectProcessNames(pids: number[]): Map<number, string> {
+  const names = new Map<number, string>()
+  if (pids.length === 0) return names
+  if (process.platform === 'win32') {
+    try {
+      const wanted = new Set(pids)
+      for (const row of listWindowsProcesses()) {
+        if (!wanted.has(row.pid) || !row.executablePath) continue
+        const name = win32.basename(row.executablePath)
+        if (name) names.set(row.pid, name)
+      }
+    } catch {
+      // Process names are diagnostic only; an unavailable snapshot must not change occupancy.
+    }
+    return names
+  }
+  if (process.platform === 'linux') {
+    for (const pid of pids) {
+      try {
+        const comm = readFileSync(`/proc/${pid}/comm`, 'utf8').trim()
+        if (comm) names.set(pid, comm)
+      } catch {
+        // Process exited or inaccessible; diagnostic only, no occupancy impact.
+      }
+    }
+  }
+  return names
+}
+
+/** Best-effort asynchronous process name lookup for update diagnostics. */
+export async function inspectProcessNamesAsync(
+  pids: number[],
+  signal?: AbortSignal
+): Promise<Map<number, string>> {
+  const names = new Map<number, string>()
+  if (pids.length === 0) return names
+  if (process.platform !== 'darwin') return inspectProcessNames(pids)
+  try {
+    const { runVerificationProcess } = await import('./verification-process.js')
+    const { stdout } = await runVerificationProcess(
+      '/bin/ps',
+      ['-o', 'pid=,comm=', '-p', pids.join(',')],
+      { signal, timeoutMs: 5_000, maxBytes: 1024 * 1024 }
+    )
+    for (const [pid, name] of parseDarwinProcessNames(stdout)) names.set(pid, name)
+  } catch {
+    signal?.throwIfAborted()
+  }
+  return names
+}
+
+// Type-2's pre-fork keepalive pipe survives exec: the payload holds the read end,
+// the daemon the write end. Ignore stdio and pipes with both ends in the same
+// process (Electron creates these too). Launchers can also leave unrelated inherited pipes.
+function appImagePipes(pid: number, writeEnd: boolean, image?: string): string[] | undefined {
+  const root = `/proc/${pid}`
+  const reads = new Set<string>()
+  const writes = new Set<string>()
+  let fuse = false
+  let imageOpen = false
+  for (const fd of readdirSync(root + '/fd')) {
+    if (Number(fd) < 3) continue
+    let target: string
+    try {
+      target = readlinkSync(`${root}/fd/${fd}`)
+    } catch (error) {
+      // readdir's own directory descriptor is already closed.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+      throw error
+    }
+    if (target === '/dev/fuse') fuse = true
+    if (target === image) imageOpen = true
+    if (!/^pipe:\[\d+\]$/.test(target)) continue
+    const flags = /^flags:\s*([0-7]+)$/m.exec(readFileSync(`${root}/fdinfo/${fd}`, 'utf8'))
+    if (!flags) return undefined
+    // Linux fdinfo includes status/descriptor flags; only O_ACCMODE identifies the pipe end.
+    const mode = parseInt(flags[1], 8) & 3
+    if (mode === 0) reads.add(target)
+    if (mode === 1) writes.add(target)
+  }
+  if (writeEnd && (!fuse || !imageOpen)) return undefined
+  const ends = writeEnd ? writes : reads
+  const peers = writeEnd ? reads : writes
+  return [...ends].filter((pipe) => !peers.has(pipe))
+}
+
 export function inspectOwnedLinuxAppImageLauncher(): number[] {
   if (process.platform !== 'linux' || !process.env.APPIMAGE || !process.env.APPDIR) return []
   try {
-    if (
-      !realpathSync(process.execPath).startsWith(realpathSync(process.env.APPDIR) + sep) ||
-      readlinkSync(`/proc/${process.ppid}/exe`) !== realpathSync(process.env.APPIMAGE)
-    )
-      return []
-    return [process.ppid]
+    if (deletedLinuxExtraction()) return [process.ppid]
+    const mount = realpathSync(process.env.APPDIR)
+    const image = realpathSync(process.env.APPIMAGE)
+    if (!realpathSync(process.execPath).startsWith(mount + sep)) return []
+    // Extract-and-run keeps the exact outer image as the payload's direct parent.
+    if (readlinkSync(`/proc/${process.ppid}/exe`) === image) return [process.ppid]
+    // Mounted Type-2 payloads inherit the mount directory itself at fd 1023.
+    if (readlinkSync('/proc/self/fd/1023') !== mount) return []
+    const pipes = appImagePipes(process.pid, false)
+    if (!pipes?.length) return []
+    const owned: number[] = []
+    for (const name of readdirSync('/proc')) {
+      if (!/^\d+$/.test(name)) continue
+      try {
+        if (readlinkSync(`/proc/${name}/exe`) !== image) continue
+        const matches = (appImagePipes(Number(name), true, image) ?? []).filter((pipe) =>
+          pipes.includes(pipe)
+        )
+        // Same-direction inherited endpoints prove nothing. Require one opposite endpoint
+        // and one daemon; multiple possible keepalive pipes still receive no exemption.
+        if (matches.length > 1) return []
+        if (matches.length === 1) owned.push(Number(name))
+      } catch {
+        // Exited or inaccessible processes receive no exemption.
+      }
+    }
+    return owned.length === 1 ? owned : []
   } catch {
     return []
   }
@@ -311,7 +537,9 @@ export function inspectOwnedLinuxZygoteProcesses(): number[] {
   })
   if (result.status !== 0)
     throw new UpdateLifecycleError('installation-busy', 'Zygote ownership could not be inspected.')
-  const executable = realpathSync(process.execPath)
+  const executable = deletedLinuxExtraction()
+    ? readlinkSync('/proc/self/exe')
+    : realpathSync(process.execPath)
   const candidates = result.stdout.split('\n').flatMap((line) => {
     const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line)
     return match ? [{ pid: Number(match[1]), parent: Number(match[2]) }] : []
@@ -378,14 +606,15 @@ export function inspectOwnedCrashpadProcesses(options: {
       return undefined
     }
   }
-  const executable = canonical(
-    join(
-      options.installationRoot,
-      process.platform === 'darwin'
-        ? 'Contents/Frameworks/Electron Framework.framework/Helpers/chrome_crashpad_handler'
-        : 'chrome_crashpad_handler'
-    )
+  const handler = join(
+    options.installationRoot,
+    process.platform === 'darwin'
+      ? 'Contents/Frameworks/Electron Framework.framework/Helpers/chrome_crashpad_handler'
+      : 'chrome_crashpad_handler'
   )
+  const deleted =
+    process.platform === 'linux' && deletedLinuxExtraction() === options.installationRoot
+  const executable = deleted ? handler : canonical(handler)
   const database = canonical(options.crashDumpsPath)
   if (!executable || !database || !options.instanceId) return []
   const commands = read('comm')
@@ -397,7 +626,7 @@ export function inspectOwnedCrashpadProcesses(options: {
         return []
       }
     }
-    if (canonical(command) !== executable) return []
+    if (deleted ? command !== handler + ' (deleted)' : canonical(command) !== executable) return []
     let args: string[] | null
     try {
       // Startup recovery must remain reachable when the native component is missing or damaged.
@@ -413,7 +642,8 @@ export function inspectOwnedCrashpadProcesses(options: {
     } catch {
       return []
     }
-    if (!args?.length || canonical(args[0]) !== executable) return []
+    if (!args?.length || (deleted ? args[0] !== handler : canonical(args[0]) !== executable))
+      return []
     const databases = args.filter((arg) => arg.startsWith('--database='))
     const instances = args.filter((arg) => arg.startsWith('--annotation=openScienceInstance='))
     return databases.length === 1 &&
@@ -448,68 +678,27 @@ function inspectOwnedWindowsCrashpadProcesses(options: {
     return []
   // Parse with Windows' own argv rules: quoted profile paths and annotation values must not be
   // inferred with substring matching. Only current direct children are even considered.
-  const script = [
-    '$ErrorActionPreference = "Stop"',
-    '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)',
-    '$rows = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = ' +
-      process.pid +
-      '" | Where-Object { $_.CommandLine -like "*--type=crashpad-handler*" })',
-    'if ($rows.Count -eq 0) { Write-Output "[]"; exit 0 }',
-    "Add-Type -TypeDefinition @'",
-    'using System; using System.Runtime.InteropServices;',
-    'public static class OpenScienceCrashpadArguments {',
-    '  [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CommandLineToArgvW(string value, out int count);',
-    '  [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr value);',
-    '  public static string[] Parse(string value) {',
-    '    int count; IntPtr pointer = CommandLineToArgvW(value, out count);',
-    '    if (pointer == IntPtr.Zero) throw new InvalidOperationException("Cannot parse process arguments");',
-    '    try { string[] result = new string[count]; for (int i = 0; i < count; i++) result[i] = Marshal.PtrToStringUni(Marshal.ReadIntPtr(pointer, i * IntPtr.Size)); return result; }',
-    '    finally { LocalFree(pointer); }',
-    '  }',
-    '}',
-    "'@",
-    '$result = @($rows | ForEach-Object { @{ProcessId=$_.ProcessId;ParentProcessId=$_.ParentProcessId;ExecutablePath=$_.ExecutablePath;Arguments=[OpenScienceCrashpadArguments]::Parse($_.CommandLine)} })',
-    'ConvertTo-Json -InputObject $result -Depth 4 -Compress'
-  ].join('\n')
-  const result = spawnSync(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-Command', script],
-    {
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: 5_000,
-      maxBuffer: 16 * 1024 * 1024
-    }
-  )
   try {
-    if (result.status !== 0) throw result.error ?? new Error('Process query failed')
-    const rows: unknown = JSON.parse(result.stdout)
-    if (!Array.isArray(rows)) throw new Error('Invalid process query result')
-    return rows.flatMap((row) => {
-      if (
-        !row ||
-        !Number.isSafeInteger(row.ProcessId) ||
-        row.ProcessId <= 0 ||
-        row.ParentProcessId !== process.pid ||
-        typeof row.ExecutablePath !== 'string' ||
-        canonical(row.ExecutablePath) !== executable ||
-        !Array.isArray(row.Arguments) ||
-        !row.Arguments.every((arg: unknown) => typeof arg === 'string')
-      )
-        return []
-      const args: string[] = row.Arguments
+    return listWindowsProcesses().flatMap((row) => {
+      if (row.ppid !== process.pid || row.pid <= 0 || !Number.isSafeInteger(row.pid)) return []
+      if (!row.executablePath || canonical(row.executablePath) !== executable) return []
+      const commandLine = windowsProcessCommandLine(row.pid)
+      if (!commandLine?.includes('--type=crashpad-handler')) return []
+      const args = splitWindowsCommandLine(commandLine)
       const values = (key: string): string[] =>
         args.filter((arg) => arg.startsWith(key + '=')).map((arg) => arg.slice(key.length + 1))
       const types = values('--type')
       const databases = values('--database')
       const instances = values('--annotation=openScienceInstance')
+      // Re-read the parent so a PID reused after the snapshot cannot borrow this exemption.
       return types.length === 1 &&
         types[0] === 'crashpad-handler' &&
         databases.length === 1 &&
         canonical(databases[0]) === database &&
         instances.length === 1 &&
-        instances[0] === options.instanceId
-        ? [row.ProcessId]
+        instances[0] === options.instanceId &&
+        windowsParentProcessId(row.pid) === process.pid
+        ? [row.pid]
         : []
     })
   } catch (cause) {

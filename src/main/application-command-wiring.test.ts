@@ -1,7 +1,10 @@
 import { readFileSync, readdirSync } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi, type Mock } from 'vitest'
+import type { PersistedChatSession } from '../shared/session-persistence'
 
 const projectRoot = resolve(__dirname, '../..')
 const readSource = (path: string): string => readFileSync(resolve(projectRoot, path), 'utf8')
@@ -98,7 +101,7 @@ describe('production application command wiring', () => {
   it('constructs Session package desktop once with shared owners and retains lifecycle bindings', () => {
     const source = domainCompact('session-packages')
     expect(source).toContain(
-      'const sessionPackageDesktop = createSessionPackageDesktop({ sessionPackageService, translate, archiveCoordinator, sessionPersistenceCoordinator, applicationEvents, projectRepository, sessionRepository, isPackageHandoffHeld: () => packageHandoffHeld.current, cancelBrowserTransfer: (id) => browserPackageImport.cancel(id), onSensitiveContentFailure: rememberSensitiveContentFailure })'
+      'const sessionPackageDesktop = createSessionPackageDesktop({ sessionPackageService, exportReceiptProfile: resolveConfigRoot(), translate, archiveCoordinator, applicationEvents, projectRepository, sessionRepository, isPackageHandoffHeld: () => packageHandoffHeld.current, cancelBrowserTransfer: (id) => browserPackageImport.cancel(id), onSensitiveContentFailure: rememberSensitiveContentFailure })'
     )
     expect(occurrences(source, 'createSessionPackageDesktop(')).toBe(1)
     expect(source).toContain(
@@ -110,11 +113,10 @@ describe('production application command wiring', () => {
     expect(source).toContain(
       'await Promise.all([service.close(), sessionPackageDesktopLifecycle.close()])'
     )
-    for (const call of [
-      'sessionPackageDesktop.respond(',
-      'sessionPackageDesktop.export(',
-      'sessionPackageDesktop.import('
-    ]) {
+    expect(dependencyBlock).toContain(
+      "invocation.callerContext.surface === 'electron' ? sessionPackageSurfaces.sessionPackageDesktop.respond( invocation.args[0], invocation.callerContext.clientId ) : sessionPackageSurfaces.sessionPackageDesktop.respond(invocation.args[0])"
+    )
+    for (const call of ['sessionPackageDesktop.export(', 'sessionPackageDesktop.import(']) {
       expect(occurrences(dependencyBlock, call)).toBe(1)
     }
     expect(ipcSource).toContain('sessionPackageSurfaces.sessionPackageDesktop.enqueueFile(path)')
@@ -451,18 +453,22 @@ describe('production application command wiring', () => {
     )
     expect(occurrences(electronOwner, 'exportConversationFromInvokingWindow')).toBe(1)
     expect(occurrences(electronOwner, 'stageLocalFileWithProgress')).toBe(1)
-    expect(compositionSource).toContain("'sessions:export-conversation'")
+    expect(compositionSource).not.toContain("'sessions:export-conversation'")
     expect(compositionSource).toContain("'uploads:stage-local-file'")
 
     const returnedViews = compact(
       between(ipcSource, '    applicationCommands: {', '    applicationEvents,')
     )
     expect(returnedViews).toContain('beginStopping: applicationCommandComposition.beginStopping')
+    expect(returnedViews).toContain(
+      'holdUpdateAdmission: applicationCommandComposition.holdUpdateAdmission'
+    )
     expect(returnedViews).toContain('localWeb: applicationCommandComposition.localWeb')
     expect(returnedViews).toContain('remoteWeb: applicationCommandComposition.remoteWeb')
     expect(returnedViews).toContain('task: applicationCommandComposition.task')
     expect(returnedViews).toContain('desktop: applicationCommandComposition.desktop')
-    expect(occurrences(returnedViews, 'applicationCommandComposition.')).toBe(5)
+    expect(occurrences(returnedViews, 'applicationCommandComposition.')).toBe(6)
+    expect(compact(ipcSource)).toContain('dictationAvailable: Boolean(dictation)')
   })
 
   it('shares one Electron page preview resolver with the production Reviewer owner', () => {
@@ -600,8 +606,10 @@ describe('production application command wiring', () => {
     expect(webServiceSource).toContain(
       "Pick<ApplicationCommandComposition, 'localWeb' | 'remoteWeb' | 'task'>"
     )
+    expect(webServiceSource).toContain("taskNotebook?: TaskApiPorts['notebook']")
+    expect(webServiceSource).toContain("computeHosts?: TaskApiPorts['compute']")
     expect(compact(webServiceSource)).toContain(
-      '{ commands: applicationCommands.task, agent: taskAgent, controls: taskControls, computePreferences, detectActiveSessions }'
+      '{ commands: applicationCommands.task, agent: taskAgent, compute: computeHosts, notebook: taskNotebook, sessionFilms, notebookEnvironment: taskNotebookEnvironment, notebookRuntimes: taskNotebookRuntimes, controls: taskControls, computePreferences, detectActiveSessions }'
     )
     expect(webServiceSource).toContain('localWeb: applicationCommands.localWeb')
     expect(webServiceSource).toContain('remoteWeb: applicationCommands.remoteWeb')
@@ -620,7 +628,16 @@ describe('production application command wiring', () => {
   })
 })
 
-const rootFixture = vi.hoisted(() => ({ owners: {} as Record<string, unknown> }))
+const rootFixture = vi.hoisted(() => ({
+  owners: {} as Record<string, unknown>,
+  sessionPackageService: { packageAttachments: {} },
+  holdUpdateAdmission: vi.fn<() => () => void>(),
+  registerLocalModelIpcHandlers: vi.fn()
+}))
+vi.mock('./dictation/models', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./dictation/models')>()),
+  selectDictationEngines: vi.fn(() => ({ recognized: [] }))
+}))
 vi.mock('./composition/agent-activation', () => ({
   composeAgentActivation: vi.fn(() => rootFixture.owners)
 }))
@@ -635,7 +652,10 @@ vi.mock('./composition/agent-runtime', () => ({
   composeAgentRuntime: vi.fn(() => rootFixture.owners)
 }))
 vi.mock('./composition/application-commands', () => ({
-  registerApplicationCommandComposition: vi.fn(() => rootFixture.owners)
+  registerApplicationCommandComposition: vi.fn(() => ({
+    ...rootFixture.owners,
+    holdUpdateAdmission: rootFixture.holdUpdateAdmission
+  }))
 }))
 vi.mock('./composition/artifact-surfaces', () => ({
   composeArtifactSurfaces: vi.fn(() => rootFixture.owners)
@@ -660,9 +680,15 @@ vi.mock('./composition/connectors', () => ({
   composeConnectorRecovery: vi.fn(() => rootFixture.owners),
   composeConnectors: vi.fn(() => rootFixture.owners)
 }))
+vi.mock('./composition/research-sources', () => ({
+  composeResearchSources: vi.fn(() => rootFixture.owners)
+}))
 vi.mock('./composition/delegation', () => ({ composeDelegation: vi.fn(() => rootFixture.owners) }))
 vi.mock('./composition/desktop-utilities', () => ({
   composeDesktopUtilities: vi.fn(() => rootFixture.owners)
+}))
+vi.mock('./composition/research-film', () => ({
+  composeResearchFilm: vi.fn(() => rootFixture.owners)
 }))
 vi.mock('./composition/document-reading', () => ({
   composeDocumentReading: vi.fn(() => rootFixture.owners)
@@ -738,11 +764,15 @@ vi.mock('./managed-preview-handler', () => ({ createManagedPreviewProtocolHandle
 vi.mock('./desktop-surface-declarations', () => ({
   createElectronSurfaceAdapter: (name: string, install: () => void) => ({ name, install }),
   createConnectorApprovalElectronSurface: vi.fn(() => ({ name: 'connector-approval' })),
-  createCoreElectronSurfaces: vi.fn(() => [])
+  createCoreElectronSurfaces: vi.fn(() => []),
+  registerLocalModelIpcHandlers: rootFixture.registerLocalModelIpcHandlers
 }))
 vi.mock('./runtime-metadata', () => ({ runtimeMetadata: () => ({ version: 'test' }) }))
 
-import { createApplicationModules } from './ipc-application-composition'
+import {
+  createApplicationModules,
+  type IpcRegistrationOptions
+} from './ipc-application-composition'
 import { composeProjectLifecycle } from './composition/project-lifecycle'
 import { composeSettingsBootstrap } from './composition/settings-bootstrap'
 import { composeBackgroundResults } from './composition/background-results'
@@ -751,17 +781,196 @@ import { composeSessionAuthority } from './composition/session-authority'
 import { composeSessionPackages } from './composition/session-packages'
 import { composeAgentControls } from './composition/agent-controls'
 import { composeConnectors } from './composition/connectors'
+import { composeResearchSources } from './composition/research-sources'
 import { createConnectorApprovalElectronSurface } from './desktop-surface-declarations'
 import { CredentialRequestBroker } from './connectors/credential-request-broker'
+import { composeDocumentReading } from './composition/document-reading'
+import { composeCommandDependencies } from './composition/command-dependencies'
+import { composeHandoff } from './composition/handoff'
+import { registerReviewerComposition } from './composition/reviewer'
+import { selectDictationEngines } from './dictation/models'
+import type { DictationOwner } from './dictation/owner'
+import type { LocalModelApi } from '../shared/local-models'
+import * as storageRoot from './storage-root'
+
+type TestModuleRecord = { name: string; start?: () => unknown; dispose?: () => unknown }
+
+async function startDesktopTestRuntime(
+  owners: Record<string, unknown>,
+  options: Partial<IpcRegistrationOptions> = {}
+): Promise<{
+  result: Awaited<ReturnType<typeof createApplicationModules>>
+  moduleRecords: TestModuleRecord[]
+  events: { publish: Mock }
+  phase: Mock
+}> {
+  rootFixture.owners = {
+    configRoot: resolve(process.env.TMPDIR ?? projectRoot, 'command-wiring-config'),
+    reviewerCommandOwnerRef: {},
+    pptxDrafts: { subscribe: vi.fn() },
+    settingsService: {},
+    settingsRepository: { getSettings: async () => ({}) },
+    sessionPackageService: rootFixture.sessionPackageService,
+    sessionPackageDesktop: {},
+    notebookEnvironmentLifecycle: { managedSetup: {} },
+    computeIpcModule: { handlers: {} },
+    createDeferredRecovery: () => ({}),
+    ...owners
+  }
+  const moduleRecords: TestModuleRecord[] = []
+  const events = { publish: vi.fn() }
+  const add = vi.fn(async (input, create) => {
+    if (typeof input === 'function') return events
+    const module = await create(input)
+    moduleRecords.push(module)
+    return module.capability
+  })
+  const phase = vi.fn()
+  const result = await createApplicationModules(
+    { mainEntryPath: '/unused/main.js', systemLanguageTags: ['en'], ...options },
+    { add } as unknown as Parameters<typeof createApplicationModules>[1],
+    { phase } as unknown as Parameters<typeof createApplicationModules>[2]
+  )
+  onTestFinished(async () => {
+    await moduleRecords.find(({ name }) => name === 'session-schedules')?.dispose?.()
+  })
+  return { result, moduleRecords, events, phase }
+}
+
+it.each(['compatible', 'cleanup-only', 'empty'] as const)(
+  'exposes and disposes dictation services for a %s catalog',
+  async (mode) => {
+    const root = await mkdtemp(resolve(tmpdir(), 'command-wiring-dictation-'))
+    const dataRoot = vi.spyOn(storageRoot, 'resolveDataRoot').mockReturnValue(root)
+    onTestFinished(async () => {
+      dataRoot.mockRestore()
+      await rm(root, { recursive: true, force: true })
+    })
+    const revision = { revision: 'voice-v1', assets: [] }
+    vi.mocked(selectDictationEngines).mockReturnValueOnce({
+      recommended: mode === 'compatible' ? revision : undefined,
+      recognized: mode === 'empty' ? [] : [revision]
+    })
+    const { result, moduleRecords } = await startDesktopTestRuntime({})
+    const adapter = result.electronAdapters.beforeCompute.find(
+      ({ name }) => name === 'local-models'
+    )
+    expect(adapter).toBeDefined()
+    adapter!.install()
+    const [models, dictation] = rootFixture.registerLocalModelIpcHandlers.mock.lastCall as [
+      LocalModelApi,
+      DictationOwner | undefined
+    ]
+    expect(vi.mocked(composeCommandDependencies).mock.lastCall?.[0]).toMatchObject({
+      localModels: models,
+      dictation
+    })
+    expect(Boolean(dictation)).toBe(mode === 'compatible')
+    const module = moduleRecords.find(({ name }) => name === 'composer-dictation')
+    expect(Boolean(module)).toBe(mode !== 'empty')
+    try {
+      await expect(models.getSnapshot('speech-recognition')).resolves.toMatchObject({
+        recommendedRevision: mode === 'compatible' ? revision.revision : '',
+        availability: 'notInstalled'
+      })
+      const extension = await models.getSnapshot('speech-recognition-whisper')
+      expect(Boolean(extension.recommendedRevision)).toBe(mode === 'compatible')
+      if (mode === 'cleanup-only') {
+        await expect(models.remove('speech-recognition')).resolves.toMatchObject({
+          hasFiles: false
+        })
+        await expect(models.remove('speech-recognition-whisper')).resolves.toMatchObject({
+          hasFiles: false
+        })
+      }
+    } finally {
+      await module?.dispose?.()
+    }
+  }
+)
+
+it('wires Reviewer session reads, model admission and mutations to the desktop owners', async () => {
+  const session: PersistedChatSession = {
+    id: 'session',
+    projectId: 'project',
+    title: 'Review',
+    cwd: '/workspace/review',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1
+  }
+  const admitReviewerExecutionModel = vi.fn()
+  const resolveExplicitAgentBackend = vi.fn()
+  const readSessionSnapshot = vi.fn(async () => session)
+  const sessionProjectId = vi.fn().mockResolvedValueOnce('project').mockResolvedValueOnce(undefined)
+  const saveSession = vi.fn()
+  const runSessionMutation = vi.fn(async (_projectId, _sessionId, operation) => operation())
+  const admitSessionWork = vi.fn()
+  const withProjectAvailable = vi.fn(async (_projectId, operation) => operation())
+  await startDesktopTestRuntime({
+    settingsService: { admitReviewerExecutionModel, resolveExplicitAgentBackend },
+    sessionPersistenceCoordinator: {
+      readSessionSnapshot,
+      sessionProjectId,
+      saveSession,
+      runSessionMutation
+    },
+    archiveCoordinator: { admitSessionWork, withProjectAvailable }
+  })
+  const { modelRuntime, options } = vi.mocked(registerReviewerComposition).mock.lastCall![1]
+
+  expect(modelRuntime.isDataRootHandoffActive?.()).toBe(false)
+  await modelRuntime.captureModel()
+  expect(admitReviewerExecutionModel).toHaveBeenCalledOnce()
+  const target: Parameters<typeof modelRuntime.resolveTarget>[0] = {
+    frameworkId: 'opencode',
+    providerId: 'provider',
+    model: { kind: 'required', id: 'test' },
+    reasoningEffort: 'high'
+  }
+  const context = { isolateConfiguration: true }
+  await modelRuntime.resolveTarget(target, context)
+  expect(resolveExplicitAgentBackend).toHaveBeenCalledWith(target, context)
+
+  await options.admitSessionWork!('project', 'session')
+  expect(admitSessionWork).toHaveBeenCalledWith('project', 'session')
+  const operation = vi.fn(async () => 'result')
+  await expect(options.withProjectAvailable!('project', operation)).resolves.toBe('result')
+  expect(withProjectAvailable).toHaveBeenCalledWith('project', operation)
+  await expect(options.sessionReader!.loadSession('project', 'session')).resolves.toBe(session)
+  await expect(options.sessionReader!.findSessionById!('session')).resolves.toBe(session)
+  await expect(options.sessionReader!.findSessionById!('missing')).resolves.toBeUndefined()
+  expect(readSessionSnapshot.mock.calls).toEqual([
+    ['project', 'session'],
+    ['project', 'session']
+  ])
+
+  const configuration = { providerId: 'provider', model: 'test', reasoningEffort: 'high' as const }
+  await options.saveSessionAgentConfiguration!(session, configuration)
+  expect(saveSession).toHaveBeenCalledWith({ ...session, agentConfiguration: configuration })
+  await expect(options.withSessionMutation!('project', 'session', operation)).resolves.toBe(
+    'result'
+  )
+  expect(runSessionMutation).toHaveBeenCalledWith('project', 'session', operation)
+})
 
 // Keep domain factories isolated while exercising their real construction order and late bindings.
 it('connects committed deletion to the same credential broker used by approval surfaces', async () => {
   const broadcast = vi.fn()
   const broker = new CredentialRequestBroker({ generateId: () => 'credential', broadcast })
   const journalDispose = vi.fn()
+  const recovery = { start: vi.fn(), dispose: vi.fn(async () => undefined) }
+  const recoverSession = vi.fn<(session: PersistedChatSession) => Promise<void>>(
+    async () => undefined
+  )
+  const createDeferredRecovery = vi.fn<
+    (recover: (session: PersistedChatSession) => Promise<void>) => typeof recovery
+  >(() => recovery)
   const runtime = { prepareForQuit: vi.fn(async () => 'completed'), abortQuitPreparation: vi.fn() }
   const shutdown = vi.fn(async () => 'completed')
   const resumeAfterHandoff = vi.fn()
+  const releaseAuthentication = vi.fn()
   const setClosePreference = vi.fn(async () => undefined)
   const currentSnapshotAfter = vi.fn(async (value) => value)
   const resolveSpecialist = vi.fn()
@@ -769,14 +978,18 @@ it('connects committed deletion to the same credential broker used by approval s
     credentialRequestBroker: broker,
     approvalBroker: {},
     skillImportApprovalBroker: {},
-    reviewerCommandOwnerRef: { current: undefined },
     journalAttributes: { dispose: journalDispose },
-    computeIpcModule: { handlers: {} },
+    createDeferredRecovery,
+    sessionDetailsOwner: { recoverSession },
     runtime,
     sideChatRuntime: { resumeAfterHandoff },
     shutdownCoordinator: { runForQuitPreparation: shutdown },
     reviewerModelRuntimeShutdown: { current: { hasActiveWork: vi.fn(() => true) } },
     settingsService: {
+      quiesceAuthentication: vi.fn(() => ({
+        settled: Promise.resolve(),
+        release: releaseAuthentication
+      })),
       setClosePreference,
       getActiveInstallId: vi.fn(() => 'install'),
       holdInstallAdmission: vi.fn()
@@ -793,6 +1006,7 @@ it('connects committed deletion to the same credential broker used by approval s
     sessionRepository: { loadSession: vi.fn(async () => ({ memoryEnabled: false })) },
     archiveCoordinator: { withSessionAvailableById: vi.fn(async (_id, operation) => operation()) },
     notebookService: {},
+    notebookEnvironmentLifecycle: { managedSetup: {} },
     specialistDomain: {},
     notebookCommands: {},
     jobRepository: {},
@@ -806,24 +1020,28 @@ it('connects committed deletion to the same credential broker used by approval s
     task: {},
     desktop: {}
   }
-  rootFixture.owners = owners
-  const moduleRecords: { name: string; dispose?: () => unknown }[] = []
-  const events = { publish: vi.fn() }
-  const add = vi.fn(async (input, create) => {
-    if (typeof input === 'function') return events
-    const module = await create(input)
-    moduleRecords.push(module)
-    return module.capability
+  const { result, moduleRecords, phase } = await startDesktopTestRuntime(owners, {
+    localeOwner: { t: (key: string) => key } as IpcRegistrationOptions['localeOwner']
   })
-  const localeOwner = { t: vi.fn((key: string) => key) }
-  const phase = vi.fn()
-  const result = await createApplicationModules(
-    { mainEntryPath: '/unused/main.js', localeOwner } as unknown as Parameters<
-      typeof createApplicationModules
-    >[0],
-    { add } as unknown as Parameters<typeof createApplicationModules>[1],
-    { phase } as unknown as Parameters<typeof createApplicationModules>[2]
-  )
+  const recoveryModule = moduleRecords.find(
+    (module) => module.name === 'deferred-session-recovery'
+  )!
+  expect(createDeferredRecovery).toHaveBeenCalledOnce()
+  expect(recovery.start).not.toHaveBeenCalled()
+  await recoveryModule.start!()
+  expect(recovery.start).toHaveBeenCalledOnce()
+  const recovered: PersistedChatSession = {
+    id: 'recovered',
+    projectId: 'project',
+    title: 'Recovered',
+    cwd: '/workspace',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1
+  }
+  await createDeferredRecovery.mock.calls[0][0](recovered)
+  expect(recoverSession).not.toHaveBeenCalled()
   const lifecycle = vi.mocked(composeProjectLifecycle).mock.calls.at(-1)![0]
   const info = {
     credentialId: 'openalex' as const,
@@ -852,6 +1070,10 @@ it('connects committed deletion to the same credential broker used by approval s
   expect(lifecycle.getNotebookService()).toBe(owners.notebookService)
 
   const settings = vi.mocked(composeSettingsBootstrap).mock.calls.at(-1)![0]
+  expect(composeResearchSources).toHaveBeenLastCalledWith(rootFixture.owners)
+  expect(vi.mocked(composeCommandDependencies).mock.lastCall![0].researchSources).toBe(
+    rootFixture.owners
+  )
   expect(settings.getSpecialistDomain()).toBe(owners.specialistDomain)
   expect(settings.getSpecialistService()).toBe(owners.specialistService)
   expect(settings.getRuntimeRef()).toBe(lifecycle.runtimeRef)
@@ -862,6 +1084,7 @@ it('connects committed deletion to the same credential broker used by approval s
   expect(background.getJobRepository()).toBe(owners.jobRepository)
   expect(background.getHostRepository()).toBe(owners.hostRepository)
   const managed = vi.mocked(composeManagedFiles).mock.calls.at(-1)![0]
+  expect(managed.packageAttachments).toBe(rootFixture.sessionPackageService.packageAttachments)
   expect(managed.getNotebookInputRegistry()).toBe(owners.notebookInputRegistry)
   managed.readLiteratureItems(['paper'])
   expect(owners.literatureCatalog.getMany).toHaveBeenCalledWith(['paper'])
@@ -901,6 +1124,12 @@ it('connects committed deletion to the same credential broker used by approval s
   expect(resolveSpecialist).toHaveBeenCalledWith('specialist')
   expect(await result.prepareForQuit()).toBe('completed')
   expect(shutdown).toHaveBeenCalledOnce()
+  expect(await result.prepareForQuit()).toBe('completed')
+  expect(owners.settingsService.quiesceAuthentication).toHaveBeenCalledOnce()
+  result.abortQuitPreparation()
+  expect(releaseAuthentication).toHaveBeenCalledOnce()
+  runtime.abortQuitPreparation.mockClear()
+  resumeAfterHandoff.mockClear()
   runtime.prepareForQuit.mockResolvedValueOnce('timeout')
   expect(await result.prepareForQuit()).toBe('timeout')
   expect(shutdown).toHaveBeenCalledOnce()
@@ -964,4 +1193,105 @@ it('connects committed deletion to the same credential broker used by approval s
   expect(owners.sessionRepository.loadSession).toHaveBeenCalledWith('project', 'session')
   await moduleRecords.find((module) => module.name === 'literature-journal-attributes')!.dispose!()
   expect(journalDispose).toHaveBeenCalledOnce()
+  await recoveryModule.dispose!()
+  expect(recovery.dispose).toHaveBeenCalledOnce()
+})
+
+it('serves readable tray sessions during recovery while update handoff still requires a ready catalog', async () => {
+  const notReady = new Error('Session projection is not ready.')
+  const read = vi.fn().mockRejectedValue(notReady)
+  const session = { id: 'readable', projectId: 'project', title: 'Readable session', updatedAt: 1 }
+  const active = { projectId: session.projectId, sessionId: session.id }
+  const recover = vi.fn(async () => ({
+    sessions: [session, { ...session, id: 'archived', archivedAt: 1 }]
+  }))
+  const release = vi.fn()
+  rootFixture.holdUpdateAdmission.mockReturnValueOnce(release)
+  const handoff =
+    await vi.importActual<typeof import('./composition/handoff')>('./composition/handoff')
+  vi.mocked(composeHandoff).mockImplementationOnce(handoff.composeHandoff)
+  const { result } = await startDesktopTestRuntime({
+    settingsService: { hasActiveInstall: () => false, holdInstallAdmission: () => vi.fn() },
+    sessionRepository: { loadSessionSummaries: read },
+    ensureSessionProjection: recover,
+    projectRepository: { list: async () => [{ id: session.projectId, name: 'Project' }] },
+    runtime: { getQuitBlockingPromptSessions: () => [active] },
+    getActiveSideChatSessions: () => [],
+    getActiveDelegatedSessions: () => [],
+    notebookLifecycle: { getActiveNotebookSessions: () => [] },
+    packageHandoffHeld: { current: false },
+    sessionPackageDesktopLifecycle: { isActive: () => false },
+    sideChatRuntime: { resumeAfterHandoff: vi.fn() }
+  })
+
+  await expect(result.listTrayNavigationSessions()).resolves.toMatchObject([
+    { id: session.id, projectName: 'Project', title: session.title }
+  ])
+  expect(read).toHaveBeenCalledOnce()
+  expect(result.detectActiveSessions()).toEqual([{ ...active, kind: 'agent' }])
+  const signal = new AbortController().signal
+  await expect(result.inspectDesktopUpdate(signal)).rejects.toBe(notReady)
+  expect(read).toHaveBeenLastCalledWith(signal)
+  await expect(result.prepareDesktopUpdate()).resolves.toMatchObject({
+    completed: false,
+    blockedBy: ['agent']
+  })
+  expect(release).toHaveBeenCalledOnce()
+  const failure = new Error('Catalog read failed')
+  read.mockRejectedValueOnce(failure)
+  await expect(result.listTrayNavigationSessions()).rejects.toBe(failure)
+  expect(recover).toHaveBeenCalledOnce()
+})
+
+it('publishes committed desktop defaults and locale changes to the active backend', async () => {
+  const initialize = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+  const projectAfter = vi.fn()
+  const { result, events, moduleRecords } = await startDesktopTestRuntime(
+    {
+      settingsRepository: {
+        getSettings: async () => ({ localePreference: 'en' }),
+        setLocalePreference: vi.fn(),
+        initializeDesktopKiloDefaults: initialize
+      },
+      settingsSnapshotCommits: { projectAfter }
+    },
+    { systemLanguageTags: ['ja'] }
+  )
+  await result.initializeDesktopKiloDefaults(false)
+  await result.initializeDesktopKiloDefaults(true)
+  expect(initialize.mock.calls).toEqual([[false], [true]])
+  expect(projectAfter).toHaveBeenCalledOnce()
+
+  const { localeOwner } = vi.mocked(composeCommandDependencies).mock.lastCall![0]
+  expect(localeOwner.snapshot().locale).toBe('en')
+  const { defaultOcrLanguages } = vi.mocked(composeDocumentReading).mock.lastCall![0]
+  if (typeof defaultOcrLanguages !== 'function') throw new Error('Expected live OCR defaults')
+  expect(defaultOcrLanguages()).toEqual(['eng'])
+  const updated = await localeOwner.setPreference('ja')
+  expect(defaultOcrLanguages()).toEqual(['eng', 'jpn'])
+  expect(events.publish).toHaveBeenCalledWith('locale:changed', updated)
+  await moduleRecords.find(({ name }) => name === 'locale-events')!.dispose!()
+  events.publish.mockClear()
+  await localeOwner.setPreference('en')
+  expect(events.publish).not.toHaveBeenCalled()
+})
+
+it('routes browser package discovery, import and cancellation to the desktop transfer owner', async () => {
+  const transfer = { startDiscovery: vi.fn(), begin: vi.fn(), cancel: vi.fn() }
+  const operations = {
+    snapshot: { id: 'import-1', kind: 'import', state: 'running', progress: { phase: 'preparing' } }
+  }
+  const { result } = await startDesktopTestRuntime({
+    browserPackageImport: transfer,
+    sessionPackageDesktop: { operations }
+  })
+  await result.startBrowserPackageImportDiscovery(44100)
+  expect(transfer.startDiscovery).toHaveBeenCalledWith(44100)
+  const url = `open-science://import?version=1&origin=https://example.com&secret=${'ab'.repeat(32)}&port=49231&name=study.science&size=5`
+  await result.beginBrowserPackageImport(url, false)
+  expect(transfer.begin).toHaveBeenCalledWith(url, false)
+  expect(result.packageOperationSnapshot()).toBe(operations.snapshot)
+  const id = 'a'.repeat(64)
+  await result.cancelBrowserPackageImport(id)
+  expect(transfer.cancel).toHaveBeenCalledWith(id)
 })

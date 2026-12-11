@@ -10,6 +10,7 @@ import { withReproducibilityNotebookLifecycle } from '../artifacts/reproducibili
 import { BackendShutdownCoordinator, UPDATE_SHUTDOWN_BUDGET_MS } from '../lifecycle-shutdown'
 import { createLogger } from '@aipoch/diagnostics/node'
 import { createProductionMicromambaRunner } from '../notebook/environment-runner'
+import type { NotebookRuntimeService } from '../notebook/runtime-service'
 import {
   createWebSessionPersistenceFlush,
   rendererSessionPersistenceFlushBlocksShutdown,
@@ -72,7 +73,9 @@ export async function composeHandoff({
       import('../session-persistence/flush-protocol').RendererSessionPersistenceSurface | undefined
   ) => Promise<boolean>
   notifyRendererDurabilityAborted: () => void
-  loadSessionSummaries?: () => Promise<readonly { id: string; projectId: string; title: string }[]>
+  loadSessionSummaries?: (
+    signal?: AbortSignal
+  ) => Promise<readonly { id: string; projectId: string; title: string }[]>
   modules: ApplicationModuleBuilder
 }): Promise<{
   reviewerModelRuntimeShutdown: { current: ReviewerRuntimeShutdownOwner | undefined }
@@ -83,7 +86,7 @@ export async function composeHandoff({
   ) => Promise<InstallReadiness>
   updateCommandOwner: ReturnType<typeof createUpdateCommandOwner>
   prepareDesktopUpdate: import('../update/strategy').InstallGate
-  inspectDesktopUpdate: () => Promise<InstallReadiness>
+  inspectDesktopUpdate: (signal?: AbortSignal) => Promise<InstallReadiness>
   abortDesktopUpdate: () => void
 }> {
   // Single shared teardown owner for both the before-quit handler (index.ts) and the pre-update-install
@@ -190,7 +193,8 @@ export async function composeHandoff({
     durableBackendHandoffGate,
     () => isMigrationInProgress() || isMigrationPending()
   )
-  const inspectDesktopUpdate = async (): Promise<InstallReadiness> => {
+  const inspectDesktopUpdate = async (signal?: AbortSignal): Promise<InstallReadiness> => {
+    signal?.throwIfAborted()
     const blockedBy = [...new Set(detectResearchBlockers())]
     const result: InstallReadiness = {
       completed: blockedBy.length === 0,
@@ -205,7 +209,8 @@ export async function composeHandoff({
     )
       return { ...result, completed: false, canForce: false, reason: 'installation-busy' }
     if (!loadSessionSummaries || !blockedBy.length) return result
-    const summaries = await loadSessionSummaries()
+    const summaries = await loadSessionSummaries(signal)
+    signal?.throwIfAborted()
     const active = detectActiveSessions({
       runtime: { getActivePromptSessions: () => runtime.getQuitBlockingPromptSessions() },
       sideChat: { getActivePromptSessions: getActiveSideChatSessions },
@@ -215,19 +220,20 @@ export async function composeHandoff({
     return { ...result, blockedTasks: projectUpdateBlockedTasks(active, summaries, blockedBy) }
   }
   const prepareDesktopUpdate: import('../update/strategy').InstallGate = async (options) => {
-    packageHandoffHeld.current = true
-    if (sessionPackageDesktopLifecycle.isActive())
-      throw new Error('Wait for the Session package operation to finish before updating.')
-    releaseSettingsInstallAdmission ??= settingsService.holdInstallAdmission()
-    releaseUpdateAdmission ??= holdUpdateAdmission()
-    let gateResult: InstallReadiness
+    let gateResult: InstallReadiness | undefined
     try {
+      packageHandoffHeld.current = true
+      if (sessionPackageDesktopLifecycle.isActive())
+        throw new Error('Wait for the Session package operation to finish before updating.')
+      releaseSettingsInstallAdmission ??= settingsService.holdInstallAdmission()
+      releaseUpdateAdmission ??= holdUpdateAdmission()
       gateResult = await updateInstallGate(options)
-      if ((!gateResult.completed || !gateResult.reaped) && !gateResult.stopAuthorized)
+    } finally {
+      if (
+        !gateResult ||
+        ((!gateResult.completed || !gateResult.reaped) && !gateResult.stopAuthorized)
+      )
         abortUpdateHandoff()
-    } catch (error) {
-      abortUpdateHandoff()
-      throw error
     }
     const result = {
       ...gateResult,
@@ -289,6 +295,7 @@ export function composeStorageHandoff({
   getActiveSideChatSessions,
   micromambaRunner,
   notebookLifecycle,
+  notebookService,
   runtime,
   sideChatRuntime,
   reviewerModelRuntimeShutdown,
@@ -305,6 +312,7 @@ export function composeStorageHandoff({
   getActiveSideChatSessions: () => { projectId: string; sessionId: string }[]
   micromambaRunner: ReturnType<typeof createProductionMicromambaRunner>
   notebookLifecycle: ReturnType<typeof withReproducibilityNotebookLifecycle>
+  notebookService: Pick<NotebookRuntimeService, 'hasWorkloadCacheActivity'>
   runtime: ReturnType<typeof createAcpRuntime>
   sideChatRuntime: SideChatRuntimeOwner
   reviewerModelRuntimeShutdown: { current: ReviewerRuntimeShutdownOwner | undefined }
@@ -326,6 +334,7 @@ export function composeStorageHandoff({
     hasActivePackageOperation: () => sessionPackageDesktopLifecycle.isActive(),
     runtime,
     notebook: notebookLifecycle,
+    hasNotebookWorkloadActivity: () => notebookService.hasWorkloadCacheActivity(),
     getActivePromptSessions: () => runtime.getActivePromptSessions(),
     getActiveSideChatSessions,
     getActiveDelegatedSessions,

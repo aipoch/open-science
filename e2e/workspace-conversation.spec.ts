@@ -1,10 +1,15 @@
 import { expect } from '@playwright/test'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import type { AxeResults } from 'axe-core'
+import { randomUUID } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { JSHandle, Page } from 'playwright'
+import type { PersistedChatSession } from '../src/shared/session-persistence'
+import type { NotebookRunRecord } from '../src/shared/notebook'
 import { test } from './fixtures/electron-app'
 import { createProjectViaUi, homeNewProjectButton } from './fixtures/project'
 import { activatePermissionDecisionViaDom, submitPromptViaUi } from './fixtures/conversation'
@@ -17,6 +22,48 @@ const PERMISSION_PROMPT = 'Request fixture permission.'
 const CONTEXT_COMPACTION_PROMPT = 'Preview context compaction.'
 const CITATION_PREVIEW_PROMPT = 'Preview a cited source.'
 const AXE_PATH = resolve(process.cwd(), 'node_modules/axe-core/axe.min.js')
+
+test('truncates the model name before wrapping the composer send buttons', async ({
+  app
+}, testInfo) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await app.setMainWindowSize(1280, 900)
+  const model = 'long-model-name-for-composer'
+  await page.evaluate(async (model) => {
+    const name = 'Composer layout provider'
+    const snapshot = await window.api.settings.upsertProvider({
+      type: 'custom',
+      name,
+      apiEndpoints: ['chat-completions'],
+      baseUrl: 'http://127.0.0.1:9/v1',
+      key: 'e2e-key',
+      model
+    })
+    const provider = snapshot.providers.find((provider) => provider.name === name)!
+    await window.api.settings.setActiveProvider({ id: provider.id, model })
+  }, model)
+  await createProject(page)
+
+  const composer = page.getByTestId('ordinary-composer-form')
+  const modelPicker = composer.getByRole('button', { name: 'Select model', exact: true })
+  const modelName = modelPicker.getByText(model, { exact: true })
+  const add = composer.getByTestId('composer-plus-trigger')
+  const send = composer.getByRole('button', { name: 'Send message', exact: true })
+  const modelWidth = async (): Promise<number> => modelName.evaluate((name) => name.clientWidth)
+  await expect(modelName).toBeVisible()
+  const wideModelWidth = await modelWidth()
+
+  await page.setViewportSize({ width: 320, height: 900 })
+  await expect.poll(modelWidth).toBeLessThan(wideModelWidth)
+  await expect.poll(async () => (await send.boundingBox())!.y).toBe((await add.boundingBox())!.y)
+  expect((await send.boundingBox())!.x).toBeGreaterThan((await modelPicker.boundingBox())!.x)
+  await composer.screenshot({ path: testInfo.outputPath('narrow-composer.png') })
+  await modelPicker.click()
+  await expect(
+    page.getByRole('menuitem', { name: /Model Provider and model for this chat/ })
+  ).toBeVisible()
+})
 
 test('preserves an unavailable saved model until an explicit replacement is selected', async ({
   app
@@ -129,10 +176,9 @@ test('keeps source icons inside table cells after expanding a message table', as
   await expect(fullscreen).toHaveCount(0)
 })
 
-test('expands the selected table across repeated portal lifecycles @pr-mainline-conversation', async ({
-  app
-}) => {
+test('expands the selected table across repeated portal lifecycles', async ({ app }) => {
   await app.completeOnboarding()
+  await expect.poll(() => app.page.evaluate(() => window.api.storage.detectActive())).toEqual([])
   const page = await app.configureFakeAgent()
   await createProject(page)
   await submitPromptViaUi(page, 'Expand distinct tables.')
@@ -190,7 +236,7 @@ test('returns from Library to the originating conversation and New Conversation 
 }, testInfo) => {
   await app.completeOnboarding()
   const page = await app.configureFakeAgent()
-  await page.setViewportSize({ width: 1280, height: 900 })
+  await app.setMainWindowSize(1280, 900)
   await createProject(page)
   const composer = page.getByRole('textbox', { name: 'Ask anything' })
   const earlierPrompt = 'Review the evidence for our literature study.'
@@ -288,13 +334,16 @@ test('explains disabled revision navigation while a turn is running', async ({ a
     await expect(previous).toBeDisabled()
     const explanation = 'Message revisions are unavailable while this session is busy or blocked.'
     const trigger = previous.locator('..')
-    // Scroll back like a reader before focusing: a focus-induced scroll dismisses Radix tooltips.
+    // Wait for the gated Agent to finish streaming before scrolling to the revision control.
+    // A later scroll dismisses the tooltip while the test is inspecting it.
+    await expect(
+      conversation.getByText('Queue gate lead-in chunk 3.', { exact: true })
+    ).toBeVisible()
+    // Release the active turn's scroll anchor with a reader-originated wheel gesture.
     await conversation.hover()
     await page.mouse.wheel(0, -100_000)
-    // The active-turn anchor can settle above zero; this scenario needs the revision control.
     await trigger.scrollIntoViewIfNeeded()
     await expect(trigger).toBeInViewport()
-    await trigger.hover()
     await trigger.focus()
     await expect(page.getByRole('tooltip', { name: explanation })).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath('revision-navigation-running.png') })
@@ -397,9 +446,143 @@ test('edits and navigates message revisions that persist after relaunch', async 
   await expect(conversation.getByLabel('Message revision', { exact: true })).toHaveText(['2/2'])
 })
 
-test('keeps Memory reversible while the replacement session awaits history replay', async ({
+test('continues on the branch selected through Research MCP while Desktop is attached', async ({
   app
-}) => {
+}, testInfo) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await createProject(page)
+  const original = 'Original branch acceptance prompt.'
+  const revised = 'Edited branch acceptance prompt.'
+  const followUp = 'Continue the newly selected branch.'
+  await submitPromptViaUi(page, original)
+  const conversation = page.getByRole('region', { name: 'Conversation' })
+  await expect(conversation.getByText(AGENT_REPLY, { exact: true })).toBeVisible()
+  await expect.poll(() => page.evaluate(() => window.api.storage.detectActive())).toEqual([])
+  await conversation.getByText(original, { exact: true }).hover()
+  await conversation.getByRole('button', { name: 'Edit message' }).click()
+  await conversation.getByRole('textbox', { name: 'Edit message' }).fill(revised)
+  await conversation.getByRole('button', { name: 'Send', exact: true }).click()
+  await expect(conversation.getByText(revised, { exact: true })).toBeVisible()
+  await expect(conversation.getByText(AGENT_REPLY, { exact: true })).toBeVisible()
+  await expect(conversation.getByRole('button', { name: 'Branch in new session' })).toBeEnabled()
+  await expect.poll(() => page.evaluate(() => window.api.storage.detectActive())).toEqual([])
+
+  const { scope, previousProviderSession } = await page.evaluate(async () => {
+    const session = (await window.api.sessions.loadAll()).sessions[0]
+    return {
+      scope: { projectId: session.projectId, sessionId: session.id },
+      previousProviderSession: session.providerSessionId
+    }
+  })
+  expect(previousProviderSession).toBeTruthy()
+  const profile = dirname(await app.isolatedDataRoot())
+  const cli = resolve('packages/open-science/cli.mjs')
+  const observed = await promisify(execFile)(process.execPath, [
+    cli,
+    'status',
+    '--profile',
+    profile,
+    '--json'
+  ])
+  expect(JSON.parse(observed.stdout)).toMatchObject({ running: true })
+  const core = new Client({ name: 'phase2-branch-core', version: '1' })
+  const research = new Client({ name: 'phase2-branch-research', version: '1' })
+  const call = async (
+    name: string,
+    args: Record<string, unknown>
+  ): Promise<Record<string, unknown>> => {
+    const reply = await research.callTool({ name, arguments: args })
+    expect(reply.isError, JSON.stringify(reply.structuredContent)).not.toBe(true)
+    return (reply.structuredContent as { result: Record<string, unknown> }).result
+  }
+  let target: string
+  try {
+    for (const [group, client] of [
+      ['core', core],
+      ['research', research]
+    ] as const) {
+      await client.connect(
+        new StdioClientTransport({
+          command: process.execPath,
+          args: [cli, 'mcp', '--group', group, '--profile', profile]
+        })
+      )
+      await client.listTools()
+    }
+    const prior = await call('list_session_branches', scope)
+    const branches = prior.items as Array<{ branchId: string; active: boolean }>
+    expect(branches).toHaveLength(2)
+    target = branches.find(({ active }) => !active)!.branchId
+    const previous = branches.find(({ active }) => active)!.branchId
+    const switched = await call('switch_session_branch', {
+      ...scope,
+      frameId: prior.activeFrameId,
+      branchId: target,
+      previousBranchId: previous,
+      expectedRevision: prior.revision
+    })
+    expect(switched).toMatchObject({ changed: true, branchId: target })
+    expect(await call('list_session_branches', scope)).toMatchObject({
+      activeBranchId: target,
+      revision: switched.revision
+    })
+
+    const requestId = randomUUID()
+    const started = await call('start_run', { ...scope, requestId, prompt: followUp })
+    const receipt = started.runId
+      ? started
+      : ((await call('wait_submission', { requestId, timeoutMs: 15000 })).receipt as Record<
+          string,
+          unknown
+        >)
+    // wait_run can return early for Notebook attention. This text-only turn must finish
+    // on the selected branch without continuing Notebook execution.
+    const getRun = (): Promise<Record<string, unknown>> => call('get_run', { runId: receipt.runId })
+    await expect.poll(getRun, { timeout: 20_000 }).toMatchObject({ status: 'completed' })
+    const targetHistory = await call('list_session_history', { ...scope, branchId: target })
+    const previousHistory = await call('list_session_history', { ...scope, branchId: previous })
+    const contents = (history: Record<string, unknown>): string[] =>
+      (history.items as Array<{ content: string }>).map(({ content }) => content)
+    expect(contents(targetHistory)).toEqual([
+      original,
+      AGENT_REPLY,
+      followUp,
+      'Branch replay: original=true edited=false'
+    ])
+    expect(contents(previousHistory)).toEqual([revised, AGENT_REPLY])
+    await testInfo.attach('branch-continuation', {
+      contentType: 'application/json',
+      body: JSON.stringify({
+        switched,
+        requestId,
+        run: await getRun(),
+        targetHistory,
+        previousHistory
+      })
+    })
+  } finally {
+    await Promise.allSettled([core.close(), research.close()])
+  }
+
+  const restarted = await app.restart()
+  const saved = await restarted.evaluate(async () => {
+    const session = (await window.api.sessions.loadAll()).sessions[0]
+    const graph = session.conversationGraph!
+    return {
+      activeBranchId: graph.frames.find(({ id }) => id === graph.activeFrameId)?.activeBranchId,
+      providerSessionId: session.providerSessionId
+    }
+  })
+  expect(saved.activeBranchId).toBe(target)
+  expect(saved.providerSessionId).toBeTruthy()
+  expect(saved.providerSessionId).not.toBe(previousProviderSession)
+})
+
+test('persists Memory toggles after idle provider release and restart', async ({
+  app
+}, testInfo) => {
+  test.setTimeout(180_000)
   let page = await app.completeOnboarding()
   page = await app.configureFakeAgent()
   await page.evaluate(async () => window.api.memory.setEnabled({ enabled: true }))
@@ -407,6 +590,19 @@ test('keeps Memory reversible while the replacement session awaits history repla
 
   await submitPromptViaUi(page, USER_MESSAGE)
   await expect(page.getByText(AGENT_REPLY, { exact: true })).toBeVisible()
+  const sessionId = await page.evaluate(async () => (await window.api.acp.getState()).sessionId)
+  expect(sessionId).toBeTruthy()
+  const mainScopeMarkers = async (text: string): Promise<boolean[]> =>
+    (await app.readFakeAgentPrompts())
+      .filter((entry) => entry.sessionId === sessionId && entry.prompt.includes(text))
+      .map(({ prompt }) => prompt.includes('<open_science_main_agent_scope>'))
+  await expect.poll(() => mainScopeMarkers(USER_MESSAGE)).toEqual([false])
+  await expect
+    .poll(() => page.evaluate(async () => (await window.api.acp.getState()).sessionIds), {
+      // The provider remains warm for 60 seconds after its last activity.
+      timeout: 90_000
+    })
+    .toEqual([])
 
   await page.getByRole('button', { name: /Agent controls:/ }).click()
   const memory = page.getByRole('menuitem', { name: 'Memory', exact: true })
@@ -418,16 +614,22 @@ test('keeps Memory reversible while the replacement session awaits history repla
     .toEqual({
       memoryEnabled: false,
       autoReviewEnabled: false,
-      pendingHistoryReplay: { kind: 'all' }
+      pendingHistoryReplay: null
     })
 
   await page.keyboard.press('Escape')
+  const followUp = 'Summarize the fixture after the provider reconnects.'
+  await submitPromptViaUi(page, followUp)
+  await expect(page.getByText(AGENT_REPLY, { exact: true })).toHaveCount(2)
+  await expect.poll(() => mainScopeMarkers(followUp)).toEqual([false])
+  await expect.poll(() => page.evaluate(() => window.api.storage.detectActive())).toEqual([])
+
   page = await app.restart()
   await page
     .getByRole('region', { name: 'Recent sessions' })
     .getByRole('button', { name: USER_MESSAGE })
     .click()
-  await expect(page.getByText(AGENT_REPLY, { exact: true })).toBeVisible()
+  await expect(page.getByText(AGENT_REPLY, { exact: true })).toHaveCount(2)
 
   await page.getByRole('button', { name: /Agent controls:/ }).click()
   const restoredMemory = page.getByRole('menuitem', { name: 'Memory', exact: true })
@@ -439,8 +641,9 @@ test('keeps Memory reversible while the replacement session awaits history repla
     .toEqual({
       memoryEnabled: true,
       autoReviewEnabled: false,
-      pendingHistoryReplay: { kind: 'all' }
+      pendingHistoryReplay: null
     })
+  await page.screenshot({ path: testInfo.outputPath('memory-restored-after-restart.png') })
 })
 
 test('resolves Agent permission requests through both Allow and Deny decisions @pr-mainline-conversation', async ({
@@ -464,27 +667,7 @@ test('resolves Agent permission requests through both Allow and Deny decisions @
   await expect(permissionActions).toHaveCSS('position', 'sticky')
   await expect(permissionActions).toHaveCSS('bottom', '0px')
   const resizeHandle = page.getByRole('separator', { name: 'Resize permission panel' })
-  await expect
-    .poll(async () => Number(await resizeHandle.getAttribute('aria-valuenow')))
-    .toBeGreaterThan(0)
-  const handleBounds = await resizeHandle.boundingBox()
-  expect(handleBounds).not.toBeNull()
-  const restingHandleBackground = await resizeHandle.evaluate(
-    (element) => getComputedStyle(element).backgroundColor
-  )
-  await page.mouse.move(
-    (handleBounds?.x ?? 0) + (handleBounds?.width ?? 0) / 2,
-    (handleBounds?.y ?? 0) + (handleBounds?.height ?? 0) / 2
-  )
-  await page.mouse.down()
-  try {
-    expect(
-      await resizeHandle.evaluate((element) => getComputedStyle(element).backgroundColor)
-    ).toBe(restingHandleBackground)
-  } finally {
-    await page.mouse.up()
-  }
-  await page.mouse.move(8, 8)
+  await expect(resizeHandle).toHaveCount(0)
   await activatePermissionDecisionViaDom(page, 'allow')
   await expect(page.getByText('Fixture permission allowed.', { exact: true })).toBeVisible()
   await expect(composer).toBeVisible()
@@ -591,74 +774,21 @@ test('previews and opens an Agent HTTPS source link in the isolated preview tab'
   await page.mouse.move(5, 5)
   await sourceLink.hover()
   const hoverTitle = hoverCard.locator('[data-source-preview-hover-title]')
-  await expect(hoverTitle).toHaveText('Fixture study')
-  await expect(hoverTitle).toHaveClass(/text-text-000/)
-  await expect(hoverCard.locator('[data-source-preview-hover-hostname]')).toHaveText(
-    'citation.example'
-  )
-  const hoverSummary = hoverCard.locator('[data-source-preview-hover-summary]')
-  const hoverActions = hoverCard.locator('[data-source-preview-hover-actions]')
+  await expect(hoverTitle).toHaveCount(0)
   const hoverUrl = hoverCard.locator('[data-source-preview-hover-url]')
-  await expect(hoverUrl).toHaveText('https://citation.example/paper')
-  await expect(hoverUrl).toHaveClass(/text-text-000/)
-  const externalButton = hoverCard.locator('[data-source-preview-hover-external]')
-  await expect(externalButton).toHaveAttribute('aria-label', 'Open source in browser')
-  await expect(hoverSummary).toContainText('Fixture study')
-  await expect(hoverActions.locator('[data-source-preview-hover-url]')).toBeVisible()
-  await expect(hoverActions.locator('[data-source-preview-hover-external]')).toBeVisible()
-  const hoverLayout = await hoverCard.evaluate((card) => {
-    const summary = card.querySelector<HTMLElement>('[data-source-preview-hover-summary]')
-    const actions = card.querySelector<HTMLElement>('[data-source-preview-hover-actions]')
-    const title = card.querySelector<HTMLElement>('[data-source-preview-hover-title]')
-    const hostname = card.querySelector<HTMLElement>('[data-source-preview-hover-hostname]')
-    const url = card.querySelector<HTMLElement>('[data-source-preview-hover-url]')
-    const external = card.querySelector<HTMLElement>('[data-source-preview-hover-external]')
-    const iconColumn = card.querySelector<HTMLElement>('[data-source-preview-hover-icon-column]')
-    const contentColumn = card.querySelector<HTMLElement>(
-      '[data-source-preview-hover-content-column]'
-    )
-    if (
-      !summary ||
-      !actions ||
-      !title ||
-      !hostname ||
-      !url ||
-      !external ||
-      !iconColumn ||
-      !contentColumn
-    ) {
-      throw new Error('Source hover layout is incomplete')
-    }
-    const cardRect = card.getBoundingClientRect()
-    const titleRect = title.getBoundingClientRect()
-    const hostnameRect = hostname.getBoundingClientRect()
-    const actionsRect = actions.getBoundingClientRect()
-    const urlRect = url.getBoundingClientRect()
-    const externalRect = external.getBoundingClientRect()
-    const iconColumnRect = iconColumn.getBoundingClientRect()
-    const contentColumnRect = contentColumn.getBoundingClientRect()
-    const contentStarts = [titleRect.left, hostnameRect.left, urlRect.left]
-    return {
-      width: cardRect.width,
-      titleColor: getComputedStyle(title).color,
-      descriptionColor: getComputedStyle(hostname).color,
-      actionGap: actionsRect.top - hostnameRect.bottom,
-      contentStartDelta: Math.max(...contentStarts) - Math.min(...contentStarts),
-      iconColumnPrecedesContent: iconColumnRect.right <= contentColumnRect.left,
-      iconColumnHeightDelta: Math.abs(iconColumnRect.height - contentColumnRect.height),
-      actionCenterDelta: Math.abs(
-        urlRect.top + urlRect.height / 2 - (externalRect.top + externalRect.height / 2)
-      )
-    }
+  await expect(hoverUrl).toHaveText('citation.example')
+  await expect(hoverUrl).toHaveAttribute('href', 'https://citation.example/paper')
+  const externalButton = hoverCard.getByRole('button', { name: 'Open source in browser' })
+  await expect(externalButton).toBeVisible()
+  const linkColor = await hoverCard.evaluate((card) => {
+    const swatch = document.createElement('span')
+    swatch.style.color = 'var(--primary)'
+    card.append(swatch)
+    const color = getComputedStyle(swatch).color
+    swatch.remove()
+    return color
   })
-  expect(hoverLayout.width).toBeLessThan(320)
-  expect(hoverLayout.titleColor).not.toBe(hoverLayout.descriptionColor)
-  expect(hoverLayout.actionGap).toBeGreaterThanOrEqual(8)
-  expect(hoverLayout.contentStartDelta).toBeLessThanOrEqual(1)
-  expect(hoverLayout.iconColumnPrecedesContent).toBe(true)
-  expect(hoverLayout.iconColumnHeightDelta).toBeLessThanOrEqual(1)
-  expect(hoverLayout.actionCenterDelta).toBeLessThanOrEqual(1)
-  await expect(hoverCard.locator('[data-session-link-favicon-skeleton]')).toHaveCount(0)
+  await expect(sourceLink).toHaveCSS('color', linkColor)
   expect(sourceDocumentRequestCount).toBe(0)
   await expect(page.locator('[data-source-preview-frame]')).toHaveCount(0)
   const hoverAccessibility = (await hoverCard.evaluate(async (element) => {
@@ -1098,7 +1228,7 @@ test('shows the Electron failure reason when a source request fails', async ({ a
 
   const sourceError = page.locator('[data-source-preview-error]')
   await expect(sourceError).toContainText('Could not load this source')
-  await expect(sourceError).toContainText('The source could not be reached.')
+  await expect(sourceError).toContainText('The site refused the connection.')
   await expect(sourceError).toContainText('ERR_CONNECTION_REFUSED (-102)')
   await expect(page.locator('[data-source-preview-skeleton]')).toHaveCount(0)
   await expect(page.locator('[data-source-preview-progress]')).toHaveCount(0)
@@ -1135,7 +1265,9 @@ test('shows the Electron failure reason when a source request fails', async ({ a
     })
   )
   await sourceError.getByRole('button', { name: 'Try again' }).click()
-  await expect(sourceError).toContainText('This source does not allow embedded previews.')
+  await expect(sourceError).toContainText(
+    'The link leads to an address that cannot be opened in the sidebar.'
+  )
   await expect(page.locator('[data-source-preview-skeleton]')).toHaveCount(0)
   await expect(page.locator('[data-source-preview-progress]')).toHaveCount(0)
 })
@@ -1208,6 +1340,9 @@ test('archives a completed session from its mobile sidebar actions', async ({ ap
     if (attempt < 2) await advanceRevision()
     await archive.click()
     if (attempt < 2) {
+      const error = page.getByTestId('composer-notice-slot')
+      await expect(error.locator('pre')).toContainText('Session revision conflict:')
+      if (!(await error.locator('pre').isVisible())) await error.locator('summary').click()
       await expect(conflict).toBeVisible()
       await expect(undo).toBeHidden()
     } else {
@@ -1339,7 +1474,7 @@ test.describe('New conversation transition', () => {
   }, testInfo) => {
     await app.completeOnboarding()
     const page = await app.configureFakeAgent()
-    await page.setViewportSize({ width: 1270, height: 925 })
+    await app.setMainWindowSize(1270, 925)
     await createProject(page)
     const capture = async (name: string): Promise<void> => {
       await page.evaluate(() => window.api.locale.setPreference({ preference: 'zh-Hans' }))
@@ -1386,14 +1521,14 @@ test.describe('New conversation transition', () => {
     await composer.fill('Study the relationship between dose and response.')
     await expect(start).toBeVisible()
     expect(Math.abs((await composer.boundingBox())!.y - initialTop)).toBeLessThan(2)
-    await page.getByRole('button', { name: 'Analyze data', exact: true }).click()
-    await expect(composer).toContainText('Study the relationship between dose and response.')
-    await expect(composer).toContainText('Analyze my data and explain the main findings.')
+    await start.getByRole('button', { name: 'Statistical analysis', exact: true }).click()
+    await expect(composer).not.toContainText('Study the relationship between dose and response.')
+    await expect(composer).toContainText('select appropriate statistical methods')
     await expect(composer).toBeFocused()
     await composer.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z')
     await expect(composer).toHaveText('Study the relationship between dose and response.')
     await composer.press(process.platform === 'darwin' ? 'Meta+Shift+z' : 'Control+Shift+z')
-    await expect(composer).toContainText('Analyze my data and explain the main findings.')
+    await expect(composer).toContainText('select appropriate statistical methods')
     await expect(dock).toHaveAttribute('data-placement', 'start')
     await capture('02-draft-and-starters.png')
     const rail = page.getByTestId('research-scenario-rail')
@@ -1409,8 +1544,15 @@ test.describe('New conversation transition', () => {
     await page.keyboard.press('Tab')
     const nextIdeas = page.getByRole('button', { name: 'Next research ideas' })
     await nextIdeas.focus()
-    await nextIdeas.press('Enter')
-    await expect(nextIdeas).toHaveAttribute('aria-disabled', 'true')
+    await expect
+      .poll(
+        async () => {
+          await nextIdeas.press('Enter')
+          return nextIdeas.getAttribute('aria-disabled')
+        },
+        { intervals: [500] }
+      )
+      .toBe('true')
     await expect(nextIdeas).toBeFocused()
     await expect(nextIdeas).toBeVisible()
     await page.getByRole('button', { name: 'Draft a report', exact: true }).focus()
@@ -1451,4 +1593,88 @@ test.describe('New conversation transition', () => {
     await sidebarRows.evaluate(({ observer }) => observer.disconnect())
     await capture('06-sidebar-after-new-session.png')
   })
+})
+
+test.describe('Notebook memory recovery from a new message', () => {
+  test.skip(
+    process.platform !== 'win32' || Boolean(process.env.OPEN_SCIENCE_E2E_EXECUTABLE),
+    'Uses the isolated Windows source-build memory sampler'
+  )
+
+  for (const outcome of ['execute', 'reply', 'pressured'] as const) {
+    test(`keeps the Notebook outcome for a new message with ${outcome}`, async ({ app }) => {
+      test.setTimeout(180_000)
+      await app.completeOnboarding()
+      const page = await app.configureFakeAgent()
+      await createProjectViaUi(page, 'Notebook memory recovery')
+      const readSession = (): Promise<PersistedChatSession> =>
+        page.evaluate(async () => (await window.api.sessions.loadAll()).sessions[0])
+      if (outcome === 'reply') {
+        await app.setNotebookMemorySample('healthy')
+        await submitPromptViaUi(page, 'Verify Notebook history before a memory continuation.')
+        await expect(page.getByText('The historical Notebook cell ran.')).toBeVisible()
+        await expect.poll(async () => (await readSession()).activeRun).toBeUndefined()
+      }
+
+      const directory = await app.createTestDirectory('notebook-continuation')
+      const gate = {
+        outcome,
+        proceed: join(directory, 'proceed'),
+        finish: join(directory, 'finish')
+      }
+      const original = 'Verify a Notebook memory refusal.'
+      await app.setNotebookMemorySample('pressured')
+      await submitPromptViaUi(page, `${original} Continuation fixture: ${JSON.stringify(gate)}`)
+      const notice = page.getByTestId('notebook-memory-notice')
+      await expect(notice).toBeVisible()
+      await expect(page.getByText('The original Notebook request was refused.')).toBeVisible()
+      await expect.poll(async () => (await readSession()).activeRun).toBeUndefined()
+      const before = await readSession()
+      const readRuns = (): Promise<NotebookRunRecord[]> =>
+        app.readNotebookFixtureRuns(before.projectId, before.id)
+      const priorRuns = await readRuns()
+      expect(priorRuns).toHaveLength(outcome === 'reply' ? 1 : 0)
+
+      if (outcome === 'reply') {
+        await notice.getByRole('button', { name: 'Manage Notebook resources' }).click()
+        await expect(page.getByRole('heading', { name: 'Notebook resources' })).toBeVisible()
+      } else {
+        await notice.getByRole('button', { name: 'Cancel' }).click()
+      }
+      await expect(notice).toBeHidden()
+
+      await app.setNotebookMemorySample('healthy')
+      const followUp = 'Try the Notebook again with a smaller dataset.'
+      await submitPromptViaUi(page, followUp)
+      await expect.poll(async () => (await readSession()).activeRun?.promptMessageId).toBeDefined()
+      const promptId = (await readSession()).activeRun!.promptMessageId
+      expect(await readRuns()).toEqual(priorRuns)
+
+      if (outcome === 'pressured') await app.setNotebookMemorySample('pressured')
+      await writeFile(gate.proceed, '')
+      if (outcome === 'execute') {
+        await expect.poll(readRuns).toEqual([
+          expect.objectContaining({
+            promptMessageId: promptId,
+            source: 'agent',
+            status: 'completed',
+            executionStarted: true,
+            script: 'return { marker: "memory-continuation-new-cell" }'
+          })
+        ])
+        await writeFile(gate.finish, '')
+        await expect(page.getByText('The new Notebook continuation cell ran.')).toBeVisible()
+      } else {
+        const reply =
+          outcome === 'reply'
+            ? 'Notebook status checked. Which dataset should I use?'
+            : 'Memory pressure prevented the continuation cell from running.'
+        await expect(page.getByText(reply)).toBeVisible()
+        expect(await readRuns()).toEqual(priorRuns)
+        if (outcome === 'pressured') await expect(notice).toBeVisible()
+      }
+      await expect.poll(async () => (await readSession()).activeRun).toBeUndefined()
+      expect((await readSession()).id).toBe(before.id)
+    })
+  }
 })

@@ -1,7 +1,7 @@
-import { expect, type Page, type TestInfo } from '@playwright/test'
+import { expect, type Locator, type Page, type TestInfo } from '@playwright/test'
 import type { PersistedChatSession } from '../src/shared/session-persistence'
 import { createProject, sendPrompt } from './certification/helpers'
-import { test } from './fixtures/electron-app'
+import { test, type ElectronApp } from './fixtures/electron-app'
 import {
   installSessionOutcomeFault,
   holdOutcomeAdmission,
@@ -19,6 +19,30 @@ const ARTIFACT_PROMPT = 'Create the turn outcome retry artifact.'
 const FAILURE = 'Synthetic turn outcome failure.'
 const SAVE_WARNING =
   'Open-Science could not save the latest conversation changes. Retry before closing the app.'
+
+const selectNotice = async (page: Page, kind: 'action' | 'turn' | 'session'): Promise<Locator> => {
+  const slot = page.getByTestId('conversation-composer-dock').getByTestId('composer-notice-slot')
+  const attribute = kind === 'action' ? 'data-notice-operation' : 'data-slot'
+  const value =
+    kind === 'action'
+      ? 'action'
+      : kind === 'turn'
+        ? 'turn-outcome-notice'
+        : 'session-recovery-notice'
+  await expect(slot).toBeVisible()
+  if ((await slot.getAttribute(attribute)) !== value) {
+    await slot.getByRole('button', { name: /^\d+ more notices?$/ }).click()
+    await slot.locator(`[data-select-notice*=":${kind}:"]`).click()
+  }
+  await expect(slot).toHaveAttribute(attribute, value)
+  return slot
+}
+
+const showDiagnostics = async (notice: Locator, error: string): Promise<void> => {
+  await expect(notice.locator('pre')).toContainText(error)
+  if (!(await notice.locator('pre').isVisible())) await notice.locator('summary').click()
+  await expect(notice.locator('pre')).toBeVisible()
+}
 
 const sessionForPrompt = async (page: Page, prompt: string): Promise<PersistedChatSession> => {
   let session: PersistedChatSession | undefined
@@ -67,6 +91,49 @@ const assertNoAttention = async (page: Page, sessionId: string): Promise<void> =
   await expect(row.getByText('Session status: Error', { exact: true })).toHaveCount(0)
 }
 
+test('Retry continues a failed turn on its original branch after partial output', async ({
+  app
+}) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await page.evaluate(() =>
+    window.api.settings.setSessionDetailsModel({ configuration: { mode: 'disabled' } })
+  )
+  await createProject(page, 'Retry a partially completed turn')
+  await submit(page, FAILURE_PROMPT)
+  const notice = await selectNotice(page, 'turn')
+  await showDiagnostics(notice, FAILURE)
+  const before = await sessionForPrompt(page, FAILURE_PROMPT)
+  const prompt = before.messages.find(({ content }) => content === FAILURE_PROMPT)!
+  const partial = before.messages.find(({ content }) =>
+    content.includes('Turn outcome failure checkpoint.')
+  )!
+  expect(partial.role).toBe('agent')
+  const originalCalls = (await app.readFakeAgentPrompts()).filter(({ prompt }) =>
+    prompt.includes(FAILURE_PROMPT)
+  )
+  expect(originalCalls).toHaveLength(1)
+  await notice.getByRole('button', { name: 'Retry', exact: true }).click()
+  await expect
+    .poll(async () => outcomeFor(await sessionForPrompt(page, FAILURE_PROMPT), FAILURE_PROMPT))
+    .toMatchObject({ kind: 'completed' })
+  const after = await sessionForPrompt(page, FAILURE_PROMPT)
+  expect(after.id).toBe(before.id)
+  expect(after.conversationGraph!.branches.map(({ id }) => id)).toEqual(
+    before.conversationGraph!.branches.map(({ id }) => id)
+  )
+  expect(after.messages.filter(({ role }) => role === 'user')).toMatchObject([
+    { id: prompt.id, failureHistory: [expect.objectContaining({ kind: 'failed' })] }
+  ])
+  expect(after.messages.find(({ id }) => id === partial.id)?.content).toContain(partial.content)
+  const calls = (await app.readFakeAgentPrompts()).filter(({ prompt }) =>
+    prompt.includes(FAILURE_PROMPT)
+  )
+  expect(calls).toHaveLength(2)
+  expect(calls[1].sessionId).toBe(originalCalls[0].sessionId)
+  expect(calls[1].prompt).toContain('Continue the interrupted turn from where it stopped.')
+})
+
 test('keeps the failed turn and Operation Error while a later turn succeeds', async ({
   app
 }, testInfo) => {
@@ -79,11 +146,11 @@ test('keeps the failed turn and Operation Error while a later turn succeeds', as
   )
   const projectId = await createProject(page, 'Turn outcome failure history')
   await submit(page, FAILURE_PROMPT)
-  await expect(page.getByText(FAILURE, { exact: false })).toBeVisible()
+  await showDiagnostics(await selectNotice(page, 'turn'), FAILURE)
   await expect(page.getByRole('button', { name: 'Report this error', exact: true })).toBeVisible()
   await expect
     .poll(async () => outcomeFor(await sessionForPrompt(page, FAILURE_PROMPT), FAILURE_PROMPT))
-    .toMatchObject({ kind: 'failed', errorReportable: true })
+    .toMatchObject({ kind: 'failed', failure: { category: 'internal' } })
   const failed = await sessionForPrompt(page, FAILURE_PROMPT)
   const identity = { projectId, sessionId: failed.id }
   const original = await readRawOutcomeSession(app, identity)
@@ -98,10 +165,8 @@ test('keeps the failed turn and Operation Error while a later turn succeeds', as
     await submit(page, rejectedPrompt)
     await expect.poll(fault.hits).toBeGreaterThan(0)
     await expect(page.getByRole('textbox', { name: 'Ask anything' })).toHaveText(rejectedPrompt)
-    await expect(
-      page.getByText('Synthetic submission write failure.', { exact: false }).first()
-    ).toBeVisible()
-    await expect(page.getByText(FAILURE, { exact: false })).toBeVisible()
+    await showDiagnostics(await selectNotice(page, 'action'), 'Synthetic submission write failure.')
+    await showDiagnostics(await selectNotice(page, 'turn'), FAILURE)
     await expect(page.getByRole('button', { name: 'Report this error', exact: true })).toBeVisible()
     const rolledBack = await readRawOutcomeSession(app, identity)
     expect(rolledBack.conversationGraph?.messages).toEqual(original.conversationGraph?.messages)
@@ -122,7 +187,7 @@ test('keeps the failed turn and Operation Error while a later turn succeeds', as
       mode: 'new'
     })
     const currentNotice = page.locator(
-      `[data-slot="turn-outcome-notice"][data-prompt-message-id="${failed.messages.find((message) => message.role === 'user')!.id}"]`
+      `[data-testid="composer-notice-slot"][data-slot="turn-outcome-notice"][data-prompt-message-id="${failed.messages.find((message) => message.role === 'user')!.id}"]`
     )
     await expect(currentNotice).toBeVisible()
     await expect(currentNotice).toContainText(FAILURE)
@@ -150,8 +215,8 @@ test('keeps the failed turn and Operation Error while a later turn succeeds', as
   await expect(historical).toBeVisible()
   await expect(page.getByText(FAILURE, { exact: false })).toBeHidden()
   await evidence(page, testInfo, 'later-success-historical-collapsed', completed)
-  await historical.locator('summary').click()
-  await expect(page.getByText(FAILURE, { exact: false })).toBeVisible()
+  await historical.locator(':scope > summary').click()
+  await showDiagnostics(historical.getByTestId('composer-notice-slot'), FAILURE)
   await expect(page.getByRole('button', { name: 'Report this error', exact: true })).toBeVisible()
   await expect(page.locator('[data-slot="session-recovery-notice"]')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Resume session', exact: true })).toHaveCount(0)
@@ -282,7 +347,9 @@ for (const earlyOutcome of ['completed', 'failed'] as const)
       const prepared = await sessionForPrompt(page, editedPrompt)
       expect(prepared.promptPreparation?.mode).toBe('new')
       await expect(
-        page.locator(`[data-slot="turn-outcome-notice"][data-prompt-message-id="${latestId}"]`)
+        page.locator(
+          `[data-testid="composer-notice-slot"][data-slot="turn-outcome-notice"][data-prompt-message-id="${latestId}"]`
+        )
       ).toBeVisible()
       await evidence(page, testInfo, `early-${earlyOutcome}-edit-keeps-latest-failure`, prepared)
     } finally {
@@ -291,7 +358,9 @@ for (const earlyOutcome of ['completed', 'failed'] as const)
     await expect
       .poll(async () => outcomeFor(await sessionForPrompt(page, editedPrompt), editedPrompt))
       .toMatchObject({ kind: 'completed' })
-    await expect(page.locator('[data-slot="turn-outcome-notice"]')).toHaveCount(0)
+    await expect(
+      page.locator('[data-testid="composer-notice-slot"][data-slot="turn-outcome-notice"]')
+    ).toHaveCount(0)
     expect(outcomeFor(await readRawOutcomeSession(app, identity), FAILURE_PROMPT)).toMatchObject({
       kind: 'failed'
     })
@@ -314,12 +383,7 @@ for (const latestKind of ['cancelled', 'interrupted', 'legacy-failed'] as const)
     await expect
       .poll(async () => outcomeFor(await sessionForPrompt(page, early), early))
       .toMatchObject({ kind: 'completed' })
-    const latest =
-      latestKind === 'cancelled'
-        ? HOLD_PROMPT
-        : latestKind === 'interrupted'
-          ? 'Stream the long scroll journey.'
-          : FAILURE_PROMPT
+    const latest = latestKind === 'legacy-failed' ? FAILURE_PROMPT : HOLD_PROMPT
     await submit(page, latest)
     if (latestKind === 'cancelled') {
       await expect(
@@ -330,11 +394,12 @@ for (const latestKind of ['cancelled', 'interrupted', 'legacy-failed'] as const)
         .poll(async () => outcomeFor(await sessionForPrompt(page, latest), latest))
         .toMatchObject({ kind: 'cancelled' })
     } else if (latestKind === 'interrupted') {
-      await expect(page.getByText('Segment 1 paragraph 0.', { exact: false })).toBeVisible()
+      await expect(
+        page.getByText('Turn outcome cancellation checkpoint.', { exact: true })
+      ).toBeVisible()
       const snapshot = await sessionForPrompt(page, latest)
       expect(snapshot.status).toBe('running')
-      await expect.poll(async () => (await sessionForPrompt(page, latest)).status).toBe('idle')
-      page = await app.restartWithSessionFixture(snapshot)
+      page = await app.restartAfterCrash({ force: true })
       await page
         .getByRole('region', { name: 'Recent sessions' })
         .getByRole('button', { name: snapshot.title })
@@ -372,12 +437,16 @@ for (const latestKind of ['cancelled', 'interrupted', 'legacy-failed'] as const)
       expect(preparing.promptPreparation?.noticeBaseline?.promptMessageId).toBe(latestId)
       if (latestKind === 'legacy-failed') {
         await expect(
-          page.locator(`[data-slot="turn-outcome-notice"][data-prompt-message-id="${latestId}"]`)
+          page.locator(
+            `[data-testid="composer-notice-slot"][data-slot="turn-outcome-notice"][data-prompt-message-id="${latestId}"]`
+          )
         ).toBeVisible()
-        await expect(page.getByText(FAILURE, { exact: false })).toBeVisible()
+        await showDiagnostics(await selectNotice(page, 'turn'), FAILURE)
         await expect(page.locator('[data-slot="session-recovery-notice"]')).toHaveCount(0)
       } else {
-        await expect(page.locator('[data-slot="turn-outcome-notice"]')).toHaveCount(0)
+        await expect(
+          page.locator('[data-testid="composer-notice-slot"][data-slot="turn-outcome-notice"]')
+        ).toHaveCount(0)
         await expect(page.locator('[data-slot="session-recovery-notice"]')).toHaveCount(1)
         await expect(page.locator('[data-slot="session-recovery-notice"]')).toBeVisible()
         await expect(
@@ -394,7 +463,9 @@ for (const latestKind of ['cancelled', 'interrupted', 'legacy-failed'] as const)
     await expect
       .poll(async () => outcomeFor(await sessionForPrompt(page, editedPrompt), editedPrompt))
       .toMatchObject({ kind: 'completed' })
-    await expect(page.locator('[data-slot="turn-outcome-notice"]')).toHaveCount(0)
+    await expect(
+      page.locator('[data-testid="composer-notice-slot"][data-slot="turn-outcome-notice"]')
+    ).toHaveCount(0)
     await expect(page.locator('[data-slot="session-recovery-notice"]')).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Resume session', exact: true })).toHaveCount(0)
   })
@@ -440,9 +511,7 @@ test('edited prompt save rejection restores the original Branch and permits fres
   try {
     await edit(rejected)
     await expect.poll(fault.hits).toBeGreaterThan(0)
-    await expect(
-      page.getByText('Synthetic submission write failure.', { exact: false }).first()
-    ).toBeVisible()
+    await showDiagnostics(await selectNotice(page, 'action'), 'Synthetic submission write failure.')
     await expect
       .poll(async () => (await readRawOutcomeSession(app, identity)).promptPreparation)
       .toBeUndefined()
@@ -549,9 +618,8 @@ test('cancelled Resume completes the original turn without an Attention dot', as
     await submit(page, rejectedPrompt)
     await expect.poll(fault.hits).toBeGreaterThan(0)
     await expect(page.getByRole('button', { name: 'Resume session', exact: true })).toBeEnabled()
-    await expect(
-      page.getByText('Synthetic submission write failure.', { exact: false }).first()
-    ).toBeVisible()
+    await showDiagnostics(await selectNotice(page, 'action'), 'Synthetic submission write failure.')
+    await selectNotice(page, 'session')
   } finally {
     await fault.restore()
   }
@@ -599,13 +667,13 @@ test('interrupted recovery keeps exact Resume during a new prompt preparation', 
   await app.completeOnboarding()
   let page = await app.configureFakeAgent()
   await createProject(page, 'Interrupted new prompt preparation')
-  const prompt = 'Stream the long scroll journey.'
+  const prompt = HOLD_PROMPT
   await submit(page, prompt)
-  await expect(page.getByText('Segment 1 paragraph 0.', { exact: false })).toBeVisible()
-  const snapshot = await sessionForPrompt(page, prompt)
-  expect(snapshot.status).toBe('running')
-  await expect.poll(async () => (await sessionForPrompt(page, prompt)).status).toBe('idle')
-  page = await app.restartWithSessionFixture(snapshot)
+  await expect(
+    page.getByText('Turn outcome cancellation checkpoint.', { exact: true })
+  ).toBeVisible()
+  expect((await sessionForPrompt(page, prompt)).status).toBe('running')
+  page = await app.restartAfterCrash({ force: true })
   await page
     .getByRole('region', { name: 'Recent sessions' })
     .getByRole('button', { name: prompt })
@@ -856,7 +924,7 @@ test('Artifact publication Retry completes the same turn and Version exactly onc
     await expect(
       page.getByRole('button', { name: 'Retry Artifact publication', exact: true })
     ).toBeHidden()
-    await historical.locator('summary').click()
+    await historical.locator(':scope > summary').click()
     await expect(
       page.getByRole('button', { name: 'Retry Artifact publication', exact: true })
     ).toBeVisible()
@@ -986,5 +1054,123 @@ test('keeps a prepared message after a real pre-admission crash without inventin
     expect(outcomeFor(await sessionForPrompt(page, prompt), prompt)).toBeUndefined()
   } finally {
     await gate.restore()
+  }
+})
+
+const openMemoryProject = async (app: ElectronApp): Promise<Page> => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await page.evaluate(async () => {
+    await window.api.memory.setEnabled({ enabled: true })
+    await window.api.settings.setDefaultPermissionProfile({ profile: 'ask' })
+  })
+  await createProject(page, '授权拒绝测试')
+  await page.evaluate(() => window.api.locale.setPreference({ preference: 'zh-Hans' }))
+  return page
+}
+
+test('explains a denied save in the original turn when the agent stops without a reply', async ({
+  app
+}, testInfo) => {
+  const page = await openMemoryProject(app)
+  const composer = page.getByRole('textbox', { name: '输入任何内容' })
+  const send = page.getByRole('button', { name: '发送消息', exact: true })
+  const memoryBefore = await page.evaluate(() => window.api.memory.snapshot())
+  const card = page.getByTestId('permission-card')
+  const denySavingMemory = async (): Promise<void> => {
+    await composer.fill('请把测试用的周报格式保存到项目记忆里。')
+    await send.click()
+    await expect(card).toBeVisible()
+    await card.getByTestId('deny-button').click()
+    await expect(card).toHaveCount(0)
+  }
+
+  await denySavingMemory()
+  const notice = page.getByText('授权已被拒绝，相关操作未执行。', { exact: true })
+  await expect(notice).toBeVisible()
+  await expect(page.getByText('已保存周报格式。', { exact: true })).toHaveCount(0)
+  expect(await page.evaluate(() => window.api.memory.snapshot())).toEqual(memoryBefore)
+  await page.screenshot({ path: testInfo.outputPath('memory-denied.png'), animations: 'disabled' })
+
+  await composer.fill('你好')
+  await send.click()
+  await expect(
+    page.getByText('Deterministic reply: Summarize the deterministic fixture.', { exact: true })
+  ).toBeVisible()
+  await expect(notice).toBeVisible()
+  expect(await page.evaluate(() => window.api.memory.snapshot())).toEqual(memoryBefore)
+  await page.screenshot({
+    path: testInfo.outputPath('after-follow-up.png'),
+    animations: 'disabled'
+  })
+
+  await denySavingMemory()
+  await expect(notice).toHaveCount(2)
+  await page.getByRole('button', { name: '恢复会话', exact: true }).click()
+  await expect(
+    page.getByText('保存记忆的授权被拒绝，这次没有保存。', { exact: true })
+  ).toBeVisible()
+  await expect(card).toHaveCount(0)
+  await expect(notice).toHaveCount(1)
+  expect(await page.evaluate(() => window.api.memory.snapshot())).toEqual(memoryBefore)
+})
+
+test('keeps both tool results when a read succeeds and a save is refused', async ({
+  app
+}, testInfo) => {
+  const page = await openMemoryProject(app)
+  const composer = page.getByRole('textbox', { name: '输入任何内容' })
+  const send = page.getByRole('button', { name: '发送消息', exact: true })
+  const card = page.getByTestId('permission-card')
+  const notice = page.getByText('授权已被拒绝，相关操作未执行。', { exact: true })
+  const memoryBefore = await page.evaluate(() => window.api.memory.snapshot())
+
+  for (const partialReply of [false, true]) {
+    await composer.fill(
+      '请先读取记忆分类，再把测试用的周报格式保存到项目记忆里。' +
+        (partialReply ? '测试情形：只回复已读部分。' : '')
+    )
+    await send.click()
+    await expect(card).toBeVisible()
+    await card.getByTestId('deny-button').click()
+    await expect(card).toHaveCount(0)
+
+    await expect
+      .poll(async () =>
+        page.evaluate(async () => {
+          const { sessions } = await window.api.sessions.loadAll()
+          return sessions
+            .flatMap((session) => session.activities ?? [])
+            .filter((activity) => /^e2e-(memory-categories|save-memory)-/.test(activity.id))
+            .map(({ status, toolDisposition }) => ({
+              status,
+              disposition: toolDisposition ?? null
+            }))
+        })
+      )
+      .toEqual(
+        Array.from({ length: partialReply ? 2 : 1 }, () => [
+          { status: 'completed', disposition: null },
+          { status: 'completed', disposition: 'declined' }
+        ]).flat()
+      )
+
+    if (partialReply) {
+      await expect(page.getByText('已读取记忆分类。', { exact: true })).toBeVisible()
+    } else {
+      await expect(notice).toBeVisible()
+    }
+    expect(await page.evaluate(() => window.api.memory.snapshot())).toEqual(memoryBefore)
+    const group = page.getByTestId('tool-group').last()
+    const header = group.getByTestId('tool-group-header')
+    await expect(header).toHaveAttribute('aria-expanded', 'false')
+    await expect(header).toContainText('工具活动')
+    await expect(header).toContainText('1 项完成 · 1 项因授权被拒绝而未执行')
+    await page.screenshot({
+      path: testInfo.outputPath(partialReply ? 'partial-reply.png' : 'partial-no-reply.png'),
+      animations: 'disabled'
+    })
+    await header.click()
+    await expect(group.getByText('已被你拒绝', { exact: true })).toBeInViewport({ ratio: 1 })
   }
 })

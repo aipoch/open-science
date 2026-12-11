@@ -1,87 +1,60 @@
 import { windowsSigningBuildDefines } from './windows-signing-policy.mjs'
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
-import { assertBackendImports, desktopBundledDependencies } from './backend-dependencies.mjs'
-import { build, context } from 'esbuild'
+import {
+  assertBackendImports,
+  desktopBundledDependencies,
+  desktopExternalClosure,
+  assertBundledModulesStayPortable,
+  missingOptionalDependencies
+} from './backend-dependencies.mjs'
+import { context } from 'esbuild'
 import { fileURLToPath } from 'node:url'
+import { existsSync } from 'node:fs'
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { resolve, join } from 'node:path'
 import { createHash } from 'node:crypto'
-import { builtinModules, createRequire } from 'node:module'
 import { wsl2BuildDefines } from './wsl2-build-flags.mjs'
 
-// The local text worker already injects this exact WASM implementation. Bundle only its
-// Transformers consumer so the unused native/WebGPU imports do not become installation roots.
-export async function buildLocalTranslationWorker(root, destination) {
-  const require = createRequire(join(root, 'package.json'))
-  const entry = require.resolve('@huggingface/transformers')
-  const directory = resolve(entry, '../..')
-  const manifest = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'))
-  if (manifest.version !== '4.2.0') return undefined
-  const fromTransformers = createRequire(join(directory, 'package.json'))
-  const wasmDirectory = resolve(fromTransformers.resolve('onnxruntime-web'), '../..')
-  const wasmManifest = JSON.parse(await readFile(join(wasmDirectory, 'package.json'), 'utf8'))
-  if (wasmManifest.version !== '1.26.0-dev.20260416-b7804b056c') return undefined
-  const result = await build({
-    absWorkingDir: root,
-    entryPoints: [join(root, 'resources/pdf-translation-local/worker.mjs')],
-    outfile: join(destination, 'worker.mjs'),
-    bundle: true,
-    platform: 'node',
-    target: 'node22',
-    format: 'esm',
-    packages: 'external',
-    metafile: true,
-    plugins: [
-      {
-        name: 'local-translation-wasm',
-        setup(plugin) {
-          plugin.onResolve({ filter: /^@huggingface\/transformers$/ }, () => ({
-            path: join(directory, 'dist/transformers.node.mjs')
-          }))
-          plugin.onResolve({ filter: /^(?:onnxruntime-node|onnxruntime-web\/webgpu)$/ }, () => ({
-            path: 'onnxruntime-web/wasm',
-            external: true
-          }))
-        }
-      }
-    ]
-  })
-  const dependencies = [
-    ...new Set(
-      Object.values(result.metafile.outputs).flatMap((output) =>
-        output.imports
-          .filter(
-            (item) =>
-              item.external && !item.path.startsWith('node:') && !builtinModules.includes(item.path)
-          )
-          .map((item) =>
-            item.path.startsWith('@')
-              ? item.path.split('/').slice(0, 2).join('/')
-              : item.path.split('/')[0]
-          )
+// Bundled code may keep a guarded require of an optional package that is not installed (for
+// example ws and bufferutil). Only names the bundled package itself marks optional qualify.
+// Every third-party package compiled into the bundle ships its notice here. Workspace packages
+// resolve without a node_modules segment and are covered by the application license.
+async function bundledDependencyNotices(root, metafiles) {
+  const directories = new Map()
+  for (const meta of metafiles)
+    for (const path of Object.keys(meta.inputs)) {
+      const parts = path.split(/[\\/]/)
+      const at = parts.lastIndexOf('node_modules')
+      if (at < 0) continue
+      const directory = join(root, ...parts.slice(0, at + (parts[at + 1].startsWith('@') ? 3 : 2)))
+      directories.set(directory, true)
+    }
+  const notices = []
+  for (const directory of directories.keys()) {
+    const manifest = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'))
+    const files = (await readdir(directory))
+      .filter((name) => /^(?:licen[sc]e|notice|copying|copyright)/i.test(name))
+      .sort()
+    const id = manifest.name + '@' + manifest.version
+    if (files.length)
+      for (const file of files)
+        notices.push(
+          id + ' - ' + file + '\n\n' + (await readFile(join(directory, file), 'utf8')).trim()
+        )
+    else if (typeof manifest.license === 'string' && manifest.license.trim())
+      notices.push(
+        [
+          id + ' - package.json',
+          'License: ' + manifest.license,
+          manifest.author && 'Author: ' + (manifest.author.name ?? manifest.author),
+          manifest.repository && 'Repository: ' + (manifest.repository.url ?? manifest.repository)
+        ]
+          .filter(Boolean)
+          .join('\n')
       )
-    )
-  ]
-  if (dependencies.some((name) => ['onnxruntime-node', '@huggingface/transformers'].includes(name)))
-    throw new Error('Local translation bundle retains an unpruned inference dependency.')
-  // Preserve the worker's direct Tensor version before ORT Web installs its own nested version.
-  dependencies.sort((a, b) =>
-    a === 'onnxruntime-common' ? -1 : b === 'onnxruntime-common' ? 1 : 0
-  )
-  await writeFile(
-    join(destination, 'transformers-LICENSE'),
-    await readFile(join(directory, 'LICENSE'))
-  )
-  // These libraries are already embedded in the upstream Node bundle; their now-unused
-  // package directories must not be the only place their redistribution notices survive.
-  for (const name of ['jinja', 'tokenizers']) {
-    const packageDirectory = resolve(fromTransformers.resolve(`@huggingface/${name}`), '../..')
-    await writeFile(
-      join(destination, `${name}-LICENSE`),
-      await readFile(join(packageDirectory, 'LICENSE'))
-    )
+    else throw new Error('Missing bundled dependency license: ' + id)
   }
-  return { directory, dependencies, metafile: result.metafile }
+  return notices.sort((a, b) => a.localeCompare(b))
 }
 
 export async function createBackendBuilder({
@@ -90,17 +63,18 @@ export async function createBackendBuilder({
   desktop = false
 } = {}) {
   const out = join(root, desktop ? 'out/desktop-backend-build' : 'out/backend')
-  const require = createRequire(join(root, 'package.json'))
-  // Only this audited, resource-free CJS implementation is inlined. New versions remain
-  // external until their runtime behavior and dependency graph have been checked again.
-  const inlineI18next =
-    desktop &&
-    JSON.parse(await readFile(require.resolve('i18next/package.json'), 'utf8')).version ===
-      '25.10.10'
+  const external = desktop ? desktopExternalClosure(root) : undefined
   await mkdir(out, { recursive: true })
   const workers = new Map()
   const contexts = new Map()
   let metadata = []
+  const backendEntry = join(root, 'src/main/node-entry.ts')
+  // The built-in Agent runs as its own process. Its entry loads only the harness, instead of the
+  // whole backend module graph that node-entry.ts imports before dispatching runtime helpers.
+  // Keep the output name aligned with HARNESS_ENTRY_FILE in src/main/harness-acp/config.ts.
+  const harnessEntry = join(root, 'src/main/harness-acp/node-entry.ts')
+  // Every process entry registers with the installation before it runs, so updates wait for it.
+  const processEntries = new Set([backendEntry, harnessEntry])
   const buildEntry = async (entry, outfile) => {
     let builder = contexts.get(entry)
     if (!builder) {
@@ -112,9 +86,11 @@ export async function createBackendBuilder({
         platform: 'node',
         target: 'node22',
         format: 'cjs',
-        packages: 'external',
+        ...(desktop ? {} : { packages: 'external' }),
         metafile: true,
         sourcemap: true,
+        // Installed backends need source locations for stack traces. Embed source text for local debugging.
+        sourcesContent: !desktop || development,
         loader: { '.md': 'text' },
         define: {
           'import.meta.url': '__entryUrl',
@@ -123,19 +99,31 @@ export async function createBackendBuilder({
           ...wsl2BuildDefines(process.platform, development, process.env)
         },
         banner: {
-          js: `${entry === join(root, 'src/main/node-entry.ts') ? `(() => { const module = { exports: {} }; ${await readFile(join(root, 'packages/open-science/installation-startup.cjs'), 'utf8')} globalThis[Symbol.for('open-science.installation-bootstrap')] = module.exports.protectInstallationStartup(__filename, process.env.OPEN_SCIENCE_CONFIG_ROOT || 'bootstrap'); })();` : ''}\nconst __entryUrl = require("node:url").pathToFileURL(__filename).href;`
+          js: `${processEntries.has(entry) ? `(() => { const module = { exports: {} }; ${await readFile(join(root, 'packages/open-science/installation-startup.cjs'), 'utf8')} globalThis[Symbol.for('open-science.installation-bootstrap')] = module.exports.protectInstallationStartup(__filename, process.env.OPEN_SCIENCE_CONFIG_ROOT || 'bootstrap'); })();` : ''}\nconst __entryUrl = require("node:url").pathToFileURL(__filename).href;`
         },
         plugins: [
           {
             name: 'open-science-node-resources',
             setup(plugin) {
-              if (inlineI18next)
-                plugin.onResolve({ filter: /^i18next$/ }, () => ({
-                  path: require.resolve('i18next')
-                }))
+              if (external)
+                plugin.onResolve({ filter: /^(?:@[^/]+\/[^/]+|[^@./][^/]*)(?:\/|$)/ }, (args) => {
+                  const name = args.path.startsWith('@')
+                    ? args.path.split('/').slice(0, 2).join('/')
+                    : args.path.split('/')[0]
+                  if (external.has(name)) return { path: args.path, external: true }
+                  return undefined
+                })
               plugin.onResolve({ filter: /^@aipoch\/notebook-network-sandbox$/ }, () => ({
                 path: join(root, 'packages/notebook-network-sandbox/src/index.ts')
               }))
+              // Subpath consumers must stay inlined too: stage-backend deliberately never ships
+              // this package, so any runtime require of it fails in packaged CLI and desktop apps.
+              plugin.onResolve(
+                { filter: /^@aipoch\/notebook-network-sandbox\/network-address$/ },
+                () => ({
+                  path: join(root, 'packages/notebook-network-sandbox/src/network-address.ts')
+                })
+              )
               plugin.onResolve({ filter: /\?nodeWorker$/ }, ({ path, resolveDir }) => ({
                 path: resolve(resolveDir, path.slice(0, -11) + '.ts'),
                 namespace: 'node-worker'
@@ -167,30 +155,73 @@ export async function createBackendBuilder({
     const result = await builder.rebuild()
     metadata.push(result.metafile)
   }
+  // Bundled modules that start a worker from a file beside themselves. When the module is in
+  // the bundle, its worker is compiled beside index.cjs so join(__dirname, name) still finds it.
+  const fileWorkerSources = desktop
+    ? [
+        {
+          caller: 'packages/compute/dist/hugging-face-bucket.js',
+          entry: 'packages/compute/dist/hugging-face-bucket-worker.js',
+          name: 'hugging-face-bucket-worker.js'
+        }
+      ]
+    : []
+  let fileWorkers = []
   const rebuild = async () => {
     workers.clear()
     metadata = []
-    await buildEntry(join(root, 'src/main/node-entry.ts'), join(out, 'index.cjs'))
+    await buildEntry(backendEntry, join(out, 'index.cjs'))
+    // Minimal build fixtures have only the backend entry; the repository always has both.
+    const harness = existsSync(harnessEntry)
+    if (harness) await buildEntry(harnessEntry, join(out, 'internal-agent.cjs'))
+    else await rm(join(out, 'internal-agent.cjs'), { force: true })
     for (const [entry, name] of workers) await buildEntry(entry, join(out, name))
+    const bundledInputs = new Set(
+      metadata.flatMap((meta) => Object.keys(meta.inputs).map((path) => path.replaceAll('\\', '/')))
+    )
+    fileWorkers = fileWorkerSources
+      .filter(({ caller }) => bundledInputs.has(caller))
+      .map(({ entry, name }) => [join(root, entry), name])
+    for (const [entry, name] of fileWorkers) await buildEntry(entry, join(out, name))
     for (const [entry, builder] of contexts) {
-      if (entry !== join(root, 'src/main/node-entry.ts') && !workers.has(entry)) {
+      if (
+        entry !== backendEntry &&
+        !(harness && entry === harnessEntry) &&
+        !workers.has(entry) &&
+        !fileWorkers.some(([file]) => file === entry)
+      ) {
         await builder.dispose()
         contexts.delete(entry)
       }
     }
     assertBackendImports(
       metadata,
-      JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).dependencies
+      JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).dependencies,
+      external && new Set([...external, ...missingOptionalDependencies(root, metadata)])
     )
-    if (desktopBundledDependencies(metadata).has('i18next')) {
-      await mkdir(join(out, 'third-party-licenses'), { recursive: true })
-      await writeFile(
-        join(out, 'third-party-licenses/i18next-LICENSE'),
-        await readFile(join(require.resolve('i18next/package.json'), '..', 'LICENSE'))
+    desktopBundledDependencies(metadata, external, root)
+    if (desktop)
+      assertBundledModulesStayPortable(
+        metadata,
+        root,
+        new Set([...external, ...missingOptionalDependencies(root, metadata)])
       )
-    } else if (desktop) {
-      await rm(join(out, 'third-party-licenses/i18next-LICENSE'), { force: true })
+    if (desktop) {
+      await rm(join(out, 'third-party-licenses'), { recursive: true, force: true })
+      const notices = await bundledDependencyNotices(root, metadata)
+      if (notices.length) {
+        await mkdir(join(out, 'third-party-licenses'), { recursive: true })
+        await writeFile(
+          join(out, 'third-party-licenses/THIRD-PARTY-NOTICES.txt'),
+          notices.join('\n\n---\n\n') + '\n'
+        )
+      }
     }
+    // The staged backend package is an ES module scope. Compiled file workers keep their
+    // published .js names, so pin this directory to CommonJS like the .cjs entry points.
+    if (fileWorkers.length)
+      await writeFile(join(out, 'package.json'), JSON.stringify({ type: 'commonjs' }) + '\n')
+    else if (desktop) await rm(join(out, 'package.json'), { force: true })
     await mkdir(join(out, 'native-locales'), { recursive: true })
     for (const file of await readdir(join(root, 'src/shared/i18n/locales'))) {
       if (!file.endsWith('.json')) continue

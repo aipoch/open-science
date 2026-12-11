@@ -64,6 +64,8 @@ export type NotebookSandboxInvocation = Readonly<{
   sessionId: string
   projectId: string
   runtime: 'python' | 'r' | 'repl' | 'bash'
+  /** Original owner keeps persistent process cleanup and verification after launch. */
+  kernelEpochId?: string
   /** Exact public hostnames granted only to this wrapped process. */
   allowedNetworkHosts?: readonly string[]
   localRpcSocketPath?: string
@@ -79,6 +81,7 @@ export type NotebookSandboxInvocation = Readonly<{
   filesystem: Readonly<{
     readOnlyRoots: readonly string[]
     optionalReadOnlyRoots?: readonly string[]
+    optionalReadWriteRoots?: readonly string[]
     readWriteRoots: readonly string[]
     deniedReadRoots: readonly string[]
     deniedWriteRoots: readonly string[]
@@ -87,9 +90,16 @@ export type NotebookSandboxInvocation = Readonly<{
 }>
 
 export type NotebookSandboxedSpawn = Readonly<{
+  memoryProbe?: import('@aipoch/notebook-network-sandbox').NotebookSandboxedProcess['memoryProbe']
   executable: string
   args: readonly string[]
   env: NodeJS.ProcessEnv
+  /** Durable proof files for a Windows supervisor Job Object, when one owns this process tree. */
+  processTreeProof?: Readonly<{
+    path: string
+    token: string
+    requestPath: string
+  }>
   // Validates launch-bound evidence that no workload remains: never started or Job Object empty.
   confirmProcessTreeTermination?: () => Promise<boolean>
   requestProcessTreeTermination?: () => Promise<boolean>
@@ -112,9 +122,12 @@ export type NotebookSandboxedSpawn = Readonly<{
 }>
 
 export type NotebookNetworkAccessDecisionRequest = Readonly<{
+  recordId?: string
   sessionId: string
   projectId: string
   hostname: string
+  port?: number
+  protocol?: 'http' | 'https'
   reason: string
   runtime?: NotebookSandboxInvocation['runtime']
   command?: string

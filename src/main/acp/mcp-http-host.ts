@@ -1,38 +1,43 @@
+import { createWebMcpServer, type WebMcpHandler } from '../web/mcp-server'
+import {
+  HarnessToolReceipts,
+  HARNESS_RECEIPTS,
+  HARNESS_INVOCATION,
+  HARNESS_RECEIPT_METHOD,
+  receiptQuerySchema,
+  type ReceiptQuery
+} from '../harness-acp/tool-receipts'
 import { randomUUID } from 'node:crypto'
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import type { McpServer } from '@agentclientprotocol/sdk'
+import {
+  type SkillRuntimeEnvironment,
+  environmentFromProcess,
+  isOwnedSkillRuntimeAcpServer
+} from '../skills/runtime-mcp-config'
 
 import type { McpServer as ModelContextProtocolServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
-import { CancelledNotificationSchema, isJSONRPCRequest } from '@modelcontextprotocol/sdk/types.js'
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 
-import { createArtifactMcpServer, type ArtifactMcpEnvironment } from '../artifacts/mcp-server'
-import { ArtifactRepository } from '../artifacts/repository'
-import { createNotebookMcpServer, type NotebookMcpEnvironment } from '../notebook/mcp-server'
-import {
-  createLiteratureLibraryMcpServer,
-  type LiteratureLibraryMcpHandler
-} from '../literature/library-mcp-server'
-import { createLiteratureMcpServer, type LiteratureMcpHandler } from '../literature/mcp-server'
-import {
-  callGitHubSkillImportRpc,
-  callSkillImportRpc,
-  createSkillImportMcpServer,
-  type SkillImportMcpEnvironment
-} from '../skills/mcp-server'
-import {
-  createPlanMcpServerForEnvironment,
-  type PlanMcpEnvironment
-} from '../session-plan/plan-mcp-server'
-import {
-  createHostMessageMcpServer,
-  type HostMessageMcpHandler
-} from '../side-chat/host-message-mcp-server'
+import type { ArtifactMcpEnvironment } from '../artifacts/mcp-server'
+import type { NotebookMcpEnvironment } from '../notebook/mcp-server'
+import type { LiteratureLibraryMcpHandler } from '../literature/library-mcp-server'
+import type { LiteratureMcpHandler } from '../literature/mcp-server'
+import type { PptxMcpHandler } from '../pptx-edit/mcp-server'
+import type { SkillImportMcpEnvironment } from '../skills/mcp-server'
+import type { PlanMcpEnvironment } from '../session-plan/plan-mcp-server'
+import type { HostMessageMcpHandler } from '../side-chat/host-message-mcp-server'
+import type { ImageMcpEnvironment } from '../image-model/mcp-server'
 import { createLogger } from '@aipoch/diagnostics/node'
+import { RecoverableLocalRpcListener } from '../local-rpc-transport'
 import {
   LOCAL_RESOURCE_BUDGETS,
   ResourceBudgetExceededError,
   readBoundedJsonBody
 } from '../resource-budget'
+
+type StreamableHTTPServerTransport =
+  import('@modelcontextprotocol/sdk/server/streamableHttp.js').StreamableHTTPServerTransport
 
 const log = createLogger('mcp-http-host')
 
@@ -44,29 +49,74 @@ type HostConnection = {
 // The MCP server kinds this host serves; each maps to a factory + a per-session environment.
 const SERVER_KINDS = [
   'artifact',
+  'image',
   'notebook',
   'skill-import',
+  'skills',
   'plan',
   'host-message',
+  'schedule',
   'library',
-  'literature'
+  'literature',
+  'pptx',
+  'web'
 ] as const
 type ServerKind = (typeof SERVER_KINDS)[number]
 
 const isServerKind = (value: string): value is ServerKind =>
   (SERVER_KINDS as readonly string[]).includes(value)
 
+// Kinds whose `notifications/cancelled` must reach the still-running tool POST. Each POST builds a
+// fresh server, so without this routing a cancellation would land on an unrelated server instance.
+// It covers every kind that used to run as a stdio helper, where the SDK delivered it directly.
+const CANCELLABLE_TOOL_KINDS: ReadonlySet<ServerKind> = new Set([
+  'artifact',
+  'image',
+  'notebook',
+  'skill-import',
+  'skills',
+  'plan',
+  'library',
+  'literature',
+  'web'
+])
+
 // The per-session environment registered for each kind, used to build a fresh MCP server per request.
 type SessionEntry = {
+  receiptScopes?: Partial<Record<ServerKind, string>>
+  callerIds?: Partial<Record<ServerKind, string>>
+  skills?: SkillRuntimeEnvironment
   artifact?: ArtifactMcpEnvironment
+  image?: ImageMcpEnvironment
   notebook?: NotebookMcpEnvironment
+  notebookRouteToken?: string
   skillImport?: SkillImportMcpEnvironment
   plan?: PlanMcpEnvironment
   planRouteToken?: string
+  schedule?: { token: string; server: () => ModelContextProtocolServer }
   hostMessage?: HostMessageMcpHandler
   library?: { handler: LiteratureLibraryMcpHandler; token: symbol }
+  web?: { handler: WebMcpHandler; token: string }
   literature?: { handler: LiteratureMcpHandler; token: symbol }
+  pptx?: { handler: PptxMcpHandler; token: symbol }
 }
+
+const RECEIPT_AUTHORITY_KEYS = {
+  artifact: 'artifact',
+  image: 'image',
+  notebook: 'notebook',
+  'skill-import': 'skillImport',
+  skills: 'skills',
+  plan: 'planRouteToken',
+  'host-message': 'hostMessage',
+  schedule: 'schedule',
+  library: 'library',
+  literature: 'literature',
+  pptx: 'pptx',
+  web: 'web'
+} as const
+const receiptAuthority = (entry: SessionEntry | undefined, kind: ServerKind): unknown =>
+  entry?.[RECEIPT_AUTHORITY_KEYS[kind]]
 
 const writeJson = (response: ServerResponse, statusCode: number, payload: unknown): void => {
   response.writeHead(statusCode, { 'content-type': 'application/json' })
@@ -79,14 +129,14 @@ const writeJson = (response: ServerResponse, statusCode: number, payload: unknow
 // requests are routed by `/mcp/<kind>/<sessionId>`. Stateless: a fresh MCP server + transport is built
 // per request from the registered environment, mirroring the one-server-per-spawn stdio model.
 class AgentMcpHttpHost {
+  private readonly receipts?: HarnessToolReceipts
   private readonly token: string
   private readonly host: string
   private readonly requestBytes: number
-  private server: Server | undefined
-  private startPromise: Promise<HostConnection> | undefined
+  private listener: RecoverableLocalRpcListener | undefined
   private endpoint: string | undefined
   private readonly sessions = new Map<string, SessionEntry>()
-  // HTTP POSTs are stateless, but cancellation must reach the still-running Library or linked-PDF POST.
+  // HTTP POSTs are stateless, but cancellation must reach the still-running tool POST.
   // Entries live only until that response closes; request IDs are scoped to the bound route.
   private readonly toolRequests = new Map<
     string,
@@ -94,6 +144,7 @@ class AgentMcpHttpHost {
       routingId: string
       kind: ServerKind
       receive: NonNullable<StreamableHTTPServerTransport['onmessage']>
+      caller: string
       response: ServerResponse
     }
   >()
@@ -103,13 +154,22 @@ class AgentMcpHttpHost {
     ServerResponse,
     {
       routingId: string
+      caller: string
       kind: ServerKind
       cancelledIds: Set<string>
       cancellationBytes: number
     }
   >()
 
-  constructor(options: { token?: string; host?: string; requestBytes?: number } = {}) {
+  constructor(
+    options: {
+      token?: string
+      host?: string
+      requestBytes?: number
+      receiptDirectory?: string
+    } = {}
+  ) {
+    if (options.receiptDirectory) this.receipts = new HarnessToolReceipts(options.receiptDirectory)
     this.token = options.token ?? randomUUID()
     this.host = options.host ?? '127.0.0.1'
     this.requestBytes = options.requestBytes ?? LOCAL_RESOURCE_BUDGETS.requestBytes
@@ -117,47 +177,52 @@ class AgentMcpHttpHost {
 
   // Starts the HTTP server once on an ephemeral port and returns its connection details.
   async ensureStarted(): Promise<HostConnection> {
-    if (this.startPromise) {
-      return this.startPromise
-    }
-
-    const server = createServer((request, response) => {
-      void this.handleRequest(request, response)
-    })
-    this.server = server
-    this.startPromise = new Promise((resolve, reject) => {
-      server.once('error', reject)
-      server.listen(0, this.host, () => {
-        const address = server.address()
-
-        if (typeof address !== 'object' || address === null) {
-          reject(new Error('MCP HTTP host did not return a TCP address.'))
-          return
-        }
-
-        this.endpoint = `http://${address.address}:${address.port}`
-        resolve({ endpoint: this.endpoint, token: this.token })
+    if (!this.listener) {
+      const server = createServer((request, response) => {
+        void this.handleRequest(request, response).catch(() => {
+          if (response.headersSent) response.destroy()
+          else writeJson(response, 500, { error: 'MCP request failed.' })
+        })
       })
-    })
-
-    return this.startPromise
+      this.listener = new RecoverableLocalRpcListener(
+        server,
+        { name: 'agent-mcp', host: this.host, transport: 'tcp' },
+        (error) => log.error('MCP HTTP listener failed', { error })
+      )
+    }
+    const listener = this.listener
+    const { endpoint } = await listener.ensureListening()
+    if (listener !== this.listener) throw new Error('MCP HTTP host was closed.')
+    this.endpoint = endpoint
+    return { endpoint, token: this.token }
   }
 
   async close(): Promise<void> {
-    const server = this.server
-
-    this.server = undefined
-    this.startPromise = undefined
+    const listener = this.listener
+    const binding = listener?.stopRecovery()
+    const server = listener?.server
+    this.listener = undefined
     this.endpoint = undefined
     this.clear()
 
     if (!server) return
+    if (binding) await binding
 
     const closing = new Promise<void>((resolve, reject) => {
-      server.close((error) => (error ? reject(error) : resolve()))
+      server.close((error) =>
+        error && (error as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING'
+          ? reject(error)
+          : resolve()
+      )
     })
     server.closeAllConnections()
     await closing
+  }
+
+  private publishToolClient(kind: ServerKind, routingId: string, entry: SessionEntry): void {
+    entry.callerIds ??= {}
+    entry.callerIds[kind] = randomUUID()
+    this.sessions.set(routingId, entry)
   }
 
   // Registers (or replaces) the artifact environment for one routing id; re-registration on resume
@@ -165,19 +230,69 @@ class AgentMcpHttpHost {
   registerArtifact(routingId: string, environment: ArtifactMcpEnvironment): void {
     const entry = this.sessions.get(routingId) ?? {}
     entry.artifact = environment
-    this.sessions.set(routingId, entry)
+    this.publishToolClient('artifact', routingId, entry)
   }
 
-  registerNotebook(routingId: string, environment: NotebookMcpEnvironment): void {
+  registerImage(routingId: string, environment: ImageMcpEnvironment): void {
+    this.cancelToolRoute('image', routingId)
     const entry = this.sessions.get(routingId) ?? {}
+    entry.image = environment
+    this.publishToolClient('image', routingId, entry)
+  }
+
+  registerNotebook(routingId: string, environment: NotebookMcpEnvironment): () => void {
+    const entry = this.sessions.get(routingId) ?? {}
+    const previousEnvironment = entry.notebook
+    const previousRouteToken = entry.notebookRouteToken
+    const routeToken = randomUUID()
     entry.notebook = environment
+    entry.notebookRouteToken = routeToken
     this.sessions.set(routingId, entry)
+    return () => {
+      const current = this.sessions.get(routingId)
+      if (current?.notebookRouteToken !== routeToken) return
+      current.notebook = previousEnvironment
+      current.notebookRouteToken = previousRouteToken
+    }
   }
 
   registerSkillImport(routingId: string, environment: SkillImportMcpEnvironment): void {
     const entry = this.sessions.get(routingId) ?? {}
     entry.skillImport = environment
+    this.publishToolClient('skill-import', routingId, entry)
+  }
+
+  registerReceiptScope(routingId: string, scope: string, kind: ServerKind = 'notebook'): void {
+    // Optional services may be installed after Session commit; a scope alone exposes no endpoint.
+    const entry = this.sessions.get(routingId) ?? {}
+    entry.receiptScopes = { ...entry.receiptScopes, [kind]: scope }
     this.sessions.set(routingId, entry)
+  }
+
+  registerSkillRuntime(server: McpServer): {
+    server: McpServer
+    routingId: string
+    release(): void
+  } {
+    if (!isOwnedSkillRuntimeAcpServer(server) || !('env' in server))
+      throw new Error('Only host-owned Skill loaders may use the HTTP facade')
+    const environment = environmentFromProcess(
+      Object.fromEntries(server.env.map(({ name, value }) => [name, value]))
+    )
+    // Unique per provision: rollback or a stale generation cannot revoke its successor.
+    const routingId = randomUUID()
+    const url = this.urlFor('skills', routingId)
+    this.sessions.set(routingId, { skills: environment })
+    return {
+      routingId,
+      server: {
+        type: 'http',
+        name: server.name,
+        url,
+        headers: [{ name: 'authorization', value: `Bearer ${this.token}` }]
+      },
+      release: () => this.unregister(routingId)
+    }
   }
 
   registerPlan(routingId: string, environment: PlanMcpEnvironment): () => (() => void) | undefined {
@@ -206,35 +321,169 @@ class AgentMcpHttpHost {
     this.sessions.set(routingId, entry)
   }
 
+  captureSessionToolRoute(
+    kind: 'artifact' | 'image' | 'notebook' | 'skill-import' | 'plan' | 'host-message',
+    routingId: string
+  ): (() => void) | undefined {
+    const entry = this.sessions.get(routingId)
+    if (!entry) return undefined
+    const key =
+      kind === 'skill-import' ? 'skillImport' : kind === 'host-message' ? 'hostMessage' : kind
+    const environment = entry[key]
+    if (!environment) return undefined
+    const snapshot: SessionEntry = { [key]: environment }
+    if (kind === 'notebook') snapshot.notebookRouteToken = entry.notebookRouteToken
+    if (kind === 'plan') snapshot.planRouteToken = entry.planRouteToken
+    const callerId = entry.callerIds?.[kind]
+    const scope = entry.receiptScopes?.[kind]
+    return () => {
+      const restored = this.sessions.get(routingId) ?? {}
+      Object.assign(restored, snapshot)
+      if (callerId) restored.callerIds = { ...restored.callerIds, [kind]: callerId }
+      if (scope) restored.receiptScopes = { ...restored.receiptScopes, [kind]: scope }
+      this.sessions.set(routingId, restored)
+    }
+  }
+
+  registerWeb(routingId: string, handler: WebMcpHandler): () => void {
+    this.cancelToolRoute('web', routingId)
+    const entry = this.sessions.get(routingId) ?? {}
+    const token = randomUUID()
+    entry.web = { handler, token }
+    this.sessions.set(routingId, entry)
+    return () => {
+      const current = this.sessions.get(routingId)
+      if (current?.web?.token !== token) return
+      delete current.web
+      this.cancelToolRoute('web', routingId)
+    }
+  }
+
+  rebindWeb(routingId: string, handler: WebMcpHandler): void {
+    const entry = this.sessions.get(routingId)
+    if (!entry?.web) throw new Error('No Web route to bind')
+    entry.web = { ...entry.web, handler }
+  }
+
+  captureWebRoute(routingId: string): (() => void) | undefined {
+    const entry = this.sessions.get(routingId)
+    const web = entry?.web
+    if (!web) return undefined
+    const scope = entry.receiptScopes?.web
+    return () => {
+      this.cancelToolRoute('web', routingId)
+      const restored = this.sessions.get(routingId) ?? {}
+      restored.web = web
+      if (scope) restored.receiptScopes = { ...restored.receiptScopes, web: scope }
+      this.sessions.set(routingId, restored)
+    }
+  }
+
+  webRouteRevision(routingId: string): string | undefined {
+    return this.sessions.get(routingId)?.web?.token
+  }
+
+  private async recoverToolReceipt(
+    scope: string,
+    ownedQuery: ReceiptQuery,
+    assertCurrent: () => void,
+    handler?: WebMcpHandler
+  ): Promise<{ status: 'unknown' | 'completed'; result?: CallToolResult }> {
+    assertCurrent()
+    let receipt = await this.receipts!.read(scope, ownedQuery)
+    assertCurrent()
+    if (receipt.status === 'unknown' && handler?.reconcileResult) {
+      const known = await handler?.reconcileResult(ownedQuery)
+      assertCurrent()
+      if (known) {
+        const { CallToolResultSchema } = await import('@modelcontextprotocol/sdk/types.js')
+        assertCurrent()
+        try {
+          await this.receipts!.complete(scope, ownedQuery, CallToolResultSchema.parse(known))
+        } catch (error) {
+          if ((await this.receipts!.read(scope, ownedQuery)).status !== 'completed') throw error
+        }
+        receipt = await this.receipts!.read(scope, ownedQuery)
+        assertCurrent()
+      }
+    }
+    if (receipt.status === 'completed' && receipt.result) {
+      receipt.result = (await handler?.receiptCommitted?.(receipt.result)) ?? receipt.result
+      assertCurrent()
+    }
+    return receipt
+  }
+
   registerLiterature(routingId: string, handler: LiteratureMcpHandler): () => void {
-    this.cancelLiteratureRoute('literature', routingId)
+    this.cancelToolRoute('literature', routingId)
     const entry = this.sessions.get(routingId) ?? {}
     const token = Symbol('literature')
     entry.literature = { handler, token }
-    this.sessions.set(routingId, entry)
+    this.publishToolClient('literature', routingId, entry)
     return () => {
       const current = this.sessions.get(routingId)
       if (current?.literature?.token !== token) return
       delete current.literature
-      this.cancelLiteratureRoute('literature', routingId)
+      this.cancelToolRoute('literature', routingId)
+    }
+  }
+
+  registerSchedule(
+    routingId: string,
+    create: (ownsRoute: () => boolean) => ModelContextProtocolServer
+  ): string {
+    const entry = this.sessions.get(routingId) ?? {}
+    const token = randomUUID()
+    entry.schedule = {
+      token,
+      server: () => create(() => this.sessions.get(routingId)?.schedule?.token === token)
+    }
+    this.sessions.set(routingId, entry)
+    return this.urlFor('schedule', routingId) + '?token=' + encodeURIComponent(token)
+  }
+
+  captureScheduleRoute(routingId: string): (() => void) | undefined {
+    const entry = this.sessions.get(routingId)
+    const schedule = entry?.schedule
+    if (!schedule) return
+    const scope = entry.receiptScopes?.schedule
+    return () => {
+      const restored = this.sessions.get(routingId) ?? {}
+      restored.schedule = schedule
+      if (scope) restored.receiptScopes = { ...restored.receiptScopes, schedule: scope }
+      this.sessions.set(routingId, restored)
+    }
+  }
+
+  registerPptx(routingId: string, handler: PptxMcpHandler): () => void {
+    const entry = this.sessions.get(routingId) ?? {}
+    const token = Symbol('pptx')
+    entry.pptx = { handler, token }
+    this.sessions.set(routingId, entry)
+    return () => {
+      const current = this.sessions.get(routingId)
+      if (current?.pptx?.token === token) delete current.pptx
     }
   }
 
   registerLiteratureLibrary(routingId: string, handler: LiteratureLibraryMcpHandler): () => void {
-    this.cancelLiteratureRoute('library', routingId)
+    this.cancelToolRoute('library', routingId)
     const entry = this.sessions.get(routingId) ?? {}
     const token = Symbol('library')
     entry.library = { handler, token }
-    this.sessions.set(routingId, entry)
+    this.publishToolClient('library', routingId, entry)
     return () => {
       const current = this.sessions.get(routingId)
       if (current?.library?.token !== token) return
       delete current.library
-      this.cancelLiteratureRoute('library', routingId)
+      this.cancelToolRoute('library', routingId)
     }
   }
 
-  private cancelLiteratureRoute(kind: 'literature' | 'library', routingId: string): void {
+  private cancelToolRoute(
+    kind: 'literature' | 'library' | 'image' | 'web',
+    routingId: string
+  ): void {
     for (const [response, pending] of this.readingToolRequests) {
       if (pending.routingId !== routingId || pending.kind !== kind) continue
       this.readingToolRequests.delete(response)
@@ -278,27 +527,44 @@ class AgentMcpHttpHost {
     }
 
     const route = `${this.endpoint}/mcp/${kind}/${encodeURIComponent(routingId)}`
-    if (kind !== 'plan') return route
+    const callerId = this.sessions.get(routingId)?.callerIds?.[kind]
+    if (callerId) return `${route}?client=${callerId}`
+    if (kind === 'web') {
+      const token = this.sessions.get(routingId)?.web?.token
+      if (!token) throw new Error('No registered Web route')
+      return `${route}?token=${encodeURIComponent(token)}`
+    }
+    if (kind !== 'plan' && kind !== 'notebook') return route
 
-    const routeToken = this.sessions.get(routingId)?.planRouteToken
-    if (!routeToken) throw new Error(`No registered plan MCP session: ${routingId}`)
+    const entry = this.sessions.get(routingId)
+    const routeToken = kind === 'plan' ? entry?.planRouteToken : entry?.notebookRouteToken
+    if (!routeToken) throw new Error(`No registered ${kind} MCP session: ${routingId}`)
     // `token` is covered by the shared diagnostic URL redactor if this provider config is logged.
     return `${route}?token=${encodeURIComponent(routeToken)}`
   }
 
   // Constructs a fresh MCP server for one request from the registered environment, or undefined when
   // the routing id / kind was never registered.
-  private buildServer(
+  private async buildServer(
     kind: ServerKind,
     routingId: string,
     routeToken?: string
-  ): ModelContextProtocolServer | undefined {
+  ): Promise<ModelContextProtocolServer | undefined> {
     const entry = this.sessions.get(routingId)
 
     if (!entry) return undefined
+    if (kind === 'skills') {
+      if (!entry.skills) return undefined
+      const { createSkillRuntimeMcpServer } = await import('../skills/runtime-mcp-server')
+      return createSkillRuntimeMcpServer(entry.skills)
+    }
 
     if (kind === 'artifact') {
       if (!entry.artifact) return undefined
+      const [{ createArtifactMcpServer }, { ArtifactRepository }] = await Promise.all([
+        import('../artifacts/mcp-server'),
+        import('../artifacts/repository')
+      ])
 
       return createArtifactMcpServer(
         new ArtifactRepository(entry.artifact.storageRoot),
@@ -306,31 +572,62 @@ class AgentMcpHttpHost {
       )
     }
 
+    if (kind === 'image') {
+      if (!entry.image) return undefined
+      const { createImageMcpServer } = await import('../image-model/mcp-server')
+      return createImageMcpServer(entry.image, `http:${routingId}`)
+    }
+
     if (kind === 'notebook') {
-      if (!entry.notebook) return undefined
+      if (!entry.notebook || !routeToken || routeToken !== entry.notebookRouteToken)
+        return undefined
+      const { createNotebookMcpServer } = await import('../notebook/mcp-server')
 
       return createNotebookMcpServer(entry.notebook)
     }
 
     if (kind === 'plan') {
       if (!entry.plan || !routeToken || routeToken !== entry.planRouteToken) return undefined
+      const { createPlanMcpServerForEnvironment } = await import('../session-plan/plan-mcp-server')
       return createPlanMcpServerForEnvironment(entry.plan)
     }
 
     if (kind === 'host-message') {
-      return entry.hostMessage ? createHostMessageMcpServer(entry.hostMessage) : undefined
+      if (!entry.hostMessage) return undefined
+      const { createHostMessageMcpServer } = await import('../side-chat/host-message-mcp-server')
+      return createHostMessageMcpServer(entry.hostMessage)
     }
 
+    if (kind === 'web')
+      return entry.web && routeToken === entry.web.token
+        ? createWebMcpServer(entry.web.handler)
+        : undefined
     if (kind === 'literature') {
-      return entry.literature ? createLiteratureMcpServer(entry.literature.handler) : undefined
+      if (!entry.literature) return undefined
+      const { createLiteratureMcpServer } = await import('../literature/mcp-server')
+      return createLiteratureMcpServer(entry.literature.handler)
+    }
+
+    if (kind === 'schedule')
+      return entry.schedule && entry.schedule.token === routeToken
+        ? entry.schedule.server()
+        : undefined
+    if (kind === 'pptx') {
+      if (!entry.pptx) return undefined
+      const { createPptxMcpServer } = await import('../pptx-edit/mcp-server')
+      return createPptxMcpServer(entry.pptx.handler)
     }
 
     if (kind === 'library') {
-      return entry.library ? createLiteratureLibraryMcpServer(entry.library.handler) : undefined
+      if (!entry.library) return undefined
+      const { createLiteratureLibraryMcpServer } = await import('../literature/library-mcp-server')
+      return createLiteratureLibraryMcpServer(entry.library.handler)
     }
 
     const skillImportEnvironment = entry.skillImport
     if (!skillImportEnvironment) return undefined
+    const { callGitHubSkillImportRpc, callSkillImportRpc, createSkillImportMcpServer } =
+      await import('../skills/mcp-server')
 
     return createSkillImportMcpServer({
       requestImport: (attachmentUri, turnToken) =>
@@ -357,46 +654,105 @@ class AgentMcpHttpHost {
 
     const kind = match[1]
     const routingId = decodeURIComponent(match[2])
-    const server = this.buildServer(kind, routingId, url.searchParams.get('token') ?? undefined)
+    const registered = this.sessions.get(routingId)
+    const authority = receiptAuthority(registered, kind)
+    const routeToken = url.searchParams.get('token') ?? undefined
+    let server = await this.buildServer(kind, routingId, routeToken)
+    // A route token names one published URL. After a credential refresh the agent's new client may
+    // reuse request IDs while the old URL's call is still settling; keep their cancellations apart.
+    // A Session-scoped tool without a route token has a publication ID for cancellation
+    // routing. Its backend handler continues to authorize the actual operation.
+    const caller = JSON.stringify([routingId, routeToken ?? url.searchParams.get('client')])
 
+    const revoked =
+      this.sessions.get(routingId) !== registered ||
+      (kind === 'notebook' && registered?.notebookRouteToken !== routeToken) ||
+      (kind === 'plan' && registered?.planRouteToken !== routeToken)
+    if (revoked && server) {
+      await server.close()
+      server = undefined
+    }
+    const unavailable = (): void =>
+      writeJson(response, 404, {
+        error:
+          kind === 'notebook' || kind === 'plan'
+            ? 'This tool connection is unavailable. For new calls, use the current MCP configuration supplied by Open-Science for this session.'
+            : `No registered ${kind} MCP session: ${routingId}`
+      })
     if (!server) {
-      writeJson(response, 404, { error: `No registered ${kind} MCP session: ${routingId}` })
-      return
+      const matchesCaller = (call: { kind: ServerKind; caller: string }): boolean =>
+        call.kind === kind && call.caller === caller
+      if (
+        request.method !== 'POST' ||
+        (kind !== 'notebook' && kind !== 'plan') ||
+        !routeToken ||
+        !(
+          Array.from(this.toolRequests.values()).some(matchesCaller) ||
+          Array.from(this.readingToolRequests.values()).some(matchesCaller)
+        )
+      )
+        return unavailable()
     }
 
-    // Stateless: JSON responses, no persisted transport session. One server+transport per request,
-    // torn down when the response closes.
+    const [{ StreamableHTTPServerTransport }, { CancelledNotificationSchema, isJSONRPCRequest }] =
+      await Promise.all([
+        import('@modelcontextprotocol/sdk/server/streamableHttp.js'),
+        import('@modelcontextprotocol/sdk/types.js')
+      ])
+
+    if (this.receipts && server) {
+      server.server.registerCapabilities({ experimental: { [HARNESS_RECEIPTS]: {} } })
+    }
+    // Long-running Notebook/Plan/Image calls need SSE to deliver progress while work is pending.
+    // Transport sessions remain stateless and are torn down when the response closes.
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
-      enableJsonResponse: true
+      enableJsonResponse: kind !== 'notebook' && kind !== 'plan' && kind !== 'image'
     })
     response.on('close', () => {
       void transport.close()
-      void server.close()
+      void server?.close()
     })
 
-    const reading = { routingId, kind, cancelledIds: new Set<string>(), cancellationBytes: 0 }
-    if ((kind === 'library' || kind === 'literature') && request.method === 'POST') {
+    const reading = {
+      routingId,
+      caller,
+      kind,
+      cancelledIds: new Set<string>(),
+      cancellationBytes: 0
+    }
+    if (server && CANCELLABLE_TOOL_KINDS.has(kind) && request.method === 'POST') {
       this.readingToolRequests.set(response, reading)
       response.once('close', () => this.readingToolRequests.delete(response))
     }
+    let webReceiptCurrent: (() => boolean) | undefined
+    let cancelUndispatchedWebCall: ((respond: boolean) => Promise<void>) | undefined
     try {
-      await server.connect(transport)
-      if (kind === 'library' || kind === 'literature') {
-        const receive = transport.onmessage!
+      if (server) await server.connect(transport)
+      else await transport.start()
+      if (CANCELLABLE_TOOL_KINDS.has(kind)) {
+        const receive = transport.onmessage
         transport.onmessage = (message, extra) => {
           this.readingToolRequests.delete(response)
-          if (isJSONRPCRequest(message) && message.method === 'tools/call') {
-            if (reading.cancelledIds.has(JSON.stringify(message.id))) {
-              response.end()
+          if (receive && isJSONRPCRequest(message) && message.method === 'tools/call') {
+            if (
+              reading.cancelledIds.has(JSON.stringify(message.id)) ||
+              (webReceiptCurrent && !webReceiptCurrent())
+            ) {
+              if (cancelUndispatchedWebCall) {
+                void cancelUndispatchedWebCall(true).catch((error) => {
+                  log.error('MCP Web cancellation receipt failed', { error })
+                  response.destroy()
+                })
+              } else response.end()
               return
             }
-            const key = JSON.stringify([kind, routingId, message.id])
+            const key = JSON.stringify([kind, caller, message.id])
             if (this.toolRequests.has(key)) {
-              writeJson(response, 409, { error: 'Duplicate active Literature request id.' })
+              writeJson(response, 409, { error: 'Duplicate active MCP tool request id.' })
               return
             }
-            const active = { routingId, kind, receive, response }
+            const active = { routingId, kind, caller, receive, response }
             this.toolRequests.set(key, active)
             response.once('close', () => {
               if (this.toolRequests.get(key) === active) this.toolRequests.delete(key)
@@ -408,7 +764,7 @@ class AgentMcpHttpHost {
               for (const [pendingResponse, pending] of this.readingToolRequests) {
                 if (
                   pending.kind !== kind ||
-                  pending.routingId !== routingId ||
+                  pending.caller !== caller ||
                   pending.cancelledIds.has(id)
                 )
                   continue
@@ -419,7 +775,7 @@ class AgentMcpHttpHost {
                   pendingResponse.destroy()
                 } else pending.cancelledIds.add(id)
               }
-              const key = JSON.stringify([kind, routingId, cancellation.data.params.requestId])
+              const key = JSON.stringify([kind, caller, cancellation.data.params.requestId])
               const active = this.toolRequests.get(key)
               if (active) {
                 active.receive(message, extra)
@@ -429,7 +785,7 @@ class AgentMcpHttpHost {
               }
             }
           }
-          receive(message, extra)
+          receive?.(message, extra)
         }
       }
       const body =
@@ -439,6 +795,102 @@ class AgentMcpHttpHost {
             })
           : undefined
       if (response.destroyed) return
+      // A retired URL retains only cancellation authority for its own outstanding POSTs.
+      // The SDK still validates the HTTP headers and JSON-RPC envelope before delivery.
+      if (
+        !server &&
+        (!CancelledNotificationSchema.safeParse(body).success || isJSONRPCRequest(body))
+      )
+        return unavailable()
+      if (this.receipts && isJSONRPCRequest(body)) {
+        const scope = registered?.receiptScopes?.[kind]
+        const current = (): boolean =>
+          this.sessions.get(routingId) === registered &&
+          receiptAuthority(registered, kind) === authority &&
+          registered?.receiptScopes?.[kind] === scope
+        if (body.method === HARNESS_RECEIPT_METHOD) {
+          if (!scope) throw new Error('Tool receipt scope is unavailable')
+          const query = receiptQuerySchema.parse(body.params)
+          const result = await this.recoverToolReceipt(
+            scope,
+            query,
+            () => {
+              if (!current()) throw new Error('Tool receipt scope was revoked')
+            },
+            kind === 'web' ? registered?.web?.handler : undefined
+          )
+          writeJson(response, 200, { jsonrpc: '2.0', id: body.id, result })
+          return
+        }
+        const invocationId =
+          body.params?._meta && (body.params._meta as Record<string, unknown>)[HARNESS_INVOCATION]
+        if (body.method === 'tools/call' && invocationId !== undefined) {
+          if (!scope) throw new Error('Tool receipt scope is unavailable')
+          const query = receiptQuerySchema.parse({
+            invocationId,
+            name: body.params?.name,
+            arguments: body.params?.arguments ?? {}
+          })
+          const webHandler = kind === 'web' ? registered?.web?.handler : undefined
+          if (kind === 'web') {
+            if (!current()) throw new Error('Tool receipt scope was revoked')
+            webReceiptCurrent = current
+          }
+          await this.receipts.begin(scope, query)
+          const send = transport.send.bind(transport)
+          if (webHandler?.cancelUndispatched) {
+            const cancel = webHandler.cancelUndispatched
+            cancelUndispatchedWebCall = async (respond) => {
+              // The route was current when this exact receipt was claimed. Even if the route
+              // has since gone away, its old owner can settle only a never-dispatched outcome.
+              const result = await cancel(query)
+              await this.receipts!.complete(scope, query, result)
+              if (!respond || response.destroyed) return
+              if (!current()) response.destroy()
+              else await send({ jsonrpc: '2.0', id: body.id, result })
+            }
+          }
+          if (kind === 'web' && (!current() || response.destroyed)) {
+            await cancelUndispatchedWebCall?.(false)
+            if (response.destroyed) return
+          }
+          if (!current()) throw new Error('Tool receipt scope was revoked')
+          transport.send = async (message, options) => {
+            if ('id' in message && message.id === body.id && 'result' in message) {
+              if (kind === 'web') {
+                const assertCurrent = (): void => {
+                  if (!current() || response.destroyed) throw new Error('Web invocation revoked')
+                }
+                assertCurrent()
+                const handler = webHandler
+                const signal = handler?.receiptSignal?.(query.invocationId)
+                try {
+                  await this.receipts!.complete(scope, query, message.result, signal)
+                } catch (error) {
+                  assertCurrent()
+                  // Cancellation may have won before the write, or a recovery reader may have
+                  // already committed its receipt. Only a journalled cancellation settles this call.
+                  if (!(await handler?.reconcileResult?.(query))) throw error
+                  const receipt = await this.recoverToolReceipt(
+                    scope,
+                    query,
+                    assertCurrent,
+                    handler
+                  )
+                  if (!receipt.result) throw error
+                  return send({ ...message, result: receipt.result }, options)
+                }
+                assertCurrent()
+                const result = (await handler?.receiptCommitted?.(message.result)) ?? message.result
+                assertCurrent()
+                return send({ ...message, result }, options)
+              }
+              await this.receipts!.complete(scope, query, message.result)
+            }
+            await send(message, options)
+          }
+        }
+      }
       await transport.handleRequest(request, response, body)
     } catch (error) {
       this.readingToolRequests.delete(response)

@@ -148,7 +148,7 @@ it('reserves the final App quit and ignores stale aborts without accepting new h
   expect(stop).not.toHaveBeenCalled()
 })
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
-async function fixture(explicitStart = false) {
+async function fixture(explicitStart = false, deferFirstConnectionTimeout = false) {
   const configRoot = await mkdtemp(join(tmpdir(), 'service-lifetime-'))
   roots.push(configRoot)
   const stop = vi.fn()
@@ -156,6 +156,7 @@ async function fixture(explicitStart = false) {
     configRoot,
     generation: randomUUID(),
     explicitStart,
+    deferFirstConnectionTimeout,
     stop,
     onStoppingAdmission: vi.fn(),
     report: vi.fn(),
@@ -205,14 +206,22 @@ describe('service holds', () => {
     expect(stop).toHaveBeenCalledOnce()
   })
   it('bounds missing App connections and permits reconnect before commitment', async () => {
-    const { lifetime, stop } = await fixture()
+    const { lifetime, stop, options } = await fixture()
     lifetime.connect('app', 'old')
+    vi.useFakeTimers()
     lifetime.disconnect('app', 'old')
     lifetime.connect('app', 'new')
-    await new Promise((resolve) => setTimeout(resolve, 40))
+    await vi.advanceTimersByTimeAsync(options.disconnectGraceMs)
     expect(stop).not.toHaveBeenCalled()
+
+    // Keep durable writes and any Windows file replacement retries on real timers.
+    vi.useRealTimers()
+    const stopped = Promise.withResolvers<void>()
+    stop.mockImplementation(() => stopped.resolve())
+    options.report.mockImplementation(stopped.reject)
     lifetime.disconnect('app', 'new')
-    await vi.waitFor(() => expect(stop).toHaveBeenCalledWith('disconnect', expect.any(Number)))
+    await stopped.promise
+    expect(stop).toHaveBeenCalledExactlyOnceWith('disconnect', expect.any(Number))
   })
   it('persists explicit running across crash recovery but never across user stop', async () => {
     const { lifetime, options } = await fixture(true)
@@ -254,6 +263,8 @@ it('preserves explicit running only across an intentional restart or update', as
 it('does not restart the disconnect grace after a vanished App preparation is rolled back', async () => {
   vi.useFakeTimers()
   const { lifetime, stop } = await fixture()
+  const stopped = Promise.withResolvers<void>()
+  stop.mockImplementation(() => stopped.resolve())
   lifetime.connect('app', 'socket')
   const attempt = { attemptId: randomUUID(), deadlineAt: Date.now() + 10000 }
   await lifetime.prepareLeave('app', 'socket', attempt)
@@ -265,7 +276,8 @@ it('does not restart the disconnect grace after a vanished App preparation is ro
   await lifetime.abortLeave('app', 'socket', attempt.attemptId)
   await vi.advanceTimersByTimeAsync(0)
   expect(beforeWrite).toHaveBeenCalledOnce()
-  await vi.waitFor(() => expect(stop).toHaveBeenCalledWith('disconnect', expect.any(Number)))
+  await stopped.promise
+  expect(stop).toHaveBeenCalledWith('disconnect', expect.any(Number))
 })
 
 it('rechecks disconnected Apps after a pending durable explicit-hold release', async () => {
@@ -295,7 +307,8 @@ it('bounds a hung stop-intent write and compensates late publication without sto
   vi.useFakeTimers()
   const writing = Promise.withResolvers<void>()
   persistence.beforeWrite = () => writing.promise
-  const afterWrite = vi.fn(async () => {})
+  const compensated = Promise.withResolvers<void>()
+  const afterWrite = vi.fn(async () => compensated.resolve()).mockResolvedValueOnce(undefined)
   persistence.afterWrite = afterWrite
   const stopping = lifetime.stop(true, 'user-stop', Date.now() + 50)
   const result = expect(stopping).rejects.toMatchObject({ code: 'service-stop-intent-timeout' })
@@ -305,7 +318,8 @@ it('bounds a hung stop-intent write and compensates late publication without sto
   await expect(lifetime.start()).rejects.toMatchObject({ code: 'service-stop-intent-timeout' })
   persistence.beforeWrite = undefined
   writing.resolve()
-  await vi.waitFor(() => expect(afterWrite).toHaveBeenCalledTimes(2))
+  await compensated.promise
+  expect(afterWrite).toHaveBeenCalledTimes(2)
   expect(await readServiceLifetime(configRoot)).toMatchObject({ stopping: false })
   expect(() => lifetime.connect('b', 'socket-b')).toThrow('stopping')
   expect(lifetime.snapshot().stopping).toBe(true)
@@ -366,10 +380,10 @@ it('retires the generation after a failed published stop even when disk compensa
   await expect(lifetime.start()).rejects.toThrow('stop intent')
   expect(stop).not.toHaveBeenCalled()
   compensation.resolve()
-  await vi.waitFor(async () =>
-    expect(await readServiceLifetime(configRoot)).toMatchObject({ stopping: false })
-  )
-  expect(() => lifetime.connect('b', 'socket-b')).toThrow('stopping')
+  // The rollback is readable after rename, before directory sync settles the uncertain write.
+  await vi.waitFor(() => expect(() => lifetime.connect('b', 'socket-b')).toThrow('stopping'))
+  expect(lifetime.snapshot().apps).toBe(1)
+  expect(await readServiceLifetime(configRoot)).toMatchObject({ stopping: false })
   await expect(lifetime.start()).rejects.toThrow('stopping')
   expect(stop).not.toHaveBeenCalled()
   await lifetime.stop()
@@ -593,3 +607,69 @@ it('reconfirms the last App when two App-only exits precede both socket disconne
   expect((await lifetime.leave('b', 'socket-b', confirmed)).stopping).toBe(true)
   expect(stop).toHaveBeenCalledOnce()
 })
+
+it('starts the first-App deadline only after discovery is published, without extending it twice', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  const { lifetime, stop } = await fixture(false, true)
+  const stopped = Promise.withResolvers<void>()
+  stop.mockImplementation(() => stopped.resolve())
+  await vi.advanceTimersByTimeAsync(65_000)
+  expect(lifetime.snapshot().stopping).toBe(false)
+  expect(stop).not.toHaveBeenCalled()
+  lifetime.startFirstConnectionTimeout()
+  await vi.advanceTimersByTimeAsync(10)
+  lifetime.startFirstConnectionTimeout()
+  await vi.advanceTimersByTimeAsync(10)
+  expect(lifetime.snapshot().stopping).toBe(true)
+  await stopped.promise
+  expect(stop).toHaveBeenCalledOnce()
+})
+
+it.each(['before-publication', 'after-publication'] as const)(
+  'preserves a connection made %s and keeps its later disconnect grace',
+  async (when) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const { lifetime, stop } = await fixture(false, true)
+    const stopped = Promise.withResolvers<void>()
+    stop.mockImplementation(() => stopped.resolve())
+    if (when === 'after-publication') lifetime.startFirstConnectionTimeout()
+    lifetime.connect('app', 'socket')
+    lifetime.startFirstConnectionTimeout()
+    await vi.advanceTimersByTimeAsync(65_000)
+    expect(stop).not.toHaveBeenCalled()
+    lifetime.disconnect('app', 'socket')
+    await vi.advanceTimersByTimeAsync(10)
+    lifetime.startFirstConnectionTimeout()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(lifetime.snapshot().stopping).toBe(true)
+    await stopped.promise
+    expect(stop).toHaveBeenCalledOnce()
+  }
+)
+
+it('retains an explicit CLI hold across discovery publication', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  const { lifetime, stop } = await fixture(true, true)
+  await vi.advanceTimersByTimeAsync(65_000)
+  lifetime.startFirstConnectionTimeout()
+  await vi.advanceTimersByTimeAsync(65_000)
+  expect(lifetime.snapshot()).toMatchObject({ explicit: true, stopping: false })
+  expect(stop).not.toHaveBeenCalled()
+  await lifetime.stop(true)
+  expect(stop).toHaveBeenCalledOnce()
+})
+
+it.each(['stop', 'close'] as const)(
+  'does not rearm a %s lifecycle on late publication',
+  async (action) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const { lifetime, stop } = await fixture(false, true)
+    if (action === 'stop') await lifetime.stop(true)
+    else lifetime.close()
+    stop.mockClear()
+    lifetime.startFirstConnectionTimeout()
+    await vi.advanceTimersByTimeAsync(65_000)
+    expect(stop).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  }
+)

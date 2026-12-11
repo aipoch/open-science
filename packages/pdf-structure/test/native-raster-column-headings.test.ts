@@ -6,7 +6,7 @@ const { OPS } = await import(
   pathToFileURL(createRequire(import.meta.url).resolve('pdfjs-dist/legacy/build/pdf.mjs')).href
 )
 const { nativeOwnedRasterColumnHeadings } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-owned-figure-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native-owned-figure-labels.mjs')).href
 )
 function fixture(columns = 3, rows = 2, scale = 1): ReturnType<typeof JSON.parse> {
   const width = 600 * scale,

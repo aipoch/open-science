@@ -63,12 +63,15 @@ open-science url
 
 Open the printed authenticated URL to configure an Agent runtime, model provider and optional
 Python/R Notebook runtime. For terminal setup and a first task, see the
-[CLI guide](../packages/open-science/CLI.md#first-run-setup-codex).
+[CLI guide](../packages/open-science/CLI.md#first-run-setup).
 
 npm selects a matching optional platform package for macOS ARM64/x64, glibc Linux ARM64/x64
 or Windows x64. The package includes backend resources and native dependencies; it uses your
 installed Node and does not require Electron. Linux musl and Windows ARM64 are unsupported.
-The [Linux prerequisites](#linux-prerequisites) still apply. Do not omit optional dependencies;
+The [Linux prerequisites](#linux-prerequisites) include the C++ runtime required by the native
+helpers. The npm build is validated on Ubuntu 24.04 on ARM64 and x64; older glibc or libstdc++
+versions can fail to load a helper even when npm successfully selects the platform package.
+Do not omit optional dependencies;
 reinstall with `npm install --global @aipoch/open-science --include=optional` if the matching
 native package is missing. Use the public entry package rather than installing a platform
 package directly; the CLI requires its platform package to have the same version.
@@ -286,8 +289,19 @@ Development commands:
 Desktop packaging's `beforePack` hook builds/stages the backend and ordinary Node, even when CI
 invokes electron-builder directly. It refuses cross-OS/architecture packaging. The pinned executable
 and SHA-256 values are in `build/node-runtime.json`; the runtime is Node 22.23.4 to retain the
-application's macOS deployment range. Only the executable and license are staged, not npm/headers.
+application's macOS deployment range. Staging includes Node, its license, and a trimmed npm tree
+under `node_modules/npm`, with official npm/npx launchers beside Node. npm runtime code, package
+metadata, templates and licenses are retained; documentation, man pages, README/changelog files
+and Node headers are omitted. The staging receipt covers the retained files; older Node-only
+receipts or missing/corrupt files trigger restaging.
 The source Node metadata comes from [official Node checksums](https://nodejs.org/dist/v22.23.4/SHASUMS256.txt).
+
+Local stdio MCP Connectors preserve explicit executable paths and prefer npm/npx found on their
+configured, augmented PATH. When a bare npm/npx command is absent, desktop and bundled CLI archive
+hosts use the staged npm CLI with the matching Node, including for child processes. A command that
+starts and fails is not retried with the bundled version. Ordinary Node/Web installations without
+the staged bundle retain their installed-command behavior. npm keeps its configurable download
+cache/log behavior; this fallback does not install a system runtime or change global PATH.
 
 `OPEN_SCIENCE_WEB_PORT` selects the Web port. CLI/Web starts default to 44100; desktop-owned
 backends default to a system-assigned free port so independent profiles can run concurrently.
@@ -309,13 +323,49 @@ open-science start --no-open --password-store=gnome-libsecret
 
 Missing or locked secure storage fails explicitly. Existing Linux headless `--credential-store=file`
 is an explicit plaintext opt-in, never an automatic fallback, and does not enable Compute's
-OS-protected credentials. At this baseline, desktop attachment verifies backend generation/version but does not enforce
-credential-store compatibility. A desktop can attach to an explicitly file-mode backend, so
-attachment must not be interpreted as proof of OS-encrypted credential writes.
+OS-protected credentials. In 1.2.0, desktop attachment verifies the backend generation and version.
+A desktop can attach to a backend started in file mode. Check the backend’s credential-store
+setting before relying on OS-encrypted writes.
 
 Linux Notebook isolation still requires bubblewrap and permitted unprivileged user namespaces.
 Missing sandbox support is an error; the Node host does not disable protection. Source Linux
 Electron tests also require an unlocked test Secret Service.
+
+### Notebook readiness for agents
+
+Run `open-science doctor --profile /absolute/path/to/profile --json` or call `get_setup_status`
+in that profile's local MCP session. `readiness.agent` covers runtime and provider. The independent
+`readiness.notebook` checks the installed Python and R environments separately from protection
+dependencies and host memory policy. Supply `language: "python"` or `language: "r"` to check a
+specific language. This check starts no Notebook or new execution domain, changes no execution permission,
+and leaves any user stop in effect. The delivery directory check runs in the CLI or MCP process.
+
+| Finding                                               | Who acts and how                                                                                                                                                                                                                                                    |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Requested language is missing                         | The agent can use `prepare_notebook_environment` for the language the user requested. A general setup check does not choose or install a language.                                                                                                                  |
+| Notebook environment recovery required                | Open same-profile Web setup or Settings to review the recovery instructions for the affected language.                                                                                                                                                              |
+| Invalid trust bundle                                  | The deployment operator checks the installation's OpenSSL and public CA prerequisites and the profile's custom PEM bundle. Doctor can diagnose the bundle of a running service; if the native OpenSSL dependency prevents startup, use the service startup log.     |
+| Missing bubblewrap                                    | The Linux deployment operator installs the distribution package and makes `bwrap` available on the service PATH.                                                                                                                                                    |
+| Linux namespaces unavailable                          | The deployment operator grants the service account the namespaces required by bubblewrap. Doctor runs the same fixed, bounded read-only bubblewrap probe used by Notebook launch and reports this category only when the diagnostic identifies a namespace failure. |
+| Linux private procfs unavailable                      | The deployment operator permits bubblewrap to mount a private `/proc` for the Notebook sandbox. Doctor reports this category only when the probe identifies a procfs mount failure.                                                                                 |
+| Linux isolation unconfirmed                           | The deployment operator verifies required namespaces and a private `/proc` mount under the service account and container policy. Doctor uses `unconfirmed` when bubblewrap output cannot be classified safely; it never relaxes Notebook protection.                |
+| Linux procfs or limiting cgroup ancestors unavailable | The deployment operator restores authentic procfs and complete cgroup visibility for the memory reader. This is a host prerequisite, separate from Files permissions.                                                                                               |
+| Memory policy unavailable or under pressure           | The deployment operator uses the reported memory source and scope to diagnose the sampler or available resources.                                                                                                                                                   |
+
+After an action, rerun setup status for the same profile. Readiness covers native host
+prerequisites. A Project, selected R or guest runtime, and current execution permissions are
+checked by their Owners at execution time. The Windows Agent check uses the same bounded
+compatibility probe as the Settings protection check. When protection is off, Windows standard
+execution can be ready while the sandbox check reports protection off. A configured protection
+probe failure keeps protected execution unavailable and reports the diagnostic. An error the
+service cannot classify remains unconfirmed. After the user agrees, the local CLI or Core MCP
+can start setup with `enable_notebook_network_protection`. The user approves the Windows prompt.
+
+The shared CLI/MCP contract is exercised with controlled service responses. Existing Owner tests
+cover native macOS readiness signals and Linux procfs/cgroup refusals. Those tests do not qualify
+every Linux host or container, or demonstrate Windows/WSL or remote Notebook execution. A
+container-specific setting from an installed test does not establish a general installation
+requirement. Confirm dispatch separately with the actual workload in the target deployment.
 
 ## Who stops the server
 
@@ -463,11 +513,15 @@ These are retained compatibility paths, not a request to migrate user data:
   removed only by its own generation. The attachment secret is not exposed by Web discovery.
 - Existing `web-token` and `web-service.json` remain the Web discovery/authentication mechanism.
 - Private startup logs (`cli-daemon-<uuid>.log` and `logs/desktop-backend-*.log`) remain for diagnosis.
-  After diagnostics initialization, Node mirrors application records as single-line JSON when stdout
-  is redirected, including these launch files; interactive terminals retain readable text. These
-  captures can still contain raw startup errors and third-party stderr, so they are not strict JSONL
-  files. Use config-root `logs/main.log` for canonical structured records. Existing capture filenames,
-  permissions and retention are unchanged; old captures are not rewritten.
+  Desktop and CLI launchers retain the first 5 MiB of combined native stdout and stderr per
+  launch. A detached reader drains later output until the last writer closes, including after
+  the launcher exits. Routine application diagnostics go to the rotating config-root
+  `logs/main.log`; the launch log also records terminal failures and the SQLite version used by package verification. A directly
+  invoked backend retains its existing terminal or redirected console output. On startup failure
+  the CLI reads up to 64 KiB from the end of its launch log to display the last 30 lines.
+  Each time the desktop launcher creates a backend startup log, it keeps the newest 20
+  `logs/desktop-backend-*.log` files and removes older ones, including files from earlier versions.
+  It retains older logs that are still open or whose use it cannot verify, and retries on a later launch.
 - Proven-new Windows profiles initialize the existing `Local State.os_crypt.encrypted_key` under
   the bootstrap lock before Chromium starts. No replacement of an existing key is permitted.
 - Linux AppImage cache `~/.cache/open-science/appimage-cli/<sha256>/complete.json` (or XDG cache

@@ -5,6 +5,10 @@ import {
 } from './desktop-runtime-recovery'
 import type { DesktopRuntimeClient } from './desktop-runtime-client'
 import type { ServiceLifetimeRecord } from './local-service-lifetime'
+import { DesktopBackendStartupError } from './backend-startup'
+
+const recoveryLog = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn() }))
+vi.mock('@aipoch/diagnostics/node', () => ({ createLogger: () => recoveryLog }))
 
 vi.mock('./runtime-stop-confirmation', () => ({ isRuntimeProcessAlive: vi.fn(() => true) }))
 import { isRuntimeProcessAlive } from './runtime-stop-confirmation'
@@ -27,7 +31,101 @@ afterEach(() => {
   vi.mocked(isRuntimeProcessAlive).mockReturnValue(true)
 })
 describe('same-backend desktop recovery', () => {
+  it.each(['connect', 'control'])(
+    'keeps the concrete failure when %s reaches the deadline',
+    async (stage) => {
+      vi.useFakeTimers()
+      const original = client()
+      const pending = client()
+      Object.assign(pending, {
+        runtimeInfo: () => ({ generation: 'test-generation', controlReason: 'operation-pending' }),
+        refreshControl: vi.fn(async () => {})
+      })
+      const connect = vi
+        .fn()
+        .mockRejectedValueOnce(
+          Object.assign(new Error('endpoint refused'), { code: 'ECONNREFUSED' })
+        )
+        .mockImplementation(() =>
+          stage === 'connect' ? new Promise(() => {}) : Promise.resolve(pending)
+        )
+      const recovery = createDesktopRuntimeRecovery({
+        client: original,
+        connect,
+        activate: vi.fn(),
+        onState: vi.fn(),
+        automatic: true,
+        timeoutMs: 1_000
+      })
+      recovery.disconnect(original)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(connect).toHaveBeenCalledTimes(2)
+      expect(JSON.parse(recovery.state().diagnostics!)).toMatchObject({
+        timedOut: true,
+        operation: 'connect',
+        error: { message: 'endpoint refused', code: 'ECONNREFUSED' }
+      })
+      recovery.setClosing(true)
+    }
+  )
+  it('retains and logs the redacted bootstrap cause instead of only attempt-failed', async () => {
+    const original = client()
+    const failure = new DesktopBackendStartupError(
+      'Startup failed api_key=private-recovery-key at C:\\private-user\\logs',
+      'credentials',
+      true,
+      'C:\\private-user\\logs',
+      {
+        protocolVersion: 1,
+        attemptId: '84467a64-32a4-40d9-88a7-c509b8bcc923',
+        stage: 'credentials',
+        kind: 'failed',
+        code: 'credential-unavailable',
+        reason: 'ciphertext-inventory-unavailable',
+        diagnostic: {
+          code: 'inventory-failed',
+          source: 'cookies',
+          stage: 'read-files',
+          reason: 'operation-failed',
+          systemCode: 'EACCES'
+        }
+      }
+    )
+    Object.assign(failure, { cause: Object.assign(new Error('read denied'), { code: 'EACCES' }) })
+    const recovery = createDesktopRuntimeRecovery({
+      client: original,
+      connect: async () => {
+        throw failure
+      },
+      activate: vi.fn(),
+      onState: vi.fn()
+    })
+    recovery.disconnect(original)
+    await recovery.reconnect()
+    const diagnostics = JSON.parse(recovery.state().diagnostics!)
+    expect(diagnostics).toMatchObject({
+      reason: 'attempt-failed',
+      startupStage: 'credentials',
+      credentialReason: 'ciphertext-inventory-unavailable',
+      error: { name: 'DesktopBackendStartupError', cause: { code: 'EACCES' } },
+      credentialDiagnostic: { code: 'inventory-failed', source: 'cookies', systemCode: 'EACCES' }
+    })
+    expect(recovery.state().diagnostics).not.toContain('private-recovery-key')
+    expect(recovery.state().diagnostics).not.toContain('private-user')
+    expect(recoveryLog.warn).toHaveBeenCalledWith(
+      'desktop runtime recovery failed',
+      expect.objectContaining({ startupStage: 'credentials', error: diagnostics.error })
+    )
+    expect(recoveryLog.warn.mock.lastCall?.[1]).toHaveProperty('credentialDiagnostic', {
+      code: 'inventory-failed',
+      source: 'cookies',
+      stage: 'read-files',
+      reason: 'operation-failed',
+      systemCode: 'EACCES'
+    })
+  })
   it('deduplicates concurrent attempts, waits for reconciliation, ignores old disconnects', async () => {
+    recoveryLog.info.mockClear()
     const old = client()
     const next = client()
     const hydration = deferred<void>()
@@ -46,11 +144,15 @@ describe('same-backend desktop recovery', () => {
     const b = recovery.reconnect()
     expect(a).toBe(b)
     await vi.waitFor(() => expect(recovery.state().phase).toBe('reconciling'))
+    expect(recoveryLog.info).not.toHaveBeenCalled()
     hydration.resolve()
     await a
     recovery.disconnect(old)
     expect(recovery.state().phase).toBe('connected')
     expect(connect).toHaveBeenCalledTimes(1)
+    expect(recoveryLog.info).toHaveBeenCalledExactlyOnceWith('desktop runtime reconnected', {
+      epoch: recovery.state().epoch
+    })
   })
   it('preserves owned authority only while the original retained child is alive', async () => {
     const old = client(7, true)
@@ -270,6 +372,43 @@ describe('same-backend desktop recovery', () => {
 })
 
 describe('reconciliation event buffer', () => {
+  it('exports bounded channel diagnostics for count and byte overflows across resets', async () => {
+    const { createDesktopRecoveryEventBuffer } = await import('./desktop-recovery-event-buffer')
+    const { projectDiagnosticError } = await import('./session-diagnostics/detail')
+    const buffer = createDesktopRecoveryEventBuffer()
+    const event = { channel: 'sessions:catalog-changed', payload: null }
+    const bytes = Buffer.byteLength(JSON.stringify(event))
+    for (let i = 0; i < 2048; i++) buffer.push(event)
+    const overflow = (incoming: { channel: string; payload: unknown }): unknown => {
+      const error = vi.fn(() => buffer.push(incoming))
+      expect(error).toThrow('Desktop recovery event budget exceeded.')
+      const details = projectDiagnosticError(error.mock.results[0].value)?.details
+      return JSON.parse(String(details))
+    }
+    expect(overflow(event)).toEqual({
+      countExceeded: true,
+      bytesExceeded: false,
+      queuedEvents: 2048,
+      queuedBytes: 2048 * bytes,
+      incomingChannel: event.channel,
+      incomingBytes: bytes,
+      elapsedSinceResetMs: expect.any(Number),
+      topQueuedChannels: { [event.channel]: { count: 2048, bytes: 2048 * bytes } }
+    })
+
+    buffer.clear()
+    const large = { channel: 'private-channel-name', payload: 'x'.repeat(16 * 1024 * 1024) }
+    expect(overflow(large)).toMatchObject({
+      countExceeded: false,
+      bytesExceeded: true,
+      queuedEvents: 0,
+      queuedBytes: 0,
+      incomingChannel: 'other',
+      incomingBytes: Buffer.byteLength(JSON.stringify(large)),
+      topQueuedChannels: {}
+    })
+  })
+
   it('drops an in-flight Session snapshot when its deletion arrives before replay finishes', async () => {
     const { createDesktopRecoveryEventBuffer } = await import('./desktop-recovery-event-buffer')
     const buffer = createDesktopRecoveryEventBuffer()

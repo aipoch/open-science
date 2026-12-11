@@ -1,5 +1,13 @@
+import type { TeamCaseUploadMetadata } from '../../shared/team-cases'
+import {
+  PACKAGE_NOTE_FILENAME,
+  packageResourceKey,
+  type PackageAttachmentIndex
+} from '../../shared/package-attachment'
+import { ApplicationCommandError } from '../../shared/application-command-contract'
 import type { PackageFileSelection } from '../../shared/session-package'
 import { randomUUID } from 'node:crypto'
+import { withImageTaskSnapshot } from '../image-model/stored-tasks'
 import { createLogger } from '@aipoch/diagnostics/node'
 import {
   startDiagnosticOperation,
@@ -15,6 +23,7 @@ import {
   packageImportPercent
 } from '../../shared/session-package'
 import type {
+  AgentPackageOperationReference,
   BrowserPackageTransfer,
   PackageOperationRequest,
   PackageOperationSnapshot,
@@ -23,8 +32,15 @@ import type {
   PackageSelectionSummary,
   SessionPackageRequest,
   SessionPackageImportRequest,
-  SensitiveContentEvidence
+  SensitiveContentEvidence,
+  SensitiveExportDecision
 } from '../../shared/session-package'
+
+export class PackageExportBlockedError extends Error {}
+
+type ExportSelection = PackageFileSelection & {
+  packageAttachments?: PackageSelectionSummary['packageAttachments']
+}
 
 // One native package operation owns cancellation and presentation, independently of renderer lifetime.
 export class SessionPackageOperation {
@@ -39,7 +55,9 @@ export class SessionPackageOperation {
   private pendingImports: NonNullable<PackageOperationSnapshot['pendingImports']> = []
   private importQueueFull = false
   private browserTransfers: BrowserPackageTransfer[] = []
-  private selection?: (selection: PackageFileSelection) => void
+  private selection?: (selection: ExportSelection) => void
+  private attachmentRemovalOperationId?: string
+  private selectedUploadTarget?: TeamCaseUploadMetadata
   private lastProgressAt = 0
   private completion: Promise<unknown> = Promise.resolve()
   async close(): Promise<void> {
@@ -47,7 +65,8 @@ export class SessionPackageOperation {
     await this.completion
   }
   constructor(
-    private readonly changed: (snapshot: PackageOperationSnapshot) => void = () => undefined
+    private readonly changed: (snapshot: PackageOperationSnapshot) => void = () => undefined,
+    private readonly persistImport?: (snapshot: PackageOperationSnapshot) => Promise<void>
   ) {}
 
   get snapshot(): PackageOperationSnapshot | null {
@@ -154,11 +173,18 @@ export class SessionPackageOperation {
     const current = this.current!
     return {
       state: current.state,
+      ...(current.progress.importStage ? { importStage: current.progress.importStage } : {}),
       cleanupPending: Boolean(current.cleanupPending),
       completedBytes: current.progress.completedBytes,
       totalBytes: current.progress.totalBytes,
       completedFiles: current.progress.completedFiles,
-      totalFiles: current.progress.totalFiles
+      totalFiles: current.progress.totalFiles,
+      ...(current.sensitiveExportDecision
+        ? {
+            reviewDecision: current.sensitiveExportDecision.decision,
+            reviewSource: current.sensitiveExportDecision.source
+          }
+        : {})
     }
   }
 
@@ -283,17 +309,89 @@ export class SessionPackageOperation {
     return pending
   }
 
+  get uploadTarget(): TeamCaseUploadMetadata | undefined {
+    return this.selectedUploadTarget ? { ...this.selectedUploadTarget } : undefined
+  }
+
+  restoreAttachmentDraft(
+    draft: NonNullable<PackageOperationSnapshot['packageAttachmentDraft']>,
+    error: string
+  ): void {
+    if (this.current) this.current = { ...this.current, packageAttachmentDraft: draft, error }
+  }
+  async deleteAttachment(
+    {
+      operationId,
+      attachmentId,
+      baseRevision
+    }: Extract<PackageOperationRequest, { action: 'delete-attachment' }>,
+    remove: (session: SessionPackageRequest) => Promise<PackageAttachmentIndex>
+  ): Promise<PackageOperationSnapshot | null> {
+    const current = this.current
+    const attachments = current?.summary?.packageAttachments
+    const file = attachments?.index?.files.find((item) => item.id === attachmentId)
+    if (
+      current?.id !== operationId ||
+      current.kind !== 'export' ||
+      current.state !== 'awaiting-selection' ||
+      !current.session ||
+      !this.selection ||
+      !attachments ||
+      attachments.readOnly ||
+      !file ||
+      file.name === PACKAGE_NOTE_FILENAME ||
+      this.attachmentRemovalOperationId === operationId
+    )
+      throw new Error('Package attachment selection is unavailable.')
+    if (attachments.index?.revision !== baseRevision)
+      throw new Error('Package attachments changed. Review the updated selection.')
+
+    this.attachmentRemovalOperationId = operationId
+    try {
+      const index = await remove(current.session)
+      const latest = this.current
+      if (latest?.id === operationId && latest.state === 'awaiting-selection' && latest.summary) {
+        const draft = latest.packageAttachmentDraft
+        const resourceKey = file.resource && packageResourceKey(file.resource)
+        this.current = {
+          ...latest,
+          summary: {
+            ...latest.summary,
+            packageAttachments: {
+              ...attachments,
+              index,
+              resources: attachments.resources?.filter(
+                (resource) => packageResourceKey(resource) !== resourceKey
+              )
+            }
+          },
+          packageAttachmentDraft: draft && {
+            ...draft,
+            baseRevision: index.revision,
+            files: draft.files.filter((row) => row.id !== attachmentId)
+          }
+        }
+        this.publish()
+      }
+      return this.snapshot
+    } finally {
+      if (this.attachmentRemovalOperationId === operationId)
+        this.attachmentRemovalOperationId = undefined
+    }
+  }
+
   selectFiles = (
     files: PackageSelectableFile[],
     budgetSignal?: AbortSignal,
-    summary?: PackageSelectionSummary
-  ): Promise<PackageFileSelection> => {
+    summary?: PackageSelectionSummary,
+    sessionTitle?: string
+  ): Promise<ExportSelection> => {
     const signal =
       this.controller &&
       AbortSignal.any([this.controller.signal, ...(budgetSignal ? [budgetSignal] : [])])
     if (!signal || !this.current) throw new Error('No active package operation.')
     signal.throwIfAborted()
-    const selected = new Promise<PackageFileSelection>((resolve, reject) => {
+    const selected = new Promise<ExportSelection>((resolve, reject) => {
       const abort = (): void => {
         this.selection = undefined
         reject(signal.reason)
@@ -310,6 +408,7 @@ export class SessionPackageOperation {
       state: 'awaiting-selection',
       files,
       summary,
+      ...(sessionTitle !== undefined ? { sessionTitle: sessionTitle.slice(0, 1000) } : {}),
       progress: { phase: 'selecting' }
     }
     this.publish()
@@ -319,6 +418,10 @@ export class SessionPackageOperation {
   respond(request: PackageOperationRequest): PackageOperationSnapshot | null {
     if (request.action === 'snapshot') return this.snapshot
     if (
+      request.action === 'agent-export' ||
+      request.action === 'agent-import' ||
+      request.action === 'agent-fork' ||
+      request.action === 'respond-export-review' ||
       [
         'reveal',
         'retry-cleanup',
@@ -326,13 +429,30 @@ export class SessionPackageOperation {
         'next-import',
         'retry-import',
         'export-with-sensitive-content',
+        'delete-attachment',
         'dismiss-queue-warning'
       ].includes(request.action)
     )
       throw new Error('This action must be handled by the desktop owner.')
     if (!this.current || request.operationId !== this.current.id || !this.controller)
       throw new Error('The package operation is no longer active.')
-    if (request.action === 'set-speed') {
+    if (
+      this.attachmentRemovalOperationId === request.operationId &&
+      (request.action === 'update-attachment-draft' || request.action === 'select')
+    )
+      throw new Error('Wait for the attachment to be deleted.')
+    if (request.action === 'update-attachment-draft') {
+      const selection = this.current.summary?.packageAttachments
+      if (
+        this.current.kind !== 'export' ||
+        this.current.state !== 'awaiting-selection' ||
+        !selection ||
+        selection.readOnly
+      )
+        throw new Error('Package attachment selection is unavailable.')
+      this.current = { ...this.current, packageAttachmentDraft: request.draft }
+      this.publish()
+    } else if (request.action === 'set-speed') {
       if (
         request.bytesPerSecond !== null &&
         (!Number.isInteger(request.bytesPerSecond) ||
@@ -386,10 +506,24 @@ export class SessionPackageOperation {
         )
       if (files.some((file) => file.requiredForEvidence && keys.has(file.storageKey)))
         throw new Error('Invalid package selection.')
-      this.current = { ...this.current, state: 'running', files: undefined, summary: undefined }
+      if ((request.destination === 'org-case') !== Boolean(request.orgCase))
+        throw new Error('Invalid package selection.')
+      const packageAttachments = this.current.summary?.packageAttachments
+      this.selectedUploadTarget =
+        request.destination === 'org-case' && request.orgCase ? { ...request.orgCase } : undefined
+      this.current = {
+        ...this.current,
+        state: 'running',
+        files: undefined,
+        summary: undefined,
+        sessionTitle: undefined,
+        exportDestination: request.destination ?? 'local'
+      }
       this.selection({
         excludedStorageKeys: [...keys],
-        includePdfNotes: request.includePdfNotes === true
+        includePdfNotes: request.includePdfNotes === true,
+        ...(packageAttachments ? { packageAttachments } : {}),
+        ...(request.includeResearchFilms ? { includeResearchFilms: true } : {})
       })
       this.publish()
     }
@@ -406,6 +540,53 @@ export class SessionPackageOperation {
     if (!this.current) return
     this.current = { ...this.current, sensitiveContent: evidence.slice(0, 20) }
     this.publish()
+  }
+
+  requestSensitiveExportReview(
+    review: NonNullable<PackageOperationSnapshot['sensitiveExportReview']>,
+    evidence: SensitiveContentEvidence[]
+  ): void {
+    if (!this.current || !this.controller) throw new Error('No active export operation.')
+    this.current = {
+      ...this.current,
+      state: 'awaiting-selection',
+      progress: { phase: 'confirming' },
+      sensitiveExportReview: review,
+      sensitiveContent: evidence.slice(0, 20),
+      presentationRevision: (this.current.presentationRevision ?? 0) + 1
+    }
+    this.publish()
+  }
+
+  finishSensitiveExportReview(
+    decision?: Pick<SensitiveExportDecision, 'source' | 'decision'>
+  ): void {
+    const review = this.current?.sensitiveExportReview
+    if (!this.current || !review || !this.controller) return
+    const destinationPath = this.current.agent?.destinationPath
+    this.current = {
+      ...this.current,
+      sensitiveExportReview: undefined,
+      sensitiveContent: undefined,
+      ...(decision && destinationPath
+        ? {
+            sensitiveExportDecision: {
+              ...decision,
+              destinationPath,
+              expiresAt: review.expiresAt,
+              sizeBytes: review.fileDigest.sizeBytes,
+              sha256: review.fileDigest.checksum
+            }
+          }
+        : {}),
+      ...(this.current.state === 'awaiting-selection' ? { state: 'running' as const } : {})
+    }
+    this.publish()
+  }
+
+  setAgentFailure(failure: NonNullable<PackageOperationSnapshot['agent']>['failure']): void {
+    if (this.current?.agent)
+      this.current = { ...this.current, agent: { ...this.current.agent, failure } }
   }
 
   async retryCleanup(
@@ -429,7 +610,9 @@ export class SessionPackageOperation {
     try {
       await work(this.controller.signal)
       this.diagnostic.complete({ cleanupPending: false })
-      this.current = { ...previous, cleanupPending: false }
+      const cleaned = { ...previous, cleanupPending: false }
+      if (previous.kind === 'import' && previous.agent) await this.persistImport?.(cleaned)
+      this.current = cleaned
     } catch (error) {
       if (this.controller.signal.aborted) this.diagnostic.cancel({ cleanupPending: true })
       else this.diagnostic.fail(error, { cleanupPending: true })
@@ -460,15 +643,24 @@ export class SessionPackageOperation {
     work: (signal: AbortSignal) => Promise<T>,
     importTarget?: PackageOperationSnapshot['importTarget'],
     requiresRecovery?: () => boolean,
-    downloadSlug?: string
+    downloadSlug?: string,
+    exportDestination?: PackageOperationSnapshot['exportDestination'],
+    agent?: AgentPackageOperationReference
   ): Promise<T> {
-    if (this.controller) throw new Error('A Session package operation is already in progress.')
+    if (this.controller)
+      throw new ApplicationCommandError(
+        'session-package-busy',
+        'A Session package operation is already in progress.'
+      )
+    this.selectedUploadTarget = undefined
     const controller = new AbortController()
     this.controller = controller
     this.current = {
       id: randomUUID(),
       kind,
       session,
+      ...(exportDestination ? { exportDestination } : {}),
+      ...(agent ? { agent } : {}),
       importTarget,
       state: 'running',
       ...(downloadSlug ? { useCaseDownload: { slug: downloadSlug, completedBytes: 0 } } : {}),
@@ -476,33 +668,43 @@ export class SessionPackageOperation {
     }
     this.diagnostic = startDiagnosticOperation(createLogger('session-package'), {
       operation: `session-package.${kind}`,
-      operationId: this.current.id
+      operationId: this.current.id,
+      ...(agent?.correlationId ? { fields: { correlationId: agent.correlationId } } : {})
     })
+    if (kind === 'import' && agent) await this.persistImport?.(this.current)
     this.publish()
     let settled!: () => void
     this.completion = new Promise<void>((resolve) => {
       settled = resolve
     })
     try {
-      const result = await work(controller.signal)
-      this.current = {
+      const result = await (kind === 'export' || kind === 'fork'
+        ? withImageTaskSnapshot(() => work(controller.signal))
+        : work(controller.signal))
+      const completed: PackageOperationSnapshot = {
         ...this.current!,
         state: 'succeeded',
+        packageAttachmentDraft: undefined,
         files: undefined,
         summary: undefined,
+        sessionTitle: undefined,
         importPreview: undefined
       }
+      if (kind === 'import' && agent) await this.persistImport?.(completed)
+      this.current = completed
       this.diagnostic.complete(this.diagnosticFields())
       return result
     } catch (error) {
       const sensitiveContent = this.current?.sensitiveContent
       // A cancelled transfer can still own a durable import that must remain retryable.
       const recoveryRequired = this.current?.result?.recovery || requiresRecovery?.()
-      this.current = {
+      const failed: PackageOperationSnapshot = {
         ...this.current!,
         state: controller.signal.aborted && !recoveryRequired ? 'cancelled' : 'failed',
+        packageAttachmentDraft: undefined,
         files: undefined,
         summary: undefined,
+        sessionTitle: undefined,
         importPreview: undefined,
         error:
           controller.signal.aborted && !recoveryRequired
@@ -510,8 +712,15 @@ export class SessionPackageOperation {
             : error instanceof Error
               ? error.message
               : String(error),
+        ...(kind === 'export' &&
+        error instanceof PackageExportBlockedError &&
+        !controller.signal.aborted
+          ? { exportBlocked: true as const }
+          : {}),
         ...(sensitiveContent ? { sensitiveContent } : {})
       }
+      if (kind === 'import' && agent) await this.persistImport?.(failed)
+      this.current = failed
       if (controller.signal.aborted) this.diagnostic.cancel(this.diagnosticFields())
       else this.diagnostic.fail(error, this.diagnosticFields())
       throw error
@@ -519,6 +728,7 @@ export class SessionPackageOperation {
       this.diagnostic = undefined
       this.diagnosticSnapshot = undefined
       this.selection = undefined
+      this.selectedUploadTarget = undefined
       this.importResponse = undefined
       this.controller = undefined
       this.publish()

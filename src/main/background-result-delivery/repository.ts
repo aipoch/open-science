@@ -3,12 +3,15 @@ import type {
   PrismaClient
 } from '@prisma/client'
 import { Prisma } from '@prisma/client'
+import { revealProtectedString } from '../secure-storage'
+import { createLogger } from '@aipoch/diagnostics/node'
 
 import type {
   BackgroundResultDelivery,
   BackgroundResultDeliveryState,
   BackgroundResultSourceRef
 } from '../../shared/background-result-delivery'
+import type { ComputeCancellationFailureSnapshot } from '../../shared/background-result-delivery'
 
 type DeliveryClient = Pick<
   PrismaClient,
@@ -16,6 +19,37 @@ type DeliveryClient = Pick<
 >
 
 const dateMs = (value: Date | null): number | undefined => value?.getTime()
+const log = createLogger('background-result-delivery')
+
+const readSourceSnapshot = (
+  value: string | null,
+  deliveryId: string
+): ComputeCancellationFailureSnapshot | undefined => {
+  if (value === null) return undefined
+  try {
+    const snapshot: unknown = JSON.parse(revealProtectedString(value))
+    if (!snapshot || typeof snapshot !== 'object')
+      throw new Error('Invalid cancellation failure snapshot.')
+    const entry = snapshot as Partial<ComputeCancellationFailureSnapshot>
+    if (
+      typeof entry.jobId !== 'string' ||
+      typeof entry.operationId !== 'string' ||
+      !['queued', 'submitted', 'running'].includes(entry.jobStatus ?? '') ||
+      !Number.isSafeInteger(entry.revision) ||
+      !entry.error ||
+      typeof entry.error.code !== 'string' ||
+      typeof entry.error.message !== 'string'
+    ) {
+      throw new Error('Invalid cancellation failure snapshot.')
+    }
+    return entry as ComputeCancellationFailureSnapshot
+  } catch {
+    // Keep one unreadable event out of its siblings' claim/read path. The existing delivery
+    // owner will surface this source as needing attention; never log protected error text.
+    log.warn('Cancellation failure snapshot is unavailable', { deliveryId })
+    return undefined
+  }
+}
 
 const toDelivery = (row: PrismaBackgroundResultDelivery): BackgroundResultDelivery => ({
   id: row.id,
@@ -32,7 +66,8 @@ const toDelivery = (row: PrismaBackgroundResultDelivery): BackgroundResultDelive
     : { claimExpiresAt: dateMs(row.claimExpiresAt) }),
   ...(row.continuationMessageId ? { continuationMessageId: row.continuationMessageId } : {}),
   createdAt: row.createdAt.getTime(),
-  updatedAt: row.updatedAt.getTime()
+  updatedAt: row.updatedAt.getTime(),
+  ...(row.sourceSnapshot ? { sourceSnapshot: readSourceSnapshot(row.sourceSnapshot, row.id) } : {})
 })
 
 const assertOwnership = (
@@ -156,43 +191,47 @@ class BackgroundResultDeliveryRepository {
     source: BackgroundResultSourceRef
   ): Promise<Readonly<{ delivery: BackgroundResultDelivery; transitioned: boolean }>> {
     const client = await this.getClient()
-    return client.$transaction(async (tx) => {
-      const where = {
-        sourceKind_sourceId: { sourceKind: source.sourceKind, sourceId: source.sourceId }
-      }
-      const existing = await tx.backgroundResultDelivery.findUnique({ where })
-      if (!existing) {
-        const created = await tx.backgroundResultDelivery.create({
+    // Foreground observation competes with notification writes on the same SQLite connection.
+    return client.$transaction(
+      async (tx) => {
+        const where = {
+          sourceKind_sourceId: { sourceKind: source.sourceKind, sourceId: source.sourceId }
+        }
+        const existing = await tx.backgroundResultDelivery.findUnique({ where })
+        if (!existing) {
+          const created = await tx.backgroundResultDelivery.create({
+            data: {
+              id: `${source.sourceKind}:${source.sourceId}`,
+              sourceKind: source.sourceKind,
+              sourceId: source.sourceId,
+              projectId: source.projectId,
+              sessionId: source.sessionId,
+              agentFrameId: source.agentFrameId,
+              state: 'consumed'
+            }
+          })
+          return { delivery: toDelivery(created), transitioned: true }
+        }
+        assertOwnership(existing, source)
+        const changed = await tx.backgroundResultDelivery.updateMany({
+          where: {
+            id: existing.id,
+            state: { in: ['waiting-result', 'pending', 'claimed', 'needs-attention'] }
+          },
           data: {
-            id: `${source.sourceKind}:${source.sourceId}`,
-            sourceKind: source.sourceKind,
-            sourceId: source.sourceId,
-            projectId: source.projectId,
-            sessionId: source.sessionId,
-            agentFrameId: source.agentFrameId,
-            state: 'consumed'
+            state: 'consumed',
+            claimToken: null,
+            claimExpiresAt: null,
+            continuationMessageId: null
           }
         })
-        return { delivery: toDelivery(created), transitioned: true }
-      }
-      assertOwnership(existing, source)
-      const changed = await tx.backgroundResultDelivery.updateMany({
-        where: {
-          id: existing.id,
-          state: { in: ['waiting-result', 'pending', 'claimed', 'needs-attention'] }
-        },
-        data: {
-          state: 'consumed',
-          claimToken: null,
-          claimExpiresAt: null,
-          continuationMessageId: null
-        }
-      })
-      const row = await tx.backgroundResultDelivery.findUniqueOrThrow({
-        where: { id: existing.id }
-      })
-      return { delivery: toDelivery(row), transitioned: changed.count === 1 }
-    })
+        const row = await tx.backgroundResultDelivery.findUniqueOrThrow({
+          where: { id: existing.id }
+        })
+        return { delivery: toDelivery(row), transitioned: changed.count === 1 }
+      },
+      { maxWait: 10_000 }
+    )
   }
 
   async hasDeliveryPath(
@@ -355,17 +394,18 @@ class BackgroundResultDeliveryRepository {
   async prepareContinuation(
     ids: readonly string[],
     claimToken: string,
-    continuationMessageId: string
+    continuationMessageId: string,
+    previousContinuationMessageId?: string
   ): Promise<number> {
     const client = await this.getClient()
+    const owned = { id: { in: [...ids] }, state: 'claimed', claimToken }
+    if (previousContinuationMessageId === continuationMessageId)
+      return client.backgroundResultDelivery.count({
+        where: { ...owned, continuationMessageId }
+      })
     return (
       await client.backgroundResultDelivery.updateMany({
-        where: {
-          id: { in: [...ids] },
-          state: 'claimed',
-          claimToken,
-          OR: [{ continuationMessageId: null }, { continuationMessageId }]
-        },
+        where: { ...owned, continuationMessageId: previousContinuationMessageId ?? null },
         data: { continuationMessageId }
       })
     ).count

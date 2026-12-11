@@ -1,15 +1,23 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import * as childProcess from 'node:child_process'
+import { mapWsl2Path } from './index.js'
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
   mapWslUncPath,
   wsl2Launch,
+  wslUncDistro,
   type Wsl2Launch
 } from '../runtime/src/platform/wsl2-isolation.js'
 import { cacheEnvironmentFixture } from '../test/cache-environment.js'
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>()
+  return { ...actual, execFile: vi.fn(actual.execFile) }
+})
 
 const mapped = new Map([
   ['C:\\Open-Science\\Workspace 路径', '/mnt/c/Open-Science/Workspace 路径'],
@@ -23,6 +31,57 @@ const reconciled = async (): Promise<boolean> => true
 afterEach(() => vi.unstubAllEnvs())
 
 describe('WSL2 sandbox adapter', () => {
+  it('maps resource paths through the selected distro without assuming a drive mount', async () => {
+    const target = {
+      kind: 'wsl2' as const,
+      profileId: 'profile',
+      distro: 'Ubuntu',
+      user: 'researcher'
+    }
+    const signal = new AbortController().signal
+    const exec = vi.mocked(childProcess.execFile).mockImplementation(((
+      _command,
+      _args,
+      _options,
+      callback: (error: Error | null, stdout: string, stderr: string) => void
+    ) => {
+      callback(null, '/custom-drive/Skill resources\n', '')
+    }) as typeof childProcess.execFile)
+    try {
+      expect(await mapWsl2Path(target, 'E:\\Skill resources', signal)).toBe(
+        '/custom-drive/Skill resources'
+      )
+      expect(exec).toHaveBeenCalledWith(
+        expect.any(String),
+        [
+          '--distribution',
+          'Ubuntu',
+          '--user',
+          'researcher',
+          '--exec',
+          '/usr/bin/wslpath',
+          '-a',
+          '-u',
+          'E:\\Skill resources'
+        ],
+        expect.objectContaining({ signal, timeout: 5_000 }),
+        expect.any(Function)
+      )
+      exec.mockImplementation(((
+        _command,
+        _args,
+        _options,
+        callback: (error: Error | null, stdout: string, stderr: string) => void
+      ) => {
+        callback(new Error('mapping failed'), '', '')
+      }) as typeof childProcess.execFile)
+      await expect(mapWsl2Path(target, 'E:\\Skill resources')).rejects.toThrow(
+        'path mapping failed'
+      )
+    } finally {
+      exec.mockRestore()
+    }
+  })
   it.skipIf(process.platform === 'win32')(
     'resolves missing write-denied roots in the guest wrapper without interpreting command arguments',
     async () => {
@@ -31,6 +90,11 @@ describe('WSL2 sandbox adapter', () => {
       const missing = join(root, 'missing folder')
       const receipt = join(root, 'receipt')
       await writeFile(existing, 'original')
+      // This wrapper fixture runs on macOS too; only its /proc birth read is
+      // supplied by a fixture command. Guest integration verifies the real stat.
+      const awk = join(root, 'awk')
+      await writeFile(awk, "#!/bin/sh\nprintf '123\\n'\n")
+      await chmod(awk, 0o700)
       const launch = await wsl2Launch({
         target: { kind: 'wsl2', profileId: 'missing-write', distro: 'Ubuntu', user: 'fixture' },
         command: '--open-science-deny-write',
@@ -72,7 +136,7 @@ describe('WSL2 sandbox adapter', () => {
             '--',
             ...launch.argv.slice(bwrap + 1)
           ],
-          { encoding: 'utf8' }
+          { encoding: 'utf8', env: { ...process.env, PATH: `${root}:${process.env.PATH}` } }
         )
         const args = JSON.parse(output) as string[]
         const existingDeny = args.findIndex(
@@ -95,6 +159,27 @@ describe('WSL2 sandbox adapter', () => {
           missing
         ])
         expect(args.at(-1)).toBe('--open-science-deny-write')
+        const stdin = execFileSync(
+          '/bin/bash',
+          [
+            '--noprofile',
+            '--norc',
+            '-c',
+            launch.argv[wrapper - 1]!,
+            'fixture',
+            receipt,
+            'fixture-token',
+            process.execPath,
+            '-e',
+            'process.stdin.pipe(process.stdout)'
+          ],
+          {
+            encoding: 'utf8',
+            input: 'safe-frame\n',
+            env: { ...process.env, PATH: `${root}:${process.env.PATH}` }
+          }
+        )
+        expect(stdin).toBe('safe-frame\n')
       } finally {
         await launch.release()
         await rm(root, { recursive: true, force: true })
@@ -247,6 +332,7 @@ describe('WSL2 sandbox adapter', () => {
       openBridge
     })
 
+    expect(launch.memoryProbe.executionScope).not.toContain(launch.memoryProbe.token)
     expect(launch.argv[0]).toMatch(/wsl\.exe$/i)
     expect(launch.argv).toEqual(
       expect.arrayContaining([
@@ -810,6 +896,22 @@ describe('WSL2 sandbox adapter', () => {
   })
 })
 
+describe('wslUncDistro', () => {
+  it('classifies modern, legacy, case-insensitive and extended WSL UNC paths', () => {
+    expect(wslUncDistro('\\\\wsl.localhost\\Ubuntu\\home')).toBe('Ubuntu')
+    expect(wslUncDistro('\\\\wsl$\\Ubuntu\\home')).toBe('Ubuntu')
+    expect(wslUncDistro('\\\\WSL.LOCALHOST\\UBUNTU\\home')).toBe('UBUNTU')
+    expect(wslUncDistro('\\\\?\\UNC\\wsl.localhost\\Ubuntu\\home')).toBe('Ubuntu')
+    expect(wslUncDistro('\\\\?\\UNC\\wsl$\\Ubuntu\\home')).toBe('Ubuntu')
+  })
+
+  it('rejects SMB shares and lookalike hosts', () => {
+    expect(wslUncDistro('\\\\server\\share\\data')).toBeUndefined()
+    expect(wslUncDistro('\\\\wsl.localhost.evil\\Ubuntu\\home')).toBeUndefined()
+    expect(wslUncDistro('\\\\?\\UNC\\server\\share\\data')).toBeUndefined()
+  })
+})
+
 describe('mapWslUncPath', () => {
   it('maps Explorer-style distro paths straight to the guest', () => {
     expect(mapWslUncPath('\\\\wsl.localhost\\Ubuntu\\home\\researcher\\project', 'Ubuntu')).toBe(
@@ -817,6 +919,12 @@ describe('mapWslUncPath', () => {
     )
     expect(mapWslUncPath('\\\\wsl$\\Ubuntu\\home\\researcher\\Documents\\archive', 'Ubuntu')).toBe(
       '/home/researcher/Documents/archive'
+    )
+    expect(mapWslUncPath('\\\\?\\UNC\\wsl.localhost\\Ubuntu\\home\\researcher', 'Ubuntu')).toBe(
+      '/home/researcher'
+    )
+    expect(mapWslUncPath('\\\\?\\UNC\\wsl$\\Ubuntu\\home\\researcher', 'Ubuntu')).toBe(
+      '/home/researcher'
     )
   })
 
@@ -834,8 +942,10 @@ describe('mapWslUncPath', () => {
     expect(mapWslUncPath('/home/researcher', 'Ubuntu')).toBeUndefined()
   })
 
-  it('authorizes same-distro UNC path environment values before mapping them', async () => {
-    const unc = '\\\\wsl.localhost\\Ubuntu\\home\\researcher\\data'
+  it.each([
+    '\\\\wsl.localhost\\Ubuntu\\home\\researcher\\data',
+    '\\\\?\\UNC\\wsl.localhost\\Ubuntu\\home\\researcher\\data'
+  ])('authorizes same-distro UNC path environment values before mapping them: %s', async (unc) => {
     const mapPath = vi.fn(async (path: string) => mapWslUncPath(path, 'Ubuntu') ?? path)
     const launch = await wsl2Launch({
       target: {

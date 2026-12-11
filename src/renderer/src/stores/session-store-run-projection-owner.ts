@@ -1,3 +1,5 @@
+import type { ClassifiedFailure } from '../../../shared/failure/contract'
+import type { TeamTurnBilling } from '../../../shared/team'
 import type { StoreApi } from 'zustand'
 import {
   projectConversationMessage,
@@ -111,7 +113,8 @@ export type SessionRunProjectionActions = {
     turnUsage?: AcpTurnTokenUsage,
     promptMessageId?: string,
     contextWindowSample?: RunTerminalContextWindowSample,
-    modelCallUsage?: readonly AcpModelCallUsage[]
+    modelCallUsage?: readonly AcpModelCallUsage[],
+    teamTurnBilling?: TeamTurnBilling
   ) => void
   interruptRun: (
     sessionId: string,
@@ -120,7 +123,8 @@ export type SessionRunProjectionActions = {
     promptMessageId?: string,
     contextWindowSample?: RunTerminalContextWindowSample,
     turnUsage?: AcpTurnTokenUsage,
-    modelCallUsage?: readonly AcpModelCallUsage[]
+    modelCallUsage?: readonly AcpModelCallUsage[],
+    teamTurnBilling?: TeamTurnBilling
   ) => void
   markResumed: (
     sessionId: string,
@@ -140,9 +144,10 @@ export type SessionRunProjectionActions = {
     sessionId: string,
     error: string,
     opts?: {
-      reportable?: boolean
+      failure?: ClassifiedFailure
       promptMessageId?: string
       contextWindowSample?: RunTerminalContextWindowSample
+      teamTurnBilling?: TeamTurnBilling
     }
   ) => void
   setAgentStatus: (sessionId: string, text: string) => void
@@ -666,7 +671,14 @@ export const createSessionRunProjectionOwner = <
       })
     },
 
-    finishRun: (sessionId, turnUsage, promptMessageId, contextWindowSample, modelCallUsage) => {
+    finishRun: (
+      sessionId,
+      turnUsage,
+      promptMessageId,
+      contextWindowSample,
+      modelCallUsage,
+      teamTurnBilling
+    ) => {
       setSessionState((state) =>
         projectTerminalRun(
           state,
@@ -677,7 +689,8 @@ export const createSessionRunProjectionOwner = <
               turnUsage,
               promptMessageId,
               contextWindowSample,
-              modelCallUsage
+              modelCallUsage,
+              teamTurnBilling
             ),
           promptMessageId
         )
@@ -691,7 +704,8 @@ export const createSessionRunProjectionOwner = <
       promptMessageId,
       contextWindowSample,
       turnUsage,
-      modelCallUsage
+      modelCallUsage,
+      teamTurnBilling
     ) => {
       setSessionState((state) =>
         projectTerminalRun(
@@ -705,7 +719,8 @@ export const createSessionRunProjectionOwner = <
               promptMessageId,
               contextWindowSample,
               turnUsage,
-              modelCallUsage
+              modelCallUsage,
+              teamTurnBilling
             ),
           promptMessageId
         )
@@ -741,7 +756,7 @@ export const createSessionRunProjectionOwner = <
           interrupted: undefined,
           resumeRecovery: undefined,
           error: undefined,
-          errorReportable: undefined,
+          failure: undefined,
           pendingHistoryReplay: undefined,
           updatedAt: Date.now()
         }))
@@ -774,9 +789,10 @@ export const createSessionRunProjectionOwner = <
             projectFailedRun(
               session,
               message,
-              opts?.reportable,
+              opts?.failure,
               opts?.promptMessageId,
-              opts?.contextWindowSample
+              opts?.contextWindowSample,
+              opts?.teamTurnBilling
             ),
           opts?.promptMessageId
         )

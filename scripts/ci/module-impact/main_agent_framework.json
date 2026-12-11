@@ -8,31 +8,48 @@
     "src/main/agent-framework/claude-shared-settings.integration.test.ts",
     "src/main/agent-framework/codebuddy.test.ts",
     "src/main/agent-framework/codebuddy.ts",
+    "src/main/settings/codebuddy-session-profile.ts",
     "src/main/agent-framework/codex-native-model-instructions.md",
     "src/main/agent-framework/codex.test.ts",
     "src/main/agent-framework/codex.ts",
     "src/main/agent-framework/index.ts",
     "src/main/agent-framework/native-shell-policy.test.ts",
+    "src/main/agent-framework/opencode-mcp-image.integration.test.ts",
     "src/main/agent-framework/opencode-mcp-isolation.integration.test.ts",
     "src/main/agent-framework/opencode-session-header.integration.test.ts",
     "src/main/agent-framework/opencode-skill-reference.integration.test.ts",
+    "src/main/agent-framework/opencode-v2-skill-loading.integration.test.ts",
     "src/main/agent-framework/opencode.test.ts",
     "src/main/agent-framework/opencode.ts",
+    "src/main/agent-framework/pi-runtime.test.ts",
+    "src/main/agent-framework/pi-runtime.ts",
+    "src/main/agent-framework/pi.ts",
     "src/main/agent-framework/registry.test.ts",
     "src/main/agent-framework/registry.ts",
     "src/main/agent-framework/resolved-agent-backend-leases.test.ts",
     "src/main/agent-framework/resolved-agent-backend-leases.ts",
+    "src/main/agent-framework/reviewer-mcp-transport.ts",
     "src/main/agent-framework/session-mcp-isolation.integration.test.ts",
-    "src/main/agent-framework/types.ts"
+    "src/main/agent-framework/types.ts",
+    "src/main/agent-framework/harness.ts",
+    "src/main/agent-framework/harness.test.ts",
+    "src/main/harness-acp/config.test.ts",
+    "src/main/harness-acp/config.ts"
   ],
   "interfacePaths": [
     "src/main/agent-framework/app-mcp-names.ts",
     "src/main/agent-framework/claude-code.ts",
     "src/main/agent-framework/codebuddy.ts",
+    "src/main/settings/codebuddy-session-profile.ts",
     "src/main/agent-framework/codex.ts",
     "src/main/agent-framework/index.ts",
     "src/main/agent-framework/opencode.ts",
-    "src/main/agent-framework/types.ts"
+    "src/main/agent-framework/pi-runtime.ts",
+    "src/main/agent-framework/pi.ts",
+    "src/main/agent-framework/reviewer-mcp-transport.ts",
+    "src/main/agent-framework/types.ts",
+    "src/main/agent-framework/harness.ts",
+    "src/main/harness-acp/config.ts"
   ],
   "consumerModules": [],
   "testFiles": {
@@ -44,13 +61,18 @@
       "src/main/agent-framework/codebuddy.test.ts",
       "src/main/agent-framework/codex.test.ts",
       "src/main/agent-framework/native-shell-policy.test.ts",
+      "src/main/agent-framework/opencode-mcp-image.integration.test.ts",
       "src/main/agent-framework/opencode-mcp-isolation.integration.test.ts",
       "src/main/agent-framework/opencode-session-header.integration.test.ts",
       "src/main/agent-framework/opencode-skill-reference.integration.test.ts",
+      "src/main/agent-framework/opencode-v2-skill-loading.integration.test.ts",
       "src/main/agent-framework/opencode.test.ts",
+      "src/main/agent-framework/pi-runtime.test.ts",
       "src/main/agent-framework/registry.test.ts",
       "src/main/agent-framework/resolved-agent-backend-leases.test.ts",
-      "src/main/agent-framework/session-mcp-isolation.integration.test.ts"
+      "src/main/agent-framework/session-mcp-isolation.integration.test.ts",
+      "src/main/agent-framework/harness.test.ts",
+      "src/main/harness-acp/config.test.ts"
     ],
     "contract": [
       "src/preload/index.test.ts",
@@ -133,6 +155,7 @@
       "src/main/acp/shutdown-guard.test.ts",
       "src/main/acp/side-chat-interaction-admission.test.ts",
       "src/main/acp/turn-skill-owner.test.ts",
+      "src/main/harness-acp/agent.integration.test.ts",
       "src/main/agents/agents-repl.integration.test.ts",
       "src/main/agents/agents-repl.mutations.integration.test.ts",
       "src/main/agents/agents-repl.privileged.integration.test.ts",
@@ -544,5 +567,6 @@
     ]
   },
   "capabilityOverlays": ["e2e_regressions", "e2e_delegation", "windows_sensitive"],
-  "fallbackCapability": "main_runtime"
+  "fallbackCapability": "main_runtime",
+  "fullTestReason": "The Pi harness adds new framework owners (pi.ts, pi-execution.ts) and a bundled permission guard beyond the reviewed agent-framework boundary; retain full CI validation until the expanded boundary is reviewed and reclassified."
 }

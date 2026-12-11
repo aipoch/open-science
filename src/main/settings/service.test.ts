@@ -1,3 +1,6 @@
+import { createDefaultDetectDeps } from './claude-detect'
+import { ensureCodexAuthHome, readCodexSubscriptionRoute } from './codex-auth'
+import { CODEBUDDY_VERSION } from './codebuddy-install'
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-server'
 import { configureTestElectronHost } from '../../../test/runtime-host'
 import { existsSync } from 'node:fs'
@@ -17,13 +20,14 @@ import { tmpdir } from 'node:os'
 import { execPath } from 'node:process'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { MINIMUM_CODEX_CLI_VERSION } from '../../shared/codex-runtime'
 import { defaultVendorModel } from '../../shared/provider-model-policy'
+import type { ClaudeDetectResult } from '../../shared/settings'
 import {
   CLAUDE_ISOLATED_PROVIDER_ID,
   CLAUDE_SHARED_PROVIDER_ID,
-  CODEX_SUBSCRIPTION_PROVIDER_ID,
-  type ClaudeDetectResult
-} from '../../shared/settings'
+  CODEX_SUBSCRIPTION_PROVIDER_ID
+} from '../../shared/settings-runtime'
 import type { CodexAuthControllerPort, CodexAuthStatus } from './codex-auth'
 import type {
   ClaudeIsolatedAuthControllerPort,
@@ -36,12 +40,32 @@ import type { AgentBackendResolutionContext } from './backend-resolver'
 import type { Logger } from '@aipoch/diagnostics/node'
 import { codexSubscriptionStorageDir } from '../agent-framework/codex'
 import type { SettingsServiceOptions } from './service'
+import { harnessConfigSchema } from '../harness-acp/config'
 import { SettingsInstallCoordinator } from './settings-install-coordinator'
 import { SkillMarketplaceService } from '../skill-marketplace/service'
+import { ProviderTransportOwner } from './provider-transport-owner'
 import { SkillCatalogModule } from '../skills/catalog'
 import { marketplaceCatalog } from '../../shared/__fixtures__/skill-marketplace'
 
 // Reversible fake safeStorage so provider keys can be encrypted/decrypted without an OS keychain.
+// Unit service tests do not start installed coding agents; the native probe has its own coverage.
+vi.mock('../acp/agent-process', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../acp/agent-process')>()),
+  isClaudeAgentAcpAvailable: () => true,
+  resolveClaudeAgentAcpEntry: () => '/fixture/claude-acp'
+}))
+
+vi.mock('./provider-acp-validation', () => ({
+  ProviderAcpValidator: class {
+    validate = vi.fn(async () => ({
+      ok: false,
+      category: 'unknown',
+      message: 'test runtime unavailable'
+    }))
+    dispose = vi.fn(async () => undefined)
+  }
+}))
+
 vi.mock('electron', () => ({
   safeStorage: {
     isEncryptionAvailable: () => true,
@@ -151,7 +175,7 @@ type ManagedInstallImpl = (options: {
   installId: string
   onEvent: (event: { kind: string; installId: string }) => void
   dataRoot: string
-  registries?: string[]
+  registries?: readonly string[]
   signal?: AbortSignal
 }) => Promise<{
   result: { installId: string; ok: boolean; error?: string }
@@ -160,6 +184,8 @@ type ManagedInstallImpl = (options: {
 }>
 
 type ManagedCodexInstallImpl = (options: {
+  existingCodexPath?: string
+  signal?: AbortSignal
   installId: string
   onEvent: (event: { kind: string; installId: string }) => void
   dataRoot: string
@@ -184,12 +210,14 @@ const createService = (
     installManagedClaudeImpl?: ManagedInstallImpl
     installManagedOpencodeImpl?: ManagedInstallImpl
     installManagedCodexImpl?: ManagedCodexInstallImpl
+    probeRegistry?: SettingsServiceOptions['probeRegistry']
     // When set, opencode detection resolves this path/version; otherwise it finds nothing.
     opencodeDetected?: { path: string; version: string }
     // When set, CodeBuddy detection resolves this path/version; otherwise it finds nothing.
     codebuddyDetected?: { path: string; version: string }
     allocateOpenCodeUsagePort?: () => Promise<number>
     codexDetected?: { path: string; version: string; nativePath?: string; nativeVersion?: string }
+    codexDetectDeps?: Partial<NonNullable<SettingsServiceOptions['codexDetectDeps']>>
     managedCodexAdapterPath?: string
     managedCodexNativePath?: string
     // Simulates an external native Codex CLI reachable only via the augmented PATH (e.g. Homebrew),
@@ -230,12 +258,14 @@ const createService = (
     userAgentsDir: options.userAgentsDir ?? join(storageRoot, 'no-user-agents'),
     userSkills: options.userSkills,
     executeClaudeProbe: options.executeClaudeProbe,
+    installManagedClaudeAcpImpl: vi.fn(async () => undefined),
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     installManagedClaudeImpl: options.installManagedClaudeImpl as any,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     installManagedOpencodeImpl: options.installManagedOpencodeImpl as any,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     installManagedCodexImpl: options.installManagedCodexImpl as any,
+    probeRegistry: options.probeRegistry ?? (async () => 10),
     detectDeps: {
       env: {},
       homePath: '/home',
@@ -280,7 +310,7 @@ const createService = (
       getAdapterVersion: (path) =>
         Promise.resolve(
           path === options.codexDetected?.path || path === options.managedCodexAdapterPath
-            ? (options.codexDetected?.version ?? 'codex-acp 1.6.2')
+            ? (options.codexDetected?.version ?? 'codex-acp 2.6.0')
             : undefined
         ),
       getCodexVersion: (path) =>
@@ -288,7 +318,7 @@ const createService = (
           path === options.codexDetected?.nativePath
             ? options.codexDetected.nativeVersion
             : path === options.managedCodexNativePath
-              ? 'codex-cli 0.157.1'
+              ? 'codex-cli 0.166.0'
               : path === options.codexExternalNative?.path
                 ? options.codexExternalNative.version
                 : undefined
@@ -296,7 +326,8 @@ const createService = (
       smokeInitialize: () => Promise.resolve(options.codexSmokeOk ?? true),
       resolveNpmBinDirs: () => Promise.resolve([]),
       managedAdapterPath: options.managedCodexAdapterPath ?? options.codexDetected?.path,
-      managedCodexPath: options.managedCodexNativePath ?? options.codexDetected?.nativePath
+      managedCodexPath: options.managedCodexNativePath ?? options.codexDetected?.nativePath,
+      ...options.codexDetectDeps
     },
     codexAuth: options.codexAuth,
     resolveCodexProxyEnvironment:
@@ -345,6 +376,280 @@ afterEach(async () => {
   vi.unstubAllEnvs()
   await makeTreeWritable(storageRoot)
   await rm(storageRoot, { recursive: true, force: true })
+})
+
+describe('SettingsService: harness session ownership', () => {
+  it.each(['imported', 'isolated'] as const)(
+    'uses the %s Codex sign-in for a built-in Agent and fences the old connection after reauthentication',
+    async (mode) => {
+      const userCodexDir = join(storageRoot, 'no-user-codex')
+      const ownedHome = codexSubscriptionStorageDir(storageRoot)
+      let account = 'account-one'
+      const storeLogin = async (directory: string): Promise<void> => {
+        const payload = Buffer.from(
+          JSON.stringify({
+            exp: Math.floor(Date.now() / 1000) + 3600,
+            'https://api.openai.com/auth': { chatgpt_account_id: account }
+          })
+        ).toString('base64url')
+        const jwt = `header.${payload}.signature`
+        await mkdir(directory, { recursive: true })
+        await writeFile(
+          join(directory, 'auth.json'),
+          JSON.stringify({
+            auth_mode: 'chatgpt',
+            tokens: {
+              access_token: jwt,
+              id_token: jwt,
+              account_id: account,
+              refresh_token: 'refresh'
+            },
+            last_refresh: new Date().toISOString()
+          })
+        )
+      }
+      const service = createService(undefined, {
+        userCodexDir,
+        codexAuth: {
+          getStatus: vi.fn(),
+          loginIsolated: async () => {
+            await storeLogin(ownedHome)
+            return { mode: 'isolated', supported: true, authenticated: true }
+          },
+          cancelLogin: vi.fn(),
+          logoutIsolated: vi.fn()
+        }
+      })
+      const upstream = vi.spyOn(mockedNet, 'fetch').mockImplementation(async (_url, init) => {
+        const headers = new Headers(init.headers)
+        expect(headers.get('ChatGPT-Account-Id')).toBe(account)
+        expect(headers.get('authorization')).toMatch(/^Bearer header\./)
+        expect(JSON.parse(init.body)).not.toHaveProperty('max_output_tokens')
+        return new Response('data: {"type":"response.completed","response":{}}\n\n', {
+          headers: { 'content-type': 'text/event-stream' }
+        })
+      })
+      const backends: Awaited<ReturnType<typeof resolveActiveBackend>>[] = []
+      const open = async () => {
+        const backend = await resolveActiveBackend(service, {
+          includeSkillAndConnectorContext: false
+        })
+        backends.push(backend)
+        const config = harnessConfigSchema.parse(
+          backend.authentication?._meta?.['open-science-agent']
+        )
+        return () =>
+          fetch(config.endpoint, {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${config.token}`,
+              'content-type': 'application/json'
+            },
+            body: JSON.stringify({
+              model: config.model,
+              stream: true,
+              store: false,
+              input: [],
+              max_output_tokens: 128
+            })
+          })
+      }
+      try {
+        await repository.setAgentFramework('open-science-agent')
+        const type = mode === 'imported' ? 'codex-shared' : 'codex-isolated'
+        if (mode === 'imported') await storeLogin(userCodexDir)
+        await service.upsertProvider({ type })
+        if (mode === 'isolated') expect((await service.loginIsolatedCodex()).ok).toBe(true)
+        else {
+          // A fresh imported live token needs no ACP adapter or native runtime for validation.
+          expect(
+            (await service.validateProvider({ providerId: CODEX_SUBSCRIPTION_PROVIDER_ID })).ok
+          ).toBe(true)
+          expect((await service.getSettingsView()).providers[0].codexHarnessAvailable).toBe(true)
+        }
+        await service.setActiveProvider(CODEX_SUBSCRIPTION_PROVIDER_ID, 'gpt-6.1-sol')
+        const first = await open()
+        expect(await (await first()).text()).toContain('response.completed')
+        if (mode === 'imported') {
+          await rm(join(userCodexDir, 'auth.json'))
+          await expect(
+            service.upsertProvider({ type, reimportCodexAuthentication: true })
+          ).rejects.toThrow('file-backed Codex credential')
+          expect(await (await first()).text()).toContain('response.completed')
+          expect(upstream).toHaveBeenCalledTimes(2)
+          upstream.mockClear()
+          // Keep the successful-switch assertions identical for both authentication flows.
+          await first()
+        }
+        account = 'account-two'
+        if (mode === 'imported') {
+          await storeLogin(userCodexDir)
+          await service.upsertProvider({ type, reimportCodexAuthentication: true })
+        } else {
+          expect((await service.logoutIsolatedCodex()).ok).toBe(true)
+          expect((await service.loginIsolatedCodex()).ok).toBe(true)
+        }
+        const stale = await first()
+        expect(stale.ok).toBe(false)
+        await stale.body?.cancel()
+        expect(upstream).toHaveBeenCalledTimes(1)
+        const second = await open()
+        expect(await (await second()).text()).toContain('response.completed')
+        expect(upstream).toHaveBeenCalledTimes(2)
+      } finally {
+        await Promise.all(backends.map((backend) => backend.providerTransportLease?.release()))
+        upstream.mockRestore()
+        await service.dispose()
+      }
+    }
+  )
+
+  it.each(['api-key', 'gateway', 'websocket'] as const)(
+    'keeps %s profiles available to native Codex but unavailable to the built-in Agent',
+    async (kind) => {
+      const status = vi.fn(async () => ({
+        mode: 'isolated' as const,
+        supported: true,
+        authenticated: true
+      }))
+      const service = createService(undefined, {
+        codexAuth: {
+          getStatus: status,
+          loginIsolated: status,
+          logoutIsolated: status,
+          cancelLogin: vi.fn()
+        }
+      })
+      try {
+        await repository.setAgentFramework('open-science-agent')
+        await service.upsertProvider({
+          type: 'codex-isolated',
+          codexTransport: kind === 'websocket' ? 'websocket' : 'auto'
+        })
+        const home = codexSubscriptionStorageDir(storageRoot)
+        const token = `header.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url')}.signature`
+        await writeFile(
+          join(home, 'auth.json'),
+          JSON.stringify(
+            kind === 'api-key'
+              ? { auth_mode: 'apikey', OPENAI_API_KEY: 'private-key' }
+              : {
+                  auth_mode: 'chatgpt',
+                  last_refresh: new Date().toISOString(),
+                  tokens: {
+                    access_token: token,
+                    id_token: token,
+                    refresh_token: 'refresh',
+                    account_id: 'account-one'
+                  }
+                }
+          )
+        )
+        if (kind === 'gateway')
+          await writeFile(
+            join(home, 'config.toml'),
+            'model_provider = "gateway"\n[model_providers.gateway]\nbase_url = "https://gateway.example/v1"\nwire_api = "responses"\n'
+          )
+        await service.setActiveProvider(CODEX_SUBSCRIPTION_PROVIDER_ID, 'gpt-6.1-sol')
+        await repository.setAgentFramework('codex')
+        expect(
+          (await service.validateProvider({ providerId: CODEX_SUBSCRIPTION_PROVIDER_ID })).ok
+        ).toBe(true)
+        const validatedAt = (await repository.getSettings()).providers[0].lastValidatedAt
+        status.mockClear()
+        await repository.setAgentFramework('open-science-agent')
+        expect(
+          await service.validateProvider({ providerId: CODEX_SUBSCRIPTION_PROVIDER_ID })
+        ).toMatchObject({
+          ok: false,
+          frameworkIncompatible: true
+        })
+        expect((await repository.getSettings()).providers[0].lastValidatedAt).toBe(validatedAt)
+        expect((await repository.getSettings()).providers[0].lastValidationFailure).toBeUndefined()
+        expect((await service.getSettingsView()).providers[0].codexHarnessAvailable).toBe(false)
+        expect((await service.getPreflight()).activeProviderReady).toBe(false)
+        await expect(
+          resolveActiveBackend(service, { includeSkillAndConnectorContext: false })
+        ).rejects.toThrow()
+        expect(status).not.toHaveBeenCalled()
+        await repository.setAgentFramework('codex')
+        expect(
+          (await service.validateProvider({ providerId: CODEX_SUBSCRIPTION_PROVIDER_ID })).ok
+        ).toBe(true)
+        expect(status).toHaveBeenCalledOnce()
+      } finally {
+        await service.dispose()
+      }
+    }
+  )
+
+  it('binds account edits and service shutdown to live harness sessions', async () => {
+    const releases: ReturnType<typeof vi.fn>[] = []
+    type TransportWithXai = {
+      getXaiOAuthAccessToken?: (forceRefresh?: boolean) => Promise<string>
+    }
+    let getXaiOAuthAccessTokenCallback: TransportWithXai['getXaiOAuthAccessToken']
+    const { ProviderAccountsModule } = await import('./provider-accounts')
+    const getXaiOAuthAccessToken = vi
+      .spyOn(ProviderAccountsModule.prototype, 'getXaiOAuthAccessToken')
+      .mockResolvedValue('xai-token')
+    const acquire = vi
+      .spyOn(ProviderTransportOwner.prototype, 'acquireHarness')
+      .mockImplementation(async function (this: TransportWithXai, target) {
+        getXaiOAuthAccessTokenCallback = this.getXaiOAuthAccessToken
+        const release = vi.fn(async () => undefined)
+        releases.push(release)
+        return {
+          route: {
+            id: String(releases.length),
+            providerId: target.providerId,
+            configRevision: target.configRevision!,
+            model: target.effectiveModel!,
+            protocol: 'chat-completions'
+          },
+          connection: { baseUrl: 'http://127.0.0.1:1234', token: 'fixture' },
+          release
+        }
+      })
+    const service = createService()
+    try {
+      await repository.upsertProvider({
+        id: 'open-science-agent',
+        type: 'custom',
+        name: 'Harness',
+        baseUrl: 'https://fixture.invalid',
+        model: 'm',
+        apiEndpoints: ['chat-completions']
+      })
+      const request = { providerId: 'open-science-agent', model: 'm', maxSteps: 3 }
+      const session = await service.openHarnessSession(request, new AbortController().signal)
+      expect(getXaiOAuthAccessTokenCallback).toBeTypeOf('function')
+      await getXaiOAuthAccessTokenCallback!(true)
+      expect(getXaiOAuthAccessToken).toHaveBeenCalledWith(true)
+      await service.upsertProvider({
+        id: 'open-science-agent',
+        type: 'custom',
+        name: 'Changed',
+        baseUrl: 'https://new.invalid',
+        key: 'fixture-key',
+        model: 'm',
+        apiEndpoints: ['chat-completions']
+      })
+      expect(session.signal.aborted).toBe(true)
+      await session.dispose()
+      const next = await service.openHarnessSession(request, new AbortController().signal)
+      await service.dispose()
+      expect(next.signal.aborted).toBe(true)
+      for (const release of releases) expect(release).toHaveBeenCalledTimes(1)
+      await expect(
+        service.openHarnessSession(request, new AbortController().signal)
+      ).rejects.toThrow('disposed')
+    } finally {
+      await service.dispose()
+      acquire.mockRestore()
+      getXaiOAuthAccessToken.mockRestore()
+    }
+  })
 })
 
 describe('SettingsService: Marketplace installation projection', () => {
@@ -1004,6 +1309,7 @@ describe('SettingsService: providers', () => {
     expect(await readFile(join(storageRoot, 'codex-subscription', 'config.toml'), 'utf8')).toBe(
       [
         'cli_auth_credentials_store = "file"',
+        'thread_unload_delay_secs = 0',
         '# Open-Science: begin imported Codex route selection',
         'model_provider = "subscription-route"',
         '# Open-Science: end imported Codex route selection',
@@ -1735,7 +2041,7 @@ describe('SettingsService: providers', () => {
     expect(codexAuth.cancelLogin).toHaveBeenCalledOnce()
     expect(codexAuth.logoutIsolated).not.toHaveBeenCalled()
     await expect(readFile(appConfigPath, 'utf8')).resolves.toBe(
-      'cli_auth_credentials_store = "file"\n'
+      'cli_auth_credentials_store = "file"\nthread_unload_delay_secs = 0\n'
     )
     const stored = (await repository.getSettings()).providers[0]
     expect(stored.lastValidatedAt).toBeUndefined()
@@ -2159,6 +2465,7 @@ describe('SettingsService: validation', () => {
   })
 
   it('probes the route the active framework drives for a multi-route provider', async () => {
+    await repository.setAgentFramework('claude-code')
     const service = createService()
     const fetchMock = vi.fn().mockResolvedValue({ status: 200 })
     vi.stubGlobal('fetch', fetchMock)
@@ -2441,7 +2748,18 @@ describe('SettingsService: validation', () => {
 })
 
 describe('SettingsService: preflight & spawn config', () => {
+  it('uses the built-in framework until the user selects another', async () => {
+    const service = createService()
+    for (const expected of ['open-science-agent', 'claude-code'] as const) {
+      if (expected === 'claude-code') await service.setAgentFramework(expected)
+      expect((await service.getSettingsView()).agentFrameworkId).toBe(expected)
+      expect((await service.getPreflight()).agentFrameworkId).toBe(expected)
+      expect((await service.captureActiveAgentBackendSelection()).frameworkId).toBe(expected)
+    }
+  })
+
   it('gates on a detected claude and a validated active provider', async () => {
+    await repository.setAgentFramework('claude-code')
     const service = createService()
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(validAnthropicResponse()))
 
@@ -2471,6 +2789,8 @@ describe('SettingsService: preflight & spawn config', () => {
       opencodeReady: false,
       codexReady: false,
       codebuddyReady: false,
+      piReady: false,
+      openScienceAgentReady: true,
       agentFrameworkId: 'claude-code',
       agentReady: true,
       activeProviderReady: true,
@@ -2578,6 +2898,7 @@ describe('SettingsService: preflight & spawn config', () => {
   })
 
   it('shares one in-flight shared Claude status check across concurrent preflights', async () => {
+    await repository.setAgentFramework('claude-code')
     let resolveStatus:
       ((status: { supported: boolean; authenticated: boolean }) => void) | undefined
     const claudeSharedAuth: ClaudeSharedAuthControllerPort = {
@@ -2616,6 +2937,7 @@ describe('SettingsService: preflight & spawn config', () => {
   })
 
   it('does not cache a shared Claude status that resolves after login invalidation', async () => {
+    await repository.setAgentFramework('claude-code')
     let resolveStaleStatus:
       ((status: { supported: boolean; authenticated: boolean }) => void) | undefined
     const claudeSharedAuth: ClaudeSharedAuthControllerPort = {
@@ -2655,6 +2977,7 @@ describe('SettingsService: preflight & spawn config', () => {
   })
 
   it('invalidates a stale shared Claude status after browser login', async () => {
+    await repository.setAgentFramework('claude-code')
     const claudeSharedAuth: ClaudeSharedAuthControllerPort = {
       getStatus: vi
         .fn()
@@ -2684,6 +3007,7 @@ describe('SettingsService: preflight & spawn config', () => {
   })
 
   it('reuses an explicit shared Claude status check in the next preflight', async () => {
+    await repository.setAgentFramework('claude-code')
     const claudeSharedAuth: ClaudeSharedAuthControllerPort = {
       getStatus: vi.fn().mockResolvedValue({ supported: true, authenticated: true }),
       loginShared: vi.fn(),
@@ -2711,6 +3035,7 @@ describe('SettingsService: preflight & spawn config', () => {
   })
 
   it('does not reuse an authenticated shared Claude cache after app disconnect', async () => {
+    await repository.setAgentFramework('claude-code')
     const claudeSharedAuth: ClaudeSharedAuthControllerPort = {
       getStatus: vi
         .fn()
@@ -2742,6 +3067,7 @@ describe('SettingsService: preflight & spawn config', () => {
   })
 
   it('does not report claude ready when the recorded binary exists but fails --version', async () => {
+    await repository.setAgentFramework('claude-code')
     // Executable-but-corrupt runtime: execPath is a real file (X_OK passes) yet `--version` fails.
     // Preflight must validate via --version like the env check, so this must NOT pass as ready.
     const service = createService({ found: false })
@@ -2774,9 +3100,9 @@ describe('SettingsService: preflight & spawn config', () => {
     ] as const) {
       await repository.setCodexInfo({
         resolvedPath: adapter,
-        version: '1.6.2',
+        version: '2.6.0',
         nativePath,
-        nativeVersion: '0.157.1'
+        nativeVersion: '0.166.0'
       })
       const snapshot = await service.getSettingsView()
       expect(snapshot.codexManaged).toBe(true)
@@ -2805,11 +3131,11 @@ describe('SettingsService: preflight & spawn config', () => {
     await writeFile(authPath, authContent)
     await writeFile(configPath, 'model = "account-default"\n')
     const service = createService(undefined, {
-      codexDetected: { path: adapterPath, version: 'codex-acp 1.6.2' },
+      codexDetected: { path: adapterPath, version: 'codex-acp 2.6.0' },
       managedCodexNativePath: '/data/codex-managed/native/codex',
       managedCodexAdapterPath: adapterPath
     })
-    await repository.setCodexInfo({ resolvedPath: adapterPath, version: '1.6.2' })
+    await repository.setCodexInfo({ resolvedPath: adapterPath, version: '2.6.0' })
     await repository.setAgentFramework('codex')
     await repository.upsertProvider({
       id: CODEX_ISOLATED_PROVIDER_ID,
@@ -2844,9 +3170,9 @@ describe('SettingsService: preflight & spawn config', () => {
     const service = createService(undefined, {
       codexDetected: {
         path: adapterPath,
-        version: 'codex-acp 1.6.2',
+        version: 'codex-acp 2.6.0',
         nativePath,
-        nativeVersion: 'codex-cli 0.157.1'
+        nativeVersion: 'codex-cli 0.166.0'
       }
     })
 
@@ -2855,9 +3181,9 @@ describe('SettingsService: preflight & spawn config', () => {
 
     expect(snapshot.codex).toEqual({
       resolvedPath: adapterPath,
-      version: '1.6.2',
+      version: '2.6.0',
       nativeManaged: false,
-      nativeVersion: '0.157.1'
+      nativeVersion: '0.166.0'
     })
     expect(await service.getPreflight()).toMatchObject({ codexReady: true, agentReady: true })
   })
@@ -2868,8 +3194,8 @@ describe('SettingsService: preflight & spawn config', () => {
     // the smoke test. Otherwise native CLI would show missing and block Continue.
     await repository.setAgentFramework('codex')
     const service = createService(undefined, {
-      codexDetected: { path: '/opt/tools/codex-acp', version: 'codex-acp 1.6.2' },
-      codexExternalNative: { path: '/usr/local/bin/codex', version: 'codex-cli 0.157.1' }
+      codexDetected: { path: '/opt/tools/codex-acp', version: 'codex-acp 2.6.0' },
+      codexExternalNative: { path: '/usr/local/bin/codex', version: 'codex-cli 0.166.0' }
     })
 
     const result = await service.checkEnvironment()
@@ -2891,16 +3217,16 @@ describe('SettingsService: preflight & spawn config', () => {
     const globalAdapterPath = '/opt/tools/codex-acp'
     const globalNativePath = '/usr/local/bin/codex'
     const service = createService(undefined, {
-      codexDetected: { path: globalAdapterPath, version: 'codex-acp 1.6.2' },
-      codexExternalNative: { path: globalNativePath, version: 'codex-cli 0.157.1' },
+      codexDetected: { path: globalAdapterPath, version: 'codex-acp 2.6.0' },
+      codexExternalNative: { path: globalNativePath, version: 'codex-cli 0.166.0' },
       managedCodexAdapterPath: managedAdapterPath
     })
     await repository.setAgentFramework('codex')
     await repository.setCodexInfo({
       resolvedPath: globalAdapterPath,
-      version: '1.6.2',
+      version: '2.6.0',
       nativePath: globalNativePath,
-      nativeVersion: '0.157.1'
+      nativeVersion: '0.166.0'
     })
 
     const result = await service.checkEnvironment()
@@ -2908,9 +3234,9 @@ describe('SettingsService: preflight & spawn config', () => {
     expect(result.ready).toBe(true)
     expect((await repository.getSettings()).codex).toEqual({
       resolvedPath: managedAdapterPath,
-      version: '1.6.2',
+      version: '2.6.0',
       nativePath: globalNativePath,
-      nativeVersion: '0.157.1'
+      nativeVersion: '0.166.0'
     })
   })
 
@@ -2919,7 +3245,7 @@ describe('SettingsService: preflight & spawn config', () => {
     // executable is not sufficient because runtime must not fall back to ambient profile discovery.
     await repository.setAgentFramework('codex')
     const service = createService(undefined, {
-      codexDetected: { path: '/opt/tools/codex-acp', version: 'codex-acp 1.6.2' }
+      codexDetected: { path: '/opt/tools/codex-acp', version: 'codex-acp 2.6.0' }
       // No codexExternalNative: probe finds nothing, but smoke test passed.
     })
 
@@ -2941,7 +3267,7 @@ describe('SettingsService: preflight & spawn config', () => {
     // records adapterFound=true with a smoke-test-failed reason that the UI must honor.
     await repository.setAgentFramework('codex')
     const service = createService(undefined, {
-      codexDetected: { path: '/opt/tools/codex-acp', version: 'codex-acp 1.6.2' },
+      codexDetected: { path: '/opt/tools/codex-acp', version: 'codex-acp 2.6.0' },
       codexSmokeOk: false
     })
 
@@ -2960,7 +3286,7 @@ describe('SettingsService: preflight & spawn config', () => {
     const service = createService(undefined, {
       codexDetected: {
         path: managedCodexAdapterEntry(storageRoot),
-        version: 'codex-acp 1.6.2',
+        version: 'codex-acp 2.6.0',
         nativePath: managedCodexBinary(storageRoot)
       }
     })
@@ -2976,15 +3302,15 @@ describe('SettingsService: preflight & spawn config', () => {
     await writeFile(adapterPath, MANAGED_CODEX_ADAPTER_FIXTURE, 'utf8')
     await chmod(adapterPath, 0o755)
     const service = createService(undefined, {
-      codexDetected: { path: adapterPath, version: 'codex-acp 1.6.2' },
+      codexDetected: { path: adapterPath, version: 'codex-acp 2.6.0' },
       managedCodexNativePath: '/data/codex-managed/native/codex'
     })
     await service.detectCodex()
     await repository.setCodexInfo({
       resolvedPath: adapterPath,
-      version: '1.6.2',
+      version: '2.6.0',
       nativePath: '/data/codex-managed/native/codex',
-      nativeVersion: '0.157.1'
+      nativeVersion: '0.166.0'
     })
     const provider = (
       await service.upsertProvider({
@@ -3058,14 +3384,14 @@ describe('SettingsService: preflight & spawn config', () => {
     const service = createService(undefined, {
       codexDetected: {
         path: adapterPath,
-        version: 'codex-acp 1.6.2',
+        version: 'codex-acp 2.6.0',
         nativePath,
-        nativeVersion: 'codex-cli 0.157.1'
+        nativeVersion: 'codex-cli 0.166.0'
       }
     })
     await repository.setCodexInfo({
       resolvedPath: adapterPath,
-      version: '1.6.2',
+      version: '2.6.0',
       nativePath
     })
     const provider = (
@@ -3076,7 +3402,7 @@ describe('SettingsService: preflight & spawn config', () => {
         key: 'test-key'
       })
     ).providers[0]
-    await service.setActiveProvider(provider.id, 'gpt-5.4')
+    await service.setActiveProvider(provider.id, 'gpt-5.5')
     vi.stubEnv('OPEN_SCIENCE_AGENT_FRAMEWORK', 'codex')
 
     const backend = await resolveActiveBackend(service)
@@ -3095,16 +3421,16 @@ describe('SettingsService: preflight & spawn config', () => {
     const service = createService(undefined, {
       codexDetected: {
         path: adapterPath,
-        version: 'codex-acp 1.6.2',
+        version: 'codex-acp 2.6.0',
         nativePath,
-        nativeVersion: 'codex-cli 0.158.0'
+        nativeVersion: 'codex-cli 0.167.0'
       }
     })
     await repository.setCodexInfo({
       resolvedPath: adapterPath,
-      version: '1.6.2',
+      version: '2.6.0',
       nativePath,
-      nativeVersion: '0.157.1'
+      nativeVersion: '0.166.0'
     })
     const provider = (
       await service.upsertProvider({
@@ -3114,7 +3440,7 @@ describe('SettingsService: preflight & spawn config', () => {
         key: 'test-key'
       })
     ).providers[0]
-    await service.setActiveProvider(provider.id, 'gpt-5.4')
+    await service.setActiveProvider(provider.id, 'gpt-5.5')
     vi.stubEnv('OPEN_SCIENCE_AGENT_FRAMEWORK', 'codex')
 
     const backend = await resolveActiveBackend(service)
@@ -3138,9 +3464,9 @@ describe('SettingsService: preflight & spawn config', () => {
     await chmod(adapterPath, 0o755)
     await repository.setCodexInfo({
       resolvedPath: adapterPath,
-      version: '1.6.2',
+      version: '2.6.0',
       nativePath: '/data/codex-managed/native/codex',
-      nativeVersion: '0.157.1'
+      nativeVersion: '0.166.0'
     })
     await repository.setAgentFramework('codex')
     const service = createService(undefined, {
@@ -3181,15 +3507,15 @@ describe('SettingsService: preflight & spawn config', () => {
     await chmod(globalAdapterPath, 0o755)
     await chmod(globalNativePath, 0o755)
     const service = createService(undefined, {
-      codexDetected: { path: globalAdapterPath, version: 'codex-acp 1.6.2' },
-      codexExternalNative: { path: globalNativePath, version: 'codex-cli 0.157.1' },
+      codexDetected: { path: globalAdapterPath, version: 'codex-acp 2.6.0' },
+      codexExternalNative: { path: globalNativePath, version: 'codex-cli 0.166.0' },
       managedCodexAdapterPath: managedAdapterPath
     })
     await repository.setCodexInfo({
       resolvedPath: globalAdapterPath,
-      version: '1.6.2',
+      version: '2.6.0',
       nativePath: globalNativePath,
-      nativeVersion: '0.157.1'
+      nativeVersion: '0.166.0'
     })
     await repository.setAgentFramework('codex')
     const provider = (
@@ -3220,15 +3546,15 @@ describe('SettingsService: preflight & spawn config', () => {
     await chmod(globalAdapterPath, 0o755)
     await chmod(globalNativePath, 0o755)
     const service = createService(undefined, {
-      codexDetected: { path: globalAdapterPath, version: 'codex-acp 1.6.2' },
-      codexExternalNative: { path: globalNativePath, version: 'codex-cli 0.157.1' },
+      codexDetected: { path: globalAdapterPath, version: 'codex-acp 2.6.0' },
+      codexExternalNative: { path: globalNativePath, version: 'codex-cli 0.166.0' },
       managedCodexAdapterPath: join(storageRoot, 'missing-managed-adapter', 'index.js')
     })
     await repository.setCodexInfo({
       resolvedPath: globalAdapterPath,
-      version: '1.6.2',
+      version: '2.6.0',
       nativePath: globalNativePath,
-      nativeVersion: '0.157.1'
+      nativeVersion: '0.166.0'
     })
     await repository.setAgentFramework('codex')
     const provider = (
@@ -3255,10 +3581,10 @@ describe('SettingsService: preflight & spawn config', () => {
     await writeFile(managedAdapterPath, '#!/usr/bin/env node\n')
     await chmod(managedAdapterPath, 0o755)
     const service = createService(undefined, {
-      codexDetected: { path: managedAdapterPath, version: 'codex-acp 1.6.2' },
+      codexDetected: { path: managedAdapterPath, version: 'codex-acp 2.6.0' },
       managedCodexAdapterPath: managedAdapterPath
     })
-    await repository.setCodexInfo({ resolvedPath: managedAdapterPath, version: '1.6.2' })
+    await repository.setCodexInfo({ resolvedPath: managedAdapterPath, version: '2.6.0' })
     await repository.setAgentFramework('codex')
     const provider = (
       await service.upsertProvider({
@@ -3293,15 +3619,15 @@ describe('SettingsService: preflight & spawn config', () => {
       logoutIsolated: vi.fn()
     }
     const service = createService(undefined, {
-      codexDetected: { path: adapterPath, version: 'codex-acp 1.6.2' },
+      codexDetected: { path: adapterPath, version: 'codex-acp 2.6.0' },
       managedCodexNativePath: '/data/codex-managed/native/codex',
       codexAuth
     })
     await repository.setCodexInfo({
       resolvedPath: adapterPath,
-      version: '1.6.2',
+      version: '2.6.0',
       nativePath: '/data/codex-managed/native/codex',
-      nativeVersion: '0.157.1'
+      nativeVersion: '0.166.0'
     })
     await repository.setAgentFramework('codex')
     await repository.upsertProvider({
@@ -3347,7 +3673,7 @@ describe('SettingsService: preflight & spawn config', () => {
       logoutIsolated: vi.fn()
     }
     const service = createService(undefined, {
-      codexDetected: { path: adapterPath, version: 'codex-acp 1.6.2' },
+      codexDetected: { path: adapterPath, version: 'codex-acp 2.6.0' },
       managedCodexNativePath: '/data/codex-managed/native/codex',
       codexAuth,
       resolveCodexProxyEnvironment: () =>
@@ -3362,9 +3688,9 @@ describe('SettingsService: preflight & spawn config', () => {
     })
     await repository.setCodexInfo({
       resolvedPath: adapterPath,
-      version: '1.6.2',
+      version: '2.6.0',
       nativePath: '/data/codex-managed/native/codex',
-      nativeVersion: '0.157.1'
+      nativeVersion: '0.166.0'
     })
     await repository.setAgentFramework('codex')
     await repository.upsertProvider({
@@ -3424,7 +3750,7 @@ describe('SettingsService: preflight & spawn config', () => {
     expect(backend.env.NO_PROXY).toContain('127.0.0.1')
     expect(backend.proxyEnvironmentMode).toBe('replace')
     expect(await readFile(join(storageRoot, 'codex-subscription', 'config.toml'), 'utf8')).toBe(
-      'cli_auth_credentials_store = "file"\n'
+      'cli_auth_credentials_store = "file"\nthread_unload_delay_secs = 0\n'
     )
     expect(await readFile(join(storageRoot, 'codex', 'config.toml'), 'utf8')).toBe(
       'model = "account-default"\ncli_auth_credentials_store = "ephemeral"\n'
@@ -3445,7 +3771,7 @@ describe('SettingsService: preflight & spawn config', () => {
     })
 
     const fallbackService = createService(undefined, {
-      codexDetected: { path: adapterPath, version: 'codex-acp 1.6.2' },
+      codexDetected: { path: adapterPath, version: 'codex-acp 2.6.0' },
       managedCodexNativePath: '/data/codex-managed/native/codex',
       resolveCodexProxyEnvironment: () => Promise.resolve(undefined)
     })
@@ -3462,14 +3788,14 @@ describe('SettingsService: preflight & spawn config', () => {
     await writeFile(adapterPath, MANAGED_CODEX_ADAPTER_FIXTURE, 'utf8')
     await chmod(adapterPath, 0o755)
     const service = createService(undefined, {
-      codexDetected: { path: adapterPath, version: 'codex-acp 1.6.2' },
+      codexDetected: { path: adapterPath, version: 'codex-acp 2.6.0' },
       managedCodexNativePath: '/data/codex-managed/native/codex'
     })
     await repository.setCodexInfo({
       resolvedPath: adapterPath,
-      version: '1.6.2',
+      version: '2.6.0',
       nativePath: '/data/codex-managed/native/codex',
-      nativeVersion: '0.157.1'
+      nativeVersion: '0.166.0'
     })
     await repository.setAgentFramework('codex')
     await repository.upsertProvider({
@@ -3503,16 +3829,17 @@ describe('SettingsService: preflight & spawn config', () => {
     const backend = await resolveActiveBackend(service)
 
     // End-to-end guard for the whole capability chain: resolveProvider must carry supportsImageInput
-    // for the multimodal default (kimi-k3) and prepareModelConfig must surface it, so OpenCode receives
+    // for the multimodal default (kimi-k3.1-pro) and prepareModelConfig must surface it, so OpenCode receives
     // the model as image-capable instead of a bare entry whose image parts it would strip. Deleting the
     // wiring in resolveProvider or buildModelCapabilities makes this fail.
     const content = JSON.parse(backend.env?.OPENCODE_CONFIG_CONTENT ?? '{}')
-    const agentProviderId = opencodeTransportProviderId(provider.id, 'kimi-k3')
-    expect(content.provider[agentProviderId].models['kimi-k3']).toEqual({
+    const agentProviderId = opencodeTransportProviderId(provider.id, 'kimi-k3.1-pro')
+    expect(content.provider[agentProviderId].models['kimi-k3.1-pro']).toEqual({
       attachment: true,
       modalities: { input: ['text', 'image'] },
-      limit: { context: 1_000_000, output: 32_000 }
+      limit: { context: 1_048_576, input: 1_048_576, output: 1_048_576 }
     })
+    expect(backend.env?.OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX).toBe('1048576')
     expect(backend.args).toEqual(['--port', '42424', '--hostname', '127.0.0.1'])
     expect(backend.opencodeUsageApi).toEqual({
       baseUrl: 'http://127.0.0.1:42424',
@@ -3575,14 +3902,14 @@ describe('SettingsService: preflight & spawn config', () => {
     await writeFile(adapterPath, MANAGED_CODEX_ADAPTER_FIXTURE, 'utf8')
     await chmod(adapterPath, 0o755)
     const service = createService(undefined, {
-      codexDetected: { path: adapterPath, version: 'codex-acp 1.6.2' },
+      codexDetected: { path: adapterPath, version: 'codex-acp 2.6.0' },
       managedCodexNativePath: '/data/codex-managed/native/codex'
     })
     await repository.setCodexInfo({
       resolvedPath: adapterPath,
-      version: '1.6.2',
+      version: '2.6.0',
       nativePath: '/data/codex-managed/native/codex',
-      nativeVersion: '0.157.1'
+      nativeVersion: '0.166.0'
     })
     await repository.setAgentFramework('codex')
     const provider = (
@@ -3611,7 +3938,7 @@ describe('SettingsService: preflight & spawn config', () => {
 
     // Chat Completions provider ⇒ bridge ⇒ Codex runs the classic-tool-mode catalog model so it
     // advertises the shell_command function tool the bridge can forward (CODEX_BRIDGE_MODEL).
-    expect(backend.sessionModel).toBe('gpt-5.4')
+    expect(backend.sessionModel).toBe('gpt-5.5')
     expect(backend.sessionEffort).toBe('none')
     expect(backend.contextWindow).toBe(1_000_000)
     expect(backend.providerConfiguration).toEqual({
@@ -3755,14 +4082,14 @@ describe('SettingsService: preflight & spawn config', () => {
     await writeFile(adapterPath, MANAGED_CODEX_ADAPTER_FIXTURE, 'utf8')
     await chmod(adapterPath, 0o755)
     const service = createService(undefined, {
-      codexDetected: { path: adapterPath, version: 'codex-acp 1.6.2' },
+      codexDetected: { path: adapterPath, version: 'codex-acp 2.6.0' },
       managedCodexNativePath: '/data/native/codex'
     })
     await repository.setCodexInfo({
       resolvedPath: adapterPath,
-      version: '1.6.2',
+      version: '2.6.0',
       nativePath: '/data/native/codex',
-      nativeVersion: '0.157.1'
+      nativeVersion: '0.166.0'
     })
     await repository.setAgentFramework('codex')
     const first = (
@@ -3856,14 +4183,14 @@ describe('SettingsService: preflight & spawn config', () => {
     await writeFile(adapterPath, MANAGED_CODEX_ADAPTER_FIXTURE, 'utf8')
     await chmod(adapterPath, 0o755)
     const service = createService(undefined, {
-      codexDetected: { path: adapterPath, version: 'codex-acp 1.6.2' },
+      codexDetected: { path: adapterPath, version: 'codex-acp 2.6.0' },
       managedCodexNativePath: '/data/native/codex'
     })
     await repository.setCodexInfo({
       resolvedPath: adapterPath,
-      version: '1.6.2',
+      version: '2.6.0',
       nativePath: '/data/native/codex',
-      nativeVersion: '0.157.1'
+      nativeVersion: '0.166.0'
     })
     await repository.setAgentFramework('codex')
     const provider = (
@@ -3898,14 +4225,14 @@ describe('SettingsService: preflight & spawn config', () => {
     await writeFile(adapterPath, MANAGED_CODEX_ADAPTER_FIXTURE, 'utf8')
     await chmod(adapterPath, 0o755)
     const service = createService(undefined, {
-      codexDetected: { path: adapterPath, version: 'codex-acp 1.6.2' },
+      codexDetected: { path: adapterPath, version: 'codex-acp 2.6.0' },
       managedCodexNativePath: '/data/native/codex'
     })
     await repository.setCodexInfo({
       resolvedPath: adapterPath,
-      version: '1.6.2',
+      version: '2.6.0',
       nativePath: '/data/native/codex',
-      nativeVersion: '0.157.1'
+      nativeVersion: '0.166.0'
     })
     await repository.setAgentFramework('codex')
     const provider = (
@@ -3931,7 +4258,7 @@ describe('SettingsService: preflight & spawn config', () => {
       headers: { authorization: expect.stringMatching(/^Bearer [a-f0-9]+$/) }
     })
     // This is not the Chat Completions bridge: preserve the provider model and native catalog.
-    expect(backend.sessionModel).toBe('MiniMax-M3')
+    expect(backend.sessionModel).toBe('MiniMax-M4')
     const codexConfig = JSON.parse(backend.env.CODEX_CONFIG ?? '{}')
     expect(codexConfig.model_catalog_json).toMatch(
       new RegExp(
@@ -3966,6 +4293,7 @@ describe('SettingsService: preflight & spawn config', () => {
   })
 
   it('builds spawn env from the active provider with the decrypted key', async () => {
+    await repository.setAgentFramework('claude-code')
     const service = createService()
 
     await repository.setClaudeInfo({ resolvedPath: execPath, version: '2.1.118' })
@@ -4002,6 +4330,7 @@ describe('SettingsService: preflight & spawn config', () => {
   })
 
   it('does not inject WebFetch preflight settings into isolated Claude sessions', async () => {
+    await repository.setAgentFramework('claude-code')
     const service = createService()
     const { encryptKey, maskKey } = await import('./crypto.js')
     await repository.setClaudeInfo({ resolvedPath: execPath, version: '2.1.118' })
@@ -4085,7 +4414,7 @@ describe('SettingsService: official vendors', () => {
     ).providers[0]
 
     const catalogDefault = defaultVendorModel('zhipu')
-    expect(catalogDefault).toBe('glm-5.3')
+    expect(catalogDefault).toBe('glm-5.3-flash')
 
     // A model in the catalog is honored.
     let snapshot = await service.setActiveProvider(created.id, 'glm-5.2')
@@ -4101,6 +4430,7 @@ describe('SettingsService: official vendors', () => {
   })
 
   it('builds spawn env from the registry base URL and the active model', async () => {
+    await repository.setAgentFramework('claude-code')
     const service = createService()
     await repository.setClaudeInfo({ resolvedPath: execPath, version: '2.1.118' })
     const created = (
@@ -4127,8 +4457,8 @@ describe('SettingsService: official vendors', () => {
         permissions: { ask: ['WebFetch'] },
         availableModels: [
           'deepseek-v4-flash',
-          'deepseek-v4-pro',
           'deepseek-flash',
+          'deepseek-v4-pro',
           'deepseek-v4-flash-vision-exp'
         ],
         modelOverrides: {
@@ -4145,8 +4475,8 @@ describe('SettingsService: official vendors', () => {
     ).resolves.toMatchObject({
       availableModels: [
         'deepseek-v4-flash',
-        'deepseek-v4-pro',
         'deepseek-flash',
+        'deepseek-v4-pro',
         'deepseek-v4-flash-vision-exp'
       ],
       modelOverrides: {
@@ -4178,7 +4508,7 @@ describe('SettingsService: official vendors', () => {
     expect(backend.contextUsageModel).toBe('deepseek-v4-flash')
   })
 
-  it('refreshes DeepSeek models while retaining bundled compatibility names', async () => {
+  it('stores the returned DeepSeek IDs and exposes its two compatible aliases in the picker', async () => {
     const service = createService()
     mockedNet.fetch.mockClear()
     vi.stubGlobal(
@@ -4209,7 +4539,7 @@ describe('SettingsService: official vendors', () => {
       expect.objectContaining({ method: 'GET', signal: expect.any(AbortSignal) })
     )
 
-    // Preserve the raw discovery result, but expose compatibility names in the effective catalog.
+    // The saved snapshot records the vendor response. The picker also resolves the legacy aliases.
     expect((await repository.getSettings()).providers[0].fetchedModels).toEqual([
       'deepseek-v5',
       'deepseek-v4-pro'
@@ -4218,13 +4548,13 @@ describe('SettingsService: official vendors', () => {
     expect(view.models).toEqual([
       'deepseek-v5',
       'deepseek-v4-pro',
-      'deepseek-flash',
       'deepseek-v4-flash',
       'deepseek-v4-flash-vision-exp'
     ])
   })
 
-  it('keeps a captured DeepSeek session model usable and passes its original id after refresh', async () => {
+  it('preserves a captured removed model id and requires reselection when it is used', async () => {
+    await repository.setAgentFramework('claude-code')
     const service = createService()
     await repository.setClaudeInfo({ resolvedPath: execPath, version: '2.1.118' })
     const created = (
@@ -4235,14 +4565,14 @@ describe('SettingsService: official vendors', () => {
         key: 'k'
       })
     ).providers[0]
-    await service.setActiveProvider(created.id, 'deepseek-v4-flash')
+    await service.setActiveProvider(created.id, 'deepseek-v4-pro')
     const selection = await service.captureActiveAgentBackendSelection()
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue(
         new Response(
           JSON.stringify({
-            data: [{ id: 'deepseek-flash' }, { id: 'deepseek-v4-pro' }]
+            data: [{ id: 'deepseek-flash' }]
           })
         )
       )
@@ -4250,18 +4580,15 @@ describe('SettingsService: official vendors', () => {
     expect(await service.refreshProviderModels({ providerId: created.id })).toMatchObject({
       ok: true
     })
-    expect((await service.getSettingsView()).activeModel).toBe('deepseek-v4-flash')
-    const backend = await service.resolveAgentBackend(selection)
-    expect(backend.env.ANTHROPIC_MODEL).toBe('deepseek-v4-flash')
-    expect(backend.contextUsageModel).toBe('deepseek-v4-flash')
+    expect((await service.getSettingsView()).activeModel).toBe('deepseek-v4-pro')
+    await expect(service.resolveAgentBackend(selection)).rejects.toThrow(
+      'The configured model is no longer available from provider "DeepSeek": "deepseek-v4-pro". Pick another model in Settings → Model.'
+    )
   })
 
   it('reports a refresh failure without changing the bundled catalog', async () => {
     const service = createService()
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue({ status: 401, json: () => Promise.resolve({}) })
-    )
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('', { status: 401 })))
 
     const created = (
       await service.upsertProvider({
@@ -4287,7 +4614,7 @@ describe('SettingsService: official vendors', () => {
 
     const result = await service.refreshProviderModels({ providerId: created.id })
     expect(result.ok).toBe(false)
-    expect(result.message).toMatch(/no model-list endpoint/i)
+    expect(result.code).toBe('unsupported')
   })
 
   it.each(['opencode', 'claude-code'] as const)(
@@ -4364,7 +4691,7 @@ describe('SettingsService: official vendors', () => {
     })
   })
 
-  it('probes DeepSeek Pro through the native Responses route under Codex', async () => {
+  it('probes the default DeepSeek Flash model through the native Responses route under Codex', async () => {
     const service = createService()
     await repository.setAgentFramework('codex')
     const fetchMock = vi.fn().mockResolvedValue(validNativeCompatibilityToolCallResponse())
@@ -4377,30 +4704,27 @@ describe('SettingsService: official vendors', () => {
     expect(result).toMatchObject({ ok: true, category: 'ok' })
     expect(fetchMock.mock.calls[0][0]).toBe('https://api.deepseek.com/responses')
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({
-      model: 'deepseek-v4-pro',
+      model: 'deepseek-flash',
       stream: true,
       tools: [{ type: 'function', name: 'open_science__bridge_probe' }]
     })
   })
 
-  it('probes DeepSeek flash through the native Responses route under Codex', async () => {
+  it('probes DeepSeek flash aliases through the Chat Completions route under Codex', async () => {
     const service = createService()
     await repository.setAgentFramework('codex')
-    const fetchMock = vi.fn().mockResolvedValue(validNativeCompatibilityToolCallResponse())
+    const fetchMock = vi.fn().mockResolvedValue(validBridgeToolCallResponse())
     vi.stubGlobal('fetch', fetchMock)
 
     const result = await service.validateProvider({
       draft: { type: 'official', vendorId: 'deepseek', key: 'sk-ds', model: 'deepseek-v4-flash' }
     })
-
     expect(result).toMatchObject({ ok: true, category: 'ok' })
-    // deepseek-v4-flash supports the native Responses API, so the probe must hit /responses with
-    // the namespace compatibility contract instead of the Chat Completions bridge.
-    expect(fetchMock.mock.calls[0][0]).toBe('https://api.deepseek.com/responses')
+    expect(fetchMock.mock.calls[0][0]).toBe('https://api.deepseek.com/v1/chat/completions')
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({
       model: 'deepseek-v4-flash',
       stream: true,
-      tools: [{ type: 'function', name: 'open_science__bridge_probe' }]
+      tools: [{ type: 'function', function: { name: 'open_science_bridge_probe' } }]
     })
   })
 
@@ -4479,7 +4803,7 @@ describe('SettingsService: image-input capability', () => {
     const claude = claudeSnapshot.providers.find((p) => p.vendorId === 'anthropic')
     expect(claude?.supportsImageInput).toBe(true)
 
-    // MiniMax defaults to the natively multimodal M3 model.
+    // MiniMax's bundled default supports images.
     const minimaxSnapshot = await service.upsertProvider({
       type: 'official',
       name: 'MiniMax',
@@ -4489,7 +4813,7 @@ describe('SettingsService: image-input capability', () => {
     const minimax = minimaxSnapshot.providers.find((p) => p.vendorId === 'minimax')
     expect(minimax?.supportsImageInput).toBe(true)
 
-    // DeepSeek's default model is text-only.
+    // The stable DeepSeek Flash default supports images.
     const deepseekSnapshot = await service.upsertProvider({
       type: 'official',
       name: 'DeepSeek',
@@ -4497,7 +4821,7 @@ describe('SettingsService: image-input capability', () => {
       key: 'k'
     })
     const deepseek = deepseekSnapshot.providers.find((p) => p.vendorId === 'deepseek')
-    expect(deepseek?.supportsImageInput).toBe(false)
+    expect(deepseek?.supportsImageInput).toBe(true)
   })
 
   it('tracks the active model for a vendor with mixed vision support (DeepSeek)', async () => {
@@ -4551,7 +4875,7 @@ describe('SettingsService: image-input capability', () => {
       vi
         .fn()
         .mockResolvedValue(
-          new Response(JSON.stringify({ data: [{ id: 'claude-opus-5-unreleased' }] }))
+          Response.json({ data: [{ id: 'claude-opus-5-unreleased' }], has_more: false })
         )
     )
 
@@ -4564,7 +4888,7 @@ describe('SettingsService: image-input capability', () => {
       })
     ).providers[0]
 
-    await service.refreshProviderModels({ providerId: created.id })
+    expect((await service.refreshProviderModels({ providerId: created.id })).ok).toBe(true)
     // Activate the fetched model, then read the active provider's view.
     const view = (
       await service.setActiveProvider(created.id, 'claude-opus-5-unreleased')
@@ -4574,9 +4898,9 @@ describe('SettingsService: image-input capability', () => {
     expect(view?.supportsImageInput).toBe(true)
   })
 
-  it('uses the vendor default model, not the refreshed catalog head, for the capability fallback', async () => {
+  it('projects the capability of the refreshed default model when no model is selected', async () => {
     const service = createService()
-    // A refresh reorders Kimi's catalog so a text-only id leads, while the spawned default stays kimi-k3.
+    // With no explicit selection, capabilities follow the refreshed default, which is text-only here.
     vi.stubGlobal(
       'fetch',
       vi
@@ -4590,12 +4914,9 @@ describe('SettingsService: image-input capability', () => {
     ).providers[0]
     await service.refreshProviderModels({ providerId: created.id })
 
-    // With no active model, the capability must match the model resolveProvider actually spawns — the
-    // vendor default kimi-k3 (multimodal) — not the refreshed list head kimi-k2.7-code (text-only), or
-    // OpenCode would keep stripping images from a default that supports them.
     const view = (await service.getSettingsView()).providers.find((p) => p.id === created.id)
     expect(view?.models[0]).toBe('kimi-k2.7-code')
-    expect(view?.supportsImageInput).toBe(true)
+    expect(view?.supportsImageInput).toBe(false)
   })
 })
 
@@ -4662,6 +4983,10 @@ describe('SettingsService: skills', () => {
     new SettingsService({
       repository,
       configRoot: storageRoot,
+      detectDeps: {
+        ...createDefaultDetectDeps(),
+        getVersion: async () => '2.1.118'
+      },
       skillRegistry: new SkillRegistry(await seedBundle())
     })
 
@@ -4947,6 +5272,7 @@ describe('SettingsService: skills', () => {
   })
 
   it('prepares disabled source documents without granting Main or mutating stored settings', async () => {
+    await repository.setAgentFramework('claude-code')
     const service = await createSkillService()
 
     await repository.setClaudeInfo({ resolvedPath: execPath, version: '2.1.118' })
@@ -5013,6 +5339,7 @@ describe('SettingsService: skills', () => {
   })
 
   it('keeps the shared Claude profile private while exposing only canonical Skill identities', async () => {
+    await repository.setAgentFramework('claude-code')
     const userClaudeDir = join(storageRoot, 'shared-claude')
     const userSkillDir = join(userClaudeDir, 'skills', 'os-user-owned')
     const userConnectorDir = join(userClaudeDir, 'skills', 'mcp-pubmed')
@@ -5043,6 +5370,10 @@ describe('SettingsService: skills', () => {
     const service = new SettingsService({
       repository,
       configRoot: storageRoot,
+      detectDeps: {
+        ...createDefaultDetectDeps(),
+        getVersion: async () => '2.1.118'
+      },
       userClaudeDir,
       skillRegistry: new SkillRegistry(skillBundle)
     })
@@ -5108,6 +5439,7 @@ describe('SettingsService: skills', () => {
   })
 
   it('injects the selected shared Claude model context window into the spawn config', async () => {
+    await repository.setAgentFramework('claude-code')
     const service = createService()
     await repository.setClaudeInfo({ resolvedPath: execPath, version: '2.1.118' })
     await service.upsertProvider({ type: 'claude-shared', model: 'claude-opus-4-8' })
@@ -5135,8 +5467,8 @@ describe('SettingsService: skills', () => {
         // like C:\… when splitting PATH on ':' , so detection would never match the file it created).
         platform: process.platform,
         isRunnable: (path) => Promise.resolve(path === adapterPath),
-        getAdapterVersion: () => Promise.resolve('codex-acp 1.6.2'),
-        getCodexVersion: () => Promise.resolve('codex-cli 0.157.1'),
+        getAdapterVersion: () => Promise.resolve('codex-acp 2.6.0'),
+        getCodexVersion: () => Promise.resolve('codex-cli 0.166.0'),
         smokeInitialize: () => Promise.resolve(true),
         resolveNpmBinDirs: () => Promise.resolve([]),
         managedAdapterPath: adapterPath
@@ -5144,9 +5476,9 @@ describe('SettingsService: skills', () => {
     })
     await repository.setCodexInfo({
       resolvedPath: adapterPath,
-      version: '1.6.2',
+      version: '2.6.0',
       nativePath: '/data/native/codex',
-      nativeVersion: '0.157.1'
+      nativeVersion: '0.166.0'
     })
     await repository.setAgentFramework('codex')
     const provider = (
@@ -5273,8 +5605,8 @@ describe('SettingsService: skills', () => {
         homePath: '/home',
         platform: 'linux',
         isRunnable: (path) => Promise.resolve(path === adapterPath),
-        getAdapterVersion: () => Promise.resolve('codex-acp 1.6.2'),
-        getCodexVersion: () => Promise.resolve('codex-cli 0.157.1'),
+        getAdapterVersion: () => Promise.resolve('codex-acp 2.6.0'),
+        getCodexVersion: () => Promise.resolve('codex-cli 0.166.0'),
         smokeInitialize: () => Promise.resolve(true),
         resolveNpmBinDirs: () => Promise.resolve([]),
         managedAdapterPath: adapterPath
@@ -5282,9 +5614,9 @@ describe('SettingsService: skills', () => {
     })
     await repository.setCodexInfo({
       resolvedPath: adapterPath,
-      version: '1.6.2',
+      version: '2.6.0',
       nativePath: '/data/native/codex',
-      nativeVersion: '0.157.1'
+      nativeVersion: '0.166.0'
     })
     await repository.setAgentFramework('codex')
     const customSkillName = 'mcp-xt'
@@ -5478,6 +5810,21 @@ describe('SettingsService: skills', () => {
 })
 
 describe('installClaude (app-managed source)', () => {
+  it('keeps the reversible authentication barrier behind the settings facade', async () => {
+    const { ProviderAccountsModule } = await import('./provider-accounts')
+    const lease = { settled: Promise.resolve(), release: vi.fn() }
+    const quiesce = vi
+      .spyOn(ProviderAccountsModule.prototype, 'quiesceAuthentication')
+      .mockReturnValue(lease)
+    const service = createService()
+    try {
+      expect(service.quiesceAuthentication()).toBe(lease)
+      expect(quiesce).toHaveBeenCalledOnce()
+    } finally {
+      quiesce.mockRestore()
+      await service.dispose()
+    }
+  })
   it('drains authentication cleanup before reporting an installation disposal failure', async () => {
     const { AgentRuntimeManager } = await import('./agent-runtime-manager')
     const { ProviderAccountsModule } = await import('./provider-accounts')
@@ -5577,6 +5924,23 @@ describe('installClaude (app-managed source)', () => {
     expect(disposed).toBe(true)
   })
 
+  it('cancels only the managed install owned by the sign-in attempt', async () => {
+    const service = createService(undefined, {
+      installManagedClaudeImpl: async ({ installId, signal }) => {
+        await new Promise<void>((resolve) =>
+          signal!.addEventListener('abort', () => resolve(), { once: true })
+        )
+        return { result: { ok: false, installId, error: 'Cancelled' } }
+      }
+    })
+    const install = service.installClaude({ source: 'managed', signInAttemptId: 'card-1' }, vi.fn())
+    await service.cancelClaudeLogin('other-card')
+    expect(service.hasActiveInstall()).toBe(true)
+    await service.cancelClaudeLogin('card-1')
+    expect((await install).ok).toBe(false)
+    expect(service.hasActiveInstall()).toBe(false)
+  })
+
   it('routes managed installs through the managed installer and persists the resolved path', async () => {
     const service = createService(undefined, {
       installManagedClaudeImpl: async ({ installId }) => ({
@@ -5592,7 +5956,7 @@ describe('installClaude (app-managed source)', () => {
     const snapshot = await service.getSettingsView()
     expect(snapshot.claude).toEqual({
       resolvedPath: '/data/claude-code/bin/claude',
-      version: '2.1.209'
+      version: '2.1.118'
     })
   })
 
@@ -5681,17 +6045,148 @@ describe('installOpencode', () => {
     expect(result.ok).toBe(false)
     expect((await service.getSettingsView()).opencode).toEqual({})
   })
+
+  it('forwards probe-selected registry order through SettingsService for OpenCode', async () => {
+    const installManagedOpencodeImpl = vi.fn<ManagedInstallImpl>(async ({ installId }) => ({
+      result: { installId, ok: true },
+      resolvedPath: '/data/opencode-managed/bin/opencode',
+      version: '1.18.3'
+    }))
+    const service = createService(undefined, {
+      probeRegistry: async (registry) => {
+        if (registry === 'npmjs') {
+          await new Promise((resolve) => setTimeout(resolve, 25))
+          return 25
+        }
+        return 5
+      },
+      installManagedOpencodeImpl
+    })
+
+    await service.installOpencode({ source: 'managed' }, () => undefined)
+
+    expect(installManagedOpencodeImpl).toHaveBeenCalledWith(
+      expect.objectContaining({
+        registries: ['https://registry.npmmirror.com', 'https://registry.npmjs.org']
+      })
+    )
+  })
 })
 
 describe('installCodex', () => {
+  it('discovers the managed adapter and an existing native CLI for first-run sign-in without installing', async () => {
+    const install = vi.fn()
+    const adapterPath = '/managed/adapter/index.js'
+    const nativePath = '/usr/local/bin/codex'
+    const service = createService(undefined, {
+      managedCodexAdapterPath: adapterPath,
+      codexExternalNative: { path: nativePath, version: `codex-cli ${MINIMUM_CODEX_CLI_VERSION}` },
+      installManagedCodexImpl: install
+    })
+    expect((await repository.getSettings()).codex?.nativePath).toBeUndefined()
+    const result = await service.installCodex(
+      { source: 'managed', signInAttemptId: 'login' },
+      vi.fn()
+    )
+    expect(result.ok).toBe(true)
+    expect((await repository.getSettings()).codex).toMatchObject({
+      resolvedPath: adapterPath,
+      nativePath
+    })
+    expect(install).not.toHaveBeenCalled()
+  })
+
+  it('cancels only the matching sign-in installation when the managed adapter is missing', async () => {
+    const started = Promise.withResolvers<Parameters<ManagedCodexInstallImpl>[0]>()
+    const nativePath = '/usr/local/bin/codex'
+    const service = createService(undefined, {
+      codexExternalNative: { path: nativePath, version: `codex-cli ${MINIMUM_CODEX_CLI_VERSION}` },
+      installManagedCodexImpl: async (options) => {
+        started.resolve(options)
+        await new Promise<void>((resolve) =>
+          options.signal!.addEventListener('abort', () => resolve(), { once: true })
+        )
+        return { result: { installId: options.installId, ok: false } }
+      }
+    })
+    const pending = service.installCodex({ source: 'managed', signInAttemptId: 'owner' }, vi.fn())
+    const options = await Promise.race([
+      started.promise,
+      pending.then(() => {
+        throw new Error('Codex preparation finished before installation started')
+      })
+    ])
+    try {
+      expect(options.existingCodexPath).toBe(nativePath)
+      await service.cancelCodexLogin('other')
+      expect(options.signal?.aborted).toBe(false)
+    } finally {
+      await service.cancelCodexLogin('owner')
+    }
+    await expect(pending).resolves.toMatchObject({ ok: false, error: 'Installation cancelled.' })
+    expect((await repository.getSettings()).codex?.nativePath).toBeUndefined()
+  })
+
+  it.each([
+    { adapter: true, supportedCli: true },
+    { adapter: false, supportedCli: true },
+    { adapter: true, supportedCli: false }
+  ])(
+    'prepares sign-in with an older bundled CLI (adapter=$adapter, supported PATH CLI=$supportedCli)',
+    async ({ adapter, supportedCli }) => {
+      const bundled = '/Applications/ChatGPT.app/Contents/Resources/codex'
+      const nativePath = '/opt/test/bin/codex'
+      const adapterPath = '/managed/adapter/index.js'
+      const install = vi.fn<ManagedCodexInstallImpl>(async ({ installId }) => ({
+        result: { installId, ok: false, error: 'installer called' }
+      }))
+      const smokeInitialize = vi.fn(async () => true)
+      const service = createService(undefined, {
+        managedCodexAdapterPath: adapter ? adapterPath : undefined,
+        codexDetectDeps: {
+          platform: 'darwin',
+          env: { PATH: dirname(nativePath) },
+          getCodexVersion: async (path) =>
+            path === bundled
+              ? 'codex-cli 0.157.1'
+              : supportedCli && path === nativePath
+                ? MINIMUM_CODEX_CLI_VERSION
+                : undefined,
+          smokeInitialize
+        },
+        installManagedCodexImpl: install
+      })
+      const result = await service.installCodex(
+        { source: 'managed', signInAttemptId: 'login' },
+        vi.fn()
+      )
+      if (adapter && supportedCli) {
+        expect(result.ok).toBe(true)
+        expect(smokeInitialize).toHaveBeenCalledWith(
+          adapterPath,
+          { codexPath: nativePath },
+          expect.any(AbortSignal)
+        )
+        expect((await repository.getSettings()).codex?.nativePath).toBe(nativePath)
+        expect(install).not.toHaveBeenCalled()
+      } else {
+        expect(install).toHaveBeenCalledOnce()
+        expect(install.mock.calls[0][0].existingCodexPath).toBe(
+          supportedCli ? nativePath : undefined
+        )
+        expect(result.error).toBe('installer called')
+      }
+    }
+  )
+
   it('persists the managed adapter and native Codex pair', async () => {
     const service = createService(undefined, {
       installManagedCodexImpl: async ({ installId }) => ({
         result: { installId, ok: true },
         adapterPath: '/data/codex-managed/adapter/dist/index.js',
-        adapterVersion: '1.6.2',
+        adapterVersion: '2.6.0',
         codexPath: '/data/codex-managed/codex/vendor/target/bin/codex',
-        codexVersion: '0.157.1'
+        codexVersion: '0.166.0'
       })
     })
 
@@ -5700,9 +6195,9 @@ describe('installCodex', () => {
     expect(result.ok).toBe(true)
     expect((await repository.getSettings()).codex).toEqual({
       resolvedPath: '/data/codex-managed/adapter/dist/index.js',
-      version: '1.6.2',
+      version: '2.6.0',
       nativePath: '/data/codex-managed/codex/vendor/target/bin/codex',
-      nativeVersion: '0.157.1'
+      nativeVersion: '0.166.0'
     })
   })
 })
@@ -5778,6 +6273,7 @@ describe('detectClaude hardening', () => {
 
 describe('checkEnvironment', () => {
   it('keeps a cached executable that still runs when a GUI PATH cannot rediscover it', async () => {
+    await repository.setAgentFramework('claude-code')
     await repository.setClaudeInfo({ resolvedPath: execPath, version: '2.1.118' })
     const service = new SettingsService({
       repository,
@@ -5800,6 +6296,7 @@ describe('checkEnvironment', () => {
   })
 
   it('does not overwrite a healthy recorded executable with a freshly detected PATH entry', async () => {
+    await repository.setAgentFramework('claude-code')
     // Pinned platform is 'linux', so use posix literals; a host join() would splice a win32 drive
     // letter into PATH and be mis-split on ':' by the posix delimiter.
     const other = '/other-bin/claude'
@@ -5827,6 +6324,7 @@ describe('checkEnvironment', () => {
   })
 
   it('re-detects when the recorded executable no longer reports a version', async () => {
+    await repository.setAgentFramework('claude-code')
     // Pinned platform is 'linux', so use posix literals (see the note above about PATH splitting).
     const stale = '/stale/claude'
     const found = '/found-bin/claude'
@@ -5857,13 +6355,14 @@ describe('checkEnvironment', () => {
     // but the result's runtime + gating reflect the SELECTED framework (OpenCode).
     const service = createService(undefined, {
       opencodeDetected: { path: '/usr/local/bin/opencode', version: '1.19.0' },
-      codebuddyDetected: { path: '/usr/local/bin/codebuddy', version: '2.138.0' }
+      codebuddyDetected: { path: '/usr/local/bin/codebuddy', version: CODEBUDDY_VERSION }
     })
 
     const result = await service.checkEnvironment()
 
     const agentRows = result.checks.filter((check) => check.id === 'agent')
     expect(agentRows.map((row) => row.label)).toEqual([
+      'Open-Science Agent runtime',
       'Claude Code runtime',
       'OpenCode runtime',
       'Codex native CLI',
@@ -5871,6 +6370,7 @@ describe('checkEnvironment', () => {
       'CodeBuddy runtime'
     ])
     expect(agentRows.map((row) => row.status)).toEqual([
+      'passed',
       'passed',
       'passed',
       'warning',
@@ -5903,13 +6403,14 @@ describe('checkEnvironment', () => {
     await repository.setAgentFramework('opencode')
     // Claude is detectable (default detectDeps); OpenCode is declared absent (no opencodeDetected).
     const service = createService(undefined, {
-      codebuddyDetected: { path: '/usr/local/bin/codebuddy', version: '2.138.0' }
+      codebuddyDetected: { path: '/usr/local/bin/codebuddy', version: CODEBUDDY_VERSION }
     })
 
     const result = await service.checkEnvironment()
 
     const agentRows = result.checks.filter((check) => check.id === 'agent')
     expect(agentRows.map((row) => `${row.label}:${row.status}`)).toEqual([
+      'Open-Science Agent runtime:passed',
       'Claude Code runtime:passed',
       'OpenCode runtime:failed',
       'Codex native CLI:warning',
@@ -5936,7 +6437,9 @@ describe('SettingsService: managed-runtime flags', () => {
       { id: 'claude-code', supportsDelegatedWork: true },
       { id: 'opencode', supportsDelegatedWork: true },
       { id: 'codex', supportsDelegatedWork: true },
-      { id: 'codebuddy', supportsDelegatedWork: true }
+      { id: 'codebuddy', supportsDelegatedWork: true },
+      { id: 'pi', supportsDelegatedWork: true },
+      { id: 'open-science-agent', supportsDelegatedWork: true }
     ])
   })
 
@@ -5957,13 +6460,13 @@ describe('SettingsService: managed-runtime flags', () => {
 })
 
 describe('SettingsService: uninstall managed runtime', () => {
-  it('uninstalls app-managed Codex and falls back to ready Claude', async () => {
+  it('uninstalls app-managed Codex and falls back to the built-in Agent', async () => {
     const { managedCodexAdapterEntry } = await import('./managed-codex')
     const adapterPath = managedCodexAdapterEntry(storageRoot)
     await mkdir(dirname(adapterPath), { recursive: true })
     await writeFile(adapterPath, MANAGED_CODEX_ADAPTER_FIXTURE, 'utf8')
     await chmod(adapterPath, 0o755)
-    await repository.setCodexInfo({ resolvedPath: adapterPath, version: '1.6.2' })
+    await repository.setCodexInfo({ resolvedPath: adapterPath, version: '2.6.0' })
     await repository.setClaudeInfo({ resolvedPath: execPath, version: '2.1.118' })
     await repository.setAgentFramework('codex')
     const service = createService()
@@ -5972,7 +6475,7 @@ describe('SettingsService: uninstall managed runtime', () => {
 
     await expect(readFile(adapterPath)).rejects.toThrow()
     expect(snapshot.codex).toEqual({})
-    expect(snapshot.agentFrameworkId).toBe('claude-code')
+    expect(snapshot.agentFrameworkId).toBe('open-science-agent')
     expect(activeBackendAffected).toBe(true)
   })
 
@@ -5988,14 +6491,14 @@ describe('SettingsService: uninstall managed runtime', () => {
     expect(activeBackendAffected).toBe(false)
   })
 
-  it('uninstallOpencode removes the managed install, clears the record, and auto-switches to Claude when it was active', async () => {
+  it('uninstallOpencode removes the managed install, clears the record, and switches to the built-in Agent when it was active', async () => {
     // A real managed opencode binary on disk, recorded and selected as the active backend.
     const opencodeBin = join(managedOpencodeDir(storageRoot), 'opencode')
     await mkdir(managedOpencodeDir(storageRoot), { recursive: true })
     await writeFile(opencodeBin, '', 'utf8')
     await chmod(opencodeBin, 0o755)
     await repository.setOpencodeInfo(opencodeBin, '1.18.3')
-    // A separate Claude still present on disk, so the active framework can fall back to it.
+    // A separate Claude still present on disk, which must remain available for explicit selection.
     const claudeBin = join(storageRoot, 'fake-claude', 'claude')
     await mkdir(dirname(claudeBin), { recursive: true })
     await writeFile(claudeBin, '', 'utf8')
@@ -6010,7 +6513,7 @@ describe('SettingsService: uninstall managed runtime', () => {
     await expect(readFile(opencodeBin)).rejects.toThrow()
     expect(snapshot.opencode).toEqual({})
     expect(snapshot.opencodeManaged).toBe(false)
-    expect(snapshot.agentFrameworkId).toBe('claude-code')
+    expect(snapshot.agentFrameworkId).toBe('open-science-agent')
     // OpenCode was the active backend, so the caller must reconnect.
     expect(activeBackendAffected).toBe(true)
   })
@@ -6030,7 +6533,7 @@ describe('SettingsService: uninstall managed runtime', () => {
     expect(activeBackendAffected).toBe(false)
   })
 
-  it('does not auto-switch to the other runtime when it exists but cannot report a version (not ready)', async () => {
+  it('falls back to the built-in Agent when the other external runtime is broken', async () => {
     const opencodeBin = join(managedOpencodeDir(storageRoot), 'opencode')
     await mkdir(managedOpencodeDir(storageRoot), { recursive: true })
     await writeFile(opencodeBin, '', 'utf8')
@@ -6047,10 +6550,10 @@ describe('SettingsService: uninstall managed runtime', () => {
     const { snapshot } = await service.uninstallOpencode()
 
     // A broken runtime is never auto-selected: the selection stays put and the gate will flag it.
-    expect(snapshot.agentFrameworkId).toBe('opencode')
+    expect(snapshot.agentFrameworkId).toBe('open-science-agent')
   })
 
-  it('falls through to ready Codex when earlier fallback runtimes are unavailable', async () => {
+  it('falls back to the built-in Agent even when Codex is ready', async () => {
     const opencodeBin = join(managedOpencodeDir(storageRoot), 'opencode')
     const codexAdapter = join(storageRoot, 'fallback', 'codex-acp')
     const nativePath = join(storageRoot, 'fallback', 'codex')
@@ -6062,9 +6565,9 @@ describe('SettingsService: uninstall managed runtime', () => {
     await repository.setOpencodeInfo(opencodeBin, '1.18.3')
     await repository.setCodexInfo({
       resolvedPath: codexAdapter,
-      version: '1.6.2',
+      version: '2.6.0',
       nativePath,
-      nativeVersion: '0.157.1'
+      nativeVersion: '0.166.0'
     })
     await repository.setAgentFramework('opencode')
     const service = createService(
@@ -6072,16 +6575,16 @@ describe('SettingsService: uninstall managed runtime', () => {
       {
         codexDetected: {
           path: codexAdapter,
-          version: 'codex-acp 1.6.2',
+          version: 'codex-acp 2.6.0',
           nativePath,
-          nativeVersion: 'codex-cli 0.157.1'
+          nativeVersion: 'codex-cli 0.166.0'
         }
       }
     )
 
     const { snapshot } = await service.uninstallOpencode()
 
-    expect(snapshot.agentFrameworkId).toBe('codex')
+    expect(snapshot.agentFrameworkId).toBe('open-science-agent')
   })
 })
 
@@ -6206,9 +6709,9 @@ describe('SettingsService: reasoning effort', () => {
     await repository.setAgentFramework('codex')
     await repository.setCodexInfo({
       resolvedPath: adapterPath,
-      version: '1.6.2',
+      version: '2.6.0',
       nativePath: execPath,
-      nativeVersion: '0.157.1'
+      nativeVersion: '0.166.0'
     })
     const codex = (await service.upsertProvider({ type: 'codex-isolated' })).providers[0]
     await service.setActiveProvider(codex.id)
@@ -6373,14 +6876,14 @@ describe('SettingsService: reasoning effort', () => {
     await writeFile(adapterPath, MANAGED_CODEX_ADAPTER_FIXTURE, 'utf8')
     await chmod(adapterPath, 0o755)
     const service = createService(undefined, {
-      codexDetected: { path: adapterPath, version: 'codex-acp 1.6.2' },
+      codexDetected: { path: adapterPath, version: 'codex-acp 2.6.0' },
       managedCodexNativePath: '/data/codex-managed/native/codex'
     })
     await repository.setCodexInfo({
       resolvedPath: adapterPath,
-      version: '1.6.2',
+      version: '2.6.0',
       nativePath: '/data/codex-managed/native/codex',
-      nativeVersion: '0.157.1'
+      nativeVersion: '0.166.0'
     })
     await repository.setAgentFramework('codex')
     const provider = (
@@ -6722,7 +7225,7 @@ describe('SettingsService: Reviewer model', () => {
 
     expect(admission.model).toBe('reviewer-model')
     expect(admission.fixedTarget).toEqual({
-      frameworkId: 'claude-code',
+      frameworkId: 'open-science-agent',
       providerId: provider.id,
       model: { kind: 'required', id: 'reviewer-model' },
       reasoningEffort: 'high'
@@ -6884,7 +7387,7 @@ describe('SettingsService: Vision model', () => {
       visionModel: configuration
     })
     await expect(service.admitVisionModel()).resolves.toEqual({
-      frameworkId: 'claude-code',
+      frameworkId: 'open-science-agent',
       providerId: configuration.providerId,
       model: { kind: 'required', id: 'vision-model' },
       reasoningEffort: 'high',
@@ -8809,6 +9312,7 @@ describe('SettingsService: claude-shared login orchestration', () => {
   })
 
   it('logoutClaudeShared disconnects locally without logging out the global CLI profile', async () => {
+    await repository.setAgentFramework('claude-code')
     const globalLogout = vi.fn().mockResolvedValue({ supported: true, authenticated: false })
     const auth = { ...sharedAuth(), logoutShared: globalLogout }
     const service = createService(undefined, {
@@ -9088,5 +9592,93 @@ describe('Global network grant publication', () => {
       allowedDomains: ['data.example.org']
     })
     expect((await service.getNotebookNetwork()).allowedDomains).toContain('data.example.org')
+  })
+})
+
+describe('legacy Codex subscription connection recovery', () => {
+  const id = 'builtin-codex-subscription'
+  const httpsProvider = 'open-science-chatgpt-https'
+  const rolloutHeader = (provider: string): string =>
+    JSON.stringify({ type: 'session_meta', payload: { model_provider: provider } }) + '\n'
+
+  const seed = async (rollouts: string[]): Promise<void> => {
+    await repository.upsertProvider({
+      id,
+      type: 'codex-isolated',
+      name: 'Codex subscription',
+      codexAuthMode: 'isolated',
+      codexTransport: 'auto',
+      codexAutoUseHttps: true
+    })
+    await ensureCodexAuthHome('isolated', storageRoot, 'https')
+    const sessions = join(codexSubscriptionStorageDir(storageRoot), 'sessions', '2026', '12', '01')
+    await mkdir(sessions, { recursive: true })
+    await Promise.all(
+      rollouts.map((content, index) =>
+        writeFile(join(sessions, `rollout-fixture-${index}.jsonl`), content)
+      )
+    )
+  }
+
+  it.each([
+    { name: 'default history only', lastHeader: rolloutHeader('openai'), resets: true },
+    { name: 'mixed history', lastHeader: rolloutHeader(httpsProvider), resets: false },
+    { name: 'corrupt metadata', lastHeader: '{\n', resets: false }
+  ])(
+    'applies the startup change only after complete verification ($name)',
+    async ({ lastHeader, resets }) => {
+      await seed([
+        rolloutHeader('openai') + 'Message records are not needed for migration.',
+        lastHeader
+      ])
+      const service = createService()
+      await service.initializeCodexAutoFallbackMigration()
+      const provider = (await repository.getSettings()).providers.find((item) => item.id === id)
+      expect(provider?.codexAutoUseHttps).toBe(resets ? undefined : true)
+      expect((await readCodexSubscriptionRoute(storageRoot)).effectiveProviderId).toBe(
+        resets ? 'openai' : httpsProvider
+      )
+    }
+  )
+
+  it('restores the requested connection for a mixed profile and persists the new preference', async () => {
+    await seed([rolloutHeader('openai'), rolloutHeader(httpsProvider)])
+    const service = createService()
+    await expect(
+      service.setCodexSubscriptionTransport({
+        transport: 'auto',
+        currentProvider: httpsProvider
+      })
+    ).resolves.toBe(true)
+    expect(
+      (await repository.getSettings()).providers.find((item) => item.id === id)
+    ).not.toHaveProperty('codexAutoUseHttps')
+    expect((await readCodexSubscriptionRoute(storageRoot)).effectiveProviderId).toBe('openai')
+    await expect(
+      service.setCodexSubscriptionTransport({
+        transport: 'auto',
+        currentProvider: httpsProvider
+      })
+    ).resolves.toBe(false)
+  })
+
+  it('retains an explicit imported route and does not offer a global transport rewrite', async () => {
+    await seed([rolloutHeader('openai')])
+    await writeFile(
+      join(codexSubscriptionStorageDir(storageRoot), 'config.toml'),
+      'model_provider = "imported"\n[model_providers.imported]\nname = "Imported"\n'
+    )
+    const service = createService()
+    await service.initializeCodexAutoFallbackMigration()
+    expect(
+      (await repository.getSettings()).providers.find((item) => item.id === id)?.codexAutoUseHttps
+    ).toBe(true)
+    await expect(
+      service.setCodexSubscriptionTransport({
+        transport: 'auto',
+        currentProvider: httpsProvider
+      })
+    ).rejects.toThrow('connection changed')
+    expect((await readCodexSubscriptionRoute(storageRoot)).effectiveProviderId).toBe('imported')
   })
 })

@@ -3,11 +3,15 @@
   "packages": [
     {
       "root": "packages/connector-core",
+      "dependencies": ["packages/research-sources"]
+    },
+    {
+      "root": "packages/research-sources",
       "dependencies": []
     },
     {
       "root": "packages/connector-builtins",
-      "dependencies": ["packages/connector-core"]
+      "dependencies": ["packages/connector-core", "packages/research-sources"]
     },
     {
       "root": "packages/connector-mcp-client",
@@ -59,7 +63,7 @@
     },
     {
       "root": "packages/literature-discovery",
-      "dependencies": ["packages/literature-citations"]
+      "dependencies": ["packages/literature-citations", "packages/resilient-download"]
     },
     {
       "root": "packages/specialists",
@@ -101,6 +105,14 @@
     {
       "root": "packages/providers",
       "dependencies": ["packages/diagnostics"]
+    },
+    {
+      "root": "packages/research-film",
+      "dependencies": []
+    },
+    {
+      "root": "packages/agent-harness",
+      "dependencies": []
     }
   ]
 }

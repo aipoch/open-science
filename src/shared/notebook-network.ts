@@ -1,13 +1,24 @@
+import { normalizeStrictWhitelist, normalizeWhitelistGroups } from './notebook-network-strict'
+import { normalizeNetworkDestinationGrants } from './network-destination-grants'
 import type { DownloadProgress } from '@aipoch/resilient-download'
 import {
   OPEN_SCIENCE_DOMAIN_GROUP_IDS,
+  OPEN_SCIENCE_DOMAIN_GROUPS,
+  formatNetworkHostname,
+  trustedDestinationId,
+  requiresNetworkException,
+  normalizeNetworkHostname,
   type OpenScienceDomainGroupId,
-  type OpenScienceDomainGroup,
   type TrustedPrivateDestination,
   type NotebookNetworkSettings,
-  type NotebookNetworkPolicy
+  type NotebookNetworkPolicy,
+  type NotebookStrictWhitelistEntry
 } from './notebook-network-settings'
-export { OPEN_SCIENCE_DOMAIN_GROUP_IDS } from './notebook-network-settings'
+export { formatNetworkHostname, normalizeNetworkHostname } from './notebook-network-settings'
+export {
+  OPEN_SCIENCE_DOMAIN_GROUP_IDS,
+  OPEN_SCIENCE_DOMAIN_GROUPS
+} from './notebook-network-settings'
 export type {
   OpenScienceDomainGroupId,
   OpenScienceDomainGroup,
@@ -61,113 +72,11 @@ export type NotebookNetworkStatus = Readonly<{
   )
 
 export const DEFAULT_NOTEBOOK_NETWORK_SETTINGS: NotebookNetworkSettings = Object.freeze({
+  mode: 'relaxed',
   allowedDomains: [],
   disabledOpenScienceDomainGroups: [],
   disabledOpenScienceDomains: []
 })
-
-export const OPEN_SCIENCE_DOMAIN_GROUPS: readonly OpenScienceDomainGroup[] = Object.freeze([
-  {
-    id: 'packageRegistries',
-    locked: true,
-    domains: [
-      'pypi.org',
-      '*.pypi.org',
-      'files.pythonhosted.org',
-      'conda.anaconda.org',
-      'repo.anaconda.com',
-      'anaconda.org',
-      '*.anaconda.org',
-      '*.conda.io',
-      ...AUTOMATIC_PACKAGE_MIRROR_DOMAINS,
-      'cran.r-project.org',
-      'cloud.r-project.org',
-      'bioconductor.org',
-      'www.bioconductor.org',
-      'registry.npmjs.org',
-      'github.com',
-      '*.github.com',
-      '*.githubusercontent.com'
-    ]
-  },
-  {
-    id: 'nih',
-    domains: ['*.ncbi.nlm.nih.gov', '*.nih.gov', 'cactus.nci.nih.gov']
-  },
-  {
-    id: 'genomics',
-    domains: [
-      'rest.ensembl.org',
-      'grch37.rest.ensembl.org',
-      '*.ensembl.org',
-      'reactome.org',
-      '*.reactome.org',
-      'rest.kegg.jp',
-      '*.kegg.jp',
-      'cellguide.cellxgene.cziscience.com',
-      'gnomad.broadinstitute.org',
-      'gtexportal.org',
-      'jaspar.elixir.no',
-      'www.encodeproject.org',
-      'mygene.info',
-      'rfam.org',
-      'www.cbioportal.org',
-      'sparql.rhea-db.org',
-      'bindingdb.org',
-      'www.bindingdb.org',
-      'r12.finngen.fi',
-      'pheweb.jp',
-      'api.genome.ucsc.edu',
-      'unibind.uio.no'
-    ]
-  },
-  {
-    id: 'proteomics',
-    domains: [
-      'rest.uniprot.org',
-      '*.uniprot.org',
-      'string-db.org',
-      '*.string-db.org',
-      '*.ebi.ac.uk',
-      'search.foldseek.com',
-      'rcsb.org',
-      '*.rcsb.org',
-      '*.proteinatlas.org'
-    ]
-  },
-  {
-    id: 'literature',
-    domains: [
-      'api.semanticscholar.org',
-      'api.biorxiv.org',
-      'www.biorxiv.org',
-      'api.crossref.org',
-      'doi.org',
-      'api.openalex.org',
-      'arxiv.org',
-      '*.arxiv.org'
-    ]
-  },
-  {
-    id: 'clinical',
-    domains: [
-      'api.fda.gov',
-      'clinicaltrials.gov',
-      '*.clinicaltrials.gov',
-      'api.clinpgx.org',
-      'api.platform.opentargets.org',
-      'cancer.sanger.ac.uk',
-      'actionability.clinicalgenome.org',
-      'search.clinicalgenome.org',
-      'erepo.genome.network',
-      'civicdb.org',
-      'api.grants.gov',
-      'www.antibodyregistry.org',
-      'cartblanche22.docking.org',
-      'files.docking.org'
-    ]
-  }
-])
 
 const uniqueSorted = <Value extends string>(values: readonly Value[]): Value[] =>
   [...new Set(values)].sort()
@@ -218,7 +127,7 @@ export const notebookNetworkSettingsAllowDomain = (
   hostname: string
 ): boolean => {
   const normalized = hostname.toLowerCase().replace(/\.$/, '')
-  const policy = buildNotebookNetworkPolicy(settings)
+  const policy = buildLinkPreviewDomainPolicy(settings)
   return (
     policy.allowedDomains.includes(normalized) ||
     (!policy.askDomains.some((pattern) => domainPatternMatches(pattern, normalized)) &&
@@ -332,6 +241,21 @@ export const normalizeNotebookNetworkSettings = (value: unknown): NotebookNetwor
     : []
 
   return {
+    mode: record.mode === 'strict' ? 'strict' : 'relaxed',
+    ...(record.strictWhitelistVersion === 1 ? { strictWhitelistVersion: 1 as const } : {}),
+    ...(Array.isArray(record.strictWhitelist)
+      ? { strictWhitelist: normalizeStrictWhitelist(record.strictWhitelist) }
+      : {}),
+    ...(Array.isArray(record.strictWhitelistGroups)
+      ? { strictWhitelistGroups: normalizeWhitelistGroups(record.strictWhitelistGroups) }
+      : {}),
+    ...(Array.isArray(record.destinationGrants)
+      ? {
+          destinationGrants: normalizeNetworkDestinationGrants(record.destinationGrants).filter(
+            (entry) => requiresNetworkException(entry.hostname, entry.protocol)
+          )
+        }
+      : {}),
     ...(Array.isArray(record.trustedPrivateDestinations)
       ? {
           trustedPrivateDestinations: normalizeTrustedPrivateDestinations(
@@ -345,9 +269,7 @@ export const normalizeNotebookNetworkSettings = (value: unknown): NotebookNetwor
   }
 }
 
-export const buildNotebookNetworkPolicy = (
-  settings: NotebookNetworkSettings
-): NotebookNetworkPolicy => {
+const buildLinkPreviewDomainPolicy = (settings: NotebookNetworkSettings): NotebookNetworkPolicy => {
   const disabledGroups = new Set(settings.disabledOpenScienceDomainGroups)
   const disabledDomains = new Set(settings.disabledOpenScienceDomains)
   const askDomains = uniqueSorted(
@@ -381,35 +303,104 @@ export const buildNotebookNetworkPolicy = (
     deniedDomainReasons: {}
   }
 }
-import { AUTOMATIC_PACKAGE_MIRROR_DOMAINS } from './mirror'
+export const effectiveNotebookStrictWhitelist = (
+  settings: NotebookNetworkSettings
+): NotebookStrictWhitelistEntry[] => {
+  const strictRules = settings.strictWhitelist ?? []
+  const sharedRules = (settings.trustedPrivateDestinations ?? [])
+    .filter((entry) => entry.sharedWithAgent && !entry.managedGrantId && entry.protocol === 'http')
+    .map((entry) => {
+      const duplicate = strictRules.find(
+        (rule) =>
+          rule.protocol === entry.protocol &&
+          rule.port === entry.port &&
+          rule.hostnamePattern === entry.hostname
+      )
+      return {
+        hostnamePattern: entry.hostname,
+        port: entry.port,
+        protocol: entry.protocol ?? ('https' as const),
+        id: trustedDestinationId(entry),
+        origin: 'manual' as const,
+        ...(duplicate?.groupId ? { groupId: duplicate.groupId } : {})
+      }
+    })
+  return [
+    ...strictRules.filter(
+      (rule) =>
+        !sharedRules.some(
+          (entry) =>
+            rule.protocol === entry.protocol &&
+            rule.port === entry.port &&
+            rule.hostnamePattern === entry.hostnamePattern
+        )
+    ),
+    ...sharedRules
+  ]
+}
 
-// Shape validation only: the main/runtime owner classifies addresses and rechecks DNS.
+// Notebook HTTPS admission is independent from link-preview and icon consent.
+export const buildNotebookNetworkPolicy = (
+  settings: NotebookNetworkSettings
+): NotebookNetworkPolicy => {
+  return {
+    mode: settings.mode ?? 'relaxed',
+    ...(settings.mode === 'strict'
+      ? { strictWhitelist: effectiveNotebookStrictWhitelist(settings) }
+      : {}),
+    ...(settings.mode !== 'strict' && settings.trustedPrivateDestinations?.length
+      ? { trustedPrivateDestinations: settings.trustedPrivateDestinations }
+      : {}),
+    allowedDomains: [],
+    askDomains: [],
+    deniedDomains: [],
+    deniedDomainReasons: {}
+  }
+}
+
+// Shape validation only. Trusted entries are explicit protocol/host exceptions;
+// runtime access does not depend on a DNS address snapshot.
 export const normalizeTrustedPrivateDestinations = (
   value: unknown
 ): TrustedPrivateDestination[] => {
   if (!Array.isArray(value)) return []
   const entries = new Map<string, TrustedPrivateDestination>()
+  const ids = new Set<string>()
   for (const item of value) {
     if (!item || typeof item !== 'object') continue
-    const { hostname, port, approvedAddresses } = item
-    const host = typeof hostname === 'string' ? validateCustomAllowedDomain(hostname) : undefined
+    const { id, hostname, port, protocol, approvedAddresses, managedGrantId, source } = item
+    const hostValue = typeof hostname === 'string' ? normalizeNetworkHostname(hostname) : undefined
+    const host = hostValue ? { ok: true as const, hostname: hostValue } : undefined
+    const hasManagedId = typeof managedGrantId === 'string' && managedGrantId.length > 0
+    const hasManagedSource = source === 'global-destination-grant'
     if (
+      (id !== undefined && (typeof id !== 'string' || !id.trim())) ||
       !host?.ok ||
+      (protocol !== undefined && protocol !== 'http' && protocol !== 'https') ||
       !Number.isInteger(port) ||
       port < 1 ||
       port > 65535 ||
       !Array.isArray(approvedAddresses) ||
-      !approvedAddresses.length ||
-      !approvedAddresses.every((address) => typeof address === 'string' && address.length <= 45)
+      !approvedAddresses.every((address) => typeof address === 'string' && address.length <= 45) ||
+      hasManagedId !== hasManagedSource ||
+      (managedGrantId !== undefined && !hasManagedId)
     )
       continue
-    const key = `${host.hostname}:${port}`
+    if (!requiresNetworkException(host.hostname, protocol)) continue
+    const key = `${protocol ?? 'https'}://${formatNetworkHostname(host.hostname)}:${port}:${hasManagedId ? managedGrantId : 'manual'}`
     // Duplicate records must never combine into a wider grant.
-    if (entries.has(key)) return []
+    if (entries.has(key) || (id !== undefined && ids.has(id))) return []
+    if (id !== undefined) ids.add(id)
     entries.set(key, {
+      ...(id !== undefined ? { id } : {}),
       hostname: host.hostname,
       port,
-      approvedAddresses: uniqueSorted(approvedAddresses)
+      ...(protocol !== undefined ? { protocol } : {}),
+      ...(item.sharedWithAgent === true && protocol === 'http' && !hasManagedId
+        ? { sharedWithAgent: true as const }
+        : {}),
+      approvedAddresses: uniqueSorted(approvedAddresses),
+      ...(hasManagedId ? { managedGrantId, source: 'global-destination-grant' as const } : {})
     })
   }
   return [...entries.values()].sort(

@@ -603,7 +603,7 @@ describe('ArtifactProvenancePanel', () => {
     )
   })
 
-  it('truncates the inline kernel warning and exposes the full reason on hover', async () => {
+  it('shows a compact tip beside Captured producer block and reveals full version-specific advice on hover/focus', async () => {
     act(() => root.unmount())
     getCodeReconstruction.mockResolvedValue({
       state: 'unavailable',
@@ -614,35 +614,130 @@ describe('ArtifactProvenancePanel', () => {
       root.render(<ArtifactProvenancePanel item={item} projectId="project-1" onClose={vi.fn()} />)
     )
     await flush()
-    const reason = [...container.querySelectorAll('p')].find((p) =>
-      p.textContent?.includes('Failed or interrupted cells')
+    const tip = container.querySelector<HTMLButtonElement>('button[data-notice-level="warning"]')
+    expect(tip).not.toBeNull()
+    expect(tip?.textContent).toBe('')
+    expect(tip?.getAttribute('aria-label')).toBe('Execution evidence is incomplete for v1')
+    const liveStatus = container.querySelector('[role="status"]')
+    expect(liveStatus?.textContent).toContain('Execution evidence is incomplete for v1')
+    expect(liveStatus?.textContent).toContain('may have changed kernel state before stopping')
+    const heading = [...container.querySelectorAll('h3')].find(
+      (node) => node.textContent === 'Captured producer block'
     )
-    expect(reason?.textContent).toContain('may have changed kernel state before stopping')
-    expect(reason?.className).toContain('truncate')
-    expect(reason?.className).toContain('text-xs')
-    expect(reason?.className).toContain('leading-5')
-    const notice = reason?.closest('[role="status"]')
-    expect(notice?.hasAttribute('title')).toBe(false)
-    expect(notice?.getAttribute('tabindex')).toBe('0')
-    expect(notice?.className).toContain('text-status-warning-foreground')
-    expect(notice?.className).toContain('dark:text-status-warning-dark-foreground')
-    expect(notice?.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
+    expect(tip?.parentElement).toBe(heading?.parentElement)
+    expect(document.body.querySelector('[data-slot="tooltip-content"]')).toBeNull()
+
+    await act(async () => {
+      tip?.focus()
+    })
+    await flush()
+
+    const tooltip = document.body.querySelector('[data-slot="tooltip-content"]')
+    expect(tooltip?.textContent).toContain('Execution evidence is incomplete for v1')
+    expect(tooltip?.textContent).toContain('may have changed kernel state before stopping')
+    expect(tooltip?.textContent).toContain('Run the producing task again')
+    expect(tooltip?.className).toContain('overflow-auto')
+    expect(tooltip?.className).toContain('max-h-[min(24rem,calc(100vh-2rem))]')
+    expect(tooltip?.className).not.toContain('overflow-hidden')
     const generate = [...container.querySelectorAll('button')].find(
       (button) => button.textContent === 'Generate script'
     )
     expect(generate?.disabled).toBe(true)
-    expect(generate?.getAttribute('data-variant')).toBe('outline')
-    expect(generate?.parentElement?.className).not.toContain('flex-col')
-    expect(notice?.parentElement).toBe(generate?.parentElement)
-    vi.useFakeTimers()
-    await act(async () => notice?.dispatchEvent(new MouseEvent('pointermove', { bubbles: true })))
-    await act(async () => vi.advanceTimersByTime(100))
-    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(reason?.textContent)
-    await act(async () => notice?.dispatchEvent(new MouseEvent('pointerout', { bubbles: true })))
-    vi.useRealTimers()
+    expect(tip?.parentElement).not.toBe(generate?.parentElement)
     expect(container.textContent).not.toContain('Download script')
     expect(generateCodeReconstruction).not.toHaveBeenCalled()
   })
+
+  it.each([
+    ['script-not-applicable', 'info', 'status', 'Script reconstruction is not applicable to v1'],
+    ['execution-unavailable', 'warning', 'status', 'Execution evidence is incomplete for v1'],
+    ['record-invalid', 'error', 'alert', 'Record validation failed for v1']
+  ] as const)(
+    'classifies %s as an icon-only tip with a %s live announcement and disables script generation',
+    async (reason, level, liveRole, title) => {
+      act(() => root.unmount())
+      getCodeReconstruction.mockResolvedValue({ state: 'unavailable', reason })
+      root = createRoot(container)
+      await act(async () =>
+        root.render(<ArtifactProvenancePanel item={item} projectId="project-1" onClose={vi.fn()} />)
+      )
+      await flush()
+      const tip = container.querySelector<HTMLButtonElement>(`button[data-notice-level="${level}"]`)
+      expect(tip?.textContent).toBe('')
+      expect(tip?.getAttribute('aria-label')).toBe(title)
+      expect(container.querySelector(`[role="${liveRole}"]`)?.textContent).toContain(title)
+      await act(async () => {
+        tip?.focus()
+      })
+      await flush()
+      const tooltip = document.body.querySelector('[data-slot="tooltip-content"]')
+      expect(tooltip?.textContent).toContain(title)
+      if (reason !== 'execution-unavailable') {
+        expect(tooltip?.textContent).not.toContain(
+          'Possible scenarios (not confirmed for this version)'
+        )
+      }
+      expect(
+        [...container.querySelectorAll('button')].find(
+          (button) => button.textContent === 'Generate script'
+        )?.disabled
+      ).toBe(true)
+      expect(generateCodeReconstruction).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([
+    [
+      'execution-unavailable',
+      'The file content was published directly, without a Notebook execution.'
+    ],
+    [
+      'producer-unavailable',
+      'An existing file was republished without linking the run that originally created it.'
+    ],
+    [
+      'producer-script-missing',
+      'A result was published from a run whose script text was empty or unavailable.'
+    ],
+    [
+      'helper-evidence-incomplete',
+      'The producing code imported helper files whose source could not be captured completely.'
+    ],
+    [
+      'supporting-code-incomplete',
+      'A cell failed or was interrupted after changing Notebook state, or the retained code was truncated.'
+    ]
+  ] as const)(
+    'shows evidence-specific scenarios in the hover tip for %s',
+    async (reason, scenario) => {
+      act(() => root.unmount())
+      getCodeReconstruction.mockResolvedValue({ state: 'unavailable', reason })
+      root = createRoot(container)
+      await act(async () =>
+        root.render(<ArtifactProvenancePanel item={item} projectId="project-1" onClose={vi.fn()} />)
+      )
+      await flush()
+      const tip = container.querySelector<HTMLButtonElement>('button[data-notice-level="warning"]')!
+      expect(tip).not.toBeNull()
+      await act(async () => {
+        tip.focus()
+      })
+      await flush()
+      const tooltip = document.body.querySelector('[data-slot="tooltip-content"]')!
+      expect(tooltip).not.toBeNull()
+      expect(tooltip.textContent).toContain('Possible scenarios (not confirmed for this version)')
+      expect(tooltip.textContent).toContain(scenario)
+      expect(tooltip.textContent).toContain('What to do')
+      if (reason !== 'supporting-code-incomplete') {
+        expect(tooltip.textContent).not.toContain('A cell failed or was interrupted')
+      }
+      expect(
+        [...container.querySelectorAll('button')].find(
+          (button) => button.textContent === 'Generate script'
+        )?.disabled
+      ).toBe(true)
+    }
+  )
 
   it('retains generation after an incomplete model response and offers download only after retry succeeds', async () => {
     generateCodeReconstruction.mockRejectedValueOnce(
@@ -836,8 +931,20 @@ describe('ArtifactProvenancePanel', () => {
         root.render(<ArtifactProvenancePanel item={item} projectId="project-1" onClose={vi.fn()} />)
       )
       await flush()
+      expect(container.textContent).toContain('Artifact content is unavailable for v1')
+      expect(container.textContent).not.toContain('Record validation failed')
+      expect(container.textContent).not.toContain('Do not use its records')
+      expect(
+        container.querySelector(
+          `[data-notice-level="${reason === 'missing' ? 'warning' : 'error'}"]`
+        )
+      ).not.toBeNull()
+      const generate = [...container.querySelectorAll('button')].find(
+        (button) => button.textContent === 'Generate script'
+      )!
+      expect(generate.disabled).toBe(true)
       expect(container.textContent).toContain(
-        `Artifact content is ${reason}; captured provenance remains available.`
+        'Restore the original file or publish a new version. Script generation requires verified artifact content; this does not mean the execution records are invalid.'
       )
       const diagnostics = [...container.querySelectorAll('button')].find(
         (button) => button.textContent?.trim() === 'View diagnostics'
@@ -1033,7 +1140,7 @@ describe('ArtifactProvenancePanel', () => {
     )
     await flush()
 
-    expect(container.textContent).toContain('Edited in Open-Science')
+    expect(container.textContent).toContain('Manually edited in Open-Science')
     expect(container.textContent).toContain('Frozen edited reference')
     expect(container.querySelectorAll('[role="tab"]')).toHaveLength(1)
     expect(getVersionProvenance).not.toHaveBeenCalled()
@@ -1106,9 +1213,14 @@ describe('ArtifactProvenancePanel', () => {
     )
     await flush()
 
-    expect(container.textContent).toContain('Edited in Open-Science')
+    expect(container.textContent).toContain('Manually edited in Open-Science')
+    expect(container.querySelector('[data-notice-level="info"]')?.textContent).toContain(
+      'v2 contains manual edits'
+    )
     expect(container.textContent).toContain('View source provenance · v1')
-    expect(container.textContent).toContain('This edited version has no new agent execution.')
+    expect(container.textContent).toContain(
+      'This version contains manual edits with no corresponding agent execution record, so script reconstruction is unavailable for this version.'
+    )
     expect(container.querySelector('[role="tablist"]')).toBeNull()
     expect(getVersionProvenance).not.toHaveBeenCalled()
     expect(getCodeReconstruction).not.toHaveBeenCalledWith(
@@ -1194,7 +1306,7 @@ describe('ArtifactProvenancePanel', () => {
     expect(onVersionChange).toHaveBeenCalledWith(
       expect.objectContaining({ selectedVersionId: 'version-1', versionNumber: 1 })
     )
-    expect(container.textContent).toContain('Edited in Open-Science')
+    expect(container.textContent).toContain('Manually edited in Open-Science')
     expect(container.textContent).toContain('View source provenance · v1')
   })
 
@@ -1869,6 +1981,44 @@ describe('ArtifactProvenancePanel', () => {
         path: 'artifact-version:project-1/session-1/artifact-1/version-2'
       })
     )
+  })
+
+  it('keeps a local Provenance selection while the owner retains the preview item', async () => {
+    act(() => root.unmount())
+    container.replaceChildren()
+    root = createRoot(container)
+    const onVersionChange = vi.fn(() => true)
+
+    await act(async () =>
+      root.render(
+        <ArtifactProvenancePanel
+          item={{ ...item, selectedVersionId: 'version-2', versionNumber: 2 }}
+          projectId="project-1"
+          onClose={vi.fn()}
+          onVersionChange={onVersionChange}
+          preserveVersionSelection
+        />
+      )
+    )
+    await flush()
+
+    const previous = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Previous Artifact version"]'
+    )
+    expect(previous?.disabled).toBe(false)
+    await act(async () => previous?.click())
+    await flush()
+
+    expect(onVersionChange).toHaveBeenCalledWith(
+      expect.objectContaining({ selectedVersionId: 'version-1', versionNumber: 1 })
+    )
+    expect(container.querySelector('[data-testid="artifact-provenance"]')?.textContent).toContain(
+      'v1'
+    )
+    expect(
+      container.querySelector<HTMLButtonElement>('button[aria-label="Next Artifact version"]')
+        ?.disabled
+    ).toBe(false)
   })
 
   it('renders captured Messages through the normal Session message surface without GENERATED cards', async () => {
@@ -2904,3 +3054,127 @@ it('preserves saved run identity without describing provenance evidence as a his
     'Environment evidence is incomplete or unavailable. Current packages cannot fill historical gaps.'
   )
 })
+
+function imageProvenance(model = 'fixture-image'): ArtifactVersionProvenance {
+  const snapshot = provenance()
+  snapshot.evidence!.producer = {
+    state: 'available',
+    kind: 'connector',
+    connector_id: 'image-model',
+    tool_id: 'edit_image',
+    invocation_id: 'image-edit',
+    implementation_version: '1',
+    arguments_checksum: 'a'.repeat(64),
+    association_method: 'app-owned-handler'
+  }
+  snapshot.evidence!.connector_execution = {
+    schema_version: 1,
+    arguments_checksum: 'a'.repeat(64),
+    normalized_arguments: {
+      model,
+      parameters: { aspect_ratio: '16:9' },
+      sourceVersionId: 'source-version'
+    }
+  }
+  return snapshot
+}
+
+it.each([false, true])(
+  'keeps image evidence and tabs stable while switching versions (locked: %s)',
+  async (lockVersion) => {
+    await act(async () => root.unmount())
+    root = createRoot(container)
+    const second = Promise.withResolvers<ArtifactVersionProvenance>()
+    const third = Promise.withResolvers<ArtifactVersionProvenance>()
+    const renderVersion = async (version: PreviewFileItem): Promise<void> => {
+      await act(async () =>
+        root.render(
+          <ArtifactProvenancePanel
+            item={version}
+            projectId="project-1"
+            onClose={vi.fn()}
+            lockVersion={lockVersion}
+          />
+        )
+      )
+      await flush()
+    }
+    getVersionProvenance.mockResolvedValue(imageProvenance())
+    await renderVersion(item)
+    expect(container.textContent).toContain('fixture-image')
+    const pendingLineage =
+      Promise.withResolvers<Awaited<ReturnType<typeof window.api.artifacts.getLineage>>>()
+    const loadedLineage = await window.api.artifacts.getLineage({
+      projectId: 'project-1',
+      appSessionId: item.sessionId,
+      artifactId: item.artifactId!
+    })
+    vi.mocked(window.api.artifacts.getLineage).mockReturnValueOnce(pendingLineage.promise)
+    getVersionProvenance.mockReturnValueOnce(second.promise).mockReturnValueOnce(third.promise)
+    await renderVersion({ ...item, selectedVersionId: 'version-2', name: 'second.png' })
+    expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe(
+      'Execution Log'
+    )
+    expect(container.querySelector('[role="tab"]')?.textContent).toBe('Execution Log')
+    expect(container.textContent).toContain('fixture-image')
+    await act(async () => pendingLineage.resolve(loadedLineage))
+    await flush()
+    expect(
+      container.querySelector('[data-testid="artifact-provenance"]')?.getAttribute('aria-busy')
+    ).toBe('true')
+    expect(container.querySelector('[inert]')?.textContent).toContain('fixture-image')
+    expect(container.querySelector('[aria-label="Loading Provenance"]')).toBeNull()
+    expect([...container.querySelectorAll('[role="tab"]')].map((node) => node.textContent)).toEqual(
+      ['Execution Log', 'Messages', 'Review']
+    )
+    expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe(
+      'Execution Log'
+    )
+    await renderVersion(item)
+    await act(async () => second.resolve(imageProvenance('stale-result')))
+    expect(container.textContent).not.toContain('stale-result')
+    await act(async () => third.resolve(imageProvenance('current-result')))
+    expect(container.textContent).toContain('current-result')
+    expect(container.querySelector('[inert]')).toBeNull()
+  }
+)
+
+it.each(['code', 'environment', 'reproducibility'] as const)(
+  'replaces the inapplicable %s tab with the saved image receipt',
+  async (selectedTab) => {
+    await act(async () => root.unmount())
+    getVersionProvenance.mockResolvedValue(imageProvenance())
+    getCodeReconstruction.mockClear()
+    getVersionExecution.mockClear()
+    root = createRoot(container)
+    await act(async () =>
+      root.render(
+        <ArtifactProvenancePanel
+          item={item}
+          projectId="project-1"
+          onClose={vi.fn()}
+          selectedTab={selectedTab}
+        />
+      )
+    )
+    await flush()
+    expect([...container.querySelectorAll('[role="tab"]')].map((node) => node.textContent)).toEqual(
+      ['Execution Log', 'Messages', 'Review']
+    )
+    expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe(
+      'Execution Log'
+    )
+    expect(container.textContent).toContain('fixture-image')
+    expect(container.textContent).not.toContain('source-version')
+    expect(container.textContent).not.toContain('16:9')
+    const output = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent?.trim() === 'Output settings'
+    )
+    expect(output?.getAttribute('aria-expanded')).toBe('false')
+    await act(async () => output?.click())
+    expect(container.textContent).toContain('16:9')
+    expect(container.textContent).not.toContain('Generate script')
+    expect(getCodeReconstruction).not.toHaveBeenCalled()
+    expect(getVersionExecution).not.toHaveBeenCalled()
+  }
+)

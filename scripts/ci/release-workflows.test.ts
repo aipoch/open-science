@@ -28,7 +28,9 @@ type Job = {
   permissions?: Record<string, string>
   'runs-on'?: string
   steps?: Step[]
-  strategy?: { matrix?: { shard?: number[] } }
+  strategy?: {
+    matrix?: { shard?: number[]; include?: { scope: string; shard: number; total: number }[] }
+  }
   'timeout-minutes'?: number | string
   uses?: string
   with?: Record<string, unknown>
@@ -51,6 +53,138 @@ const step = (job: Job, name: string): Step => {
 }
 
 describe('release and scheduled workflow topology', () => {
+  it('allows dictation dry runs on any ref but only publishes from the full default branch ref', () => {
+    expect(workflow('dictation-engine.yml').jobs.build.if).toBe(
+      "inputs.dry_run || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
+    )
+  })
+
+  it('blocks package certification on the candidate updater occupancy check on every native OS', () => {
+    const smoke = workflow('package-smoke.yml').jobs.smoke
+    const evidence = step(smoke, 'Record platform certification evidence')
+    for (const [name, platform] of [
+      ['Certify macOS update occupancy', 'mac'],
+      ['Certify Windows update occupancy', 'win'],
+      ['Smoke test Linux packages', 'linux']
+    ]) {
+      const gate = step(smoke, name)
+      expect(gate.if).toBe(
+        `\${{ !inputs.install_only && !inputs.conversation_only && matrix.platform == '${platform}' }}`
+      )
+      expect(gate['continue-on-error']).not.toBe(true)
+      expect(gate.run).toContain(
+        'node scripts/ci/verify-update-occupancy.mjs packaged test-results/update-occupancy/e2e.json'
+      )
+      expect(gate.run).toContain(
+        'playwright test e2e/certification/update-occupancy.spec.ts --retries=0'
+      )
+      expect(
+        gate.env?.OPEN_SCIENCE_UPDATE_OCCUPANCY_CERT === '1' ||
+          gate.run?.includes('export OPEN_SCIENCE_UPDATE_OCCUPANCY_CERT=1')
+      ).toBe(true)
+      expect(smoke.steps!.indexOf(gate)).toBeLessThan(smoke.steps!.indexOf(evidence))
+    }
+    expect(evidence.if).not.toContain('always()')
+    expect(workflow('release.yml').jobs.publish.needs).toContain('package-smoke')
+    expect(workflow('nightly.yml').jobs.prepare.needs).toContain('package-smoke')
+  })
+
+  it('requires executed default Agent journeys before certifying every native package', () => {
+    const smoke = workflow('package-smoke.yml').jobs.smoke
+    const gate = step(smoke, 'Certify default Agent conversations')
+    const evidence = step(smoke, 'Record platform certification evidence')
+    expect(gate.if).toBe('${{ !inputs.install_only }}')
+    expect(gate['continue-on-error']).not.toBe(true)
+    expect(gate.run).toContain('node scripts/ci/run-default-agent-conversation.mjs')
+    expect(smoke.steps!.indexOf(gate)).toBeLessThan(smoke.steps!.indexOf(evidence))
+    expect(evidence.run).toContain(
+      '--default-agent-conversation test-results/default-agent-conversation/certification.json'
+    )
+    expect(evidence.if).toContain('!inputs.artifact_run_id')
+    expect(workflow('release.yml').jobs.publish.needs).toContain('package-smoke')
+    expect(workflow('nightly.yml').jobs.prepare.needs).toContain('package-smoke')
+    for (const name of ['verify', 'publish']) {
+      const job = workflow('nightly-publish.yml').jobs[name]
+      const validation = step(job, 'Require default Agent conversation certification')
+      expect(validation.if).toBeUndefined()
+      expect(validation.run).toContain('published artifacts/RELEASE-CERTIFICATION.json')
+      expect(job.steps!.indexOf(validation)).toBeLessThan(
+        job.steps!.indexOf(step(job, 'Check existing nightly release'))
+      )
+    }
+  })
+
+  it('validates a source-only baseline before installing and restores the candidate before packaging', () => {
+    const document = workflow('windows-full-test.yml')
+    const job = document.jobs.windows_dependencies
+    const guard = step(job, 'Validate and select native source baseline')
+    const steps = job.steps ?? []
+    const sourceSteps = [
+      guard,
+      step(job, 'Restore candidate source'),
+      step(job, 'Setup native producer Node'),
+      step(job, 'Build candidate process-tree source'),
+      step(job, 'Restore test Node'),
+      step(job, 'Rebuild candidate packages')
+    ]
+    for (const sourceStep of sourceSteps) {
+      expect(sourceStep.if).toBe("${{ inputs.native_source_base != '' }}")
+    }
+    expect(steps.indexOf(guard)).toBeLessThan(steps.indexOf(step(job, 'Install dependencies')))
+    expect(steps.indexOf(sourceSteps[1])).toBeGreaterThan(
+      steps.indexOf(step(job, 'Install dependencies'))
+    )
+    expect(sourceSteps.map((entry) => steps.indexOf(entry))).toEqual(
+      sourceSteps.map((entry) => steps.indexOf(entry)).sort((a, b) => a - b)
+    )
+    expect(steps.indexOf(sourceSteps.at(-1)!)).toBeLessThan(
+      steps.indexOf(step(job, 'Pack dependencies'))
+    )
+    expect(step(job, 'Restore candidate source').run).toBe('git checkout --detach "$GITHUB_SHA"')
+    expect(document.jobs.notebook_mutation.if).not.toContain("inputs.mode == 'portable'")
+
+    const root = mkdtempSync(join(tmpdir(), 'native-source-baseline-'))
+    const git = (...args: string[]): string =>
+      execFileSync('git', args, {
+        cwd: root,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe']
+      }).trim()
+    const commit = (path: string, contents: string): string => {
+      writeFileSync(join(root, path), contents)
+      git('add', path)
+      git('commit', '-qm', 'fixture')
+      return git('rev-parse', 'HEAD')
+    }
+    const runGuard = (base: string, head: string, mode = 'portable'): string =>
+      execFileSync('bash', ['-e', '-c', guard.run!], {
+        cwd: root,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, SOURCE_BASE: base, GITHUB_SHA: head, SOURCE_MODE: mode }
+      })
+    try {
+      git('init', '-q')
+      git('config', 'user.email', 'fixture@example.invalid')
+      git('config', 'user.name', 'Fixture')
+      git('config', 'commit.gpgsign', 'false')
+      const base = commit('package-lock.json', '{}')
+      const head = commit('candidate.txt', 'diagnostic source')
+      expect(() => runGuard(base, head)).not.toThrow()
+      expect(git('rev-parse', 'HEAD')).toBe(base)
+      git('checkout', '--detach', head)
+      expect(() => runGuard(base, head, 'full')).toThrow()
+      expect(() => runGuard('--help', head)).toThrow()
+      expect(() => runGuard(head, base)).toThrow()
+      expect(git('rev-parse', 'HEAD')).toBe(head)
+      const incompatible = commit('package-lock.json', '{"changed":true}')
+      expect(() => runGuard(base, incompatible)).toThrow()
+      expect(git('rev-parse', 'HEAD')).toBe(incompatible)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it.each(['0189093', '0000000', '1234567', 'abc1234', null])(
     'keeps backend and installer versions identical for commit %s (null is stable)',
     (shortSha) => {
@@ -119,13 +253,15 @@ describe('release and scheduled workflow topology', () => {
       'performance-package-dryrun.yml:build',
       'release.yml:build',
       'runtime-resource-soak.yml:packaged_performance',
+      'self-update-acceptance.yml:build',
       'signpath-test.yml:build'
     ])
     for (const name of [
       'nightly.yml',
       'notarize-dryrun.yml',
       'performance-package-dryrun.yml',
-      'runtime-resource-soak.yml'
+      'runtime-resource-soak.yml',
+      'self-update-acceptance.yml'
     ]) {
       const document = workflow(name)
       expect(document.permissions?.['id-token']).toBeUndefined()
@@ -137,6 +273,63 @@ describe('release and scheduled workflow topology', () => {
         }
       }
     }
+  })
+
+  it('passes the signed self-update dispatch inputs to the plan and all consumers', () => {
+    const acceptance = workflow('self-update-acceptance.yml')
+    const delta = workflow('self-update-acceptance-delta.yml')
+    const build = workflow('build.yml')
+    const releaseInputs = [
+      'source_version',
+      'target_version',
+      'target_sha256_arm64',
+      'target_sha256_x64'
+    ]
+    const environment = {
+      SELF_UPDATE_SOURCE_VERSION: '${{ inputs.source_version }}',
+      SELF_UPDATE_TARGET_VERSION: '${{ inputs.target_version }}',
+      SELF_UPDATE_TARGET_SHA256_ARM64: '${{ inputs.target_sha256_arm64 }}',
+      SELF_UPDATE_TARGET_SHA256_X64: '${{ inputs.target_sha256_x64 }}'
+    }
+
+    expect(Object.keys(acceptance.on ?? {})).toEqual(['workflow_dispatch'])
+    expect(acceptance.on?.workflow_dispatch).toMatchObject({
+      inputs: {
+        signed: { type: 'boolean', default: false },
+        ...Object.fromEntries(
+          releaseInputs.map((name) => [name, { type: 'string', required: false }])
+        )
+      }
+    })
+    expect(acceptance.jobs.quick.if).toBeUndefined()
+    expect(acceptance.jobs.plan).toMatchObject({ if: 'inputs.signed', needs: 'quick' })
+    expect(
+      step(acceptance.jobs.plan, 'Require reviewed same-repository PR head').env
+    ).toMatchObject(environment)
+    expect(acceptance.jobs.build).toMatchObject({
+      needs: 'plan',
+      with: { acceptance_source_version: '${{ inputs.source_version }}' }
+    })
+    expect(
+      step(build.jobs.build, 'Prepare reviewed self-update acceptance version and feed').env
+    ).toMatchObject({ SELF_UPDATE_SOURCE_VERSION: '${{ inputs.acceptance_source_version }}' })
+    expect(acceptance.jobs['prepared-delta'].with).toMatchObject(
+      Object.fromEntries(releaseInputs.map((name) => [name, `\${{ inputs.${name} }}`]))
+    )
+    expect(delta.on?.workflow_call).toMatchObject({
+      inputs: Object.fromEntries(
+        releaseInputs.map((name) => [name, { type: 'string', required: true }])
+      )
+    })
+    expect(
+      step(delta.jobs.generate, 'Rebuild and verify the official target before signing').env
+    ).toMatchObject(environment)
+    expect(step(acceptance.jobs.acceptance, 'Exercise packaged updater').env).toMatchObject(
+      environment
+    )
+    expect(step(acceptance.jobs.report, 'Require every selected result').env).toMatchObject(
+      environment
+    )
   })
 
   it('blocks Windows builds including package dry-runs on real receipt publication and submission recovery', () => {
@@ -181,20 +374,30 @@ describe('release and scheduled workflow topology', () => {
       }
     })
     expect(step(dependencies, 'Install dependencies').run).toBe('node scripts/ci/npm-ci.mjs')
+    expect(step(dependencies, 'Verify generated test dependencies').run).toBe(
+      'node scripts/check-prisma-client.mjs'
+    )
     expect(step(dependencies, 'Pack dependencies').run).toContain('pack-dependencies')
     expect(step(dependencies, 'Pack dependencies').shell).toBe('bash')
     expect(step(job, 'Restore dependencies').shell).toBe('bash')
     expect(step(windows.jobs.notebook_mutation, 'Restore dependencies').shell).toBe('bash')
     expect(step(dependencies, 'Upload dependencies').with?.['compression-level']).toBe(0)
     expect(job.env).toMatchObject({ VITEST_WINDOWS_FULL_TEST: '1' })
-    expect(test.run).toContain('--shard=${{ matrix.shard }}/8')
+    expect(test.run).toContain('npx vitest run --shard=${{ matrix.shard }}/8')
     expect(test.run).toContain('--maxWorkers=1')
     expect(test.run).toContain('--reporter=github-actions')
     expect(windows.on).not.toHaveProperty('push')
-    expect(schedule).toEqual([{ cron: '47 16 * * *' }])
+    expect(schedule).toEqual([{ cron: '47 13 * * *' }])
     expect(dispatch.inputs?.mode).toMatchObject({
       default: 'full',
-      options: ['full', 'notebook-sandbox', 'notebook-mutation', 'regressions', 'scheduled-fixes']
+      options: [
+        'full',
+        'portable',
+        'notebook-sandbox',
+        'notebook-mutation',
+        'regressions',
+        'scheduled-fixes'
+      ]
     })
     expect(windows.permissions).toEqual({ actions: 'read', contents: 'read' })
     expect(plan).toMatchObject({
@@ -207,7 +410,7 @@ describe('release and scheduled workflow topology', () => {
     })
     expect(job).toMatchObject({
       needs: ['plan', 'windows_dependencies'],
-      if: "${{ needs.plan.outputs.should_test == 'true' && needs.windows_dependencies.result == 'success' && (github.event_name != 'workflow_dispatch' || (inputs.mode == 'full' || inputs.mode == 'regressions' || inputs.mode == 'scheduled-fixes')) }}",
+      if: "${{ needs.plan.outputs.should_test == 'true' && needs.windows_dependencies.result == 'success' && (github.event_name != 'workflow_dispatch' || (inputs.mode == 'full' || inputs.mode == 'portable' || inputs.mode == 'regressions' || inputs.mode == 'scheduled-fixes')) }}",
       'timeout-minutes': 60
     })
     expect(sandbox).toMatchObject({
@@ -219,7 +422,9 @@ describe('release and scheduled workflow topology', () => {
     expect(sandboxSmoke.run).toContain('vendor/windows-src/ci/smoke.ps1')
     expect(sandboxSmoke.run).toContain('vendor/windows/x64/notebook-appcontainer-host.exe')
     expect(sandboxSmoke.run).toContain('-Mode Full')
-    expect(test.if).toBe("${{ github.event_name != 'workflow_dispatch' || inputs.mode == 'full' }}")
+    expect(test.if).toBe(
+      "${{ github.event_name != 'workflow_dispatch' || inputs.mode == 'full' || inputs.mode == 'portable' }}"
+    )
     const regressions = step(job, 'Test recent Windows regressions')
     expect(regressions.if).toBe(
       "${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'regressions' }}"
@@ -264,6 +469,10 @@ describe('release and scheduled workflow topology', () => {
       'packages/notebook-analysis/src/source-file-access-analysis.workflow-orchestration.test.ts',
       'src/main/session-package/archive.test.ts',
       'src/main/session-package/service.test.ts',
+      'src/main/acp/permission-broker-registry.test.ts',
+      'src/main/cli-install/launcher.test.ts',
+      'scripts/ci/pr-gate-workflow.test.ts',
+      'src/renderer/src/pages/workspace/previews/renderers/use-pdf-translation-document.test.tsx',
       'packages/environment/src/package-manager.test.ts',
       'src/main/notebook/package-process-sandbox.test.ts',
       'src/main/notebook/network-sandbox-owner.test.ts',
@@ -287,7 +496,7 @@ describe('release and scheduled workflow topology', () => {
       'packages/notebook-network-sandbox/src/gateway.test.ts',
       'packages/notebook-network-sandbox/src/public-read-lifecycle.test.ts'
     ]) {
-      expect(regressions.run).toContain(file)
+      expect(regressions.run?.split(/\s+/).filter((argument) => argument === file)).toHaveLength(1)
     }
   })
 
@@ -302,7 +511,7 @@ describe('release and scheduled workflow topology', () => {
     const profile = step(soak, 'Record runtime resource profile')
     const upload = step(soak, 'Upload runtime resource evidence')
 
-    expect(schedule).toEqual([{ cron: '23 19 * * *' }])
+    expect(schedule).toEqual([{ cron: '53 16 * * *' }])
     expect(dispatch.inputs?.mode).toMatchObject({
       default: 'smoke',
       options: ['smoke', 'soak', 'package-macos-arm64']
@@ -346,7 +555,8 @@ describe('release and scheduled workflow topology', () => {
       'package-smoke',
       'notarize-mac',
       'cli-artifacts',
-      'linux-cli-packages'
+      'linux-cli-packages',
+      'windows-upgrade'
     ])
     expect(release.jobs['cli-artifacts'].needs).toEqual(['build', 'package-smoke', 'notarize-mac'])
     expect(release.jobs['publish-npm']).toBeUndefined()
@@ -359,7 +569,7 @@ describe('release and scheduled workflow topology', () => {
     const prepare = nightly.jobs.prepare
 
     expect(nightly.on).not.toHaveProperty('push')
-    expect(schedule).toEqual([{ cron: '17 15 * * *' }])
+    expect(schedule).toEqual([{ cron: '17 12 * * *' }])
     expect(nightly.on).toHaveProperty('workflow_dispatch')
     expect(nightly.permissions).toEqual({ actions: 'read', contents: 'read' })
     expect(nightly.concurrency).toEqual({
@@ -509,7 +719,17 @@ describe('release and scheduled workflow topology', () => {
     expect(step(publish, 'Verify prepared nightly metadata').run).toContain(
       'test -s artifacts/RELEASE-CERTIFICATION.json'
     )
-    expect(publish.steps?.some(({ uses }) => uses?.startsWith('actions/checkout@'))).toBe(false)
+    expect(
+      publish.steps
+        ?.filter(({ uses }) => uses?.startsWith('actions/checkout@'))
+        .map(({ name }) => name)
+    ).toEqual(['Checkout trusted conversation gate'])
+    expect(step(publish, 'Checkout trusted conversation gate').with?.['sparse-checkout']).toBe(
+      'scripts/ci/default-agent-conversation.mjs'
+    )
+    expect(step(publish, 'Checkout trusted conversation gate').with?.ref).toContain(
+      "'refs/heads/main'"
+    )
     expect(
       publish.steps?.some(({ run }) => run?.includes('release-certification-evidence.mjs'))
     ).toBe(false)
@@ -573,10 +793,12 @@ describe('release and scheduled workflow topology', () => {
     expect(publish.if).toBe(
       "needs.plan.outputs.should_publish == 'true' && (github.event_name == 'workflow_run' ||\n (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && !inputs.dry_run))"
     )
-    expect(verify.steps).toEqual(publish.steps!.slice(0, 3))
-    expect(verify.steps).toHaveLength(3)
+    expect(verify.steps).toEqual(publish.steps!.slice(0, 5))
+    expect(verify.steps).toHaveLength(5)
     expect(verify.steps!.map(({ name }) => name)).toEqual([
       'Download prepared nightly artifacts',
+      'Checkout trusted conversation gate',
+      'Require default Agent conversation certification',
       'Verify prepared nightly metadata',
       'Check existing nightly release'
     ])
@@ -764,6 +986,13 @@ describe('release and scheduled workflow topology', () => {
 
     expect(dispatch.types).toEqual(['windows-upgrade-smoke'])
     expect(smokeWorkflow.on).toHaveProperty('workflow_dispatch')
+    expect(smokeWorkflow.on).toHaveProperty('schedule')
+    expect(smokeWorkflow.jobs.report.needs).toBe('candidate-upgrade')
+    expect(smokeWorkflow.jobs.report.if).toContain("github.event_name == 'schedule'")
+    expect(workflow('release.yml').jobs['windows-upgrade']).toMatchObject({
+      uses: './.github/workflows/daily-windows-upgrade.yml',
+      with: { signed_run_id: "${{ format('{0}', github.run_id) }}" }
+    })
     expect(smokeWorkflow.concurrency?.['cancel-in-progress']).toBe(false)
     expect(smoke['continue-on-error']).toBeUndefined()
     const checkout = step(smoke, 'Checkout smoke harness')
@@ -842,6 +1071,7 @@ if ($artifactSaveBase -eq $artifactSaveCommit) {
       'runtime-resource-soak.yml',
       'source-regression.yml',
       'windows-full-test.yml',
+      'daily-windows-upgrade.yml',
       'windows-upgrade-smoke.yml'
     ]) {
       for (const job of Object.values(workflow(name).jobs)) {
@@ -951,7 +1181,10 @@ if ($artifactSaveBase -eq $artifactSaveCommit) {
     expect(report).toMatchObject({
       'runs-on': 'ubuntu-latest',
       'timeout-minutes': 5,
-      permissions: { contents: 'read', issues: 'write' }
+      permissions:
+        name === 'source-regression.yml'
+          ? { actions: 'read', contents: 'read', issues: 'write' }
+          : { contents: 'read', issues: 'write' }
     })
     expect(document.permissions).toEqual({ actions: 'read', contents: 'read' })
     const scheduledJobIds: string[] = []
@@ -1032,43 +1265,41 @@ describe('website mirror publication intent', () => {
     expect(dispatch.inputs.bootstrap_linux_arm64).toMatchObject({ default: false, type: 'boolean' })
     expect(publication.env?.BOOTSTRAP_LINUX_ARM64).toBe('${{ inputs.bootstrap_linux_arm64 }}')
     expect(publication.env?.MODE).toBe('${{ inputs.mode }}')
-    expect(publication.if).toBe('${{ !inputs.dry_run }}')
+    expect(publication.if).toBe('${{ !inputs.dry_run && !inputs.windows_delta_repair }}')
     expect(publication.run).toBe('node scripts/publish-update-channel.mjs')
   })
 })
 
 describe('build verification throughput', () => {
-  it('uses bundled ONNX CPU binaries in every verification job without changing packaging', () => {
-    for (const name of ['verify', 'verify_tests', 'verify_coverage', 'verify_macos']) {
+  it('installs locked dependencies without the retired local translation runtime', () => {
+    for (const name of ['verify', 'verify_tests', 'verify_coverage', 'verify_macos', 'build']) {
       const job = workflow('build.yml').jobs[name]
-      expect(step(job, 'Install dependencies').env).toEqual({ ONNXRUNTIME_NODE_INSTALL: 'skip' })
-      expect(step(job, 'Verify ONNX native loading').run).toBe(
-        `node -e "require('onnxruntime-node')"`
-      )
+      expect(step(job, 'Install dependencies').run).toBe('node scripts/ci/npm-ci.mjs')
+      expect(step(job, 'Install dependencies').env?.ONNXRUNTIME_NODE_INSTALL).toBeUndefined()
+      expect(job.steps?.some(({ run }) => run?.includes('onnxruntime-node'))).toBe(false)
     }
-    expect(
-      step(workflow('build.yml').jobs.build, 'Install dependencies').env?.ONNXRUNTIME_NODE_INSTALL
-    ).toBeUndefined()
   })
 
-  it('runs Ubuntu static checks independently from six complete portable shards', () => {
+  it('runs Ubuntu static checks independently from complete host and package shards', () => {
     const { verify, verify_tests: tests, verify_macos: macos } = workflow('build.yml').jobs
     expect(verify['runs-on']).toBe('ubuntu-latest')
     expect(verify.needs).toBeUndefined()
     expect(tests.needs).toBeUndefined()
-    expect(step(tests, 'Install dependencies').env).toEqual({ ONNXRUNTIME_NODE_INSTALL: 'skip' })
-    expect(step(tests, 'Verify ONNX native loading').run).toBe(
-      `node -e "require('onnxruntime-node')"`
-    )
     expect(tests['runs-on']).toBe('ubuntu-latest')
-    expect(tests.strategy?.matrix?.shard).toEqual([1, 2, 3, 4, 5, 6])
+    expect(tests.strategy?.matrix?.include).toEqual([
+      ...[1, 2, 3, 4].map((shard) => ({ scope: 'host', shard, total: 4 })),
+      ...[1, 2].map((shard) => ({ scope: 'packages', shard, total: 2 }))
+    ])
     expect(tests['timeout-minutes']).toBe(60)
     expect(step(tests, 'Test complete suite shard').run).toContain('--testTimeout=60000')
     expect(tests.env).toEqual({
       VITEST_DEFER_COVERAGE_THRESHOLDS: '1',
-      VITEST_PORTABLE_CI: '1'
+      VITEST_PORTABLE_CI: '1',
+      OPEN_SCIENCE_CI_PORTABLE_SCOPE: '${{ matrix.scope }}'
     })
-    expect(step(tests, 'Test complete suite shard').run).toContain('--shard=${{ matrix.shard }}/6')
+    expect(step(tests, 'Test complete suite shard').run).toContain(
+      '--shard=${{ matrix.shard }}/${{ matrix.total }}'
+    )
     expect(step(tests, 'Test complete suite shard').run).toContain('--coverage')
     expect(step(tests, 'Test complete suite shard').run).toContain('--reporter=blob')
     expect(step(tests, 'Test complete suite shard').run).toContain('--reporter=github-actions')
@@ -1117,8 +1348,6 @@ describe('build verification throughput', () => {
     const guard = step(job, 'Require complete successful shards')
     expect(guard.env).toEqual({ SHARDS_RESULT: '${{ needs.verify_tests.result }}' })
     expect(guard.run).toContain('test "$SHARDS_RESULT" = success')
-    expect(guard.run).toContain('for shard in 1 2 3 4 5 6; do')
-    expect(guard.run).toContain('test -s "vitest-reports/blob-$shard.json"')
     expect(step(job, 'Merge test reports and enforce coverage').run).toBe(
       'npx vitest run --merge-reports=vitest-reports --coverage --passWithNoTests'
     )
@@ -1128,42 +1357,32 @@ describe('build verification throughput', () => {
     })
   })
 
-  it.each([
-    'complete',
-    'missing-4',
-    'empty-4',
-    'missing-5',
-    'empty-5',
-    'missing-6',
-    'empty-6',
-    'failed-shard'
-  ])('checks actual shard artifacts before coverage: %s', (scenario) => {
+  it('requires a non-empty artifact for every successful matrix entry', () => {
+    const jobs = workflow('build.yml').jobs
+    const guard = step(jobs.verify_coverage, 'Require complete successful shards')
     const cwd = mkdtempSync(join(tmpdir(), 'build-coverage-guard-'))
+    const files = jobs.verify_tests.strategy!.matrix!.include!.map(({ scope, shard }) =>
+      join(cwd, 'vitest-reports', `blob-${scope}-${shard}.json`)
+    )
+    const run = (result = 'success'): void => {
+      execFileSync('bash', ['-e', '-c', guard.run!], {
+        cwd,
+        env: { ...process.env, SHARDS_RESULT: result },
+        stdio: 'pipe'
+      })
+    }
     try {
       mkdirSync(join(cwd, 'vitest-reports'))
-      for (const shard of [1, 2, 3, 4, 5, 6]) {
-        if (scenario === `missing-${shard}`) continue
-        writeFileSync(
-          join(cwd, `vitest-reports/blob-${shard}.json`),
-          scenario === `empty-${shard}` ? '' : '{}'
-        )
+      for (const file of files) writeFileSync(file, '{}')
+      run()
+      expect(() => run('failure')).toThrow()
+      for (const file of files) {
+        rmSync(file)
+        expect(() => run()).toThrow()
+        writeFileSync(file, '')
+        expect(() => run()).toThrow()
+        writeFileSync(file, '{}')
       }
-      const guard = step(
-        workflow('build.yml').jobs.verify_coverage,
-        'Require complete successful shards'
-      )
-      const run = (): void => {
-        execFileSync('bash', ['-e', '-c', guard.run!], {
-          cwd,
-          env: {
-            ...process.env,
-            SHARDS_RESULT: scenario === 'failed-shard' ? 'failure' : 'success'
-          },
-          stdio: 'pipe'
-        })
-      }
-      if (scenario === 'complete') expect(run).not.toThrow()
-      else expect(run).toThrow()
     } finally {
       rmSync(cwd, { recursive: true, force: true })
     }
@@ -1205,6 +1424,7 @@ describe('build verification throughput', () => {
       uses: './.github/workflows/package-smoke.yml',
       with: {
         artifact_run_id: '${{ inputs.package_smoke_run_id }}',
+        conversation_only: '${{ inputs.conversation_only }}',
         require_windows_signing: false
       }
     })

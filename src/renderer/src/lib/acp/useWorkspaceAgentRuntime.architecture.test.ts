@@ -90,6 +90,7 @@ const ownerNames = [
   'workspace-runtime-event-owner',
   'workspace-runtime-prompt-preparation-owner',
   'workspace-runtime-session-branch-owner',
+  'workspace-runtime-session-cleanup-owner',
   'workspace-runtime-attachment-owner',
   'workspace-runtime-command-owner',
   'workspace-runtime-session-lifecycle-owner',
@@ -320,6 +321,11 @@ const loaderBindingsIn = (scope: Node, inherited: LoaderBindings): LoaderBinding
   }
   return { requireAliases: aliases, specifiers, wrappers }
 }
+const needsLoaderBindings = (node: Node): true | undefined =>
+  node.kind === SyntaxKind.ImportKeyword || (isIdentifier(node) && node.text === 'require')
+    ? true
+    : forEachChild(node, needsLoaderBindings)
+
 const fileImportCache = new Map<string, readonly ImportReference[]>()
 const importsFrom = (path: string, source?: string): readonly ImportReference[] => {
   const useFileCache = source === undefined
@@ -330,8 +336,10 @@ const importsFrom = (path: string, source?: string): readonly ImportReference[] 
   const resolvedSource = source ?? readSource(path)
   const references: ImportReference[] = []
   const sourceFile = sourceFileFor(path, resolvedSource)
+  const resolveLoaders = needsLoaderBindings(sourceFile)
   const visit = (node: Node, inherited: LoaderBindings): void => {
-    const bindings = isLoaderScope(node) ? loaderBindingsIn(node, inherited) : inherited
+    const bindings =
+      resolveLoaders && isLoaderScope(node) ? loaderBindingsIn(node, inherited) : inherited
     if (
       (isImportDeclaration(node) || isExportDeclaration(node)) &&
       node.moduleSpecifier &&
@@ -476,6 +484,9 @@ const directReturnObject = (arrow: ReturnType<typeof variableArrow>): Node => {
 }
 const hookKeys = [
   'actionError',
+  'sendPreview',
+  'actionErrorCode',
+  'clearActionError',
   'isConnecting',
   'pendingPermissions',
   'permissionProfiles',
@@ -487,14 +498,19 @@ const hookKeys = [
   'saveAsSkillInFlightSessionIds',
   'nativeContextCompactionSessionIds',
   'subagentTranscripts',
+  'sessionCleanups',
   'compactContext',
   'ensureSessionReady',
   'saveAsSkill',
   'sendMessage',
   'resendEditedMessage',
+  'retryMessage',
   'cancelRun',
+  'deleteSession',
+  'retrySessionCleanup',
   'steerFollowUp',
   'resumeInterruptedSession',
+  'recoverCodexSession',
   'respondToPermission',
   'setPermissionProfile',
   'setMemoryEnabled',
@@ -503,16 +519,23 @@ const hookKeys = [
 ] as const
 const sendIntentKeys = [
   'onPreparationRejected',
+  'onPreparationCancelled',
   'expectedFrameworkId',
   'sessionId',
   'messageId',
+  'retryStorageTimeout',
+  'composerSnapshot',
+  'onPreparationStarted',
+  'onMessagePersisted',
   'onMessageAppended',
+  'onPromptAccepted',
   'branchSourceSessionId',
   'branchSourceMessageId',
   'text',
   'attribution',
   'requireExistingSession',
   'turnIntent',
+  'notebookSubmission',
   'attachments',
   'annotations',
   'cwd',
@@ -526,7 +549,6 @@ const sendIntentKeys = [
   'pdfProseReadingSelections',
   'pendingPdfContextAttachmentIds',
   'pendingPdfContextVersions',
-  'discussionFocus',
   'parts',
   'specialistId',
   'enabledComputeHosts',
@@ -571,7 +593,7 @@ const privateOwnerBoundaryViolations = (path: string, source?: string): string[]
 }
 describe('workspace runtime architecture', () => {
   const facadeFile = sourceFileFor(facadePath)
-  it('keeps the established runtime interface plus readiness and the owned child transcripts', () => {
+  it('keeps the public runtime interface, including readiness, recovery and child transcripts', () => {
     const runtimeType = typeLiteralAlias(facadeFile, 'WorkspaceAgentRuntime')
     const owner = variableArrow(facadeFile, 'useOwnedWorkspaceAgentRuntime')
     const consumer = variableArrow(facadeFile, 'useWorkspaceAgentRuntime')
@@ -615,7 +637,7 @@ describe('workspace runtime architecture', () => {
       compact: 1,
       ensureReady: 1,
       reconfigureMemory: 1,
-      resume: 1,
+      resume: 2,
       cancel: 1
     })
     expect(Object.fromEntries(propertyCallCounts(facadeFile, 'runtime'))).toEqual({
@@ -649,10 +671,12 @@ describe('workspace runtime architecture', () => {
       'workspace-runtime-event-owner': [],
       'workspace-runtime-prompt-preparation-owner': [],
       'workspace-runtime-session-branch-owner': [],
+      'workspace-runtime-session-cleanup-owner': [],
       'workspace-runtime-attachment-owner': [],
       'workspace-runtime-command-owner': [
         'workspace-runtime-prompt-preparation-owner',
         'workspace-runtime-session-branch-owner',
+        'workspace-runtime-session-cleanup-owner',
         'workspace-runtime-attachment-owner'
       ],
       'workspace-runtime-session-lifecycle-owner': [
@@ -861,6 +885,7 @@ describe('workspace runtime architecture', () => {
       'src/renderer/src/lib/acp/workspace-runtime-event-owner.ts',
       'src/renderer/src/lib/acp/workspace-runtime-prompt-preparation-owner.ts',
       'src/renderer/src/lib/acp/workspace-runtime-session-branch-owner.ts',
+      'src/renderer/src/lib/acp/workspace-runtime-session-cleanup-owner.ts',
       'src/renderer/src/lib/acp/workspace-runtime-attachment-owner.ts',
       'src/renderer/src/lib/acp/workspace-runtime-command-owner.ts',
       'src/renderer/src/lib/acp/workspace-runtime-session-lifecycle-owner.ts',
@@ -881,13 +906,15 @@ describe('workspace runtime architecture', () => {
       'src/renderer/src/lib/acp/runtime-observer.test.ts',
       'src/renderer/src/lib/acp/runtime-writer-takeover.test.ts',
       'src/renderer/src/lib/acp/workspace-runtime-interrupted-recovery.test.ts',
-      'src/renderer/src/lib/acp/workspace-operation-error.ts',
       'src/renderer/src/lib/acp/workspace-prompt-admission.test.ts',
       'src/renderer/src/lib/acp/workspace-prompt-preparation.test.ts',
       'src/renderer/src/lib/acp/workspace-prompt-preparation.ts',
       'src/renderer/src/lib/acp/workspace-prompt-rollback-failure.test.ts',
       'src/renderer/src/lib/acp/workspace-runtime-overflow-recovery-failures.test.ts',
       'src/renderer/src/lib/handled-failure-diagnostics.ts'
+    ])
+    expectBoundaryPaths(manifest, 'renderer_runtime_errors', [
+      'src/renderer/src/lib/acp/workspace-operation-error.ts'
     ])
     expect(workspaceRuntime.interfacePaths).toEqual(
       expect.arrayContaining([

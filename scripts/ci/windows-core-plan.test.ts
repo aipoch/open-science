@@ -37,10 +37,12 @@ const select = (
   return selectWindowsCoreChecks(plan, modulePlan, changes, manifest, event)
 }
 const core = select(['src/main/literature/catalog.ts'])
+const prGroups = Object.keys(windowsCoreChecks).filter((id) => id !== 'windows_regressions')
 
 describe('Windows core impact and event selection', () => {
-  it('keeps all native checks for the reclassified literature boundary on PRs and in queue', () => {
-    expect(core.windowsCoreChecks).toEqual(expect.arrayContaining(Object.keys(windowsCoreChecks)))
+  it('reserves historical regressions for the merge queue even on full PR plans', () => {
+    expect(core.windowsCoreChecks).toEqual(expect.arrayContaining(prGroups))
+    expect(core.windowsCoreChecks).not.toContain('windows_regressions')
     const queue = select(['src/main/literature/catalog.ts'], 'merge_group')
     expect(queue.windowsCoreChecks).toEqual(expect.arrayContaining(Object.keys(windowsCoreChecks)))
   })
@@ -48,6 +50,12 @@ describe('Windows core impact and event selection', () => {
   it.each([
     ['scripts/build-notebook-host.mjs', ['windows_runtime']],
     ['scripts/windows-dev-notebook-host.integration.test.ts', ['windows_runtime']],
+    ['src/main/notebook/resource-release.windows.integration.test.ts', ['windows_runtime']],
+    ['src/main/notebook/memory-admission.windows.integration.test.ts', ['windows_runtime']],
+    ['src/main/notebook/python-lifecycle.windows.integration.test.ts', ['windows_runtime']],
+    ['src/main/composition/session-package-lifecycle.integration.test.ts', ['windows_runtime']],
+    ['src/main/notebook/host-mcp.integration.test.ts', ['windows_runtime']],
+    ['src/main/notebook/host-compute.integration.test.ts', ['windows_runtime']],
     [
       'src/main/notebook/shell-runtime.ts',
       ['windows_shell', 'windows_service_timeout', 'windows_sandbox']
@@ -72,7 +80,7 @@ describe('Windows core impact and event selection', () => {
   it.each(['deleted', 'renamed', 'unknown'])('keeps all core checks for %s changes', (status) => {
     expect(
       select(['src/main/notebook/shell-runtime.ts'], 'pull_request', status).windowsCoreChecks
-    ).toEqual(expect.arrayContaining(Object.keys(windowsCoreChecks)))
+    ).toEqual(expect.arrayContaining(prGroups))
   })
 
   it.each([
@@ -80,9 +88,7 @@ describe('Windows core impact and event selection', () => {
     'src/main/unregistered-windows-helper.ts',
     'scripts/ci/windows-core-plan.mjs'
   ])('keeps full checks for uncertain or shared input %s', (path) => {
-    expect(select([path]).windowsCoreChecks).toEqual(
-      expect.arrayContaining(Object.keys(windowsCoreChecks))
-    )
+    expect(select([path]).windowsCoreChecks).toEqual(expect.arrayContaining(prGroups))
   })
 
   it('keeps manual and reclassified renderer coverage without introducing core for docs', () => {
@@ -92,7 +98,7 @@ describe('Windows core impact and event selection', () => {
     expect(select(['docs/testing.md']).windowsCoreChecks).toBeUndefined()
     expect(
       select(['src/renderer/src/pages/literature/LiteratureLibraryPage.tsx']).windowsCoreChecks
-    ).toEqual(expect.arrayContaining(Object.keys(windowsCoreChecks)))
+    ).toEqual(expect.arrayContaining(prGroups))
   })
 
   it('selects the union of stacked merge-group changes', () => {
@@ -130,7 +136,7 @@ describe('Windows core impact and event selection', () => {
       },
       'pull_request'
     )
-    expect(plan.windowsCoreChecks).toEqual(expect.arrayContaining(Object.keys(windowsCoreChecks)))
+    expect(plan.windowsCoreChecks).toEqual(expect.arrayContaining(prGroups))
   })
 
   it('preserves compact output and rejects empty, unknown, duplicate, or incomplete selections', () => {
@@ -166,6 +172,21 @@ it('keeps every Windows core test registered with its actual workflow step', () 
     expect(step.if).toContain(`windowsCoreChecks, '${step.id}'`)
     expect(step.if).toContain('!fromJSON(needs.preflight.outputs.plan).windowsCoreChecks')
   }
+})
+
+it('runs the Windows Notebook RPC checks with real kernels enabled', () => {
+  const runtime = steps.find(({ id }) => id === 'windows_runtime')!
+  expect(runtime.env?.RUN_KERNEL).toBe('1')
+  expect(windowsCoreChecks.windows_runtime.tests).toEqual(
+    expect.arrayContaining([
+      'src/main/notebook/resource-release.windows.integration.test.ts',
+      'src/main/notebook/memory-admission.windows.integration.test.ts',
+      'src/main/notebook/python-lifecycle.windows.integration.test.ts',
+      'src/main/composition/session-package-lifecycle.integration.test.ts',
+      'src/main/notebook/host-mcp.integration.test.ts',
+      'src/main/notebook/host-compute.integration.test.ts'
+    ])
+  )
 })
 
 it.skipIf(process.platform === 'win32')(

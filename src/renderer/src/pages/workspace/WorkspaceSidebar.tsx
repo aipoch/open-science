@@ -1,30 +1,48 @@
+import { ResearchVideoDialog } from '@/components/research-video-button'
+import type { ResearchVideoPresentationRequest } from '../../../../shared/research-video-presentation'
+import type { ScheduleSummary } from '../../../../shared/session-schedules'
+import { OverlayLayerProvider } from '@/components/ui/overlay-layer'
+import { SchedulePage } from './schedules/SchedulePage'
+import { useSessionStore } from '@/stores/session-store'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import { useNavigationStore } from '@/stores/navigation-store'
-import { createSessionReplayItem, loadSessionDiscussionContext } from './workspace-session-actions'
-import { SessionDiscussionDialog } from './SessionDiscussionDialog'
-import type { SessionDiscussionCapture } from './replay/replay-context'
+import {
+  createSessionReplayItem,
+  loadSessionDiscussionContext,
+  openDiscussionDraft
+} from './workspace-session-actions'
 import { SessionPackageImportMenu } from '@/components/SessionPackageImportMenu'
 import {
   BookOpen,
   ChevronDown,
   ChevronLeft,
+  ChevronRight,
+  CopyMinus,
+  CopyPlus,
   Download,
   Files,
+  Clock,
   Cpu,
   Lock,
+  FolderOpen,
   MoreVertical,
   PanelLeft,
   Plus,
   Search,
   Settings,
+  SlidersHorizontal,
+  Store,
   Toolbox,
+  Video,
   X
 } from 'lucide-react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuLabel,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger
@@ -63,6 +81,7 @@ import {
   SESSION_ACTION_CATALOG,
   SESSION_ACTION_RECIPE,
   createSessionActionBindings,
+  isImportedSession,
   type SessionActionId,
   type SessionActionInvocation
 } from './session-action-menu'
@@ -78,6 +97,7 @@ type WorkspaceSidebarProps = {
   onOpenProject?: (projectId: string) => void
   sessions: ChatSession[]
   credentialPendingSessionIds?: ReadonlySet<string>
+  activeFilmSessionIds?: ReadonlySet<string>
   activeSessionId: string | undefined
   canCreateConversation: boolean
   canMutateConversations: boolean
@@ -88,6 +108,13 @@ type WorkspaceSidebarProps = {
   onOpenFiles: () => void
   isLibraryOpen?: boolean
   onOpenLiterature?: () => void
+  isMarketplaceOpen?: boolean
+  onOpenMarketplace?: () => void
+  isScheduleOpen?: boolean
+  scheduleSessionId?: string
+  onScheduleDetail?: (task?: ScheduleSummary) => void
+  scheduleDetailId?: string
+  onOpenSchedule?: () => void
   isComputeOpen?: boolean
   onOpenCompute?: () => void
   onOpenSession: (sessionId: string) => void
@@ -102,6 +129,7 @@ type WorkspaceSidebarProps = {
   ) => Promise<boolean> | void
   canDownloadArtifacts: boolean
   onDownloadArtifacts: (session: ChatSession) => void
+  onOpenArtifacts?: (session: ChatSession) => void
   onCheckArtifacts?: (session: ChatSession) => void
   onViewNotebook: (session: ChatSession) => void
   onExportSession?: (session: ChatSession) => void
@@ -131,7 +159,7 @@ type WorkspaceSidebarProps = {
   sidebarToggleButtonRef?: React.Ref<HTMLButtonElement>
   mobileMode?: boolean
   isMobileOpen?: boolean
-  onMobileClose?: () => void
+  onMobileClose?: () => HTMLElement | null | void
 }
 
 type WorkspaceSidebarViewProps = WorkspaceSidebarProps & {
@@ -141,6 +169,7 @@ type WorkspaceSidebarViewProps = WorkspaceSidebarProps & {
   rowActions?: SessionRowCallbacks
   now: number
   packageBusy?: boolean
+  sessionList?: SidebarSessionList
   showSessionShortcuts?: boolean
   openSessionActionsId?: string | null
   onSessionActionsOpenChange?: (sessionId: string, open: boolean) => void
@@ -158,6 +187,7 @@ type SessionRowCallbacks = Pick<
   | 'onRenameSession'
   | 'onRenameSessionTitle'
   | 'onDownloadArtifacts'
+  | 'onOpenArtifacts'
   | 'onCheckArtifacts'
   | 'onViewNotebook'
   | 'onViewReplay'
@@ -172,6 +202,7 @@ type SessionRowCallbacks = Pick<
   | 'onSessionActionsOpenChange'
 > & {
   onOpenSession: (sessionId: string, clickDetail?: number) => void
+  onOpenResearchFilm?: (session: ChatSession) => Promise<void>
   onSessionContextMenu?: () => void
 }
 
@@ -181,6 +212,7 @@ const sessionRowCallbacks = ({
   onRenameSession,
   onRenameSessionTitle,
   onDownloadArtifacts,
+  onOpenArtifacts,
   onCheckArtifacts,
   onViewNotebook,
   onViewReplay,
@@ -199,6 +231,7 @@ const sessionRowCallbacks = ({
   onRenameSession,
   onRenameSessionTitle,
   onDownloadArtifacts,
+  onOpenArtifacts,
   onCheckArtifacts,
   onViewNotebook,
   onViewReplay,
@@ -232,8 +265,8 @@ const sessionStatusLabelKeys = {
   error: 'Error'
 } as const satisfies Record<SessionStatus, string>
 
-const ACTIVE_SESSION_GRACE_MS = 15 * 60_000
 const EMPTY_CREDENTIAL_SESSION_IDS = new Set<string>()
+const EMPTY_ACTIVE_FILM_SESSION_IDS: ReadonlySet<string> = new Set()
 const EMPTY_PENDING_INTERACTION_FACTS = new Map<string, SessionPendingInteractionFacts>()
 const INITIAL_PROJECT_MENU_LIMIT = 5
 const FIRST_PROJECT_MENU_DESTINATION_SELECTOR = '[data-project-id], [data-project-new]'
@@ -256,6 +289,12 @@ const getPresentedSessionStatus = (
     : projection.presentedStatus
 }
 
+const ACTIVE_SESSION_GRACE_MS = 15 * 60_000
+const sessionGroups = ['Pinned', 'Imported research', 'Active', 'Recents'] as const
+type SessionGroup = (typeof sessionGroups)[number]
+type Sort = 'updated' | 'title'
+const sortKey = 'open-science:session-sidebar-sort'
+
 const isLiveSession = (
   session: ChatSession,
   credentialPendingSessionIds: ReadonlySet<string>,
@@ -274,76 +313,353 @@ const isLiveSession = (
 // is read rather than here. Keeping the union closed means a section added upstream fails typecheck
 // until its text is added, instead of silently rendering untranslated.
 type SidebarSessionSection = {
-  label: 'Pinned' | 'Active' | 'Today' | 'Yesterday' | 'This week' | 'Older'
+  label: SessionGroup
   items: ChatSession[]
-}
-
-const startOfLocalDay = (timestamp: number): number => {
-  const date = new Date(timestamp)
-  date.setHours(0, 0, 0, 0)
-  return date.getTime()
 }
 
 const getSessionSections = (
   sessions: ChatSession[],
   now: number,
   credentialPendingSessionIds: ReadonlySet<string>,
-  pendingInteractionFactsBySession: ReadonlyMap<string, SessionPendingInteractionFacts>
+  pendingInteractionFactsBySession: ReadonlyMap<string, SessionPendingInteractionFacts>,
+  activeFilmSessionIds: ReadonlySet<string>
 ): SidebarSessionSection[] => {
-  const todayStartedAt = startOfLocalDay(now)
-  const yesterday = new Date(todayStartedAt)
-  yesterday.setDate(yesterday.getDate() - 1)
-  const yesterdayStartedAt = yesterday.getTime()
-  const week = new Date(todayStartedAt)
-  week.setDate(week.getDate() - ((week.getDay() + 6) % 7))
-  const weekStartedAt = week.getTime()
-
+  const imports = sessions.filter(isImportedSession)
+  const children = new Map(imports.map((source) => [source.id, [] as ChatSession[]]))
   const pinned: ChatSession[] = []
   const active: ChatSession[] = []
-  const today: ChatSession[] = []
-  const yesterdaySessions: ChatSession[] = []
-  const thisWeek: ChatSession[] = []
-  const older: ChatSession[] = []
+  const recents: ChatSession[] = []
 
   sessions.forEach((session) => {
+    if (isImportedSession(session)) return
+    const siblings = session.parentSessionId && children.get(session.parentSessionId)
+    if (siblings) {
+      siblings.push(session)
+      return
+    }
     if (session.pinned) {
       pinned.push(session)
     } else if (
+      activeFilmSessionIds.has(session.id) ||
       isLiveSession(session, credentialPendingSessionIds, pendingInteractionFactsBySession) ||
       (session.status === 'idle' && now - session.updatedAt < ACTIVE_SESSION_GRACE_MS)
     ) {
       active.push(session)
-    } else if (session.updatedAt >= todayStartedAt) {
-      today.push(session)
-    } else if (session.updatedAt >= yesterdayStartedAt) {
-      yesterdaySessions.push(session)
-    } else if (session.updatedAt >= weekStartedAt) {
-      thisWeek.push(session)
     } else {
-      older.push(session)
+      recents.push(session)
     }
   })
 
   const sections: SidebarSessionSection[] = [
     { label: 'Pinned', items: pinned },
+    {
+      label: 'Imported research',
+      items: imports.flatMap((source) => [source, ...children.get(source.id)!])
+    },
     { label: 'Active', items: active },
-    { label: 'Today', items: today },
-    { label: 'Yesterday', items: yesterdaySessions },
-    { label: 'This week', items: thisWeek },
-    { label: 'Older', items: older }
+    { label: 'Recents', items: recents }
   ]
   return sections.filter((section) => section.items.length > 0)
 }
 
-const getNextSessionSectionRefreshAt = (sessions: ChatSession[], now: number): number => {
-  const tomorrow = new Date(now)
-  tomorrow.setHours(24, 0, 0, 0)
-
-  return sessions.reduce((nextRefreshAt, session) => {
+const getNextSessionSectionRefreshAt = (
+  sessions: ChatSession[],
+  now: number
+): number | undefined => {
+  return sessions.reduce<number | undefined>((nextRefreshAt, session) => {
     if (session.pinned || session.status !== 'idle') return nextRefreshAt
     const activeUntil = session.updatedAt + ACTIVE_SESSION_GRACE_MS
-    return activeUntil > now ? Math.min(nextRefreshAt, activeUntil) : nextRefreshAt
-  }, tomorrow.getTime())
+    if (activeUntil <= now) return nextRefreshAt
+    return nextRefreshAt === undefined ? activeUntil : Math.min(nextRefreshAt, activeUntil)
+  }, undefined)
+}
+
+type SidebarSessionList = {
+  sections: SidebarSessionSection[]
+  shortcuts: ChatSession[]
+  collapsed: ReadonlySet<SessionGroup>
+  toggleGroups: (groups: SessionGroup[], close: boolean) => void
+  hidden: SessionGroup[]
+  toggleFilter: (group: SessionGroup) => void
+  query: string | null
+  changeQuery: (value: string | null) => void
+  sort: Sort
+  changeSort: (value: Sort) => void
+  filtered: boolean
+  clearFilters: () => void
+}
+
+function createSessionSorter(sort: Sort, locale: string | undefined) {
+  const collator =
+    sort === 'title' ? new Intl.Collator(locale, { numeric: true, sensitivity: 'base' }) : null
+  const compare = (a: ChatSession, b: ChatSession): number =>
+    (collator ? collator.compare(a.title, b.title) : b.updatedAt - a.updatedAt) ||
+    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  const field = sort === 'title' ? 'title' : 'updatedAt'
+  let previous: ChatSession[] = []
+  let order: number[] | undefined
+  return (sessions: ChatSession[]): ChatSession[] => {
+    // Streaming can replace a row without changing its sort key. Reuse positions, never stale rows.
+    const sameKeys =
+      previous.length === sessions.length &&
+      sessions.every(
+        (row, i) =>
+          row === previous[i] || (row.id === previous[i].id && row[field] === previous[i][field])
+      )
+    if (!sameKeys) {
+      const alreadySorted = sessions.every(
+        (row, i) => i === 0 || compare(sessions[i - 1], row) <= 0
+      )
+      order = alreadySorted
+        ? undefined
+        : sessions.map((_, i) => i).sort((a, b) => compare(sessions[a], sessions[b]))
+    }
+    previous = sessions
+    return order ? order.map((i) => sessions[i]) : sessions
+  }
+}
+
+function useSessionList(
+  sessions: ChatSession[],
+  now: number,
+  credentials: ReadonlySet<string>,
+  interactions: ReadonlyMap<string, SessionPendingInteractionFacts>,
+  films: ReadonlySet<string>,
+  activeSessionId: string | undefined
+): SidebarSessionList {
+  const { i18n } = useTranslation()
+  const locale = i18n?.resolvedLanguage || i18n?.language
+  const [sort, setSort] = useState<Sort>(() => {
+    try {
+      return localStorage.getItem(sortKey) === 'title' ? 'title' : 'updated'
+    } catch {
+      return 'updated'
+    }
+  })
+  const [query, setQuery] = useState<string | null>(null)
+  const search = query?.trim().toLocaleLowerCase(locale) ?? ''
+  const [hidden, setHidden] = useState<SessionGroup[]>([])
+  const [browseCollapsed, setBrowseCollapsed] = useState<Set<SessionGroup>>(() => new Set())
+  const [searchCollapsed, setSearchCollapsed] = useState<Set<SessionGroup>>(() => new Set())
+  const collapsed = search ? searchCollapsed : browseCollapsed
+  function changeQuery(value: string | null): void {
+    setQuery(value)
+    setSearchCollapsed(new Set())
+  }
+  function changeSort(value: Sort): void {
+    setSort(value)
+    try {
+      localStorage.setItem(sortKey, value)
+    } catch {
+      /* Keep the in-memory preference when storage is unavailable. */
+    }
+  }
+  const sortSessions = useMemo(() => createSessionSorter(sort, locale), [sort, locale])
+  const sorted = useMemo(() => sortSessions(sessions), [sessions, sortSessions])
+  const allSections = useMemo(
+    () => getSessionSections(sorted, now, credentials, interactions, films),
+    [sorted, now, credentials, interactions, films]
+  )
+  const activeGroup = allSections.find((group) =>
+    group.items.some((session) => session.id === activeSessionId)
+  )?.label
+  // Navigation reveals its destination. Changing a query alone preserves the browsing disclosures.
+  const previousSelection = useRef({ activeSessionId, activeGroup })
+  useLayoutEffect(() => {
+    const previous = previousSelection.current
+    previousSelection.current = { activeSessionId, activeGroup }
+    if (
+      search ||
+      !activeGroup ||
+      (previous.activeSessionId === activeSessionId && previous.activeGroup === activeGroup)
+    )
+      return
+    setBrowseCollapsed((current) => {
+      if (!current.has(activeGroup)) return current
+      const next = new Set(current)
+      next.delete(activeGroup)
+      return next
+    })
+  }, [activeSessionId, activeGroup, search])
+  const sections = useMemo(
+    () =>
+      allSections.flatMap((section) => {
+        if (hidden.includes(section.label)) return []
+        if (!search) return [section]
+        const items = section.items.filter((session) =>
+          session.title.toLocaleLowerCase(locale).includes(search)
+        )
+        return items.length ? [{ ...section, items }] : []
+      }),
+    [allSections, hidden, search, locale]
+  )
+  const shortcuts = useMemo(() => {
+    const visible: ChatSession[] = []
+    for (const section of sections) {
+      if (!collapsed.has(section.label)) visible.push(...section.items.slice(0, 9 - visible.length))
+      if (visible.length === 9) break
+    }
+    return visible
+  }, [sections, collapsed])
+  function toggleGroups(labels: SessionGroup[], close: boolean): void {
+    const setCollapsed = search ? setSearchCollapsed : setBrowseCollapsed
+    setCollapsed((current) => {
+      const next = new Set(current)
+      for (const label of labels) {
+        if (close) next.add(label)
+        else next.delete(label)
+      }
+      return next
+    })
+  }
+  function toggleFilter(group: SessionGroup): void {
+    setHidden((current) =>
+      current.includes(group) ? current.filter((item) => item !== group) : [...current, group]
+    )
+  }
+  function clearFilters(): void {
+    setHidden([])
+    changeQuery(query === null ? null : '')
+  }
+  return {
+    sections,
+    shortcuts,
+    collapsed,
+    toggleGroups,
+    hidden,
+    toggleFilter,
+    query,
+    changeQuery,
+    sort,
+    changeSort,
+    filtered: Boolean(search || hidden.length),
+    clearFilters
+  }
+}
+
+function SessionListControls({ list }: { list: SidebarSessionList }): React.JSX.Element {
+  const { t } = useTranslation()
+  const trigger = useRef<HTMLButtonElement>(null)
+  const input = useRef<HTMLInputElement>(null)
+  const labels = list.sections.map((section) => section.label)
+  const canCollapse = labels.some((label) => !list.collapsed.has(label))
+  const FoldIcon = canCollapse ? CopyMinus : CopyPlus
+  function closeSearch(): void {
+    list.changeQuery(null)
+    trigger.current?.focus()
+  }
+  return (
+    <div className="shrink-0 px-2">
+      <div className="flex items-center gap-1">
+        <Button
+          size="sm"
+          variant="ghost"
+          className="me-auto min-w-0 gap-1.5 px-1.5 text-xs text-muted-foreground"
+          disabled={!labels.length}
+          onClick={() => list.toggleGroups(labels, canCollapse)}
+        >
+          <FoldIcon className="size-3.5" />
+          {canCollapse ? t('Collapse all') : t('Expand all')}
+        </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className={
+                list.hidden.length ? 'relative bg-primary/10 text-primary' : 'text-muted-foreground'
+              }
+              title={t('Session view options')}
+              aria-label={t('Session view options')}
+            >
+              <SlidersHorizontal className="size-3.5" />
+              {list.hidden.length > 0 && (
+                <span
+                  className="absolute end-1 top-1 size-1 rounded-full bg-primary"
+                  aria-hidden="true"
+                />
+              )}
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="min-w-44">
+            <DropdownMenuLabel>{t('Sort by')}</DropdownMenuLabel>
+            {(['updated', 'title'] as const).map((mode) => (
+              <DropdownMenuCheckboxItem
+                key={mode}
+                role="menuitemradio"
+                checked={list.sort === mode}
+                onCheckedChange={() => list.changeSort(mode)}
+              >
+                {mode === 'title' ? t('Title A–Z') : t('Last updated')}
+              </DropdownMenuCheckboxItem>
+            ))}
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel>{t('Show groups')}</DropdownMenuLabel>
+            {sessionGroups.map((group) => (
+              <DropdownMenuCheckboxItem
+                key={group}
+                checked={!list.hidden.includes(group)}
+                onSelect={(event) => event.preventDefault()}
+                onCheckedChange={() => list.toggleFilter(group)}
+              >
+                {t(group)}
+              </DropdownMenuCheckboxItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <Button
+          ref={trigger}
+          variant={list.query === null ? 'ghost' : 'secondary'}
+          size="icon-sm"
+          title={t('Search session titles')}
+          aria-label={t('Search session titles')}
+          aria-expanded={list.query !== null}
+          onClick={() => (list.query === null ? list.changeQuery('') : closeSearch())}
+        >
+          <Search className="size-3.5" />
+        </Button>
+      </div>
+      {list.query !== null && (
+        <div className="relative mt-1">
+          <Search
+            aria-hidden="true"
+            className="pointer-events-none absolute start-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+          />
+          <Input
+            autoFocus
+            ref={input}
+            type="search"
+            aria-label={t('Search session titles')}
+            placeholder={t('Search session titles')}
+            value={list.query}
+            onChange={(event) => list.changeQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                event.stopPropagation()
+                closeSearch()
+              }
+            }}
+            className="h-8 rounded-full border-transparent bg-muted ps-8 pe-8 [&::-webkit-search-cancel-button]:hidden"
+          />
+          {list.query && (
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              className="absolute inset-y-0 end-1 my-auto size-6"
+              aria-label={t('Clear search')}
+              onClick={() => {
+                list.changeQuery('')
+                input.current?.focus()
+              }}
+            >
+              <X className="size-3.5" />
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  )
 }
 
 const sidebarInteractiveTransitionClassName = 'transition-none'
@@ -354,9 +670,33 @@ const sessionRowClassName = cn(
 )
 
 const sessionRowActionClassName =
-  'absolute right-1.5 top-1/2 z-10 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded text-text-100 opacity-0 transition-opacity duration-200 ease-out hover:!opacity-100 hover:bg-bg-400 hover:text-text-000 focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 data-[state=open]:opacity-100'
+  'absolute right-1.5 top-1/2 z-10 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded text-text-100 opacity-0 transition-opacity duration-200 ease-out hover:!opacity-100 hover:bg-bg-400 hover:text-text-000 focus-visible:opacity-100 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 data-[state=open]:opacity-100'
+
+// A generating film mark rests in the actions slot, so the actions fade in and accept pointer
+// hits only after the mark has slid clear of it, and drop pointer hits immediately on leave.
+// Reduced motion drops the transition altogether: an instant swap cannot overlap.
+const filmRowActionClassName = cn(
+  'pointer-events-none transition-[opacity,pointer-events] [transition-behavior:allow-discrete] [transition-duration:200ms,0ms]',
+  'group-hover:delay-100 group-hover:duration-200 group-hover:pointer-events-auto',
+  'group-has-[:focus-visible]:delay-100 group-has-[:focus-visible]:duration-200 group-has-[:focus-visible]:pointer-events-auto',
+  'focus-visible:duration-200 focus-visible:pointer-events-auto',
+  'data-[state=open]:duration-200 data-[state=open]:pointer-events-auto',
+  'motion-reduce:transition-none'
+)
+
+// `mr-7` keeps the mark's flow slot reserved so the title truncates the same in every state; the
+// resting position is a translate into the actions slot. The mark yields that slot whenever the
+// actions are shown (hover, keyboard focus, or open menu) and returns only once they have faded.
+const filmSlotSwapClassName = cn(
+  'translate-x-7 transition-transform duration-150 ease-out delay-200 motion-reduce:transition-none',
+  'group-hover:translate-x-0 group-hover:delay-0',
+  'group-has-[:focus-visible]:translate-x-0 group-has-[:focus-visible]:delay-0',
+  'group-has-[[data-state=open]]:translate-x-0 group-has-[[data-state=open]]:delay-0'
+)
 
 const SESSION_ACTION_TARGET_PREFIX = 'session:'
+const sessionButtonId = (sessionId: string, mobile?: boolean): string =>
+  `sidebar-session-${mobile ? 'mobile' : 'desktop'}-${sessionId}`
 const sessionActionDangerClassName =
   'text-danger-000 data-[highlighted]:bg-danger-900 data-[highlighted]:text-danger-000'
 // Shared icon wrapper inside each project menu item row.
@@ -365,21 +705,36 @@ const sessionMenuIconClassName = 'flex size-4 shrink-0 items-center justify-cent
 const SessionActionDropdown = ({
   session,
   mobileMode,
+  showShortcut,
+  filmMarkSharesSlot,
   onOpenChange
 }: {
   session: ChatSession
   mobileMode: boolean
+  showShortcut: boolean
+  filmMarkSharesSlot: boolean
   onOpenChange?: (open: boolean) => void
 }): React.JSX.Element => {
   const { t } = useTranslation()
   const { entries, execute, renderLabel } = useActionMenuTarget<SessionActionId>()
+  const suppressCloseFocusRef = useRef(false)
 
   return (
-    <DropdownMenu onOpenChange={onOpenChange}>
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (open) suppressCloseFocusRef.current = false
+        onOpenChange?.(open)
+      }}
+    >
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          className={cn(sessionRowActionClassName, mobileMode && 'opacity-100')}
+          className={cn(
+            sessionRowActionClassName,
+            filmMarkSharesSlot && filmRowActionClassName,
+            mobileMode && 'opacity-100',
+            showShortcut && 'invisible'
+          )}
           aria-label={t('Open actions for {{title}}', { title: session.title })}
         >
           <span className="flex size-3.5 items-center justify-center" aria-hidden="true">
@@ -393,6 +748,20 @@ const SessionActionDropdown = ({
         side="right"
         align="start"
         sideOffset={6}
+        onPointerDownOutside={() => {
+          // Clicking outside the menu must not bounce Chromium's `:focus-visible` back onto the
+          // row trigger, which would keep the action button visible and the film mark shifted.
+          suppressCloseFocusRef.current = true
+        }}
+        onEscapeKeyDown={() => {
+          suppressCloseFocusRef.current = false
+        }}
+        onCloseAutoFocus={(event) => {
+          if (suppressCloseFocusRef.current) {
+            suppressCloseFocusRef.current = false
+            event.preventDefault()
+          }
+        }}
       >
         <ActionMenuItems
           entries={entries}
@@ -471,6 +840,7 @@ type SessionRowProps = {
   imported: boolean
   shortcutNumber?: number
   presentedStatus: SessionStatus
+  filmInProgress: boolean
   archiveAvailable: boolean
   mobileMode: boolean
   isMac: boolean
@@ -482,6 +852,7 @@ type SessionRowProps = {
   packageBusy: boolean
   canPreviewSession: boolean
   canRenameTitle: boolean
+  canOpenArtifacts: boolean
   canCheckArtifacts: boolean
   canExportSession: boolean
   canForkSession: boolean
@@ -494,6 +865,27 @@ type SessionRowProps = {
 // Keep the costly action-menu and hover-preview subtree stable when the page rerenders for a
 // draft edit, or when selection moves between two otherwise unchanged Sessions. The full Session
 // object is a prop so a stream, status, title, permission, or preview update still refreshes it.
+const ArchivedDiscussionParent = ({
+  projectId,
+  parentId
+}: {
+  projectId: string
+  parentId: string
+}): React.JSX.Element | null => {
+  const { t } = useTranslation()
+  const title = useSessionStore(
+    (state) =>
+      state.sessions.find(
+        (row) => row.id === parentId && row.projectId === projectId && row.archivedAt !== undefined
+      )?.title
+  )
+  return title ? (
+    <span className="block truncate text-[11px] text-muted-foreground" title={title}>
+      {t('Archived source: {{title}}', { title })}
+    </span>
+  ) : null
+}
+
 const SessionRow = memo(function SessionRow({
   t,
   session,
@@ -502,6 +894,7 @@ const SessionRow = memo(function SessionRow({
   imported,
   shortcutNumber,
   presentedStatus,
+  filmInProgress,
   archiveAvailable,
   mobileMode,
   isMac,
@@ -513,6 +906,7 @@ const SessionRow = memo(function SessionRow({
   packageBusy,
   canPreviewSession,
   canRenameTitle,
+  canOpenArtifacts,
   canCheckArtifacts,
   canExportSession,
   canForkSession,
@@ -527,15 +921,18 @@ const SessionRow = memo(function SessionRow({
     canDeleteConversations,
     canDownloadArtifacts,
     canArchiveSession: () => archiveAvailable,
+    canTogglePin: !imported,
     onTogglePin: (target) => actions.onTogglePin(target),
     onRenameSession: (target) => actions.onRenameSession(target),
     onDownloadArtifacts: (target) => actions.onDownloadArtifacts(target),
+    onOpenArtifacts: canOpenArtifacts ? (target) => actions.onOpenArtifacts?.(target) : undefined,
     onCheckArtifacts: canCheckArtifacts
       ? (target) => actions.onCheckArtifacts?.(target)
       : undefined,
     onViewNotebook: (target) => actions.onViewNotebook(target),
     onViewReplay: actions.onViewReplay,
-    onDiscussSession: actions.onDiscussSession,
+    onOpenResearchFilm: actions.onOpenResearchFilm,
+    onDiscussSession: imported ? actions.onDiscussSession : undefined,
     onExportSession: canExportSession ? (target) => actions.onExportSession?.(target) : undefined,
     onForkSession: canForkSession
       ? async (target) => {
@@ -556,6 +953,9 @@ const SessionRow = memo(function SessionRow({
   })
   const sessionActionIdentityKey = JSON.stringify([
     session.id,
+    session.isPending,
+    session.firstPromptDraft,
+    imported,
     session.updatedAt,
     session.pinned ?? false,
     presentedStatus,
@@ -566,6 +966,7 @@ const SessionRow = memo(function SessionRow({
     canMutateConversations,
     canDeleteConversations,
     canDownloadArtifacts,
+    canOpenArtifacts,
     canExportSession,
     canForkSession,
     canExportPackage,
@@ -573,9 +974,15 @@ const SessionRow = memo(function SessionRow({
     packageBusy,
     archiveAvailable
   ])
+  const showShortcut = showSessionShortcuts && shortcutNumber !== undefined
+  const filmActivityLabel = filmInProgress ? t('Research film in progress') : undefined
+  // Only a row whose end is free shares the actions slot: mobile keeps the actions visible, and an
+  // imported row keeps its read-only lock there.
+  const filmMarkSharesSlot = Boolean(filmActivityLabel) && !mobileMode && !imported
   const openSessionButton = (
     <button
       type="button"
+      id={sessionButtonId(session.id, mobileMode)}
       data-slot="session-open-button"
       title={imported ? t('Read-only') : undefined}
       className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left after:absolute after:inset-0 after:rounded-[inherit]"
@@ -611,11 +1018,39 @@ const SessionRow = memo(function SessionRow({
         )}
       >
         {session.title}
+        {session.parentSessionId && sectionLabel !== 'Imported research' && (
+          <ArchivedDiscussionParent
+            projectId={session.projectId}
+            parentId={session.parentSessionId}
+          />
+        )}
       </span>
-      {showSessionShortcuts && shortcutNumber ? (
+      {filmActivityLabel && (
+        <span
+          role="img"
+          aria-label={filmActivityLabel}
+          title={filmActivityLabel}
+          className={cn(
+            'relative z-[2] inline-flex size-5 shrink-0 items-center justify-center rounded-md bg-session-running/10 text-session-running',
+            // Keep the flow slot reserved while the actions share it; drop `mr-7` when the
+            // shortcut pill takes its own flex slot at the row end so wider hints (`Ctrl+1`) never
+            // overlap the mark.
+            !(filmMarkSharesSlot && showShortcut) && 'mr-7',
+            filmMarkSharesSlot && !showShortcut && filmSlotSwapClassName
+          )}
+        >
+          <Video className="size-3.5" aria-hidden="true" />
+        </span>
+      )}
+      {showShortcut ? (
         <kbd
           aria-hidden="true"
-          className="relative z-[2] mr-5 shrink-0 rounded-full bg-bg-300 px-1.5 py-0.5 font-sans text-[11px] font-medium leading-none tabular-nums text-text-100"
+          className={cn(
+            'pointer-events-none z-[3] rounded-full bg-bg-300 px-1.5 py-0.5 font-sans text-[11px] font-medium leading-none tabular-nums text-text-100',
+            filmMarkSharesSlot
+              ? 'relative -mr-1 shrink-0'
+              : 'absolute right-1.5 top-1/2 -translate-y-1/2'
+          )}
         >
           {isMac ? `⌘${shortcutNumber}` : `Ctrl+${shortcutNumber}`}
         </kbd>
@@ -626,8 +1061,8 @@ const SessionRow = memo(function SessionRow({
           aria-label={t('Read-only')}
           className={cn(
             'relative z-[2] inline-flex size-4 shrink-0 items-center justify-center text-text-200 transition-opacity motion-reduce:transition-none',
-            mobileMode ? 'mr-5' : 'group-hover:opacity-0 group-focus-within:opacity-0',
-            !mobileMode && previewSuppressed && 'opacity-0'
+            mobileMode ? 'mr-5' : 'group-hover:opacity-0 group-has-[:focus-visible]:opacity-0',
+            ((!mobileMode && previewSuppressed) || showShortcut) && 'opacity-0'
           )}
         >
           <Lock className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
@@ -653,7 +1088,16 @@ const SessionRow = memo(function SessionRow({
     >
       <div
         data-session-id={session.id}
-        className={cn(sessionRowClassName, isActive && 'bg-bg-300 text-text-000')}
+        data-parent-session-id={
+          sectionLabel === 'Imported research' ? session.parentSessionId : undefined
+        }
+        className={cn(
+          sessionRowClassName,
+          sectionLabel === 'Imported research' &&
+            session.parentSessionId &&
+            'ms-5 ps-3 before:absolute before:-start-2 before:inset-y-0 before:border-s before:border-border-200/70 after:absolute after:start-[-8px] after:top-1/2 after:w-2 after:border-t after:border-border-200/70',
+          isActive && 'bg-bg-300 text-text-000'
+        )}
         title={mobileMode ? session.title : undefined}
       >
         <div className="flex w-full min-w-0 items-center">
@@ -668,6 +1112,8 @@ const SessionRow = memo(function SessionRow({
           <SessionActionDropdown
             session={session}
             mobileMode={mobileMode}
+            showShortcut={showShortcut}
+            filmMarkSharesSlot={filmMarkSharesSlot}
             onOpenChange={(open) => actions.onSessionActionsOpenChange?.(session.id, open)}
           />
         </div>
@@ -728,6 +1174,7 @@ const WorkspaceSidebarView = (props: WorkspaceSidebarViewProps): React.JSX.Eleme
     onOpenProject,
     sessions,
     credentialPendingSessionIds = EMPTY_CREDENTIAL_SESSION_IDS,
+    activeFilmSessionIds = EMPTY_ACTIVE_FILM_SESSION_IDS,
     pendingInteractionFactsBySession = EMPTY_PENDING_INTERACTION_FACTS,
     activeSessionId,
     canCreateConversation,
@@ -739,11 +1186,16 @@ const WorkspaceSidebarView = (props: WorkspaceSidebarViewProps): React.JSX.Eleme
     onOpenFiles,
     isLibraryOpen = false,
     onOpenLiterature,
+    isMarketplaceOpen = false,
+    onOpenMarketplace,
+    isScheduleOpen = false,
+    onOpenSchedule,
     isComputeOpen = false,
     onOpenCompute,
     onPreviewSession,
     onRenameSessionTitle,
     canDownloadArtifacts,
+    onOpenArtifacts,
     onCheckArtifacts,
     onExportSession,
     onForkSession,
@@ -775,19 +1227,56 @@ const WorkspaceSidebarView = (props: WorkspaceSidebarViewProps): React.JSX.Eleme
   } = props
   const { t } = useTranslation()
   const rowActions = props.rowActions ?? sessionRowCallbacks(props)
-  const sections = getSessionSections(
-    sessions,
-    now,
-    credentialPendingSessionIds,
-    pendingInteractionFactsBySession
-  )
+  const list = props.sessionList
+  const sections =
+    list?.sections ??
+    getSessionSections(
+      sessions,
+      now,
+      credentialPendingSessionIds,
+      pendingInteractionFactsBySession,
+      activeFilmSessionIds
+    )
   const shortcutNumberBySessionId = new Map(
-    sections
-      .flatMap((section) => section.items)
-      .slice(0, 9)
-      .map((session, index) => [session.id, index + 1])
+    (list?.shortcuts ?? sections.flatMap((section) => section.items).slice(0, 9)).map(
+      (session, index) => [session.id, index + 1]
+    )
   )
   const isMac = window.api?.platform === 'darwin'
+  const scheduleProjectId = isScheduleOpen ? importProjectId : undefined
+  const sidebarControls = (
+    <>
+      {!mobileMode && sidebarToggle && sidebarToggle.state !== 'collapsed' ? (
+        <button
+          ref={sidebarToggleButtonRef}
+          type="button"
+          data-testid="workspace-sidebar-toggle"
+          className={cn(
+            'grid size-7 shrink-0 cursor-pointer place-items-center rounded-lg text-action-panel-toggle hover:bg-bg-300',
+            sidebarInteractiveTransitionClassName
+          )}
+          aria-label={t('Collapse sidebar panel')}
+          aria-expanded={true}
+          aria-controls="left-panel"
+          aria-keyshortcuts={isMac ? 'Meta+B' : 'Control+B'}
+          title={t('Collapse sidebar panel')}
+          onClick={sidebarToggle.onToggle}
+        >
+          <PanelLeft className="size-4" strokeWidth={2} fill="none" aria-hidden="true" />
+        </button>
+      ) : null}
+      {mobileMode ? (
+        <button
+          type="button"
+          onClick={onMobileClose}
+          className="grid size-8 shrink-0 place-items-center rounded-lg text-text-300 hover:bg-bg-300 hover:text-text-000"
+          aria-label={t('Close navigation')}
+        >
+          <X className="size-4" aria-hidden="true" />
+        </button>
+      ) : null}
+    </>
+  )
   const projectMatches = providedProjectMatches ?? matchProjects(otherProjects, projectQuery)
   const visibleProjectMatches = showAllProjects
     ? projectMatches
@@ -808,7 +1297,23 @@ const WorkspaceSidebarView = (props: WorkspaceSidebarViewProps): React.JSX.Eleme
       )}
     >
       <div className="m-[0.7px] flex min-h-0 flex-1 flex-col rounded-lg bg-rail-card-bg shadow-card">
-        <div className="px-3 pt-3">
+        {scheduleProjectId && (
+          <OverlayLayerProvider value={mobileMode ? 70 : 40}>
+            <SchedulePage
+              key={scheduleProjectId}
+              projectId={scheduleProjectId}
+              sessionId={props.scheduleSessionId}
+              onBack={onOpenSchedule}
+              onScheduleDetail={props.onScheduleDetail}
+              scheduleDetailId={props.scheduleDetailId}
+              headerActions={sidebarControls}
+              onNavigate={mobileMode ? onMobileClose : undefined}
+            />
+          </OverlayLayerProvider>
+        )}
+        <div
+          className={scheduleProjectId ? 'shrink-0 border-t border-border px-3 py-2' : 'px-3 pt-3'}
+        >
           <div className="flex items-center">
             <button
               type="button"
@@ -820,7 +1325,11 @@ const WorkspaceSidebarView = (props: WorkspaceSidebarViewProps): React.JSX.Eleme
                 sidebarInteractiveTransitionClassName
               )}
             >
-              <ChevronLeft className="size-4" strokeWidth={2} aria-hidden="true" />
+              {scheduleProjectId ? (
+                <FolderOpen className="size-4" aria-hidden="true" />
+              ) : (
+                <ChevronLeft className="size-4" strokeWidth={2} aria-hidden="true" />
+              )}
             </button>
             <DropdownMenu onOpenChange={onProjectMenuOpenChange}>
               <DropdownMenuTrigger asChild>
@@ -828,7 +1337,10 @@ const WorkspaceSidebarView = (props: WorkspaceSidebarViewProps): React.JSX.Eleme
                   type="button"
                   title={projectName}
                   className={cn(
-                    'flex min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-lg py-1 pl-1 pr-2 text-left font-serif text-[15px] font-bold tracking-[-0.02em] text-text-000 hover:bg-bg-300 data-[state=open]:bg-bg-300',
+                    'flex min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-lg py-1 pl-1 pr-2 text-left hover:bg-bg-300 data-[state=open]:bg-bg-300',
+                    scheduleProjectId
+                      ? 'text-sm font-medium text-muted-foreground'
+                      : 'font-serif text-[15px] font-bold tracking-[-0.02em] text-text-000',
                     sidebarInteractiveTransitionClassName
                   )}
                 >
@@ -844,7 +1356,7 @@ const WorkspaceSidebarView = (props: WorkspaceSidebarViewProps): React.JSX.Eleme
               <DropdownMenuContent
                 aria-label={t('Project actions')}
                 className={cn(
-                  'max-h-[var(--radix-dropdown-menu-content-available-height)] w-72 max-w-[calc(100vw-1rem)] overflow-y-auto',
+                  'flex max-h-[min(24rem,var(--radix-dropdown-menu-content-available-height))] w-56 flex-col overflow-hidden',
                   mobileMode && 'z-[80]'
                 )}
                 side="bottom"
@@ -852,11 +1364,15 @@ const WorkspaceSidebarView = (props: WorkspaceSidebarViewProps): React.JSX.Eleme
                 sideOffset={6}
                 collisionPadding={8}
                 onFocus={(event) => {
-                  if (event.target !== event.currentTarget) return
+                  if (
+                    event.target !== event.currentTarget ||
+                    (event.relatedTarget instanceof Node &&
+                      event.currentTarget.contains(event.relatedTarget))
+                  )
+                    return
                   const search =
                     event.currentTarget.querySelector<HTMLInputElement>('[data-project-search]')
-                  if (!search) return
-                  search.focus()
+                  search?.focus({ preventScroll: true })
                 }}
               >
                 <DropdownMenuItem
@@ -988,91 +1504,98 @@ const WorkspaceSidebarView = (props: WorkspaceSidebarViewProps): React.JSX.Eleme
                     ) : null}
                   </div>
                 ) : null}
-                {projectQuery.trim() && projectMatches.length === 0 ? (
-                  <p role="status" className="px-2 py-3 text-center text-sm text-muted-foreground">
-                    {t('No matching projects')}
-                  </p>
-                ) : null}
-                {visibleProjectMatches.map(
-                  ({ project, description, titlePositions, descriptionPositions }, index) => (
-                    <DropdownMenuItem
-                      key={project.id}
-                      data-project-id={project.id}
-                      className="items-start py-2"
-                      disabled={!onOpenProject}
-                      onSelect={() => onOpenProject?.(project.id)}
-                      onKeyDown={(event) => {
-                        if (index !== 0 || event.key !== 'ArrowUp') return
-                        const search = event.currentTarget
-                          .closest<HTMLElement>('[role="menu"]')
-                          ?.querySelector<HTMLInputElement>('[data-project-search]')
-                        if (!search) return
-                        event.preventDefault()
-                        event.stopPropagation()
-                        search.focus()
-                      }}
+                <div data-project-list className="min-h-0 overflow-y-auto overscroll-contain">
+                  {projectQuery.trim() && projectMatches.length === 0 ? (
+                    <p
+                      role="status"
+                      className="px-2 py-3 text-center text-sm text-muted-foreground"
                     >
-                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span
-                          data-project-title
-                          className="truncate font-medium"
-                          title={project.name}
-                        >
-                          <HighlightedText
-                            text={project.name}
-                            positions={titlePositions}
-                            highlightClassName="bg-transparent text-primary"
-                          />
-                        </span>
-                        {description ? (
+                      {t('No matching projects')}
+                    </p>
+                  ) : null}
+                  {visibleProjectMatches.map(
+                    ({ project, description, titlePositions, descriptionPositions }, index) => (
+                      <DropdownMenuItem
+                        key={project.id}
+                        data-project-id={project.id}
+                        className="items-start py-2"
+                        disabled={!onOpenProject}
+                        onSelect={() => onOpenProject?.(project.id)}
+                        onKeyDown={(event) => {
+                          if (index !== 0 || event.key !== 'ArrowUp') return
+                          const search = event.currentTarget
+                            .closest<HTMLElement>('[role="menu"]')
+                            ?.querySelector<HTMLInputElement>('[data-project-search]')
+                          if (!search) return
+                          event.preventDefault()
+                          event.stopPropagation()
+                          search.focus()
+                        }}
+                      >
+                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                           <span
-                            data-project-description
-                            className="line-clamp-2 break-words text-xs leading-4 text-muted-foreground"
+                            data-project-title
+                            className="truncate font-medium"
+                            title={project.name}
                           >
                             <HighlightedText
-                              text={description}
-                              positions={descriptionPositions}
+                              text={project.name}
+                              positions={titlePositions}
                               highlightClassName="bg-transparent text-primary"
                             />
                           </span>
-                        ) : null}
-                      </span>
-                    </DropdownMenuItem>
-                  )
-                )}
-                {!showAllProjects && remainingProjectCount > 0 ? (
-                  <DropdownMenuItem
-                    asChild
-                    onSelect={(event) => {
-                      event.preventDefault()
-                      const menu = (event.currentTarget as HTMLElement).closest<HTMLElement>(
-                        '[role="menu"]'
-                      )
-                      onShowAllProjectsChange?.(true)
-                      // The selected control unmounts after expansion; restore focus after that commit.
-                      window.setTimeout(() => {
-                        menu?.querySelector<HTMLElement>('[data-project-id]')?.focus()
-                      }, 0)
-                    }}
-                  >
-                    <button
-                      type="button"
-                      className="min-h-0! w-fit! gap-1 rounded-sm! bg-transparent! px-2 py-1 text-[11px]! text-muted-foreground! hover:bg-transparent! focus:bg-transparent! focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[highlighted]:bg-transparent! data-[highlighted]:text-foreground!"
+                          {description ? (
+                            <span
+                              data-project-description
+                              className="line-clamp-2 break-words text-xs leading-4 text-muted-foreground"
+                            >
+                              <HighlightedText
+                                text={description}
+                                positions={descriptionPositions}
+                                highlightClassName="bg-transparent text-primary"
+                              />
+                            </span>
+                          ) : null}
+                        </span>
+                      </DropdownMenuItem>
+                    )
+                  )}
+                  {!showAllProjects && remainingProjectCount > 0 ? (
+                    <DropdownMenuItem
+                      asChild
+                      onSelect={(event) => {
+                        event.preventDefault()
+                        const menu = (event.currentTarget as HTMLElement).closest<HTMLElement>(
+                          '[role="menu"]'
+                        )
+                        onShowAllProjectsChange?.(true)
+                        // Continue at the first newly revealed project when the expand control unmounts.
+                        window.setTimeout(() => {
+                          menu
+                            ?.querySelectorAll<HTMLElement>('[data-project-id]')
+                            [visibleProjectMatches.length]?.focus()
+                        }, 0)
+                      }}
                     >
-                      <ChevronDown
-                        className="size-3.5 shrink-0"
-                        strokeWidth={2}
-                        aria-hidden="true"
-                      />
-                      <span>
-                        {t('Show remaining {{count}} projects', {
-                          count: remainingProjectCount,
-                          defaultValue_one: 'Show remaining {{count}} project'
-                        })}
-                      </span>
-                    </button>
-                  </DropdownMenuItem>
-                ) : null}
+                      <button
+                        type="button"
+                        className="min-h-0! w-fit! gap-1 rounded-sm! bg-transparent! px-2 py-1 text-[11px]! text-muted-foreground! hover:bg-transparent! focus:bg-transparent! focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[highlighted]:bg-transparent! data-[highlighted]:text-foreground!"
+                      >
+                        <ChevronDown
+                          className="size-3.5 shrink-0"
+                          strokeWidth={2}
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {t('Show remaining {{count}} projects', {
+                            count: remainingProjectCount,
+                            defaultValue_one: 'Show remaining {{count}} project'
+                          })}
+                        </span>
+                      </button>
+                    </DropdownMenuItem>
+                  ) : null}
+                </div>
                 {otherProjects.length > 0 ? <DropdownMenuSeparator /> : null}
                 <DropdownMenuItem
                   data-project-new
@@ -1096,39 +1619,14 @@ const WorkspaceSidebarView = (props: WorkspaceSidebarViewProps): React.JSX.Eleme
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
-            {!mobileMode && sidebarToggle && sidebarToggle.state !== 'collapsed' ? (
-              <button
-                ref={sidebarToggleButtonRef}
-                type="button"
-                data-testid="workspace-sidebar-toggle"
-                className={cn(
-                  'grid size-7 shrink-0 cursor-pointer place-items-center rounded-lg text-action-panel-toggle hover:bg-bg-300',
-                  sidebarInteractiveTransitionClassName
-                )}
-                aria-label={t('Collapse sidebar panel')}
-                aria-expanded={true}
-                aria-controls="left-panel"
-                aria-keyshortcuts={isMac ? 'Meta+B' : 'Control+B'}
-                title={t('Collapse sidebar panel')}
-                onClick={sidebarToggle.onToggle}
-              >
-                <PanelLeft className="size-4" strokeWidth={2} fill="none" aria-hidden="true" />
-              </button>
-            ) : null}
-            {mobileMode ? (
-              <button
-                type="button"
-                onClick={onMobileClose}
-                className="grid size-8 shrink-0 place-items-center rounded-lg text-text-300 hover:bg-bg-300 hover:text-text-000"
-                aria-label={t('Close navigation')}
-              >
-                <X className="size-4" aria-hidden="true" />
-              </button>
-            ) : null}
+            {!scheduleProjectId && sidebarControls}
           </div>
         </div>
 
-        <nav aria-label={t('Sessions')} className="flex min-h-0 flex-1 flex-col">
+        <nav
+          aria-label={t('Sessions')}
+          className={scheduleProjectId ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}
+        >
           {/* New stays disabled until persistence hydration has reconciled restored sessions. */}
           <div className="flex h-9 items-center gap-1 px-1.5">
             <button
@@ -1216,6 +1714,27 @@ const WorkspaceSidebarView = (props: WorkspaceSidebarViewProps): React.JSX.Eleme
               type="button"
               className={cn(
                 'flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1.5 text-left text-sm text-text-000 hover:bg-bg-300 disabled:cursor-not-allowed disabled:opacity-50',
+                isScheduleOpen && 'bg-bg-300',
+                sidebarInteractiveTransitionClassName
+              )}
+              aria-expanded={isScheduleOpen}
+              disabled={!onOpenSchedule}
+              onClick={onOpenSchedule}
+            >
+              <span
+                className="flex size-3.5 shrink-0 items-center justify-center"
+                aria-hidden="true"
+              >
+                <Clock className="size-3.5" strokeWidth={2} />
+              </span>
+              <span>{t('Schedule')}</span>
+            </button>
+          </div>
+          <div className="flex h-9 items-center gap-1 px-1.5">
+            <button
+              type="button"
+              className={cn(
+                'flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1.5 text-left text-sm text-text-000 hover:bg-bg-300 disabled:cursor-not-allowed disabled:opacity-50',
                 isLibraryOpen && 'bg-bg-300',
                 sidebarInteractiveTransitionClassName
               )}
@@ -1234,8 +1753,28 @@ const WorkspaceSidebarView = (props: WorkspaceSidebarViewProps): React.JSX.Eleme
             </button>
           </div>
 
+          <div className="flex h-9 items-center gap-1 px-1.5">
+            <button
+              type="button"
+              title={t('Resource center')}
+              className={cn(
+                'flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1.5 text-left text-sm text-text-000 hover:bg-bg-300 disabled:cursor-not-allowed disabled:opacity-50',
+                isMarketplaceOpen && 'bg-bg-300',
+                sidebarInteractiveTransitionClassName
+              )}
+              aria-controls="right-panel"
+              aria-pressed={isMarketplaceOpen}
+              disabled={!onOpenMarketplace}
+              onClick={onOpenMarketplace}
+            >
+              <Store className="size-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
+              <span className="min-w-0 truncate">{t('Resource center')}</span>
+            </button>
+          </div>
+
           <div className="mx-2 my-1 h-px bg-border-300/15" />
 
+          {list && <SessionListControls list={list} />}
           <SessionHoverPreviewProvider>
             <ActionMenuProvider
               testId="session-context-menu"
@@ -1255,11 +1794,42 @@ const WorkspaceSidebarView = (props: WorkspaceSidebarViewProps): React.JSX.Eleme
                   sessions.some((session) => session.id === activeSessionId)
                 }
               >
+                {list?.filtered && !sections.length && (
+                  <div className="space-y-1 px-2 py-5 text-center text-sm text-muted-foreground">
+                    <p>{t('No matching sessions')}</p>
+                    <Button size="sm" variant="ghost" onClick={list.clearFilters}>
+                      {t('Clear filters')}
+                    </Button>
+                  </div>
+                )}
                 {sections.map((section) => (
-                  <div key={section.label}>
-                    <div className="px-2 pb-[5px] pt-3.5 text-[11px] font-medium text-muted-foreground">
-                      {t(section.label)}
-                    </div>
+                  <details
+                    key={section.label}
+                    open={!list?.collapsed.has(section.label)}
+                    data-section={section.label}
+                    className="group/section"
+                  >
+                    <summary
+                      onClick={
+                        list
+                          ? (event) => {
+                              event.preventDefault()
+                              list.toggleGroups([section.label], !list.collapsed.has(section.label))
+                            }
+                          : undefined
+                      }
+                      className="flex cursor-pointer list-none items-center gap-1 px-2 pb-[5px] pt-3.5 text-[11px] font-medium text-muted-foreground outline-none [&::-webkit-details-marker]:hidden focus-visible:text-text-000"
+                    >
+                      <ChevronRight
+                        className="size-3 shrink-0 transition-transform group-open/section:rotate-90 motion-reduce:transition-none"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {section.label === 'Imported research'
+                          ? t('Imported research')
+                          : t(section.label)}
+                      </span>
+                    </summary>
                     {section.items.map((session) => {
                       const presentedStatus = getPresentedSessionStatus(
                         session,
@@ -1273,13 +1843,10 @@ const WorkspaceSidebarView = (props: WorkspaceSidebarViewProps): React.JSX.Eleme
                           session={session}
                           sectionLabel={section.label}
                           isActive={session.id === activeSessionId}
-                          imported={
-                            session.contentLoaded === false
-                              ? session.id.startsWith('import-')
-                              : Boolean(session.packageOrigin)
-                          }
+                          imported={isImportedSession(session)}
                           shortcutNumber={shortcutNumberBySessionId.get(session.id)}
                           presentedStatus={presentedStatus}
+                          filmInProgress={activeFilmSessionIds.has(session.id)}
                           archiveAvailable={canArchiveSession?.(session) ?? false}
                           mobileMode={mobileMode}
                           isMac={isMac}
@@ -1291,6 +1858,7 @@ const WorkspaceSidebarView = (props: WorkspaceSidebarViewProps): React.JSX.Eleme
                           packageBusy={packageBusy}
                           canPreviewSession={onPreviewSession !== undefined}
                           canRenameTitle={onRenameSessionTitle !== undefined}
+                          canOpenArtifacts={onOpenArtifacts !== undefined}
                           canCheckArtifacts={onCheckArtifacts !== undefined}
                           canExportSession={onExportSession !== undefined}
                           canForkSession={onForkSession !== undefined}
@@ -1301,7 +1869,7 @@ const WorkspaceSidebarView = (props: WorkspaceSidebarViewProps): React.JSX.Eleme
                         />
                       )
                     })}
-                  </div>
+                  </details>
                 ))}
               </SessionList>
             </ActionMenuProvider>
@@ -1343,7 +1911,9 @@ const WorkspaceSidebarView = (props: WorkspaceSidebarViewProps): React.JSX.Eleme
 
 const WorkspaceSidebarConnectedView = (props: WorkspaceSidebarViewProps): React.JSX.Element => {
   const { t } = useTranslation()
-  const [discussionCapture, setDiscussionCapture] = useState<SessionDiscussionCapture>()
+  const [film, setFilm] = useState<ResearchVideoPresentationRequest>()
+  const filmInvocation = useRef(0)
+  const filmReturnFocus = useRef<HTMLElement | null>(null)
   const mounted = useRef(true)
   const pendingOpen = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const cancelPendingOpen = useCallback(() => {
@@ -1383,7 +1953,12 @@ const WorkspaceSidebarConnectedView = (props: WorkspaceSidebarViewProps): React.
       )
         return
       if (!context) throw new Error(t('No recorded steps are available.'))
-      setDiscussionCapture(context)
+      if (!openDiscussionDraft(context))
+        throw new Error(
+          t(
+            'Could not open the discussion. Check that the source project is available and try again.'
+          )
+        )
     }
   }
   const latestCallbacks = useRef(callbacks)
@@ -1394,6 +1969,29 @@ const WorkspaceSidebarConnectedView = (props: WorkspaceSidebarViewProps): React.
   })
   const rowActions = useMemo<SessionRowCallbacks>(
     () => ({
+      onOpenResearchFilm: async (session) => {
+        const revision = ++filmInvocation.current
+        const sidebar = latestProps.current
+        filmReturnFocus.current = sidebar.mobileMode
+          ? (sidebar.onMobileClose?.() ?? null)
+          : document.getElementById(sessionButtonId(session.id, false))
+        const request = { projectId: session.projectId, sessionId: session.id }
+        const source =
+          session.contentLoaded === false ? await window.api.sessions.loadOne(request) : session
+        if (
+          !mounted.current ||
+          revision !== filmInvocation.current ||
+          !latestProps.current.sessions.some(
+            (row) => row.id === session.id && row.projectId === session.projectId
+          )
+        )
+          return
+        const graph = source?.conversationGraph
+        setFilm({
+          ...request,
+          branchId: graph?.frames.find((frame) => frame.id === graph.rootFrameId)?.activeBranchId
+        })
+      },
       onSessionContextMenu: cancelPendingOpen,
       onOpenSession: (sessionId, clickDetail = 0) => {
         cancelPendingOpen()
@@ -1418,6 +2016,7 @@ const WorkspaceSidebarConnectedView = (props: WorkspaceSidebarViewProps): React.
       onRenameSessionTitle: (session, title, expectedTitle) =>
         latestCallbacks.current.onRenameSessionTitle?.(session, title, expectedTitle),
       onDownloadArtifacts: (session) => latestCallbacks.current.onDownloadArtifacts(session),
+      onOpenArtifacts: (session) => latestCallbacks.current.onOpenArtifacts?.(session),
       onCheckArtifacts: (session) => latestCallbacks.current.onCheckArtifacts?.(session),
       onViewNotebook: (session) => latestCallbacks.current.onViewNotebook(session),
       onViewReplay: (session) => latestCallbacks.current.onViewReplay?.(session),
@@ -1445,12 +2044,17 @@ const WorkspaceSidebarConnectedView = (props: WorkspaceSidebarViewProps): React.
   return (
     <>
       <WorkspaceSidebarView {...props} rowActions={rowActions} />
-      {discussionCapture ? (
-        <SessionDiscussionDialog
-          context={discussionCapture}
-          onClose={() => setDiscussionCapture(undefined)}
+      {film && (
+        <ResearchVideoDialog
+          key={JSON.stringify(film)}
+          {...film}
+          onDismiss={() => {
+            setFilm(undefined)
+            filmReturnFocus.current?.focus()
+            filmReturnFocus.current = null
+          }}
         />
-      ) : null}
+      )}
     </>
   )
 }
@@ -1460,10 +2064,20 @@ const WorkspaceSidebar = (props: WorkspaceSidebarProps): React.JSX.Element => {
   const packageBusy = usePackageOperationStore((state) => packageOperationActive(state.operation))
   const {
     credentialPendingSessionIds = EMPTY_CREDENTIAL_SESSION_IDS,
+    activeFilmSessionIds = EMPTY_ACTIVE_FILM_SESSION_IDS,
     onOpenSession,
     sessions
   } = props
   const [now, setNow] = useState(Date.now)
+  const sessionList = useSessionList(
+    sessions,
+    now,
+    credentialPendingSessionIds,
+    pendingInteractionFactsBySession,
+    activeFilmSessionIds,
+    props.activeSessionId
+  )
+  const { shortcuts } = sessionList
   const [showSessionShortcuts, setShowSessionShortcuts] = useState(false)
   const [openSessionActionsId, setOpenSessionActionsId] = useState<string | null>(null)
   const [showAllProjects, setShowAllProjects] = useState(false)
@@ -1480,10 +2094,10 @@ const WorkspaceSidebar = (props: WorkspaceSidebarProps): React.JSX.Element => {
   )
   const nextSectionRefreshAt = getNextSessionSectionRefreshAt(sessions, now)
   const isMac = window.api?.platform === 'darwin'
-
-  // Reclassify recent completions at 15 minutes and date groups at local midnight without waiting
-  // for unrelated Session activity to trigger a render.
+  // Reclassify recent completions after their 15-minute grace period without waiting for unrelated
+  // Session activity to trigger a render.
   useEffect(() => {
+    if (nextSectionRefreshAt === undefined) return
     const timeoutId = window.setTimeout(
       () => setNow(Date.now()),
       Math.max(1, nextSectionRefreshAt - Date.now() + 1)
@@ -1517,14 +2131,7 @@ const WorkspaceSidebar = (props: WorkspaceSidebarProps): React.JSX.Element => {
       const shortcutNumber = Number(event.key)
       if (!Number.isInteger(shortcutNumber) || shortcutNumber < 1 || shortcutNumber > 9) return
 
-      const session = getSessionSections(
-        sessions,
-        now,
-        credentialPendingSessionIds,
-        pendingInteractionFactsBySession
-      )
-        .flatMap((section) => section.items)
-        .at(shortcutNumber - 1)
+      const session = shortcuts[shortcutNumber - 1]
       if (!session) return
 
       event.preventDefault()
@@ -1545,14 +2152,7 @@ const WorkspaceSidebar = (props: WorkspaceSidebarProps): React.JSX.Element => {
       window.removeEventListener('keyup', handleKeyUp)
       window.removeEventListener('blur', hideSessionShortcuts)
     }
-  }, [
-    credentialPendingSessionIds,
-    isMac,
-    now,
-    onOpenSession,
-    pendingInteractionFactsBySession,
-    sessions
-  ])
+  }, [isMac, onOpenSession, shortcuts])
 
   return (
     <WorkspaceSidebarConnectedView
@@ -1560,6 +2160,7 @@ const WorkspaceSidebar = (props: WorkspaceSidebarProps): React.JSX.Element => {
       pendingInteractionFactsBySession={pendingInteractionFactsBySession}
       packageBusy={packageBusy}
       now={now}
+      sessionList={sessionList}
       showSessionShortcuts={showSessionShortcuts}
       openSessionActionsId={openSessionActionsId}
       onSessionActionsOpenChange={(sessionId, open) => {

@@ -17,8 +17,14 @@ import { readdir, readFile, rename, rm, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 
-import { registerOwnedPosixProcessGroup, terminateProcessTree } from '../process-tree'
-import { resolveWindowsPowerShellExecutable } from '../windows-powershell'
+import {
+  capturePosixProcessTreeIdentity,
+  readCurrentPosixProcessTreeIdentity,
+  registerProcessTreeOwnership,
+  terminateOwnedPosixProcessGroupById,
+  terminateProcessTree
+} from '../process-tree'
+import { windowsProcessCommandLine, windowsProcessStartTicks } from '../windows-process-query'
 import { bootTokenProvesReboot, isValidBootToken, readBootToken } from '@aipoch/environment'
 
 type ShellProcessOwnershipRecord = Readonly<{
@@ -31,6 +37,7 @@ type ShellProcessOwnershipRecord = Readonly<{
   ownerInstanceId: string
   launchedAt: number
   processStartIdentity: string
+  posixBirthToken?: string
   bootToken?: string
 }>
 
@@ -103,30 +110,24 @@ const ownedTreeExists = (record: ShellProcessOwnershipRecord): boolean => {
 }
 
 const processStartIdentity = (pid: number, platform: NodeJS.Platform): string | undefined => {
-  const result =
-    platform === 'win32'
-      ? spawnSync(
-          resolveWindowsPowerShellExecutable(),
-          [
-            '-NoLogo',
-            '-NoProfile',
-            '-NonInteractive',
-            '-Command',
-            `(Get-Process -Id ${pid}).StartTime.ToUniversalTime().Ticks`
-          ],
-          { encoding: 'utf8', windowsHide: true }
-        )
-      : spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
-          encoding: 'utf8',
-          windowsHide: true
-        })
+  if (platform === 'win32') {
+    try {
+      return windowsProcessStartTicks(pid)
+    } catch {
+      return undefined
+    }
+  }
+  const result = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
+    encoding: 'utf8',
+    windowsHide: true
+  })
   if (result.status !== 0) return undefined
   const identity = result.stdout.trim()
   return identity.length > 0 ? identity : undefined
 }
 
 const recoveryHandle = (
-  record: Pick<ShellProcessOwnershipRecord, 'pid' | 'platform'>
+  record: Pick<ShellProcessOwnershipRecord, 'pid' | 'platform' | 'posixBirthToken'>
 ): ChildProcess => {
   const handle = Object.assign(new EventEmitter(), {
     pid: record.pid,
@@ -142,7 +143,17 @@ const recoveryHandle = (
       }
     }
   }) as unknown as ChildProcess
-  if (record.platform !== 'win32') registerOwnedPosixProcessGroup(handle)
+  if (record.platform !== 'win32')
+    registerProcessTreeOwnership(handle, {
+      terminate: () =>
+        terminateOwnedPosixProcessGroupById(
+          record.pid,
+          undefined,
+          undefined,
+          record.posixBirthToken
+        ),
+      settled: () => undefined
+    })
   return handle
 }
 
@@ -150,8 +161,8 @@ class ShellProcessOwnershipRegistry {
   private readonly ownerInstanceId = randomUUID()
   private readonly directory: string
 
-  // Only old, structurally complete launch intents qualify for explicit abandonment. A current
-  // launch, a claimed process, a malformed file or an unknown format must retain its normal gate.
+  // Old launch intents and POSIX receipts without birth proof may require explicit abandonment.
+  // Keep originals and bind consent to exact bytes; archival never proves a process was reaped.
   private legacyLaunchSnapshot(): { token: string; entries: string[] } | undefined {
     try {
       const entries = readdirSync(this.directory)
@@ -166,7 +177,6 @@ class ShellProcessOwnershipRegistry {
         const record = JSON.parse(contents.toString('utf8'))
         if (
           record?.version !== 1 ||
-          record.state !== 'launching' ||
           typeof record.runId !== 'string' ||
           !SAFE_RUN_ID.test(record.runId) ||
           entry !== `${record.runId}.json` ||
@@ -175,11 +185,22 @@ class ShellProcessOwnershipRegistry {
           typeof record.ownerInstanceId !== 'string' ||
           record.ownerInstanceId === this.ownerInstanceId ||
           !Number.isFinite(record.launchedAt) ||
-          record.pid !== undefined ||
-          record.processStartIdentity !== undefined ||
           (record.bootToken !== undefined && !isValidBootToken(record.bootToken))
         )
           return undefined
+        const legacyLaunch =
+          record.state === 'launching' &&
+          record.pid === undefined &&
+          record.processStartIdentity === undefined
+        const legacyPosix =
+          record.state === undefined &&
+          ['linux', 'darwin'].includes(record.platform) &&
+          Number.isSafeInteger(record.pid) &&
+          record.pid > 0 &&
+          record.posixBirthToken === undefined &&
+          typeof record.processStartIdentity === 'string' &&
+          record.processStartIdentity.trim().length > 0
+        if (!legacyLaunch && !legacyPosix) return undefined
         hash.update(JSON.stringify([entry, contents.toString('base64')]))
       }
       return { token: hash.digest('hex'), entries }
@@ -279,6 +300,14 @@ class ShellProcessOwnershipRegistry {
         }
         const bootToken =
           platform === 'linux' ? (this.options.readBootToken ?? readBootToken)() : undefined
+        const posixBirthToken = capturePosixProcessTreeIdentity(child)?.birthToken
+        if (
+          (platform === 'linux' || platform === 'darwin') &&
+          platform === process.platform &&
+          !posixBirthToken
+        ) {
+          throw new Error('Shell process birth identity could not be confirmed.')
+        }
         const record: ShellProcessOwnershipRecord = {
           version: 1,
           runId: metadata.runId,
@@ -289,6 +318,7 @@ class ShellProcessOwnershipRegistry {
           ownerInstanceId: this.ownerInstanceId,
           launchedAt: intent.launchedAt,
           ...(bootToken ? { bootToken } : {}),
+          ...(posixBirthToken ? { posixBirthToken } : {}),
           processStartIdentity:
             (this.options.processStartIdentity ?? processStartIdentity)(pid, platform) ??
             (() => {
@@ -422,33 +452,29 @@ class ShellProcessOwnershipRegistry {
     }
     const exists = this.options.processExists ?? processExists
     if (exists(pid)) {
-      const result = spawnSync(
-        resolveWindowsPowerShellExecutable(),
-        [
-          '-NoLogo',
-          '-NoProfile',
-          '-NonInteractive',
-          '-Command',
-          // Load the in-box identity provider directly, without discovering host module trees.
-          'Import-Module "$PSHOME\\Modules\\CimCmdlets\\CimCmdlets.psd1" -ErrorAction Stop; ' +
-            `(Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}" -ErrorAction Stop).CommandLine`
-        ],
-        { encoding: 'utf8', windowsHide: true, timeout: 5000 }
-      )
-      if (result.status !== 0 || !result.stdout?.includes(record.receiptId)) {
+      let commandLine: string | undefined
+      let queryError: unknown
+      try {
+        commandLine = windowsProcessCommandLine(pid)?.trim()
+      } catch (error) {
+        queryError = error
+      }
+      if (!commandLine) {
         if (exists(pid)) {
-          const errorCode = (result.error as NodeJS.ErrnoException | undefined)?.code
-          // Command lines and stderr can contain secrets; retain only query outcome diagnostics.
+          // Command lines can contain secrets; retain only query outcome diagnostics.
           throw new ShellProcessRecoveryBlockedError(record.runId, {
             cause: new Error(
-              `Windows host identity query failed: status=${result.status}, code=${errorCode ?? 'none'}, receiptMatched=${Boolean(result.stdout?.includes(record.receiptId))}`
+              `Windows host identity query failed: ${queryError instanceof Error ? queryError.message : 'command line unavailable'}`
             )
           })
         }
-      } else {
+      } else if (commandLine.includes(record.receiptId)) {
         const stopped = await terminateProcessTree(recoveryHandle({ pid, platform: 'win32' }))
         if (!stopped.reaped) throw new ShellProcessRecoveryBlockedError(record.runId)
       }
+      // A readable identity without this host's launch marker proves the recorded PID now names
+      // another process. Retire only the stale receipt, as with version-1 start-identity mismatch;
+      // never signal that unrelated process. Empty/inaccessible identities remain blocked above.
     }
     await rm(`${path}.${pid}.tmp`, { force: true })
     await unlink(path)
@@ -507,6 +533,7 @@ class ShellProcessOwnershipRegistry {
         typeof parsed.ownerInstanceId !== 'string' ||
         typeof parsed.launchedAt !== 'number' ||
         typeof parsed.processStartIdentity !== 'string' ||
+        (parsed.posixBirthToken !== undefined && typeof parsed.posixBirthToken !== 'string') ||
         (parsed.bootToken !== undefined && !isValidBootToken(parsed.bootToken))
       ) {
         throw new Error(`Corrupt Shell process ownership record: ${entry}`)
@@ -522,6 +549,10 @@ class ShellProcessOwnershipRegistry {
         }
       }
       const leaderExists = (this.options.processExists ?? processExists)(record.pid)
+      const currentPosixIdentity =
+        record.platform !== 'win32' && record.platform === process.platform && leaderExists
+          ? readCurrentPosixProcessTreeIdentity(record.pid)
+          : undefined
       if (leaderExists) {
         const currentIdentity = (this.options.processStartIdentity ?? processStartIdentity)(
           record.pid,
@@ -538,16 +569,23 @@ class ShellProcessOwnershipRegistry {
           continue
         }
       }
-      const treeExists = (this.options.ownedTreeExists ?? ownedTreeExists)(record)
-      if (treeExists && record.platform !== 'win32' && !leaderExists) {
+      const recoveryRecord =
+        record.platform !== 'win32' &&
+        record.posixBirthToken === undefined &&
+        leaderExists &&
+        currentPosixIdentity?.birthToken
+          ? { ...record, posixBirthToken: currentPosixIdentity.birthToken }
+          : record
+      const treeExists = (this.options.ownedTreeExists ?? ownedTreeExists)(recoveryRecord)
+      if (treeExists && recoveryRecord.platform !== 'win32' && !leaderExists) {
         // A leaderless POSIX group cannot be tied back to the persisted start identity. Its numeric
         // id may have been reused during this boot, so never signal it from the receipt alone.
         throw new ShellProcessRecoveryBlockedError(record.runId)
       }
       if (treeExists) {
         const result = this.options.terminateOwnedTree
-          ? await this.options.terminateOwnedTree(record)
-          : await terminateProcessTree(recoveryHandle(record))
+          ? await this.options.terminateOwnedTree(recoveryRecord)
+          : await terminateProcessTree(recoveryHandle(recoveryRecord))
         if (!result.reaped) throw new ShellProcessRecoveryBlockedError(record.runId)
       }
       await unlink(path)

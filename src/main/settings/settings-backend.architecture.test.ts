@@ -257,6 +257,7 @@ const productionSourcePaths = productionSources()
 describe('Settings backend ownership architecture', () => {
   it('locks the stable module export inventories', () => {
     expect(exportInventoryFrom(settingsPaths.repository)).toEqual([
+      'type:ProviderChange',
       'value:SettingsRepository',
       'value:sanitizeConnectors',
       'value:sanitizeCustomMcpServer',
@@ -287,6 +288,7 @@ describe('Settings backend ownership architecture', () => {
       'value:AgentBackendResolver'
     ])
     expect(exportInventoryFrom(settingsPaths.providerTransportOwner)).toEqual([
+      'type:HarnessProviderLease',
       'type:ProviderTransportOwnerOptions',
       'value:ProviderTransportOwner'
     ])
@@ -316,10 +318,12 @@ describe('Settings backend ownership architecture', () => {
       'value:createSubagentModels'
     ])
     expect(exportInventoryFrom(settingsPaths.subagentModelSettings)).toEqual([
+      'type:PromptOptimizationModelValidator',
       'type:ReviewerModelValidator',
       'type:SessionDetailsModelValidator',
       'type:SubagentModelValidator',
       'type:VisionModelValidator',
+      'value:buildPromptOptimizationModelMutation',
       'value:buildReviewerModelMutation',
       'value:buildSessionDetailsModelMutation',
       'value:buildSubagentModelMutation',
@@ -329,8 +333,10 @@ describe('Settings backend ownership architecture', () => {
 
   it('locks repository and provider account facade operations', () => {
     expect(publicOperationsOf(settingsPaths.repository, 'SettingsRepository')).toEqual([
+      'activateCodeBuddyAccount',
       'addComputeGrant',
       'addCustomServer',
+      'addOnboardingKiloProvider',
       'clearCodeBuddyInfo',
       'clearCodexInfo',
       'clearCodexIsolatedValidationIfExists',
@@ -341,15 +347,16 @@ describe('Settings backend ownership architecture', () => {
       'deleteProvider',
       'getSettings',
       'hasComputeGrant',
+      'initializeDesktopKiloDefaults',
       'listComputeGrants',
       'markLegacyDataMovePromptDismissed',
       'markOnboardingComplete',
       'markPathsNormalized',
       'mutateClassification',
+      'mutateImageModels',
       'persistLegacyDataRoot',
       'publishBootstrapOpenAlex',
       'publishBootstrapProvider',
-      'rememberCodexAutoHttpsFallback',
       'removeCustomServer',
       'restoreLocalShellRuntime',
       'selectBootstrapCodex',
@@ -362,7 +369,9 @@ describe('Settings backend ownership architecture', () => {
       'setClosePreference',
       'setCodeBuddyInfo',
       'setCodexInfo',
+      'setCodexSubscriptionTransport',
       'setComputeBookmarks',
+      'setComputePythonRuntime',
       'setConnectorAutoAllow',
       'setConnectorDisabled',
       'setConversationSkillImportEnabled',
@@ -383,10 +392,10 @@ describe('Settings backend ownership architecture', () => {
       'setOpencodeInfo',
       'setPackageMirror',
       'setProjectFilesFilter',
+      'setPromptOptimizationModel',
       'setReasoningEffort',
       'setReviewerModel',
       'setRuntimeEnablement',
-      'setSemanticScholarCredential',
       'setSessionDetailsModel',
       'setShowNotificationContent',
       'setSkillEnabled',
@@ -396,6 +405,8 @@ describe('Settings backend ownership architecture', () => {
       'setToolPolicy',
       'setVisionModel',
       'setWslSelection',
+      'subscribeImageModels',
+      'subscribeProviders',
       'updateClaudeIsolatedCredentialsIfExists',
       'updateClaudeIsolatedValidationIfKeyMatches',
       'updateClaudeSharedValidationIfUnchanged',
@@ -410,17 +421,21 @@ describe('Settings backend ownership architecture', () => {
     ])
     expect(publicOperationsOf(settingsPaths.providerAccounts, 'ProviderAccountsModule')).toEqual([
       'beginXaiOAuthLogin',
+      'bindCodexHarnessConnection',
+      'bootstrapApiProvider',
       'bootstrapOpenAi',
       'cancelClaudeIsolatedLogin',
       'cancelClaudeLogin',
       'cancelCodexLogin',
       'cancelXaiOAuthLogin',
+      'codeBuddyAccount',
       'completeBootstrapCodex',
       'deleteProvider',
       'dispose',
       'getClaudeIsolatedStatus',
       'getClaudeSharedStatus',
       'getXaiOAuthAccessToken',
+      'initializeCodexAutoFallbackMigration',
       'isProviderKeyUsable',
       'loginClaudeShared',
       'loginIsolatedClaude',
@@ -432,6 +447,7 @@ describe('Settings backend ownership architecture', () => {
       'logoutXaiOAuth',
       'migrateLegacyKeyRefs',
       'prepareBootstrapCodex',
+      'quiesceAuthentication',
       'refreshProviderModels',
       'resolveActiveModel',
       'resolveProvider',
@@ -441,6 +457,7 @@ describe('Settings backend ownership architecture', () => {
       'resolveRuntimeTarget',
       'saveValidatedProvider',
       'setActiveProvider',
+      'setCodexSubscriptionTransport',
       'toProviderView',
       'upsertProvider',
       'validateProvider',
@@ -459,17 +476,19 @@ describe('Settings backend ownership architecture', () => {
       'resolveAdmittedTarget',
       'resolveExplicitDirectProvider',
       'resolveExplicitTarget',
-      'resolveSelection'
+      'resolveSelection',
+      'resolveValidationTarget'
     ])
     expect(
       publicOperationsOf(settingsPaths.providerTransportOwner, 'ProviderTransportOwner')
-    ).toEqual(['acquire'])
+    ).toEqual(['acquire', 'acquireHarness'])
     expect(
       publicOperationsOf(
         settingsPaths.responsesToChatCompletionsBridge,
         'ResponsesToChatCompletionsBridge'
       )
     ).toEqual([
+      'canResumeReasoning',
       'close',
       'registerHostMessageSession',
       'registerMcpSession',
@@ -490,30 +509,30 @@ describe('Settings backend ownership architecture', () => {
   it('locks the SettingsService application interface', () => {
     expect(publicOperationsOf(settingsPaths.service, 'SettingsService')).toEqual(
       `
-        addCustomServer addManualInterpreter admitReviewerExecutionModel admitSessionDetailsExecutionTarget admitSubagentExecutionModel admitVisionModel allowNotebookNetworkDomain authenticateCustomServer authenticateDeviceCredential bootstrap buildCustomServerTemplateExport
-        buildSkillExport beginXaiOAuthLogin cancelClaudeIsolatedLogin cancelClaudeLogin cancelCodexLogin cancelCustomServerAuthentication cancelDeviceCredentialAuthentication cancelXaiOAuthLogin captureActiveAgentBackendSelection captureActiveExplicitAgentBackendTarget checkEnvironment classification clearGrantedLocalRoots codeBuddySkillCatalog codexSkillCatalog
+        addCustomServer addManualInterpreter addOnboardingKiloProvider admitReviewerExecutionModel admitSessionDetailsExecutionTarget admitSubagentExecutionModel admitVisionModel allowNotebookNetworkDestination allowNotebookNetworkDomain authenticateCustomServer authenticateDeviceCredential bootstrap buildCustomServerTemplateExport
+        buildSkillExport beginTeamLogin beginXaiOAuthLogin cancelClaudeIsolatedLogin cancelClaudeLogin cancelCodexLogin cancelTeamLogin checkTeam cancelCustomServerAuthentication cancelDeviceCredentialAuthentication cancelXaiOAuthLogin captureActiveAgentBackendSelection captureActiveExplicitAgentBackendTarget checkEnvironment classification clearGrantedLocalRoots codeBuddySkillCatalog codexSkillCatalog
         codexSkillDescriptorsForIds createDeviceCredential createSkill deleteProvider deleteSkill detectClaude detectCodeBuddy detectCodex
-        detectOpencode deviceCredentialConsumerIds deviceCredentialIdForServer disconnectCustomServer disconnectDeviceCredential dismissLegacyDataMovePrompt getActiveInstallId getAgentEnvironmentCreationEnabled getAppIconVariant getClosePreference
-        getComputeBookmarks getConnectorDetail getConnectors getConversationSkillImportEnabled getGitHubTokenStatus getGrantedLocalRoots getLocalShellRuntimePreference getManualInterpreters getNotebookFolderRestrictionEnabled getNotebookNetwork getNotebookNetworkStatus getNotificationsEnabled getPackageMirror
-        getPreflight getRuntimeEnablement getSettingsView getShowNotificationContent getSkillDetail getSkillMarketplaceBatch getSkillMarketplaceDetail getWsl2BashPreviewStatus getWslSetupStatus hasActiveInstall holdInstallAdmission
-        getStoredSettings importAgentHomeSkills importSkill importSkillArchiveBatch importSkillZip
-        cancelNotebookNetworkSetup importSkillZipBatch installClaude installCodeBuddy installCodex installMissingWslDependencies installNotebookNetwork installOpencode installRecommendedWslDistro installSkillMarketplace installWslPlatform isEncryptionAvailable
-        isNpmAvailable listAgentHomeSkills listConnectors listDeviceCredentials listHostSkills listSkillMarketplace listSkills listSpecialistSkillCatalog listUserSkills
-        dispose loginClaudeShared loginIsolatedClaude loginIsolatedClaudeBrowser loginIsolatedCodex
-        logoutClaudeShared logoutIsolatedClaude logoutIsolatedCodex logoutXaiOAuth markOnboardingComplete
-        markPathsNormalized migrateAgentHomeSkillIdentities openWslTerminal prepareDelegatedSkills previewAgentHomeSkill previewCustomServerTemplateExport
-        previewCustomServerTemplateImport previewGitHubSkill previewSkillArchive previewSkillZip
-        createWslSupportHandoff probeWslSetup provisionedConnectorSkillNames publishHostSkill refreshProviderModels registeredHelperCatalog rememberCodexAutoHttpsFallback removeCustomServer removeDeviceCredential removeGitHubToken removeNotebookNetwork
+        detectOpencode deviceCredentialConsumerIds deviceCredentialIdForServer disconnectCustomServer disconnectDeviceCredential dismissLegacyDataMovePrompt executeTeamSkill getActiveInstallId getAgentEnvironmentCreationEnabled getAppIconVariant getClosePreference
+        getComputeBookmarks getConnectorDetail getConnectors getConversationSkillImportEnabled getGitHubTokenStatus getGrantedLocalRoots getLocalShellRuntimePreference getManualInterpreters getComputePythonRuntime getNotebookFolderRestrictionEnabled getNotebookNetwork getNotebookNetworkStatus getNotificationsEnabled getPackageMirror
+        getPreflight getRuntimeEnablement getSettingsView getShowNotificationContent getSkillDetail getSkillMarketplaceBatch getSkillMarketplaceDetail getWslSetupStatus getWsl2BashPreviewStatus hasActiveInstall holdInstallAdmission quiesceAuthentication
+        getTeamCallPoints getTeamCase getTeamCaseDownload getTeamView getStoredSettings importAgentHomeSkills importSkill importSkillArchiveBatch importSkillZip
+        cancelNotebookNetworkSetup importSkillZipBatch installClaude installCodeBuddy installCodex installMissingWslDependencies installNotebookNetwork installOpencode installPi installRecommendedWslDistro installSkillMarketplace installWslPlatform isEncryptionAvailable
+        isNpmAvailable listAgentHomeSkills listConnectors listDeviceCredentials listHostSkills listTeamCases listSkillMarketplace listSkills listSpecialistSkillCatalog listUserSkills
+        dispose codeBuddyAccount initializeCodexAutoFallbackMigration initializeTeam loginClaudeShared loginIsolatedClaude loginIsolatedClaudeBrowser loginIsolatedCodex
+        logoutClaudeShared logoutIsolatedClaude logoutTeam logoutIsolatedCodex logoutXaiOAuth markOnboardingComplete
+        markPathsNormalized migrateAgentHomeSkillIdentities openHarnessSession openWslTerminal prepareDelegatedSkills previewAgentHomeSkill previewCustomServerTemplateExport
+        previewCustomServerTemplateImport previewGitHubSkill previewSkillArchive previewSkillZip refreshTeam
+        createWslSupportHandoff probeWslSetup provisionedConnectorSkillNames publishHostSkill refreshProviderModels registeredHelperCatalog removeCustomServer removeDeviceCredential removeGitHubToken removeNotebookNetwork
         removeManualInterpreter resolveActiveModelChangeTarget resolveActiveReasoningEffort restoreLocalShellRuntimePreference reviewNotebookPrivateDestination
         resolveAdmittedSubagentBackend resolveAgentBackend resolveDeviceOAuthCredential resolveExplicitAgentBackend resolveExplicitDirectProvider resolveSkillDocument resolveSubagentExecutionModel saveCustomServerOAuthState saveGitHubToken saveValidatedProvider
-        listSkillSources addSkillSource removeSkillSource scanRepoSkills selectWslProfile setActiveProvider setAgentEnvironmentCreationEnabled setAgentFramework setAgentRouting setAppIconVariant setClosePreference switchLocalShellToPowerShell
+        listSkillSources addSkillSource removeSkillSource scanRepoSkills selectWslProfile setActiveProvider setAgentEnvironmentCreationEnabled setAgentFramework setAgentRouting setAppIconVariant setClosePreference setCodexSubscriptionTransport switchLocalShellToPowerShell
         setComputeBookmarks setConnectorAutoAllow setConnectorEnabled
         setConversationSkillImportEnabled setCustomServerAuthenticator setCustomServerEnabled
         setDataRoot setDefaultPermissionProfile setDeviceCredentialAuthenticator setEnvironmentEnabled setInstallAuthorized
         setCustomServerRuntimeProjectionProvider setNcbiCredentials setNetworkProxy setNotebookFolderRestrictionEnabled setNotebookNetwork setNotificationsEnabled
-        setOpenAlexCredential setPackageMirror setProjectFilesFilter setReasoningEffort setReviewerModel setSemanticScholarCredential setSessionDetailsModel setShowNotificationContent setSkillDeletionGuard setSkillEnabled setSkillsEnabled setSubagentModel setVisionModel
-        setToolPermission skillNudgeNamesForIds skillsNeedingForceLoad startSkillMarketplaceBatch stopSkillMarketplaceBatch uninstallClaude uninstallCodeBuddy uninstallCodex
-        uninstallOpencode updateCustomServer updateDeviceCredential updateSkill upsertProvider useWsl2Bash validateOpenAlexCredential validateProvider waitXaiOAuthLogin withHostSkillRead
+        setOpenAlexCredential setComputePythonRuntime setPackageMirror setProjectFilesFilter setPromptOptimizationModel setReasoningEffort setReviewerModel setSessionDetailsModel setShowNotificationContent setSkillDeletionGuard setSkillEnabled setSkillsEnabled setSubagentModel setVisionModel
+        setTeamServer setToolPermission skillNudgeNamesForIds skillsNeedingForceLoad startSkillMarketplaceBatch stopSkillMarketplaceBatch uninstallClaude uninstallCodeBuddy uninstallCodex uninstallPi
+        uninstallOpencode updateCustomServer updateDeviceCredential updateSkill uploadTeamCase upsertProvider useWsl2Bash validateOpenAlexCredential validateProvider waitTeamLogin waitXaiOAuthLogin withHostSkillRead
       `
         .trim()
         .split(/\s+/)
@@ -558,7 +577,8 @@ describe('Settings backend ownership architecture', () => {
       'src/main/settings/backend-resolver.ts'
     ])
     expect(importersOf(settingsPaths.providerTransportOwner)).toEqual([
-      'src/main/settings/backend-resolver.ts'
+      'src/main/settings/backend-resolver.ts',
+      'src/main/settings/service.ts'
     ])
     expect(importersOf(settingsPaths.responsesToChatCompletionsBridge)).toEqual([
       'src/main/settings/provider-transport-owner.ts',
@@ -616,6 +636,7 @@ describe('Settings backend ownership architecture', () => {
   it('locks the complete Notebook local-RPC capability inventory', () => {
     expect(stringSetValues(settingsPaths.notebookLocalRpcServer, 'ARTIFACT_RPC_METHODS')).toEqual([
       'artifactSaveVersion',
+      'imageGenerate',
       'artifactReserveWrite',
       'artifactReleaseWrite',
       'artifactCreateVersion',
@@ -637,6 +658,7 @@ describe('Settings backend ownership architecture', () => {
       'currentModelCall',
       'listModelsCall',
       'viewImageCall',
+      'readPdfPageCall',
       'requestUserInput',
       'listAuthorizedDirectories',
       'memoryListCategories',
@@ -677,9 +699,14 @@ describe('Settings backend ownership architecture', () => {
       'githubTokenMask',
       'githubTokenRef',
       'grantedLocalRoots',
+      'huggingFaceRuntime',
+      'imageModel',
+      'imageServices',
+      'kiloDefaultInitialized',
       'legacyDataMovePromptDismissedAt',
       'localShellRuntime',
       'localePreference',
+      'modalRuntime',
       'networkProxy',
       'notebookFolderRestrictionEnabled',
       'notebookManualInterpreters',
@@ -692,6 +719,7 @@ describe('Settings backend ownership architecture', () => {
       'packageMirror',
       'pathsNormalizedAt',
       'projectFilesFilter',
+      'promptOptimizationModel',
       'providers',
       'reasoningEffort',
       'reviewerModel',
@@ -706,6 +734,9 @@ describe('Settings backend ownership architecture', () => {
       'accountEmail',
       'apiEndpoints',
       'baseUrl',
+      'catalogParameters',
+      'cloudflare',
+      'codeBuddyAuthMode',
       'codexAuthMode',
       'codexAutoUseHttps',
       'codexTransport',
@@ -720,14 +751,26 @@ describe('Settings backend ownership architecture', () => {
       'lastValidatedAt',
       'lastValidatedTarget',
       'lastValidationFailure',
+      'localModels',
+      'localPresetId',
+      'manualConnection',
+      'manualModels',
       'maxInputTokens',
       'maxOutputTokens',
       'model',
+      'modelCapabilities',
+      'modelCatalog',
+      'modelCatalogStatus',
+      'modelProtocols',
+      'modelReasoningEfforts',
+      'modelStreaming',
       'name',
       'reasoningEffortPreset',
       'reasoningEffortTransport',
       'region',
       'supportsImageInput',
+      'teamCatalogToken',
+      'teamServerUrl',
       'type',
       'vendorId'
     ])
@@ -761,10 +804,13 @@ describe('Settings backend ownership architecture', () => {
     const handoff = readSource(resolve(projectRoot, 'src/main/composition/handoff.ts'))
     const compute = readSource(resolve(projectRoot, 'src/main/composition/compute.ts'))
     const nodeEntry = readSource(resolve(projectRoot, 'src/main/node-entry.ts'))
-    expect(nodeEntry).toContain(
-      'const { settingsStore, repository } = await prepareApplicationLocations(configRoot)'
+    expect(nodeEntry).toMatch(
+      /const \{ settingsStore, repository \} = await prepareApplicationLocations\(\s*configRoot,\s*process\.env\.OPEN_SCIENCE_RESTART_DATA_ROOT\s*\)/u
     )
-    expect(nodeEntry).toContain('const startupSettings = await repository.getSettings()')
+    expect(nodeEntry).toContain('const existingSettings = await settingsStore.readExisting()')
+    expect(nodeEntry).toContain(
+      'const startupSettings = existingSettings ?? (await repository.getSettings())'
+    )
     expect(nodeEntry).toMatch(/createCoreRuntime\(\{[\s\S]*?\bsettingsStore,/u)
     const desktopEntry = readSource(resolve(projectRoot, 'src/main/index.ts'))
     expect(desktopEntry).not.toMatch(
@@ -782,7 +828,7 @@ describe('Settings backend ownership architecture', () => {
       settingsBootstrap.indexOf('settingsServiceRef.current = settingsService')
     )
     expect(settingsModule).toContain(
-      'const capability = new SettingsService({\n      repository: settingsRepository,\n      onProviderHealthChanged: async () => {\n        await settingsSnapshotCommits.projectAfter(Promise.resolve())\n      },\n      installCoordinator: settingsInstallCoordinator,\n      skillRuntimeMcpEntryPath: mainEntryPath,\n      openAlexFetch: netFetchStandard,\n      applyNetworkProxy:'
+      'const capability = new SettingsService({\n      repository: settingsRepository,\n      reasoningReplayStore: () => new ResponsesReasoningReplayStore(resolveDataRoot()),\n      onProviderHealthChanged: async () => {\n        await settingsSnapshotCommits.projectAfter(Promise.resolve())\n      },\n      installCoordinator: settingsInstallCoordinator,\n      skillRuntimeMcpEntryPath: mainEntryPath,\n      openAlexFetch: netFetchStandard,\n      applyNetworkProxy:'
     )
     expect(settingsModule).toContain("name: 'settings-service'")
     expect(settingsModule).toContain('rollback: () => capability.dispose()')

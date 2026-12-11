@@ -1,8 +1,11 @@
+import { resolveProviderHttpAccess } from './provider-http-access'
 import { createLogger } from '@aipoch/diagnostics/node'
 import { randomUUID } from 'node:crypto'
 import type { OfficialVendorId, CustomReasoningEffortTransport } from '@aipoch/providers'
 
 import type { SkillSelectorUsageObservation } from '../agent-framework/types'
+import { TEAM_USAGE_RECORD_HEADER } from '../../shared/team'
+import { teamBillingForAcceptedResponse } from './team-turn-receipts'
 import {
   normalizeChatCompletionsUsage,
   resolveChatReasoningTransport
@@ -27,11 +30,13 @@ export type { ChatSkillSelectorCandidate, ChatSkillSelectorInput } from './skill
 type JsonObject = Record<string, any>
 
 type ChatSkillSelectorTarget = {
+  isInsecureHttpAllowed?: (url: string) => Promise<boolean>
   url: string
   key?: string
   model?: string
   vendorId?: OfficialVendorId
   reasoningEffortTransport?: CustomReasoningEffortTransport
+  reasoningSupported?: boolean
 }
 
 const log = createLogger('acp-bridge')
@@ -55,6 +60,7 @@ export async function selectChatSkills(input: {
   fetchImpl: typeof fetch
   timeoutMs: number
   maxResponseBytes?: number
+  teamReceiptFromLoopback?: true
   signal?: AbortSignal
   observeUsage?: (observation: SkillSelectorUsageObservation) => void
 }): Promise<ChatSkillSelectorInput[]> {
@@ -75,18 +81,22 @@ export async function selectChatSkills(input: {
   }, input.timeoutMs)
   timer.unref?.()
   try {
-    const reasoningTransport = resolveChatReasoningTransport(
-      target.vendorId,
-      target.model,
-      'none',
-      target.reasoningEffortTransport
-    )
+    const reasoningTransport =
+      target.reasoningSupported === false
+        ? {}
+        : resolveChatReasoningTransport(
+            target.vendorId,
+            target.model,
+            'none',
+            target.reasoningEffortTransport
+          )
     // Each classifier invocation is an independent, stateless auxiliary conversation.
     // Its function-call attempt and JSON fallback must use the same routing identity.
     const goSession =
       target.vendorId === 'opencode-go' ? `open-science-selector-${randomUUID()}` : undefined
-    const request = (withTool: boolean): Promise<Response> =>
+    const request = async (withTool: boolean): Promise<Response> =>
       fetchProviderRequest(fetchImpl, target.url, {
+        allowInsecureHttp: await resolveProviderHttpAccess(target, target.url),
         method: 'POST',
         headers: {
           'content-type': 'application/json',
@@ -150,7 +160,18 @@ export async function selectChatSkills(input: {
     const decode = async (
       response: Response
     ): Promise<{ selected: ChatSkillSelectorInput[]; mode: 'function' | 'json' } | undefined> => {
-      if (!response.ok) return undefined
+      if (!response.ok) {
+        // Start cancellation before retrying. A cloned body can await its other branch indefinitely.
+        void response.body?.cancel().catch(() => undefined)
+        return undefined
+      }
+      if (input.teamReceiptFromLoopback) {
+        observeUsage?.({
+          teamBilling: teamBillingForAcceptedResponse(
+            response.headers.get(TEAM_USAGE_RECORD_HEADER)
+          )
+        })
+      }
       const completion = JSON.parse(
         await readBoundedResponseText(
           response,

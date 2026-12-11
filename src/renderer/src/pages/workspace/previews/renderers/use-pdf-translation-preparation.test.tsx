@@ -166,6 +166,157 @@ describe('reader-owned PDF preparation', () => {
     expect(current.state.status).toBe('error')
     expect(extractPdfTranslationSource).not.toHaveBeenCalled()
   })
+  it.each([
+    'pdfjs-paragraph-layout-1',
+    'pdfjs-paragraph-layout-2',
+    'pdfjs-paragraph-layout-3',
+    'pdfjs-paragraph-layout-4',
+    'pdfjs-paragraph-layout-5',
+    'pdfjs-paragraph-layout-6',
+    'pdfjs-paragraph-layout-7',
+    'pdfjs-paragraph-layout-8',
+    'pdfjs-paragraph-layout-9',
+    'pdfjs-paragraph-layout-10',
+    'pdfjs-paragraph-layout-11',
+    'pdfjs-paragraph-layout-12',
+    'pdfjs-paragraph-layout-13',
+    'pdfjs-paragraph-layout-14',
+    'pdfjs-paragraph-layout-15',
+    'pdfjs-paragraph-layout-16',
+    'pdfjs-paragraph-layout-17',
+    'pdfjs-paragraph-layout-18',
+    'pdfjs-paragraph-layout-19',
+    'pdfjs-paragraph-layout-20',
+    'pdfjs-paragraph-layout-21',
+    'pdfjs-paragraph-layout-22',
+    'pdfjs-paragraph-layout-23',
+    'pdfjs-paragraph-layout-24',
+    'pdfjs-paragraph-layout-25',
+    'pdfjs-paragraph-layout-26',
+    'pdfjs-paragraph-layout-27',
+    'pdfjs-paragraph-layout-28',
+    'pdfjs-paragraph-layout-29',
+    'pdfjs-paragraph-layout-30',
+    'pdfjs-paragraph-layout-31',
+    'pdfjs-paragraph-layout-32',
+    'pdfjs-paragraph-layout-33',
+    'pdfjs-paragraph-layout-34',
+    'pdfjs-paragraph-layout-35',
+    'pdfjs-paragraph-layout-36',
+    'pdfjs-paragraph-layout-37',
+    'pdfjs-paragraph-layout-38',
+    'pdfjs-paragraph-layout-39',
+    'pdfjs-paragraph-layout-40',
+    'pdfjs-paragraph-layout-41',
+    'pdfjs-paragraph-layout-42',
+    'pdfjs-paragraph-layout-43',
+    'pdfjs-paragraph-layout-44',
+    'pdfjs-paragraph-layout-45',
+    'pdfjs-paragraph-layout-46',
+    'pdfjs-paragraph-layout-47',
+    'pdfjs-paragraph-layout-48',
+    'pdfjs-paragraph-layout-49',
+    'pdfjs-paragraph-layout-50',
+    'pdfjs-paragraph-layout-51',
+    'pdfjs-paragraph-layout-52',
+    'pdfjs-paragraph-layout-53',
+    'pdfjs-paragraph-layout-54',
+    'pdfjs-paragraph-layout-55',
+    'pdfjs-paragraph-layout-56',
+    'pdfjs-paragraph-layout-57',
+    'pdfjs-paragraph-layout-58',
+    'pdfjs-paragraph-layout-59',
+    'pdfjs-paragraph-layout-60',
+    'pdfjs-paragraph-layout-61',
+    'pdfjs-paragraph-layout-62',
+    'pdfjs-paragraph-layout-63',
+    'pdfjs-paragraph-layout-64',
+    'pdfjs-paragraph-layout-65',
+    'pdfjs-paragraph-layout-72',
+    'pdfjs-paragraph-layout-73',
+    'pdfjs-paragraph-layout-74',
+    'pdfjs-paragraph-layout-75',
+    'pdfjs-paragraph-layout-76',
+    'pdfjs-paragraph-layout-77',
+    'pdfjs-paragraph-layout-78',
+    'pdfjs-paragraph-layout-79',
+    'pdfjs-paragraph-layout-80',
+    'pdfjs-paragraph-layout-81',
+    'pdfjs-paragraph-layout-82',
+    'pdfjs-paragraph-layout-83',
+    'pdfjs-paragraph-layout-84',
+    'pdfjs-paragraph-layout-85',
+    'pdfjs-paragraph-layout-86',
+    'pdfjs-paragraph-layout-87',
+    'pdfjs-paragraph-layout-88',
+    'pdfjs-paragraph-layout-100',
+    'pdfjs-paragraph-layout-101',
+    'pdfjs-paragraph-layout-102',
+    'pdfjs-paragraph-layout-103',
+    'pdfjs-paragraph-layout-104',
+    'pdfjs-paragraph-layout-105',
+    'pdfjs-paragraph-layout-106',
+    'pdfjs-paragraph-layout-107',
+    'pdfjs-paragraph-layout-129'
+  ])(
+    'extracts a new parser layout after %s recovery is suppressed and preparation is reset',
+    async (parserVersion) => {
+      const historical = {
+        version: 1 as const,
+        parserVersion,
+        fingerprint: ready.source.fingerprint,
+        pages: ready.source.pages,
+        units: ready.source.units,
+        coverage: ready.coverage
+      }
+      const saved = {
+        key: 'historical',
+        layoutSnapshot: historical,
+        sources: [historical.units[0].source],
+        translations: ['已保存的译文。'],
+        translatedSourceIndices: [0]
+      } as PdfTranslationCheckpoint
+      checkpoint = saved
+      await render()
+      expect(current.state.status).toBe('ready')
+      if (current.state.status !== 'ready') throw new Error('Expected saved extraction')
+      const recovered = current.state.extraction.source
+      expect(getPdfTranslationLayoutSnapshot(recovered)).toBe(historical)
+      expect(extractPdfTranslationSource).not.toHaveBeenCalled()
+      const fresh = {
+        ...ready,
+        source: createPdfTranslationSource({
+          ...ready.source,
+          units: [
+            { ...ready.source.units[0], id: 'fresh-unit', source: 'A newly joined paragraph.' }
+          ]
+        })
+      }
+      vi.mocked(extractPdfTranslationSource).mockResolvedValue(fresh)
+      checkpoint = undefined
+      await act(async () => current.reset())
+      await render()
+      expect(current.state.status).toBe('idle')
+      await act(async () => current.start())
+      await waitFor(() => expect(current.state.status).toBe('ready'))
+      if (current.state.status !== 'ready') throw new Error('Expected fresh extraction')
+      expect(current.state.extraction.source).toBe(fresh.source)
+      expect(current.state.extraction.source.units[0].id).toBe('fresh-unit')
+      expect(getPdfTranslationLayoutSnapshot(fresh.source)?.parserVersion).toBe(
+        'pdfjs-paragraph-layout-319'
+      )
+      expect(historical.parserVersion).toBe(parserVersion)
+      expect(historical.units[0].id).toBe('saved-unit')
+      expect(getPdfTranslationLayoutSnapshot(recovered)).toBe(historical)
+      expect([recovered.units[0].id, recovered.units[0].source, saved.translations[0]]).toEqual([
+        'saved-unit',
+        saved.sources[0],
+        '已保存的译文。'
+      ])
+      expect(extractPdfTranslationSource).toHaveBeenCalledOnce()
+    }
+  )
+
   it('extracts a legacy record once and saves its layout without calling a model', async () => {
     checkpoint = {
       key: 'checkpoint-key',

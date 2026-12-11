@@ -56,7 +56,10 @@ const richInfo: StorageInfo = {
         children: [{ name: 'workspace-id', bytes: 17 }]
       }
     ],
-    totalBytes: 3_731_000_125
+    totalBytes: 3_731_000_125,
+    // Main's move estimate: the 8.3 MB of evidence blobs hard-linked to artifacts count once, so it
+    // is smaller than the 31.0 MB sum of the non-runtime rows.
+    migratableBytes: 22_700_142
   },
   availableBytes: 530_600_000_000
 }
@@ -398,7 +401,7 @@ describe('StoragePanel', () => {
     clickButton((b) => b.textContent?.includes('Session workspaces') ?? false)
     expect(container.textContent).toContain('Retained after deletion')
     expect(container.textContent).toContain('Cleanup from an earlier move is still pending.')
-    expect(container.textContent).toContain('They are not estimates of space freed by deletion.')
+    expect(container.textContent).toContain('Sizes are not estimates of space freed by deletion.')
     expect(container.querySelector('button[aria-label="Open folder"]')).not.toBeNull()
   })
 
@@ -997,6 +1000,51 @@ describe('StoragePanel', () => {
     expect(container.textContent).toMatch(/25\.5 MB/)
   })
 
+  it('labels the Artifacts quarantine child and fits shared hard links in the usage bar', async () => {
+    ;(
+      window as unknown as { api: { storage: { getInfo: ReturnType<typeof vi.fn> } } }
+    ).api.storage.getInfo.mockResolvedValue({
+      ...richInfo,
+      usage: {
+        categories: [
+          {
+            key: 'artifacts',
+            bytes: 3_000_000,
+            children: [
+              { name: 'saved', bytes: 2_000_000 },
+              { name: 'recovery-quarantine', bytes: 1_000_000 }
+            ]
+          },
+          { key: 'uploads', bytes: 1_000_000 },
+          // Hard links of the artifact and upload bytes: counted in its row, once in the total.
+          { key: 'execution-file-evidence', bytes: 4_000_000 }
+        ],
+        totalBytes: 4_000_000
+      }
+    })
+
+    await act(async () => {
+      root.render(<StoragePanel />)
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(container.textContent).toContain(
+      'Hard-linked files count once in each category and once in the total'
+    )
+    const widths = Array.from(
+      container.querySelectorAll<HTMLElement>('.flex.h-2 > div[style]')
+    ).map((segment) => Number.parseFloat(segment.style.width))
+    expect(widths).toEqual([37.5, 12.5, 50])
+
+    expect(container.textContent).not.toContain('Recovery quarantine')
+    clickButton((button) => button.textContent?.includes('Artifacts') ?? false)
+    expect(container.textContent).toContain('Saved artifacts')
+    expect(container.textContent).toContain('Recovery quarantine')
+    expect(container.textContent).not.toContain('recovery-quarantine')
+  })
+
   it('renders an empty disk-usage state without dividing by zero when totalBytes is 0', async () => {
     ;(
       window as unknown as { api: { storage: { getInfo: ReturnType<typeof vi.fn> } } }
@@ -1017,6 +1065,21 @@ describe('StoragePanel', () => {
     expect(container.textContent).toContain('No data yet')
     expect(container.textContent).not.toContain('NaN')
     expect(container.textContent).not.toContain('Infinity')
+  })
+
+  it.each([
+    [undefined, '31.0 MB'],
+    [0, '0 B']
+  ] as const)('shows the move estimate for migratableBytes=%s', async (migratableBytes, size) => {
+    vi.mocked(window.api.storage.getInfo).mockResolvedValue({
+      ...richInfo,
+      usage: { ...richInfo.usage, migratableBytes }
+    })
+    vi.mocked(window.api.storage.pickDirectory).mockResolvedValue('/mnt/data')
+    await act(async () => root.render(<StoragePanel />))
+    await openEditor()
+    await act(async () => clickButton((button) => button.textContent?.includes('Browse') ?? false))
+    expect(container.textContent).toContain(`Your existing data (~${size}) will be moved`)
   })
 
   it('collects the target path via Browse and opens the migration flow on Change', async () => {
@@ -1065,8 +1128,9 @@ describe('StoragePanel', () => {
     expect(container.textContent).toContain('Data will be stored in')
     expect(container.textContent).toContain('/mnt/data/OpenScience')
     expect(container.textContent).toContain('Available on target disk: 100.0 MB')
-    // Migration excludes runtime but includes the independently stored execution evidence.
-    expect(container.textContent).toContain('Your existing data (~31.0 MB) will be moved')
+    // The estimate is main's unique-identity move size, not the sum of rows that share hard links.
+    expect(container.textContent).toContain('Your existing data (~22.7 MB) will be moved')
+    expect(container.textContent).not.toContain('Your existing data (~31.0 MB)')
     expect(container.textContent).not.toContain('Your existing data (~3.7 GB)')
     expect(container.textContent).toContain(
       'Python/R environments are rebuilt at the new location after restart (not copied).'

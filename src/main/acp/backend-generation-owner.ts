@@ -14,9 +14,12 @@ type AcpBackendGenerationAttemptIdentity = Readonly<{
 export type AcpBackendGenerationView = Readonly<{
   framework: AgentFramework
   providerId?: string
+  providerName?: string
   backendId?: string
   modelRoute?: AgentModelRoute
   providerContinuityToken?: string
+  codexConnection?: ResolvedAgentBackend['codexConnection']
+  codexHistoryReplayDestination?: string
   session: Readonly<{
     model?: string
     modelRequired: boolean
@@ -26,6 +29,7 @@ export type AcpBackendGenerationView = Readonly<{
   prompt: Readonly<{
     systemPromptAppends: readonly string[]
     persistentSystemPrompt?: string
+    beginTeamTurn?: NonNullable<ResolvedAgentBackend['providerTransportLease']>['beginTeamTurn']
   }>
   context: Readonly<{
     window?: number
@@ -33,6 +37,7 @@ export type AcpBackendGenerationView = Readonly<{
     supportsImageInput: boolean
   }>
   adapter: Readonly<{
+    codeBuddySharedSite?: ResolvedAgentBackend['codeBuddySharedSite']
     claudeConfigDir?: string
     codexHome?: string
     nativeMcpEnabled: boolean
@@ -69,6 +74,8 @@ const deepFreeze = <T>(value: T): T => {
 }
 
 const generationView = (backend: ResolvedAgentBackend): AcpBackendGenerationView => {
+  const beginTeamTurn =
+    backend.providerTransportLease?.beginTeamTurn ?? backend.messagesBridgeLease?.beginTeamTurn
   const claudeConfigDir =
     backend.framework.id === 'claude-code' && backend.env.CLAUDE_CONFIG_DIR?.trim()
       ? backend.env.CLAUDE_CONFIG_DIR
@@ -82,9 +89,16 @@ const generationView = (backend: ResolvedAgentBackend): AcpBackendGenerationView
 
   return Object.freeze({
     framework: backend.framework,
+    ...(backend.providerName ? { providerName: backend.providerName } : {}),
     ...(backend.providerId ? { providerId: backend.providerId } : {}),
     ...(backend.backendId ? { backendId: backend.backendId } : {}),
     ...(backend.modelRoute ? { modelRoute: backend.modelRoute } : {}),
+    ...(backend.codexConnection
+      ? { codexConnection: Object.freeze({ ...backend.codexConnection }) }
+      : {}),
+    ...(backend.codexHistoryReplayDestination
+      ? { codexHistoryReplayDestination: backend.codexHistoryReplayDestination }
+      : {}),
     ...(backend.providerContinuityToken
       ? { providerContinuityToken: backend.providerContinuityToken }
       : {}),
@@ -98,6 +112,7 @@ const generationView = (backend: ResolvedAgentBackend): AcpBackendGenerationView
     }),
     prompt: Object.freeze({
       systemPromptAppends: Object.freeze([...(backend.systemPromptAppends ?? [])]),
+      ...(beginTeamTurn ? { beginTeamTurn } : {}),
       ...(backend.persistentSystemPrompt
         ? { persistentSystemPrompt: backend.persistentSystemPrompt }
         : {})
@@ -108,6 +123,7 @@ const generationView = (backend: ResolvedAgentBackend): AcpBackendGenerationView
       supportsImageInput: backend.supportsImageInput === true
     }),
     adapter: Object.freeze({
+      ...(backend.codeBuddySharedSite && { codeBuddySharedSite: backend.codeBuddySharedSite }),
       ...(claudeConfigDir ? { claudeConfigDir } : {}),
       ...(codexHome ? { codexHome } : {}),
       nativeMcpEnabled: backend.framework.id !== 'codex' || !bridgeMcpAliasesEnabled,
@@ -167,6 +183,7 @@ export class AcpBackendGenerationOwner {
     this.currentView = Object.freeze({
       ...this.currentView,
       providerId: target.providerId,
+      providerName: target.providerName,
       backendId: target.backendId,
       modelRoute: target.route,
       session: Object.freeze(session),

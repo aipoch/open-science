@@ -2,12 +2,22 @@
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getByRole, queryByRole } from '@testing-library/dom'
 
-import type { PreviewFileItem } from '@/stores/preview-workbench-store'
+import { usePreviewWorkbenchStore, type PreviewFileItem } from '@/stores/preview-workbench-store'
 import type { PreviewFileRendererProps } from './preview-types'
 import { createCachedImageFetchResponse } from './cached-preview-image.test-support'
 import { createManagedPreviewTestTransport } from './managed-preview-test-support'
 import { PreviewFileContent } from './PreviewFileContent'
+import { useCachedPreviewImage } from './useCachedPreviewImage'
+import { PREVIEW_TEXT_MAX_BYTES } from './usePreviewFileContent'
+import { IMAGE_PREVIEW_BUSY_MESSAGE } from '../../../../../shared/preview-resources'
+import {
+  formatPackageNoteLink,
+  packageNoteFileDestination,
+  packageNoteResourceDestination,
+  type PackageAttachmentApi
+} from '../../../../../shared/package-attachment'
 import { PdfAnnotationsProvider } from '../pdf-annotations/PdfAnnotationsProvider'
 import type { PreviewDownloadVersionContext } from './preview-runtime-context'
 
@@ -68,7 +78,6 @@ vi.mock('@/components/streamdown/code-highlighter-runtime', () => ({
           [
             {
               content: firstToken,
-              color: '#0969da',
               htmlStyle: { color: '#0969da', '--shiki-dark': '#79c0ff' }
             },
             { content: options.code.slice(firstToken.length), color: '#24292f' }
@@ -151,6 +160,17 @@ const installPdbLayoutMocks = (): (() => void) => {
   }
 }
 
+async function chooseVideoResolution(button: HTMLButtonElement, label = '720p'): Promise<void> {
+  await act(async () =>
+    button.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+  )
+  const option = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) =>
+    item.textContent?.startsWith(label)
+  )
+  expect(option).toBeDefined()
+  await act(async () => option!.click())
+}
+
 describe('PreviewFileContent', () => {
   let container: HTMLDivElement
   let root: Root
@@ -188,6 +208,9 @@ describe('PreviewFileContent', () => {
           : window.api.artifacts.readPreview(request)
     })
     window.api.previewResources = {
+      researchVideoExportProgress: vi.fn(async () => null),
+      exportResearchVideo: vi.fn(async () => ({ canceled: false })),
+      cancelResearchVideoExport: vi.fn(async () => {}),
       acquire: vi.fn(transport.acquire),
       readRange: vi.fn(),
       release: vi.fn(transport.release)
@@ -196,6 +219,36 @@ describe('PreviewFileContent', () => {
     vi.clearAllMocks()
     highlightSpy.mockClear()
     registerPreviewFrameSpy.mockClear()
+  })
+
+  it('releases a failed video capability and plays from a fresh URL after retry', async () => {
+    await renderFile(
+      createFileItem({ name: 'experiment.mp4', path: '/workspace/experiment.mp4', format: 'video' })
+    )
+    const video = container.querySelector('video')!
+    expect(video?.controls).toBe(false)
+    expect(container.querySelector('[data-testid="video-preview-controls"]')).not.toBeNull()
+    expect(video.getAttribute('src')).toBe('open-science-preview://resource-1/file-1')
+    expect(window.api.previewResources.acquire).toHaveBeenCalledWith({
+      source: 'artifact',
+      projectId: 'project-1',
+      fileId: 'file-1',
+      mimeType: 'video/mp4'
+    })
+    expect(container.querySelector('[aria-label="Playback speed"]')).not.toBeNull()
+
+    await act(async () => video.dispatchEvent(new Event('error')))
+    expect(window.api.previewResources.release).toHaveBeenCalledWith({ resourceId: 'resource-1' })
+    expect(container.textContent).toContain('This video could not be played.')
+    expect(window.api.previewResources.acquire).toHaveBeenCalledTimes(1)
+
+    await act(async () => getByRole(container, 'button', { name: /^Retry$/ }).click())
+
+    expect(window.api.previewResources.acquire).toHaveBeenCalledTimes(2)
+    expect(container.querySelector('video')?.getAttribute('src')).toBe(
+      'open-science-preview://resource-2/file-1'
+    )
+    expect(container.textContent).not.toContain('This video could not be played.')
   })
 
   it('downloads the selected historical version from the unsupported-preview fallback menu', async () => {
@@ -305,6 +358,158 @@ describe('PreviewFileContent', () => {
     })
   }
 
+  it('opens relative links from a legacy package note tab using its pinned Session index', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const note = {
+      id: 'att_note',
+      name: 'introduction.md',
+      originalName: 'introduction.md',
+      sha256: 'a'.repeat(64),
+      mimeType: 'text/markdown',
+      categoryId: null,
+      addedAt: '2026-12-02T08:09:00Z',
+      size: 120
+    }
+    const data = { ...note, id: 'att_data', name: 'Data [A] (1)#%.csv', originalName: 'Data.csv' }
+    const otherFile = { ...data, id: 'att_other', sha256: 'b'.repeat(64) }
+    const resource = { kind: 'connector' as const, id: 'catalog/tools#x', name: 'Tools' }
+    const content = [
+      formatPackageNoteLink(data.name, packageNoteFileDestination(data.name)),
+      formatPackageNoteLink(resource.name, packageNoteResourceDestination(resource)),
+      '[Missing](../Data.csv)',
+      '[External](https://example.test)'
+    ].join('\n\n')
+    const index = {
+      schemaVersion: 1 as const,
+      projectId: 'project-1',
+      sessionId: 'session-1',
+      revision: 1,
+      categories: [],
+      files: [note, data],
+      resourceReferences: [resource]
+    }
+    window.api.packageAttachments = {
+      list: vi.fn().mockResolvedValue([
+        { index: { ...index, sessionId: 'other', files: [note, otherFile] }, readOnly: true },
+        { index, readOnly: true }
+      ]),
+      read: vi.fn<PackageAttachmentApi['read']>(async ({ encoding = 'utf8' }) => ({
+        content: encoding === 'base64' ? Buffer.from(content).toString('base64') : content,
+        encoding,
+        size: Buffer.byteLength(content),
+        truncated: false
+      })),
+      delete: vi.fn(),
+      stageForChat: vi.fn(),
+      expandDroppedPaths: vi.fn()
+    }
+    const workbench = usePreviewWorkbenchStore.getState()
+    try {
+      await renderFile(
+        createFileItem({
+          format: 'markdown',
+          source: 'packageAttachment',
+          name: note.name,
+          path: note.id + ':' + note.sha256,
+          managedFileId: undefined
+        })
+      )
+      await act(async () => getByRole(container, 'link', { name: data.name }).click())
+      expect(usePreviewWorkbenchStore.getState().items).toContainEqual(
+        expect.objectContaining({
+          type: 'file',
+          sessionId: index.sessionId,
+          path: data.id + ':' + data.sha256
+        })
+      )
+      await act(async () => getByRole(container, 'link', { name: resource.name }).click())
+      expect(usePreviewWorkbenchStore.getState().items).toContainEqual(
+        expect.objectContaining({
+          toolKind: 'package-resource',
+          sessionId: index.sessionId,
+          packageResource: resource
+        })
+      )
+      await act(async () => getByRole(container, 'link', { name: 'Missing' }).click())
+      const quote = getByRole(container, 'blockquote')
+      expect(quote.textContent).toContain('Missing')
+      expect(getByRole(quote, 'alert').textContent).toBe(
+        'The linked attachment could not be found in this package.'
+      )
+      expect(document.activeElement).toBe(quote)
+      expect(queryByRole(container, 'link', { name: 'Missing' })).toBeNull()
+      expect(usePreviewWorkbenchStore.getState().items).toHaveLength(workbench.items.length + 2)
+      await act(async () => getByRole(container, 'button', { name: 'External' }).click())
+      expect(getByRole(document.body, 'dialog', { name: 'Open external link?' })).toBeTruthy()
+    } finally {
+      usePreviewWorkbenchStore.setState(workbench)
+    }
+  })
+
+  it.each([
+    [
+      'line slice',
+      '````markdown\n' + 'code\n'.repeat(1999),
+      '\n'.repeat(2001) + 'x'.repeat(PREVIEW_TEXT_MAX_BYTES)
+    ],
+    ['byte page', '````markdown\n' + 'x'.repeat(PREVIEW_TEXT_MAX_BYTES + 1) + '\n', ''],
+    [
+      'split code line ending in fence markers',
+      '````\n' + 'x'.repeat(PREVIEW_TEXT_MAX_BYTES - 5) + '````\n```\n',
+      ''
+    ]
+  ])('keeps code examples literal across a package note %s', async (_, prefix, suffix) => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const content = Buffer.from(
+      prefix + '[Example](./data.csv)\n````\n\n[Open data](./data.csv)' + suffix
+    )
+    const read = vi.fn<PackageAttachmentApi['read']>(
+      async ({ encoding = 'utf8', maxBytes = 8192, offset = 0 }) => {
+        const end = Math.min(content.length, offset + maxBytes)
+        return {
+          content: content.subarray(offset, end).toString(encoding),
+          size: content.length,
+          encoding,
+          offset,
+          truncated: end < content.length,
+          ...(end < content.length ? { nextOffset: end } : {})
+        }
+      }
+    )
+    window.api.packageAttachments = {
+      list: vi.fn().mockResolvedValue([]),
+      read,
+      delete: vi.fn(),
+      stageForChat: vi.fn(),
+      expandDroppedPaths: vi.fn()
+    }
+    await renderFile(
+      createFileItem({
+        format: 'markdown',
+        source: 'packageAttachment',
+        name: 'introduction.md',
+        isPackageNote: true,
+        path: 'att_note:' + 'a'.repeat(64),
+        size: content.length,
+        managedFileId: undefined
+      })
+    )
+    const turnPage = async (name: string): Promise<void> => {
+      await act(async () => getByRole(container, 'button', { name }).click())
+    }
+    for (let pass = 0; pass < 2; pass += 1) {
+      await turnPage('Next preview page')
+      expect(queryByRole(container, 'link', { name: 'Example' })).toBeNull()
+      expect(container.textContent).toContain('[Example](./data.csv)')
+      expect(getByRole(container, 'link', { name: 'Open data' })).toBeTruthy()
+      await turnPage('Previous preview page')
+      expect(queryByRole(container, 'link', { name: 'Open data' })).toBeNull()
+    }
+    expect(
+      read.mock.calls.every(([request]) => request.maxBytes! <= PREVIEW_TEXT_MAX_BYTES + 8192)
+    ).toBe(true)
+  })
+
   it.each([
     ['text', 'notes.txt', 'preview evidence'],
     ['markdown', 'notes.md', '# preview evidence'],
@@ -377,6 +582,45 @@ describe('PreviewFileContent', () => {
     )
   })
 
+  it.each([true, false])(
+    'retries a busy thumbnail only while needed (visible: %s)',
+    async (visible) => {
+      vi.useFakeTimers()
+      const acquire = vi.mocked(window.api.previewResources.acquire)
+      acquire.mockRejectedValueOnce(new Error(IMAGE_PREVIEW_BUSY_MESSAGE)).mockResolvedValueOnce({
+        id: 'thumbnail',
+        url: '/thumb',
+        size: 1,
+        mimeType: 'image/png',
+        version: 1
+      })
+      vi.mocked(fetch).mockResolvedValueOnce(createCachedImageFetchResponse() as Response)
+      const probe = createFileItem({
+        format: 'image',
+        name: 'busy-thumb.png',
+        selectedVersionId: `busy-thumb-${visible}`
+      })
+      const Thumbnail = ({ enabled }: { enabled: boolean }): React.JSX.Element => {
+        const result = useCachedPreviewImage(probe, enabled, false, true)
+        return <output>{result.status}</output>
+      }
+      try {
+        root = createRoot(container)
+        await act(async () => root.render(<Thumbnail enabled />))
+        expect(acquire).toHaveBeenCalledOnce()
+        if (!visible) await act(async () => root.render(<Thumbnail enabled={false} />))
+        await act(async () => vi.advanceTimersByTimeAsync(250))
+        expect(acquire).toHaveBeenCalledTimes(visible ? 2 : 1)
+        expect(acquire).toHaveBeenLastCalledWith(
+          expect.objectContaining({ imagePreview: 'thumbnail' })
+        )
+        expect(container.textContent).toBe(visible ? 'ready' : 'idle')
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+  )
+
   it('waits for an Artifact Version to publish before rendering Markdown', async () => {
     vi.useFakeTimers()
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
@@ -408,6 +652,486 @@ describe('PreviewFileContent', () => {
       consoleError.mockRestore()
       vi.useRealTimers()
     }
+  })
+
+  it.each([
+    {
+      duration: 81.2,
+      labels: ['720p (allow 3–9 min)', '1080p (allow 5–14 min)', '4K (allow 9–33 min)']
+    },
+    {
+      duration: undefined,
+      labels: [
+        '720p (allow 2–6 min per minute of film)',
+        '1080p (allow 3–10 min per minute of film)',
+        '4K (allow 6–24 min per minute of film)'
+      ]
+    }
+  ])(
+    'offers three resolutions with estimates for duration $duration, and waits for a choice',
+    async ({ duration, labels }) => {
+      await renderFile(
+        createFileItem({ format: 'html', name: 'player.html', projectId: 'project-1' })
+      )
+      const frame = container.querySelector('iframe')!
+      await act(async () =>
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: { type: 'open-science-research-video-ready', duration },
+            source: frame.contentWindow
+          })
+        )
+      )
+      const button = [...container.querySelectorAll('button')].find(
+        (button) => button.textContent === 'Render video (MP4)'
+      )!
+      await act(async () =>
+        button.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+      )
+      expect(
+        [...document.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)
+      ).toEqual(labels)
+      expect(window.api.previewResources.exportResearchVideo).not.toHaveBeenCalled()
+      await act(async () =>
+        document
+          .querySelector('[role="menu"]')!
+          .dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      )
+      expect(document.querySelector('[role="menu"]')).toBeNull()
+      expect(window.api.previewResources.exportResearchVideo).not.toHaveBeenCalled()
+      await chooseVideoResolution(button, '1080p')
+      expect(window.api.previewResources.exportResearchVideo).toHaveBeenCalledWith({
+        resourceId: expect.any(String),
+        resolution: '1080p'
+      })
+    }
+  )
+
+  it('announces a saved video and opens that exact file, surfacing player errors in the dialog', async () => {
+    window.api.localFs = {
+      openPath: vi.fn(async () => 'No player available'),
+      reveal: vi.fn(async () => {})
+    } as unknown as Window['api']['localFs']
+    vi.mocked(window.api.previewResources.exportResearchVideo).mockResolvedValue({
+      canceled: false,
+      filePath: '/chosen/film.mp4'
+    })
+    await renderFile(
+      createFileItem({ format: 'html', name: 'player.html', projectId: 'project-1' })
+    )
+    await act(async () =>
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: { type: 'open-science-research-video-ready', duration: 81.2 },
+          source: container.querySelector('iframe')!.contentWindow
+        })
+      )
+    )
+    const render = [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Render video (MP4)'
+    )!
+    await chooseVideoResolution(render, '1080p')
+    const dialog = document.querySelector('[role="dialog"]')!
+    expect(dialog.textContent).toContain('Video ready')
+    expect(dialog.textContent).toContain('Your 1080p video has been saved.')
+    expect(dialog.textContent).toContain('/chosen/film.mp4')
+    const button = (label: string): HTMLButtonElement =>
+      [...dialog.querySelectorAll('button')].find((button) => button.textContent === label)!
+    await act(async () => button('Play video').click())
+    expect(window.api.localFs.openPath).toHaveBeenCalledWith('/chosen/film.mp4')
+    expect(dialog.textContent).toContain('No player available')
+    await act(async () => button('Show in folder').click())
+    expect(window.api.localFs.reveal).toHaveBeenCalledWith('/chosen/film.mp4')
+    expect(dialog.textContent).not.toContain('No player available')
+    await act(async () => button('Done').click())
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+  })
+
+  it('offers MP4 for a saved local Web Film before its HTML sends a playback event', async () => {
+    document.documentElement.setAttribute('data-open-science-web-events', 'true')
+    document.documentElement.setAttribute('data-open-science-web-caller-location', 'local')
+    try {
+      vi.mocked(window.api.artifacts.readPreview).mockResolvedValue({
+        content: '<main>player</main>',
+        encoding: 'utf8',
+        size: 19,
+        truncated: false
+      })
+      await renderFile(
+        createFileItem({
+          format: 'html',
+          name: 'player.html',
+          projectId: 'project-1',
+          researchFilmDuration: 46.2
+        })
+      )
+      expect(container.textContent).toContain('Render video (MP4)')
+    } finally {
+      document.documentElement.removeAttribute('data-open-science-web-events')
+      document.documentElement.removeAttribute('data-open-science-web-caller-location')
+    }
+  })
+
+  it.each([
+    ['<meta name="open-science-research-video" content="1">', true],
+    ['<title>Other HTML</title>', false]
+  ] as const)(
+    'checks the restored local Film resource before enabling export (%s)',
+    async (header, expected) => {
+      document.documentElement.setAttribute('data-open-science-web-caller-location', 'local')
+      try {
+        const data = new TextEncoder().encode(header)
+        vi.mocked(window.api.previewResources.readRange).mockResolvedValue({
+          data,
+          begin: 0,
+          end: data.length,
+          total: data.length
+        })
+        await renderFile(
+          createFileItem({
+            id: 'research-video-saved-player',
+            format: 'html',
+            source: 'local',
+            managedFileId: undefined,
+            name: 'player.html',
+            path: '/saved/output/player.html'
+          })
+        )
+        expect(window.api.previewResources.readRange).toHaveBeenCalledWith({
+          resourceId: 'resource-1',
+          begin: 0,
+          end: 4096
+        })
+        expect(container.textContent?.includes('Render video (MP4)')).toBe(expected)
+      } finally {
+        document.documentElement.removeAttribute('data-open-science-web-caller-location')
+      }
+    }
+  )
+
+  it('offers video and HTML after the current player is ready, and cancels the pending video export', async () => {
+    vi.mocked(window.api.artifacts.readPreview).mockResolvedValue({
+      content: '<main>player</main>',
+      encoding: 'utf8',
+      size: 19,
+      truncated: false
+    })
+    await renderFile(
+      createFileItem({ format: 'html', name: 'player.html', projectId: 'project-1' })
+    )
+    const button = (): HTMLButtonElement | undefined =>
+      [...container.querySelectorAll('button')].find(
+        (button) => button.textContent === 'Render video (MP4)'
+      )
+    expect(button()).toBeUndefined()
+    expect(container.querySelector('[aria-label="Save shareable HTML"]')).toBeNull()
+    await act(async () =>
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: { type: 'open-science-research-video-ready' },
+          source: window
+        })
+      )
+    )
+    expect(button()).toBeUndefined()
+    expect(container.querySelector('[aria-label="Save shareable HTML"]')).toBeNull()
+    const frame = container.querySelector('iframe')!
+    await act(async () =>
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: { type: 'open-science-research-video-ready' },
+          source: frame.contentWindow
+        })
+      )
+    )
+    expect(button()).toBeDefined()
+    expect(container.querySelector('[aria-label="Save shareable HTML"]')).not.toBeNull()
+    const oldProgress = Promise.withResolvers<{ phase: 'encoding'; startedAt: number }>()
+    vi.mocked(window.api.previewResources.researchVideoExportProgress).mockReturnValueOnce(
+      oldProgress.promise
+    )
+    let finish!: () => void
+    vi.mocked(window.api.previewResources.exportResearchVideo).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ canceled: true })
+        })
+    )
+    await chooseVideoResolution(button()!)
+    expect(window.api.previewResources.exportResearchVideo).toHaveBeenCalledWith({
+      resourceId: expect.any(String),
+      resolution: '720p'
+    })
+    expect(container.querySelector('[data-research-video-export-status]')).not.toBeNull()
+    expect(
+      container.querySelector('[data-research-video-export-toolbar]')?.textContent
+    ).not.toContain('Exporting MP4…')
+    await act(async () =>
+      [...container.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Cancel')!
+        .click()
+    )
+    expect(window.api.previewResources.cancelResearchVideoExport).toHaveBeenCalledWith({
+      resourceId: expect.any(String)
+    })
+    await act(async () => finish())
+    expect(button()).toBeDefined()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+
+    vi.mocked(window.api.previewResources.exportResearchVideo).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ canceled: true })
+        })
+    )
+    await chooseVideoResolution(button()!)
+    await act(async () => oldProgress.resolve({ phase: 'encoding', startedAt: Date.now() }))
+    expect(container.querySelector('[data-research-video-export-status]')?.textContent).toContain(
+      'Exporting MP4…'
+    )
+    await act(async () =>
+      root.render(
+        <PreviewFileContent
+          item={createFileItem({
+            id: 'other-player',
+            managedFileId: 'other-player',
+            format: 'html',
+            name: 'other.html',
+            projectId: 'project-1'
+          })}
+        />
+      )
+    )
+    expect(window.api.previewResources.cancelResearchVideoExport).toHaveBeenCalledTimes(2)
+    await act(async () =>
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: { type: 'open-science-research-video-ready' },
+          source: container.querySelector('iframe')!.contentWindow
+        })
+      )
+    )
+    expect(button()).toBeDefined()
+    await act(async () => finish())
+    expect(button()).toBeDefined()
+  })
+
+  it.each(['local', 'artifact', 'upload'] as const)(
+    'saves the previewed %s film as shareable HTML without starting video rendering',
+    async (source) => {
+      const save = vi.fn().mockResolvedValue({ saved: true })
+      window.api.saveManagedFile = save
+      const item = createFileItem({
+        source,
+        format: 'html',
+        name: 'Paris-research-film.html',
+        path: '/films/Paris/player.html',
+        selectedVersionId: source === 'local' ? undefined : 'version-2'
+      })
+      await renderFile(item)
+      await act(async () =>
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: { type: 'open-science-research-video-ready' },
+            source: container.querySelector('iframe')!.contentWindow
+          })
+        )
+      )
+      const button = container.querySelector<HTMLButtonElement>(
+        '[aria-label="Save shareable HTML"]'
+      )!
+      expect(
+        document.getElementById(button.getAttribute('aria-describedby')!)?.textContent
+      ).toContain('runnable app code')
+      await act(async () => button.click())
+      expect(save).toHaveBeenCalledExactlyOnceWith(
+        source === 'local'
+          ? { source, path: item.path, suggestedName: item.name, compactResearchFilm: true }
+          : {
+              compactResearchFilm: true,
+              source,
+              projectId: 'project-1',
+              fileId: 'file-1',
+              versionId: 'version-2',
+              suggestedName: item.name
+            }
+      )
+      expect(button.textContent).toBe('Saved')
+      expect(window.api.previewResources.exportResearchVideo).not.toHaveBeenCalled()
+      expect(container.querySelector('iframe')).not.toBeNull()
+    }
+  )
+
+  it.each(['complete', 'cancel', 'fail'] as const)(
+    'retains an export in source mode until %s and hides idle source export controls',
+    async (outcome) => {
+      vi.mocked(window.api.artifacts.readPreview).mockResolvedValue({
+        content: '<main>player</main>',
+        encoding: 'utf8',
+        size: 19,
+        truncated: false
+      })
+      await renderFile(
+        createFileItem({ format: 'html', name: 'player.html', projectId: 'project-1' })
+      )
+      await act(async () =>
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: { type: 'open-science-research-video-ready' },
+            source: container.querySelector('iframe')!.contentWindow
+          })
+        )
+      )
+      const button = (text: string): HTMLButtonElement | undefined =>
+        [...container.querySelectorAll('button')].find((button) => button.textContent === text)
+      const switchMode = async (label: string): Promise<void> => {
+        await act(async () =>
+          container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click()
+        )
+      }
+      await switchMode('Show HTML source')
+      expect(button('Render video (MP4)')).toBeUndefined()
+      expect(container.querySelector('[aria-label="Save shareable HTML"]')).toBeNull()
+      await switchMode('Show rendered HTML')
+      expect(button('Render video (MP4)')).toBeDefined()
+      let finish!: () => void
+      vi.mocked(window.api.previewResources.exportResearchVideo).mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            finish = () =>
+              outcome === 'fail'
+                ? reject(new Error('Encoding failed'))
+                : resolve({ canceled: outcome === 'cancel' })
+          })
+      )
+      await chooseVideoResolution(button('Render video (MP4)')!)
+      const { resourceId } = vi.mocked(window.api.previewResources.exportResearchVideo).mock
+        .calls[0][0]
+      const request = { resourceId }
+      await switchMode('Show HTML source')
+      expect(container.querySelector('iframe')).toBeNull()
+      expect(container.textContent).toContain('Exporting MP4…')
+      expect(button('Cancel')).toBeDefined()
+      expect(button('Render video (MP4)')).toBeUndefined()
+      expect(window.api.previewResources.cancelResearchVideoExport).not.toHaveBeenCalled()
+      expect(window.api.previewResources.release).not.toHaveBeenCalledWith(request)
+      if (outcome === 'cancel') {
+        await act(async () => button('Cancel')!.click())
+        expect(
+          window.api.previewResources.cancelResearchVideoExport
+        ).toHaveBeenCalledExactlyOnceWith(request)
+        expect(window.api.previewResources.release).not.toHaveBeenCalledWith(request)
+      }
+      await act(async () => finish())
+      expect(window.api.previewResources.release).toHaveBeenCalledWith(request)
+      expect(button('Render video (MP4)')).toBeUndefined()
+      expect(button('Cancel')).toBeUndefined()
+      if (outcome === 'fail') expect(container.textContent).toContain('Encoding failed')
+      await switchMode('Show rendered HTML')
+      expect(button('Render video (MP4)')).toBeDefined()
+    }
+  )
+
+  it('installs export components only on request, waits for readiness, then exports', async () => {
+    vi.useFakeTimers()
+    const snapshot = {
+      availability: 'notInstalled',
+      recommendedRevision: 'ffmpeg-test',
+      downloadBytes: 1024,
+      installedBytes: 0,
+      hasFiles: false,
+      inUse: false,
+      transferredBytes: 0,
+      updateAvailable: false
+    } as const
+    const getSnapshot = vi.fn().mockResolvedValueOnce({ ...snapshot, availability: 'ready' })
+    window.api.localModels = {
+      getSnapshot,
+      install: vi.fn(async () => ({ ...snapshot, availability: 'installing' as const })),
+      cancel: vi.fn(),
+      remove: vi.fn(),
+      setOcrLanguages: vi.fn()
+    }
+    vi.mocked(window.api.artifacts.readPreview).mockResolvedValue({
+      content: '<main>player</main>',
+      encoding: 'utf8',
+      size: 19,
+      truncated: false
+    })
+    await renderFile(
+      createFileItem({ format: 'html', name: 'player.html', projectId: 'project-1' })
+    )
+    await act(async () =>
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: { type: 'open-science-research-video-ready' },
+          source: container.querySelector('iframe')!.contentWindow
+        })
+      )
+    )
+    const button = (text: string): HTMLButtonElement =>
+      [...container.querySelectorAll('button')].find((button) => button.textContent === text)!
+    vi.mocked(window.api.previewResources.exportResearchVideo).mockResolvedValueOnce({
+      canceled: false,
+      needsInstallation: { downloadBytes: 1024 }
+    })
+    await chooseVideoResolution(button('Render video (MP4)'), '4K')
+    expect(window.api.localModels.install).not.toHaveBeenCalled()
+    await chooseVideoResolution(button('Render video (MP4)'), '1080p')
+    expect(window.api.localModels.install).not.toHaveBeenCalled()
+    await act(async () => button('Install and export').click())
+    expect(window.api.localModels.install).toHaveBeenCalledExactlyOnceWith('video-export')
+    expect(window.api.previewResources.exportResearchVideo).toHaveBeenCalledTimes(1)
+
+    // A second preview joins the same download, cancels its export, then closes.
+    const other = document.createElement('div')
+    document.body.appendChild(other)
+    const otherRoot = createRoot(other)
+    try {
+      await act(async () =>
+        otherRoot.render(
+          <PreviewFileContent
+            item={createFileItem({
+              format: 'html',
+              name: 'second.html',
+              path: '/second.html',
+              projectId: 'project-1'
+            })}
+          />
+        )
+      )
+      await act(async () =>
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: { type: 'open-science-research-video-ready' },
+            source: other.querySelector('iframe')!.contentWindow
+          })
+        )
+      )
+      const otherButton = (text: string): HTMLButtonElement =>
+        [...other.querySelectorAll('button')].find((entry) => entry.textContent === text)!
+      vi.mocked(window.api.previewResources.exportResearchVideo).mockResolvedValueOnce({
+        canceled: false,
+        needsInstallation: { downloadBytes: 1024 }
+      })
+      await chooseVideoResolution(otherButton('Render video (MP4)'))
+      await act(async () => otherButton('Install and export').click())
+      await act(async () => otherButton('Cancel').click())
+    } finally {
+      await act(async () => otherRoot.unmount())
+      other.remove()
+    }
+    expect(window.api.localModels.cancel).not.toHaveBeenCalled()
+    expect(window.api.previewResources.cancelResearchVideoExport).not.toHaveBeenCalled()
+    await act(async () => vi.advanceTimersByTimeAsync(500))
+    expect(getSnapshot).toHaveBeenCalledWith('video-export')
+    expect(window.api.previewResources.exportResearchVideo).toHaveBeenCalledTimes(3)
+    expect(window.api.previewResources.exportResearchVideo).toHaveBeenLastCalledWith({
+      resourceId: expect.any(String),
+      resolution: '1080p'
+    })
+    expect(button('Render video (MP4)')).toBeDefined()
+    vi.useRealTimers()
   })
 
   it('enables annotations for HTML Source but not HTML Render', async () => {
@@ -484,6 +1208,44 @@ describe('PreviewFileContent', () => {
     expect(fetchImage).toHaveBeenCalledTimes(1)
     expect(URL.createObjectURL).toHaveBeenCalledTimes(1)
   })
+
+  it.each([
+    { source: 'local', width: 4100 },
+    { source: 'caseAttachment', width: 64 }
+  ] as const)(
+    'streams a $width-pixel $source image and releases it when the preview closes',
+    async ({ source, width }) => {
+      vi.mocked(window.api.previewResources.acquire).mockResolvedValueOnce({
+        id: 'large-image',
+        url: 'open-science-preview://large/image',
+        size: 2048,
+        mimeType: 'image/png',
+        version: 1,
+        width,
+        height: width
+      })
+      await renderFile(
+        createFileItem({
+          format: 'image',
+          source,
+          name: 'large-chart.png',
+          path: '/workspace/large-chart.png',
+          mimeType: 'image/png'
+        })
+      )
+      await vi.waitFor(() =>
+        expect(container.querySelector('img')?.getAttribute('src')).toBe(
+          'open-science-preview://large/image'
+        )
+      )
+      expect(fetch).not.toHaveBeenCalled()
+
+      await act(async () => root.render(<div />))
+      expect(window.api.previewResources.release).toHaveBeenCalledExactlyOnceWith({
+        resourceId: 'large-image'
+      })
+    }
+  )
 
   it('shows the format-aware quiet progress state while a file is loading', async () => {
     vi.mocked(window.api.artifacts.readPreview).mockReturnValue(new Promise(() => undefined))
@@ -725,8 +1487,13 @@ describe('PreviewFileContent', () => {
     )
     const token = container.querySelector('[data-testid="source-code-token"]') as HTMLElement
     expect(token?.textContent).toBe('import')
-    expect(token?.style.color).toBe('rgb(9, 105, 218)')
+    // jsdom retains the declaration; Electron coverage verifies the resolved local-scheme colors.
+    expect(token?.style.color).toBe('light-dark(#0969da, var(--shiki-dark, #0969da))')
     expect(token?.style.getPropertyValue('--shiki-dark')).toBe('#79c0ff')
+    const plainToken = container.querySelectorAll<HTMLElement>(
+      '[data-testid="source-code-token"]'
+    )[1]
+    expect(plainToken?.style.color).toBe('light-dark(#24292f, var(--shiki-dark, #24292f))')
     expect(container.querySelector('[data-testid="source-line-number"]')?.textContent).toBe('1')
   })
 
@@ -912,7 +1679,9 @@ describe('PreviewFileContent', () => {
     )
 
     expect(container.textContent).not.toContain('This file is no longer available')
-    expect(container.textContent).toContain("File couldn't be read")
+    expect(container.textContent).toContain(
+      'The preview resource could not be loaded. Retry to request it again.'
+    )
     expect(container.querySelector('pre')).toBeNull()
     expect(window.api.previewResources.release).toHaveBeenCalledWith({
       resourceId: 'resource-1'
@@ -990,6 +1759,28 @@ describe('PreviewFileContent', () => {
     expect(container.querySelector('[aria-label="Next preview page"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="source-line-number"]')).not.toBeNull()
     expect(container.querySelector('[aria-label="Structure preview of large.mol"]')).toBeNull()
+  })
+
+  it.each([
+    ['open-science-preview://film/player.html', 'allow-scripts allow-same-origin'],
+    ['/preview/film/player.html', 'allow-scripts']
+  ])('embeds a published scene film in the existing panel at %s', async (url, sandbox) => {
+    vi.mocked(window.api.previewResources.acquire).mockResolvedValueOnce({
+      id: 'film',
+      url,
+      size: 300,
+      version: 1,
+      mimeType: 'text/html',
+      sceneFilmPlayer: true
+    })
+    await renderFile(createFileItem({ format: 'html', name: 'player.html' }))
+    const frame = container.querySelector('iframe')
+    expect(frame?.getAttribute('src')).toBe(url)
+    expect(frame?.getAttribute('sandbox')).toBe(sandbox)
+    expect(frame?.hasAttribute('allowfullscreen')).toBe(true)
+    expect(registerPreviewFrameSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ frameUrl: url, enabled: true })
+    )
   })
 
   it('renders HTML from a managed stream inside a script sandbox', async () => {

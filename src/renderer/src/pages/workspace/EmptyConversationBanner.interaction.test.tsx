@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { EmptyConversationBanner } from './EmptyConversationBanner'
+import { EmptyConversationBanner, NewConversationStart } from './EmptyConversationBanner'
 import { ProjectPackageDropZone } from '@/components/ProjectPackageDropZone'
 import { usePackageOperationStore } from '@/stores/package-operation-store'
 
+const translate = (text: string): string => text
+
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (text: string) => text })
+  useTranslation: () => ({ t: translate })
 }))
 
 const importPackage = vi.fn(async () => null)
@@ -107,38 +109,81 @@ it('shows the guide on info-button focus without triggering the row browse', () 
   const info = screen.getByRole('button', { name: 'What is a .science research package?' })
 
   fireEvent.focus(info)
+  const guide = within(screen.getByRole('tooltip'))
   expect(
-    screen.getByText(/A \.science research package contains the exported research history/)
+    guide.getByText(/A \.science research package contains the exported research history/)
   ).toBeTruthy()
-  expect(screen.getByText('read-only history')).toBeTruthy()
-  expect(screen.getByText('continue research')).toBeTruthy()
+  expect(guide.getByText('read-only history')).toBeTruthy()
+  expect(guide.getByText('continue research')).toBeTruthy()
 
   fireEvent.click(info)
+  expect(pickerClick).not.toHaveBeenCalled()
+  expect(screen.queryByRole('tooltip')).toBeNull()
+  pickerClick.mockRestore()
+})
+
+it('opens the guide on a touch click without triggering the file picker', () => {
+  const pickerClick = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {})
+  mount()
+  const info = screen.getByRole('button', { name: 'What is a .science research package?' })
+  const tap = new MouseEvent('click', { bubbles: true, cancelable: true })
+  Object.defineProperty(tap, 'pointerType', { value: 'touch' })
+
+  fireEvent(info, tap)
+
+  expect(screen.getByRole('tooltip')).toBeTruthy()
   expect(pickerClick).not.toHaveBeenCalled()
   pickerClick.mockRestore()
 })
 
-it('keeps the guide open while the pointer crosses to content, then closes after leaving', () => {
-  vi.useFakeTimers()
+it('renders the 12 quick tasks in order and notifies hover preview and click handlers', () => {
+  const originalResizeObserver = globalThis.ResizeObserver
+  globalThis.ResizeObserver = class {
+    observe = vi.fn()
+    unobserve = vi.fn()
+    disconnect = vi.fn()
+  }
+  const onStartResearch = vi.fn()
+  const onPreviewResearch = vi.fn()
   try {
-    mount()
-    const info = screen.getByRole('button', { name: 'What is a .science research package?' })
-    fireEvent.mouseEnter(info)
-    const content = screen.getByText(
-      /A \.science research package contains the exported research history/
+    render(
+      <NewConversationStart
+        onStartResearch={onStartResearch}
+        onPreviewResearch={onPreviewResearch}
+      />
     )
-    fireEvent.mouseLeave(info)
-    fireEvent.mouseEnter(content)
-    act(() => vi.advanceTimersByTime(200))
-    expect(content).toBeTruthy()
+    const rail = screen.getByTestId('research-scenario-rail')
+    const buttons = within(rail).getAllByRole('button')
+    expect(buttons.map((button) => button.textContent)).toEqual([
+      'Find literature',
+      'Deep paper reading',
+      'Statistical analysis',
+      'Scientific plotting',
+      'Academic translation',
+      'Paper polishing',
+      'Compare papers',
+      'Method Q&A',
+      'Public datasets',
+      'Debug code',
+      'Reviewer response',
+      'Draft a report'
+    ])
 
-    fireEvent.blur(content)
-    fireEvent.mouseLeave(content)
-    act(() => vi.advanceTimersByTime(200))
-    expect(
-      screen.queryByText(/A \.science research package contains the exported research history/)
-    ).toBeNull()
+    fireEvent.mouseEnter(buttons[0])
+    expect(onPreviewResearch).toHaveBeenLastCalledWith(
+      expect.stringContaining('Search for the 5 most relevant representative biomedical papers')
+    )
+
+    fireEvent.mouseLeave(buttons[0])
+    expect(onPreviewResearch).toHaveBeenLastCalledWith(null)
+
+    fireEvent.mouseEnter(buttons[11])
+    fireEvent.click(buttons[11])
+    expect(onPreviewResearch).toHaveBeenLastCalledWith(null)
+    expect(onStartResearch).toHaveBeenCalledWith(
+      expect.stringContaining('Draft a concise report for [[lab meeting or progress update]]')
+    )
   } finally {
-    vi.useRealTimers()
+    globalThis.ResizeObserver = originalResizeObserver
   }
 })

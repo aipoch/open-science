@@ -112,7 +112,9 @@ describe('workspace page component boundaries', () => {
 
     // Persistence is hoisted to the app-shell startup owner so sessions stay loaded across Home <-> Workspace navigation.
     expect(startupSource).toContain("from '@/lib/session-persistence/session-persistence'")
-    expect(startupSource).toContain('const sessions = useSessionPersistence()')
+    expect(startupSource).toContain(
+      'const sessions = useSessionPersistence(rollbackRecoveredWorkspacePrompt)'
+    )
     expect(hostSource).toContain('useApplicationStartup()')
     expect(hostSource).toContain('isSessionPersistenceReady={sessions.isReady}')
     expect(hostSource).toContain('<WorkspaceComputeRecoveryBridge enabled={sessions.isReady} />')
@@ -459,7 +461,7 @@ describe('conversation message scroller integration', () => {
     expect(conversationPanelSource).toContain('composerContentClassName')
     expect(conversationPanelSource).toContain('mx-auto w-full max-w-4xl')
     expect(conversationPanelSource).toContain(
-      'px-2 pb-[max(env(safe-area-inset-bottom),0.5rem)] md:px-4 md:pb-[6px]'
+      'pb-[max(env(safe-area-inset-bottom),0.5rem)] md:pb-[6px]'
     )
     expect(conversationPanelSource).toContain('px-1 md:px-3')
     expect(workspaceMessageScrollerSource).toContain('bg-bg-10')
@@ -605,11 +607,9 @@ describe('conversation message scroller integration', () => {
     expect(workspaceWebSearchActivityRowSource).toContain('const WorkspaceWebSearchActivityRow')
     expect(workspaceWebSearchActivityRowSource).toContain('<WorkspaceToolActivityRowButton')
     expect(workspaceWebSearchActivityRowSource).toContain('panelTestId="tool-search-details"')
+    expect(workspaceWebSearchActivityRowSource).toContain('formatResultCountLabel(resultCount, t)')
     expect(workspaceWebSearchActivityRowSource).toContain(
-      'formatResultCountLabel(details.resultCount, t)'
-    )
-    expect(workspaceWebSearchActivityRowSource).toContain(
-      'canExpand={Boolean(details.query || details.resultCount)}'
+      'canExpand={Boolean(builtin || query || resultCount)}'
     )
     expect(workspaceMessageItemSource).toContain('const WorkspaceMessageItem')
     expect(workspaceMessageItemSource).toContain('<SessionMessageMarkdown')
@@ -640,7 +640,9 @@ describe('conversation message scroller integration', () => {
     const workspaceToolCodeBlockSource = readFileSync(workspaceToolCodeBlockPath, 'utf8')
     const workspaceToolRowButtonSource = readFileSync(workspaceToolRowButtonPath, 'utf8')
 
-    expect(workspaceActivityGroupSource).toContain('buildToolActivityDetails(activity, t)')
+    expect(workspaceActivityGroupSource).toContain(
+      'buildToolActivityDetails(activity, t, expandedRun)'
+    )
     expect(workspaceActivityGroupSource).toContain('<WorkspaceToolDetailsRow')
     expect(workspaceToolDetailsRowSource).toContain('const WorkspaceToolDetailsRow')
     expect(workspaceToolDetailsRowSource).toContain('<WorkspaceToolActivityRowButton')
@@ -694,8 +696,8 @@ describe('conversation message scroller integration', () => {
     expect(workspaceMessageScrollerSource).toContain(
       "import { getAgentLoadingPhase } from './agent-loading-message'"
     )
-    expect(workspaceMessageScrollerSource).toContain(
-      'const agentLoadingPhase = getAgentLoadingPhase(activeSession, { credentialPending })'
+    expect(workspaceMessageScrollerSource).toMatch(
+      /getAgentLoadingPhase\(activeSession,\s*\{\s*credentialPending,\s*sendPreparing\s*\}\)/
     )
     expect(workspaceMessageScrollerSource).toContain('<WorkspaceAgentLoadingRow')
     expect(workspaceAgentLoadingRowSource).toContain('role="status"')

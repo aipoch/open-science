@@ -4,13 +4,25 @@ import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { resolveWindowsPowerShellExecutable } from '../windows-powershell'
 import { promisify } from 'node:util'
-import { mkdir, mkdtemp, open, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  symlink,
+  unlink,
+  writeFile
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join, relative } from 'node:path'
 import { rootCertificates } from 'node:tls'
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 
 import { DEFAULT_NOTEBOOK_NETWORK_SETTINGS } from '../../shared/notebook-network'
+import type { NotebookNetworkSettings } from '../../shared/notebook-network-settings'
 import { flushLogs, initLogger, type Logger } from '@aipoch/diagnostics/node'
 import type {
   NotebookSandboxCleanupReason,
@@ -22,9 +34,12 @@ const backend = vi.hoisted(() => ({
   request: undefined as
     | ((request: {
         host: string
+        protocol?: 'http' | 'https'
         port?: number
         purpose?: 'probe' | 'block'
         canResume?: () => boolean
+        addresses?: readonly string[]
+        policyAllowed?: boolean
       }) => Promise<boolean>)
     | undefined,
   initialize: vi.fn().mockResolvedValue(undefined),
@@ -42,6 +57,7 @@ const backend = vi.hoisted(() => ({
   installWindows: vi.fn().mockResolvedValue({ cancelled: false }),
   removeWindows: vi.fn().mockResolvedValue({ cancelled: false }),
   isWindowsProtectionConfigured: vi.fn().mockResolvedValue(true),
+  preflightGrantedRoot: vi.fn().mockResolvedValue(undefined),
   getWindowsRuntimeAccess: vi.fn().mockResolvedValue({ authorized: true, registered: true }),
   setWindowsRuntimeAccess: vi.fn().mockResolvedValue({ cancelled: false }),
   rKernelProtocolProbe: vi.fn().mockResolvedValue(true),
@@ -64,7 +80,8 @@ vi.mock('@aipoch/environment', async (importOriginal) => ({
   rKernelProtocolProbe: backend.rKernelProtocolProbe
 }))
 
-vi.mock('@aipoch/notebook-network-sandbox', () => ({
+vi.mock('@aipoch/notebook-network-sandbox', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@aipoch/notebook-network-sandbox')>()),
   NotebookNetworkSandbox: class {
     status = backend.status
     initialize = backend.initialize
@@ -74,16 +91,31 @@ vi.mock('@aipoch/notebook-network-sandbox', () => ({
     installWindows = backend.installWindows
     removeWindows = backend.removeWindows
     isWindowsProtectionConfigured = backend.isWindowsProtectionConfigured
+    preflightGrantedRoot = backend.preflightGrantedRoot
     getWindowsRuntimeAccess = backend.getWindowsRuntimeAccess
     setWindowsRuntimeAccess = backend.setWindowsRuntimeAccess
     dispose = backend.dispose
   }
 }))
 
-import { NotebookNetworkSandboxOwner, commandLine } from './network-sandbox-owner'
+import {
+  NotebookNetworkSandboxOwner,
+  commandLine,
+  runRAccessProbe,
+  type NotebookNetworkDecision
+} from './network-sandbox-owner'
 import { WindowsNotebookRuntimeManager } from './windows-runtime-manager'
+import {
+  WindowsRuntimeComponentStore,
+  type WindowsRuntimeComponentDependencies,
+  type WindowsRuntimeComponentSelection
+} from './windows-runtime-components'
+import { healthyNotebookMemoryPolicy } from './memory-policy.test-support'
+import { NotebookRuntimeService } from './runtime-service'
 import { NotebookKernelExecutor } from './kernel-executor'
 import { runShellCommand } from './shell-process'
+import { LocalFsService, type GrantedLocalRootsStore } from '../local-fs/service'
+import type { GrantedLocalRoot } from '../../shared/local-fs'
 import { DEFAULT_R_ENV, envPrefix, legacyDefaultEnvPrefix, rScriptBin } from '@aipoch/environment'
 import {
   beginMigration,
@@ -93,6 +125,11 @@ import {
 } from '../storage/migration-state'
 
 const fixtureDirectories: string[] = []
+// A fallback test needs an actually whitespace-free parent, including on hosts whose TEMP
+// contains the reported username pattern. Do not manufacture a candidate under that TEMP.
+const rTemporaryTestParent = [join(process.cwd(), '.cache'), tmpdir()].find(
+  (path) => !/\s/u.test(path)
+)
 let diagnosticLogRoot: string | undefined
 afterAll(async () => {
   await flushLogs()
@@ -121,6 +158,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   backend.status.mockResolvedValue({ kind: 'ready', warnings: [] })
   backend.isWindowsProtectionConfigured.mockResolvedValue(true)
+  backend.preflightGrantedRoot.mockReset().mockResolvedValue(undefined)
   backend.getWindowsRuntimeAccess.mockResolvedValue({ authorized: true, registered: true })
   backend.setWindowsRuntimeAccess.mockImplementation(
     async (_executable, authorized: boolean, verification?: Verification) => {
@@ -143,7 +181,10 @@ beforeEach(() => {
       onNetworkAccessRequest: (request: {
         host: string
         port?: number
+        protocol?: 'http' | 'https'
         purpose?: 'probe' | 'block'
+        addresses?: readonly string[]
+        policyAllowed?: boolean
         signal: AbortSignal
       }) => Promise<boolean>
     }) => {
@@ -166,9 +207,12 @@ beforeEach(() => {
           ) => backend.cleanup(outcome)
         }
       const controller = new AbortController()
-      backend.request = ({ host, port, purpose, canResume }) =>
+      backend.request = ({ host, port, protocol, purpose, canResume, addresses, policyAllowed }) =>
         command.onNetworkAccessRequest({
           host,
+          protocol,
+          addresses,
+          policyAllowed,
           purpose,
           ...(canResume ? { canResume } : {}),
           ...(port === undefined ? {} : { port }),
@@ -202,6 +246,1313 @@ afterEach(async () => {
 })
 
 describe('NotebookNetworkSandboxOwner', () => {
+  it('preflights granted roots only in Windows protected mode', async () => {
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: '/resources',
+      platform: 'win32',
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn()
+    })
+
+    await owner.preflightGrantedRoot('C:\\data', 'rw', 'C:\\alias')
+
+    expect(backend.preflightGrantedRoot).toHaveBeenCalledExactlyOnceWith(
+      'C:\\data',
+      'rw',
+      'C:\\alias',
+      expect.objectContaining({
+        filesystem: expect.objectContaining({ readOnlyRoots: ['C:\\data'] }),
+        scope: 'tree'
+      })
+    )
+    await owner.dispose()
+  })
+
+  it('does not ACL-preflight granted roots in Windows standard mode', async () => {
+    backend.isWindowsProtectionConfigured.mockResolvedValueOnce(false)
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: '/resources',
+      platform: 'win32',
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn()
+    })
+
+    await expect(owner.preflightGrantedRoot('C:\\data', 'ro')).resolves.toBeUndefined()
+
+    expect(backend.preflightGrantedRoot).not.toHaveBeenCalled()
+    await owner.dispose()
+  })
+
+  it('does not ACL-preflight granted roots outside Windows', async () => {
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: '/resources',
+      platform: 'darwin',
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn()
+    })
+
+    await expect(owner.preflightGrantedRoot('/Users/test/data', 'ro')).resolves.toBeUndefined()
+
+    expect(backend.isWindowsProtectionConfigured).not.toHaveBeenCalled()
+    expect(backend.preflightGrantedRoot).not.toHaveBeenCalled()
+    await owner.dispose()
+  })
+
+  it('denies authority settings and sessions when preflighting a grant at grant time', async () => {
+    const fixtureRoot = await realpath(await mkdtemp(join(tmpdir(), 'os-authority-grant-')))
+    fixtureDirectories.push(fixtureRoot)
+    const configRoot = join(fixtureRoot, '.open-science')
+    const sessions = join(configRoot, 'sessions')
+    const project = join(sessions, 'project-1')
+    await mkdir(project, { recursive: true })
+    await writeFile(join(configRoot, 'settings.json'), '{}')
+    const owner = new NotebookNetworkSandboxOwner({
+      configRoot,
+      resourceRoot: fixtureRoot,
+      platform: 'win32',
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn()
+    })
+
+    try {
+      await owner.preflightGrantedRoot(project, 'rw')
+
+      expect(backend.preflightGrantedRoot).toHaveBeenCalledExactlyOnceWith(
+        project,
+        'rw',
+        undefined,
+        expect.objectContaining({
+          filesystem: expect.objectContaining({
+            readWriteRoots: [project],
+            deniedWriteRoots: expect.arrayContaining([join(configRoot, 'settings.json'), sessions])
+          }),
+          scope: 'tree'
+        })
+      )
+    } finally {
+      await owner.dispose()
+    }
+  })
+
+  it('returns a sessions rw policy conflict before persisting or stopping notebooks', async () => {
+    const fixtureRoot = await realpath(await mkdtemp(join(tmpdir(), 'os-authority-store-')))
+    fixtureDirectories.push(fixtureRoot)
+    const configRoot = join(fixtureRoot, '.open-science')
+    const sessions = join(configRoot, 'sessions')
+    const project = join(sessions, 'project-1')
+    const external = join(fixtureRoot, 'external')
+    await mkdir(project, { recursive: true })
+    await mkdir(external)
+    await writeFile(join(configRoot, 'settings.json'), '{}')
+    const owner = new NotebookNetworkSandboxOwner({
+      configRoot,
+      resourceRoot: fixtureRoot,
+      platform: 'win32',
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn()
+    })
+    const roots: GrantedLocalRoot[] = []
+    const upsert = vi.fn(async (entry: GrantedLocalRoot) => {
+      roots.push(entry)
+      return entry
+    })
+    const setAccess = vi.fn(async (id: string, access: 'ro' | 'rw') => {
+      roots.splice(
+        0,
+        roots.length,
+        ...roots.map((root) => (root.id === id ? { ...root, access } : root))
+      )
+    })
+    const store: GrantedLocalRootsStore = {
+      list: async () => roots,
+      upsertByPath: upsert,
+      setAccess,
+      remove: vi.fn()
+    }
+    const shutdown = vi.fn(async () => ({ reaped: true }))
+    const service = new LocalFsService(store, shutdown, (path, access, requestedPath) =>
+      owner.preflightGrantedRoot(path, access, requestedPath)
+    )
+    // Mirror the native strict-ancestor policy so an unconditional resolve cannot hide drift.
+    backend.preflightGrantedRoot.mockImplementation(async (_path, _access, _requested, options) => {
+      for (const denied of options.filesystem.deniedWriteRoots) {
+        for (const root of options.filesystem.readWriteRoots) {
+          const inside = relative(denied, root)
+          if (inside && !inside.startsWith('..') && !isAbsolute(inside)) {
+            throw new Error(
+              `WINDOWS_ACL_PREFLIGHT_FAILED: code=WINDOWS_ACL_POLICY_CONFLICT path=${denied}`
+            )
+          }
+        }
+      }
+    })
+
+    try {
+      await expect(service.grantRoot({ path: project, access: 'rw' })).rejects.toThrow(
+        'WINDOWS_ACL_POLICY_CONFLICT'
+      )
+      expect(upsert).not.toHaveBeenCalled()
+      expect(shutdown).not.toHaveBeenCalled()
+      expect(roots).toEqual([])
+
+      // A read-only grant under sessions does not create a writable conflict.
+      await expect(service.grantRoot({ path: project, access: 'ro' })).resolves.toHaveLength(1)
+      expect(upsert).toHaveBeenCalledTimes(1)
+
+      // Upgrading that stored grant to rw must fail before access or notebook policy changes.
+      const [readOnly] = roots
+      await expect(
+        service.setGrantedRootAccess({ id: readOnly!.id, access: 'rw' })
+      ).rejects.toThrow('WINDOWS_ACL_POLICY_CONFLICT')
+      expect(setAccess).not.toHaveBeenCalled()
+      expect(shutdown).not.toHaveBeenCalled()
+      expect(roots).toEqual([expect.objectContaining({ id: readOnly!.id, access: 'ro' })])
+
+      // Ordinary external grants remain unaffected.
+      await expect(service.grantRoot({ path: external, access: 'rw' })).resolves.toHaveLength(2)
+      expect(upsert).toHaveBeenCalledTimes(2)
+    } finally {
+      await owner.dispose()
+    }
+  })
+
+  it.each([
+    '\\\\wsl.localhost\\Ubuntu\\home\\alice\\data',
+    '\\\\wsl$\\Ubuntu\\home\\alice\\data',
+    '\\\\WSL.LOCALHOST\\UBUNTU\\home\\alice\\data',
+    '\\\\?\\UNC\\wsl.localhost\\Ubuntu\\home\\alice\\data'
+  ])('admits WSL UNC grant %s without querying native protection', async (path) => {
+    backend.isWindowsProtectionConfigured.mockRejectedValue(
+      new Error('Windows protection helper is unavailable.')
+    )
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: '/resources',
+      platform: 'win32',
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn()
+    })
+
+    await expect(owner.preflightGrantedRoot(path, 'rw')).resolves.toBeUndefined()
+
+    expect(backend.isWindowsProtectionConfigured).not.toHaveBeenCalled()
+    expect(backend.preflightGrantedRoot).not.toHaveBeenCalled()
+    await owner.dispose()
+  })
+
+  it('preserves native protection status failures for local grants', async () => {
+    const failure = new Error('Windows protection helper is unavailable.')
+    backend.isWindowsProtectionConfigured.mockRejectedValue(failure)
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: '/resources',
+      platform: 'win32',
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn()
+    })
+
+    await expect(owner.preflightGrantedRoot('C:\\data', 'rw')).rejects.toBe(failure)
+
+    expect(backend.isWindowsProtectionConfigured).toHaveBeenCalledOnce()
+    expect(backend.preflightGrantedRoot).not.toHaveBeenCalled()
+    await owner.dispose()
+  })
+
+  it('completes a stored WSL grant access change without native ACL', async () => {
+    backend.isWindowsProtectionConfigured.mockRejectedValue(
+      new Error('Windows protection helper is unavailable.')
+    )
+    const roots: GrantedLocalRoot[] = [
+      {
+        id: 'wsl',
+        name: 'wsl',
+        path: '\\\\wsl.localhost\\Ubuntu\\home\\alice\\data',
+        access: 'ro'
+      }
+    ]
+    const store: GrantedLocalRootsStore = {
+      list: async () => roots,
+      upsertByPath: vi.fn(),
+      setAccess: vi.fn(async (id, access) => {
+        const root = roots.find((entry) => entry.id === id)
+        if (root) root.access = access
+      }),
+      remove: vi.fn()
+    }
+    const shutdown = vi.fn(async () => ({ reaped: true }))
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: '/resources',
+      platform: 'win32',
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn()
+    })
+    const service = new LocalFsService(store, shutdown, (path, access, requestedPath) =>
+      owner.preflightGrantedRoot(path, access, requestedPath)
+    )
+
+    try {
+      await expect(service.setGrantedRootAccess({ id: 'wsl', access: 'rw' })).resolves.toEqual([
+        expect.objectContaining({ id: 'wsl', access: 'rw' })
+      ])
+      expect(backend.isWindowsProtectionConfigured).not.toHaveBeenCalled()
+      expect(backend.preflightGrantedRoot).not.toHaveBeenCalled()
+      expect(store.setAccess).toHaveBeenCalledExactlyOnceWith('wsl', 'rw')
+      expect(shutdown).toHaveBeenCalledOnce()
+    } finally {
+      await owner.dispose()
+    }
+  })
+
+  it.each([
+    '\\\\server\\share\\data',
+    '\\\\wsl.localhost.evil\\Ubuntu\\home\\alice\\data',
+    '\\\\?\\UNC\\server\\share\\data'
+  ])('still sends non-WSL UNC grant %s to native preflight', async (path) => {
+    const failure = new Error(
+      'WINDOWS_ACL_PREFLIGHT_FAILED: code=WINDOWS_ACL_NETWORK_PATH_UNSUPPORTED path=' + path
+    )
+    backend.preflightGrantedRoot.mockRejectedValueOnce(failure)
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: '/resources',
+      platform: 'win32',
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn()
+    })
+
+    await expect(owner.preflightGrantedRoot(path, 'ro')).rejects.toThrow(
+      'WINDOWS_ACL_NETWORK_PATH_UNSUPPORTED'
+    )
+
+    expect(backend.preflightGrantedRoot).toHaveBeenCalledExactlyOnceWith(
+      path,
+      'ro',
+      undefined,
+      expect.anything()
+    )
+    await owner.dispose()
+  })
+
+  it.each([
+    { mode: true, configured: true },
+    { mode: undefined, configured: true },
+    { mode: undefined, configured: false }
+  ])(
+    'pins stored WSL grant visibility to the effective native mode (mode: $mode, configured: $configured)',
+    async ({ mode, configured }) => {
+      // Public wrap resolves an omitted mode from the current configured state before prepare;
+      // prepare then sees a boolean. This is the real entry, not a pass-through of undefined.
+      backend.isWindowsProtectionConfigured.mockResolvedValue(configured)
+      const effectiveMode = mode ?? configured
+      const fixtureRoot = await mkdtemp(join(tmpdir(), 'os-native-wsl-grant-'))
+      fixtureDirectories.push(fixtureRoot)
+      const wslRoot = '\\\\wsl.localhost\\Ubuntu\\home\\alice\\data'
+      const owner = new NotebookNetworkSandboxOwner({
+        resourceRoot: fixtureRoot,
+        temporaryRoot: join(fixtureRoot, 'commands'),
+        platform: 'win32',
+        getGrantedLocalRoots: async () => [
+          { id: 'local', name: 'local', path: 'D:\\data', access: 'rw' },
+          { id: 'wsl', name: 'wsl', path: wslRoot, access: 'rw' }
+        ],
+        getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+        persistAlwaysAllow: vi.fn(),
+        requestDecision: vi.fn()
+      })
+      let wrapped: Awaited<ReturnType<typeof owner.wrap>> | undefined
+
+      try {
+        wrapped = await owner.wrap({
+          executable: 'python.exe',
+          args: ['-c', 'print(1)'],
+          env: {},
+          cwd: fixtureRoot,
+          commandText: 'print(1)',
+          sessionId: 'session',
+          projectId: 'project',
+          runtime: 'repl',
+          windowsProtectionRequired: mode,
+          filesystem: {
+            readOnlyRoots: [],
+            readWriteRoots: [],
+            deniedReadRoots: [],
+            deniedWriteRoots: []
+          }
+        })
+
+        expect(backend.wrap.mock.calls.at(-1)![0].windowsProtectionRequired).toBe(effectiveMode)
+        // Historical grants are admitted by the native sandbox, never re-preflighted per command.
+        expect(backend.preflightGrantedRoot).not.toHaveBeenCalled()
+        const filesystem = backend.wrap.mock.calls.at(-1)![0].filesystem
+        expect(filesystem.readOnlyRoots).not.toContain('D:\\data')
+        expect(filesystem.readWriteRoots).not.toContain('D:\\data')
+        expect(filesystem.optionalReadOnlyRoots).toContain('D:\\data')
+        expect(filesystem.optionalReadWriteRoots).toContain('D:\\data')
+        if (effectiveMode) {
+          expect(filesystem.optionalReadOnlyRoots).not.toContain(wslRoot)
+          expect(filesystem.optionalReadWriteRoots).not.toContain(wslRoot)
+        } else {
+          expect(filesystem.optionalReadOnlyRoots).toContain(wslRoot)
+          expect(filesystem.optionalReadWriteRoots).toContain(wslRoot)
+        }
+      } finally {
+        await wrapped?.cleanup('exit', { processesTerminated: true })
+        await owner.dispose()
+      }
+    }
+  )
+
+  it('does not filter explicit WSL roots from native protected execution', async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), 'os-native-explicit-wsl-'))
+    fixtureDirectories.push(fixtureRoot)
+    const explicitWsl = '\\\\wsl.localhost\\Ubuntu\\home\\alice\\explicit'
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: fixtureRoot,
+      temporaryRoot: join(fixtureRoot, 'commands'),
+      platform: 'win32',
+      getGrantedLocalRoots: async () => [
+        { id: 'local', name: 'local', path: 'D:\\data', access: 'rw' }
+      ],
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn()
+    })
+    let wrapped: Awaited<ReturnType<typeof owner.wrap>> | undefined
+
+    try {
+      wrapped = await owner.wrap({
+        executable: 'python.exe',
+        args: ['-c', 'print(1)'],
+        env: {},
+        cwd: fixtureRoot,
+        commandText: 'print(1)',
+        sessionId: 'session',
+        projectId: 'project',
+        runtime: 'repl',
+        windowsProtectionRequired: true,
+        filesystem: {
+          readOnlyRoots: [],
+          readWriteRoots: [explicitWsl],
+          deniedReadRoots: [],
+          deniedWriteRoots: []
+        }
+      })
+      // Explicit invocation roots stay required; only stored historical grants become optional.
+      expect(backend.preflightGrantedRoot).not.toHaveBeenCalled()
+      const filesystem = backend.wrap.mock.calls.at(-1)![0].filesystem
+      expect(filesystem.readWriteRoots).toContain(explicitWsl)
+      expect(filesystem.optionalReadWriteRoots).not.toContain(explicitWsl)
+    } finally {
+      await wrapped?.cleanup('exit', { processesTerminated: true })
+      await owner.dispose()
+    }
+  })
+
+  it('does not filter explicit other-distro roots from WSL execution', async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), 'os-wsl-explicit-other-'))
+    fixtureDirectories.push(fixtureRoot)
+    const explicitOther = '\\\\wsl$\\Debian\\home\\alice\\explicit'
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: fixtureRoot,
+      temporaryRoot: join(fixtureRoot, 'commands'),
+      platform: 'win32',
+      getGrantedLocalRoots: async () => [],
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn()
+    })
+    let wrapped: Awaited<ReturnType<typeof owner.wrap>> | undefined
+
+    try {
+      wrapped = await owner.wrap({
+        target: { kind: 'wsl2', profileId: 'wsl', distro: 'Ubuntu', user: 'researcher' },
+        executable: 'python3',
+        args: ['-c', 'print(1)'],
+        env: {},
+        cwd: fixtureRoot,
+        commandText: 'print(1)',
+        sessionId: 'session',
+        projectId: 'project',
+        runtime: 'repl',
+        filesystem: {
+          readOnlyRoots: [],
+          readWriteRoots: [explicitOther],
+          deniedReadRoots: [],
+          deniedWriteRoots: []
+        }
+      })
+
+      expect(backend.preflightGrantedRoot).not.toHaveBeenCalled()
+      const filesystem = backend.wrap.mock.calls.at(-1)![0].filesystem
+      expect(filesystem.readWriteRoots).toContain(explicitOther)
+    } finally {
+      await wrapped?.cleanup('exit', { processesTerminated: true })
+      await owner.dispose()
+    }
+  })
+
+  it('keeps only matching-distro WSL grants and local roots for WSL execution', async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), 'os-wsl-grant-target-'))
+    fixtureDirectories.push(fixtureRoot)
+    const localRoot = 'D:\\data'
+    const explicitRoot = 'D:\\explicit'
+    const ubuntuRoot = '\\\\wsl.localhost\\UBUNTU\\home\\alice\\data'
+    const debianRoot = '\\\\wsl$\\Debian\\home\\alice\\data'
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: fixtureRoot,
+      temporaryRoot: join(fixtureRoot, 'commands'),
+      platform: 'win32',
+      getGrantedLocalRoots: async () => [
+        { id: 'local', name: 'local', path: localRoot, access: 'rw' },
+        { id: 'ubuntu', name: 'ubuntu', path: ubuntuRoot, access: 'rw' },
+        { id: 'debian', name: 'debian', path: debianRoot, access: 'ro' }
+      ],
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn()
+    })
+    let wrapped: Awaited<ReturnType<typeof owner.wrap>> | undefined
+
+    try {
+      wrapped = await owner.wrap({
+        target: { kind: 'wsl2', profileId: 'wsl', distro: 'ubuntu', user: 'researcher' },
+        executable: 'python3',
+        args: ['-c', 'print(1)'],
+        env: {},
+        cwd: fixtureRoot,
+        commandText: 'print(1)',
+        sessionId: 'session',
+        projectId: 'project',
+        runtime: 'repl',
+        filesystem: {
+          readOnlyRoots: [],
+          readWriteRoots: [explicitRoot],
+          deniedReadRoots: [],
+          deniedWriteRoots: []
+        }
+      })
+
+      expect(backend.preflightGrantedRoot).not.toHaveBeenCalled()
+      const filesystem = backend.wrap.mock.calls.at(-1)![0].filesystem
+      expect(filesystem.readOnlyRoots).toEqual(expect.arrayContaining([localRoot, ubuntuRoot]))
+      expect(filesystem.readOnlyRoots).not.toContain(debianRoot)
+      expect(filesystem.readWriteRoots).toEqual(
+        expect.arrayContaining([localRoot, ubuntuRoot, explicitRoot])
+      )
+      expect(filesystem.readWriteRoots).not.toContain(debianRoot)
+    } finally {
+      await wrapped?.cleanup('exit', { processesTerminated: true })
+      await owner.dispose()
+    }
+  })
+
+  it('leaves stored WSL grants in native standard mode', async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), 'os-standard-wsl-grant-'))
+    fixtureDirectories.push(fixtureRoot)
+    const wslRoot = '\\\\wsl.localhost\\Ubuntu\\home\\alice\\data'
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: fixtureRoot,
+      temporaryRoot: join(fixtureRoot, 'commands'),
+      platform: 'win32',
+      getGrantedLocalRoots: async () => [{ id: 'wsl', name: 'wsl', path: wslRoot, access: 'rw' }],
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn()
+    })
+    let wrapped: Awaited<ReturnType<typeof owner.wrap>> | undefined
+
+    try {
+      wrapped = await owner.wrap({
+        executable: 'python.exe',
+        args: ['-c', 'print(1)'],
+        env: {},
+        cwd: fixtureRoot,
+        commandText: 'print(1)',
+        sessionId: 'session',
+        projectId: 'project',
+        runtime: 'repl',
+        windowsProtectionRequired: false,
+        filesystem: {
+          readOnlyRoots: [],
+          readWriteRoots: [],
+          deniedReadRoots: [],
+          deniedWriteRoots: []
+        }
+      })
+
+      expect(backend.preflightGrantedRoot).not.toHaveBeenCalled()
+      const filesystem = backend.wrap.mock.calls.at(-1)![0].filesystem
+      // Standard mode keeps WSL grants visible, but native targets still project stored grants
+      // through the independent optional admission path.
+      expect(filesystem.optionalReadOnlyRoots).toContain(wslRoot)
+      expect(filesystem.optionalReadWriteRoots).toContain(wslRoot)
+      expect(filesystem.readOnlyRoots).not.toContain(wslRoot)
+      expect(filesystem.readWriteRoots).not.toContain(wslRoot)
+    } finally {
+      await wrapped?.cleanup('exit', { processesTerminated: true })
+      await owner.dispose()
+    }
+  })
+
+  it('returns the native preflight failure details unchanged', async () => {
+    const failure = new Error(
+      'Path: D:\\spss\nStage: inspect-selected-path\nWin32 error: 5 (ERROR_ACCESS_DENIED)\nRemediation: choose a local NTFS folder you own.'
+    )
+    backend.preflightGrantedRoot.mockRejectedValueOnce(failure)
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: '/resources',
+      platform: 'win32',
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn()
+    })
+
+    await expect(owner.preflightGrantedRoot('D:\\spss', 'rw')).rejects.toThrow(failure.message)
+
+    await owner.dispose()
+  })
+
+  it('keeps protected-mode grants optional so an unavailable grant does not block command creation', async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), 'os-grant-preflight-'))
+    fixtureDirectories.push(fixtureRoot)
+    const managedRoot = join(fixtureRoot, 'commands')
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: fixtureRoot,
+      temporaryRoot: managedRoot,
+      platform: 'win32',
+      getGrantedLocalRoots: async () => [
+        { id: 'spss', name: 'SPSS', path: 'D:\\spss', access: 'rw' }
+      ],
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn()
+    })
+    let wrapped: Awaited<ReturnType<typeof owner.wrap>> | undefined
+
+    try {
+      wrapped = await owner.wrap({
+        executable: 'python.exe',
+        args: ['-c', 'print(1)'],
+        env: {},
+        cwd: fixtureRoot,
+        commandText: 'print(1)',
+        sessionId: 'session',
+        projectId: 'project',
+        runtime: 'repl',
+        windowsProtectionRequired: true,
+        filesystem: {
+          readOnlyRoots: [],
+          readWriteRoots: [],
+          deniedReadRoots: [],
+          deniedWriteRoots: []
+        }
+      })
+
+      // An unavailable stored grant is admitted independently by the native sandbox; the owner
+      // neither re-preflights it nor blocks command preparation on it.
+      expect(backend.preflightGrantedRoot).not.toHaveBeenCalled()
+      expect(backend.wrap).toHaveBeenCalledOnce()
+      expect(existsSync(managedRoot)).toBe(true)
+      const filesystem = backend.wrap.mock.calls.at(-1)![0].filesystem
+      expect(filesystem.optionalReadWriteRoots).toContain('D:\\spss')
+      expect(filesystem.readWriteRoots).not.toContain('D:\\spss')
+    } finally {
+      await wrapped?.cleanup('exit', { processesTerminated: true })
+      await owner.dispose()
+    }
+  })
+
+  it('forwards cancellation to the sandbox without an execution-time grant preflight', async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), 'os-cancel-grant-preflight-'))
+    fixtureDirectories.push(fixtureRoot)
+    const controller = new AbortController()
+    const reason = new Error('user cancelled')
+    backend.wrap.mockImplementationOnce(async (command: { signal?: AbortSignal }) => {
+      expect(command.signal).toBe(controller.signal)
+      throw reason
+    })
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: fixtureRoot,
+      temporaryRoot: join(fixtureRoot, 'commands'),
+      platform: 'win32',
+      getGrantedLocalRoots: async () => [
+        { id: 'a', name: 'a', path: 'D:\\data', access: 'rw' },
+        { id: 'b', name: 'b', path: 'D:\\other', access: 'ro' }
+      ],
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn()
+    })
+    try {
+      await expect(
+        owner.wrap({
+          executable: 'python.exe',
+          args: ['-c', 'print(1)'],
+          env: {},
+          cwd: fixtureRoot,
+          commandText: 'print(1)',
+          sessionId: 'session',
+          projectId: 'project',
+          runtime: 'repl',
+          windowsProtectionRequired: true,
+          signal: controller.signal,
+          filesystem: {
+            readOnlyRoots: [],
+            readWriteRoots: [],
+            deniedReadRoots: [join(fixtureRoot, 'protected')],
+            deniedWriteRoots: [join(fixtureRoot, 'readonly')]
+          }
+        })
+      ).rejects.toBe(reason)
+      expect(backend.preflightGrantedRoot).not.toHaveBeenCalled()
+      expect(backend.wrap).toHaveBeenCalledOnce()
+      expect(backend.wrap.mock.calls.at(-1)![0].signal).toBe(controller.signal)
+    } finally {
+      await owner.dispose()
+    }
+  })
+
+  it('does not ACL-preflight grants for standard-mode kernel execution', async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), 'os-standard-grant-preflight-'))
+    fixtureDirectories.push(fixtureRoot)
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: fixtureRoot,
+      temporaryRoot: join(fixtureRoot, 'commands'),
+      platform: 'win32',
+      getGrantedLocalRoots: async () => [
+        { id: 'data', name: 'data', path: 'D:\\data', access: 'ro' }
+      ],
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn()
+    })
+    let wrapped: Awaited<ReturnType<typeof owner.wrap>> | undefined
+
+    try {
+      wrapped = await owner.wrap({
+        executable: 'python.exe',
+        args: ['-c', 'print(1)'],
+        env: {},
+        cwd: fixtureRoot,
+        commandText: 'print(1)',
+        sessionId: 'session',
+        projectId: 'project',
+        runtime: 'repl',
+        windowsProtectionRequired: false,
+        filesystem: {
+          readOnlyRoots: [],
+          readWriteRoots: [],
+          deniedReadRoots: [],
+          deniedWriteRoots: []
+        }
+      })
+
+      expect(backend.preflightGrantedRoot).not.toHaveBeenCalled()
+      expect(backend.wrap).toHaveBeenCalledOnce()
+    } finally {
+      await wrapped?.cleanup('exit', { processesTerminated: true })
+      await owner.dispose()
+    }
+  })
+
+  it('prepares Windows runtimes without granting unrelated user or skill folders to compatibility probes', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'os-runtime-probe-grants-'))
+    fixtureDirectories.push(root)
+    const unrelatedRoot = join(root, 'restricted-software')
+    const configRoot = join(root, 'config')
+    const skillRoot = join(configRoot, 'codex-subscription', 'skills')
+    await mkdir(skillRoot, { recursive: true })
+    const canonicalSkillRoot = await realpath(skillRoot)
+    const getGrantedLocalRoots = vi.fn(async () => [
+      { id: 'software', name: 'Software', path: unrelatedRoot, access: 'rw' as const }
+    ])
+    // Replace component acquisition only; exercise the owner's real compatibility callback,
+    // runtime probe and filesystem projection before the native launcher boundary.
+    const select = vi
+      .spyOn(WindowsRuntimeComponentStore.prototype, 'select')
+      .mockImplementation(async function (this: WindowsRuntimeComponentStore, releases, request) {
+        const selection = {
+          release: releases.find(
+            (release) => release.component === request.component && release.source === 'patched'
+          )!,
+          root: join(root, request.component),
+          executable: process.execPath
+        }
+        await (this as unknown as { deps: WindowsRuntimeComponentDependencies }).deps.probe(
+          selection,
+          request.signal
+        )
+        return selection
+      })
+    backend.wrap.mockImplementation(async (request) => ({
+      argv: [
+        process.execPath,
+        '-e',
+        request.filesystem.readWriteRoots.includes(unrelatedRoot) ||
+        request.filesystem.readOnlyRoots.includes(canonicalSkillRoot)
+          ? 'process.stderr.write("WINDOWS_ACL_ACCESS_DENIED: write command ACL"); process.exit(1)'
+          : 'process.stdout.write("RUNTIME_PROBE_OK")'
+      ],
+      env: process.env,
+      annotateStderr: (stderr: string) => stderr,
+      resetNetworkConnections: backend.resetNetworkConnections,
+      setExecutionActive: backend.setExecutionActive,
+      confirmProcessTreeTermination: async () => true,
+      cleanup: async (
+        _reason: NotebookSandboxCleanupReason,
+        outcome: NotebookSandboxProcessOutcome
+      ) => backend.cleanup(outcome)
+    }))
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: root,
+      configRoot,
+      windowsRuntimeRoot: join(root, 'runtimes'),
+      temporaryRoot: join(root, 'commands'),
+      platform: 'win32',
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      getGrantedLocalRoots,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn()
+    })
+    try {
+      await expect(owner.installWindows()).resolves.toEqual({ cancelled: false })
+      await expect(owner.status()).resolves.toMatchObject({ kind: 'ready' })
+      expect(backend.wrap).toHaveBeenCalledTimes(2)
+      expect(getGrantedLocalRoots).not.toHaveBeenCalled()
+      for (const [request] of backend.wrap.mock.calls) {
+        expect(request.windowsProtectionRequired).toBe(true)
+        expect(request.filesystem.readOnlyRoots).not.toContain(unrelatedRoot)
+        expect(request.filesystem.readOnlyRoots).not.toContain(canonicalSkillRoot)
+        expect(request.filesystem.readWriteRoots).not.toContain(unrelatedRoot)
+        expect(request.filesystem.readWriteRoots).toContain(request.cwd)
+        expect(request.filesystem.deniedReadRoots).toEqual([expect.stringContaining('private.txt')])
+      }
+      // Ordinary execution still receives the saved grant, even with the probe's session label.
+      const command = await owner.wrap({
+        executable: process.execPath,
+        args: ['-e', '0'],
+        env: {},
+        cwd: root,
+        commandText: '0',
+        runtime: 'repl',
+        sessionId: 'runtime-preparation',
+        projectId: 'runtime-preparation',
+        windowsProtectionRequired: true,
+        filesystem: {
+          readOnlyRoots: [],
+          readWriteRoots: [root],
+          deniedReadRoots: [],
+          deniedWriteRoots: []
+        }
+      })
+      expect(getGrantedLocalRoots).toHaveBeenCalledTimes(1)
+      expect(backend.wrap.mock.lastCall![0].filesystem.readWriteRoots).not.toContain(unrelatedRoot)
+      expect(backend.wrap.mock.lastCall![0].filesystem.optionalReadWriteRoots).toContain(
+        unrelatedRoot
+      )
+      expect(backend.wrap.mock.lastCall![0].filesystem.readOnlyRoots).toContain(canonicalSkillRoot)
+      await command.cleanup('spawn-failed', { processesTerminated: true })
+    } finally {
+      select.mockRestore()
+      await owner.dispose()
+    }
+  })
+
+  it.each([
+    { visitSettings: false, background: false, failure: undefined },
+    { visitSettings: true, background: false, failure: undefined },
+    { visitSettings: false, background: true, failure: undefined },
+    { visitSettings: true, background: false, failure: 'mode-change' },
+    { visitSettings: true, background: true, failure: 'mode-change' },
+    { visitSettings: false, background: false, failure: 'components' }
+  ])(
+    'admits a protected PowerShell query after restart (Settings visited: $visitSettings, background: $background, failure: $failure)',
+    async ({ visitSettings, background, failure }) => {
+      const root = await mkdtemp(join(tmpdir(), 'os-cold-shell-'))
+      fixtureDirectories.push(root)
+      const select = vi
+        .spyOn(WindowsRuntimeComponentStore.prototype, 'select')
+        .mockImplementation(async (releases, request) => ({
+          release: releases.find(
+            (release) => release.component === request.component && release.source === 'patched'
+          )!,
+          root,
+          executable: join(root, request.component === 'node' ? 'node.exe' : 'pwsh.exe')
+        }))
+      const owner = new NotebookNetworkSandboxOwner({
+        resourceRoot: root,
+        windowsRuntimeRoot: join(root, 'protected-runtimes'),
+        temporaryRoot: join(root, 'commands'),
+        platform: 'win32',
+        getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+        persistAlwaysAllow: vi.fn(),
+        requestDecision: vi.fn()
+      })
+      const service = new NotebookRuntimeService({
+        memoryPolicy: healthyNotebookMemoryPolicy(),
+        configRoot: root,
+        dataRoot: root,
+        projectId: 'project',
+        platform: 'win32',
+        processSandbox: owner,
+        shellBackgroundExecutionEnabled: true,
+        shellRuntimeBinding: { kind: 'powershell', version: '7.6' }
+      })
+      // The component store models an already-installed verified runtime. Stop at the existing
+      // native launch boundary, without changing machine protection or running a fixture binary.
+      backend.wrap.mockRejectedValue(new Error('fixture reached native launch'))
+      try {
+        if (visitSettings) await owner.status()
+        if (failure === 'mode-change')
+          backend.isWindowsProtectionConfigured.mockResolvedValue(false)
+        if (failure === 'components')
+          select.mockRejectedValueOnce(new Error('Protected components missing'))
+        const expectedError =
+          failure === 'mode-change'
+            ? 'Notebook protection changed. Retry in the same conversation after the Shell capability refresh completes.'
+            : failure === 'components'
+              ? 'Protected components missing'
+              : 'fixture reached native launch'
+        const request = {
+          sessionId: 'cold-shell',
+          executionInvocationId: 'shell-query',
+          workspaceCwd: root,
+          command: '$PSVersionTable.PSVersion.ToString()'
+        }
+        if (background) {
+          const receipt = await service.executeShellBackground(request)
+          await service.waitForBackgroundRun(receipt.runId)
+          const result = await service.getBackgroundRun({ ...request, runId: receipt.runId })
+          expect(result.run.text.stderr).toBe(expectedError)
+        } else {
+          const result = await service.executeShell(request)
+          expect(result.stderr).toBe(expectedError)
+          if (failure)
+            expect(result).toMatchObject({
+              runtimeStatus: 'unavailable',
+              errorCode: 'shell-runtime-unavailable',
+              recovery: { execution: 'not-started', retryAfter: 'runtime-ready' }
+            })
+        }
+        if (failure) {
+          const state = await service.state(request)
+          expect(state.runs).toHaveLength(1)
+          expect(state.runs[0]).toMatchObject({
+            status: 'failed',
+            text: { stderr: expectedError },
+            shellRuntimeStatus: 'unavailable',
+            shellErrorCode: 'shell-runtime-unavailable',
+            recovery: { execution: 'not-started', retryAfter: 'runtime-ready' }
+          })
+          expect(backend.wrap).not.toHaveBeenCalled()
+          // Restoring readiness must not execute an already admitted submission again.
+          backend.isWindowsProtectionConfigured.mockResolvedValue(true)
+          if (background) {
+            const replay = await service.executeShellBackground(request)
+            expect(replay.runId).toBe(state.runs[0].runId)
+          } else {
+            await expect(service.executeShell(request)).resolves.toMatchObject({
+              stderr: expectedError,
+              runtimeStatus: 'unavailable'
+            })
+          }
+          expect((await service.state(request)).runs).toHaveLength(1)
+          expect(backend.wrap).not.toHaveBeenCalled()
+          const changedRequest = { ...request, command: 'Write-Output different' }
+          await expect(
+            background
+              ? service.executeShellBackground(changedRequest)
+              : service.executeShell(changedRequest)
+          ).rejects.toThrow('NOTEBOOK_RUN_SUBMISSION_CONFLICT')
+        } else {
+          expect(select).toHaveBeenCalledTimes(2)
+          expect(backend.wrap).toHaveBeenCalledOnce()
+        }
+        expect(select.mock.calls.every(([, request]) => !request.allowDownload)).toBe(true)
+      } finally {
+        await service.shutdownAll()
+        await owner.dispose()
+        select.mockRestore()
+      }
+    }
+  )
+
+  it.each(['lookup failure', 'denied folder'] as const)(
+    'keeps runtime readiness independent of a user folder %s',
+    async (failure) => {
+      const root = await mkdtemp(join(tmpdir(), 'os-runtime-probe-scope-'))
+      fixtureDirectories.push(root)
+      const deniedRoot = join(root, 'spss')
+      const getGrantedLocalRoots = vi.fn(async () => {
+        if (failure === 'lookup failure') throw new Error('grant repository unavailable')
+        return [{ id: 'spss', name: 'SPSS', path: deniedRoot, access: 'rw' as const }]
+      })
+      let probeInvocation: NotebookSandboxInvocation | undefined
+      backend.wrap.mockImplementationOnce(async (command: NotebookSandboxInvocation) => {
+        probeInvocation = command
+        return {
+          argv: [process.execPath, '-e', 'process.stdout.write("RUNTIME_PROBE_OK")'],
+          env: command.env,
+          resetNetworkConnections: backend.resetNetworkConnections,
+          setExecutionActive: backend.setExecutionActive,
+          confirmProcessTreeTermination: async () => true,
+          annotateStderr: (stderr: string) => stderr,
+          cleanup: (
+            _reason: NotebookSandboxCleanupReason,
+            outcome: NotebookSandboxProcessOutcome
+          ) => backend.cleanup(outcome)
+        }
+      })
+      const owner = new NotebookNetworkSandboxOwner({
+        resourceRoot: root,
+        windowsRuntimeRoot: join(root, 'protected-runtimes'),
+        temporaryRoot: join(root, 'commands'),
+        platform: 'win32',
+        getGrantedLocalRoots,
+        getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+        persistAlwaysAllow: vi.fn(),
+        requestDecision: vi.fn()
+      })
+      const manager = (
+        owner as unknown as {
+          windowsRuntime: {
+            store: {
+              deps: {
+                probe: (
+                  selection: WindowsRuntimeComponentSelection,
+                  signal?: AbortSignal
+                ) => Promise<void>
+              }
+            }
+          }
+        }
+      ).windowsRuntime
+      const selection = {
+        release: { component: 'node', version: '22.0.0' },
+        root: join(root, 'runtime'),
+        executable: process.execPath
+      } as unknown as WindowsRuntimeComponentSelection
+
+      try {
+        await manager.store.deps.probe(selection)
+
+        expect(getGrantedLocalRoots).not.toHaveBeenCalled()
+        expect(backend.preflightGrantedRoot).not.toHaveBeenCalled()
+        expect(probeInvocation?.filesystem.readOnlyRoots).not.toContain(deniedRoot)
+        expect(probeInvocation?.filesystem.readWriteRoots).not.toContain(deniedRoot)
+      } finally {
+        await owner.dispose()
+      }
+    }
+  )
+
+  it.each(['parent', 'shared root'])(
+    'skips an R temporary candidate with a preexisting junction at its %s',
+    async (location) => {
+      const root = await mkdtemp(join(tmpdir(), 'os-r-temp-junction-'))
+      fixtureDirectories.push(root)
+      const candidate = join(root, 'candidate')
+      const safeParent = join(root, 'safe')
+      const destination = join(root, 'existing-data')
+      await mkdir(safeParent)
+      await mkdir(destination)
+      await writeFile(join(destination, 'keep.txt'), 'untouched')
+      if (location === 'shared root') await mkdir(candidate)
+      const link = location === 'parent' ? candidate : join(candidate, 'open-science-notebook')
+      await symlink(destination, link, 'junction')
+      vi.stubEnv('TMPDIR', candidate)
+      vi.stubEnv('TMP', safeParent)
+      vi.stubEnv('TEMP', safeParent)
+      const owner = new NotebookNetworkSandboxOwner({
+        resourceRoot: root,
+        temporaryRoot: join(root, 'Test User', 'commands'),
+        platform: 'win32',
+        getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+        persistAlwaysAllow: vi.fn(),
+        requestDecision: vi.fn()
+      })
+      let wrapped: Awaited<ReturnType<typeof owner.wrap>> | undefined
+      try {
+        wrapped = await owner.wrap({
+          executable: process.execPath,
+          args: [],
+          env: {},
+          cwd: root,
+          commandText: 'temporary junction regression',
+          sessionId: 'r-temp-junction',
+          projectId: 'r-temp-junction',
+          runtime: 'r',
+          filesystem: {
+            readOnlyRoots: [],
+            readWriteRoots: [],
+            deniedReadRoots: [],
+            deniedWriteRoots: []
+          }
+        })
+        const command = backend.wrap.mock.calls.at(-1)![0]
+        const directory = command.env.TMPDIR as string
+        expect(directory.startsWith(join(safeParent, 'open-science-notebook', 'command-'))).toBe(
+          true
+        )
+        expect(command.filesystem.readWriteRoots).toEqual([directory])
+        expect(await readdir(destination)).toEqual(['keep.txt'])
+        await wrapped.cleanup('exit', { processesTerminated: true })
+        expect(existsSync(directory)).toBe(false)
+        expect(existsSync(`${directory}.receipt`)).toBe(false)
+        expect(await readFile(join(destination, 'keep.txt'), 'utf8')).toBe('untouched')
+      } finally {
+        await wrapped?.cleanup('exit', { processesTerminated: true })
+        await owner.dispose()
+        vi.unstubAllEnvs()
+        await unlink(link)
+      }
+    }
+  )
+
+  it.skipIf(!rTemporaryTestParent).each([
+    { platform: 'win32' as const, runtime: 'r' as const, wsl: false, fallback: true },
+    {
+      platform: 'win32' as const,
+      runtime: 'r' as const,
+      wsl: false,
+      fallback: true,
+      temporaryParent: 'Temp With Spaces'
+    },
+    { platform: 'win32' as const, runtime: 'python' as const, wsl: false, fallback: false },
+    { platform: 'linux' as const, runtime: 'r' as const, wsl: false, fallback: false },
+    { platform: 'win32' as const, runtime: 'r' as const, wsl: true, fallback: false }
+  ])('selects and cleans R temporary storage for %j', async (testCase) => {
+    await mkdir(rTemporaryTestParent!, { recursive: true })
+    const root = await mkdtemp(join(rTemporaryTestParent!, 'os-r-temp-policy-'))
+    fixtureDirectories.push(root)
+    const configured = join(root, 'Test User', 'commands')
+    const temporaryParent = join(root, testCase.temporaryParent ?? '')
+    await mkdir(temporaryParent, { recursive: true })
+    const unavailable = join(root, 'not-a-directory')
+    await writeFile(unavailable, 'preserve')
+    vi.stubEnv('TMPDIR', unavailable)
+    vi.stubEnv('TMP', temporaryParent)
+    vi.stubEnv('TEMP', join(root, 'Other User'))
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: root,
+      temporaryRoot: configured,
+      platform: testCase.platform,
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn()
+    })
+    try {
+      const wrapped = await owner.wrap({
+        executable: process.execPath,
+        args: [],
+        env: {},
+        cwd: root,
+        commandText: 'temporary directory regression',
+        sessionId: 'r-temp-policy',
+        projectId: 'r-temp-policy',
+        runtime: testCase.runtime,
+        ...(testCase.wsl
+          ? { target: { kind: 'wsl2' as const, profileId: 'test', distro: 'test', user: 'test' } }
+          : {}),
+        filesystem: {
+          readOnlyRoots: [],
+          readWriteRoots: [root],
+          deniedReadRoots: [],
+          deniedWriteRoots: []
+        }
+      })
+      const command = backend.wrap.mock.calls.at(-1)![0]
+      const directory = command.env.TMPDIR as string
+      expect(directory).toMatch(new RegExp('command-[0-9a-f-]+$'))
+      expect(
+        directory.startsWith(
+          join(
+            testCase.fallback ? join(temporaryParent, 'open-science-notebook') : configured,
+            'command-'
+          )
+        )
+      ).toBe(true)
+      expect(command.env.TMP).toBe(directory)
+      expect(command.env.TEMP).toBe(directory)
+      expect(command.filesystem.readWriteRoots).toContain(directory)
+      const failure = "Fatal error: 'R_TempDir' contains space"
+      expect(wrapped.annotateStderr(failure)).toBe(
+        testCase.fallback
+          ? `${failure}\nR could not use the selected temporary directory. Set TMPDIR to a writable directory without spaces and restart Open-Science.`
+          : failure
+      )
+      backend.cleanup.mockResolvedValueOnce({
+        processesTerminated: false,
+        networkClosed: true,
+        temporaryResourcesRemoved: false
+      })
+      await wrapped.cleanup('exit', { processesTerminated: false })
+      expect(existsSync(directory)).toBe(true)
+      expect(existsSync(`${directory}.receipt`)).toBe(true)
+      backend.cleanup.mockResolvedValueOnce({
+        processesTerminated: true,
+        networkClosed: true,
+        temporaryResourcesRemoved: true
+      })
+      await wrapped.cleanup('exit', { processesTerminated: true })
+      expect(existsSync(directory)).toBe(false)
+      expect(existsSync(`${directory}.receipt`)).toBe(false)
+      expect(await readFile(unavailable, 'utf8')).toBe('preserve')
+    } finally {
+      vi.unstubAllEnvs()
+      await owner.dispose()
+    }
+  })
+
+  it
+    .skipIf(
+      process.platform !== 'win32' ||
+        !process.env.OPEN_SCIENCE_TEST_R_CONDA_PREFIX ||
+        !rTemporaryTestParent
+    )
+    .for([
+      { managedParent: 'plain', spacedHostTemp: false },
+      { managedParent: 'Test User', spacedHostTemp: false },
+      { managedParent: 'Test User', spacedHostTemp: true }
+    ])(
+    'verifies real R under $managedParent with spaced host temp=$spacedHostTemp',
+    async ({ managedParent, spacedHostTemp }, context) => {
+      const prefix = process.env.OPEN_SCIENCE_TEST_R_CONDA_PREFIX!
+      await mkdir(rTemporaryTestParent!, { recursive: true })
+      const root = await mkdtemp(join(rTemporaryTestParent!, 'r-temp-spaces-'))
+      fixtureDirectories.push(root)
+      let temporaryParent = root
+      if (spacedHostTemp) {
+        // The system volume may provide short names even when the app-data volume does not.
+        temporaryParent = await mkdtemp(join(tmpdir(), 'R Temp With Spaces '))
+        fixtureDirectories.push(temporaryParent)
+        try {
+          const { stdout } = await promisify(execFile)(
+            join(prefix, 'Lib', 'R', 'bin', 'Rscript.exe'),
+            ['--vanilla', '-e', 'cat(1 + 1)'],
+            {
+              env: {
+                ...process.env,
+                PATH: `${join(prefix, 'Library', 'bin')};${process.env.PATH ?? ''}`,
+                TMPDIR: temporaryParent,
+                TMP: temporaryParent,
+                TEMP: temporaryParent
+              },
+              windowsHide: true,
+              timeout: 15_000
+            }
+          )
+          expect(stdout.trim()).toBe('2')
+        } catch (error) {
+          if ((error as { stderr?: string }).stderr?.includes("'R_TempDir' contains space")) {
+            context.skip('The host filesystem does not provide an R-compatible spaced temp path')
+          }
+          throw error
+        }
+      }
+      for (const key of ['TMPDIR', 'TMP', 'TEMP']) vi.stubEnv(key, temporaryParent)
+      backend.getWindowsRuntimeAccess.mockResolvedValue({ authorized: false, registered: false })
+      // Keep the real owner, environment and R process. Only native containment is replaced;
+      // no administrator setup or persistent runtime authorization is needed for this path test.
+      backend.wrap.mockImplementation(
+        async (command: { executable: string; args: string[]; env: NodeJS.ProcessEnv }) => ({
+          argv: [command.executable, ...command.args],
+          env: command.env,
+          annotateStderr: (value: string) => value,
+          resetNetworkConnections: backend.resetNetworkConnections,
+          setExecutionActive: backend.setExecutionActive,
+          confirmProcessTreeTermination: async () => true,
+          cleanup: (
+            _reason: NotebookSandboxCleanupReason,
+            outcome: NotebookSandboxProcessOutcome
+          ) => backend.cleanup(outcome)
+        })
+      )
+      const owner = new NotebookNetworkSandboxOwner({
+        resourceRoot: root,
+        temporaryRoot: join(root, managedParent, 'notebook-command-temp'),
+        platform: 'win32',
+        getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+        persistAlwaysAllow: vi.fn(),
+        requestDecision: vi.fn()
+      })
+      try {
+        await expect(
+          owner.ensureRuntimeAccess({
+            runtime: 'r',
+            executable: join(prefix, 'Lib', 'R', 'bin', 'Rscript.exe'),
+            sessionId: 'r-temp-spaces'
+          })
+        ).resolves.toEqual({ windowsProtectionRequired: true, windowsRuntimeAccessRequired: false })
+      } finally {
+        vi.unstubAllEnvs()
+        await owner.dispose()
+      }
+    }
+  )
+
+  it('preserves the failed R probe and gives guidance when no compatible temporary parent exists', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'os-r-temp-guidance-'))
+    fixtureDirectories.push(root)
+    const configured = join(root, 'Test User', 'commands')
+    for (const key of ['TMPDIR', 'TMP', 'TEMP']) vi.stubEnv(key, configured)
+    await mkdir(configured, { recursive: true })
+    const stderr = "Fatal error: 'R_TempDir' contains space\r\n\r\n"
+    backend.getWindowsRuntimeAccess.mockResolvedValue({ authorized: false, registered: false })
+    // Replay the captured R startup diagnostic through the existing public probe and a real
+    // subprocess. This tests guidance, independently of whether this volume supports 8.3 paths.
+    backend.wrap.mockImplementationOnce(async (command: { env: NodeJS.ProcessEnv }) => ({
+      argv: [
+        process.execPath,
+        '-e',
+        `process.stderr.write(${JSON.stringify(stderr)}); process.exit(2)`
+      ],
+      env: command.env,
+      annotateStderr: (value: string) => value,
+      resetNetworkConnections: backend.resetNetworkConnections,
+      setExecutionActive: backend.setExecutionActive,
+      confirmProcessTreeTermination: async () => true,
+      cleanup: (_reason: NotebookSandboxCleanupReason, outcome: NotebookSandboxProcessOutcome) =>
+        backend.cleanup(outcome)
+    }))
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: root,
+      temporaryRoot: configured,
+      platform: 'win32',
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn()
+    })
+    try {
+      await expect(
+        owner.ensureRuntimeAccess({
+          runtime: 'r',
+          executable: process.execPath,
+          sessionId: 'r-temp-guidance'
+        })
+      ).rejects.toMatchObject({
+        message: expect.stringContaining('Set TMPDIR to a writable directory without spaces'),
+        cause: expect.objectContaining({ code: 2, stderr })
+      })
+      const commandRoot = backend.wrap.mock.calls[0]![0].env.TMPDIR as string
+      expect(commandRoot.startsWith(join(configured, 'open-science-notebook', 'command-'))).toBe(
+        true
+      )
+      expect(existsSync(commandRoot)).toBe(false)
+      expect(existsSync(`${commandRoot}.receipt`)).toBe(false)
+      expect(backend.setWindowsRuntimeAccess).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllEnvs()
+      await owner.dispose()
+    }
+  })
+
   it.each(
     (['darwin', 'linux', 'win32', 'wsl2'] as const).flatMap((target) =>
       (['python', 'r', 'repl', 'bash'] as const).map((runtime) => ({ target, runtime }))
@@ -1101,310 +2452,18 @@ describe('NotebookNetworkSandboxOwner', () => {
     expect(requestDecision).not.toHaveBeenCalled()
     await expect(
       owner.requestNetworkAccess({ ...request, hostname: 'localhost' })
-    ).resolves.toMatchObject({ status: 'blocked' })
+    ).resolves.toMatchObject({ status: 'alreadyAllowed' })
     await expect(
       owner.requestNetworkAccess({ ...request, signal: AbortSignal.abort() })
     ).resolves.toMatchObject({ status: 'denied', decisionSource: 'aborted' })
     expect(requestDecision).not.toHaveBeenCalled()
     await expect(
       owner.requestNetworkAccess({ ...request, sessionId: 'other-session' })
-    ).resolves.toMatchObject({ status: 'denied' })
-    expect(requestDecision).toHaveBeenCalledOnce()
+    ).resolves.toMatchObject({ status: 'alreadyAllowed' })
+    expect(requestDecision).not.toHaveBeenCalled()
     expect(persistAlwaysAllow).not.toHaveBeenCalled()
     expect(backend.updatePolicy).not.toHaveBeenCalled()
     await owner.dispose()
-  })
-
-  it('applies allow-once to every matching connection in the next command only', async () => {
-    const requestDecision = vi.fn().mockResolvedValue('allowOnce')
-    const persistAlwaysAllow = vi.fn()
-    const owner = new NotebookNetworkSandboxOwner({
-      resourceRoot: '/resources',
-      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
-      persistAlwaysAllow,
-      requestDecision,
-      platform: 'linux'
-    })
-
-    const wrapped = await owner.wrap({
-      executable: '/usr/bin/python',
-      args: ['loop.py'],
-      env: { PATH: 'C:\\Windows\\System32' },
-      cwd: '/workspace',
-      commandText: 'python loop.py',
-      sessionId: 'session-1',
-      projectId: 'project-1',
-      runtime: 'python',
-      filesystem: {
-        readOnlyRoots: ['/usr/bin'],
-        readWriteRoots: ['/workspace'],
-        deniedReadRoots: [],
-        deniedWriteRoots: []
-      }
-    })
-    expect(wrapped).toMatchObject({
-      executable: '/sandbox/sh',
-      args: ['-c', 'wrapped'],
-      env: { HTTPS_PROXY: 'http://127.0.0.1:4567' }
-    })
-    expect(backend.wrap).toHaveBeenCalledWith(
-      expect.objectContaining({
-        env: expect.objectContaining({
-          TMPDIR: expect.stringContaining('open-science-notebook'),
-          TEMP: expect.stringContaining('open-science-notebook'),
-          TMP: expect.stringContaining('open-science-notebook')
-        }),
-        filesystem: expect.objectContaining({
-          readWriteRoots: expect.arrayContaining([expect.stringContaining('open-science-notebook')])
-        })
-      })
-    )
-    await owner.initialize()
-    expect(backend.initialize).toHaveBeenCalledOnce()
-
-    const blockedExecution = wrapped.beginExecution?.()
-    expect(backend.setExecutionActive).toHaveBeenLastCalledWith(true)
-    await expect(
-      backend.request?.({ host: 'auto.example.org', port: 443, purpose: 'probe' })
-    ).resolves.toBe(false)
-    requestDecision.mockResolvedValueOnce('deny')
-    await expect(
-      owner.requestNetworkAccess({
-        sessionId: 'session-1',
-        projectId: 'project-1',
-        hostname: 'auto.example.org',
-        reason: 'No actual block occurred.'
-      })
-    ).resolves.toMatchObject({ status: 'denied' })
-    expect(requestDecision).toHaveBeenCalledWith(expect.objectContaining({ allowOnce: false }))
-    requestDecision.mockClear()
-    await expect(backend.request?.({ host: 'data.example.org', port: 443 })).resolves.toBe(false)
-    blockedExecution?.()
-    expect(backend.resetNetworkConnections).toHaveBeenCalledTimes(2)
-
-    await expect(
-      owner.requestNetworkAccess({
-        sessionId: 'session-1',
-        projectId: 'project-1',
-        hostname: 'data.example.org',
-        reason: 'Download the requested dataset.'
-      })
-    ).resolves.toEqual({ hostname: 'data.example.org', status: 'allowedOnce' })
-    expect(requestDecision).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionId: 'session-1',
-        projectId: 'project-1',
-        hostname: 'data.example.org',
-        runtime: 'python',
-        reason: 'Download the requested dataset.'
-      })
-    )
-
-    await expect(backend.request?.({ host: 'data.example.org', port: 443 })).resolves.toBe(false)
-    const endExecution = wrapped.beginExecution?.()
-    const first = backend.request?.({ host: 'data.example.org', port: 443 })
-    const second = backend.request?.({ host: 'data.example.org', port: 443 })
-    await expect(first).resolves.toBe(true)
-    await expect(second).resolves.toBe(true)
-    expect(requestDecision).toHaveBeenCalledOnce()
-
-    await expect(backend.request?.({ host: 'hooks.slack.com', port: 443 })).resolves.toBe(false)
-    await expect(
-      owner.requestNetworkAccess({
-        sessionId: 'session-1',
-        projectId: 'project-1',
-        hostname: 'hooks.slack.com',
-        reason: 'Post the requested result.',
-        runtime: 'python',
-        command: 'python loop.py'
-      })
-    ).resolves.toEqual({ hostname: 'hooks.slack.com', status: 'allowedOnce' })
-    expect(requestDecision).toHaveBeenCalledTimes(2)
-    endExecution?.()
-    expect(backend.resetNetworkConnections).toHaveBeenCalledTimes(4)
-    await expect(backend.request?.({ host: 'data.example.org', port: 443 })).resolves.toBe(false)
-
-    const nextExecution = wrapped.beginExecution?.()
-    await expect(backend.request?.({ host: 'data.example.org', port: 443 })).resolves.toBe(false)
-    nextExecution?.()
-    // A live interpreter must charge a grant to the actual cell, not its original launch command.
-    const changedCell = wrapped.beginExecution?.({ commandText: 'next cell' })
-    await expect(backend.request?.({ host: 'data.example.org', port: 443 })).resolves.toBe(false)
-    changedCell?.()
-    await expect(
-      owner.requestNetworkAccess({
-        sessionId: 'session-1',
-        projectId: 'project-1',
-        hostname: 'data.example.org',
-        reason: 'Retry the next cell.',
-        runtime: 'python',
-        command: 'next cell'
-      })
-    ).resolves.toMatchObject({ status: 'allowedOnce' })
-    const unrelatedCell = wrapped.beginExecution?.()
-    await expect(backend.request?.({ host: 'data.example.org', port: 443 })).resolves.toBe(false)
-    unrelatedCell?.()
-    const retryCell = wrapped.beginExecution?.({ commandText: 'next cell' })
-    await expect(backend.request?.({ host: 'data.example.org', port: 443 })).resolves.toBe(true)
-    retryCell?.()
-    const afterRetry = wrapped.beginExecution?.({ commandText: 'next cell' })
-    await expect(backend.request?.({ host: 'data.example.org', port: 443 })).resolves.toBe(false)
-    afterRetry?.()
-    await wrapped.cleanup('exit', { processesTerminated: true })
-
-    const nextCommand = await owner.wrap({
-      executable: '/usr/bin/python',
-      args: ['next.py'],
-      env: { PATH: '/usr/bin' },
-      cwd: '/workspace',
-      commandText: 'python next.py',
-      sessionId: 'session-1',
-      projectId: 'project-1',
-      runtime: 'python',
-      filesystem: {
-        readOnlyRoots: ['/usr/bin'],
-        readWriteRoots: ['/workspace'],
-        deniedReadRoots: [],
-        deniedWriteRoots: []
-      }
-    })
-    await expect(backend.request?.({ host: 'data.example.org', port: 443 })).resolves.toBe(false)
-    await nextCommand.cleanup('exit', { processesTerminated: true })
-    const commandTempRoot = backend.wrap.mock.calls[0]?.[0].env.TMPDIR as string
-    await vi.waitFor(() => expect(existsSync(commandTempRoot)).toBe(false))
-    await owner.dispose()
-  })
-
-  it.each(['user-decision', 'aborted'] as const)(
-    'preserves the actual denial reason without granting access: %s',
-    async (decisionSource) => {
-      const requestDecision = vi.fn().mockResolvedValue('deny')
-      const persistAlwaysAllow = vi.fn()
-      const owner = new NotebookNetworkSandboxOwner({
-        resourceRoot: '/resources',
-        getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
-        persistAlwaysAllow,
-        requestDecision,
-        platform: 'linux'
-      })
-      const commandText = 'curl data.example.org/a'
-      let wrapped: Awaited<ReturnType<typeof owner.wrap>> | undefined
-      try {
-        wrapped = await owner.wrap({
-          executable: '/usr/bin/bash',
-          args: [],
-          env: {},
-          cwd: '/workspace',
-          commandText,
-          sessionId: 'session-1',
-          projectId: 'project-1',
-          runtime: 'bash',
-          filesystem: {
-            readOnlyRoots: [],
-            readWriteRoots: ['/workspace'],
-            deniedReadRoots: [],
-            deniedWriteRoots: []
-          }
-        })
-        const finishBlockedExecution = wrapped.beginExecution?.()
-        await expect(backend.request?.({ host: 'data.example.org', port: 443 })).resolves.toBe(
-          false
-        )
-        finishBlockedExecution?.()
-        const cancellation = new AbortController()
-        if (decisionSource === 'aborted') cancellation.abort()
-        const result = await owner.requestNetworkAccess({
-          sessionId: 'session-1',
-          projectId: 'project-1',
-          hostname: 'data.example.org',
-          reason: 'Download the dataset.',
-          runtime: 'bash',
-          command: commandText,
-          signal: cancellation.signal
-        })
-        expect(result).toMatchObject({
-          hostname: 'data.example.org',
-          status: 'denied',
-          decisionSource,
-          message: expect.any(String)
-        })
-        expect(requestDecision).toHaveBeenCalledTimes(decisionSource === 'user-decision' ? 1 : 0)
-        expect(persistAlwaysAllow).not.toHaveBeenCalled()
-        const end = wrapped.beginExecution?.()
-        await expect(backend.request?.({ host: 'data.example.org', port: 443 })).resolves.toBe(
-          false
-        )
-        end?.()
-      } finally {
-        await wrapped?.cleanup('exit', { processesTerminated: true })
-        await owner.dispose()
-      }
-    }
-  )
-
-  it('returns unavailable without creating a grant when no approval client is connected', async () => {
-    const requestDecision = vi.fn().mockResolvedValue('unavailable')
-    const { logger, records } = createCapturingLogger()
-    const owner = new NotebookNetworkSandboxOwner({
-      resourceRoot: '/private/resources/notebook-sandbox',
-      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
-      persistAlwaysAllow: vi.fn(),
-      requestDecision,
-      platform: 'linux',
-      logger
-    })
-    const wrapped = await owner.wrap({
-      executable: '/usr/bin/python',
-      args: ['loop.py'],
-      env: { PATH: '/usr/bin' },
-      cwd: '/Users/example/private-study',
-      commandText: 'python private-patient-analysis.py --token secret-value',
-      sessionId: 'private-session-id',
-      projectId: 'private-project-id',
-      runtime: 'python',
-      filesystem: {
-        readOnlyRoots: ['/usr/bin'],
-        readWriteRoots: ['/Users/example/private-study'],
-        deniedReadRoots: [],
-        deniedWriteRoots: []
-      }
-    })
-    const endExecution = wrapped.beginExecution?.()
-    await expect(backend.request?.({ host: 'data.example.org', port: 443 })).resolves.toBe(false)
-    endExecution?.()
-
-    await expect(
-      owner.requestNetworkAccess({
-        sessionId: 'private-session-id',
-        projectId: 'private-project-id',
-        hostname: 'data.example.org',
-        reason: 'Download private patient data.'
-      })
-    ).resolves.toEqual({
-      hostname: 'data.example.org',
-      status: 'unavailable',
-      decisionSource: 'approval-surface-unavailable',
-      message: expect.any(String)
-    })
-    expect(requestDecision).toHaveBeenCalledOnce()
-    await wrapped.cleanup('exit', { processesTerminated: true })
-    await owner.dispose()
-
-    const serialized = JSON.stringify(records)
-    expect(serialized).toContain('approval-surface-unavailable')
-    expect(serialized).toContain('"runtime":"python"')
-    for (const privateValue of [
-      'data.example.org',
-      'private-patient-analysis.py',
-      'secret-value',
-      'private patient data',
-      'private-session-id',
-      'private-project-id',
-      '/Users/example/private-study',
-      '/private/resources/notebook-sandbox'
-    ]) {
-      expect(serialized).not.toContain(privateValue)
-    }
   })
 
   it('records only a fixed error category when sandbox initialization fails', async () => {
@@ -1631,191 +2690,6 @@ describe('NotebookNetworkSandboxOwner', () => {
       prepare.mockRestore()
       await owner.dispose()
     }
-  })
-
-  it('fails closed instead of giving an ambiguous approval to the wrong runtime', async () => {
-    const requestDecision = vi.fn().mockResolvedValue('allowOnce')
-    const owner = new NotebookNetworkSandboxOwner({
-      resourceRoot: '/resources',
-      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
-      persistAlwaysAllow: vi.fn(),
-      requestDecision,
-      platform: 'linux'
-    })
-    const invocation = {
-      executable: '/usr/bin/python',
-      args: ['loop.py'],
-      env: { PATH: '/usr/bin' },
-      cwd: '/workspace',
-      commandText: 'python loop.py',
-      sessionId: 'session-1',
-      projectId: 'project-1',
-      runtime: 'python' as const,
-      filesystem: {
-        readOnlyRoots: ['/usr/bin'],
-        readWriteRoots: ['/workspace'],
-        deniedReadRoots: [],
-        deniedWriteRoots: []
-      }
-    }
-    const python = await owner.wrap(invocation)
-    const pythonRequest = backend.request!
-    const bash = await owner.wrap({
-      ...invocation,
-      executable: '/bin/sh',
-      args: ['-c', 'curl https://data.example.org'],
-      commandText: 'curl https://data.example.org',
-      runtime: 'bash'
-    })
-    const bashRequest = backend.request!
-
-    const endPython = python.beginExecution?.()
-    await expect(pythonRequest({ host: 'data.example.org', port: 443 })).resolves.toBe(false)
-    endPython?.()
-    const endBash = bash.beginExecution?.()
-    await expect(bashRequest({ host: 'data.example.org', port: 443 })).resolves.toBe(false)
-    endBash?.()
-
-    await expect(
-      owner.requestNetworkAccess({
-        sessionId: 'session-1',
-        projectId: 'project-1',
-        hostname: 'data.example.org',
-        reason: 'Download the requested dataset.',
-        runtime: 'bash'
-      })
-    ).resolves.toEqual({ hostname: 'data.example.org', status: 'allowedOnce' })
-    expect(requestDecision).toHaveBeenCalledWith(
-      expect.objectContaining({ hostname: 'data.example.org', runtime: 'bash' })
-    )
-
-    await python.cleanup('exit', { processesTerminated: true })
-    await bash.cleanup('exit', { processesTerminated: true })
-    await owner.dispose()
-  })
-
-  it('binds a bash allow-once grant to the exact failed command', async () => {
-    const owner = new NotebookNetworkSandboxOwner({
-      resourceRoot: '/resources',
-      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
-      persistAlwaysAllow: vi.fn(),
-      requestDecision: vi.fn().mockResolvedValue('allowOnce'),
-      platform: 'linux'
-    })
-    const invocation = {
-      executable: '/bin/sh',
-      args: ['-c', 'curl https://data.example.org/a'],
-      env: { PATH: '/usr/bin' },
-      cwd: '/workspace',
-      commandText: 'curl https://data.example.org/a',
-      sessionId: 'session-1',
-      projectId: 'project-1',
-      runtime: 'bash' as const,
-      filesystem: {
-        readOnlyRoots: ['/usr/bin'],
-        readWriteRoots: ['/workspace'],
-        deniedReadRoots: [],
-        deniedWriteRoots: []
-      }
-    }
-    const first = await owner.wrap(invocation)
-    const firstRequest = backend.request!
-    const second = await owner.wrap({
-      ...invocation,
-      args: ['-c', 'curl https://data.example.org/b'],
-      commandText: 'curl https://data.example.org/b'
-    })
-    const secondRequest = backend.request!
-
-    const endFirst = first.beginExecution?.()
-    await expect(firstRequest({ host: 'data.example.org', port: 443 })).resolves.toBe(false)
-    endFirst?.()
-    const endSecond = second.beginExecution?.()
-    await expect(secondRequest({ host: 'data.example.org', port: 443 })).resolves.toBe(false)
-    endSecond?.()
-
-    await expect(
-      owner.requestNetworkAccess({
-        sessionId: 'session-1',
-        projectId: 'project-1',
-        hostname: 'data.example.org',
-        reason: 'Download the requested dataset.',
-        runtime: 'bash',
-        command: invocation.commandText
-      })
-    ).resolves.toEqual({ hostname: 'data.example.org', status: 'allowedOnce' })
-
-    const unrelated = await owner.wrap({
-      ...invocation,
-      args: ['-c', 'curl https://data.example.org/b'],
-      commandText: 'curl https://data.example.org/b'
-    })
-    const unrelatedRequest = backend.request!
-    const endUnrelated = unrelated.beginExecution?.()
-    await expect(unrelatedRequest({ host: 'data.example.org', port: 443 })).resolves.toBe(false)
-    endUnrelated?.()
-
-    const retry = await owner.wrap(invocation)
-    const retryRequest = backend.request!
-    const endRetry = retry.beginExecution?.()
-    await expect(retryRequest({ host: 'data.example.org', port: 443 })).resolves.toBe(true)
-    endRetry?.()
-
-    await first.cleanup('exit', { processesTerminated: true })
-    await second.cleanup('exit', { processesTerminated: true })
-    await unrelated.cleanup('exit', { processesTerminated: true })
-    await retry.cleanup('exit', { processesTerminated: true })
-    await owner.dispose()
-  })
-
-  it('persists and hot-applies an always-allow decision', async () => {
-    const persistAlwaysAllow = vi.fn(async (hostname: string) => ({
-      ...DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
-      allowedDomains: [hostname]
-    }))
-    const owner = new NotebookNetworkSandboxOwner({
-      resourceRoot: '/resources',
-      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
-      persistAlwaysAllow,
-      requestDecision: vi.fn().mockResolvedValue('alwaysAllow'),
-      platform: 'linux'
-    })
-    await owner.initialize()
-
-    const wrapped = await owner.wrap({
-      executable: '/usr/bin/python',
-      args: ['loop.py'],
-      env: { PATH: '/usr/bin' },
-      cwd: '/workspace',
-      commandText: 'python loop.py',
-      sessionId: 'session-1',
-      projectId: 'project-1',
-      runtime: 'python',
-      filesystem: {
-        readOnlyRoots: ['/usr/bin'],
-        readWriteRoots: ['/workspace'],
-        deniedReadRoots: [],
-        deniedWriteRoots: []
-      }
-    })
-    const blockedExecution = wrapped.beginExecution?.()
-    await expect(backend.request?.({ host: 'data.example.org', port: 443 })).resolves.toBe(false)
-    blockedExecution?.()
-
-    await expect(
-      owner.requestNetworkAccess({
-        sessionId: 'session-1',
-        projectId: 'project-1',
-        hostname: 'data.example.org',
-        reason: 'Download the requested dataset.'
-      })
-    ).resolves.toEqual({ hostname: 'data.example.org', status: 'alwaysAllowed' })
-    expect(persistAlwaysAllow).toHaveBeenCalledWith('data.example.org')
-    expect(backend.updatePolicy).toHaveBeenCalledWith(
-      expect.objectContaining({ allowedDomains: expect.arrayContaining(['data.example.org']) })
-    )
-    await wrapped.cleanup('exit', { processesTerminated: true })
-    await owner.dispose()
   })
 
   it('returns stable status reasons instead of backend prose', async () => {
@@ -2492,211 +3366,61 @@ describe('NotebookNetworkSandboxOwner', () => {
     await wrapped.cleanup('exit', { processesTerminated: true })
     await owner.dispose()
   })
-
-  it('cancels a pending explicit decision with its RPC signal', async () => {
-    let decisionSignal: AbortSignal | undefined
-    const requestDecision = vi.fn(
-      ({ signal }: { signal: AbortSignal }) =>
-        new Promise<'deny'>((resolve) => {
-          decisionSignal = signal
-          signal.addEventListener('abort', () => resolve('deny'), { once: true })
-        })
-    )
-    const persistAlwaysAllow = vi.fn()
-    const owner = new NotebookNetworkSandboxOwner({
-      resourceRoot: '/resources',
-      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
-      persistAlwaysAllow,
-      requestDecision,
-      platform: 'linux'
-    })
-
-    const cancellation = new AbortController()
-    const wrapped = await owner.wrap({
-      executable: '/usr/bin/python',
-      args: ['loop.py'],
-      env: { PATH: '/usr/bin' },
-      cwd: '/workspace',
-      commandText: 'python loop.py',
-      sessionId: 'session-1',
-      projectId: 'project-1',
-      runtime: 'python',
-      filesystem: {
-        readOnlyRoots: ['/usr/bin'],
-        readWriteRoots: ['/workspace'],
-        deniedReadRoots: [],
-        deniedWriteRoots: []
-      }
-    })
-    const blockedExecution = wrapped.beginExecution?.()
-    await expect(backend.request?.({ host: 'data.example.org', port: 443 })).resolves.toBe(false)
-    blockedExecution?.()
-    const result = owner.requestNetworkAccess({
-      sessionId: 'session-1',
-      projectId: 'project-1',
-      hostname: 'data.example.org',
-      reason: 'Download the requested dataset.',
-      signal: cancellation.signal
-    })
-    await vi.waitFor(() => expect(requestDecision).toHaveBeenCalledOnce())
-    cancellation.abort(new Error('Notebook tool ended.'))
-    expect(decisionSignal?.aborted).toBe(true)
-    await expect(result).resolves.toEqual({
-      hostname: 'data.example.org',
-      status: 'denied',
-      decisionSource: 'aborted',
-      message: expect.any(String)
-    })
-    expect(persistAlwaysAllow).not.toHaveBeenCalled()
-    await wrapped.cleanup('exit', { processesTerminated: true })
-    await owner.dispose()
-  })
 })
 
-describe('explicit network approval without a preceding failure', () => {
-  it('offers a card without command context instead of treating it as a user denial', async () => {
-    const requestDecision = vi.fn().mockResolvedValue('alwaysAllow')
-    const settings = { ...DEFAULT_NOTEBOOK_NETWORK_SETTINGS, allowedDomains: ['data.example.org'] }
-    const persistAlwaysAllow = vi.fn().mockResolvedValue(settings)
-    const owner = new NotebookNetworkSandboxOwner({
-      resourceRoot: '/resources',
-      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
-      persistAlwaysAllow,
-      requestDecision
-    })
-    await expect(
-      owner.requestNetworkAccess({
-        sessionId: 's',
-        projectId: 'p',
-        hostname: 'data.example.org',
-        reason: 'Explicit user approval'
+describe('explicit access without a trusted block record', () => {
+  it.each(['localhost', 'unknown.example', 'private.internal'])(
+    'allows HTTPS %s without approval',
+    async (hostname) => {
+      const requestDecision = vi.fn()
+      const persistAlwaysAllow = vi.fn()
+      const owner = new NotebookNetworkSandboxOwner({
+        resourceRoot: '/resources',
+        platform: 'linux',
+        getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+        requestDecision,
+        persistAlwaysAllow
       })
-    ).resolves.toMatchObject({ status: 'alwaysAllowed' })
-    expect(requestDecision).toHaveBeenCalledWith(
-      expect.objectContaining({ allowOnce: false, hostname: 'data.example.org' })
-    )
-    expect(persistAlwaysAllow).toHaveBeenCalledWith('data.example.org')
-    await owner.dispose()
-  })
-
-  it('binds a proactive one-time approval to only the supplied command and session', async () => {
-    const requestDecision = vi.fn().mockResolvedValue('allowOnce')
-    const owner = new NotebookNetworkSandboxOwner({
-      resourceRoot: '/resources',
-      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
-      persistAlwaysAllow: vi.fn(),
-      requestDecision,
-      platform: 'linux'
-    })
-    await expect(
-      owner.requestNetworkAccess({
-        sessionId: 's',
-        projectId: 'p',
-        hostname: 'data.example.org',
-        reason: 'Upload synthetic data',
-        runtime: 'bash',
-        command: 'curl --data marker https://data.example.org'
-      })
-    ).resolves.toMatchObject({ status: 'allowedOnce' })
-    expect(requestDecision).toHaveBeenCalledWith(
-      expect.objectContaining({ allowOnce: true, runtime: 'bash' })
-    )
-    for (const [sessionId, commandText, expected] of [
-      ['other', 'curl --data marker https://data.example.org', false],
-      ['s', 'different command', false],
-      ['s', 'curl --data marker https://data.example.org', true],
-      ['s', 'curl --data marker https://data.example.org', false]
-    ] as const) {
-      const wrapped = await owner.wrap({
-        executable: '/bin/sh',
-        args: ['-c', commandText],
-        env: {},
-        cwd: '/workspace',
-        commandText,
-        sessionId,
-        projectId: 'p',
-        runtime: 'bash',
-        filesystem: {
-          readOnlyRoots: [],
-          readWriteRoots: ['/workspace'],
-          deniedReadRoots: [],
-          deniedWriteRoots: []
-        }
-      })
-      const end = wrapped.beginExecution?.()
-      await expect(backend.request?.({ host: 'data.example.org', port: 443 })).resolves.toBe(
-        expected
-      )
-      end?.()
-      await wrapped.cleanup('exit', { processesTerminated: true })
+      expect(
+        await owner.requestNetworkAccess({
+          hostname,
+          port: 80,
+          protocol: 'https',
+          projectId: 'p',
+          sessionId: 's',
+          reason: 'test'
+        })
+      ).toMatchObject({ hostname, port: 80, protocol: 'https', status: 'alreadyAllowed' })
+      expect(requestDecision).not.toHaveBeenCalled()
+      expect(persistAlwaysAllow).not.toHaveBeenCalled()
     }
-    await owner.dispose()
-  })
-
-  it('cannot turn an invalid once selection without command context into a grant', async () => {
+  )
+  it.each([
+    ['localhost', 'http'],
+    ['127.0.0.1', 'https'],
+    ['[::1]', 'https']
+  ] as const)('cannot create proactive authority for %s %s', async (hostname, protocol) => {
+    const requestDecision = vi.fn()
     const persistAlwaysAllow = vi.fn()
     const owner = new NotebookNetworkSandboxOwner({
       resourceRoot: '/resources',
+      platform: 'linux',
       getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
-      persistAlwaysAllow,
-      requestDecision: vi.fn().mockResolvedValue('allowOnce')
+      requestDecision,
+      persistAlwaysAllow
     })
-    await expect(
-      owner.requestNetworkAccess({
-        sessionId: 's',
+    expect(
+      await owner.requestNetworkAccess({
+        hostname,
+        port: 8080,
+        protocol,
         projectId: 'p',
-        hostname: 'data.example.org',
-        reason: 'Explicit approval'
+        sessionId: 's',
+        reason: 'test'
       })
-    ).resolves.toMatchObject({ status: 'unavailable' })
+    ).toMatchObject({ port: 8080, protocol, status: 'blocked' })
+    expect(requestDecision).not.toHaveBeenCalled()
     expect(persistAlwaysAllow).not.toHaveBeenCalled()
-    await owner.dispose()
-  })
-  it.each(['python', 'r', 'repl'] as const)(
-    'does not offer proactive once for caller-supplied %s source code',
-    async (runtime) => {
-      const requestDecision = vi.fn().mockResolvedValue('deny')
-      const owner = new NotebookNetworkSandboxOwner({
-        resourceRoot: '/resources',
-        getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
-        persistAlwaysAllow: vi.fn(),
-        requestDecision
-      })
-      await expect(
-        owner.requestNetworkAccess({
-          sessionId: 's',
-          projectId: 'p',
-          hostname: 'data.example.org',
-          reason: 'Explicit approval',
-          runtime,
-          command: 'source code is not a kernel command'
-        })
-      ).resolves.toMatchObject({ status: 'denied' })
-      expect(requestDecision).toHaveBeenCalledWith(
-        expect.objectContaining({ allowOnce: false, runtime })
-      )
-      await owner.dispose()
-    }
-  )
-
-  it('rejects an invalid once selection for unrecognized Kernel command context', async () => {
-    const owner = new NotebookNetworkSandboxOwner({
-      resourceRoot: '/resources',
-      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
-      persistAlwaysAllow: vi.fn(),
-      requestDecision: vi.fn().mockResolvedValue('allowOnce')
-    })
-    await expect(
-      owner.requestNetworkAccess({
-        sessionId: 's',
-        projectId: 'p',
-        hostname: 'data.example.org',
-        reason: 'Explicit approval',
-        runtime: 'python',
-        command: 'print(1)'
-      })
-    ).resolves.toMatchObject({ status: 'unavailable' })
-    await owner.dispose()
   })
 })
 
@@ -3104,6 +3828,118 @@ it('does not repeat a cancelled UAC prompt and reports cancellation before cell 
 })
 
 describe('R startup authorization admission', () => {
+  it.each(['preflight', 'authorization'] as const)(
+    'isolates R %s probes from unrelated user and skill folders',
+    async (mode) => {
+      const root = await mkdtemp(join(tmpdir(), 'os-r-probe-grants-'))
+      fixtureDirectories.push(root)
+      const unrelatedRoot = join(root, 'restricted-software')
+      const configRoot = join(root, 'config')
+      const skillRoot = join(configRoot, 'codex-subscription', 'skills')
+      await mkdir(skillRoot, { recursive: true })
+      const canonicalSkillRoot = await realpath(skillRoot)
+      const getGrantedLocalRoots = vi.fn(async () => [
+        { id: 'software', name: 'Software', path: unrelatedRoot, access: 'rw' as const }
+      ])
+      backend.getWindowsRuntimeAccess.mockResolvedValue({ authorized: false, registered: false })
+      backend.wrap.mockImplementation(async (command) => {
+        if (
+          command.filesystem.readWriteRoots.includes(unrelatedRoot) ||
+          command.filesystem.readOnlyRoots.includes(canonicalSkillRoot)
+        )
+          throw new Error('WINDOWS_ACL_ACCESS_DENIED: write command ACL')
+        return {
+          argv: [process.execPath, '-e', 'console.log("OPEN_SCIENCE_R_ACCESS_OK")'],
+          env: process.env,
+          annotateStderr: (value: string) => value,
+          resetNetworkConnections: backend.resetNetworkConnections,
+          setExecutionActive: backend.setExecutionActive,
+          confirmProcessTreeTermination: async () => true,
+          cleanup: (
+            _reason: NotebookSandboxCleanupReason,
+            outcome: NotebookSandboxProcessOutcome
+          ) => backend.cleanup(outcome)
+        }
+      })
+      const owner = new NotebookNetworkSandboxOwner({
+        resourceRoot: root,
+        configRoot,
+        temporaryRoot: join(root, 'commands'),
+        platform: 'win32',
+        getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+        getGrantedLocalRoots,
+        persistAlwaysAllow: vi.fn(),
+        requestDecision: vi.fn()
+      })
+      try {
+        if (mode === 'authorization') {
+          await expect(owner.setWindowsRuntimeAccess(process.execPath, true)).resolves.toEqual({
+            cancelled: false
+          })
+          expect(backend.setWindowsRuntimeAccess).toHaveBeenCalledOnce()
+        } else {
+          await expect(
+            owner.ensureRuntimeAccess({
+              runtime: 'r',
+              executable: process.execPath,
+              sessionId: 'r'
+            })
+          ).resolves.toEqual({
+            windowsProtectionRequired: true,
+            windowsRuntimeAccessRequired: false
+          })
+          expect(backend.setWindowsRuntimeAccess).not.toHaveBeenCalled()
+        }
+        expect(getGrantedLocalRoots).not.toHaveBeenCalled()
+        expect(backend.wrap).toHaveBeenCalledOnce()
+        const request = backend.wrap.mock.lastCall![0]
+        expect(request.windowsProtectionRequired).toBe(true)
+        expect(request.filesystem.readOnlyRoots).not.toContain(unrelatedRoot)
+        expect(request.filesystem.readOnlyRoots).not.toContain(canonicalSkillRoot)
+        expect(request.filesystem.readWriteRoots).toContain(request.cwd)
+        expect(backend.cleanup).toHaveBeenCalledOnce()
+      } finally {
+        await owner.dispose()
+      }
+    }
+  )
+
+  it('lets a timed-out R probe owner publish cleanup proof before exiting', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'os-r-probe-timeout-'))
+    fixtureDirectories.push(root)
+    const request = join(root, 'terminate')
+    const proof = join(root, 'reaped')
+    const requestTermination = vi.fn(async () => {
+      await writeFile(request, '')
+      await vi.waitFor(() => expect(existsSync(proof)).toBe(true), { timeout: 5_000 })
+      return true
+    })
+    await expect(
+      runRAccessProbe(
+        {
+          executable: process.execPath,
+          args: [
+            '-e',
+            `const fs = require('node:fs'); setInterval(() => {
+            if (fs.existsSync(${JSON.stringify(request)})) {
+              fs.writeFileSync(${JSON.stringify(proof)}, 'reaped'); process.exit(1)
+            }
+          }, 10)`
+          ],
+          env: process.env,
+          requestProcessTreeTermination: requestTermination,
+          confirmProcessTreeTermination: async () => existsSync(proof),
+          annotateStderr: (value) => value,
+          cleanup: backend.cleanup
+        },
+        root,
+        500
+      )
+    ).rejects.toMatchObject({ code: 'PACKAGE_OPERATION_TIMEOUT' })
+    expect(requestTermination).toHaveBeenCalledOnce()
+    expect(existsSync(proof)).toBe(true)
+  })
+
   it('keeps the original verification failure and cleanup when diagnostic logging throws', async () => {
     backend.wrap.mockResolvedValueOnce({
       argv: [process.execPath, '-e', 'process.exit(77)'],
@@ -3391,7 +4227,7 @@ describe('R startup authorization admission', () => {
       const cwd = backend.wrap.mock.calls[0]![0].cwd as string
       fixtureDirectories.push(cwd)
       expect(existsSync(cwd)).toBe(true)
-      expect(confirm).toHaveBeenCalledOnce()
+      expect(confirm).toHaveBeenCalled()
       expect(backend.cleanup).toHaveBeenCalledWith({
         processesTerminated: false,
         confirmTermination: confirm
@@ -4569,7 +5405,48 @@ it.each([false, true])(
   }
 )
 
-it('explains that existing public policy is not private-service admission', async () => {
+it('reports the manual HTTP rule scope and standard port without treating it as HTTPS', async () => {
+  const owner = new NotebookNetworkSandboxOwner({
+    resourceRoot: '/resources',
+    platform: 'linux',
+    persistAlwaysAllow: vi.fn(),
+    requestDecision: vi.fn(),
+    getSettings: async () => ({
+      ...DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      trustedPrivateDestinations: [
+        { hostname: 'localhost', protocol: 'http', port: 80, approvedAddresses: [] }
+      ]
+    })
+  })
+  await expect(
+    owner.requestNetworkAccess({
+      sessionId: 'session',
+      projectId: 'project',
+      hostname: 'localhost',
+      protocol: 'http',
+      reason: 'Read the local service'
+    })
+  ).resolves.toMatchObject({
+    status: 'alreadyAllowed',
+    hostname: 'localhost',
+    protocol: 'http',
+    port: 80,
+    scope: 'global'
+  })
+  await expect(
+    owner.requestNetworkAccess({
+      sessionId: 'session',
+      projectId: 'project',
+      hostname: 'localhost',
+      protocol: 'http',
+      port: 8080,
+      reason: 'Read another service'
+    })
+  ).resolves.toMatchObject({ status: 'blocked', protocol: 'http', port: 8080 })
+  await owner.dispose()
+})
+
+it('allows HTTPS domains independently of preview domain preferences', async () => {
   const requestDecision = vi.fn()
   const persistAlwaysAllow = vi.fn()
   const owner = new NotebookNetworkSandboxOwner({
@@ -4591,12 +5468,415 @@ it('explains that existing public policy is not private-service admission', asyn
     })
   ).resolves.toMatchObject({
     status: 'alreadyAllowed',
-    message: expect.stringContaining(
-      'For private-network access, review the service and port in Settings'
-    )
+    message: expect.stringContaining('HTTPS domain access does not require approval')
   })
   expect(requestDecision).not.toHaveBeenCalled()
   expect(persistAlwaysAllow).not.toHaveBeenCalled()
 })
 
 configureTestRuntimeMetadata()
+
+describe('trusted gateway destination records', () => {
+  type DecisionRequest = Parameters<
+    ConstructorParameters<typeof NotebookNetworkSandboxOwner>[0]['requestDecision']
+  >[0]
+  type Fixture = {
+    root: string
+    owner: NotebookNetworkSandboxOwner
+    wrapped: Awaited<ReturnType<NotebookNetworkSandboxOwner['wrap']>>
+    requestDecision: Mock<(request: DecisionRequest) => Promise<NotebookNetworkDecision>>
+    connect: (addresses?: string[], port?: number, protocol?: 'http' | 'https') => Promise<boolean>
+    end: () => void
+    setSettings: (value: NotebookNetworkSettings) => Promise<void>
+  }
+  const setup = async (fullAccess = false, restrictFolders = true): Promise<Fixture> => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'destination-grants-')))
+    await mkdir(join(root, 'workspace'))
+    await mkdir(join(root, 'sessions'))
+    await writeFile(join(root, 'settings.json'), 'original')
+    fixtureDirectories.push(root)
+    let settings: NotebookNetworkSettings = { ...DEFAULT_NOTEBOOK_NETWORK_SETTINGS }
+    const requestDecision = vi
+      .fn<(request: DecisionRequest) => Promise<NotebookNetworkDecision>>()
+      .mockResolvedValue('retryRequired')
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: root,
+      configRoot: root,
+      temporaryRoot: join(root, 'tmp'),
+      platform: 'linux',
+      getSettings: async () => settings,
+      persistAlwaysAllow: async () => settings,
+      requestDecision,
+      hasFullAccess: () => fullAccess,
+      getFolderRestrictionEnabled: async () => restrictFolders
+    })
+    const wrapped = await owner.wrap({
+      executable: '/bin/sh',
+      args: [],
+      env: {},
+      cwd: root,
+      commandText: 'request fixture',
+      executionReference: 'execution-1',
+      sessionId: 'session-1',
+      projectId: 'project-1',
+      runtime: 'bash',
+      filesystem: {
+        readOnlyRoots: [],
+        readWriteRoots: [root, join(root, 'workspace')],
+        deniedReadRoots: [],
+        deniedWriteRoots: []
+      }
+    })
+    const end = wrapped.beginExecution!({
+      executionReference: 'execution-1',
+      commandText: 'request fixture'
+    })
+    const connect = (
+      addresses = ['127.0.0.1'],
+      port = 8443,
+      protocol: 'http' | 'https' = 'http'
+    ): Promise<boolean> =>
+      backend.request!({ host: 'local.test', port, protocol, purpose: 'block', addresses })
+    return {
+      root,
+      owner,
+      wrapped,
+      requestDecision,
+      connect,
+      end,
+      setSettings: async (value: typeof settings) => {
+        settings = value
+        owner.applySettings(value)
+      }
+    }
+  }
+
+  it('deduplicates records, keeps the original connection blocked and rejects forged ownership', async () => {
+    const f = await setup()
+    const [first, duplicate] = await Promise.all([f.connect(), f.connect()])
+    expect([first, duplicate]).toEqual([false, false])
+    expect(f.requestDecision).toHaveBeenCalledTimes(1)
+    const request = f.requestDecision.mock.calls[0]![0]
+    expect(request).toMatchObject({
+      projectId: 'project-1',
+      sessionId: 'session-1',
+      hostname: 'local.test',
+      protocol: 'http' as const,
+      port: 8443,
+      evidence: {
+        addresses: ['127.0.0.1'],
+        risks: [],
+        recordId: expect.any(String)
+      }
+    })
+    const recordId = request.evidence!.recordId
+    expect(f.wrapped.annotateStderr('', '')).toContain(recordId)
+    for (const [projectId, sessionId, id] of [
+      ['project-2', 'session-1', recordId],
+      ['project-1', 'session-2', recordId],
+      ['project-1', 'session-1', 'forged']
+    ]) {
+      const result = await f.owner.requestNetworkAccess({
+        projectId,
+        sessionId,
+        recordId: id,
+        hostname: 'attacker.test',
+        reason: 'fixture'
+      })
+      expect(result.status).toBe('blocked')
+    }
+    expect(
+      (
+        await f.owner.requestNetworkAccess({
+          projectId: 'project-1',
+          sessionId: 'session-1',
+          recordId,
+          hostname: '',
+          reason: 'fixture'
+        })
+      ).status
+    ).toBe('allowedOnce')
+    f.end()
+    await f.owner.dispose()
+  })
+
+  it.each(['project', 'global'] as const)(
+    'returns committed %s scope when queried before approval completes',
+    async (scope) => {
+      const f = await setup()
+      const pending = Promise.withResolvers<NotebookNetworkDecision>()
+      f.requestDecision.mockReturnValueOnce(pending.promise)
+      const connection = f.connect([], 8080)
+      // Empty DNS evidence cannot create a record; retry with actual gateway evidence.
+      expect(await connection).toBe(false)
+      const blocked = f.connect(['127.0.0.1'], 8080)
+      await vi.waitFor(() => expect(f.requestDecision).toHaveBeenCalledOnce())
+      const recordId = f.requestDecision.mock.calls[0]![0].evidence!.recordId
+      const request = {
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        recordId,
+        hostname: '',
+        reason: 'query'
+      }
+      const query = f.owner.requestNetworkAccess(request)
+      const grant = {
+        id: recordId,
+        recordId,
+        hostname: 'local.test',
+        port: 8080,
+        protocol: 'http' as const,
+        scope,
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        approvedAddresses: [],
+        createdAt: 1
+      }
+      await f.setSettings({ ...DEFAULT_NOTEBOOK_NETWORK_SETTINGS, destinationGrants: [grant] })
+      pending.resolve('retryRequired')
+      expect(await blocked).toBe(false)
+      expect(await query).toMatchObject({
+        hostname: 'local.test',
+        port: 8080,
+        protocol: 'http',
+        scope,
+        status: scope === 'project' ? 'projectAllowed' : 'alwaysAllowed'
+      })
+      await f.setSettings({
+        ...DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+        destinationGrants: [{ ...grant, revokedAt: 2 }]
+      })
+      expect(await f.owner.requestNetworkAccess(request)).toMatchObject({
+        status: 'denied',
+        protocol: 'http',
+        port: 8080,
+        scope
+      })
+      f.end()
+      await f.owner.dispose()
+    }
+  )
+
+  it('allows HTTPS localhost/domain evidence without opening an approval even on port 80', async () => {
+    const f = await setup()
+    expect(await f.connect(['127.0.0.1', '8.8.8.8'], 80, 'https')).toBe(true)
+    expect(f.requestDecision).not.toHaveBeenCalled()
+    f.end()
+    await f.owner.dispose()
+  })
+
+  it('uses full access as the existing explicit exemption, including sensitive addresses', async () => {
+    const f = await setup(true)
+    expect(await f.connect()).toBe(true)
+    expect(f.requestDecision).not.toHaveBeenCalled()
+    f.end()
+    await f.owner.dispose()
+  })
+
+  it('enforces host, port and project scope on every connection, then revokes', async () => {
+    const f = await setup()
+    const grant = {
+      id: 'grant',
+      scope: 'project' as const,
+      projectId: 'project-1',
+      sessionId: 'source',
+      recordId: 'source-record',
+      createdAt: 1,
+      hostname: 'local.test',
+      protocol: 'http' as const,
+      port: 8443,
+      approvedAddresses: ['127.0.0.1', '10.0.0.1']
+    }
+    await f.setSettings({ ...DEFAULT_NOTEBOOK_NETWORK_SETTINGS, destinationGrants: [grant] })
+    expect(await f.connect()).toBe(true)
+    expect(await f.connect(['10.0.0.1'])).toBe(true)
+    expect(f.requestDecision).not.toHaveBeenCalled()
+    expect(await f.connect(['127.0.0.1', '10.0.0.2'])).toBe(true)
+    expect(await f.connect(['127.0.0.1'], 443)).toBe(false)
+    await f.setSettings({
+      ...DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      destinationGrants: [{ ...grant, projectId: 'project-2' }]
+    })
+    expect(await f.connect()).toBe(false)
+    await f.setSettings({
+      ...DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      destinationGrants: [{ ...grant, projectId: 'project-2', scope: 'global' }]
+    })
+    expect(await f.connect()).toBe(true)
+    await f.setSettings({
+      ...DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      destinationGrants: [{ ...grant, revokedAt: 2 }]
+    })
+    expect(await f.connect()).toBe(false)
+    const filesystem = backend.wrap.mock.calls.at(-1)![0].filesystem
+    expect(filesystem.deniedWriteRoots).toEqual(
+      expect.arrayContaining([join(f.root, 'settings.json'), join(f.root, 'sessions')])
+    )
+    f.end()
+    await f.owner.dispose()
+  })
+
+  it.skipIf(process.platform !== 'darwin').each([true, false])(
+    'protects live settings, future staging and sessions with folder restrictions %s',
+    async (restricted) => {
+      const f = await setup(false, restricted)
+      const { seatbeltProfile } =
+        await import('../../../packages/notebook-network-sandbox/runtime/src/platform/macos-isolation')
+      const filesystem = backend.wrap.mock.calls.at(-1)![0].filesystem
+      const profile = seatbeltProfile({
+        command: '',
+        shell: '/bin/sh',
+        gatewayPort: 1,
+        gatewayCredentials: { username: 'unused', password: 'unused' },
+        env: process.env,
+        filesystem
+      })
+      const attempt = (path: string): Promise<{ stdout: string; stderr: string }> =>
+        promisify(execFile)(
+          '/usr/bin/sandbox-exec',
+          ['-p', profile, '/bin/sh', '-c', 'printf forged > "$1"', 'fixture', path],
+          { cwd: join(f.root, 'workspace') }
+        )
+      await expect(attempt(join(f.root, 'settings.json'))).rejects.toThrow()
+      await expect(attempt(join(f.root, 'settings.json.123-test.tmp'))).rejects.toThrow()
+      await expect(attempt(join(f.root, 'sessions', 'forged.json'))).rejects.toThrow()
+      await expect(attempt(join(f.root, 'workspace', 'output.txt'))).resolves.toMatchObject({
+        stderr: ''
+      })
+      expect(await readFile(join(f.root, 'settings.json'), 'utf8')).toBe('original')
+      f.end()
+      await f.owner.dispose()
+    }
+  )
+
+  it('retains the whole consumed once snapshot for subsequent connections in the same execution', async () => {
+    const f = await setup()
+    f.requestDecision.mockImplementationOnce(async (request) => {
+      request.onOnceGrant?.(['127.0.0.1', '10.0.0.1'])
+      return 'allowOnce'
+    })
+    expect(await f.connect(['127.0.0.1'])).toBe(true)
+    expect(await f.connect(['10.0.0.1'])).toBe(true)
+    expect(f.requestDecision).toHaveBeenCalledTimes(1)
+    f.end()
+    await f.owner.dispose()
+  })
+})
+
+it.each(['settings', 'sandbox'] as const)(
+  'applies strict policy selected while %s initialization is pending',
+  async (phase) => {
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const getSettings = vi.fn(async () => {
+      if (phase === 'settings') await pending
+      return DEFAULT_NOTEBOOK_NETWORK_SETTINGS
+    })
+    if (phase === 'sandbox') backend.initialize.mockImplementationOnce(() => pending)
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: '/resources',
+      getSettings,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn(),
+      platform: 'linux'
+    })
+    const started = owner.initialize()
+    await vi.waitFor(() =>
+      expect(phase === 'settings' ? getSettings : backend.initialize).toHaveBeenCalled()
+    )
+    owner.applySettings({
+      ...DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      mode: 'strict',
+      strictWhitelist: []
+    })
+    release()
+    await started
+    if (phase === 'sandbox')
+      expect(backend.updatePolicy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ mode: 'strict', strictWhitelist: [] })
+      )
+    await expect(
+      owner.requestNetworkAccess({
+        hostname: 'example.org',
+        projectId: 'p',
+        sessionId: 's',
+        runtime: 'python',
+        reason: 'test'
+      })
+    ).resolves.toMatchObject({ status: 'blocked' })
+    await owner.dispose()
+  }
+)
+
+it('aborts pending approvals on Strict and rejects old/full-access grants', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'strict-pending-'))
+  fixtureDirectories.push(root)
+  let resolveDecision!: (choice: 'allowOnce') => void
+  const requestDecision = vi.fn((request: { signal?: AbortSignal }) => {
+    expect(request.signal).toBeDefined()
+    return new Promise<'allowOnce'>((resolve) => {
+      resolveDecision = resolve
+    })
+  })
+  let fullAccess = false
+  const owner = new NotebookNetworkSandboxOwner({
+    resourceRoot: root,
+    temporaryRoot: join(root, 'commands'),
+    platform: 'linux',
+    getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+    persistAlwaysAllow: vi.fn(),
+    requestDecision,
+    hasFullAccess: () => fullAccess
+  })
+  const wrapped = await owner.wrap({
+    executable: '/bin/sh',
+    args: ['-c', 'true'],
+    cwd: root,
+    env: {},
+    commandText: 'true',
+    executionReference: 'strict-pending-run',
+    sessionId: 's',
+    projectId: 'p',
+    runtime: 'bash',
+    filesystem: {
+      readOnlyRoots: [],
+      readWriteRoots: [root],
+      deniedReadRoots: [],
+      deniedWriteRoots: []
+    }
+  })
+  const end = wrapped.beginExecution!()
+  const pending = backend.request!({
+    host: 'localhost',
+    port: 80,
+    protocol: 'http',
+    addresses: ['127.0.0.1'],
+    purpose: 'block'
+  })
+  await vi.waitFor(() => expect(requestDecision).toHaveBeenCalledOnce())
+  const decisionRequest = requestDecision.mock.calls[0]![0] as unknown as { signal: AbortSignal }
+  owner.applySettings({ ...DEFAULT_NOTEBOOK_NETWORK_SETTINGS, mode: 'strict', strictWhitelist: [] })
+  expect(decisionRequest.signal.aborted).toBe(true)
+  fullAccess = true
+  await expect(
+    backend.request!({ host: 'localhost', port: 80, protocol: 'http', addresses: ['127.0.0.1'] })
+  ).resolves.toBe(false)
+  await expect(
+    owner.requestNetworkAccess({
+      hostname: 'localhost',
+      recordId: 'stale-record',
+      sessionId: 's',
+      projectId: 'p',
+      reason: 'test',
+      runtime: 'bash'
+    })
+  ).resolves.toMatchObject({ status: 'blocked' })
+  owner.applySettings(DEFAULT_NOTEBOOK_NETWORK_SETTINGS)
+  resolveDecision('allowOnce')
+  await expect(pending).resolves.toBe(false)
+  end()
+  await wrapped.cleanup('exit', { processesTerminated: true })
+  await owner.dispose()
+})

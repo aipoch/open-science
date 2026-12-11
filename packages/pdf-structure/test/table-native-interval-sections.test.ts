@@ -1,9 +1,7 @@
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 type Fixture = {
   table: {
     id: string
@@ -72,7 +70,7 @@ it('keeps lettered section headings independent of complete and source-empty int
   ).toBe(true)
 })
 const { recoverClinicalCountSections } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-sectional-records.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/sectional-records.mjs')).href
 )
 it.each(['CI heading', 'section sequence', 'closed border', 'numeric record'])(
   'declines sparse interval recovery without %s proof',

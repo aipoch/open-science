@@ -1,12 +1,11 @@
 import { ApplicationStartup } from './ApplicationStartup'
-import { drainWorkspaceRuntimeEventsForPersistence } from '@/lib/acp/useWorkspaceAgentRuntime'
-import { flushSessionPersistence } from '@/lib/session-persistence/session-persistence'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../shared/web-event-connection'
 import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../shared/web-caller-location'
 // @vitest-environment jsdom
-import { act } from 'react'
+import { fireEvent, getByRole, queryByRole, queryByText, waitFor } from '@testing-library/dom'
+import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
@@ -14,8 +13,15 @@ import {
   PackageExportProgressButton,
   PackageOperationIndicator
 } from './SessionPackageOperation'
+import { PackageNoteEditor } from './PackageNoteEditor'
+import { PackageNoteMarkdown } from './PackageNoteMarkdown'
 import { sessionExportLocked, usePackageOperationStore } from '@/stores/package-operation-store'
-import type { PackageOperationSnapshot } from '../../../shared/session-package'
+import { useSettingsStore } from '@/stores/settings-store'
+import { useTeamCaseStore } from '@/stores/team-cases-store'
+import type {
+  PackageOperationRequest,
+  PackageOperationSnapshot
+} from '../../../shared/session-package'
 
 vi.mock('@/lib/acp/useWorkspaceAgentRuntime', () => ({
   drainWorkspaceRuntimeEventsForPersistence: vi.fn(async () => undefined)
@@ -63,7 +69,10 @@ const snapshot: PackageOperationSnapshot = {
   ]
 }
 const button = (text: string): HTMLButtonElement => {
-  const result = [...document.querySelectorAll('button')].find((item) => item.textContent === text)
+  const buttons = [...document.querySelectorAll('button')]
+  const result =
+    buttons.find((item) => item.textContent === text) ??
+    buttons.find((item) => item.getAttribute('aria-label') === text)
   expect(result).toBeDefined()
   return result!
 }
@@ -195,12 +204,38 @@ beforeEach(() => {
   root = createRoot(container)
   usePackageOperationStore.setState({
     operation: null,
+    useCaseSlug: undefined,
     dismissedId: undefined,
     open: false,
     excludedStorageKeys: null,
     selectionPreset: 'full',
-    threshold: '256'
+    threshold: '256',
+    teamCaseDraft: null,
+    retryTeamCaseUpload: false
   })
+  useSettingsStore.setState({ team: undefined, isLoaded: true, onboardingCompletedAt: 1 })
+  useTeamCaseStore.getState().reset()
+})
+
+it.each([
+  ['export', 'awaiting-selection', 4],
+  ['export', 'running', 0],
+  ['import', 'running', 0],
+  ['fork', 'running', 0]
+] as const)('sets the resize handles for %s (%s)', async (kind, state, handles) => {
+  usePackageOperationStore.getState().receive({
+    ...snapshot,
+    kind,
+    state,
+    summary: {
+      metadataBytes: 0,
+      retainedFiles: [],
+      packageAttachments: { index: null, readOnly: false }
+    }
+  })
+  await act(async () => root.render(<SessionPackageOperation />))
+  const panel = document.querySelector<HTMLElement>('[role="dialog"]')!
+  expect(panel.querySelectorAll('[data-dialog-resize-edge]')).toHaveLength(handles)
 })
 
 it('releases measured layout when the dialog changes to a fork', async () => {
@@ -262,6 +297,511 @@ it('offers full and compact export without exposing customization and preserves 
   })
   await act(async () => preset('Full export').click())
   expect(usePackageOperationStore.getState().excludedStorageKeys).toEqual([])
+})
+
+it('uploads to a running backend and distinguishes inspection failures from invalid formats', async () => {
+  const operation: PackageOperationSnapshot = {
+    ...snapshot,
+    summary: {
+      metadataBytes: 0,
+      retainedFiles: [],
+      packageAttachments: { index: null, readOnly: false }
+    }
+  }
+  const pendingId = 'e701d5ec-a0e6-4598-8384-d0a021991b17'
+  let inspectionFailure: string | undefined
+  const packageOperation = vi.fn(async ({ action }: { action: string }) => {
+    if (action === 'inspect-attachment-resource' && !inspectionFailure) {
+      return {
+        ...operation,
+        packageResourceUpload: {
+          id: `local-${pendingId}`,
+          pendingId,
+          kind: 'skill',
+          name: 'Local skill',
+          fileName: 'local.md',
+          size: 12
+        }
+      }
+    }
+    if (action.startsWith('inspect-')) throw new Error(inspectionFailure ?? 'Unknown command.')
+    return operation
+  })
+  const deleteUpload = vi.fn(async () => undefined)
+  vi.stubGlobal('api', {
+    sessions: { packageOperation, onPackageOperation: () => () => undefined },
+    uploads: {
+      stageLocalFile: vi.fn(async () => ({ id: pendingId, path: '/pending/local.md' })),
+      deleteUpload
+    }
+  })
+  usePackageOperationStore.getState().receive(operation)
+  await act(async () => root.render(<SessionPackageOperation />))
+  act(() => getByRole(document.body, 'button', { name: 'Attachments' }).click())
+  act(() =>
+    fireEvent.keyDown(getByRole(document.body, 'tab', { name: 'Skills' }), { key: 'Enter' })
+  )
+  const panel = getByRole(document.body, 'tabpanel', { name: 'Skills' })
+  const picker = panel.querySelector<HTMLInputElement>('input[type=file]')!
+  const submit = async (): Promise<void> => {
+    await act(async () => {
+      fireEvent.change(picker, { target: { files: [new File(['contents'], 'local.md')] } })
+    })
+  }
+  await submit()
+  expect(getByRole(panel, 'checkbox', { name: 'Local skill' })).toBeDefined()
+  await submit()
+  expect(getByRole(document.body, 'alert').textContent).toBe(
+    'Skipped Local skill because it is already attached.'
+  )
+  expect(deleteUpload).toHaveBeenCalledWith({ path: '/pending/local.md' })
+  inspectionFailure = 'No Skills found in the bundle.'
+  await submit()
+  expect(getByRole(document.body, 'alert').textContent).toBe(
+    'This ZIP does not contain a Skill. Choose a ZIP containing a SKILL.md file.'
+  )
+  const details = document.body.querySelector<HTMLDetailsElement>(
+    '[data-slot="attachment-upload-error"] details'
+  )!
+  expect(details.open).toBe(false)
+  expect(details.querySelector('pre')?.textContent).toBe(
+    'SKILL_NOT_FOUND\nNo Skills found in the bundle.'
+  )
+  inspectionFailure = 'The inspection command is unavailable.'
+  await submit()
+  expect(getByRole(document.body, 'alert').textContent).toBe(
+    'Could not check this file. Reopen the export dialog and try again.'
+  )
+})
+
+it('keeps the attachment editor independent of file customization and preserves its draft', async () => {
+  const operation: PackageOperationSnapshot = {
+    ...snapshot,
+    packageAttachmentDraft: {
+      baseRevision: 0,
+      categories: [{ id: 'cat_data', name: 'Data' }],
+      files: []
+    },
+    summary: {
+      metadataBytes: 0,
+      retainedFiles: [],
+      packageAttachments: {
+        index: null,
+        readOnly: false,
+        resources: [
+          { kind: 'skill', id: 'skill-reference', name: 'Skill reference', referenceOnly: true },
+          { kind: 'skill', id: 'skill-pending', name: 'Skill pending', archiveFormat: 'ZIP' },
+          {
+            kind: 'connector',
+            id: 'connector-reference',
+            name: 'Connector reference',
+            referenceOnly: true
+          },
+          {
+            kind: 'connector',
+            id: 'connector-pending',
+            name: 'Connector pending',
+            archiveFormat: 'JSON'
+          },
+          {
+            kind: 'specialist',
+            id: 'specialist-reference',
+            name: 'Specialist reference',
+            referenceOnly: true
+          },
+          {
+            kind: 'specialist',
+            id: 'specialist-pending',
+            name: 'Specialist pending',
+            archiveFormat: 'ZIP'
+          }
+        ]
+      }
+    }
+  }
+  const packageOperation = vi.fn(async () => operation)
+  vi.stubGlobal('api', {
+    sessions: { packageOperation, onPackageOperation: () => () => undefined }
+  })
+  usePackageOperationStore.getState().receive(operation)
+  await act(async () => root.render(<SessionPackageOperation />))
+
+  const attachments = getByRole(document.body, 'button', { name: 'Attachments' })
+  const editor = (): HTMLTextAreaElement =>
+    getByRole(document.body, 'textbox', { name: 'introduction.md' }) as HTMLTextAreaElement
+  expect(attachments.getAttribute('aria-expanded')).toBe('false')
+  act(() => attachments.click())
+  expect(attachments.getAttribute('aria-expanded')).toBe('true')
+  for (const [tab, kind, format] of [
+    ['Skills', 'Skill', 'ZIP'],
+    ['Connectors', 'Connector', 'JSON'],
+    ['Specialists', 'Specialist', 'ZIP']
+  ]) {
+    act(() => fireEvent.keyDown(getByRole(document.body, 'tab', { name: tab }), { key: 'Enter' }))
+    const reference = getByRole(document.body, 'checkbox', { name: `${kind} reference` })
+    const pending = getByRole(document.body, 'checkbox', { name: `${kind} pending` })
+    expect(document.getElementById(reference.getAttribute('aria-describedby')!)?.textContent).toBe(
+      'Reference only · From this session'
+    )
+    expect(document.getElementById(pending.getAttribute('aria-describedby')!)?.textContent).toBe(
+      `${format} · From this session`
+    )
+  }
+  act(() => fireEvent.keyDown(getByRole(document.body, 'tab', { name: 'Files' }), { key: 'Enter' }))
+  expect(queryByText(document.body, 'Uncategorized', { exact: true })).toBeNull()
+  const category = getByRole(document.body, 'button', { name: /^Data$/ })
+  act(() => category.click())
+  expect(category.getAttribute('aria-expanded')).toBe('false')
+  act(() => category.click())
+  expect(queryByRole(document.body, 'textbox', { name: 'Rename category' })).toBeNull()
+  act(() => getByRole(document.body, 'button', { name: 'Rename category' }).click())
+  expect(
+    (getByRole(document.body, 'textbox', { name: 'Rename category' }) as HTMLInputElement).value
+  ).toBe('Data')
+  const resize = getByRole(document.body, 'separator', { name: 'Resize attachments panel' })
+  const initialHeight = Number(resize.getAttribute('aria-valuenow'))
+  act(() => fireEvent.keyDown(resize, { key: 'ArrowDown' }))
+  const expandedHeight = Number(resize.getAttribute('aria-valuenow'))
+  expect(expandedHeight).toBeGreaterThan(initialHeight)
+  await act(async () => fireEvent.change(editor(), { target: { value: '**Methods**' } }))
+  const source = getByRole(document.body, 'radio', { name: 'Source', checked: true })
+  const preview = getByRole(document.body, 'radio', { name: 'Preview', checked: false })
+  act(() => preview.click())
+  expect(preview.getAttribute('aria-checked')).toBe('true')
+  expect(getByRole(document.body, 'region', { name: 'Preview' }).textContent).toBe('Methods')
+  act(() => source.click())
+  expect(source.getAttribute('aria-checked')).toBe('true')
+  act(() => attachments.click())
+  expect(attachments.getAttribute('aria-expanded')).toBe('false')
+  act(() => button('Customize contents').click())
+  expect(attachments.getAttribute('aria-expanded')).toBe('false')
+  act(() => attachments.click())
+  expect(editor().value).toBe('**Methods**')
+  expect(resize.getAttribute('aria-valuenow')).toBe(String(expandedHeight))
+  expect(packageOperation).toHaveBeenCalledWith({
+    action: 'update-attachment-draft',
+    operationId: operation.id,
+    draft: expect.objectContaining({ markdown: '**Methods**' })
+  })
+})
+
+it('keeps export unavailable until the latest attachment note has been saved', async () => {
+  const operation: PackageOperationSnapshot = {
+    ...snapshot,
+    summary: {
+      metadataBytes: 0,
+      retainedFiles: [],
+      packageAttachments: { index: null, readOnly: false }
+    }
+  }
+  const saving = Promise.withResolvers<PackageOperationSnapshot>()
+  const packageOperation = vi.fn(async (request: PackageOperationRequest) =>
+    request.action === 'update-attachment-draft' ? saving.promise : operation
+  )
+  vi.stubGlobal('api', {
+    sessions: { packageOperation, onPackageOperation: () => () => undefined }
+  })
+  usePackageOperationStore.getState().receive(operation)
+  await act(async () => root.render(<SessionPackageOperation />))
+  await act(async () => button('Attachments').click())
+  const editor = getByRole(document.body, 'textbox', { name: 'introduction.md' })
+  await act(async () => fireEvent.change(editor, { target: { value: 'Final text to export' } }))
+  const submit = button('Choose save location…')
+  expect(submit.disabled).toBe(true)
+  await act(async () => button('Dismiss').click())
+  expect(getByRole(document.body, 'alertdialog', { name: 'Discard changes?' })).toBeDefined()
+  await act(async () => button('Keep editing').click())
+  await act(async () => submit.click())
+  expect(packageOperation.mock.calls).not.toContainEqual([
+    expect.objectContaining({ action: 'select' })
+  ])
+  expect(packageOperation).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      draft: expect.objectContaining({ markdown: 'Final text to export' })
+    })
+  )
+  await act(async () => saving.resolve(operation))
+  expect(submit.disabled).toBe(false)
+  await act(async () => submit.click())
+  expect(packageOperation).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'select' }))
+})
+
+it('keeps punctuation in clickable note mentions and honors an escaped @', async () => {
+  const destination = './results.csv'
+  const onOpenLink = vi.fn(() => true)
+  function Note(): React.JSX.Element {
+    const [value, setValue] = useState('')
+    return (
+      <>
+        <PackageNoteEditor
+          value={value}
+          readOnly={false}
+          candidates={[{ name: 'results.csv', detail: 'results.csv', destination, group: 'Files' }]}
+          onEdit={(next) => {
+            setValue(next)
+            return true
+          }}
+        />
+        <section aria-label="Preview">
+          <PackageNoteMarkdown content={value} onOpenLink={onOpenLink} />
+        </section>
+      </>
+    )
+  }
+  await act(async () => root.render(<Note />))
+  const editor = getByRole(document.body, 'textbox') as HTMLTextAreaElement
+  const preview = getByRole(document.body, 'region', { name: 'Preview' })
+  editor.style.cssText = 'width: 480px; height: 240px; line-height: 20px'
+  vi.spyOn(editor, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 480, 240))
+  const createRange = document.createRange.bind(document)
+  const range = vi.spyOn(document, 'createRange').mockImplementation(() =>
+    Object.assign(createRange(), {
+      getBoundingClientRect: () => new DOMRect(26, 8, 8, 18)
+    })
+  )
+  const edit = (input: string, suffix = ''): void =>
+    act(() => {
+      fireEvent.change(editor, {
+        target: { value: input + suffix, selectionStart: input.length, selectionEnd: input.length }
+      })
+    })
+  const picker = (): HTMLElement | null =>
+    queryByRole(document.body, 'listbox', { name: 'Insert attachment link' })
+  editor.focus()
+  try {
+    const cases = [
+      { prefix: '查看!', markdown: String.raw`查看\!`, visible: '查看!' },
+      { prefix: String.raw`查看\!`, markdown: String.raw`查看\!`, visible: '查看!' },
+      { prefix: String.raw`查看\\!`, markdown: String.raw`查看\\\!`, visible: '查看\\!' },
+      { prefix: String.raw`查看\\`, markdown: String.raw`查看\\`, visible: '查看\\' }
+    ]
+    for (const { prefix, markdown, visible } of cases) {
+      edit(prefix + '@results', ' after.')
+      const option = getByRole(document.body, 'option', { name: /^results\.csv/ })
+      act(() => fireEvent.keyDown(editor, { key: 'Enter', isComposing: true }))
+      expect(editor.value).toBe(prefix + '@results after.')
+      act(() => option.click())
+
+      const link = getByRole(preview, 'link', { name: 'results.csv' })
+      expect(preview.textContent).toBe(visible + 'results.csv after.')
+      onOpenLink.mockClear()
+      act(() => link.click())
+      expect(onOpenLink).toHaveBeenCalledExactlyOnceWith(destination)
+      const inserted = markdown + '[results.csv](./results.csv)'
+      expect(editor.value).toBe(inserted + ' after.')
+      expect(editor.selectionStart).toBe(inserted.length)
+      expect(editor.selectionEnd).toBe(inserted.length)
+      expect(document.activeElement).toBe(editor)
+    }
+
+    const escaped = String.raw`查看\@results.csv`
+    edit(escaped)
+    expect(picker()).toBeNull()
+    expect(editor.value).toBe(escaped)
+    expect(preview.textContent).toBe('查看@results.csv')
+
+    edit('user@results.csv')
+    expect(picker()).toBeNull()
+    expect(editor.value).toBe('user@results.csv')
+  } finally {
+    range.mockRestore()
+  }
+})
+
+it('inserts selected attachments and resources at the note caret', async () => {
+  const operation: PackageOperationSnapshot = {
+    ...snapshot,
+    packageAttachmentDraft: {
+      baseRevision: 0,
+      categories: [{ id: 'cat_data', name: 'Measurements' }],
+      files: [
+        {
+          pendingId: '59c304d4-ef49-443a-a687-647a07fb1401',
+          originalName: 'Data [A].csv',
+          size: 10,
+          categoryId: 'cat_data'
+        }
+      ],
+      excludedResourceKeys: ['connector:hidden']
+    },
+    summary: {
+      metadataBytes: 0,
+      retainedFiles: [],
+      packageAttachments: {
+        index: null,
+        readOnly: false,
+        resources: [
+          { kind: 'skill', id: 'methods', name: 'Methods' },
+          { kind: 'connector', id: 'hidden', name: 'Hidden connector' }
+        ]
+      }
+    }
+  }
+  const packageOperation = vi.fn(async () => operation)
+  vi.stubGlobal('api', {
+    sessions: { packageOperation, onPackageOperation: () => () => undefined }
+  })
+  usePackageOperationStore.getState().receive(operation)
+  await act(async () => root.render(<SessionPackageOperation />))
+  act(() => getByRole(document.body, 'button', { name: 'Attachments' }).click())
+  const editor = getByRole(document.body, 'textbox', {
+    name: 'introduction.md'
+  }) as HTMLTextAreaElement
+  // jsdom does not lay out the textarea or its text. Electron covers actual popup geometry.
+  editor.style.cssText = 'width: 480px; height: 240px; line-height: 20px'
+  const bounds = new DOMRect(0, 0, 480, 240)
+  vi.spyOn(editor, 'getBoundingClientRect').mockReturnValue(bounds)
+  vi.spyOn(editor.closest('[data-workflow-body]')!, 'getBoundingClientRect').mockReturnValue(bounds)
+  const createRange = document.createRange.bind(document)
+  const range = vi.spyOn(document, 'createRange').mockImplementation(() =>
+    Object.assign(createRange(), {
+      getBoundingClientRect: () => new DOMRect(26, 8, 8, 18)
+    })
+  )
+  editor.focus()
+  try {
+    await act(async () =>
+      fireEvent.change(editor, {
+        target: { value: '查看@ after.', selectionStart: 3, selectionEnd: 3 }
+      })
+    )
+  } finally {
+    range.mockRestore()
+  }
+  expect(queryByRole(document.body, 'option', { name: /Hidden connector/ })).toBeNull()
+  expect(getByRole(document.body, 'option', { name: /Data \[A\]\.csv/ })).toBeTruthy()
+  await act(async () => fireEvent.keyDown(editor, { key: 'Enter', isComposing: true }))
+  expect(editor.value).toBe('查看@ after.')
+  await act(async () => fireEvent.keyDown(editor, { key: 'ArrowDown' }))
+  await act(async () => fireEvent.keyDown(editor, { key: 'Enter' }))
+  const text = '查看[Methods](./.resources/skill/methods)'
+  expect(editor.value).toBe(text + ' after.')
+  expect(editor.selectionStart).toBe(text.length)
+  expect(editor.selectionEnd).toBe(text.length)
+  expect(document.activeElement).toBe(editor)
+  expect(packageOperation).toHaveBeenCalledWith({
+    action: 'update-attachment-draft',
+    operationId: operation.id,
+    draft: expect.objectContaining({ markdown: text + ' after.' })
+  })
+
+  await act(async () =>
+    fireEvent.change(editor, {
+      target: {
+        value: text + '\n\n[Data](Data%20%5BA%5D.csv)\n\n[Excluded](./.resources/connector/hidden)'
+      }
+    })
+  )
+  const category = getByRole(document.body, 'button', { name: 'Measurements' })
+  act(() => category.click())
+  expect(category.getAttribute('aria-expanded')).toBe('false')
+  await act(async () => getByRole(document.body, 'radio', { name: 'Preview' }).click())
+  const preview = getByRole(document.body, 'region', { name: 'Preview' })
+  packageOperation.mockClear()
+  await act(async () => getByRole(preview, 'link', { name: 'Methods' }).click())
+  await waitFor(() => {
+    expect(getByRole(document.body, 'tab', { name: 'Skills' }).getAttribute('aria-selected')).toBe(
+      'true'
+    )
+    const skill = getByRole(document.body, 'checkbox', { name: 'Methods' })
+    expect(document.activeElement).toBe(skill.closest('li'))
+    expect(skill.getAttribute('aria-checked')).toBe('true')
+  })
+  await act(async () => getByRole(preview, 'link', { name: 'Data' }).click())
+  await waitFor(() => {
+    expect(getByRole(document.body, 'tab', { name: 'Files' }).getAttribute('aria-selected')).toBe(
+      'true'
+    )
+    expect(category.getAttribute('aria-expanded')).toBe('true')
+    expect(document.activeElement?.textContent).toContain('Data [A].csv')
+  })
+  await act(async () => getByRole(preview, 'link', { name: 'Excluded' }).click())
+  const quote = getByRole(preview, 'blockquote')
+  expect(quote.textContent).toContain('Excluded')
+  expect(getByRole(quote, 'alert').textContent).toBe(
+    'The linked attachment could not be found in this package.'
+  )
+  expect(packageOperation).not.toHaveBeenCalled()
+})
+
+it('follows an existing note link after skipping a duplicate upload of an uncommitted attachment', async () => {
+  const pendingId = '59c304d4-ef49-443a-a687-647a07fb1401'
+  const replacementId = '59c304d4-ef49-443a-a687-647a07fb1402'
+  const name = `att_${pendingId}-methods.md`
+  const markdown = `[Methods file](./${name})`
+  const resource = {
+    id: 'att_resource',
+    name: 'Methods.md',
+    originalName: 'Methods.md',
+    size: 5,
+    categoryId: null,
+    sha256: 'a'.repeat(64),
+    mimeType: 'text/markdown',
+    addedAt: '2026-12-02T08:09:00Z',
+    resource: { kind: 'skill' as const, id: 'methods', name: 'Methods' }
+  }
+  const operation: PackageOperationSnapshot = {
+    ...snapshot,
+    packageAttachmentDraft: {
+      baseRevision: 1,
+      categories: [],
+      files: [
+        {
+          id: resource.id,
+          originalName: resource.originalName,
+          size: resource.size,
+          categoryId: null
+        },
+        { pendingId, originalName: 'methods.md', size: 5, categoryId: null }
+      ],
+      markdown
+    },
+    summary: {
+      metadataBytes: 0,
+      retainedFiles: [],
+      packageAttachments: {
+        index: {
+          ...snapshot.session!,
+          schemaVersion: 1,
+          revision: 1,
+          categories: [],
+          files: [resource]
+        },
+        readOnly: false
+      }
+    }
+  }
+  const packageOperation = vi.fn(async () => operation)
+  vi.stubGlobal('api', {
+    sessions: { packageOperation, onPackageOperation: () => () => undefined },
+    uploads: {
+      stageLocalFile: vi.fn(async () => ({
+        id: replacementId,
+        originalName: 'METHODS.md',
+        size: 11
+      }))
+    }
+  })
+  usePackageOperationStore.getState().receive(operation)
+  await act(async () => root.render(<SessionPackageOperation />))
+  act(() => getByRole(document.body, 'button', { name: 'Attachments' }).click())
+  const filePicker = document.querySelector('input[type="file"][multiple]')!
+  await act(async () =>
+    fireEvent.change(filePicker, { target: { files: [new File(['replacement'], 'METHODS.md')] } })
+  )
+  expect(document.body.textContent).toContain('Skipped files already attached (METHODS.md).')
+  expect(window.api.uploads.stageLocalFile).not.toHaveBeenCalled()
+  await act(async () => getByRole(document.body, 'radio', { name: 'Preview' }).click())
+  const preview = getByRole(document.body, 'region', { name: 'Preview' })
+  await act(async () => getByRole(preview, 'link', { name: 'Methods file' }).click())
+  await waitFor(() => {
+    expect(document.activeElement?.getAttribute('data-package-note-row')).toBe(`./${name}`)
+    expect(document.activeElement?.textContent).toContain('methods.md')
+  })
+  expect(queryByRole(preview, 'alert')).toBeNull()
+  expect(packageOperation).not.toHaveBeenCalledWith(
+    expect.objectContaining({ action: 'update-attachment-draft' })
+  )
 })
 
 it('does not label an oversized exclusion as full export and blocks oversized required evidence', async () => {
@@ -677,6 +1217,8 @@ afterEach(() => {
   vi.unstubAllGlobals()
   document.documentElement.removeAttribute(WEB_EVENT_SURFACE_ATTRIBUTE)
   document.documentElement.removeAttribute(WEB_CALLER_LOCATION_ATTRIBUTE)
+  useSettingsStore.setState({ team: undefined })
+  useTeamCaseStore.getState().reset()
 })
 
 it('starts with a simple export summary and reveals optional controls on request', async () => {
@@ -706,10 +1248,23 @@ it('starts with a simple export summary and reveals optional controls on request
     excludedStorageKeys: snapshot.files!.map((file) => file.storageKey)
   })
   act(() => button('Customize contents').click())
-  const filters = [...document.querySelectorAll('details')].find(
-    (element) => element.querySelector('summary')?.textContent === 'File filters'
-  )
-  expect(filters?.open).toBe(false)
+  const settings = [...document.querySelectorAll('h4')]
+    .find((element) => element.textContent === 'Transfer settings')
+    ?.closest('section')
+  expect(settings?.querySelector('[role="combobox"]')?.textContent).toContain('Auto')
+  expect(settings?.closest('details')).toBeNull()
+  const optionalFiles = [...document.querySelectorAll('h4')]
+    .find((element) => element.textContent === 'Optional files')
+    ?.closest('section')
+  expect(optionalFiles?.querySelector('[aria-label="Search optional files"]')).not.toBeNull()
+  const filters = button('File filters')
+  expect(filters.closest('section')).toBe(optionalFiles)
+  expect(filters.textContent).toBe('')
+  expect(filters.getAttribute('aria-expanded')).toBe('false')
+  const filterContent = document.getElementById(filters.getAttribute('aria-controls')!)
+  expect(filterContent?.hidden).toBe(true)
+  act(() => filters.click())
+  expect(filterContent?.hidden).toBe(false)
   expect(
     [...document.querySelectorAll('details')]
       .filter(
@@ -786,7 +1341,32 @@ it('shows a matching renamed version beyond the initial version page without cha
   expect(document.body.textContent).toContain('Optional files: 0 / 60 selected')
 })
 
-it('retains the failed processing stage in the result', async () => {
+it('shows the reason and Close when export is blocked before packaging', async () => {
+  const error =
+    'Respond to the permission request in the conversation, then export again after the run finishes.'
+  usePackageOperationStore.setState({
+    open: true,
+    operation: {
+      ...snapshot,
+      files: undefined,
+      state: 'failed',
+      progress: { phase: 'preparing' },
+      error,
+      exportBlocked: true
+    }
+  })
+  await act(async () => root.render(<SessionPackageOperation />))
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain(error)
+  expect(document.querySelector('details')).toBeNull()
+  expect(document.body.textContent).not.toContain('Try again')
+  expect(button('Close')).toBeDefined()
+})
+
+it.each([
+  [{ phase: 'preparing' }, 'Preparing package…'],
+  [{ phase: 'saving' }, 'Saving package…'],
+  [{ phase: 'importing', importStage: 'publish' }, 'Finishing import…']
+])('retains the failed processing stage %s in the result', async (progress, label) => {
   usePackageOperationStore.setState({ open: true })
   vi.stubGlobal('api', {
     sessions: {
@@ -794,7 +1374,7 @@ it('retains the failed processing stage in the result', async () => {
       packageOperation: vi.fn(async () => ({
         ...snapshot,
         state: 'failed',
-        progress: { phase: 'saving' },
+        progress,
         error: 'Disk full'
       }))
     }
@@ -807,7 +1387,8 @@ it('retains the failed processing stage in the result', async () => {
       </>
     )
   )
-  expect(document.body.textContent).toContain('Last stage: Saving package…')
+  expect(document.body.textContent).toContain(`Last stage: ${label}`)
+  expect(button('Try again')).toBeDefined()
   const alert = document.querySelector('[role="alert"]')
   expect(alert?.textContent).toContain('Disk full')
   expect(alert?.textContent).not.toContain('Package operation failed')
@@ -816,7 +1397,8 @@ it('retains the failed processing stage in the result', async () => {
 })
 
 it('selects file contents with a size filter and keeps selection separate from metadata', async () => {
-  const request = vi.fn(async () => snapshot)
+  let currentSnapshot = snapshot
+  const request = vi.fn(async () => currentSnapshot)
   let publish!: (value: PackageOperationSnapshot) => void
   vi.stubGlobal('api', {
     sessions: {
@@ -862,7 +1444,8 @@ it('selects file contents with a size filter and keeps selection separate from m
     operationId: 'operation-1',
     excludedStorageKeys: ['artifacts/p/s/oversized', 'artifacts/p/s/large']
   })
-  act(() => publish({ ...snapshot, id: 'operation-2' }))
+  currentSnapshot = { ...snapshot, id: 'operation-2' }
+  await act(async () => publish(currentSnapshot))
   expect(document.body.textContent).toContain('Optional files: 0 / 3 selected')
 })
 
@@ -1079,6 +1662,7 @@ it('shows a partly selected group and retains its draft across a failed export r
       { ...snapshot.files![0], storageKey: 'artifacts/p/s/v2', versionNumber: 2 }
     ]
   }
+  let currentSnapshot = inventory
   let publish!: (value: PackageOperationSnapshot) => void
   vi.stubGlobal('api', {
     sessions: {
@@ -1086,7 +1670,7 @@ it('shows a partly selected group and retains its draft across a failed export r
         publish = listener
         return () => undefined
       },
-      packageOperation: vi.fn(async () => inventory)
+      packageOperation: vi.fn(async () => currentSnapshot)
     }
   })
   await act(async () =>
@@ -1110,7 +1694,8 @@ it('shows a partly selected group and retains its draft across a failed export r
   )
   act(() => publish({ ...inventory, state: 'failed', files: undefined }))
   act(() => publish({ ...inventory, id: 'retry', state: 'running', files: undefined }))
-  act(() => publish({ ...inventory, id: 'retry' }))
+  currentSnapshot = { ...inventory, id: 'retry' }
+  await act(async () => publish(currentSnapshot))
   act(() => button('Customize contents').click())
   expect(document.querySelector('[aria-label="plot.png"]')?.getAttribute('aria-checked')).toBe(
     'mixed'
@@ -1154,10 +1739,11 @@ it('paginates large inventories while selection applies across all pages', async
 })
 
 it('does not carry a previous operation action error into a new transfer', async () => {
+  let currentSnapshot = snapshot
   let publish!: (value: PackageOperationSnapshot) => void
   const request = vi.fn(async (action) => {
     if (action.action === 'select') throw new Error('Selection submission failed')
-    return snapshot
+    return currentSnapshot
   })
   vi.stubGlobal('api', {
     sessions: {
@@ -1177,8 +1763,12 @@ it('does not carry a previous operation action error into a new transfer', async
     )
   )
   await act(async () => button('Choose save location…').click())
-  expect(document.body.textContent).toContain('Selection submission failed')
-  act(() => publish({ ...snapshot, id: 'next-transfer' }))
+  const alert = getByRole(document.body, 'alert')
+  expect(alert.textContent).toContain('Selection submission failed')
+  const notice = alert.closest('[data-notice-level="warning"]')
+  expect(notice?.classList).toContain('bg-status-warning-surface')
+  currentSnapshot = { ...snapshot, id: 'next-transfer' }
+  await act(async () => publish(currentSnapshot))
   expect(document.body.textContent).not.toContain('Selection submission failed')
 })
 
@@ -1217,7 +1807,10 @@ it('lets the user inspect retained files beyond the first page', async () => {
     )
   )
   act(() => button('Customize contents').click())
-  act(() => button('View files').click())
+  const requiredFiles = button('Required files')
+  expect(requiredFiles.getAttribute('aria-expanded')).toBe('false')
+  act(() => requiredFiles.click())
+  expect(requiredFiles.getAttribute('aria-expanded')).toBe('true')
   expect(document.querySelector('[title="retained-29.csv"]')).not.toBeNull()
   expect(document.querySelector('[title="retained-0.csv"]')).toBeNull()
   act(() => button('Next').click())
@@ -1266,6 +1859,63 @@ it('requires an explicit destination for an opened file and hides archived proje
     target: { projectId: 'target' }
   })
 })
+
+it.each([
+  { marketplace: true, view: 'workspace' as const, selected: true },
+  { marketplace: true, view: 'home' as const, selected: false },
+  { marketplace: false, view: 'workspace' as const, selected: false }
+])(
+  'preselects only project Marketplace imports ($marketplace, $view)',
+  async ({ marketplace, view, selected }) => {
+    const navigation = useNavigationStore.getState()
+    const operation: PackageOperationSnapshot = {
+      id: 'marketplace-import',
+      kind: 'import',
+      state: 'awaiting-selection',
+      progress: { phase: 'selecting' },
+      importFilename: 'research.science'
+    }
+    const packageOperation = vi.fn(async () => operation)
+    vi.stubGlobal('api', {
+      sessions: { packageOperation, onPackageOperation: () => () => undefined },
+      projects: {
+        list: async () => [
+          { id: 'other', name: 'Other research', createdAt: 1, updatedAt: 1 },
+          { id: 'current', name: 'Current research', createdAt: 1, updatedAt: 1 }
+        ]
+      }
+    })
+    useNavigationStore.setState({ view, activeProjectId: 'current' })
+    if (marketplace) {
+      usePackageOperationStore.getState().receive({
+        ...operation,
+        state: 'running',
+        useCaseDownload: { slug: 'research', completedBytes: 0 }
+      })
+    }
+    usePackageOperationStore.getState().receive(operation)
+    usePackageOperationStore.getState().setOpen(true)
+    try {
+      await act(async () => root.render(<SessionPackageOperation />))
+      const inputs = [...document.querySelectorAll<HTMLInputElement>('input[type=radio]')]
+      expect(inputs.map((input) => input.value)).toEqual(
+        selected ? ['current', 'other'] : ['other', 'current']
+      )
+      expect(inputs.find((input) => input.value === 'current')?.checked).toBe(selected)
+      expect(button('Continue').disabled).toBe(!selected)
+      if (selected) {
+        await act(async () => button('Continue').click())
+        expect(packageOperation).toHaveBeenCalledWith({
+          action: 'select-project',
+          operationId: operation.id,
+          target: { projectId: 'current' }
+        })
+      }
+    } finally {
+      await act(async () => useNavigationStore.setState(navigation))
+    }
+  }
+)
 
 it('keeps import confirmation in one dialog with omissions collapsed', async () => {
   const operation: PackageOperationSnapshot = {
@@ -1395,23 +2045,14 @@ it('does not navigate when restoring a completed import snapshot', async () => {
 })
 
 it.each([false, true])(
-  'navigates once after confirmation even with another receipt (%s)',
+  'navigates once after automatic import even with another receipt (%s)',
   async (receiving) => {
     const operation: PackageOperationSnapshot = {
       id: 'confirmed-import',
       kind: 'import',
-      state: 'awaiting-selection',
-      progress: { phase: 'confirming' },
-      importTarget: { projectId: 'target' },
-      importPreview: {
-        title: 'Source',
-        projectName: 'Source',
-        branchCount: 1,
-        messageCount: 1,
-        fileCount: 0,
-        totalBytes: 1,
-        omissions: []
-      }
+      state: 'running',
+      progress: { phase: 'importing' },
+      importTarget: { projectId: 'target' }
     }
     const navigate = vi.spyOn(useNavigationStore.getState(), 'openSession').mockReturnValue(true)
     navigate.mockClear()
@@ -1426,7 +2067,6 @@ it.each([false, true])(
     })
     usePackageOperationStore.setState({ operation, open: true })
     await act(async () => root.render(<SessionPackageOperation />))
-    await act(async () => button('Import').click())
     const completed: PackageOperationSnapshot = {
       ...operation,
       state: 'succeeded',
@@ -1456,23 +2096,14 @@ it.each([false, true])(
 )
 
 it.each(['before-completion', 'during-project-refresh'])(
-  'does not reclaim navigation %s after import confirmation',
+  'does not reclaim navigation %s during automatic import',
   async (when) => {
     const operation: PackageOperationSnapshot = {
       id: 'background-confirmed-import',
       kind: 'import',
-      state: 'awaiting-selection',
-      progress: { phase: 'confirming' },
-      importTarget: { projectId: 'target' },
-      importPreview: {
-        title: 'Source',
-        projectName: 'Source',
-        branchCount: 1,
-        messageCount: 1,
-        fileCount: 0,
-        totalBytes: 1,
-        omissions: []
-      }
+      state: 'running',
+      progress: { phase: 'importing' },
+      importTarget: { projectId: 'target' }
     }
     const navigate = vi.spyOn(useNavigationStore.getState(), 'openSession').mockReturnValue(true)
     navigate.mockClear()
@@ -1489,7 +2120,6 @@ it.each(['before-completion', 'during-project-refresh'])(
     })
     usePackageOperationStore.setState({ operation, open: true })
     await act(async () => root.render(<SessionPackageOperation />))
-    await act(async () => button('Import').click())
     const leave = (): void =>
       useNavigationStore.setState((state) => ({
         explicitNavigationRevision: state.explicitNavigationRevision + 1
@@ -1806,11 +2436,15 @@ it('never labels required Literature PDF evidence as Essential export', async ()
   )
 })
 
-const sensitiveFailure: PackageOperationSnapshot = {
+const sensitiveReview: PackageOperationSnapshot = {
   ...snapshot,
-  state: 'failed',
-  progress: { phase: 'validating' },
-  error: 'Sensitive content detected',
+  state: 'awaiting-selection',
+  progress: { phase: 'confirming' },
+  sensitiveExportReview: {
+    expiresAt: 2_000_000_000_000,
+    destination: '/tmp/review.science',
+    fileDigest: { sizeBytes: 7, checksum: 'c'.repeat(64) }
+  },
   sensitiveContent: [
     {
       location: 'session.json',
@@ -1825,11 +2459,36 @@ const sensitiveFailure: PackageOperationSnapshot = {
   ]
 }
 
+it.each([
+  { label: 'detected', evidence: sensitiveReview.sensitiveContent, warned: true },
+  { label: 'empty', evidence: [], warned: false },
+  { label: 'absent', evidence: undefined, warned: false }
+])('shows a saved package warning only for findings ($label)', async ({ evidence, warned }) => {
+  const operation: PackageOperationSnapshot = {
+    ...sensitiveReview,
+    state: 'succeeded',
+    progress: { phase: 'compressing' },
+    result: { filePath: '/tmp/saved.science' },
+    sensitiveExportReview: undefined,
+    sensitiveContent: evidence
+  }
+  vi.stubGlobal('api', {
+    sessions: { packageOperation: async () => operation, onPackageOperation: () => () => undefined }
+  })
+  usePackageOperationStore.setState({ operation, open: true })
+  await act(async () => root.render(<SessionPackageOperation />))
+  const text = document.body.textContent ?? ''
+  expect(text.includes('Package saved. Review sensitive content before sharing.')).toBe(warned)
+  expect(text.includes('Sensitive-content evidence')).toBe(warned)
+  if (!warned) expect(text).toContain('Session package exported')
+  expect(text).not.toContain('Export anyway')
+})
+
 it('requires fresh acknowledgement, sends the bound action once, and resets after failure', async () => {
   let reject!: (error: Error) => void
   const packageOperation = vi.fn((request: { action: string }) =>
     request.action === 'snapshot'
-      ? Promise.resolve(sensitiveFailure)
+      ? Promise.resolve(sensitiveReview)
       : new Promise((_, rejectPromise) => {
           reject = rejectPromise
         })
@@ -1837,7 +2496,7 @@ it('requires fresh acknowledgement, sends the bound action once, and resets afte
   vi.stubGlobal('api', {
     sessions: { packageOperation, onPackageOperation: () => () => undefined }
   })
-  usePackageOperationStore.setState({ operation: sensitiveFailure, open: true })
+  usePackageOperationStore.setState({ operation: sensitiveReview, open: true })
   await act(async () => root.render(<SessionPackageOperation />))
   const checkbox = document.querySelector<HTMLInputElement>('input[type="checkbox"]')!
   expect(checkbox).not.toBeNull()
@@ -1854,9 +2513,8 @@ it('requires fresh acknowledgement, sends the bound action once, and resets afte
     packageOperation.mock.calls.filter(
       ([request]) => request.action === 'export-with-sensitive-content'
     )
-  ).toEqual([[{ action: 'export-with-sensitive-content', operationId: sensitiveFailure.id }]])
-  expect(drainWorkspaceRuntimeEventsForPersistence).toHaveBeenCalledWith('s')
-  expect(flushSessionPersistence).toHaveBeenCalled()
+  ).toEqual([[{ action: 'export-with-sensitive-content', operationId: sensitiveReview.id }]])
+  expect(document.body.textContent).toContain('/tmp/review.science')
   expect(button('Export anyway').disabled).toBe(true)
   expect(checkbox.disabled).toBe(true)
   await act(async () => reject(new Error('Export failed again')))
@@ -1868,16 +2526,16 @@ it('requires fresh acknowledgement, sends the bound action once, and resets afte
   expect(document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(false)
   await act(async () => document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click())
   await act(async () =>
-    usePackageOperationStore.getState().receive({ ...sensitiveFailure, id: 'replacement' })
+    usePackageOperationStore.getState().receive({ ...sensitiveReview, id: 'replacement' })
   )
   expect(button('Export anyway').disabled).toBe(true)
 })
 
 it.each([
-  { ...sensitiveFailure, kind: 'fork' as const },
-  { ...sensitiveFailure, kind: 'import' as const },
-  { ...sensitiveFailure, sensitiveContent: undefined },
-  { ...sensitiveFailure, cleanupPending: true }
+  { ...sensitiveReview, kind: 'fork' as const },
+  { ...sensitiveReview, kind: 'import' as const },
+  { ...sensitiveReview, state: 'failed' as const, sensitiveExportReview: undefined },
+  { ...sensitiveReview, cleanupPending: true }
 ])('hides sensitive export acknowledgement for ineligible operation %#', async (operation) => {
   vi.stubGlobal('api', {
     sessions: { packageOperation: async () => operation, onPackageOperation: () => () => undefined }
@@ -1888,6 +2546,22 @@ it.each([
   expect(
     [...document.querySelectorAll('button')].some((item) => item.textContent === 'Export anyway')
   ).toBe(false)
+})
+
+it('shows the Desktop handoff without an approval control in the local Web UI', async () => {
+  document.documentElement.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
+  document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'local')
+  vi.stubGlobal('api', {
+    sessions: {
+      packageOperation: async () => sensitiveReview,
+      onPackageOperation: () => () => undefined
+    }
+  })
+  usePackageOperationStore.getState().receive(sensitiveReview)
+  await act(async () => root.render(<SessionPackageOperation />))
+  expect(document.body.textContent).toContain('Open Open-Science Desktop to review this export.')
+  expect(document.querySelector('input[type="checkbox"]')).toBeNull()
+  expect(document.body.textContent).not.toContain('Export anyway')
 })
 
 it.each(['import', 'fork'] as const)(
@@ -2026,6 +2700,38 @@ it('opens newly launched receipt progress even after the previous package dialog
     ]
   })
   expect(usePackageOperationStore.getState().open).toBe(true)
+})
+
+it('keeps an incoming import pending until onboarding finishes, then shows the destination picker', async () => {
+  const incoming: PackageOperationSnapshot = {
+    id: 'first-launch-import',
+    kind: 'import',
+    state: 'running',
+    progress: { phase: 'validating' },
+    importFilename: 'research.science'
+  }
+  let notify!: (value: PackageOperationSnapshot) => void
+  vi.stubGlobal('api', {
+    packagePresentation: {
+      getState: async () => incoming,
+      onStateChanged: (listener: typeof notify) => {
+        notify = listener
+        return () => undefined
+      }
+    }
+  })
+  useSettingsStore.setState({ isLoaded: false, onboardingCompletedAt: undefined })
+  await act(async () => root.render(<ApplicationStartup>{null}</ApplicationStartup>))
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+  await act(async () => {
+    useSettingsStore.setState({ isLoaded: true })
+    notify({ ...incoming, state: 'awaiting-selection', progress: { phase: 'selecting' } })
+  })
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+  await act(async () => useSettingsStore.setState({ onboardingCompletedAt: 42 }))
+  const dialog = document.querySelector('[role="dialog"]')
+  expect(dialog?.textContent).toContain('research.science')
+  expect(dialog?.textContent).toContain('Destination project')
 })
 
 it('shows native preparation before backend readiness and keeps one dialog through fast receipt', async () => {
@@ -2462,7 +3168,7 @@ it('can hide a cancelled receipt while its cleanup is pending', async () => {
   expect(usePackageOperationStore.getState().open).toBe(false)
 })
 
-it('groups verified duplicate evidence and retains expandable source paths', async () => {
+it('groups verified duplicate evidence and shows all source paths on hover', async () => {
   const checksum = 'a'.repeat(64)
   const paths = [
     'execution-file-evidence/p/s/activity-a/blobs/sha256-a',
@@ -2497,19 +3203,21 @@ it('groups verified duplicate evidence and retains expandable source paths', asy
     )
   )
   act(() => button('Customize contents').click())
-  act(() => button('View files').click())
-  const details = document.querySelector('details')!
-  expect(details).not.toBeNull()
-  expect(details.querySelector('summary')?.textContent).toContain('×3')
-  for (const path of paths) expect(details.textContent).toContain(path)
+  const requiredFiles = button('Required files')
+  act(() => requiredFiles.click())
+  const fileList = document.getElementById(requiredFiles.getAttribute('aria-controls')!)!
+  expect(fileList.querySelector('li')?.textContent).toContain('×3')
+  expect(fileList.querySelector('details')).toBeNull()
   expect(document.body.textContent).toContain('1.0 MiB')
   expect(document.body.textContent).not.toContain('2.0 MiB')
-  for (const category of ['Artifacts1', 'Execution evidence1', 'All1']) {
+  for (const category of ['All1', 'Artifacts1', 'Execution evidence1']) {
     act(() => button(category).click())
-    const requiredFiles = button(category).closest('section')!
-    expect(requiredFiles.querySelectorAll('details')).toHaveLength(1)
-    for (const path of paths)
-      expect(requiredFiles.querySelector('details')?.textContent).toContain(path)
+    expect(fileList.querySelectorAll('li')).toHaveLength(1)
+    const description = [...fileList.querySelectorAll('[title]')].find(
+      (element) => element.getAttribute('title') === paths.join('\n')
+    )
+    expect(description?.textContent).toBe(paths.join(' · '))
+    expect(description?.classList.contains('truncate')).toBe(true)
   }
 })
 
@@ -2528,7 +3236,7 @@ it('shows weighted overall import progress through checking, publication and suc
   await act(async () => root.render(<SessionPackageOperation />))
   const bar = (): Element | null => document.querySelector('[role="progressbar"]')
   expect(bar()?.getAttribute('aria-valuenow')).toBe('21')
-  expect(document.body.textContent).toContain('Preparing package preview…')
+  expect(document.body.textContent).toContain('Validating package…')
   expect(document.body.textContent).not.toContain('Stage 3 of 9')
   expect(bar()?.getAttribute('aria-label')).toBe('Overall import progress (estimated)')
   act(() =>
@@ -2729,4 +3437,327 @@ it.each([
   })
   await act(async () => root.render(<PackageOperationIndicator />))
   expect(document.querySelector('[aria-label="Package progress"]')).not.toBeNull()
+})
+
+it.each([false, true])(
+  'offers optional films only when complete results exist (%s)',
+  async (available) => {
+    const request = vi.fn(async () => undefined)
+    vi.stubGlobal('api', { sessions: { packageOperation: request } })
+    usePackageOperationStore.setState({
+      operation: {
+        ...snapshot,
+        summary: {
+          retainedFiles: [],
+          metadataBytes: 0,
+          ...(available ? { researchFilms: { count: 2, sizeBytes: 4096 } } : {})
+        }
+      },
+      open: true
+    })
+    await act(async () => root.render(<SessionPackageOperation />))
+    const label = [...document.querySelectorAll('label')].find((node) =>
+      node.textContent?.includes('Include research films')
+    )
+    expect(Boolean(label)).toBe(available)
+    if (available) {
+      const checkbox = label!.querySelector<HTMLInputElement>('input')!
+      expect(checkbox.checked).toBe(false)
+      await act(async () => checkbox.click())
+    }
+    await act(async () => button('Choose save location…').click())
+    expect(request).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        action: 'select',
+        ...(available ? { includeResearchFilms: true } : {})
+      })
+    )
+  }
+)
+
+it('localizes the known required Web evidence export restriction with an isolated locale', async () => {
+  const { createInstance } = await import('i18next')
+  const { I18nextProvider } = await import('react-i18next')
+  const error = 'Required Web execution evidence cannot be shared under the current data policy.'
+  const locale = createInstance()
+  await locale.init({
+    lng: 'test',
+    keySeparator: false,
+    nsSeparator: false,
+    resources: { test: { translation: { [error]: 'Localized Web policy restriction' } } },
+    interpolation: { escapeValue: false }
+  })
+  usePackageOperationStore.setState({ open: true })
+  vi.stubGlobal('api', {
+    sessions: {
+      onPackageOperation: () => () => undefined,
+      packageOperation: vi.fn(async () => ({
+        ...snapshot,
+        state: 'failed',
+        progress: { phase: 'saving' },
+        error
+      }))
+    }
+  })
+  await act(async () =>
+    root.render(
+      <I18nextProvider i18n={locale}>
+        <PackageOperationIndicator />
+        <SessionPackageOperation />
+      </I18nextProvider>
+    )
+  )
+  const alert = document.querySelector('[role="alert"]')
+  expect(alert?.textContent).toContain('Localized Web policy restriction')
+  expect(alert?.textContent).not.toContain(error)
+})
+
+it('shows terminal Web omissions after large selection summaries have been released', async () => {
+  const completed: PackageOperationSnapshot = {
+    ...snapshot,
+    state: 'succeeded',
+    progress: { phase: 'saving' },
+    files: undefined,
+    summary: undefined,
+    importPreview: undefined,
+    result: {
+      filePath: '/exports/research.science',
+      webOmissions: [{ component: 'fetch_body', reason: 'policy-unknown', count: 1 }]
+    }
+  }
+  usePackageOperationStore.setState({ open: true })
+  vi.stubGlobal('api', {
+    sessions: {
+      onPackageOperation: () => () => undefined,
+      packageOperation: vi.fn(async () => completed)
+    }
+  })
+  await act(async () =>
+    root.render(
+      <>
+        <PackageOperationIndicator />
+        <SessionPackageOperation />
+      </>
+    )
+  )
+  expect(document.querySelector('[data-testid="package-web-omissions"]')?.textContent).toContain(
+    'Sharing permission has not been confirmed'
+  )
+  expect(document.body.textContent).toContain('Fetched page text')
+  expect(document.body.textContent).toContain('/exports/research.science')
+})
+
+it('hides Export and upload when Team is not authenticated', async () => {
+  vi.stubGlobal('api', { sessions: { packageOperation: vi.fn(async () => undefined) } })
+  useSettingsStore.setState({ team: { state: 'signedOut', serverUrl: 'https://lab.example.com' } })
+  usePackageOperationStore.getState().receive({
+    ...snapshot,
+    sessionTitle: 'My Research Session'
+  })
+  await act(async () => root.render(<SessionPackageOperation />))
+  expect(
+    [...document.querySelectorAll('button')].some((item) =>
+      item.textContent?.includes('Export and upload')
+    )
+  ).toBe(false)
+})
+
+it('expands editable case name and description, uploads when confirmed, displays share code, and refreshes org cases', async () => {
+  const packageOperation = vi.fn(async () => undefined)
+  const orgCasesList = vi.fn(async () => ({
+    ok: true as const,
+    page: { items: [], total: 0, page: 1, page_size: 20 }
+  }))
+  const writeText = vi.fn(async () => undefined)
+  Object.defineProperty(navigator, 'clipboard', {
+    value: { writeText },
+    configurable: true
+  })
+
+  vi.stubGlobal('api', {
+    sessions: {
+      packageOperation,
+      orgCasesList
+    }
+  })
+  useSettingsStore.setState({
+    team: {
+      state: 'authenticated',
+      serverUrl: 'https://lab.example.com',
+      accountName: 'Alice',
+      orgId: 'org_1'
+    }
+  })
+  usePackageOperationStore.getState().receive({
+    ...snapshot,
+    sessionTitle: 'Alpha Session Title'
+  })
+  await act(async () => root.render(<SessionPackageOperation />))
+
+  await act(async () => button('Export and upload').click())
+  const nameInput = document.querySelector<HTMLInputElement>('input[value="Alpha Session Title"]')!
+  expect(nameInput).not.toBeNull()
+
+  const setInputValue = (el: HTMLInputElement | HTMLTextAreaElement, value: string): void => {
+    const prototype =
+      el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+    const setter = Object.getOwnPropertyDescriptor(prototype, 'value')!.set!
+    setter.call(el, value)
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+
+  await act(async () => {
+    setInputValue(nameInput, '   ')
+  })
+  await act(async () => button('Confirm and upload').click())
+  expect(document.body.textContent).toContain('Enter a case name.')
+  expect(packageOperation).not.toHaveBeenCalled()
+
+  const descInput = document.querySelector<HTMLTextAreaElement>('textarea')!
+  await act(async () => {
+    setInputValue(nameInput, 'Curated Org Case')
+    setInputValue(descInput, 'Validated steps and parameters')
+  })
+  await act(async () => button('Confirm and upload').click())
+
+  expect(packageOperation).toHaveBeenCalledWith({
+    action: 'select',
+    operationId: snapshot.id,
+    excludedStorageKeys: ['artifacts/p/s/small', 'artifacts/p/s/large', 'artifacts/p/s/oversized'],
+    includePdfNotes: false,
+    destination: 'org-case',
+    orgCase: {
+      name: 'Curated Org Case',
+      description: 'Validated steps and parameters'
+    }
+  })
+
+  await act(async () =>
+    usePackageOperationStore.getState().receive({
+      id: snapshot.id,
+      kind: 'export',
+      session: snapshot.session,
+      exportDestination: 'org-case',
+      state: 'running',
+      progress: { phase: 'uploading', completedBytes: 512, totalBytes: 1024 }
+    })
+  )
+  expect(document.body.textContent).toContain('Uploading package…')
+
+  await act(async () =>
+    usePackageOperationStore.getState().receive({
+      id: snapshot.id,
+      kind: 'export',
+      session: snapshot.session,
+      exportDestination: 'org-case',
+      state: 'succeeded',
+      progress: { phase: 'uploading', completedBytes: 1024, totalBytes: 1024 },
+      result: {
+        uploadedCase: {
+          id: 'case_99',
+          name: 'Curated Org Case',
+          code: '7Q2M9X4B'
+        }
+      }
+    })
+  )
+
+  expect(document.body.textContent).toContain('Session package uploaded')
+  expect(document.body.textContent).toContain('Curated Org Case')
+  expect(document.querySelector('[data-testid="uploaded-team-case-code"]')?.textContent).toBe(
+    '7Q2M9X4B'
+  )
+  expect(
+    [...document.querySelectorAll('button')].some((item) =>
+      item.textContent?.includes('Show in folder')
+    )
+  ).toBe(false)
+  expect(orgCasesList).toHaveBeenCalledWith({ page: 1, pageSize: 20 })
+
+  const copyBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Copy share code"]')!
+  await act(async () => copyBtn.click())
+  expect(writeText).toHaveBeenCalledWith('7Q2M9X4B')
+})
+
+it('preserves edited org-case draft across Try again on upload failure and clears it after Close', async () => {
+  const exportPackage = vi.fn(async () => ({ saved: false }))
+  const packageOperation = vi.fn(async () => undefined)
+  vi.stubGlobal('api', {
+    sessions: {
+      packageOperation,
+      exportPackage,
+      orgCasesList: vi.fn(async () => ({
+        ok: true as const,
+        page: { items: [], total: 0, page: 1, page_size: 20 }
+      }))
+    }
+  })
+  useSettingsStore.setState({
+    team: {
+      state: 'authenticated',
+      serverUrl: 'https://lab.example.com',
+      accountName: 'Alice',
+      orgId: 'org_1'
+    }
+  })
+  usePackageOperationStore.getState().receive({
+    ...snapshot,
+    id: 'op-fail-1',
+    sessionTitle: 'Default Title'
+  })
+  await act(async () => root.render(<SessionPackageOperation />))
+  await act(async () => button('Export and upload').click())
+
+  const nameInput = document.querySelector<HTMLInputElement>('input[value="Default Title"]')!
+  const setInputValue = (el: HTMLInputElement, value: string): void => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    setter.call(el, value)
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+  await act(async () => setInputValue(nameInput, 'Saved Draft Name'))
+  await act(async () => button('Confirm and upload').click())
+
+  await act(async () =>
+    usePackageOperationStore.getState().receive({
+      id: 'op-fail-1',
+      kind: 'export',
+      session: snapshot.session,
+      exportDestination: 'org-case',
+      state: 'failed',
+      progress: { phase: 'uploading' },
+      error: 'Upload failed'
+    })
+  )
+  await act(async () => button('Try again').click())
+  expect(exportPackage).toHaveBeenCalledWith(snapshot.session)
+
+  await act(async () =>
+    usePackageOperationStore.getState().receive({
+      ...snapshot,
+      id: 'op-retry-2',
+      sessionTitle: 'Default Title'
+    })
+  )
+  expect(document.querySelector<HTMLInputElement>('input[value="Saved Draft Name"]')).not.toBeNull()
+
+  await act(async () =>
+    usePackageOperationStore.getState().receive({
+      id: 'op-retry-2',
+      kind: 'export',
+      session: snapshot.session,
+      exportDestination: 'org-case',
+      state: 'failed',
+      progress: { phase: 'uploading' },
+      error: 'Upload failed'
+    })
+  )
+  await act(async () => button('Close').click())
+  await act(async () =>
+    usePackageOperationStore.getState().receive({
+      ...snapshot,
+      id: 'op-fresh-3',
+      sessionTitle: 'Default Title'
+    })
+  )
+  expect(document.querySelector('input[value="Saved Draft Name"]')).toBeNull()
 })

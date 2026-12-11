@@ -126,6 +126,42 @@ const createFileIndex = (overrides: Partial<SessionFileIndex> = {}): SessionFile
 })
 
 describe('SessionPersistenceCoordinator contracts', () => {
+  it('pins against the current preference while retaining history and using revision CAS', async () => {
+    const original = createSession({ pinned: false, revision: 12, title: 'Fresh title' })
+    const { repository, sessions } = createRepository([original])
+    const coordinator = new SessionPersistenceCoordinator(repository, createFileIndex())
+    const saved = await coordinator.setSessionPinned({
+      projectId: original.projectId,
+      sessionId: original.id,
+      expectedPinned: false,
+      pinned: true
+    })
+    expect(saved).toMatchObject({
+      title: 'Fresh title',
+      pinned: true,
+      messages: original.messages,
+      updatedAt: original.updatedAt
+    })
+    expect(repository.assertSessionIdentityOwnership).toHaveBeenCalledWith(
+      original.id,
+      original.projectId
+    )
+    expect(repository.saveSession).toHaveBeenCalledWith(
+      expect.objectContaining({ pinned: true }),
+      12
+    )
+    await expect(
+      coordinator.setSessionPinned({
+        projectId: original.projectId,
+        sessionId: original.id,
+        expectedPinned: false,
+        pinned: false
+      })
+    ).rejects.toMatchObject({ code: 'session-details-conflict' })
+    expect(sessions.get(original.id)?.pinned).toBe(true)
+    expect(repository.saveSession).toHaveBeenCalledTimes(1)
+  })
+
   it('preserves the latest conversation and replay marker when binding a resumed Task provider', async () => {
     const current = materializeSessionConversationGraph(
       createSession({
@@ -343,6 +379,141 @@ describe('SessionPersistenceCoordinator contracts', () => {
     expect(repository.deleteProjectSessions).toHaveBeenCalledWith(session.projectId)
     expect(allSettled).toBe(true)
     expect((await completion).every((result) => result.status === 'fulfilled')).toBe(true)
+  })
+
+  it('finishes deletion cleanup while a new Session in the same Project awaits its first save', async () => {
+    const deleting = createDeferred()
+    const releaseDeletion = createDeferred()
+    const { repository, sessions } = createRepository()
+    vi.mocked(repository.deleteSession).mockImplementationOnce(async (_projectId, sessionId) => {
+      deleting.resolve()
+      await releaseDeletion.promise
+      sessions.delete(sessionId)
+    })
+    const coordinator = new SessionPersistenceCoordinator(repository, createFileIndex())
+    const hosts = new SessionEnabledComputeHostsOwner({
+      registry: new EnabledComputeHostsRegistry(),
+      hostExists: async () => true,
+      listHostIds: async () => [],
+      sessionAuthority: coordinator,
+      withDataRootWrite: (operation) => operation()
+    })
+    coordinator.setSessionDeletionHandlers({
+      commit: (sessionIds) => hosts.clear(sessionIds),
+      reconcile: async () => undefined
+    })
+    await coordinator.loadAll()
+    const deletion = coordinator.deleteSession('project-1', 'session-1')
+    await deleting.promise
+    const creation = hosts.createSession(createSession({ id: 'new-session' }), (session) =>
+      coordinator.saveSession(session)
+    )
+    await setImmediate()
+    let settled = false
+    const completion = Promise.all([deletion, creation]).then(() => {
+      settled = true
+    })
+    releaseDeletion.resolve()
+    await setImmediate()
+    expect(settled).toBe(true)
+    await completion
+    expect(sessions.has('session-1')).toBe(false)
+    expect(sessions.has('new-session')).toBe(true)
+  })
+
+  it.each(['session', 'global', 'project'] as const)(
+    'releases persistence scopes but reserves deleted identities through %s cleanup',
+    async (kind) => {
+      const cleanupStarted = createDeferred()
+      const releaseCleanup = createDeferred()
+      const { repository } = createRepository()
+      const coordinator = new SessionPersistenceCoordinator(repository, createFileIndex())
+      if (kind !== 'global') await coordinator.loadAll()
+      coordinator.setSessionDeletionHandlers({
+        commit: async () => {
+          cleanupStarted.resolve()
+          await releaseCleanup.promise
+          throw new Error('projection cleanup unavailable')
+        },
+        reconcile: async () => undefined
+      })
+      let deleted = false
+      const deletion = (
+        kind === 'project'
+          ? coordinator.deleteProjectSessions('project-1')
+          : coordinator.deleteSession('project-1', 'session-1')
+      ).then(() => {
+        deleted = true
+      })
+      await cleanupStarted.promise
+      const reused = createSession({ projectId: 'project-2' })
+      let reuseError: unknown
+      const reuse = coordinator.saveSession(reused).catch((error: unknown) => {
+        reuseError = error
+      })
+      let independentSaved = false
+      const independent = coordinator
+        .saveSession(
+          createSession({
+            id: 'independent',
+            projectId: kind === 'project' ? 'project-2' : 'project-1'
+          })
+        )
+        .then(() => {
+          independentSaved = true
+        })
+      await setImmediate()
+      try {
+        expect(deleted).toBe(false)
+        expect(independentSaved).toBe(true)
+        expect(reuseError).toEqual(
+          expect.objectContaining({ message: expect.stringContaining('cleanup is still pending') })
+        )
+      } finally {
+        releaseCleanup.resolve()
+      }
+      await Promise.all([deletion, reuse, independent])
+      await expect(coordinator.saveSession(reused)).resolves.toMatchObject({
+        projectId: 'project-2'
+      })
+    }
+  )
+
+  it('retains identity reservations until every overlapping deletion cleanup settles', async () => {
+    const firstStarted = createDeferred()
+    const secondStarted = createDeferred()
+    const firstGate = createDeferred()
+    const secondGate = createDeferred()
+    const { repository } = createRepository()
+    const coordinator = new SessionPersistenceCoordinator(repository, createFileIndex())
+    await coordinator.loadAll()
+    coordinator.setSessionDeletionHandlers({
+      commit: vi
+        .fn()
+        .mockImplementationOnce(async () => {
+          firstStarted.resolve()
+          await firstGate.promise
+        })
+        .mockImplementationOnce(async () => {
+          secondStarted.resolve()
+          await secondGate.promise
+        }),
+      reconcile: async () => undefined
+    })
+    const first = coordinator.deleteSession('project-1', 'session-1')
+    await firstStarted.promise
+    const second = coordinator.deleteSession('project-1', 'session-1')
+    await secondStarted.promise
+    firstGate.resolve()
+    await first
+    const reused = createSession({ projectId: 'project-2' })
+    try {
+      await expect(coordinator.saveSession(reused)).rejects.toThrow('cleanup is still pending')
+    } finally {
+      secondGate.resolve()
+    }
+    await second
+    await expect(coordinator.saveSession(reused)).resolves.toMatchObject({ projectId: 'project-2' })
   })
 
   it('keeps scoped lanes failure-tolerant and snapshots behind a global barrier', async () => {
@@ -608,6 +779,79 @@ describe('SessionPersistenceCoordinator contracts', () => {
       sessions: [{ id: 'session-1', projectId: 'project-1', title: 'Durable but unindexed' }],
       isComplete: false
     })
+  })
+
+  it('keeps a child under its original research across renderer saves and reading patches', async () => {
+    const child = createSession({ parentSessionId: 'import-a' })
+    const { repository } = createRepository([child])
+    const coordinator = new SessionPersistenceCoordinator(repository, createFileIndex())
+    const saved = await coordinator.saveSession({ ...child, parentSessionId: 'import-b' })
+    expect(saved.parentSessionId).toBe('import-a')
+    const binding = {
+      projectId: child.projectId,
+      sessionId: 'import-a',
+      contextId: 'new-step',
+      title: 'A',
+      branchId: 'main',
+      promptMessageId: 'question'
+    }
+    const patch = (
+      bindings: (typeof binding)[],
+      expectedRevision: number
+    ): ReturnType<typeof coordinator.patchSessionRuntimeContext> =>
+      coordinator.patchSessionRuntimeContext({
+        projectId: child.projectId,
+        sessionId: child.id,
+        expectedRevision,
+        patch: { sessionContext: { version: 1, bindings } }
+      })
+    await expect(patch([binding], 0)).resolves.toMatchObject({ revision: 1 })
+    await expect(patch([], 1)).rejects.toThrow('parent research')
+    await expect(patch([{ ...binding, sessionId: 'import-b' }], 1)).rejects.toThrow(
+      'parent research'
+    )
+    await expect(patch([{ ...binding, projectId: 'other' }], 1)).rejects.toThrow('parent research')
+    await expect(patch([{ ...binding, contextId: 'later' }], 1)).resolves.toMatchObject({
+      revision: 2
+    })
+  })
+
+  it('rejects stale attempts to restore a permanently deleted discussion source', async () => {
+    const detached = createSession({
+      deletedDiscussionSourceId: 'import-deleted',
+      runtimeContext: { version: 1, revision: 2 }
+    })
+    const { repository } = createRepository([detached])
+    const coordinator = new SessionPersistenceCoordinator(repository, createFileIndex())
+    const stale = await coordinator.saveSession({
+      ...detached,
+      parentSessionId: 'import-deleted',
+      deletedDiscussionSourceId: undefined
+    })
+    expect(stale.parentSessionId).toBeUndefined()
+    expect(stale.deletedDiscussionSourceId).toBe('import-deleted')
+    await expect(
+      coordinator.patchSessionRuntimeContext({
+        projectId: detached.projectId,
+        sessionId: detached.id,
+        expectedRevision: 2,
+        patch: {
+          sessionContext: {
+            version: 1,
+            bindings: [
+              {
+                projectId: detached.projectId,
+                sessionId: 'import-deleted',
+                title: 'Deleted',
+                contextId: 'snapshot',
+                branchId: 'main',
+                promptMessageId: 'old'
+              }
+            ]
+          }
+        }
+      })
+    ).rejects.toThrow('permanently deleted')
   })
 
   it('keeps runtime context as revisioned main-owned authority across renderer saves', async () => {
@@ -914,6 +1158,7 @@ const archiveRuntime = (
     'reviewerProjectRuntime',
     'computeJobActivityRef',
     'runtimeRef',
+    'imageTasks',
     script
   )(
     { current: { hasForParent: hasSideChat } },
@@ -921,7 +1166,8 @@ const archiveRuntime = (
     detectExport,
     { isProjectBusy: () => false },
     { current: jobs },
-    {}
+    {},
+    { isBusy: () => false }
   )
 }
 

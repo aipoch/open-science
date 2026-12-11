@@ -9,10 +9,136 @@ import {
   pdfLinkAddressMatches,
   translatedPdfLinkLabel,
   translatedPdfLinkFragment,
+  translatedPdfDatedReportFootnote,
   translatedPdfBracketedReference
 } from '../resources/link-labels.mjs'
+
+it('maps complete multi-number bracketed citation groups after translation', () => {
+  const source = 'See [13, 17, 22–24].'
+  const translation = '参见[13, 17, 22–24]。'
+  expect(translatedPdfLinkFragment(source, translation, '13, 17, 22–24', 5)).toEqual({
+    start: 3,
+    text: '13, 17, 22–24'
+  })
+  expect(
+    translatedPdfLinkFragment(
+      'See [25, 26] and [25, 26].',
+      '参见[25, 26]以及[25, 26]。',
+      '25, 26',
+      5
+    )
+  ).toEqual({
+    start: 3,
+    text: '25, 26'
+  })
+})
 import { PdfTranslationWriter } from '../src/writer.js'
 import { TestCallerRegistry } from './support/callers.js'
+
+it('localizes a figure number selected together with native punctuation', () => {
+  const source = 'As illustrated in Fig.4, the blue region shrinks.'
+  const target = '如图4所示，蓝色区域缩小。'
+  const label = '.4,'
+  const offset = source.indexOf(label)
+  expect(translatedPdfLinkFragment(source, target, label, offset)).toEqual({
+    start: target.indexOf('4'),
+    text: '4'
+  })
+  expect(translatedPdfLinkFragment(source, target + ' 见图4。', label, offset)).toBeNull()
+  expect(translatedPdfLinkFragment(source, target.replace('4', '5'), label, offset)).toBeNull()
+  expect(translatedPdfLinkFragment(source, target, label, offset - 1)).toBeNull()
+})
+
+it('keeps figure and supplementary panel prefixes on the corresponding references', () => {
+  const source = 'See Fig. 12A, Supplementary Fig. 12A, and Fig. 12B–D.'
+  const target = '见图12A、补充图12A和图12B–D。'
+  for (const [i, m] of [...source.matchAll(/Fig\. 12/g)].entries()) {
+    const start = [...target.matchAll(/图12/g)][i].index!
+    expect(translatedPdfLinkFragment(source, target, m[0], m.index!)).toEqual({
+      start,
+      text: '图12'
+    })
+    expect(translatedPdfLinkFragment(target, source, '图12', start)).toEqual({
+      start: m.index,
+      text: m[0]
+    })
+  }
+  for (const changed of [
+    target.replace('补充', ''),
+    target.replace('B–D', 'B–C'),
+    target.replace('图12A', '图12B'),
+    target + '另见图12B–D。',
+    '见图12B–D、补充图12A和图12A。'
+  ]) {
+    expect(translatedPdfLinkLabel(source, changed, 'Fig. 12', source.indexOf('Fig. 12'))).toBeNull()
+  }
+})
+
+it('locates a raised report footnote using its localized date and acronym', () => {
+  const source = 'Three tests refer to the Audit Summary (AS) report released on March 5, 2034 3.'
+  const target = '有 3 项试验涉及 2034 年 3 月 5 日发布的审计汇总（AS）报告 3 所述的设置。'
+  const offset = source.lastIndexOf('3')
+  expect(translatedPdfDatedReportFootnote(source, target, '3', offset)).toEqual({
+    start: target.lastIndexOf('3'),
+    text: '3',
+    reportStart: target.indexOf('2034')
+  })
+  for (const altered of [
+    target.replace('5 日', '6 日'),
+    target.replace('（AS）', '（OR）'),
+    target + target
+  ])
+    expect(translatedPdfDatedReportFootnote(source, altered, '3', offset)).toBeNull()
+  expect(translatedPdfDatedReportFootnote(source, target, '3', offset - 4)).toBeNull()
+})
+
+it('maps complete keyword labels through their original thesaurus action', () => {
+  const source = 'Keywords: Blue stars (84001) — Infrared bands (84002)',
+    translation = '关键词：蓝星（84001）— 红外波段（84002）',
+    label = 'Blue stars (84001)',
+    localized = '蓝星（84001）',
+    uri = 'https://astrothesaurus.org/uat/84001',
+    offset = source.indexOf(label),
+    localizedOffset = translation.indexOf(localized)
+  expect(translatedPdfLinkLabel(source, translation, label, offset, uri)).toEqual({
+    start: localizedOffset,
+    text: localized
+  })
+  expect(translatedPdfLinkLabel(translation, source, localized, localizedOffset, uri)).toEqual({
+    start: offset,
+    text: label
+  })
+
+  expect(translatedPdfLinkLabel(source, translation, label, offset + 1, uri)).toBeNull()
+  expect(translatedPdfLinkLabel(source, translation, 'Blue stars', offset, uri)).toBeNull()
+  expect(translatedPdfLinkLabel(source, translation, label, offset, uri + '?other')).toBeNull()
+  expect(
+    translatedPdfLinkLabel(source, translation, label, offset, uri.replace('84001', '84002'))
+  ).toBeNull()
+  expect(
+    translatedPdfLinkLabel(source, translation.replace('84002', '84001'), label, offset, uri)
+  ).toBeNull()
+})
+
+it('binds an S-panel identifier to its ordered figure reference, not a shared prefix', () => {
+  const s = 'Figure S1A and Figure S1; see Figure S1 again.',
+    t = '见图 S1A 和图 S1；再次见图 S1。'
+  expect(translatedPdfLinkFragment(s, t, 'S1', s.lastIndexOf('S1'))).toEqual({
+    start: t.lastIndexOf('S1'),
+    text: 'S1'
+  })
+  for (const changed of ['图 S1、图 S1、图 S1A', '图 S1A、图 S1', '图 S1A、图 S1、图 S12'])
+    expect(translatedPdfLinkFragment(s, changed, 'S1', s.lastIndexOf('S1'))).toBeNull()
+})
+
+it('maps punctuation, but never reordered numbers, inside a closed citation group', () => {
+  const source = 'See [5, 36].'
+  expect(translatedPdfLinkFragment(source, '参见[5，36]。', '5, 36', 5)).toEqual({
+    start: 3,
+    text: '5，36'
+  })
+  expect(translatedPdfLinkFragment(source, '参见[36，5]。', '5, 36', 5)).toBeNull()
+})
 
 it.each(
   readPdfTranslationCases<{
@@ -258,17 +384,26 @@ it.each([
   }
 )
 
-it.each([
-  { name: 'unchanged panel', target: '图 2(a)', accepted: true },
-  { name: 'localized parentheses', target: '图 2（a）', accepted: true },
-  { name: 'changed panel letter', target: '图 2(b)', accepted: false },
-  { name: 'missing panel suffix', target: '图 2', accepted: false },
-  { name: 'changed panel number', target: '图 3(a)', accepted: false },
-  { name: 'extra same panel occurrence', target: '图 2(a) 和图 2(a)', accepted: false }
-])('maps only the complete numbered panel: $name', ({ target, accepted }) => {
-  const result = translatedPdfLinkFragment('See Figure 2(a).', `参见${target}。`, '2', 11)
-  expect(result).toEqual(accepted ? { start: 4, text: '2' } : null)
-})
+it.each(
+  [
+    { name: 'unchanged panel', target: '图 2(a)', accepted: true },
+    { name: 'localized parentheses', target: '图 2（a）', accepted: true },
+    { name: 'changed panel letter', target: '图 2(b)', accepted: false },
+    { name: 'changed panel letter case', target: '图 2(A)', accepted: false },
+    { name: 'missing panel suffix', target: '图 2', accepted: false },
+    { name: 'changed panel number', target: '图 3(a)', accepted: false },
+    { name: 'extra same panel occurrence', target: '图 2(a) 和图 2(a)', accepted: false }
+  ].flatMap((testCase) =>
+    ['Figure', 'figure', 'FIG.'].map((sourcePrefix) => ({ ...testCase, sourcePrefix }))
+  )
+)(
+  'maps only the complete numbered panel: $sourcePrefix/$name',
+  ({ target, accepted, sourcePrefix }) => {
+    const source = `See ${sourcePrefix} 2(a).`
+    const result = translatedPdfLinkFragment(source, `参见${target}。`, '2', source.indexOf('2'))
+    expect(result).toEqual(accepted ? { start: 4, text: '2' } : null)
+  }
+)
 
 it.each(
   readPdfTranslationCases<{
@@ -1285,6 +1420,45 @@ it('maps repeated complete numeric lists by block occurrence and numeric ordinal
   ).toBeNull()
 })
 
+it('maps a linked closing suffix to the same repeated citation block', () => {
+  const source = 'See [12] and compare [12].',
+    translation = '请参见［12］并与［12］比较。'
+  for (const [offset, start] of [
+    [source.indexOf('12]'), translation.indexOf('12］')],
+    [source.lastIndexOf('12]'), translation.lastIndexOf('12］')]
+  ]) {
+    expect(translatedPdfLinkFragment(source, translation, '12]', offset)).toEqual({
+      start,
+      text: '12］'
+    })
+    expect(translatedPdfLinkFragment(translation, source, '12］', start)).toEqual({
+      start: offset,
+      text: '12]'
+    })
+  }
+  expect(translatedPdfBracketedReference(source, '参见［12］和数字12。', '12]', 5)).toBeNull()
+  expect(translatedPdfBracketedReference('Unclosed 12]', translation, '12]', 9)).toBeUndefined()
+})
+
+it('maps a linked opening prefix only within the identical complete citation', () => {
+  const source = 'See [7, 9] and compare [7].',
+    target = '数字 7，见［7，9］并与［7］比较。',
+    prefix = '[7',
+    offset = source.indexOf(prefix)
+  const proof = translatedPdfBracketedReference(source, target, prefix, offset)
+  expect(proof?.start).toBe(target.indexOf('［7'))
+  expect(proof?.text).toBe('［7')
+  expect(translatedPdfLinkFragment(target, source, '［7', proof!.start)).toEqual({
+    start: offset,
+    text: prefix
+  })
+  expect(
+    translatedPdfBracketedReference(source, target.replace('7，9', '9，7'), prefix, offset)
+  ).toBeNull()
+  expect(translatedPdfBracketedReference(source, target + '［7，9］', prefix, offset)).toBeNull()
+  expect(translatedPdfBracketedReference('See [7, 9.', target, prefix, offset)).toBeUndefined()
+})
+
 it.each(['S2 图', 'S2 圖', 'S2 Figure'])(
   'preserves the complete supplementary figure identity: %s',
   (target) => {
@@ -1803,3 +1977,190 @@ it('handles long failed address, citation and caption suffixes', () => {
     text: 'b'
   })
 })
+
+it('maps a linked parenthetical author prefix through its complete unchanged year identity', () => {
+  const source = 'Prior work (Morris et al., 2021) establishes the result.'
+  const target = '此前的工作（Morris等，2021年）确立了这一结果。'
+  const label = '(Morris et al.,'
+  expect(translatedPdfLinkFragment(source, target, label, source.indexOf(label))).toEqual({
+    start: target.indexOf('（'),
+    text: '（Morris等，'
+  })
+  expect(translatedPdfLinkFragment(target, source, '（Morris等，', target.indexOf('（'))).toEqual({
+    start: source.indexOf('('),
+    text: label
+  })
+})
+it.each(['year', 'author', 'bracket', 'missing-close', 'extra-occurrence'])(
+  'does not guess a changed parenthetical citation identity: %s',
+  (change) => {
+    const source = 'Prior work (Morris et al., 2021) establishes the result.'
+    let target = '已有工作（Morris等，2021）确立了这一结果。'
+    if (change === 'year') target = target.replace('2021', '2022')
+    if (change === 'author') target = target.replace('Morris', 'Quinn')
+    if (change === 'bracket') target = target.replace('）', '］')
+    if (change === 'missing-close') target = target.replace('）', '')
+    if (change === 'extra-occurrence') target += '（Morris等，2021）'
+    expect(
+      translatedPdfLinkFragment(source, target, '(Morris et al.,', source.indexOf('('))
+    ).toBeNull()
+  }
+)
+
+it.each([
+  { target: '参见3(b)，该模型。', accepted: true },
+  { target: '参见3（b），该模型。', accepted: true },
+  { target: '参见3(B)，该模型。', accepted: false },
+  { target: '参见3(c)，该模型。', accepted: false },
+  { target: '参见3，该模型。', accepted: false },
+  { target: '参见3(b)及3(b)。', accepted: false },
+  { target: '参见3(b)及3(B)。', accepted: false },
+  { target: '参见3(b)及3(c)。', accepted: false },
+  { target: '参见13(b)，该模型。', accepted: false }
+])('maps a unique complete native wrapped compound: $target', ({ target, accepted }) => {
+  const source = '3(b), which uses a model.'
+  expect(translatedPdfLinkFragment(source, target, '3', 0)).toEqual(
+    accepted ? { start: target.indexOf('3'), text: '3' } : null
+  )
+  expect(translatedPdfLinkFragment('3(b) and 3(b)', target, '3', 0)).toBeNull()
+  expect(translatedPdfLinkFragment('3(b) and 3(c)', target, '3', 0)).toBeNull()
+  expect(translatedPdfLinkFragment('3, which uses a model.', target, '3', 0)).toBeNull()
+})
+
+it.each([
+  ['引用［31，42-45］。', true],
+  ['引用［31，42，45］。', false],
+  ['引用［31–42，45］。', false],
+  ['引用［31，45–42］。', false]
+] as const)('keeps range boundaries in a mixed closed citation: %s', (target, accepted) => {
+  const source = 'See [31, 42–45].'
+  for (const label of ['31', '42', '45']) {
+    const proof = translatedPdfBracketedReference(source, target, label, source.indexOf(label))
+    if (accepted) expect(target.slice(proof!.start, proof!.end)).toBe(label)
+    else expect(proof).toBeNull()
+  }
+})
+
+it('preserves a corollary locator without selecting it as a citation link', () => {
+  const source = 'As proved in [9, Corollary 9].'
+  const target = '此前已在［9，推论 9］中证明。'
+  const citation = source.indexOf('9')
+  const locator = source.lastIndexOf('9')
+  expect(translatedPdfBracketedReference(source, target, '9', citation)).toMatchObject({
+    start: target.indexOf('9'),
+    text: '9'
+  })
+  expect(translatedPdfBracketedReference(source, target, '9', locator)).toBeNull()
+  expect(
+    translatedPdfBracketedReference(source, target.replace('论 9', '论 8'), '9', citation)
+  ).toBeNull()
+})
+
+it('binds independently linked accent and year runs to the closed citation', () => {
+  const author = 'Ber´et et al.',
+    source = `${author} (2020b) reported the result. See (${author} 2021).`,
+    target = 'Ber´et 等人（2020b）报告了结果。另见（Ber´et 等人 2021）。',
+    localized = 'Ber´et 等人'
+  for (const [label, offset, text, start] of [
+    [author, 0, localized, 0],
+    ['2020b', source.indexOf('2020b'), '2020b', target.indexOf('2020b')],
+    [
+      `${author} 2021`,
+      source.lastIndexOf(author),
+      `${localized} 2021`,
+      target.lastIndexOf(localized)
+    ]
+  ] as const) {
+    for (const map of [translatedPdfLinkLabel, translatedPdfLinkFragment]) {
+      expect(map(source, target, label, offset)).toEqual({ start, text })
+      expect(map(target, source, text, start)).toEqual({ start: offset, text: label })
+      expect(map(source, target.replaceAll('Ber´et', 'Baret'), label, offset)).toBeNull()
+      expect(
+        map(source, target.replaceAll('2020b', '2020a').replaceAll('2021', '2022'), label, offset)
+      ).toBeNull()
+      expect(map(source, target + target, label, offset)).toBeNull()
+    }
+  }
+})
+
+it('maps a whole narrative citation past a parenthetical occurrence of the same author and year', () => {
+  const source = 'See (Hale et al., 2020). Hale et al. (2020) describes the result.',
+    target = '见（Hale等人，2020）。Hale 等人（2020年）说明了结果。',
+    label = 'Hale et al. (2020)',
+    localized = 'Hale 等人（2020年）',
+    offset = source.indexOf(label),
+    start = target.indexOf(localized)
+  for (const map of [translatedPdfLinkLabel, translatedPdfLinkFragment]) {
+    expect(map(source, target, label, offset)).toEqual({ start, text: localized })
+    expect(map(target, source, localized, start)).toEqual({ start: offset, text: label })
+    expect(map(source, target.replace('（2020年）', '（2021年）'), label, offset)).toBeNull()
+    expect(map(source, target.replace(localized, 'Cole 等人（2020年）'), label, offset)).toBeNull()
+    expect(map(source, target.replace('（2020年）', '（2020年)'), label, offset)).toBeNull()
+    expect(map(source, target + localized, label, offset)).toBeNull()
+  }
+})
+
+it('keeps a self-reference page-count link with the same terminal DOI', () => {
+  const doi = 'https://doi.org/10.0000/987.654'
+  const source = `ACM Reference Format: Sample Author. 2041. Notes from Trial 7. 7 pages. ${doi}`
+  const target = `ACM 參考格式：Sample Author。2041。第 7 次試驗的筆記。共 7 頁。${doi}`
+  const start = source.indexOf('7 pages')
+  const end = target.indexOf('7 頁')
+
+  expect(translatedPdfLinkLabel(source, target, '7', start)).toEqual({ start: end, text: '7' })
+  expect(translatedPdfLinkLabel(target, source, '7', end)).toEqual({ start, text: '7' })
+  expect(translatedPdfLinkLabel(source, target, '7', source.indexOf('7.'))).toBeNull()
+  expect(translatedPdfLinkLabel(source, target.replace('7 頁', '8 頁'), '7', start)).toBeNull()
+  expect(
+    translatedPdfLinkLabel(source, target.replace('987.654', '987.765'), '7', start)
+  ).toBeNull()
+  expect(translatedPdfLinkLabel(source, target, '7', start, doi)).toBeNull()
+})
+
+it.each([
+  [
+    'Users can submit a resource to the catalog.',
+    '用户可以向目录提交资源。',
+    'submit',
+    '提交',
+    ' https://example.test/new'
+  ],
+  [
+    'The library offers a subscription service.',
+    '该图书馆提供订阅服务。',
+    'subscription service',
+    '订阅服务',
+    'https://example.test/alerts'
+  ],
+  [
+    'Updates appear in the RSS feed.',
+    '更新通过 RSS 订阅源发布。',
+    'RSS feed',
+    'RSS 订阅源',
+    'https://example.test/feed'
+  ],
+  [
+    'Readers can connect with our team.',
+    '读者可以与我们的团队联系。',
+    'connect',
+    '联系',
+    'mailto:team@example.test'
+  ]
+])(
+  'identifies a unique localized resource link in both directions: %s',
+  (source, target, label, localized, uri) => {
+    const offset = source.indexOf(label)
+    const start = target.indexOf(localized)
+    expect(translatedPdfLinkLabel(source, target, label, offset, uri)).toEqual({
+      start,
+      text: localized
+    })
+    expect(translatedPdfLinkLabel(target, source, localized, start, uri)).toEqual({
+      start: offset,
+      text: label
+    })
+    expect(translatedPdfLinkLabel(source, target + target, label, offset, uri)).toBeNull()
+    expect(translatedPdfLinkLabel(source, target, label, offset + 1, uri)).toBeNull()
+    expect(translatedPdfLinkLabel(source, target, label, offset, undefined)).toBeNull()
+  }
+)

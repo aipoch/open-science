@@ -98,6 +98,14 @@ export async function composeSettingsEffects({
   settingsFileCommands: ReturnType<typeof createSettingsFileCommands>
   backgroundResultActivity: ReturnType<typeof createBackgroundResultActivityOwner>
 }> {
+  await modules.add(undefined, () => {
+    const unsubscribe = settingsRepository.subscribeImageModels(() => {
+      void runtime.requestImageCapabilityRefresh().catch(() => {
+        createLogger('settings:effects').error('Image capability refresh failed')
+      })
+    })
+    return { name: 'image-model-settings-effects', capability: unsubscribe, dispose: unsubscribe }
+  })
   const permissionGrantProjection = await modules.add(
     {
       registry: permissionGrantRegistry,
@@ -158,8 +166,9 @@ export async function composeSettingsEffects({
   const settingsWorkflows = createSettingsWorkflows(settingsService, {
     runtime: {
       requestProviderReconnect: (providerIds, includeDefault = true) => {
-        void runtime.requestProviderReconnect(providerIds, includeDefault)
+        const reconnect = runtime.requestProviderReconnect(providerIds, includeDefault)
         if (includeDefault) void sideChatRuntime.requestProviderReconnect()
+        return reconnect
       },
       requestAgentFrameworkSwitch: (frameworkId) => {
         void runtime.requestAgentFrameworkSwitch(frameworkId)

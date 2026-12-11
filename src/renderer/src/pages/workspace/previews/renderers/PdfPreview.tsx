@@ -16,8 +16,13 @@ import { PdfAnnotationsProvider } from '../../pdf-annotations/PdfAnnotationsProv
 import { useNativePdfVisibility } from '../../pdf-annotations/use-native-pdf-visibility'
 import { usePdfExport } from '../../pdf-annotations/use-pdf-export'
 import { PdfTranslationExport } from './PdfTranslationExport'
-import { renderPdfNativeLinks, type PdfLinkDestination } from './pdf-native-links'
-import { PdfSearchTextCache } from './pdf-search-text-cache'
+import {
+  renderIndexedFigureLinks,
+  renderPdfNativeLinks,
+  type FigureLinkAnchor,
+  type PdfLinkDestination
+} from './pdf-native-links'
+import { PdfSearchTextCache, type PdfSearchText } from './pdf-search-text-cache'
 import { usePdfTranslationCheckpoint } from './use-pdf-translation-checkpoint'
 import {
   usePdfTranslationDocument,
@@ -70,6 +75,7 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import { PdfTranslationEditions } from './PdfTranslationEditions'
+import { DiagnosticDetails } from '@/components/diagnostic-details'
 
 import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
@@ -79,7 +85,7 @@ import {
   Popover,
   PopoverAnchor,
   PopoverClose,
-  PopoverContent,
+  PopoverPanel,
   PopoverTrigger
 } from '@/components/ui/popover'
 import { Textarea } from '@/components/ui/textarea'
@@ -98,7 +104,7 @@ import {
   sanitizePdfDocumentSource,
   type PdfDocumentSource
 } from '../../../../../../shared/pdf-document-source'
-import { joinPdfTextItems, type PdfProseRegion } from '../../../../../../shared/pdf-text'
+import { joinPdfTextItems, type PdfTextItem } from '../../../../../../shared/pdf-text'
 import { TagSelection } from '../../../settings/ResourceTagControls'
 import { createPreviewFileItemForManagedVersion } from '../../preview-file-item'
 
@@ -135,12 +141,12 @@ import { usePdfAnnotations } from '../../pdf-annotations/pdf-annotations-context
 import { subscribePdfReadingReveal } from '../../pdf-reading-reveal'
 import { resolvePdfContextTarget } from '../../use-pdf-context-action'
 import { PreviewErrorCard, PreviewLoadingContent } from '../PreviewFallback'
+import { PdfSelectionTranslation } from './PdfSelectionTranslation'
 import { PreviewTextAnnotationSurface } from '../PreviewTextAnnotationSurface'
 import { createManagedPdfLoadingTask } from '../managed-pdf-document'
 import {
   cropPdfCanvasRegion,
   normalizedPdfRect,
-  pdfProseRegionFromRect,
   pointInPage,
   textInPdfRect
 } from '../pdf-region-evidence'
@@ -151,7 +157,10 @@ import { createPreviewResourceKey } from '../preview-resource-key'
 import type { PreviewFileRendererProps } from '../preview-types'
 import { useNearViewport } from '../useNearViewport'
 import { usePreviewResourceGeneration } from '../usePreviewResourceGeneration'
+import { PdfFigurePreviewPanel } from './PdfFigurePreviewPanel'
 import { PdfFiguresView } from './PdfFiguresView'
+import { buildPdfFigureIndex } from './pdf-figure-index'
+import { createPdfPagePreviewCache, loadPdfFigurePreview } from './pdf-figure-selections'
 import { PdfNotebookView } from './PdfNotebookView'
 import { PdfOutlineSidebar, type PdfOutlineItem } from './PdfOutlineSidebar'
 import {
@@ -207,7 +216,7 @@ type DocumentState =
     }
   | { requestKey: string; status: 'error'; error: unknown }
 type PdfCursorMode = 'select' | 'hand' | 'area' | 'area-annotation' | 'text-annotation'
-type PdfRegionIntent = 'agent' | 'annotation' | 'prose'
+type PdfRegionIntent = 'agent' | 'annotation'
 type PdfPanGesture = Readonly<{
   pointerId: number
   clientX: number
@@ -323,29 +332,137 @@ const isEditableTarget = (target: EventTarget | null): boolean =>
   target instanceof HTMLTextAreaElement ||
   (target instanceof HTMLElement && target.isContentEditable)
 
-const textRangesForQuery = (root: HTMLElement, query: string): Range[] => {
-  const spans = Array.from(root.querySelectorAll('span')).filter(
-    (span): span is HTMLSpanElement => span.firstChild instanceof Text && Boolean(span.textContent)
-  )
-  const nodes = spans.map((span) => span.firstChild as Text)
-  const starts: number[] = []
-  let text = ''
-  for (const [index, node] of nodes.entries()) {
-    const previousSpan = spans[index - 1]
-    const currentSpan = spans[index]
-    if (previousSpan && currentSpan && !/\s$/u.test(text) && !/^\s/u.test(node.data)) {
-      const previousBounds = previousSpan.getBoundingClientRect()
-      const currentBounds = currentSpan.getBoundingClientRect()
-      const height = Math.max(previousBounds.height, currentBounds.height)
-      if (height > 0) {
-        if (Math.abs(previousBounds.top - currentBounds.top) > height / 2) text += '\n'
-        else if (currentBounds.left - previousBounds.right > height * 0.15) text += ' '
-      }
+type PdfFindSelection = { layer: HTMLElement; page: number; start: number; end: number }
+type PdfFindTerm = {
+  text?: string
+  selection?: PdfFindSelection
+  scope: 'original' | 'translated-pdf' | 'translated-paragraph'
+}
+
+type SearchRunBox = Pick<DOMRect, 'left' | 'top' | 'height'>
+
+// Accept ordinary downward line advances returning to the same column margin.
+// Larger vertical gaps and a jump to another column remain search boundaries.
+const lineSeparator = (lineLeft: number, previous: SearchRunBox, next: SearchRunBox): string => {
+  const height = Math.min(previous.height, next.height)
+  const advance = next.top - previous.top
+  return height > 0 &&
+    advance > height * 0.5 &&
+    advance <= height * 1.65 &&
+    Math.abs(next.left - lineLeft) <= height * 0.5
+    ? ' '
+    : '\n'
+}
+
+const pdfSearchText = (items: PdfTextItem[]): string => {
+  const chunks: string[] = []
+  let start = 0
+  let previous: SearchRunBox | undefined
+  let lineLeft = 0
+  let endings = 0
+  for (const [index, item] of items.entries()) {
+    if (item.str?.trim()) {
+      const t = item.transform
+      const box =
+        t &&
+        t[0] > 0 &&
+        t[3] > 0 &&
+        !t[1] &&
+        !t[2] &&
+        (item.dir === undefined || item.dir === 'ltr')
+          ? { left: t[4], top: -t[5], height: item.height || t[3] }
+          : undefined
+      if (
+        previous &&
+        box &&
+        (endings || Math.abs(box.top - previous.top) > Math.max(previous.height, box.height) / 2)
+      ) {
+        chunks.push(
+          joinPdfTextItems(items.slice(start, index)),
+          endings > 1 ? '\n' : lineSeparator(lineLeft, previous, box)
+        )
+        start = index
+        lineLeft = box.left
+      } else if (!previous && box) lineLeft = box.left
+      previous = box
+      endings = 0
     }
-    starts.push(text.length)
-    text += node.data
+    if (item.hasEOL) endings++
   }
-  const normalizedText = text.toLocaleLowerCase()
+  chunks.push(joinPdfTextItems(start ? items.slice(start) : items))
+  return chunks.join('')
+}
+
+const selectedFindTerm = (reader: HTMLElement): PdfFindTerm | undefined => {
+  const selection = reader.ownerDocument.getSelection()
+  if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return
+  const range = selection.getRangeAt(0)
+  const ancestor = range.commonAncestorContainer
+  const element = ancestor instanceof Element ? ancestor : ancestor.parentElement
+  const body = element?.closest<HTMLElement>('[data-pdf-text-layer], [data-translation-text]')
+  if (!body || !reader.contains(body) || body.closest('[inert]')) return
+  const scope = body.closest('[data-pdf-translated-page]') ? 'translated-pdf' : 'original'
+  if (
+    body.matches('[data-pdf-text-layer]') &&
+    !(element?.matches('span') && !element.childElementCount)
+  ) {
+    const page = Number(body.closest<HTMLElement>('[data-pdf-page-number]')?.dataset.pdfPageNumber)
+    if (!page) return
+    // Snapshot offsets before focusing the find bar changes the browser selection.
+    const prefix = range.cloneRange()
+    prefix.selectNodeContents(body)
+    prefix.setEnd(range.startContainer, range.startOffset)
+    const start = prefix.toString().length
+    return { scope, selection: { layer: body, page, start, end: start + range.toString().length } }
+  }
+  const text = selection.toString().trim()
+  if (!text || /[\r\n]/u.test(text)) return
+  if (body.matches('[data-translation-text]')) return { text, scope: 'translated-paragraph' }
+  return { text, scope }
+}
+
+const projectPdfText = (
+  root: HTMLElement,
+  text: string
+):
+  | {
+      nodes: Text[]
+      starts: number[]
+      domOffsets: number[]
+      cursor: number
+    }
+  | undefined => {
+  // Project source characters onto the mounted layer. PDF.js omits empty runs,
+  // and the index can insert or trim whitespace at either end of a DOM span.
+  const nodes: Text[] = []
+  const starts: number[] = []
+  const domOffsets: number[] = []
+  let domLength = 0
+  let cursor = 0
+  for (const span of root.querySelectorAll('span')) {
+    const node = span.firstChild
+    if (!(node instanceof Text)) continue
+    nodes.push(node)
+    starts.push(domLength)
+    for (let i = 0; i < node.length; i++) {
+      if (/\s/u.test(node.data[i])) {
+        if (node.data[i] === text[cursor]) domOffsets[cursor++] = domLength + i
+        continue
+      }
+      while (cursor < text.length && /\s/u.test(text[cursor])) cursor++
+      if (text[cursor] !== node.data[i]) return
+      domOffsets[cursor++] = domLength + i
+    }
+    domLength += node.length
+  }
+  return { nodes, starts, domOffsets, cursor }
+}
+
+const textRangesForQuery = (root: HTMLElement, query: string, source: PdfSearchText): Range[] => {
+  const { text, normalized: normalizedText } = source
+  const projection = projectPdfText(root, text)
+  if (!projection) return []
+  const { nodes, starts, domOffsets, cursor } = projection
   const normalizedQuery = query.toLocaleLowerCase()
   if (!normalizedQuery) return []
   // Keep whole-string casing (for example, Greek final sigma). Length-changing lowercase
@@ -365,8 +482,15 @@ const textRangesForQuery = (root: HTMLElement, query: string): Range[] => {
   let index = 0
   while ((index = normalizedText.indexOf(normalizedQuery, index)) >= 0) {
     const end = index + normalizedQuery.length
-    const originalStart = originalStarts[index]
-    const originalEnd = originalEnds[end - 1]
+    // PDF.js can cap the text layer before the page ends. Later occurrences
+    // still count, but only complete matches in the rendered prefix have ranges.
+    if (originalEnds[end - 1] > cursor) break
+    let startChar = originalStarts[index]
+    let endChar = originalEnds[end - 1] - 1
+    while (startChar <= endChar && domOffsets[startChar] === undefined) startChar++
+    while (endChar >= startChar && domOffsets[endChar] === undefined) endChar--
+    const originalStart = domOffsets[startChar]
+    const originalEnd = domOffsets[endChar] + 1
     // Inserted word/line gaps have no DOM node: anchor their endpoints to adjacent text.
     const startNodeIndex = starts.findIndex((start, i) => start + nodes[i].length > originalStart)
     const endNodeIndex = starts.findLastIndex((start) => start < originalEnd)
@@ -387,7 +511,8 @@ const updatePdfSearchHighlights = (
   scroll: HTMLElement | null,
   query: string,
   selected?: PdfSearchMatch,
-  translated = false
+  translated = false,
+  sources?: WeakMap<HTMLElement, PdfSearchText>
 ): Range | undefined => {
   const registry = (globalThis as unknown as { CSS?: { highlights?: HighlightRegistry } }).CSS
     ?.highlights
@@ -400,7 +525,9 @@ const updatePdfSearchHighlights = (
   for (const layer of scroll.querySelectorAll<HTMLElement>('[data-pdf-text-layer]')) {
     if (Boolean(layer.closest('[data-pdf-translated-page]')) !== translated) continue
     const page = layer.closest<HTMLElement>('[data-pdf-page-number]')
-    const pageRanges = textRangesForQuery(layer, query)
+    const source = sources?.get(layer)
+    if (!source) continue
+    const pageRanges = textRangesForQuery(layer, query, source)
     allRanges.push(...pageRanges)
     if (Number(page?.dataset.pdfPageNumber) === selected?.pageNumber) {
       selectedRange = pageRanges[selected.occurrence]
@@ -545,7 +672,8 @@ const PdfToolbarTooltip = ({
 }): React.JSX.Element => (
   <TooltipContent
     side={side}
-    className={cn('z-[120]', !plain && 'pdf-toolbar-tooltip min-w-32 max-w-64 px-3 py-2')}
+    sideOffset={8}
+    className="pdf-toolbar-tooltip z-[120] max-w-64 rounded-md border border-border bg-popover px-2.5 py-1.5 text-popover-foreground shadow-menu"
   >
     {plain ? (
       (description ?? label)
@@ -553,7 +681,7 @@ const PdfToolbarTooltip = ({
       <>
         <div className="font-medium leading-4">{label}</div>
         {description ? (
-          <div className="mt-1 text-[11px] leading-4 text-bg-000/70">{description}</div>
+          <div className="mt-1 text-[11px] leading-4 text-muted-foreground">{description}</div>
         ) : null}
       </>
     )}
@@ -631,9 +759,9 @@ const PdfInteractionControls = ({
         data-pdf-controls="interaction"
         role="group"
         aria-label={t('PDF interaction tools')}
-        className="pdf-annotation-toolbar absolute top-3 left-3 z-40 max-w-[calc(100%-1.5rem)] rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-menu"
+        className="pdf-annotation-toolbar min-w-0 p-0.5 text-popover-foreground"
       >
-        <div className="flex flex-wrap items-center gap-0.5">
+        <div className="flex flex-wrap items-center justify-center">
           {navigationAvailable ? (
             <>
               <Tooltip>
@@ -657,10 +785,11 @@ const PdfInteractionControls = ({
                   </Button>
                 </TooltipTrigger>
                 <PdfToolbarTooltip
+                  side="top"
                   label={navigationOpen ? t('Hide navigation') : t('Show navigation')}
                 />
               </Tooltip>
-              <span className="mx-0.5 h-4 w-px shrink-0 bg-border" aria-hidden="true" />
+              <span className="mx-0.5 h-5 w-px shrink-0 bg-border" aria-hidden="true" />
             </>
           ) : null}
           {actions.map(({ mode: actionMode, label, icon: Icon }) => (
@@ -678,10 +807,10 @@ const PdfInteractionControls = ({
                   <Icon aria-hidden="true" />
                 </Button>
               </TooltipTrigger>
-              <PdfToolbarTooltip label={label} />
+              <PdfToolbarTooltip side="top" label={label} />
             </Tooltip>
           ))}
-          <span className="mx-0.5 h-4 w-px shrink-0 bg-border" aria-hidden="true" />
+          <span className="mx-0.5 h-5 w-px shrink-0 bg-border" aria-hidden="true" />
           <SplitButton
             kind="popover"
             open={styleOpen}
@@ -691,7 +820,7 @@ const PdfInteractionControls = ({
             }}
           >
             <SplitButtonGroup className="annotation-style-split">
-              <Tooltip>
+              <Tooltip disableHoverableContent>
                 <TooltipTrigger asChild>
                   <SplitButtonPrimary
                     type="button"
@@ -721,17 +850,20 @@ const PdfInteractionControls = ({
                     </span>
                   </SplitButtonPrimary>
                 </TooltipTrigger>
-                <PdfToolbarTooltip
-                  label={t('Annotate')}
-                  plain={!canAnnotateText}
-                  description={
-                    canAnnotateText
-                      ? t('Select text to annotate. Press Esc to exit.')
-                      : annotationUnavailableReason
-                  }
-                />
+                {!openOptions && (
+                  <PdfToolbarTooltip
+                    side="top"
+                    label={t('Annotate')}
+                    plain={!canAnnotateText}
+                    description={
+                      canAnnotateText
+                        ? t('Select text to annotate. Press Esc to exit.')
+                        : annotationUnavailableReason
+                    }
+                  />
+                )}
               </Tooltip>
-              <Tooltip>
+              <Tooltip disableHoverableContent>
                 <TooltipTrigger
                   asChild
                   onFocus={(event) => {
@@ -771,14 +903,18 @@ const PdfInteractionControls = ({
                     <ChevronDown className="size-3" aria-hidden="true" />
                   </SplitButtonTrigger>
                 </TooltipTrigger>
-                <PdfToolbarTooltip
-                  label={t('Mark style')}
-                  plain={!canAnnotateText}
-                  description={canAnnotateText ? undefined : annotationUnavailableReason}
-                />
+                {!openOptions && (
+                  <PdfToolbarTooltip
+                    side="top"
+                    label={t('Mark style')}
+                    plain={!canAnnotateText}
+                    description={canAnnotateText ? undefined : annotationUnavailableReason}
+                  />
+                )}
               </Tooltip>
             </SplitButtonGroup>
             <SplitButtonContent
+              side="top"
               align="start"
               onPointerEnter={cancelOptionsHover}
               onPointerLeave={closeHoveredOptions}
@@ -794,7 +930,7 @@ const PdfInteractionControls = ({
               }}
               sideOffset={8}
               collisionPadding={8}
-              className="annotation-popover z-[110] w-fit max-w-[calc(100vw-1rem)] space-y-3 rounded-lg border border-border bg-popover p-2.5 text-popover-foreground shadow-menu"
+              className="pdf-tool-options annotation-popover z-[110] w-fit max-w-[calc(100vw-1rem)] space-y-3 p-2.5"
             >
               <PdfTextMarkControls
                 value={textMarkStyle}
@@ -814,7 +950,7 @@ const PdfInteractionControls = ({
               }}
             >
               <SplitButtonGroup className="pdf-area-split annotation-style-split">
-                <Tooltip>
+                <Tooltip disableHoverableContent>
                   <TooltipTrigger asChild>
                     <SplitButtonPrimary
                       type="button"
@@ -845,21 +981,24 @@ const PdfInteractionControls = ({
                       )}
                     </SplitButtonPrimary>
                   </TooltipTrigger>
-                  <PdfToolbarTooltip
-                    label={
-                      mode === 'area-annotation' || !canSelectArea
-                        ? t('Select area to annotate')
-                        : t('Select area for Agent')
-                    }
-                    plain={usesAreaAnnotation ? !canAnnotateArea : !canSelectArea}
-                    description={
-                      mode === 'area-annotation' || !canSelectArea
-                        ? t('Drag to annotate an area · Esc to cancel')
-                        : t('Drag to send an area to Agent · Esc to cancel')
-                    }
-                  />
+                  {!openOptions && (
+                    <PdfToolbarTooltip
+                      side="top"
+                      label={
+                        mode === 'area-annotation' || !canSelectArea
+                          ? t('Select area to annotate')
+                          : t('Select area for Agent')
+                      }
+                      plain={usesAreaAnnotation ? !canAnnotateArea : !canSelectArea}
+                      description={
+                        mode === 'area-annotation' || !canSelectArea
+                          ? t('Drag to annotate an area · Esc to cancel')
+                          : t('Drag to send an area to Agent · Esc to cancel')
+                      }
+                    />
+                  )}
                 </Tooltip>
-                <Tooltip>
+                <Tooltip disableHoverableContent>
                   <TooltipTrigger
                     asChild
                     onFocus={(event) => {
@@ -890,14 +1029,17 @@ const PdfInteractionControls = ({
                       <ChevronDown className="size-3" aria-hidden="true" />
                     </SplitButtonTrigger>
                   </TooltipTrigger>
-                  <PdfToolbarTooltip label={t('Area selection actions')} />
+                  {!openOptions && (
+                    <PdfToolbarTooltip side="top" label={t('Area selection actions')} />
+                  )}
                 </Tooltip>
               </SplitButtonGroup>
               <SplitButtonContent
+                side="top"
                 align="start"
                 sideOffset={8}
                 collisionPadding={8}
-                className="annotation-popover z-[110]"
+                className="pdf-tool-options annotation-popover z-[110]"
                 onPointerEnter={cancelOptionsHover}
                 onPointerLeave={closeHoveredOptions}
                 onKeyDownCapture={() => {
@@ -947,10 +1089,10 @@ const PdfInteractionControls = ({
                     </TooltipTrigger>
                     {!available ? (
                       <PdfToolbarTooltip
+                        side="top"
                         label={label}
                         plain={!available}
                         description={reason}
-                        side="right"
                       />
                     ) : null}
                   </Tooltip>
@@ -958,7 +1100,7 @@ const PdfInteractionControls = ({
               </SplitButtonContent>
             </SplitButton>
           ) : null}
-          <span className="mx-0.5 h-4 w-px shrink-0 bg-border" aria-hidden="true" />
+          <span className="mx-0.5 h-5 w-px shrink-0 bg-border" aria-hidden="true" />
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -973,23 +1115,23 @@ const PdfInteractionControls = ({
                 <Search aria-hidden="true" />
               </Button>
             </TooltipTrigger>
-            <PdfToolbarTooltip label={t('Search')} />
+            <PdfToolbarTooltip side="top" label={t('Search')} />
           </Tooltip>
           {children}
         </div>
-        {mode === 'area' || mode === 'area-annotation' || mode === 'text-annotation' ? (
-          <div
-            role="status"
-            className="mt-1 border-t border-border/60 px-2 py-1.5 text-xs text-muted-foreground"
-          >
-            {mode === 'text-annotation'
-              ? t('Select text to annotate. Press Esc to exit.')
-              : mode === 'area-annotation' || !canSelectArea
-                ? t('Drag to annotate an area · Esc to cancel')
-                : t('Drag to send an area to Agent · Esc to cancel')}
-          </div>
-        ) : null}
       </div>
+      {mode === 'area' || mode === 'area-annotation' || mode === 'text-annotation' ? (
+        <div
+          role="status"
+          className="pointer-events-none absolute bottom-full left-0 z-40 mb-2 max-w-full rounded-md border border-border bg-popover px-3 py-2 text-xs text-muted-foreground shadow-sm"
+        >
+          {mode === 'text-annotation'
+            ? t('Select text to annotate. Press Esc to exit.')
+            : mode === 'area-annotation' || !canSelectArea
+              ? t('Drag to annotate an area · Esc to cancel')
+              : t('Drag to send an area to Agent · Esc to cancel')}
+        </div>
+      ) : null}
     </TooltipProvider>
   )
 }
@@ -1019,7 +1161,7 @@ const PdfSearchControls = ({
   const coverageNoticeId = useId()
   return (
     <TooltipProvider delayDuration={250} skipDelayDuration={300}>
-      <div className="absolute top-3 right-3 z-40 flex h-8 max-w-[calc(100%-1.5rem)] items-center gap-0.5 rounded-md border border-border-300/50 bg-bg-000/95 p-0.5 shadow-sm backdrop-blur">
+      <div className="absolute top-3 left-3 z-40 flex h-8 max-w-[calc(100%-1.5rem)] items-center gap-0.5 rounded-md border border-border-300/50 bg-bg-000/95 p-0.5 shadow-sm backdrop-blur">
         {onScopeChange ? (
           <Button
             size="sm"
@@ -1035,13 +1177,14 @@ const PdfSearchControls = ({
         <Search className="ml-1 size-3.5 shrink-0 text-text-300" aria-hidden="true" />
         <Input
           autoFocus
+          data-pdf-document-search
           type="search"
           data-preview-escape-boundary
           value={query}
           aria-label={t('Search document')}
           aria-describedby={incomplete ? coverageNoticeId : undefined}
           placeholder={t('Search document')}
-          className="h-7 w-44 bg-transparent px-1 text-xs text-text-000 outline-none placeholder:text-text-400"
+          className="h-7 w-44 min-w-0 bg-transparent px-1 text-xs text-text-000 outline-none placeholder:text-text-400"
           onChange={(event) => onQueryChange(event.currentTarget.value)}
           onKeyDown={(event) => {
             if (event.key === 'Enter') onFindAgain(event.shiftKey)
@@ -1116,7 +1259,6 @@ const PdfSearchControls = ({
   )
 }
 
-// Bottom-right overlay is deliberately view-only: interaction modes live at the top-left.
 const PdfZoomControls = ({
   children,
   zoom,
@@ -1183,7 +1325,7 @@ const PdfZoomControls = ({
         data-pdf-controls="view"
         role="group"
         aria-label={t('PDF view controls')}
-        className="absolute right-3 bottom-3 z-10 flex min-h-9 max-w-[calc(100%-1.5rem)] flex-wrap items-center justify-end gap-1 rounded-lg border border-border-300/50 bg-bg-000/90 p-1 shadow-sm backdrop-blur"
+        className="flex min-h-9 min-w-0 flex-wrap items-center justify-center gap-0.5 rounded-lg bg-muted/60 p-0.5"
       >
         <div
           data-pdf-page-control
@@ -1275,6 +1417,22 @@ const MAX_CANVAS_AREA = 16 * 1024 * 1024
 // pages cannot each allocate the full canvas-area budget and spike renderer memory.
 const MAX_RENDER_SCALE = 5
 
+function pdfPageRasterScale(
+  { width, height }: { width: number; height: number },
+  cssWidth: number,
+  pixelRatio: number
+): number {
+  const physicalWidth = (cssWidth > 0 ? cssWidth : width) * Math.max(1, pixelRatio || 1)
+  // The canvas limits take precedence over the intrinsic floor for oversized pages.
+  return Math.min(
+    Math.max(1, physicalWidth / width),
+    MAX_RENDER_SCALE,
+    MAX_CANVAS_DIMENSION / width,
+    MAX_CANVAS_DIMENSION / height,
+    Math.sqrt(MAX_CANVAS_AREA / (width * height))
+  )
+}
+
 // PDF.js rejects an in-flight render with this when cancel() is called; it is an expected teardown,
 // not a page failure, so scroll-out, preview switches, and resize rerenders must not surface it.
 const isRenderCancel = (error: unknown): boolean =>
@@ -1306,8 +1464,6 @@ const PdfEvidenceLayer = ({
   onSelectAnnotation,
   onSelectBookmark,
   onAnnotationError,
-  proseRegions,
-  onProseRegionsChange,
   onSelected
 }: {
   pageNumber: number
@@ -1325,18 +1481,12 @@ const PdfEvidenceLayer = ({
   onSelectAnnotation?: (id: string) => void
   onSelectBookmark?: (id?: string) => void
   onAnnotationError?: PreviewFileRendererProps['onAnnotationError']
-  proseRegions?: readonly PdfProseRegion[]
-  onProseRegionsChange?: PreviewFileRendererProps['onPdfProseRegionsChange']
   onSelected: () => void
 }): React.JSX.Element => {
   const { t } = useTranslation()
   const pdfAnnotations = usePdfAnnotations()
   const [start, setStart] = useState<Readonly<{ x: number; y: number }>>()
   const [end, setEnd] = useState<Readonly<{ x: number; y: number }>>()
-  const [proseDraft, setProseDraft] = useState<{
-    rect: NonNullable<ReturnType<typeof normalizedPdfRect>>
-    splitRatio: number
-  }>()
   const [reveal, setReveal] = useState<Readonly<{ id: string; sequence: number }>>()
   const [preparedAnnotation, setPreparedAnnotation] = useState<PdfAnnotation>()
   const [preparedBookmark, setPreparedBookmark] = useState<BookmarkRevealTarget>()
@@ -1529,17 +1679,10 @@ const PdfEvidenceLayer = ({
   }, [reveal])
 
   const draft = start && end ? normalizedPdfRect(start, end) : regionDraft?.rect
-  const pageProseRegions = proseRegions?.filter((region) => region.page === pageNumber) ?? []
-  const proseLimitReached = (proseRegions?.length ?? 0) >= 32 && pageProseRegions.length === 0
   const addRegion = (element: HTMLDivElement, rect: NonNullable<typeof draft>): void => {
     const page = element.getBoundingClientRect()
     setStart(undefined)
     setEnd(undefined)
-    if (intent === 'prose') {
-      if (pageRotation === 0 && onProseRegionsChange && !proseLimitReached)
-        setProseDraft({ rect, splitRatio: 0.5 })
-      return
-    }
     const text = textInPdfRect(textLayer.current, page, rect, ANNOTATION_LIMITS.quote)
     if (intent === 'annotation' && bookmarkSource) {
       setRegionDraft({
@@ -1624,132 +1767,6 @@ const PdfEvidenceLayer = ({
   return (
     <>
       <div ref={highlightLayer} className="pointer-events-none absolute inset-0 z-40">
-        {pageRotation === 0
-          ? pageProseRegions.map((region, index) => (
-              <div
-                key={`prose-${index}`}
-                data-pdf-prose-region={pageNumber}
-                className="absolute border-2 border-dashed border-primary bg-primary/5"
-                style={{
-                  left: `${region.left * 100}%`,
-                  top: `${region.top * 100}%`,
-                  width: `${(region.right - region.left) * 100}%`,
-                  height: `${(region.bottom - region.top) * 100}%`
-                }}
-              >
-                <span className="absolute left-0 top-0 bg-background/95 px-1 text-xs text-primary">
-                  {t('Two-column body')}
-                </span>
-                <span
-                  data-pdf-prose-split
-                  className="absolute inset-y-0 border-l-2 border-dashed border-primary"
-                  style={{
-                    left: `${((region.split - region.left) / (region.right - region.left)) * 100}%`
-                  }}
-                />
-              </div>
-            ))
-          : null}
-        {proseDraft ? (
-          <>
-            <div
-              data-pdf-prose-draft
-              className="absolute border-2 border-primary bg-primary/10"
-              style={{
-                left: `${proseDraft.rect.x * 100}%`,
-                top: `${proseDraft.rect.y * 100}%`,
-                width: `${proseDraft.rect.width * 100}%`,
-                height: `${proseDraft.rect.height * 100}%`
-              }}
-            >
-              <span
-                data-pdf-prose-split
-                className="absolute inset-y-0 border-l-2 border-primary"
-                style={{ left: `${proseDraft.splitRatio * 100}%` }}
-              />
-            </div>
-            <Popover
-              open
-              onOpenChange={(open) => {
-                if (!open) onSelected()
-              }}
-            >
-              <PopoverAnchor asChild>
-                <span
-                  className="absolute size-px"
-                  style={{
-                    left: `${(proseDraft.rect.x + proseDraft.rect.width) * 100}%`,
-                    top: `${(proseDraft.rect.y + proseDraft.rect.height) * 100}%`
-                  }}
-                />
-              </PopoverAnchor>
-              <PopoverContent
-                data-pdf-prose-editor
-                aria-label={t('Two-column body')}
-                align="end"
-                collisionPadding={12}
-                className="pointer-events-auto w-80 max-w-[calc(100vw-1.5rem)] space-y-3"
-              >
-                <p className="text-sm font-medium">{t('Two-column body')}</p>
-                <p className="text-xs text-muted-foreground">
-                  {t('Applies to your next message. Select body text only; exclude tables.')}
-                </p>
-                <label className="flex items-center gap-2 text-xs">
-                  <span>{t('Column divider')}</span>
-                  <input
-                    type="range"
-                    min={5}
-                    max={95}
-                    step={1}
-                    value={Math.round(proseDraft.splitRatio * 100)}
-                    className="min-w-0 flex-1 accent-primary"
-                    onChange={(event) =>
-                      setProseDraft({ ...proseDraft, splitRatio: Number(event.target.value) / 100 })
-                    }
-                  />
-                </label>
-                <div className="flex justify-end gap-2">
-                  <Button variant="ghost" size="sm" onClick={onSelected}>
-                    {t('Cancel')}
-                  </Button>
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      const region = pdfProseRegionFromRect(
-                        pageNumber,
-                        pageRotation,
-                        proseDraft.rect,
-                        proseDraft.splitRatio
-                      )
-                      if (!region || !onProseRegionsChange || proseLimitReached) return
-                      onProseRegionsChange(
-                        [
-                          ...(proseRegions ?? []).filter(
-                            (candidate) => candidate.page !== pageNumber
-                          ),
-                          region
-                        ].sort((left, right) => left.page - right.page)
-                      )
-                      onSelected()
-                    }}
-                  >
-                    {t('Save body area')}
-                  </Button>
-                </div>
-              </PopoverContent>
-            </Popover>
-          </>
-        ) : null}
-        {intent === 'prose' && (pageRotation !== 0 || proseLimitReached) ? (
-          <div
-            className="absolute inset-x-2 top-2 rounded-md border border-border bg-background p-2 text-xs text-foreground"
-            role="status"
-          >
-            {pageRotation !== 0
-              ? t('Body areas are unavailable on rotated pages.')
-              : t('You can configure up to 32 pages.')}
-          </div>
-        ) : null}
         {matching.flatMap((annotation) => {
           const boxes =
             annotation.selector.kind === 'text'
@@ -1923,7 +1940,7 @@ const PdfEvidenceLayer = ({
                 }}
               />
             </PopoverAnchor>
-            <PopoverContent
+            <PopoverPanel
               data-pdf-region-bookmark-editor="true"
               aria-label={t('Area annotation')}
               align="end"
@@ -1935,7 +1952,32 @@ const PdfEvidenceLayer = ({
                   event.stopPropagation()
                 }
               }}
-              className="annotation-popover z-[110] w-80 max-w-[calc(100vw-1.5rem)] max-h-[var(--radix-popover-content-available-height)] space-y-2 overflow-y-auto border border-border bg-popover p-3 text-popover-foreground shadow-dialog"
+              className="annotation-popover z-[110] w-80 max-w-[calc(100vw-1.5rem)] max-h-[var(--radix-popover-content-available-height)]"
+              bodyClassName="space-y-2 p-3"
+              footer={
+                <>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={regionDraft.saving}
+                    onClick={() => {
+                      setRegionDraft(undefined)
+                      onSelected()
+                    }}
+                  >
+                    {t('Cancel')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    disabled={regionDraft.saving || !bookmarkSource || !pdfAnnotations.available}
+                    onClick={() => void saveRegionDraft()}
+                  >
+                    {t('Save annotation')}
+                  </Button>
+                </>
+              }
             >
               <div className="flex items-center gap-2 text-sm font-medium">
                 <SquareDashedMousePointer className="size-4" aria-hidden="true" />
@@ -1987,38 +2029,16 @@ const PdfEvidenceLayer = ({
                   {regionDraft.error}
                 </p>
               ) : null}
-              <div className="flex items-center justify-end gap-1">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={regionDraft.saving}
-                  onClick={() => {
-                    setRegionDraft(undefined)
-                    onSelected()
-                  }}
-                >
-                  {t('Cancel')}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={regionDraft.saving || !bookmarkSource || !pdfAnnotations.available}
-                  onClick={() => void saveRegionDraft()}
-                >
-                  {t('Save annotation')}
-                </Button>
-              </div>
-            </PopoverContent>
+            </PopoverPanel>
           </Popover>
         ) : null}
       </div>
-      {intent && (intent !== 'prose' || (pageRotation === 0 && !proseLimitReached)) ? (
+      {intent ? (
         <div
           data-pdf-region-selection="true"
           className="absolute inset-0 z-30 cursor-crosshair touch-none"
           onPointerDown={(event) => {
-            if (regionDraft || proseDraft || event.button !== 0 || !event.isPrimary) return
+            if (regionDraft || event.button !== 0 || !event.isPrimary) return
             event.currentTarget.setPointerCapture(event.pointerId)
             const point = pointInPage(
               event.clientX,
@@ -2081,10 +2101,8 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
   onPageReady,
   onNavigate,
   linksEnabled,
+  figureIndex,
   regionSelectionIntent,
-  pdfProseRegionIdentityKey,
-  proseRegions,
-  onProseRegionsChange,
   quickTextMark,
   onRegionSelected,
   geometry,
@@ -2107,12 +2125,15 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
   onSelectBookmark?: (id?: string) => void
   onTextLayerRendered?: () => void
   onPageReady: () => void
-  onNavigate: (destination: PdfLinkDestination) => void
+  onNavigate: (
+    destination: PdfLinkDestination,
+    reference?: string,
+    anchor?: FigureLinkAnchor
+  ) => void
   linksEnabled: boolean
+  figureIndex?: ReadonlyMap<string, PdfLinkDestination>
   regionSelectionIntent?: PdfRegionIntent
   pdfProseRegionIdentityKey?: string
-  proseRegions?: readonly PdfProseRegion[]
-  onProseRegionsChange?: PreviewFileRendererProps['onPdfProseRegionsChange']
   quickTextMark?: PdfTextMarkStyle
   onRegionSelected: () => void
   geometry?: Readonly<{ width: number; height: number }>
@@ -2125,16 +2146,21 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
   const textLayerHostRef = useRef<HTMLDivElement | null>(null)
   const textLayerRef = useRef<PdfTextLayerBuilder | undefined>(undefined)
   const linkLayerHostRef = useRef<HTMLDivElement | null>(null)
+  const indexedLinksRef = useRef<HTMLDivElement>(null)
+  const [linkEpoch, setLinkEpoch] = useState(0)
   const linkLayerId = useId()
   const pageRef = useRef<Awaited<ReturnType<PdfDocument['getPage']>> | undefined>(undefined)
   const renderTaskRef = useRef<
     ReturnType<Awaited<ReturnType<PdfDocument['getPage']>>['render']> | undefined
   >(undefined)
   const [status, setStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
-  const [aspectRatio, setAspectRatio] = useState(3 / 4)
-  const [pageRotation, setPageRotation] = useState(0)
-  // Bumped when a fresh page proxy is acquired so rasterization re-runs against the new page.
-  const [pageEpoch, setPageEpoch] = useState(0)
+  // A fresh viewport also invalidates paint when a translated page has the same dimensions.
+  const [baseViewport, setBaseViewport] = useState<{
+    width: number
+    height: number
+    rotation: number
+  }>()
+  const pageRotation = baseViewport?.rotation ?? 0
 
   // Acquire the page once while it is near the viewport and keep it alive; width changes then
   // re-rasterize this same page rather than reloading it through the range transport.
@@ -2175,8 +2201,8 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
           return
         }
         pageRef.current = acquiredPage
-        setPageRotation(acquiredPage.getViewport({ scale: 1 }).rotation ?? 0)
-        setPageEpoch((epoch) => epoch + 1)
+        const { width, height, rotation } = acquiredPage.getViewport({ scale: 1 })
+        setBaseViewport({ width, height, rotation })
       })
       .catch((error: unknown) => {
         if (!canceled) {
@@ -2208,12 +2234,13 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
     if (status === 'ready') onPageReady()
   }, [status, onPageReady])
 
-  // Rasterize the live page at the target width; re-runs on width change without reacquiring it.
-  // Tied to isNearViewport so a scroll-out flips this effect's canceled flag and stops a rerender.
+  const rasterScale =
+    baseViewport && pdfPageRasterScale(baseViewport, pageWidth, window.devicePixelRatio)
+  // CSS can resize the existing bitmap while the intrinsic floor or canvas cap holds.
   useEffect(() => {
     const page = pageRef.current
     const canvas = canvasRef.current
-    if (!isNearViewport || !page || !canvas) return
+    if (!isNearViewport || !page || !canvas || rasterScale === undefined) return
 
     let canceled = false
     const draw = async (): Promise<void> => {
@@ -2228,33 +2255,13 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
       // bail before touching a disposed page or detached canvas.
       if (canceled || pageRef.current !== page) return
 
-      const devicePixelRatio = Math.max(1, window.devicePixelRatio || 1)
-      const baseViewport = page.getViewport({ scale: 1 })
-      // Rasterize at the physical pixels the page occupies on screen (never below intrinsic size)
-      // so zoom stays crisp at any DPI, capped by MAX_RENDER_SCALE so the deepest zoom cannot
-      // allocate the full canvas budget per page.
-      const targetCssWidth = pageWidth > 0 ? pageWidth : baseViewport.width
-      const desiredScale = Math.max(
-        1,
-        Math.min(MAX_RENDER_SCALE, (targetCssWidth * devicePixelRatio) / baseViewport.width)
-      )
-      // Hard cap so neither backing dimension nor total area exceeds browser canvas limits — must
-      // win over the intrinsic floor, or a page taller than the limit at scale 1 renders blank.
-      const limitScale = Math.min(
-        MAX_CANVAS_DIMENSION / baseViewport.width,
-        MAX_CANVAS_DIMENSION / baseViewport.height,
-        Math.sqrt(MAX_CANVAS_AREA / (baseViewport.width * baseViewport.height))
-      )
-      const scale = Math.min(desiredScale, limitScale)
-      const viewport = page.getViewport({ scale })
+      const viewport = page.getViewport({ scale: rasterScale })
       const paintCanvas = preservePaintOnRefresh
         ? canvas.ownerDocument.createElement('canvas')
         : canvas
       const context = paintCanvas.getContext('2d')
       if (!context) throw new Error('Canvas 2D context unavailable.')
 
-      // Match the actual PDF page geometry so landscape and non-standard pages are not stretched.
-      setAspectRatio(viewport.width / viewport.height)
       paintCanvas.width = viewport.width
       paintCanvas.height = viewport.height
       const renderTask = page.render({
@@ -2297,9 +2304,9 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
     }
   }, [
     isNearViewport,
-    pageEpoch,
+    baseViewport,
     pageNumber,
-    pageWidth,
+    rasterScale,
     nativeAnnotationRevision,
     preservePaintOnRefresh
   ])
@@ -2324,6 +2331,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
       const textLayer = new TextLayerBuilder({
         pdfPage: page,
         onAppend: (layer: HTMLDivElement) => {
+          if (canceled || pageRef.current !== page || textLayerRef.current !== textLayer) return
           layer.style.setProperty('--total-scale-factor', String(viewport.scale))
           layer.style.setProperty('--scale-round-x', '1px')
           layer.style.setProperty('--scale-round-y', '1px')
@@ -2333,12 +2341,17 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
         }
       })
       textLayerRef.current = textLayer
-      await textLayer.render({ viewport })
-      if (textLayerRef.current === textLayer) textLayerRef.current = undefined
-      if (canceled || pageRef.current !== page) return
+      await textLayer.render({ viewport, textContentParams: { includeMarkedContent: true } })
+      // PDF.js registers even completed layers for global selection. Keep the
+      // builder until disposal; a superseded late render must unregister itself.
+      if (canceled || pageRef.current !== page || textLayerRef.current !== textLayer) {
+        textLayer.cancel()
+        return
+      }
       for (const span of textLayer.div.querySelectorAll('span')) {
         if (!span.textContent?.trim()) span.classList.add('pdf-text-layer-whitespace')
       }
+      setLinkEpoch((epoch) => epoch + 1)
       retryPendingAnnotationReveal()
       onTextLayerRendered?.()
     }
@@ -2354,7 +2367,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
       textLayerRef.current = undefined
       host.replaceChildren()
     }
-  }, [isNearViewport, onTextLayerRendered, pageEpoch, pageNumber, pageWidth])
+  }, [isNearViewport, onTextLayerRendered, baseViewport, pageNumber, pageWidth])
 
   useEffect(() => {
     const page = pageRef.current
@@ -2375,9 +2388,13 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
       signal: controller.signal,
       onNavigate,
       label: t('Open link')
-    }).catch((error: unknown) => {
-      if (!controller.signal.aborted) console.error('Failed to render PDF links', error)
     })
+      .then(() => {
+        if (!controller.signal.aborted) setLinkEpoch((epoch) => epoch + 1)
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) console.error('Failed to render PDF links', error)
+      })
     return () => {
       unregister()
       dispose()
@@ -2385,7 +2402,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
   }, [
     document,
     isNearViewport,
-    pageEpoch,
+    baseViewport,
     pageWidth,
     nativeAnnotationRevision,
     onNavigate,
@@ -2393,7 +2410,15 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
     t
   ])
 
-  const displayedAspectRatio = geometry ? geometry.width / geometry.height : aspectRatio
+  useLayoutEffect(() => {
+    const host = indexedLinksRef.current
+    const textLayer = textLayerHostRef.current?.querySelector<HTMLElement>('.pdf-text-layer')
+    if (!host || !textLayer || !figureIndex?.size || !linksEnabled) return
+    return renderIndexedFigureLinks({ host, textLayer, index: figureIndex, pageNumber, onNavigate })
+  }, [figureIndex, linkEpoch, linksEnabled, pageNumber, onNavigate, isNearViewport, pageWidth])
+
+  const pageSize = geometry ?? baseViewport
+  const displayedAspectRatio = pageSize ? pageSize.width / pageSize.height : 3 / 4
   const displayedStatus = isNearViewport ? status : 'idle'
 
   const pageContent = (
@@ -2418,6 +2443,14 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
             className="pointer-events-none block size-full object-contain"
           />
           {<div ref={textLayerHostRef} className="absolute inset-0" />}
+          {figureIndex?.size ? (
+            <div
+              ref={indexedLinksRef}
+              className="pointer-events-none absolute inset-0 z-[1]"
+              data-pdf-indexed-links
+              inert={!linksEnabled}
+            />
+          ) : null}
           <div
             ref={linkLayerHostRef}
             id={linkLayerId}
@@ -2452,6 +2485,9 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
       {annotationProps && isNearViewport ? (
         <PreviewTextAnnotationSurface
           {...annotationProps}
+          SelectionTranslation={
+            annotationProps.item.source === 'literature' ? PdfSelectionTranslation : undefined
+          }
           sourcePageNumber={pageNumber}
           pdfEvidenceSource={pdfEvidenceSource}
           pdfBookmarkSource={pdfBookmarkSource}
@@ -2467,9 +2503,9 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
       )}
       {isNearViewport &&
       status === 'ready' &&
-      (pdfEvidenceSource || pdfBookmarkSource || pdfRevealSource || onProseRegionsChange) ? (
+      (pdfEvidenceSource || pdfBookmarkSource || pdfRevealSource) ? (
         <PdfEvidenceLayer
-          key={`${regionSelectionIntent ?? 'viewing'}:${pdfProseRegionIdentityKey ?? ''}`}
+          key={regionSelectionIntent ?? 'viewing'}
           pageNumber={pageNumber}
           pageRotation={pageRotation}
           source={pdfEvidenceSource ?? pdfRevealSource}
@@ -2485,8 +2521,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
           onSelectAnnotation={onSelectEvidence}
           onSelectBookmark={onSelectBookmark}
           onAnnotationError={annotationProps?.onAnnotationError}
-          proseRegions={proseRegions}
-          onProseRegionsChange={onProseRegionsChange}
+
           onSelected={onRegionSelected}
         />
       ) : null}
@@ -2653,7 +2688,11 @@ export const PdfPreviewContent = (props: PdfPreviewContentProps): React.JSX.Elem
   ])
 
   const currentState = documentState?.requestKey === resourceRequestKey ? documentState : null
-  const singlePage = currentState?.status === 'ready' && currentState.document.numPages === 1
+  const usesLiteratureReader = source === 'literature' && Boolean(props.annotationProps)
+  const singlePage =
+    !usesLiteratureReader &&
+    currentState?.status === 'ready' &&
+    currentState.document.numPages === 1
   const onReadingPositionChange = props.onReadingPositionChange
   useEffect(() => {
     if (singlePage) onReadingPositionChange?.({ pageNumber: 1, pageCount: 1 })
@@ -2662,7 +2701,7 @@ export const PdfPreviewContent = (props: PdfPreviewContentProps): React.JSX.Elem
   const [multiPageKey, setMultiPageKey] = useState<string>()
   if (
     currentState?.status === 'ready' &&
-    currentState.document.numPages > 1 &&
+    (currentState.document.numPages > 1 || usesLiteratureReader) &&
     multiPageKey !== requestKey
   )
     setMultiPageKey(requestKey)
@@ -2675,7 +2714,7 @@ export const PdfPreviewContent = (props: PdfPreviewContentProps): React.JSX.Elem
       />
     )
   }
-  if (currentState?.status === 'ready' && currentState.document.numPages === 1) {
+  if (singlePage) {
     return (
       <SinglePagePdfPreview
         key={resourceRequestKey}
@@ -2704,9 +2743,6 @@ const PdfReaderContent = ({
   mtimeMs,
   onReadingPositionChange,
   onPdfTranslationChange,
-  pdfProseRegions,
-  pdfProseRegionIdentityKey,
-  onPdfProseRegionsChange,
   annotationProps,
   pdfEvidenceSource,
   pdfBookmarkSource,
@@ -2761,7 +2797,13 @@ const PdfReaderContent = ({
   const generation = usePreviewResourceGeneration(retainRecoveryViewport)
   const resourceRequestKey = `${requestKey}:${generation}`
   const pendingLinkRef = useRef<
-    { destination: PdfLinkDestination; translated: boolean; sourcePageNumber?: number } | undefined
+    | {
+        destination: PdfLinkDestination
+        translated: boolean
+        sourcePageNumber?: number
+        centerAnchor?: boolean
+      }
+    | undefined
   >(undefined)
   const pendingAnnotationPageRef = useRef<number | undefined>(undefined)
   const [readingHistory, setReadingHistory] = useState<{
@@ -2777,7 +2819,6 @@ const PdfReaderContent = ({
   }, [resourceRequestKey])
   const [zoom, setZoom] = useState(1)
   const [cursorMode, setCursorMode] = useState<PdfCursorMode>('select')
-  const [proseSelection, setProseSelection] = useState(false)
   const [textMarkStyle, setTextMarkStyle] = useState<PdfTextMarkStyle>({
     kind: 'highlight',
     color: 'yellow'
@@ -2817,6 +2858,28 @@ const PdfReaderContent = ({
     contentFirst?: boolean
   }>()
   const [readingMode, setReadingMode] = useState<'original' | 'figures' | 'notes'>('original')
+  const [figurePreviewState, setFigurePreview] = useState<{
+    key: string
+    source?: PdfStructureSource
+    image: string
+    caption?: string
+    reference: string
+    destination: PdfLinkDestination
+    figureDestination?: PdfLinkDestination
+    anchor: FigureLinkAnchor | undefined
+    session: number
+  }>()
+  const figurePreviewSession = useRef(0)
+  const figurePreviewRequest = useRef<AbortController | null>(null)
+  const figurePreviewTrigger = useRef<HTMLElement | null>(null)
+  const dismissFigurePreview = useCallback(() => {
+    figurePreviewRequest.current?.abort()
+    setFigurePreview(undefined)
+    if (figurePreviewTrigger.current?.isConnected)
+      figurePreviewTrigger.current.focus({ preventScroll: true })
+    else scrollRef.current?.focus({ preventScroll: true })
+    figurePreviewTrigger.current = null
+  }, [])
   const [figuresVisited, setFiguresVisited] = useState(false)
   const [figuresBusy, setFiguresBusy] = useState(false)
   const [outlineOpen, setOutlineOpen] = useState(false)
@@ -2898,7 +2961,7 @@ const PdfReaderContent = ({
     setFocusedTranslation(false)
     setZoom(1)
     setCursorMode('select')
-    setProseSelection(false)
+
     setPanning(false)
     setReadingMode('original')
     setHistoryError(false)
@@ -3058,6 +3121,33 @@ const PdfReaderContent = ({
     documentState?.requestKey === resourceRequestKey ? documentState : null
   const hasError = currentDocumentState?.status === 'error'
   const document = currentDocumentState?.status === 'ready' ? currentDocumentState.document : null
+  const [paintedDocument, setPaintedDocument] = useState<PdfDocument | null>(null)
+  const handleOriginalPageReady = useCallback(() => {
+    setPaintedDocument(document)
+    handleTextLayerRendered()
+  }, [document, handleTextLayerRendered])
+  const [indexedDocument, setIndexedDocument] = useState<{
+    document: PdfDocument
+    index: ReadonlyMap<string, PdfLinkDestination>
+  }>()
+  useEffect(() => {
+    if (!document || document !== paintedDocument || presentation === 'search') return
+    const controller = new AbortController()
+    void buildPdfFigureIndex(document, controller.signal)
+      .then((index) => {
+        if (!controller.signal.aborted) setIndexedDocument({ document, index })
+      })
+      .catch(() => {
+        /* Native links remain available when text cannot be read. */
+      })
+    return () => controller.abort()
+  }, [document, paintedDocument, presentation])
+  const pagePreviewCache = useMemo(
+    () => document && createPdfPagePreviewCache(document),
+    [document]
+  )
+  useEffect(() => () => pagePreviewCache?.clear(), [pagePreviewCache])
+
   const sourceIdentity =
     currentDocumentState?.status === 'ready' ? currentDocumentState.sourceIdentity : undefined
   const nativeAnnotationRevision = useNativePdfVisibility(
@@ -3253,6 +3343,8 @@ const PdfReaderContent = ({
   const setupTranslationStatus = switchingEdition ? verifiedTranslation!.status : translationStatus
   const restoringTranslation = Boolean(
     recoveryCheckpoint &&
+    // An empty recovered job has no rendition to verify; expose its explicit retry controls.
+    (preparation.state.status !== 'ready' || translationStatus === 'idle' || translation) &&
     !currentTranslation &&
     !recoveryError &&
     !recoveryMismatch &&
@@ -3316,6 +3408,21 @@ const PdfReaderContent = ({
     [currentTranslation, translationSource]
   )
   const searchDocument = searchTranslated && pairedDocument ? pairedDocument.document : document
+  const [findSelection, setFindSelection] = useState<PdfFindSelection>()
+  const layerSearchTexts = useRef(new WeakMap<HTMLElement, PdfSearchText>())
+  const readSearchPage = useCallback(
+    (pageNumber: number) =>
+      searchTextCacheRef.current.get(pageNumber, async () => {
+        const page = await searchDocument!.getPage(pageNumber)
+        try {
+          const content = await page.getTextContent()
+          return pdfSearchText(content.items.map((item) => ('str' in item ? item : {})))
+        } finally {
+          page.cleanup()
+        }
+      }),
+    [searchDocument]
+  )
   const [searchedDocument, setSearchedDocument] = useState(searchDocument)
   if (searchedDocument !== searchDocument) {
     setSearchedDocument(searchDocument)
@@ -3326,6 +3433,7 @@ const PdfReaderContent = ({
   }
   useEffect(() => {
     searchTextCacheRef.current.clear()
+    layerSearchTexts.current = new WeakMap()
     pendingSearchRevealRef.current = undefined
   }, [searchDocument])
   const canRetryPdfGeneration =
@@ -3336,6 +3444,20 @@ const PdfReaderContent = ({
       translatedDocument.state.failure.code
     )
   const effectiveRendition = currentTranslation && pairedDocument ? rendition : 'original'
+  const figurePreviewKey = `${resourceRequestKey}:${readingMode}:${effectiveRendition}:${cursorMode}`
+  const figurePreview =
+    figurePreviewState?.key === figurePreviewKey && figurePreviewState.source === figuresSource
+      ? figurePreviewState
+      : undefined
+  if (figurePreviewState && !figurePreview) setFigurePreview(undefined)
+  useLayoutEffect(() => {
+    const request = figurePreviewRequest
+    request.current?.abort()
+    figurePreviewTrigger.current = null
+    return () => {
+      request.current?.abort()
+    }
+  }, [resourceRequestKey, figuresSource, readingMode, effectiveRendition, cursorMode])
   const reflowPageNumbers = pairedDocument?.sourcePageNumbers
   const reflowSourcePages = pairedDocument?.sourcePages
   const reflowPageForSource = useCallback(
@@ -3459,6 +3581,8 @@ const PdfReaderContent = ({
   }, [outlineItems])
   const resolvedPageLabels = pageLabels?.requestKey === requestKey ? pageLabels.labels : null
   const scrollToPage = useCallback((pageNumber: number): void => {
+    figurePreviewRequest.current?.abort()
+    setFigurePreview(undefined)
     outlineClickRef.current = undefined
     setSelectedOutline(undefined)
     pendingLinkRef.current = undefined
@@ -3472,7 +3596,13 @@ const PdfReaderContent = ({
     (match: PdfSearchMatch): void => {
       const scroll = scrollRef.current
       if (!scroll || !searchDocument) return
-      const range = updatePdfSearchHighlights(scroll, searchQuery, match, searchTranslated)
+      const range = updatePdfSearchHighlights(
+        scroll,
+        searchQuery,
+        match,
+        searchTranslated,
+        layerSearchTexts.current
+      )
       pendingSearchRevealRef.current = undefined
       if (revealPdfSearchRange(scroll, range)) return
       pendingSearchRevealRef.current = {
@@ -3521,7 +3651,12 @@ const PdfReaderContent = ({
     setSelectedOutline({ requestKey: resourceRequestKey, id: item.id })
   }
   const navigateToLink = useCallback(
-    (destination: PdfLinkDestination, translated: boolean, sourcePageNumber?: number): void => {
+    (
+      destination: PdfLinkDestination,
+      translated: boolean,
+      sourcePageNumber?: number,
+      centerAnchor = false
+    ): void => {
       const anchor = readViewportAnchor(scrollRef.current)
       if (anchor)
         setReadingHistory((history) => ({
@@ -3530,20 +3665,86 @@ const PdfReaderContent = ({
           forward: []
         }))
       scrollToPage(destination.pageNumber)
-      pendingLinkRef.current = { destination, translated, sourcePageNumber }
+      pendingLinkRef.current = { destination, translated, sourcePageNumber, centerAnchor }
       scrollRef.current?.focus({ preventScroll: true })
     },
     [resourceRequestKey, zoom, rendition, scrollToPage]
   )
   const navigateOriginalLink = useCallback(
-    (destination: PdfLinkDestination): void => {
+    (destination: PdfLinkDestination, centerAnchor = false): void => {
       navigateToLink(
         { ...destination, pageNumber: viewPageForSource(destination.pageNumber) },
         false,
-        destination.pageNumber
+        destination.pageNumber,
+        centerAnchor
       )
     },
     [navigateToLink, viewPageForSource]
+  )
+  const previewOriginalLink = useCallback(
+    (destination: PdfLinkDestination, reference?: string, anchor?: FigureLinkAnchor): void => {
+      figurePreviewRequest.current?.abort()
+      setFigurePreview(undefined)
+      if (!reference || !pagePreviewCache || presentation === 'search') {
+        navigateOriginalLink(destination)
+        return
+      }
+      const controller = new AbortController()
+      figurePreviewRequest.current = controller
+      const { signal } = controller
+      const session = ++figurePreviewSession.current
+      const trigger = anchor?.trigger ?? window.document.activeElement
+      const show = (
+        image: string,
+        caption?: string,
+        figureDestination?: PdfLinkDestination
+      ): void => {
+        if (signal.aborted) return
+        figurePreviewTrigger.current = trigger instanceof HTMLElement ? trigger : null
+        setFigurePreview({
+          anchor,
+          session,
+          image,
+          caption,
+          figureDestination,
+          reference,
+          destination,
+          key: figurePreviewKey,
+          source: figuresSource
+        })
+      }
+      let exact = false
+      let pagePreview: Promise<string | undefined> | undefined
+      const showPage = (): Promise<string | undefined> => {
+        pagePreview ??= pagePreviewCache
+          .load(destination.pageNumber, signal)
+          .then((image) => {
+            if (image && !exact) show(image)
+            return image
+          })
+          .catch(() => undefined)
+        return pagePreview
+      }
+      void (async () => {
+        const preview = figuresSource
+          ? await loadPdfFigurePreview(
+              figuresSource,
+              destination,
+              reference,
+              signal,
+              showPage
+            ).catch(() => undefined)
+          : undefined
+        if (signal.aborted) return
+        if (preview) {
+          exact = true
+          show(preview.image, preview.caption, preview.destination)
+        } else if (!(await showPage()) && !signal.aborted) {
+          navigateOriginalLink(destination)
+        }
+      })()
+    },
+    [figuresSource, figurePreviewKey, navigateOriginalLink, pagePreviewCache, presentation]
   )
   const navigateTranslatedLink = useCallback(
     (destination: PdfLinkDestination): void => {
@@ -3555,6 +3756,8 @@ const PdfReaderContent = ({
     const target = readingHistory[direction].at(-1)
     const anchor = readViewportAnchor(scrollRef.current)
     if (!target || !anchor) return
+    figurePreviewRequest.current?.abort()
+    setFigurePreview(undefined)
     const opposite = direction === 'back' ? 'forward' : 'back'
     pendingLinkRef.current = undefined
     viewportAnchorRef.current = target.anchor
@@ -3626,6 +3829,7 @@ const PdfReaderContent = ({
       return
     }
     let canceled = false
+    const debounceMs = searchTextCacheRef.current.canScanQuickly(searchDocument.numPages) ? 40 : 180
     const timer = setTimeout(() => {
       void (async () => {
         setSearchIncomplete(false)
@@ -3636,25 +3840,25 @@ const PdfReaderContent = ({
         let revealedFirstMatch = false
         for (let pageNumber = 1; pageNumber <= searchDocument.numPages; pageNumber += 1) {
           if (canceled) return
-          let text: string
+          let source: PdfSearchText
           try {
-            text = await searchTextCacheRef.current.get(pageNumber, async () => {
-              const page = await searchDocument.getPage(pageNumber)
-              try {
-                const content = await page.getTextContent()
-                return joinPdfTextItems(content.items.map((item) => ('str' in item ? item : {})))
-              } finally {
-                page.cleanup()
-              }
-            })
+            source = await readSearchPage(pageNumber)
           } catch {
             if (canceled) return
             setSearchIncomplete(true)
             continue
           }
           if (canceled) return
-          const pageMatchCount = countPdfSearchOccurrences(text, normalizedQuery)
+          const pageMatchCount = countPdfSearchOccurrences(source.normalized, normalizedQuery)
           if (pageMatchCount > 0) {
+            if (!revealedFirstMatch) {
+              for (const layer of scrollRef.current?.querySelectorAll<HTMLElement>(
+                `[data-pdf-page-number="${pageNumber}"] [data-pdf-text-layer]`
+              ) ?? []) {
+                if (Boolean(layer.closest('[data-pdf-translated-page]')) === searchTranslated)
+                  layerSearchTexts.current.set(layer, source)
+              }
+            }
             matches.push({ pageNumber, count: pageMatchCount })
             matchCount += pageMatchCount
           }
@@ -3677,31 +3881,73 @@ const PdfReaderContent = ({
           revealSearchMatch({ pageNumber: matches[0].pageNumber, occurrence: 0 })
         }
       })()
-    }, 180)
+    }, debounceMs)
     return () => {
       canceled = true
       clearTimeout(timer)
       pendingSearchRevealRef.current = undefined
     }
-  }, [searchDocument, searchQuery, revealSearchMatch])
+  }, [searchDocument, searchQuery, revealSearchMatch, readSearchPage, searchTranslated])
 
   useEffect(() => {
     const scroll = scrollRef.current
-    const selected = resolvePdfSearchMatch(searchResults, selectedSearchIndex)
-    const range = updatePdfSearchHighlights(scroll, searchQuery, selected, searchTranslated)
-    const pending = pendingSearchRevealRef.current
-    if (!pending) return
-    if (
-      pending.document !== searchDocument ||
-      pending.requestKey !== resourceRequestKey ||
-      pending.query !== searchQuery ||
-      pending.match.pageNumber !== selected?.pageNumber ||
-      pending.match.occurrence !== selected.occurrence
-    ) {
-      pendingSearchRevealRef.current = undefined
-      return
+    // Virtualized pages may mount after their index was scanned.
+    let canceled = false
+    const pages = new Set(searchResults.map((result) => result.pageNumber))
+    const missing = [
+      ...(scroll?.querySelectorAll<HTMLElement>('[data-pdf-text-layer]') ?? [])
+    ].filter(
+      (layer) =>
+        !layerSearchTexts.current.has(layer) &&
+        Boolean(layer.closest('[data-pdf-translated-page]')) === searchTranslated &&
+        pages.has(
+          Number(layer.closest<HTMLElement>('[data-pdf-page-number]')?.dataset.pdfPageNumber)
+        )
+    )
+    if (missing.length) {
+      void Promise.all(
+        missing.map(async (layer) => {
+          const pageNumber = Number(
+            layer.closest<HTMLElement>('[data-pdf-page-number]')!.dataset.pdfPageNumber
+          )
+          try {
+            const source = await readSearchPage(pageNumber)
+            if (!canceled) layerSearchTexts.current.set(layer, source)
+          } catch {
+            if (!canceled) setSearchIncomplete(true)
+          }
+        })
+      ).then(() => {
+        if (!canceled) paint()
+      })
     }
-    if (scroll && revealPdfSearchRange(scroll, range)) pendingSearchRevealRef.current = undefined
+    function paint(): void {
+      const selected = resolvePdfSearchMatch(searchResults, selectedSearchIndex)
+      const range = updatePdfSearchHighlights(
+        scroll,
+        searchQuery,
+        selected,
+        searchTranslated,
+        layerSearchTexts.current
+      )
+      const pending = pendingSearchRevealRef.current
+      if (!pending) return
+      if (
+        pending.document !== searchDocument ||
+        pending.requestKey !== resourceRequestKey ||
+        pending.query !== searchQuery ||
+        pending.match.pageNumber !== selected?.pageNumber ||
+        pending.match.occurrence !== selected.occurrence
+      ) {
+        pendingSearchRevealRef.current = undefined
+        return
+      }
+      if (scroll && revealPdfSearchRange(scroll, range)) pendingSearchRevealRef.current = undefined
+    }
+    if (!missing.length) paint()
+    return () => {
+      canceled = true
+    }
   }, [
     searchDocument,
     searchTranslated,
@@ -3709,7 +3955,8 @@ const PdfReaderContent = ({
     searchQuery,
     searchResults,
     selectedSearchIndex,
-    textLayerEpoch
+    textLayerEpoch,
+    readSearchPage
   ])
 
   useLayoutEffect(() => {
@@ -3749,7 +3996,7 @@ const PdfReaderContent = ({
       bounds.top +
       pending.destination.y * bounds.height -
       viewport.top -
-      Math.min(72, viewport.height / 4)
+      (pending.centerAnchor ? viewport.height / 2 : Math.min(72, viewport.height / 4))
   }, [readingHistory, textLayerEpoch, currentPage, zoom, effectiveRendition])
 
   useEffect(() => {
@@ -3903,7 +4150,6 @@ const PdfReaderContent = ({
 
   const zoomBy = (delta: number): void => updateZoom((current) => clampZoom(current + delta))
   const changeCursorMode = useCallback((mode: PdfCursorMode): void => {
-    setProseSelection(false)
     panGestureRef.current = undefined
     setPanning(false)
     window.getSelection()?.removeAllRanges()
@@ -3919,13 +4165,42 @@ const PdfReaderContent = ({
     setSelectedSearchIndex(nextIndex)
     revealSearchMatch(nextMatch)
   }
-  const closeSearch = (): void => {
-    setSearchOpen(false)
-    setSearchQuery('')
+  const changeSearchQuery = useCallback((query: string): void => {
+    setFindSelection(undefined)
+    setSearchQuery(query)
     setSearchResults([])
     setSearchResultCount(0)
     setSearchIncomplete(false)
     setSelectedSearchIndex(0)
+  }, [])
+  useEffect(() => {
+    if (!findSelection || !searchOpen || !searchDocument) return
+    const { layer, page, start, end } = findSelection
+    let canceled = false
+    void readSearchPage(page).then(
+      ({ text }) => {
+        if (canceled) return
+        setFindSelection(undefined)
+        if (!readerRef.current?.contains(layer)) return
+        const projection = projectPdfText(layer, text)
+        if (!projection) return
+        const first = projection.domOffsets.findIndex((offset) => offset >= start)
+        const last = projection.domOffsets.findLastIndex((offset) => offset < end)
+        if (first < 0 || last < first) return
+        const term = text.slice(first, last + 1).trim()
+        if (term && !/[\r\n]/u.test(term) && term !== searchQuery) changeSearchQuery(term)
+      },
+      () => {
+        if (!canceled) setFindSelection(undefined)
+      }
+    )
+    return () => {
+      canceled = true
+    }
+  }, [findSelection, searchOpen, searchDocument, readSearchPage, searchQuery, changeSearchQuery])
+  const closeSearch = (): void => {
+    setSearchOpen(false)
+    changeSearchQuery('')
     searchTextCacheRef.current.clear()
     updatePdfSearchHighlights(scrollRef.current, '', undefined)
     scrollRef.current?.focus()
@@ -3938,7 +4213,6 @@ const PdfReaderContent = ({
     })
   }, [])
   const changeRendition = (next: PdfRendition): void => {
-    setProseSelection(false)
     pendingLinkRef.current = undefined
     captureViewportAnchor()
     if (next !== 'original' && !pairedDocument) return
@@ -4009,19 +4283,26 @@ const PdfReaderContent = ({
       }
     })
   }
-  const openDocumentSearch = (): void => {
+  const openDocumentSearch = (term?: PdfFindTerm): void => {
+    const translated = term
+      ? term.scope !== 'original'
+      : effectiveRendition === 'translated' || focusedTranslation
     if (
-      !pairedDocument &&
       currentTranslation &&
-      (effectiveRendition === 'translated' || focusedTranslation)
+      translated &&
+      (!pairedDocument || term?.scope === 'translated-paragraph')
     ) {
+      if (term?.text) setTranslationQuery(term.text)
       openTranslationSearch()
       return
     }
-    setSearchTranslated(
-      Boolean(pairedDocument && (effectiveRendition === 'translated' || focusedTranslation))
-    )
+    if (term?.text && term.text !== searchQuery) changeSearchQuery(term.text)
+    setFindSelection(term?.selection)
+    setSearchTranslated(Boolean(pairedDocument && translated))
     setSearchOpen(true)
+    if (searchOpen) {
+      readerRef.current?.querySelector<HTMLInputElement>('[data-pdf-document-search]')?.focus()
+    }
   }
   const selectTranslation = useCallback(
     (unit: PdfTranslationUnit, fragmentIndex: number): void => {
@@ -4164,6 +4445,11 @@ const PdfReaderContent = ({
       }}
     />
   )
+  const canRetryFixedPdfLayout =
+    !switchingEdition &&
+    translationStatus !== 'running' &&
+    translatedDocument.state.status === 'ready' &&
+    translatedDocument.unfilledUnitIds.length > 0
   const pdfRefreshControl =
     supportsTranslatedPdf &&
     (outputLayout === 'reflow'
@@ -4171,7 +4457,9 @@ const PdfReaderContent = ({
         Boolean(currentTranslation?.units.length || translation?.failedUnitIds?.length) &&
         (translatedDocument.state.status !== 'error' || canRetryPdfGeneration)
       : pairedDocument &&
-        (translatedDocument.updateAvailable || translatedDocument.state.status === 'loading')) ? (
+        (translatedDocument.updateAvailable ||
+          translatedDocument.state.status === 'loading' ||
+          canRetryFixedPdfLayout)) ? (
       <TooltipProvider delayDuration={100}>
         <Tooltip>
           <TooltipTrigger asChild>
@@ -4231,14 +4519,6 @@ const PdfReaderContent = ({
       role="alert"
       className="m-4"
       title={t('Could not prepare translated PDF')}
-      diagnosticsLabel={t('Details')}
-      errorCode={[
-        `[pdf-generation:${translatedDocument.state.failure.code}]`,
-        translatedDocument.state.details,
-        translatedDocument.state.unitId ? `unit=${translatedDocument.state.unitId}` : undefined
-      ]
-        .filter(Boolean)
-        .join('\n')}
       secondaryButton={
         translatedDocument.state.failure.pageNumber
           ? {
@@ -4315,6 +4595,19 @@ const PdfReaderContent = ({
                 ? t('Text translations are kept. Retrying PDF generation does not call the model.')
                 : t('Text translations remain available.')}
           </p>
+          <DiagnosticDetails
+            copyable
+            displayCode={`pdf-generation:${translatedDocument.state.failure.code}`}
+            detail={[
+              `pdf-generation:${translatedDocument.state.failure.code}`,
+              translatedDocument.state.details,
+              translatedDocument.state.unitId
+                ? `unit=${translatedDocument.state.unitId}`
+                : undefined
+            ]
+              .filter(Boolean)
+              .join('\n')}
+          />
         </div>
       }
       primaryButton={
@@ -4438,10 +4731,12 @@ const PdfReaderContent = ({
             </Tooltip>
           </TooltipProvider>
         </PdfTranslationActionHint>
-        <PopoverContent
+        <PopoverPanel
+          layout="custom"
+          aria-label={t('Reading view')}
           side="top"
           align="end"
-          className="z-[120] grid w-max min-w-44 max-w-[calc(100vw-1rem)] border border-border bg-popover p-2 text-popover-foreground shadow-menu"
+          className="z-[120] grid w-max min-w-44 max-w-[calc(100vw-1rem)] p-2"
           onEscapeKeyDown={(event) => event.stopPropagation()}
         >
           <p className="px-2 py-1.5 text-xs font-medium text-muted-foreground">
@@ -4507,7 +4802,7 @@ const PdfReaderContent = ({
               </Button>
             </div>
           ) : null}
-        </PopoverContent>
+        </PopoverPanel>
       </Popover>
     ) : null
 
@@ -4521,7 +4816,6 @@ const PdfReaderContent = ({
     <Tabs.Root
       value={readingMode}
       onValueChange={(value) => {
-        setProseSelection(false)
         setReadingMode(value === 'figures' ? 'figures' : value === 'notes' ? 'notes' : 'original')
         if (value !== 'original') setRendition('original')
         if (value === 'figures') setFiguresVisited(true)
@@ -4537,10 +4831,13 @@ const PdfReaderContent = ({
         data-pdf-preview-root
         data-pdf-tool-active={
           readingMode === 'original' &&
-          (proseSelection || ['area', 'area-annotation', 'text-annotation'].includes(cursorMode))
+          ['area', 'area-annotation', 'text-annotation'].includes(cursorMode)
         }
         data-preview-escape-boundary={
-          floatingNavigation || floatingNotes || (source === 'literature' && selectedBookmarkId)
+          figurePreview ||
+          floatingNavigation ||
+          floatingNotes ||
+          (source === 'literature' && selectedBookmarkId)
             ? ''
             : undefined
         }
@@ -4551,6 +4848,12 @@ const PdfReaderContent = ({
           const target = event.target instanceof Element ? event.target : null
           const layer = target?.closest('[role="dialog"], [role="menu"]')
           if (layer && !layer.contains(event.currentTarget)) return
+          if (event.key === 'Escape' && !event.nativeEvent.isComposing && figurePreview) {
+            event.preventDefault()
+            event.stopPropagation()
+            dismissFigurePreview()
+            return
+          }
           if (
             event.key === 'Escape' &&
             !event.nativeEvent.isComposing &&
@@ -4586,8 +4889,7 @@ const PdfReaderContent = ({
           if (
             event.key === 'Escape' &&
             !event.nativeEvent.isComposing &&
-            (proseSelection ||
-              cursorMode === 'area' ||
+            (cursorMode === 'area' ||
               cursorMode === 'area-annotation' ||
               cursorMode === 'text-annotation')
           ) {
@@ -4603,7 +4905,14 @@ const PdfReaderContent = ({
           if (primaryModifier && event.key.toLowerCase() === 'f') {
             event.preventDefault()
             event.stopPropagation()
-            openDocumentSearch()
+            if (
+              event.target instanceof HTMLInputElement &&
+              event.target.matches('[data-pdf-document-search], [data-translation-search]')
+            )
+              return
+            openDocumentSearch(
+              isEditableTarget(event.target) ? undefined : selectedFindTerm(event.currentTarget)
+            )
             return
           }
           if (currentTranslation && (effectiveRendition === 'translated' || focusedTranslation))
@@ -4686,7 +4995,10 @@ const PdfReaderContent = ({
           </p>
         ) : null}
         {pdfBookmarkSourceUnavailable ? (
-          <p role="status" className="shrink-0 px-3 py-1 text-xs text-status-warning-foreground">
+          <p
+            role="status"
+            className="shrink-0 px-3 py-1 text-xs text-status-warning-foreground dark:text-status-warning-dark-foreground"
+          >
             {t('PDF annotations are unavailable for this source.')}
           </p>
         ) : null}
@@ -4897,63 +5209,6 @@ const PdfReaderContent = ({
             {presentation === 'search' ? translationRenditionControl : null}
           </div>
         ) : null}
-        {onPdfProseRegionsChange &&
-        pageCount >= 2 &&
-        presentation !== 'search' &&
-        readingMode === 'original' &&
-        effectiveRendition !== 'translated' ? (
-          <div
-            data-pdf-prose-controls
-            className="shrink-0 space-y-1 border-b border-border bg-background px-3 py-2"
-          >
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant={proseSelection ? 'secondary' : 'outline'}
-                size="sm"
-                aria-pressed={proseSelection}
-                onClick={() => {
-                  if (proseSelection) finishRegionSelection()
-                  else {
-                    changeCursorMode('select')
-                    setProseSelection(true)
-                  }
-                }}
-              >
-                {proseSelection ? t('Cancel') : t('Set two-column body')}
-              </Button>
-              <span className="text-xs tabular-nums text-muted-foreground">
-                {t('Body areas: {{count}}', {
-                  count: pdfProseRegions?.length ?? 0,
-                  defaultValue_one: 'Body area: {{count}}'
-                })}
-              </span>
-              {(pdfProseRegions ?? []).some((region) => region.page === currentPage) ? (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    finishRegionSelection()
-                    onPdfProseRegionsChange(
-                      (pdfProseRegions ?? []).filter((region) => region.page !== currentPage)
-                    )
-                  }}
-                >
-                  {t('Clear this page')}
-                </Button>
-              ) : null}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              {t('Applies to your next message. Select body text only; exclude tables.')}
-            </p>
-            <p className="text-xs text-muted-foreground">
-              {proseSelection
-                ? t('Drag across both columns, then confirm the divider.')
-                : pdfProseRegions?.length === 0
-                  ? t('Native reading order will be used for your next message.')
-                  : t('Redrawing replaces the body area on that page.')}
-            </p>
-          </div>
-        ) : null}
         <div ref={readerRef} className="@container/pdf-reader relative min-h-0 flex-1">
           <Tabs.Content value="original" forceMount asChild>
             <div
@@ -5015,9 +5270,11 @@ const PdfReaderContent = ({
                   ref={scrollRef}
                   data-pdf-cursor-mode={cursorMode}
                   onWheelCapture={() => {
+                    if (!figurePreview) figurePreviewRequest.current?.abort()
                     pendingLinkRef.current = undefined
                   }}
                   onPointerDownCapture={() => {
+                    if (!figurePreview) figurePreviewRequest.current?.abort()
                     pendingLinkRef.current = undefined
                   }}
                   onKeyDownCapture={(event) => {
@@ -5033,8 +5290,10 @@ const PdfReaderContent = ({
                         'End',
                         ' '
                       ].includes(event.key)
-                    )
+                    ) {
+                      if (!figurePreview) figurePreviewRequest.current?.abort()
                       pendingLinkRef.current = undefined
+                    }
                   }}
                   className={cn(
                     'outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50',
@@ -5130,8 +5389,13 @@ const PdfReaderContent = ({
                               ).map((sourcePage) => (
                                 <div key={sourcePage} className="relative mb-3 last:mb-0">
                                   <PdfPageCanvas
-                                    onPageReady={handleTextLayerRendered}
-                                    onNavigate={navigateOriginalLink}
+                                    onPageReady={handleOriginalPageReady}
+                                    figureIndex={
+                                      indexedDocument?.document === document
+                                        ? indexedDocument?.index
+                                        : undefined
+                                    }
+                                    onNavigate={previewOriginalLink}
                                     linksEnabled={cursorMode === 'select'}
                                     nativeAnnotationRevision={nativeAnnotationRevision}
                                     document={document}
@@ -5156,17 +5420,13 @@ const PdfReaderContent = ({
                                       cursorMode === 'text-annotation' ? textMarkStyle : undefined
                                     }
                                     regionSelectionIntent={
-                                      proseSelection
-                                        ? 'prose'
-                                        : cursorMode === 'area'
-                                          ? 'agent'
-                                          : cursorMode === 'area-annotation'
-                                            ? 'annotation'
-                                            : undefined
+                                      cursorMode === 'area'
+                                        ? 'agent'
+                                        : cursorMode === 'area-annotation'
+                                          ? 'annotation'
+                                          : undefined
                                     }
-                                    pdfProseRegionIdentityKey={pdfProseRegionIdentityKey}
-                                    proseRegions={pdfProseRegions}
-                                    onProseRegionsChange={onPdfProseRegionsChange}
+
                                     onRegionSelected={finishRegionSelection}
                                   />
                                   {currentTranslation && comparing && showParagraphMarkers ? (
@@ -5240,6 +5500,25 @@ const PdfReaderContent = ({
                     </div>
                   ) : null}
                 </div>
+                {figurePreview ? (
+                  <PdfFigurePreviewPanel
+                    key={figurePreview.session}
+                    anchor={figurePreview.anchor}
+                    reference={figurePreview.reference}
+                    page={figurePreview.destination.pageNumber}
+                    image={figurePreview.image}
+                    caption={figurePreview.caption}
+                    pageCache={pagePreviewCache}
+                    onClose={dismissFigurePreview}
+                    onNavigate={() =>
+                      navigateOriginalLink(
+                        figurePreview.figureDestination ?? figurePreview.destination,
+                        !figurePreview.figureDestination
+                      )
+                    }
+                    onImageError={() => navigateOriginalLink(figurePreview.destination)}
+                  />
+                ) : null}
                 {document && presentation !== 'search' ? (
                   <div
                     className={cn(
@@ -5249,54 +5528,13 @@ const PdfReaderContent = ({
                         'bottom-1/2 @min-[720px]/pdf-reader:bottom-0 @min-[720px]/pdf-reader:right-1/2'
                     )}
                   >
-                    <PdfInteractionControls
-                      mode={cursorMode}
-                      canSelectArea={canSelectArea && effectiveRendition !== 'translated'}
-                      areaAgentUnavailableReason={
-                        annotationProps?.onAddAnnotation
-                          ? t(
-                              'PDF source is unavailable for Agent. Reopen the preview and try again.'
-                            )
-                          : t('Open this PDF in a conversation to send an area to Agent.')
-                      }
-                      annotationUnavailableReason={
-                        pdfAnnotations.scoped && !pdfAnnotations.available
-                          ? t('This session is read-only.')
-                          : pdfAnnotations.loading || annotationProps?.annotationVersionPending
-                            ? t('Loading annotations…')
-                            : t('PDF annotations are unavailable for this source.')
-                      }
-                      canAnnotateArea={canAnnotateArea && effectiveRendition !== 'translated'}
-                      canAnnotateText={canAnnotateText && effectiveRendition !== 'translated'}
-                      textMarkStyle={textMarkStyle}
-                      onTextMarkStyleChange={setTextMarkStyle}
-                      navigationAvailable={
-                        !hasReadingTabs &&
-                        (pageCount > 1 || outlineItems.length > 0 || Boolean(attachmentVersionId))
-                      }
-                      navigationOpen={showNavigationSidebar}
-                      searchOpen={searchOpen}
-                      onNavigationToggle={toggleNavigation}
-                      onSearchToggle={() => {
-                        if (searchOpen) closeSearch()
-                        else openDocumentSearch()
-                      }}
-                      onModeChange={changeCursorMode}
-                    >
-                      {pdfBookmarkSource ? (
-                        <PdfAnnotationHistoryControls
-                          source={pdfBookmarkSource}
-                          onError={() => setHistoryError(true)}
-                        />
-                      ) : null}
-                    </PdfInteractionControls>
                     {searchOpen ? (
                       <PdfSearchControls
                         translated={searchTranslated}
                         onScopeChange={
                           pairedDocument
                             ? (translated) => {
-                                setSearchQuery('')
+                                changeSearchQuery('')
                                 setSearchIncomplete(false)
                                 setSearchTranslated(translated)
                                 if (effectiveRendition !== 'compare')
@@ -5308,33 +5546,73 @@ const PdfReaderContent = ({
                         current={searchResultCount > 0 ? selectedSearchIndex + 1 : 0}
                         total={searchResultCount}
                         incomplete={searchIncomplete}
-                        onQueryChange={(query) => {
-                          setSearchQuery(query)
-                          setSearchResults([])
-                          setSearchResultCount(0)
-                          setSearchIncomplete(false)
-                          setSelectedSearchIndex(0)
-                        }}
+                        onQueryChange={changeSearchQuery}
                         onFindAgain={findAgain}
                         onClose={closeSearch}
                       />
                     ) : null}
-                    <PdfZoomControls
-                      canGoBack={readingHistory.back.length > 0}
-                      canGoForward={readingHistory.forward.length > 0}
-                      onGoBack={() => travelReadingHistory('back')}
-                      onGoForward={() => travelReadingHistory('forward')}
-                      zoom={zoom}
-                      currentPage={currentPage}
-                      pageCount={viewPageCount}
-                      onNavigate={navigateToPage}
-                      onZoomIn={() => zoomBy(ZOOM_BUTTON_STEP)}
-                      onZoomOut={() => zoomBy(-ZOOM_BUTTON_STEP)}
-                      onReset={() => updateZoom(() => 1)}
+                    <div
+                      data-pdf-toolbar-dock
+                      className="absolute bottom-3 left-1/2 z-40 flex w-max max-w-[calc(100%-1.5rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-menu"
                     >
-                      {translationRenditionControl}
-                      {!showTranslationSidebar ? pdfRefreshControl : null}
-                    </PdfZoomControls>
+                      <PdfInteractionControls
+                        mode={cursorMode}
+                        canSelectArea={canSelectArea && effectiveRendition !== 'translated'}
+                        areaAgentUnavailableReason={
+                          annotationProps?.onAddAnnotation
+                            ? t(
+                                'PDF source is unavailable for Agent. Reopen the preview and try again.'
+                              )
+                            : t('Open this PDF in a conversation to send an area to Agent.')
+                        }
+                        annotationUnavailableReason={
+                          pdfAnnotations.scoped && !pdfAnnotations.available
+                            ? t('This session is read-only.')
+                            : pdfAnnotations.loading || annotationProps?.annotationVersionPending
+                              ? t('Loading annotations…')
+                              : t('PDF annotations are unavailable for this source.')
+                        }
+                        canAnnotateArea={canAnnotateArea && effectiveRendition !== 'translated'}
+                        canAnnotateText={canAnnotateText && effectiveRendition !== 'translated'}
+                        textMarkStyle={textMarkStyle}
+                        onTextMarkStyleChange={setTextMarkStyle}
+                        navigationAvailable={
+                          !hasReadingTabs &&
+                          (pageCount > 1 || outlineItems.length > 0 || Boolean(attachmentVersionId))
+                        }
+                        navigationOpen={showNavigationSidebar}
+                        searchOpen={searchOpen}
+                        onNavigationToggle={toggleNavigation}
+                        onSearchToggle={() => {
+                          if (searchOpen) closeSearch()
+                          else openDocumentSearch()
+                        }}
+                        onModeChange={changeCursorMode}
+                      >
+                        {pdfBookmarkSource ? (
+                          <PdfAnnotationHistoryControls
+                            source={pdfBookmarkSource}
+                            onError={() => setHistoryError(true)}
+                          />
+                        ) : null}
+                      </PdfInteractionControls>
+                      <PdfZoomControls
+                        canGoBack={readingHistory.back.length > 0}
+                        canGoForward={readingHistory.forward.length > 0}
+                        onGoBack={() => travelReadingHistory('back')}
+                        onGoForward={() => travelReadingHistory('forward')}
+                        zoom={zoom}
+                        currentPage={currentPage}
+                        pageCount={viewPageCount}
+                        onNavigate={navigateToPage}
+                        onZoomIn={() => zoomBy(ZOOM_BUTTON_STEP)}
+                        onZoomOut={() => zoomBy(-ZOOM_BUTTON_STEP)}
+                        onReset={() => updateZoom(() => 1)}
+                      >
+                        {translationRenditionControl}
+                        {!showTranslationSidebar ? pdfRefreshControl : null}
+                      </PdfZoomControls>
+                    </div>
                   </div>
                 ) : null}
               </div>
@@ -5632,6 +5910,7 @@ const PdfReaderContent = ({
                   <PdfTranslationExport
                     key={resourceRequestKey}
                     document={pairedDocument.document}
+                    navigationOmitted={pairedDocument.navigationOmitted}
                     path={path}
                     versionId={selectedVersionId}
                     name={name}
@@ -5717,7 +5996,11 @@ const PdfReaderContent = ({
                 data-pdf-notes-sidebar={showNotesSidebar || undefined}
               >
                 <PdfNotebookView
-                  key={`${pdfBookmarkSource?.projectId}:${pdfBookmarkSource?.versionId}:${pdfBookmarkSource?.checksum}`}
+                  key={
+                    attachmentVersionId
+                      ? `literature:${attachmentVersionId}`
+                      : `${pdfBookmarkSource?.projectId}:${pdfBookmarkSource?.versionId}:${pdfBookmarkSource?.checksum}`
+                  }
                   source={pdfBookmarkSource}
                   active={readingMode === 'notes' || showNotesSidebar}
                   sidebar={showNotesSidebar}
@@ -6200,7 +6483,7 @@ const PdfPreviewRendererContent = (
       onReadingPositionChange={props.onPdfReadingPositionChange}
       onPdfTranslationChange={props.onPdfTranslationChange}
       pdfProseRegions={props.pdfProseRegions}
-      pdfProseRegionIdentityKey={props.pdfProseRegionIdentityKey}
+
       onPdfProseRegionsChange={props.onPdfProseRegionsChange}
       annotationProps={props}
       pdfEvidenceSource={pdfEvidenceSource}

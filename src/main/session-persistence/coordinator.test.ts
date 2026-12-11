@@ -600,6 +600,24 @@ describe('published Session adoption', () => {
 })
 
 describe('SessionPersistenceCoordinator', () => {
+  it('resolves a cold Session owner from the locator without hydrating the catalog', async () => {
+    const session = createSession({ id: 'cold-session', projectId: 'project-cold' })
+    const locateSession = vi.fn(async () => ({
+      sessionId: session.id,
+      projectId: session.projectId,
+      storagePath: `sessions/${session.projectId}/${session.id}.json`
+    }))
+    const repository = createSessionRepository({ locateSession })
+    repository.loadAllWithDiagnostics = vi.fn(async () => {
+      throw new Error('Targeted owner lookup must not hydrate the Session catalog.')
+    })
+    const coordinator = new SessionPersistenceCoordinator(repository, createFileIndex())
+
+    await expect(coordinator.sessionProjectId(session.id)).resolves.toBe(session.projectId)
+    expect(locateSession).toHaveBeenCalledWith(session.id)
+    expect(repository.loadAllWithDiagnostics).not.toHaveBeenCalled()
+  })
+
   it('defers late renderer saves until export releases without occupying other persistence lanes', async () => {
     const repository = createSessionRepository()
     const coordinator = new SessionPersistenceCoordinator(repository, createFileIndex())
@@ -895,7 +913,7 @@ describe('SessionPersistenceCoordinator', () => {
       createSession({
         revision: 3,
         status: 'running',
-        errorReportable: false,
+        failure: { category: 'service' as const, diagnostics: {} },
         agentFrameworkId: 'codex',
         activeRun: { promptMessageId: prompt.id, startedAt: 1 },
         runtimeContext: { version: 1, revision: 2 },
@@ -986,7 +1004,7 @@ describe('SessionPersistenceCoordinator', () => {
       activeRun: undefined,
       taskRunCommitId: 'task-run'
     })
-    expect(durable.errorReportable).toBeUndefined()
+    expect(durable.failure).toBeUndefined()
     expect(durable.runtimeContext).toEqual({ version: 1, revision: 2 })
     expect(durable.messages.map(({ id }) => id)).toEqual([
       prompt.id,
@@ -1163,7 +1181,7 @@ describe('SessionPersistenceCoordinator', () => {
       messageId: taskMessage.id,
       artifacts: [{ id: 'partial-artifact', kind: 'workspace-file', path: '/partial.txt' }],
       error: 'Provider failed',
-      errorReportable: false,
+      failure: { category: 'service' as const, diagnostics: {} },
       updatedAt: 9
     })
 
@@ -1172,7 +1190,7 @@ describe('SessionPersistenceCoordinator', () => {
       status: 'error',
       activeRun: undefined,
       error: 'Provider failed',
-      errorReportable: false,
+      failure: { category: 'service' as const, diagnostics: {} },
       taskRunCommitId: 'task-run',
       runtimeContext: { version: 1, revision: 4 }
     })
@@ -4953,6 +4971,8 @@ describe('SessionPersistenceCoordinator', () => {
       'operation phase',
       'operation phase',
       'operation phase',
+      'operation phase',
+      'operation phase',
       'operation completed'
     ])
     expect(
@@ -4965,7 +4985,9 @@ describe('SessionPersistenceCoordinator', () => {
       'recover-delegation',
       'reconcile-unread-sessions',
       'reconcile-derived-state',
-      'reconcile-derived-state'
+      'index-work',
+      'index-work-complete',
+      'index-work-complete'
     ])
     expect(log.info).toHaveBeenLastCalledWith(
       'operation completed',
@@ -4974,12 +4996,18 @@ describe('SessionPersistenceCoordinator', () => {
         operationId: expect.any(String),
         mode: 'reconcile',
         startupCleanupEligible: true,
-        phase: 'reconcile-derived-state',
+        phase: 'index-work-complete',
         outcome: 'completed',
         status: 'ready',
         sessionCount: 1,
         warningCount: 0,
-        durationMs: expect.any(Number)
+        durationMs: expect.any(Number),
+        queueWaitMs: expect.any(Number),
+        retainedSessionCount: 1,
+        retainedEstimatedBytes: expect.any(Number),
+        cacheRetention: 'admitted',
+        cacheMaxSessionCount: 32,
+        cacheMaxEstimatedBytes: 32 * 1024 * 1024
       })
     )
     const diagnosticPayload = JSON.stringify(log.info.mock.calls)
@@ -6371,7 +6399,7 @@ describe('SessionPersistenceCoordinator', () => {
         operationId: expect.any(String),
         mode: 'reconcile',
         startupCleanupEligible: true,
-        phase: 'reconcile-derived-state',
+        phase: 'index-work',
         outcome: 'failed',
         status: 'degraded',
         hydrationAvailable: true,
@@ -7111,6 +7139,107 @@ describe('SessionPersistenceCoordinator', () => {
     await coordinator.deleteSession('project-1', 'session-1')
 
     expect(fileIndex.reconcileActiveSessions).toHaveBeenCalledWith([survivor])
+  })
+
+  it('does not retain an over-count complete catalog and reloads historical authority on demand', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'open-science-bounded-cache-'))
+    try {
+      initDataRoot(root)
+      const repository = new SessionRepository(root)
+      for (let index = 0; index < 33; index++) {
+        await repository.saveSession(createSession({ id: `history-${index}` }))
+      }
+      const loadAll = vi.spyOn(repository, 'loadAllWithDiagnostics')
+      const coordinator = new SessionPersistenceCoordinator(repository, createFileIndex())
+      const first = await coordinator.loadAll()
+      expect(first.sessions).toHaveLength(33)
+      expect(loadAll).toHaveBeenCalledTimes(1)
+      const second = await coordinator.loadAll()
+      expect(second.sessions).toHaveLength(33)
+      // New Sessions live in JSONL, so authority re-reads bypass readSessionFile. The observable
+      // contract is that an over-count catalog is never reused for a later load.
+      expect(loadAll).toHaveBeenCalledTimes(2)
+      expect(await coordinator.loadSessionForContinuation('project-1', 'history-0')).toMatchObject({
+        id: 'history-0',
+        title: 'Session'
+      })
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('releases an over-byte snapshot without evicting the selected authority or live runtime state', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'open-science-byte-cache-'))
+    try {
+      initDataRoot(root)
+      const repository = new SessionRepository(root, {
+        hasLiveRuntimeSession: (_projectId, sessionId) => sessionId === 'live'
+      })
+      await repository.saveSession(
+        createSession({
+          id: 'large-history',
+          messages: [
+            { ...createUserMessage('large-message', 1), content: 'x'.repeat(17 * 1024 * 1024) }
+          ]
+        })
+      )
+      await repository.saveSession(createSession({ id: 'selected' }))
+      await repository.saveManifest({ lastSessionId: 'selected' })
+      await repository.saveSession(
+        createSession({
+          id: 'live',
+          status: 'running',
+          activeRun: { promptMessageId: 'prompt', startedAt: 1 },
+          messages: [createUserMessage('prompt', 1)]
+        })
+      )
+      const loadAll = vi.spyOn(repository, 'loadAllWithDiagnostics')
+      const coordinator = new SessionPersistenceCoordinator(repository, createFileIndex())
+      await coordinator.loadAll()
+      expect(loadAll).toHaveBeenCalledTimes(1)
+      const next = await coordinator.loadAll()
+      expect(loadAll).toHaveBeenCalledTimes(2)
+      expect(next.sessions.some((session) => session.id === 'large-history')).toBe(true)
+      expect(next.manifest.lastSessionId).toBe('selected')
+      expect(await coordinator.loadSessionForContinuation('project-1', 'selected')).toMatchObject({
+        id: 'selected'
+      })
+      const live = await coordinator.loadSessionForContinuation('project-1', 'live')
+      expect(live).toMatchObject({ status: 'running', activeRun: { promptMessageId: 'prompt' } })
+      await coordinator.saveSession({ ...live, title: 'Updated live conversation' })
+      expect(await repository.loadSession('project-1', 'live')).toMatchObject({
+        title: 'Updated live conversation'
+      })
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('expires an idle catalog snapshot and reloads it without losing selected history', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'open-science-cache-expiry-'))
+    try {
+      initDataRoot(root)
+      const repository = new SessionRepository(root)
+      await repository.saveSession(
+        createSession({ messages: [createUserMessage('preserved-history', 1)] })
+      )
+      await repository.saveManifest({ lastSessionId: 'session-1' })
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const loadAll = vi.spyOn(repository, 'loadAllWithDiagnostics')
+      const coordinator = new SessionPersistenceCoordinator(repository, createFileIndex())
+      await coordinator.loadAll()
+      expect(loadAll).toHaveBeenCalledTimes(1)
+      await coordinator.loadAll()
+      expect(loadAll).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(30_001)
+      const expired = await coordinator.loadAll()
+      expect(loadAll).toHaveBeenCalledTimes(2)
+      expect(expired.manifest.lastSessionId).toBe('session-1')
+      expect(expired.sessions[0].messages[0].content).toBe('preserved-history')
+    } finally {
+      vi.useRealTimers()
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   it.each(['session-2', undefined])(
@@ -7994,3 +8123,53 @@ describe('discarding damaged Session recovery authority', () => {
     expect(repository.loadAllWithDiagnostics).toHaveBeenCalledOnce()
   })
 })
+
+it.each(['session', 'project'] as const)(
+  'drains derived work before acquiring the %s deletion lock',
+  async (kind) => {
+    const repository = createSessionRepository()
+    const stopped = async <T>(operation: () => Promise<T>): Promise<T> => {
+      // A publisher already owns or needs this same lane. Draining under the deletion lock deadlocks.
+      await coordinator.runSessionMutation('project-1', 'session-1', async () => undefined)
+      return operation()
+    }
+    const entered = vi.fn()
+    const work = {
+      withSessionStopped<T>(
+        _project: string,
+        _session: string,
+        operation: () => Promise<T>
+      ): Promise<T> {
+        entered('session')
+        return stopped(operation)
+      },
+      withProjectStopped<T>(_project: string, operation: () => Promise<T>): Promise<T> {
+        entered('project')
+        return stopped(operation)
+      }
+    }
+    const coordinator = new SessionPersistenceCoordinator(
+      repository,
+      createFileIndex(),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      work
+    )
+    if (kind === 'session') {
+      await coordinator.deleteSession('project-1', 'session-1')
+      expect(entered).toHaveBeenCalledExactlyOnceWith('session')
+    } else {
+      await coordinator.deleteProjectSessions('project-1')
+      expect(entered).toHaveBeenCalledExactlyOnceWith('project')
+    }
+  }
+)

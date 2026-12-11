@@ -1,6 +1,8 @@
 import type { ModelReasoningEffort } from '@aipoch/providers'
-import type { ResolvedAgentBackend } from '../agent-framework'
 import { resolveChatCompletionsBaseUrl } from '@aipoch/providers/protocol'
+import { isLoopbackProviderBaseUrl } from '@aipoch/providers/transport'
+import { isTeamProvider } from '../../shared/settings-runtime'
+import type { ResolvedAgentBackend } from '../agent-framework'
 import type { ProviderRuntimeTarget } from './provider-accounts'
 import type {
   ResponsesToChatCompletionsBridge,
@@ -26,7 +28,12 @@ export type ProviderResponsesToChatCompletionsBridgePort = Pick<
   | 'setModelTarget'
   | 'setTarget'
 > &
-  Partial<Pick<ResponsesToChatCompletionsBridge, 'registerMcpSession' | 'unregisterMcpSession'>>
+  Partial<
+    Pick<
+      ResponsesToChatCompletionsBridge,
+      'registerMcpSession' | 'unregisterMcpSession' | 'canResumeReasoning'
+    >
+  >
 
 export function createCodeBuddySkillSelectorTransport(input: {
   activeTarget: ProviderRuntimeTarget
@@ -48,13 +55,20 @@ export function createCodeBuddySkillSelectorTransport(input: {
       baseUrl,
       model,
       ...(provider.key ? { key: provider.key } : {}),
+      ...(provider.requestPolicy && { requestPolicy: provider.requestPolicy }),
       ...(provider.vendorId ? { vendorId: provider.vendorId } : {}),
       ...(provider.reasoningEffortTransport
         ? { reasoningEffortTransport: provider.reasoningEffortTransport }
         : {}),
+      reasoningSupported: input.activeTarget.reasoningEffortProfile.supported,
       ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {})
     },
-    { skillSelectorFailureMode: 'throw' }
+    {
+      skillSelectorFailureMode: 'throw',
+      ...(isTeamProvider(provider.type) && isLoopbackProviderBaseUrl(baseUrl)
+        ? { skillSelectorTeamReceiptFromLoopback: true }
+        : {})
+    }
   )
   let released = false
   const release = async (): Promise<void> => {

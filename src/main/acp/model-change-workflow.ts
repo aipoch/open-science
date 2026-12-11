@@ -61,6 +61,10 @@ class AcpModelChangeWorkflow {
     return this.barrierPromise
   }
 
+  get applying(): Promise<void> | undefined {
+    return this.drainPromise
+  }
+
   async apply(target: AgentModelChangeTarget): Promise<boolean> {
     if (!this.canApply(target)) return false
 
@@ -300,6 +304,11 @@ class AcpModelChangeWorkflow {
                 value: selection.value
               }
             )) as { configOptions?: SessionConfigOption[] | null }
+            if (
+              target.route === 'codebuddy-subscription' &&
+              !matchSessionModelOption(response?.configOptions, target.sessionModel)?.alreadyCurrent
+            )
+              return false
             configOptions = response?.configOptions ?? configOptions
           }
 

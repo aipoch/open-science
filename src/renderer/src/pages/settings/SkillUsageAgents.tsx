@@ -8,7 +8,7 @@ import { Bot, ChevronRight } from 'lucide-react'
 import { useEffect, useRef, useState, type FocusEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
+import { Popover, PopoverAnchor, PopoverPanel } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
 import { SpecialistAvatar } from './specialist-avatar'
 import type { SpecialistUsage } from './specialist-resource-scope'
@@ -198,14 +198,16 @@ const SkillUsageAgents = ({
         </button>
       </PopoverAnchor>
 
-      <PopoverContent
+      <PopoverPanel
+        layout="custom"
+        aria-label={t('Used by Agents and Specialists')}
         ref={contentRef}
         data-slot="skill-usage-agents-popover"
         side="bottom"
         align="start"
         sideOffset={8}
         collisionPadding={12}
-        className="hover-bubble w-max min-w-40 max-w-[min(15rem,calc(100vw-1.5rem))] rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-menu"
+        className="hover-bubble w-max min-w-40 max-w-[min(15rem,calc(100vw-1.5rem))] p-1.5"
         onPointerEnter={() => {
           cancelClose()
           setSpread(true)
@@ -268,7 +270,7 @@ const SkillUsageAgents = ({
             </button>
           ))}
         </div>
-      </PopoverContent>
+      </PopoverPanel>
     </Popover>
   )
 }

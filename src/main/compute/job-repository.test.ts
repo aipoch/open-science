@@ -1,3 +1,6 @@
+import { registerDatabaseFixture } from '../database/migrated-database.test-support'
+import { createKubernetesJobRuntime } from './kubernetes-job-runtime'
+import { MODAL_CREATION_UNCONFIRMED } from './modal-job-journal'
 import { createComputeExecution } from '@aipoch/compute/node'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -5,7 +8,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ComputeConnectionError, type ComputeConnectionBrokerAcquirer } from '@aipoch/compute/node'
-import { createProjectDbClient, migrateApplicationDatabase } from '../projects/prisma-client'
+import { createProjectDbClient } from '../projects/prisma-client'
 import { ComputeJobRepository } from './job-repository'
 
 import { ComputeJobOperationRepository } from './compute-job-operation-repository'
@@ -15,6 +18,8 @@ import { ComputeHostRepository } from './repository'
 
 // Exercises ComputeJobRepository against the current application schema in a real SQLite database.
 // Schema migration behavior is owned by src/main/database/migration-service.test.ts.
+
+const openDatabase = registerDatabaseFixture()
 
 let storageRoot: string | undefined
 let disconnect: (() => Promise<void>) | undefined
@@ -49,11 +54,636 @@ afterEach(async () => {
 })
 
 describe('ComputeJob repository (SQLite integration)', () => {
+  it.each([
+    { executionMode: 'direct_ssh', errorCode: 'cancel_confirmation_failed', stopped: true },
+    { executionMode: 'slurm', errorCode: 'cancel_confirmation_failed', stopped: false },
+    { executionMode: 'direct_ssh', errorCode: 'host_unreachable', stopped: false }
+  ] as const)(
+    'fences stale polling writes for $executionMode/$errorCode after SQLite restart',
+    async ({ executionMode, errorCode, stopped }) => {
+      storageRoot = await mkdtemp(join(tmpdir(), 'compute-poll-cancel-fence-'))
+      let client = await openDatabase(storageRoot)
+      disconnect = () => client.$disconnect()
+      let repo = makeJobRepository(client)
+      await repo.create({
+        id: 'job',
+        providerId: 'ssh:test',
+        projectId: 'p',
+        sessionId: 's',
+        shape: 'direct_ssh',
+        executionMode,
+        intent: 'test',
+        command: 'true',
+        commandHash: 'h'
+      })
+      await repo.update('job', { status: 'running', stdoutTail: 'original' })
+      const [snapshot] = await repo.findNonTerminal()
+      expect(snapshot.status).toBe('running')
+      await client.computeJobOperation.create({
+        data: {
+          id: 'cancel',
+          jobId: 'job',
+          kind: 'cancel',
+          phase: 'settled',
+          outcome: 'failed',
+          errorCode,
+          errorMessage: 'Unconfirmed',
+          settledAt: new Date()
+        }
+      })
+      await client.$disconnect()
+      // Reopen the persisted database; the fixture only seeds a new storage root.
+      client = createProjectDbClient(storageRoot)
+      repo = makeJobRepository(client)
+
+      // A poll selected before cancellation may publish tails, connectivity errors or an exit.
+      // Each write must be fenced at the SQL mutation, independently of list filtering.
+      for (const updates of [
+        { stdoutTail: 'stale tail', lastPollError: null },
+        { lastPollError: 'stale error' },
+        { status: 'success' as const, exitCode: 0, finishedAt: new Date() }
+      ]) {
+        const updated = await repo.updateIfStatus('job', [snapshot.status], updates)
+        if (stopped) expect(updated).toBeNull()
+        else expect(updated).not.toBeNull()
+      }
+      if (stopped) {
+        expect(await repo.get('job')).toMatchObject({
+          status: 'running',
+          stdout_tail: 'original',
+          cancellation_status: 'failed',
+          cancellation_error: { code: 'cancel_confirmation_failed' }
+        })
+        expect(await repo.findNonTerminal()).toEqual([])
+        const operations = new ComputeJobOperationRepository(async () => client, protectedFields())
+        const retry = await operations.request(
+          'job',
+          'cancel',
+          { projectId: 'p', sessionId: 's', providerId: 'ssh:test' },
+          new Date()
+        )
+        expect(retry).toMatchObject({ found: true, record: { phase: 'active', errorCode: null } })
+        expect(
+          await repo.updateIfStatus('job', ['running'], { stdoutTail: 'during retry' })
+        ).toBeNull()
+      }
+    }
+  )
+
+  it('resumes an approved Kubernetes workspace after a lost response and a host restart', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'compute-workspace-restart-'))
+    let client = await openDatabase(storageRoot)
+    disconnect = () => client.$disconnect()
+    const owner = { jobId: 'job', projectId: 'p', sessionId: 's', providerId: 'cluster' }
+    let metadata: Record<string, unknown>
+    let created = false
+    const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        if (created) return Response.json({}, { status: 409 })
+        created = true
+        metadata = { ...JSON.parse(String(init.body)).metadata, namespace: 'ns', uid: 'claim-uid' }
+        throw new Error('response lost')
+      }
+      return Response.json({ metadata })
+    })
+    const options = {
+      context: 'test-context',
+      endpoint: 'https://cluster.example',
+      namespace: 'ns',
+      image: 'worker',
+      fetch
+    }
+    const resolver = vi.fn(async () => options)
+    const open = (): ComputeJobRepository =>
+      new ComputeJobRepository(async () => client, protectedFields(), resolver)
+    const repo = open()
+    expect(
+      await repo.createApprovedKubernetesJob(
+        {
+          ...owner,
+          id: owner.jobId,
+          command: 'true',
+          commandHash: 'hash',
+          intent: 'trial'
+        },
+        options,
+        64
+      )
+    ).toEqual(owner)
+
+    await expect(repo.prepareKubernetesWorkspace(owner)).rejects.toThrow('response lost')
+    await client.$disconnect()
+    client = createProjectDbClient(storageRoot)
+    const reopened = open()
+    await expect(
+      reopened.prepareKubernetesWorkspace({ ...owner, sessionId: 'foreign' })
+    ).rejects.toThrow('unavailable')
+    resolver.mockResolvedValueOnce({ ...options, namespace: 'other' })
+    await expect(reopened.prepareKubernetesWorkspace(owner)).rejects.toThrow('changed')
+    resolver.mockResolvedValueOnce({ ...options, context: 'other' })
+    await expect(reopened.prepareKubernetesWorkspace(owner)).rejects.toThrow('changed')
+    expect(fetch).toHaveBeenCalledTimes(1)
+    const receipt = await reopened.prepareKubernetesWorkspace(owner)
+    expect(receipt.uid).toBe('claim-uid')
+    expect(fetch).toHaveBeenCalledTimes(3)
+    expect(await open().prepareKubernetesWorkspace(owner)).toEqual(receipt)
+    expect(fetch).toHaveBeenCalledTimes(3)
+    const token = await reopened.claimKubernetesLaunch(owner)
+    expect(token).toBeTruthy()
+    expect(await open().claimKubernetesLaunch(owner)).toBeUndefined()
+    expect((await open().getKubernetesReservation(owner)).binding.launchToken).toBe(token)
+    const row = await client.computeJob.findUniqueOrThrow({ where: { id: 'job' } })
+    await expect(reopened.releasePublishedKubernetesWorkspace(owner)).rejects.toThrow(
+      'fully published'
+    )
+    await expect(reopened.deleteByOwner({ projectId: owner.projectId })).rejects.toThrow(
+      'requires cleanup'
+    )
+    expect(row.kubernetesWorkspace).not.toContain('claim-uid')
+    expect(await reopened.findNonTerminal()).toEqual([])
+    expect((await reopened.get('job'))?.execution_mode).toBe('kubernetes')
+    await client.computeJob.update({
+      where: { id: 'job' },
+      data: {
+        status: 'success',
+        harvestedAt: new Date(),
+        leftOnRemote: protectedFields().protectJson('[]', 'array'),
+        lastPollError: 'Kubernetes job recovery is pending.',
+        fileEvidence: JSON.stringify({
+          schemaVersion: 1,
+          activityId: 'job',
+          activityKind: 'compute-job',
+          state: 'available',
+          evidenceId: 'published',
+          checksum: 'a'.repeat(64),
+          storageKey: 'execution-file-evidence/p/s/activity-job/evidence.json',
+          scientificOutputCount: 1,
+          initialViewState: 'complete',
+          managedRootsFinalState: 'complete',
+          scientificOutputAnalysis: 'complete',
+          fileReads: 'unavailable',
+          externalPaths: 'unavailable',
+          writerAttribution: 'complete',
+          reasonCodes: []
+        })
+      }
+    })
+    fetch.mockImplementationOnce(async (_url, init) => {
+      expect(JSON.parse(String(init?.body)).preconditions.uid).toBe(receipt.uid)
+      return Response.json({}, { status: 202 })
+    })
+    expect(await reopened.releasePublishedKubernetesWorkspace(owner)).toBe('requested')
+    expect(
+      (await client.computeJob.findUniqueOrThrow({ where: { id: 'job' } })).kubernetesWorkspace
+    ).toBe(row.kubernetesWorkspace)
+    fetch.mockResolvedValueOnce(Response.json({}, { status: 404 }))
+    expect(await reopened.releasePublishedKubernetesWorkspace(owner)).toBe('confirmed')
+    expect(
+      (await client.computeJob.findUniqueOrThrow({ where: { id: 'job' } })).lastPollError
+    ).toBeNull()
+    expect(await reopened.findByOwner({ projectId: 'p' })).toEqual([])
+    await reopened.deleteByOwner({ projectId: 'p' })
+  })
+
+  it('recovers a lost Kubernetes launch response and cancels the original UID without resubmitting', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'compute-launch-recovery-'))
+    let client = await openDatabase(storageRoot)
+    disconnect = () => client.$disconnect()
+    let claim: Record<string, unknown> | undefined
+    let launched: Record<string, unknown> | undefined
+    let launches = 0
+    const fetch = async (url: string, init?: RequestInit): Promise<Response> => {
+      if (url.includes('persistentvolumeclaims')) {
+        if (init?.method === 'POST')
+          claim = { ...JSON.parse(String(init.body)).metadata, uid: 'claim-uid', namespace: 'ns' }
+        return Response.json({ metadata: claim })
+      }
+      if (url.includes('/jobs')) {
+        if (init?.method === 'POST') {
+          launches++
+          launched = { ...JSON.parse(String(init.body)).metadata, uid: 'original-uid' }
+          throw Error('simulated connection loss after launch')
+        }
+        if (init?.method === 'DELETE') {
+          expect(JSON.parse(String(init.body)).preconditions.uid).toBe('original-uid')
+          // The API server has already removed the resource when its delete response arrives.
+          return Response.json({}, { status: 404 })
+        }
+        return Response.json({ metadata: launched, status: { ready: 1 } })
+      }
+      return Response.json({ items: [] })
+    }
+    const target = {
+      context: 'test',
+      namespace: 'ns',
+      image: 'worker',
+      transferImage: 'transfer',
+      endpoint: 'https://cluster.example',
+      fetch
+    }
+    const provider = async (): Promise<typeof client> => client
+    const repo = new ComputeJobRepository(provider, protectedFields(), async () => target)
+    const operations = new ComputeJobOperationRepository(provider, protectedFields())
+    const runtime = (): ReturnType<typeof createKubernetesJobRuntime> =>
+      createKubernetesJobRuntime({
+        jobRepository: repo,
+        operationRepository: operations,
+        storageRoot: storageRoot!,
+        onJobUpdated: vi.fn(),
+        harvest: vi.fn()
+      })
+    const request = {
+      id: 'job',
+      providerId: 'cluster',
+      projectId: 'p',
+      sessionId: 's',
+      intent: 'recovery',
+      command: 'echo done',
+      commandHash: 'hash'
+    }
+    await repo.createApprovedKubernetesJob(request, target, 8)
+    const first = runtime()
+    try {
+      first.start()
+      await first.tick()
+    } finally {
+      await first.stop()
+    }
+    expect(launches).toBe(1)
+    expect((await repo.get('job'))?.remote_handle).toBeUndefined()
+    await client.$disconnect()
+    client = createProjectDbClient(storageRoot)
+    const second = runtime()
+    try {
+      second.start()
+      await second.tick()
+      expect((await repo.get('job'))?.status).toBe('running')
+      await operations.request('job', 'cancel', request, new Date())
+      await second.tick()
+      expect((await repo.get('job'))?.cancellation_status).toBe('cancelled')
+      expect(launches).toBe(1)
+    } finally {
+      await second.stop()
+    }
+  })
+
+  it('retains a partially published Kubernetes job until its owner explicitly abandons cleanup', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'compute-partial-'))
+    const client = await openDatabase(storageRoot)
+    disconnect = () => client.$disconnect()
+    const repo = makeJobRepository(client)
+    const owner = await repo.createApprovedKubernetesJob(
+      {
+        id: 'partial',
+        providerId: 'cluster',
+        projectId: 'p',
+        sessionId: 's',
+        command: 'true',
+        commandHash: 'hash',
+        intent: 'trial'
+      },
+      {
+        context: 'trial',
+        endpoint: 'https://cluster.test',
+        namespace: 'team',
+        image: 'worker',
+        transferImage: 'transfer'
+      },
+      8
+    )
+    const fileEvidence = JSON.stringify({
+      schemaVersion: 1,
+      activityId: owner.jobId,
+      activityKind: 'compute-job',
+      state: 'partial',
+      evidenceId: 'published',
+      checksum: 'b'.repeat(64),
+      storageKey: 'execution-file-evidence/p/s/activity-partial/evidence.json',
+      scientificOutputCount: 1,
+      initialViewState: 'complete',
+      managedRootsFinalState: 'complete',
+      scientificOutputAnalysis: 'complete',
+      fileReads: 'unavailable',
+      externalPaths: 'unavailable',
+      writerAttribution: 'complete',
+      reasonCodes: []
+    })
+    const publishedAt = new Date()
+    await client.computeJob.update({
+      where: { id: owner.jobId },
+      data: {
+        status: 'success',
+        harvestedAt: publishedAt,
+        leftOnRemote: protectedFields().protectJson('[{"uri":"file-remaining"}]', 'array'),
+        fileEvidence
+      }
+    })
+    await expect(repo.releasePublishedKubernetesWorkspace(owner)).rejects.toThrow('fully published')
+    await expect(repo.findByOwner({ projectId: 'p', sessionId: 's' })).rejects.toThrow('cleanup')
+    await expect(repo.deleteByOwner({ projectId: 'p' })).rejects.toThrow('cleanup')
+    await expect(repo.settleRemoteCleanup({ ...owner, disposition: 'cleaned' })).rejects.toThrow(
+      'confirmed release'
+    )
+    await repo.settleRemoteCleanup({ ...owner, disposition: 'abandoned' })
+    expect(await client.computeJob.findUniqueOrThrow({ where: { id: owner.jobId } })).toMatchObject(
+      {
+        harvestedAt: publishedAt,
+        fileEvidence,
+        kubernetesWorkspace: null,
+        remoteCleanupDisposition: 'abandoned'
+      }
+    )
+    await repo.deleteByOwner({ projectId: 'p' })
+    expect(await repo.get(owner.jobId)).toBeNull()
+  })
+
+  it('recovers the encrypted hosted launch fence across SQLite reopen and isolates SSH scans', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'hf-launch-fence-'))
+    let client = await openDatabase(storageRoot)
+    disconnect = () => client.$disconnect()
+    let repo = makeJobRepository(client)
+    const job = await repo.createApprovedHuggingFaceJob(
+      {
+        id: 'job',
+        providerId: 'hf-jobs:test',
+        sessionId: 's',
+        projectId: 'p',
+        shape: 'bridge_runner',
+        intent: 'trial',
+        command: 'true',
+        commandHash: 'hash',
+        timeoutSeconds: 20,
+        remoteWorkdir: '/outputs'
+      },
+      {
+        account: 'stable-account',
+        namespace: 'test',
+        image: 'ubuntu',
+        flavor: 'cpu-basic',
+        rateMicroUsdPerMinute: 167,
+        bucket: 'test/private'
+      }
+    )
+    expect(await repo.findNonTerminal()).toEqual([])
+    expect(await repo.findHostedWork()).toHaveLength(1)
+    expect(
+      (await client.computeJob.findUniqueOrThrow({ where: { id: 'job' } })).remoteHandle
+    ).not.toContain('stable-account')
+    const next = JSON.stringify({ ...JSON.parse(job.remote_handle!), staging: true })
+    expect(await repo.replaceHostedJournal(job, next, true)).toBe(true)
+    expect(await repo.replaceHostedJournal(job, next, true)).toBe(false)
+    await client.$disconnect()
+    client = createProjectDbClient(storageRoot)
+    repo = makeJobRepository(client)
+    expect((await repo.findHostedWork())[0]?.remote_handle).toBe(next)
+    await expect(repo.findByOwner({ projectId: 'p' })).rejects.toThrow('cleanup')
+    await expect(repo.deleteByOwner({ projectId: 'p' })).rejects.toThrow('cleanup')
+    await expect(
+      repo.settleRemoteCleanup({
+        jobId: 'job',
+        providerId: job.provider_id,
+        sessionId: 's',
+        projectId: 'p',
+        disposition: 'abandoned'
+      })
+    ).rejects.toThrow('terminal')
+  })
+
+  it('recovers the encrypted Ray package fence across SQLite reopen and isolates SSH scans', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'ray-launch-fence-'))
+    let client = await openDatabase(storageRoot)
+    disconnect = () => client.$disconnect()
+    let repo = makeJobRepository(client)
+    const job = await repo.createApprovedRayJob(
+      {
+        id: 'job',
+        providerId: 'ray:test',
+        sessionId: 's',
+        projectId: 'p',
+        shape: 'bridge_runner',
+        intent: 'trial',
+        command: 'true',
+        commandHash: 'hash',
+        timeoutSeconds: 20,
+        remoteWorkdir: '/outputs'
+      },
+      {
+        endpoint: 'http://127.0.0.1:8265',
+        sharedRoot: '/tmp/output',
+        remoteRoot: '/mnt/output',
+        sessionName: 'session-1',
+        cpus: 1,
+        gpus: 0
+      }
+    )
+    expect(await repo.findNonTerminal()).toEqual([])
+    expect(await repo.findRayWork()).toHaveLength(1)
+    expect(
+      (await client.computeJob.findUniqueOrThrow({ where: { id: 'job' } })).remoteHandle
+    ).not.toContain('session-1')
+    const next = JSON.stringify({
+      ...JSON.parse(job.remote_handle!),
+      packageSha256: 'a'.repeat(64)
+    })
+    expect(await repo.replaceRayJournal(job, next, true)).toBe(true)
+    expect(await repo.replaceRayJournal(job, next, true)).toBe(false)
+    await client.$disconnect()
+    client = createProjectDbClient(storageRoot)
+    repo = makeJobRepository(client)
+    expect((await repo.findRayWork())[0]?.remote_handle).toBe(next)
+    await expect(repo.findByOwner({ projectId: 'p' })).rejects.toThrow('cleanup')
+    await expect(repo.deleteByOwner({ projectId: 'p' })).rejects.toThrow('cleanup')
+    await expect(
+      repo.settleRemoteCleanup({
+        jobId: 'job',
+        providerId: job.provider_id,
+        sessionId: 's',
+        projectId: 'p',
+        disposition: 'abandoned'
+      })
+    ).rejects.toThrow('terminal')
+  })
+
+  it('assigns mixed-backend cancellation claims only to their execution owner after reopening SQLite', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'compute-cancel-owners-'))
+    let client = await openDatabase(storageRoot)
+    disconnect = () => client.$disconnect()
+    const modes = [
+      'kubernetes',
+      'hugging_face_jobs',
+      'ray_jobs',
+      'modal_sandbox',
+      'direct_ssh',
+      'slurm'
+    ] as const
+    let operations = new ComputeJobOperationRepository(async () => client, protectedFields())
+    for (const mode of modes) {
+      // Existing SSH rows rely on the database execution-mode default.
+      await client.computeJob.create({
+        data: {
+          id: mode,
+          providerId: 'provider-' + mode,
+          sessionId: 's',
+          projectId: 'p',
+          shape: 'bridge_runner',
+          ...(mode !== 'direct_ssh' && { executionMode: mode }),
+          status: 'submitted',
+          intent: 'test',
+          command: 'true',
+          commandHash: 'hash'
+        }
+      })
+      expect(
+        (
+          await operations.request(
+            mode,
+            'cancel',
+            { providerId: 'provider-' + mode, projectId: 'p', sessionId: 's' },
+            new Date()
+          )
+        ).found
+      ).toBe(true)
+    }
+    await client.$disconnect()
+    client = createProjectDbClient(storageRoot)
+    operations = new ComputeJobOperationRepository(async () => client, protectedFields())
+    const observed = await makeJobRepository(client).findBySession('s')
+    expect(new Set(observed.map((job) => job.execution_mode))).toEqual(new Set(modes))
+    const now = new Date()
+    const ssh = (): ReturnType<typeof operations.claimNext> =>
+      operations.claimNext('cancel', now, 60000, 'ssh-worker')
+    expect(new Set([(await ssh())?.jobId, (await ssh())?.jobId])).toEqual(
+      new Set(['slurm', 'direct_ssh'])
+    )
+    expect(await ssh()).toBeNull()
+    for (const mode of ['ray_jobs', 'kubernetes', 'modal_sandbox', 'hugging_face_jobs'] as const) {
+      expect((await operations.claimNext('cancel', now, 60000, mode, mode))?.jobId).toBe(mode)
+      expect(await operations.claimNext('cancel', now, 60000, mode, mode)).toBeNull()
+    }
+  })
+
+  it('requires operator resolution for an unconfirmed Modal create after SQLite restart', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'modal-create-receipt-'))
+    let client = await openDatabase(storageRoot)
+    disconnect = () => client.$disconnect()
+    let repo = makeJobRepository(client)
+    const target = {
+      appName: 'lab',
+      environmentName: 'test',
+      appId: 'app-secret-test',
+      cpus: 1,
+      memoryMiB: 512,
+      image: 'ubuntu'
+    }
+    const scope = { providerId: 'modal:test', projectId: 'p', sessionId: 's' }
+    const job = await repo.createApprovedModalJob(
+      {
+        id: 'job',
+        ...scope,
+        shape: 'bridge_runner',
+        intent: 'test',
+        command: 'true',
+        commandHash: 'hash',
+        timeoutSeconds: 60
+      },
+      target
+    )
+    const next = JSON.stringify({
+      ...JSON.parse(job.remote_handle!),
+      volume: { id: 'vol-original' },
+      sandbox: {}
+    })
+    expect(await repo.replaceModalJournal(job, next, true)).toBe(true)
+    expect(await repo.replaceModalJournal(job, next, true)).toBe(false)
+    expect(await repo.findNonTerminal()).toEqual([])
+    const raw = await client.computeJob.findUniqueOrThrow({ where: { id: 'job' } })
+    expect(raw.remoteHandle).not.toContain('app-secret-test')
+    await client.$disconnect()
+    client = createProjectDbClient(storageRoot)
+    repo = makeJobRepository(client)
+    const [restored] = await repo.findModalWork()
+    expect(restored.remote_handle).toBe(next)
+    const abandon = { jobId: 'job', ...scope, disposition: 'abandoned' as const }
+    await expect(repo.settleRemoteCleanup(abandon)).rejects.toThrow('unconfirmed')
+    const ops = new ComputeJobOperationRepository(async () => client, protectedFields())
+    await ops.request('job', 'cancel', scope, new Date())
+    expect(await ops.claimNext('cancel', new Date(), 5000, 'ssh-worker')).toBeNull()
+    expect(await repo.markModalCreationUnconfirmed(restored)).toBe(true)
+    expect((await repo.get('job'))?.last_poll_error).toBe(MODAL_CREATION_UNCONFIRMED)
+    await expect(repo.deleteByOwner({ projectId: 'p' })).rejects.toThrow('cleanup')
+    expect(await repo.settleRemoteCleanup(abandon)).toMatchObject({
+      status: 'error',
+      error_code: 'dispatch_failed',
+      remote_cleanup_disposition: 'abandoned',
+      cancellation_status: 'failed'
+    })
+    expect(await repo.replaceModalJournal(restored, next, false)).toBe(false)
+    expect(await repo.findModalWork()).toEqual([])
+    await repo.deleteByOwner({ projectId: 'p' })
+  })
+  it('confirms legacy Modal staging only while the original pre-launch volume is still bound', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'modal-legacy-cleanup-'))
+    const client = await openDatabase(storageRoot)
+    disconnect = () => client.$disconnect()
+    const repo = makeJobRepository(client)
+    const job = await repo.createApprovedModalJob(
+      {
+        id: 'job',
+        providerId: 'modal:test',
+        projectId: 'p',
+        sessionId: 's',
+        shape: 'bridge_runner',
+        intent: 'test',
+        command: 'true',
+        commandHash: 'hash',
+        timeoutSeconds: 60
+      },
+      {
+        appName: 'lab',
+        environmentName: 'dev',
+        appId: 'app',
+        cpus: 1,
+        memoryMiB: 512,
+        image: 'ubuntu'
+      }
+    )
+    const journal = { ...JSON.parse(job.remote_handle!), volume: { id: 'original' } }
+    const attempted = await repo.update(job.job_id, {
+      remoteHandle: JSON.stringify({ ...journal, sandbox: {} })
+    })
+    expect(await repo.rejectModalSubmission(attempted, 'Launch preflight failed')).toBe(true)
+    const rejected = (await repo.get(job.job_id))!
+    expect(JSON.parse(rejected.remote_handle!)).toEqual({ ...journal, launchNotStarted: true })
+    expect(repo.getManualStagedCleanup(rejected)?.kind).toBe('modal_sandbox')
+    expect(
+      repo.getManualStagedCleanup({ ...rejected, remote_handle: JSON.stringify(journal) })
+    ).toBeUndefined()
+    const expired = await repo.update(job.job_id, {
+      status: 'timeout',
+      errorCode: 'timeout',
+      finishedAt: new Date(),
+      harvestedAt: new Date(),
+      harvestError: 'Deadline elapsed before launch; staged files are retained.',
+      remoteHandle: JSON.stringify(journal)
+    })
+    expect(repo.getManualStagedCleanup(expired)).toEqual({
+      kind: 'modal_sandbox',
+      environmentName: 'dev',
+      volumeId: 'original'
+    })
+    const fenced = await repo.update(job.job_id, {
+      remoteHandle: JSON.stringify({ ...journal, sandbox: {} })
+    })
+    expect(repo.getManualStagedCleanup(fenced)).toBeUndefined()
+    expect(repo.getManualStagedCleanup({ ...expired, remote_handle: '{' })).toBeUndefined()
+    await expect(repo.confirmManualStagedCleanup(expired)).rejects.toThrow('confirmed')
+    expect((await repo.get(job.job_id))?.remote_cleanup_disposition).toBe('pending')
+  })
+
   it('PERF-04 returns status without decrypting historical payloads', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'concurrency-projection-'))
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
-    await migrateApplicationDatabase(client)
     const cipher = testCipher()
     const repo = new ComputeJobRepository(async () => client, protectedFields(cipher))
     const hosts = new ComputeHostRepository(async () => client)
@@ -93,9 +723,8 @@ describe('ComputeJob repository (SQLite integration)', () => {
   it('lists project overview jobs using active and recent-terminal visibility rules newest-first', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-project-job-overview-'))
 
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
-    await migrateApplicationDatabase(client)
     const repo = makeJobRepository(client)
     const since = new Date('2026-09-05T12:00:00.000Z')
 
@@ -165,9 +794,8 @@ describe('ComputeJob repository (SQLite integration)', () => {
   it('bounds the project overview to the newest 200 jobs', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-project-job-overview-limit-'))
 
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
-    await migrateApplicationDatabase(client)
     const repo = makeJobRepository(client)
 
     await client.computeJob.createMany({
@@ -196,9 +824,8 @@ describe('ComputeJob repository (SQLite integration)', () => {
   it('persists credential conflicts reported while dispatching a migrated job', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-job-credential-conflict-'))
 
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
-    await migrateApplicationDatabase(client)
 
     const hostRepository = new ComputeHostRepository(() => Promise.resolve(client))
     const jobRepository = makeJobRepository(client)
@@ -235,10 +862,8 @@ describe('ComputeJob repository (SQLite integration)', () => {
   it('round-trips CRUD', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-jobs-'))
 
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
-
-    await migrateApplicationDatabase(client)
 
     const repo = makeJobRepository(client)
     const fileEvidence = {
@@ -353,9 +978,8 @@ describe('ComputeJob repository (SQLite integration)', () => {
   it('does not downgrade an immutable file-evidence reference from a stale update', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-job-immutable-evidence-'))
 
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
-    await migrateApplicationDatabase(client)
 
     const repo = makeJobRepository(client)
     const immutableEvidence = {
@@ -426,9 +1050,8 @@ describe('ComputeJob repository (SQLite integration)', () => {
   it('does not persist Compute Job execution secrets as plaintext', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-job-secret-persistence-'))
 
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
-    await migrateApplicationDatabase(client)
 
     const repo = new ComputeJobRepository(() => Promise.resolve(client), protectedFields())
     const intentSecret = 'intent-token-regression-value'
@@ -496,9 +1119,8 @@ describe('ComputeJob repository (SQLite integration)', () => {
   it('continues to read legacy plaintext Compute Job rows without rewriting them', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-job-legacy-plaintext-'))
 
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
-    await migrateApplicationDatabase(client)
 
     await client.computeJob.create({
       data: {
@@ -527,9 +1149,8 @@ describe('ComputeJob repository (SQLite integration)', () => {
   it('does not mistake a legacy plaintext protection prefix for ciphertext', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-job-legacy-prefix-'))
 
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
-    await migrateApplicationDatabase(client)
 
     const legacyCommand = 'open-science:protected:v1:not-ciphertext'
     await client.computeJob.create({
@@ -555,9 +1176,8 @@ describe('ComputeJob repository (SQLite integration)', () => {
   it('does not silently persist plaintext after runtime encryption fails', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-job-encryption-failure-'))
 
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
-    await migrateApplicationDatabase(client)
 
     const repo = new ComputeJobRepository(
       () => Promise.resolve(client),
@@ -609,9 +1229,8 @@ describe('ComputeJob repository (SQLite integration)', () => {
   it('rejects invalid JSON container shapes before protecting them', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-job-invalid-protected-json-'))
 
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
-    await migrateApplicationDatabase(client)
 
     const repo = new ComputeJobRepository(() => Promise.resolve(client), protectedFields())
 
@@ -633,9 +1252,8 @@ describe('ComputeJob repository (SQLite integration)', () => {
   it('allows plaintext persistence when secure storage is unavailable', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-job-unprotected-fallback-'))
 
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
-    await migrateApplicationDatabase(client)
 
     const repo = new ComputeJobRepository(
       () => Promise.resolve(client),
@@ -678,9 +1296,8 @@ describe('ComputeJob repository (SQLite integration)', () => {
   it('fails safely when protected job data cannot be decrypted', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-job-unreadable-protection-'))
 
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
-    await migrateApplicationDatabase(client)
 
     const writer = new ComputeJobRepository(() => Promise.resolve(client), protectedFields())
     await writer.create({
@@ -721,10 +1338,8 @@ describe('ComputeJob repository (SQLite integration)', () => {
   it('findNonTerminalByProvider returns only jobs for the given provider', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-jobs-provider-'))
 
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
-
-    await migrateApplicationDatabase(client)
 
     const repo = makeJobRepository(client)
 
@@ -761,10 +1376,8 @@ describe('ComputeJob repository (SQLite integration)', () => {
   it('round-trips the 4 new Phase 3b columns (harvestError, leftOnRemote, notifiedAt, notificationConsumedAt)', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-jobs-3b-columns-'))
 
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
-
-    await migrateApplicationDatabase(client)
 
     const repo = makeJobRepository(client)
 
@@ -829,9 +1442,8 @@ describe('ComputeJob repository (SQLite integration)', () => {
 
   it('allows only one concurrent notification claim', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-notification-claim-'))
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
-    await migrateApplicationDatabase(client)
     const repo = new ComputeJobRepository(() => Promise.resolve(client))
     await repo.create({
       id: 'job-claim',
@@ -862,10 +1474,8 @@ describe('ComputeJob repository (SQLite integration)', () => {
   it('findTerminalUnharvested returns terminal jobs with null harvestedAt, excludes already-harvested and non-terminal', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-jobs-unharvested-'))
 
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
-
-    await migrateApplicationDatabase(client)
 
     const repo = makeJobRepository(client)
 
@@ -959,10 +1569,9 @@ describe('ComputeJob repository (SQLite integration)', () => {
   it('does not recover harvest for jobs whose remote directory was cleaned', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-jobs-cleaned-unharvested-'))
 
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
 
-    await migrateApplicationDatabase(client)
     const repo = makeJobRepository(client)
 
     for (const disposition of ['cleaned', 'abandoned'] as const) {
@@ -995,10 +1604,9 @@ describe('ComputeJob repository (SQLite integration)', () => {
   it('blocks Host identity changes while a harvested Job still needs remote cleanup', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-jobs-pending-cleanup-'))
 
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
 
-    await migrateApplicationDatabase(client)
     const repo = makeJobRepository(client)
     await repo.create({
       id: 'job-harvested-pending-cleanup',
@@ -1022,10 +1630,9 @@ describe('ComputeJob repository (SQLite integration)', () => {
   it('findPendingNotifications returns jobs with notifiedAt set and notificationConsumedAt null', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-jobs-pending-notif-'))
 
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
 
-    await migrateApplicationDatabase(client)
     const repo = makeJobRepository(client)
 
     const mkJob = async (id: string, sessionId: string): Promise<void> => {
@@ -1077,9 +1684,8 @@ describe('ComputeJob repository (SQLite integration)', () => {
 
   it('keeps notified non-terminal rows out of the pending analysis seam', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-jobs-pending-terminal-guard-'))
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
-    await migrateApplicationDatabase(client)
     const repo = new ComputeJobRepository(() => Promise.resolve(client))
 
     await repo.create({
@@ -1115,9 +1721,8 @@ describe('ComputeJob repository (SQLite integration)', () => {
 
   it('classifies valid encrypted active handles after decryption', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-jobs-encrypted-integrity-'))
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
-    await migrateApplicationDatabase(client)
     const repo = makeJobRepository(client)
     const workdir = '/remote/jobs/encrypted-active'
 
@@ -1155,9 +1760,8 @@ describe('ComputeJob repository (SQLite integration)', () => {
 
   it('reports encrypted projection failures without exposing ciphertext', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-jobs-decrypt-failure-'))
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
-    await migrateApplicationDatabase(client)
     const healthyRepo = makeJobRepository(client)
     const workdir = '/remote/jobs/decrypt-failure'
     await healthyRepo.create({
@@ -1236,9 +1840,8 @@ describe('ComputeJob repository (SQLite integration)', () => {
 
   it('reports raw persistence incompatibilities without hiding unknown statuses', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-jobs-integrity-scan-'))
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
-    await migrateApplicationDatabase(client)
     const repo = new ComputeJobRepository(() => Promise.resolve(client))
     const create = async (id: string): Promise<void> => {
       await repo.create({
@@ -1321,10 +1924,9 @@ describe('ComputeJob repository (SQLite integration)', () => {
   it('markNotificationsConsumed sets notificationConsumedAt and is idempotent', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-jobs-mark-consumed-'))
 
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
 
-    await migrateApplicationDatabase(client)
     const repo = makeJobRepository(client)
 
     await repo.create({
@@ -1356,9 +1958,8 @@ describe('ComputeJob repository (SQLite integration)', () => {
 
   it('persists and validates automatic-analysis transitions for a notified Job batch', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-job-analysis-state-'))
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
-    await migrateApplicationDatabase(client)
     const repo = makeJobRepository(client)
 
     for (const id of ['job-success', 'job-failed']) {
@@ -1441,10 +2042,9 @@ describe('ComputeJob repository (SQLite integration)', () => {
   it('rejects a mixed-session, missing, or unnotified consumption batch atomically', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-jobs-consume-owner-'))
 
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
 
-    await migrateApplicationDatabase(client)
     const repo = makeJobRepository(client)
     const createJob = async (id: string, sessionId: string): Promise<void> => {
       await repo.create({
@@ -1485,10 +2085,9 @@ describe('ComputeJob repository (SQLite integration)', () => {
   it('countNonTerminalByProvider counts active jobs across all sessions', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-jobs-count-provider-'))
 
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
 
-    await migrateApplicationDatabase(client)
     const repo = makeJobRepository(client)
 
     // Create jobs for provider-a in different sessions
@@ -1557,10 +2156,9 @@ describe('ComputeJob repository (SQLite integration)', () => {
   it('countNonTerminalBySession counts active jobs across all providers', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-jobs-count-session-'))
 
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
 
-    await migrateApplicationDatabase(client)
     const repo = makeJobRepository(client)
 
     // Create jobs for session-1 on different providers
@@ -1629,10 +2227,9 @@ describe('ComputeJob repository (SQLite integration)', () => {
   it('countQueuedJobs returns accurate global queued job count', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-jobs-count-queued-'))
 
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
 
-    await migrateApplicationDatabase(client)
     const repo = makeJobRepository(client)
 
     // Initially no queued jobs
@@ -1700,10 +2297,9 @@ describe('ComputeJob repository (SQLite integration)', () => {
   it('findQueuedJobs returns jobs in createdAt ascending order', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-jobs-find-queued-'))
 
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
 
-    await migrateApplicationDatabase(client)
     const repo = makeJobRepository(client)
 
     // Create jobs with deliberate timing
@@ -1777,9 +2373,8 @@ describe('ComputeJob repository (SQLite integration)', () => {
 
   it('blocks admission and deletes rows and notifications by owner scope', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-jobs-owner-delete-'))
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
-    await migrateApplicationDatabase(client)
     const repo = makeJobRepository(client)
     const create = (
       id: string,
@@ -1842,9 +2437,8 @@ describe('ComputeJob repository (SQLite integration)', () => {
 
   it('keeps a historical Job as a Host blocker until remote cleanup is settled', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-job-host-delete-blocker-'))
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
-    await migrateApplicationDatabase(client)
     const repo = makeJobRepository(client)
 
     await repo.create({
@@ -1890,9 +2484,8 @@ describe('ComputeJob repository (SQLite integration)', () => {
 
   it('returns every Session job without a list limit', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-job-session-list-'))
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     disconnect = () => client.$disconnect()
-    await migrateApplicationDatabase(client)
     const repo = makeJobRepository(client)
     const jobCount = 20
 

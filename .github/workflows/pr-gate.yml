@@ -28,6 +28,7 @@ on:
           - e2e
           - source-regressions
           - macos-smoke
+          - update-occupancy
       comparison_base_sha:
         description: Test-selection diff base for module-coverage (full SHA; runs dispatch ref)
         type: string
@@ -55,7 +56,10 @@ jobs:
       lanes: ${{ steps.classify.outputs.lanes }}
       plan: ${{ steps.classify.outputs.plan }}
       windows_e2e_grep: ${{ steps.windows_mainline.outputs.grep }}
+      windows_e2e_groups: ${{ steps.windows_mainline.outputs.groups }}
       portable_matrix: ${{ steps.portable_matrix.outputs.matrix }}
+      package_sources: ${{ steps.portable_matrix.outputs.package_sources }}
+      fixture_packages: ${{ steps.portable_matrix.outputs.fixture_packages }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -180,6 +184,13 @@ jobs:
             echo "lanes=$(node -e 'console.log(JSON.stringify(JSON.parse(process.argv[1]).lanes))' "$plan")" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$DRY_RUN_MODE" == "update-occupancy" ]]; then
+            plan='{"schemaVersion":1,"mode":"selective","roots":["manual:update-occupancy"],"lanes":["policy"],"bundles":["policy"],"reasonChains":["workflow_dispatch update-occupancy -> three native launch/admission checks"]}'
+            echo "plan=$plan" >> "$GITHUB_OUTPUT"
+            echo 'lanes=["policy"]' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           if [[ "$EVENT_NAME" == "workflow_dispatch" && "$DRY_RUN_MODE" == "macos-smoke" ]]; then
             plan='{"schemaVersion":1,"mode":"selective","roots":["manual:macos-smoke"],"lanes":["policy","build","e2e_smoke_macos"],"bundles":["policy","macos_e2e"],"macosProfile":"smoke","macosGroups":["journeys"],"reasonChains":["focused single-runner macOS smoke"]}'
             echo "plan=$plan" >> "$GITHUB_OUTPUT"
@@ -355,6 +366,7 @@ jobs:
       - name: Select portable runners from trusted package policy
         id: portable_matrix
         env:
+          EXECUTION_PLAN: ${{ steps.classify.outputs.plan }}
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ steps.revisions.outputs.base }}
           HEAD_SHA: ${{ steps.revisions.outputs.head }}
@@ -369,25 +381,36 @@ jobs:
 
           const selector = join(process.env.TRUSTED_CLASSIFIER_DIR, 'package-test-impact.mjs')
           let packages = true
+          let fixturePackages = []
           let reason = 'manual validation or unavailable trusted policy: include package runners'
           if (['pull_request', 'merge_group'].includes(process.env.EVENT_NAME) && existsSync(selector)) {
             const { packageTestPlanFromRevisions } = await import(pathToFileURL(selector).href)
-            const { fixtureTestPatterns } = await import(pathToFileURL(
+            const { fixtureTestPatterns, matchesPath } = await import(pathToFileURL(
               join(process.env.TRUSTED_CLASSIFIER_DIR, 'classify-pr-changes.mjs')
             ).href)
-            const git = (...args) => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
-            const base = git('merge-base', process.env.BASE_SHA, process.env.HEAD_SHA).trim()
-            const paths = [
-              ...git('diff', '--name-only', '--no-renames', '-z', base, process.env.HEAD_SHA).split('\0'),
-              ...git('diff', '--name-only', '--no-renames', '-z', process.env.HEAD_SHA, 'HEAD').split('\0')
-            ].filter(Boolean)
             const plan = packageTestPlanFromRevisions(
               process.env.BASE_SHA, process.env.HEAD_SHA, process.env.TRUSTED_BASE_SHA
             )
-            // Dedicated packages and registered fixture readers also live in the package scope.
-            packages = plan.selected.length > 0 || paths.some(path =>
-              path.startsWith('packages/') || fixtureTestPatterns(path).some(test => test.startsWith('packages/'))
-            )
+            packages = plan.selected.length > 0
+            // Preserve the selector's all-packages fallback before inspecting extra package lanes.
+            if (!packages || plan.excluded.length) {
+              const git = (...args) => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+              const base = git('merge-base', process.env.BASE_SHA, process.env.HEAD_SHA).trim()
+              // A recreated synthetic merge can sit on a newer main than TRUSTED_BASE_SHA.
+              const [, ...parents] = git('rev-list', '--parents', '-n', '1', 'HEAD').trim().split(' ')
+              const checkoutBase = parents.length === 2 && parents[1] === process.env.HEAD_SHA
+                ? parents[0]
+                : git('merge-base', process.env.TRUSTED_BASE_SHA, 'HEAD').trim()
+              const paths = [
+                ...git('diff', '--name-only', '--no-renames', '-z', base, process.env.HEAD_SHA).split('\0'),
+                ...git('diff', '--name-only', '--no-renames', '-z', checkoutBase, 'HEAD').split('\0')
+              ].filter(Boolean)
+              // Dedicated packages and registered fixture readers also live in the package scope.
+              const readerRoots = [...new Set(paths)].flatMap(path => fixtureTestPatterns(path))
+                .filter(test => test.startsWith('packages/')).map(test => test.split('/').slice(0, 2).join('/'))
+              fixturePackages = plan.excluded.filter(root => readerRoots.some(pattern => matchesPath(root, pattern)))
+              packages ||= readerRoots.length > 0 || paths.some(path => path.startsWith('packages/'))
+            }
             reason = packages ? 'affected package sources, shared inputs or fixture readers' : 'no affected packages: skip package runners'
           }
           const include = [
@@ -395,6 +418,10 @@ jobs:
             ...(packages ? [1, 2].map(shard => ({ scope: 'packages', shard, total: 2 })) : [])
           ]
           appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify({ include })}\n`)
+          const packageSources = ['pull_request', 'merge_group'].includes(process.env.EVENT_NAME) && packages && !JSON.parse(process.env.EXECUTION_PLAN).bundles.includes('unit')
+          appendFileSync(process.env.GITHUB_OUTPUT, `package_sources=${packageSources}\n`)
+          appendFileSync(process.env.GITHUB_OUTPUT, `fixture_packages=${JSON.stringify(fixturePackages)}\n`)
+          appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n- Separate package source shards: ${packageSources}\n`)
           appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n### Portable runners\n\n- ${reason}\n`)
           NODE
 
@@ -415,15 +442,43 @@ jobs:
             # The introducing PR cannot execute its own untrusted selection policy.
             # Conservatively run every mainline group, never complete regression suites.
             echo 'grep=@pr-mainline-(projects|conversation|files|notebook|windows)(\s|$)' >> "$GITHUB_OUTPUT"
+            echo 'groups=["projects","conversation","files","notebook","windows"]' >> "$GITHUB_OUTPUT"
             echo 'Windows E2E: all mainline groups (manual run or trusted selector not yet available).' >> "$GITHUB_STEP_SUMMARY"
           else
             git show "$TRUSTED_BASE_SHA:$selector" > "$TRUSTED_DIR/windows-e2e-mainline.mjs"
             node "$TRUSTED_DIR/windows-e2e-mainline.mjs"
           fi
+          # Older trusted selectors only emit the combined grep. Recover their group list so the
+          # matrix keeps the same selective coverage while the trusted script rolls forward.
+          if ! grep -q '^groups=.' "$GITHUB_OUTPUT"; then
+            GITHUB_OUTPUT="$GITHUB_OUTPUT" node --input-type=module <<'NODE'
+            import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
+
+            const output = readFileSync(process.env.GITHUB_OUTPUT, 'utf8')
+            const grep = output.split('\n').find((line) => line.startsWith('grep='))?.slice(5) ?? ''
+            const selected = grep || '@pr-mainline-(projects|conversation|files|notebook|windows)(\\s|$)'
+            const groups =
+              selected.match(/@pr-mainline-\(([^)]+)\)/)?.[1]?.split('|') ??
+              [selected.match(/@pr-mainline-([a-z]+)/)?.[1]].filter(Boolean)
+            const lines = output.split('\n')
+            const grepIndex = lines.findIndex((line) => line.startsWith('grep='))
+            if (grepIndex >= 0) lines[grepIndex] = `grep=${selected}`
+            else lines.push(`grep=${selected}`)
+            writeFileSync(
+              process.env.GITHUB_OUTPUT,
+              lines.join('\n') + (output.endsWith('\n') ? '' : '\n')
+            )
+            appendFileSync(
+              process.env.GITHUB_OUTPUT,
+              `groups=${JSON.stringify(groups.length ? groups : ['projects', 'conversation', 'files', 'notebook', 'windows'])}\n`
+            )
+          NODE
+          fi
           # Package documentation can retain domain checks while the focused selector skips Markdown.
           # Preserve every mainline group if the plan still selects the Windows E2E job.
           if ! grep -q '^grep=.' "$GITHUB_OUTPUT"; then
             echo 'grep=@pr-mainline-(projects|conversation|files|notebook|windows)(\s|$)' >> "$GITHUB_OUTPUT"
+            echo 'groups=["projects","conversation","files","notebook","windows"]' >> "$GITHUB_OUTPUT"
             echo 'Windows E2E: no focused journeys; retain all mainline groups if the job is selected.' >> "$GITHUB_STEP_SUMMARY"
           fi
 
@@ -441,6 +496,8 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - name: Check runtime helper registration
+        run: node scripts/ci/check-installation-helper-registration.mjs
       - name: Install registration toolchain
         # Static source/manifest checks only; no application install or native/package builds.
         run: npm ci --ignore-scripts --no-audit
@@ -534,6 +591,26 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: node scripts/ci/npm-ci.mjs
+      - name: Run ACP baseline coverage
+        id: acp_baseline
+        if: ${{ matrix.group == 'checks' }}
+        continue-on-error: true
+        run: npm run test:acp -- --scope=baseline
+      - name: Run ACP specialized coverage
+        id: acp_specialized
+        if: ${{ matrix.group == 'checks' }}
+        continue-on-error: true
+        run: npm run test:acp -- --scope=specialized
+      - name: Prepare representative ACP runtime
+        id: acp_runtime
+        if: ${{ matrix.group == 'checks' }}
+        continue-on-error: true
+        run: node scripts/ci/prepare-acp-test-runtime.mjs
+      - name: Run representative ACP coverage
+        id: acp_representative
+        if: ${{ matrix.group == 'checks' && (steps.acp_runtime.outcome == 'success') }}
+        continue-on-error: true
+        run: npm run test:acp -- --scope=representative
       - name: Check Markdown formatting
         id: docs
         if: ${{ matrix.group == 'checks' && (contains(fromJSON(needs.preflight.outputs.plan).lanes, 'docs')) }}
@@ -613,7 +690,7 @@ jobs:
         if: ${{ matrix.group == 'checks' && (contains(fromJSON(needs.preflight.outputs.plan).lanes, 'interface_contracts')) }}
         continue-on-error: true
         env:
-          RUN_DEDICATED_TESTS: ${{ fromJSON(needs.preflight.outputs.plan).mode != 'full' || !contains(fromJSON(needs.preflight.outputs.plan).bundles, 'unit') }}
+          RUN_DEDICATED_TESTS: ${{ fromJSON(needs.preflight.outputs.plan).mode != 'full' || !contains(fromJSON(needs.preflight.outputs.plan).bundles, 'unit') || fromJSON(needs.preflight.outputs.plan).unitFloor == true }}
         run: |
           npm run check:web-api-map
           # Full portable shards already execute these tests. Keep the map check in this lane.
@@ -637,6 +714,10 @@ jobs:
         shell: bash
         env:
           ACTIONLINT_OUTCOME: ${{ steps.actionlint.outcome }}
+          ACP_BASELINE_OUTCOME: ${{ steps.acp_baseline.outcome }}
+          ACP_SPECIALIZED_OUTCOME: ${{ steps.acp_specialized.outcome }}
+          ACP_REPRESENTATIVE_OUTCOME: ${{ steps.acp_representative.outcome }}
+          ACP_RUNTIME_OUTCOME: ${{ steps.acp_runtime.outcome }}
           DOCS_OUTCOME: ${{ steps.docs.outcome }}
           FORMAT_OUTCOME: ${{ steps.format.outcome }}
           I18N_OUTCOME: ${{ steps.i18n.outcome }}
@@ -655,6 +736,10 @@ jobs:
             fi
           }
           check actionlint "$ACTIONLINT_OUTCOME"
+          check acp_baseline "$ACP_BASELINE_OUTCOME"
+          check acp_specialized "$ACP_SPECIALIZED_OUTCOME"
+          check acp_runtime "$ACP_RUNTIME_OUTCOME"
+          check acp_representative "$ACP_REPRESENTATIVE_OUTCOME"
           check docs "$DOCS_OUTCOME"
           check format "$FORMAT_OUTCOME"
           check lint "$LINT_OUTCOME"
@@ -682,18 +767,13 @@ jobs:
           node-version: 24
           cache: npm
       - name: Install dependencies
-        env:
-          # CPU-only verification uses the bundled runtime, not optional NuGet GPU providers.
-          ONNXRUNTIME_NODE_INSTALL: skip
         run: node scripts/ci/npm-ci.mjs
-      - name: Verify ONNX native loading
-        run: node -e "require('onnxruntime-node')"
       - name: Test CLI and SDK
         id: cli_sdk
         if: ${{ contains(fromJSON(needs.preflight.outputs.plan).lanes, 'cli_sdk') }}
         continue-on-error: true
         env:
-          RUN_DEDICATED_TESTS: ${{ fromJSON(needs.preflight.outputs.plan).mode != 'full' || !contains(fromJSON(needs.preflight.outputs.plan).bundles, 'unit') }}
+          RUN_DEDICATED_TESTS: ${{ fromJSON(needs.preflight.outputs.plan).mode != 'full' || !contains(fromJSON(needs.preflight.outputs.plan).bundles, 'unit') || fromJSON(needs.preflight.outputs.plan).unitFloor == true }}
         run: |
           if [[ "$RUN_DEDICATED_TESTS" == "true" ]]; then
             npx vitest run cli packages/open-science
@@ -747,6 +827,39 @@ jobs:
           fi
           exit "$failed"
 
+  package_source:
+    name: Package source tests (Ubuntu, shard ${{ matrix.shard }}/2)
+    needs: preflight
+    if: ${{ needs.preflight.result == 'success' && needs.preflight.outputs.package_sources == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    env:
+      VITEST_PORTABLE_CI: '1'
+      OPEN_SCIENCE_CI_PORTABLE_SCOPE: packages
+      OPEN_SCIENCE_CI_FIXTURE_PACKAGES: ${{ needs.preflight.outputs.fixture_packages }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install dependencies
+        run: node scripts/ci/npm-ci.mjs
+      - uses: ./.github/actions/select-package-tests
+        with:
+          base: ${{ needs.preflight.outputs.base }}
+          head: ${{ needs.preflight.outputs.head }}
+          trusted-base: ${{ needs.preflight.outputs.trusted_base }}
+      - name: Test selected package sources
+        run: npx vitest run --shard=${{ matrix.shard }}/2 --reporter=dot --reporter=github-actions
+
   package_verification:
     name: Affected installed packages (merge queue)
     needs: preflight
@@ -776,6 +889,7 @@ jobs:
         uses: ./.github/actions/verify-packages
         with:
           selection: ci
+          source-tests: 'false'
 
   unit_shard:
     name: Portable ${{ matrix.scope }} tests (Ubuntu, shard ${{ matrix.shard }}/${{ matrix.total }})
@@ -786,6 +900,7 @@ jobs:
       VITEST_DEFER_COVERAGE_THRESHOLDS: '1'
       VITEST_PORTABLE_CI: '1'
       OPEN_SCIENCE_CI_PORTABLE_SCOPE: ${{ matrix.scope }}
+      OPEN_SCIENCE_CI_FIXTURE_PACKAGES: ${{ needs.preflight.outputs.fixture_packages }}
     # Match source-regression's complete portable shards, including setup and report upload.
     timeout-minutes: 40
     strategy:
@@ -803,14 +918,9 @@ jobs:
           node-version: 24
           cache: npm
       - name: Install dependencies
-        env:
-          # Portable CPU tests use bundled ONNX binaries, not optional NuGet GPU providers.
-          ONNXRUNTIME_NODE_INSTALL: skip
         run: node scripts/ci/npm-ci.mjs
       - name: Generate derived consumer index
         run: npm run generate:module-consumers
-      - name: Verify ONNX native loading
-        run: node -e "require('onnxruntime-node')"
       - name: Select independent package tests from trusted policy
         uses: ./.github/actions/select-package-tests
         with:
@@ -820,7 +930,7 @@ jobs:
           trusted-base: ${{ needs.preflight.outputs.trusted_base }}
       - name: Test complete suite shard
         id: unit_macos_shard
-        if: ${{ fromJSON(needs.preflight.outputs.plan).mode == 'full' || !contains(fromJSON(needs.preflight.outputs.plan).lanes, 'unit_macos') }}
+        if: ${{ fromJSON(needs.preflight.outputs.plan).unitFloor != true && (fromJSON(needs.preflight.outputs.plan).mode == 'full' || !contains(fromJSON(needs.preflight.outputs.plan).lanes, 'unit_macos')) }}
         continue-on-error: true
         # The static lane owns the i18n catalog guard. Real Linux and macOS sandbox behavior runs
         # in platform jobs with the required native dependencies, so do not duplicate those files.
@@ -836,14 +946,16 @@ jobs:
           --outputFile=vitest-reports/blob-${{ matrix.scope }}-${{ matrix.shard }}.json
       - name: Test affected Module shard
         id: unit_macos_related_shard
-        if: ${{ fromJSON(needs.preflight.outputs.plan).mode == 'selective' && contains(fromJSON(needs.preflight.outputs.plan).lanes, 'unit_macos') }}
+        if: ${{ (fromJSON(needs.preflight.outputs.plan).mode == 'selective' || fromJSON(needs.preflight.outputs.plan).unitFloor == true) && contains(fromJSON(needs.preflight.outputs.plan).lanes, 'unit_macos') }}
         continue-on-error: true
         env:
           BASE_SHA: ${{ needs.preflight.outputs.base }}
           HEAD_SHA: ${{ needs.preflight.outputs.head }}
           TEST_TIER: ${{ github.event_name == 'pull_request' && 'pr' || 'queue' }}
+          FULL_FLOOR: ${{ fromJSON(needs.preflight.outputs.plan).unitFloor == true && '1' || '' }}
         run: >-
-          npm run test:affected -- --base "$BASE_SHA" --head "$HEAD_SHA" --coverage-changed "$BASE_SHA" --tier "$TEST_TIER" --require-selective --
+          npm run test:affected -- --base "$BASE_SHA" --head "$HEAD_SHA" --coverage-changed "$BASE_SHA" --tier "$TEST_TIER" --require-selective ${FULL_FLOOR:+--full-floor} --
+          ${{ matrix.scope == 'host' && '--config=scripts/ci/vitest.ubuntu-host.config.ts' || '' }}
           --coverage.reporter=text-summary
           --testTimeout=30000
           --shard=${{ matrix.shard }}/${{ matrix.total }}
@@ -905,16 +1017,17 @@ jobs:
         run: npm run generate:module-consumers
       - name: Test affected Modules
         id: unit_macos_related
-        if: ${{ needs.unit_shard.result == 'skipped' && fromJSON(needs.preflight.outputs.plan).mode == 'selective' && contains(fromJSON(needs.preflight.outputs.plan).lanes, 'unit_macos') }}
+        if: ${{ needs.unit_shard.result == 'skipped' && (fromJSON(needs.preflight.outputs.plan).mode == 'selective' || fromJSON(needs.preflight.outputs.plan).unitFloor == true) && contains(fromJSON(needs.preflight.outputs.plan).lanes, 'unit_macos') }}
         continue-on-error: true
         env:
           VITEST_PORTABLE_CI: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group' || fromJSON(needs.preflight.outputs.plan).macosProfile == 'smoke') && '1' || '0' }}
           BASE_SHA: ${{ needs.preflight.outputs.base }}
           HEAD_SHA: ${{ needs.preflight.outputs.head }}
           TEST_TIER: ${{ github.event_name == 'pull_request' && 'pr' || 'queue' }}
+          FULL_FLOOR: ${{ fromJSON(needs.preflight.outputs.plan).unitFloor == true && '1' || '' }}
         # The module graph selects owner, contract, and consumer tests. Coverage remains scoped to
         # changed sources without handing test discovery back to Vitest's static --changed graph.
-        run: npm run test:affected -- --base "$BASE_SHA" --head "$HEAD_SHA" --coverage-changed "$BASE_SHA" --tier "$TEST_TIER" --require-selective
+        run: npm run test:affected -- --base "$BASE_SHA" --head "$HEAD_SHA" --coverage-changed "$BASE_SHA" --tier "$TEST_TIER" --require-selective ${FULL_FLOOR:+--full-floor}
       - name: Download full-suite blob reports
         if: ${{ needs.unit_shard.result != 'skipped' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -926,22 +1039,23 @@ jobs:
         id: unit_macos_full
         # The shard job covers both full plans and trusted pre-migration selective plans that select
         # the unit bundle without unit_macos. Merge once so thresholds see the complete suite.
-        if: ${{ needs.unit_shard.result != 'skipped' && (fromJSON(needs.preflight.outputs.plan).mode == 'full' || !contains(fromJSON(needs.preflight.outputs.plan).lanes, 'unit_macos')) }}
+        if: ${{ needs.unit_shard.result != 'skipped' && fromJSON(needs.preflight.outputs.plan).unitFloor != true && (fromJSON(needs.preflight.outputs.plan).mode == 'full' || !contains(fromJSON(needs.preflight.outputs.plan).lanes, 'unit_macos')) }}
         continue-on-error: true
         # Blob reports retain their source test paths. The merge reconstructs coverage without
         # discovering or executing tests again, so coverage thresholds remain authoritative.
         run: npx vitest run --merge-reports=vitest-reports --coverage --passWithNoTests
       - name: Merge Module reports and coverage
         id: unit_macos_related_merge
-        if: ${{ needs.unit_shard.result != 'skipped' && fromJSON(needs.preflight.outputs.plan).mode == 'selective' && contains(fromJSON(needs.preflight.outputs.plan).lanes, 'unit_macos') }}
+        if: ${{ needs.unit_shard.result != 'skipped' && (fromJSON(needs.preflight.outputs.plan).mode == 'selective' || fromJSON(needs.preflight.outputs.plan).unitFloor == true) && contains(fromJSON(needs.preflight.outputs.plan).lanes, 'unit_macos') }}
         continue-on-error: true
         env:
           VITEST_PORTABLE_CI: '1'
           BASE_SHA: ${{ needs.preflight.outputs.base }}
           HEAD_SHA: ${{ needs.preflight.outputs.head }}
           TEST_TIER: ${{ github.event_name == 'pull_request' && 'pr' || 'queue' }}
+          FULL_FLOOR: ${{ fromJSON(needs.preflight.outputs.plan).unitFloor == true && '1' || '' }}
         # Enforce changed-source thresholds only after all partial coverage maps are combined.
-        run: npm run test:affected -- --base "$BASE_SHA" --head "$HEAD_SHA" --coverage-changed "$BASE_SHA" --tier "$TEST_TIER" --require-selective -- --merge-reports=vitest-reports --passWithNoTests
+        run: npm run test:affected -- --base "$BASE_SHA" --head "$HEAD_SHA" --coverage-changed "$BASE_SHA" --tier "$TEST_TIER" --require-selective ${FULL_FLOOR:+--full-floor} -- --merge-reports=vitest-reports --passWithNoTests
       - name: Upload Module coverage report
         if: ${{ always() && (steps.unit_macos_related.outcome != 'skipped' || steps.unit_macos_full.outcome != 'skipped' || steps.unit_macos_related_merge.outcome != 'skipped') }}
         continue-on-error: true
@@ -1036,28 +1150,31 @@ jobs:
           node-version: 24
           cache: npm
       - name: Install application dependencies
-        env:
-          # Notebook isolation uses bundled CPU binaries, not optional NuGet GPU providers.
-          ONNXRUNTIME_NODE_INSTALL: skip
         run: node scripts/ci/npm-ci.mjs
-      - name: Verify ONNX native loading
-        run: node -e "require('onnxruntime-node')"
       - name: Install Linux sandbox dependency
         shell: bash
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install --yes --no-install-recommends apparmor-profiles apparmor-utils bubblewrap
+          # Hosted images normally provide the runtime and parser. Only fetch missing prerequisites.
+          if ! command -v bwrap >/dev/null || ! command -v apparmor_parser >/dev/null || [[ ! -r /etc/apparmor.d/tunables/global ]]; then
+            sudo apt-get update -qq
+            sudo apt-get install --reinstall --yes --no-install-recommends apparmor bubblewrap
+          fi
 
           apparmor_userns_restriction="$(
             sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || true
           )"
           if [[ "$apparmor_userns_restriction" == "1" ]]; then
-            profile_source=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
-            test -r "$profile_source"
-            sudo install -m 0644 "$profile_source" /etc/apparmor.d/bwrap-userns-restrict
+            if [[ ! -r /etc/apparmor.d/bwrap-userns-restrict ]]; then
+              profile_source=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+              if [[ ! -r "$profile_source" ]]; then
+                profile_source="$GITHUB_WORKSPACE/scripts/ci/bwrap-userns-restrict"
+              fi
+              test -r "$profile_source"
+              sudo install -m 0644 "$profile_source" /etc/apparmor.d/bwrap-userns-restrict
+            fi
             sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
           fi
 
@@ -1100,6 +1217,8 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: node scripts/ci/npm-ci.mjs
+      - name: Verify generated test dependencies
+        run: node scripts/check-prisma-client.mjs
       - name: Typecheck sandbox on Windows
         if: ${{ inputs.dry_run != 'windows-process' }}
         run: npm run typecheck:sandbox
@@ -1128,7 +1247,8 @@ jobs:
         id: windows_sandbox_source
         if: ${{ contains(fromJSON(needs.preflight.outputs.plan).lanes, 'windows_runtime') && inputs.dry_run != 'windows-process' && (!fromJSON(needs.preflight.outputs.plan).windowsCoreChecks || contains(fromJSON(needs.preflight.outputs.plan).windowsCoreChecks, 'windows_sandbox_source')) }}
         continue-on-error: true
-        run: cargo test --locked --manifest-path packages/notebook-network-sandbox/vendor/windows-src/Cargo.toml
+        # Native ACL tests can lease the same ancestors of separate temporary directories.
+        run: cargo test --locked --manifest-path packages/notebook-network-sandbox/vendor/windows-src/Cargo.toml -- --test-threads=1
       - name: Build Windows sandbox native host
         id: windows_sandbox_build
         if: ${{ contains(fromJSON(needs.preflight.outputs.plan).lanes, 'windows_runtime') && inputs.dry_run != 'windows-process' && (!fromJSON(needs.preflight.outputs.plan).windowsCoreChecks || contains(fromJSON(needs.preflight.outputs.plan).windowsCoreChecks, 'windows_sandbox_build')) }}
@@ -1151,11 +1271,19 @@ jobs:
         id: windows_runtime
         if: ${{ contains(fromJSON(needs.preflight.outputs.plan).lanes, 'windows_runtime') && inputs.dry_run != 'windows-process' && (!fromJSON(needs.preflight.outputs.plan).windowsCoreChecks || contains(fromJSON(needs.preflight.outputs.plan).windowsCoreChecks, 'windows_runtime')) }}
         continue-on-error: true
+        env:
+          RUN_KERNEL: '1'
+        # The fixture launches cold PowerShell processes. Run it alone, then collect the
+        # remaining suites even if it fails. Both invocations contribute to this outcome.
+        shell: pwsh
         run: >-
+          npx vitest run scripts/electron-app-fixture.test.ts
+
+          $fixtureExitCode = $LASTEXITCODE
+
           npx vitest run
           scripts/windows-dev-notebook-host.integration.test.ts
           scripts/ci/run-windows-browser-diagnostics.test.ts
-          scripts/electron-app-fixture.test.ts
           scripts/windows-updater-certification.test.ts
           build/packaging.test.ts
           scripts/windows-update-handoff-uninstall.test.ts
@@ -1174,13 +1302,28 @@ jobs:
           src/main/update/installation-reboot-recovery.test.ts
           src/main/delegation/acp-execution.test.ts
           src/main/delegation/production-framework-runtime.test.ts
+          src/main/settings/codex-harness-auth.test.ts
           src/main/acp/specialist-switch-recovery.integration.test.ts
           src/main/file-save.test.ts
           src/main/bounded-file-io.test.ts
+          src/main/storage/notebook-cache-maintenance.test.ts
+          src/main/notebook/notebook-workload-cache.test.ts
+          src/main/update/post-update-reclamation.test.ts
+          src/main/storage/usage.test.ts
+          src/main/artifacts/repository.rollback.test.ts
+          src/main/managed-file-versions/version-file-operator.test.ts
+          src/main/user-file-publisher.test.ts
+          src/main/database/storage-maintenance.test.ts
           src/main/managed-preview-resources.test.ts
           src/main/managed-preview-ipc.test.ts
           src/main/managed-preview-protocol.test.ts
           src/main/notebook/file-evidence-publication.integration.test.ts
+          src/main/notebook/resource-release.windows.integration.test.ts
+          src/main/notebook/memory-admission.windows.integration.test.ts
+          src/main/notebook/python-lifecycle.windows.integration.test.ts
+          src/main/composition/session-package-lifecycle.integration.test.ts
+          src/main/notebook/host-mcp.integration.test.ts
+          src/main/notebook/host-compute.integration.test.ts
           src/main/compute/compute-submission-evidence-recovery.integration.test.ts
           packages/specialists/src/repository.test.ts
           packages/environment/src/micromamba-cache-powershell.test.ts
@@ -1190,9 +1333,16 @@ jobs:
           src/main/desktop-runtime-recovery.test.ts
           src/main/desktop-runtime-stop-deadline.integration.test.ts
           src/main/update/installation-occupancy.test.ts
+          src/main/update/installation-file-occupancy.integration.test.ts
+          src/main/update/windows-recovery-identity.integration.test.ts
+          src/main/update/windows-signature-verification.test.ts
           src/main/verified-service-stop.test.ts
           packages/open-science/runtime-control.test.ts
           src/main/local-service-stop-intent.integration.test.ts
+
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          exit $fixtureExitCode
       - name: Test scheduled Windows validation regressions
         id: windows_regressions
         continue-on-error: true
@@ -1202,7 +1352,7 @@ jobs:
           VITEST_WINDOWS_FULL_TEST: '1'
         # Exercise the reported failures on a real Windows runner without expanding to its full suite.
         run: >-
-          npm test --
+          npx vitest run
           src/main/database/migration-service.test.ts
           scripts/ci/package-boundaries.test.ts
           src/main/desktop-startup-recovery.test.ts
@@ -1228,7 +1378,7 @@ jobs:
         run: |
           $env:OPEN_SCIENCE_TEST_PYTHON = python -c "import sys, pip, ensurepip; print(sys.executable)"
           if ($LASTEXITCODE -ne 0 -or -not $env:OPEN_SCIENCE_TEST_PYTHON) { throw 'Python with pip and ensurepip is required for wheel evidence tests.' }
-          npm test -- packages/environment/src/pip-wheel-evidence.test.ts packages/environment/src/pip-install-evidence.test.ts
+          npx vitest run packages/environment/src/pip-wheel-evidence.test.ts packages/environment/src/pip-install-evidence.test.ts
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Test Windows notebook shell behavior
         id: windows_shell
@@ -1266,6 +1416,9 @@ jobs:
             # coverage; the shared npm-tool matrix is reserved for full validation.
             npx vitest run packages/notebook-network-sandbox/src/windows-notebook-runtime.integration.test.ts --testNamePattern "imports from Node|rejects a .* package config|retains readable .* workspace package|executes .* at the requested workspace"
             if ($LASTEXITCODE -ne 0) { throw 'Protected Windows Notebook runtime regression failed.' }
+            $env:OPEN_SCIENCE_TEST_WINDOWS_SANDBOX = '1'
+            npx vitest run src/main/notebook/kernel-startup-retry.integration.test.ts
+            if ($LASTEXITCODE -ne 0) { throw 'Protected Windows kernel recovery regression failed.' }
           }
       - name: Test Windows path portability
         id: windows_path
@@ -1418,6 +1571,12 @@ jobs:
         if: ${{ !(fromJSON(needs.preflight.outputs.plan).macosProfile == 'smoke' || (fromJSON(needs.preflight.outputs.plan).macosProfile == 'expanded' && contains(fromJSON(needs.preflight.outputs.plan).lanes, 'e2e_smoke_macos'))) }}
         id: setup
         run: node scripts/ci/e2e-setup-snapshot.mjs restore "$RUNNER_TEMP/e2e-setup"
+      - name: Install headless Chromium
+        if: ${{ matrix.group == 'presentation' || (matrix.group == 'journeys' && steps.setup.outcome == 'success' && contains(fromJSON(needs.preflight.outputs.plan).lanes, 'e2e_functional_macos')) }}
+        run: npx playwright install chromium --only-shell
+      - name: Verify macOS ZIP differential downloads
+        if: matrix.group == 'journeys'
+        run: npx --no-install electron scripts/ci/macos-zip-differential.cjs
       - name: Test macOS-native behavior
         id: unit_macos_native
         if: ${{ matrix.group == 'journeys' && ((fromJSON(needs.preflight.outputs.plan).macosProfile != 'smoke' && fromJSON(needs.preflight.outputs.plan).mode == 'full') || (contains(fromJSON(needs.preflight.outputs.plan).lanes, 'e2e_smoke_macos') && fromJSON(needs.preflight.outputs.plan).macosProfile == 'expanded')) }}
@@ -1495,9 +1654,6 @@ jobs:
             test-results/
           retention-days: 5
           if-no-files-found: warn
-      - name: Install headless Chromium
-        if: ${{ matrix.group == 'presentation' }}
-        run: npx playwright install chromium --only-shell
       - name: Run supplemental regressions
         id: e2e_regressions_macos
         if: ${{ matrix.group == 'regressions' && steps.setup.outcome == 'success' }}
@@ -1614,14 +1770,66 @@ jobs:
           if [[ "${E2E_GROUP:-}" == "delegation" && "${E2E_DELEGATION_OUTCOME:-}" != "success" ]]; then failed=1; fi
           exit "$failed"
 
-  windows_e2e:
-    name: Windows mainline E2E
+  windows_e2e_setup:
+    name: Prepare Windows E2E
     needs: [preflight, windows_notebook_runtime]
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON(needs.preflight.outputs.plan).bundles, 'windows_e2e') && needs.windows_notebook_runtime.result == 'success' }}
+    if: ${{ needs.preflight.result == 'success' && contains(fromJSON(needs.preflight.outputs.plan).bundles, 'windows_e2e') }}
     runs-on: windows-latest
-    timeout-minutes: 35
+    timeout-minutes: 20
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      node_version: ${{ steps.node.outputs.node-version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Setup Node
+        id: node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install dependencies
+        run: node scripts/ci/npm-ci.mjs --prefer-offline --no-audit --fund=false
+      - name: Build Electron application
+        # build:e2e includes the Web UI used by browser journeys.
+        run: npm run build:e2e
+      - name: Build Windows sandbox native host
+        run: node packages/notebook-network-sandbox/vendor/windows/build.mjs x64
+      - name: Download Windows Notebook runtime
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.windows_notebook_runtime.outputs.artifact_id }}
+          path: packages/notebook-network-sandbox/vendor/windows-runtime/x64
+          merge-multiple: true
+      - name: Test snapshot transport
+        run: npx vitest run scripts/ci/e2e-setup-snapshot.test.ts
+      - name: Pack E2E setup
+        shell: bash
+        run: node scripts/ci/e2e-setup-snapshot.mjs pack "$RUNNER_TEMP/e2e-setup"
+      - name: Upload E2E setup
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: e2e-setup-windows-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/e2e-setup/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  windows_e2e:
+    name: Windows mainline E2E (${{ matrix.group }})
+    needs: [preflight, windows_e2e_setup]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON(needs.preflight.outputs.plan).bundles, 'windows_e2e') && needs.windows_e2e_setup.result == 'success' }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.preflight.outputs.windows_e2e_groups) }}
     env:
-      E2E_GREP: ${{ needs.preflight.outputs.windows_e2e_grep }}
+      E2E_GREP: '@pr-mainline-${{ matrix.group }}(?:\s|$)'
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -1630,38 +1838,35 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
-          node-version: 24
-          cache: npm
-      - name: Install dependencies
-        run: node scripts/ci/npm-ci.mjs --prefer-offline --no-audit --fund=false
-      - name: Build Electron application
-        run: npm run build:e2e
-      - name: Build Windows sandbox native host
-        run: node packages/notebook-network-sandbox/vendor/windows/build.mjs x64
-      - name: Download Windows Notebook runtime
-        id: setup
+          node-version: ${{ needs.windows_e2e_setup.outputs.node_version }}
+          package-manager-cache: false
+      - name: Download E2E setup
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          artifact-ids: ${{ needs.windows_notebook_runtime.outputs.artifact_id }}
-          path: packages/notebook-network-sandbox/vendor/windows-runtime/x64
+          artifact-ids: ${{ needs.windows_e2e_setup.outputs.artifact_id }}
+          path: ${{ runner.temp }}/e2e-setup/
           merge-multiple: true
+      - name: Restore E2E setup
+        id: setup
+        shell: bash
+        run: node scripts/ci/e2e-setup-snapshot.mjs restore "$RUNNER_TEMP/e2e-setup"
       - name: Run mainline journeys
         id: e2e_functional_windows
         if: ${{ steps.setup.outcome == 'success' }}
         continue-on-error: true
         env:
-          PLAYWRIGHT_BLOB_OUTPUT_DIR: blob-report/functional_windows
-          PLAYWRIGHT_JSON_OUTPUT_NAME: test-results/functional_windows.json
-        # Mainline-only on every PR Gate entry point. Complete suites live in regression.
+          PLAYWRIGHT_BLOB_OUTPUT_DIR: blob-report/functional_windows_${{ matrix.group }}
+          PLAYWRIGHT_JSON_OUTPUT_NAME: test-results/functional_windows_${{ matrix.group }}.json
+        # Each group gets an isolated Windows runner and keeps Playwright serial within its desktop.
         run: |
           if ([string]::IsNullOrWhiteSpace($env:E2E_GREP)) { throw 'Windows mainline selection is empty' }
-          npm run test:e2e -- --workers=1 --global-timeout=600000 --grep "$env:E2E_GREP"
+          npm run test:e2e -- --workers=1 --global-timeout=900000 --grep "$env:E2E_GREP"
       - name: Upload functional failure artifacts
         if: ${{ steps.e2e_functional_windows.outcome == 'failure' }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: functional-e2e-windows-failure
+          name: functional-e2e-windows-${{ matrix.group }}-failure
           path: |
             playwright-report/
             test-results/
@@ -1672,7 +1877,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: e2e-reports-windows
+          name: e2e-reports-windows-${{ matrix.group }}
           overwrite: true
           path: |
             blob-report/
@@ -1711,9 +1916,10 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: e2e-reports-*
-          path: test-results/downloaded-e2e
+          path: test-results/e2e-report-archives
+          skip-decompress: true
       - name: Summarize timing and merge reports
-        run: node scripts/ci/merge-e2e-reports.mjs
+        run: node scripts/ci/merge-e2e-reports.mjs test-results/e2e-report-archives
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ always() }}
         with:
@@ -1724,20 +1930,31 @@ jobs:
             test-results/e2e-timing.md
           retention-days: 5
 
+  # Keep this result inside the required PR Gate, not only the advisory lifecycle workflow.
+  update_occupancy:
+    needs: preflight
+    if: ${{ inputs.dry_run == 'update-occupancy' || ((github.event_name == 'pull_request' || github.event_name == 'merge_group' || inputs.dry_run == 'classified' || !inputs.dry_run) && (fromJSON(needs.preflight.outputs.plan).mode == 'full' || contains(fromJSON(needs.preflight.outputs.plan).lanes, 'update_occupancy_source') || contains(fromJSON(needs.preflight.outputs.plan).lanes, 'windows_runtime') || contains(fromJSON(needs.preflight.outputs.plan).lanes, 'cli_sdk'))) }}
+    uses: ./.github/workflows/update-occupancy.yml
+    with:
+      platform: all
+
   gate:
     name: PR Gate
     if: ${{ always() }}
     needs:
+      - update_occupancy
       - preflight
       - registration
       - policy
       - static
       - runtime_checks
       - package_verification
+      - package_source
       - unit
       - linux_runtime
       - windows_core
       - macos_e2e
+      - windows_e2e_setup
       - windows_e2e
     runs-on: ubuntu-latest
     timeout-minutes: 3
@@ -1767,11 +1984,15 @@ jobs:
           PR_GATE_EXECUTION_MODE: bundles
           PR_GATE_PLAN: ${{ needs.preflight.outputs.plan }}
           RUNTIME_REQUIRED: ${{ contains(fromJSON(needs.preflight.outputs.plan).bundles, 'static') && (contains(fromJSON(needs.preflight.outputs.plan).lanes, 'cli_sdk') || contains(fromJSON(needs.preflight.outputs.plan).lanes, 'runtime_bundle') || fromJSON(needs.preflight.outputs.plan).mode == 'full') }}
+          UPDATE_OCCUPANCY_REQUIRED: ${{ inputs.dry_run == 'update-occupancy' || ((github.event_name == 'pull_request' || github.event_name == 'merge_group' || inputs.dry_run == 'classified' || !inputs.dry_run) && (fromJSON(needs.preflight.outputs.plan).mode == 'full' || contains(fromJSON(needs.preflight.outputs.plan).lanes, 'update_occupancy_source') || contains(fromJSON(needs.preflight.outputs.plan).lanes, 'windows_runtime') || contains(fromJSON(needs.preflight.outputs.plan).lanes, 'cli_sdk'))) }}
+          UPDATE_OCCUPANCY_RESULT: ${{ needs.update_occupancy.result }}
           RUNTIME_RESULT: ${{ needs.runtime_checks.result }}
           PACKAGE_RESULT: ${{ needs.package_verification.result }}
+          PACKAGE_SOURCE_REQUIRED: ${{ needs.preflight.outputs.package_sources }}
+          PACKAGE_SOURCE_RESULT: ${{ needs.package_source.result }}
           PREFLIGHT_RESULT: ${{ needs.preflight.result }}
           REGISTRATION_RESULT: ${{ needs.registration.result }}
-          PR_GATE_NEEDS: '{"registration":{"result":"${{ needs.registration.result }}"},"preflight":{"result":"${{ needs.preflight.result }}"},"policy":{"result":"${{ needs.policy.result }}"},"static":{"result":"${{ needs.static.result }}"},"runtime_checks":{"result":"${{ needs.runtime_checks.result }}"},"package_verification":{"result":"${{ needs.package_verification.result }}"},"unit":{"result":"${{ needs.unit.result }}"},"linux_runtime":{"result":"${{ needs.linux_runtime.result }}"},"windows_core":{"result":"${{ needs.windows_core.result }}"},"macos_e2e":{"result":"${{ needs.macos_e2e.result }}"},"windows_e2e":{"result":"${{ needs.windows_e2e.result }}"}}'
+          PR_GATE_NEEDS: '{"update_occupancy":{"result":"${{ needs.update_occupancy.result }}"},"registration":{"result":"${{ needs.registration.result }}"},"preflight":{"result":"${{ needs.preflight.result }}"},"policy":{"result":"${{ needs.policy.result }}"},"static":{"result":"${{ needs.static.result }}"},"runtime_checks":{"result":"${{ needs.runtime_checks.result }}"},"package_verification":{"result":"${{ needs.package_verification.result }}"},"package_source":{"result":"${{ needs.package_source.result }}"},"unit":{"result":"${{ needs.unit.result }}"},"linux_runtime":{"result":"${{ needs.linux_runtime.result }}"},"windows_core":{"result":"${{ needs.windows_core.result }}"},"macos_e2e":{"result":"${{ needs.macos_e2e.result }}"},"windows_e2e_setup":{"result":"${{ needs.windows_e2e_setup.result }}"},"windows_e2e":{"result":"${{ needs.windows_e2e.result }}"}}'
         run: |
           set -euo pipefail
           if [[ "$PREFLIGHT_RESULT" != "success" ]]; then
@@ -1782,12 +2003,20 @@ jobs:
             echo "Impact registration ended with $REGISTRATION_RESULT" >&2
             exit 1
           fi
+          if [[ "$UPDATE_OCCUPANCY_REQUIRED" == "true" && "$UPDATE_OCCUPANCY_RESULT" != "success" ]]; then
+            echo "Selected update occupancy gate ended with $UPDATE_OCCUPANCY_RESULT" >&2
+            exit 1
+          fi
           if [[ "$RUNTIME_REQUIRED" == "true" && "$RUNTIME_RESULT" != "success" ]]; then
             echo "Selected runtime checks ended with $RUNTIME_RESULT" >&2
             exit 1
           fi
           if [[ "$EVENT_NAME" == "merge_group" && "$PACKAGE_RESULT" != "success" ]]; then
             echo "Queue package verification ended with $PACKAGE_RESULT" >&2
+            exit 1
+          fi
+          if [[ "$PACKAGE_SOURCE_REQUIRED" == "true" && "$PACKAGE_SOURCE_RESULT" != "success" ]]; then
+            echo "Selected package source tests ended with $PACKAGE_SOURCE_RESULT" >&2
             exit 1
           fi
           if [[ -f scripts/ci/evaluate-pr-gate.mjs ]]; then

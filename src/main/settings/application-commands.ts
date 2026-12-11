@@ -1,18 +1,29 @@
 import type {
+  ImageModelCatalogRequest,
+  ImageModelCatalogResult,
+  ImageModelTestRequest,
+  ImageModelTestResult,
+  ImageModelSettingsMutation,
+  ImageModelSettingsSnapshot
+} from '../../shared/image-model-settings'
+import { readSourceLinkImage, readSourceLinkMetadata } from './source-link-metadata'
+import type { SourceLinkMetadata } from '../../shared/source-preview'
+import type {
   SavedSkillSource,
   AddSkillSourceRequest,
   RemoveSkillSourceRequest
 } from '../../shared/skill-sources'
 import { z } from 'zod'
 import { defineApplicationCommandContract } from '../../shared/application-command-contract'
-import { parseSettingsSnapshot } from '../../shared/settings'
-import { requireDesktopCaller } from '../caller-context'
+import { parseSettingsSnapshot } from '../../shared/settings-runtime'
+import { requireLocalCaller, requireLocalHumanCaller } from '../caller-context'
 import type { PrivateDestinationRequest } from '../../shared/notebook-network-settings'
 import type {
   AppIconPreview,
   ClaudeInstallEvent,
   InstallClaudeRequest,
   InstallCodeBuddyRequest,
+  InstallPiRequest,
   InstallCodexRequest,
   InstallOpencodeRequest,
   PreviewAgentHomeSkillRequest,
@@ -30,10 +41,12 @@ import type {
   SetNetworkProxyRequest,
   SetNotebookNetworkRequest,
   SetProjectFilesFilterRequest,
+  SetPromptOptimizationModelRequest,
   SetReviewerModelRequest,
   SetSessionDetailsModelRequest,
   SetSubagentModelRequest,
   SetVisionModelRequest,
+  SettingsSnapshot,
   ValidateProviderRequest,
   UpsertProviderRequest,
   SaveValidatedProviderResult
@@ -50,7 +63,6 @@ import {
   type ApplicationCommandInstallation,
   type ApplicationCommandRegistrar
 } from '../application-command-router'
-import type { CallerContext } from '../caller-context'
 import type { SettingsService } from './service'
 import type {
   ClassificationMutation,
@@ -97,6 +109,7 @@ type CoreSettingsCommandStore = Pick<
   | 'getConnectorDetail'
   | 'getPackageMirror'
   | 'reviewNotebookPrivateDestination'
+  | 'getNotebookNetwork'
   | 'getNotebookNetworkStatus'
   | 'getLocalShellRuntimePreference'
   | 'getWsl2BashPreviewStatus'
@@ -110,6 +123,7 @@ type CoreSettingsCommandStore = Pick<
   | 'previewCustomServerTemplateExport'
   | 'installClaude'
   | 'installCodeBuddy'
+  | 'installPi'
   | 'installCodex'
   | 'installOpencode'
   | 'installNotebookNetwork'
@@ -127,6 +141,7 @@ type CoreSettingsCommandStore = Pick<
   | 'getSkillMarketplaceBatch'
   | 'stopSkillMarketplaceBatch'
   | 'markOnboardingComplete'
+  | 'addOnboardingKiloProvider'
   | 'createWslSupportHandoff'
   | 'openWslTerminal'
   | 'previewAgentHomeSkill'
@@ -150,11 +165,13 @@ type CoreSettingsCommandStore = Pick<
   | 'setNotebookNetwork'
   | 'setProjectFilesFilter'
   | 'setReviewerModel'
+  | 'setPromptOptimizationModel'
   | 'selectWslProfile'
   | 'setSessionDetailsModel'
   | 'setSubagentModel'
   | 'setVisionModel'
   | 'validateProvider'
+  | 'imageModels'
 > & {
   classification: Pick<ClassificationSettingsOwner, 'snapshot' | 'mutate' | 'probe'>
 }
@@ -208,12 +225,12 @@ const settingsCoreApplicationCommands = Object.freeze({
   >('settings:get-skill-marketplace-detail'),
   cancelClaudeLogin: defineApplicationCommand<
     'settings:cancel-claude-login',
-    readonly [],
+    readonly [signInInstallId?: string],
     StoreResult<'cancelClaudeLogin'>
   >('settings:cancel-claude-login'),
   cancelCodexLogin: defineApplicationCommand<
     'settings:cancel-codex-login',
-    readonly [],
+    readonly [signInInstallId?: string],
     StoreResult<'cancelCodexLogin'>
   >('settings:cancel-codex-login'),
   cancelIsolatedClaudeLogin: defineApplicationCommand<
@@ -256,6 +273,26 @@ const settingsCoreApplicationCommands = Object.freeze({
     readonly [id: string],
     StoreResult<'getConnectorDetail'>
   >('settings:get-connector-detail'),
+  testImageModel: defineApplicationCommand<
+    'settings:test-image-model',
+    readonly [request: ImageModelTestRequest],
+    ImageModelTestResult
+  >('settings:test-image-model'),
+  refreshImageModelCatalog: defineApplicationCommand<
+    'settings:refresh-image-model-catalog',
+    readonly [request: ImageModelCatalogRequest],
+    ImageModelCatalogResult
+  >('settings:refresh-image-model-catalog'),
+  getImageModels: defineApplicationCommand<
+    'settings:get-image-models',
+    readonly [],
+    ImageModelSettingsSnapshot
+  >('settings:get-image-models'),
+  updateImageModels: defineApplicationCommand<
+    'settings:update-image-models',
+    readonly [request: ImageModelSettingsMutation],
+    ImageModelSettingsSnapshot
+  >('settings:update-image-models'),
   getClassification: defineApplicationCommand<
     'settings:get-classification',
     readonly [],
@@ -271,6 +308,16 @@ const settingsCoreApplicationCommands = Object.freeze({
     readonly [request: PrivateDestinationRequest],
     StoreResult<'reviewNotebookPrivateDestination'>
   >('settings:review-notebook-private-destination'),
+  getSourceLinkMetadata: defineApplicationCommand<
+    'settings:get-source-link-metadata',
+    readonly [url: string],
+    SourceLinkMetadata
+  >('settings:get-source-link-metadata'),
+  getSourceLinkImage: defineApplicationCommand<
+    'settings:get-source-link-image',
+    readonly [url: string],
+    string | undefined
+  >('settings:get-source-link-image'),
   getNotebookNetworkStatus: defineApplicationCommand<
     'settings:get-notebook-network-status',
     readonly [],
@@ -319,6 +366,11 @@ const settingsCoreApplicationCommands = Object.freeze({
     readonly [request: InstallCodeBuddyRequest],
     StoreResult<'installCodeBuddy'>
   >('settings:install-codebuddy'),
+  installPi: defineApplicationCommand<
+    'settings:install-pi',
+    readonly [request: InstallPiRequest],
+    StoreResult<'installPi'>
+  >('settings:install-pi'),
   installCodex: defineApplicationCommand<
     'settings:install-codex',
     readonly [request: InstallCodexRequest],
@@ -372,6 +424,11 @@ const settingsCoreApplicationCommands = Object.freeze({
     readonly [],
     StoreResult<'markOnboardingComplete'>
   >('settings:mark-onboarding-complete'),
+  addOnboardingKiloProvider: defineApplicationCommand<
+    'settings:add-onboarding-kilo-provider',
+    readonly [],
+    SettingsSnapshot
+  >('settings:add-onboarding-kilo-provider'),
   previewAgentHomeSkill: defineApplicationCommand<
     'settings:preview-agent-home-skill',
     readonly [request: PreviewAgentHomeSkillRequest],
@@ -507,6 +564,11 @@ const settingsCoreApplicationCommands = Object.freeze({
     readonly [request: SetReviewerModelRequest],
     StoreResult<'setReviewerModel'>
   >('settings:set-reviewer-model'),
+  setPromptOptimizationModel: defineApplicationCommand<
+    'settings:set-prompt-optimization-model',
+    readonly [request: SetPromptOptimizationModelRequest],
+    StoreResult<'setPromptOptimizationModel'>
+  >('settings:set-prompt-optimization-model'),
   selectWslProfile: defineApplicationCommand<
     'settings:select-wsl-profile',
     readonly [request: SelectWslProfileRequest],
@@ -568,9 +630,15 @@ const settingsCoreApplicationCommandGroup = defineApplicationCommandGroup('setti
   settingsCoreApplicationCommands.detectOpencode,
   settingsCoreApplicationCommands.getConnectorDetail,
   settingsCoreApplicationCommands.getClassification,
+  settingsCoreApplicationCommands.testImageModel,
+  settingsCoreApplicationCommands.refreshImageModelCatalog,
+  settingsCoreApplicationCommands.getImageModels,
+  settingsCoreApplicationCommands.updateImageModels,
   settingsCoreApplicationCommands.getGitHubTokenStatus,
   settingsCoreApplicationCommands.getPackageMirror,
   settingsCoreApplicationCommands.reviewNotebookPrivateDestination,
+  settingsCoreApplicationCommands.getSourceLinkMetadata,
+  settingsCoreApplicationCommands.getSourceLinkImage,
   settingsCoreApplicationCommands.getNotebookNetworkStatus,
   settingsCoreApplicationCommands.getLocalShellRuntimePreference,
   settingsCoreApplicationCommands.getWsl2BashPreviewStatus,
@@ -584,6 +652,7 @@ const settingsCoreApplicationCommandGroup = defineApplicationCommandGroup('setti
   settingsCoreApplicationCommands.getSkillDetail,
   settingsCoreApplicationCommands.installClaude,
   settingsCoreApplicationCommands.installCodeBuddy,
+  settingsCoreApplicationCommands.installPi,
   settingsCoreApplicationCommands.installCodex,
   settingsCoreApplicationCommands.installOpencode,
   settingsCoreApplicationCommands.installNotebookNetwork,
@@ -599,6 +668,7 @@ const settingsCoreApplicationCommandGroup = defineApplicationCommandGroup('setti
   settingsCoreApplicationCommands.stopSkillMarketplaceBatch,
   settingsCoreApplicationCommands.getSkillMarketplaceDetail,
   settingsCoreApplicationCommands.markOnboardingComplete,
+  settingsCoreApplicationCommands.addOnboardingKiloProvider,
   settingsCoreApplicationCommands.previewAgentHomeSkill,
   settingsCoreApplicationCommands.previewGitHubSkill,
   settingsCoreApplicationCommands.previewSkillZip,
@@ -626,6 +696,7 @@ const settingsCoreApplicationCommandGroup = defineApplicationCommandGroup('setti
   settingsCoreApplicationCommands.setNotebookNetwork,
   settingsCoreApplicationCommands.setProjectFilesFilter,
   settingsCoreApplicationCommands.setReviewerModel,
+  settingsCoreApplicationCommands.setPromptOptimizationModel,
   settingsCoreApplicationCommands.selectWslProfile,
   settingsCoreApplicationCommands.switchLocalShellToPowerShell,
   settingsCoreApplicationCommands.useWsl2Bash,
@@ -648,12 +719,6 @@ type CoreSettingsApplicationCommandDependencies = Readonly<{
   listAppIconPreviews?: () => AppIconPreview[]
 }>
 
-const requireLocalCaller = (context: CallerContext, channel: string): void => {
-  if (context.location !== 'local') {
-    throw new Error(`Channel only available from the local app: ${channel}`)
-  }
-}
-
 const registerCoreSettingsApplicationCommands = (
   registrar: ApplicationCommandRegistrar,
   dependencies: CoreSettingsApplicationCommandDependencies
@@ -663,25 +728,25 @@ const registerCoreSettingsApplicationCommands = (
   try {
     scope.registerGroup(settingsCoreApplicationCommandGroup, {
       'settings:resolve-skill-document': ({ args, callerContext }) => {
-        requireDesktopCaller(callerContext)
+        requireLocalHumanCaller(callerContext)
         return dependencies.service.resolveSkillDocument(args[0])
       },
       'settings:list-agent-home-skills': ({ callerContext }) => {
-        requireDesktopCaller(callerContext)
+        requireLocalHumanCaller(callerContext)
         return dependencies.service.listAgentHomeSkills()
       },
       'settings:preview-custom-server-template-export': ({ args, callerContext }) => {
-        requireDesktopCaller(callerContext)
+        requireLocalCaller(callerContext, 'settings:preview-custom-server-template-export')
         return dependencies.service.previewCustomServerTemplateExport(args[0])
       },
 
-      'settings:cancel-claude-login': ({ callerContext }) => {
+      'settings:cancel-claude-login': ({ args, callerContext }) => {
         requireLocalCaller(callerContext, 'settings:cancel-claude-login')
-        return dependencies.service.cancelClaudeLogin()
+        return dependencies.service.cancelClaudeLogin(...args)
       },
-      'settings:cancel-codex-login': ({ callerContext }) => {
+      'settings:cancel-codex-login': ({ args, callerContext }) => {
         requireLocalCaller(callerContext, 'settings:cancel-codex-login')
-        return dependencies.service.cancelCodexLogin()
+        return dependencies.service.cancelCodexLogin(...args)
       },
       'settings:cancel-isolated-claude-login': ({ callerContext }) => {
         requireLocalCaller(callerContext, 'settings:cancel-isolated-claude-login')
@@ -699,6 +764,22 @@ const registerCoreSettingsApplicationCommands = (
         dependencies.snapshotCommits.currentSnapshotAfter(dependencies.service.detectOpencode()),
       'settings:get-connector-detail': ({ args }) =>
         dependencies.service.getConnectorDetail(args[0]),
+      'settings:test-image-model': ({ args, callerContext }) => {
+        requireLocalCaller(callerContext, 'settings:test-image-model')
+        return dependencies.service.imageModels.test(args[0])
+      },
+      'settings:refresh-image-model-catalog': ({ args, callerContext }) => {
+        requireLocalCaller(callerContext, 'settings:refresh-image-model-catalog')
+        return dependencies.service.imageModels.refreshCatalog(args[0])
+      },
+      'settings:get-image-models': ({ callerContext }) => {
+        requireLocalCaller(callerContext, 'settings:get-image-models')
+        return dependencies.service.imageModels.snapshot()
+      },
+      'settings:update-image-models': ({ args, callerContext }) => {
+        requireLocalCaller(callerContext, 'settings:update-image-models')
+        return dependencies.service.imageModels.mutate(args[0])
+      },
       'settings:get-classification': ({ callerContext }) => {
         requireLocalCaller(callerContext, 'settings:get-classification')
         return dependencies.service.classification.snapshot()
@@ -712,6 +793,8 @@ const registerCoreSettingsApplicationCommands = (
         requireLocalCaller(callerContext, 'settings:review-notebook-private-destination')
         return dependencies.service.reviewNotebookPrivateDestination(args[0])
       },
+      'settings:get-source-link-metadata': ({ args }) => readSourceLinkMetadata(args[0]),
+      'settings:get-source-link-image': ({ args }) => readSourceLinkImage(args[0]),
       'settings:get-notebook-network-status': () => dependencies.service.getNotebookNetworkStatus(),
       'settings:get-local-shell-runtime-preference': ({ callerContext }) => {
         requireLocalCaller(callerContext, 'settings:get-local-shell-runtime-preference')
@@ -738,6 +821,12 @@ const registerCoreSettingsApplicationCommands = (
         requireLocalCaller(callerContext, 'settings:install-codebuddy')
         return dependencies.snapshotCommits.projectAfter(
           dependencies.service.installCodeBuddy(args[0], dependencies.emitInstallEvent)
+        )
+      },
+      'settings:install-pi': ({ args, callerContext }) => {
+        requireLocalCaller(callerContext, 'settings:install-pi')
+        return dependencies.snapshotCommits.projectAfter(
+          dependencies.service.installPi(args[0], dependencies.emitInstallEvent)
         )
       },
       'settings:install-codex': ({ args, callerContext }) => {
@@ -780,8 +869,14 @@ const registerCoreSettingsApplicationCommands = (
         dependencies.snapshotCommits.currentSnapshotAfter(
           dependencies.service.markOnboardingComplete()
         ),
-      'settings:preview-agent-home-skill': ({ args }) =>
-        dependencies.service.previewAgentHomeSkill(args[0]),
+      'settings:add-onboarding-kilo-provider': () =>
+        dependencies.snapshotCommits.currentSnapshotAfter(
+          dependencies.service.addOnboardingKiloProvider()
+        ),
+      'settings:preview-agent-home-skill': ({ args, callerContext }) => {
+        requireLocalHumanCaller(callerContext)
+        return dependencies.service.previewAgentHomeSkill(args[0])
+      },
       'settings:preview-github-skill': ({ args }) =>
         dependencies.service.previewGitHubSkill(args[0]),
       'settings:preview-skill-zip': ({ args }) => dependencies.service.previewSkillZip(args[0]),
@@ -891,6 +986,10 @@ const registerCoreSettingsApplicationCommands = (
         dependencies.snapshotCommits.currentSnapshotAfter(
           dependencies.service.setReviewerModel(readReviewerModel(args[0]))
         ),
+      'settings:set-prompt-optimization-model': ({ args }) =>
+        dependencies.snapshotCommits.currentSnapshotAfter(
+          dependencies.service.setPromptOptimizationModel(readSubagentModel(args[0]))
+        ),
       'settings:select-wsl-profile': ({ args, callerContext }) => {
         requireLocalCaller(callerContext, 'settings:select-wsl-profile')
         return dependencies.service.selectWslProfile(args[0])
@@ -923,12 +1022,22 @@ const registerCoreSettingsApplicationCommands = (
         requireLocalCaller(callerContext, 'settings:test-classification')
         return dependencies.service.classification.probe(args[0])
       },
-      'settings:save-validated-provider': ({ args }) =>
-        dependencies.snapshotCommits.projectAfter(
-          dependencies.runtime.saveValidatedProvider(args[0])
-        ),
-      'settings:validate-provider': ({ args }) =>
-        dependencies.snapshotCommits.projectAfter(dependencies.service.validateProvider(args[0]))
+      'settings:save-validated-provider': ({ args, callerContext }) => {
+        return dependencies.snapshotCommits.projectAfter(
+          dependencies.runtime.saveValidatedProvider({
+            ...args[0],
+            allowInsecureHttp: callerContext.location === 'local'
+          })
+        )
+      },
+      'settings:validate-provider': ({ args, callerContext }) => {
+        return dependencies.snapshotCommits.projectAfter(
+          dependencies.service.validateProvider({
+            ...args[0],
+            allowInsecureHttp: callerContext.location === 'local'
+          })
+        )
+      }
     })
     return scope.complete()
   } catch (error) {

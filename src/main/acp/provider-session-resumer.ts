@@ -1,11 +1,37 @@
+import {
+  startMainSendPhase,
+  traceMainSendWait,
+  writeSendAttempt
+} from '../send-attempt-diagnostics'
+import {
+  classifySendAttemptError,
+  type SendAttemptDetail
+} from '../../shared/send-attempt-diagnostics'
+import { codexSubscriptionTransportForProvider } from '../../shared/codex-runtime'
+import { isCodexSubscriptionProviderId } from '../../shared/settings-runtime'
+import { CodexSessionProviderMismatchError } from './session-resume-policy'
+import { assertTaskRunTracingReady, requiresTaskRunTracing } from './task-run-tracing'
+import { freshSessionAttachment } from './session-agent-target'
+import { HARNESS_CHECKPOINT_LOCK_META, HARNESS_OWNER } from '../harness-acp/config'
+import type { ResponsesReplayOwner } from '../settings/responses-transport-contract'
+import { DEFAULT_AGENT_FRAMEWORK_ID } from '../../shared/agent-framework-id'
+import { traceCheckpointLock } from './checkpoint-lock-diagnostics'
 import type { AcpSpecialistResolutionContext } from './runtime-contract'
 import {
   recordMainAgentContext,
   PreviousAgentContextUnavailableError
 } from './main-agent-process-ownership'
 import * as acp from '@agentclientprotocol/sdk'
-import type { ActiveSession, ClientConnection, SessionConfigOption } from '@agentclientprotocol/sdk'
+import type {
+  ActiveSession,
+  ClientConnection,
+  McpServer,
+  SessionConfigOption
+} from '@agentclientprotocol/sdk'
+import { canonicalAppMcpServerName } from '../agent-framework/app-mcp-names'
+import type { ShellRuntimeAgentContract } from '../notebook/shell-runtime'
 import { resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import type {
   AcpCreateSessionResponse,
   AcpResumeSessionRequest,
@@ -55,9 +81,62 @@ type ClientContextSessionAttacher = {
   attachSession: (response: SessionAttachmentResponse) => ActiveSession
 }
 
+const isCodexWriterConflict = (error: unknown, threadId: string): boolean => {
+  if (!(error instanceof acp.RequestError) || error.code !== -32600) return false
+  const data = error.data
+  return (
+    typeof data === 'object' &&
+    data !== null &&
+    'reason' in data &&
+    data.reason === 'thread_active_writer' &&
+    'threadId' in data &&
+    data.threadId === threadId
+  )
+}
+
+const isCodexThreadClosing = (error: unknown, threadId: string): boolean =>
+  error instanceof acp.RequestError &&
+  error.code === -32603 &&
+  typeof error.data === 'object' &&
+  error.data !== null &&
+  'details' in error.data &&
+  error.data.details ===
+    `thread ${threadId} is closing; retry thread/resume after the thread is closed`
+
+// ACP close acknowledges unsubscribe before Codex finishes releasing the thread.
+// Retry only a rejected resume, and revalidate ownership before each new request.
+const resumeProviderThread = async (
+  connection: ClientConnection,
+  params: acp.ResumeSessionRequest,
+  signal: AbortSignal,
+  shouldRetry: (error: unknown) => boolean,
+  assertCurrent: () => void
+): Promise<unknown> => {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await connection.agent.request(acp.methods.agent.session.resume, params, {
+        cancellationSignal: signal
+      })
+    } catch (error) {
+      if (attempt >= 5 || !shouldRetry(error)) throw error
+      await delay(100 * 2 ** attempt, undefined, { signal })
+      assertCurrent()
+    }
+  }
+}
+
 type ResumeEvent = AcpRuntimeEventInput
 
+export type AcpNotebookConnectionVerifier = (input: {
+  providerSessionId: string
+  cwd: string
+  mcpServers?: readonly McpServer[]
+  providerRefreshed: boolean
+  signal?: AbortSignal
+}) => Promise<void>
+
 type AcpProviderSessionResumerDependencies = Readonly<{
+  verifyNotebookConnection?: AcpNotebookConnectionVerifier
   defaultCwd: string
   defaultProjectId: string
   currentCwd: () => string | undefined
@@ -65,6 +144,11 @@ type AcpProviderSessionResumerDependencies = Readonly<{
   ensureConnected: (cwd: string) => Promise<ClientConnection>
   assertCurrentConnection: (connection: ClientConnection) => void
   assertResumeAllowed?: (frameworkId: string, providerSessionId: string) => Promise<void>
+  hasBridgeReasoningCheckpoint?: (
+    connection: ClientConnection,
+    providerSessionId: string,
+    owner: ResponsesReplayOwner
+  ) => boolean
   disconnectTimedOutConnection: () => Promise<void>
   resumeCapabilityAdvertised: () => boolean
   supportsSessionClose: () => boolean
@@ -124,10 +208,169 @@ export class AcpProviderSessionResumer {
     for (const observer of observers) observer()
   }
 
+  // Changes only the attached provider writer's MCP configuration. The active app interaction,
+  // persisted provider identity, scientific namespace and non-Notebook capability owners survive.
+  async refreshNotebookConnection(input: {
+    sessionId: string
+    cwd: string
+    mcpServers: readonly McpServer[]
+    skillRuntimeAllowlist?: readonly string[]
+    shellRuntimeAgentContract?: ShellRuntimeAgentContract
+    signal?: AbortSignal
+    assertCurrent(): void
+  }): Promise<void> {
+    this.assertNoPendingWriterRelease(input.sessionId)
+    const entry = this.deps.registry.lookup(input.sessionId)
+    const attachment = entry?.attachment
+    const snapshot = entry?.aggregate.snapshot()
+    const connection = this.deps.currentConnection()
+    const backend = this.deps.currentBackend()
+    if (!attachment || !snapshot || !connection) throw new Error('ACP Session is not attached.')
+    const closeBeforeResume =
+      backend.framework.id === 'codex' || backend.framework.id === 'open-science-agent'
+    if (
+      !this.deps.resumeCapabilityAdvertised() ||
+      (closeBeforeResume && !this.deps.supportsSessionClose())
+    )
+      throw new Error(
+        'The Agent runtime cannot safely refresh Notebook execution authority. Update or repair the runtime and retry.'
+      )
+    await this.withTimeout(
+      async (timeoutSignal) => {
+        const signal = input.signal ? AbortSignal.any([timeoutSignal, input.signal]) : timeoutSignal
+        const checkpoint = (): void => {
+          signal.throwIfAborted()
+          input.assertCurrent()
+          this.deps.assertCurrentConnection(connection)
+          if (
+            this.deps.registry.lookup(input.sessionId)?.attachment !== attachment ||
+            this.deps.currentBackend() !== backend
+          )
+            throw new Error('Notebook provider refresh was superseded.')
+        }
+        checkpoint()
+        if (backend.framework.beforePromptDispatch) {
+          await backend.framework.beforePromptDispatch({
+            codeBuddySharedSite: backend.adapter.codeBuddySharedSite,
+            connection,
+            providerSessionId: attachment.providerSessionId,
+            cwd: input.cwd,
+            mcpServers: input.mcpServers,
+            ...(backend.session.model ? { sessionModel: backend.session.model } : {}),
+            ...(input.skillRuntimeAllowlist
+              ? { skillRuntimeAllowlist: input.skillRuntimeAllowlist }
+              : {})
+          })
+        } else {
+          const [projectContext, specialistIdentity, specialistSkills] = await Promise.all([
+            this.resolveProjectAgentContext(snapshot.projectId ?? this.deps.defaultProjectId),
+            this.resolveSpecialistIdentity(snapshot.specialistId, backend, input.sessionId),
+            this.resolveSpecialistSkills(snapshot.specialistId, backend, input.sessionId)
+          ])
+          checkpoint()
+          const names = input.mcpServers.map(({ name }) => canonicalAppMcpServerName(name))
+          const setup = this.presentation.buildSessionSetup({
+            framework: backend.framework,
+            tooling: {
+              artifacts: names.includes('open-science-artifacts'),
+              notebook: true,
+              skillImport: names.includes('open-science-skills')
+            },
+            role: this.deps.capabilityPolicy.role,
+            shellRuntimeAgentContract: input.shellRuntimeAgentContract,
+            backendSystemPromptAppends: backend.prompt.systemPromptAppends,
+            extraSystemPromptAppends: [projectContext, specialistIdentity?.append].filter(
+              (value): value is string => Boolean(value)
+            ),
+            persistentSystemPrompt: backend.prompt.persistentSystemPrompt,
+            sessionOptions: backend.session.options,
+            specialistSkills
+          })
+          if (closeBeforeResume) {
+            // Codex retains old MCP processes on resume, and the built-in Agent requires an exclusive writer.
+            await connection.agent.request(
+              acp.methods.agent.session.close,
+              { sessionId: attachment.providerSessionId },
+              { cancellationSignal: signal }
+            )
+          }
+          let response: unknown
+          try {
+            checkpoint()
+            response = await resumeProviderThread(
+              connection,
+              {
+                sessionId: attachment.providerSessionId,
+                cwd: input.cwd,
+                mcpServers: [...input.mcpServers],
+                ...setup.metaArg,
+                ...(backend.framework.id === 'open-science-agent'
+                  ? {
+                      _meta: {
+                        ...setup.metaArg._meta,
+                        [HARNESS_OWNER]: {
+                          projectId: snapshot.projectId,
+                          sessionId: input.sessionId
+                        }
+                      }
+                    }
+                  : {})
+              },
+              signal,
+              (error) =>
+                backend.framework.id === 'codex' &&
+                isCodexThreadClosing(error, attachment.providerSessionId),
+              checkpoint
+            )
+          } catch (error) {
+            if (closeBeforeResume && this.deps.registry.detach(attachment, 'connection'))
+              attachment.session.dispose()
+            throw error
+          }
+          checkpoint()
+          if (
+            response &&
+            typeof response === 'object' &&
+            'sessionId' in response &&
+            response.sessionId !== attachment.providerSessionId
+          )
+            throw new Error('Notebook provider refresh changed the provider Session identity.')
+        }
+        checkpoint()
+        // Adapters may recreate their Query during resume; restore the existing permission/model
+        // configuration without replacing the app Session or introducing historical replay.
+        await this.deps.configurator.configure({
+          backend,
+          connection,
+          session: attachment.session,
+          permissionProfile:
+            snapshot.permissionProfile?.selectedProfile ?? DEFAULT_PERMISSION_PROFILE,
+          cancellationSignal: signal
+        })
+        checkpoint()
+        await this.deps.verifyNotebookConnection?.({
+          providerSessionId: attachment.providerSessionId,
+          cwd: input.cwd,
+          mcpServers: input.mcpServers,
+          providerRefreshed: true,
+          signal
+        })
+        checkpoint()
+      },
+      [attachment.providerSessionId],
+      {
+        preserveConnection: true,
+        timeoutMessage: () =>
+          'Notebook execution authority refresh timed out. Execution was not started; retry the new user operation after repairing the Agent runtime.'
+      }
+    )
+  }
+
   async resume(
     request: AcpResumeSessionRequest,
     writerTransfer?: AcpSessionWriterTransfer,
-    isPermissionCurrent: () => boolean = () => true
+    isPermissionCurrent: () => boolean = () => true,
+    onSessionReady?: () => void
   ): Promise<AcpCreateSessionResponse> {
     if (this.writerReleases.has(request.sessionId)) {
       const providerSessionId = await this.releaseForTransfer(request.sessionId)
@@ -139,13 +382,22 @@ export class AcpProviderSessionResumer {
     }
     const attached = this.deps.registry.lookup(request.sessionId)?.attachment
     if (attached) {
+      writeSendAttempt({ phase: 'bind-session', result: 'completed', detail: 'reuse-live' })
       this.pendingResumeTransfers.delete(request.sessionId)
-      return this.resumeAttached(request, attached, isPermissionCurrent)
+      const response = await this.resumeAttached(request, attached, isPermissionCurrent)
+      onSessionReady?.()
+      return response
     }
     writerTransfer ??= this.pendingResumeTransfers.get(request.sessionId)
     if (writerTransfer)
       request = { ...request, providerSessionId: writerTransfer.providerSessionId }
-    const response = await this.resumeDetached(request, false, writerTransfer)
+    const response = await this.resumeDetached(
+      request,
+      false,
+      writerTransfer,
+      undefined,
+      onSessionReady
+    )
     this.pendingResumeTransfers.delete(request.sessionId)
     return response
   }
@@ -252,6 +504,7 @@ export class AcpProviderSessionResumer {
           try {
             this.deps.registry.publish(restored.reservation, request.sessionId, {
               session: attachment.session,
+              preservesProviderContext: true,
               cwd: snapshot.cwd,
               projectId: snapshot.projectId,
               frameworkId: snapshot.frameworkId,
@@ -280,7 +533,8 @@ export class AcpProviderSessionResumer {
     request: AcpResumeSessionRequest,
     compatibleOnly: boolean,
     writerTransfer?: AcpSessionWriterTransfer,
-    knownWriterConnection?: ClientConnection
+    knownWriterConnection?: ClientConnection,
+    onSessionReady?: () => void
   ): Promise<AcpCreateSessionResponse> {
     const cwd = resolve(request.cwd || this.deps.currentCwd() || this.deps.defaultCwd)
     const projectId = request.projectId?.trim() || this.deps.defaultProjectId
@@ -289,10 +543,12 @@ export class AcpProviderSessionResumer {
     const identity = reserved.reservation
 
     try {
-      const connection = await this.withTimeout(() => this.deps.ensureConnected(cwd))
+      const connection = await this.withTimeout(() => this.deps.ensureConnected(cwd), [], {
+        connection: true
+      })
       this.deps.assertCurrentConnection(connection)
       identity.renew()
-      return await this.withTimeout(
+      const response = await this.withTimeout(
         (cancellationSignal) =>
           this.resumeConnected(
             request,
@@ -307,6 +563,9 @@ export class AcpProviderSessionResumer {
           ),
         this.progressSessionIds(request)
       )
+      // Hand off protection synchronously before releasing the original resume reservation.
+      onSessionReady?.()
+      return response
     } finally {
       identity.release()
     }
@@ -340,6 +599,11 @@ export class AcpProviderSessionResumer {
         const cwd = resolve(request.cwd || this.deps.currentCwd() || this.deps.defaultCwd)
         const projectId = request.projectId?.trim() || this.deps.defaultProjectId
         const backend = this.deps.currentBackend()
+        if (requiresTaskRunTracing(request)) {
+          await assertTaskRunTracingReady(backend.framework.id, connection)
+          cancellationSignal.throwIfAborted()
+          this.deps.assertCurrentConnection(connection)
+        }
         if (
           backend.framework.id === 'codex' &&
           backend.session.options?.openScienceSkillRuntime &&
@@ -445,8 +709,15 @@ export class AcpProviderSessionResumer {
   private async withTimeout<Result>(
     operation: (cancellationSignal: AbortSignal) => Promise<Result>,
     progressSessionIds: readonly string[] = [],
-    options: { preserveConnection?: boolean; timeoutMessage?: () => string } = {}
+    options: {
+      connection?: boolean
+      preserveConnection?: boolean
+      timeoutMessage?: () => string
+    } = {}
   ): Promise<Result> {
+    const finish = startMainSendPhase(options.connection ? 'acp-connect' : 'resume-deadline', {
+      timeoutMs: this.deps.resumeTimeoutMs
+    })
     const cancellation = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
     let timedOut = false
@@ -460,6 +731,7 @@ export class AcpProviderSessionResumer {
       if (timer !== undefined) this.deps.clearTimer(timer)
       timer = this.deps.setTimer(() => {
         timedOut = true
+        finish('timed-out')
         const error = new Error(options.timeoutMessage?.() ?? 'ACP session resume timed out.')
         cancellation.abort(error)
         rejectTimeout(error)
@@ -469,9 +741,24 @@ export class AcpProviderSessionResumer {
     renewTimeout()
 
     try {
-      return await Promise.race([operation(cancellation.signal), timeout])
+      const work = operation(cancellation.signal)
+      void work.then(
+        () => {
+          if (timedOut) finish('late-result', 'acknowledged')
+        },
+        () => {
+          if (timedOut) finish('late-result', 'unconfirmed')
+        }
+      )
+      const result = await Promise.race([work, timeout])
+      finish('completed')
+      return result
     } catch (error) {
-      if (timedOut && !options.preserveConnection) await this.deps.disconnectTimedOutConnection()
+      if (!timedOut) finish(classifySendAttemptError(error))
+      if (timedOut && !options.preserveConnection)
+        await traceMainSendWait('acp-timeout-cleanup', () =>
+          this.deps.disconnectTimedOutConnection()
+        )
       throw error
     } finally {
       settled = true
@@ -517,18 +804,27 @@ export class AcpProviderSessionResumer {
     writerTransfer?: AcpSessionWriterTransfer,
     knownWriterConnection?: ClientConnection
   ): Promise<AcpCreateSessionResponse> {
-    const affinity = this.deps.registry.lookup(request.sessionId)?.aggregate.snapshot()
+    const aggregate = this.deps.registry.lookup(request.sessionId)?.aggregate
+    const affinity = aggregate?.snapshot()
+    if (compatibleOnly || writerTransfer || request.specialistId !== undefined)
+      aggregate?.clearFreshMainContext()
     const persistedProviderSessionId = affinity?.providerSessionId ?? request.providerSessionId
     const backend = this.deps.currentBackend()
-    if (request.specialistBindingPending === true) {
+    if (requiresTaskRunTracing(request)) {
+      await assertTaskRunTracingReady(backend.framework.id, connection)
+      cancellationSignal.throwIfAborted()
+      this.deps.assertCurrentConnection(connection)
+      identity.assertCurrent()
+    }
+    if (request.specialistBindingPending === true || freshSessionAttachment in request) {
       if (compatibleOnly) {
         throw new Error('ACP capability reconfiguration requires a compatible provider resume.')
       }
-      log.info('adopting fresh provider context for pending Specialist binding', {
+      log.info('adopting explicitly requested fresh provider context', {
         sessionId: request.sessionId,
         ...this.deps.diagnosticContext()
       })
-      return this.adopt(request, connection, cwd, projectId, identity)
+      return this.adopt(request, connection, cwd, projectId, identity, 'requested-fresh')
     }
     if (compatibleOnly && persistedProviderSessionId) {
       return this.resumeCompatible(
@@ -555,6 +851,15 @@ export class AcpProviderSessionResumer {
       currentModelRoute: backend.modelRoute,
       previousProviderContinuityToken: request.providerContinuityToken,
       currentProviderContinuityToken: backend.providerContinuityToken,
+      hasReasoningCheckpoint:
+        backend.modelRoute === 'codex-bridge' &&
+        persistedProviderSessionId !== undefined &&
+        (!request.providerContinuityToken ||
+          request.providerContinuityToken !== backend.providerContinuityToken) &&
+        this.deps.hasBridgeReasoningCheckpoint?.(connection, persistedProviderSessionId, {
+          projectId,
+          sessionId: request.sessionId
+        }),
       resumeCapabilityAdvertised: this.deps.resumeCapabilityAdvertised()
     })
 
@@ -569,7 +874,7 @@ export class AcpProviderSessionResumer {
         reason: decision.reason,
         ...this.deps.diagnosticContext()
       })
-      return this.adopt(request, connection, cwd, projectId, identity)
+      return this.adopt(request, connection, cwd, projectId, identity, 'incompatible-runtime')
     }
     return this.resumeCompatible(
       request,
@@ -603,6 +908,7 @@ export class AcpProviderSessionResumer {
     let provisionalSession: ActiveSession | undefined
     try {
       let backend = this.deps.currentBackend()
+      const resumedFrameworkId = backend.framework.id
       this.assertSkillScopeRefreshSupported(request.sessionId)
       const ownsCurrentWriter = knownWriterConnection === connection
       const releasedWriter =
@@ -616,7 +922,7 @@ export class AcpProviderSessionResumer {
           cancellationSignal.throwIfAborted()
           this.deps.assertCurrentConnection(connection)
           identity.assertCurrent()
-          return this.adopt(request, connection, cwd, projectId, identity)
+          return this.adopt(request, connection, cwd, projectId, identity, 'resume-rejected')
         }
       }
       recordMainAgentContext(connection, providerSessionId)
@@ -719,22 +1025,50 @@ export class AcpProviderSessionResumer {
 
       let resumeResponse: unknown
       try {
-        resumeResponse = await connection.agent.request(
-          acp.methods.agent.session.resume,
-          {
-            sessionId: providerSessionId,
-            cwd,
-            mcpServers: sessionCapabilities.mcpServers,
-            ...specialistProjection.setup.metaArg
-          },
-          { cancellationSignal }
+        const builtIn = backend.framework.id === DEFAULT_AGENT_FRAMEWORK_ID
+        const resume = (operationId?: string): Promise<unknown> =>
+          resumeProviderThread(
+            connection,
+            {
+              sessionId: providerSessionId,
+              cwd,
+              mcpServers: sessionCapabilities.mcpServers,
+              ...specialistProjection.setup.metaArg,
+              ...(builtIn
+                ? {
+                    _meta: {
+                      ...specialistProjection.setup.metaArg._meta,
+                      [HARNESS_OWNER]: { projectId, sessionId: request.sessionId },
+                      ...(operationId ? { [HARNESS_CHECKPOINT_LOCK_META]: operationId } : {})
+                    }
+                  }
+                : {})
+            },
+            cancellationSignal,
+            (error) =>
+              Boolean(releasedWriter) &&
+              backend.framework.id === 'codex' &&
+              isCodexWriterConflict(error, providerSessionId),
+            () => {
+              this.deps.assertCurrentConnection(connection)
+              identity.assertCurrent()
+            }
+          )
+        resumeResponse = await traceMainSendWait(
+          'acp-resume',
+          () => (builtIn ? traceCheckpointLock(connection, resume) : resume()),
+          { detail: 'session/resume' }
         )
       } catch (error) {
         const failure = this.policy.classifyFailure(error, {
           currentFrameworkId: backend.framework.id,
           currentModelRoute: backend.modelRoute,
-          providerSessionIdPersisted
+          providerSessionIdPersisted,
+          effectiveCodexProviderId: backend.codexConnection?.effectiveProviderId
         })
+        const codex = backend.codexConnection
+        const mismatch =
+          failure.reason === 'codex-provider-mismatch' ? failure.providers : undefined
         startDiagnosticOperation(log, {
           operation: 'acp-provider-resume-rejection',
           fields: {
@@ -743,9 +1077,35 @@ export class AcpProviderSessionResumer {
             modelRoute: backend.modelRoute,
             reason: failure.reason,
             disposition: failure.disposition,
-            contextReplacementAllowed: !compatibleOnly
+            contextReplacementAllowed: !compatibleOnly && failure.disposition === 'adoptable',
+            ...(backend.framework.id === 'codex'
+              ? {
+                  configuredTransport: codex?.configuredTransport,
+                  codexAutoUseHttps: codex?.codexAutoUseHttps,
+                  effectiveProviderId: mismatch?.currentProvider ?? codex?.effectiveProviderId,
+                  savedProviderId: mismatch?.savedProvider,
+                  codexCliVersion: codex?.codexCliVersion,
+                  codexAcpVersion: codex?.codexAcpVersion,
+                  policyDisposition: failure.disposition,
+                  policyReason: failure.reason
+                }
+              : {})
           }
         }).fail(error)
+        if (mismatch) {
+          const recoverableTransport =
+            backend.providerId &&
+            isCodexSubscriptionProviderId(backend.providerId) &&
+            codex?.hasExternalRoute === false &&
+            codexSubscriptionTransportForProvider(mismatch.currentProvider)
+              ? codexSubscriptionTransportForProvider(mismatch.savedProvider)
+              : undefined
+          throw new CodexSessionProviderMismatchError(
+            { ...mismatch, ...(recoverableTransport ? { recoverableTransport } : {}) },
+            codex,
+            error
+          )
+        }
         if (failure.disposition !== 'adoptable' || compatibleOnly) throw error
         try {
           identity.assertCurrent()
@@ -764,7 +1124,7 @@ export class AcpProviderSessionResumer {
         // Adoption now owns cleanup and releases identity even on failure. Do not catch its
         // rejection below: checking that released reservation would mask the provider error as
         // a superseded startup. resumeDetached still awaits this promise before final release.
-        return this.adopt(request, connection, cwd, projectId, identity)
+        return this.adopt(request, connection, cwd, projectId, identity, 'resume-rejected')
       }
 
       // A successful resume has reacquired the writer even if local configuration fails below.
@@ -823,8 +1183,17 @@ export class AcpProviderSessionResumer {
           specialistProjection = await resolveSpecialistProjection(specialistId, backend)
           continue
         }
+        const resumesSameProviderSession =
+          resumedProviderSessionId === providerSessionId &&
+          backend.framework.id === resumedFrameworkId
+        const resumesFreshMainContext =
+          resumesSameProviderSession &&
+          this.deps.registry
+            .lookup(request.sessionId)
+            ?.aggregate.canResumeFreshMainContext(providerSessionId, resumedFrameworkId)
         const { aggregate } = this.deps.registry.publish(identity, request.sessionId, {
           session: provisionalSession,
+          preservesProviderContext: resumesSameProviderSession,
           cwd,
           projectId,
           frameworkId: backend.framework.id,
@@ -839,6 +1208,7 @@ export class AcpProviderSessionResumer {
         aggregate.setSpecialistId(specialistId)
         capability.commit(request.sessionId)
         capability.registerBridgeMcpSession?.(request.sessionId, resumedProviderSessionId)
+        if (resumesFreshMainContext) aggregate.confirmFreshMainContext(provisionalSession)
         capability = undefined
         provisionalSession = undefined
         identity.release()
@@ -902,18 +1272,25 @@ export class AcpProviderSessionResumer {
     connection: ClientConnection,
     cwd: string,
     projectId: string,
-    identity: AcpPrimarySessionIdentityReservation
+    identity: AcpPrimarySessionIdentityReservation,
+    reason: SendAttemptDetail
   ): Promise<AcpCreateSessionResponse> {
-    return this.deps.adopter.adopt(request.sessionId, {
-      connection,
-      cwd,
-      projectId,
-      identity,
-      permissionProfile: request.permissionProfile,
-      specialistId: request.specialistId,
-      specialistBindingPending: request.specialistBindingPending,
-      memoryEnabled: request.memoryEnabled
-    })
+    this.deps.registry.lookup(request.sessionId)?.aggregate.clearFreshMainContext()
+    return traceMainSendWait(
+      'adopt-replacement',
+      () =>
+        this.deps.adopter.adopt(request.sessionId, {
+          connection,
+          cwd,
+          projectId,
+          identity,
+          permissionProfile: request.permissionProfile,
+          specialistId: request.specialistId,
+          specialistBindingPending: request.specialistBindingPending,
+          memoryEnabled: request.memoryEnabled
+        }),
+      { detail: reason }
+    )
   }
 
   private assertNoPendingWriterRelease(sessionId: string): void {

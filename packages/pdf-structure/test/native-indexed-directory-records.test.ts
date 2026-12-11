@@ -2,11 +2,9 @@ import { readPdfFixture } from './read-fixture'
 import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { recoverNativeIndexedDirectoryGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-bounded-text-record-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-bounded-text-record-grid.mjs')).href
 )
 type Token = { text: string; rect: number[]; height: number; baseline: number; horizontal: boolean }
 const item = (text: string, x: number, y: number, width: number): Token => ({

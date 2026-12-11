@@ -1,7 +1,7 @@
 import type {
   ContributionTemplateExportResult,
   SpecialistPackageReportSaveResult,
-  SpecialistExportSaveResult
+  SpecialistExportResult
 } from '../specialist'
 import type { SpecialistExportPreview, SpecialistExportRequest } from '@aipoch/specialists'
 import type {
@@ -52,6 +52,8 @@ import type {
 import {
   callable,
   ELECTRON,
+  LOCAL_METHOD,
+  LOCAL_EVENT,
   WEB,
   type RemoveListener,
   EVENT,
@@ -62,7 +64,7 @@ import {
 export const contracts = {
   'specialist.addMarketplaceSource': callable<
     (request: AddMarketplaceSourceRequest) => Promise<MarketplaceSourceView>
-  >()('specialist', ['specialist:marketplace-source-add', ELECTRON]),
+  >()('specialist', ['specialist:marketplace-source-add', LOCAL_METHOD]),
   'specialist.beginPackageUpload': callable<
     (request: BeginUploadTransferRequest) => Promise<UploadTransferStatus>
   >()('specialist', ['specialist:package-upload-begin']),
@@ -75,42 +77,45 @@ export const contracts = {
   ),
   'specialist.cancelHandoff': callable<(request: CompletionHandoffCommand) => Promise<void>>()(
     'specialist',
-    ['specialist:cancel-handoff', ELECTRON]
+    ['specialist:cancel-handoff', LOCAL_METHOD]
   ),
   'specialist.cancelMarketplaceCandidate': callable<
     (request: CancelMarketplaceCandidateRequest) => Promise<void>
-  >()('specialist', ['specialist:marketplace-candidate-cancel', ELECTRON]),
+  >()('specialist', ['specialist:marketplace-candidate-cancel', WEB]),
   'specialist.cancelPackage': callable<
     (request: SpecialistPackageInstallRequest) => Promise<void>
   >()('specialist', ['specialist:package-cancel', WEB]),
   'specialist.create': callable<(request: CreateSpecialistRequest) => Promise<SpecialistView>>()(
     'specialist',
-    ['specialist:create', ELECTRON]
+    ['specialist:create', LOCAL_METHOD]
   ),
   'specialist.delete': callable<
     (request: SpecialistDeleteRequest) => Promise<SpecialistDeleteResult>
-  >()('specialist', ['specialist:delete', ELECTRON]),
+  >()('specialist', ['specialist:delete', WEB]),
   'specialist.duplicate': callable<
     (request: DuplicateSpecialistRequest) => Promise<CreateSpecialistRequest>
-  >()('specialist', ['specialist:duplicate', ELECTRON]),
+  >()('specialist', ['specialist:duplicate', LOCAL_METHOD]),
   'specialist.exportContributionTemplate': callable<
     () => Promise<ContributionTemplateExportResult>
   >()('specialist', ['specialist:export-contribution-template', ELECTRON]),
   'specialist.exportSpecialist': callable<
-    (request: SpecialistExportRequest) => Promise<SpecialistExportSaveResult>
-  >()('specialist', ['specialist:export-save', ELECTRON]),
+    (request: SpecialistExportRequest) => Promise<SpecialistExportResult>
+  >()('specialist', ['specialist:export-save', LOCAL_METHOD]),
   'specialist.getHandoffEvents': callable<
     (sessionId: string) => Promise<CompletionHandoffLifecycleEvent[]>
-  >()('specialist', ['specialist:get-handoff-events', ELECTRON]),
+  >()('specialist', ['specialist:get-handoff-events', LOCAL_METHOD]),
+  'specialist.getMarketplaceDownloadProgress': callable<
+    () => Promise<MarketplaceDownloadProgress | null>
+  >()('specialist', ['specialist:marketplace-download-progress-get', LOCAL_METHOD]),
   'specialist.getMarketplaceRelease': callable<
     (request: GetMarketplaceReleaseRequest) => Promise<MarketplaceSpecialistRelease>
   >()('specialist', ['specialist:marketplace-release-get', WEB]),
   'specialist.inspectGitHubMarketplaceSource': callable<
     (request: InspectGitHubMarketplaceSourceRequest) => Promise<MarketplaceSourceCandidate>
-  >()('specialist', ['specialist:marketplace-source-inspect-github', ELECTRON]),
+  >()('specialist', ['specialist:marketplace-source-inspect-github', LOCAL_METHOD]),
   'specialist.installMarketplace': callable<
     (request: MarketplaceInstallRequest) => Promise<MarketplaceInstallResult>
-  >()('specialist', ['specialist:marketplace-install', ELECTRON]),
+  >()('specialist', ['specialist:marketplace-install', WEB]),
   'specialist.installPackage': callable<
     (request: SpecialistPackageInstallRequest) => Promise<SpecialistPackageInstallResult>
   >()('specialist', ['specialist:package-install', WEB]),
@@ -127,7 +132,7 @@ export const contracts = {
   ),
   'specialist.onHandoffLifecycleEvent': callable<
     (listener: AcpListener<CompletionHandoffLifecycleEvent>) => RemoveListener
-  >()('specialist', ['specialist:handoff-lifecycle-changed', ELECTRON_EVENT]),
+  >()('specialist', ['specialist:handoff-lifecycle-changed', LOCAL_EVENT]),
   'specialist.onMarketplaceDownloadProgress': callable<
     (listener: (progress: MarketplaceDownloadProgress) => void) => RemoveListener
   >()('specialist', ['specialist:marketplace-download-progress', ELECTRON_EVENT]),
@@ -136,25 +141,25 @@ export const contracts = {
   >()('specialist', ['specialist:pending-switch', ELECTRON_EVENT]),
   'specialist.prepareMarketplaceInstall': callable<
     (request: PrepareMarketplaceInstallRequest) => Promise<MarketplaceInstallPreview>
-  >()('specialist', ['specialist:marketplace-install-prepare', ELECTRON]),
+  >()('specialist', ['specialist:marketplace-install-prepare', WEB]),
   'specialist.previewDelete': callable<
     (request: { id: string }) => Promise<SpecialistDeletePreview>
-  >()('specialist', ['specialist:delete-preview', ELECTRON]),
+  >()('specialist', ['specialist:delete-preview', WEB]),
   'specialist.previewExport': callable<
     (request: {
       specialistId: string
       includedSkillIds?: readonly string[]
     }) => Promise<SpecialistExportPreview>
-  >()('specialist', ['specialist:export-preview', ELECTRON]),
+  >()('specialist', ['specialist:export-preview', LOCAL_METHOD]),
   'specialist.removeMarketplaceSource': callable<
     (request: RemoveMarketplaceSourceRequest) => Promise<void>
-  >()('specialist', ['specialist:marketplace-source-remove', ELECTRON]),
+  >()('specialist', ['specialist:marketplace-source-remove', LOCAL_METHOD]),
   'specialist.resolveSessionSpecialist': callable<
     (request: ResolveSessionSpecialistRequest) => Promise<SessionSpecialistResolution>
-  >()('specialist', ['specialist:resolve-session-specialist', ELECTRON]),
+  >()('specialist', ['specialist:resolve-session-specialist', LOCAL_METHOD]),
   'specialist.retryHandoff': callable<(request: CompletionHandoffCommand) => Promise<unknown>>()(
     'specialist',
-    ['specialist:retry-handoff', ELECTRON]
+    ['specialist:retry-handoff', LOCAL_METHOD]
   ),
   'specialist.savePackageReport': callable<
     (request: SpecialistPackageInstallRequest) => Promise<SpecialistPackageReportSaveResult>

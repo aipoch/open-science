@@ -1,3 +1,4 @@
+import type { PdfAnnotationAgentTools } from '../pdf-annotations/agent-tools'
 import type { SandboxNetworkApprovalOwner } from '../acp/sandbox-network-approval-owner'
 import { runtimeMetadata } from '../runtime-metadata'
 import { ImageInputCompatibilityOwner } from '../acp/image-input-compatibility-owner'
@@ -42,12 +43,14 @@ import { createDefaultUploadRepository } from '../uploads/ipc'
 import { WslSetupSessionOwner } from '../wsl/wsl-setup-session-owner'
 
 export async function composeAgentRuntime({
+  schedules,
   wslSetupSessions,
   getAvailableShellRuntimeBinding,
   settingsService,
   notificationInbox,
   uploadRepository,
   managedFileVersionService,
+  pptxAgent,
   sideChatOwnerRef,
   recordAuxiliaryUsage,
   artifactRepository,
@@ -61,6 +64,7 @@ export async function composeAgentRuntime({
   artifactReproducibilityAttemptOwnerRef,
   sessionPersistenceCoordinator,
   sandboxNetworkApprovalOwner,
+  pdfAnnotationAgent,
   pdfElementReader,
   literatureDocumentReader,
   mainPromptSideChatRelay,
@@ -91,6 +95,7 @@ export async function composeAgentRuntime({
   notificationInbox: ReturnType<typeof createNotificationInboxController>
   uploadRepository: ReturnType<typeof createDefaultUploadRepository>
   managedFileVersionService: ManagedFileVersionService
+  pptxAgent: import('../pptx-edit/agent-handler').PptxAgentHandler
   sideChatOwnerRef: { current: SideChatRuntimeOwner | undefined }
   recordAuxiliaryUsage: (record: SessionAuxiliaryTurnUsageRecord) => Promise<void>
   artifactRepository: ReturnType<typeof createDefaultArtifactRepository>
@@ -109,10 +114,12 @@ export async function composeAgentRuntime({
     SessionMutation &
     SessionRuntimeContextCommands &
     Pick<SessionPersistenceCommands, 'sessionProjectId'>
+  pdfAnnotationAgent: PdfAnnotationAgentTools
   pdfElementReader: PdfElementAgentReader
   literatureDocumentReader: LiteratureDocumentReader
   mainPromptSideChatRelay: ReturnType<typeof createMainPromptSideChatRelay>
   backendTeardownOwnedByCoordinator: { current: boolean }
+  schedules?: import('../schedules/mcp').ScheduleMcp
   notebookService: NotebookRuntimeService
   specialistService: SpecialistService
   memoryService: MemoryService
@@ -156,13 +163,18 @@ export async function composeAgentRuntime({
       runRegistry: artifactRunRegistry,
       provenanceRepository: artifactProvenanceRepository,
       managedFileVersions: managedFileVersionService,
+      pptxAgent,
       uploadRepository,
       notebookRpcServer,
       wslSetupSessions,
       getShellRuntimeBinding: getAvailableShellRuntimeBinding,
+      bindTaskNotebookRuntime: (request, signal) =>
+        notebookService.bindTaskRuntime(request, signal),
       canOwnRuntimeBindingDecision: (request) =>
         notebookService.canOwnRuntimeBindingDecision(request),
       peekNotebookHandoffContext: (sessionId) => notebookService.peekHandoffContext(sessionId),
+      isReplNamespaceUnavailable: (projectId, sessionId, rootFrameId) =>
+        notebookService.isReplNamespaceUnavailable(projectId, sessionId, rootFrameId),
       authorizeSkillImportReferencedUploads: (projectId, sessionId, paths) =>
         conversationSkillImporter.authorizeReferencedUploads(projectId, sessionId, paths),
       settingsService,
@@ -170,8 +182,14 @@ export async function composeAgentRuntime({
       permissionGrantRegistry,
       taskNotifications,
       notificationInbox,
-      onSessionTurnStarted: approvalSessionLifecycle.onSessionTurnStarted,
-      onSessionTurnEnded: approvalSessionLifecycle.onSessionTurnEnded,
+      onSessionTurnStarted: (sessionId, turnToken) => {
+        notebookService.noteSessionActivity(sessionId)
+        approvalSessionLifecycle.onSessionTurnStarted?.(sessionId, turnToken)
+      },
+      onSessionTurnEnded: (sessionId, turnToken) => {
+        notebookService.noteSessionActivity(sessionId)
+        approvalSessionLifecycle.onSessionTurnEnded?.(sessionId, turnToken)
+      },
       onSkillImportAttachmentEligible: approvalSessionLifecycle.onSkillImportAttachmentEligible,
       onTrustedMessageAttribution: (projectId, event) =>
         messageAttributionAuthority.recordRuntimeEvent(projectId, event),
@@ -195,6 +213,7 @@ export async function composeAgentRuntime({
       afterSessionDelete: (sessionId, retained) =>
         computeIpcModule.handlers.approvalFinishSessionDeletion(sessionId, retained),
       initializationBarrier: initialConnectorSkillsReady,
+      schedules,
       specialistService,
       sessionPersistenceCoordinator,
       sandboxNetworkApprovalOwner,
@@ -205,6 +224,7 @@ export async function composeAgentRuntime({
       },
       literatureReader: literatureDocumentReader,
       pdfElementReader,
+      pdfAnnotationAgent,
       literatureAttachments: literatureAttachmentAuthority,
       literatureCatalog,
       literaturePdfAcquisition,

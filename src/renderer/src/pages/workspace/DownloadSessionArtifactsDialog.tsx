@@ -17,7 +17,15 @@ import { useRetainedDialogValue } from '@/components/ui/use-retained-dialog-valu
 import type { ChatSession } from '@/stores/session-store-contract'
 import { formatBytes } from '../../../../shared/update'
 import type { ProjectFileItem } from '../../../../shared/project-files'
-import { listAllSessionArtifacts } from './session-artifact-download-data'
+import {
+  listAllSessionArtifacts,
+  SessionArtifactIndexIncompleteError
+} from './session-artifact-download-data'
+import {
+  downloadArtifactsIndividually,
+  isLocalWebArtifactDownload
+} from './browser-artifact-download'
+import { chooseDownloadDirectory } from '../../../web/download-destination'
 
 type DownloadSessionArtifactsDialogProps = {
   session: ChatSession | undefined
@@ -26,12 +34,9 @@ type DownloadSessionArtifactsDialogProps = {
 
 type ArtifactListStatus = 'loading' | 'ready' | 'error'
 
-type SettledArtifactList = {
-  requestKey: string
-  status: Exclude<ArtifactListStatus, 'loading'>
-  artifacts: ProjectFileItem[]
-  loadError?: string
-}
+type SettledArtifactList = { requestKey: string } & (
+  { status: 'ready'; artifacts: ProjectFileItem[] } | { status: 'error'; loadError: unknown }
+)
 
 type DownloadError =
   | { kind: 'partial'; downloaded: number; total: number; failed: number }
@@ -69,9 +74,9 @@ const DownloadSessionArtifactsDialog = ({
     projectId && sessionId ? `${projectId}\u0000${sessionId}\u0000${retryVersion}` : undefined
   const currentArtifactList =
     settledArtifactList?.requestKey === requestKey ? settledArtifactList : undefined
-  const artifacts = currentArtifactList?.artifacts ?? EMPTY_ARTIFACTS
+  const artifacts =
+    currentArtifactList?.status === 'ready' ? currentArtifactList.artifacts : EMPTY_ARTIFACTS
   const status: ArtifactListStatus = currentArtifactList?.status ?? 'loading'
-  const loadError = currentArtifactList?.loadError
 
   useEffect(() => {
     if (!projectId || !sessionId || !requestKey) return
@@ -99,8 +104,7 @@ const DownloadSessionArtifactsDialog = ({
         setSettledArtifactList({
           requestKey,
           status: 'error',
-          artifacts: [],
-          loadError: getErrorMessage(error)
+          loadError: error
         })
       }
     )
@@ -145,10 +149,48 @@ const DownloadSessionArtifactsDialog = ({
 
   const downloadSelected = async (): Promise<void> => {
     if (!session || selectedArtifacts.length === 0 || isDownloading) return
-    const operationId = transfer.begin(selectedArtifacts.length)
+    const { operationId, browserSignal } = transfer.begin(
+      selectedArtifacts.length,
+      isLocalWebArtifactDownload()
+    )
     setIsDownloading(true)
     setDownloadError(undefined)
     try {
+      if (browserSignal) {
+        const directory = await chooseDownloadDirectory()
+        if (directory === null) {
+          setSelectedIds(new Set(selectedArtifacts.map((artifact) => artifact.id)))
+          return
+        }
+        const result = await downloadArtifactsIndividually(
+          selectedArtifacts,
+          browserSignal,
+          transfer.report,
+          directory
+        )
+        if (result.cancelled) {
+          setSelectedIds(new Set(result.failedIds))
+          setDownloadError({
+            kind: 'raw',
+            message: t(
+              'Download cancelled. Completed files were kept; remaining files stay selected.'
+            )
+          })
+          return
+        }
+        if (result.failedIds.length) {
+          setSelectedIds(new Set(result.failedIds))
+          setDownloadError({
+            kind: 'partial',
+            downloaded: result.completedIds.length,
+            total: selectedArtifacts.length,
+            failed: result.failedIds.length
+          })
+          return
+        }
+        onClose()
+        return
+      }
       const result = await window.api.saveSessionArtifacts({
         operationId,
         projectId: session.projectId,
@@ -264,10 +306,12 @@ const DownloadSessionArtifactsDialog = ({
                 <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
                 {t('Loading artifacts…')}
               </div>
-            ) : status === 'error' ? (
+            ) : currentArtifactList?.status === 'error' ? (
               <div className="flex min-h-32 flex-col items-center justify-center gap-3 px-6 text-center">
                 <p role="alert" className="text-sm text-danger-000">
-                  {loadError ?? t('Could not load session artifacts.')}
+                  {currentArtifactList.loadError instanceof SessionArtifactIndexIncompleteError
+                    ? t('Some files could not be indexed yet.')
+                    : getErrorMessage(currentArtifactList.loadError)}
                 </p>
                 <Button
                   type="button"
@@ -377,7 +421,9 @@ const DownloadSessionArtifactsDialog = ({
                 className={dialogCancelButtonClassName}
                 disabled={
                   isDownloading &&
-                  (transfer.cancelPending || typeof window.api.cancelArtifactSave !== 'function')
+                  (transfer.cancelPending ||
+                    (!isLocalWebArtifactDownload() &&
+                      typeof window.api.cancelArtifactSave !== 'function'))
                 }
                 onClick={() => {
                   if (isDownloading) void transfer.cancel()

@@ -1,16 +1,25 @@
+import { resolveProviderHttpAccess } from './provider-http-access'
 import { Readable } from 'node:stream'
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web'
 import { pipeline } from 'node:stream/promises'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import type { ServerResponse } from 'node:http'
-import { observeProviderFailure } from './provider-failure-observation'
+import { providerErrorExcerpt } from '@aipoch/providers/errors'
+import {
+  PROVIDER_CONNECTION_FAILED_PREFIX,
+  upstreamHttpErrorPrefix
+} from '../../shared/failure/messages'
+import { observeProviderFailure, safeNetworkErrorCode } from './provider-failure-observation'
 import type {
   ResponsesConnection,
   ResponsesModelTarget,
+  ResponsesReplayOwner,
   ResponsesSkillCandidate,
   ResponsesSkillInput,
   ResponsesToChatCompletionsBridgeTarget
 } from './responses-transport-contract'
+import type { ResponsesReasoningReplayStore } from './responses-reasoning-replay-store'
 export type {
   ResponsesConnection,
   ResponsesModelTarget,
@@ -27,13 +36,15 @@ import {
   createResponsesAdapter,
   appendChatCompletionsPath,
   type ResponsesNamespacedTool,
+  type ResponsesTurn,
   ResponsesProtocolError,
   upstreamErrorMessage
 } from '@aipoch/providers/protocol'
 import {
   DEFAULT_MAX_PROVIDER_RESPONSE_BYTES,
   ResponseBodyLimitError,
-  fetchProviderRequest
+  fetchProviderRequest,
+  withProviderRequestPolicy
 } from '@aipoch/providers/transport'
 
 import { selectChatSkills } from './chat-skill-selector'
@@ -62,8 +73,10 @@ export type ResponsesToChatCompletionsBridgeOptions = {
   maxResponseBytes?: number
   skillSelectorTimeoutMs?: number
   skillSelectorFailureMode?: 'empty' | 'throw'
+  skillSelectorTeamReceiptFromLoopback?: true
   reasoningCacheMaxEntries?: number
   reasoningCacheMaxCharacters?: number
+  reasoningReplayStore?: ResponsesReasoningReplayStore
 }
 
 type BridgeFetch = typeof fetch
@@ -81,7 +94,28 @@ const REQUEST_LOCAL_PLAN_TOOL_NAMES = new Set(['generate_plan', 'update_step_sta
 // appends `/chat/completions` — preserving any query/hash on the base.
 const chatUrl = (value: string): string => appendChatCompletionsPath(value)
 
+const reasoningTarget = (target: ResponsesToChatCompletionsBridgeTarget): string =>
+  createHash('sha256')
+    .update(
+      JSON.stringify([
+        target.replayIdentity,
+        target.baseUrl,
+        target.model,
+        target.vendorId,
+        target.reasoningEffortTransport,
+        target.reasoningSupported,
+        target.requestPolicy,
+        target.key
+      ])
+    )
+    .digest('hex')
+
+const startsWithoutProviderHistory = (input: unknown): boolean =>
+  !Array.isArray(input) ||
+  input.every((item) => item?.type === 'message' && item.role !== 'assistant')
+
 export class ResponsesToChatCompletionsBridge {
+  private skillSelectionAbort = new AbortController()
   private readonly host: ProviderLoopbackHttpHost<ResponsesConnection>
   private target: ResponsesToChatCompletionsBridgeTarget
   private readonly adapter: ReturnType<typeof createResponsesAdapter>
@@ -94,6 +128,7 @@ export class ResponsesToChatCompletionsBridge {
   private readonly strictHostMessageSessionKeys = new Set<string>()
   private readonly sessionMcpTools = new Map<string, ResponsesNamespacedTool[]>()
   private readonly sessionMcpNamespaces = new Map<string, readonly string[]>()
+  private readonly replayOwners = new Map<string, ResponsesReplayOwner>()
   private readonly deterministicErrors = new DeterministicProviderErrorReplay<{
     message: string
     upstreamStatus: number
@@ -121,6 +156,11 @@ export class ResponsesToChatCompletionsBridge {
       onUnauthorized: (response) =>
         json(response, 401, { error: { message: 'Invalid Responses bridge token' } }),
       onError: (error, response) => {
+        if (error instanceof RangeError && error.message === 'Maximum call stack size exceeded') {
+          log.error('Responses bridge stack overflow', {
+            error: { name: error.name, message: error.message, stack: error.stack }
+          })
+        }
         if (response.headersSent) {
           response.destroy()
           return
@@ -150,17 +190,28 @@ export class ResponsesToChatCompletionsBridge {
         catalog,
         target: {
           url: chatUrl(this.target.baseUrl),
+          isInsecureHttpAllowed: this.target.isInsecureHttpAllowed,
           ...(this.target.key ? { key: this.target.key } : {}),
           ...(this.target.model ? { model: this.target.model } : {}),
           ...(this.target.vendorId ? { vendorId: this.target.vendorId } : {}),
           ...(this.target.reasoningEffortTransport
             ? { reasoningEffortTransport: this.target.reasoningEffortTransport }
+            : {}),
+          ...(this.target.reasoningSupported !== undefined
+            ? { reasoningSupported: this.target.reasoningSupported }
             : {})
         },
-        fetchImpl: this.fetchImpl,
+        fetchImpl: withProviderRequestPolicy(
+          this.fetchImpl,
+          this.target.requestPolicy,
+          this.target.key
+        ),
         timeoutMs: this.options.skillSelectorTimeoutMs ?? 15_000,
         maxResponseBytes: this.options.maxResponseBytes ?? DEFAULT_MAX_PROVIDER_RESPONSE_BYTES,
-        ...(signal ? { signal } : {}),
+        teamReceiptFromLoopback: this.options.skillSelectorTeamReceiptFromLoopback,
+        signal: signal
+          ? AbortSignal.any([signal, this.skillSelectionAbort.signal])
+          : this.skillSelectionAbort.signal,
         ...(observeUsage ? { observeUsage } : {})
       })
     } catch (error) {
@@ -179,12 +230,21 @@ export class ResponsesToChatCompletionsBridge {
       this.target.model !== target.model ||
       this.target.vendorId !== target.vendorId ||
       this.target.reasoningEffortTransport !== target.reasoningEffortTransport ||
+      this.target.reasoningSupported !== target.reasoningSupported ||
+      !isDeepStrictEqual(this.target.replayIdentity, target.replayIdentity) ||
+      !isDeepStrictEqual(this.target.requestPolicy, target.requestPolicy) ||
       this.target.key !== target.key
-    this.target = target
     if (changed) {
+      if (this.replayOwners.size) {
+        this.options.reasoningReplayStore?.invalidateScopes(
+          this.replayOwners.keys(),
+          reasoningTarget(this.target)
+        )
+      }
       this.adapter.clear()
       this.deterministicErrors.clear()
     }
+    this.target = target
   }
 
   setModelTarget(target: ResponsesModelTarget): void {
@@ -237,13 +297,18 @@ export class ResponsesToChatCompletionsBridge {
   registerMcpSession(
     promptCacheKey: string,
     namespacedTools: ResponsesNamespacedTool[],
-    namespaces: readonly string[] = [...new Set(namespacedTools.map(({ namespace }) => namespace))]
+    namespaces: readonly string[] = [...new Set(namespacedTools.map(({ namespace }) => namespace))],
+    replayOwner?: ResponsesReplayOwner
   ): void {
     this.sessionMcpTools.set(promptCacheKey, namespacedTools)
     this.sessionMcpNamespaces.set(promptCacheKey, [...new Set(namespaces)])
+    if (replayOwner && this.options.reasoningReplayStore)
+      this.replayOwners.set(promptCacheKey, replayOwner)
+    else this.replayOwners.delete(promptCacheKey)
   }
 
   unregisterMcpSession(promptCacheKey: string): boolean {
+    this.replayOwners.delete(promptCacheKey)
     this.sessionMcpNamespaces.delete(promptCacheKey)
     return this.sessionMcpTools.delete(promptCacheKey)
   }
@@ -252,7 +317,20 @@ export class ResponsesToChatCompletionsBridge {
     return this.host.start()
   }
 
+  canResumeReasoning(promptCacheKey: string, owner: ResponsesReplayOwner): boolean {
+    return (
+      this.options.reasoningReplayStore?.canResume(
+        promptCacheKey,
+        owner,
+        reasoningTarget(this.target)
+      ) ?? false
+    )
+  }
+
   async close(): Promise<void> {
+    // Standalone Skill selection bypasses the loopback host's request ownership.
+    this.skillSelectionAbort.abort()
+    this.skillSelectionAbort = new AbortController()
     this.adapter.clear()
     this.deterministicErrors.clear()
     this.reviewerSessionKeys.clear()
@@ -264,6 +342,7 @@ export class ResponsesToChatCompletionsBridge {
     this.strictHostMessageSessionKeys.clear()
     this.sessionMcpNamespaces.clear()
     this.sessionMcpTools.clear()
+    this.replayOwners.clear()
     await this.host.close()
   }
 
@@ -276,8 +355,8 @@ export class ResponsesToChatCompletionsBridge {
       return
     }
 
-    const target = this.target
     const body = (await request.readJsonObject()) as JsonObject
+    const target = this.target
     const promptCacheKey =
       typeof body.prompt_cache_key === 'string' ? body.prompt_cache_key : undefined
     const reviewerScoped =
@@ -387,17 +466,40 @@ export class ResponsesToChatCompletionsBridge {
       return
     }
     // Host admission must succeed before preparation reconciles the replay history.
-    const turn = this.adapter.prepare({
-      body: hostFilteredBody,
-      scope: promptCacheKey,
-      model: target.model,
-      tools: namespacedTools,
-      reasoning: {
-        reasoningEffortOverride: target.reasoningEffort,
-        vendorId: target.vendorId,
-        reasoningEffortTransport: target.reasoningEffortTransport
-      }
-    })
+    const owner = promptCacheKey === undefined ? undefined : this.replayOwners.get(promptCacheKey)
+    const checkpoint =
+      promptCacheKey &&
+      owner &&
+      !reviewerScoped &&
+      !toolLessScoped &&
+      !hostMessageBoundaryActive &&
+      !hostMessageScoped
+        ? this.options.reasoningReplayStore?.begin(promptCacheKey, owner, reasoningTarget(target))
+        : undefined
+    if (promptCacheKey && checkpoint?.previous) {
+      this.adapter.restoreReasoning(promptCacheKey, checkpoint.previous)
+    }
+    let turn: ResponsesTurn
+    try {
+      turn = this.adapter.prepare({
+        body: hostFilteredBody,
+        scope: promptCacheKey,
+        model: target.model,
+        tools: namespacedTools,
+        reasoning: {
+          reasoningEffortOverride: target.reasoningEffort,
+          vendorId: target.vendorId,
+          reasoningEffortTransport: target.reasoningEffortTransport
+        },
+        onReasoningCheckpoint:
+          checkpoint && (checkpoint.previous || startsWithoutProviderHistory(body.input))
+            ? checkpoint.complete
+            : undefined
+      })
+    } catch (error) {
+      if (checkpoint?.previous) checkpoint.complete(checkpoint.previous)
+      throw error
+    }
     const chatRequest = turn.request
     const chatRequestBody = JSON.stringify(chatRequest)
     const replayKey = providerRequestFingerprint(
@@ -457,6 +559,8 @@ export class ResponsesToChatCompletionsBridge {
         ? { 'x-opencode-session': goSession, 'user-agent': 'open-science/codex-bridge' }
         : {})
     }
+    const upstreamUrl = chatUrl(target.baseUrl)
+    const allowInsecureHttp = await resolveProviderHttpAccess(target, upstreamUrl)
     const replay = this.deterministicErrors.get(replayKey)
     if (replay) {
       json(response, providerErrorClientStatus(replay.upstreamStatus), {
@@ -469,12 +573,49 @@ export class ResponsesToChatCompletionsBridge {
       return
     }
     const startedAt = Date.now()
-    const upstream = await fetchProviderRequest(this.fetchImpl, chatUrl(target.baseUrl), {
+    const fetchUpstream = withProviderRequestPolicy(
+      this.fetchImpl,
+      target.requestPolicy,
+      target.key
+    )
+    const upstream = await fetchProviderRequest(fetchUpstream, upstreamUrl, {
+      allowInsecureHttp,
       method: 'POST',
       headers,
       body: chatRequestBody,
       signal: request.signal
+    }).catch((error: unknown) => {
+      const errorCode = safeNetworkErrorCode(error)
+      const fetchFailed =
+        error instanceof TypeError &&
+        error.message === 'fetch failed' &&
+        !(error.cause instanceof Error && error.cause.message === 'bad port')
+      if (request.signal.aborted || (!errorCode && !fetchFailed)) throw error
+      response.setHeader('x-open-science-provider-failure', 'connection')
+      log.warn('bridge upstream connection failed', {
+        model: chatRequest.model,
+        phase: 'fetch',
+        durationMs: Math.max(0, Date.now() - startedAt),
+        ...(errorCode ? { errorCode } : {})
+      })
+      throw new ResponsesProtocolError(PROVIDER_CONNECTION_FAILED_PREFIX, 502, 'upstream_error')
     })
+    const logUpstreamFailure = (
+      phase: 'upstream-http' | 'response',
+      message: string,
+      reason?: string
+    ): void => {
+      const excerpt = providerErrorExcerpt(message)
+      const requestId = upstream.headers.get('x-request-id')
+      log.warn('bridge upstream error', {
+        model: chatRequest.model,
+        phase,
+        ...(excerpt ? { error: { message: excerpt } } : {}),
+        status: upstream.status,
+        ...(reason ? { reason } : {}),
+        ...(requestId && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(requestId) ? { requestId } : {})
+      })
+    }
     if (!upstream.ok) {
       const errorBody = await readBoundedProviderErrorBody(upstream, { signal: request.signal })
       await observeProviderFailure(
@@ -484,26 +625,33 @@ export class ResponsesToChatCompletionsBridge {
         errorBody.complete ? errorBody.body.toString('utf8') : undefined
       )
       const message = errorBody.complete
-        ? upstreamErrorMessage(errorBody.body.toString('utf8'), upstream.status)
+        ? upstreamErrorMessage(
+            errorBody.body.toString('utf8'),
+            upstream.status,
+            target.key ? [target.key] : []
+          )
         : `Provider request failed with status ${upstream.status}`
       this.deterministicErrors.remember(replayKey, upstream.status, {
         message,
         upstreamStatus: upstream.status
       })
-      log.warn('bridge upstream error', {
-        upstreamModel: chatRequest.model,
-        status: upstream.status
-      })
+      logUpstreamFailure('upstream-http', message)
       json(response, providerErrorClientStatus(upstream.status), {
         error: {
           type: 'upstream_error',
-          message,
+          // Codex keeps only the message after retrying 5xx responses. Preserve its source.
+          message:
+            upstream.status >= 500 ? upstreamHttpErrorPrefix(upstream.status) + message : message,
           status: upstream.status
         }
       })
       return
     }
-    const converted = await turn.convert(upstream)
+    const converted = await turn.convert(upstream).catch((error: unknown) => {
+      if (error instanceof ResponsesProtocolError)
+        logUpstreamFailure('response', error.message, error.type)
+      throw error
+    })
     response.writeHead(converted.status, Object.fromEntries(converted.headers))
     if (converted.body)
       await pipeline(Readable.fromWeb(converted.body as NodeReadableStream<Uint8Array>), response)

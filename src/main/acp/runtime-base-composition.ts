@@ -1,9 +1,14 @@
 import { randomUUID } from 'node:crypto'
+import { resourceActivity } from '../resource-diagnostics/activity'
 import { resolve } from 'node:path'
+import {
+  recordResourceEvent,
+  unregisterResourceObservation
+} from '../resource-diagnostics/recorder'
 
 import { createLogger, errorLogFields } from '@aipoch/diagnostics/node'
 import type { ArtifactLiteratureRequest } from '../../shared/artifact-literature'
-import { claudeCodeFramework } from '../agent-framework'
+import { DEFAULT_AGENT_FRAMEWORK_ID, getAgentFramework } from '../agent-framework'
 import { readCurrentRunContext } from '../artifacts/mcp-server'
 import { ArtifactRepository } from '../artifacts/repository'
 import { ArtifactRunRegistry } from '../artifacts/run-registry'
@@ -61,6 +66,7 @@ const safeLogError = (message: string, error: unknown): void => {
 // for the workflows constructed later; no owner can observe a partial Runtime during construction.
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 const composeAcpRuntimeBaseOwners = (options: AcpRuntimeOptions) => {
+  const resourceRuntimeId = randomUUID()
   const callbacks = options.callbacks ?? {}
   const snapshotOwner = new AcpRuntimeSnapshotOwner(resolve(options.defaultCwd))
   const connectionResources = new AcpConnectionResourceOwner({
@@ -68,7 +74,9 @@ const composeAcpRuntimeBaseOwners = (options: AcpRuntimeOptions) => {
       await options.mcpHttpHost?.close()
     }
   })
-  const backendGeneration = new AcpBackendGenerationOwner(options.framework ?? claudeCodeFramework)
+  const backendGeneration = new AcpBackendGenerationOwner(
+    options.framework ?? getAgentFramework(DEFAULT_AGENT_FRAMEWORK_ID)
+  )
   const contextUsageTracker = options.contextUsageTracker ?? new ContextUsageTracker()
   const setTimer = options.setTimer ?? ((fn, ms) => setTimeout(fn, ms))
   const clearTimer = options.clearTimer ?? ((handle) => clearTimeout(handle))
@@ -83,8 +91,10 @@ const composeAcpRuntimeBaseOwners = (options: AcpRuntimeOptions) => {
   const artifactRunRegistry = options.artifacts
     ? (options.artifacts.runRegistry ?? new ArtifactRunRegistry())
     : undefined
+  // Shared delegate runtimes receive an Artifact handoff per Attempt. Only root runtimes open turns.
   const artifactTurns =
     options.artifacts &&
+    !options.delegateSessions &&
     !options.artifacts.currentRunFile &&
     artifactRepository &&
     artifactRunRegistry
@@ -94,6 +104,9 @@ const composeAcpRuntimeBaseOwners = (options: AcpRuntimeOptions) => {
           runRegistry: artifactRunRegistry,
           issueRpcCapability: options.artifacts.issueRpcCapability,
           revokeRpcCapability: options.artifacts.revokeRpcCapability,
+          ...(options.artifacts.enableImageGeneration
+            ? { allowedMethods: ['artifactSaveVersion', 'imageGenerate'] as const }
+            : {}),
           provenance: options.artifacts.provenance,
           ...(options.notebook
             ? {
@@ -209,8 +222,10 @@ const composeAcpRuntimeBaseOwners = (options: AcpRuntimeOptions) => {
     }
   }
   const sessionCapabilities = new AcpSessionCapabilityOwner({
-    registerBridgeMcpSession: (sessionId, tools, namespaces) =>
-      connectionResources.registerBridgeMcpSession(sessionId, tools, namespaces),
+    web: options.web,
+    schedules: options.schedules,
+    registerBridgeMcpSession: (sessionId, tools, namespaces, owner) =>
+      connectionResources.registerBridgeMcpSession(sessionId, tools, namespaces, owner),
     unregisterBridgeMcpSession: (sessionId) =>
       connectionResources.unregisterBridgeMcpSession(sessionId),
     artifacts: options.artifacts,
@@ -219,10 +234,53 @@ const composeAcpRuntimeBaseOwners = (options: AcpRuntimeOptions) => {
     plan: options.plan,
     sideChat: options.sideChat,
     wslSetupSessions: options.wslSetupSessions,
+    pptx: options.pptx
+      ? {
+          handlerFor: (appSessionId, projectId) => ({
+            read: (input, signal) =>
+              options.pptx!.agent.read({ projectId, sessionId: appSessionId, signal }, input),
+            propose: (input, signal) =>
+              options.pptx!.agent.propose({ projectId, sessionId: appSessionId, signal }, input)
+          })
+        }
+      : undefined,
     literature: options.literature
       ? {
           isEnabled: options.literature.isEnabled,
           handlerFor: (appSessionId, projectId) => ({
+            ...(options.literature!.annotations
+              ? {
+                  annotations: {
+                    list: async (input, signal) => {
+                      const guard = pdfElementContext(appSessionId, projectId, signal)
+                      const result = await options.literature!.annotations!.list(
+                        { ...guard.context, check: guard.check },
+                        input
+                      )
+                      guard.check()
+                      return result
+                    },
+                    locate: async (input, signal) => {
+                      const guard = pdfElementContext(appSessionId, projectId, signal)
+                      const result = await options.literature!.annotations!.locate(
+                        { ...guard.context, check: guard.check },
+                        input
+                      )
+                      guard.check()
+                      return result
+                    },
+                    create: async (input, signal) => {
+                      const guard = pdfElementContext(appSessionId, projectId, signal)
+                      return options.literature!.annotations!.create(
+                        { ...guard.context, check: guard.check },
+                        input
+                      )
+                    }
+                  } satisfies NonNullable<
+                    import('../literature/mcp-server').LiteratureMcpHandler['annotations']
+                  >
+                }
+              : {}),
             ...(options.literature!.elements
               ? {
                   elements: {
@@ -455,6 +513,7 @@ const composeAcpRuntimeBaseOwners = (options: AcpRuntimeOptions) => {
     effects().modelChanges.activityChanged()
   }
   const generationActivity = new AcpGenerationActivityOwner({
+    observeWork: () => resourceActivity.begin(),
     activityChanged: generationActivityChanged,
     hasActivePrompts: () => sessionInteractions.snapshot().length > 0,
     hasActiveReviewerSessions: () => effects().reviewerSessions.hasActiveSessions()
@@ -463,7 +522,15 @@ const composeAcpRuntimeBaseOwners = (options: AcpRuntimeOptions) => {
     blockers: () => generationActivity.blockers(),
     connectionGeneration: () => connectionResources.epoch,
     disconnect: (emitClosedStatus) => effects().connectionClose.disconnect(emitClosedStatus),
-    onRetired: () => callbacks.onRetired?.(),
+    cleanupConfirmed: () => connectionResources.cleanupConfirmed,
+    onRetired: () => {
+      recordResourceEvent('runtime-retired', {
+        runtimeId: resourceRuntimeId,
+        epoch: connectionResources.epoch
+      })
+      unregisterResourceObservation(resourceRuntimeId)
+      callbacks.onRetired?.()
+    },
     publishIdle: () => effects().publishIdle(),
     recoverFailedDeferredDisconnect: (_error, disconnectedGeneration) =>
       effects().connectionClose.recoverFailedDeferredDisconnect(disconnectedGeneration),
@@ -517,6 +584,7 @@ const composeAcpRuntimeBaseOwners = (options: AcpRuntimeOptions) => {
   const notebookInputStorageRoot = options.notebook ? options.artifacts?.dataRoot : undefined
 
   return Object.freeze({
+    resourceRuntimeId,
     snapshotOwner,
     connectionAdapter: new AcpAgentConnectionAdapter(),
     connectionResources,
@@ -524,7 +592,8 @@ const composeAcpRuntimeBaseOwners = (options: AcpRuntimeOptions) => {
     backendGeneration,
     providerPromptExecutor: new AcpProviderPromptExecutor({
       backendGeneration,
-      opencodeUsageFetch: options.opencodeUsageFetch
+      opencodeUsageFetch: options.opencodeUsageFetch,
+      recoverOutputTruncation: options.recoverOutputTruncation
     }),
     providerPromptSerialization: new AcpProviderPromptSerializationOwner(),
     contextUsageTracker,

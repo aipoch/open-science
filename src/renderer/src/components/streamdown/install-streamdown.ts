@@ -4,6 +4,8 @@ import {
   STREAMDOWN_MERMAID_FULLSCREEN_SELECTOR,
   STREAMDOWN_TABLE_FULLSCREEN_SELECTOR
 } from './dom-selectors'
+import { observedMutations } from '@/lib/global-observer-skip'
+
 import { resolveLanguageIconPath } from './language-icons'
 import { installMermaidHeightAnimation } from './mermaid-height-animation'
 import { installMermaidViewToggle } from './mermaid-view-toggle'
@@ -730,6 +732,7 @@ const installFullscreenDialogAdapter = (): (() => void) => {
   }
 
   const onKeyDown = (event: KeyboardEvent): void => {
+    if (event.key !== 'Tab' && event.key !== 'Escape') return
     // A portaled link confirmation is the active layer and owns Tab/Escape until it closes.
     if (document.querySelector('[data-streamdown="link-safety-panel"][data-state="open"]')) {
       return
@@ -744,7 +747,6 @@ const installFullscreenDialogAdapter = (): (() => void) => {
       return
     }
 
-    if (event.key !== 'Escape') return
     const closeButton = findFullscreenCloseButton(overlay)
     if (!closeButton) return
 
@@ -844,7 +846,7 @@ const installCodeLanguageBadges = (): (() => void) => {
   decorateCodeBlockChips()
   const observer = new MutationObserver((mutations) => {
     const roots = new Set<Node>()
-    for (const mutation of mutations) {
+    for (const mutation of observedMutations(mutations)) {
       for (const node of mutation.addedNodes) {
         roots.add(node)
         if (node instanceof Element) {

@@ -1,5 +1,6 @@
 import { literatureItemInputSchema } from '@aipoch/literature-library/item'
 import { afterEach, expect, it, vi } from 'vitest'
+import { lookupCachedLiteratureMetadata } from '../literature-metadata-lookup'
 import { completeLiteraturePdfDraft } from './literature-pdf-metadata'
 
 const draft = literatureItemInputSchema.parse({
@@ -186,6 +187,29 @@ it('stops after a verified result already includes an abstract', async () => {
   expect(notice).not.toHaveBeenCalled()
 })
 
+it.each([
+  ['10.1234/Á', '10.1234/á'],
+  ['10.1234/Ａ', '10.1234/A'],
+  ['10.1234/term.', '10.1234/term']
+])(
+  'rejects completion for a different opaque DOI suffix: %s vs %s',
+  async (localDoi, remoteDoi) => {
+    const local = {
+      ...draft,
+      identifiers: [{ scheme: 'doi' as const, value: localDoi, isPrimary: true }]
+    }
+    const lookup = vi.fn().mockResolvedValue({
+      ...resolved,
+      abstract: 'An unrelated publication.',
+      identifiers: [{ scheme: 'doi', value: remoteDoi, isPrimary: true }]
+    })
+    install(lookup)
+    const notice = vi.fn()
+    expect(await completeLiteraturePdfDraft(window.api, local, notice)).toBe(local)
+    expect(notice).toHaveBeenCalledExactlyOnceWith({ lookupFailed: true })
+  }
+)
+
 it('does not report a lookup failure when local metadata has no lookup identifier', async () => {
   const lookup = vi.fn()
   install(lookup)
@@ -199,4 +223,25 @@ it('does not report a lookup failure when local metadata has no lookup identifie
   expect(await completeLiteraturePdfDraft(window.api, local, notice)).toBe(local)
   expect(lookup).not.toHaveBeenCalled()
   expect(notice).not.toHaveBeenCalled()
+})
+
+it('keeps a shared lookup alive for a PDF reader after citation details close', async () => {
+  const pending = Promise.withResolvers<typeof resolved>()
+  const lookupMetadata = vi.fn().mockReturnValue(pending.promise)
+  const cancelRelated = vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal('window', { api: { literature: { lookupMetadata, cancelRelated } } })
+  const reader = new AbortController()
+  const detail = lookupCachedLiteratureMetadata(
+    window.api,
+    draft.identifiers[0].value,
+    false,
+    reader.signal
+  )
+  const pdf = completeLiteraturePdfDraft(window.api, draft)
+  reader.abort()
+  expect(cancelRelated).not.toHaveBeenCalled()
+  pending.resolve(resolved)
+  await expect(pdf).resolves.toMatchObject({ title: resolved.title })
+  await detail
+  expect(lookupMetadata).toHaveBeenCalledTimes(1)
 })

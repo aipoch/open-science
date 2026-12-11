@@ -33,6 +33,33 @@ afterEach(async () => {
 })
 
 describe('application database (integration)', () => {
+  it('adds Schedule and Session history to the 0057 database without changing its existing ledger or project settings', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'open-science-schedule-upgrade-'))
+    const client = createProjectDbClient(storageRoot)
+    disconnect = () => client.$disconnect()
+    await createDatabaseAtReleasedManifest(
+      client,
+      MIGRATION_MANIFEST.filter(({ id }) => id <= '0057_project_optimization_prompt')
+    )
+    const project = await client.project.create({
+      data: { name: 'Migration check', optimizationPrompt: 'Keep this prompt' }
+    })
+    const readLedger = (): Promise<Array<{ id: string; checksum: string }>> =>
+      client.$queryRawUnsafe('SELECT id, checksum FROM "_open_science_migrations" ORDER BY id')
+    const before = await readLedger()
+    await expect(migrateApplicationDatabase(client)).resolves.toMatchObject({
+      from: '0057_project_optimization_prompt',
+      applied: ['0058_session_schedules', '0059_session_history', '0060_image_models']
+    })
+    expect((await readLedger()).slice(0, before.length)).toEqual(before)
+    await expect(
+      client.project.findUniqueOrThrow({ where: { id: project.id } })
+    ).resolves.toMatchObject({ optimizationPrompt: 'Keep this prompt' })
+    await expect(client.sessionSchedule.count()).resolves.toBe(0)
+    await expect(client.scheduleOccurrence.count()).resolves.toBe(0)
+    await expect(client.scheduleMutationReceipt.count()).resolves.toBe(0)
+  })
+
   it('covers every Prisma scalar field in the runtime SQLite schema', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-project-schema-parity-'))
 
@@ -154,7 +181,16 @@ describe('application database (integration)', () => {
         '0048_pdf_annotation_sharing',
         '0049_pascalcase_table_names',
         '0050_literature_translation',
-        '0051_literature_reading_status'
+        '0051_literature_reading_status',
+        '0052_literature_personal_note_search',
+        '0053_literature_doi_identity',
+        '0054_slurm_job_reliability',
+        '0055_session_discussion_parent',
+        '0056_compute_kubernetes_workspace',
+        '0057_project_optimization_prompt',
+        '0058_session_schedules',
+        '0059_session_history',
+        '0060_image_models'
       ]
     })
 
@@ -1180,7 +1216,16 @@ describe('application database (integration)', () => {
         '0048_pdf_annotation_sharing',
         '0049_pascalcase_table_names',
         '0050_literature_translation',
-        '0051_literature_reading_status'
+        '0051_literature_reading_status',
+        '0052_literature_personal_note_search',
+        '0053_literature_doi_identity',
+        '0054_slurm_job_reliability',
+        '0055_session_discussion_parent',
+        '0056_compute_kubernetes_workspace',
+        '0057_project_optimization_prompt',
+        '0058_session_schedules',
+        '0059_session_history',
+        '0060_image_models'
       ]
     })
 

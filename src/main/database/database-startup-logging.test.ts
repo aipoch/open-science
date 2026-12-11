@@ -144,7 +144,16 @@ describe('database startup logging', () => {
               '0048_pdf_annotation_sharing',
               '0049_pascalcase_table_names',
               '0050_literature_translation',
-              '0051_literature_reading_status'
+              '0051_literature_reading_status',
+              '0052_literature_personal_note_search',
+              '0053_literature_doi_identity',
+              '0054_slurm_job_reliability',
+              '0055_session_discussion_parent',
+              '0056_compute_kubernetes_workspace',
+              '0057_project_optimization_prompt',
+              '0058_session_schedules',
+              '0059_session_history',
+              '0060_image_models'
             ],
             adoptedLegacy: true
           })
@@ -295,5 +304,43 @@ describe('database startup logging', () => {
         }
       }
     ])
+  })
+
+  it('records storage maintenance outcomes without logging idle passes', () => {
+    const { log, records } = createLog()
+    const options = createDatabaseStartupLogging(log, '0.13.0').migrationOptions(vi.fn())
+    const base = { databaseBytes: 4096, freePagesBefore: 0, reclaimedPages: 0, durationMs: 1 }
+
+    options.onStorageMaintenance?.({ ...base, conversion: { status: 'not-needed' } })
+    options.onStorageMaintenance?.({ ...base, conversion: { status: 'converted', durationMs: 3 } })
+    options.onStorageMaintenance?.({
+      ...base,
+      conversion: {
+        status: 'skipped',
+        reason: 'insufficient-free-space',
+        requiredBytes: 2048,
+        availableBytes: 1024
+      }
+    })
+    options.onStorageMaintenance?.({
+      ...base,
+      conversion: { status: 'failed', error: new Error('SQLITE_BUSY: database is locked') }
+    })
+    options.onStorageMaintenanceFailed?.(new Error('statement failed'))
+
+    const maintenance = records.filter(({ message }) =>
+      /storage maintenance|incremental vacuum/.test(message)
+    )
+    expect(maintenance.map(({ level, message }) => ({ level, message }))).toEqual([
+      { level: 'info', message: 'database storage maintenance completed' },
+      { level: 'info', message: 'database incremental vacuum conversion deferred' },
+      { level: 'warn', message: 'database incremental vacuum conversion failed' },
+      { level: 'warn', message: 'database storage maintenance failed' }
+    ])
+    expect(maintenance[1]?.data).toMatchObject({
+      reason: 'insufficient-free-space',
+      requiredBytes: 2048,
+      availableBytes: 1024
+    })
   })
 })

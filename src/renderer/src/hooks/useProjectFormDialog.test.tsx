@@ -149,6 +149,32 @@ describe('useProjectFormDialog', () => {
     hook.unmount()
   })
 
+  it('saves the tracing switch on the project being edited', async () => {
+    const project = createProject({ sessionDefaults: { memoryEnabled: false } })
+    const sameName = createProject({
+      id: 'another-project',
+      name: project.name,
+      sessionDefaults: { agentTracingEnabled: true }
+    })
+    const update = vi.fn().mockResolvedValue(project)
+    setProjectsApi({ update })
+    const hook = renderHook()
+    act(() => hook.current().openEditDialog(sameName))
+    expect(hook.current().dialogProps.agentTracingDraft).toBe(true)
+    act(() => hook.current().openEditDialog(project))
+    expect(hook.current().dialogProps.agentTracingDraft).toBe(false)
+    act(() => hook.current().dialogProps.onAgentTracingChange?.(true))
+    await act(async () => submitForm(hook.current()))
+    expect(update).toHaveBeenCalledOnce()
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: project.id,
+        agentTracingEnabled: true
+      })
+    )
+    hook.unmount()
+  })
+
   it('opens the create dialog with empty drafts and create labels', () => {
     const hook = renderHook()
 
@@ -183,7 +209,8 @@ describe('useProjectFormDialog', () => {
     expect(create).toHaveBeenCalledWith({
       name: 'Trimmed',
       description: 'Notes',
-      agentContext: 'Always cite DOIs.'
+      agentContext: 'Always cite DOIs.',
+      optimizationPrompt: ''
     })
     expect(hook.current().dialogProps.open).toBe(false)
     expect(openProject).toHaveBeenCalledWith('created-1', 'user')
@@ -230,6 +257,7 @@ describe('useProjectFormDialog', () => {
       name: 'Renamed',
       description: 'A project',
       agentContext: 'Always cite DOIs.',
+      optimizationPrompt: '',
       expectedUpdatedAt: 1
     })
     expect(hook.current().dialogProps.open).toBe(false)

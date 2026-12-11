@@ -1,5 +1,50 @@
 import { expect, test } from '@playwright/test'
 
+test('offers Windows Task Manager for known installation blockers', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1000, height: 720 })
+  await page.goto('/update-dialog.html?short&platform=win32')
+  await page.evaluate(() => {
+    const fixture = (
+      window as unknown as {
+        updateFixture: { setStatus: (next: Record<string, unknown>) => void }
+      }
+    ).updateFixture
+    fixture.setStatus({
+      state: 'ready',
+      reason: 'installation-busy',
+      recovery: {
+        phase: 'preparing',
+        runtime: 'running',
+        installation: 'unchanged',
+        canCancel: true,
+        canRetryInstall: false,
+        canRecover: false,
+        blockingProcesses: [{ pid: 33996, name: 'node.exe' }, { pid: 34001 }]
+      }
+    })
+  })
+  const dialog = page.getByRole('dialog')
+  const processManager = dialog
+    .getByRole('button', { name: /Open Task Manager to find PID/ })
+    .first()
+  await expect(dialog.getByRole('button', { name: /Open Task Manager to find PID/ })).toHaveCount(2)
+  await expect(processManager).toBeVisible()
+  await expect(dialog).toContainText('node.exe')
+  await expect(dialog).toContainText('PID 33996')
+  await expect(dialog).toContainText('PID 34001')
+  await processManager.click()
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { updateFixture: { actions: { openProcessManager: number } } })
+            .updateFixture.actions.openProcessManager
+      )
+    )
+    .toBe(1)
+  await page.screenshot({ path: testInfo.outputPath('update-blocking-process-manager.png') })
+})
+
 test('recovers historical records only after confirmation in the update dialog', async ({
   page
 }, testInfo) => {
@@ -343,7 +388,15 @@ test('switches instructions in the same dialog and returns focus with the latest
         (window as unknown as { updateFixture: { actions: Record<string, number> } }).updateFixture
           .actions
     )
-  ).toEqual({ download: 0, apply: 0, cancel: 0, recover: 0, check: 0, reveal: 0 })
+  ).toEqual({
+    download: 0,
+    apply: 0,
+    cancel: 0,
+    recover: 0,
+    check: 0,
+    reveal: 0,
+    openProcessManager: 0
+  })
 })
 
 test('keeps manual instructions and package reveal available during restricted installation recovery', async ({
@@ -369,22 +422,42 @@ test('keeps manual instructions and package reveal available during restricted i
         (window as unknown as { updateFixture: { actions: Record<string, number> } }).updateFixture
           .actions
     )
-  ).toEqual({ download: 0, apply: 0, cancel: 0, recover: 0, check: 0, reveal: 1 })
+  ).toEqual({
+    download: 0,
+    apply: 0,
+    cancel: 0,
+    recover: 0,
+    check: 0,
+    reveal: 1,
+    openProcessManager: 0
+  })
 })
 
-test('returns from About instructions on Escape without closing Settings', async ({ page }) => {
+test('reveals the prepared macOS app from the existing Finder link', async ({ page }, testInfo) => {
+  await page.goto('/update-dialog.html?continuous&short&locale=zh-Hans&stage=ready&package=app')
+  const dialog = page.getByRole('dialog')
+  const links = dialog.getByTestId('manual-update-links')
+  const reveal = links.getByRole('button', { name: '在访达中显示', exact: true })
+  await expect(reveal).toBeVisible()
+  await dialog.screenshot({ path: testInfo.outputPath('prepared-mac-app.png') })
+  await reveal.click()
+  await links.getByRole('button', { name: '安装说明', exact: true }).click()
+  await expect(dialog.getByText('Open-Science.app', { exact: true })).toBeVisible()
+})
+
+test('offers external manual installation guidance in About', async ({ page }) => {
   await page.goto('/update-dialog.html?settings&continuous&short')
   const dialog = page.getByRole('dialog', { name: 'General', exact: true })
-  const instructions = dialog
-    .getByTestId('manual-update-links')
-    .getByRole('button', { name: 'Installation instructions', exact: true })
-  await instructions.click()
-  await expect(dialog.getByRole('button', { name: 'Back to settings', exact: true })).toBeFocused()
-  await expect(page.getByRole('dialog')).toHaveCount(1)
-  await page.keyboard.press('Escape')
-  await expect(dialog).toBeVisible()
-  await expect(instructions).toBeFocused()
-  await expect(dialog.getByText('About', { exact: true })).toBeVisible()
+  const instructions = dialog.getByRole('link', {
+    name: 'Open manual installation and update guidance in your browser',
+    exact: true
+  })
+  await expect(instructions).toHaveAttribute(
+    'href',
+    'https://www.aipoch.com/docs/guides/installation/#manual-update'
+  )
+  await expect(instructions).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Back to settings', exact: true })).toHaveCount(0)
 })
 
 test('offers manual links in check failure prose and preserves retry without release notes', async ({
@@ -403,6 +476,52 @@ test('offers manual links in check failure prose and preserves retry without rel
   await expect(dialog.getByRole('button', { name: 'Retry', exact: true })).toBeVisible()
   await expect(dialog.getByRole('region', { name: "What's new" })).toHaveCount(0)
   await expect(dialog.getByTestId('manual-update-links')).toBeVisible()
+})
+
+test('shows blocking process names and PIDs in the update notice', async ({ page }, testInfo) => {
+  await page.goto('/update-dialog.html?continuous&short')
+  await page.evaluate(() => {
+    const fixture = (
+      window as unknown as {
+        updateFixture: {
+          setStatus(status: {
+            state: 'ready'
+            reason: 'installation-busy'
+            recovery: {
+              phase: 'preparing'
+              runtime: 'running'
+              installation: 'unchanged'
+              canCancel: true
+              canRetryInstall: false
+              canRecover: false
+              detail: 'foreign-process'
+              blockingProcesses: { pid: number; name?: string }[]
+            }
+          }): void
+        }
+      }
+    ).updateFixture
+    fixture.setStatus({
+      state: 'ready',
+      reason: 'installation-busy',
+      recovery: {
+        phase: 'preparing',
+        runtime: 'running',
+        installation: 'unchanged',
+        canCancel: true,
+        canRetryInstall: false,
+        canRecover: false,
+        detail: 'foreign-process',
+        blockingProcesses: [{ pid: 33996, name: 'node.exe' }, { pid: 34001 }]
+      }
+    })
+  })
+  const dialog = page.getByRole('dialog')
+  const processes = dialog.getByTestId('runtime-blocking-processes')
+  await expect(processes).toContainText('node.exe')
+  await expect(processes).toContainText('PID 33996')
+  await expect(processes).toContainText('PID 34001')
+  await page.screenshot({ path: testInfo.outputPath('update-blocking-processes.png') })
 })
 
 for (const query of ['continuous&stage=downloading', 'short']) {
@@ -444,21 +563,26 @@ for (const query of ['continuous&stage=downloading', 'short']) {
           (window as unknown as { updateFixture: { actions: Record<string, number> } })
             .updateFixture.actions
       )
-    ).toEqual({ download: 0, apply: 0, cancel: 0, recover: 0, check: 0, reveal: 0 })
+    ).toEqual({
+      download: 0,
+      apply: 0,
+      cancel: 0,
+      recover: 0,
+      check: 0,
+      reveal: 0,
+      openProcessManager: 0
+    })
   })
 }
 
 for (const width of [320, 560]) {
-  test(`aligns About manual links with version text at ${width}px`, async ({ page }) => {
+  test(`keeps About resource links within the available width at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 620 })
     await page.goto('/update-dialog.html?settings&continuous&short')
     const dialog = page.getByRole('dialog', { name: 'General', exact: true })
-    const appName = dialog.getByText('Open-Science', { exact: true })
-    const resources = dialog.getByTestId('manual-update-links')
-    const website = resources.getByRole('link', { name: 'Download from website', exact: true })
-    const identityBox = (await appName.boundingBox())!
-    const linkBox = (await website.boundingBox())!
-    expect(Math.abs(identityBox.x - linkBox.x)).toBeLessThan(1)
+    const website = dialog.getByRole('link', { name: 'Download from website', exact: true })
+    await expect(website).toBeInViewport({ ratio: 1 })
+    expect(await website.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true)
     expect(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true)
   })
 }
@@ -500,32 +624,3 @@ test('keeps instructions open when a background update leaves the legacy error s
   ).toBeFocused()
   await expect(dialog.getByRole('button', { name: /^Download update/ })).toBeVisible()
 })
-
-for (const navigation of ['keyboard', 'pointer']) {
-  test(`returns from About instructions after ${navigation} focus leaves the guide`, async ({
-    page
-  }, testInfo) => {
-    await page.goto('/update-dialog.html?settings&continuous&short')
-    const dialog = page.getByRole('dialog', { name: 'General', exact: true })
-    const instructions = dialog
-      .getByTestId('manual-update-links')
-      .getByRole('button', { name: 'Installation instructions', exact: true })
-    await instructions.click()
-    await expect(
-      dialog.getByRole('button', { name: 'Back to settings', exact: true })
-    ).toBeFocused()
-    const surroundingControl = dialog.getByRole('button', { name: 'Appearance', exact: true })
-    if (navigation === 'keyboard') await page.keyboard.press('Shift+Tab')
-    else await surroundingControl.click()
-    await expect(surroundingControl).toBeFocused()
-    await page.keyboard.press('Escape')
-    await expect(dialog).toBeVisible()
-    await expect(dialog.getByRole('button', { name: 'Back to settings', exact: true })).toHaveCount(
-      0
-    )
-    await expect(instructions).toBeFocused()
-    await page.screenshot({
-      path: testInfo.outputPath(`settings-guide-escape-after-${navigation}.png`)
-    })
-  })
-}

@@ -1,3 +1,12 @@
+import type { CatalogSnapshot } from '@aipoch/providers'
+import * as codeBuddyAuth from './codebuddy-auth'
+import { codeBuddyAccounts } from '../../shared/codebuddy-subscription'
+import { listAgentFrameworks } from '../agent-framework/registry'
+import {
+  TEAM_PROVIDER_ID,
+  providerValidationRoute,
+  providerValidationSucceeded
+} from '../../shared/settings-runtime'
 import { configureTestElectronHost } from '../../../test/runtime-host'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -10,10 +19,12 @@ import type { ClaudeSharedAuthControllerPort, ClaudeSharedAuthStatus } from './c
 import type { XaiOAuthControllerPort } from './xai-oauth'
 import type { ValidateProviderResult } from '../../shared/settings'
 import type { ResolvedProvider } from './provider-env'
-import type { StoredSettings } from './types'
+import type { StoredProvider, StoredSettings } from './types'
 import { getAgentFramework } from '../agent-framework'
 import { codexSubscriptionStorageDir } from '../agent-framework/codex'
 import { buildConfiguredModelCatalog } from '../../shared/configured-model-catalog'
+import { buildTeamProviderRecord } from './team-provider'
+import { DeviceCredentialStore } from './device-credentials'
 
 vi.mock('electron', () => ({
   net: {
@@ -45,6 +56,452 @@ const deferred = <T>(): {
 }
 
 describe('ProviderAccountsModule', () => {
+  it('tests and saves the same Foundry model when the selected deployment was removed', async () => {
+    await repository.setAgentFramework('open-science-agent')
+    const draft = {
+      type: 'official',
+      vendorId: 'microsoft-foundry',
+      manualConnection: { location: 'research', protocol: 'chat-completions' },
+      model: 'removed-deployment',
+      manualModels: [{ id: 'new-deployment' }],
+      key: 'fixture'
+    } as const
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      Response.json({ choices: [{ message: { role: 'assistant', content: 'ok' } }] })
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    expect(await module.validateProvider({ draft })).toMatchObject({ ok: true })
+    expect(await module.validateProvider({ edit: draft })).toMatchObject({ ok: true })
+    expect(await module.saveValidatedProvider(draft)).toMatchObject({ validation: { ok: true } })
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).model)).toEqual([
+      'new-deployment',
+      'new-deployment',
+      'new-deployment'
+    ])
+    expect((await repository.getSettings()).providers[0].model).toBe('new-deployment')
+  })
+
+  it('updates the active model when a validated edit changes the configured model', async () => {
+    const framework = getAgentFramework('open-science-agent')
+    await repository.setAgentFramework(framework.id)
+    const original = {
+      id: 'vectrust',
+      type: 'official',
+      vendorId: 'vectrust',
+      manualConnection: { location: 'api.openai-next.com', protocol: 'chat-completions' },
+      model: 'gpt-6.2-sol',
+      key: 'fixture'
+    } as const
+    await module.upsertProvider(original)
+    await module.setActiveProvider(original.id, original.model)
+    vi.stubGlobal('fetch', async () =>
+      Response.json({ choices: [{ message: { role: 'assistant', content: 'ok' } }] })
+    )
+
+    const next = 'gpt-6.2-astra'
+    expect(
+      await module.saveValidatedProvider({
+        ...original,
+        model: next,
+        key: undefined,
+        requireExisting: true
+      })
+    ).toMatchObject({ validation: { ok: true }, providerId: original.id })
+    const {
+      providers: [stored],
+      activeModel
+    } = await repository.getSettings()
+    expect(activeModel).toBe(next)
+    expect(
+      module.resolveRuntimeTarget(
+        stored,
+        { kind: 'configured', requestedModel: activeModel },
+        framework
+      ).effectiveModel
+    ).toBe(next)
+  })
+
+  it('recovers the current Cloudflare model on load and still rejects a pinned model from the old mode', async () => {
+    const old = '@cf/openai/gpt-oss-20b'
+    await writeFile(
+      join(dir, 'settings.json'),
+      JSON.stringify({
+        version: 2,
+        activeProviderId: 'gateway',
+        activeModel: old,
+        providers: [
+          {
+            id: 'gateway',
+            type: 'official',
+            vendorId: 'cloudflare-ai-gateway',
+            name: 'Gateway',
+            cloudflare: { accountId: 'a'.repeat(32), gatewayId: 'research', mode: 'anthropic' },
+            model: old,
+            manualModels: [{ id: old }]
+          }
+        ]
+      })
+    )
+
+    const {
+      providers: [stored],
+      activeModel
+    } = await repository.getSettings()
+    const framework = getAgentFramework('claude-code')
+    expect(activeModel).toBe('claude-sonnet-5-5')
+    expect(
+      module.resolveRuntimeTarget(
+        stored,
+        { kind: 'configured', requestedModel: activeModel },
+        framework
+      ).effectiveModel
+    ).toBe(activeModel)
+    expect(() =>
+      module.resolveRuntimeTarget(stored, { kind: 'required', model: old }, framework)
+    ).toThrow(/not available/)
+  })
+
+  it('reopens cloud model rows and uses the selected model’s own limits and reasoning', async () => {
+    const request = {
+      id: 'foundry',
+      type: 'official',
+      vendorId: 'microsoft-foundry',
+      manualConnection: { location: 'research', protocol: 'chat-completions' },
+      key: 'fixture',
+      manualModels: [
+        { id: 'research-fast', displayName: 'Fast', contextWindow: 96_000 },
+        {
+          id: 'research-deep',
+          displayName: 'Deep',
+          contextWindow: 128_000,
+          reasoningEffortPreset: 'low-high'
+        }
+      ]
+    } as const
+    await module.upsertProvider(request)
+    const reopened = (await new SettingsRepository(dir).getSettings()).providers[0]
+    expect(reopened.model).toBe('research-fast')
+    expect(module.toProviderView(reopened).manualModels).toEqual(request.manualModels)
+    expect(module.toProviderView(reopened).models).toEqual(['research-fast', 'research-deep'])
+    expect(
+      module.resolveRuntimeModelCatalog(reopened, {
+        id: 'open-science-agent',
+        supportedApiTypes: ['chat-completions']
+      })
+    ).toEqual([
+      expect.objectContaining({
+        effectiveModel: 'research-fast',
+        provider: expect.objectContaining({ contextWindow: 96_000 }),
+        reasoningEffortProfile: { supported: false }
+      }),
+      expect.objectContaining({
+        effectiveModel: 'research-deep',
+        provider: expect.objectContaining({ contextWindow: 128_000 }),
+        reasoningEffortProfile: { supported: true, slots: ['low', 'high', 'high', 'high', 'high'] }
+      })
+    ])
+  })
+
+  it('uses published and deployment context windows after reopening saved providers', async () => {
+    const cloudflare = {
+      id: 'workers-ai',
+      type: 'official',
+      vendorId: 'cloudflare-ai-gateway',
+      cloudflare: { accountId: 'a'.repeat(32), gatewayId: 'research', mode: 'rest' },
+      model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+      key: 'test-cloudflare-key'
+    } as const
+    const foundry = {
+      id: 'foundry',
+      type: 'official',
+      vendorId: 'microsoft-foundry',
+      manualConnection: { location: 'research', protocol: 'chat-completions' },
+      model: 'deployment-opaque-id',
+      contextWindow: 96_000,
+      key: 'test-foundry-key'
+    } as const
+
+    await module.upsertProvider(cloudflare)
+    await module.upsertProvider(foundry)
+    const stored = async (id: string): Promise<StoredProvider> =>
+      (await new SettingsRepository(dir).getSettings()).providers.find((p) => p.id === id)!
+    expect(module.resolveProvider(await stored(cloudflare.id)).contextWindow).toBe(24_000)
+    const workers = await stored(cloudflare.id)
+    expect(module.resolveActiveModel(workers, '@cf/openai/gpt-oss-20b')).toBe(
+      '@cf/openai/gpt-oss-20b'
+    )
+    expect(module.resolveProvider(workers, '@cf/openai/gpt-oss-20b')).toMatchObject({
+      apiEndpoints: ['chat-completions'],
+      contextWindow: 128_000
+    })
+    expect(module.resolveProvider(await stored(foundry.id)).contextWindow).toBe(96_000)
+
+    await module.upsertProvider({
+      ...cloudflare,
+      key: undefined,
+      model: '@cf/openai/gpt-oss-120b'
+    })
+    expect(module.resolveProvider(await stored(cloudflare.id)).contextWindow).toBe(128_000)
+
+    const invalidSwitch = {
+      ...cloudflare,
+      cloudflare: { ...cloudflare.cloudflare, mode: 'anthropic' },
+      key: 'test-anthropic-key',
+      model: 'claude-sonnet-5-5',
+      manualModels: [{ id: 'claude-sonnet-5-5' }, { id: cloudflare.model }]
+    } as const
+    await expect(module.upsertProvider(invalidSwitch)).rejects.toThrow('incompatible')
+    expect((await stored(cloudflare.id)).cloudflare?.mode).toBe('rest')
+
+    await module.upsertProvider({
+      ...foundry,
+      contextWindow: undefined,
+      key: undefined,
+      name: 'Renamed'
+    })
+    expect(module.resolveProvider(await stored(foundry.id)).contextWindow).toBe(96_000)
+    await module.upsertProvider({
+      ...foundry,
+      contextWindow: undefined,
+      key: undefined,
+      model: 'another-deployment'
+    })
+    expect(module.resolveProvider(await stored(foundry.id)).contextWindow).toBeUndefined()
+  })
+
+  it('resolves Vectrust context defaults for the selected protocol and retains a saved override', async () => {
+    const provider = {
+      id: 'vectrust',
+      type: 'official',
+      vendorId: 'vectrust',
+      model: 'gpt-6.2-sol',
+      key: 'test-vectrust-key'
+    } as const
+    const location = 'api.openai-next.com'
+    const read = async (): Promise<ResolvedProvider> => {
+      const { providers } = await new SettingsRepository(dir).getSettings()
+      return module.resolveProvider(providers.find(({ id }) => id === provider.id)!)
+    }
+
+    await module.upsertProvider({
+      ...provider,
+      manualConnection: { location, protocol: 'chat-completions' }
+    })
+    expect(await read()).toMatchObject({
+      contextWindow: 1_050_000,
+      apiEndpoints: ['chat-completions']
+    })
+    await module.upsertProvider({
+      ...provider,
+      manualConnection: { location, protocol: 'responses' }
+    })
+    expect(await read()).toMatchObject({ contextWindow: 1_050_000, apiEndpoints: ['responses'] })
+    const messages = {
+      ...provider,
+      model: 'claude-sonnet-5-5',
+      manualConnection: { location, protocol: 'messages' }
+    } as const
+    await module.upsertProvider(messages)
+    expect(await read()).toMatchObject({ contextWindow: 1_000_000, apiEndpoints: ['messages'] })
+    await module.upsertProvider({ ...messages, contextWindow: 200_000 })
+    expect((await read()).contextWindow).toBe(200_000)
+    await module.upsertProvider({ ...messages, model: 'constructor' })
+    expect((await read()).contextWindow).toBe(32_768)
+    expect(await module.refreshProviderModels({ providerId: provider.id })).toMatchObject({
+      ok: false,
+      code: 'unsupported'
+    })
+  })
+
+  it.each([undefined, '', '   ', 'not-a-url'])(
+    'rejects local invalid base URL %s without either probe',
+    async (baseUrl) => {
+      runAcpValidation = vi.fn()
+      const http = vi.fn()
+      vi.stubGlobal('fetch', http)
+      await expect(
+        module.validateProvider({ draft: { type: 'custom', baseUrl, model: 'model', key: 'key' } })
+      ).rejects.toThrow('Base URL')
+      expect(http).not.toHaveBeenCalled()
+      expect(runAcpValidation).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([undefined, 'retired-model'])(
+    'does not probe an empty local catalog for model %s',
+    async (model) => {
+      await repository.setAgentFramework('open-science-agent')
+      const providerId = 'empty-magpie'
+      await repository.upsertProvider({
+        id: providerId,
+        type: 'custom',
+        name: 'Magpie',
+        baseUrl: 'http://127.0.0.1:3425/v1',
+        apiEndpoints: ['chat-completions'],
+        localPresetId: 'magpie',
+        localModels: [],
+        modelCatalog: { fetchedAt: 1, models: [] }
+      })
+      const http = vi.fn(async () => new Response(null, { status: 404 }))
+      vi.stubGlobal('fetch', http)
+      runAcpValidation = vi.fn(async () => ({ ok: false, category: 'network' as const }))
+      const before = await repository.getSettings()
+
+      await expect(module.validateProvider({ providerId, model })).resolves.toMatchObject({
+        ok: false,
+        category: 'model-not-found'
+      })
+      expect(http).not.toHaveBeenCalled()
+      expect(runAcpValidation).not.toHaveBeenCalled()
+      expect(await repository.getSettings()).toEqual(before)
+    }
+  )
+
+  it('clears a saved model-less failure on a successful local catalog model probe', async () => {
+    await repository.setAgentFramework('open-science-agent')
+    const providerId = 'recovered-magpie'
+    await repository.upsertProvider({
+      id: providerId,
+      type: 'custom',
+      name: 'Magpie',
+      baseUrl: 'http://127.0.0.1:3425/v1',
+      apiEndpoints: ['chat-completions'],
+      localPresetId: 'magpie',
+      model: 'available',
+      localModels: [{ id: 'available' }],
+      modelCatalog: { fetchedAt: 2, models: [{ id: 'available' }] },
+      lastValidationFailure: {
+        at: 1,
+        category: 'model-not-found',
+        target: { endpoint: 'chat-completions' }
+      }
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          id: 'probe',
+          object: 'chat.completion',
+          model: 'available',
+          choices: [
+            { index: 0, message: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }
+          ]
+        })
+      )
+    )
+
+    await expect(module.validateProvider({ providerId })).resolves.toMatchObject({
+      ok: true,
+      applied: true
+    })
+    const [saved] = (await new SettingsRepository(dir).getSettings()).providers
+    expect(saved.lastValidatedTarget).toMatchObject({ model: 'available' })
+    expect(saved.lastValidationFailure).toBeUndefined()
+  })
+
+  it.each(listAgentFrameworks())(
+    'falls back once after arbitrary HTTP failure for $id',
+    async (framework) => {
+      await repository.setAgentFramework(framework.id)
+      const endpoint = framework.id === 'codex' ? 'responses' : 'messages'
+      const draft = {
+        id: 'fallback',
+        type: 'custom' as const,
+        name: 'Gateway',
+        baseUrl: 'https://api.openai.com',
+        model: 'gpt-5.4',
+        key: 'candidate-secret',
+        apiEndpoints: [endpoint] as ('responses' | 'messages')[]
+      }
+      const statuses = [400, 401, 403, 429, 500, 502]
+      const status = statuses[listAgentFrameworks().findIndex(({ id }) => id === framework.id)]
+      const http = vi.fn(async () => new Response('arbitrary unrecognized content', { status }))
+      vi.stubGlobal('fetch', http)
+      const scope = providerValidationRoute(draft, framework.id)
+      runAcpValidation = vi.fn(
+        async (
+          provider: ResolvedProvider,
+          snapshot: StoredSettings
+        ): Promise<ValidateProviderResult> => {
+          expect(provider.key).toBe('candidate-secret')
+          expect(snapshot.agentFrameworkId).toBe(framework.id)
+          expect((await repository.getSettings()).providers).toEqual([])
+          return { ok: true, category: 'ok', testedTarget: { ...scope, model: draft.model } }
+        }
+      )
+      const result = await module.saveValidatedProvider(draft)
+      expect(result.providerId).toBe('fallback')
+      expect(runAcpValidation).toHaveBeenCalledTimes(1)
+      expect(http).toHaveBeenCalledTimes(1)
+      const stored = (await new SettingsRepository(dir).getSettings()).providers[0]
+      expect(stored.lastValidatedTarget).toEqual({ ...scope, model: draft.model, endpoint })
+      expect(providerValidationSucceeded(stored, stored.lastValidatedTarget!)).toBe(true)
+      expect(providerValidationSucceeded(stored, { model: draft.model, endpoint })).toBe(false)
+    }
+  )
+
+  it('does not fall back after HTTP success and preserves both failures after a network error', async () => {
+    await repository.setAgentFramework('claude-code')
+    const draft = {
+      type: 'custom' as const,
+      baseUrl: 'https://gateway.example',
+      model: 'model',
+      key: 'key'
+    }
+    runAcpValidation = vi.fn(async (): Promise<ValidateProviderResult> => ({
+      ok: false,
+      category: 'unknown',
+      message: 'runtime unavailable'
+    }))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'text', text: 'OK' }],
+          usage: { input_tokens: 1, output_tokens: 1 }
+        })
+      )
+    )
+    expect((await module.validateProvider({ draft })).ok).toBe(true)
+    expect(runAcpValidation).not.toHaveBeenCalled()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new Error('socket unavailable')
+      })
+    )
+    const failed = await module.validateProvider({ draft })
+    expect(failed.ok).toBe(false)
+    expect(failed.message).toContain('HTTP:')
+    expect(failed.message).toContain('ACP: runtime unavailable')
+    expect(runAcpValidation).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects a fallback result if the framework changed during an unsaved draft test', async () => {
+    await repository.setAgentFramework('claude-code')
+    runAcpValidation = vi.fn(async (): Promise<ValidateProviderResult> => {
+      await repository.setAgentFramework('opencode')
+      return { ok: true, category: 'ok' }
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('', { status: 403 }))
+    )
+    await expect(
+      module.saveValidatedProvider({
+        type: 'custom',
+        name: 'Draft',
+        baseUrl: 'https://gateway.example',
+        model: 'model',
+        key: 'key'
+      })
+    ).rejects.toThrow('status changed')
+    expect((await repository.getSettings()).providers).toEqual([])
+  })
+
   it.each(['opencode', 'codebuddy'] as const)(
     'saves and revalidates Requesty GPT models with the minimum Chat probe budget for %s',
     async (frameworkId) => {
@@ -526,6 +983,34 @@ describe('ProviderAccountsModule', () => {
     expect((await repository.getSettings()).providers).toEqual([])
   })
 
+  it('can switch to anonymous Kilo without forwarding the previous vendor key', async () => {
+    await repository.setAgentFramework('opencode')
+    await module.upsertProvider({
+      id: 'gateway',
+      type: 'official',
+      vendorId: 'deepseek',
+      key: 'previous-vendor-key'
+    })
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      Response.json({ choices: [{ message: { role: 'assistant', content: 'OK' } }] })
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const saved = await module.saveValidatedProvider({
+      id: 'gateway',
+      type: 'official',
+      vendorId: 'kilo',
+      requireExisting: true
+    })
+    expect(saved.validation.ok).toBe(true)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('https://ai-gateway.kilo.ai/api/v1/chat/completions')
+    expect(new Headers(init?.headers).has('authorization')).toBe(false)
+    expect(JSON.parse(String(init?.body)).model).toBe('kilo-auto/free')
+    const [provider] = (await repository.getSettings()).providers
+    expect(provider.keyRef).toBeUndefined()
+    expect(await module.isProviderKeyUsable(provider)).toBe(true)
+  })
+
   it('tests form values with the stored key without changing the active custom provider', async () => {
     await repository.setAgentFramework('opencode')
     await module.upsertProvider({
@@ -666,6 +1151,24 @@ describe('ProviderAccountsModule', () => {
     expect(result.message).not.toContain('synthetic-private')
     expect(result.message).toContain('[redacted]')
     expect(result.message!.length).toBeLessThanOrEqual(301)
+  })
+
+  it('requires a new key when an edit targets another official vendor', async () => {
+    await module.upsertProvider({
+      id: 'account',
+      type: 'official',
+      vendorId: 'sensenova',
+      region: 'global',
+      key: 'stored-secret'
+    })
+    const before = await repository.getSettings()
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(
+      module.validateProvider({ edit: { id: 'account', type: 'official', vendorId: 'deepseek' } })
+    ).rejects.toThrow('API key is required')
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(await repository.getSettings()).toEqual(before)
   })
 
   it('preserves the active official model selection and saved key during a validated edit', async () => {
@@ -910,28 +1413,32 @@ describe('ProviderAccountsModule', () => {
     }
   )
 
-  it('publishes only validated API credentials, repeats safely, and refuses replacement', async () => {
-    await repository.setAgentFramework('codex')
-    const validate = vi
-      .spyOn(module, 'validateProvider')
-      .mockResolvedValue({ ok: true, category: 'ok' })
-    await module.bootstrapOpenAi('synthetic-key', 'gpt-5.4')
-    const first = await repository.getSettings()
-    await module.bootstrapOpenAi('synthetic-key', 'gpt-5.4')
-    const restored = await new SettingsRepository(dir).getSettings()
-    expect(restored.providers).toHaveLength(1)
-    expect(restored.providers[0].keyRef).toBe(first.providers[0].keyRef)
-    expect(restored.providers[0].lastValidatedTarget).toEqual({
-      model: 'gpt-5.4',
-      endpoint: 'responses'
-    })
-    expect(restored.activeProviderId).toBe('cli-openai')
-    await expect(module.bootstrapOpenAi('different-key', 'gpt-5.4')).rejects.toMatchObject({
-      code: 'configuration_conflict'
-    })
-    expect(await repository.getSettings()).toEqual(restored)
-    expect(validate).toHaveBeenCalledTimes(2)
-  })
+  it.each([undefined, 'codex'] as const)(
+    'publishes validated API credentials without changing the configured framework (%s)',
+    async (framework) => {
+      if (framework) await repository.setAgentFramework(framework)
+      const validate = vi
+        .spyOn(module, 'validateProvider')
+        .mockResolvedValue({ ok: true, category: 'ok' })
+      await module.bootstrapOpenAi('synthetic-key', 'gpt-5.4')
+      const first = await repository.getSettings()
+      await module.bootstrapOpenAi('synthetic-key', 'gpt-5.4')
+      const restored = await new SettingsRepository(dir).getSettings()
+      expect(restored.providers).toHaveLength(1)
+      expect(restored.providers[0].keyRef).toBe(first.providers[0].keyRef)
+      expect(restored.providers[0].lastValidatedTarget).toEqual({
+        model: 'gpt-5.4',
+        endpoint: 'responses'
+      })
+      expect(restored.agentFrameworkId).toBe(framework)
+      expect(restored.activeProviderId).toBe('cli-openai')
+      await expect(module.bootstrapOpenAi('different-key', 'gpt-5.4')).rejects.toMatchObject({
+        code: 'configuration_conflict'
+      })
+      expect(await repository.getSettings()).toEqual(restored)
+      expect(validate).toHaveBeenCalledTimes(2)
+    }
+  )
 
   it('revalidates the selected model without replacing the provider default or key', async () => {
     await repository.setAgentFramework('codex')
@@ -1024,6 +1531,40 @@ describe('ProviderAccountsModule', () => {
     expect(await readFile(join(home, 'auth.json'), 'utf8')).toBe(auth)
   })
 
+  it('rejects CLI login completion after switching to the built-in Agent without queuing validation', async () => {
+    await repository.setAgentFramework('codex')
+    await module.prepareBootstrapCodex()
+    await repository.setAgentFramework('open-science-agent')
+    const before = await repository.getSettings()
+    await expect(module.completeBootstrapCodex()).rejects.toMatchObject({
+      code: 'configuration_conflict'
+    })
+    expect(codexAuth.getStatus).not.toHaveBeenCalled()
+    expect(await repository.getSettings()).toEqual(before)
+  })
+
+  it('leaves account health unchanged when authentication is held during built-in validation', async () => {
+    await repository.setAgentFramework('codex')
+    await module.prepareBootstrapCodex()
+    await writeFile(
+      join(codexSubscriptionStorageDir(dir), 'auth.json'),
+      JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'synthetic' })
+    )
+    await module.completeBootstrapCodex()
+    await repository.setAgentFramework('open-science-agent')
+    const before = await repository.getSettings()
+    const hold = module.quiesceAuthentication()
+    await hold.settled
+    try {
+      await expect(
+        module.validateProvider({ providerId: 'builtin-codex-subscription' })
+      ).resolves.toMatchObject({ ok: false, applied: false })
+      expect(await repository.getSettings()).toEqual(before)
+    } finally {
+      hold.release()
+    }
+  })
+
   it('does not activate rejected subscription credentials', async () => {
     await repository.setAgentFramework('codex')
     await module.prepareBootstrapCodex()
@@ -1073,12 +1614,14 @@ describe('ProviderAccountsModule', () => {
   let claudeSharedAuth: ClaudeSharedAuthControllerPort
   let xaiOAuth: XaiOAuthControllerPort
   let module: InstanceType<typeof ProviderAccountsModule>
+  let runAcpValidation: import('./provider-accounts').ProviderAccountsModuleOptions['runAcpValidation']
   let runClaudeSubscriptionProbe: (
     provider: ResolvedProvider,
     settings: StoredSettings
   ) => Promise<ValidateProviderResult>
 
   beforeEach(async () => {
+    runAcpValidation = undefined
     dir = await mkdtemp(join(tmpdir(), 'osci-provider-accounts-'))
     repository = new SettingsRepository(dir)
     let settingsIdSequence = 0
@@ -1113,6 +1656,7 @@ describe('ProviderAccountsModule', () => {
       cancelLogin: vi.fn()
     }
     xaiOAuth = {
+      quiesce: vi.fn(() => ({ settled: Promise.resolve(), release: vi.fn() })),
       beginLogin: vi.fn(async () => ({
         userCode: 'GROK-1234',
         verificationUri: 'https://auth.x.ai/activate',
@@ -1123,7 +1667,8 @@ describe('ProviderAccountsModule', () => {
       cancelLogin: vi.fn(),
       getAccessToken: vi.fn(async () => 'access-token'),
       getAccessCredential: vi.fn(async () => ({ token: 'access-token' })),
-      logout: vi.fn(async () => undefined)
+      logout: vi.fn(async () => undefined),
+      dispose: vi.fn(async () => undefined)
     }
     runClaudeSubscriptionProbe = vi.fn(async (): Promise<ValidateProviderResult> => ({
       ok: true,
@@ -1138,9 +1683,13 @@ describe('ProviderAccountsModule', () => {
         settingsIdSequence += 1
         return settingsIdSequence
       },
+      resolveCodeBuddyExecutable: async () => 'test-codebuddy',
       resolveCodexExecutable: vi.fn(async () => '/codex-acp'),
       resolveCodexProxyEnvironment: vi.fn(async () => undefined),
       runClaudeSubscriptionProbe,
+      get runAcpValidation() {
+        return runAcpValidation
+      },
       codexAuth,
       claudeIsolatedAuth,
       claudeSharedAuth,
@@ -1150,6 +1699,250 @@ describe('ProviderAccountsModule', () => {
     return async () => {
       vi.unstubAllGlobals()
       await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('atomically saves a remote HTTP provider and its shared network rule', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'text', text: 'ok' }],
+          usage: { input_tokens: 1, output_tokens: 1 }
+        })
+      )
+    )
+    const result = await module.saveValidatedProvider({
+      type: 'custom',
+      name: 'HTTP gateway',
+      baseUrl: 'http://Gateway.Example:8080/v1',
+      model: 'model',
+      key: 'key',
+      allowInsecureHttp: true
+    })
+    expect(result.providerId).toBeDefined()
+    const settings = await repository.getSettings()
+    expect(settings.notebookNetwork?.trustedPrivateDestinations).toEqual([
+      {
+        sharedWithAgent: true,
+        hostname: 'gateway.example',
+        port: 8080,
+        protocol: 'http',
+        approvedAddresses: []
+      }
+    ])
+
+    await module.deleteProvider(result.providerId!)
+    expect((await repository.getSettings()).notebookNetwork?.trustedPrivateDestinations).toEqual([
+      {
+        sharedWithAgent: true,
+        hostname: 'gateway.example',
+        port: 8080,
+        protocol: 'http',
+        approvedAddresses: []
+      }
+    ])
+  })
+
+  it('protects the managed Team record from generic saves and draft validation', async () => {
+    const team = buildTeamProviderRecord('https://lab.example.com', {
+      user: { id: 'user' },
+      device: { id: 'device' },
+      models: [{ id: 'research', protocols: ['chat-completions'] }]
+    })
+    await repository.upsertProvider(team)
+    await expect(
+      module.bootstrapApiProvider({ action: 'provider-options' }, new DeviceCredentialStore(dir))
+    ).resolves.toMatchObject({
+      ok: true,
+      providerOptions: {
+        providers: [
+          {
+            id: TEAM_PROVIDER_ID,
+            name: 'team',
+            type: 'lab',
+            models: [{ id: 'team:research' }],
+            authentication: 'app-managed'
+          }
+        ]
+      }
+    })
+    const before = await repository.getSettings()
+    const fetchProvider = vi.fn()
+    vi.stubGlobal('fetch', fetchProvider)
+
+    const custom = {
+      id: TEAM_PROVIDER_ID,
+      type: 'custom' as const,
+      baseUrl: 'https://api.example.com/v1',
+      model: 'replacement'
+    }
+    const managed = 'Manage the team provider in Settings → team.'
+    await expect(module.upsertProvider({ type: 'lab' })).rejects.toThrow(managed)
+    await expect(module.upsertProvider(custom)).rejects.toThrow(managed)
+    await expect(module.saveValidatedProvider(custom)).rejects.toThrow(managed)
+    await expect(module.validateProvider({ edit: custom })).rejects.toThrow(managed)
+    await expect(module.validateProvider({ draft: { type: 'lab' } })).rejects.toThrow(managed)
+    expect(fetchProvider).not.toHaveBeenCalled()
+    expect(await repository.getSettings()).toEqual(before)
+  })
+
+  it('redirects generic validation of saved or signed-out Team to the Team settings', async () => {
+    const fetchProvider = vi.fn()
+    vi.stubGlobal('fetch', fetchProvider)
+    const managed = {
+      ok: false,
+      category: 'unknown',
+      message: 'Manage the team provider in Settings → team.',
+      applied: false
+    }
+    await expect(module.validateProvider({ providerId: TEAM_PROVIDER_ID })).resolves.toEqual(
+      managed
+    )
+
+    const team = buildTeamProviderRecord('https://lab.example.com', {
+      user: { id: 'user' },
+      device: { id: 'device' },
+      models: [{ id: 'lab:research', protocols: ['chat-completions'] }],
+      default_model_id: 'lab:research'
+    })
+    await repository.upsertProvider(team)
+    await repository.upsertProvider({ ...team, id: 'legacy-lab' })
+    const before = await repository.getSettings()
+    await expect(module.validateProvider({ providerId: TEAM_PROVIDER_ID })).resolves.toEqual(
+      managed
+    )
+    await expect(
+      module.validateProvider({ providerId: TEAM_PROVIDER_ID, model: 'team:lab:research' })
+    ).resolves.toEqual(managed)
+    await expect(module.validateProvider({ providerId: 'legacy-lab' })).resolves.toEqual(managed)
+    expect(fetchProvider).not.toHaveBeenCalled()
+    expect(await repository.getSettings()).toEqual(before)
+  })
+
+  it('activates a verified CodeBuddy subscription and its framework together', async () => {
+    const auth = vi.spyOn(codeBuddyAuth, 'runCodeBuddyAuth').mockResolvedValue({
+      authenticated: true,
+      model: 'account-model',
+      models: ['account-model']
+    })
+    try {
+      await repository.setAgentFramework('claude-code')
+      await repository.setCodeBuddyInfo('/runtime/codebuddy', '2.185.0')
+      const before = await repository.getSettings()
+      const activate = { action: 'activate', site: 'external' } as const
+      await expect(module.codeBuddyAccount(activate)).rejects.toThrow('no longer ready')
+      expect(await repository.getSettings()).toEqual(before)
+
+      await module.codeBuddyAccount({ action: 'login', site: 'external' })
+      expect((await repository.getSettings()).agentFrameworkId).toBe('claude-code')
+      expect(await module.codeBuddyAccount(activate)).toMatchObject({ ok: true })
+      expect(await repository.getSettings()).toMatchObject({
+        agentFrameworkId: 'codebuddy',
+        activeProviderId: 'builtin-codebuddy-international',
+        activeModel: 'account-model'
+      })
+      await module.deleteProvider('builtin-codebuddy-international')
+      await repository.setAgentFramework('claude-code')
+      const afterDeletion = await repository.getSettings()
+      await expect(module.codeBuddyAccount(activate)).rejects.toThrow('no longer ready')
+      expect(await repository.getSettings()).toEqual(afterDeletion)
+    } finally {
+      auth.mockRestore()
+    }
+  })
+
+  it('disconnects and deletes shared CodeBuddy locally and requires an explicit reconnect', async () => {
+    const auth = vi.spyOn(codeBuddyAuth, 'runCodeBuddyAuth').mockResolvedValue({
+      authenticated: true,
+      model: 'model',
+      models: ['model'],
+      modelReasoningEfforts: { model: ['high'] }
+    })
+    const login = { site: 'internal', action: 'login', mode: 'shared' } as const
+    const id = codeBuddyAccounts.internal.id
+    const stored = async (): Promise<StoredSettings['providers'][number] | undefined> =>
+      (await repository.getSettings()).providers.find((p) => p.id === id)
+    try {
+      expect(await module.codeBuddyAccount(login)).toMatchObject({ ok: true })
+      expect(auth).toHaveBeenLastCalledWith(
+        'test-codebuddy',
+        expect.any(String),
+        'internal',
+        'login',
+        expect.any(AbortSignal),
+        'shared'
+      )
+      expect(await stored()).toMatchObject({
+        codeBuddyAuthMode: 'shared',
+        fetchedModels: ['model'],
+        modelReasoningEfforts: { model: ['high'] }
+      })
+      auth.mockClear()
+      await module.codeBuddyAccount({ site: 'internal', action: 'logout' })
+      expect((await stored())?.disconnectedAt).toEqual(expect.any(Number))
+      expect((await stored())?.fetchedModels).toBeUndefined()
+      expect((await stored())?.modelReasoningEfforts).toBeUndefined()
+      expect(await module.codeBuddyAccount({ site: 'internal', action: 'status' })).toMatchObject({
+        ok: false
+      })
+      expect(auth).not.toHaveBeenCalled()
+      expect(await module.codeBuddyAccount(login)).toMatchObject({ ok: true })
+      expect((await stored())?.disconnectedAt).toBeUndefined()
+      auth.mockClear()
+      await module.deleteProvider(id)
+      expect(await stored()).toBeUndefined()
+      expect(auth).not.toHaveBeenCalled()
+    } finally {
+      auth.mockRestore()
+    }
+  })
+
+  it('replaces only the refreshed CodeBuddy catalog, keeps it on failure, and clears it on logout', async () => {
+    const auth = vi.spyOn(codeBuddyAuth, 'runCodeBuddyAuth')
+    try {
+      auth.mockResolvedValue({
+        authenticated: true,
+        model: 'old',
+        models: ['old'],
+        modelReasoningEfforts: { old: ['low', 'high'] }
+      })
+      await module.codeBuddyAccount({ site: 'internal', action: 'login' })
+      await module.codeBuddyAccount({ site: 'external', action: 'login' })
+      auth.mockResolvedValue({
+        authenticated: true,
+        model: 'new',
+        models: ['new'],
+        modelReasoningEfforts: { new: ['high'] }
+      })
+      await module.codeBuddyAccount({ site: 'internal', action: 'refresh' })
+      auth.mockResolvedValue({ authenticated: true })
+      expect(await module.codeBuddyAccount({ site: 'internal', action: 'refresh' })).toMatchObject({
+        ok: false
+      })
+      const records = async (): Promise<StoredSettings['providers']> =>
+        (await repository.getSettings()).providers
+      expect(
+        (await records()).find((p) => p.id === codeBuddyAccounts.internal.id)?.fetchedModels
+      ).toEqual(['new'])
+      expect(
+        (await records()).find((p) => p.id === codeBuddyAccounts.internal.id)?.modelReasoningEfforts
+      ).toEqual({ new: ['high'] })
+      auth.mockResolvedValue({ authenticated: false })
+      await module.codeBuddyAccount({ site: 'internal', action: 'logout' })
+      const providers = await records()
+      const china = providers.find((p) => p.id === codeBuddyAccounts.internal.id)
+      expect(china).toBeDefined()
+      expect(china?.model).toBeUndefined()
+      expect(china?.fetchedModels).toBeUndefined()
+      expect(china?.modelReasoningEfforts).toBeUndefined()
+      expect(providers.find((p) => p.id === codeBuddyAccounts.external.id)?.fetchedModels).toEqual([
+        'old'
+      ])
+    } finally {
+      auth.mockRestore()
     }
   })
 
@@ -1600,7 +2393,7 @@ describe('ProviderAccountsModule', () => {
     expect((await repository.getSettings()).providers[0].codexAutoUseHttps).toBeUndefined()
   })
 
-  it('preserves learned HTTPS while an Auto preference is resaved', async () => {
+  it('clears the legacy HTTPS fallback when Auto is explicitly resaved', async () => {
     await module.upsertProvider({ type: 'codex-isolated', codexTransport: 'auto' })
     const stored = (await repository.getSettings()).providers[0]
     await repository.upsertProvider({
@@ -1615,7 +2408,9 @@ describe('ProviderAccountsModule', () => {
       requireExisting: true
     })
 
-    expect((await repository.getSettings()).providers[0].codexAutoUseHttps).toBe(true)
+    const updated = (await repository.getSettings()).providers[0]
+    expect(updated.codexTransport).toBe('auto')
+    expect(updated).not.toHaveProperty('codexAutoUseHttps')
   })
 
   it.each([
@@ -1729,6 +2524,7 @@ describe('ProviderAccountsModule', () => {
   })
 
   it('keeps only the newest validation result for one provider id', async () => {
+    runAcpValidation = vi.fn()
     await module.upsertProvider({ type: 'codex-isolated' })
     const firstStatus = deferred<CodexAuthStatus>()
     vi.mocked(codexAuth.getStatus)
@@ -1751,6 +2547,7 @@ describe('ProviderAccountsModule', () => {
 
     expect(second).toMatchObject({ ok: true, applied: true })
     await expect(first).resolves.toMatchObject({ ok: false, applied: false })
+    expect(runAcpValidation).not.toHaveBeenCalled()
     const stored = (await repository.getSettings()).providers[0]
     expect(stored.lastValidatedAt).toBeTypeOf('number')
     expect(stored.lastValidationFailure).toBeUndefined()
@@ -1935,7 +2732,54 @@ describe('ProviderAccountsModule', () => {
     expect(codexAuth.cancelLogin).toHaveBeenCalledOnce()
     expect(claudeIsolatedAuth.cancelLogin).toHaveBeenCalledOnce()
     expect(claudeSharedAuth.cancelLogin).toHaveBeenCalledOnce()
-    expect(xaiOAuth.cancelLogin).toHaveBeenCalledOnce()
+    expect(xaiOAuth.dispose).toHaveBeenCalledOnce()
+  })
+
+  it('waits for the xAI credential owner before completing disposal', async () => {
+    let finish!: () => void
+    vi.mocked(xaiOAuth.dispose).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        })
+    )
+    const done = vi.fn()
+    const closing = module.dispose().then(done)
+    await Promise.resolve()
+    expect(done).not.toHaveBeenCalled()
+    finish()
+    await closing
+    expect(done).toHaveBeenCalledOnce()
+  })
+
+  it('drains credential writes and releases both authentication owners after a cancelled quit', async () => {
+    const lease = { settled: Promise.resolve(), release: vi.fn() }
+    vi.mocked(xaiOAuth.quiesce).mockReturnValue(lease)
+    const combined = module.quiesceAuthentication()
+    await combined.settled
+    combined.release()
+    expect(lease.release).toHaveBeenCalledOnce()
+    expect(xaiOAuth.quiesce).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    { key: 'é'.repeat(8193) },
+    { name: 'n'.repeat(129) },
+    { catalogDraftToken: 't'.repeat(37) },
+    { region: 'r'.repeat(129) }
+  ])('rejects oversized refresh inputs before discovery', async (input) => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    try {
+      expect(
+        await module.refreshProviderModels({
+          draft: { type: 'official', vendorId: 'opencode', ...input }
+        })
+      ).toEqual({ ok: false, category: 'unknown', code: 'resource-limit' })
+      expect(fetch).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('returns bounded failures for missing model catalogs', async () => {
@@ -1943,6 +2787,7 @@ describe('ProviderAccountsModule', () => {
       {
         ok: false,
         category: 'unknown',
+        code: 'stale',
         message: 'Provider not found.'
       }
     )
@@ -1959,11 +2804,12 @@ describe('ProviderAccountsModule', () => {
     await expect(module.refreshProviderModels({ providerId })).resolves.toEqual({
       ok: false,
       category: 'unknown',
-      message: 'This provider has no model-list endpoint.'
+      code: 'unsupported'
     })
   })
 
   it('probes a custom gateway over its own route under a foreign framework and persists health only', async () => {
+    await repository.setAgentFramework('claude-code')
     // An incompatible pairing no longer short-circuits the probe. The endpoint is still tested over
     // its own declared route (framework-agnostic), the framework mismatch rides along as a flag,
     // and the outcome persists as endpoint health — never as an 'incompatible' failure that would
@@ -1995,7 +2841,7 @@ describe('ProviderAccountsModule', () => {
       applied: true,
       frameworkIncompatible: true
     })
-    // The default framework (Claude Code) speaks /v1/messages only; the probe must exercise the
+    // The selected framework (Claude Code) speaks /v1/messages only; the probe must exercise the
     // provider's own /v1/chat/completions route, not the framework's. A verified endpoint pairs
     // its success with the specific route mismatch.
     expect(probedUrls).toEqual(['https://lab.example/v1/chat/completions'])
@@ -2009,6 +2855,7 @@ describe('ProviderAccountsModule', () => {
   })
 
   it('probes an official vendor over its own route under a foreign framework and persists health only', async () => {
+    await repository.setAgentFramework('claude-code')
     // OpenCode Zen speaks only /v1/chat/completions; Claude Code cannot drive it. The vendor's own
     // route is still probed, the pairing rides along as a flag, and the vendor's default model is
     // the persisted target.
@@ -2046,6 +2893,7 @@ describe('ProviderAccountsModule', () => {
   })
 
   it('keeps the actionable probe failure when an incompatible pairing also fails its probe', async () => {
+    await repository.setAgentFramework('claude-code')
     vi.stubGlobal(
       'fetch',
       vi.fn(
@@ -2172,6 +3020,222 @@ describe('ProviderAccountsModule', () => {
     ).toBe('https://token.sensenova.ai/v1')
   })
 
+  it.each(['account', 'editor'] as const)(
+    'discards a pending %s probe when only the Responses URL changes',
+    async (source) => {
+      await repository.setAgentFramework('open-science-agent')
+      const catalog = (path: string): CatalogSnapshot => ({
+        fetchedAt: 1,
+        models: [{ id: 'model-a', routes: { responses: 'https://opencode.ai/' + path } }]
+      })
+      const account = {
+        id: 'zen',
+        type: 'official' as const,
+        name: 'Zen',
+        vendorId: 'opencode' as const,
+        keyRef: 'plain:' + Buffer.from('fixture').toString('base64'),
+        modelCatalog: catalog('first')
+      }
+      await repository.upsertProvider(account)
+      const started = deferred<void>()
+      const response = deferred<Response>()
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(() => {
+          started.resolve()
+          return response.promise
+        })
+      )
+      const probe = module.validateProvider(
+        source === 'account'
+          ? { providerId: account.id, model: 'model-a' }
+          : {
+              edit: {
+                id: account.id,
+                type: account.type,
+                vendorId: account.vendorId,
+                name: 'Edited'
+              }
+            }
+      )
+      await started.promise
+      await repository.updateProviderModelCatalogIfTargetMatches(account, ['model-a'], {
+        modelCatalog: catalog('second')
+      })
+      response.resolve(
+        source === 'account'
+          ? new Response(null, { status: 401 })
+          : Response.json({
+              object: 'response',
+              id: 'test',
+              status: 'completed',
+              output: [
+                {
+                  type: 'message',
+                  role: 'assistant',
+                  content: [{ type: 'output_text', text: 'OK' }]
+                }
+              ]
+            })
+      )
+      expect(await probe).toMatchObject({ ok: source === 'editor', applied: false })
+      expect((await repository.getSettings()).providers[0].lastValidationFailure).toBeUndefined()
+    }
+  )
+
+  it('keeps the complete saved catalog when a cursor page lacks its end marker', async () => {
+    await module.upsertProvider({
+      id: 'anthropic',
+      type: 'official',
+      vendorId: 'anthropic',
+      key: 'fixture'
+    })
+    const request = { providerId: 'anthropic' }
+    const http = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ data: [{ id: 'previous' }], has_more: false }))
+      .mockResolvedValueOnce(
+        Response.json({ data: [{ id: 'first' }], has_more: true, last_id: 'first' })
+      )
+      .mockResolvedValueOnce(Response.json({ data: [{ id: 'second' }] }))
+    vi.stubGlobal('fetch', http)
+    expect((await module.refreshProviderModels(request)).ok).toBe(true)
+    const before = (await repository.getSettings()).providers[0]
+    expect(await module.refreshProviderModels(request)).toMatchObject({
+      ok: false,
+      code: 'invalid-response'
+    })
+    expect(http.mock.calls[2][0]).toContain('after_id=first')
+    const saved = (await new SettingsRepository(dir).getSettings()).providers[0]
+    expect(saved.modelCatalog).toEqual(before.modelCatalog)
+    expect(saved.fetchedModels).toEqual(['previous'])
+    expect(saved.modelCatalogStatus?.code).toBe('invalid-response')
+  })
+
+  it.each(['save', 'validated save'] as const)(
+    'keeps the completed refresh when an older preview reaches %s',
+    async (operation) => {
+      const account = {
+        id: 'p',
+        type: 'official' as const,
+        vendorId: 'deepseek' as const,
+        name: 'DeepSeek'
+      }
+      // Re-entering the same legacy credential produces a new encrypted reference for the same target.
+      await repository.upsertProvider({
+        ...account,
+        keyRef: 'plain:' + Buffer.from('fixture').toString('base64')
+      })
+      const edit = {
+        ...account,
+        name: 'Renamed',
+        key: operation === 'save' ? 'fixture' : undefined,
+        expectedConfigRevision: 0,
+        requireExisting: true
+      }
+      const previewModels = Response.json({ data: [{ id: 'deepseek-v4-pro' }] })
+      const savedModels = Response.json({ data: [{ id: 'deepseek-flash' }] })
+      const validating = deferred<void>()
+      const validated = deferred<Response>()
+      const http = vi
+        .fn(async (url: string) => {
+          if (url.endsWith('/models')) return savedModels
+          validating.resolve()
+          return validated.promise
+        })
+        .mockResolvedValueOnce(previewModels)
+      vi.stubGlobal('fetch', http)
+      const preview = await module.refreshProviderModels({ providerId: account.id, draft: edit })
+      expect(preview.draftToken).toBeTruthy()
+      const request = { ...edit, catalogDraftToken: preview.draftToken }
+      const saving =
+        operation === 'validated save' ? module.saveValidatedProvider(request) : undefined
+      if (saving) await validating.promise
+      const latest = await module.refreshProviderModels({ providerId: account.id })
+      expect(latest.models).toEqual(['deepseek-flash'])
+      const refreshed = (await repository.getSettings()).providers[0]
+      if (saving) {
+        validated.resolve(
+          Response.json({
+            id: 'ok',
+            choices: [{ message: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }],
+            content: [{ type: 'text', text: 'OK' }],
+            role: 'assistant',
+            type: 'message',
+            usage: { input_tokens: 1, output_tokens: 1 }
+          })
+        )
+        expect(await saving).toMatchObject({
+          providerId: account.id,
+          validation: { ok: true, applied: false }
+        })
+        expect((await repository.getSettings()).providers[0].lastValidatedAt).toBe(
+          refreshed.lastValidatedAt
+        )
+      } else {
+        await module.upsertProvider(request)
+      }
+      expect((await new SettingsRepository(dir).getSettings()).providers[0]).toMatchObject({
+        name: edit.name,
+        fetchedModels: latest.models,
+        modelCatalog: refreshed.modelCatalog,
+        modelCatalogStatus: refreshed.modelCatalogStatus
+      })
+    }
+  )
+
+  it('persists an ongoing refresh even when a concurrent draft preview is abandoned', async () => {
+    const account = { id: 'p', type: 'official' as const, vendorId: 'deepseek' as const }
+    await module.upsertProvider({ ...account, key: 'fixture' })
+    const started = deferred<void>(),
+      response = deferred<Response>()
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockImplementationOnce(() => {
+          started.resolve()
+          return response.promise
+        })
+        .mockResolvedValueOnce(Response.json({ data: [{ id: 'preview' }] }))
+    )
+    const saving = module.refreshProviderModels({ providerId: account.id })
+    await started.promise
+    const preview = await module.refreshProviderModels({
+      providerId: account.id,
+      draft: { ...account, name: 'Renamed' }
+    })
+    expect(preview.draftToken).toBeTruthy()
+    response.resolve(Response.json({ data: [{ id: 'saved' }] }))
+    await expect(saving).resolves.toMatchObject({ ok: true, models: ['saved'] })
+    expect((await new SettingsRepository(dir).getSettings()).providers[0].fetchedModels).toEqual([
+      'saved'
+    ])
+  })
+
+  it.each([
+    [401, 'authentication'],
+    [429, 'rate-limit'],
+    [200, 'invalid-response']
+  ] as const)(
+    'retains the saved xAI catalog and records %s discovery failures',
+    async (status, code) => {
+      await module.upsertProvider({ type: 'xai-subscription' })
+      const account = (await repository.getSettings()).providers[0]
+      await repository.updateProviderModelCatalogIfTargetMatches(account, ['grok-saved'])
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => Response.json({ data: [{ id: 'image-model' }] }, { status }))
+      )
+      const result = await module.refreshProviderModels({ providerId: account.id })
+      expect(result).toMatchObject({ ok: false, code, catalogStatus: { ok: false, code, status } })
+      expect((await new SettingsRepository(dir).getSettings()).providers[0]).toMatchObject({
+        fetchedModels: ['grok-saved'],
+        modelCatalogStatus: { ok: false, code, status }
+      })
+    }
+  )
+
   it('discards a model catalog fetched for a provider target changed during refresh', async () => {
     await module.upsertProvider({
       type: 'official',
@@ -2218,7 +3282,7 @@ describe('ProviderAccountsModule', () => {
     expect((await repository.getSettings()).providers[0].fetchedModels).toBeUndefined()
   })
 
-  it('preserves unrelated provider edits while applying a pending model catalog refresh', async () => {
+  it('preserves provider edits and rejects a refresh started before the saved revision changed', async () => {
     await module.upsertProvider({
       type: 'official',
       name: 'DeepSeek',
@@ -2247,21 +3311,23 @@ describe('ProviderAccountsModule', () => {
     })
     response.resolve(Response.json({ data: [{ id: 'deepseek-v5' }] }))
 
-    await expect(refresh).resolves.toMatchObject({ ok: true, models: ['deepseek-v5'] })
-    await expect(repository.getSettings()).resolves.toMatchObject({
+    await expect(refresh).resolves.toMatchObject({ ok: false, code: 'stale' })
+    const saved = await repository.getSettings()
+    expect(saved).toMatchObject({
       providers: [
         expect.objectContaining({
           id: original.id,
           name: 'Renamed DeepSeek',
-          keyRef: original.keyRef,
-          fetchedModels: ['deepseek-v5']
+          keyRef: original.keyRef
         })
       ]
     })
+    expect(saved.providers[0].fetchedModels).toEqual(original.fetchedModels)
+    expect(saved.providers[0].modelCatalog).toEqual(original.modelCatalog)
   })
 
   it.each([
-    { vendorId: 'deepseek', model: 'deepseek-v4-pro', preserved: true },
+    { vendorId: 'deepseek', model: 'deepseek-v4-pro', preserved: false },
     { vendorId: 'anthropic', model: 'claude-opus-5', preserved: false }
   ] as const)(
     'resolves configured models after catalog refresh for $vendorId',
@@ -2276,7 +3342,11 @@ describe('ProviderAccountsModule', () => {
       await module.setActiveProvider(providerId, model)
       vi.stubGlobal(
         'fetch',
-        vi.fn().mockResolvedValue(Response.json({ data: [{ id: 'replacement-model' }] }))
+        vi
+          .fn()
+          .mockResolvedValue(
+            Response.json({ data: [{ id: 'replacement-model' }], has_more: false })
+          )
       )
 
       await expect(module.refreshProviderModels({ providerId })).resolves.toMatchObject({

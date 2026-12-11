@@ -4,7 +4,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ACP_ARTIFACT_CLEANUP_FAILED_EVENT_TITLE, type AcpRuntimeEvent } from '../../shared/acp'
 import { NotebookExecutionStopError } from '../../shared/notebook-execution-error'
 import {
+  createSessionFile,
   materializeSessionConversationGraph,
+  normalizeSessionFile,
   type PersistedChatSession
 } from '../../shared/session-persistence'
 import { RuntimeSessionOwner } from '../session-persistence/runtime-session-owner'
@@ -130,6 +132,33 @@ const stopped = (
 })
 
 describe('AcpPromptOutcomeFinalizer', () => {
+  it.each([true, false])(
+    'preserves lost Notebook authority with commitTerminal=%s',
+    async (commitTerminal) => {
+      const harness = createHarness()
+      harness.handles.interruptionCause = 'notebook-authority-lost'
+      if (commitTerminal) {
+        harness.handles.commitTerminal = vi.fn(async (event) => {
+          harness.events.push(event)
+        })
+      }
+      harness.interactions.captureTerminal(harness.interaction, 'cancelled')
+
+      await new AcpPromptOutcomeFinalizer().finalize(
+        harness.handles,
+        stopped({ stopReason: 'cancelled' })
+      )
+
+      expect(harness.events).toContainEqual(
+        expect.objectContaining({
+          kind: 'stop',
+          text: 'cancelled',
+          interruptionCause: 'notebook-authority-lost'
+        })
+      )
+    }
+  )
+
   it('starts terminal retries only after releasing interaction and the admission callback', async () => {
     const h = createHarness()
     let released = false
@@ -158,6 +187,54 @@ describe('AcpPromptOutcomeFinalizer', () => {
     expect(h.handles.onPromptEnded).not.toHaveBeenCalled()
     expect(h.handles.retryTerminalCommits).toHaveBeenCalledOnce()
   })
+
+  it.each([true, false])(
+    'waits for user Stop cleanup before committing its terminal (clean=%s)',
+    async (clean) => {
+      const h = createHarness()
+      const cleanup = Promise.withResolvers<void>()
+      h.handles.interruptionCause = 'notebook-authority-lost'
+      h.handles.disposeArtifact = vi.fn(() => cleanup.promise)
+      h.handles.commitTerminal = vi.fn(async (event) => {
+        h.events.push(event)
+      })
+      await h.interactions.cancelPrompt({
+        sessionId: 's1',
+        notify: async () => {},
+        onAccepted: () => {},
+        onTimeout: () => {}
+      })
+      await h.interactions.cancelPrompt({
+        sessionId: 's1',
+        userInitiated: true,
+        notify: async () => {},
+        onAccepted: () => {},
+        onTimeout: () => {}
+      })
+      h.interactions.captureTerminal(h.interaction, 'stop')
+      expect(h.interactions.isCancellationAccepted(h.interaction, 'runtime')).toBe(true)
+      h.interactions.supersede(h.interaction)
+      const replacement = h.interactions.claim({ sessionId: 's1', kind: 'prompt' })
+      expect(h.interactions.isCancellationAccepted(replacement, 'user')).toBe(false)
+      const final = new AcpPromptOutcomeFinalizer().finalize(
+        h.handles,
+        stopped({ stopReason: 'cancelled' })
+      )
+      await vi.waitFor(() => expect(h.handles.disposeArtifact).toHaveBeenCalledOnce())
+      expect(h.handles.commitTerminal).not.toHaveBeenCalled()
+      if (clean) {
+        cleanup.resolve()
+        await expect(final).resolves.toMatchObject({ stopReason: 'cancelled' })
+      } else {
+        const failure = new NotebookExecutionStopError()
+        cleanup.reject(failure)
+        await expect(final).rejects.toBe(failure)
+      }
+      expect(h.events.map((event) => event.kind)).toEqual([clean ? 'stop' : 'error'])
+      expect(h.events[0].interruptionCause).toBe(clean ? 'notebook-authority-lost' : undefined)
+      expect(h.handles.disposeArtifact).toHaveBeenCalledOnce()
+    }
+  )
 
   it('publishes cleanup failure as a live non-terminal notice without settling the turn', async () => {
     const h = createHarness()
@@ -199,7 +276,7 @@ describe('AcpPromptOutcomeFinalizer', () => {
       expect.objectContaining({
         kind: 'error',
         artifactFailure: true,
-        errorReportable: true
+        failure: expect.objectContaining({ category: 'internal' })
       })
     )
   })
@@ -387,6 +464,9 @@ describe('AcpPromptOutcomeFinalizer', () => {
       })
     }
     harness.handles.interactions = {
+      isCancellationAccepted: harness.interactions.isCancellationAccepted.bind(
+        harness.interactions
+      ),
       captureTerminal: harness.interactions.captureTerminal.bind(harness.interactions),
       current: harness.interactions.current.bind(harness.interactions),
       settle: harness.interactions.settle.bind(harness.interactions),
@@ -483,6 +563,34 @@ describe('AcpPromptOutcomeFinalizer', () => {
     )
   })
 
+  it('identifies the stack overflow reported by ACP without assigning a provider or HTTP status', async () => {
+    const harness = createHarness()
+    const message = 'Maximum call stack size exceeded'
+    const body = JSON.stringify({ error: { type: 'invalid_request_error', message } })
+    const error = Object.assign(new Error('Internal error: ' + body), {
+      name: 'RequestError',
+      code: -32603,
+      data: { message: body }
+    })
+    await expect(
+      new AcpPromptOutcomeFinalizer().finalize(harness.handles, {
+        kind: 'failed',
+        error
+      })
+    ).rejects.toBe(error)
+    expect(harness.events).toContainEqual(
+      expect.objectContaining({
+        kind: 'error',
+        text: message,
+        failure: {
+          category: 'internal',
+          reason: 'internal/model-request-stack-overflow',
+          diagnostics: { code: 'invalid_request_error', model: 'test-model', raw: message }
+        }
+      })
+    )
+  })
+
   it('guides the user when Claude Code cannot connect to the model provider', async () => {
     const harness = createHarness({ now: () => 321 })
     const error = Object.assign(
@@ -504,7 +612,7 @@ describe('AcpPromptOutcomeFinalizer', () => {
     expect(harness.events).toContainEqual(
       expect.objectContaining({
         kind: 'error',
-        providerError: true,
+        failure: expect.objectContaining({ category: 'service' }),
         text: 'Could not connect to the model provider for model "test-model". Check the base URL in Settings → Model and your proxy, VPN, or firewall, then retry. Connection detail: ConnectionRefused.'
       })
     )
@@ -517,7 +625,51 @@ describe('AcpPromptOutcomeFinalizer', () => {
         data: { errorKind: 'request_too_large' }
       }),
       recoverable: 'context-overflow',
-      providerError: false
+      failure: { category: 'input' }
+    },
+    {
+      name: 'OpenCode nested provider context limit',
+      error: Object.assign(
+        new Error(
+          'Internal error: 400 BadRequest: {"error":{"message":"Input exceeds the context limit (1048568 tokens)","type":"invalid_request_error"}}'
+        ),
+        {
+          code: -32603,
+          data: { service: 'session', errorName: 'APIError', statusCode: 400 },
+          name: 'RequestError'
+        }
+      ),
+      recoverable: 'context-overflow',
+      failure: {
+        category: 'input',
+        reason: 'input/context-overflow',
+        contextOverflowSource: 'provider'
+      }
+    },
+    {
+      name: 'OpenCode flattened unsupported parameter',
+      error: Object.assign(new Error('Internal error: Unsupported parameter: temperature'), {
+        code: -32603,
+        data: { service: 'session', errorName: 'APIError' },
+        name: 'RequestError'
+      }),
+      recoverable: undefined,
+      failure: { category: 'configuration', reason: 'configuration/request-invalid' }
+    },
+    {
+      name: 'OpenCode nested unsupported parameter',
+      error: Object.assign(
+        new Error(
+          'Internal error: 400 BadRequest: {"error":{"message":"Unsupported parameter: temperature","type":"invalid_request_error"}}'
+        ),
+        {
+          code: -32603,
+          data: { service: 'session', errorName: 'APIError', statusCode: 400 },
+          name: 'RequestError'
+        }
+      ),
+      recoverable: undefined,
+      failure: { category: 'configuration', reason: 'configuration/request-invalid' }
     },
     {
       name: 'OpenCode typed overflow without provider wording',
@@ -532,7 +684,7 @@ describe('AcpPromptOutcomeFinalizer', () => {
         }
       ),
       recoverable: 'context-overflow',
-      providerError: false
+      failure: { category: 'input' }
     },
     {
       name: 'OpenCode session service failure',
@@ -542,7 +694,7 @@ describe('AcpPromptOutcomeFinalizer', () => {
         name: 'RequestError'
       }),
       recoverable: 'session-lost',
-      providerError: false
+      failure: { category: 'session' }
     },
     {
       name: 'OpenCode session read stream EOF',
@@ -555,7 +707,7 @@ describe('AcpPromptOutcomeFinalizer', () => {
         }
       ),
       recoverable: 'session-lost',
-      providerError: false
+      failure: { category: 'session' }
     },
     {
       name: 'non-session OpenCode service failure',
@@ -565,13 +717,13 @@ describe('AcpPromptOutcomeFinalizer', () => {
         name: 'RequestError'
       }),
       recoverable: undefined,
-      providerError: false
+      failure: { category: 'service', responseMessage: 'OpenCode service failure' }
     },
     {
       name: 'provider error',
       error: Object.assign(new Error('Invalid API key'), { data: { errorName: 'APIError' } }),
       recoverable: undefined,
-      providerError: true
+      failure: { category: 'configuration' }
     },
     {
       name: 'Claude Code provider 4xx with an unknown error kind',
@@ -586,7 +738,7 @@ describe('AcpPromptOutcomeFinalizer', () => {
         }
       ),
       recoverable: undefined,
-      providerError: true
+      failure: { category: 'configuration' }
     },
     {
       name: 'Claude Code API connection refused with an unknown error kind',
@@ -599,7 +751,7 @@ describe('AcpPromptOutcomeFinalizer', () => {
         }
       ),
       recoverable: undefined,
-      providerError: true
+      failure: { category: 'service' }
     },
     {
       name: 'Claude Code API connection closed mid-response',
@@ -614,13 +766,22 @@ describe('AcpPromptOutcomeFinalizer', () => {
         }
       ),
       recoverable: undefined,
-      providerError: true
+      failure: { category: 'service' }
+    },
+    {
+      name: 'ACP missing resource without session ownership',
+      error: Object.assign(new Error('Resource not found'), {
+        code: -32002,
+        data: { uri: 'file:///missing' }
+      }),
+      recoverable: undefined,
+      failure: { category: 'internal' }
     },
     {
       name: 'ACP error',
       error: new Error('protocol failed'),
       recoverable: undefined,
-      providerError: false
+      failure: { category: 'internal' }
     }
   ])('classifies a fresh $name and cleans up once', async (testCase) => {
     const harness = createHarness({ now: () => 321 })
@@ -640,7 +801,7 @@ describe('AcpPromptOutcomeFinalizer', () => {
         kind: 'error',
         timestamp: 321,
         recoverable: testCase.recoverable,
-        providerError: testCase.providerError,
+        failure: expect.objectContaining({ category: testCase.failure?.category }),
         terminalContextWindow: {
           termination: { kind: 'error' },
           contextWindow: { used: 12, size: 128_000 },
@@ -860,6 +1021,75 @@ const ownerHarness = () => {
 }
 
 describe('prompt finalization with the Runtime Session owner', () => {
+  it.each(['stop', 'error'] as const)(
+    'stores Team receipts on the response without a token sample after %s',
+    async (terminalKind) => {
+      const h = ownerHarness()
+      await h.owner.begin(h.scope)
+      const handles = h.handles(async () => undefined)
+      handles.teamTurnBilling = { recordRefs: [`${'f'.repeat(64)}:req_abcdefghijklmnop`] }
+      handles.pushEvent({
+        kind: 'message',
+        role: 'assistant',
+        level: 'info',
+        title: 'Output',
+        text: 'Response',
+        sessionId: h.scope.sessionId,
+        promptMessageId: h.scope.promptMessageId
+      })
+      const finalizer = new AcpPromptOutcomeFinalizer()
+      if (terminalKind === 'stop') {
+        h.interactions.captureTerminal(h.interaction, 'stop')
+        await finalizer.finalize(handles, h.stopped('end_turn'))
+      } else {
+        const failure = new Error('Provider connection closed')
+        await expect(finalizer.finalize(handles, { kind: 'failed', error: failure })).rejects.toBe(
+          failure
+        )
+      }
+      await h.owner.flush(h.scope.sessionId, h.scope.promptMessageId)
+      const reopened = normalizeSessionFile(JSON.parse(JSON.stringify(createSessionFile(h.read()))))
+      const response = reopened?.messages.find(({ role }) => role === 'agent')
+      expect(response?.teamTurnBilling).toEqual(handles.teamTurnBilling)
+      expect(response?.turnUsage).toBeUndefined()
+    }
+  )
+
+  it('preserves earlier continuation Team receipts when a later continuation fails before calling Team', async () => {
+    const h = ownerHarness()
+    await h.owner.begin(h.scope)
+    const finalizer = new AcpPromptOutcomeFinalizer()
+    const firstHandles = h.handles(async () => undefined)
+    firstHandles.teamTurnBilling = { recordRefs: [`${'f'.repeat(64)}:req_abcdefghijklmnop`] }
+    firstHandles.pushEvent({
+      kind: 'message',
+      role: 'assistant',
+      level: 'info',
+      title: 'Output',
+      text: 'Part 1',
+      sessionId: h.scope.sessionId,
+      promptMessageId: h.scope.promptMessageId
+    })
+    h.interactions.captureTerminal(h.interaction, 'stop')
+    await finalizer.finalize(firstHandles, h.stopped('end_turn'))
+
+    const secondInteraction = h.interactions.claim({ sessionId: h.scope.sessionId, kind: 'prompt' })
+    const secondHandles = {
+      ...h.handles(async () => undefined),
+      interaction: secondInteraction,
+      teamTurnBilling: undefined
+    }
+    const failure = new Error('Local pre-dispatch failure')
+    await expect(
+      finalizer.finalize(secondHandles, { kind: 'failed', error: failure })
+    ).rejects.toBe(failure)
+
+    await h.owner.flush(h.scope.sessionId, h.scope.promptMessageId)
+    const reopened = normalizeSessionFile(JSON.parse(JSON.stringify(createSessionFile(h.read()))))
+    const response = reopened?.messages.find(({ role }) => role === 'agent')
+    expect(response?.teamTurnBilling).toEqual(firstHandles.teamTurnBilling)
+  })
+
   it.each([
     ['cancelled', 'cancelled'],
     ['end_turn', 'completed']

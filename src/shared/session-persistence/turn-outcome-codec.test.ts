@@ -9,20 +9,51 @@ const future = { futureField: { nested: true } }
 describe('sanitizeTurnOutcome forward compatibility', () => {
   it.each([
     [{ kind: 'completed', settledAt: 2 }],
-    [{ kind: 'failed', settledAt: 2, error: 'Bad', errorReportable: false }],
-    [{ kind: 'failed', settledAt: 2, recovery: 'retry-artifact-publication' }],
+    [
+      {
+        kind: 'failed',
+        settledAt: 2,
+        error: 'Bad',
+        failure: { category: 'service' as const, diagnostics: {} }
+      }
+    ],
+    [
+      {
+        kind: 'failed',
+        settledAt: 2,
+        failure: { category: 'internal', diagnostics: {} },
+        recovery: 'retry-artifact-publication'
+      }
+    ],
     [{ kind: 'cancelled', settledAt: 2, recovery: 'resume' }],
+    [
+      {
+        kind: 'interrupted',
+        settledAt: 2,
+        cause: 'notebook-authority-lost',
+        failure: { category: 'session' as const, diagnostics: {} },
+        recovery: 'resume'
+      }
+    ],
     [
       {
         kind: 'interrupted',
         settledAt: 2,
         cause: 'app-restart',
         error: 'Interrupted',
-        errorReportable: false,
+        failure: { category: 'service' as const, diagnostics: {} },
         recovery: 'resume'
       }
     ],
-    [{ kind: 'interrupted', settledAt: 2, cause: 'connection-lost', recovery: 'resume' }]
+    [
+      {
+        kind: 'interrupted',
+        settledAt: 2,
+        cause: 'connection-lost',
+        recovery: 'resume',
+        failure: { category: 'session', diagnostics: {} }
+      }
+    ]
   ])('keeps a known kind and strips unknown fields: %j', (outcome) => {
     const result = sanitizeTurnOutcome({ ...outcome, ...future, another: 1 })
     expect(result).toEqual(outcome)
@@ -45,7 +76,8 @@ describe('sanitizeTurnOutcome forward compatibility', () => {
         {
           kind: 'failed',
           settledAt: 2,
-          error: 'Bad'
+          error: 'Bad',
+          failure: { category: 'internal', diagnostics: { raw: 'Bad' } }
         }
       )
     }
@@ -131,7 +163,8 @@ describe('Turn Outcome in a Session file written by a future version', () => {
       expect(byId.get('prompt-a')?.turnOutcome).toEqual({
         kind: 'failed',
         settledAt: 2,
-        error: 'Old failure'
+        error: 'Old failure',
+        failure: { category: 'internal', diagnostics: { raw: 'Old failure' } }
       })
       expect(byId.get('prompt-b')?.turnOutcome).toEqual({ kind: 'completed', settledAt: 4 })
     }
@@ -143,5 +176,99 @@ describe('Turn Outcome in a Session file written by a future version', () => {
       sanitizeMessage({ ...message, turnOutcome: { kind: 'completed', settledAt: 2, ...future } })
         ?.turnOutcome
     ).toEqual({ kind: 'completed', settledAt: 2 })
+  })
+})
+
+describe('legacy failure migration', () => {
+  it.each([
+    ['failed', false, 'service'],
+    ['failed', true, 'internal'],
+    ['failed', undefined, 'internal'],
+    ['interrupted', false, 'session'],
+    ['interrupted', true, 'internal'],
+    ['interrupted', undefined, 'internal']
+  ] as const)('maps %s with legacy flag %s to %s', (kind, errorReportable, category) => {
+    const outcome = sanitizeTurnOutcome({
+      kind,
+      settledAt: 1,
+      error: 'legacy',
+      errorReportable,
+      cause: 'app-restart',
+      recovery: 'resume'
+    })
+    expect(outcome).toMatchObject({ failure: { category, diagnostics: { raw: 'legacy' } } })
+    expect(JSON.stringify(outcome)).not.toContain('errorReportable')
+  })
+  it.each([
+    [
+      { adapterCode: 'protocol', phase: 'missing-done' },
+      { adapterCode: 'protocol', phase: 'missing-done' }
+    ],
+    [{ providerExcerpt: 'Too many requests' }, { providerExcerpt: 'Too many requests' }],
+    [{ providerExcerpt: 'Too many requests. PRIVATE_PROMPT' }, {}],
+    [{ adapterCode: 'arbitrary detail', phase: 'arbitrary detail' }, {}]
+  ])('restores only recognized harness diagnostics', (input, expected) => {
+    expect(
+      sanitizeTurnOutcome({
+        kind: 'failed',
+        settledAt: 1,
+        failure: { category: 'service', diagnostics: { protocol: 'responses', ...input } }
+      })
+    ).toEqual({
+      kind: 'failed',
+      settledAt: 1,
+      failure: { category: 'service', diagnostics: { protocol: 'responses', ...expected } }
+    })
+  })
+  it('restores a known provider explanation without its old echoed request', () => {
+    const raw = "Unsupported parameter: 'temperature'. PRIVATE_PROMPT"
+    const outcome = sanitizeTurnOutcome({
+      kind: 'failed',
+      settledAt: 1,
+      failure: {
+        category: 'configuration',
+        responseMessage: raw,
+        diagnostics: { raw: 'Internal error: ' + raw }
+      }
+    })
+    expect(outcome).toMatchObject({
+      failure: { responseMessage: "Unsupported parameter: 'temperature'" }
+    })
+    expect(JSON.stringify(outcome)).not.toContain('PRIVATE_PROMPT')
+  })
+  it('drops a misplaced provider response from an internal failure', () => {
+    const diagnostics = { code: '-32603', raw: 'Example adapter failure' }
+    const outcome = sanitizeTurnOutcome({
+      kind: 'failed',
+      settledAt: 1,
+      failure: { category: 'internal', responseMessage: 'Example response', diagnostics }
+    })
+    expect(outcome).toEqual({
+      kind: 'failed',
+      settledAt: 1,
+      failure: { category: 'internal', diagnostics }
+    })
+  })
+  it('prefers classified data and strips invalid diagnostic fields', () => {
+    const outcome = sanitizeTurnOutcome({
+      kind: 'failed',
+      settledAt: 1,
+      errorReportable: false,
+      failure: {
+        category: 'configuration',
+        reason: 'service/wrong-category',
+        responseMessage: 'Provider rejected the request',
+        diagnostics: { status: '401', model: 'example', requestId: 123, raw: 'detail' }
+      }
+    })
+    expect(outcome).toEqual({
+      kind: 'failed',
+      settledAt: 1,
+      failure: {
+        category: 'configuration',
+        responseMessage: 'Provider rejected the request',
+        diagnostics: { model: 'example', raw: 'detail' }
+      }
+    })
   })
 })

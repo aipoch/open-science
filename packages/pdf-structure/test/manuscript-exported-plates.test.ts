@@ -2,11 +2,14 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 import { readPdfFixture } from './read-fixture'
-const { excludePdfLineNumbers, groupPageLines, captionKind } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+const { excludePdfLineNumbers, groupPageLines } = await import(
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
+)
+const { captionKind } = await import(
+  pathToFileURL(resolve('resources/shared/caption-kind.mjs')).href
 )
 const { matchFigureSequence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-sequence.mjs')).href
+  pathToFileURL(resolve('resources/figure/sequence.mjs')).href
 )
 const fixture = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/manuscript-legends-and-native-exported-plates.jsonl'))

@@ -25,7 +25,7 @@ export type UpdateDownloadOptions = { nonInteractive?: boolean }
 // revealing this artifact never accepts a renderer-provided path or starts the installer.
 export type UpdateInstaller = {
   fileName: string
-  format: 'zip' | 'dmg' | 'exe' | 'deb' | 'appimage' | 'unknown'
+  format: 'app' | 'zip' | 'dmg' | 'exe' | 'deb' | 'appimage' | 'unknown'
   platform: NodeJS.Platform
 }
 export type UpdateInstallerRevealResult = 'revealed' | 'missing' | 'unavailable'
@@ -41,6 +41,9 @@ export type UpdateApplyOptions = {
 export type UpdateStatus = {
   state: UpdateState
   current: string
+  // Present on desktops that support conditional background downloads.
+  automaticDownloads?: boolean
+  backgroundDownload?: boolean
   latest?: string
   notes?: string
   localizedNotes?: LocalizedReleaseNotes
@@ -52,6 +55,7 @@ export type UpdateStatus = {
   // the dialog can render the shared DownloadProgressLine.
   downloadProgress?: import('@aipoch/resilient-download').DownloadProgress
   artifactSha512?: string // provider checksum of the downloaded installer; rechecked before extraction
+  retryInstallation?: boolean // An explicitly retriable Windows installer from a prior handoff.
   localPath?: string // set when state === 'ready'
   // A previously confirmed current artifact disappeared or changed. Separate from lifecycle errors
   // so read-only inspection can report it without hiding an existing install/recovery failure.
@@ -106,8 +110,10 @@ export type UpdateRecoveryStatus = {
     | 'controller-held'
     | 'operation-pending'
     | 'other-runtime'
+    | 'foreign-process'
     | 'occupancy-unknown'
     | 'unsupported-channel'
+  blockingProcesses?: { pid: number; name?: string }[]
 }
 export type UpdateCliConfirmation = {
   token: string

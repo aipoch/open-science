@@ -7,6 +7,7 @@
     "src/main/managed-preview-ipc.test.ts",
     "src/main/managed-preview-ipc.ts",
     "src/main/managed-preview-protocol.test.ts",
+    "src/main/managed-preview-policy.ts",
     "src/main/managed-preview-protocol.ts",
     "src/main/managed-preview-resources.test.ts",
     "src/main/managed-preview-resources.ts",
@@ -21,7 +22,7 @@
     "src/main/managed-preview-handler.ts",
     "src/main/managed-preview-owner-registry.ts"
   ],
-  "consumerModules": [],
+  "consumerModules": ["research_video", "desktop_composition"],
   "testFiles": {
     "owner": [
       "src/main/image-preview-resize.test.ts",
@@ -469,7 +470,6 @@
       "src/main/literature/pdf-translation/diagnostics.test.ts",
       "src/main/literature/pdf-translation/index.test.ts",
       "src/main/literature/pdf-translation/ipc.test.ts",
-      "src/main/literature/pdf-translation/local.test.ts",
       "src/main/literature/pdf-translation/pdf-cache.test.ts",
       "src/main/literature/pdf-translation/reader-ownership.test.ts",
       "src/main/literature/pdf-translation/usage.test.ts",
@@ -874,9 +874,14 @@
       "src/main/desktop-runtime-transport-diagnostics.test.ts",
       "src/main/desktop-runtime-session-size.integration.test.ts",
       "src/main/notebook-payload.integration.test.ts",
-      "src/main/web-service/session-payload.integration.test.ts"
+      "src/main/web-service/session-payload.integration.test.ts",
+      "src/main/research-video/lifecycle.test.ts",
+      "src/main/research-video/presentation.test.ts",
+      "src/main/research-video/export-control.test.ts",
+      "src/main/composition/research-film.test.ts"
     ]
   },
   "capabilityOverlays": ["e2e_regressions", "e2e_delegation", "windows_sensitive"],
-  "fallbackCapability": "main_runtime"
+  "fallbackCapability": "main_runtime",
+  "fullTestReason": "Film retention adds research-video consumers and file-lifetime coordination beyond the reviewed preview boundary; retain full validation until the expanded contracts are reviewed."
 }

@@ -1,0 +1,27 @@
+{
+  "ownerPaths": [
+    "src/main/settings/reasoning-replay-schema.ts",
+    "src/main/settings/responses-reasoning-replay-store.ts"
+  ],
+  "interfacePaths": ["src/main/settings/responses-reasoning-replay-store.ts"],
+  "consumerModules": [
+    "desktop_composition",
+    "session_persistence",
+    "settings_backend_resolution",
+    "settings_service_facade"
+  ],
+  "testFiles": {
+    "owner": ["src/main/settings/responses-reasoning-replay.test.ts"],
+    "contract": [
+      "src/main/host-layer-dependencies.architecture.test.ts",
+      "src/main/session-persistence/coordinator.architecture.test.ts",
+      "src/main/settings/settings-backend.architecture.test.ts"
+    ],
+    "consumer": [
+      "src/main/acp/provider-session-resumer.test.ts",
+      "src/main/session-persistence/deletion-integration.test.ts"
+    ]
+  },
+  "capabilityOverlays": ["windows_sensitive", "e2e_regressions"],
+  "fallbackCapability": "main_runtime"
+}

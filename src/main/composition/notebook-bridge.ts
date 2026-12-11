@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { assertResearchSessionWritable } from '../storage/session-package-state'
 import type { GrantedLocalRootsRepository } from '../local-fs/granted-roots-repository'
 import { runtimeMetadata } from '../runtime-metadata'
 import { bindNotebookApprovals } from './notebook-approvals'
@@ -32,6 +34,7 @@ import { HostLineageService } from '../notebook/host-lineage-service'
 import { HostModelService } from '../notebook/host-model-service'
 import { HostSessionsService } from '../notebook/host-sessions-service'
 import { HostViewImageService } from '../notebook/host-view-image-service'
+import type { ImageModelService } from '../image-model/service'
 import { NotebookInputRegistry } from '../notebook/input-registry'
 import { NotebookLocalRpcServer } from '../notebook/local-rpc-server'
 import type { NotebookRuntimeService } from '../notebook/runtime-service'
@@ -50,6 +53,9 @@ import { WslSetupOwner } from '../wsl/wsl-setup-owner'
 import { WslSetupSessionOwner } from '../wsl/wsl-setup-session-owner'
 import { openWslSetupPowerShellTerminal } from '../wsl/wsl-setup-terminal'
 import { wsl2BashPreviewStatus } from '../wsl/wsl2-preview-gate'
+
+const imageWriteOperationId = (invocationId: string): string =>
+  `image-${createHash('sha256').update(invocationId).digest('hex')}`
 
 export async function composeNotebookBridge({
   wslSetupSessions,
@@ -70,6 +76,7 @@ export async function composeNotebookBridge({
   visionEvidenceRepository,
   notebookService,
   notebookLocalRpc,
+  imageModel,
   grantedRootsRepository,
   specialistService,
   memoryService,
@@ -98,11 +105,15 @@ export async function composeNotebookBridge({
   configRoot: ReturnType<typeof resolveConfigRoot>
   projectFilesRepository: ReturnType<typeof createManagedFileIndexRepository>
   notebookInputRegistry: NotebookInputRegistry
-  sessionPersistenceCoordinator: Pick<SessionPersistenceCommands, 'runSessionMutation'>
+  sessionPersistenceCoordinator: Pick<
+    SessionPersistenceCommands,
+    'runSessionMutation' | 'findSessionForContinuation'
+  >
   visionEvidenceRepository: VisionEvidenceRepository
   notebookService: NotebookRuntimeService
   grantedRootsRepository: GrantedLocalRootsRepository
   notebookLocalRpc: ReturnType<typeof createNotebookApplicationModule>['capability']['localRpc']
+  imageModel: ImageModelService
   specialistService: SpecialistService
   memoryService: MemoryService
   removeResourceTags: (resources: Parameters<TagService['removeResources']>[0]) => Promise<void>
@@ -154,6 +165,20 @@ export async function composeNotebookBridge({
     onPublishedSkillsChanged: requestSkillCatalogRefresh
   })
   const hostLlmLog = createLogger('notebook:host-llm')
+  const visionInferenceRunner = new RestrictedInferenceRunner({
+    appVersion: runtimeMetadata().version,
+    configRoot,
+    profileNamespace: 'vision-evidence',
+    resolveTarget: (target, context) =>
+      settingsService.resolveExplicitAgentBackend(target, context),
+    allowNativeCodexSubscription: true
+  })
+  const imageInputCompatibility = new ImageInputCompatibilityOwner({
+    captureTarget: () => settingsService.admitVisionModel(),
+    runner: visionInferenceRunner,
+    evidenceRepository: visionEvidenceRepository,
+    recordUsage: recordAuxiliaryUsage
+  })
   const hostModelService = new HostModelService({
     captureTarget: () => settingsService.captureActiveExplicitAgentBackendTarget(),
     captureSessionModel: (sessionId) => runtimeRef.current?.captureSessionModel(sessionId),
@@ -176,8 +201,11 @@ export async function composeNotebookBridge({
   const hostViewImageService = new HostViewImageService({
     catalog: projectFilesRepository,
     managedFileVersions: managedFileVersionService,
-    captureBackend: (sessionId) => {
-      const backend = runtimeRef.current?.captureSessionBackend(sessionId)
+    captureBackend: (caller, options) => {
+      if (caller.role === 'delegate') {
+        return notebookRpcServerRef.current?.captureDelegatedViewImageBackend(caller, options)
+      }
+      const backend = runtimeRef.current?.captureSessionBackend(caller.sessionId)
       return backend
         ? {
             frameworkId: backend.framework.id,
@@ -188,6 +216,29 @@ export async function composeNotebookBridge({
             generationToken: backend
           }
         : undefined
+    },
+    captureVisionRelay: () => imageInputCompatibility.isAvailable(),
+    prepareVisionEvidence: async ({ images, projectId, sessionId, signal }) => {
+      const prepared = await imageInputCompatibility.prepare({
+        content: images.map(({ data, mimeType }) => ({ type: 'image', data, mimeType })),
+        supportsImageInput: false,
+        projectId,
+        sessionId,
+        historyImageCount: 0,
+        evidenceContext: 'notebook-tool-result',
+        signal
+      })
+      if (typeof prepared === 'string' || prepared.length !== images.length) {
+        throw new Error('Vision relay did not return evidence for every image.')
+      }
+      return prepared
+        .map((block) => {
+          if (block.type !== 'text' || !block.text.trim()) {
+            throw new Error('Vision relay did not return evidence for every image.')
+          }
+          return block.text
+        })
+        .join('\n\n')
     }
   })
   const resolveHostReferencedSession = async (
@@ -206,7 +257,19 @@ export async function composeNotebookBridge({
       ? { projectId: summary.projectId }
       : undefined
   }
-  bindNotebookApprovals(notebookService, () => runtimeRef.current)
+  bindNotebookApprovals(
+    notebookService,
+    () => runtimeRef.current,
+    async (projectId, sessionId) => {
+      const session = await sessionPersistenceCoordinator.findSessionForContinuation(
+        projectId,
+        sessionId
+      )
+      return session && session.archivedAt === undefined && !session.packageOrigin
+        ? session.permissionProfile
+        : undefined
+    }
+  )
   const notebookRpcServer = await modules.add(
     new NotebookLocalRpcServer(notebookLocalRpc, {
       authorizedDirectories: () => grantedRootsRepository.authorizedSnapshot(),
@@ -268,6 +331,72 @@ export async function composeNotebookBridge({
             () => artifactProvenanceRepository.replayVersion(request)
           )
       },
+      imageModel,
+      readImageArtifact: (binding, invocationId) =>
+        artifactProvenanceRepository.readImageInvocationVersion({
+          ...binding,
+          invocationId,
+          writeOperationId: imageWriteOperationId(invocationId)
+        }),
+      writeImageArtifact: (binding, input) =>
+        sessionPersistenceCoordinator.runSessionMutation(
+          binding.projectId,
+          binding.appSessionId,
+          async () => {
+            await assertResearchSessionWritable(
+              resolveDataRoot(),
+              binding.projectId,
+              binding.appSessionId
+            )
+            const loaded = await sessionRepository.loadSessionWithDiagnostics(
+              binding.projectId,
+              binding.appSessionId,
+              { mode: 'read-only' }
+            )
+            const graph = loaded.status === 'found' ? loaded.session.conversationGraph : undefined
+            if (
+              !graph?.frames.some(({ id }) => id === binding.agentFrameId) ||
+              !graph.branches.some(
+                ({ id, agentFrameId }) =>
+                  id === binding.messageBranchId && agentFrameId === binding.agentFrameId
+              )
+            )
+              throw new Error('Image result owner is unavailable.')
+            const publication = new AbortController()
+            const owner = {
+              appSessionId: binding.appSessionId,
+              artifactRunId: binding.artifactRunId,
+              rootFrameId: binding.rootFrameId,
+              agentFrameId: binding.agentFrameId,
+              messageBranchId: binding.messageBranchId,
+              runtimeSegmentId: binding.runtimeSegmentId,
+              promptMessageId: binding.promptMessageId
+            }
+            try {
+              return await artifactProvenanceRepository.writeAppGeneratedVersion({
+                ...owner,
+                projectId: binding.projectId,
+                artifactStorageSessionId: binding.artifactStorageSessionId,
+                messageBranchAncestry: binding.messageBranchAncestry
+                  ? [...binding.messageBranchAncestry]
+                  : undefined,
+                messageAncestry: binding.messageAncestry ? [...binding.messageAncestry] : undefined,
+                agentName: binding.agentName,
+                writeOperationId: imageWriteOperationId(input.producer.invocationId),
+                filename: input.filename,
+                content: input.content,
+                contentType: input.mimeType,
+                producer: {
+                  ...input.producer,
+                  // A same-turn source can be validated while this admitted publication drains.
+                  inputScope: { ...owner, assertActive: () => publication.signal.throwIfAborted() }
+                }
+              })
+            } finally {
+              publication.abort()
+            }
+          }
+        ),
       hostArtifacts: new HostArtifactsService(projectFilesRepository, immutableInputAuthority),
       delegationInputCatalog: projectFilesRepository,
       hostLineage: new HostLineageService({
@@ -382,35 +511,19 @@ export async function composeNotebookBridge({
     .catch((error) =>
       hostLlmLog.error('stale host.llm profile cleanup failed', diagnosticErrorFields(error))
     )
-  const visionInferenceRunner = new RestrictedInferenceRunner({
-    appVersion: runtimeMetadata().version,
-    configRoot,
-    profileNamespace: 'vision-evidence',
-    resolveTarget: (target, context) =>
-      settingsService.resolveExplicitAgentBackend(target, context),
-    allowNativeCodexSubscription: true
-  })
   void visionInferenceRunner
     .sweepStaleProfiles()
     .catch((error) =>
       hostLlmLog.error('stale Vision model profile cleanup failed', diagnosticErrorFields(error))
     )
-  const imageInputCompatibility = await modules.add(
-    new ImageInputCompatibilityOwner({
-      captureTarget: () => settingsService.admitVisionModel(),
-      runner: visionInferenceRunner,
-      evidenceRepository: visionEvidenceRepository,
-      recordUsage: recordAuxiliaryUsage
-    }),
-    (owner) => ({
-      name: 'image-input-compatibility',
-      capability: owner,
-      dispose: () => {
-        owner.clear()
-        return visionInferenceRunner.shutdown()
-      }
-    })
-  )
+  await modules.add(imageInputCompatibility, (owner) => ({
+    name: 'image-input-compatibility',
+    capability: owner,
+    dispose: () => {
+      owner.clear()
+      return visionInferenceRunner.shutdown()
+    }
+  }))
   notebookRpcServerRef.current = notebookRpcServer
   composition.phase('notebook-rpc')
   // Register ownership before ACP construction. Reverse disposal therefore drains ACP + Notebook

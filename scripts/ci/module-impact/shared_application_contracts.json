@@ -1,5 +1,8 @@
 {
   "ownerPaths": [
+    "src/shared/send-attempt-diagnostics.ts",
+    "src/shared/acp-select-options.ts",
+    "src/shared/agent-framework-id.ts",
     "src/shared/interface-scale.ts",
     "src/shared/bootstrap.ts",
     "src/shared/cli.ts",
@@ -20,11 +23,17 @@
     "src/shared/session-plan/contract.ts",
     "src/shared/settings.test.ts",
     "src/shared/settings.ts",
+    "src/shared/settings-types.ts",
+    "src/shared/settings-runtime.ts",
     "src/shared/specialist-marketplace.ts",
     "src/shared/specialist.test.ts",
     "src/shared/specialist.ts",
     "src/shared/task-api.ts",
+    "src/shared/task-continuation.ts",
+    "src/shared/task-interaction-decision-source.ts",
+    "src/shared/task-interaction.ts",
     "src/shared/web-event-connection.ts",
+    "src/shared/web-tools.ts",
     "src/shared/window-controls.test.ts",
     "src/shared/window-controls.ts",
     "src/shared/wsl-setup.ts",
@@ -35,9 +44,18 @@
     "src/shared/session-event-hydrator.ts",
     "src/shared/session-event-hydrator.test.ts",
     "src/shared/runtime-startup.ts",
-    "src/shared/provider-url-policy.ts"
+    "src/shared/provider-url-policy.ts",
+    "src/shared/codebuddy-subscription.ts",
+    "src/shared/team.ts",
+    "src/shared/team-skills.ts",
+    "src/shared/team.test.ts",
+    "src/shared/provider-network-authorization.test.ts",
+    "src/shared/provider-network-authorization.ts",
+    "src/shared/provider-url-policy-http.test.ts"
   ],
   "interfacePaths": [
+    "src/shared/send-attempt-diagnostics.ts",
+    "src/shared/agent-framework-id.ts",
     "src/shared/interface-scale.ts",
     "src/shared/application-command-contract.ts",
     "src/shared/bootstrap.ts",
@@ -54,10 +72,15 @@
     "src/shared/remote-access.ts",
     "src/shared/session-plan/contract.ts",
     "src/shared/settings.ts",
+    "src/shared/settings-types.ts",
+    "src/shared/settings-runtime.ts",
     "src/shared/specialist-marketplace.ts",
     "src/shared/specialist.ts",
     "src/shared/task-api.ts",
+    "src/shared/task-continuation.ts",
+    "src/shared/task-interaction.ts",
     "src/shared/web-event-connection.ts",
+    "src/shared/web-tools.ts",
     "src/shared/window-controls.ts",
     "src/shared/wsl-setup.ts",
     "src/shared/config-root.ts",
@@ -65,7 +88,10 @@
     "src/shared/runtime-payload-client.ts",
     "src/shared/session-event-hydrator.ts",
     "src/shared/runtime-startup.ts",
-    "src/shared/provider-url-policy.ts"
+    "src/shared/provider-url-policy.ts",
+    "src/shared/team.ts",
+    "src/shared/team-skills.ts",
+    "src/shared/provider-network-authorization.ts"
   ],
   "consumerModules": [
     "host_command_runtime",
@@ -89,7 +115,10 @@
       "src/shared/renderer-contracts/definition.test.ts",
       "src/shared/pdf-text.test.ts",
       "src/shared/runtime-payload-client.test.ts",
-      "src/shared/session-event-hydrator.test.ts"
+      "src/shared/session-event-hydrator.test.ts",
+      "src/shared/team.test.ts",
+      "src/shared/provider-network-authorization.test.ts",
+      "src/shared/provider-url-policy-http.test.ts"
     ],
     "contract": [],
     "consumer": [

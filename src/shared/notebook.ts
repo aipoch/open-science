@@ -19,15 +19,20 @@ import {
 } from './application-command-contract'
 import type { ArtifactFile } from './artifacts'
 import type { ExecutionFileEvidenceSummary } from './execution-file-evidence'
+import type { NotebookExecutionRefusal } from './execution-recovery'
 import type { NotebookRuntimeBindings } from './notebook-runtime'
 import type { OptionalProjectIdScope, ProjectIdScope } from './project-scope'
 
 export const NOTEBOOKS_DIR = 'notebooks'
+export const NOTEBOOK_INPUTS_DIR = 'inputs'
+export const MAX_NOTEBOOK_INPUT_FILENAME_BYTES = 255
+export const NOTEBOOK_INPUT_DIGEST_LENGTH = 64
 export const NOTEBOOK_RUN_FILE = 'run.json'
+export const NOTEBOOK_RUN_CONNECTOR_ATTEMPT_LIMIT = 256
 // Execution authorization canonicalizes omitted control/shell deadlines to the same defaults used
 // by the MCP schema and process owner. These are runtime constants, not persisted schema fields.
 export const NOTEBOOK_REPL_DEFAULT_TIMEOUT_MS = 30 * 60 * 1_000 + 15_000
-export const NOTEBOOK_SHELL_DEFAULT_TIMEOUT_MS = 120_000
+export const NOTEBOOK_SHELL_DEFAULT_TIMEOUT_MS = 300_000
 
 export type ShellRuntimeBinding =
   | Readonly<{
@@ -52,7 +57,10 @@ export type NotebookRunSource = 'agent' | 'user'
 export type NotebookExecutionRpcMethod = 'execute' | 'executeControl' | 'executeShell'
 
 export type RequestNotebookNetworkAccessRequest = NotebookSessionRequest & {
+  recordId?: string
   hostname: string
+  port?: number
+  protocol?: 'http' | 'https'
   reason: string
   runtime?: 'python' | 'r' | 'repl' | 'bash'
   command?: string
@@ -60,7 +68,17 @@ export type RequestNotebookNetworkAccessRequest = NotebookSessionRequest & {
 
 export type RequestNotebookNetworkAccessResult = Readonly<{
   hostname: string
-  status: 'alreadyAllowed' | 'allowedOnce' | 'alwaysAllowed' | 'denied' | 'blocked' | 'unavailable'
+  port?: number
+  protocol?: 'http' | 'https'
+  scope?: 'once' | 'project' | 'global'
+  status:
+    | 'alreadyAllowed'
+    | 'allowedOnce'
+    | 'projectAllowed'
+    | 'alwaysAllowed'
+    | 'denied'
+    | 'blocked'
+    | 'unavailable'
   decisionSource?:
     'missing-command-context' | 'aborted' | 'user-decision' | 'approval-surface-unavailable'
   message?: string
@@ -93,6 +111,18 @@ export type NotebookBackgroundRunResult = Readonly<{
   // Present on Agent queries. Terminal results report whether this query suppressed the fallback
   // or automatic delivery was already committed; non-terminal snapshots remain `pending`.
   followUpDelivery?: 'pending' | 'suppressed' | 'committed'
+}>
+
+export type DirectNotebookExecutionStatus = Readonly<{
+  requestId: string
+  status: 'starting' | 'waiting_for_user' | 'failed' | 'unconfirmed'
+  interactionId?: string
+  code?: 'notebook_review_declined' | 'notebook_execution_admission_failed'
+  reasonCode?: 'notebook_runtime_selection_required'
+  next?: {
+    action: 'list_notebook_runtimes'
+    arguments: { language: NotebookLanguage }
+  }
 }>
 
 export type NotebookBackgroundRunErrorDetail = Readonly<{
@@ -304,6 +334,8 @@ export type NotebookOutput =
       // image/png is base64.
       type: 'display'
       data: Record<string, string>
+      /** Read projection only. Stored records retain the captured MIME bundle. */
+      deferredImageTypes?: string[]
     }
 
 export type NotebookWorkingFile = {
@@ -424,6 +456,9 @@ export type NotebookRunRecord = {
   kernelDispatched?: boolean
   // False proves no user source began execution; absent evidence remains conservative.
   executionStarted?: boolean
+  // Distinct connector catalog IDs resolved by the host during this REPL Run, including failures.
+  // Keep arguments, tool results and errors out of this resource evidence.
+  connectorAttempts?: readonly string[]
   // Sticky for the kernel epoch: every later Python run retains the complete loaded-helper set,
   // even when that cell omitted helperModules.
   helperModules?: NotebookHelperModuleEvidence[]
@@ -487,6 +522,23 @@ export type NotebookRunRecord = {
   // 'execution-error' is an unexpected execution-infrastructure rejection in the live process.
   // Optional keeps existing run.json documents readable without a migration.
   interruptionReason?: 'app-terminated' | 'execution-error'
+}
+
+// Main Agent history can contain both provisional and canonical root IDs. Resolve membership
+// from existing provenance without rewriting the records; Subagents remain exact Frame matches.
+export const createNotebookFrameRunFilter = (
+  sessionId: string,
+  agentFrameId: string,
+  runs: readonly NotebookRunRecord[]
+): ((run: NotebookRunRecord) => boolean) => {
+  const canonicalRootFrameId = `root-frame-${sessionId}`
+  const isRoot =
+    agentFrameId === canonicalRootFrameId || runs.some((run) => run.rootFrameId === agentFrameId)
+  return (run) =>
+    run.agentFrameId === agentFrameId ||
+    (isRoot &&
+      run.agentFrameId !== undefined &&
+      (run.agentFrameId === canonicalRootFrameId || run.agentFrameId === run.rootFrameId))
 }
 
 // Orthogonal to NotebookRunStatus: a completed run may later become stale when a name it depended
@@ -592,11 +644,28 @@ export type NotebookProjectBackgroundRunActivity = ProjectIdScope & {
   acceptedAt: number
 }
 
+// Display fields for the Session background-task list. Large code and output stay in Notebook.
+export type NotebookBackgroundTask = Pick<
+  NotebookRunRecord,
+  | 'runId'
+  | 'agentFrameId'
+  | 'status'
+  | 'kernelKind'
+  | 'environment'
+  | 'startedAt'
+  | 'endedAt'
+  | 'cancellationRequestedAt'
+  | 'shellConcurrency'
+> & { title: string }
+
+export type NotebookBackgroundTaskSnapshot = { runs: NotebookBackgroundTask[] }
+
 export type NotebookProjectActivityRequest = ProjectIdScope
 
 export type NotebookProjectActivity = Readonly<{
   kernels: readonly NotebookProjectKernelActivity[]
   backgroundRuns: readonly NotebookProjectBackgroundRunActivity[]
+  executionRefusals?: readonly NotebookExecutionRefusal[]
 }>
 
 // Bounded, non-persisted discovery metadata for one Agent's complete durable history. The renderer
@@ -606,6 +675,73 @@ export type NotebookRunHistorySummary = {
   runCount: number
   kernelCounts: Record<NotebookKernelKind, number>
   latestDataKernel?: 'python' | 'r'
+}
+
+// Read-time discovery only: no code/output payloads, transcript reads, or persisted fields.
+export type NotebookHistoryView = {
+  kernelKind: NotebookKernelKind
+  environment?: string
+  runCount: number
+  latestRunId: string
+}
+
+export type NotebookAgentSummary = {
+  agentFrameId: string
+  isRoot: boolean
+  runCount: number
+  // Newest view first, so an unopened view defaults to its actual last-used environment.
+  views: NotebookHistoryView[]
+}
+
+export const summarizeNotebookHistory = (
+  sessionId: string,
+  runs: readonly NotebookRunRecord[]
+): NotebookAgentSummary[] => {
+  const canonicalRoot = `root-frame-${sessionId}`
+  const agents = new Map<
+    string,
+    {
+      first: NotebookRunRecord
+      count: number
+      views: Map<string, { run: NotebookRunRecord; count: number }>
+    }
+  >()
+  const compare = (a: NotebookRunRecord, b: NotebookRunRecord): number =>
+    a.startedAt - b.startedAt || a.runId.localeCompare(b.runId)
+  const environmentOf = (run: NotebookRunRecord): string | undefined =>
+    run.kernelKind === 'python' || run.kernelKind === 'r'
+      ? (run.environment ?? (run.kernelKind === 'r' ? 'default-r' : 'default-python'))
+      : undefined
+  for (const run of runs) {
+    if (!run.agentFrameId) continue
+    const id = run.agentFrameId === run.rootFrameId ? canonicalRoot : run.agentFrameId
+    const agent = agents.get(id) ?? { first: run, count: 0, views: new Map() }
+    if (compare(run, agent.first) < 0) agent.first = run
+    agent.count += 1
+    const key = JSON.stringify([run.kernelKind, environmentOf(run)])
+    const view = agent.views.get(key)
+    agent.views.set(key, {
+      run: view && compare(view.run, run) > 0 ? view.run : run,
+      count: (view?.count ?? 0) + 1
+    })
+    agents.set(id, agent)
+  }
+  // First execution order gives delegates deterministic numbers independent of the current page.
+  return [...agents.entries()]
+    .sort((a, b) => compare(a[1].first, b[1].first) || a[0].localeCompare(b[0]))
+    .map(([agentFrameId, agent]) => ({
+      agentFrameId,
+      isRoot: agentFrameId === canonicalRoot,
+      runCount: agent.count,
+      views: [...agent.views.values()]
+        .sort((a, b) => compare(b.run, a.run))
+        .map(({ run, count }) => ({
+          kernelKind: run.kernelKind,
+          ...(environmentOf(run) ? { environment: environmentOf(run) } : {}),
+          runCount: count,
+          latestRunId: run.runId
+        }))
+    }))
 }
 
 // Stable chronological cursor for renderer history pagination. runId disambiguates runs that share
@@ -647,6 +783,8 @@ export type NotebookSessionState = {
   runtimeBindings?: NotebookRuntimeBindings
   // Present only when state() requested one Agent's complete-history discovery metadata.
   historySummary?: NotebookRunHistorySummary
+  // Complete Agent/kernel/environment discovery, independent of the bounded record window.
+  agentSummaries: NotebookAgentSummary[]
   // Present on normal and cursor-paged renderer reads; omitted for sparse run-id/summary requests.
   historyPage?: NotebookRunPage
   runs: NotebookRunRecord[]
@@ -669,7 +807,12 @@ export type NotebookSessionReference = ProjectIdScope & {
 }
 
 export type NotebookAvailableEvent = NotebookSessionReference
-export type NotebookChangedEvent = NotebookSessionReference
+export type NotebookChangedEvent = NotebookSessionReference & {
+  // A successful append changes only the draft cell code within an existing write lock.
+  codeAppendOnly?: true
+  // A draft acquired or released its write lock without changing Run history.
+  codeWriteOnly?: true
+}
 
 // Extends a run record with workspace roots so the agent can decide what to do next.
 export type NotebookRunSummary = Omit<
@@ -696,6 +839,10 @@ export type NotebookSessionRequest = OptionalProjectIdScope & {
   // Main-owned root execution captured at RPC admission; public adapters strip it.
   rootExecutionId?: string
   sessionId: string
+  // External Task callers bind execution and later lookup to the active message branch. The
+  // backend verifies this value against the Session graph; it is never treated as trusted frame
+  // provenance.
+  branchId?: string
   workspaceCwd: string
   provenanceContext?: NotebookRunProvenanceContext
   // Injected only by the authenticated local RPC bridge. Public/renderer adapters strip it.
@@ -703,6 +850,8 @@ export type NotebookSessionRequest = OptionalProjectIdScope & {
   // Injected only by the authenticated local RPC bridge after resolving the active turn registry.
   // Renderer IPC strips this field before calling the runtime service.
   registeredInputFiles?: NotebookRunInputFile[]
+  // Trusted prior uploads for file observation; recorded only if a read is confirmed.
+  historicalInputCandidates?: NotebookRunInputFile[]
   // Injected only by the authenticated local RPC bridge for a Specialist-bound session. Renderer
   // IPC strips this field together with executionInvocationId; it is never caller authority.
   registeredHelperSkillIds?: string[]
@@ -736,11 +885,33 @@ export const isNotebookRunCursor = (value: unknown): value is NotebookRunCursor 
   )
 }
 
+export type NotebookRunFigureRequest = NotebookSessionRequest & {
+  runId: string
+  outputIndex: number
+  mimeType: string
+}
+
+export type NotebookRunEvidenceRequest = NotebookSessionRequest & { runId: string }
+
+export type NotebookRunEvidenceSnapshot = Pick<
+  NotebookRunRecord,
+  | 'runId'
+  | 'kernelEpochId'
+  | 'environmentCapture'
+  | 'environmentManifestChecksum'
+  | 'environmentManifest'
+  | 'helperEvidenceStatus'
+>
+
 export type NotebookSessionStateRequest = NotebookSessionRequest & {
   runIds?: string[]
   historySummaryFrameId?: string
   historyBefore?: NotebookRunCursor
   historyLimit?: number
+  /** Prefer a smaller initial Run window when opening the Notebook preview. */
+  previewHistory?: true
+  /** Return captured image MIME types without transferring their payloads. */
+  deferImages?: true
 }
 
 // Read-only, process-local view of the selected live data-kernel namespace. These values are never
@@ -793,10 +964,8 @@ export const resolveDataKernelForTab = (
 
 export type ExportNotebookResult =
   | { saved: false }
-  | {
-      saved: true
-      filePath: string
-    }
+  | { saved: true; download?: false; filePath: string }
+  | { saved: true; download: true; file: { name: string; data: string } }
 
 // Targets the data kernel for an export. The renderer passes the active tab's kernel so the
 // resulting .ipynb uses the matching kernelspec and never falls back to "dominant" — that earlier
@@ -805,6 +974,7 @@ export type ExportNotebookResult =
 // most recent data run, or rejects the call when no data run has ever occurred.
 export type ExportNotebookKernelRequest = NotebookSessionRequest & {
   kernel: NotebookKernelKind
+  browserDownload?: boolean
   // Undefined exports the All projection; null selects legacy Runs without Frame attribution.
   agentFrameFilter?: string | null
 }
@@ -813,16 +983,21 @@ export type ExportNotebookKernelRequest = NotebookSessionRequest & {
 // the user picks, with control-plane runs grouped under the data kernel that was active at the time.
 export type ExportNotebookAllRequest = NotebookSessionRequest & {
   agentFrameFilter?: string | null
+  browserDownload?: boolean
 }
 
 export type ExportNotebookAllResult =
   | { saved: false }
   | {
       saved: true
-      // The directory the user picked plus the kernel → file basename map. The renderer uses this to
-      // confirm "saved <count> notebooks to <dir>" in the footer banner.
+      download?: false
       directory: string
       files: Array<{ kernel: 'python' | 'r'; filePath: string }>
+    }
+  | {
+      saved: true
+      download: true
+      files: Array<{ kernel: 'python' | 'r'; name: string; data: string }>
     }
 
 // Starts a streamed code write into a notebook cell.

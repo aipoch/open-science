@@ -68,6 +68,12 @@ type Wsl2Launch = Readonly<{
   argv: string[]
   env: NodeJS.ProcessEnv
   beginSpawn: () => Readonly<{ started: () => void; notStarted: () => void }>
+  memoryProbe: Readonly<{
+    executionScope: string
+    proofPath: string
+    token: string
+    openReader(program: string, signal: AbortSignal): ChildProcessWithoutNullStreams
+  }>
   release: (reason?: Wsl2CleanupReason) => Promise<Wsl2ReleaseResult>
 }>
 
@@ -100,7 +106,17 @@ while [ "$#" -gt 0 ]; do
     *) args+=("$1"); shift ;;
   esac
 done
-exec "${'$'}{args[@]}"
+# Keep the outside-namespace original parent alive for execution-domain identity.
+# Bash would otherwise give an asynchronous command /dev/null as stdin.
+exec 3<&0
+"${'$'}{args[@]}" <&3 3<&- &
+workload=$!
+start=$(awk '{print $22}' "/proc/$$/stat") || exit 71
+printf 'v1 %s %s %s\n' "$token" "$$" "$start" > "$receipt.memory.tmp" || exit 71
+mv -f -- "$receipt.memory.tmp" "$receipt.memory" || exit 71
+exec 3<&-
+wait "$workload"
+exit $?
 `
 
 // Every process launched below bwrap inherits the unguessable token. Cleanup scans the guest
@@ -185,7 +201,7 @@ EOF
   i=$((i + 1)); sleep 0.1
 done
 [ "${'$'}{alive:-0}" -eq 0 ] || exit 5
-rm -f -- "$receipt" "$receipt.tmp" || exit 8
+rm -f -- "$receipt" "$receipt.tmp" "$receipt.memory" "$receipt.memory.tmp" || exit 8
 `
 
 const reconcileExecutionReceiptsScript = String.raw`
@@ -489,10 +505,19 @@ const openWsl2GatewayBridge: Wsl2GatewayBridgeOpener = async ({
   return bridge
 }
 
-const WSL_UNC_PREFIX = /^\\\\(wsl\.localhost|wsl\$)\\([^\\]+)(?:\\(.*))?$/isu
+const WSL_UNC_PREFIX =
+  /^(?:\\\\(wsl\.localhost|wsl\$)|\\\\\?\\UNC\\(wsl\.localhost|wsl\$))\\([^\\]+)(?:\\(.*))?$/isu
 
 const isWindowsPath = (path: string): boolean =>
   WINDOWS_PATH.test(path) || WSL_UNC_PREFIX.test(path)
+
+/**
+ * Names the distro in a modern (`\\wsl.localhost\...`), legacy (`\\wsl$\...`) or
+ * extended (`\\?\UNC\wsl.localhost\...`) WSL UNC path. Windows realpath may
+ * normalize an Explorer path to the extended form, so callers must classify
+ * both spellings before deciding whether native Windows ACLs apply.
+ */
+export const wslUncDistro = (path: string): string | undefined => WSL_UNC_PREFIX.exec(path)?.[3]
 
 /**
  * Translates a `\\wsl.localhost\<distro>\...` (or legacy `\\wsl$\...`) path
@@ -505,8 +530,8 @@ const isWindowsPath = (path: string): boolean =>
 export const mapWslUncPath = (path: string, distro: string): string | undefined => {
   const match = WSL_UNC_PREFIX.exec(path)
   if (!match) return undefined
-  if (match[2].toLowerCase() !== distro.toLowerCase()) return undefined
-  const guest = `/${(match[3] ?? '').replace(/\\/g, '/')}`
+  if (match[3].toLowerCase() !== distro.toLowerCase()) return undefined
+  const guest = `/${(match[4] ?? '').replace(/\\/g, '/')}`
   if (/[\0\r\n]/u.test(guest)) return undefined
   return guest
 }
@@ -566,6 +591,15 @@ const defaultPathMapper =
       )
     })
   }
+
+export const mapWsl2Path = (
+  target: Wsl2Target,
+  path: string,
+  signal?: AbortSignal
+): Promise<string> => {
+  validateTarget(target)
+  return defaultPathMapper(target)(path, signal)
+}
 
 const defaultCleanupGuest: Wsl2GuestCleanup = ({ distro, user, receipt, token }) =>
   new Promise((resolve) => {
@@ -978,6 +1012,8 @@ const wsl2Launch = async (request: Wsl2LaunchRequest): Promise<Wsl2Launch> => {
       '--user',
       request.target.user,
       '--exec',
+      '/usr/bin/env',
+      `OPEN_SCIENCE_WSL_EXECUTION_TOKEN=${token}`,
       '/bin/bash',
       '--noprofile',
       '--norc',
@@ -989,6 +1025,34 @@ const wsl2Launch = async (request: Wsl2LaunchRequest): Promise<Wsl2Launch> => {
       ...bwrap
     ],
     env: sanitizedHostEnvironment(),
+    memoryProbe: {
+      executionScope: `wsl:${request.target.profileId}:${randomUUID()}`,
+      proofPath: `${receipt}.memory`,
+      token,
+      openReader: (program, signal) => {
+        if (releaseReason !== undefined || spawnState !== 'started')
+          throw new Error('The original WSL execution is not available for memory sampling.')
+        signal.throwIfAborted()
+        return spawn(
+          wslExecutable(),
+          [
+            '--distribution',
+            request.target.distro,
+            '--user',
+            request.target.user,
+            '--exec',
+            '/usr/bin/env',
+            `OPEN_SCIENCE_WSL_EXECUTION_TOKEN=${token}`,
+            '/usr/bin/python3',
+            '-I',
+            '-u',
+            '-c',
+            program
+          ],
+          { windowsHide: true, stdio: 'pipe', env: sanitizedHostEnvironment() }
+        )
+      }
+    },
     beginSpawn: () => {
       if (spawnState !== 'not-started') throw new Error('WSL2 spawn was already admitted.')
       spawnState = 'uncertain'

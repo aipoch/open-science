@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 
 const { hasTableEvidence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-evidence.mjs')).href
+  pathToFileURL(resolve('resources/table/evidence.mjs')).href
 )
 const item = (
   text: string,
@@ -384,4 +384,98 @@ it.each(displayRefusals)('retains unproved single-display candidates with %s', (
   const x = singleDisplayParagraph()
   mutate(x)
   expect(hasTableEvidence(x.table, x.caption, x.tokens, x.rules, x.graphics)).toBe(true)
+})
+
+function captionDirectory(): ReturnType<typeof JSON.parse> {
+  const rows = [
+    item('9', 50, 50, 5),
+    item('Previous directory entry', 70, 50, 130),
+    item('8', 235, 50, 5),
+    item('List of Figures', 95, 75, 90),
+    ...Array.from({ length: 6 }, (_, n) => {
+      const x = n < 3 ? 50 : 270,
+        y = n < 3 ? 100 + n * 20 : 50 + (n - 3) * 20
+      return [
+        item(String(n + 1), x, y, 5),
+        item(`Independent plate ${n + 1}`, x + 20, y, 130),
+        item(String(1 + Math.floor(n / 2)), x + 185, y, 5)
+      ]
+    }).flat()
+  ].map((t, index) => ({ ...t, sourceItem: { pageNumber: 1, index, text: t.text } }))
+  return {
+    items: rows,
+    candidate: table(
+      [
+        ['entry', 'page', 'entry', 'page'],
+        ['first', '1', 'second', '2']
+      ],
+      [52, 40, 450, 150]
+    )
+  }
+}
+
+it.each([
+  'intact',
+  'heading',
+  'ordinal',
+  'source-alias',
+  'target-lane',
+  'prior-overlap',
+  'prior-font',
+  'wrong-source-page',
+  'extra-source',
+  'rule'
+])(
+  'uses whole native caption-directory packets beyond a clipped detector crop: %s',
+  async (kind) => {
+    const { hasNativeNonTableLayout } = await import(
+      pathToFileURL(resolve('resources/table/conflicts/native-non-table-layout.mjs')).href
+    )
+    const f = captionDirectory(),
+      rules: number[][] = []
+    if (kind === 'heading') f.items[3].text = f.items[3].sourceItem.text = 'Comparison fields'
+    if (kind === 'ordinal') f.items[7].text = f.items[7].sourceItem.text = '9'
+    if (kind === 'source-alias') f.items[5].sourceItem.index = f.items[4].sourceItem.index
+    if (kind === 'prior-overlap') f.items[1].rect[2] = f.items[2].rect[0] + 1
+    if (kind === 'prior-font') f.items[1].height = 20
+    if (kind === 'target-lane') f.items[9].rect[2] += 20
+    if (kind === 'wrong-source-page') f.items[9].sourceItem.pageNumber = 2
+    if (kind === 'extra-source')
+      f.items.push({
+        ...item('orphan', 300, 130, 50),
+        sourceItem: { pageNumber: 1, index: 100, text: 'orphan' }
+      })
+    if (kind === 'rule') rules.push([52, 80, 450, 80])
+    expect(hasNativeNonTableLayout(f.candidate, f.items, rules)).toBe(kind === 'intact')
+  }
+)
+
+const { hasNativeNonTableLayout } = await import(
+  pathToFileURL(resolve('resources/table/conflicts/native-non-table-layout.mjs')).href
+)
+
+it('rejects a clipped detector grid across two native author-date reference columns', () => {
+  const heading = item('REFERENCES', 274, 320, 64)
+  const left = ['Adler', 'Beck', 'Doran', 'Fries'].flatMap((name, index) => [
+    item(name + ' A., 2009, Journal of Applied Studies, 31,', 44, 342 + index * 28, 244),
+    item('Field Series, 5, 208', 54, 356 + index * 28, 140)
+  ])
+  const right = ['Hale', 'Iverson', 'Jones', 'Kerr'].flatMap((name, index) => [
+    item(name + ' B., 2018, Experimental Letters, 18,', 320, 342 + index * 28, 236),
+    item('Research Series, 4, 76', 330, 356 + index * 28, 148)
+  ])
+  const detected = table(
+    [0, 2, 4, 6].map((index) => [left[index].text, right[index].text]),
+    [146, 344, 574, 464]
+  )
+  detected.issues.push('text-crosses-crop-boundary')
+  const tokens = [heading, ...left, ...right]
+  expect(hasNativeNonTableLayout(detected, tokens, [])).toBe(true)
+  expect(hasTableEvidence(detected, undefined, tokens, [])).toBe(false)
+  expect(hasNativeNonTableLayout(detected, [...left, ...right], [])).toBe(false)
+  expect(hasTableEvidence(detected, { lines: ['Table 1. Journal index.'] }, tokens, [])).toBe(true)
+  const distinctValues = right.map((token, index) =>
+    index % 2 === 0 ? { ...token, text: 'Measured signal strength at the terminal' } : token
+  )
+  expect(hasNativeNonTableLayout(detected, [heading, ...left, ...distinctValues], [])).toBe(false)
 })

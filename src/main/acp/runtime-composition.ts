@@ -1,5 +1,21 @@
+import { subscribeWebBranchChanges } from '../web/evidence-lifecycle'
+import { WebInvocationOwner } from '../web/invocation-owner'
+import {
+  getWebInvocationStore,
+  type WebInvocationBinding,
+  type WebInvocationScope
+} from '../web/invocation-store'
+import { applyRuntimeSessionEvents } from '../../shared/runtime-session-projection'
+import { sanitizeRawToolPayload, sanitizeToolContent } from '../../shared/tool-detail-sanitizer'
+import { SearchService } from '../web/search-service'
+import { WebSessionSlots } from '../web/limits'
+import { WebService } from '../web/service'
+import { getWebSnapshotStore } from '../web/snapshot-store'
+import { WebEvidenceLifecycle } from '../web/evidence-lifecycle'
+import { WebRuntimeEvidence } from '../web/runtime-evidence'
+import type { PdfAnnotationAgentTools } from '../pdf-annotations/agent-tools'
 import type { SandboxNetworkApprovalOwner } from './sandbox-network-approval-owner'
-import { AuthorizedDirectoryNotices } from '../local-fs/authorized-directories'
+import { AuthorizedDirectoriesDelivery } from '../local-fs/authorized-directories'
 import { createLogger, diagnosticErrorFields, errorLogFields } from '@aipoch/diagnostics/node'
 import { LiteratureCitationFormatter } from '@aipoch/literature-citations'
 import { LiteratureLatexBundle } from '@aipoch/literature-citations/documents'
@@ -16,19 +32,23 @@ import { homedir } from 'node:os'
 import { basename, extname, join } from 'node:path'
 import type { AcpRuntimeEvent, AcpStateUpdate } from '../../shared/acp'
 import type { AcpPermissionRequest } from '../../shared/acp-permission-contract'
-import { SPECIALIST_CAPABILITY_READ_FAILED_MESSAGE } from '../../shared/run-error-classification'
+import { SPECIALIST_CAPABILITY_READ_FAILED_MESSAGE } from '../../shared/failure/messages'
 import { DEFAULT_ARTIFACT_PROJECT_ID, type ArtifactFile } from '../../shared/artifacts'
-import { resolveActiveConversationMessages } from '../../shared/conversation-graph'
+import {
+  resolveActiveConversationMessages,
+  resolveMessageBranchPath
+} from '../../shared/conversation-graph'
 import {
   MAIN_DURABLE_CONTINUATION_LIFECYCLE_CLIENT_ID,
-  MAIN_PERMISSION_WAIT_LIFECYCLE_CLIENT_ID
+  MAIN_PERMISSION_WAIT_LIFECYCLE_CLIENT_ID,
+  MAIN_RUNTIME_TRANSCRIPT_LIFECYCLE_CLIENT_ID
 } from '../../shared/lifecycle-events'
 import type { ShellRuntimeBinding } from '../../shared/notebook'
-import type { PersistedChatSession } from '../../shared/session-persistence'
-import { CODEX_SUBSCRIPTION_PROVIDER_ID } from '../../shared/settings'
+import { latestTurnAnchor, type PersistedChatSession } from '../../shared/session-persistence'
 import { filterSpecialistConnectorSkills } from '../../shared/specialist'
 import { imageAttachmentMimeType } from '../../shared/uploads'
 import type { ResolvedAgentBackend } from '../agent-framework'
+import { removeCodeBuddyProfile } from '../settings/codebuddy-session-profile'
 import { codeBuddyStorageDir } from '../agent-framework/codebuddy'
 import { codexStorageDir, codexSubscriptionStorageDir } from '../agent-framework/codex'
 import { opencodeStorageDir } from '../agent-framework/opencode'
@@ -41,10 +61,8 @@ import type { LiteratureAttachmentAuthority } from '../literature/attachment-aut
 import type { LiteratureCatalog } from '../literature/catalog'
 import { LiteratureCitationDocument } from '../literature/citation-document'
 import type { LiteratureDocumentReader } from '../literature/document-reader'
-import {
-  LITERATURE_LIBRARY_SEARCH_DEFAULT_LIMIT,
-  type LiteratureLibraryScope
-} from '../literature/library-mcp-server'
+import { LITERATURE_LIBRARY_SEARCH_DEFAULT_LIMIT } from '../literature/library-mcp-contract'
+import type { LiteratureLibraryScope } from '../literature/library-mcp-contract'
 import type { PdfElementTools } from '../literature/pdf-structure/agent-reader'
 import type { GrantedLocalRootsRepository } from '../local-fs/granted-roots-repository'
 import { netFetchStandard } from '../network-fetch'
@@ -84,6 +102,7 @@ import { projectRegistrySessionGrants } from './permission-broker'
 import { AcpRuntime } from './runtime'
 import { composeAcpRuntimeBaseOwners } from './runtime-base-composition'
 import type { AcpRuntimeCallbacks, AcpRuntimeOptions } from './runtime-contract'
+import type { DelegateSessionRegistry } from './delegate-session-context'
 import { AcpRuntimeCoordinator } from './runtime-coordinator'
 import { createAcpRuntimeEventBroadcastCoalescer } from './runtime-event-broadcast-coalescer'
 import { composeAcpRuntimeSessionOwners } from './runtime-session-composition'
@@ -138,16 +157,21 @@ type AcpRuntimeArtifacts = {
 }
 
 type AcpRuntimeCompositionOptions = AcpRuntimeArtifacts & {
+  schedules?: import('../schedules/mcp').ScheduleMcp
   appVersion: string
   mcpEntryPath: string
   uploadRepository: UploadRepository
   notebookRpcServer: NotebookLocalRpcServer
   wslSetupSessions?: AcpRuntimeOptions['wslSetupSessions']
   getShellRuntimeBinding?: () => ShellRuntimeBinding | Promise<ShellRuntimeBinding>
+  bindTaskNotebookRuntime?: NonNullable<AcpRuntimeOptions['notebook']>['bindTaskRuntime']
   canOwnRuntimeBindingDecision?: NonNullable<
     AcpRuntimeOptions['notebook']
   >['canOwnRuntimeBindingDecision']
   peekNotebookHandoffContext?: (sessionId: string) => NotebookHandoffContext | undefined
+  isReplNamespaceUnavailable?: NonNullable<
+    AcpRuntimeOptions['notebook']
+  >['isReplNamespaceUnavailable']
   authorizeSkillImportReferencedUploads: (
     projectId: string,
     sessionId: string,
@@ -171,6 +195,7 @@ type AcpRuntimeCompositionOptions = AcpRuntimeArtifacts & {
     import('../managed-file-versions/service').ManagedFileVersionService,
     'openLatest' | 'openVersion' | 'openUnpublishedVersion'
   >
+  pptxAgent?: import('../pptx-edit/agent-handler').PptxAgentHandler
   onSessionTurnStarted?: (sessionId: string, turnToken: string) => void
   onSessionTurnEnded?: (sessionId: string, turnToken: string) => void
   onSkillImportAttachmentEligible?: (
@@ -202,6 +227,7 @@ type AcpRuntimeCompositionOptions = AcpRuntimeArtifacts & {
     messageId: string
   }) => Promise<ArtifactFile[]>
   literatureReader?: Pick<LiteratureDocumentReader, 'readCurrent' | 'searchAttachment'>
+  pdfAnnotationAgent?: PdfAnnotationAgentTools
   pdfElementReader?: PdfElementTools
   literatureAttachments?: Pick<LiteratureAttachmentAuthority, 'resolveVersion'>
   literatureCatalog?: Pick<LiteratureCatalog, 'getMany' | 'searchForAgent' | 'transact'>
@@ -215,11 +241,18 @@ type AcpRuntimeCompositionOptions = AcpRuntimeArtifacts & {
   preparedSkills?: Awaited<
     ReturnType<NonNullable<AcpSettingsCapabilities['prepareDelegatedSkills']>>
   >
-  delegatedNotebookConnection?: NotebookRpcConnection
+  delegatedNotebookConnection?: NotebookRpcConnection & {
+    refreshExecutionIntent?(
+      intent: import('../notebook/execution-intent').NotebookExecutionIntent
+    ): Promise<NotebookRpcConnection>
+  }
   // Disposable delegated framework homes contain copied authentication and Skill material.
   // Keep the per-attempt home protected even when a parent data directory is granted.
   delegatedRuntimeHome?: string
   delegatedArtifactCurrentRunFile?: string
+  // A runtime that hosts several delegated Attempts: each Session registers its notebook route,
+  // artifact handoff, grant scope and listeners instead of the runtime owning one of each.
+  delegateSessions?: DelegateSessionRegistry
   spawnAgent?: () => ChildProcessWithoutNullStreams
   spawnProcess?: AcpRuntimeOptions['spawnProcess']
   registerOpenCodeStoreRelease?: AcpRuntimeOptions['registerOpenCodeStoreRelease']
@@ -258,18 +291,22 @@ const isPdfAttachmentVersion = (version: { filename: string; contentType: string
 
 // Composes the compatibility façade while the coordinator remains the cross-generation Session owner.
 const createAcpRuntime = ({
+  schedules,
   appVersion,
   mcpEntryPath,
   repository,
   runRegistry,
   provenanceRepository,
   managedFileVersions,
+  pptxAgent,
   uploadRepository,
   notebookRpcServer,
   wslSetupSessions,
   getShellRuntimeBinding,
   canOwnRuntimeBindingDecision,
+  bindTaskNotebookRuntime,
   peekNotebookHandoffContext,
+  isReplNamespaceUnavailable,
   authorizeSkillImportReferencedUploads,
   settingsService,
   grantedRootsRepository,
@@ -295,6 +332,7 @@ const createAcpRuntime = ({
   finalizeRuntimeArtifacts,
   literatureReader,
   pdfElementReader,
+  pdfAnnotationAgent,
   literatureAttachments,
   literatureCatalog,
   literaturePdfAcquisition,
@@ -305,6 +343,7 @@ const createAcpRuntime = ({
   delegatedNotebookConnection,
   delegatedRuntimeHome,
   delegatedArtifactCurrentRunFile,
+  delegateSessions,
   spawnAgent,
   spawnProcess,
   registerOpenCodeStoreRelease,
@@ -329,6 +368,132 @@ const createAcpRuntime = ({
     : undefined
   const configRoot = resolveConfigRoot()
   const dataRoot = resolveDataRoot()
+  const webSessionSlots = new WebSessionSlots()
+  const webSnapshots = getWebSnapshotStore(join(dataRoot, 'web-evidence'))
+  const webSearchService = new SearchService({ sessionSlots: webSessionSlots })
+  const webService = new WebService({
+    sessionSlots: webSessionSlots,
+    store: webSnapshots
+  })
+  const webEvidenceLifecycle = new WebEvidenceLifecycle(
+    webSnapshots,
+    async (projectId, sessionId) =>
+      sessionPersistenceCoordinator?.loadSessionForContinuation(projectId, sessionId)
+  )
+  const webRuntimeEvidence = new WebRuntimeEvidence({
+    service: webService,
+    loadSession: ({ projectId, sessionId }) => {
+      if (!sessionPersistenceCoordinator)
+        throw new Error('Web execution requires durable Session authority')
+      return sessionPersistenceCoordinator.loadSessionForContinuation(projectId, sessionId)
+    },
+    ensureBranchOwnership: (session, branchId) =>
+      webEvidenceLifecycle.ensureBranchOwnership(session, branchId)
+  })
+  const readWebScope = async (binding: WebInvocationBinding): Promise<WebInvocationScope> => {
+    if (!sessionPersistenceCoordinator)
+      throw new Error('Web execution requires durable Session authority')
+    const session = await sessionPersistenceCoordinator.loadSessionForContinuation(
+      binding.projectId,
+      binding.sessionId
+    )
+    if (session.packageOrigin) throw new Error('Imported Sessions cannot execute Web tools')
+    const graph = session.conversationGraph
+    const frame = graph?.frames.find((frame) => frame.id === graph.activeFrameId)
+    if (!graph || !frame || frame.kind !== 'root')
+      throw new Error('Web execution requires the active primary Session branch')
+    const path = resolveMessageBranchPath(graph, frame.activeBranchId)
+    const prompt =
+      path.find(({ id }) => id === session.activeRun?.promptMessageId) ?? latestTurnAnchor(path)
+    if (!prompt?.runtimeSegmentId) throw new Error('Web execution has no durable prompt scope')
+    return {
+      ...binding,
+      branchId: frame.activeBranchId,
+      promptMessageId: prompt.id,
+      agentFrameId: frame.id,
+      runtimeSegmentId: prompt.runtimeSegmentId
+    }
+  }
+  let publishWebEvent: (event: AcpRuntimeEvent) => void = () => undefined
+  const webInvocations = new WebInvocationOwner({
+    store: getWebInvocationStore(join(dataRoot, 'web-invocations')),
+    scope: readWebScope,
+    publishSnapshot: (scope, snapshotId, authorize) =>
+      webRuntimeEvidence.commit(scope, snapshotId, authorize),
+    execute: (scope, operation, input, context) =>
+      operation === 'search'
+        ? webSearchService.search(scope.sessionId, input, {
+            ...context,
+            sessionSlotKey: JSON.stringify([scope.projectId, scope.sessionId])
+          })
+        : webRuntimeEvidence.fetch(scope, input, context),
+    publish: async (record, status, result, disposition) => {
+      const event: AcpRuntimeEvent = {
+        id: randomUUID(),
+        kind: 'tool',
+        level: 'info',
+        timestamp: Date.now(),
+        sessionId: record.sessionId,
+        promptMessageId: record.promptMessageId,
+        agentFrameId: record.agentFrameId,
+        messageBranchId: record.branchId,
+        ...(status === 'in_progress' ? {} : { publicationOwner: 'main' as const }),
+        appOwned: true,
+        executionInvocationId: record.invocationId,
+        toolCallId: record.invocationId,
+        title: `mcp__open_science_web__web_${record.operation}`,
+        providerToolName: `mcp__open_science_web__web_${record.operation}`,
+        toolKind: record.operation === 'search' ? 'search' : 'fetch',
+        status,
+        webInvocation: webInvocations.metadataFor(record, record.invocationId) ?? {
+          attempt: record.attempt,
+          configGeneration: record.configGeneration
+        },
+        rawInput: sanitizeRawToolPayload(record.input, 8000),
+        ...(disposition ? { toolDisposition: disposition } : {}),
+        ...(result
+          ? {
+              toolContent: sanitizeToolContent([
+                { type: 'content', content: { type: 'text', text: JSON.stringify(result) } }
+              ]) as AcpRuntimeEvent['toolContent']
+            }
+          : {})
+      }
+      if (status === 'in_progress') {
+        // The Web invocation journal already owns attempt history. The harness publishes the
+        // final tool event after the receipt commits, including the journaled attempt metadata.
+        // Live progress must stay off the Session queue used for authority and receipt checks.
+        return publishWebEvent(event)
+      }
+      await sessionPersistenceCoordinator!.mutateRuntimeSession(record, (session) => {
+        const graph = session.conversationGraph
+        const frame = graph?.frames.find((frame) => frame.id === graph.activeFrameId)
+        if (
+          session.packageOrigin ||
+          (!disposition &&
+            (frame?.id !== record.agentFrameId || frame.activeBranchId !== record.branchId))
+        )
+          throw new Error('Web tool Session branch changed before publication')
+        return applyRuntimeSessionEvents(
+          session,
+          {
+            promptMessageId: record.promptMessageId,
+            agentFrameId: record.agentFrameId,
+            messageBranchId: record.branchId,
+            runtimeSegmentId: record.runtimeSegmentId
+          },
+          [event]
+        )
+      })
+      return publishWebEvent(event)
+    }
+  })
+  const webControlsRef = new WeakRef(webInvocations)
+  const unsubscribeWebBranches = subscribeWebBranchChanges((change) => {
+    const controls = webControlsRef.deref()
+    if (controls) controls.branchChanged(change, change.branchId)
+    else unsubscribeWebBranches()
+  })
   const defaultCwd = homedir()
   const delegatedProtectedReadRoots = [
     delegatedRuntimeHome,
@@ -344,17 +509,30 @@ const createAcpRuntime = ({
     () => getProjectDbClient(resolveConfigRoot()),
     configRoot
   )
+  const delegateMode = Boolean(delegatedNotebookConnection || delegateSessions)
+  const delegateNotebookFor = (sessionId: string): typeof delegatedNotebookConnection =>
+    delegateSessions?.lookup(sessionId)?.notebook ?? delegatedNotebookConnection
   const runtimeSessionOwner =
-    !delegatedNotebookConnection && sessionPersistenceCoordinator && finalizeRuntimeArtifacts
+    !delegateMode && sessionPersistenceCoordinator && finalizeRuntimeArtifacts
       ? new RuntimeSessionOwner({
           loadSession: (scope) =>
             sessionPersistenceCoordinator.loadSessionForContinuation(
               scope.projectId,
               scope.sessionId
             ),
-          mutateSession: (scope, mutate) =>
-            sessionPersistenceCoordinator.mutateRuntimeSession(scope, mutate),
+          mutateSession: (scope, mutate, options) =>
+            sessionPersistenceCoordinator.mutateRuntimeSession(scope, mutate, options),
           finalizeArtifacts: finalizeRuntimeArtifacts,
+          publishSessionUpdated: (session) => {
+            try {
+              broadcastToRenderers('session:updated', {
+                session,
+                originClientId: MAIN_RUNTIME_TRANSCRIPT_LIFECYCLE_CLIENT_ID
+              })
+            } catch (error) {
+              log.warn('runtime attachment Session publication failed', errorLogFields(error))
+            }
+          },
           onTerminalCommitExhausted: (_scope, event, retry, waitForWriteRelease) =>
             sessionPersistenceCoordinator.recordRuntimeTerminalFailure?.(
               event,
@@ -400,26 +578,69 @@ const createAcpRuntime = ({
       )
     }
   }
-  const clientCallbacks = runtimeCallbacks ?? defaultCallbacks
+  // A shared delegate runtime has no runtime-wide listener; every event belongs to the Attempt
+  // that created its provider Session.
+  const delegateCallbacks: AcpRuntimeCallbacks | undefined = delegateSessions
+    ? {
+        onEvent: (event) => {
+          if (event.sessionId) delegateSessions.lookup(event.sessionId)?.callbacks?.onEvent?.(event)
+        },
+        onPermissionRequest: (request) => {
+          delegateSessions.lookup(request.sessionId)?.callbacks?.onPermissionRequest?.(request)
+        },
+        onPromptStarted: (sessionId, turnToken, promptAttemptId) => {
+          delegateSessions
+            .lookup(sessionId)
+            ?.callbacks?.onPromptStarted?.(sessionId, turnToken, promptAttemptId)
+        },
+        onProviderPromptAccepted: (sessionId, promptAttemptId) => {
+          delegateSessions
+            .lookup(sessionId)
+            ?.callbacks?.onProviderPromptAccepted?.(sessionId, promptAttemptId)
+        },
+        onPromptEnded: (sessionId, turnToken) => {
+          delegateSessions.lookup(sessionId)?.callbacks?.onPromptEnded?.(sessionId, turnToken)
+        }
+      }
+    : undefined
+  const clientCallbacks = delegateCallbacks ?? runtimeCallbacks ?? defaultCallbacks
   const codexTransportFallbackLog = new CodexTransportFallbackLogObserver()
-  const rememberCodexHttps = (): void => {
-    void settingsService
-      .rememberCodexAutoHttpsFallback()
-      .then((remembered) =>
-        remembered
-          ? runtimeCoordinatorRef.current?.requestProviderReconnect(
-              [CODEX_SUBSCRIPTION_PROVIDER_ID],
-              true
-            )
-          : undefined
-      )
-      .catch((error) =>
-        log.warn('Codex automatic transport memory update failed', errorLogFields(error))
-      )
+  let fallbackCount = 0
+  const logCodexFallback = (
+    signalSource: 'stderr' | 'sqlite-log',
+    facts: Parameters<NonNullable<AcpRuntimeCallbacks['onCodexWebSocketFallback']>>[0]
+  ): void => {
+    log.info('Observed a Codex WebSocket fallback', {
+      signalSource,
+      configuredTransport: facts?.configuredTransport ?? 'unknown',
+      codexAutoUseHttps: facts?.codexAutoUseHttps ?? false,
+      fallbackCount: ++fallbackCount
+    })
   }
   const callbacks: AcpRuntimeCallbacks = {
     ...clientCallbacks,
-    onEvent: (event) => {
+    onEvent: (incoming) => {
+      let event = incoming
+      const projectId = event.sessionId
+        ? runtimeCoordinatorRef.current?.liveSessionProjectId(event.sessionId)
+        : undefined
+      const invocationId = event.executionInvocationId ?? event.toolCallId
+      const metadata =
+        event.appOwned && event.sessionId && invocationId && projectId
+          ? webInvocations.metadataFor({ projectId, sessionId: event.sessionId }, invocationId)
+          : undefined
+      if (metadata) {
+        const disposition = webInvocations.dispositionFor(
+          { projectId: projectId!, sessionId: event.sessionId! },
+          invocationId!
+        )
+        event = {
+          ...event,
+          webInvocation: metadata,
+          executionInvocationId: invocationId,
+          ...(disposition ? { status: 'completed' as const, toolDisposition: disposition } : {})
+        }
+      }
       runtimeSessionOwner?.accept(event)
       clientCallbacks.onEvent?.(event)
     },
@@ -431,32 +652,48 @@ const createAcpRuntime = ({
       clientCallbacks.onPromptStarted?.(sessionId, turnToken, promptAttemptId)
     },
     onPromptEnded: (sessionId, turnToken) => {
-      if (codexTransportFallbackLog.end(sessionId)) rememberCodexHttps()
+      if (codexTransportFallbackLog.end(sessionId)) {
+        logCodexFallback(
+          'sqlite-log',
+          runtimeCoordinatorRef.current?.captureSessionBackend(sessionId)?.codexConnection
+        )
+      }
       clientCallbacks.onPromptEnded?.(sessionId, turnToken)
     },
     // Retain compatibility with adapters that explicitly publish this diagnostic on stderr.
-    onCodexWebSocketFallback: () => {
-      rememberCodexHttps()
-      clientCallbacks.onCodexWebSocketFallback?.()
+    onCodexWebSocketFallback: (facts) => {
+      logCodexFallback('stderr', facts)
+      clientCallbacks.onCodexWebSocketFallback?.(facts)
     }
   }
 
+  publishWebEvent = (event) =>
+    event.publicationOwner === 'main'
+      ? callbacks.onEvent?.(event)
+      : clientCallbacks.onEvent?.(event)
+
+  // The coordinator and the default process must use the same settings snapshot.
+  let defaultSelection: ReturnType<typeof settingsService.captureActiveAgentBackendSelection>
   const runtimeCoordinator = new AcpRuntimeCoordinator(
-    (runtimeCallbacks, permissionGrantStore, target) => {
+    (runtimeCallbacks, permissionGrantStore, target, codeBuddySession) => {
       const selection = fixedBackend
         ? undefined
         : target
           ? undefined
-          : settingsService.captureActiveAgentBackendSelection()
+          : codeBuddySession
+            ? { frameworkId: 'codebuddy' as const }
+            : (defaultSelection = settingsService.captureActiveAgentBackendSelection())
       const runtimeOptions: AcpRuntimeOptions = {
         appVersion,
+        trackTaskContinuation: (identity, send) =>
+          runtimeCoordinator.trackTaskContinuation(identity, send),
         auxiliaryUsage,
-        classifySkills: delegatedNotebookConnection ? undefined : classifySkills,
-        classifyReadingRoute: delegatedNotebookConnection ? undefined : classifyReadingRoute,
+        classifySkills: delegateMode ? undefined : classifySkills,
+        classifyReadingRoute: delegateMode ? undefined : classifyReadingRoute,
         ...(runtimeSessionOwner ? { runtimeSessions: runtimeSessionOwner } : {}),
         // Packaged macOS apps often start with cwd at "/" or the app bundle; use home instead.
         defaultCwd,
-        ...(delegatedNotebookConnection && fixedBackend?.framework.id === 'opencode'
+        ...(delegateMode && fixedBackend?.framework.id === 'opencode'
           ? {
               additionalProtectedReadRoots: [
                 ...delegatedProtectedReadRoots,
@@ -468,29 +705,57 @@ const createAcpRuntime = ({
               ].filter((path): path is string => Boolean(path))
             }
           : {}),
-        ...(delegatedNotebookConnection && fixedBackend?.framework.id !== 'opencode'
+        ...(delegateMode && fixedBackend?.framework.id !== 'opencode'
           ? { additionalProtectedReadRoots: delegatedProtectedReadRoots }
           : {}),
-        resolveBackend: async (context) =>
-          fixedBackend ??
-          (target
-            ? settingsService.resolveExplicitAgentBackend(
-                {
-                  frameworkId: target.frameworkId,
-                  providerId: target.providerId,
-                  model: target.model
-                    ? { kind: 'required', id: target.model }
-                    : { kind: 'provider-default' },
-                  reasoningEffort: target.reasoningEffort
-                },
-                context
-              )
-            : settingsService.resolveAgentBackend(await selection!, context)),
+        resolveBackend: async (runtimeContext) => {
+          const context = codeBuddySession
+            ? { ...runtimeContext, codeBuddySession }
+            : runtimeContext
+          return (
+            fixedBackend ??
+            (target
+              ? settingsService.resolveExplicitAgentBackend(
+                  {
+                    frameworkId: target.frameworkId,
+                    providerId: target.providerId,
+                    model: target.model
+                      ? { kind: 'required', id: target.model }
+                      : { kind: 'provider-default' },
+                    reasoningEffort: target.reasoningEffort
+                  },
+                  context
+                )
+              : settingsService.resolveAgentBackend(await selection!, context))
+          )
+        },
         ...(spawnAgent ? { spawnAgent } : {}),
         ...(spawnProcess ? { spawnProcess } : {}),
         ...(registerOpenCodeStoreRelease ? { registerOpenCodeStoreRelease } : {}),
-        mcpHttpHost: new AgentMcpHttpHost(),
+        web: delegateMode
+          ? undefined
+          : {
+              cancelSession: (sessionId) => webInvocations.cancelSession(sessionId),
+              handlerFor: (sessionId, projectId) => ({
+                search: (input, context) =>
+                  webInvocations.execute({ projectId, sessionId }, 'search', input, context),
+                fetchPage: (input, context) =>
+                  webInvocations.execute({ projectId, sessionId }, 'fetch', input, context),
+                reconcileResult: (query) =>
+                  webInvocations.reconcileResult({ projectId, sessionId }, query),
+                cancelUndispatched: (query) =>
+                  webInvocations.cancelUndispatched({ projectId, sessionId }, query),
+                receiptSignal: (id) => webInvocations.receiptSignal({ projectId, sessionId }, id),
+                receiptCommitted: (result) =>
+                  webInvocations.receiptCommitted({ projectId, sessionId }, result)
+              })
+            },
+        schedules: delegateMode ? undefined : schedules,
+        mcpHttpHost: new AgentMcpHttpHost({
+          receiptDirectory: join(dataRoot, 'open-science-agent', 'tool-receipts')
+        }),
         wslSetupSessions,
+        ...(pptxAgent ? { pptx: { agent: pptxAgent } } : {}),
         ...(literatureReader && literatureAttachments && sessionPersistenceCoordinator
           ? {
               literature: {
@@ -511,7 +776,8 @@ const createAcpRuntime = ({
                 resolveAttachmentVersion: (versionId) =>
                   literatureAttachments.resolveVersion(versionId),
                 readDocument: (request) => literatureReader.readCurrent(request),
-                ...(pdfElementReader ? { elements: pdfElementReader } : {})
+                ...(pdfElementReader ? { elements: pdfElementReader } : {}),
+                ...(pdfAnnotationAgent ? { annotations: pdfAnnotationAgent } : {})
               }
             }
           : {}),
@@ -679,7 +945,7 @@ const createAcpRuntime = ({
                   if (!item || !isLiteratureItemInScope(item, request)) return undefined
                   if (!literatureReader) {
                     throw new Error(
-                      'PDF_READER_UNAVAILABLE: Literature PDF reading is unavailable.'
+                      'PDF_READER_UNAVAILABLE: Literature PDF reading is unavailable in this session. Do not retry; use read_library_abstract or tell the user full text cannot be read.'
                     )
                   }
                   const selected = item.attachments
@@ -694,7 +960,7 @@ const createAcpRuntime = ({
                     )[0]
                   if (!selected) {
                     throw new Error(
-                      'PDF_ATTACHMENT_NOT_FOUND: This Literature Item has no matching PDF attachment.'
+                      'PDF_ATTACHMENT_NOT_FOUND: This Literature Item has no matching PDF attachment. Omit attachmentId to read the first PDF; if hasPdf is false, use read_library_abstract or acquire_pdf instead.'
                     )
                   }
                   const evidence = await literatureReader.searchAttachment({
@@ -767,13 +1033,20 @@ const createAcpRuntime = ({
                 dataRoot,
                 projectId: DEFAULT_ARTIFACT_PROJECT_ID,
                 mcpEntryPath,
+                enableImageGeneration: true,
+                imageMcp: {
+                  getPresetId: () =>
+                    settingsService.imageModels
+                      .resolve()
+                      .then((resolved) => resolved?.model.presetId)
+                },
                 repository,
                 runRegistry,
                 provenance: provenanceRepository,
                 managedFileVersions,
                 getRpcConnection: () => notebookRpcServer.ensureStarted(),
-                issueRpcCapability: (binding) =>
-                  notebookRpcServer.issueArtifactRunCapability(binding),
+                issueRpcCapability: (binding, isOwnerActive) =>
+                  notebookRpcServer.issueArtifactRunCapability(binding, undefined, isOwnerActive),
                 revokeRpcCapability: (token) =>
                   notebookRpcServer.revokeArtifactRunCapability(token),
                 ...(delegatedArtifactCurrentRunFile
@@ -782,9 +1055,9 @@ const createAcpRuntime = ({
               }
             }
           : {}),
-        ...(delegatedNotebookConnection ? {} : { uploads: { repository: uploadRepository } }),
+        ...(delegateMode ? {} : { uploads: { repository: uploadRepository } }),
         authorizedDirectories: grantedRootsRepository?.authorizedSnapshot
-          ? new AuthorizedDirectoryNotices(() => grantedRootsRepository.authorizedSnapshot!())
+          ? new AuthorizedDirectoriesDelivery(() => grantedRootsRepository.authorizedSnapshot!())
           : undefined,
         grantedRoots: grantedRootsRepository
           ? {
@@ -795,35 +1068,66 @@ const createAcpRuntime = ({
             }
           : undefined,
         notebook: {
+          ...(!delegateMode
+            ? {
+                bindTaskRuntime: bindTaskNotebookRuntime,
+                createExecutionIntent: (
+                  scope: import('../notebook/execution-intent').NotebookExecutionIntentScope
+                ) => notebookRpcServer.createExecutionIntent(scope),
+                currentExecutionIntent: (
+                  scope: import('../notebook/execution-intent').NotebookExecutionIntentScope
+                ) => notebookRpcServer.currentExecutionIntent(scope)
+              }
+            : {}),
+          rememberExecutionIntent: (scope, promptId, intent) =>
+            notebookRpcServer.rememberExecutionIntent(scope, promptId, intent),
+          resolveExecutionIntent: (scope, promptId) =>
+            notebookRpcServer.resolveExecutionIntent(scope, promptId),
           canOwnRuntimeBindingDecision: async (request) => {
+            const connection = delegateNotebookFor(request.sessionId)
+            if (delegateMode && !connection) return false
             const trustedRequest = notebookRpcServer.runtimeBindingAdmissionRequest(
               request,
-              delegatedNotebookConnection
+              connection
             )
             return trustedRequest && canOwnRuntimeBindingDecision
               ? canOwnRuntimeBindingDecision(trustedRequest)
               : false
           },
-          authorizeRuntimeBindingAdmission: (admission) =>
-            notebookRpcServer.authorizeRuntimeBindingAdmission(
-              admission,
-              delegatedNotebookConnection
-            ),
+          authorizeRuntimeBindingAdmission: (admission) => {
+            const connection = delegateNotebookFor(admission.sessionId)
+            if (delegateMode && !connection) return false
+            return notebookRpcServer.authorizeRuntimeBindingAdmission(admission, connection)
+          },
           projectId: DEFAULT_ARTIFACT_PROJECT_ID,
           mcpEntryPath,
-          memoryTools: !delegatedNotebookConnection,
+          memoryTools: !delegateMode,
           isMemoryEnabled: () => memory?.isEnabled?.() ?? Promise.resolve(false),
           getShellRuntimeBinding,
-          getRpcConnection: ({ sessionId, projectId, memoryTools }) =>
-            delegatedNotebookConnection
-              ? Promise.resolve(delegatedNotebookConnection)
-              : notebookRpcServer.issueSessionConnection(
-                  sessionId,
-                  projectId,
-                  `root-frame-${sessionId}`,
-                  memoryTools
-                ),
-          ...(delegatedNotebookConnection
+          getRpcConnection: async ({
+            sessionId,
+            projectId,
+            memoryTools,
+            executionIntent,
+            preserveSessionIntent
+          }) => {
+            if (delegateMode) {
+              const connection = delegateNotebookFor(sessionId)
+              if (!connection) throw new Error('Delegated Notebook connection is unavailable.')
+              return executionIntent && connection.refreshExecutionIntent
+                ? connection.refreshExecutionIntent(executionIntent)
+                : connection
+            }
+            return notebookRpcServer.issueSessionConnection(
+              sessionId,
+              projectId,
+              `root-frame-${sessionId}`,
+              memoryTools,
+              executionIntent,
+              { preserveSessionIntent, dispatchScoped: true }
+            )
+          },
+          ...(delegateMode
             ? {}
             : {
                 registerSessionAlias: (aliasSessionId, sessionId) =>
@@ -842,17 +1146,20 @@ const createAcpRuntime = ({
                   notebookRpcServer.prepareNotebookTurnInputs(request),
                 registerTurnInputs: (request) =>
                   notebookRpcServer.registerNotebookTurnInputs(request),
-                peekHandoffContext: peekNotebookHandoffContext
+                peekHandoffContext: peekNotebookHandoffContext,
+                isReplNamespaceUnavailable
               })
         },
-        ...(delegatedNotebookConnection
+        ...(delegateMode
           ? {}
           : {
               skillImport: {
                 mcpEntryPath,
                 isEnabled: () => settingsService.getConversationSkillImportEnabled(),
                 getRpcConnection: ({ sessionId }: { sessionId: string }) =>
-                  notebookRpcServer.issueSkillImportConnection(sessionId),
+                  notebookRpcServer.issueSkillImportConnection(sessionId, {
+                    replaceExisting: false
+                  }),
                 registerSessionAlias: (aliasSessionId: string, sessionId: string) =>
                   notebookRpcServer.registerSessionAlias(aliasSessionId, sessionId),
                 releaseSessionCapabilities: (
@@ -863,10 +1170,12 @@ const createAcpRuntime = ({
                 authorizeReferencedUploads: authorizeSkillImportReferencedUploads
               }
             }),
-        ...(!delegatedNotebookConnection && sessionPersistenceCoordinator
+        ...(!delegateMode && sessionPersistenceCoordinator
           ? {
               permissionWait: {
                 networkApprovalOwner: sandboxNetworkApprovalOwner,
+                allowNetworkDestination:
+                  settingsService.allowNotebookNetworkDestination?.bind(settingsService),
                 allowNetworkDomain:
                   settingsService.allowNotebookNetworkDomain?.bind(settingsService),
                 sessions: sessionPersistenceCoordinator,
@@ -953,7 +1262,7 @@ const createAcpRuntime = ({
         callbacks: runtimeCallbacks,
         sideChatRelays,
         prepareSessionReading:
-          !delegatedNotebookConnection && sessionPersistenceCoordinator
+          !delegateMode && sessionPersistenceCoordinator
             ? (request) =>
                 new SessionReadingOwner(
                   new SessionReplayRepository(() => getProjectDbClient(resolveConfigRoot())),
@@ -961,10 +1270,17 @@ const createAcpRuntime = ({
                 ).prepare(request)
             : undefined,
         hasPendingCredentialRequest,
-        ...(!delegatedNotebookConnection && memory ? { memory } : {}),
+        ...(!delegateMode && memory ? { memory } : {}),
         permissionGrantStore,
         permissionGrantRegistry,
         permissionGrantContext,
+        ...(delegateSessions
+          ? {
+              delegateSessions,
+              permissionGrantContextFor: (appSessionId: string) =>
+                delegateSessions.lookup(appSessionId)?.permissionGrant
+            }
+          : {}),
         imageInputCompatibility,
         ...(sessionPersistenceCoordinator
           ? {
@@ -1098,6 +1414,8 @@ const createAcpRuntime = ({
             }
           : undefined,
         resolveProjectAgentContext: createProjectAgentContextResolver(projectRepository),
+        resolveProjectTracing: async (projectId) =>
+          (await projectRepository.get(projectId))?.sessionDefaults?.agentTracingEnabled === true,
         ...(resolveComputeExecutionTargetIds ? { resolveComputeExecutionTargetIds } : {})
       }
       const baseOwners = composeAcpRuntimeBaseOwners(runtimeOptions)
@@ -1116,16 +1434,29 @@ const createAcpRuntime = ({
       onSessionTurnStarted,
       onSessionTurnEnded,
       onSkillImportAttachmentEligible,
-      onSessionCancellationRequested,
-      onAllSessionsCancellationRequested,
-      onSessionDeleteStarted,
+      onSessionCancellationRequested: (sessionId) => {
+        webInvocations.cancelSession(sessionId)
+        onSessionCancellationRequested?.(sessionId)
+      },
+      onAllSessionsCancellationRequested: () => {
+        webInvocations.cancelAll()
+        onAllSessionsCancellationRequested?.()
+      },
+      onSessionDeleteStarted: (sessionId) => {
+        webInvocations.cancelSession(sessionId)
+        onSessionDeleteStarted?.(sessionId)
+      },
+      removeUnpublishedCodeBuddyProfile: ({ projectId, sessionId }) =>
+        removeCodeBuddyProfile(configRoot, projectId, sessionId),
       beforeSessionDelete,
       afterSessionDelete
     },
     permissionGrantRegistry
       ? () => projectRegistrySessionGrants(permissionGrantRegistry.listCached())
       : undefined,
-    delegatedWork
+    delegatedWork,
+    fixedBackend ? undefined : async () => (await defaultSelection).frameworkId,
+    Boolean(delegateSessions)
   )
   runtimeCoordinatorRef.current = runtimeCoordinator
   return runtimeCoordinator

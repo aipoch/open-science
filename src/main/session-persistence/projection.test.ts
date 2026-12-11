@@ -1,7 +1,7 @@
 import { initDataRoot } from '../storage-root'
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 
@@ -38,9 +38,30 @@ import { ProjectRepository } from '../projects/repository'
 import { buildSessionProjection, SessionProjectionRepository } from './projection'
 import { SessionAuxiliaryTurnUsageRecorder } from './auxiliary-turn-usage'
 import { SessionRepository } from './repository'
+import { sessionJournalPath, SessionJournalStore } from './journal'
 import { encodeSessionDataPaths } from './session-data-paths'
 import { ComputeJobOperationRepository } from '../compute/compute-job-operation-repository'
 import type { SessionLoadDiagnostic } from './repository'
+
+const readLogicalSessionText = async (path: string): Promise<string> => {
+  const stored = await new SessionJournalStore({ maxBytes: MAX_PERSISTED_SESSION_BYTES }).read(path)
+  if (!stored) throw new Error(`Missing test Session: ${path}`)
+  return JSON.stringify(stored.document)
+}
+
+const restoreLegacyJsonFixture = async (path: string): Promise<void> => {
+  const value = await readLogicalSessionText(path)
+  for (const file of (
+    await new SessionJournalStore({ maxBytes: MAX_PERSISTED_SESSION_BYTES }).inspectStorage(path)
+  ).paths)
+    await rm(file)
+  await writeFile(path, value)
+}
+
+const readTemporarySession = async (temporaryPath: string): Promise<PersistedChatSession> => {
+  const initial = JSON.parse((await readFile(temporaryPath, 'utf8')).trim())
+  return initial.document.session
+}
 
 const createDeferred = <Value>(): {
   promise: Promise<Value>
@@ -420,6 +441,32 @@ describe('Session projection', () => {
       await client.project.create({ data: { id: 'project-1', name: 'Project' } })
     })
 
+    it('commits a projection after more than five seconds of transaction execution', async () => {
+      const projection = new SessionProjectionRepository(async () => client!)
+      const prepared = await projection.prepareSave(session('slow-projection'))
+      const slowClient = client!.$extends({
+        query: {
+          session: {
+            async update({ args, query }) {
+              const result = await query(args)
+              await new Promise((resolve) => setTimeout(resolve, 5_500))
+              return result
+            }
+          }
+        }
+      })
+      const slowProjection = new SessionProjectionRepository(
+        async () => slowClient as unknown as PrismaClient
+      )
+      await slowProjection.commitSave(prepared.session)
+      expect(await client!.sessionRun.count({ where: { sessionId: 'slow-projection' } })).toBe(1)
+      expect(
+        await client!.pendingSessionReconciliation.findUnique({
+          where: { sessionId: 'slow-projection' }
+        })
+      ).toBeNull()
+    }, 20_000)
+
     it('lets a session save and cancellation recovery wait for an active database transaction', async () => {
       const projection = new SessionProjectionRepository(async () => client!)
       const repository = new SessionRepository(storageRoot!, {}, projection)
@@ -486,26 +533,21 @@ describe('Session projection', () => {
         await active
       }
     }, 30_000)
-  })
 
-  it('saves sessions while cancellation recovery polls the shared database', async () => {
-    storageRoot = await mkdtemp(join(tmpdir(), 'session-recovery-contention-'))
-    initDataRoot(storageRoot)
-    client = createProjectDbClient(storageRoot)
-    await migrateApplicationDatabase(client)
-    await client.project.create({ data: { id: 'project-1', name: 'Project' } })
-    const projection = new SessionProjectionRepository(async () => client!)
-    const repository = new SessionRepository(storageRoot, {}, projection)
-    const operations = new ComputeJobOperationRepository(async () => client!)
-    const results = await Promise.allSettled(
-      Array.from({ length: 40 }, async (_, index) => {
-        if (index % 2) return operations.claimNext('cancel', new Date(), 30_000, `claim-${index}`)
-        return repository.saveSession(session(`concurrent-${index}`))
-      })
-    )
-    expect(results.filter((result) => result.status === 'rejected')).toEqual([])
-    expect(await client.session.count()).toBe(20)
-  }, 30_000)
+    it('saves sessions while cancellation recovery polls the shared database', async () => {
+      const projection = new SessionProjectionRepository(async () => client!)
+      const repository = new SessionRepository(storageRoot!, {}, projection)
+      const operations = new ComputeJobOperationRepository(async () => client!)
+      const results = await Promise.allSettled(
+        Array.from({ length: 40 }, async (_, index) => {
+          if (index % 2) return operations.claimNext('cancel', new Date(), 30_000, `claim-${index}`)
+          return repository.saveSession(session(`concurrent-${index}`))
+        })
+      )
+      expect(results.filter((result) => result.status === 'rejected')).toEqual([])
+      expect(await client!.session.count()).toBe(20)
+    }, 60_000)
+  })
 
   it('allocates a global number and serves summaries and usage without Session JSON', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-session-projection-'))
@@ -637,6 +679,156 @@ describe('Session projection', () => {
     ).resolves.toBe(0)
   })
 
+  it('replays a committed parent deletion and detaches only its surviving children, including archived children', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'session-discussion-delete-'))
+    initDataRoot(storageRoot)
+    client = createProjectDbClient(storageRoot)
+    await migrateApplicationDatabase(client)
+    await client.project.create({ data: { id: 'project-1', name: 'Project' } })
+    const index = new SessionProjectionRepository(async () => client!)
+    const open = (): SessionRepository => new SessionRepository(storageRoot!, {}, index)
+    const files = open()
+    await files.ensureSessionProjection(() => files.loadAll())
+    const parent = await files.saveSession(session('import-source'))
+    const binding = {
+      projectId: parent.projectId,
+      sessionId: parent.id,
+      contextId: 'snapshot-1',
+      branchId: 'main',
+      title: parent.title,
+      promptMessageId: 'question'
+    }
+    const child = await files.saveSession({
+      ...session('child'),
+      parentSessionId: parent.id,
+      runtimeContext: {
+        version: 1,
+        revision: 4,
+        sessionContext: { version: 1, bindings: [binding] }
+      }
+    })
+    const archived = await files.saveSession({
+      ...child,
+      id: 'archived-child',
+      number: undefined,
+      archivedAt: 50
+    })
+    await files.saveSession({ ...session('unrelated'), parentSessionId: 'import-other' })
+    // A missing file alone never authorizes detachment.
+    await rm(
+      sessionJournalPath(join(storageRoot, 'sessions', parent.projectId, parent.id + '.json'))
+    )
+    await files.recoverDeletedDiscussionChildren(parent.projectId, parent.id)
+    expect((await files.loadSession(parent.projectId, child.id))?.parentSessionId).toBe(parent.id)
+    await index.markPending(parent.projectId, parent.id, 'delete')
+    await expect(
+      files.saveSession({ ...session('racing-child'), parentSessionId: parent.id })
+    ).rejects.toThrow('being deleted')
+    await open().reconcilePendingSessionProjection()
+    for (const before of [child, archived]) {
+      const after = await open().loadSession(parent.projectId, before.id)
+      expect(after?.parentSessionId).toBeUndefined()
+      expect(after?.runtimeContext?.sessionContext).toBeUndefined()
+      expect(after?.deletedDiscussionSourceId).toBe(parent.id)
+      expect(after?.runtimeContext?.revision).toBe(5)
+      expect(after?.messages).toEqual(before.messages)
+      expect(after?.archivedAt).toBe(before.archivedAt)
+    }
+    expect(await index.discussionChildCandidates(parent.projectId, parent.id)).toEqual([])
+    expect((await files.loadSession(parent.projectId, 'unrelated'))?.parentSessionId).toBe(
+      'import-other'
+    )
+    await expect(
+      files.saveSession({ ...session('late-child'), parentSessionId: parent.id })
+    ).rejects.toThrow('permanently deleted')
+  })
+
+  it('finishes parent deletion independently of unreadable pending saves and retries their own recovery', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'discussion-pending-saves-'))
+    initDataRoot(storageRoot)
+    client = createProjectDbClient(storageRoot)
+    await migrateApplicationDatabase(client)
+    await client.project.create({ data: { id: 'project-1', name: 'Project' } })
+    const index = new SessionProjectionRepository(async () => client!)
+    const files = new SessionRepository(storageRoot, {}, index)
+    await files.ensureSessionProjection(() => files.loadAll())
+    const parent = await files.saveSession(session('import-source'))
+    const known = await files.saveSession({ ...session('known'), parentSessionId: parent.id })
+    const file = (id: string): string =>
+      join(storageRoot!, 'sessions', parent.projectId, id + '.json')
+    const journalFile = (id: string): string => sessionJournalPath(file(id))
+    // Both projections predate their pending saves. Only the JSONL can identify the new child.
+    const ordinary = await files.saveSession(session('ordinary'))
+    const late = await files.saveSession(session('late'))
+    for (const saved of [ordinary, late]) {
+      await index.markPending(parent.projectId, saved.id)
+      await writeFile(journalFile(saved.id), '{')
+    }
+    // A confirmed child must be detached before the deletion can commit.
+    const knownContents = await readFile(journalFile(known.id))
+    await writeFile(journalFile(known.id), '{')
+    await expect(files.deleteSession(parent.projectId, parent.id)).rejects.toThrow(
+      'unreadable discussion'
+    )
+    expect(await index.isDeleted(parent.projectId, parent.id)).toBe(false)
+    await writeFile(journalFile(known.id), knownContents)
+    // The unrelated unreadable saves predate the delete intent and must not stall replay.
+    await files.reconcilePendingSessionProjection()
+    expect(await index.isDeleted(parent.projectId, parent.id)).toBe(true)
+    expect((await files.loadSession(parent.projectId, known.id))?.deletedDiscussionSourceId).toBe(
+      parent.id
+    )
+    expect((await index.pending()).map(({ sessionId }) => sessionId).sort()).toEqual([
+      parent.id,
+      'late',
+      'ordinary'
+    ])
+
+    // A post-commit retry must never delete a parent file restored while the intent was parked.
+    const restoredParent = JSON.stringify(createSessionFile(parent))
+    await writeFile(file(parent.id), restoredParent)
+    await files.reconcilePendingSessionProjection()
+    expect(await readFile(file(parent.id), 'utf8')).toBe(restoredParent)
+    await rm(file(parent.id))
+
+    const repaired = { ...late, parentSessionId: parent.id }
+    await writeFile(file(late.id), JSON.stringify(createSessionFile(repaired)))
+    await rm(journalFile(late.id), { force: true })
+    await files.reconcilePendingSessionProjection()
+    const detached = await files.loadSession(parent.projectId, late.id)
+    expect(detached?.parentSessionId).toBeUndefined()
+    expect(detached?.deletedDiscussionSourceId).toBe(parent.id)
+    expect(detached?.messages).toEqual(late.messages)
+    expect((await index.pending()).map(({ sessionId }) => sessionId).sort()).toEqual([
+      parent.id,
+      'ordinary'
+    ])
+    await writeFile(file(ordinary.id), JSON.stringify(createSessionFile(ordinary)))
+    await rm(journalFile(ordinary.id), { force: true })
+    await files.reconcilePendingSessionProjection()
+    expect(
+      (await files.loadSession(parent.projectId, ordinary.id))?.deletedDiscussionSourceId
+    ).toBeUndefined()
+    expect(await index.pending()).toEqual([])
+  })
+
+  it('restores the discussion parent from Session JSON and from the cold startup index', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'session-discussion-parent-'))
+    initDataRoot(storageRoot)
+    client = createProjectDbClient(storageRoot)
+    await migrateApplicationDatabase(client)
+    await client.project.create({ data: { id: 'project-1', name: 'Project' } })
+    const open = (): SessionRepository =>
+      new SessionRepository(storageRoot!, {}, new SessionProjectionRepository(async () => client!))
+    const initial = open()
+    await initial.ensureSessionProjection(() => initial.loadAll())
+    await initial.saveSession({ ...session('child'), parentSessionId: 'import-source' })
+    expect(
+      (await open().loadSessionSummaries()).find((row) => row.id === 'child')?.parentSessionId
+    ).toBe('import-source')
+    expect((await open().loadSession('project-1', 'child'))?.parentSessionId).toBe('import-source')
+  })
+
   it('does not replace Session authority when an invalid projection integer rejects the save', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-session-save-validation-'))
     initDataRoot(storageRoot)
@@ -649,7 +841,7 @@ describe('Session projection', () => {
     const repository = new SessionRepository(storageRoot, {}, projection)
     const saved = await repository.saveSession(session('session-1'))
     const authorityPath = join(storageRoot, 'sessions', 'project-1', 'session-1.json')
-    const originalAuthority = await readFile(authorityPath, 'utf8')
+    const originalAuthority = await readFile(sessionJournalPath(authorityPath), 'utf8')
 
     await expect(
       repository.saveSession({
@@ -659,7 +851,7 @@ describe('Session projection', () => {
       })
     ).rejects.toThrow('Session projection updatedAt must be a non-negative safe integer.')
 
-    expect.soft(await readFile(authorityPath, 'utf8')).toBe(originalAuthority)
+    expect.soft(await readFile(sessionJournalPath(authorityPath), 'utf8')).toBe(originalAuthority)
     await expect(projection.pending()).resolves.toEqual([])
   })
 
@@ -708,9 +900,8 @@ describe('Session projection', () => {
     }
     expect(copiedBytes).toBeLessThan(3 * graphBytes)
     expect(JSON.stringify(candidate)).toBe(original)
-    const contents = await readFile(
-      join(storageRoot, 'sessions', 'project-1', `${candidate.id}.json`),
-      'utf8'
+    const contents = await readLogicalSessionText(
+      join(storageRoot, 'sessions', 'project-1', `${candidate.id}.json`)
     )
     const expected = createSessionFile(
       encodeSessionDataPaths({ ...candidate, number: saved.number, revision: saved.revision })
@@ -724,7 +915,9 @@ describe('Session projection', () => {
     const repaired = await repository.saveSession({ ...saved, number: 999 })
     expect(repaired).toMatchObject({ number: 1, revision: 2 })
     const repairedContents = JSON.parse(
-      await readFile(join(storageRoot, 'sessions', 'project-1', `${candidate.id}.json`), 'utf8')
+      await readLogicalSessionText(
+        join(storageRoot, 'sessions', 'project-1', `${candidate.id}.json`)
+      )
     )
     expect(repairedContents.session).toMatchObject({ number: 1, revision: 2 })
     expect(repairedContents.session.conversationGraph).toEqual(
@@ -761,8 +954,11 @@ describe('Session projection', () => {
     const candidate = session('number-boundary')
     const authorityPath = join(storageRoot, 'sessions', 'project-1', 'number-boundary.json')
     await new SessionRepository(storageRoot).saveSession(candidate)
-    const maxSessionBytes = (await lstat(authorityPath)).size
-    await rm(authorityPath)
+    const maxSessionBytes = Buffer.byteLength(await readLogicalSessionText(authorityPath))
+    const authorityFiles = await new SessionJournalStore({
+      maxBytes: MAX_PERSISTED_SESSION_BYTES
+    }).inspectStorage(authorityPath)
+    for (const file of authorityFiles.paths) await rm(file)
 
     client = createProjectDbClient(storageRoot)
     await migrateApplicationDatabase(client)
@@ -792,7 +988,9 @@ describe('Session projection', () => {
     const initialRepository = new SessionRepository(storageRoot, {}, projection)
     const saved = await initialRepository.saveSession(session('existing-oversized'))
     const authorityPath = join(storageRoot, 'sessions', 'project-1', 'existing-oversized.json')
+    await restoreLegacyJsonFixture(authorityPath)
     const maxSessionBytes = (await lstat(authorityPath)).size + 1024
+    await restoreLegacyJsonFixture(authorityPath)
     await truncate(authorityPath, maxSessionBytes + 1)
     const repository = new SessionRepository(storageRoot, { maxSessionBytes }, projection)
 
@@ -838,7 +1036,7 @@ describe('Session projection', () => {
     const repository = new SessionRepository(storageRoot, {}, projection)
     const saved = await repository.saveSession(session('context-window'))
     const authorityPath = join(storageRoot, 'sessions', 'project-1', 'context-window.json')
-    const originalAuthority = await readFile(authorityPath, 'utf8')
+    const originalAuthority = await readFile(sessionJournalPath(authorityPath), 'utf8')
     const invalid = { ...session('context-window'), number: saved.number, revision: saved.revision }
     invalid.messages[1].modelCallUsage![0].contextWindowSize = 0
 
@@ -847,7 +1045,7 @@ describe('Session projection', () => {
       .then(() => undefined)
       .catch((error: unknown) => error)
 
-    expect.soft(await readFile(authorityPath, 'utf8')).toBe(originalAuthority)
+    expect.soft(await readFile(sessionJournalPath(authorityPath), 'utf8')).toBe(originalAuthority)
     expect(saveError).toEqual(
       expect.objectContaining({
         message: 'Session projection modelCall.contextWindowSize must be a positive safe integer.'
@@ -866,7 +1064,7 @@ describe('Session projection', () => {
     const repository = new SessionRepository(storageRoot, {}, projection)
     const saved = await repository.saveSession(session('blank-source'))
     const authorityPath = join(storageRoot, 'sessions', 'project-1', 'blank-source.json')
-    const originalAuthority = await readFile(authorityPath, 'utf8')
+    const originalAuthority = await readFile(sessionJournalPath(authorityPath), 'utf8')
     const invalid = { ...session('blank-source'), number: saved.number, revision: saved.revision }
     invalid.messages[1].modelCallUsage![0].sourceInvocationId = ' '
 
@@ -875,7 +1073,7 @@ describe('Session projection', () => {
       .then(() => undefined)
       .catch((error: unknown) => error)
 
-    expect.soft(await readFile(authorityPath, 'utf8')).toBe(originalAuthority)
+    expect.soft(await readFile(sessionJournalPath(authorityPath), 'utf8')).toBe(originalAuthority)
     expect(saveError).toEqual(
       expect.objectContaining({
         message: 'Session projection modelCall.sourceInvocationId must be a non-empty string.'
@@ -894,7 +1092,7 @@ describe('Session projection', () => {
     const repository = new SessionRepository(storageRoot, {}, projection)
     const saved = await repository.saveSession(session('invalid-status'))
     const authorityPath = join(storageRoot, 'sessions', 'project-1', 'invalid-status.json')
-    const originalAuthority = await readFile(authorityPath, 'utf8')
+    const originalAuthority = await readFile(sessionJournalPath(authorityPath), 'utf8')
     const invalid = { ...session('invalid-status'), number: saved.number, revision: saved.revision }
     Object.assign(invalid, { status: 'paused' })
 
@@ -903,7 +1101,7 @@ describe('Session projection', () => {
       .then(() => undefined)
       .catch((error: unknown) => error)
 
-    expect.soft(await readFile(authorityPath, 'utf8')).toBe(originalAuthority)
+    expect.soft(await readFile(sessionJournalPath(authorityPath), 'utf8')).toBe(originalAuthority)
     expect(saveError).toEqual(
       expect.objectContaining({
         message: 'Session projection status must be a persisted Session status.'
@@ -1263,7 +1461,7 @@ describe('Session projection', () => {
     { existing: false, publication: 'temporary' },
     { existing: false, publication: 'published' }
   ] as const)(
-    'preserves the correct retry authority after rename failure ($existing, $publication)',
+    'preserves the correct retry authority after publication failure ($existing, $publication)',
     async ({ existing, publication }) => {
       storageRoot = await mkdtemp(join(tmpdir(), 'open-science-save-rename-recovery-'))
       initDataRoot(storageRoot)
@@ -1276,20 +1474,31 @@ describe('Session projection', () => {
       const original = existing
         ? await files.saveSession(session('session-1'))
         : session('session-1')
-      const failure = new Error('injected Session rename failure')
+      const failure = new Error('injected Session publication failure')
+      const authorityPath = join(storageRoot, 'sessions', 'project-1', 'session-1.json')
       let temporaryPath: string | undefined
       const failing = new SessionRepository(
         storageRoot,
         {
           renameFile: async (source, destination) => {
+            if (destination !== sessionJournalPath(authorityPath))
+              return rename(source, destination)
             temporaryPath = source
             if (publication === 'published') await rename(source, destination)
             throw failure
           },
           remove: async (path, options) => {
-            if (publication === 'temporary') throw new Error('temporary cleanup failed')
+            if (publication === 'temporary' && path === temporaryPath)
+              throw new Error('temporary cleanup failed')
             await rm(path, options)
-          }
+          },
+          journalDependencies: existing
+            ? {
+                appendFile: async () => {
+                  throw failure
+                }
+              }
+            : undefined
         },
         projection
       )
@@ -1312,7 +1521,7 @@ describe('Session projection', () => {
         if (publication === 'temporary') {
           // A failed temporary cleanup is unresolved authority, not permission to discard its index.
           // Automatic pending replay of a temp-only Session is a separate recovery contract.
-          expect(JSON.parse(await readFile(temporaryPath!, 'utf8')).session.title).toBe('New title')
+          expect((await readTemporarySession(temporaryPath!)).title).toBe('New title')
           return
         }
         await files.ensureSessionProjection(() => files.loadAll())
@@ -1335,12 +1544,15 @@ describe('Session projection', () => {
       const projection = new SessionProjectionRepository(async () => client!)
       const files = new SessionRepository(storageRoot, {}, projection)
       await files.ensureSessionProjection(() => files.loadAll())
-      const failure = new Error('injected Session rename failure')
+      const failure = new Error('injected Session publication failure')
+      const authorityPath = join(storageRoot, 'sessions', 'project-1', 'session-1.json')
       let temporaryPath: string | undefined
       const failing = new SessionRepository(
         storageRoot,
         {
-          renameFile: async (source) => {
+          renameFile: async (source, destination) => {
+            if (destination !== sessionJournalPath(authorityPath))
+              return rename(source, destination)
             temporaryPath = source
             throw failure
           },
@@ -1353,7 +1565,7 @@ describe('Session projection', () => {
       const draft = session('session-1')
       await expect(failing.saveSession(draft, 0)).rejects.toBe(failure)
       const temporaryContents = await readFile(temporaryPath!, 'utf8')
-      expect(JSON.parse(temporaryContents).session.id).toBe(draft.id)
+      expect((await readTemporarySession(temporaryPath!)).id).toBe(draft.id)
 
       if (recovery === 'pending replay') await files.reconcilePendingSessionProjection()
       else await files.ensureSessionProjection(() => files.loadAll())
@@ -1669,6 +1881,75 @@ describe('Session projection', () => {
     })
   })
 
+  it('repairs an unindexed historical Session when a ready projection drifts', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'open-science-session-ready-drift-backfill-'))
+    initDataRoot(storageRoot)
+    client = createProjectDbClient(storageRoot)
+    await migrateApplicationDatabase(client)
+    await client.project.create({ data: { id: 'project-1', name: 'Project' } })
+
+    const files = new SessionRepository(storageRoot)
+    const indexed = await files.saveSession({ ...session('indexed', 100), number: 1 })
+    await files.saveSession(session('missing-number', 200))
+
+    const projection = new SessionProjectionRepository(async () => client!)
+    await projection.replaceAll([indexed])
+    const repository = new SessionRepository(storageRoot, {}, projection)
+
+    const initialized = await repository.ensureSessionProjection(() => files.loadAll())
+
+    expect(initialized.sessions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'indexed', number: 1 }),
+        expect.objectContaining({ id: 'missing-number', number: 2 })
+      ])
+    )
+    await expect(repository.loadSession('project-1', 'missing-number')).resolves.toMatchObject({
+      number: 2
+    })
+    const repairedPath = sessionJournalPath(
+      join(storageRoot, 'sessions', 'project-1', 'missing-number.json')
+    )
+    const repairedFile = JSON.parse(await readLogicalSessionText(repairedPath)) as {
+      session: PersistedChatSession
+    }
+    expect(repairedFile.session.number).toBe(2)
+    await expect(
+      lstat(join(storageRoot, 'sessions', 'project-1', 'missing-number.json'))
+    ).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(repairedPath.endsWith('.jsonl')).toBe(true)
+    await expect(projection.list()).resolves.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'indexed', number: 1 }),
+        expect.objectContaining({ id: 'missing-number', number: 2 })
+      ])
+    )
+  })
+
+  it('keeps the ready projection when drift includes an invalid historical Session', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'open-science-session-ready-invalid-drift-'))
+    initDataRoot(storageRoot)
+    client = createProjectDbClient(storageRoot)
+    await migrateApplicationDatabase(client)
+    await client.project.create({ data: { id: 'project-1', name: 'Project' } })
+
+    const files = new SessionRepository(storageRoot)
+    const indexed = await files.saveSession({ ...session('indexed', 100), number: 1 })
+    await files.saveSession(sessionWithInvalidProjection('invalid', 200))
+
+    const projection = new SessionProjectionRepository(async () => client!)
+    await projection.replaceAll([indexed])
+    const repository = new SessionRepository(storageRoot, {}, projection)
+
+    await expect(repository.ensureSessionProjection(() => files.loadAll())).resolves.toMatchObject({
+      sessions: [expect.objectContaining({ id: indexed.id, number: 1 })]
+    })
+    await expect(projection.list()).resolves.toEqual([
+      expect.objectContaining({ id: indexed.id, number: 1 })
+    ])
+    await expect(projection.isReady()).resolves.toBe(true)
+  })
+
   it('scans historical Session authority once while building the projection', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-session-single-scan-backfill-'))
     initDataRoot(storageRoot)
@@ -1688,7 +1969,7 @@ describe('Session projection', () => {
     expect(scan).toHaveBeenCalledOnce()
   })
 
-  it('scans Session authority once when startup recovery is required', async () => {
+  it('keeps flagged recovery summary-only until explicitly scheduled', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-session-single-scan-recovery-'))
     initDataRoot(storageRoot)
     client = createProjectDbClient(storageRoot)
@@ -1704,10 +1985,10 @@ describe('Session projection', () => {
 
     await repository.ensureSessionProjection(() => repository.loadAll())
 
-    expect(scan).toHaveBeenCalledOnce()
+    expect(scan).not.toHaveBeenCalled()
   })
 
-  it('reports oversized authority when the ready projection needs no startup recovery', async () => {
+  it('keeps a ready summary available when historical authority exceeds the body limit', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-session-ready-size-limit-'))
     initDataRoot(storageRoot)
     client = createProjectDbClient(storageRoot)
@@ -1717,6 +1998,9 @@ describe('Session projection', () => {
     const repository = new SessionRepository(storageRoot, {}, projection)
     const saved = await repository.saveSession(session('session-1'))
     await repository.ensureSessionProjection(() => repository.loadAll())
+    await restoreLegacyJsonFixture(
+      join(storageRoot, 'sessions', saved.projectId, `${saved.id}.json`)
+    )
     await truncate(
       join(storageRoot, 'sessions', saved.projectId, `${saved.id}.json`),
       MAX_PERSISTED_SESSION_BYTES + 1
@@ -1730,18 +2014,11 @@ describe('Session projection', () => {
       }
     })
 
-    expect(loaded.result?.diagnostics).toMatchObject({
-      isComplete: false,
-      warnings: [
-        {
-          kind: 'too-large',
-          projectId: saved.projectId,
-          fileName: `${saved.id}.json`,
-          recovered: false
-        }
-      ]
+    expect(loaded.result).toBeUndefined()
+    expect(loaded.sessions).toMatchObject([{ id: saved.id }])
+    expect(await repository.loadSessionWithDiagnostics(saved.projectId, saved.id)).toMatchObject({
+      status: 'unreadable'
     })
-    expect(loaded.sessions).toEqual([])
   })
 
   it('removes a stale ready projection after oversized authority is moved out', async () => {
@@ -1755,6 +2032,7 @@ describe('Session projection', () => {
     const saved = await repository.saveSession(session('session-1'))
     await repository.ensureSessionProjection(() => repository.loadAll())
     const authorityPath = join(storageRoot, 'sessions', saved.projectId, `${saved.id}.json`)
+    await restoreLegacyJsonFixture(authorityPath)
     await truncate(authorityPath, MAX_PERSISTED_SESSION_BYTES + 1)
 
     const loadAuthority = async (): Promise<LoadAllSessionsResult> => {
@@ -1765,9 +2043,17 @@ describe('Session projection', () => {
       }
     }
     await expect(repository.ensureSessionProjection(loadAuthority)).resolves.toMatchObject({
-      sessions: []
+      sessions: [{ id: saved.id }]
     })
-    await rename(authorityPath, join(storageRoot, 'removed-session.json'))
+    const removedDirectory = join(storageRoot, 'removed-session')
+    await mkdir(removedDirectory)
+    const authorityFiles = await new SessionJournalStore({
+      maxBytes: MAX_PERSISTED_SESSION_BYTES
+    }).inspectStorage(authorityPath)
+    for (const file of authorityFiles.paths)
+      await rename(file, join(removedDirectory, basename(file)))
+
+    expect(await repository.reconcileMissingSessionProjection(saved.projectId, saved.id)).toBe(true)
 
     await expect(repository.ensureSessionProjection(loadAuthority)).resolves.toMatchObject({
       sessions: []
@@ -1775,7 +2061,7 @@ describe('Session projection', () => {
     await expect(projection.list()).resolves.toEqual([])
   })
 
-  it('reports an oversized recovery temp behind a ready projection', async () => {
+  it('isolates an oversized recovery temp from ready summary loading', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-session-ready-temp-size-limit-'))
     initDataRoot(storageRoot)
     client = createProjectDbClient(storageRoot)
@@ -1787,6 +2073,7 @@ describe('Session projection', () => {
     const saved = await repository.saveSession(session('session-1'))
     await repository.ensureSessionProjection(() => repository.loadAll())
     const authorityPath = join(storageRoot, 'sessions', saved.projectId, `${saved.id}.json`)
+    await restoreLegacyJsonFixture(authorityPath)
     await writeFile(`${authorityPath}.1700000000000-1.tmp`, '', 'utf8')
     await truncate(`${authorityPath}.1700000000000-1.tmp`, maxSessionBytes + 1)
 
@@ -1798,18 +2085,11 @@ describe('Session projection', () => {
       }
     })
 
-    expect(loaded.result?.diagnostics).toMatchObject({
-      isComplete: false,
-      warnings: [
-        {
-          kind: 'too-large',
-          projectId: saved.projectId,
-          fileName: `${saved.id}.json`,
-          recovered: false
-        }
-      ]
+    expect(loaded.result).toBeUndefined()
+    expect(loaded.sessions).toMatchObject([{ id: saved.id }])
+    expect(await repository.loadSessionWithDiagnostics(saved.projectId, saved.id)).toMatchObject({
+      status: 'unreadable'
     })
-    expect(loaded.sessions).toEqual([])
   })
 
   it('does not reuse retained tombstone numbers during a projection-version rebuild', async () => {
@@ -1869,7 +2149,7 @@ describe('Session projection', () => {
       data: { projectionVersion: 6 }
     })
     const sourcePath = join(storageRoot, 'sessions', 'project-1', 'imported.json')
-    const before = await readFile(sourcePath)
+    const before = await readFile(sessionJournalPath(sourcePath))
     const files = new SessionRepository(storageRoot)
     const rebuilt = await repository.ensureSessionProjection(() => files.loadAll())
     expect(rebuilt.sessions).toEqual([
@@ -1879,7 +2159,7 @@ describe('Session projection', () => {
         needsStartupRecovery: false
       })
     ])
-    expect(await readFile(sourcePath)).toEqual(before)
+    expect(await readFile(sessionJournalPath(sourcePath))).toEqual(before)
     expect(await projection.isReady()).toBe(true)
   })
 
@@ -1933,6 +2213,35 @@ describe('Session projection', () => {
     await expect(projection.list()).resolves.toEqual([
       expect.objectContaining({ id: 'stale', number: 1 })
     ])
+  })
+
+  it('keeps healthy sessions available when rebuild sees an orphaned Project', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'open-science-session-orphan-rebuild-'))
+    initDataRoot(storageRoot)
+    client = createProjectDbClient(storageRoot)
+    await migrateApplicationDatabase(client)
+    await client.project.createMany({
+      data: [
+        { id: 'project-1', name: 'Project 1' },
+        { id: 'project-2', name: 'Project 2' }
+      ]
+    })
+    const projection = new SessionProjectionRepository(async () => client!)
+    const repository = new SessionRepository(storageRoot, {}, projection)
+    const healthy = await repository.saveSession(session('healthy', 100))
+    const files = new SessionRepository(storageRoot)
+    await files.saveSession({ ...session('orphan', 200), projectId: 'project-2' })
+    await client.project.update({ where: { id: 'project-2' }, data: { deletedAt: new Date() } })
+    await projection.replaceAll([healthy])
+    await client.sessionProjectionState.update({
+      where: { id: 'session-projection' },
+      data: { projectionVersion: 1 }
+    })
+
+    await expect(repository.ensureSessionProjection(() => files.loadAll())).resolves.toMatchObject({
+      sessions: [expect.objectContaining({ id: healthy.id })]
+    })
+    await expect(projection.isReady()).resolves.toBe(true)
   })
 
   it('publishes a fresh authority scan when a Session save overlaps initial backfill', async () => {

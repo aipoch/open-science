@@ -1,3 +1,6 @@
+import type { ClassifiedFailure } from './failure/contract'
+import { isTeamUsageRecordRef } from './team'
+import type { WebInvocationMetadata } from './web-tools'
 import type { ToolCallContent, ToolCallLocation, ToolKind, Usage } from '@agentclientprotocol/sdk'
 import type { AcpMessageImage, AcpReplayMessageImage } from './acp-image-contract'
 import { ACP_MESSAGE_IMAGE_EVENT_TEXT, sanitizeAcpMessageImage } from './acp-image-contract'
@@ -325,6 +328,9 @@ export const sanitizeAcpModelCallUsage = (value: unknown): AcpModelCallUsage | u
     index,
     ...usage,
     ...(sourceInvocationId ? { sourceInvocationId } : {}),
+    ...(isTeamUsageRecordRef(call.teamUsageRecordRef)
+      ? { teamUsageRecordRef: call.teamUsageRecordRef }
+      : {}),
     ...(contextUsedTokens === undefined ? {} : { contextUsedTokens }),
     ...(contextWindowSize !== undefined && contextWindowSize > 0 ? { contextWindowSize } : {})
   }
@@ -403,6 +409,7 @@ type AcpRuntimeEventBase = {
   turnUsage?: AcpTurnTokenUsage
   // Exact per-inference usage for the completed visible turn. Absent means unavailable, never zero.
   modelCallUsage?: AcpModelCallUsage[]
+  teamTurnBilling?: import('./team').TeamTurnBilling
   // Frozen last-model-step context facts for a visible prompt stop/error. Renderer discards an
   // intermediate recoverable overflow when compaction takes ownership of retrying the same Run.
   terminalContextWindow?: AcpTerminalContextWindow
@@ -417,15 +424,9 @@ type AcpRuntimeEventBase = {
   // prompt text deliberately remain in the main-process recovery store, not this event.
   handoffFailure?: AcpHandoffFailure
   planProjection?: import('./session-plan/contract').ActivePlanProjection
-  // Set on an error event whose failure originates upstream of the app — the agent relayed a
-  // model/provider error (bad key, rate limit, quota, provider 5xx/overloaded, wrong model id). The
-  // renderer uses this to withhold the "Report error" affordance: a provider-side problem is the user's
-  // or provider's to resolve, not an app bug worth a GitHub issue. Absent (falsy) means the failure came
-  // from the ACP layer itself (our runtime) and stays reportable unless it is one of our own crafted,
-  // actionable reminder messages.
-  providerError?: boolean
   // Main-owned terminal classification, independent of provider error wording.
-  interruptionCause?: 'app-restart' | 'connection-lost' | 'terminal-commit-failed'
+  interruptionCause?:
+    'app-restart' | 'connection-lost' | 'notebook-authority-lost' | 'terminal-commit-failed'
   // Live-only release after bounded terminal persistence retries. Never written to Session JSON.
   terminalCommitFailure?: 'missing-record' | 'storage'
   terminalCommitError?: string
@@ -438,9 +439,10 @@ type AcpRuntimeEventBase = {
     messageBranchId: string
     runtimeSegmentId: string
   }
-  errorReportable?: boolean
+  failure?: ClassifiedFailure
   // A post-terminal Artifact failure still belongs to the original prompt.
   artifactFailure?: true
+  execution?: 'not-started'
   // Main has durably committed this event's Message/Artifact projection before publication.
   publicationOwner?: 'main'
   sessionId?: string
@@ -454,12 +456,13 @@ type AcpRuntimeEventBase = {
   toolCallId?: string
   // App-owned authorization outcome. It stays separate from provider tool status so a rejected or
   // otherwise closed permission request cannot be presented as an execution failure.
-  toolDisposition?: 'declined' | 'permission-closed'
+  toolDisposition?: 'declined' | 'permission-closed' | 'cancelled'
   // App-owned one-shot identity for exact Notebook activity/Run correlation. Provider payloads
   // cannot supply it; the permission and authenticated RPC owners issue and consume it.
   executionInvocationId?: string
   // Set only by the main-process permission owner, never by provider metadata.
   appOwned?: true
+  webInvocation?: WebInvocationMetadata
   providerToolName?: string
   toolKind?: ToolKind
   toolContent?: ToolCallContent[]
@@ -498,6 +501,8 @@ type AcpRuntimeEventPayloadMap = {
   message: AcpNonArtifactRuntimeFields & {
     role: 'assistant' | 'user'
     text: string
+    // Main has a receipt that this user message entered the original run's model input.
+    steering?: true
   }
   thought: AcpNonArtifactRuntimeFields & {
     text: string
@@ -673,6 +678,7 @@ export type AcpSessionAgentTarget = SessionAgentConfiguration & {
 }
 
 export type AcpCreateSessionRequest = {
+  sendAttempt?: import('./send-attempt-diagnostics').SendAttemptIdentity
   cwd?: string
   // Scopes generated artifacts / notebooks to a project's storage subtree. Defaults per runtime.
   projectId?: string
@@ -712,6 +718,7 @@ export type AcpCreateSessionResponse = {
 }
 
 export type AcpResumeSessionRequest = {
+  sendAttempt?: import('./send-attempt-diagnostics').SendAttemptIdentity
   sessionId: string
   providerSessionId?: string
   providerContinuityToken?: string
@@ -727,6 +734,11 @@ export type AcpResumeSessionRequest = {
   // resume must adopt fresh provider context with that target before Main clears the durable marker.
   specialistBindingPending?: true
   agentTarget?: AcpSessionAgentTarget
+}
+
+export type AcpResetSessionContextRequest = AcpResumeSessionRequest & {
+  // An explicit recovery must commit its replacement and replay intent before accepting a prompt.
+  persistAttachment?: true
 }
 
 export type AcpContinueInterruptedTurnRequest = {
@@ -765,11 +777,19 @@ export type AcpSetPermissionProfileRequest = {
   profile: PermissionProfileId
 }
 
+export type AcpContinueNotebookExecutionRequest = AcpPromptRequest & {
+  projectId: string
+  refusalId: string
+}
+
 export type AcpPromptRequest = {
+  sendAttempt?: import('./send-attempt-diagnostics').SendAttemptIdentity
   /** Application-owned execution policy; never grants additional authority. */
   permissionPrompts?: 'none'
   sessionId: string
   text: string
+  /** Backend refusal observed by the human composer before any queue or IPC dispatch. */
+  notebookSubmission?: { refusalId: string; sessionId: string; messageBranchId?: string }
   // Renderer-owned Session preference. Main still applies the higher-priority global Memory gate.
   memoryEnabled?: boolean
   // Closed, application-owned behavior requested for this Conversation Turn only.
@@ -804,6 +824,8 @@ export type AcpPromptRequest = {
   // message), so a freshly-adopted session after a framework switch keeps conversational continuity.
   historyPreamble?: string
   historyAttachments?: UploadedAttachment[]
+  // Historical versions registered for this turn without replaying them to the provider.
+  historyAttachmentBindings?: UploadedAttachment[]
   historyImages?: AcpReplayMessageImage[]
   // Current-turn visual Evidence. This is transient prompt input, never replay history or durable
   // Session state, so text-only compatibility must fail closed instead of silently omitting it.
@@ -853,6 +875,11 @@ export type AcpSteerFollowUpResult =
   | {
       injected: false
       reason: AcpSteerFollowUpRefuseReason
+    }
+  | {
+      injected: false
+      reason: 'delivery-unconfirmed'
+      source: 'model' | 'transport'
     }
 
 export type AcpCancelPromptRequest = {

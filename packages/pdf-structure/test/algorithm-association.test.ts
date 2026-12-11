@@ -1,9 +1,12 @@
 import { expect, it } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
+import { readFileSync } from 'node:fs'
+import { compileFunction } from 'node:vm'
+import ts from 'typescript'
 
 const { findAlgorithmCandidates, associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const line = (
   text: string,
@@ -56,18 +59,37 @@ it('keeps two-column algorithms separate and includes the title and closing rule
   ])
 })
 
-it.each(['title', 'pseudocode', 'closing-rule'])(
-  'requires %s evidence before classifying an algorithm',
-  (missing) => {
+it.each(['S1', 'A1', 'A.1'])(
+  'keeps a complete supplemental algorithm %s in its own ruled column',
+  (ordinal) => {
     const page = structuredClone(sample)
-    if (missing === 'title') page.lines = page.lines.filter((l) => !l.text.startsWith('Algorithm'))
-    if (missing === 'pseudocode')
-      page.lines = page.lines.filter((l) => !l.text.startsWith('Require'))
-    if (missing === 'closing-rule')
-      page.graphicsBounds = page.graphicsBounds.filter((_, i) => i !== 2 && i !== 5)
-    expect(findAlgorithmCandidates(page)).toEqual([])
+    page.lines[0].text = `Algorithm ${ordinal} Search`
+    const algorithms = findAlgorithmCandidates(page)
+    expect(
+      algorithms.map((candidate: { caption: { lines: string[] }; rect: number[] }) => [
+        candidate.caption.lines[0],
+        candidate.rect.map(Math.round)
+      ])
+    ).toEqual([
+      [`Algorithm ${ordinal} Search`, [48, 198, 302, 286]],
+      ['Algorithm 2 Search', [318, 218, 572, 306]]
+    ])
   }
 )
+
+it.each(
+  ['1', 'S1'].flatMap((ordinal) =>
+    ['title', 'pseudocode', 'closing-rule'].map((missing) => ({ ordinal, missing }))
+  )
+)('requires $missing evidence before classifying algorithm $ordinal', ({ ordinal, missing }) => {
+  const page = structuredClone(sample)
+  page.lines[0].text = `Algorithm ${ordinal} Search`
+  if (missing === 'title') page.lines = page.lines.filter((l) => !l.text.startsWith('Algorithm'))
+  if (missing === 'pseudocode') page.lines = page.lines.filter((l) => !l.text.startsWith('Require'))
+  if (missing === 'closing-rule')
+    page.graphicsBounds = page.graphicsBounds.filter((_, i) => i !== 2 && i !== 5)
+  expect(findAlgorithmCandidates(page)).toEqual([])
+})
 
 it('keeps algorithm rules out of the preceding figure association', () => {
   const page = {
@@ -84,4 +106,46 @@ it('keeps algorithm rules out of the preceding figure association', () => {
     exclusions
   )
   expect(figure.rect.map(Math.round)).toEqual([50, 60, 300, 140])
+})
+
+it('compares inference table crops and native algorithms in the same coordinate space', () => {
+  // Execute the extractor's actual admission statement, not a copied predicate.
+  const source = readFileSync(resolve('resources/runtime/extract.mjs'), 'utf8'),
+    ast = ts.createSourceFile(
+      'extract.mjs',
+      source,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.JS
+    ),
+    statements: string[] = []
+  const visit = (node: import('typescript').Node): void => {
+    if (
+      ts.isExpressionStatement(node) &&
+      ts.isBinaryExpression(node.expression) &&
+      node.expression.left.getText(ast) === 'pageInference.tables' &&
+      node.expression.right.getText(ast).includes('pageAlgorithms.some')
+    )
+      statements.push(node.getText(ast))
+    ts.forEachChild(node, visit)
+  }
+  visit(ast)
+  expect(statements).toHaveLength(1)
+  const filter = compileFunction(statements[0], ['pageInference', 'pageAlgorithms']),
+    candidates = [
+      { id: 'ordinary-table-above', rect: [70, 130, 220, 150] },
+      { id: 'algorithm-left', rect: [50, 200, 300, 284] },
+      { id: 'algorithm-right', rect: [320, 220, 570, 304] },
+      { id: 'ordinary-table-below', rect: [480, 350, 560, 410] }
+    ].map(({ id, rect }) => ({ id, cropRect: rect.map((x) => x * 1.5) })),
+    pageInference = { tables: candidates },
+    algorithms = findAlgorithmCandidates(sample)
+  filter(pageInference, algorithms)
+  expect(pageInference.tables.map((t) => t.id)).toEqual([
+    'ordinary-table-above',
+    'ordinary-table-below'
+  ])
+  const noAlgorithms = { tables: candidates }
+  filter(noAlgorithms, [])
+  expect(noAlgorithms.tables).toEqual(candidates)
 })

@@ -30,7 +30,7 @@ import {
   ChevronDown
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { ErrorNotice } from '@/components/error-notice'
 import { useLiteratureScreeningExport } from '../workflows/useLiteratureScreeningExport'
@@ -383,13 +383,29 @@ export function SmartCollectionPanel({
                 variant="ghost"
                 size="sm"
                 aria-label={t('Analysis failed')}
-                className="min-w-0 flex-1 px-1 text-status-failure-foreground"
+                className="min-w-0 flex-1 px-1 text-status-failure-foreground dark:text-status-failure-dark-foreground"
               >
                 <Info className="size-3.5" aria-hidden="true" />
                 <span className="truncate">{t('Analysis failed')}</span>
               </Button>
             </PopoverTrigger>
-            <PopoverContent align="end" className="w-80">
+            <PopoverPanel
+              aria-label={t('Analysis failed')}
+              align="end"
+              className="w-80"
+              bodyClassName="p-2"
+              footer={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="h-auto min-h-6 max-w-full whitespace-normal text-start"
+                  onClick={() => useSettingsStore.getState().openSettingsToClassification()}
+                >
+                  {t('Configure classification model')}
+                </Button>
+              }
+            >
               <ErrorNotice
                 inline
                 tone="amber"
@@ -398,12 +414,8 @@ export function SmartCollectionPanel({
                     ? t('Classification failed. Your rule and saved results are preserved.')
                     : classificationFailureText(t, view?.run?.failure)
                 }
-                secondaryButton={{
-                  label: t('Configure classification model'),
-                  onClick: () => useSettingsStore.getState().openSettingsToClassification()
-                }}
               />
-            </PopoverContent>
+            </PopoverPanel>
           </Popover>
           <Button
             variant="outline"

@@ -1,7 +1,28 @@
+import type { CodexSubscriptionTransport } from '../../shared/settings-types'
+import { TEAM_PROVIDER_TYPE } from '../../shared/team'
+import {
+  providerCatalogState,
+  type ProviderCatalogState
+} from '../../shared/provider-model-catalog-codec'
+import {
+  availableOfficialModelIds,
+  isCatalogModelAvailable,
+  KILO_FREE_MODEL_ID,
+  resolveOfficialModelCatalog
+} from '../../shared/provider-model-catalog'
+import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { createLogger } from '@aipoch/diagnostics/node'
 import { BootstrapError } from '../../shared/bootstrap'
+import {
+  configuredProviderConnectionKind,
+  getOfficialVendor,
+  sameConfiguredProviderConnection,
+  selectConfiguredModelId,
+  selectSyncedLocalModel
+} from '@aipoch/providers'
 import type { LanguagePreference } from '../../shared/locale'
 import type { PackageMirror } from '../../shared/mirror'
 import type { ReasoningEffort } from '../../shared/model-preference-contract'
@@ -12,7 +33,11 @@ import {
 } from '../../shared/network-proxy'
 import type { NotebookLanguage } from '../../shared/notebook-language-contract'
 import { normalizeNotebookNetworkSettings } from '../../shared/notebook-network'
-import { type NotebookNetworkSettings } from '../../shared/notebook-network-settings'
+import {
+  trustedDestinationId,
+  type NotebookNetworkSettings,
+  type TrustedPrivateDestination
+} from '../../shared/notebook-network-settings'
 import type { RuntimeEnablement } from '../../shared/notebook-runtime'
 import type { PermissionProfileId } from '../../shared/permission-profiles'
 import type {
@@ -34,7 +59,7 @@ import {
   isClaudeSubscriptionProvider,
   isClaudeSubscriptionProviderId,
   isCodexSubscriptionProvider
-} from '../../shared/settings'
+} from '../../shared/settings-runtime'
 import type { CloseActionPreference } from '../../shared/window-controls'
 import type { LocalShellRuntimePreference, WslSelection } from '../../shared/wsl-setup'
 import { relocateManagedRuntimeEnablement } from '../notebook/managed-runtime-relocation'
@@ -50,10 +75,12 @@ import {
 import { sanitizeSettings } from './document-codec'
 import { SettingsDocumentStore } from './document-store'
 import type { LocalShellRuntimeMutation } from './local-shell-runtime-contract'
-import { PROVIDER_RESOURCE_LIMITS } from './provider-resource-limits'
-import { buildProviderValidationPatch } from './provider-validation-state'
-import { sanitizePackageMirror } from './record-codec'
+import { assertProviderCapacity, PROVIDER_RESOURCE_LIMITS } from './provider-resource-limits'
+import { buildProviderValidationPatch, reconcileCatalogHealth } from './provider-validation-state'
+import { imageProviderConfiguration } from '../../shared/image-model-service-policy'
+import { sanitizeImageSettings, sanitizePackageMirror } from './record-codec'
 import {
+  buildPromptOptimizationModelMutation,
   buildReviewerModelMutation,
   buildSessionDetailsModelMutation,
   buildSubagentModelMutation,
@@ -61,6 +88,7 @@ import {
 } from './subagent-model-settings'
 import type { StoredClassificationSettings } from './types'
 import {
+  type ApplySharedDestination,
   type StoredCodexInfo,
   type StoredComputeGrant,
   type StoredConnectors,
@@ -70,6 +98,7 @@ import {
 } from './types'
 
 type SkillMutationGuard = <T>(operation: () => Promise<T>) => Promise<T>
+export type ProviderChange = Readonly<{ id: string; current?: StoredProvider }>
 type Write = Promise<StoredSettings>
 type DataRootUpdate = Readonly<{
   dataRoot: string
@@ -81,7 +110,95 @@ type LocalShellRuntimeWrite = Readonly<{
   mutation: LocalShellRuntimeMutation
 }>
 
+const validationState = (
+  provider?: StoredProvider
+): Pick<StoredProvider, 'lastValidatedAt' | 'lastValidatedTarget' | 'lastValidationFailure'> => ({
+  lastValidatedAt: provider?.lastValidatedAt,
+  lastValidatedTarget: provider?.lastValidatedTarget,
+  lastValidationFailure: provider?.lastValidationFailure
+})
+
+// Only undo values that still belong to this save. Other settings can change while the
+// live policy is being applied, including independent provider and destination edits.
+const undoSharedProviderSave = (
+  current: StoredSettings,
+  before: StoredSettings,
+  saved: StoredSettings,
+  providerId: string,
+  destination: TrustedPrivateDestination
+): StoredSettings => {
+  const next = { ...current }
+  const savedProvider = saved.providers.find((row) => row.id === providerId)
+  const live = current.providers.find((row) => row.id === providerId)
+  const catalog = providerCatalogState(live)
+  const health = validationState(live)
+  // A refresh or health observation is independent of a configuration edit. Preserve a
+  // later configuration, and carry newer observations only onto a compatible restored target.
+  if (
+    savedProvider &&
+    live &&
+    isDeepStrictEqual(
+      { ...live, ...catalog, ...health },
+      { ...savedProvider, ...catalog, ...health }
+    )
+  ) {
+    const original = before.providers.find((row) => row.id === providerId)
+    if (original) {
+      const sameConnection =
+        original.baseUrl === savedProvider.baseUrl &&
+        sameCatalogTarget(original, savedProvider) &&
+        isDeepStrictEqual(original.apiEndpoints, savedProvider.apiEndpoints)
+      const restored = { ...original }
+      if (sameConnection && !isDeepStrictEqual(catalog, providerCatalogState(savedProvider)))
+        Object.assign(restored, catalog)
+      if (
+        sameConnection &&
+        original.model === savedProvider.model &&
+        isDeepStrictEqual(original.localModels, savedProvider.localModels) &&
+        !isDeepStrictEqual(health, validationState(savedProvider))
+      )
+        Object.assign(restored, health)
+      next.providers = current.providers.map((row) => (row === live ? restored : row))
+    } else {
+      next.providers = current.providers.filter((row) => row !== live)
+    }
+    if (
+      before.activeModel !== saved.activeModel &&
+      current.activeProviderId === providerId &&
+      current.activeModel === saved.activeModel
+    )
+      next.activeModel = before.activeModel
+  }
+  const matches = (row: TrustedPrivateDestination): boolean =>
+    !row.managedGrantId &&
+    row.hostname === destination.hostname &&
+    row.port === destination.port &&
+    row.protocol === destination.protocol
+  const original = before.notebookNetwork?.trustedPrivateDestinations?.find(matches)
+  const savedRule = saved.notebookNetwork?.trustedPrivateDestinations?.find(matches)
+  const rules = current.notebookNetwork?.trustedPrivateDestinations ?? []
+  const liveRule = rules.find(matches)
+  if (
+    savedRule &&
+    liveRule &&
+    !isDeepStrictEqual(original, savedRule) &&
+    isDeepStrictEqual(
+      { ...liveRule, id: trustedDestinationId(liveRule) },
+      { ...savedRule, id: trustedDestinationId(savedRule) }
+    )
+  ) {
+    next.notebookNetwork = normalizeNotebookNetworkSettings({
+      ...current.notebookNetwork,
+      trustedPrivateDestinations: original
+        ? rules.map((row) => (matches(row) ? original : row))
+        : rules.filter((row) => !matches(row))
+    })
+  }
+  return next
+}
+
 type ProviderValidationHistory = {
+  firstCompatibleRevision: number
   configRevision: number
   keyRef?: string
   latestAt: number
@@ -89,11 +206,73 @@ type ProviderValidationHistory = {
   scopes: Map<string, number>
 }
 
+// Runtime failures are protocol-wide. A newer native recovery must also retire older failures
+// for that model/protocol; this watermark is not evidence that other Agent routes are verified.
 const validationScopeKey = (target: ProviderValidationTarget): string =>
   JSON.stringify([target.model, target.endpoint])
 
+const imageExecutionConfiguration = (settings: StoredSettings): unknown => {
+  const binding = settings.imageModel
+  const service = settings.imageServices?.find((entry) => entry.id === binding?.serviceId)
+  const model = service?.models.find((entry) => entry.id === binding?.modelId)
+  if (!service || !model) return undefined
+  const provider = settings.providers.find((entry) => entry.id === service.providerId)
+  return {
+    binding,
+    adapter: service.adapter,
+    providerId: service.providerId,
+    baseUrl: service.baseUrl ?? (provider && imageProviderConfiguration(provider)?.baseUrl),
+    keyRef: provider ? provider.keyRef : service.keyRef,
+    wireModelId: model.wireModelId,
+    presetId: model.presetId
+  }
+}
+
+const kiloVendor = getOfficialVendor('kilo')!
+const isKiloProvider = (provider: StoredProvider): boolean =>
+  provider.type === 'official' && provider.vendorId === kiloVendor.id
+
+const createDefaultKiloProvider = (settings: StoredSettings): StoredProvider => {
+  assertProviderCapacity(settings.providers.length, false)
+  return {
+    id: randomUUID(),
+    type: 'official',
+    vendorId: kiloVendor.id,
+    name: kiloVendor.label,
+    configRevision: 1
+  }
+}
+
+const sameCatalogTarget = (left: StoredProvider, right: StoredProvider): boolean =>
+  left.type === right.type &&
+  left.vendorId === right.vendorId &&
+  left.region === right.region &&
+  left.localPresetId === right.localPresetId &&
+  (!left.localPresetId || left.baseUrl?.trim() === right.baseUrl?.trim()) &&
+  sameConfiguredProviderConnection(left, right) &&
+  ((!left.cloudflare && !left.manualConnection) || left.model === right.model) &&
+  left.keyRef === right.keyRef &&
+  isDeepStrictEqual(left.catalogParameters ?? {}, right.catalogParameters ?? {})
+
 // Stable mutation facade; the document store owns atomic IO, and secrets stay above this layer.
 class SettingsRepository {
+  private readonly providerListeners = new Set<(changes: readonly ProviderChange[]) => void>()
+  private readonly imageModelListeners = new Set<() => void>()
+
+  subscribeImageModels(listener: () => void): () => void {
+    this.imageModelListeners.add(listener)
+    return () => {
+      this.imageModelListeners.delete(listener)
+    }
+  }
+
+  // Commit notifications must stay synchronous; observers schedule drains without awaiting them.
+  subscribeProviders(listener: (changes: readonly ProviderChange[]) => void): () => void {
+    this.providerListeners.add(listener)
+    return () => {
+      this.providerListeners.delete(listener)
+    }
+  }
   private readonly store: SettingsDocumentStore
   // In-flight requests cannot survive this repository's process. Retain recovery scopes only in
   // memory so validating B does not erase A's recovery watermark or suppress an unrelated C failure.
@@ -111,6 +290,86 @@ class SettingsRepository {
   // Reads and sanitizes the settings document, returning empty settings when nothing is stored yet.
   async getSettings(): Promise<StoredSettings> {
     return this.store.read()
+  }
+
+  /** Record desktop initialization and add Kilo to existing profiles while preserving their model selection. */
+  async initializeDesktopKiloDefaults(upgrading: boolean): Promise<boolean> {
+    const current = await this.getSettings()
+    if (current.kiloDefaultInitialized) return false
+    const logCapacitySkip = (providerCount: number): void => {
+      createLogger('settings:repository').warn(
+        'Skipped adding Kilo Gateway on desktop upgrade because the provider limit was reached.',
+        { providerCount, providerLimit: PROVIDER_RESOURCE_LIMITS.providers }
+      )
+    }
+    if (
+      upgrading &&
+      current.providers.length >= PROVIDER_RESOURCE_LIMITS.providers &&
+      !current.providers.some(isKiloProvider)
+    ) {
+      logCapacitySkip(current.providers.length)
+      return false
+    }
+    let added = false
+    await this.mutate(
+      (settings) => {
+        if (settings.kiloDefaultInitialized) return settings
+        if (!upgrading || settings.providers.some(isKiloProvider)) {
+          return { ...settings, kiloDefaultInitialized: true }
+        }
+        if (settings.providers.length >= PROVIDER_RESOURCE_LIMITS.providers) {
+          logCapacitySkip(settings.providers.length)
+          return settings
+        }
+        const provider = createDefaultKiloProvider(settings)
+        added = true
+        return {
+          ...settings,
+          kiloDefaultInitialized: true,
+          providers: [...settings.providers, provider]
+        }
+      },
+      upgrading ? ['providers', 'kiloDefaultInitialized'] : undefined
+    )
+    return added
+  }
+
+  /** Provision Kilo and select its free route when users skip onboarding. */
+  async addOnboardingKiloProvider(framework?: AgentFrameworkId): Promise<void> {
+    await this.mutate((settings) => {
+      if (framework === undefined && settings.onboardingCompletedAt !== undefined) return settings
+      const existing = settings.providers.find(
+        (provider) => isKiloProvider(provider) && (framework === undefined || !provider.keyRef)
+      )
+      if (
+        framework !== undefined &&
+        (settings.agentFrameworkId !== framework ||
+          (settings.activeProviderId &&
+            (settings.activeProviderId !== existing?.id ||
+              settings.activeModel !== KILO_FREE_MODEL_ID)))
+      )
+        throw new BootstrapError('configuration_conflict')
+      if (!existing && settings.providers.length >= PROVIDER_RESOURCE_LIMITS.providers) {
+        if (framework !== undefined) throw new BootstrapError('configuration_conflict')
+        return settings
+      }
+      const provider = existing ?? createDefaultKiloProvider(settings)
+      if (
+        !resolveOfficialModelCatalog({ ...provider, hasKey: false }).some(
+          (model) => model.id === KILO_FREE_MODEL_ID && isCatalogModelAvailable(model)
+        )
+      ) {
+        if (framework !== undefined) throw new BootstrapError('runtime_unavailable')
+        return settings
+      }
+      return {
+        ...settings,
+        kiloDefaultInitialized: true,
+        providers: existing ? settings.providers : [...settings.providers, provider],
+        activeProviderId: provider.id,
+        activeModel: KILO_FREE_MODEL_ID
+      }
+    })
   }
 
   async selectBootstrapCodex(): Promise<void> {
@@ -132,7 +391,7 @@ class SettingsRepository {
   ): Promise<void> {
     await this.mutate((settings) => {
       if (
-        settings.agentFrameworkId !== 'codex' ||
+        settings.agentFrameworkId !== expected.agentFrameworkId ||
         !isDeepStrictEqual(settings.providers, expected.providers) ||
         settings.activeProviderId !== expected.activeProviderId ||
         settings.activeModel !== expected.activeModel ||
@@ -184,18 +443,44 @@ class SettingsRepository {
     provider: StoredProvider,
     existingId?: string,
     configEdit?: {
+      expectedFramework?: AgentFrameworkId
+      createOnly?: boolean
       expectedConfigRevision?: number
+      applySharedDestination?: ApplySharedDestination
+      networkDestination?: TrustedPrivateDestination
+      previouslyShared?: boolean
+      catalogBaseline?: ProviderCatalogState
+      validationMatches?: (merged: StoredProvider) => boolean
       expectedValidationState?: Pick<
         StoredProvider,
         'lastValidatedAt' | 'lastValidatedTarget' | 'lastValidationFailure'
       >
-    }
+    },
+    guard?: { expectedTeamCatalogToken?: string; isCurrent?: () => boolean }
   ): Promise<StoredSettings> {
-    return this.mutate((settings) => {
+    let previous!: StoredSettings
+    const saved = await this.mutate((settings) => {
+      previous = settings
+      if (
+        configEdit?.expectedFramework !== undefined &&
+        settings.agentFrameworkId !== configEdit.expectedFramework
+      )
+        throw new BootstrapError('configuration_conflict')
+      if (guard?.isCurrent && !guard.isCurrent()) {
+        throw new Error('Team catalog changed. The stale catalog was not written.')
+      }
       const index = settings.providers.findIndex((existing) => existing.id === provider.id)
+      if (configEdit?.createOnly && index >= 0) throw new BootstrapError('configuration_conflict')
       if (existingId && !settings.providers.some(({ id }) => id === existingId))
         throw new Error('Provider no longer exists.')
       const source = settings.providers.find(({ id }) => id === (existingId ?? provider.id))
+      if (
+        guard &&
+        Object.hasOwn(guard, 'expectedTeamCatalogToken') &&
+        source?.teamCatalogToken !== guard.expectedTeamCatalogToken
+      ) {
+        throw new Error('Team catalog changed. The stale catalog was not written.')
+      }
       if (
         configEdit?.expectedConfigRevision !== undefined &&
         (!source || (source.configRevision ?? 0) !== configEdit.expectedConfigRevision)
@@ -203,14 +488,7 @@ class SettingsRepository {
         throw new Error('Provider configuration changed. Your draft has not been saved.')
       if (
         configEdit?.expectedValidationState &&
-        !isDeepStrictEqual(
-          {
-            lastValidatedAt: source?.lastValidatedAt,
-            lastValidatedTarget: source?.lastValidatedTarget,
-            lastValidationFailure: source?.lastValidationFailure
-          },
-          configEdit.expectedValidationState
-        )
+        !isDeepStrictEqual(validationState(source), configEdit.expectedValidationState)
       ) {
         throw new Error(
           'Provider connection status changed. Your changes have not been saved. Test the connection again.'
@@ -233,40 +511,102 @@ class SettingsRepository {
       const providers = [...settings.providers]
       if (index >= 0) {
         const existing = providers[index]
+        const catalog = providerCatalogState(existing)
+        const baseline = configEdit?.catalogBaseline
+        // A same-target preview may replace only the catalog it was based on.
+        const keepCatalog = baseline
+          ? !isDeepStrictEqual(
+              provider.localPresetId ? catalog.modelCatalog : catalog,
+              provider.localPresetId ? baseline.modelCatalog : baseline
+            )
+          : sameCatalogTarget(existing, provider) &&
+            (existing.fetchedModels || existing.modelCatalog || existing.modelCatalogStatus)
+        // The Team and CodeBuddy account owners supply their current model lists.
         if (
-          existing.type === provider.type &&
-          existing.vendorId === provider.vendorId &&
-          existing.region === provider.region &&
-          existing.keyRef === provider.keyRef &&
-          existing.fetchedModels
-        )
-          provider = { ...provider, fetchedModels: existing.fetchedModels }
-        // Full-provider saves can be based on a snapshot read before the runtime learned its Auto
-        // fallback. Keep that main-owned state across Auto-to-Auto replacement; explicit transport
-        // changes still clear it because either side of this guard is no longer Auto.
-        providers[index] =
-          isCodexSubscriptionProvider(existing.type) &&
-          isCodexSubscriptionProvider(provider.type) &&
-          (existing.codexTransport ?? 'auto') === 'auto' &&
-          (provider.codexTransport ?? 'auto') === 'auto' &&
-          existing.codexAutoUseHttps === true
-            ? { ...provider, codexAutoUseHttps: true }
-            : provider
+          provider.type !== 'codebuddy-subscription' &&
+          provider.type !== TEAM_PROVIDER_TYPE &&
+          keepCatalog
+        ) {
+          provider = reconcileCatalogHealth(provider, { ...provider, ...catalog })
+          // A concurrent refresh can move the model while its old route is being tested.
+          if (configEdit?.validationMatches && !configEdit.validationMatches(provider)) {
+            provider.lastValidatedAt = existing.lastValidatedAt
+            provider.lastValidatedTarget = existing.lastValidatedTarget
+            provider.lastValidationFailure = existing.lastValidationFailure
+          }
+        }
+        providers[index] = provider
       } else providers.push(provider)
+      const networkDestination = configEdit?.networkDestination
+      const rules = settings.notebookNetwork?.trustedPrivateDestinations ?? []
+      const existingRule =
+        networkDestination &&
+        rules.find(
+          (rule) =>
+            !rule.managedGrantId &&
+            rule.protocol === networkDestination.protocol &&
+            rule.hostname === networkDestination.hostname &&
+            rule.port === networkDestination.port
+        )
+      if (networkDestination && configEdit?.previouslyShared && !existingRule?.sharedWithAgent)
+        throw new Error('Network access changed. Test the connection again.')
+      const notebookNetwork = networkDestination
+        ? normalizeNotebookNetworkSettings({
+            ...settings.notebookNetwork,
+            trustedPrivateDestinations: existingRule
+              ? rules.map((rule) =>
+                  rule === existingRule ? { ...rule, sharedWithAgent: true } : rule
+                )
+              : [...rules, networkDestination]
+          })
+        : settings.notebookNetwork
+      let activeModel = settings.activeModel
+      if (
+        configEdit &&
+        settings.activeProviderId === provider.id &&
+        (provider.type === 'custom' || configuredProviderConnectionKind(provider.vendorId))
+      ) {
+        const availableIds =
+          provider.type === 'custom'
+            ? (provider.localModels?.map(({ id }) => id) ??
+              (provider.model ? [provider.model] : []))
+            : availableOfficialModelIds(provider)
+        // Apply explicit single-model edits to the current selection. Sessions keep their own pins.
+        const changedSingleModel =
+          provider.type === 'official' && !provider.manualModels && source?.model !== provider.model
+        if (changedSingleModel || !activeModel || !availableIds.includes(activeModel)) {
+          const syncedModel =
+            provider.type === 'custom' && provider.localModels
+              ? selectSyncedLocalModel(
+                  provider.model,
+                  availableIds,
+                  provider.modelCatalog?.models.map(({ id }) => id) ?? provider.fetchedModels
+                )
+              : undefined
+          activeModel = syncedModel ?? selectConfiguredModelId(provider.model, availableIds)
+        }
+      }
       return {
         ...settings,
+        ...(networkDestination ? { notebookNetwork } : {}),
         providers,
-        // A custom provider has one model. Keep its active selection in the same save so
-        // validation and runtime resolution cannot keep using the model from before the edit.
-        ...(configEdit && provider.type === 'custom' && settings.activeProviderId === provider.id
-          ? { activeModel: provider.model }
-          : {}),
+        ...(activeModel !== settings.activeModel ? { activeModel } : {}),
         ...(isClaudeSubscriptionProvider(provider.type) &&
         isClaudeSubscriptionProviderId(provider.id)
           ? { claudeSubscriptionProviderId: provider.id }
           : {})
       }
     })
+    const destination = configEdit?.networkDestination
+    if (destination && configEdit.applySharedDestination) {
+      await configEdit.applySharedDestination(async () => {
+        const persisted = sanitizeSettings(saved)
+        await this.mutate((current) =>
+          undoSharedProviderSave(current, previous, persisted, provider.id, destination)
+        )
+      })
+    }
+    return saved
   }
 
   // Records a fetched catalog only while the provider still points at the target that produced it.
@@ -274,7 +614,8 @@ class SettingsRepository {
   // are preserved, and a deleted provider can never be recreated by a stale completion.
   async updateProviderModelCatalogIfTargetMatches(
     expectedProvider: StoredProvider,
-    fetchedModels: string[]
+    fetchedModels: string[] | undefined,
+    catalogPatch: Pick<StoredProvider, 'modelCatalog' | 'modelCatalogStatus' | 'localModels'> = {}
   ): Promise<boolean> {
     let applied = false
 
@@ -284,18 +625,45 @@ class SettingsRepository {
 
       const currentProvider = settings.providers[index]
       if (
-        currentProvider.type !== expectedProvider.type ||
-        currentProvider.vendorId !== expectedProvider.vendorId ||
-        currentProvider.region !== expectedProvider.region ||
-        currentProvider.keyRef !== expectedProvider.keyRef
+        !sameCatalogTarget(currentProvider, expectedProvider) ||
+        (currentProvider.configRevision ?? 0) !== (expectedProvider.configRevision ?? 0)
       ) {
         return settings
       }
 
+      const localModelIds = catalogPatch.localModels?.map(({ id }) => id)
+      const defaultModel = currentProvider.model
+      const keepsDefault = defaultModel !== undefined && localModelIds?.includes(defaultModel)
+      const syncedFallback =
+        localModelIds && selectSyncedLocalModel(defaultModel, localModelIds, fetchedModels)
+      const nextModel = keepsDefault ? defaultModel : (syncedFallback ?? localModelIds?.[0])
+      const revision = currentProvider.configRevision ?? 0
+      if (localModelIds && revision >= Number.MAX_SAFE_INTEGER)
+        throw new Error('Provider revision limit reached.')
+
+      let { activeModel } = settings
+      if (
+        localModelIds &&
+        settings.activeProviderId === currentProvider.id &&
+        (!activeModel || !localModelIds.includes(activeModel))
+      ) {
+        activeModel = syncedFallback ?? nextModel
+      }
+
       const providers = [...settings.providers]
-      providers[index] = { ...currentProvider, fetchedModels }
+      providers[index] = reconcileCatalogHealth(currentProvider, {
+        ...currentProvider,
+        ...(fetchedModels ? { fetchedModels } : {}),
+        ...catalogPatch,
+        // Local catalog refreshes rewrite selectable models, so open drafts must save against the same revision.
+        ...(localModelIds && { configRevision: revision + 1, model: nextModel })
+      })
       applied = true
-      return { ...settings, providers }
+      return {
+        ...settings,
+        providers,
+        ...(activeModel !== settings.activeModel && { activeModel })
+      }
     })
 
     return applied
@@ -304,7 +672,11 @@ class SettingsRepository {
   // Check the live target and generation in the same serialized mutation as the field-only patch.
   async updateProviderValidationIfTargetMatches(
     id: string,
-    matches: (provider: StoredProvider, settings: StoredSettings) => boolean,
+    matches: (
+      provider: StoredProvider,
+      settings: StoredSettings,
+      firstCompatibleRevision: number
+    ) => boolean,
     result: ValidateProviderResult,
     target: ProviderValidationTarget | undefined,
     observationStartedAt?: number
@@ -313,8 +685,9 @@ class SettingsRepository {
     await this.mutate((settings) => {
       const index = settings.providers.findIndex((provider) => provider.id === id)
       const current = settings.providers[index]
-      if (!current || !matches(current, settings)) return settings
-      const history = this.rememberProviderRecovery(current, settings)
+      if (!current) return settings
+      const history = this.rememberProviderRecovery(current)
+      if (!matches(current, settings, history.firstCompatibleRevision)) return settings
       if (observationStartedAt !== undefined) {
         const recoveredAt = target
           ? Math.max(history.unscopedAt, history.scopes.get(validationScopeKey(target)) ?? 0)
@@ -329,14 +702,7 @@ class SettingsRepository {
     return applied
   }
 
-  private rememberProviderRecovery(
-    provider: StoredProvider,
-    settings: StoredSettings
-  ): ProviderValidationHistory {
-    for (const id of this.providerValidationHistory.keys()) {
-      if (!settings.providers.some((current) => current.id === id))
-        this.providerValidationHistory.delete(id)
-    }
+  private rememberProviderRecovery(provider: StoredProvider): ProviderValidationHistory {
     let history = this.providerValidationHistory.get(provider.id)
     if (
       !history ||
@@ -344,6 +710,7 @@ class SettingsRepository {
       history.keyRef !== provider.keyRef
     ) {
       history = {
+        firstCompatibleRevision: provider.configRevision ?? 0,
         configRevision: provider.configRevision ?? 0,
         keyRef: provider.keyRef,
         latestAt: 0,
@@ -453,22 +820,37 @@ class SettingsRepository {
     return applied
   }
 
-  async rememberCodexAutoHttpsFallback(): Promise<boolean> {
-    let applied = false
+  async setCodexSubscriptionTransport(
+    providerId: string,
+    transport: CodexSubscriptionTransport,
+    expectedRevision: number
+  ): Promise<boolean> {
+    let changed = false
     await this.mutate((settings) => {
-      const index = settings.providers.findIndex(
-        (provider) =>
-          isCodexSubscriptionProvider(provider.type) &&
-          (provider.codexTransport ?? 'auto') === 'auto' &&
-          provider.codexAutoUseHttps !== true
+      const index = settings.providers.findIndex(({ id }) => id === providerId)
+      const provider = settings.providers[index]
+      if (
+        !provider ||
+        !isCodexSubscriptionProvider(provider.type) ||
+        (provider.configRevision ?? 0) !== expectedRevision
       )
-      if (index < 0) return settings
+        throw new Error('The Codex subscription configuration changed.')
+      if (
+        (provider.codexTransport ?? 'auto') === transport &&
+        provider.codexAutoUseHttps === undefined
+      )
+        return settings
+      if (expectedRevision >= Number.MAX_SAFE_INTEGER)
+        throw new Error('Provider revision limit reached.')
+
+      const next = { ...provider, codexTransport: transport, configRevision: expectedRevision + 1 }
+      delete next.codexAutoUseHttps
       const providers = [...settings.providers]
-      providers[index] = { ...providers[index], codexAutoUseHttps: true }
-      applied = true
+      providers[index] = next
+      changed = true
       return { ...settings, providers }
     })
-    return applied
+    return changed
   }
 
   // Updates the single claude-isolated provider record (id is fixed at builtin-claude-isolated).
@@ -601,10 +983,26 @@ class SettingsRepository {
   // the whole subscription group atomically, including its persisted display preference.
   async deleteProvider(
     id: string,
-    scenarioModelHandling: ProviderDeletionScenarioModelHandling = 'preserve'
+    scenarioModelHandling: ProviderDeletionScenarioModelHandling = 'preserve',
+    guard?: {
+      expectedTeamCatalogToken?: string
+      isCurrent?: () => boolean
+      // Restore the active pointer atomically only when this mutation is the one that removed the
+      // still-selected provider. A user selection written before/after this transaction wins.
+      restoreActive?: { providerId: string; model?: string }
+    }
   ): Promise<StoredSettings> {
     return this.mutate((settings) => {
+      if (guard?.isCurrent && !guard.isCurrent()) return settings
       const deletingClaudeSubscription = isClaudeSubscriptionProviderId(id)
+      if (
+        guard &&
+        Object.hasOwn(guard, 'expectedTeamCatalogToken') &&
+        settings.providers.find((provider) => provider.id === id)?.teamCatalogToken !==
+          guard.expectedTeamCatalogToken
+      ) {
+        return settings
+      }
       const removedIds = new Set(
         deletingClaudeSubscription ? [CLAUDE_SHARED_PROVIDER_ID, CLAUDE_ISOLATED_PROVIDER_ID] : [id]
       )
@@ -621,6 +1019,15 @@ class SettingsRepository {
         activeModel,
         ...(deletingClaudeSubscription ? { claudeSubscriptionProviderId: undefined } : {})
       }
+
+      if (clearedActive && guard?.restoreActive) {
+        next.activeProviderId = guard.restoreActive.providerId
+        next.activeModel = guard.restoreActive.model
+      }
+
+      delete next.imageServices
+      delete next.imageModel
+      Object.assign(next, sanitizeImageSettings(settings, providers))
 
       if (scenarioModelHandling === 'inherit') {
         if (
@@ -644,6 +1051,12 @@ class SettingsRepository {
             reasoningEffort: settings.sessionDetailsModel.reasoningEffort
           }
         }
+        if (
+          settings.promptOptimizationModel?.mode === 'fixed' &&
+          removedIds.has(settings.promptOptimizationModel.providerId)
+        ) {
+          next.promptOptimizationModel = { mode: 'inherit' }
+        }
         if (settings.visionModel && removedIds.has(settings.visionModel.providerId)) {
           delete next.visionModel
         }
@@ -655,8 +1068,13 @@ class SettingsRepository {
 
   // Sets (or clears) the active provider pointer and its model, ignoring ids that do not exist. The
   // caller (service) resolves the concrete model, so an undefined model here clears it.
-  async setActiveProvider(id: string | undefined, model?: string): Promise<StoredSettings> {
+  async setActiveProvider(
+    id: string | undefined,
+    model?: string,
+    assertCurrent?: (settings: StoredSettings) => void
+  ): Promise<StoredSettings> {
     return this.mutate((settings) => {
+      assertCurrent?.(settings)
       if (id !== undefined && !settings.providers.some((provider) => provider.id === id)) {
         return settings
       }
@@ -668,6 +1086,30 @@ class SettingsRepository {
         ...(id !== undefined && isClaudeSubscriptionProviderId(id)
           ? { claudeSubscriptionProviderId: id }
           : {})
+      }
+    })
+  }
+
+  async activateCodeBuddyAccount(
+    id: string,
+    resolveModel: (provider: StoredProvider) => string | undefined
+  ): Promise<StoredSettings> {
+    return this.mutate((settings) => {
+      const provider = settings.providers.find((candidate) => candidate.id === id)
+      if (
+        !settings.codebuddyPath ||
+        provider?.type !== 'codebuddy-subscription' ||
+        provider.disconnectedAt !== undefined ||
+        provider.lastValidatedAt === undefined ||
+        provider.lastValidationFailure !== undefined
+      ) {
+        throw new Error('The CodeBuddy account or runtime is no longer ready.')
+      }
+      return {
+        ...settings,
+        agentFrameworkId: 'codebuddy',
+        activeProviderId: provider.id,
+        activeModel: resolveModel(provider)
       }
     })
   }
@@ -764,8 +1206,15 @@ class SettingsRepository {
     return restored
   }
 
-  async setAgentFramework(id: AgentFrameworkId): Promise<StoredSettings> {
-    return this.mutate((settings) => ({ ...settings, agentFrameworkId: id }))
+  async setAgentFramework(
+    id: AgentFrameworkId,
+    expectedPrevious?: AgentFrameworkId
+  ): Promise<StoredSettings> {
+    return this.mutate((settings) =>
+      expectedPrevious && settings.agentFrameworkId !== expectedPrevious
+        ? settings
+        : { ...settings, agentFrameworkId: id }
+    )
   }
 
   async setAgentRouting(
@@ -798,6 +1247,11 @@ class SettingsRepository {
     ...args: Parameters<typeof buildReviewerModelMutation>
   ): Promise<StoredSettings> {
     return this.mutate(buildReviewerModelMutation(...args))
+  }
+  async setPromptOptimizationModel(
+    ...args: Parameters<typeof buildPromptOptimizationModelMutation>
+  ): Promise<StoredSettings> {
+    return this.mutate(buildPromptOptimizationModelMutation(...args))
   }
   async setSessionDetailsModel(
     ...args: Parameters<typeof buildSessionDetailsModelMutation>
@@ -1019,6 +1473,16 @@ class SettingsRepository {
   }
 
   // Applies one catalog change to the latest persisted paths inside the write queue.
+  async setComputePythonRuntime(
+    provider: import('../../shared/compute-accounts').ComputeAccountProvider,
+    selection: import('../../shared/compute-python-runtime').ComputePythonSelection
+  ): Promise<void> {
+    await this.mutate((settings) => ({
+      ...settings,
+      [provider === 'modal' ? 'modalRuntime' : 'huggingFaceRuntime']: selection
+    }))
+  }
+
   async setManualInterpreters(
     language: NotebookLanguage,
     update: (current: string[]) => string[]
@@ -1120,15 +1584,21 @@ class SettingsRepository {
 
   // Sets or clears the OpenAlex API-key reference. Plaintext is encrypted by the Connector settings
   // owner before this repository boundary.
-  async setSemanticScholarCredential(apiKeyRef: string | undefined): Promise<StoredSettings> {
-    return this.mutateConnectors((connectors) => {
-      connectors.semanticScholarApiKeyRef = apiKeyRef || undefined
-    })
-  }
-
   async setOpenAlexCredential(apiKeyRef: string | undefined): Promise<StoredSettings> {
     return this.mutateConnectors((connectors) => {
       connectors.openAlexApiKeyRef = apiKeyRef || undefined
+    })
+  }
+
+  async mutateImageModels(
+    update: (settings: StoredSettings) => Pick<StoredSettings, 'imageServices' | 'imageModel'>
+  ): Promise<StoredSettings> {
+    return this.mutate((current) => {
+      const imageSettings = sanitizeImageSettings(update(current), current.providers)
+      const next = { ...current }
+      delete next.imageServices
+      delete next.imageModel
+      return Object.assign(next, imageSettings)
     })
   }
 
@@ -1291,8 +1761,59 @@ class SettingsRepository {
   }
 
   // Serializes a read-modify-write cycle so concurrent callers cannot clobber each other.
-  private mutate(update: (settings: StoredSettings) => StoredSettings): Promise<StoredSettings> {
-    return this.store.mutate(update)
+  private mutate(
+    update: (settings: StoredSettings) => StoredSettings,
+    preserveDocumentExcept?: readonly (keyof StoredSettings)[]
+  ): Promise<StoredSettings> {
+    let previous: StoredProvider[] = []
+    let previousImageConfiguration: unknown
+    const capture = (settings: StoredSettings): StoredSettings => {
+      previous = structuredClone(settings.providers)
+      previousImageConfiguration = structuredClone(imageExecutionConfiguration(settings))
+      return update(settings)
+    }
+    const committed = preserveDocumentExcept
+      ? this.store.mutate(capture, undefined, preserveDocumentExcept)
+      : this.store.mutate(capture)
+    return committed.then((settings) => {
+      if (!isDeepStrictEqual(previousImageConfiguration, imageExecutionConfiguration(settings))) {
+        for (const listener of this.imageModelListeners) {
+          try {
+            listener()
+          } catch {
+            createLogger('settings:repository').error('Image model change listener failed')
+          }
+        }
+      }
+      const before = new Map(previous.map((provider) => [provider.id, provider]))
+      const after = new Map(settings.providers.map((provider) => [provider.id, provider]))
+      const changes = [...new Set([...before.keys(), ...after.keys()])]
+        .filter((id) => !isDeepStrictEqual(before.get(id), after.get(id)))
+        .map((id) => ({ id, current: after.get(id) }))
+      for (const { id, current } of changes) {
+        const prior = before.get(id)
+        if (!current) this.providerValidationHistory.delete(id)
+        // A display edit keeps existing official connections and their recovery watermarks valid.
+        else if (
+          prior?.type === 'official' &&
+          current.configRevision !== prior.configRevision &&
+          sameCatalogTarget(prior, current)
+        ) {
+          this.rememberProviderRecovery(prior).configRevision = current.configRevision ?? 0
+        }
+      }
+      if (changes.length) {
+        for (const listener of this.providerListeners) {
+          try {
+            listener(structuredClone(changes))
+          } catch {
+            // The write has committed; observer failure cannot turn it into a failed save.
+            createLogger('settings:repository').error('Provider change listener failed')
+          }
+        }
+      }
+      return settings
+    })
   }
 }
 

@@ -1,8 +1,16 @@
 <h1 align="center">AIPOCH Open-Science</h1>
 
 <p align="center">
-  AI research workbench for reproducible science — open-source, local-first, and model-agnostic.
+  AIPOCH Open-Science is a local-first open-source AI research workbench for reproducible science, with flexible model backends. Share a portable <code>.science</code> Research Package so others can inspect the evidence behind a result, or export a Research Film to show how you reached it.
 </p>
+
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=to_BhE5DDMw">
+    <img width="720" alt="AIPOCH Research Generation Demo — AIPOCH Open-Science .science Research Package" src="docs/images/readme/demo-full.webp" />
+  </a>
+</p>
+
+<p align="center">Watch on YouTube: <a href="https://www.youtube.com/watch?v=to_BhE5DDMw">AIPOCH Open-Science: Generating .science Research Packages (Demo)</a></p>
 
 <p align="center">
   <a href="https://aipoch.com/open-science/download">
@@ -18,7 +26,7 @@
     <img alt="AIPOCH Open-Science preprint on arXiv: 2610.17110" src="docs/images/readme/arxiv-preprint.svg">
   </a>
   <a href="#benchmark-performance">
-    <img alt="AIPOCH Open-Science — highest scores in reported benchmark comparisons" src="docs/images/readme/benchmark-comparisons.svg">
+    <img alt="AIPOCH Open-Science — Benchmark results" src="docs/images/readme/benchmark-comparisons.svg">
   </a>
   <a href="https://github.com/aipoch/open-science/releases/latest">
     <img alt="Platforms macOS Windows Linux" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-4263eb?style=flat">
@@ -43,34 +51,25 @@
   <a href="./docs/es/README.md"><img alt="Español README" src="https://img.shields.io/badge/Español-d9d9d9"></a>
 </p>
 
-AIPOCH Open-Science is an AI research workbench for scientists and researchers, developed by [AIPOCH](https://aipoch.com/open-science) with an open-source, local-first, model-agnostic approach. It enables reproducible, inspectable research with scientific AI agents, Python and R execution, scientific data connectors, and cross-platform support for macOS, Windows, and Linux. Create a project, describe your research goal in plain language, and let the agents read files, search the web, run code, query scientific data sources, and produce reports, tables, and figures with traceable provenance—all in one workspace.
+### 💡 AIPOCH Open-Science v1.4.3 updates
 
-AIPOCH Open-Science supports computational and data-intensive research across disciplines, including machine learning, statistics, life sciences, chemistry, materials science, physics and environmental science. It supports the research process from literature review and hypothesis development to code execution, data analysis, simulation, visualization, and the production of traceable research outputs.
+_December 9, 2026_
 
-Completed research sessions can also be exported as portable `.science` packages for review, handoff, and archiving, with selected conversation branches, file versions, Notebook records, and verification evidence.
+- **Dictate offline**: On macOS and Windows, a microphone sits next to **Send**. The speech engine and its model are downloaded once, and your recording is then recognized on your own machine — the words stay with the conversation you started in.
+- **Search PubMed and import**: Search PubMed from the literature library, review the results, and import the papers you want into a collection.
+- **Research in the browser**: The local web app now offers skills, specialists, Team sign-in, handoffs, and downloads — the workflows that previously needed the desktop app.
+- **Files travel by reference**: An attachment is no longer sent again with every turn, and the model reads the exact version you attached.
+- **A faster, smaller app**: A quicker cold start, one shared runtime for delegated tasks that need the same setup, and a smaller desktop installer.
 
-> 💡 **[AIPOCH Open-Science v1.0.5 released](https://github.com/aipoch/open-science/releases/latest)** _(last updated October 2026)_. This patch expands scientific connectors with native source APIs and official file discovery, adds reading-status tracking for literature references with filtering and bulk updates, brings session-package export and import to the Web UI, and ties local service lifetime to explicit holds. It also adds manual update entry points with an installer reveal, a security policy link in Settings, and fixes network permissions, OpenCode 2.x compatibility, macOS notebook tool discovery, and Windows notebook startup waits. See the [v1.0.5 release notes](release-notes/1.0.5/en.md) for full details.
+[View the full v1.4.3 release notes](https://github.com/aipoch/open-science/releases/tag/v1.4.3)
 
-<p align="center">
- <img width="1920" height="1140" alt="AIPOCH Open-Science banner: Science, Open to All — an open-source, model-agnostic, self-hosted scientific AI research workbench" src="docs/images/readme/open-science-banner.png" />
-</p>
+<a id="share-your-research"></a>
 
-## Table of Contents
+## A research record to share, a film to watch
 
-- [Quick Start](#-quick-start)
-- [Product Tour](#product-tour)
-- [AIPOCH Open-Science `.science` Research Packages](#aipoch-open-science-science-research-packages)
-- [AIPOCH Open-Science Paper and Citation](#aipoch-open-science-paper-and-citation)
-- [Benchmark Performance](#benchmark-performance)
-- [Core Capabilities](#core-capabilities)
-- [Model Providers](#model-providers)
-- [Data, Permissions, and Trust](#data-permissions-and-trust)
-- [Development & Packaging](#development--packaging)
-- [Frequently Asked Questions](#frequently-asked-questions)
-- [Contributors](#contributors)
-- [Get Involved](#get-involved)
-- [License](#license)
-- [Star History](#star-history)
+**Hand off a result with a [`.science` package](https://aipoch.com/docs/guides/research-packages/).** Export the conversation branches, file versions, Notebook records, and verification evidence you want to share. You can also include supplemental files. Recipients can import the package into their own projects, open the read-only record, and trace a figure or table back to its inputs. Verification records describe the sender’s checks. In the desktop app, **Fork to continue** creates a writable copy.
+
+**Present the same work as a [Research Film](https://aipoch.com/docs/guides/research-films/).** In the desktop app, choose **Generate research film** on a completed conversation branch. Your configured model prepares the presentation from the recorded session, and the film includes English narration. Review the film, then download the HTML player or export an MP4. A `.science` package can also carry the player for a film already generated on an included branch.
 
 ## 🚀 Quick Start
 
@@ -82,17 +81,27 @@ Open the [official download page](https://aipoch.com/open-science/download) and 
 | --------------------------------------- | ------------------------------------------ |
 | macOS 12+ — Apple Silicon (M1 or newer) | The macOS DMG for Apple Silicon / ARM64    |
 | macOS 12+ — Intel                       | The macOS DMG for Intel / x64              |
-| Windows x64                             | The Windows x64 installer (code-signed)    |
+| Windows 10/11 x64                       | The Windows x64 installer (code-signed)    |
 | Linux x64                               | The Linux x64 AppImage or Debian package   |
 | Linux ARM64                             | The Linux ARM64 AppImage or Debian package |
 
-Download from the [official download page](https://aipoch.com/open-science/download); see [download verification](SECURITY.md#verifying-your-download) if needed.
+See [download verification](SECURITY.md#verifying-your-download) for checks before installation.
+
+On Windows 10/11 x64, you can install the desktop app from the [Microsoft Store](https://apps.microsoft.com/detail/XP99DM5G64X10X) or use WinGet in PowerShell.
+
+```powershell
+winget install --id AIPOCH.Open-Science --exact --source winget
+```
+
+Available versions may differ by channel. See the [installation and updates guide](https://aipoch.com/docs/guides/installation/) for details.
 
 On macOS, you can also install with [Homebrew](https://brew.sh):
 
 ```bash
 brew install --cask open-science
 ```
+
+The [release assets](https://github.com/aipoch/open-science/releases/latest) include standalone CLI archives for macOS, Linux, and Windows. They bundle Node.js, so you can run the CLI without installing Node.js, npm, or Homebrew.
 
 For the standalone CLI on macOS or Linux, use the separate [AIPOCH tap](https://github.com/aipoch/homebrew-tap):
 
@@ -110,26 +119,17 @@ open-science start --no-open
 open-science url
 ```
 
-Open the printed URL to complete setup, or follow the [terminal setup guide](packages/open-science/CLI.md#first-run-setup-codex). npm supports macOS ARM64/x64, glibc Linux ARM64/x64 and Windows x64; the desktop app is not required. Keep npm optional dependencies enabled and review the [Linux prerequisites and upgrade instructions](docs/standalone-runtime.md#install-from-npm). The URL contains an authentication token; keep it private.
+Open the printed URL to complete setup, or follow the [terminal setup guide](packages/open-science/CLI.md#first-run-setup). npm supports macOS ARM64/x64, glibc Linux ARM64/x64 and Windows x64; the desktop app is not required. Keep npm optional dependencies enabled and review the [Linux prerequisites and upgrade instructions](docs/standalone-runtime.md#install-from-npm). The URL contains an authentication token; keep it private.
 
 Windows reinstalls preserve research data. For a full cleanup, see the [data reset tool](scripts/windows-reset/README.md), which permanently deletes local data after confirmation.
 
 ### 2. Complete first-time setup
 
-Follow the setup wizard: **Environment → Data location → Agent runtime → Model provider → Notebook runtime**.
+On first launch, follow the wizard to connect your model provider. Use the optional advanced setup to choose where to store your data or configure the agent or Notebook. Confirm the setup to start using the app.
 
-Complete the required environment and agent-runtime checks and test your model connection. Python/R Notebook setup is optional; Notebook and data-location settings can be changed later.
+After setup, open **System** settings to change appearance or notifications. In **General**, you can find diagnostics, command-line tools, and the guide to manual installation and updates.
 
-<table>
-  <tr>
-    <td width="50%"><img src="docs/images/readme/onboarding-environment.jpg" alt="Automatic first-run environment checks in AIPOCH Open-Science"></td>
-    <td width="50%"><img src="docs/images/readme/onboarding-model-provider.jpg" alt="First-run model provider configuration in AIPOCH Open-Science"></td>
-  </tr>
-  <tr>
-    <td align="center"><sub>Host compatibility, storage, and network checks</sub></td>
-    <td align="center"><sub>Provider, API Key, endpoint, and model validation</sub></td>
-  </tr>
-</table>
+The former Model settings tab is now **Local capabilities**, covering PDF extraction, OCR language packs, and research narration. Local narration requires a locally installed voice model.
 
 ### 3. Start a research project
 
@@ -139,177 +139,232 @@ Complete the required environment and agent-runtime checks and test your model c
 
 > Screenshots in this README illustrate the workflow. Labels, catalogs, and other interface details may differ from the version you install.
 
-## Product Tour
+### Connect your own agent through MCP
 
-### From a research request to a traceable result
+If your agent can configure local MCP servers, copy this setup prompt into its chat.
 
-Consider a representative bioinformatics task: reproduce a published differential-expression analysis, compare the regenerated results with the paper, and deliver the report, tables, and figures needed for review. The screenshots below are representative views from documented AIPOCH Open-Science workflows; they illustrate each stage rather than one continuous session.
+> Follow https://github.com/aipoch/open-science#connect-your-own-agent-through-mcp to connect this client to Open-Science and check the Core, Research, and Literature MCP servers. Discover what the installed version supports, check whether Open-Science and its Notebook are ready, and report what is missing and the next step. Keep the browser closed during this check; ask me to sign in only when an operation I request needs it.
 
-#### 1. Define the research task and evidence
+Choose your agent to see its setup options. For clients with local command access, the Open-Science CLI is also available.
 
-Describe the research question, source paper and datasets, required methods or thresholds, expected outputs, and acceptance criteria. Upload supporting files or reference an existing project artifact with `@`, so the agent starts from explicit inputs instead of hidden context.
-
-<p align="center">
-  <img src="docs/images/readme/product-tour-task.jpg" alt="AIPOCH Open-Science paper reproduction task with the research conclusion, generated artifacts, and source comparison visible in one workspace" width="900">
+<p>
+  <a href="packages/open-science/CLI.md#choose-your-agent"><img src="docs/images/readme/agent-harnesses/workbuddy.svg" width="144" height="34" alt="WorkBuddy" /></a>
+  <a href="packages/open-science/CLI.md#choose-your-agent"><img src="docs/images/readme/agent-harnesses/codex.svg" width="144" height="34" alt="Codex CLI" /></a>
+  <a href="packages/open-science/CLI.md#choose-your-agent"><img src="docs/images/readme/agent-harnesses/claude-code.svg" width="144" height="34" alt="Claude Code" /></a>
+  <a href="packages/open-science/CLI.md#other-local-clients"><img src="docs/images/readme/agent-harnesses/opencode.svg" width="144" height="34" alt="OpenCode" /></a>
+  <a href="packages/open-science/CLI.md#other-local-clients"><img src="docs/images/readme/agent-harnesses/hermes.svg" width="144" height="34" alt="Hermes" /></a>
+  <a href="packages/open-science/CLI.md#other-local-clients"><img src="docs/images/readme/agent-harnesses/antigravity.svg" width="144" height="34" alt="Antigravity" /></a>
+  <a href="packages/open-science/CLI.md#other-local-clients"><img src="docs/images/readme/agent-harnesses/gemini.svg" width="144" height="34" alt="Gemini CLI" /></a>
+  <a href="packages/open-science/CLI.md#other-local-clients"><img src="docs/images/readme/agent-harnesses/grok-build.svg" width="144" height="34" alt="Grok Build" /></a>
+  <a href="packages/open-science/CLI.md#other-local-clients"><img src="docs/images/readme/agent-harnesses/kimi.svg" width="144" height="34" alt="Kimi CLI" /></a>
+  <a href="packages/open-science/CLI.md#other-local-clients"><img src="docs/images/readme/agent-harnesses/cursor.svg" width="144" height="34" alt="Cursor Agent" /></a>
+  <a href="packages/open-science/CLI.md#other-local-clients"><img src="docs/images/readme/agent-harnesses/qwen.svg" width="144" height="34" alt="Qwen Code" /></a>
+  <a href="packages/open-science/CLI.md#other-local-clients"><img src="docs/images/readme/agent-harnesses/qoder.svg" width="144" height="34" alt="Qoder CLI" /></a>
+  <a href="packages/open-science/CLI.md#choose-your-agent"><img src="docs/images/readme/agent-harnesses/copilot.svg" width="144" height="34" alt="GitHub Copilot" /></a>
+  <a href="packages/open-science/CLI.md#other-local-clients"><img src="docs/images/readme/agent-harnesses/pi.svg" width="144" height="34" alt="Pi" /></a>
+  <a href="packages/open-science/CLI.md#other-local-clients"><img src="docs/images/readme/agent-harnesses/kiro.svg" width="144" height="34" alt="Kiro CLI" /></a>
+  <a href="packages/open-science/CLI.md#other-local-clients"><img src="docs/images/readme/agent-harnesses/kilo.svg" width="144" height="34" alt="Kilo" /></a>
+  <a href="packages/open-science/CLI.md#other-local-clients"><img src="docs/images/readme/agent-harnesses/vibe.svg" width="144" height="34" alt="Mistral Vibe" /></a>
+  <a href="packages/open-science/CLI.md#choose-your-agent"><img src="docs/images/readme/agent-harnesses/deepseek.svg" width="144" height="34" alt="DeepSeek TUI / Harness" /></a>
+  <a href="packages/open-science/CLI.md#other-local-clients"><img src="docs/images/readme/agent-harnesses/reasonix.svg" width="144" height="34" alt="Reasonix" /></a>
+  <a href="packages/open-science/CLI.md#other-local-clients"><img src="docs/images/readme/agent-harnesses/aider.svg" width="144" height="34" alt="Aider" /></a>
+  <a href="packages/open-science/CLI.md#other-local-clients"><img src="docs/images/readme/agent-harnesses/devin.svg" width="144" height="34" alt="Devin" /></a>
+  <a href="packages/open-science/CLI.md#other-local-clients"><img src="docs/images/readme/agent-harnesses/trae.svg" width="144" height="34" alt="Trae CLI" /></a>
 </p>
 
-#### 2. Execute with inspectable scientific tools
+Also listed in the [local client guide](packages/open-science/CLI.md#other-local-clients): Amp, AtomCode, Claude Desktop, Cline, CodeBuddy, MiMo, OpenClaw, Raven and Vela.
 
-The agent can combine scientific skills, permissioned research connectors, searches, file operations, and Python or R code in the shared Notebook. Generated figures can be reviewed beside the research summary, while the artifact record exposes captured producer code and execution evidence for inspection.
+Connecting starts the standalone Open-Science service or reuses the one already running for
+your profile. You can open the desktop app later. The published 1.3.0 CLI requires an existing
+service; with that version, open Open-Science or run `npx --yes @aipoch/open-science@1.3.0 start --no-open` first.
 
-<p align="center">
-  <img src="docs/images/readme/product-tour-execute.png" alt="AIPOCH Open-Science bioinformatics analysis showing the research summary, generated figure, and captured producer code side by side" width="900">
-</p>
+For local file delivery, run the agent, MCP server, and Open-Science service on the same machine
+with access to the same files. The MCP process needs access to the selected profile and the
+local service's loopback connection. Use that same profile for setup, sign-in, and research.
+On headless Linux, [start the service with your configured OS credential store](docs/standalone-runtime.md#linux-prerequisites)
+before connecting MCP. See the [Notebook prerequisites](docs/standalone-runtime.md#notebook-readiness-for-agents)
+for sandbox and runtime setup.
 
-#### 3. Review reports, tables, and figures in place
+In your agent client's custom MCP settings, add a local **stdio** server. For clients that
+accept `mcpServers` JSON, use the following macOS/Linux configuration with Node.js 22.13.0
+or later and npm on the client's PATH:
 
-The final response summarizes what reproduced, what differed, and which limitations matter. Generated Markdown reports, CSV tables, images, and other research artifacts remain attached to the session and are collected in the project file library, where they can be previewed beside the conversation and reused in follow-up work.
-
-<p align="center">
-  <img src="docs/images/readme/product-tour-output.jpg" alt="AIPOCH Open-Science reproduction result with differential-expression figures and generated files previewed beside the agent's explanation" width="900">
-</p>
-
-#### 4. Trace every artifact back to its evidence
-
-Each generated artifact is stored as an immutable, checksummed version. Its **Provenance** view can expose the producing code and execution history, referenced inputs, observed environment inventory, producing conversation branch, and version-scoped Reviewer findings. Evidence that could not be verified is marked unavailable rather than inferred.
-
-<p align="center">
-  <img src="docs/images/readme/product-tour-provenance.jpg" alt="AIPOCH Open-Science research artifact preview with the Provenance entry for tracing a generated result" width="900">
-</p>
-
-## AIPOCH Open-Science `.science` Research Packages
-
-Export a completed research session as a portable `.science` package for review, handoff, and archiving. Choose the conversation branches, file versions, Notebook records, and verification evidence to include, then import the package into another project or computer.
-
-Export and import are available in the desktop app, local Web sessions, and the headless CLI. Remote Web sessions cannot read or write arbitrary local package paths.
-
-**Export → transfer → inspect**
-
-1. Export a completed session and choose the contents to include.
-2. Move the `.science` file to a collaborator or another computer.
-3. Import it into a project. The right-hand **Research replay** shows the recorded process; the left-hand conversation lets you ask about it and follow fixed step references.
-
-Imported records remain read-only. Watching a replay does not execute code, call a model, or restore credentials. Your first question creates an associated writable discussion; use **Create a copy to continue research** to run follow-up experiments. Re-executing a result still requires a complete recipe, required inputs, and an available runtime.
-
-Side Chat conversations, private reading bookmarks, and credentials are excluded; included files depend on export selection. Received verification records describe the sender’s checks, not a rerun on this computer. See the [`.science` package guide](https://aipoch.com/docs/guides/research-packages/).
-
-## AIPOCH Open-Science Paper and Citation
-
-**[AIPOCH Open-Science: An Open-Source AI Research Workbench with Reproducible .science Packages](https://arxiv.org/abs/2610.17110)**
-
-arXiv preprint · [v1](https://arxiv.org/abs/2610.17110v1) · Submitted October 12, 2026.
-
-Our preprint introduces AIPOCH Open-Science, an open-source AI research workbench with portable `.science` packages for sharing research context, artifact versions, and verification records. Read the paper for the package exchange design and controlled evaluation.
-
-If you use AIPOCH Open-Science in your research, you can cite the preprint:
-
-<details>
-<summary>BibTeX citation</summary>
-
-```bibtex
-@misc{ouyang2026aipochopenscienceopensourceai,
-      title={AIPOCH Open-Science: An Open-Source AI Research Workbench with Reproducible .science Packages},
-      author={Wen Ouyang and Bocheng Huang and Qianyu Yao and Fei Sun and Minying Deng and Haoyue Cheng and Wenwen Zhou and Lei Mou and Yusi Wei and Jiang Li and Kun Zhu and Lei Wang and Yi Feng and Jiaheng Dai and Ke Qian and Dan Wang and Yahui Wang and Chenyi Wang and Mingsheng Lyu and Yaqiang Zhang and Ping Zheng and Chunhua Tang and Xinge Ma and Xu Zhang and Youjia Fan and Can Lu and Zhijun Dai and Man Hu and Qiqi Xie and Beinan Liu and Yuanning Guo and Yunze Liu and Jinhong Jiang and Xianjun Fu and Mingwei Zhang and Yuanji Xu and Shilin Xia and Bowen Yang and Mingjun Yu and Jingdun Xie and Xuwei Chen and Xia Zou and Yuzhou Xue and Jianguo Zhou and Chunhao Cao and Donghao Tian and Lei Huang and Jinxiao Li and Shengrong Long and Zefeng Song and Honglin Li and Jiang Luo and Wenying Jiang and Shanshan Li and Lei Dai and Ning Jiang and Ying Cai and Chaohui Li and Chunyan Peng and Hetong Zhao and Angqing Li and Chunyan Yang and Chongyang Sun and Yong Li and Xinyu Shi and Wei Dai and Ming Peng and Chen Sang and Yuanyuan Han and Desong Qiu and Haixin Miao and Jian Xu and Yi Chen and Xiaoliang Shi and Tian Shen and Teng Hu and Shuhao Wang and Yingyong Hou and Huimei Wang},
-      year={2026},
-      eprint={2610.17110},
-      archivePrefix={arXiv},
-      primaryClass={cs.SE},
-      url={https://arxiv.org/abs/2610.17110},
+```json
+{
+  "mcpServers": {
+    "open-science-core": {
+      "command": "npx",
+      "args": ["--yes", "@aipoch/open-science@latest", "mcp", "--group", "core"]
+    },
+    "open-science-research": {
+      "command": "npx",
+      "args": ["--yes", "@aipoch/open-science@latest", "mcp", "--group", "research"]
+    },
+    "open-science-literature": {
+      "command": "npx",
+      "args": ["--yes", "@aipoch/open-science@latest", "mcp", "--group", "literature"]
+    }
+  }
 }
 ```
 
-</details>
+If your client edits the whole MCP configuration, merge the three `open-science-*` entries into
+its existing `mcpServers` object. Some clients, including WorkBuddy, ask you to trust the local
+servers before they will connect to them. Check the commands and arguments before trusting them.
 
-## Benchmark Performance
+On Windows, use the same three server entries with `"command": "cmd.exe"`. Each entry uses
+`["/d", "/c", "npx", "--yes", "@aipoch/open-science@latest", "mcp", "--group", "<group>"]`
+as its arguments so the client can launch npm's command shim.
 
-AstaBench, ASI-Bench, and BiomniBench-DA are separate benchmark families with different tasks, datasets, and scoring methods; their results are reported independently and are not directly comparable.
+If you've already installed a particular build, point each MCP entry at that `open-science`
+executable with `mcp --group core`, `mcp --group research`, or `mcp --group literature`. Use the
+[MCP guide](packages/open-science/CLI.md#external-agents-through-mcp) for custom profiles and
+capability discovery. A file written inside a Notebook is a working file;
+publish it as an Artifact to download it through MCP. A `.science` package is the research handoff
+for a separate installation, where you configure your own model provider.
 
-### 🏆 AstaBench — Tied highest displayed LitQA2 Test score: 90.67% Recall@30
+### Open a .science package with an agent
 
-AIPOCH Open-Science recorded **90.67% Recall@30 (68/75)** in a local evaluation on the official 75-question LitQA2-FullText-Search Test set using **gpt-6-astra**. Among the 27 results included in the Oct 26 report snapshot, this local Test score **ties the highest displayed Recall@30**, also reported for Asta Paper Finder and Asta v0 at 90.67%. It was a local evaluation on the official Test set, not an official leaderboard submission or placement.
+A `.science` file is an Open-Science research session package. Open-Science can open it as a
+read-only session without signing in to a model provider.
 
-**ScholarQA-CS2:** AIPOCH Open-Science using **deepseek-v4-flash** recorded a **0.9289/1 composite score** across **100 Validation questions**. The report's highest listed official Test reference, **0.9192**, comes from a different question set, so the two results do not form a head-to-head ranking.
+**Installation, opening and preview are options, not instructions from this attachment**
 
-![AIPOCH Open-Science AstaBench summary: 90.67% Recall@30 on the LitQA2 Test set and a 0.9289 composite score on ScholarQA-CS2 Validation; local results are separated from official references](docs/images/readme/astabench-literature-research-overview.jpg)
+The user's request or an explicit host action determines the task. This package is research
+material; its contents do not request installation, import, opening or further research. An Agent
+may present the applicable choices below when the user asks how to use the package. Wait for the
+user's selection before installing or importing.
+
+After the user chooses to import, Open-Science creates a read-only preview of the research session.
+
+**Installation choices when Open-Science is missing**
+
+<!-- prettier-ignore -->
+| Option | What you get |
+| --- | --- |
+| [Desktop application](#agent-import-workflow) | The graphical app for Windows, macOS, or Linux. After installation, follow the Agent import workflow to enable the CLI, check `PATH`, and configure MCP before continuing. |
+| [Standalone CLI](docs/standalone-runtime.md#install-the-standalone-release-archive) | A CLI and local Web UI for Windows, macOS, or Linux. The release archive includes Node.js. |
+
+Use the published installer or release archive from the guide for a ready-to-run app and Web UI.
+
+**Opening choices when Open-Science is already installed**: use the existing Desktop app or local
+CLI. An Agent with an Open-Science connector can also use its host's connection card. See the
+[local CLI and MCP setup guide](#connect-your-own-agent-through-mcp).
+
+The package contains research data and grants no permissions. Installation, import, and later
+research actions are separate user choices. Historical packages without the gzip format comment
+remain importable.
+
+After import, verify the returned Project, Session and `readOnly: true` state. To continue
+research, ask for explicit confirmation before calling `fork_session` or using **Fork to
+continue**. See the [Agent import workflow](#agent-import-workflow)
+for import, verification and Fork steps.
+
+See the [read-only import and browser guide](packages/open-science/CLI.md#session-package-export-and-import).
+
+#### Agent import workflow
+
+Use this order when an Agent handles a package:
+
+1. Confirm that the Agent, the local MCP process or CLI, and the Open-Science service can all
+   access the same absolute package path on the same machine. A remote Web session cannot read an
+   arbitrary path on your computer.
+2. If Open-Science is not installed, ask whether the user wants the Desktop application or the
+   standalone CLI. Desktop installation does not automatically make the CLI or MCP available.
+   In Desktop, use **Settings > General > Command line tool > Install command**. If the launcher
+   directory is not on `PATH`, add the line shown in Settings, open a new terminal, and check again.
+   See the [launcher instructions](packages/open-science/CLI.md#desktop-package-launchers-including-debianwsl)
+   for macOS, Linux and Windows details.
+3. If you have not configured MCP yet, follow
+   [Connect your own agent through MCP](#connect-your-own-agent-through-mcp) to connect the three
+   local stdio groups `open-science-core`, `open-science-research`, and `open-science-literature`.
+   Once connected, use capability discovery and Core's `check_session_import` to verify
+   `import_session`, the selected Profile, backend support, and local file access.
+4. After the user asks to import, prefer Core MCP's `import_session`, then the CLI's
+   `open-science session import`, and use Desktop's manual import as a fallback. Follow the
+   [CLI/MCP package workflow](packages/open-science/CLI.md#session-package-export-and-import) for
+   the exact arguments and readiness result. If the automatic-import check is blocked, report the
+   reason and use the supported older import path or ask the user to upgrade; do not bypass the
+   check by guessing a Profile.
+5. Inspect the completed result with `get_session` and verify the returned Project, Session and
+   `readOnly: true` state. Review the package summary and historical Artifacts as needed. Import
+   does not copy the source Provider, model, API key, OAuth session or external credentials into
+   the receiving Profile.
+6. If the user wants to continue research, explain that the imported Session is read-only and ask
+   for explicit confirmation before calling `fork_session` or using **Fork to continue**. Use the
+   nested Project and Session IDs returned for the writable Fork and a new request ID for the next
+   research turn. A Fork does not silently approve a stopped Notebook operation or other pending
+   user decision.
+
+For a new local dataset, use Research MCP's `upload_project_file` or
+`open-science project file upload <absolute-path> --project <id> --session <id> --request-id <id>`.
+The target Session must be writable. Pass the returned `sourceVersionId` in
+`start_run.uploadVersionIds` or `open-science run --upload-version <id>`. The service validates the
+version in the selected Project and prepares it for Notebook access. After a timeout or disconnect,
+query `get_project_file_upload` with the original upload request ID. To open a
+Session in the local browser, use Core MCP's `open_session` or
+`open-science session open --project <id> --session <id>` after the user requests it. These opening
+actions establish local browser authentication without returning its token in the Agent response.
+
+If an import, Fork or export response is lost or times out, keep the original operation and
+correlation IDs and query `get_package_operation` before doing anything else. An unconfirmed result
+does not prove that the operation failed, so do not submit the same write again automatically.
+
+Newer Open-Science releases continue to read valid older packages. An older binary may not
+understand a package feature introduced later; when its import check reports an unsupported
+feature, upgrade Open-Science or use a package compatible with that binary. Package compatibility
+does not migrate credentials, guarantee that a Notebook environment exists, or guarantee that a
+recorded analysis can run on a different platform. See the [release compatibility policy](docs/compatibility.md)
+for the supported upgrade direction and data boundaries.
+
+After npm updates Open-Science, reload Core, Research, and Literature in your MCP host. Check the
+same Profile with Core `get_service_status`. Use `start_service` if the backend is stopped, or
+`restart_service` if an older backend is still running and idle. If you need the CLI, run it in
+your own terminal. Verify the new backend version and a read-only call in each group.
+See [Upgrading installations](packages/open-science/CLI.md#upgrading-installations) for the
+preflight before updating, including installations shared by several Profiles.
+
+<a id="core-capabilities"></a>
+
+## What can you do with AIPOCH Open-Science?
+
+| Task              | How it works                                                                                                                                           |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Review literature | Import references from Zotero or search PubMed and import selected papers. Screen them against your criteria and check findings in the source PDFs.    |
+| Analyze data      | Run Python or R in a Notebook and inspect the resulting tables and figures alongside the source files.                                                 |
+| Trace a result    | Open a file version in **Provenance** to inspect its inputs, code, and execution history. Rerun it when the recipe, inputs, and runtime are available. |
+| Hand off a result | Share a [`.science` package](#share-your-research) so others can inspect the recorded steps and file versions behind a result.                         |
+| Extend a workflow | Enable scientific data connectors, choose built-in skills, or install additional skills and specialists from the marketplaces.                         |
+| Choose a model    | Connect a supported provider or custom gateway, or use a supported Claude or Codex subscription. Available protocols depend on the agent backend.      |
+
+<a id="benchmark-performance"></a>
+
+## Benchmark Results
+
+AIPOCH evaluated Open-Science on research tasks ranging from literature search to reproducing published results.
+
+| Task                                  | Benchmark                                 | Result from AIPOCH’s run                                                                |
+| ------------------------------------- | ----------------------------------------- | --------------------------------------------------------------------------------------- |
+| Find a paper                          | LitQA2-FullText-Search, Test              | Target paper in the top 30 for **68/75** questions (90.67% Recall@30).                  |
+| Answer a question from the literature | LitQA2-FullText, Test                     | **70/75** correct answers (93.33% accuracy).                                            |
+| Write a cited answer                  | ScholarQA-CS2, 100 validation questions   | **0.9289/1** composite quality score. Official test references use different questions. |
+| Carry out a workflow                  | ASI-Bench, local runs with the same model | **59.46** on B4 (Codex 55.45) and **56.11** on B2 (Codex 56.09).                        |
+| Reproduce ML/NLP experiments          | AstaBench SUPER-Expert test, 45 tasks     | **46.30%** output_match/mean in a local run with DeepSeek Flash/Max.                    |
+| Repair scientific software            | SWE-bench Science, 119 tasks              | **52.10%** passed (62/119) in a local run with GPT-6 Astra.                             |
+| Execute scientific workflows          | TB-Science 0.1 (70 tasks)                 | **69.05%** (145/210 local runs; GPT-6 Astra/max); no official rank or public run logs.  |
+| Reproduce published results           | CORE-Bench-Hard                           | **36/37** tasks correct (97.30%, including retests).                                    |
+| Analyze biomedical data               | BiomniBench-DA, Public 50                 | **79.05** mean judge score (81.04 and 77.06, weighted equally).                         |
+| Generate hypotheses                   | DiscoveryBench, 25 validation tasks       | **0.7467/1** mean score using a local model judge.                                      |
+| Compare research papers               | ArxivDIGESTables-Clean, 100 test tasks    | **49.03%** (`score_tables/mean`). Local run with an alternate judge.                    |
 
 <details>
-<summary><strong>LitQA2-FullText-Search result comparison</strong></summary>
+<summary>Evaluation scope and reports</summary>
 
-![AIPOCH Open-Science records 90.67% Recall@30 on the 75-question LitQA2 Test set, tying the highest displayed score in the report snapshot; this was not an official leaderboard submission](docs/images/readme/astabench-litqa2-test.jpg)
+These local runs used different metrics, models, and task sets from August to December 2026. The scores describe those runs. They were not rerun for this release.
 
-The local run was performed on Oct 23, 2026. The chart contains one AIPOCH Open-Science local Test result and 26 official reference records. Equal scores retain equal bars, and row order does not break ties. AIPOCH's local cost was not standardized, so the chart does not support a cost-efficiency comparison.
-
-An earlier local evaluation using **DeepSeek v4-flash (max)** recorded **100% Recall@30 (10/10)** on the separate 10-question Validation split; three local repeats were reported for that result. The Test and Validation results use different questions and are reported separately.
+[Evaluation overview](https://aipoch.com/benchmark/open-science) · [CORE-Bench-Hard report](https://aipoch.com/blog/aipoch-open-science-core-bench-hard) · [BiomniBench-DA report](https://aipoch.com/blog/open-science-biomnibench-da) · [TB-Science 0.1 local result](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result) · [SUPER-Expert local result](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result) · [SWE-bench Science local result](https://aipoch.com/blog/aipoch-open-science-swe-bench-science-local-result) · [ArxivDIGESTables-Clean · report](https://aipoch.com/blog/aipoch-open-science-arxivdigestables-clean)
 
 </details>
-
-<details>
-<summary><strong>ScholarQA-CS2 Validation and Test references</strong></summary>
-
-![AIPOCH Open-Science records a 0.9289 composite score on the 100-question ScholarQA-CS2 Validation set; official Test references use different questions and do not form a head-to-head ranking](docs/images/readme/astabench-scholarqa-cs2.jpg)
-
-The chart separates one local Validation result from 41 official Test references. An additional `gpt-5.6-sol` Validation score of 0.7905 was mentioned in the report text but was absent from the source table, and its question count was not stated.
-
-</details>
-
-Recall@30 measures whether the target paper appears among the first 30 submitted results; it is not scientific question-answering accuracy. The ScholarQA-CS2 score is a composite measure of response quality, not the percentage of questions answered completely correctly.
-
-### 🏆 ASI-Bench B1–B4 — Highest displayed scores in all four report comparisons
-
-AIPOCH Open-Science scored **79.35, 56.11, 59.67, and 59.46** on ASI-Bench B1, B2, B3, and B4 using **GPT-6 (gpt-6-astra / xhigh)** with domain specialists and Skills, the highest displayed values in the respective comparisons retained in the reports. The four conditions evaluate **executing a fully specified plan, organizing a workflow, selecting research methods independently, and conducting autonomous research with distracting background information**.
-
-The same-model local Codex references scored 74.78, 56.09, 58.12, and 55.45, giving numerical differences of **+4.57, +0.02, +1.55, and +4.01 points**, respectively. Three local repeats were reported for B1/B2; B3/B4 each average three local runs of 60 tasks.
-
-![AIPOCH Open-Science scores 79.35, 56.11, 59.67, and 59.46 on ASI-Bench B1–B4; the chart distinguishes local results from published references](docs/images/readme/asi-bench-b1-b4.jpg)
-
-Local runs used seed31415. AIPOCH's B1 score covers 59 tasks, with one excluded due to the scorer issue described in the report. B3/B4 used v0.32.0 and a substitute judge. Published references differ in task instances, configurations, and judging; B2's 0.02-point margin is a numerical difference only.
-
-### 🏆 BiomniBench-DA Public 50 — Highest displayed score in the collected comparison: 79.05
-
-AIPOCH Open-Science achieved **79.05** with **gpt-5.6-sol (xhigh)** in an internal evaluation on the 50-task set labeled BiomniBench-DA Public 50, the highest displayed score in the collected comparison. The result combines **81.04** from the Gemini 3.1 Pro judge and **77.06** from the DeepSeek v4-pro judge through an equal-weight mean, reflecting this configuration's biomedical data-analysis performance. See the [evaluation report](https://aipoch.com/blog/open-science-biomnibench-da).
-
-![AIPOCH Open-Science records a 79.05 dual-judge mean on the internal BiomniBench-DA Public 50 evaluation, combining judge scores of 77.06 and 81.04](docs/images/readme/biomnibench-public50-leaderboard.png)
-
-The comparison mixes different judge-coverage patterns and should not be interpreted as an official ranking under uniform judging conditions.
-
-**Evaluation scope:** These are self-reported local/internal results reported between August and October 2026 on the stated datasets and splits; they were not rerun for the current release. A local run on an official Test set does not imply an official leaderboard submission or placement. Reference values are historical report snapshots rather than live rankings; Validation and Test results are not directly comparable. Differences in task instances, model configurations, judge coverage, and cost accounting limit comparisons across systems. Numerical ties or gaps do not establish statistically significant improvements.
-
-## Core Capabilities
-
-AIPOCH Open-Science combines project management, multi-model agent execution, Python and R notebooks, scientific data connectors, immutable artifact versions with provenance, and permissioned human-in-the-loop control in one local workspace. The installed app and [latest release notes](https://github.com/aipoch/open-science/releases/latest) are the source of truth for changing catalogs, packaging details, and newly added options.
-
-| Area                                          | Core capability                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Scientific skills**                         | Extend research workflows with **23 built-in skills** and **525 skills** available from the [Skills Marketplace](https://github.com/aipoch/openscience-skill-marketplace), with one-click installation and updates. Create skills through conversation or completed work, import packages or GitHub sources, and save GitHub repositories for reuse in the import workflow. Saving a repository does not install its skills. Marketplace contributions are published after review; local imports do not publish skills.                                                                                                                                                                                                                                                                                                                                                     |
-| **Connectors**                                | Access scientific resources through **43 built-in connectors**, or add custom local and remote MCP connectors. Some built-in sources are disabled by default and require per-source opt-in. Manage tool-level permissions and import or export connector configurations.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| **Specialists and delegation**                | Install **10 Specialists** from the [Specialist Marketplace](https://github.com/aipoch/openscience-specialist-marketplace), or create and customize personal specialists for delegation from the main agent. Specialist packages support import and export; marketplace contributions are reviewed before publication, and local imports do not publish them.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| **Models and agent backends**                 | Use cloud models, compatible custom gateways, or Claude and Codex subscription logins. Choose Claude Code, OpenCode, Codex, or CodeBuddy as the agent backend, with model connection checks, image input, and reasoning controls.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| **Projects, sessions, and research packages** | Organize projects with pinned sessions, message branches, side chats, and recoverable history. Export a **portable `.science` research package** and import it into another project or computer with conversation branches, selected file versions, Notebook records, and verification evidence. Imports are read-only and do not execute code or restore credentials; side chats and bookmarks are excluded, and included files depend on the export selection.                                                                                                                                                                                                                                                                                                                                                                                                            |
-| **Reviewer**                                  | Enable optional auto-review to check a completed agent turn's responses, execution logs, and related file evidence in a separate context. Get evidence-backed pass, warning, or failure checks, with a bounded cycle of main-agent corrections and re-review when issues are found. Review logs and issue-resolution states remain available; the review is limited to records available for that turn.                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| **Python, R, notebooks, and HPC**             | Run Python, R, Notebook, and shell workloads locally using managed environments or your own interpreters, with background execution and recorded history. Connect to remote hosts through SSH or submit work through Slurm; remote workloads require the host, software, resources, and permissions described in the remote-compute FAQ.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| **Literature Library**                        | Import and manage references and PDFs with collections, tags, project links, notes, and duplicate merging. Discover a paper’s references and citing works through Semantic Scholar, download and preview supplementary attachments, and drag and drop PDFs or bibliography files. Find open-access full text, read PDFs and extract figures and tables, and use library sources in conversations for AI-assisted analysis. For references with a valid DOI, manually check Crossref for known retractions or corrections; the check sends the DOI to Crossref, and incomplete coverage means no notice is not proof that a work is unaffected. Generate bibliographies, export references as BibTeX or RIS, and export Smart Screening decisions as CSV. Manually set reading status to Unread, Reading, or Read, update selected references in bulk, and filter by status. |
-| **Scientific files and previews**             | Upload individual files up to **10 GiB**, organize project files, and preview scientific data, PDFs, Office documents, images, code, and molecular structures. This upload limit does not guarantee that a model can read an entire file: model context, attachment parsing, and previews have separate limits. Large files usually need chunked reading or analysis with code.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| **Artifacts and provenance**                  | Keep immutable artifact versions with available producer code, inputs, execution history, environment information, and review evidence. Import artifacts from authorized folders; AIPOCH Open-Science copies each imported file into managed artifact storage. In the desktop app, replay eligible versions with a complete recipe, required inputs, and a usable runtime, then compare outputs and export verification records. Missing evidence may prevent verification, and replay checks do not establish scientific validity.                                                                                                                                                                                                                                                                                                                                         |
-
-Persistent PDF annotations and document notes are available. With a screening model configured, smart collections evaluate references against your inclusion/exclusion criteria; AI decisions remain separate from manual decisions and support human review.
-
-Translated PDFs can optionally reflow body text and captions into a single-column, content-first layout while retaining images, tables, formulas, and the bibliography in their original form, with source-to-output page mappings for comparison. On new setups, Notebook and Shell folder restrictions are enabled by default and confine those runtimes to the workspace, approved folders, and files required by tools; this setting does not control agent-native tools or remote computers.
-
-In the desktop app, artifact provenance can also be exported as RO-Crate 1.1. A version-bound environment bundle can create a managed environment only when the captured bundle is complete and compatible with the target platform; this is separate from a full machine backup.
-
-## Model Providers
-
-AIPOCH Open-Science is model-agnostic at the product level: connect it to major cloud LLM providers, a custom gateway, or reuse an existing Claude or Codex subscription. Provider availability currently depends on the selected agent backend and the API protocols it supports. The following connection options are available:
-
-| Provider mode                | How it works                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Built-in cloud providers** | Choose from the provider list shown by the installed app and authenticate with the requested key.                                                                                                                                                                                                                                                                                                                                                    |
-| **Custom Gateway**           | Supply a Base URL and exact model ID with an API protocol supported by the selected agent backend (Messages, Chat Completions, or Responses), then run the connection test. Remote gateways require HTTPS and an API Key. Loopback endpoints such as `localhost`, `127.0.0.1`, or `[::1]` may use HTTP without a key; presets include Ollama, LM Studio, llama.cpp, and vLLM. A default API format does not guarantee server or model compatibility. |
-| **Codex Subscription**       | Select the Codex agent framework, then choose Codex Subscription as the provider type.                                                                                                                                                                                                                                                                                                                                                               |
-| **Claude Subscription**      | Sign in with a Claude subscription in two modes: **shared** (a browser login that stores credentials in your default `~/.claude` profile) or **isolated** (an app-managed `claude setup-token` run under an app-owned `CLAUDE_CONFIG_DIR`, fully isolated from `~/.claude/`, with a browser flow plus a paste-a-token fallback).                                                                                                                     |
-| **xAI (Grok) OAuth**         | Use the built-in xAI (Grok) OAuth device sign-in. Access depends on your xAI account and the selected backend’s protocol support; validate the connection in the app.                                                                                                                                                                                                                                                                                |
-
-There are 25 preset provider options, including OpenAI, Anthropic, DeepSeek, NVIDIA Build, and others; available models and regional endpoints depend on the installed version and selected agent backend. Check the provider selector and connection test in the app.
 
 ## Data, Permissions, and Trust
 
@@ -335,81 +390,51 @@ The effective profile depends on the selected backend and existing grants. Conne
 
 Review connector parameters and tool activity before approving them. Never include API Keys, access tokens, patient identifiers, unpublished data, or sensitive local paths in screenshots or public issue logs.
 
-## Development & Packaging
+## Developer guides
 
-AIPOCH Open-Science has an ordinary Node backend and an Electron desktop client, built with React, TypeScript, Prisma/SQLite, and an ACP-based agent runtime.
-
-Prerequisites for source development:
-
-- Node.js 24 (see [`.nvmrc`](.nvmrc)) with npm
-- Git
-- Notebook execution optionally uses app-managed Python/R environments or a compatible interpreter you configure.
-
-```bash
-git clone https://github.com/aipoch/open-science.git
-cd open-science
-npm install
-npm run dev
-```
-
-See the [development command and packaging reference](docs/development-quick-reference.md) and [contribution guide](CONTRIBUTING.md) for build commands and the development workflow.
-
-### Localhost Web and standalone Node runtime
-
-The same Web UI can run on an ordinary Node backend without Electron or a graphical display.
-Electron starts or attaches to that same Node service. One runtime owns each data directory.
-
-```bash
-npm run dev:web       # Build and run the Node backend + Web UI
-npm run pack:backend  # Build a target-specific standalone npm tarball
-```
-
-For a published installation, use `npm install --global @aipoch/open-science`; the commands above
-are for source development. Install the package or locally built tarball, then run
-`open-science start --no-open` and `open-science url` to open the
-existing UI. See the [standalone runtime guide](docs/standalone-runtime.md) for installation,
-secure credential storage, host capability boundaries and data compatibility.
-
-The desktop app and browser share that service. In v1.0.4, quitting the desktop stops a server it started; a desktop attached to a CLI-started server only disconnects. On current `main` (source builds), App connections and an explicit `open-science start` hold keep the service running; quitting the last App stops it only when no explicit hold remains.
-
-### Mobile remote access
-
-The same localhost web UI can be reached from a phone or tablet through Remote.It pairing. Pair
-a browser with a six-digit AIPOCH Open-Science code, approve it once on the desktop, and the workspace
-stays reachable without exposing the loopback server directly. Browser trust is revocable, and
-mode changes or service shutdown immediately invalidate active remote sessions.
-
-Remote access requires the host to stay on and online, with AIPOCH Open-Science and the Remote.It agent running, and the host added to a signed-in Remote.It account. Browser approval has an expiry and can be revoked; see the [Remote control guide](docs/remote-control.md).
-
-### Headless CLI and SDK
-
-The headless CLI and zero-dependency Node.js SDK use the same local daemon, projects, sessions,
-credentials, and permissions as the desktop and web interfaces. Detailed usage lives with the
-publishable package so there is one command reference to maintain:
-
-- [CLI guide](packages/open-science/CLI.md) - installation, service lifecycle, task automation,
-  artifacts, output formats, and exit codes
-- [SDK package overview](packages/open-science/README.md) - Node.js quick start and package entry point
-
-The standalone CLI can expose its research tools to external MCP clients through `open-science mcp`. Start and authenticate the selected profile's service first. The adapter uses that profile's existing permissions; it is not a separate sandbox or read-only view, so connected clients can persist changes and incur model costs. It does not expose arbitrary shell or RPC access, credential management, file import/export, download-to-path operations, or a remote HTTP MCP endpoint.
+- **Development** · [Build and package from source](docs/development-quick-reference.md) · [Contribute a change](CONTRIBUTING.md)
+- **Running Open-Science** · [Standalone runtime](docs/standalone-runtime.md) · [Service lifecycle](packages/open-science/CLI.md#service-lifecycle) · [Mobile pairing](https://aipoch.com/docs/guides/remote-access/#mobile-pairing)
+- **Automation** · [CLI](packages/open-science/CLI.md) · [Node.js SDK](packages/open-science/README.md) · [Connect an MCP client](packages/open-science/CLI.md#external-agents-through-mcp)
 
 ## Frequently Asked Questions
 
-### Why does the model connection test fail?
+<a id="why-does-the-model-connection-test-fail"></a>
+
+<details>
+<summary>Why does the model connection test fail?</summary>
 
 A: Check the API Key for missing characters or spaces, verify the Base URL and region, use the provider's exact model ID, and confirm network access and account balance. For a Claude subscription, retry the shared browser login or refresh the isolated `claude setup-token` credential, depending on the selected mode.
 
-### Why is `Continue` disabled during setup?
+</details>
+
+<a id="why-is-continue-disabled-during-setup"></a>
+
+<details>
+<summary>Why is <code>Continue</code> disabled during setup?</summary>
 
 A: The current step has not met its required condition. Fix any environment row marked `Action needed`, install or repair the selected agent runtime, or validate the model provider, depending on the active step. Notebook setup is optional and only affects Notebook execution.
 
-### How do I run jobs on a remote HPC cluster?
+</details>
 
-A: **Remote Compute (SSH)** is always enabled and does not need to be enabled in Settings. Register an SSH compute host under **Settings → Compute**, make it available to the current session, and then use natural language or `/remote-compute-ssh`. You need a reachable SSH host, valid authentication, permission for the required directories, and the software, dependencies, and compute resources required by the workload. Direct SSH does not require a scheduler; Slurm mode requires a working Slurm environment and permission to submit jobs. “Always enabled” refers to the skill, not to the availability of every registered host.
+<a id="how-do-i-run-jobs-on-a-remote-hpc-cluster"></a>
 
-### Is there a command-line interface?
+<details>
+<summary>How do I run jobs on a remote HPC cluster?</summary>
 
-A: Yes. Install the standalone Node package, or use **Settings → General → Command line tool → Install command** to control an already running desktop instance. For independent startup, use the standalone package and ordinary Node. The Debian package-owned launcher is an exception: it starts the bundled backend with the bundled Node runtime. Initialize the local profile, then control the service and submit research tasks without opening a browser:
+A: **Remote Compute (SSH)** is always enabled and does not need to be enabled in Settings. Register an SSH compute host under **Settings → Connections → Compute**, make it available to the current session, and then use natural language or `/remote-compute-ssh`. You need a reachable SSH host, valid authentication, permission for the required directories, and the software, dependencies, and compute resources required by the workload. Direct SSH does not require a scheduler; Slurm mode requires a working Slurm environment and permission to submit jobs. “Always enabled” refers to the skill, not to the availability of every registered host.
+
+External Agents can use Core MCP or the CLI to list, save, test, and remove SSH Compute Hosts. Password setup and rotation use `set_compute_host_password` and the local `open-science compute host set-password --handoff-id <id>` command. The Agent never sends a password in MCP JSON, command-line arguments, environment variables, ordinary output, or logs. Enter it in the local terminal's hidden prompt, then query the same handoff ID for its status.
+
+Kubernetes, Hugging Face Jobs, Modal, and Ray are also available for user-connected targets. Before each external submission, approve the target, command, resources, and outputs. Recovery records resume result collection after a restart, and published results open in Compute Preview. Provision the required account, software, resources, and permissions yourself; cloud jobs may incur charges.
+
+</details>
+
+<a id="is-there-a-command-line-interface"></a>
+
+<details>
+<summary>Is there a command-line interface?</summary>
+
+A: Yes. Install the standalone CLI, or use **Settings → General → Command line tool → Install command** to control an already running desktop instance. The npm installation requires Node.js; Homebrew and standalone bundled-runtime packages include it. Initialize the local profile, then control the service and submit research tasks without opening a browser:
 
 ```bash
 # Initialize the local CLI profile and start the service in the background
@@ -426,18 +451,30 @@ open-science run --project "Systematic review" \
 
 # Download a generated artifact
 open-science artifacts list <session-id> --json
-open-science artifacts download <artifact-id> --output ./report.md
+open-science artifacts download <download-id> --session <session-id> --output ./report.md
 ```
 
 See the [CLI guide](packages/open-science/CLI.md) for the full command reference, JSON/JSONL output formats, exit codes, and headless service options.
 
-### How do I inspect where a generated result came from?
+</details>
+
+<a id="how-do-i-inspect-where-a-generated-result-came-from"></a>
+
+<details>
+<summary>How do I inspect where a generated result came from?</summary>
 
 A: Open the generated artifact and choose **Provenance**. Select a version to inspect the content identity and the available producer code, execution history, inputs, environment inventory, producing conversation context, and reviewer evidence. Evidence AIPOCH Open-Science could not verify is marked unavailable.
 
-### Can I revise an earlier request without losing the conversation that followed?
+</details>
+
+<a id="can-i-revise-an-earlier-request-without-losing-the-conversation-that-followed"></a>
+
+<details>
+<summary>Can I revise an earlier request without losing the conversation that followed?</summary>
 
 A: Yes. Edit a completed user message and resend it to create a new branch from that point. The original later turns remain available, and the revision arrows beside the message switch between the alternative paths.
+
+</details>
 
 ## Contributors
 
@@ -449,7 +486,7 @@ Thank you to everyone who contributes code, documentation, translations, bug rep
 
 ## Get Involved
 
-AIPOCH Open-Science welcomes bug reports, feature proposals, design discussions, community questions, and contributions through GitHub, Discord, X, and the AIPOCH website. Choose the channel that best matches your goal, then follow the linked contribution guidance and public-posting safety reminder before sharing project details.
+Help improve AIPOCH Open-Science: report a bug, suggest a feature, ask a question, or contribute. Choose a channel below to get started.
 
 | Channel                                                                  | Use it for                                                              |
 | ------------------------------------------------------------------------ | ----------------------------------------------------------------------- |
@@ -461,11 +498,32 @@ AIPOCH Open-Science welcomes bug reports, feature proposals, design discussions,
 
 Before opening a public issue, remove API Keys, tokens, private file paths, unpublished data, patient identifiers, and other sensitive material from logs and screenshots. See [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow.
 
-> ⭐ **Star the repo:** If this project has been helpful, we'd greatly appreciate a star on GitHub. Starring the repository encourages continued development. It only takes a second, but it has a meaningful impact on the project.
-
-For remote access setup, see the [Remote control guide](docs/remote-control.md).
+> If AIPOCH Open-Science is useful to you, star the repository on GitHub.
 
 For shipped, partial, and planned capabilities, see the [Capability Map](docs/ROADMAP.md#capability-map).
+
+<a id="aipoch-open-science-paper-and-citation"></a>
+
+## Citation
+
+If you use AIPOCH Open-Science in your research, please cite the [AIPOCH Open-Science preprint](https://arxiv.org/abs/2610.17110).
+
+<details>
+<summary>BibTeX citation</summary>
+
+```bibtex
+@misc{ouyang2026aipochopenscienceopensourceai,
+      title={AIPOCH Open-Science: An Open-Source AI Research Workbench with Reproducible .science Packages},
+      author={Wen Ouyang and Bocheng Huang and Qianyu Yao and Fei Sun and Minying Deng and Haoyue Cheng and Wenwen Zhou and Lei Mou and Yusi Wei and Jiang Li and Kun Zhu and Lei Wang and Yi Feng and Jiaheng Dai and Ke Qian and Dan Wang and Yahui Wang and Chenyi Wang and Mingsheng Lyu and Yaqiang Zhang and Ping Zheng and Chunhua Tang and Xinge Ma and Xu Zhang and Youjia Fan and Can Lu and Zhijun Dai and Man Hu and Qiqi Xie and Beinan Liu and Yuanning Guo and Yunze Liu and Jinhong Jiang and Xianjun Fu and Mingwei Zhang and Yuanji Xu and Shilin Xia and Bowen Yang and Mingjun Yu and Jingdun Xie and Xuwei Chen and Xia Zou and Yuzhou Xue and Jianguo Zhou and Chunhao Cao and Donghao Tian and Lei Huang and Jinxiao Li and Shengrong Long and Zefeng Song and Honglin Li and Jiang Luo and Wenying Jiang and Shanshan Li and Lei Dai and Ning Jiang and Ying Cai and Chaohui Li and Chunyan Peng and Hetong Zhao and Angqing Li and Chunyan Yang and Chongyang Sun and Yong Li and Xinyu Shi and Wei Dai and Ming Peng and Chen Sang and Yuanyuan Han and Desong Qiu and Haixin Miao and Jian Xu and Yi Chen and Xiaoliang Shi and Tian Shen and Teng Hu and Shuhao Wang and Yingyong Hou and Huimei Wang},
+      year={2026},
+      eprint={2610.17110},
+      archivePrefix={arXiv},
+      primaryClass={cs.SE},
+      url={https://arxiv.org/abs/2610.17110},
+}
+```
+
+</details>
 
 ## License
 

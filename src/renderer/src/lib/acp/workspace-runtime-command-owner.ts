@@ -1,5 +1,11 @@
+import { errorDetail } from '@/lib/error-detail'
+import type { AcpPromptRequest } from '../../../../shared/acp'
 import type { AcpMessageImage } from '../../../../shared/acp-image-contract'
 import * as annotationProtocol from '../../../../shared/annotations'
+import {
+  ApplicationCommandError,
+  parseApplicationCommandError
+} from '../../../../shared/application-command-contract'
 import type { FileReference } from '../../../../shared/artifacts'
 import {
   getActiveConversationContext,
@@ -9,7 +15,7 @@ import {
   DEFAULT_PERMISSION_PROFILE,
   type PermissionProfileId
 } from '../../../../shared/permission-profiles'
-import { VISION_MODEL_NOT_CONFIGURED_MESSAGE } from '../../../../shared/run-error-classification'
+import { VISION_MODEL_NOT_CONFIGURED_MESSAGE } from '../../../../shared/failure/messages'
 import {
   withPdfContext as withPdf,
   pdfProseReadingSelectionsFromContext,
@@ -22,6 +28,8 @@ import {
   isSessionSizeLimitError,
   materializeSessionConversationGraph,
   MAX_SESSION_PDF_CONTEXTS,
+  type DeleteSessionRequest,
+  type SessionDeletionResult,
   type DelegationPolicy,
   type MessageAttribution,
   type MessagePart,
@@ -39,12 +47,18 @@ import {
   toRuntimeUploadedAttachment,
   type UploadedAttachment
 } from '../../../../shared/uploads'
+import { classifySendAttemptError } from '../../../../shared/send-attempt-diagnostics'
+import {
+  createWorkspaceSendAttempt,
+  type WorkspaceSendAttemptTrace
+} from './workspace-send-attempt'
 import { i18next } from '../../i18n'
 import { validateImageAnnotationSourcesBeforeSend } from '../../pages/workspace/annotations/image-annotation-source-validation'
-import { prepareDiscussionSendAnnotations } from '../../pages/workspace/discussion-send-context'
-import type { SessionDiscussionCapture } from '../../pages/workspace/replay/replay-context'
+import type { ComposerSendSnapshot } from '../../pages/workspace/composer-contract'
 import { toPersistedSession, useSessionStore } from '../../stores/session-store'
-import type { ChatMessage } from '../../stores/session-store-contract'
+import { isSessionDeletionAllowed } from '../../stores/session-actionability'
+import type { ChatMessage, ChatSession } from '../../stores/session-store-contract'
+import { ensureSessionContentLoaded } from '../session-persistence/session-history'
 import {
   confirmPendingDelegationPolicyAuthority,
   deleteSession,
@@ -58,20 +72,30 @@ import {
   type HistoryReplayDescriptor
 } from './history-preamble'
 import type { useAcpRuntime } from './useAcpRuntime'
+import { usePreviewWorkbenchStore } from '../../stores/preview-workbench-store'
 import {
   clearWorkspaceOperationError,
-  reportWorkspaceOperationError
+  reportWorkspaceOperationError,
+  setUnconfirmedWorkspaceSendStorage,
+  useWorkspaceOperationErrors,
+  type WorkspaceSendCheck
 } from './workspace-operation-error'
 import {
   attemptWorkspacePromptRollback,
-  describeWorkspacePromptRollbackFailure,
+  confirmUnacknowledgedPromptStop,
   hasPendingWorkspacePromptRollback,
   ownsWorkspacePromptPreparation,
   prepareWorkspacePrompt,
   retryPendingWorkspacePromptRollback,
   rollbackWorkspacePrompt,
+  withdrawWorkspacePrompt,
   type WorkspacePromptPreparation
 } from './workspace-prompt-preparation'
+import {
+  observeInteractiveSendStorage,
+  waitForWorkspaceSendStorage,
+  WorkspaceSendStorageTimeout
+} from './workspace-send-storage-deadline'
 import {
   finalizeWorkspaceAttachments,
   partitionWorkspacePromptAttachments
@@ -79,7 +103,6 @@ import {
 import {
   canAdmitExistingWorkspacePrompt,
   consumePendingSessionRetry,
-  isPendingSessionRetryable,
   markPendingSessionRetryable,
   prepareExistingWorkspacePrompt
 } from './workspace-runtime-prompt-preparation-owner'
@@ -87,27 +110,37 @@ import {
   branchWorkspaceSessionFromMessage,
   reconcileBranchedAttachments
 } from './workspace-runtime-session-branch-owner'
+import { cleanupUnsentWorkspaceSession } from './workspace-runtime-session-cleanup-owner'
 type SendWorkspaceMessageIntent = {
   expectedFrameworkId?: AgentFrameworkId
   sessionId?: string
   // Optional durable caller identity for restart-safe application-owned prompts.
   messageId?: string
-  // Renderer-only notification: the real message now replaces the composer's pending preview.
+  retryStorageTimeout?: boolean
+  composerSnapshot?: ComposerSendSnapshot
+  onPreparationStarted?: () => void
+  onMessagePersisted?: () => void
+  // Renderer-only notification: the message has entered the local conversation projection.
   onMessageAppended?: (message: SendWorkspaceMessageResult) => void
+  // Main has admitted this prompt; optimistic append alone does not establish ownership.
+  onPromptAccepted?: () => void
   onPreparationRejected?: (
     error: string,
     sessionId?: string,
-    attachments?: UploadedAttachment[]
+    attachments?: UploadedAttachment[],
+    retryMessageId?: string
   ) => void
+  onPreparationCancelled?: (sessionId?: string, attachments?: UploadedAttachment[]) => void
   branchSourceSessionId?: string
   branchSourceMessageId?: string
   text: string
   attribution?: MessageAttribution
   requireExistingSession?: boolean
   turnIntent?: 'plan-first'
+  // One human click; consumed only by fresh prompt dispatch and never persisted.
+  notebookSubmission?: AcpPromptRequest['notebookSubmission']
   attachments?: UploadedAttachment[]
   annotations?: annotationProtocol.Annotation[]
-  discussionFocus?: SessionDiscussionCapture
   cwd?: string
   projectId?: string
   permissionProfile?: PermissionProfileId
@@ -181,10 +214,13 @@ type WorkspaceCommandRuntime = Pick<
 type HistoryReplayContext = {
   historyPreamble?: string
   historyAttachments?: UploadedAttachment[]
+  historyAttachmentBindings?: UploadedAttachment[]
   historyImages?: AcpMessageImage[]
 }
 const errorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error)
+  error instanceof Error
+    ? error.message
+    : (parseApplicationCommandError(error)?.message ?? String(error))
 
 // Snapshots the target a send actually runs with. Only a complete identity (framework + admitted
 // provider configuration) is stamped; a partial snapshot would mark false config changes.
@@ -209,36 +245,74 @@ const resolveSendAgentTarget = (
   }
 }
 const createSessionFailureMessage = (error: unknown): string =>
-  errorMessage(error)
+  (errorDetail(error) ?? errorMessage(error))
     .replace(/^Error invoking remote method '[^']*':\s*/i, '')
     .replace(/^Error(?::\s*|$)/i, '')
     .trim() || 'Agent session could not be created.'
+const recoverPromptAttachments = (
+  sessionId: string,
+  messageId: string | undefined
+): UploadedAttachment[] | undefined => {
+  const source = useSessionStore.getState().sessions.find(({ id }) => id === sessionId)
+  const uploads = (
+    source?.conversationGraph?.messages.find(({ id }) => id === messageId) ??
+    source?.messages.find(({ id }) => id === messageId)
+  )?.uploads
+  const attempt = preparingSessionAttempts.get(sessionId)
+  const originals = attempt?.attachments ?? []
+  return uploads?.flatMap((upload) => {
+    const original = originals.find(({ id }) => id === upload.id)
+    const draftReceipt = attempt?.draftReceipts.get(upload.id)
+    const attachment =
+      upload.versionId || upload.path
+        ? toRuntimeUploadedAttachment(upload, source?.projectId)
+        : original
+    // Message projections deliberately omit Web draft receipts. Recover that renderer-only field
+    // from the original draft without replacing a finalized upload's current owner or Version.
+    return attachment ? [{ ...attachment, ...(draftReceipt ? { draftReceipt } : {}) }] : []
+  })
+}
 const rejectPreparedPrompt = async (
   sessionId: string,
-  message: string,
+  error: string | WorkspaceSendStorageTimeout,
   preparation: WorkspacePromptPreparation | undefined,
-  rejected:
-    ((error: string, sessionId?: string, attachments?: UploadedAttachment[]) => void) | undefined,
-  providerTarget: Pick<SessionAgentConfiguration, 'providerId' | 'model'> | undefined
+  rejected: SendWorkspaceMessageIntent['onPreparationRejected'],
+  providerTarget: Pick<SessionAgentConfiguration, 'providerId' | 'model'> | undefined,
+  rawError?: unknown
 ): Promise<void> => {
-  const source = useSessionStore.getState().sessions.find(({ id }) => id === sessionId)
-  const prompt = preparation
-    ? (source?.conversationGraph?.messages.find(({ id }) => id === preparation.promptMessageId) ??
-      source?.messages.find(({ id }) => id === preparation.promptMessageId))
-    : undefined
-  const restoredAttachments = prompt?.uploads?.map((upload) =>
-    toRuntimeUploadedAttachment(upload, source?.projectId)
-  )
-  let reported = message
-  if (preparation) {
-    const { rolledBack, failure } = await attemptWorkspacePromptRollback(preparation)
-    if (failure !== undefined) {
-      // The failed preparation is retained for retry; keep the draft and report both failures.
-      reported = describeWorkspacePromptRollbackFailure(message, failure)
-    } else if (!rolledBack) return
+  if (preparingSessionAttempts.get(sessionId)?.cancelled) return
+  if (preparation && !ownsWorkspacePromptPreparation(preparation)) return
+  const attempt = preparingSessionAttempts.get(sessionId)
+  const timeout = error instanceof WorkspaceSendStorageTimeout ? error : undefined
+  const message = typeof error === 'string' ? error : error.message
+  if (attempt) {
+    attempt.failed = true
+    attempt.endPresentation()
   }
-  reportWorkspaceOperationError(sessionId, reported, { providerTarget })
-  rejected?.(reported, sessionId, restoredAttachments)
+  const restoredAttachments =
+    recoverPromptAttachments(
+      sessionId,
+      preparation?.promptMessageId ?? timeout?.wait.promptMessageId
+    ) ?? (timeout ? attempt?.attachments : undefined)
+  // Start compensation before removing optimistic intents; keep the exact write protected.
+  const preserveSubmittedMessage = attempt?.composerMessageCommitted === true
+  const cleanup = preparation
+    ? attemptWorkspacePromptRollback(preparation, preserveSubmittedMessage)
+    : undefined
+  if (attempt) attempt.rollback = cleanup
+  if (preparation && !preserveSubmittedMessage) withdrawWorkspacePrompt(preparation)
+  markPendingSessionRetryable(sessionId)
+  reportWorkspaceOperationError(sessionId, message, {
+    providerTarget,
+    sendStorageTimeout: Boolean(timeout),
+    rawError,
+    sendCheck: attempt?.sendCheck
+  })
+  if (timeout) rejected?.(message, sessionId, restoredAttachments, timeout.wait.promptMessageId)
+  else rejected?.(message, sessionId, restoredAttachments)
+  void cleanup?.then(({ failure }) => {
+    if (failure !== undefined) console.warn('Unsent prompt rollback failed', failure)
+  })
 }
 const replayHistory = (
   messages: ChatMessage[],
@@ -270,6 +344,7 @@ const ownsPrompt = (sessionId: string, messageId: string): boolean => {
 }
 
 type PromptDispatch = {
+  trace?: WorkspaceSendAttemptTrace
   providerTarget: Pick<SessionAgentConfiguration, 'providerId' | 'model'> | undefined
   sessionId: string
   messageId: string
@@ -285,10 +360,13 @@ type PromptDispatch = {
     contextReset?: boolean
   }
   turnIntent?: SendWorkspaceMessageIntent['turnIntent']
+  notebookSubmission?: AcpPromptRequest['notebookSubmission']
   accepted?: () => void
+  onPromptAccepted?: SendWorkspaceMessageIntent['onPromptAccepted']
   preparation?: WorkspacePromptPreparation
   rejected?: (error: string, sessionId?: string, attachments?: UploadedAttachment[]) => void
   beforeDispatch?: () => void
+  cancelled?: () => boolean
 }
 
 const dispatchPrompt = (
@@ -300,6 +378,7 @@ const dispatchPrompt = (
     .getState()
     .sessions.find((session) => session.id === request.sessionId)?.activeRun
   const isCurrent = (): boolean => {
+    if (request.cancelled?.()) return false
     if (request.preparation) return ownsWorkspacePromptPreparation(request.preparation)
     const current = useSessionStore
       .getState()
@@ -313,6 +392,9 @@ const dispatchPrompt = (
   let resolveAdmission!: (accepted: boolean) => void
   const admission = new Promise<boolean>((resolve) => {
     resolveAdmission = resolve
+  })
+  void admission.then((accepted) => {
+    if (accepted) request.onPromptAccepted?.()
   })
   const unsubscribe = useSessionStore.subscribe(() => {
     if (!request.preparation) return
@@ -355,35 +437,72 @@ const dispatchPrompt = (
   const referencedSessions = request.referencedSessions?.length
     ? request.referencedSessions
     : undefined
+  const trace = request.trace
+  const finishDispatch = trace?.start('dispatch-prompt')
+  const finishAdmission = trace?.start('prompt-admission')
+  void admission.then((accepted) =>
+    finishAdmission?.(accepted ? 'completed' : request.cancelled?.() ? 'cancelled' : 'failed')
+  )
   let result: ReturnType<WorkspaceCommandRuntime['sendPrompt']>
   try {
     request.beforeDispatch?.()
-    result =
-      currentImages?.length || request.parts?.length
-        ? runtime.sendPrompt(...args, referencedSessions, currentImages, request.parts)
-        : referencedSessions
-          ? runtime.sendPrompt(...args, referencedSessions)
-          : runtime.sendPrompt(...args)
+    result = request.replay?.historyAttachmentBindings?.length
+      ? runtime.sendPrompt(
+          ...args,
+          referencedSessions,
+          currentImages,
+          request.parts,
+          request.notebookSubmission,
+          trace?.identity,
+          request.replay.historyAttachmentBindings
+        )
+      : request.notebookSubmission || trace?.identity
+        ? runtime.sendPrompt(
+            ...args,
+            referencedSessions,
+            currentImages,
+            request.parts,
+            request.notebookSubmission,
+            ...(trace?.identity ? ([trace.identity] as const) : [])
+          )
+        : currentImages?.length || request.parts?.length
+          ? runtime.sendPrompt(...args, referencedSessions, currentImages, request.parts)
+          : referencedSessions
+            ? runtime.sendPrompt(...args, referencedSessions)
+            : runtime.sendPrompt(...args)
   } catch (error) {
+    finishDispatch?.(classifySendAttemptError(error))
+    resolveAdmission(false)
     unsubscribe()
     throw error
   }
   void result
     .then(() => {
+      finishDispatch?.('completed')
       unsubscribe()
       request.accepted?.()
       resolveAdmission(true)
     })
     .catch(async (error) => {
+      finishDispatch?.(classifySendAttemptError(error))
       unsubscribe()
-      if (isCurrent()) {
+      if (
+        request.cancelled?.() &&
+        request.preparation &&
+        ownsWorkspacePromptPreparation(request.preparation)
+      ) {
+        // Stop after dispatch keeps the sent Message. If Main never admitted a turn, no terminal
+        // event can release its preparation; the exact receipt conditionally releases it instead.
+        await attemptWorkspacePromptRollback(request.preparation, true)
+      } else if (isCurrent()) {
         const message = errorMessage(error).trim() || 'Agent run failed'
         await rejectPreparedPrompt(
           request.sessionId,
           message,
           request.preparation,
           request.rejected,
-          request.providerTarget
+          request.providerTarget,
+          error
         )
       }
       resolveAdmission(false)
@@ -604,7 +723,7 @@ const pendingPromptSeed = (
     delegationPolicy: source.delegationPolicyAuthorityPending ? 'allow' : seed.delegationPolicy,
     activeRun: undefined,
     error: undefined,
-    errorReportable: undefined,
+    failure: undefined,
     messages: seed.messages.filter(({ id }) => id !== promptMessageId),
     ...(graph
       ? {
@@ -621,15 +740,8 @@ const pendingPromptSeed = (
       : {})
   }
 }
-const rejectUnboundPendingPrompt = async (
-  pending: SendWorkspaceMessageResult,
-  message: string,
-  rejected:
-    ((error: string, sessionId?: string, attachments?: UploadedAttachment[]) => void) | undefined,
-  providerTarget: Pick<SessionAgentConfiguration, 'providerId' | 'model'> | undefined
-): Promise<void> => {
+const withdrawUnboundPendingPrompt = (pending: SendWorkspaceMessageResult): void => {
   const source = useSessionStore.getState().sessions.find(({ id }) => id === pending.sessionId)
-  if (source?.isPending) markPendingSessionRetryable(source.id)
   if (source?.isPending && source.activeRun?.promptMessageId === pending.messageId) {
     useSessionStore.getState().applyDurableSessionProjection({
       source,
@@ -644,6 +756,7 @@ const rejectUnboundPendingPrompt = async (
         candidate.id === pending.sessionId && candidate.isPending
           ? {
               ...candidate,
+              pendingRetryable: true,
               status: 'idle',
               activeRun: undefined,
               activeRunRuntimeSegmentId: undefined,
@@ -655,35 +768,33 @@ const rejectUnboundPendingPrompt = async (
       )
     }))
   }
-  await rejectPreparedPrompt(pending.sessionId, message, undefined, rejected, providerTarget)
 }
-
-const discardUnboundSeedSession = async (
-  runtime: WorkspaceCommandRuntime,
-  projectId: string,
-  sessionId: string
-): Promise<string | undefined> => {
-  try {
-    // The terminal deletion owner removes runtime, JSON and file relations in order.
-    const result = await deleteSession({ projectId, sessionId })
-    if (result.status === 'deleted') return undefined
-    return i18next.t('Agent Session cleanup did not complete.')
-  } catch (error) {
-    try {
-      await runtime.deleteSession?.(sessionId)
-    } catch {
-      // The reported failure below already names the Session cleanup problem.
-    }
-    return errorMessage(error)
-  }
+const rejectUnboundPendingPrompt = async (
+  pending: SendWorkspaceMessageResult,
+  message: string,
+  rejected: SendWorkspaceMessageIntent['onPreparationRejected'],
+  providerTarget: Pick<SessionAgentConfiguration, 'providerId' | 'model'> | undefined,
+  rawError?: unknown
+): Promise<void> => {
+  if (!ownsPrompt(pending.sessionId, pending.messageId)) return
+  withdrawUnboundPendingPrompt(pending)
+  await rejectPreparedPrompt(
+    pending.sessionId,
+    message,
+    undefined,
+    rejected,
+    providerTarget,
+    rawError
+  )
 }
 
 const startPendingPrompt = (
   runtime: WorkspaceCommandRuntime,
   request: PendingPromptRequest,
-  onSessionBound?: (pendingSessionId: string, sessionId: string) => void,
-  onPdfContextLinked?: (sessionId: string, pdfContext: MessagePdfContextSnapshot) => void,
-  onSessionSizeLimit?: (sessionId: string) => void
+  onSessionBound: WorkspaceCommandLifecycle['onSessionBound'],
+  onPdfContextLinked: WorkspaceCommandLifecycle['onPdfContextLinked'],
+  onSessionSizeLimit: WorkspaceCommandLifecycle['onSessionSizeLimit'],
+  attempt: WorkspaceSendAttempt
 ): Promise<SendWorkspaceMessageResult | undefined> => {
   let bindingSessionId: string | undefined
   return (async () => {
@@ -694,6 +805,7 @@ const startPendingPrompt = (
     let eligiblePendingPdfContext: Awaited<ReturnType<typeof filterPendingPdfContext>>
     try {
       eligiblePendingPdfContext = await filterPendingPdfContext(request)
+      if (attempt?.cancelled || !ownsPrompt(pending.sessionId, pending.messageId)) return undefined
       const literatureContext =
         (request.pdfContext?.bindings.length ?? 0) > 0 ||
         eligiblePendingPdfContext.attachmentIds.length > 0 ||
@@ -710,21 +822,49 @@ const startPendingPrompt = (
         target,
         request.memoryEnabled !== false
       ] as const
-      created = literatureContext
-        ? await runtime.createSession(...createSessionArgs, true, request.setupSessionToken)
-        : await runtime.createSession(...createSessionArgs, undefined, request.setupSessionToken)
+      const identity = attempt.trace.identity
+      created = await attempt.trace.wait('create-session', () =>
+        identity
+          ? runtime.createSession(
+              ...createSessionArgs,
+              literatureContext ? true : undefined,
+              request.setupSessionToken,
+              identity
+            )
+          : runtime.createSession(
+              ...createSessionArgs,
+              literatureContext ? true : undefined,
+              request.setupSessionToken
+            )
+      )
     } catch (error) {
       if (ownsPrompt(pending.sessionId, pending.messageId)) {
         await rejectUnboundPendingPrompt(
           pending,
           createSessionFailureMessage(error),
           request.onPreparationRejected,
-          request.agentConfiguration
+          request.agentConfiguration,
+          error
         )
       }
       return undefined
     }
-    if (!ownsPrompt(pending.sessionId, pending.messageId)) return undefined
+    const discardCreated = (recoverUnconfirmedSeed = false): void => {
+      if (!created?.sessionId) return
+      const cleanup = cleanupUnsentWorkspaceSession(
+        {
+          projectId: request.projectId ?? DEFAULT_UPLOAD_PROJECT_ID,
+          sessionId: created.sessionId
+        },
+        runtime.deleteSession ? () => runtime.deleteSession!(created.sessionId) : undefined,
+        recoverUnconfirmedSeed
+      )
+      if (attempt) attempt.cleanup = cleanup
+    }
+    if (attempt?.cancelled || !ownsPrompt(pending.sessionId, pending.messageId)) {
+      discardCreated()
+      return undefined
+    }
     if (!created?.sessionId) {
       await rejectUnboundPendingPrompt(
         pending,
@@ -736,6 +876,7 @@ const startPendingPrompt = (
     }
     const cwd = created.cwd ?? request.cwd
     if (!cwd) {
+      discardCreated()
       await rejectUnboundPendingPrompt(
         pending,
         'Agent session did not return a workspace.',
@@ -747,7 +888,10 @@ const startPendingPrompt = (
     const pendingSession = useSessionStore
       .getState()
       .sessions.find((session) => session.id === pending.sessionId)
-    if (!pendingSession) return undefined
+    if (!pendingSession) {
+      discardCreated()
+      return undefined
+    }
     // Persist an empty/copied-history seed while the optimistic prompt remains isPending and
     // invisible to the saver. Main then captures a real baseline before binding publishes it.
     const seed = pendingPromptSeed(pendingSession, pending.messageId, created.sessionId)
@@ -775,30 +919,25 @@ const startPendingPrompt = (
         preparationBaseline: promptPreparation!.authority
       })
       if (!bound) return undefined
+      if (attempt) {
+        attempt.preparation = promptPreparation
+        attempt.message = { sessionId: created.sessionId, messageId: bound.messageId! }
+        trackWorkspaceSendPreparation(attempt, created.sessionId)
+        attempt.endPresentation(pending.sessionId)
+      }
       onSessionBound?.(pending.sessionId, created.sessionId)
       if (delegationAuthority)
         useSessionStore.getState().applyDelegationPolicyAuthority(promptPreparation!.authority)
       return bound?.messageId
     }
     const rollbackCancelledPreparation = async (): Promise<void> => {
-      const current = useSessionStore.getState().sessions.find(({ id }) => id === pending.sessionId)
-      // Keep Stop/retry attached to the created identity, but never bind a newer pending run
-      // to this attempt's preparation after Stop followed by Send.
-      if (
-        current?.isPending &&
-        !current.activeRun &&
-        current.messages.some(({ id }) => id === pending.messageId)
-      )
-        bindPreparedPrompt()
       const rollback = await attemptWorkspacePromptRollback(promptPreparation!)
       if (rollback.failure !== undefined) {
+        console.warn('Unsent prompt rollback failed', rollback.failure)
         if (!useSessionStore.getState().sessions.some(({ id }) => id === created.sessionId))
           useSessionStore.getState().upsertPersistedSession(promptPreparation!.authority)
-        reportWorkspaceOperationError(
-          created.sessionId,
-          describeWorkspacePromptRollbackFailure(undefined, rollback.failure)
-        )
-      }
+      } else if (attempt?.message?.sessionId !== created.sessionId) discardCreated()
+      if (attempt) attempt.preparation = undefined
     }
     // Main publishes the seed before preparation finishes. Keep that authority in the store,
     // but present only its optimistic row until binding replaces the two identities atomically.
@@ -810,18 +949,57 @@ const startPendingPrompt = (
           : session
       )
     }))
-    let seedPersisted = false
+    let seedAcknowledged = false
     try {
-      const durableSeed = await saveSessionInOrder(seed)
-      seedPersisted = true
-      if (!ownsPrompt(pending.sessionId, pending.messageId)) return undefined
-      promptPreparation = await prepareWorkspacePrompt(durableSeed, pending.messageId, 'new')
-      if (!ownsPrompt(pending.sessionId, pending.messageId)) {
+      attempt?.trace.bind(created.sessionId, seed.projectId)
+      attempt?.trace.record({ phase: 'bind-session', result: 'completed' })
+      const durableSeed = await observeInteractiveSendStorage(
+        'save-session',
+        saveSessionInOrder(seed, undefined, undefined, { sendAttempt: attempt.trace.identity }),
+        attempt.trace,
+        attempt.stopStorage.signal
+      )
+      seedAcknowledged = true
+      if (
+        attempt.failed ||
+        attempt.cancelled ||
+        !ownsPrompt(pending.sessionId, pending.messageId)
+      ) {
+        discardCreated()
+        return undefined
+      }
+      promptPreparation = await observeInteractiveSendStorage(
+        'prepare-prompt',
+        prepareWorkspacePrompt(
+          durableSeed,
+          pending.messageId,
+          'new',
+          (check) => {
+            attempt.sendCheck = check
+          },
+          { id: `prompt-preparation-${crypto.randomUUID()}`, signal: attempt.stopStorage.signal }
+        ),
+        attempt.trace,
+        attempt.stopStorage.signal
+      )
+      if (promptPreparation.alreadyAdmitted) {
+        const store = useSessionStore.getState()
+        const selected = store.selectedSessionId === pending.sessionId
+        store.upsertPersistedSession(promptPreparation.authority)
+        store.deleteSession(pending.sessionId)
+        if (selected) store.selectSession(created.sessionId)
+        if (attempt) attempt.dispatched = true
+        onSessionBound?.(pending.sessionId, created.sessionId)
+        request.onPromptAccepted?.()
+        return { sessionId: created.sessionId, messageId: pending.messageId }
+      }
+      if (attempt.failed || !ownsPrompt(pending.sessionId, pending.messageId)) {
         await rollbackCancelledPreparation()
         return undefined
       }
-      // Keep the optimistic prompt pending until its immutable inputs are complete. Binding
-      // publishes append/start intents and makes the Session visible to the background saver.
+      if (attempt) attempt.bindForCancellation = bindPreparedPrompt
+      // Normal admission binds after immutable inputs complete. Stop may bind earlier solely to
+      // preserve an upload's retry owner, withdrawing its append/start intents synchronously.
       if (pendingSession.delegationPolicyAuthorityPending) {
         delegationAuthority = await window.api.sessions.setDelegationPolicy(
           durableSeed.projectId,
@@ -839,15 +1017,16 @@ const startPendingPrompt = (
         attachments,
         projectId: request.projectId
       })
+      if (attempt) attempt.attachments = attachments
+      if (attempt?.cancelled || !ownsPrompt(pending.sessionId, pending.messageId)) {
+        await rollbackCancelledPreparation()
+        return undefined
+      }
       useSessionStore.getState().replaceMessageUploads({
         sessionId: pending.sessionId,
         messageId: pending.messageId,
         uploads: attachments.map(toPersistedUploadedAttachment)
       })
-      if (!ownsPrompt(pending.sessionId, pending.messageId)) {
-        await rollbackCancelledPreparation()
-        return undefined
-      }
       const pdfContextSources = [
         ...finalizedPdfContextSources({
           attachmentIds: eligiblePendingPdfContext.attachmentIds,
@@ -893,11 +1072,9 @@ const startPendingPrompt = (
         const messageId = bindPreparedPrompt()
         if (isSessionSizeLimitError(error)) onSessionSizeLimit?.(created.sessionId)
         if (pendingSession.delegationPolicyAuthorityPending && !delegationAuthority) {
-          try {
-            await runtime.deleteSession?.(created.sessionId)
-          } catch (cleanupError) {
+          void runtime.deleteSession?.(created.sessionId).catch((cleanupError) => {
             console.warn('Agent Session cleanup after persistence failure failed', cleanupError)
-          }
+          })
         }
         if (messageId && ownsPrompt(created.sessionId, messageId))
           await rejectPreparedPrompt(
@@ -905,7 +1082,8 @@ const startPendingPrompt = (
             errorMessage(error),
             promptPreparation,
             request.onPreparationRejected,
-            request.agentConfiguration
+            request.agentConfiguration,
+            error
           )
         return undefined
       }
@@ -913,20 +1091,33 @@ const startPendingPrompt = (
       // The pending Session retries by creating a new Agent Session, so the seed persisted under
       // created.sessionId (it may carry copied Branch history) would otherwise remain as a ghost.
       // Only this attempt's own new Session is deleted; a Branch source is never touched.
-      const cleanupFailure = seedPersisted
-        ? await discardUnboundSeedSession(runtime, pendingSession.projectId, created.sessionId)
-        : undefined
-      const message = errorMessage(error)
+      const code = parseApplicationCommandError(error)?.code
+      const preparationUnconfirmed =
+        code === 'payload-write-unconfirmed' || code === 'desktop-runtime-disconnected'
+      // The initial seed has no submitted prompt. Main serializes terminal deletion with its
+      // write and fences late saves. Keep the exact identity if Runtime is still reconnecting.
+      if (preparationUnconfirmed && !seedAcknowledged) discardCreated(true)
+      if (attempt?.cancelled || !ownsPrompt(pending.sessionId, pending.messageId)) {
+        if (!preparationUnconfirmed) discardCreated(!seedAcknowledged)
+        return undefined
+      }
+      const sendError =
+        preparationUnconfirmed && !seedAcknowledged
+          ? new ApplicationCommandError(
+              'payload-prompt-not-sent',
+              'The message was not sent. Try again.',
+              undefined,
+              { cause: error }
+            )
+          : error
       await rejectUnboundPendingPrompt(
         pending,
-        cleanupFailure === undefined
-          ? message
-          : `${message}\n\n${i18next.t('The unsent Session could not be removed ({{failure}}).', {
-              failure: cleanupFailure
-            })}`,
+        errorMessage(sendError),
         request.onPreparationRejected,
-        request.agentConfiguration
+        request.agentConfiguration,
+        sendError
       )
+      if (!preparationUnconfirmed) discardCreated()
       return undefined
     }
     const boundMessageId = bindPreparedPrompt()
@@ -944,24 +1135,34 @@ const startPendingPrompt = (
         .getState()
         .sessions.find((candidate) => candidate.id === created.sessionId)
       if (!ready) return undefined
-      await saveSessionInOrder(toPersistedSession(ready))
+      await observeInteractiveSendStorage(
+        'flush-before-dispatch',
+        saveSessionInOrder(toPersistedSession(ready)),
+        attempt.trace,
+        attempt.stopStorage.signal
+      )
     } catch (error) {
+      if (attempt?.cancelled) return undefined
       if (isSessionSizeLimitError(error)) onSessionSizeLimit?.(created.sessionId)
       await rejectPreparedPrompt(
         created.sessionId,
         errorMessage(error),
         promptPreparation,
         request.onPreparationRejected,
-        request.agentConfiguration
+        request.agentConfiguration,
+        error
       )
       return undefined
     }
-    if (!ownsPrompt(created.sessionId, boundMessageId)) {
-      await rollbackWorkspacePrompt(promptPreparation)
+    if (attempt?.cancelled || !ownsPrompt(created.sessionId, boundMessageId)) {
+      await attemptWorkspacePromptRollback(promptPreparation)
+      if (attempt) attempt.preparation = undefined
       return undefined
     }
+    releaseWorkspaceSendPreview(attempt)
     try {
-      dispatchPrompt(runtime, {
+      const admission = dispatchPrompt(runtime, {
+        trace: attempt?.trace,
         providerTarget: request.agentConfiguration,
         sessionId: created.sessionId,
         messageId: boundMessageId,
@@ -978,11 +1179,27 @@ const startPendingPrompt = (
           contextReset: Boolean(request.contextReset)
         },
         turnIntent: request.turnIntent,
+        beforeDispatch: () => {
+          if (attempt) {
+            attempt.dispatched = true
+            useSessionStore.setState((state) => ({
+              sessions: state.sessions.map((session) =>
+                attempt.sessionIds.has(session.id) && session.firstPromptDraft
+                  ? { ...session, firstPromptDraft: undefined, pendingRetryable: undefined }
+                  : session
+              )
+            }))
+            attempt.endPresentation()
+          }
+        },
         preparation: promptPreparation,
+        cancelled: () => attempt?.cancelled === true,
         rejected: request.onPreparationRejected,
+        onPromptAccepted: request.onPromptAccepted,
         accepted: () =>
           useSessionStore.getState().clearPendingContextReplay(created.sessionId, boundMessageId)
       })
+      if (attempt) attempt.promptAdmission = admission
     } catch (error) {
       if (ownsWorkspacePromptPreparation(promptPreparation)) {
         await rejectPreparedPrompt(
@@ -990,7 +1207,8 @@ const startPendingPrompt = (
           errorMessage(error),
           promptPreparation,
           request.onPreparationRejected,
-          request.agentConfiguration
+          request.agentConfiguration,
+          error
         )
       }
       return undefined
@@ -998,40 +1216,87 @@ const startPendingPrompt = (
     return { sessionId: created.sessionId, messageId: boundMessageId }
   })().finally(() => {
     if (!bindingSessionId) return
-    // Release on every exit, including cancellation and failed preparation. An older attempt
-    // must not release a newer retry's binding or hide an orphan whose cleanup failed.
-    useSessionStore.setState((state) => {
-      if (
-        !state.sessions.some(
-          (session) =>
+    // Retain the real identity if cleanup failed so Delete can retry it. An older attempt
+    // must not release a newer retry's binding.
+    const releaseBinding = (): void =>
+      useSessionStore.setState((state) => {
+        if (
+          !state.sessions.some(
+            (session) =>
+              session.id === request.pending.sessionId &&
+              session.pendingBindingSessionId === bindingSessionId
+          )
+        )
+          return state
+        return {
+          sessions: state.sessions.map((session) =>
             session.id === request.pending.sessionId &&
             session.pendingBindingSessionId === bindingSessionId
-        )
-      )
-        return state
-      return {
-        sessions: state.sessions.map((session) =>
-          session.id === request.pending.sessionId &&
-          session.pendingBindingSessionId === bindingSessionId
-            ? { ...session, pendingBindingSessionId: undefined }
-            : session
-        )
-      }
-    })
+              ? { ...session, pendingBindingSessionId: undefined }
+              : session
+          )
+        }
+      })
+    if (attempt?.cleanup)
+      void attempt.cleanup.then((result) => {
+        if (result.status === 'deleted') releaseBinding()
+        else if (!useWorkspaceOperationErrors.getState().errors[request.pending.sessionId])
+          reportWorkspaceOperationError(
+            request.pending.sessionId,
+            'Agent Session cleanup did not complete.'
+          )
+      })
+    else releaseBinding()
   })
 }
 
 const performSendWorkspaceMessage = async (
   runtime: WorkspaceCommandRuntime,
   input: SendWorkspaceMessageCommand,
-  lifecycle: WorkspaceCommandLifecycle = {},
-  attempt?: WorkspaceSendAttempt
+  lifecycle: WorkspaceCommandLifecycle,
+  attempt: WorkspaceSendAttempt
 ): Promise<SendWorkspaceMessageResult | undefined> => {
+  // The wrapper installs the admission/Stop receipt before hydration can yield.
+  const sourceId = input.sessionId ?? input.branchSourceSessionId
+  const source = useSessionStore.getState().sessions.find(({ id }) => id === sourceId)
+  if (source?.contentLoaded === false) {
+    const loaded = await attempt.trace.wait('hydrate-session', () =>
+      ensureSessionContentLoaded({ projectId: source.projectId, sessionId: source.id })
+    )
+    if (!loaded || loaded.contentLoaded === false || lifecycle.isCurrent?.() === false)
+      return undefined
+  }
   let promptPreparation: WorkspacePromptPreparation | undefined
   if (input.sessionId) clearWorkspaceOperationError(input.sessionId)
   if (input.sessionId && hasPendingWorkspacePromptRollback(input.sessionId)) {
     // A prior rejected preparation whose rollback failed still owns the Session in Main.
-    const { failure } = await retryPendingWorkspacePromptRollback(input.sessionId)
+    const sessionId = input.sessionId
+    const rollback = retryPendingWorkspacePromptRollback(sessionId)
+    let result: Awaited<typeof rollback>
+    try {
+      result = await waitForWorkspaceSendStorage(
+        {
+          operation: 'prepare-prompt',
+          sessionId,
+          projectId: source?.projectId,
+          promptMessageId: input.messageId ?? attempt.submissionMessageId
+        },
+        rollback,
+        attempt.trace
+      )
+    } catch (error) {
+      if (!(error instanceof WorkspaceSendStorageTimeout)) throw error
+      retainExpiredStorageWait(attempt, error, rollback)
+      await rejectPreparedPrompt(
+        sessionId,
+        error,
+        undefined,
+        input.onPreparationRejected,
+        input.agentConfiguration
+      )
+      return undefined
+    }
+    const { failure } = result
     if (failure !== undefined) {
       reportWorkspaceOperationError(input.sessionId, failure)
       return undefined
@@ -1077,12 +1342,8 @@ const performSendWorkspaceMessage = async (
         }
       : input.pdfContext
   const attachments = input.attachments ?? []
-  const annotations =
-    input.discussionFocus && !replayPrompt
-      ? await prepareDiscussionSendAnnotations(input.annotations ?? [], input.discussionFocus)
-      : (input.annotations ?? [])
+  const annotations = input.annotations ?? []
   if (lifecycle.isCurrent?.() === false) return undefined
-  input = { ...input, annotations }
   if (annotationProtocol.validateAnnotations(annotations, content)) return undefined
   if (
     input.supportsImageInput !== true &&
@@ -1123,6 +1384,7 @@ const performSendWorkspaceMessage = async (
   if (input.branchSourceSessionId) {
     const pending = useSessionStore.getState().branchInNewSession({
       sourceSessionId: input.branchSourceSessionId,
+      messageId: attempt.submissionMessageId,
       content,
       attachments,
       annotations,
@@ -1211,8 +1473,10 @@ const performSendWorkspaceMessage = async (
       },
       lifecycle.onSessionBound,
       lifecycle.onPdfContextLinked,
-      lifecycle.onSessionSizeLimit
+      lifecycle.onSessionSizeLimit,
+      attempt
     )
+    if (attempt) attempt.pendingPreparation = preparation
     if (lifecycle.awaitPendingPreparation) {
       return preparation
     }
@@ -1231,7 +1495,7 @@ const performSendWorkspaceMessage = async (
     const sessionId = input.sessionId
     let session = useSessionStore.getState().sessions.find((item) => item.id === sessionId)
     const stableMessageId = input.messageId?.trim()
-    const submissionMessageId = stableMessageId ?? `message-${crypto.randomUUID()}`
+    const submissionMessageId = attempt.submissionMessageId
     if (input.messageId !== undefined && !stableMessageId) return undefined
     let existingStableMessage = stableMessageId
       ? session?.messages.find((message) => message.id === stableMessageId)
@@ -1267,8 +1531,7 @@ const performSendWorkspaceMessage = async (
       rearmExistingStableMessage = true
     }
     if (input.requireExistingSession && !session) return undefined
-    const pendingRetry = Boolean(session?.isPending && isPendingSessionRetryable(sessionId))
-    if (!pendingRetry && !canAdmitExistingWorkspacePrompt(runtime.state, input)) return undefined
+    if (!canAdmitExistingWorkspacePrompt(runtime.state, input)) return undefined
     if (session?.delegationPolicyAuthorityPending) {
       try {
         await confirmPendingDelegationPolicyAuthority(session)
@@ -1300,6 +1563,7 @@ const performSendWorkspaceMessage = async (
       }
       const appended = useSessionStore.getState().appendUserMessage({
         sessionId,
+        messageId: submissionMessageId,
         content,
         attachments: effectiveAttachments,
         annotations,
@@ -1337,8 +1601,10 @@ const performSendWorkspaceMessage = async (
         },
         lifecycle.onSessionBound,
         lifecycle.onPdfContextLinked,
-        lifecycle.onSessionSizeLimit
+        lifecycle.onSessionSizeLimit,
+        attempt
       )
+      if (attempt) attempt.pendingPreparation = preparation
       if (lifecycle.awaitPendingPreparation) {
         return preparation
       }
@@ -1348,9 +1614,15 @@ const performSendWorkspaceMessage = async (
 
     // An unresolved earlier save must not append another unsent user Message on every retry.
     // Stable application-owned messages already have identity-based retry handling below.
-    if (!stableMessageId) {
+    if (!stableMessageId || input.retryStorageTimeout) {
+      const flush = (lifecycle.flushPersistence ?? flushSessionPersistence)(`session:${sessionId}`)
       try {
-        await (lifecycle.flushPersistence ?? flushSessionPersistence)(`session:${sessionId}`)
+        await observeInteractiveSendStorage(
+          'flush-before-send',
+          flush,
+          attempt.trace,
+          attempt.stopStorage.signal
+        )
       } catch (error) {
         if (lifecycle.isCurrent?.() === false) return undefined
         if (isSessionPersistenceDeferredError(error)) return undefined
@@ -1363,6 +1635,7 @@ const performSendWorkspaceMessage = async (
     }
 
     const prepared = await prepareExistingWorkspacePrompt(runtime, {
+      trace: attempt.trace,
       sessionId,
       requireExistingSession: input.requireExistingSession,
       cwd: input.cwd,
@@ -1398,12 +1671,15 @@ const performSendWorkspaceMessage = async (
         projectId
       })
       if (lifecycle.isCurrent?.() === false) return undefined
-      promptAttachments = await finalizeWorkspaceAttachments({
-        sessionId,
-        attachments: effectiveAttachments,
-        projectId,
-        preserveSourceOwnership: Boolean(input.truncateFromMessageId)
-      })
+      promptAttachments = await attempt.trace.wait('prepare-attachments', () =>
+        finalizeWorkspaceAttachments({
+          sessionId,
+          attachments: effectiveAttachments,
+          projectId,
+          preserveSourceOwnership: Boolean(input.truncateFromMessageId)
+        })
+      )
+      if (attempt) attempt.attachments = promptAttachments
       if (lifecycle.isCurrent?.() === false) return undefined
       const pdfContextSources = [
         ...finalizedPdfContextSources({
@@ -1479,29 +1755,50 @@ const performSendWorkspaceMessage = async (
           errorMessage(error),
           undefined,
           input.onPreparationRejected,
-          input.agentConfiguration
+          input.agentConfiguration,
+          error
         )
         return undefined
       }
     }
     if (!preparationSource) return undefined
     try {
-      // Establish the receipt before the first append or edit Branch command can be saved.
-      promptPreparation = await prepareWorkspacePrompt(
-        toPersistedSession(preparationSource),
-        submissionMessageId,
-        rearmExistingStableMessage ? (preparationSource.resumeRecovery ? 'resume' : 'rearm') : 'new'
+      promptPreparation = await observeInteractiveSendStorage(
+        'prepare-prompt',
+        prepareWorkspacePrompt(
+          toPersistedSession(preparationSource),
+          submissionMessageId,
+          rearmExistingStableMessage
+            ? preparationSource.resumeRecovery
+              ? 'resume'
+              : 'rearm'
+            : 'new',
+          (check) => {
+            attempt.sendCheck = check
+          },
+          { id: `prompt-preparation-${crypto.randomUUID()}`, signal: attempt.stopStorage.signal }
+        ),
+        attempt.trace,
+        attempt.stopStorage.signal
       )
     } catch (error) {
+      if (attempt.cancelled) return undefined
       if (isSessionSizeLimitError(error)) lifecycle.onSessionSizeLimit?.(sessionId)
       await rejectPreparedPrompt(
         sessionId,
         errorMessage(error),
         undefined,
         input.onPreparationRejected,
-        input.agentConfiguration
+        input.agentConfiguration,
+        error
       )
       return undefined
+    }
+    if (promptPreparation.alreadyAdmitted) {
+      if (attempt) attempt.dispatched = true
+      prepared.acceptPrompt(submissionMessageId)
+      input.onPromptAccepted?.()
+      return { sessionId, messageId: submissionMessageId }
     }
     if (attempt) attempt.preparation = promptPreparation
     if (lifecycle.isCurrent?.() === false) {
@@ -1517,6 +1814,7 @@ const performSendWorkspaceMessage = async (
         .getState()
         .truncateSessionFromMessage(sessionId, input.truncateFromMessageId, promptPreparation.id)
     }
+    const finishAppend = attempt.trace.start('append-user')
     const appended = useSessionStore.getState().appendUserMessage({
       sessionId,
       messageId: submissionMessageId,
@@ -1543,6 +1841,7 @@ const performSendWorkspaceMessage = async (
       // Preparing a send must not undo navigation that happened while it was awaiting I/O.
       preserveSelection: input.preserveSelection || attempt?.selectionChanged
     })
+    finishAppend(appended ? 'completed' : 'failed')
     if (!appended) return undefined
     input.onMessageAppended?.(appended)
     // Application-owned stable identities need an explicit save because they may be dispatched
@@ -1555,6 +1854,7 @@ const performSendWorkspaceMessage = async (
       rearmExistingStableMessage &&
       useSessionStore.getState().sessions.find((candidate) => candidate.id === sessionId)
         ?.runtimeTranscriptOwner === 'main'
+    let persistence: Promise<unknown> | undefined
     if (
       stableMessageId &&
       (!(input.allowCompactionRecovery && rearmExistingStableMessage) || mainOwnedRecovery)
@@ -1563,25 +1863,18 @@ const performSendWorkspaceMessage = async (
         .getState()
         .sessions.find((candidate) => candidate.id === sessionId)
       if (!durableSession) return undefined
-      try {
-        await saveSessionInOrder(toPersistedSession(durableSession))
-      } catch (error) {
-        if (attempt?.cancelled) return undefined
-        if (isSessionPersistenceDeferredError(error)) return undefined
-        if (isSessionSizeLimitError(error)) lifecycle.onSessionSizeLimit?.(sessionId)
-        await rejectPreparedPrompt(
-          sessionId,
-          errorMessage(error),
-          promptPreparation,
-          input.onPreparationRejected,
-          input.agentConfiguration
-        )
-        return undefined
-      }
-      if (!ownsPrompt(sessionId, appended.messageId)) return undefined
+      persistence = saveSessionInOrder(toPersistedSession(durableSession))
     } else if (!rearmExistingStableMessage) {
+      persistence = (lifecycle.flushPersistence ?? flushSessionPersistence)(`session:${sessionId}`)
+    }
+    if (persistence) {
       try {
-        await (lifecycle.flushPersistence ?? flushSessionPersistence)(`session:${sessionId}`)
+        await observeInteractiveSendStorage(
+          'flush-before-dispatch',
+          persistence,
+          attempt.trace,
+          attempt.stopStorage.signal
+        )
       } catch (error) {
         if (attempt?.cancelled) return undefined
         if (isSessionPersistenceDeferredError(error)) return undefined
@@ -1591,24 +1884,31 @@ const performSendWorkspaceMessage = async (
           errorMessage(error),
           promptPreparation,
           input.onPreparationRejected,
-          input.agentConfiguration
+          input.agentConfiguration,
+          error
         )
         return undefined
       }
       if (!ownsPrompt(sessionId, appended.messageId)) return undefined
     }
     if (attempt?.cancelled) return undefined
+    releaseWorkspaceSendPreview(attempt)
     const promptMedia =
       input.truncateFromMessageId && promptAttachments.length > 0
         ? partitionWorkspacePromptAttachments({
             historyAttachments: replay?.historyAttachments,
             latestAttachments: promptAttachments,
+            agentFrameworkId: prepared.appendOwnership.agentFrameworkId ?? input.agentFrameworkId,
             supportsImageInput: input.supportsImageInput,
-            supportsImageRelay: input.supportsImageRelay
+            supportsImageRelay: input.supportsImageRelay,
+            referenceOnly:
+              input.agentFrameworkId === 'opencode' ||
+              input.agentFrameworkId === 'open-science-agent'
           })
         : undefined
     try {
       const admission = dispatchPrompt(runtime, {
+        trace: attempt.trace,
         providerTarget: input.agentConfiguration,
         sessionId,
         messageId: appended.messageId,
@@ -1623,14 +1923,29 @@ const performSendWorkspaceMessage = async (
           ? { ...replay, historyAttachments: promptMedia.historyAttachments }
           : replay,
         turnIntent: input.turnIntent,
+        notebookSubmission: input.notebookSubmission,
+        onPromptAccepted: input.onPromptAccepted,
         accepted: () => prepared.acceptPrompt(appended.messageId),
         beforeDispatch: () => {
-          if (attempt) attempt.dispatched = true
+          if (attempt) {
+            attempt.dispatched = true
+            useSessionStore.setState((state) => ({
+              sessions: state.sessions.map((session) =>
+                attempt.sessionIds.has(session.id) && session.firstPromptDraft
+                  ? { ...session, firstPromptDraft: undefined, pendingRetryable: undefined }
+                  : session
+              )
+            }))
+            attempt.endPresentation()
+          }
         },
         preparation: promptPreparation,
+        cancelled: () => attempt?.cancelled === true,
         rejected: input.onPreparationRejected
       })
-      if (lifecycle.awaitPromptAdmission && !(await admission)) return undefined
+      if (attempt) attempt.promptAdmission = admission
+      if (lifecycle.awaitPromptAdmission && !(await admission))
+        return attempt?.cancelled && attempt.dispatched ? appended : undefined
     } catch (error) {
       if (ownsWorkspacePromptPreparation(promptPreparation)) {
         await rejectPreparedPrompt(
@@ -1638,7 +1953,8 @@ const performSendWorkspaceMessage = async (
           errorMessage(error),
           promptPreparation,
           input.onPreparationRejected,
-          input.agentConfiguration
+          input.agentConfiguration,
+          error
         )
       }
       return undefined
@@ -1647,6 +1963,7 @@ const performSendWorkspaceMessage = async (
   }
 
   const pending = useSessionStore.getState().appendPendingUserMessage({
+    messageId: attempt.submissionMessageId,
     content,
     attachments,
     annotations,
@@ -1686,8 +2003,10 @@ const performSendWorkspaceMessage = async (
     },
     lifecycle.onSessionBound,
     lifecycle.onPdfContextLinked,
-    lifecycle.onSessionSizeLimit
+    lifecycle.onSessionSizeLimit,
+    attempt
   )
+  if (attempt) attempt.pendingPreparation = preparation
   if (lifecycle.awaitPendingPreparation) {
     return preparation
   }
@@ -1703,41 +2022,269 @@ const performSendWorkspaceMessage = async (
 }
 
 type WorkspaceSendAttempt = {
+  submissionMessageId: string
+  preview?: WorkspaceSendPreview
+  previewSessionId?: string
+  onMessagePersisted?: () => void
+  composerMessageCommitted?: boolean
+  trace: WorkspaceSendAttemptTrace
   selectionChanged: boolean
   cancellationEligible: boolean
   cancelled: boolean
   dispatched: boolean
+  failed: boolean
+  message?: SendWorkspaceMessageResult
   preparation?: WorkspacePromptPreparation
-  settled: Promise<void>
-  failure?: string
+  sendCheck?: WorkspaceSendCheck
+  pendingPreparation?: Promise<SendWorkspaceMessageResult | undefined>
+  promptAdmission?: Promise<boolean>
+  rollback?: ReturnType<typeof attemptWorkspacePromptRollback>
+  storageTimeout?: WorkspaceSendStorageTimeout
+  lateStorage?: Promise<void>
+  cleanup?: Promise<SessionDeletionResult>
+  settlement?: Promise<void>
+  stopStorage: AbortController
+  confirmingStop?: Promise<void>
+  bindForCancellation?: () => string | undefined
+  attachments: UploadedAttachment[]
+  draftReceipts: ReadonlyMap<string, string>
+  sessionIds: Set<string>
+  endPresentation: (sessionId?: string) => void
+  notifyPreparation?: WorkspaceCommandLifecycle['onSendPreparationStateChange']
+  restore: SendWorkspaceMessageIntent['onPreparationCancelled']
+  stop: () => void
+}
+
+type WorkspaceSendPreview = {
+  projectId: string | undefined
+  messageId: string
+  snapshot: ComposerSendSnapshot
+  text: string
+  parts: MessagePart[] | undefined
+}
+const retainExpiredStorageWait = (
+  attempt: WorkspaceSendAttempt,
+  timeout: WorkspaceSendStorageTimeout,
+  work: Promise<{ failure?: string }>
+): void => {
+  attempt.storageTimeout = timeout
+  setUnconfirmedWorkspaceSendStorage(timeout.wait.sessionId, true)
+  const record = (acknowledged: boolean): void =>
+    attempt.trace.record({
+      phase: timeout.wait.operation,
+      result: 'late-result',
+      detail: acknowledged ? 'acknowledged' : 'unconfirmed'
+    })
+  attempt.lateStorage = work.then(
+    (result) => record(result.failure === undefined),
+    () => record(false)
+  )
 }
 const preparingSessionAttempts = new Map<string, WorkspaceSendAttempt>()
+const sendPreviewListeners = new Map<string, Set<() => void>>()
 
-// Latch Stop before its first await. Only this request may compensate its preparation; an IPC
-// already sent belongs to Main's cancellation path, even before Main publishes admission.
-const cancelPreparingWorkspacePrompt = async (sessionId: string): Promise<boolean> => {
+const notifyWorkspaceSendPreview = (sessionId: string): void => {
+  for (const listener of sendPreviewListeners.get(sessionId) ?? []) listener()
+}
+
+export const readWorkspaceSendPreview = (
+  projectId: string,
+  sessionId: string
+): WorkspaceSendPreview | undefined => {
   const attempt = preparingSessionAttempts.get(sessionId)
-  const session = useSessionStore.getState().sessions.find(({ id }) => id === sessionId)
-  if (!attempt || !attempt.cancellationEligible || attempt.dispatched || session?.isPending)
+  return attempt?.previewSessionId === sessionId && attempt.preview?.projectId === projectId
+    ? attempt.preview
+    : undefined
+}
+
+export const subscribeWorkspaceSendPreview = (
+  sessionId: string,
+  listener: () => void
+): (() => void) => {
+  let listeners = sendPreviewListeners.get(sessionId)
+  if (!listeners) sendPreviewListeners.set(sessionId, (listeners = new Set()))
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+    if (listeners.size === 0) sendPreviewListeners.delete(sessionId)
+  }
+}
+
+/** Releases the draft reference after save confirmation, even if the conversation has unmounted. */
+const releaseWorkspaceSendPreview = (attempt: WorkspaceSendAttempt, persisted = true): void => {
+  const notifyPersisted = attempt.onMessagePersisted
+  if (persisted && notifyPersisted && attempt.preview) attempt.composerMessageCommitted = true
+  attempt.onMessagePersisted = undefined
+  attempt.preview = undefined
+  if (attempt.previewSessionId) {
+    const id = attempt.previewSessionId
+    attempt.previewSessionId = undefined
+    if (preparingSessionAttempts.get(id) === attempt) notifyWorkspaceSendPreview(id)
+  }
+  if (persisted) notifyPersisted?.()
+}
+
+const trackWorkspaceSendPreparation = (attempt: WorkspaceSendAttempt, sessionId: string): void => {
+  if (attempt.sessionIds.has(sessionId)) return
+  attempt.sessionIds.add(sessionId)
+  const previousOwner = preparingSessionAttempts.get(sessionId)
+  preparingSessionAttempts.set(sessionId, attempt)
+  if (attempt.preview) {
+    const previous = attempt.previewSessionId
+    attempt.previewSessionId = sessionId
+    if (previous) notifyWorkspaceSendPreview(previous)
+    notifyWorkspaceSendPreview(sessionId)
+  } else if (previousOwner?.previewSessionId === sessionId) notifyWorkspaceSendPreview(sessionId)
+  if (!attempt.cancelled && !attempt.failed && !attempt.dispatched)
+    attempt.notifyPreparation?.(sessionId, true)
+}
+
+const confirmStoppedSend = (
+  attempt: WorkspaceSendAttempt,
+  session: ChatSession
+): Promise<void> | undefined => {
+  const check = attempt.sendCheck
+  if (
+    !check ||
+    attempt.stopStorage.signal.aborted ||
+    check.projectId !== session.projectId ||
+    (check.sessionId !== session.id && check.sessionId !== session.pendingBindingSessionId)
+  )
+    return
+  attempt.confirmingStop ??= confirmUnacknowledgedPromptStop(check, session)
+    .then(() => attempt.stopStorage.abort())
+    .finally(() => {
+      attempt.confirmingStop = undefined
+    })
+  return attempt.confirmingStop
+}
+
+// Stop is latched synchronously, before any asynchronous save or cancellation can advance dispatch.
+const cancelPreparingWorkspacePrompt = (sessionId: string): boolean => {
+  const attempt = preparingSessionAttempts.get(sessionId)
+  if (!attempt || !attempt.cancellationEligible) return false
+  if (attempt.dispatched) {
+    attempt.cancelled = true
     return false
+  }
+  if (attempt.cancelled || attempt.failed) return true
   attempt.cancelled = true
-  await attempt.settled
-  if (attempt.failure) throw new Error(attempt.failure)
+  if (!attempt.sendCheck) attempt.stopStorage.abort()
+  attempt.endPresentation()
+  // If uploads may already be owned by the created Session, reuse that identity for draft retry.
+  attempt.bindForCancellation?.()
+  const attachments = recoverPromptAttachments(
+    attempt.message?.sessionId ?? sessionId,
+    attempt.message?.messageId
+  )
+  if (attempt.preparation) withdrawWorkspacePrompt(attempt.preparation)
+  else if (attempt.message) withdrawUnboundPendingPrompt(attempt.message)
+  markPendingSessionRetryable(attempt.message?.sessionId ?? sessionId)
+  attempt.restore?.(attempt.message?.sessionId ?? sessionId, attachments)
+  releaseWorkspaceSendPreview(attempt, false)
+  attempt.stop()
+  const owner = useSessionStore.getState().sessions.find((session) => session.id === sessionId)
+  if (owner)
+    void confirmStoppedSend(attempt, owner)?.catch((error) => {
+      // The original save can still settle and roll back. Resend retries failed confirmation.
+      console.warn('Could not confirm stopped prompt preparation', error)
+    })
   return true
 }
 
 const sendWorkspaceMessage = async (
   runtime: WorkspaceCommandRuntime,
-  input: SendWorkspaceMessageCommand,
+  {
+    composerSnapshot,
+    onPreparationStarted,
+    onMessagePersisted,
+    ...input
+  }: SendWorkspaceMessageCommand,
   lifecycle: WorkspaceCommandLifecycle = {}
 ): Promise<SendWorkspaceMessageResult | undefined> => {
   const sessionId = input.sessionId
-  // Hold admission until preparation and any Stop compensation settle. A late completion cannot
-  // release another request's gate or issue a session-wide cancel against its successor.
-  if (sessionId && preparingSessionAttempts.has(sessionId)) return undefined
-  let settle!: () => void
   const previousSession = useSessionStore.getState().sessions.find(({ id }) => id === sessionId)
+  const existingAttempt = sessionId ? preparingSessionAttempts.get(sessionId) : undefined
+  if (
+    previousSession &&
+    !previousSession.isPending &&
+    existingAttempt?.cancelled &&
+    !existingAttempt.dispatched &&
+    !existingAttempt.storageTimeout
+  ) {
+    try {
+      const confirmation = confirmStoppedSend(existingAttempt, previousSession)
+      if (confirmation) await Promise.race([confirmation, existingAttempt.settlement])
+      await existingAttempt.settlement
+    } catch (error) {
+      reportWorkspaceOperationError(previousSession.id, errorMessage(error))
+      return undefined
+    }
+    return sendWorkspaceMessage(
+      runtime,
+      { ...input, composerSnapshot, onPreparationStarted, onMessagePersisted },
+      lifecycle
+    )
+  }
+  if (sessionId && existingAttempt?.storageTimeout) {
+    const timeout = existingAttempt.storageTimeout
+    reportWorkspaceOperationError(sessionId, timeout.message, { sendStorageTimeout: true })
+    // An edited draft is a new message and needs its own ID.
+    if (input.messageId)
+      input.onPreparationRejected?.(timeout.message, sessionId, input.attachments, input.messageId)
+    else input.onPreparationCancelled?.(sessionId, input.attachments)
+    return undefined
+  }
+  if (
+    existingAttempt?.dispatched === false &&
+    !(
+      (existingAttempt.cancelled || existingAttempt.failed) &&
+      previousSession?.isPending &&
+      previousSession.pendingRetryable &&
+      !previousSession.pendingBindingSessionId &&
+      !existingAttempt.preparation
+    )
+  )
+    return undefined
+  if (existingAttempt?.dispatched && !canAdmitExistingWorkspacePrompt(runtime.state, input)) {
+    // A refused contender must not replace the submitted attempt that Stop still needs to latch.
+    return input.messageId === existingAttempt.message?.messageId
+      ? existingAttempt.message
+      : undefined
+  }
+  let stop!: () => void
+  const stopped = new Promise<undefined>((resolve) => {
+    stop = () => resolve(undefined)
+  })
+  const visibleSessionIds = new Set<string>()
+  const submissionMessageId = input.messageId?.trim() || `message-${crypto.randomUUID()}`
+  const trace = createWorkspaceSendAttempt(
+    submissionMessageId,
+    input.branchSourceSessionId
+      ? 'branch-to-new-session'
+      : sessionId && !previousSession?.isPending
+        ? 'existing-session'
+        : 'new-session',
+    input.projectId ?? previousSession?.projectId,
+    sessionId
+  )
+  const finishSend = trace.start('send')
   const attempt: WorkspaceSendAttempt = {
+    submissionMessageId,
+    ...(composerSnapshot
+      ? {
+          preview: {
+            projectId: input.projectId ?? previousSession?.projectId,
+            messageId: submissionMessageId,
+            snapshot: composerSnapshot,
+            text: input.text,
+            parts: input.parts
+          }
+        }
+      : {}),
+    onMessagePersisted,
+    trace,
+    stopStorage: new AbortController(),
     selectionChanged: false,
     cancellationEligible:
       !input.allowCompactionRecovery &&
@@ -1747,43 +2294,174 @@ const sendWorkspaceMessage = async (
       !runtime.state.promptInFlightSessionIds.includes(sessionId ?? ''),
     cancelled: false,
     dispatched: false,
-    settled: new Promise<void>((resolve) => {
-      settle = resolve
-    })
+    failed: false,
+    attachments: input.attachments ?? [],
+    draftReceipts: new Map(
+      (input.attachments ?? []).flatMap(({ id, draftReceipt }) =>
+        draftReceipt ? [[id, draftReceipt] as const] : []
+      )
+    ),
+    sessionIds: new Set(),
+    notifyPreparation: (id, inFlight) => {
+      if (inFlight === visibleSessionIds.has(id)) return
+      if (inFlight) visibleSessionIds.add(id)
+      else visibleSessionIds.delete(id)
+      lifecycle.onSendPreparationStateChange?.(id, inFlight)
+    },
+    endPresentation: (id) => {
+      for (const target of id ? [id] : [...visibleSessionIds])
+        attempt.notifyPreparation?.(target, false)
+    },
+    restore: input.onPreparationCancelled,
+    stop
   }
-  if (sessionId) preparingSessionAttempts.set(sessionId, attempt)
-  const unsubscribeSelection = sessionId
-    ? useSessionStore.subscribe((state, previous) => {
-        // Remember navigation even if the user returns to the selection at send admission.
-        if (state.selectedSessionId !== previous.selectedSessionId) attempt.selectionChanged = true
-      })
-    : undefined
-  try {
-    return await performSendWorkspaceMessage(
-      runtime,
-      input,
-      {
-        ...lifecycle,
-        isCurrent: () => !attempt.cancelled && lifecycle.isCurrent?.() !== false
-      },
-      attempt
+  if (sessionId) trackWorkspaceSendPreparation(attempt, sessionId)
+  // The attachment preview can be opened from the composer draft before finalization creates the
+  // managed upload. Publish the staging window as soon as the send owns these bytes, including the
+  // agent-preparation period before the uploaded Message is appended.
+  const stagedAttachmentIds = attempt.attachments
+    .filter(({ versionId }) => !versionId)
+    .map(({ id }) => id)
+  if (stagedAttachmentIds.length > 0)
+    usePreviewWorkbenchStore.getState().markUploadsPublishing(stagedAttachmentIds)
+  onPreparationStarted?.()
+  const unsubscribeSelection = useSessionStore.subscribe((state, previous) => {
+    if (state.selectedSessionId !== previous.selectedSessionId) attempt.selectionChanged = true
+    // Late authoritative saves may still contain the unsent optimistic run. Keep only this
+    // receipt withdrawn until its old writes and conditional rollback have finished.
+    if (
+      !attempt.composerMessageCommitted &&
+      (attempt.failed || (attempt.cancelled && !attempt.dispatched)) &&
+      attempt.preparation
     )
-  } finally {
-    unsubscribeSelection?.()
+      if (ownsWorkspacePromptPreparation(attempt.preparation))
+        withdrawWorkspacePrompt(attempt.preparation)
+  })
+  const operation = performSendWorkspaceMessage(
+    runtime,
+    {
+      ...input,
+      onMessageAppended: (message) => {
+        attempt.message = message
+        trace.bind(
+          message.sessionId,
+          useSessionStore.getState().sessions.find(({ id }) => id === message.sessionId)?.projectId
+        )
+        trackWorkspaceSendPreparation(attempt, message.sessionId)
+        input.onMessageAppended?.(message)
+      },
+      onPreparationRejected: (error, id, attachments, retryMessageId) => {
+        attempt.failed = true
+        attempt.endPresentation()
+        if (retryMessageId) input.onPreparationRejected?.(error, id, attachments, retryMessageId)
+        else input.onPreparationRejected?.(error, id, attachments)
+        releaseWorkspaceSendPreview(attempt, false)
+        trace.record({ phase: 'composer-feedback', result: 'completed', detail: 'error-reported' })
+      }
+    },
+    {
+      ...lifecycle,
+      // The command owns presentation for the entire preparation, including resume substeps.
+      onSendPreparationStateChange: undefined,
+      isCurrent: () => !attempt.cancelled && !attempt.failed && lifecycle.isCurrent?.() !== false
+    },
+    attempt
+  )
+  const finish = async (result?: SendWorkspaceMessageResult, error?: unknown): Promise<void> => {
     try {
-      if (attempt.cancelled && !attempt.dispatched && attempt.preparation) {
-        const rollback = await attemptWorkspacePromptRollback(attempt.preparation)
-        if (rollback.failure !== undefined) {
-          attempt.failure = describeWorkspacePromptRollbackFailure(undefined, rollback.failure)
-          reportWorkspaceOperationError(attempt.preparation.sessionId, attempt.failure)
-        }
-      }
+      if (attempt.pendingPreparation) result = await attempt.pendingPreparation
+      releaseWorkspaceSendPreview(attempt, false)
+      if (attempt.lateStorage) await attempt.lateStorage
+      if (attempt.promptAdmission && !(await attempt.promptAdmission)) result = undefined
+      if (attempt.rollback) await attempt.rollback
+      if (
+        attempt.cancelled &&
+        !attempt.dispatched &&
+        attempt.preparation &&
+        !attempt.stopStorage.signal.aborted
+      )
+        await attemptWorkspacePromptRollback(attempt.preparation)
+      if (attempt.cleanup) await attempt.cleanup
+    } catch (failure) {
+      error = failure
+      throw failure
     } finally {
-      if (sessionId) {
-        preparingSessionAttempts.delete(sessionId)
-      }
-      settle()
+      if (stagedAttachmentIds.length > 0)
+        usePreviewWorkbenchStore.getState().settleUploadsPublishing(stagedAttachmentIds)
+      finishSend(
+        attempt.cancelled
+          ? 'cancelled'
+          : attempt.storageTimeout
+            ? 'timed-out'
+            : error
+              ? classifySendAttemptError(error)
+              : attempt.failed || !result
+                ? 'failed'
+                : 'completed'
+      )
+      unsubscribeSelection()
+      trace.release()
+      releaseWorkspaceSendPreview(attempt, false)
+      attempt.endPresentation()
+      for (const id of attempt.sessionIds)
+        if (preparingSessionAttempts.get(id) === attempt) {
+          preparingSessionAttempts.delete(id)
+          if (attempt.storageTimeout?.wait.sessionId === id)
+            setUnconfirmedWorkspaceSendStorage(id, false)
+        }
     }
+  }
+  attempt.settlement = operation.then(
+    (result) => finish(result),
+    (error) => finish(undefined, error)
+  )
+  void attempt.settlement.catch((error) => console.warn('Prompt preparation cleanup failed', error))
+  return Promise.race([operation, stopped])
+}
+
+const deleteWorkspaceSession = async (
+  request: DeleteSessionRequest
+): Promise<SessionDeletionResult> => {
+  const source = useSessionStore
+    .getState()
+    .sessions.find(
+      (session) => session.id === request.sessionId && session.projectId === request.projectId
+    )
+  if (!source?.isPending && !source?.firstPromptDraft) return deleteSession(request)
+  if (!isSessionDeletionAllowed(source))
+    return { status: 'failed', reason: 'runtime', runtimeDetached: false }
+  const attempt = preparingSessionAttempts.get(source.id)
+  if (attempt && !attempt.dispatched) {
+    attempt.cancelled = true
+    releaseWorkspaceSendPreview(attempt, false)
+  }
+  consumePendingSessionRetry(source.id)
+  const boundId = source.isPending ? source.pendingBindingSessionId : source.id
+  if (!boundId) {
+    useSessionStore.getState().deleteSession(source.id)
+    clearWorkspaceOperationError(source.id)
+    return { status: 'deleted', runtimeDetached: true }
+  }
+  try {
+    await attempt?.settlement
+    const cleanupResult = source.isPending ? await attempt?.cleanup : undefined
+    const result =
+      cleanupResult?.status === 'deleted'
+        ? cleanupResult
+        : source.isPending
+          ? await cleanupUnsentWorkspaceSession({ ...request, sessionId: boundId })
+          : await deleteSession({ ...request, sessionId: boundId })
+    if (result.status === 'deleted') {
+      if (source.isPending) {
+        useSessionStore.getState().deleteSession(boundId)
+        useSessionStore.getState().deleteSession(source.id)
+      }
+      clearWorkspaceOperationError(source.id)
+    } else markPendingSessionRetryable(source.id)
+    return result
+  } catch (error) {
+    markPendingSessionRetryable(source.id)
+    throw error
   }
 }
 
@@ -1792,6 +2470,9 @@ const resendEditedWorkspaceMessage = async (
   input: ResendEditedMessageInput & { sessionId: string; messageId: string },
   options: ResendEditedWorkspaceMessageOptions = {}
 ): Promise<boolean> => {
+  const source = useSessionStore.getState().sessions.find((item) => item.id === input.sessionId)
+  if (source?.contentLoaded === false)
+    await ensureSessionContentLoaded({ projectId: source.projectId, sessionId: source.id })
   const session = useSessionStore.getState().sessions.find((item) => item.id === input.sessionId)
   if (!session) return false
   const sourceMessage = session.messages.find((message) => message.id === input.messageId)
@@ -1799,7 +2480,7 @@ const resendEditedWorkspaceMessage = async (
   const cwd = session.cwd || runtime.state.cwd
   if (
     !cwd ||
-    (!input.text.trim() && annotations.length === 0) ||
+    (!input.text.trim() && annotations.length === 0 && !sourceMessage?.uploads?.length) ||
     !sourceMessage ||
     runtime.state.promptInFlightSessionIds.includes(input.sessionId)
   )
@@ -1844,5 +2525,10 @@ const resendEditedWorkspaceMessage = async (
     )
   )
 }
-export { cancelPreparingWorkspacePrompt, resendEditedWorkspaceMessage, sendWorkspaceMessage }
+export {
+  cancelPreparingWorkspacePrompt,
+  deleteWorkspaceSession,
+  resendEditedWorkspaceMessage,
+  sendWorkspaceMessage
+}
 export type { ResendEditedMessageInput, SendWorkspaceMessageIntent, SendWorkspaceMessageResult }

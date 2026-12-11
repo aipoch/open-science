@@ -1,6 +1,5 @@
 import { createLinearConversationGraph } from '../../../../../shared/conversation-graph'
 import { buildReplayDocument } from '@/lib/replay/timeline'
-import { useSessionReplayStore } from '@/stores/session-replay-store'
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -339,31 +338,6 @@ describe('research replay interaction', () => {
     })
   })
 
-  it('exposes the visible playhead during playback and captures its latest position on demand', () => {
-    const props = callbacks()
-    const document = makeDocument()
-    const { rerender, unmount } = render(<ReplayPanel document={document} {...props} />)
-    const playhead = useSessionReplayStore.getState().playhead!
-    expect(playhead.capture().stepId).toBe('one')
-    fireEvent.click(screen.getByLabelText('Play replay'))
-    expect(useSessionReplayStore.getState().playhead).toBe(playhead)
-    fireEvent.click(screen.getByLabelText('Pause replay'))
-    const track = screen.getByTestId('replay-progress-track')
-    vi.spyOn(track, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1000, 32))
-    track.setPointerCapture = vi.fn()
-    track.hasPointerCapture = () => true
-    track.releasePointerCapture = vi.fn()
-    fireEvent.pointerDown(track, { clientX: 800, button: 0 })
-    fireEvent.pointerUp(track, { clientX: 800, button: 0 })
-    expect(playhead.capture()).toMatchObject({ stepId: 'three', stepNumber: 3 })
-    act(() => requestReplaySeek({ ...playhead.capture(), stepId: 'one', stepOffsetMs: 0 }))
-    expect(playhead.capture().stepId).toBe('one')
-    expect(useSessionReplayStore.getState().playhead).toBe(playhead)
-    rerender(<ReplayPanel document={document} {...props} active={false} />)
-    expect(useSessionReplayStore.getState().playhead).toBeUndefined()
-    unmount()
-  })
-
   it('starts a whole-research discussion without selecting the current playback step', () => {
     const props = callbacks()
     render(<ReplayPanel document={makeDocument()} {...props} />)
@@ -376,6 +350,65 @@ describe('research replay interaction', () => {
         stepNumber: undefined
       })
     )
+  })
+
+  it('keeps the header step indicator in sync with replay navigation', () => {
+    const props = callbacks()
+    render(<ReplayPanel document={makeDocument()} {...props} />)
+
+    const indicator = screen.getByTestId('replay-current-step')
+    expect(indicator.textContent).toBe('Step 1 of 3')
+    expect(indicator.getAttribute('title')).toBe('Initial observation')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next step' }))
+
+    expect(indicator.textContent).toBe('Step 2 of 3')
+    expect(indicator.getAttribute('title')).toBe('Interpret saved evidence')
+  })
+
+  it('offers the current step as a contextual question after seeking or pausing', () => {
+    vi.useFakeTimers()
+    const props = callbacks()
+    try {
+      render(<ReplayPanel document={makeDocument()} {...props} />)
+
+      expect(screen.queryByTestId('replay-ask-step-prompt')).toBeNull()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Next step' }))
+      expect(screen.queryByTestId('replay-ask-step-prompt')).toBeNull()
+      act(() => vi.advanceTimersByTime(799))
+      expect(screen.queryByTestId('replay-ask-step-prompt')).toBeNull()
+      act(() => vi.advanceTimersByTime(1))
+      expect(screen.getByTestId('replay-ask-step-prompt')).toBeTruthy()
+      expect(screen.getAllByRole('button', { name: 'Ask about this step' })).toHaveLength(1)
+      const prompt = screen.getByTestId('replay-ask-step-prompt')
+      const askButton = within(prompt).getByRole('button')
+      expect(askButton.textContent).toContain('Ask')
+      expect(askButton.className).toContain('max-w-36')
+      expect(askButton.getAttribute('data-ask-prompt')).toBe('true')
+      expect(askButton.className).toContain('ring-2')
+      expect(askButton.className).toContain('bg-primary/10')
+      fireEvent.click(within(screen.getByTestId('replay-ask-step-prompt')).getByRole('button'))
+      expect(props.onAskStep).toHaveBeenCalledWith(expect.objectContaining({ stepId: 'two' }))
+
+      fireEvent.click(screen.getByRole('button', { name: 'Play replay' }))
+      expect(screen.queryByTestId('replay-ask-step-prompt')).toBeNull()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Pause replay' }))
+      expect(screen.queryByTestId('replay-ask-step-prompt')).toBeNull()
+      act(() => vi.advanceTimersByTime(800))
+      expect(screen.getByTestId('replay-ask-step-prompt')).toBeTruthy()
+      expect(screen.getAllByRole('button', { name: 'Ask about this step' })).toHaveLength(1)
+
+      fireEvent.click(screen.getByRole('button', { name: 'Play replay' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Browse steps' }))
+      expect(screen.getByRole('dialog', { name: 'Browse steps' })).toBeTruthy()
+      expect(screen.queryByTestId('replay-ask-step-prompt')).toBeNull()
+      act(() => vi.advanceTimersByTime(800))
+      expect(screen.getByTestId('replay-ask-step-prompt')).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('browses only the selected branch, pauses, and returns focus after a direct step jump', async () => {
@@ -1792,4 +1825,104 @@ it('keeps replay following delayed automatic scroll and resumes after manual bro
   )
   expect(returnButton()).toBeNull()
   expect(conversation.scrollTop).toBe(1800)
+})
+
+it.each(['Research explanation', 'Operation replay'])(
+  'generates %s from the replay source branch after mode selection',
+  async (mode) => {
+    const document = makeDocument()
+    document.branches[0].agentFrameId = 'root'
+    const props = callbacks()
+    const start = vi
+      .fn()
+      .mockResolvedValue({ progress: { phase: 'writing', startedAt: Date.now() } })
+    vi.stubGlobal('api', {
+      ...window.api,
+      researchVideo: { status: vi.fn().mockResolvedValue({}), start },
+      localModels: { getSnapshot: vi.fn().mockResolvedValue({ availability: 'ready' }) }
+    })
+    render(<ReplayPanel document={document} {...props} />)
+    expect(
+      within(screen.getByTestId('replay-header')).queryByRole('button', {
+        name: 'Generate research film'
+      })
+    ).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Generate research film' })).toBeNull()
+    fireEvent.keyDown(
+      within(screen.getByTestId('replay-header')).getByRole('button', { name: 'More actions' }),
+      { key: 'ArrowDown' }
+    )
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Generate research film' }))
+    expect(start).not.toHaveBeenCalled()
+    fireEvent.click(await screen.findByRole('button', { name: mode }))
+    expect(start).not.toHaveBeenCalled()
+    fireEvent.click(await screen.findByRole('button', { name: 'Start generation' }))
+    await waitFor(() =>
+      expect(start).toHaveBeenCalledExactlyOnceWith({
+        projectId: 'p',
+        sessionId: 's',
+        branchId: 'main',
+        ...(mode === 'Operation replay' ? { mode: 'operation-replay' } : {})
+      })
+    )
+    expect(props.onAskStep).not.toHaveBeenCalled()
+  }
+)
+
+it('quotes a completed card from the displayed branch only on explicit Ask', () => {
+  const doc = makeDocument()
+  const branch = doc.branches[1]
+  branch.steps = Array.from({ length: 11 }, (_, i) => ({
+    ...step(`b${i}`, i * 1000, `Branch observation ${i}`),
+    branchId: branch.id
+  }))
+  branch.durationMs = 11000
+  const props = callbacks()
+  const { container } = render(<ReplayPanel document={doc} {...props} />)
+  chooseBranch('Other branch')
+  seekProgress(10500)
+  const card = container.querySelector<HTMLElement>('[data-replay-step="b2"]')!
+  fireEvent.wheel(card, { deltaY: -100 })
+  expect(props.onAskStep).not.toHaveBeenCalled()
+  const ask = within(card).getByRole('button', { name: 'Ask' })
+  expect(ask.textContent).toBe('')
+  fireEvent.click(ask)
+  expect(props.onAskStep).toHaveBeenCalledWith(
+    expect.objectContaining({
+      stepNumber: 3,
+      stepId: 'b2',
+      branchId: branch.id,
+      excerpt: 'Branch observation 2',
+      stepOffsetMs: 999
+    })
+  )
+  expect(screen.getByTestId('replay-current-step').textContent).toContain('11')
+})
+
+it('quotes only the selected Notebook run through its icon action', async () => {
+  const doc = makeDocument()
+  doc.branches[0].steps[2].evidence.push({
+    kind: 'notebook-run',
+    id: 'run1',
+    projectId: 'p',
+    sessionId: 's',
+    branchId: 'main'
+  })
+  const props = callbacks()
+  const { container } = render(<ReplayPanel document={doc} {...props} />)
+  seekProgress(2900)
+  openMaterials()
+  const card = container.querySelector<HTMLElement>('[data-replay-run-item="run1"]')!
+  const ask = await within(card).findByRole('button', { name: 'Ask' })
+  expect(ask.textContent).toBe('')
+  fireEvent.click(ask)
+  expect(props.onAskStep).toHaveBeenCalledWith(
+    expect.objectContaining({
+      stepId: 'three',
+      branchId: 'main',
+      stepOffsetMs: 900,
+      evidence: [expect.objectContaining({ kind: 'notebook-run', id: 'run1' })],
+      records: [expect.objectContaining({ id: 'notebook-run:run1', text: 'print(42)\n42' })]
+    })
+  )
 })

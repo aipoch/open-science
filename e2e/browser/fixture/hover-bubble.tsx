@@ -3,8 +3,10 @@ import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { initI18n } from '@/i18n'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { SkillUsageAgents } from '@/pages/settings/SkillUsageAgents'
+import { SpecialistAvatar } from '@/pages/settings/specialist-avatar'
+import { SessionPackageEntryRow } from '@/pages/workspace/EmptyConversationBanner'
 import { CitationStylesView } from '@/pages/literature/CitationStylesView'
 import { LiteratureRendererProvider } from '@/pages/literature/public/host'
 import { literatureRendererHost } from '@/lib/literature-renderer-host'
@@ -31,6 +33,18 @@ const longCopy =
 
 export function Fixture(): React.JSX.Element {
   const [opened, setOpened] = useState('')
+  if (params.has('package')) {
+    return (
+      <main className="min-h-screen bg-background p-8 text-foreground">
+        <button>Outside</button>
+        <p onPointerDown={(event) => event.preventDefault()}>Outside text</p>
+        <div className="mt-64">
+          <SessionPackageEntryRow projectId="fixture" compact={params.has('compact')} />
+        </div>
+        <button>After guide</button>
+      </main>
+    )
+  }
   if (params.has('csl')) {
     return (
       <LiteratureRendererProvider host={literatureRendererHost}>
@@ -75,11 +89,14 @@ export function Fixture(): React.JSX.Element {
         </div>
       </TooltipProvider>
       <section className="flex gap-16" aria-label="Information previews">
-        <SkillUsageAgents
-          mainEnabled
-          usages={[{ id: 'analyst', name: 'Analyst', kind: 'custom' }]}
-          onOpenSpecialist={(usage) => setOpened(usage.name)}
-        />
+        <div className="resource-installed-card">
+          <SpecialistAvatar />
+          <SkillUsageAgents
+            mainEnabled
+            usages={[{ id: 'analyst', name: 'Analyst', kind: 'custom' }]}
+            onOpenSpecialist={(usage) => setOpened(usage.name)}
+          />
+        </div>
         <div className="flex w-28 flex-col gap-12">
           <SessionHoverPreviewProvider>
             {['First', 'Second'].map((name) => (
@@ -96,7 +113,9 @@ export function Fixture(): React.JSX.Element {
         </div>
         <Popover>
           <PopoverTrigger>Click panel</PopoverTrigger>
-          <PopoverContent data-testid="click-panel">Click-only content</PopoverContent>
+          <PopoverPanel aria-label="Click panel" data-testid="click-panel">
+            Click-only content
+          </PopoverPanel>
         </Popover>
       </section>
       <output aria-label="Opened specialist">{opened}</output>

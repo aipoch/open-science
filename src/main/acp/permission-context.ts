@@ -39,11 +39,17 @@ import {
   isNativeWebFetchCandidate,
   isNativeWebSearchCandidate,
   trustedMcpToolIdentity,
+  isSchedulePermissionTool,
   withTrustedAutoOperation,
   withTrustedMcpToolIdentity,
   withTrustedNativeToolIdentity
 } from './permission-policy'
 import { extractProviderToolName, toAcpRuntimeEvent } from './runtime-events'
+import {
+  PiPermissionCorrelation,
+  type PiBoundCall,
+  type PiPermissionContext
+} from './pi-permission-correlation'
 
 const log = createLogger('acp')
 
@@ -97,6 +103,7 @@ type AuthorizedPermissionActionOrigin = Readonly<{
 type AcpPermissionContextOptions = {
   emitPermissionRequest: (request: AcpPermissionRequest) => void
   routing: {
+    webToolOperationFor?: (sessionId: string, identity: string) => 'search' | 'fetch' | undefined
     resolveAppSessionId: (providerSessionId: string) => string
     sessionSnapshot: (sessionId: string) =>
       | {
@@ -126,6 +133,11 @@ type AcpPermissionContextOptions = {
     permissionPromptsForSession?: (sessionId: string) => 'none' | undefined
     currentInteractionSequence: (sessionId: string) => number | undefined
     mcpServerNamesFor: (sessionId: string) => readonly string[]
+    // Experimental Pi-only context assembled exclusively from Main-owned live session owners.
+    piPermissionContextFor?: (
+      appSessionId: string,
+      expectedProviderSessionId?: string
+    ) => PiPermissionContext | undefined
     shellRuntimeBindingFor?: (sessionId: string) => ShellRuntimeBinding | undefined
     authorizeRuntimeBindingAdmission?: (admission: {
       sessionId: string
@@ -140,6 +152,8 @@ type AcpPermissionContextOptions = {
         runtimeId: string
       }
     ) => Promise<boolean>
+    // Pi correlation context for an active Reviewer session, owned by ReviewerSessionOwner.
+    piReviewerPermissionContextFor?: (providerSessionId: string) => PiPermissionContext | undefined
     reviewerContextFor: (providerSessionId: string) =>
       | {
           frameworkId: AgentFrameworkId
@@ -155,6 +169,10 @@ type AcpPermissionContextOptions = {
   conversationGrants?: ConversationPermissionGrantStore
   permissionGrantRegistry?: PermissionGrantRegistry
   permissionGrantContext?: Readonly<{ projectId: string; sessionId: string }>
+  // Delegated Attempts sharing one runtime resolve their grant scope per Session.
+  permissionGrantContextFor?: (
+    appSessionId: string
+  ) => Readonly<{ projectId: string; sessionId: string }> | undefined
   setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>
   clearTimer?: (handle: ReturnType<typeof setTimeout>) => void
   onOpenCodeWaitTimeout?: (details: {
@@ -392,6 +410,8 @@ const countNested = <T>(contexts: Map<string, Map<string, T>>, sessionId: string
 // human authority; only the explicit response origin can release a human-owned decision.
 class AcpPermissionContext {
   private readonly broker: AcpPermissionBroker
+  private readonly piCorrelation = new PiPermissionCorrelation()
+  private readonly piTurnContexts = new Map<string, PiPermissionContext>()
   private readonly unsubscribePermissionGrants?: () => void
   private readonly humanOnlyRequestIds = new Set<string>()
   private readonly permissionPromptMessageIds = new Map<string, Map<string, string>>()
@@ -454,6 +474,15 @@ class AcpPermissionContext {
     this.clearTimer = options.clearTimer ?? clearTimeout
   }
 
+  // A shared delegate runtime registers each Attempt's grant scope per Session.
+  private grantContext(
+    appSessionId: string
+  ): Readonly<{ projectId: string; sessionId: string }> | undefined {
+    return (
+      this.options.permissionGrantContextFor?.(appSessionId) ?? this.options.permissionGrantContext
+    )
+  }
+
   async handleProviderRequest(
     params: RequestPermissionRequest
   ): Promise<RequestPermissionResponse> {
@@ -479,7 +508,54 @@ class AcpPermissionContext {
       mcpServerNames,
       isCancelled
     }
-    const normalizedParams = await this.restoreToolCall(params, restoreContext)
+    let piBound: PiBoundCall | undefined
+    let normalizedParams: RequestPermissionRequest | undefined
+    if (String(framework) === 'pi') {
+      // A Reviewer session binds against its own reviewer-only context. An unbound Reviewer call
+      // carries no trusted identity, so the Reviewer owner rejects and counts it.
+      const piContext = reviewerContext
+        ? routing.piReviewerPermissionContextFor?.(params.sessionId)
+        : routing.piPermissionContextFor?.(appSessionId, params.sessionId)
+      const denied = (): RequestPermissionResponse =>
+        (reviewerContext ? routing.resolveReviewerPermission(params) : undefined) ?? {
+          outcome: { outcome: 'cancelled' }
+        }
+      const onceOptions = params.options.filter(
+        (option) => option.kind === 'allow_once' || option.kind === 'reject_once'
+      )
+      if (
+        !piContext ||
+        !onceOptions.some((option) => option.kind === 'allow_once') ||
+        !onceOptions.some((option) => option.kind === 'reject_once')
+      )
+        return denied()
+      this.piTurnContexts.set(appSessionId, piContext)
+      const result = await this.piCorrelation.waitFor(params, piContext)
+      if (result.status !== 'bound') {
+        log.warn('Pi permission correlation denied', {
+          reason: result.reason,
+          sessionId: appSessionId,
+          toolCallId: params.toolCall.toolCallId
+        })
+        return denied()
+      }
+      piBound = result.call
+      normalizedParams = withTrustedMcpToolIdentity(
+        {
+          ...params,
+          options: onceOptions,
+          toolCall: {
+            ...params.toolCall,
+            title: piBound.providerToolName,
+            rawInput: piBound.rawInput,
+            _meta: { toolName: piBound.providerToolName }
+          }
+        },
+        piBound.identity
+      )
+    } else {
+      normalizedParams = await this.restoreToolCall(params, restoreContext)
+    }
     if (
       !normalizedParams ||
       this.isPermissionRequestCancelled(params.toolCall.toolCallId, restoreContext)
@@ -497,6 +573,7 @@ class AcpPermissionContext {
 
     try {
       if (reviewerContext) {
+        if (piBound && !piBound.isCurrent()) return { outcome: { outcome: 'cancelled' } }
         const response = routing.resolveReviewerPermission(normalizedParams)
         if (response) return response
         throw new Error(`Unknown ACP reviewer session: ${params.sessionId}`)
@@ -554,6 +631,13 @@ class AcpPermissionContext {
       // The authenticated Notebook host reviews finalized code at dispatch. Do not ask for a
       // language-wide grant here, or create a second approval before the host's one-shot decision.
       const response = await this.requestPermission(routedParams, {
+        hostWebOperation:
+          frameworkId === 'open-science-agent'
+            ? routing.webToolOperationFor?.(
+                appSessionId,
+                trustedMcpToolIdentity(normalizedParams) ?? ''
+              )
+            : undefined,
         notebookHostAdmission: Boolean(executionMethod),
         notebookBindingHostAdmission,
         profile: profileState?.selectedProfile ?? DEFAULT_PERMISSION_PROFILE,
@@ -572,12 +656,13 @@ class AcpPermissionContext {
         cwd: aggregateSnapshot?.cwd,
         mcpServerNames,
         projectId:
-          this.options.permissionGrantContext?.projectId ?? routing.resolveProjectId(appSessionId),
-        permissionGrantSessionId: this.options.permissionGrantContext?.sessionId,
+          this.grantContext(appSessionId)?.projectId ?? routing.resolveProjectId(appSessionId),
+        permissionGrantSessionId: this.grantContext(appSessionId)?.sessionId,
         promptMessageId: promptInteraction?.promptMessageId,
         interactionSequence: promptInteraction?.sequence,
         permissionPrompts: promptInteraction?.permissionPrompts
       })
+      if (piBound && !piBound.isCurrent()) return { outcome: { outcome: 'cancelled' } }
       const selectedOptionId =
         response.outcome.outcome === 'selected' ? response.outcome.optionId : undefined
       const selectedOption = selectedOptionId
@@ -634,6 +719,7 @@ class AcpPermissionContext {
       } else if (executionMethod) {
         this.deleteNotebookExecutionInput(appSessionId, routedParams.toolCall.toolCallId)
       }
+      if (piBound && !piBound.isCurrent()) return { outcome: { outcome: 'cancelled' } }
       return response
     } catch (error) {
       this.deleteNotebookExecutionInput(appSessionId, params.toolCall.toolCallId)
@@ -658,6 +744,16 @@ class AcpPermissionContext {
     const reviewerContext = routing.reviewerContextFor(notification.sessionId)
     const snapshot = routing.sessionSnapshot(sessionId)
     const frameworkId = reviewerContext?.frameworkId ?? snapshot?.frameworkId
+    if (String(frameworkId) === 'pi') {
+      const piContext = reviewerContext
+        ? routing.piReviewerPermissionContextFor?.(notification.sessionId)
+        : routing.piPermissionContextFor?.(sessionId, notification.sessionId)
+      if (piContext) {
+        this.piTurnContexts.set(sessionId, piContext)
+        this.piCorrelation.observe(notification, piContext)
+      }
+      return
+    }
     const currentFramework = routing.currentFramework()
     const framework =
       frameworkId === currentFramework.id
@@ -681,6 +777,24 @@ class AcpPermissionContext {
 
   getPendingRequests(): AcpPermissionRequest[] {
     return this.broker.getPendingRequests()
+  }
+
+  getTaskPermissions(
+    ...args: Parameters<AcpPermissionBroker['getTaskPermissions']>
+  ): AcpPermissionRequest[] {
+    return this.broker.getTaskPermissions(...args)
+  }
+
+  respondTaskPermission(
+    ...args: Parameters<AcpPermissionBroker['respondTaskPermission']>
+  ): Promise<boolean> {
+    return this.broker.respondTaskPermission(...args)
+  }
+
+  pendingNotebookReviews(
+    sessionId: string
+  ): ReturnType<AcpPermissionBroker['pendingNotebookReviews']> {
+    return this.broker.pendingNotebookReviews(sessionId)
   }
 
   hasPendingForSession(sessionId: string): boolean {
@@ -873,7 +987,8 @@ class AcpPermissionContext {
       framework !== 'codex' &&
       framework !== 'opencode' &&
       framework !== 'claude-code' &&
-      framework !== 'codebuddy'
+      framework !== 'codebuddy' &&
+      framework !== 'open-science-agent'
     ) {
       return
     }
@@ -950,7 +1065,11 @@ class AcpPermissionContext {
       return
     }
 
-    if (framework === 'claude-code' || framework === 'codebuddy') {
+    if (
+      framework === 'claude-code' ||
+      framework === 'codebuddy' ||
+      framework === 'open-science-agent'
+    ) {
       const inputs = this.claudeCodeMcpToolInputs.get(sessionId) ?? new Map()
       const previous = inputs.get(event.toolCallId)
       const title = event.title ?? previous?.title
@@ -1102,23 +1221,35 @@ class AcpPermissionContext {
           `${framework}/${webCall.tool === 'WebSearch' ? 'websearch' : 'webfetch'}`
         )
     }
-    if (framework === 'claude-code') {
+    if (framework === 'claude-code' || framework === 'open-science-agent') {
       return this.restoreClaudeCodeMcpToolInput(params, sessionId, mcpServerNames)
     }
     if (framework === 'codebuddy') {
-      // Repair identity correlation only for this Auto change. Restoring unrelated CodeBuddy
-      // metadata would also change existing automatic rules and remembered-grant matching.
+      // Restore only identities used by Auto operations and scoped Schedule tools. Unrelated
+      // metadata must not change automatic rules or remembered-grant matching.
       const inputs = this.claudeCodeMcpToolInputs.get(sessionId)
       const input = inputs?.get(params.toolCall.toolCallId)
+      const requestName = extractProviderToolName(params.toolCall)
+      const requestIdentity = requestName
+        ? resolveCanonicalMcpToolIdentity(requestName, mcpServerNames)
+        : undefined
       if (
         !input ||
-        input.title !== params.toolCall.title ||
+        (input.title !== params.toolCall.title &&
+          !(
+            isSchedulePermissionTool(input.mcpIdentity) && requestIdentity === input.mcpIdentity
+          )) ||
         !isMcpToolName(input.title, mcpServerNames) ||
-        !APP_AUTO_OPERATION_IDENTITIES.has(input.mcpIdentity)
+        (!APP_AUTO_OPERATION_IDENTITIES.has(input.mcpIdentity) &&
+          !isSchedulePermissionTool(input.mcpIdentity))
       )
         return params
       inputs?.delete(params.toolCall.toolCallId)
       if (inputs?.size === 0) this.claudeCodeMcpToolInputs.delete(sessionId)
+      if (isSchedulePermissionTool(input.mcpIdentity)) {
+        if (requestName && requestIdentity !== input.mcpIdentity) return params
+        return withTrustedMcpToolIdentity(params, input.mcpIdentity)
+      }
       return withTrustedAutoOperation(params, input.mcpIdentity, input.rawInput)
     }
     if (framework === 'opencode') {
@@ -1241,10 +1372,17 @@ class AcpPermissionContext {
       if (request.sessionId === sessionId) this.humanOnlyRequestIds.delete(request.requestId)
     }
     this.broker.clearSession(sessionId)
+    const piContext =
+      this.options.routing.piPermissionContextFor?.(sessionId) ?? this.piTurnContexts.get(sessionId)
+    if (piContext) this.piCorrelation.clearSession(sessionId, piContext.capabilityRevision)
     this.clearCorrelationsForSession(sessionId)
   }
 
   clearCorrelationsForSession(sessionId: string): void {
+    const piContext =
+      this.options.routing.piPermissionContextFor?.(sessionId) ?? this.piTurnContexts.get(sessionId)
+    if (piContext) this.piCorrelation.clearTurn(piContext)
+    this.piTurnContexts.delete(sessionId)
     this.nativeWebToolCalls.delete(sessionId)
     this.seenNativeWebSearchCalls.delete(sessionId)
     this.codexMcpToolIdentities.delete(sessionId)
@@ -1280,6 +1418,7 @@ class AcpPermissionContext {
       ...this.opencodeNativeSkillToolCalls.keys(),
       ...this.closedOpenCodeToolCalls.keys(),
       ...this.opencodeMcpToolInputWaiters.keys(),
+      ...this.piTurnContexts.keys(),
       ...this.restoredNotebookPresentationCandidates.keys(),
       ...this.restoredNotebookPresentationAliases.keys(),
       ...this.permissionPromptMessageIds.keys()

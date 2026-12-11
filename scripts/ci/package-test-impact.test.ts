@@ -11,7 +11,9 @@ import {
 import { tmpdir } from 'node:os'
 import { join, normalize, sep } from 'node:path'
 import { parse } from 'yaml'
-import { executeModuleTestPlan } from './module-test-impact.mjs'
+import { runModuleImpactAuthorityCli } from './module-impact-authority.mjs'
+import { executeModuleTestPlan, runModuleTestCli } from './module-test-impact.mjs'
+import { loadDerivedConsumers } from './module-graph/policy.mjs'
 import { describe, expect, it } from 'vitest'
 import {
   createPackageTestPlan,
@@ -62,6 +64,9 @@ describe('independent package test direction', () => {
     'tsconfig.node.json',
     'test/setup.ts',
     '.github/workflows/pr-gate.yml',
+    'build/native-components.json',
+    'electron.vite.config.ts',
+    'patches/dependency+1.0.0.patch',
     'scripts/build-dev-packages.mjs',
     'scripts/check-packages.mjs',
     'scripts/ci/package-test-impact.mjs',
@@ -70,15 +75,20 @@ describe('independent package test direction', () => {
   ])('keeps all package tests for shared or unknown input %s', (path) => {
     expect(createPackageTestPlan([path], registry).excluded).toEqual([])
   })
-  it.each(['scripts/build.mjs', 'scripts/ci/classify-pr-changes.mjs', 'test/fixtures/case.jsonl'])(
-    'excludes unchanged package units for non-package evidence %s',
-    (path) => {
-      expect(createPackageTestPlan([path], registry)).toMatchObject({
-        selected: [],
-        excluded: [core, providers, mcp]
-      })
-    }
-  )
+  it.each([
+    'scripts/build.mjs',
+    'scripts/ci/classify-pr-changes.mjs',
+    'test/fixtures/case.jsonl',
+    'build/packaging.test.ts',
+    'electron-builder.yml',
+    'e2e/browser/home-use-cases.spec.ts',
+    '.github/workflows/package-smoke.yml'
+  ])('excludes unchanged package units for non-package evidence %s', (path) => {
+    expect(createPackageTestPlan([path], registry)).toMatchObject({
+      selected: [],
+      excluded: [core, providers, mcp]
+    })
+  })
   it('keeps the CI install wrapper global', () => {
     expect(createPackageTestPlan(['scripts/ci/npm-ci.mjs'], registry).excluded).toEqual([])
   })
@@ -229,6 +239,146 @@ it('uses only trusted registry data, includes renames/deletions and preserves sy
   }
 })
 
+it('narrows only package expansion for added Playwright specs and preserves merge-side inputs', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'e2e-package-filters-'))
+  const git = (...args: string[]): string =>
+    execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+  const write = (path: string, body: string): void => {
+    mkdirSync(join(cwd, path, '..'), { recursive: true })
+    writeFileSync(join(cwd, path), body)
+  }
+  const commit = (message: string): string => {
+    git('add', '.')
+    git('commit', '-qm', message)
+    return git('rev-parse', 'HEAD')
+  }
+  const manifest = (command: string): string =>
+    JSON.stringify({ scripts: { 'test:e2e:workspace': command } })
+  const original = 'playwright test e2e/original.spec.ts'
+  const expanded = original + ' e2e/added.spec.ts'
+  const reader = 'packages/pdf-translation/test/writer.test.ts'
+  const adapter = 'packages/adapter'
+  const packages = [...registry.packages, { root: adapter, dependencies: [providers] }]
+  try {
+    git('init', '-qb', 'target')
+    git('config', 'user.name', 'Fixture')
+    git('config', 'user.email', 'fixture@example.test')
+    write('scripts/ci/package-test-boundaries.json', JSON.stringify({ ...registry, packages }))
+    for (const { root } of packages)
+      write(`${root}/package.json`, JSON.stringify({ name: root, scripts: { test: 'vitest run' } }))
+    write('package.json', manifest(original))
+    const base = commit('base')
+    git('checkout', '-qb', 'candidate')
+    write('package.json', manifest(expanded))
+    const manifestOnly = commit('add E2E spec')
+    const preflight = (revision: string): ReturnType<typeof runModuleImpactAuthorityCli> =>
+      runModuleImpactAuthorityCli(
+        ['--base', base, '--head', revision],
+        {
+          PR_GATE_PLATFORM_POLICY: 'risk-v1',
+          EVENT_NAME: 'pull_request'
+        },
+        { cwd, write: () => undefined }
+      )
+    expect(preflight(manifestOnly).plan.bundles).not.toContain('unit')
+    write('test/fixtures/pdf-translation/case.jsonl', '{}')
+    const head = commit('change registered PDF fixture')
+    expect(preflight(head).plan).toMatchObject({ mode: 'full', unitFloor: true })
+    const select = (): ReturnType<typeof packageTestPlanFromRevisions> =>
+      packageTestPlanFromRevisions(base, head, base, { cwd, affectedFilters: true })
+    expect(select()).toMatchObject({
+      selected: [core, providers, mcp, adapter],
+      excluded: [],
+      affectedRoots: []
+    })
+
+    git('checkout', '-q', 'target')
+    write('README.md', 'updated target')
+    commit('advance target')
+    git('merge', '-q', '--no-ff', 'candidate', '-m', 'synthetic merge')
+    write(`${providers}/src/library.ts`, 'export const value = 1')
+    const amend = (): void => {
+      git('add', '.')
+      git('commit', '--amend', '--no-edit', '-q')
+    }
+    amend()
+    expect(select()).toMatchObject({ excluded: [], affectedRoots: [providers, adapter] })
+
+    const envFile = join(cwd, '.git', 'runner-env')
+    const policy = join(process.cwd(), 'scripts/ci/package-test-impact.mjs')
+    const env = {
+      ...process.env,
+      VITEST_PORTABLE_CI: '1',
+      OPEN_SCIENCE_CI_PORTABLE_SCOPE: 'packages',
+      GITHUB_ENV: envFile
+    }
+    execFileSync(process.execPath, [policy, '--base', base, '--head', head, '--github-env'], {
+      cwd,
+      env
+    })
+    const output = Object.fromEntries(
+      readFileSync(envFile, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => line.split('='))
+    )
+    let filters: string[] = []
+    await runModuleTestCli(
+      [
+        'affected',
+        '--base',
+        base,
+        '--head',
+        head,
+        '--tier',
+        'pr',
+        '--require-selective',
+        '--full-floor',
+        '--',
+        '--shard=1/2'
+      ],
+      {
+        cwd,
+        derivedConsumers: loadDerivedConsumers(),
+        platform: 'linux',
+        environment: { ...env, ...output },
+        spawn: (_cmd: string, args: string[]) => {
+          const vitestArgs: string[] = args.includes('test:module:arguments')
+            ? JSON.parse(readFileSync(args.at(-1)!, 'utf8'))
+            : args
+          filters = vitestArgs.slice(vitestArgs.indexOf('--shard=1/2') + 1)
+          return { status: 0 }
+        }
+      }
+    )
+    expect(filters).toContain(reader)
+    expect(filters.filter((path) => packages.some(({ root }) => root === path)).sort()).toEqual(
+      [providers, adapter].sort()
+    )
+    write('package-lock.json', '{}')
+    amend()
+    expect(select()).not.toHaveProperty('affectedRoots')
+    git('rm', 'package-lock.json')
+    for (const unsafe of [
+      expanded.replace('original.spec', 'replacement.spec'),
+      expanded + ' --grep=fast',
+      expanded + ' && npm test'
+    ]) {
+      write('package.json', manifest(unsafe))
+      amend()
+      expect(select()).not.toHaveProperty('affectedRoots')
+    }
+    const unsafeHead = git('rev-parse', 'HEAD')
+    write('package.json', manifest(expanded))
+    commit('restore safe manifest at checkout only')
+    expect(
+      packageTestPlanFromRevisions(base, unsafeHead, base, { cwd, affectedFilters: true })
+    ).not.toHaveProperty('affectedRoots')
+  } finally {
+    rmSync(cwd, { recursive: true, force: true })
+  }
+})
+
 it('applies exclusions to real Vitest discovery across inherited projects while local discovery stays complete', () => {
   const fixture = mkdtempSync(join(tmpdir(), 'package-vitest-discovery-'))
   const cwd = process.cwd()
@@ -268,6 +418,7 @@ it('applies exclusions to real Vitest discovery across inherited projects while 
       `export default {root: ${JSON.stringify(join(fixture, 'packages/providers'))}, test: {name:'providers',include:['src/**/*.test.ts']}}`
     )
     const literaturePackages = [
+      'research-film',
       'pdf-structure',
       'pdf-translation',
       'literature-citations',
@@ -289,7 +440,12 @@ it('applies exclusions to real Vitest discovery across inherited projects while 
         `export default {root: ${JSON.stringify(root)}, test: {name: ${JSON.stringify(name)}, include: ['test/**/*.test.ts']}}`
       )
     }
-    const list = (portable: string, excluded = [core], scope = ''): Array<{ file: string }> =>
+    const list = (
+      portable: string,
+      excluded = [core],
+      scope = '',
+      fixturePackages: string[] = []
+    ): Array<{ file: string }> =>
       JSON.parse(
         execFileSync(
           process.execPath,
@@ -310,7 +466,8 @@ it('applies exclusions to real Vitest discovery across inherited projects while 
               ...process.env,
               VITEST_PORTABLE_CI: portable,
               OPEN_SCIENCE_CI_PORTABLE_SCOPE: scope,
-              OPEN_SCIENCE_CI_EXCLUDED_PACKAGE_ROOTS: JSON.stringify(excluded)
+              OPEN_SCIENCE_CI_EXCLUDED_PACKAGE_ROOTS: JSON.stringify(excluded),
+              OPEN_SCIENCE_CI_FIXTURE_PACKAGES: JSON.stringify(fixturePackages)
             }
           }
         )
@@ -325,9 +482,10 @@ it('applies exclusions to real Vitest discovery across inherited projects while 
         ...literaturePackages.map((name) => `packages/${name}`)
       ]).map(({ file }) => normalize(file))
     ).toEqual([join(fixture, 'src/host.test.ts')])
-    // A trusted baseline predating these standalone packages must still discover the new package, exactly once.
+    // Fixture readers and packages introduced after the trusted baseline remain discoverable
+    // exactly once. The unrelated core package is still excluded.
     expect(
-      list('1')
+      list('1', [core, 'packages/pdf-translation'], '', ['packages/pdf-translation'])
         .map(({ file }) => normalize(file))
         .sort()
     ).toEqual(
@@ -346,7 +504,7 @@ it('applies exclusions to real Vitest discovery across inherited projects while 
         .map((file) => join(fixture, file))
         .sort()
     )
-    expect(list('0')).toHaveLength(20)
+    expect(list('0')).toHaveLength(12 + literaturePackages.length)
     // Include roots beyond today's directory inventory: partitioning must not drop future host tests.
     for (const path of ['root.test.ts', 'future-host/nested/new.test.ts']) {
       const file = join(fixture, path)
@@ -368,8 +526,8 @@ it('applies exclusions to real Vitest discovery across inherited projects while 
       expect(new Set([...host, ...packages]).size).toBe(host.length + packages.length)
       expect([...host, ...packages].sort()).toEqual(baseline)
     }
-    expect(list('0', [], 'host')).toHaveLength(22)
-    expect(list('0', [], 'packages')).toHaveLength(22)
+    expect(list('0', [], 'host')).toHaveLength(14 + literaturePackages.length)
+    expect(list('0', [], 'packages')).toHaveLength(14 + literaturePackages.length)
   } finally {
     rmSync(fixture, { recursive: true, force: true })
   }
@@ -612,6 +770,8 @@ describe('installed-consumer input selection', () => {
     createPackageTestPlan(paths, actual, { verification: true })
   it.each([
     'src/main/application-events.ts',
+    'prisma/schema.prisma',
+    'scripts/database-migration-ledger-smoke.mjs',
     'docs/package-workflows.md',
     'README.md',
     '.github/workflows/source-regression.yml',
@@ -649,6 +809,17 @@ describe('installed-consumer input selection', () => {
         'test/config/vite.browser-test.config.test.ts'
       ]).selected
     ).toEqual([])
+  })
+  it('keeps host database changes out of library verification while retaining the changed archive', () => {
+    const paths = [
+      'prisma/schema.prisma',
+      'scripts/database-migration-ledger-smoke.mjs',
+      'src/main/database/migration-service.ts',
+      'scripts/ci/module-impact/main_database.json',
+      'packages/literature-library/README.md'
+    ]
+    expect(select(paths).selected).toEqual(['packages/literature-library'])
+    expect(createPackageTestPlan(paths, actual).selected).toEqual(['packages/literature-library'])
   })
   it('keeps mixed package/host edits directional and only builds upstream prerequisites', async () => {
     const { packageVerificationPlan } = await import('../package-verification-plan.mjs')

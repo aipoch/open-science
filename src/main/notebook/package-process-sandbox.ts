@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import {
   closeSync,
   constants,
@@ -26,7 +27,12 @@ import type { PackageMirror } from '../../shared/mirror'
 import type { GrantedLocalRoot } from '../../shared/local-fs'
 import { validateCustomAllowedDomain } from '../../shared/notebook-network'
 import { defaultSpawn } from './environment-process'
-import { packageProcessTreeTerminated, type InstallSpawn } from '@aipoch/environment'
+import {
+  environmentChildCleanup,
+  packageProcessTreeTerminated,
+  retainEnvironmentChildCleanup,
+  type InstallSpawn
+} from '@aipoch/environment'
 import type { InstallRequest } from '../../shared/notebook-env'
 import { assertProcessTreeSupport, terminateProcessTree } from '../process-tree'
 import { buildNotebookKernelEnvironment, PIP_TRANSPORT_ENV_KEYS } from '@aipoch/environment'
@@ -294,6 +300,7 @@ export const sandboxedPackageSpawn =
       env: projectedEnv,
       cwd,
       commandText: JSON.stringify([command, ...args]),
+      executionReference: randomUUID(),
       sessionId: request.sessionId ?? 'notebook-package-manager',
       projectId: request.projectId ?? 'notebook-package-manager',
       runtime: request.language,
@@ -302,7 +309,7 @@ export const sandboxedPackageSpawn =
       superviseProcessTree: platform === 'win32',
       filesystem: {
         readOnlyRoots: [
-          ...grantedRoots.map((root) => root.path),
+          ...(platform === 'win32' ? [] : grantedRoots.map((root) => root.path)),
           ...(externalR ? [runtimeRoot] : []),
           ...absolutePath(dirname(command)),
           ...absolutePath(request.workspaceCwd),
@@ -314,7 +321,9 @@ export const sandboxedPackageSpawn =
             : [])
         ],
         readWriteRoots: [
-          ...grantedRoots.filter((root) => root.access === 'rw').map((root) => root.path),
+          ...(platform === 'win32'
+            ? []
+            : grantedRoots.filter((root) => root.access === 'rw').map((root) => root.path)),
           ...(externalR ? [] : [runtimeRoot]),
           ...absolutePath(
             options.interpreter?.library ??
@@ -323,6 +332,16 @@ export const sandboxedPackageSpawn =
           ),
           ...cacheWriteRoots
         ],
+        ...(platform === 'win32'
+          ? {
+              optionalReadOnlyRoots: grantedRoots
+                .filter((root) => root.access === 'ro')
+                .map((root) => root.path),
+              optionalReadWriteRoots: grantedRoots
+                .filter((root) => root.access === 'rw')
+                .map((root) => root.path)
+            }
+          : {}),
         deniedReadRoots: [],
         deniedWriteRoots: []
       }
@@ -330,6 +349,7 @@ export const sandboxedPackageSpawn =
     let endExecution: (() => void) | undefined
     let ended = false
     let processesTerminated = false
+    let spawnError: unknown
     try {
       spawnOptions?.signal?.throwIfAborted()
       endExecution = sandboxed.beginExecution?.()
@@ -356,11 +376,13 @@ export const sandboxedPackageSpawn =
         platform,
         sandboxed.confirmProcessTreeTermination
       )
+      await sandboxed.waitForNetworkApprovals?.()
       endExecution?.()
       ended = true
       processesTerminated = result.processesTerminated ?? true
       return { ...result, stderr: sandboxed.annotateStderr(result.stderr) }
     } catch (error) {
+      spawnError = error
       if (packageProcessTreeTerminated(error)) {
         processesTerminated = true
         if (sandboxed.confirmProcessTreeTermination) {
@@ -369,14 +391,75 @@ export const sandboxedPackageSpawn =
       } else if (!ended && sandboxed.confirmProcessTreeTermination) {
         processesTerminated = await sandboxed.confirmProcessTreeTermination().catch(() => false)
       }
+      const childCleanup = environmentChildCleanup(error)
+      if (childCleanup && error instanceof Error) {
+        const hasLiveChild = childCleanup.hasLiveChild
+        const requestNativeTermination = sandboxed.requestProcessTreeTermination
+        const processControl =
+          platform === 'win32' &&
+          hasLiveChild &&
+          requestNativeTermination &&
+          sandboxed.confirmProcessTreeTermination
+            ? {
+                // The tracked child is the original supervisor; only its Job can answer this request.
+                hasLiveProcess: () => !processesTerminated && hasLiveChild(),
+                forceClose: async () => {
+                  if (!processesTerminated && (await requestNativeTermination().catch(() => false)))
+                    processesTerminated = true
+                }
+              }
+            : undefined
+        retainEnvironmentChildCleanup(error, {
+          ...childCleanup,
+          ...(processControl ? { processControl } : {}),
+          release: async () => {
+            let failure: unknown
+            if (!processesTerminated) {
+              if (processControl) await processControl.forceClose()
+              else {
+                processesTerminated = await childCleanup.release().then(
+                  ({ reaped }) => reaped,
+                  (error: unknown) => {
+                    failure = error
+                    return false
+                  }
+                )
+              }
+            }
+            const cleaned = await sandboxed.cleanup('spawn-failed', {
+              processesTerminated,
+              ...(sandboxed.confirmProcessTreeTermination
+                ? { confirmTermination: sandboxed.confirmProcessTreeTermination }
+                : {})
+            })
+            return {
+              ...cleaned,
+              reaped: Boolean(
+                processesTerminated &&
+                cleaned?.processesTerminated &&
+                cleaned.networkClosed &&
+                cleaned.temporaryResourcesRemoved
+              ),
+              ...(failure === undefined ? {} : { error: failure })
+            }
+          }
+        })
+      }
       throw error
     } finally {
       if (!ended) endExecution?.()
-      await sandboxed.cleanup(ended ? 'exit' : 'spawn-failed', {
-        processesTerminated,
-        ...(sandboxed.confirmProcessTreeTermination
-          ? { confirmTermination: sandboxed.confirmProcessTreeTermination }
-          : {})
-      })
+      await Promise.resolve()
+        .then(() =>
+          sandboxed.cleanup(ended ? 'exit' : 'spawn-failed', {
+            processesTerminated,
+            ...(sandboxed.confirmProcessTreeTermination
+              ? { confirmTermination: sandboxed.confirmProcessTreeTermination }
+              : {})
+          })
+        )
+        .catch((error: unknown) => {
+          // Retain the original failure and its owned cleanup capability, including CHILD_UNCONFIRMED.
+          if (spawnError === undefined) throw error
+        })
     }
   }

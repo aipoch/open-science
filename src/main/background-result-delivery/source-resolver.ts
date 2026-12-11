@@ -5,6 +5,12 @@ import type {
 } from '../../shared/background-result-delivery'
 import type { JobSummary } from '../../shared/compute'
 import type { NotebookRunRecord } from '../../shared/notebook'
+import { notebookDiagnosticPreview } from '../notebook/content-limits'
+import {
+  isComputeJobCancelled,
+  isComputeJobTrackingStopped,
+  projectComputeJobConclusion
+} from '@aipoch/compute'
 
 const SUMMARY_LIMIT = 8_000
 const WORKING_FILE_LIMIT = 100
@@ -12,28 +18,39 @@ const NOTEBOOK_SOURCE_BATCH_LIMIT = 20
 
 type BackgroundResultPromptOutcome = Readonly<Record<string, unknown>>
 
+type BackgroundResultOrigin = Readonly<{
+  projectId: string
+  sessionId: string
+  agentFrameId: string
+  messageBranchId: string
+  promptMessageId: string
+}>
+
 type ResolvedBackgroundResultSource = Readonly<{
   delivery: BackgroundResultDelivery
   availability: 'terminal' | 'not-ready' | 'missing' | 'unavailable'
   activity: BackgroundResultActivityItem
   outcome?: BackgroundResultPromptOutcome
+  origin?: BackgroundResultOrigin
 }>
 
 type NotebookSourceGroup = Readonly<{
   projectId: string
   sessionId: string
-  sources: readonly BackgroundResultDelivery[]
+  runIds: readonly string[]
 }>
+
+type BackgroundResultComputeJob = JobSummary & { producerRunId?: string }
 
 type BackgroundResultSourceResolverDeps = Readonly<{
   loadNotebookRuns(group: NotebookSourceGroup): Promise<readonly NotebookRunRecord[]>
   loadComputeJobs(
     sources: readonly BackgroundResultDelivery[]
-  ): Promise<ReadonlyMap<string, JobSummary>>
+  ): Promise<ReadonlyMap<string, BackgroundResultComputeJob>>
 }>
 
-const truncate = (value: string): string =>
-  value.length <= SUMMARY_LIMIT ? value : `${value.slice(0, SUMMARY_LIMIT - 1)}…`
+const truncate = (value: string, limit = SUMMARY_LIMIT): string =>
+  value.length <= limit ? value : `${value.slice(0, limit - 1)}…`
 
 const activityBase = (delivery: BackgroundResultDelivery): BackgroundResultActivityItem => ({
   id: delivery.id,
@@ -47,8 +64,26 @@ const activityBase = (delivery: BackgroundResultDelivery): BackgroundResultActiv
   updatedAt: delivery.updatedAt
 })
 
-const notebookSummary = (run: NotebookRunRecord): string =>
-  truncate(
+const notebookSummary = (run: NotebookRunRecord): string => {
+  const diagnostics = [
+    ['traceback', run.text.traceback.trim()],
+    ['stderr', run.text.stderr.trim()]
+  ].filter(([, text]) => text)
+  if (run.status !== 'completed' && diagnostics.length) {
+    const exit = run.exitCode === undefined ? '' : `exitCode: ${String(run.exitCode)}\n\n`
+    const perStream = Math.floor((SUMMARY_LIMIT - exit.length - 2) / diagnostics.length)
+    const summary =
+      exit +
+      diagnostics
+        .map(([label, text]) => notebookDiagnosticPreview(`${label}:\n${text}`, perStream))
+        .join('\n\n')
+    const remaining = SUMMARY_LIMIT - summary.length
+    const stdout = run.text.stdout.trim()
+    return stdout && remaining > 10
+      ? summary + '\n\n' + truncate(`stdout:\n${stdout}`, remaining - 2)
+      : summary
+  }
+  return truncate(
     [
       run.exitCode === undefined ? undefined : `exitCode: ${String(run.exitCode)}`,
       run.text.stdout.trim() ? `stdout:\n${run.text.stdout.trim()}` : undefined,
@@ -58,6 +93,7 @@ const notebookSummary = (run: NotebookRunRecord): string =>
       .filter((part): part is string => part !== undefined)
       .join('\n\n') || `Run ended with status ${run.status}.`
   )
+}
 
 const notebookErrorGuidance = (run: NotebookRunRecord): string | undefined => {
   if (run.status === 'completed') return undefined
@@ -86,6 +122,16 @@ const notebookPresentation = (
           : 'shell'
         : (run.environment ?? (run.kernelKind === 'r' ? 'R' : 'Python'))
 })
+
+const notebookRunOrigin = (
+  { projectId, sessionId }: BackgroundResultDelivery,
+  run: NotebookRunRecord
+): BackgroundResultOrigin | undefined => {
+  const { agentFrameId, messageBranchId, promptMessageId } = run
+  if (run.source !== 'agent' || !agentFrameId || !messageBranchId || !promptMessageId)
+    return undefined
+  return { projectId, sessionId, agentFrameId, messageBranchId, promptMessageId }
+}
 
 const mapNotebookSource = (
   delivery: BackgroundResultDelivery,
@@ -141,8 +187,7 @@ const mapNotebookSource = (
   }
 }
 
-const computeTerminalStatus = (job: JobSummary): string =>
-  job.cancellation_status === 'cancelled' ? 'cancelled' : job.status
+const computeTerminalStatus = (job: JobSummary): string => projectComputeJobConclusion(job).status
 
 const computeSummary = (job: JobSummary): string =>
   truncate(
@@ -164,13 +209,15 @@ const computeSummary = (job: JobSummary): string =>
   )
 
 const computeErrorGuidance = (job: JobSummary): string | undefined => {
-  if (job.cancellation_status === 'cancelled')
+  if (isComputeJobCancelled(job))
     return 'The remote Compute Job was cancelled. Decide whether any follow-up is needed.'
   if (job.status === 'success' && !job.harvest_error) return undefined
   if (job.harvest_error)
     return 'Result harvesting was incomplete. Inspect featured files, files left on the remote Host, and the harvest error before continuing.'
   if (job.status === 'timeout')
     return 'The remote Compute Job timed out. Inspect its durable output before deciding whether to submit new work.'
+  if (job.status === 'error')
+    return 'Automatic job handling ended with an error. The remote process may still be running. Inspect the scheduler and available output before deciding the next step.'
   return 'The remote Compute Job failed. Inspect its durable output and remote work directory; do not assume it should be resubmitted.'
 }
 
@@ -180,7 +227,9 @@ const mapComputeSource = (
 ): ResolvedBackgroundResultSource => {
   const base = activityBase(delivery)
   if (!job) return { delivery, availability: 'missing', activity: base }
-  const active = job.status === 'queued' || job.status === 'submitted' || job.status === 'running'
+  const active =
+    !isComputeJobCancelled(job) &&
+    (job.status === 'queued' || job.status === 'submitted' || job.status === 'running')
   const terminalStatus = computeTerminalStatus(job)
   const activity: BackgroundResultActivityItem = {
     ...base,
@@ -201,7 +250,10 @@ const mapComputeSource = (
   }
   if (
     active ||
-    (job.status !== 'error' && job.harvested_at === undefined && job.notified_at === undefined)
+    (!isComputeJobCancelled(job) &&
+      job.status !== 'error' &&
+      job.harvested_at === undefined &&
+      job.notified_at === undefined)
   ) {
     return { delivery, availability: 'not-ready', activity }
   }
@@ -212,6 +264,10 @@ const mapComputeSource = (
     outcome: {
       sourceKind: 'compute-job',
       jobId: job.job_id,
+      job_id: job.job_id,
+      ...(job.scheduler_job_id ? { scheduler_job_id: job.scheduler_job_id } : {}),
+      ...projectComputeJobConclusion(job),
+      result_final: true,
       executionType: 'compute-job',
       terminalStatus,
       resultSummary: computeSummary(job),
@@ -232,59 +288,150 @@ const unavailable = (delivery: BackgroundResultDelivery): ResolvedBackgroundResu
   activity: activityBase(delivery)
 })
 
+const mapComputeCancellationSource = (
+  delivery: BackgroundResultDelivery,
+  job: JobSummary | undefined
+): ResolvedBackgroundResultSource => {
+  const failure = delivery.sourceSnapshot
+  if (
+    !job ||
+    !failure ||
+    failure.jobId !== job.job_id ||
+    delivery.sourceId !== `${failure.operationId}:${failure.revision}` ||
+    job.project_id !== delivery.projectId ||
+    job.session_id !== delivery.sessionId
+  ) {
+    return { delivery, availability: 'missing', activity: activityBase(delivery) }
+  }
+  return {
+    delivery,
+    availability: 'terminal',
+    activity: {
+      ...activityBase(delivery),
+      executionType: 'compute-job',
+      title: job.intent,
+      lane: job.display_name,
+      active: false,
+      status: delivery.state === 'needs-attention' ? 'needs-attention' : 'pending-delivery'
+    },
+    outcome: {
+      sourceKind: 'compute-cancellation',
+      event: 'cancellation_failed',
+      job_id: job.job_id,
+      ...(job.scheduler_job_id ? { scheduler_job_id: job.scheduler_job_id } : {}),
+      status: failure.jobStatus,
+      result_final: false,
+      cancellation: { status: 'failed', error: failure.error },
+      operation_id: failure.operationId,
+      revision: failure.revision,
+      remote_workdir: job.remote_workdir,
+      sessionId: delivery.sessionId,
+      computeHost: { providerId: job.provider_id, displayName: job.display_name },
+      errorGuidance: isComputeJobTrackingStopped({
+        execution_mode: job.execution_mode,
+        status: failure.jobStatus,
+        cancellation_status: 'failed',
+        cancellation_error: failure.error
+      })
+        ? 'The remote process may still be running. Automatic checks stopped for this attempt. Report the failure and wait for the user to request another cancellation.'
+        : 'The cancellation operation failed. The computation may still be running; this event does not consume its final result. Inspect the current scheduler state and output before deciding whether to cancel again.'
+    }
+  }
+}
+
 const resolveBackgroundResultSources = async (
   deliveries: readonly BackgroundResultDelivery[],
   deps: BackgroundResultSourceResolverDeps
 ): Promise<ResolvedBackgroundResultSource[]> => {
   const resolved = new Map<string, ResolvedBackgroundResultSource>()
-  const notebookGroups = new Map<string, BackgroundResultDelivery[]>()
-  for (const delivery of deliveries.filter(({ sourceKind }) => sourceKind === 'local-run')) {
-    const key = `${delivery.projectId}\0${delivery.sessionId}`
+  const notebookGroups = new Map<string, { source: BackgroundResultDelivery; runId: string }[]>()
+  const requestRun = (source: BackgroundResultDelivery, runId: string): void => {
+    const key = JSON.stringify([source.projectId, source.sessionId])
     const group = notebookGroups.get(key) ?? []
-    group.push(delivery)
+    group.push({ source, runId })
     notebookGroups.set(key, group)
   }
-  const notebookBatches = [...notebookGroups.values()].flatMap((sources) =>
-    Array.from({ length: Math.ceil(sources.length / NOTEBOOK_SOURCE_BATCH_LIMIT) }, (_, index) =>
-      sources.slice(index * NOTEBOOK_SOURCE_BATCH_LIMIT, (index + 1) * NOTEBOOK_SOURCE_BATCH_LIMIT)
-    )
+  for (const delivery of deliveries) {
+    if (delivery.sourceKind === 'local-run') requestRun(delivery, delivery.sourceId)
+  }
+
+  const compute = deliveries.filter(
+    ({ sourceKind }) => sourceKind === 'compute-job' || sourceKind === 'compute-cancellation'
   )
-  await Promise.all(
-    notebookBatches.map(async (sources) => {
-      try {
-        const runs = await deps.loadNotebookRuns({
-          projectId: sources[0]!.projectId,
-          sessionId: sources[0]!.sessionId,
-          sources
-        })
-        for (const source of sources) {
-          const run = runs.find(
-            (candidate) =>
-              candidate.runId === source.sourceId &&
-              (!source.agentFrameId || candidate.agentFrameId === source.agentFrameId)
-          )
-          resolved.set(source.id, mapNotebookSource(source, run))
-        }
-      } catch {
-        for (const source of sources) resolved.set(source.id, unavailable(source))
-      }
-    })
-  )
-  const compute = deliveries.filter(({ sourceKind }) => sourceKind === 'compute-job')
   if (compute.length > 0) {
     try {
       const jobs = await deps.loadComputeJobs(compute)
-      for (const source of compute)
-        resolved.set(source.id, mapComputeSource(source, jobs.get(source.sourceId)))
+      for (const source of compute) {
+        const job = jobs.get(source.sourceId)
+        if (source.sourceKind === 'compute-cancellation') {
+          resolved.set(source.id, mapComputeCancellationSource(source, job))
+          continue
+        }
+        const ownedJob =
+          job?.job_id === source.sourceId &&
+          job.project_id === source.projectId &&
+          job.session_id === source.sessionId
+            ? job
+            : undefined
+        const result = mapComputeSource(source, ownedJob)
+        resolved.set(source.id, result)
+        if (result.availability === 'terminal' && ownedJob?.producerRunId) {
+          requestRun(source, ownedJob.producerRunId)
+        }
+      }
     } catch {
       for (const source of compute) resolved.set(source.id, unavailable(source))
     }
   }
+
+  const notebookBatches = [...notebookGroups.values()].flatMap((group) =>
+    Array.from({ length: Math.ceil(group.length / NOTEBOOK_SOURCE_BATCH_LIMIT) }, (_, index) =>
+      group.slice(index * NOTEBOOK_SOURCE_BATCH_LIMIT, (index + 1) * NOTEBOOK_SOURCE_BATCH_LIMIT)
+    )
+  )
+  await Promise.all(
+    notebookBatches.map(async (requests) => {
+      const { projectId, sessionId } = requests[0]!.source
+      try {
+        const runs = await deps.loadNotebookRuns({
+          projectId,
+          sessionId,
+          runIds: [...new Set(requests.map(({ runId }) => runId))]
+        })
+        for (const { source, runId } of requests) {
+          const matches = runs.filter(
+            (candidate) =>
+              candidate.runId === runId &&
+              (!source.agentFrameId || candidate.agentFrameId === source.agentFrameId)
+          )
+          const run = matches[0]
+          const result =
+            source.sourceKind === 'local-run'
+              ? mapNotebookSource(source, run)
+              : resolved.get(source.id)!
+          const origin =
+            matches.length === 1 &&
+            run &&
+            result.availability === 'terminal' &&
+            (source.sourceKind === 'local-run' || run.kernelKind === 'repl')
+              ? notebookRunOrigin(source, run)
+              : undefined
+          resolved.set(source.id, origin ? { ...result, origin } : result)
+        }
+      } catch {
+        // Compute delivery remains available if its Notebook producer cannot be read.
+        for (const { source } of requests) {
+          if (source.sourceKind === 'local-run') resolved.set(source.id, unavailable(source))
+        }
+      }
+    })
+  )
   return deliveries.map((delivery) => resolved.get(delivery.id) ?? unavailable(delivery))
 }
 
 export { mapComputeSource, mapNotebookSource, resolveBackgroundResultSources }
 export type {
+  BackgroundResultOrigin,
   BackgroundResultPromptOutcome,
   BackgroundResultSourceResolverDeps,
   NotebookSourceGroup,

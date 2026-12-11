@@ -1,3 +1,4 @@
+import { SessionExportBlockedError } from '../archive/availability-error'
 import { printConversationPdf } from './conversation-pdf-electron'
 import { join } from 'node:path'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -175,6 +176,14 @@ describe('conversation export service', () => {
           format
         })
       ).rejects.toThrow('retained terminal write failed')
+      reserveExport.mockRejectedValueOnce(new SessionExportBlockedError('compute'))
+      await expect(
+        createService({ reserveExport, translate: () => '计算作业仍在进行。' }).exportConversation({
+          projectId: 'project-1',
+          sessionId: 'session-1',
+          format
+        })
+      ).rejects.toThrow('计算作业仍在进行。')
       expect(reserveExport).toHaveBeenCalledWith('project-1', 'session-1')
       expect(loadSession).not.toHaveBeenCalled()
       expect(showSaveDialog).not.toHaveBeenCalled()
@@ -223,6 +232,26 @@ describe('conversation export service', () => {
     expect(createPrintWindow).not.toHaveBeenCalled()
     expect(result).toEqual({ saved: true, filePath: '/downloads/export.md' })
   })
+
+  it.each(['markdown', 'pdf'] as const)(
+    'returns browser-ready %s content without opening a native save dialog',
+    async (format) => {
+      const result = await createService().exportConversation({
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        format,
+        browserDownload: true
+      })
+
+      expect(result).toMatchObject({ saved: true, download: true, format })
+      if (result.saved && result.download) {
+        expect(result.content).toContain(format === 'markdown' ? '# Export test' : '<html')
+        expect(result.fileName).toBe(format === 'markdown' ? 'Export test.md' : 'Export test.pdf')
+      }
+      expect(showSaveDialog).not.toHaveBeenCalled()
+      expect(printToPDF).not.toHaveBeenCalled()
+    }
+  )
 
   it('preserves an existing Markdown destination when writing fails after partial output', async () => {
     const root = await mkdtemp(join(tmpdir(), 'open-science-conversation-export-failure-'))

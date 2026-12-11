@@ -1,6 +1,7 @@
+import { buildSync } from 'esbuild'
 import { runInNewContext } from 'node:vm'
 import { EventEmitter } from 'node:events'
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import {
@@ -13,10 +14,12 @@ import {
   rm,
   stat,
   symlink,
-  writeFile
+  utimes,
+  writeFile,
+  type FileHandle
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join, sep } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import { Readable } from 'node:stream'
 import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -82,13 +85,19 @@ const fsFaults = vi.hoisted(() => ({
   adapterReplaceFailureCode: 'EPERM' as 'EPERM' | 'EBUSY',
   pauseNextWrite: false,
   partialWritePublished: undefined as (() => void) | undefined,
-  resumeWrite: undefined as Promise<void> | undefined
+  resumeWrite: undefined as Promise<void> | undefined,
+  extractionOpened: undefined as ((file: FileHandle) => Promise<void>) | undefined
 }))
 
 vi.mock('node:fs/promises', async (importActual) => {
   const actual = await importActual<typeof import('node:fs/promises')>()
   return {
     ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const file = await actual.open(...args)
+      if (String(args[0]).endsWith('cancelled-entry')) await fsFaults.extractionOpened?.(file)
+      return file
+    },
     rename: vi.fn(async (src: string, dest: string) => {
       if (fsFaults.renameOnStagedMove && src.includes('.codex-install-') && !src.endsWith('.tmp')) {
         fsFaults.renameOnStagedMove = false
@@ -200,11 +209,71 @@ import {
   runManagedCodexVersion,
   sanitizeManagedCodexDiagnostic,
   verifyManagedCodexPair,
+  sweepAbandonedManagedCodexInstalls,
   uninstallManagedCodex
 } from './managed-codex'
 
+it('normalizes the managed ACP 2.6 bundle idempotently and preserves usage and terminal failures', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codex-acp-26-'))
+  const adapter = join(root, 'adapter.js')
+  try {
+    const source = await readFile(
+      new URL('../../../test/fixtures/codex-acp/2.6.0.txt', import.meta.url),
+      'utf8'
+    )
+    await writeFile(adapter, source)
+    await ensureManagedCodexContextUsage(adapter)
+    const patched = await readFile(adapter, 'utf8')
+    await ensureManagedCodexContextUsage(adapter)
+    expect(await readFile(adapter, 'utf8')).toBe(patched)
+    const methods = patched.split('// Executable usage and failure methods\n')[1]
+    const result = await runInNewContext(
+      `${methods}
+      (async () => {
+        const adapter = new Adapter();
+        const state = { currentModelId: "fixture", threadHasHistory: false };
+        adapter.beginPromptTokenUsage(state);
+        const usage = (n) => toTokenCount({ ...ZERO_TOKEN_COUNT, inputTokens: n, totalTokens: n });
+        for (const [total, last] of [[30, 10], [30, 10], [5, 5]]) {
+          state.lastTokenUsage = usage(last);
+          state.promptTokenUsage.observe(usage(total), state.lastTokenUsage);
+        }
+        await adapter.handleFailedTurn({ id: "turn", status: "failed", error: null });
+        const air = new Adapter();
+        air.supportsTypedSessionFailures = true;
+        air.sessionState = { currentTurnId: "turn", authConfigured: true };
+        const error = { message: "Sign in again.", codexErrorInfo: "unauthorized", additionalDetails: null };
+        await air.createErrorEvent({ turnId: "turn", willRetry: false, error });
+        const authEventFailure = air.failure;
+        air.failure = null;
+        await air.handleFailedTurn({ id: "turn", status: "failed", error });
+        return [adapter.buildQuotaMeta(state), adapter.buildPromptUsage(state), adapter.failure, authEventFailure, air.failure];
+      })()`,
+      {
+        RequestError: {
+          internalError: (_data: unknown, message: string) => message,
+          authRequired: (data: unknown) => ({ code: -32000, data })
+        }
+      }
+    )
+    expect(result).toMatchObject([
+      {
+        [ACP_TURN_TOKEN_USAGE_META_KEY]: { totalTokens: 35 },
+        [ACP_MODEL_TURN_COUNT_META_KEY]: 2,
+        [ACP_MODEL_CALL_USAGE_META_KEY]: [{ totalTokens: 30 }, { totalTokens: 5 }]
+      },
+      { totalTokens: 5 },
+      'Codex turn failed.',
+      { code: -32000, data: { codexErrorInfo: 'unauthorized' } },
+      { code: -32000, data: { codexErrorInfo: 'unauthorized' } }
+    ])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 it('runs Windows Codex command shims through the shell during version verification', async () => {
-  const spawnVersion = vi.fn(async () => ({ status: 0, stdout: 'codex-cli 0.157.1' }))
+  const spawnVersion = vi.fn(async () => ({ status: 0, stdout: 'codex-cli 0.166.0' }))
 
   await expect(
     runManagedCodexVersion(
@@ -214,7 +283,7 @@ it('runs Windows Codex command shims through the shell during version verificati
       'win32',
       spawnVersion
     )
-  ).resolves.toBe('0.157.1')
+  ).resolves.toBe('0.166.0')
   expect(spawnVersion).toHaveBeenCalledWith(
     '"C:\\Users\\me\\AppData\\Roaming\\npm\\codex.cmd"',
     ['--version'],
@@ -239,6 +308,58 @@ it('aborts a running Codex version check', async () => {
   ).resolves.toBeUndefined()
   expect(Date.now() - startedAt).toBeLessThan(750)
 })
+
+it.skipIf(process.platform === 'win32')(
+  'reaps Codex version descendants before cancellation completes',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'codex-version-tree-'))
+    const childPidFile = join(root, 'child-pid')
+    const controller = new AbortController()
+    const actual = await vi.importActual<typeof import('../process-tree')>('../process-tree')
+    terminateProcessTreeSpy.mockImplementation((...args) =>
+      actual.terminateProcessTree(...(args as Parameters<typeof actual.terminateProcessTree>))
+    )
+    const probe = runManagedCodexVersion(
+      process.execPath,
+      [
+        '-e',
+        [
+          "const { spawn } = require('node:child_process')",
+          "const { writeFileSync } = require('node:fs')",
+          "const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })",
+          `writeFileSync(${JSON.stringify(childPidFile)}, String(child.pid))`,
+          'setInterval(() => {}, 1000)'
+        ].join('\n')
+      ],
+      undefined,
+      process.platform,
+      undefined,
+      controller.signal
+    )
+    let childPid: number | undefined
+    try {
+      await vi.waitFor(async () => {
+        childPid = Number(await readFile(childPidFile, 'utf8'))
+        expect(childPid).toBeGreaterThan(0)
+      })
+      controller.abort()
+      await expect(probe).resolves.toBeUndefined()
+      expect(() => process.kill(childPid!, 0)).toThrow()
+    } finally {
+      controller.abort()
+      await probe
+      terminateProcessTreeSpy.mockImplementation(() => Promise.resolve({ reaped: true }))
+      if (childPid) {
+        try {
+          process.kill(childPid, 'SIGKILL')
+        } catch {
+          /* Already reaped. */
+        }
+      }
+      await rm(root, { recursive: true, force: true })
+    }
+  }
+)
 
 const tarEntry = (name: string, content: Buffer, mode = 0o644): Buffer => {
   const header = Buffer.alloc(512)
@@ -291,8 +412,8 @@ describe('managed Codex paths and platform resolution', () => {
     const root = '/data/open-science'
     const platform = resolveManagedCodexPlatform({ platform: 'darwin', arch: 'arm64' })
 
-    expect(CODEX_ACP_VERSION).toBe('1.6.2')
-    expect(CODEX_VERSION).toBe('0.157.1')
+    expect(CODEX_ACP_VERSION).toBe('2.6.0')
+    expect(CODEX_VERSION).toBe('0.166.0')
     expect(CODEX_ACP_INTEGRITY).toMatch(/^sha512-/)
     expect(Object.keys(CODEX_INTEGRITIES).sort()).toEqual([
       'darwin-arm64',
@@ -316,12 +437,63 @@ describe('installManagedCodex', () => {
   let root: string | undefined
 
   afterEach(async () => {
+    fsFaults.extractionOpened = undefined
     if (root) await rm(root, { recursive: true, force: true })
     root = undefined
     errorLogSpy.mockClear()
     warnLogSpy.mockClear()
     terminateProcessTreeSpy.mockClear()
     terminateProcessTreeSpy.mockImplementation(() => Promise.resolve({ reaped: true }))
+  })
+
+  it('closes a vendor file opened while extraction is being cancelled', async () => {
+    root = await mkdtemp(join(tmpdir(), 'managed-codex-cancel-'))
+    const platform = resolveManagedCodexPlatform({ platform: 'darwin', arch: 'arm64' })
+    const adapterTgz = buildTgz([
+      { name: 'package/dist/index.js', content: adapterFixture('cancel-test') }
+    ])
+    const nativeTgz = buildTgz([
+      {
+        name: `package/vendor/${platform.target}/cancelled-entry`,
+        content: Buffer.alloc(64 * 1024, 'x')
+      }
+    ])
+    const controller = new AbortController()
+    const opened = Promise.withResolvers<FileHandle>()
+    const resume = Promise.withResolvers<void>()
+    fsFaults.extractionOpened = async (file) => {
+      opened.resolve(file)
+      await resume.promise
+    }
+    const installation = installManagedCodex({
+      installId: 'cancel-extraction',
+      onEvent: () => undefined,
+      dataRoot: root,
+      platform,
+      registries: ['https://reg'],
+      fetchJson: async (url) => ({
+        dist: url.includes('codex-acp')
+          ? { tarball: 'https://reg/adapter.tgz', integrity: sha512(adapterTgz) }
+          : { tarball: 'https://reg/codex.tgz', integrity: sha512(nativeTgz) }
+      }),
+      fetchTarball: async (url) => {
+        const bytes = url.includes('adapter') ? adapterTgz : nativeTgz
+        return { stream: Readable.from(bytes), totalBytes: bytes.length }
+      },
+      integrities: { adapter: sha512(adapterTgz), codex: sha512(nativeTgz) },
+      signal: controller.signal
+    })
+    const file = await opened.promise
+    try {
+      controller.abort()
+      resume.resolve()
+      expect((await installation).result.ok).toBe(false)
+      await expect(file.stat()).rejects.toThrow()
+    } finally {
+      resume.resolve()
+      await installation
+      await file.close()
+    }
   })
 
   it('verifies an installed adapter and Codex binary with a real ACP initialize exchange', async () => {
@@ -419,6 +591,138 @@ describe('installManagedCodex', () => {
     )
   })
 
+  it.each(['pair', 'detection'] as const)(
+    'contains real stdin closure during the %s initialize handshake',
+    async (mode) => {
+      const fixture = await mkdtemp(join(process.cwd(), 'node_modules/.cache/codex-stdin-'))
+      const closed = join(fixture, 'closed.js')
+      try {
+        await writeFile(join(fixture, 'package.json'), '{"type":"commonjs"}')
+        await writeFile(
+          closed,
+          [
+            "const fs = require('node:fs')",
+            'fs.closeSync(0)',
+            "fs.writeFileSync(__filename + '.ready', String(process.pid))",
+            'setInterval(() => {}, 1000)',
+            // Bound the fixture's lifetime even if the isolated host dies before cleanup.
+            'setTimeout(() => process.exit(0), 4000)'
+          ].join('\n')
+        )
+        const answered = join(fixture, 'answered-and-closed.js')
+        await writeFile(
+          answered,
+          [
+            "const fs = require('node:fs')",
+            'fs.writeSync(1, \'{"id":1,"result":{"protocolVersion":1}}\\n\')',
+            'fs.closeSync(0)',
+            "fs.writeFileSync(__filename + '.ready', String(process.pid))",
+            'process.exit(0)'
+          ].join('\n')
+        )
+        const valid = join(fixture, 'valid.js')
+        await writeFile(
+          valid,
+          [
+            "require('node:readline').createInterface({ input: process.stdin }).on('line', line => {",
+            '  const request = JSON.parse(line)',
+            "  process.stdout.write(JSON.stringify({ id: request.id, result: { protocolVersion: 1 } }) + '\\n')",
+            '})'
+          ].join('\n')
+        )
+        const runner = join(fixture, 'runner.cjs')
+        buildSync({
+          stdin: {
+            contents: `
+              import { verifyManagedCodexPair } from './src/main/settings/managed-codex';
+              import { runAcpInitializeSmoke } from './src/main/settings/codex-detect';
+              const hold = setInterval(() => {}, 1000);
+              (async () => {
+                let ok = false;
+                let message;
+                try {
+                  const signal = AbortSignal.timeout(1500);
+                  if (process.argv[2] === 'pair') {
+                    await verifyManagedCodexPair(process.argv[3], process.argv[3], process.argv[4], signal);
+                    ok = true;
+                  } else ok = await runAcpInitializeSmoke(process.platform)(process.argv[3], {}, signal);
+                } catch (error) { message = error.message }
+                console.log('HANDSHAKE_RESULT', JSON.stringify({ ok, message }));
+              })().catch(error => { console.error(error); process.exitCode = 2 }).finally(() => clearInterval(hold));
+            `,
+            resolveDir: resolve('.')
+          },
+          // Schedule the actual child before returning its handle, as can happen if the parent is
+          // descheduled after spawn. No fake streams, emitted events or cleanup results are used.
+          banner: {
+            js: `
+            const cp = require('node:child_process');
+            const fs = require('node:fs');
+            const actualSpawn = cp.spawn;
+            cp.spawn = (...args) => {
+              const child = actualSpawn(...args);
+              const adapter = args[1]?.[0];
+              if (adapter?.endsWith('closed.js')) {
+                const until = Date.now() + 1000;
+                while (!fs.existsSync(adapter + '.ready') && Date.now() < until)
+                  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+                if (!fs.existsSync(adapter + '.ready')) throw new Error('Fixture did not close stdin');
+              }
+              return child;
+            };
+          `
+          },
+          outfile: runner,
+          bundle: true,
+          platform: 'node',
+          format: 'cjs',
+          packages: 'external'
+        })
+        for (const adapter of mode === 'pair' ? [valid, closed, answered] : [valid, closed]) {
+          const result = spawnSync(
+            process.execPath,
+            [runner, mode, adapter, join(fixture, 'home')],
+            {
+              encoding: 'utf8',
+              timeout: 5000
+            }
+          )
+          expect(result.error).toBeUndefined()
+          expect(result.status, result.stderr).toBe(0)
+          const line = result.stdout
+            .split('\n')
+            .find((line) => line.startsWith('HANDSHAKE_RESULT '))
+          expect(line).toBeDefined()
+          const outcome = JSON.parse(line!.slice('HANDSHAKE_RESULT '.length))
+          expect(outcome.ok, adapter).toBe(adapter !== closed)
+          if (adapter === closed && mode === 'pair')
+            expect(outcome.message).toMatch(/ACP initialize check/)
+          if (adapter === closed) {
+            const pid = Number(await readFile(closed + '.ready', 'utf8'))
+            expect(pid).toBeGreaterThan(0)
+            await vi.waitFor(
+              () =>
+                expect(() => process.kill(pid, 0)).toThrow(
+                  expect.objectContaining({ code: 'ESRCH' })
+                ),
+              { timeout: 1000 }
+            )
+          }
+        }
+      } finally {
+        const pid = Number(await readFile(closed + '.ready', 'utf8').catch(() => '0'))
+        if (pid) {
+          try {
+            process.kill(pid, 'SIGKILL')
+          } catch {
+            /* Already reaped. */
+          }
+        }
+        await rm(fixture, { recursive: true, force: true })
+      }
+    }
+  )
+
   it('rejects an adapter pair that does not complete ACP initialize', async () => {
     root = await mkdtemp(join(tmpdir(), 'managed-codex-pair-'))
     const adapterPath = join(root, 'broken-adapter.js')
@@ -441,7 +745,7 @@ describe('installManagedCodex', () => {
     const adapterPath = join(root, 'initialized-then-exit.js')
     await writeFile(
       adapterPath,
-      'process.stdout.write(\'{"id":1,"result":{"protocolVersion":1}}\\n\'); process.exit(1)\n'
+      'process.stdout.write(\'{"id":1,"result":{"protocolVersion":1}}\\n\', () => process.exit(1))\n'
     )
 
     await expect(
@@ -456,7 +760,7 @@ describe('installManagedCodex', () => {
     const adapterPath = join(root, 'reaped-success.js')
     await writeFile(
       adapterPath,
-      'process.stdout.write(\'{"id":1,"result":{"protocolVersion":1}}\\n\'); process.exit(0)\n'
+      'process.stdout.write(\'{"id":1,"result":{"protocolVersion":1}}\\n\', () => process.exit(0))\n'
     )
 
     await expect(
@@ -483,6 +787,53 @@ describe('installManagedCodex', () => {
     expect(terminateProcessTreeSpy).toHaveBeenCalledTimes(1)
   })
 
+  it.skipIf(process.platform === 'win32')(
+    'reaps a real app-server descendant after the pairing adapter crashes',
+    async () => {
+      root = await mkdtemp(join(tmpdir(), 'managed-codex-pair-tree-'))
+      const adapterPath = join(root, 'crashed-adapter.cjs')
+      const pidFile = join(root, 'app-server-pid')
+      const actual = await vi.importActual<typeof import('../process-tree')>('../process-tree')
+      terminateProcessTreeSpy.mockImplementation((...args) =>
+        actual.terminateProcessTree(...(args as Parameters<typeof actual.terminateProcessTree>))
+      )
+      await writeFile(
+        adapterPath,
+        [
+          "const { spawn } = require('node:child_process')",
+          "const { writeFileSync } = require('node:fs')",
+          "const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })",
+          `writeFileSync(${JSON.stringify(pidFile)}, String(child.pid))`,
+          'process.exit(1)'
+        ].join('\n')
+      )
+      let childPid: number | undefined
+      try {
+        await expect(
+          verifyManagedCodexPair(adapterPath, join(root, 'codex'), join(root, 'home'))
+        ).rejects.toThrow(/ACP initialize check/)
+        childPid = Number(await readFile(pidFile, 'utf8'))
+        expect(childPid).toBeGreaterThan(0)
+        await vi.waitFor(
+          () =>
+            expect(() => process.kill(childPid!, 0)).toThrow(
+              expect.objectContaining({ code: 'ESRCH' })
+            ),
+          { timeout: 3_000 }
+        )
+      } finally {
+        childPid ??= Number(await readFile(pidFile, 'utf8').catch(() => '0'))
+        if (childPid) {
+          try {
+            process.kill(childPid, 'SIGKILL')
+          } catch {
+            /* Already reaped. */
+          }
+        }
+      }
+    }
+  )
+
   it('surfaces a degraded reap (reaped:false) as a warning while the handshake still succeeds', async () => {
     // A taskkill fallback / surviving descendant leaves the tree only partially reaped. The pairing is
     // still valid (initialize answered), but the degraded cleanup must not be swallowed silently.
@@ -491,7 +842,7 @@ describe('installManagedCodex', () => {
     const adapterPath = join(root, 'degraded-reap.js')
     await writeFile(
       adapterPath,
-      'process.stdout.write(\'{"id":1,"result":{"protocolVersion":1}}\\n\'); process.exit(0)\n'
+      'process.stdout.write(\'{"id":1,"result":{"protocolVersion":1}}\\n\', () => process.exit(0))\n'
     )
 
     await expect(
@@ -547,8 +898,8 @@ describe('installManagedCodex', () => {
     await writeFile(join(managedCodexRoot(root), 'old-install'), 'old')
 
     const controller = new AbortController()
-    const verifyAdapter = vi.fn().mockResolvedValue('1.6.2')
-    const verifyCodex = vi.fn().mockResolvedValue('0.157.1')
+    const verifyAdapter = vi.fn().mockResolvedValue('2.6.0')
+    const verifyCodex = vi.fn().mockResolvedValue('0.166.0')
     const verifyPair = vi.fn().mockResolvedValue(undefined)
     const outcome = await installManagedCodex({
       installId: 'codex-1',
@@ -568,13 +919,13 @@ describe('installManagedCodex', () => {
     expect(outcome).toEqual({
       result: { installId: 'codex-1', ok: true },
       adapterPath: managedCodexAdapterEntry(root),
-      adapterVersion: '1.6.2',
+      adapterVersion: '2.6.0',
       codexPath: managedCodexBinary(root, platform),
-      codexVersion: '0.157.1'
+      codexVersion: '0.166.0'
     })
     expect(metadataUrls).toEqual([
-      'https://reg/@agentclientprotocol%2fcodex-acp/1.6.2',
-      'https://reg/@openai%2fcodex/0.157.1-darwin-arm64'
+      'https://reg/@agentclientprotocol%2fcodex-acp/2.6.0',
+      'https://reg/@openai%2fcodex/0.166.0-darwin-arm64'
     ])
     expect(await readFile(managedCodexAdapterEntry(root), 'utf8')).toContain('codex-acp')
     expect(await readFile(managedCodexBinary(root, platform), 'utf8')).toBe('native-codex')
@@ -641,8 +992,8 @@ describe('installManagedCodex', () => {
       platform,
       fetchJson,
       fetchTarball,
-      verifyAdapter: () => Promise.resolve('1.6.2'),
-      verifyCodex: () => Promise.resolve('0.157.1'),
+      verifyAdapter: () => Promise.resolve('2.6.0'),
+      verifyCodex: () => Promise.resolve('0.166.0'),
       verifyPair,
       integrities: { adapter: sha512(adapterTgz), codex: sha512(nativeTgz) },
       existingCodexPath: externalCodexPath
@@ -651,11 +1002,11 @@ describe('installManagedCodex', () => {
     expect(outcome).toEqual({
       result: { installId: 'adapter-only', ok: true },
       adapterPath: managedCodexAdapterEntry(root),
-      adapterVersion: '1.6.2',
+      adapterVersion: '2.6.0',
       codexPath: externalCodexPath,
-      codexVersion: '0.157.1'
+      codexVersion: '0.166.0'
     })
-    expect(metadataUrls).toEqual(['https://reg/@agentclientprotocol%2fcodex-acp/1.6.2'])
+    expect(metadataUrls).toEqual(['https://reg/@agentclientprotocol%2fcodex-acp/2.6.0'])
     expect(await readFile(managedCodexAdapterEntry(root), 'utf8')).toContain('adapter-only')
     expect(await readFile(externalCodexPath, 'utf8')).toBe('user-owned-codex')
     await expect(readFile(managedCodexBinary(root, platform))).rejects.toThrow()
@@ -715,15 +1066,15 @@ describe('installManagedCodex', () => {
         platform,
         fetchJson,
         fetchTarball,
-        verifyAdapter: () => Promise.resolve('1.6.2'),
+        verifyAdapter: () => Promise.resolve('2.6.0'),
         verifyCodex: (path) =>
           Promise.resolve(
             path !== externalCodexPath || reason === 'handshake'
-              ? '0.157.1'
+              ? '0.166.0'
               : reason === 'obsolete'
                 ? '0.153.4'
                 : reason === 'prerelease'
-                  ? '0.157.1-alpha.1'
+                  ? '0.166.0-alpha.1'
                   : undefined
           ),
         verifyPair,
@@ -734,11 +1085,11 @@ describe('installManagedCodex', () => {
       expect(outcome).toEqual({
         result: { installId: 'codex-fallback', ok: true },
         adapterPath: managedCodexAdapterEntry(root),
-        adapterVersion: '1.6.2',
+        adapterVersion: '2.6.0',
         codexPath: managedCodexBinary(root, platform),
-        codexVersion: '0.157.1'
+        codexVersion: '0.166.0'
       })
-      expect(metadataUrls).toContain('https://reg/@openai%2fcodex/0.157.1-darwin-arm64')
+      expect(metadataUrls).toContain('https://reg/@openai%2fcodex/0.166.0-darwin-arm64')
       expect(await readFile(externalCodexPath, 'utf8')).toBe('user-owned-incompatible-codex')
       expect(await readFile(managedCodexBinary(root, platform), 'utf8')).toBe(
         'managed-compatible-codex'
@@ -785,8 +1136,8 @@ describe('installManagedCodex', () => {
       platform,
       fetchJson,
       fetchTarball,
-      verifyAdapter: () => Promise.resolve('1.6.2'),
-      verifyCodex: () => Promise.resolve('0.157.1'),
+      verifyAdapter: () => Promise.resolve('2.6.0'),
+      verifyCodex: () => Promise.resolve('0.166.0'),
       verifyPair,
       integrities: { adapter: sha512(adapterTgz), codex: sha512(nativeTgz) }
     })
@@ -840,11 +1191,11 @@ describe('installManagedCodex', () => {
       fetchTarball,
       verifyAdapter: async () => {
         smokeChecks += 1
-        return '1.6.2'
+        return '2.6.0'
       },
       verifyCodex: async () => {
         smokeChecks += 1
-        return '0.157.1'
+        return '0.166.0'
       },
       integrities: { adapter: sha512(adapterTgz), codex: sha512(nativeTgz) }
     })
@@ -897,7 +1248,7 @@ describe('installManagedCodex', () => {
       platform,
       fetchJson,
       fetchTarball,
-      verifyAdapter: () => Promise.resolve('1.6.2'),
+      verifyAdapter: () => Promise.resolve('2.6.0'),
       verifyCodex: () => Promise.resolve(undefined),
       integrities: { adapter: sha512(adapterTgz), codex: sha512(nativeTgz) }
     })
@@ -940,8 +1291,8 @@ describe('installManagedCodex', () => {
         platform,
         fetchJson,
         fetchTarball,
-        verifyAdapter: () => Promise.resolve('1.6.2'),
-        verifyCodex: () => Promise.resolve('0.157.1'),
+        verifyAdapter: () => Promise.resolve('2.6.0'),
+        verifyCodex: () => Promise.resolve('0.166.0'),
         verifyPair: vi.fn().mockResolvedValue(undefined),
         integrities: { adapter: sha512(adapterTgz), codex: sha512(nativeTgz) }
       })
@@ -991,8 +1342,8 @@ describe('installManagedCodex', () => {
         platform,
         fetchJson,
         fetchTarball,
-        verifyAdapter: () => Promise.resolve('1.6.2'),
-        verifyCodex: () => Promise.resolve('0.157.1'),
+        verifyAdapter: () => Promise.resolve('2.6.0'),
+        verifyCodex: () => Promise.resolve('0.166.0'),
         verifyPair: vi.fn().mockResolvedValue(undefined),
         integrities: { adapter: sha512(adapterTgz), codex: sha512(nativeTgz) }
       })
@@ -1047,8 +1398,8 @@ describe('installManagedCodex', () => {
         platform,
         fetchJson,
         fetchTarball,
-        verifyAdapter: () => Promise.resolve('1.6.2'),
-        verifyCodex: () => Promise.resolve('0.157.1'),
+        verifyAdapter: () => Promise.resolve('2.6.0'),
+        verifyCodex: () => Promise.resolve('0.166.0'),
         verifyPair: vi.fn().mockResolvedValue(undefined),
         integrities: { adapter: sha512(adapterTgz), codex: sha512(nativeTgz) }
       })
@@ -1108,8 +1459,8 @@ describe('installManagedCodex', () => {
         platform,
         fetchJson,
         fetchTarball,
-        verifyAdapter: () => Promise.resolve('1.6.2'),
-        verifyCodex: () => Promise.resolve('0.157.1'),
+        verifyAdapter: () => Promise.resolve('2.6.0'),
+        verifyCodex: () => Promise.resolve('0.166.0'),
         verifyPair: vi.fn().mockResolvedValue(undefined),
         integrities: { adapter: sha512(adapterTgz), codex: sha512(nativeTgz) }
       })
@@ -1172,8 +1523,8 @@ describe('installManagedCodex', () => {
         platform,
         fetchJson,
         fetchTarball,
-        verifyAdapter: () => Promise.resolve('1.6.2'),
-        verifyCodex: () => Promise.resolve('0.157.1'),
+        verifyAdapter: () => Promise.resolve('2.6.0'),
+        verifyCodex: () => Promise.resolve('0.166.0'),
         verifyPair: vi.fn().mockResolvedValue(undefined),
         integrities: { adapter: sha512(adapterTgz), codex: sha512(nativeTgz) }
       })
@@ -1233,8 +1584,8 @@ describe('installManagedCodex', () => {
         platform,
         fetchJson,
         fetchTarball,
-        verifyAdapter: () => Promise.resolve('1.6.2'),
-        verifyCodex: () => Promise.resolve('0.157.1'),
+        verifyAdapter: () => Promise.resolve('2.6.0'),
+        verifyCodex: () => Promise.resolve('0.166.0'),
         verifyPair: vi.fn().mockResolvedValue(undefined),
         integrities: { adapter: sha512(adapterTgz), codex: sha512(nativeTgz) }
       })
@@ -1290,8 +1641,8 @@ describe('installManagedCodex', () => {
         platform,
         fetchJson: fetchJsonSpy,
         fetchTarball,
-        verifyAdapter: () => Promise.resolve('1.6.2'),
-        verifyCodex: () => Promise.resolve('0.157.1'),
+        verifyAdapter: () => Promise.resolve('2.6.0'),
+        verifyCodex: () => Promise.resolve('0.166.0'),
         verifyPair: vi.fn().mockResolvedValue(undefined),
         integrities: { adapter: sha512(adapterTgz), codex: sha512(nativeTgz) }
       })
@@ -1350,8 +1701,8 @@ describe('installManagedCodex', () => {
         platform,
         fetchJson,
         fetchTarball,
-        verifyAdapter: () => Promise.resolve('1.6.2'),
-        verifyCodex: () => Promise.resolve('0.157.1'),
+        verifyAdapter: () => Promise.resolve('2.6.0'),
+        verifyCodex: () => Promise.resolve('0.166.0'),
         verifyPair: vi.fn().mockResolvedValue(undefined),
         integrities: { adapter: sha512(adapterTgz), codex: sha512(nativeTgz) }
       })
@@ -2237,7 +2588,7 @@ describe('patchCodexAcpModelCatalogStartupSource', () => {
 })
 
 describe('Codex Reviewer MCP normalization', () => {
-  // The config projection from pinned codex-acp 1.6.2; transport conversion is unchanged.
+  // The config projection from codex-acp 1.6.2; transport conversion is unchanged.
   const fixture = `function createSessionConfig(serversToConfigure) {
     return {
       "mcp_servers": Object.fromEntries(serversToConfigure.map((mcp) => [mcp.name, this.createMcpSeverConfig(mcp.server)]))
@@ -2719,5 +3070,116 @@ async function command() {
         source.replace('await this.threadCompactStart(params)', 'await changed(params)')
       )
     ).toThrow('no longer matches')
+  })
+})
+
+it.each(['pair', 'detection'] as const)(
+  'contains real unterminated ACP output without crashing the %s host',
+  async (mode) => {
+    const fixture = await mkdtemp(join(process.cwd(), 'node_modules/.cache/codex-output-'))
+    const adapter = join(fixture, 'adapter.js')
+    const pidFile = join(fixture, 'adapter.pid')
+    try {
+      await writeFile(join(fixture, 'package.json'), '{"type":"commonjs"}')
+      await writeFile(
+        adapter,
+        `
+        require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+        setTimeout(() => process.exit(0), 6000).unref();
+        if (process.argv.includes('--valid')) process.stdout.write(JSON.stringify({ id: 1, result: { protocolVersion: 1 } }) + '\\n');
+        else {
+          const chunk = 'x'.repeat(256 * 1024);
+          let remaining = 512;
+          const write = () => { while (remaining-- > 0) if (!process.stdout.write(chunk)) { process.stdout.once('drain', write); return; } };
+          write();
+        }
+        setInterval(() => {}, 1000);
+      `
+      )
+      const runner = join(fixture, 'runner.cjs')
+      buildSync({
+        stdin: {
+          contents: `
+        import { verifyManagedCodexPair } from './src/main/settings/managed-codex';
+        import { runAcpInitializeSmoke } from './src/main/settings/codex-detect';
+        const hold = setInterval(() => {}, 1000);
+        (async () => {
+          let ok = false;
+          try {
+            if (${JSON.stringify(mode)} === 'pair') { await verifyManagedCodexPair(process.argv[2], process.argv[2], process.argv[3], AbortSignal.timeout(3000)); ok = true; }
+            else ok = await runAcpInitializeSmoke(process.platform)(process.argv[2], {}, AbortSignal.timeout(3000));
+          } catch {}
+          console.log('OUTPUT_RESULT', JSON.stringify({ ok }));
+        })().catch(() => { process.exitCode = 2 }).finally(() => clearInterval(hold));
+      `,
+          resolveDir: resolve('.')
+        },
+        outfile: runner,
+        bundle: true,
+        platform: 'node',
+        format: 'cjs',
+        packages: 'external'
+      })
+      const validAdapter = join(fixture, 'valid.js')
+      await writeFile(
+        validAdapter,
+        (await readFile(adapter, 'utf8')).replace("process.argv.includes('--valid')", 'true')
+      )
+      // A small host heap contains the real OOM inside a disposable process, not the test runner.
+      for (const [path, ok] of [
+        [validAdapter, true],
+        [adapter, false]
+      ] as const) {
+        const result = spawnSync(
+          process.execPath,
+          ['--max-old-space-size=32', runner, path, join(fixture, 'home')],
+          { encoding: 'utf8', timeout: 5000 }
+        )
+        expect(result.error).toBeUndefined()
+        expect(result.status, result.stderr).toBe(0)
+        expect(result.stdout).toContain('OUTPUT_RESULT ' + JSON.stringify({ ok }))
+        const pid = Number(await readFile(pidFile, 'utf8'))
+        expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }))
+      }
+    } finally {
+      const pid = Number(await readFile(pidFile, 'utf8').catch(() => '0'))
+      if (pid) {
+        try {
+          process.kill(pid, 'SIGKILL')
+        } catch {
+          /* Already reaped. */
+        }
+      }
+      await rm(fixture, { recursive: true, force: true })
+    }
+  }
+)
+
+describe('sweepAbandonedManagedCodexInstalls', () => {
+  it('reaps install scratch of exited hosts and never touches backups or live scratch', async () => {
+    const dataRoot = await mkdtemp(join(tmpdir(), 'codex-install-sweep-'))
+    try {
+      const exited = spawnSync(process.execPath, ['-e', ''])
+      const old = new Date(Date.now() - 25 * 60 * 60 * 1000)
+      const names = {
+        dead: `.codex-install-${exited.pid}-abc123`,
+        own: `.codex-install-${process.pid}-abc123`,
+        legacyOld: '.codex-install-Old001',
+        legacyFresh: '.codex-install-New001',
+        backup: 'codex-managed.backup-0b0e6a2c-1d1e-4f5a-9b8c-7d6e5f4a3b2c',
+        managed: 'codex-managed'
+      }
+      for (const name of Object.values(names)) {
+        await mkdir(join(dataRoot, name, 'runtime'), { recursive: true })
+        await utimes(join(dataRoot, name), old, old)
+      }
+      await utimes(join(dataRoot, names.legacyFresh), new Date(), new Date())
+      await sweepAbandonedManagedCodexInstalls(dataRoot)
+      expect((await readdir(dataRoot)).sort()).toEqual(
+        [names.own, names.legacyFresh, names.backup, names.managed].sort()
+      )
+    } finally {
+      await rm(dataRoot, { recursive: true, force: true })
+    }
   })
 })

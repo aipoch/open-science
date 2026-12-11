@@ -1,8 +1,16 @@
 <h1 align="center">AIPOCH Open-Science</h1>
 
 <p align="center">
-  面向可复现科学研究的 AI 研究工作台——开源、本地优先、模型无关。
+  AIPOCH Open-Science 是一款面向可复现科学研究的本地优先、开源 AI 研究工作台，支持灵活选择模型。分享可移交的 <code>.science</code> 包，让他人检查结果背后的证据，也可以导出研究影片，展示得到结果的过程。
 </p>
+
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=to_BhE5DDMw">
+    <img width="720" alt="AIPOCH Open-Science Research Generation Demo — .science 包生成演示" src="../images/readme/demo-full.webp" />
+  </a>
+</p>
+
+<p align="center">在 YouTube 观看: <a href="https://www.youtube.com/watch?v=to_BhE5DDMw">AIPOCH Open-Science: Generating .science Research Packages (Demo)</a></p>
 
 <p align="center">
   <a href="https://aipoch.com/open-science/download">
@@ -18,7 +26,7 @@
     <img alt="AIPOCH Open-Science arXiv 预印本：2610.17110" src="../images/readme/arxiv-preprint.svg">
   </a>
   <a href="#基准测试表现">
-    <img alt="AIPOCH Open-Science — 已报告基准比较中的最高分" src="../../docs/images/readme/benchmark-comparisons.svg">
+    <img alt="AIPOCH Open-Science — 基准测试结果" src="../images/readme/benchmark-comparisons.svg">
   </a>
   <a href="https://github.com/aipoch/open-science/releases/latest">
     <img alt="支持平台 macOS Windows Linux" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-4263eb?style=flat">
@@ -45,33 +53,25 @@
 
 > 本文档是英文 `README.md` 的翻译。如内容存在差异，请以[英文原文](../../README.md)为准。
 
-AIPOCH Open-Science 是面向科学家和研究人员的 AI 研究工作台，由 [AIPOCH](https://aipoch.com/open-science) 开发，采用开源、本地优先、模型无关的设计。它通过科学 AI 智能体、Python 和 R 执行、科学数据连接器以及对 macOS、Windows 和 Linux 的跨平台支持，实现可复现、可检查的研究。在同一个工作区中，新建项目，用自然语言描述研究目标，然后让智能体读取文件、搜索网页、运行代码、查询科学数据源，并生成带有可追溯来源的报告、表格和图表。
+### 💡 AIPOCH Open-Science v1.4.3 更新
 
-AIPOCH Open-Science 支持机器学习、统计学、生命科学、化学、材料科学、物理学和环境科学等领域的计算密集型与数据密集型研究。它覆盖从文献综述、假设构建到代码执行、数据分析、仿真、可视化以及生成可追溯研究成果的完整研究流程。
+_2026 年 12 月 9 日_
 
-已完成的研究会话还可以导出为可移植的 `.science` 包，用于审阅、交接和归档，并携带所选的对话分支、文件版本、Notebook 记录和验证证据。
+- **离线语音输入**：在 macOS 和 Windows 上，发送按钮旁新增麦克风。语音引擎与模型只需下载一次，之后的录音就在本机识别；说出的话仍留在你开始说话的那个对话里。
+- **检索 PubMed 并导入**：在文献库中检索 PubMed，查看结果后把需要的论文导入一个合集。
+- **在浏览器里做研究**：本地网页版现在提供技能、专家、团队登录、交接和下载——这些此前需要桌面应用。
+- **文件按引用传递**：附件不再每轮重发，模型读到的正是你附加的那一版。
+- **更快、更小的应用**：启动更快，需要相同设置的委派任务共用一个运行环境，桌面安装包也更小。
 
-> 💡 **[AIPOCH Open-Science v1.0.5 已发布](https://github.com/aipoch/open-science/releases/latest)** _（最后更新于 2026 年 10 月）_。本次补丁为科学连接器带来原生数据源 API 与官方文件发现功能，为文献库引用新增阅读状态跟踪并支持筛选与批量更新，在 Web 界面中支持会话包的导出与导入，并将本地服务生命周期与显式保活请求绑定。此外还新增手动更新入口（可显示安装程序位置）、在设置中提供安全政策链接，并修复网络权限、OpenCode 2.x 兼容性、macOS Notebook 工具发现以及 Windows Notebook 启动等待等问题。详情请查看 [v1.0.5 发行说明](../../release-notes/1.0.5/zh-Hans.md)。
+[查看 v1.4.3 完整版本说明](https://github.com/aipoch/open-science/releases/tag/v1.4.3)
 
-<p align="center">
- <img width="1920" height="1140" alt="AIPOCH Open-Science 首屏横幅：Science, Open to All——开源、模型无关、可自托管的科学 AI 研究工作台" src="../images/readme/open-science-banner.png" />
-</p>
+<a id="share-your-research"></a>
 
-## 目录
+## 一份可分享的研究记录，一部可观看的研究影片
 
-- [快速开始](#-快速开始)
-- [产品导览](#产品导览)
-- [AIPOCH Open-Science `.science` 包](#aipoch-open-science-science-包)
-- [AIPOCH Open-Science 论文与引用](#aipoch-open-science-论文与引用)
-- [基准测试表现](#基准测试表现)
-- [核心能力](#核心能力)
-- [模型服务商](#模型服务商)
-- [数据、权限与信任](#数据权限与信任)
-- [开发与打包](#开发与打包)
-- [常见问题](#常见问题)
-- [贡献者](#贡献者)
-- [参与项目](#参与项目)
-- [许可证](#许可证)
+用[`.science` 包](https://aipoch.com/docs/guides/research-packages/)交接研究结果。选择要分享的对话分支、文件版本、Notebook 记录和验证证据，也可添加补充文件。接收者可将包导入自己的项目，打开只读记录，查看图表所用的输入。验证记录反映发送方做过的检查。在桌面端选择“创建副本以继续”可获得可编辑的副本。
+
+用[研究影片](https://aipoch.com/docs/guides/research-films/)展示同一项工作。在桌面端对已完成的对话分支选择“生成研究短片”。配置的模型根据会话记录编写演示内容，影片配有英文旁白。预览后可下载 HTML 播放器或导出 MP4。如果所选分支已生成影片，`.science` 包也可携带其播放器。
 
 ## 🚀 快速开始
 
@@ -83,11 +83,19 @@ AIPOCH Open-Science 支持机器学习、统计学、生命科学、化学、材
 | --------------------------------------- | ----------------------------------------- |
 | macOS 12+ — Apple 芯片（M1 或更新型号） | 适用于 Apple Silicon / ARM64 的 macOS DMG |
 | macOS 12+ — Intel                       | 适用于 Intel / x64 的 macOS DMG           |
-| Windows x64                             | Windows x64 安装程序（已代码签名）        |
+| Windows 10/11 x64                       | Windows x64 安装程序（已代码签名）        |
 | Linux x64                               | Linux x64 AppImage 或 Debian 软件包       |
 | Linux ARM64                             | Linux ARM64 AppImage 或 Debian 软件包     |
 
-从[官方应用下载页面](https://aipoch.com/open-science/download)下载安装包；如需校验，请参阅[验证下载](../../SECURITY.md#verifying-your-download)。
+安装前的校验方法见[验证下载](../../SECURITY.md#verifying-your-download)。
+
+在 Windows 10/11 x64 上，可以从 [Microsoft Store](https://apps.microsoft.com/detail/XP99DM5G64X10X) 安装桌面应用，也可以在 PowerShell 中使用 WinGet 安装。
+
+```powershell
+winget install --id AIPOCH.Open-Science --exact --source winget
+```
+
+各分发渠道提供的版本可能不同。详情见[安装和更新指南](https://aipoch.com/docs/guides/installation/)。
 
 macOS 用户也可以通过 [Homebrew](https://brew.sh) 安装：
 
@@ -103,6 +111,8 @@ brew install aipoch/tap/open-science
 
 该 Formula 自带 Node，无需启动桌面应用；其版本可能与桌面 Cask 不同。前提条件与升级方式见[独立运行时指南](../standalone-runtime.md)。
 
+也可从 [GitHub Release 的 Assets](https://github.com/aipoch/open-science/releases/latest) 下载自带 Node.js 的独立 CLI 压缩包，适用于 macOS 和 Linux（ARM64 或 x64）以及 Windows x64。
+
 如需独立 CLI 和 Web 界面，可使用 **Node.js 22.13.0 或更高版本**安装已发布的 [npm 软件包](https://www.npmjs.com/package/@aipoch/open-science)：
 
 ```bash
@@ -117,20 +127,11 @@ Windows 重装会保留研究数据；如需彻底清理，请参阅[数据重�
 
 ### 2. 完成首次设置
 
-按向导依次完成：**环境 → 数据位置 → 智能体运行时 → 模型服务商 → Notebook 运行时**。
+首次启动后，按向导连接模型服务商。需要调整数据位置、智能体或 Notebook 时，可进入高级设置。最后确认完成设置，即可开始使用。
 
-完成必需的环境和智能体运行时检查，并测试模型连接。Python/R Notebook 配置可选；Notebook 和数据位置都可稍后在设置中调整。
+首次设置完成后，可在系统设置中调整外观和通知。在通用设置中可查看应用信息、诊断和命令行工具，也能打开手动安装与更新指南。
 
-<table>
-  <tr>
-    <td width="50%"><img src="../images/readme/onboarding-environment.jpg" alt="AIPOCH Open-Science 自动执行首次启动环境检查"></td>
-    <td width="50%"><img src="../images/readme/onboarding-model-provider.jpg" alt="AIPOCH Open-Science 首次启动模型服务商配置"></td>
-  </tr>
-  <tr>
-    <td align="center"><sub>主机兼容性、存储和网络检查</sub></td>
-    <td align="center"><sub>服务商、API Key、端点和模型验证</sub></td>
-  </tr>
-</table>
+原“模型”设置页现更名为**本地能力**，集中管理 PDF 提取、OCR 语言包和研究语音讲解；在本地生成旁白需要安装语音模型。
 
 ### 3. 开始研究项目
 
@@ -140,177 +141,51 @@ Windows 重装会保留研究数据；如需彻底清理，请参阅[数据重�
 
 > 本 README 中的截图用于说明工作流程。标签、目录和其他界面细节可能与所安装版本不同。
 
-## 产品导览
+<a id="核心能力"></a>
 
-### 从研究请求到可追溯结果
+## 用 AIPOCH Open-Science 可以做什么？
 
-以一个具有代表性的生物信息学任务为例：复现已发表的差异表达分析，将重新生成的结果与论文比较，并交付审阅所需的报告、表格和图像。以下截图来自已记录的 AIPOCH Open-Science 工作流，用于展示各个阶段，并非同一次连续会话。
+| 任务         | 工作方式                                                                                    |
+| ------------ | ------------------------------------------------------------------------------------------- |
+| 审阅文献     | 从 Zotero 导入文献，或直接检索 PubMed 并导入论文，按自己的标准筛选，打开原文 PDF 核对发现。 |
+| 分析数据     | 在 Notebook 中运行 Python 或 R，将输出的图表与源文件对照查看。                              |
+| 追溯结果     | 在溯源视图中查看某个文件版本的输入、代码及执行历史。配方、输入和运行环境齐备时可以重跑。    |
+| 交接结果     | 分享[`.science` 包](#share-your-research)，让他人检查结果背后的步骤和文件版本。             |
+| 扩展工作流程 | 启用科学数据连接器，选择内置技能，或从市场安装其他技能和专家。                              |
+| 选择模型     | 连接支持的服务商、自定义网关，或使用支持的 Claude 或 Codex 订阅。可用协议取决于智能体后端。 |
 
-#### 1. 明确研究任务与证据
+<a id="基准测试表现"></a>
 
-说明研究问题、来源论文与数据集、必需的方法或阈值、预期输出和验收标准。上传支持文件，或使用 `@` 引用已有项目产物，让智能体从明确的输入开始，而不是依赖隐藏上下文。
+## 基准测试结果
 
-<p align="center">
-  <img src="../images/readme/product-tour-task.jpg" alt="AIPOCH Open-Science 论文复现任务，在同一工作区中显示研究结论、生成产物和来源比较" width="900">
-</p>
+AIPOCH 对 AIPOCH Open-Science 进行了评测，任务涵盖查找论文、回答论文内容相关问题和执行研究计划。以下结果来自 AIPOCH 自行开展的测试，每项成绩对应特定任务与评测配置。 评测还覆盖计算复现和基于数据的假设发现。
 
-#### 2. 使用可检查的科学工具执行
-
-智能体可以在共享 Notebook 中组合科学技能、受权限控制的研究连接器、搜索、文件操作以及 Python 或 R 代码。生成图像可与研究摘要并排审阅，产物记录则提供已捕获的生成代码和执行证据供检查。
-
-<p align="center">
-  <img src="../images/readme/product-tour-execute.png" alt="AIPOCH Open-Science 生物信息学分析，并排显示研究摘要、生成图像和已捕获的生成代码" width="900">
-</p>
-
-#### 3. 就地审阅报告、表格和图像
-
-最终回答会概述哪些结果成功复现、哪些存在差异，以及需要关注的局限。生成的 Markdown 报告、CSV 表格、图像和其他研究产物会继续附属于会话，并汇集到项目文件库，可在对话旁预览，也可用于后续工作。
-
-<p align="center">
-  <img src="../images/readme/product-tour-output.jpg" alt="AIPOCH Open-Science 复现结果，在智能体说明旁预览差异表达图像和生成文件" width="900">
-</p>
-
-#### 4. 将每个产物追溯到证据
-
-每个生成产物都以不可变且带校验和的版本保存。其 **Provenance** 视图可显示生成代码与执行历史、引用的输入、观测到的环境清单、生成该产物的对话分支，以及限定到该版本的 Reviewer 结果。无法验证的证据会标记为不可用，而不会被推断补全。
-
-<p align="center">
-  <img src="../images/readme/product-tour-provenance.jpg" alt="AIPOCH Open-Science 研究产物预览，其中包含用于追溯生成结果的 Provenance 入口" width="900">
-</p>
-
-## AIPOCH Open-Science `.science` 包
-
-将已完成的研究会话导出为可移植的 `.science` 包，用于审阅、交接和归档。选择要纳入的对话分支、文件版本、Notebook 记录和验证证据，然后将包导入其他项目或计算机。
-
-桌面应用、本地 Web 会话和无界面 CLI 均支持导出与导入。远程 Web 会话无法从任意本地路径读取或写入 `.science` 包。
-
-**导出 → 传递 → 检查**
-
-1. 导出已完成的会话，并选择要纳入的内容。
-2. 将 `.science` 文件传递给协作者，或转移到另一台计算机。
-3. 将它导入项目。右侧的 **Research replay** 展示记录过程，左侧对话可针对记录提问并引用固定步骤。
-
-导入记录保持只读；浏览回放不会执行代码、调用模型或恢复凭据。首次提问会创建关联的可写讨论；使用 **Create a copy to continue research** 创建副本后可继续研究。重新运行结果仍需要完整配方、必要输入和可用运行环境。
-
-Side Chat 对话、私人阅读书签和凭据不随包导出，所含文件取决于导出选择。收到的验证记录描述发送方执行过的检查，不代表接收计算机已重新运行。详见 [`.science` 包指南](https://aipoch.com/docs/guides/research-packages/)。
-
-## AIPOCH Open-Science 论文与引用
-
-**[AIPOCH Open-Science: An Open-Source AI Research Workbench with Reproducible .science Packages](https://arxiv.org/abs/2610.17110)**
-
-arXiv 预印本 · [v1](https://arxiv.org/abs/2610.17110v1) · 提交于 2026 年 10 月 12 日。
-
-我们的预印本介绍了 AIPOCH Open-Science：一个开源 AI 科研工作台，通过可移植的 `.science` 包共享研究上下文、产物版本和验证记录。阅读论文，了解包交换设计与受控评估。
-
-如果在研究中使用 AIPOCH Open-Science，可引用这篇预印本：
+| 任务             | Benchmark                              | AIPOCH Open-Science 的结果                                                                                                                  |
+| ---------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| 找到目标论文     | LitQA2-FullText-Search                 | 在 LitQA2-FullText-Search 的 **75 道测试题中，有 68 道的目标论文出现在前 30 条结果中**（**Recall@30 为 90.67%**，gpt-6-astra）。            |
+| 根据文献回答问题 | LitQA2-FullText                        | 在独立的 LitQA2-FullText 测试中，Open-Science **答对 75 题中的 70 题**（**准确率 93.33%**，deepseek-flash，Max 推理）。                     |
+| 综合带引用的答案 | ScholarQA-CS2                          | 使用 deepseek-v4-flash，在 ScholarQA-CS2 的 100 道验证题上获得 **0.9289/1 的综合质量分数**。官方测试参考结果使用不同的题目。                |
+| 执行研究流程     | ASI-Bench                              | 在使用相同模型的本地 ASI-Bench 测试中，Open-Science 的 B4 得分为 **59.46**，Codex 为 **55.45**。B2 得分几乎相同（**56.11** 与 **56.09**）。 |
+| 复现 ML/NLP 实验 | AstaBench SUPER-Expert                 | 使用 DeepSeek Flash/Max 在 45 题本地测试中取得 **46.30%** output_match/mean。                                                               |
+| 修复科研软件     | SWE-bench Science，119 道任务          | 使用 GPT-6 Astra 的本地测试通过 **62/119** 道任务（**52.10%**）。                                                                           |
+| 执行科研工作流   | TB-Science 0.1                         | 70 道任务，GPT-6 Astra/max：210 次本地执行中 **145 次通过**（**69.05%**）；非官方榜单名次，逐次记录未公开。                                 |
+| 分析生物医学数据 | BiomniBench-DA                         | 在 BiomniBench-DA Public 50 上，两位评审模型的评分分别为 **81.04** 和 **77.06**，等权平均为 **79.05**。                                     |
+| 复现已发表的结果 | CORE-Bench-Hard                        | CORE-Bench-Hard — 本地评测答对 37 项测试任务中的 36 项（97.30%），最终统计包含复测。                                                        |
+| 根据数据提出假设 | DiscoveryBench                         | DiscoveryBench — 在验证集的 25 项任务上，本地模型评分的均值为 0.7467/1。                                                                    |
+| 比较研究论文     | ArxivDIGESTables-Clean, 100 项测试任务 | **49.03%** (`score_tables/mean`). 使用替代评审模型的本地评测.                                                                               |
 
 <details>
-<summary>BibTeX 引用</summary>
+<summary>评测范围与报告</summary>
 
-```bibtex
-@misc{ouyang2026aipochopenscienceopensourceai,
-      title={AIPOCH Open-Science: An Open-Source AI Research Workbench with Reproducible .science Packages},
-      author={Wen Ouyang and Bocheng Huang and Qianyu Yao and Fei Sun and Minying Deng and Haoyue Cheng and Wenwen Zhou and Lei Mou and Yusi Wei and Jiang Li and Kun Zhu and Lei Wang and Yi Feng and Jiaheng Dai and Ke Qian and Dan Wang and Yahui Wang and Chenyi Wang and Mingsheng Lyu and Yaqiang Zhang and Ping Zheng and Chunhua Tang and Xinge Ma and Xu Zhang and Youjia Fan and Can Lu and Zhijun Dai and Man Hu and Qiqi Xie and Beinan Liu and Yuanning Guo and Yunze Liu and Jinhong Jiang and Xianjun Fu and Mingwei Zhang and Yuanji Xu and Shilin Xia and Bowen Yang and Mingjun Yu and Jingdun Xie and Xuwei Chen and Xia Zou and Yuzhou Xue and Jianguo Zhou and Chunhao Cao and Donghao Tian and Lei Huang and Jinxiao Li and Shengrong Long and Zefeng Song and Honglin Li and Jiang Luo and Wenying Jiang and Shanshan Li and Lei Dai and Ning Jiang and Ying Cai and Chaohui Li and Chunyan Peng and Hetong Zhao and Angqing Li and Chunyan Yang and Chongyang Sun and Yong Li and Xinyu Shi and Wei Dai and Ming Peng and Chen Sang and Yuanyuan Han and Desong Qiu and Haixin Miao and Jian Xu and Yi Chen and Xiaoliang Shi and Tian Shen and Teng Hu and Shuhao Wang and Yingyong Hou and Huimei Wang},
-      year={2026},
-      eprint={2610.17110},
-      archivePrefix={arXiv},
-      primaryClass={cs.SE},
-      url={https://arxiv.org/abs/2610.17110},
-}
-```
+**评测范围：** 报告涵盖 2026 年 8 月至 12 月、使用所列模型与数据划分开展的本地或内部测试，并未针对当前版本重新运行。参考成绩是历史快照，并非实时排名。不同基准系列的分数不能直接比较，数值差距不代表统计显著性。
+
+评测详情见 [AstaBench 与 ASI-Bench 报告](https://aipoch.com/benchmark/open-science)、[BiomniBench-DA 报告](https://aipoch.com/blog/open-science-biomnibench-da)和 [TB-Science 0.1 本地测试报告](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result)。另见 [SUPER-Expert 本地测试报告](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result)。 另见 [SWE-bench Science 本地测试报告](https://aipoch.com/blog/aipoch-open-science-swe-bench-science-local-result)。
+
+[CORE-Bench-Hard · 复现评测报告](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
+
+[ArxivDIGESTables-Clean · 评测报告](https://aipoch.com/blog/aipoch-open-science-arxivdigestables-clean)
 
 </details>
-
-## 基准测试表现
-
-AstaBench、ASI-Bench 与 BiomniBench-DA 是三套相互独立的基准，任务、数据集和评分方式不同，结果分别报告，不能横向比较。
-
-### 🏆 AstaBench：LitQA2 Test 并列最高展示分数，90.67% Recall@30
-
-AIPOCH Open-Science 使用 **gpt-6-astra**，在官方75题 LitQA2-FullText-Search Test 题集的本地评测中取得 **90.67% Recall@30（68/75）**。在10月26日报告快照收录的27条结果中，这一本地 Test 成绩与 Asta Paper Finder 和 Asta v0 **并列最高**，三者均为90.67%。该成绩来自官方 Test 题集的本地评测，尚未作为官方榜单结果提交，也不代表取得官方榜单名次。
-
-**ScholarQA-CS2：** AIPOCH Open-Science 使用 **deepseek-v4-flash**，在 **100题 Validation 题集**上取得 **0.9289/1的综合得分**。报告所列的官方 Test 最高参考分数为 **0.9192**，来自不同题集，因此两项结果不构成直接排名。
-
-![AIPOCH Open-Science 的 AstaBench 概览：LitQA2 Test 题集 Recall@30 为90.67%，ScholarQA-CS2 Validation 综合得分为0.9289；本地结果与官方参考记录分开展示](../images/readme/astabench-literature-research-overview.jpg)
-
-<details>
-<summary><strong>LitQA2-FullText-Search 结果对照</strong></summary>
-
-![AIPOCH Open-Science 在75题 LitQA2 Test 题集上取得90.67% Recall@30，与报告快照中的最高展示分数并列；该结果并非官方榜单提交](../images/readme/astabench-litqa2-test.jpg)
-
-该本地测试于2026年10月23日运行。图中包含1条 AIPOCH Open-Science 本地 Test 结果和26条官方参考记录。同分结果使用等长条形，行顺序不区分同分名次。AIPOCH 的本地成本未统一核算，因此该图不能支持成本效率比较。
-
-此前使用 **DeepSeek v4-flash (max)** 的本地评测在另一组10题 Validation 题集上取得 **100% Recall@30（10/10）**，报告记录了该结果的3次本地重复测试。Test 与 Validation 使用不同题目，分别报告。
-
-</details>
-
-<details>
-<summary><strong>ScholarQA-CS2 Validation 结果与 Test 参考</strong></summary>
-
-![AIPOCH Open-Science 在100题 ScholarQA-CS2 Validation 题集上取得0.9289的综合得分；官方 Test 参考记录使用不同题目，不构成直接对比排名](../images/readme/astabench-scholarqa-cs2.jpg)
-
-图中将1条本地 Validation 结果与41条官方 Test 参考记录分开展示。报告正文还提及 `gpt-5.6-sol` 的一项 Validation 得分0.7905，但源表未列出该条目，也未说明题数。
-
-</details>
-
-Recall@30 衡量目标论文是否出现在提交结果的前30篇中，不是科学问答正确率。ScholarQA-CS2 得分衡量回答的综合质量，不是全部答对的问题所占比例。
-
-### 🏆 ASI-Bench B1–B4：报告所列四项对照均为最高展示分数
-
-AIPOCH Open-Science 使用 **GPT-6（gpt-6-astra / xhigh）**，结合领域专家与技能，在 ASI-Bench B1、B2、B3、B4 四项测试中分别取得 **79.35、56.11、59.67和59.46分**，均为报告所列对照中的最高展示分数。四种评测条件依次考察**执行完整科研方案、组织研究流程、自主选择方法，以及在干扰信息下完成自主研究**，覆盖从方法实现到自主科研执行的不同任务条件。
-
-同模型、同名推理强度的本地 Codex 对照分别为74.78、56.09、58.12和55.45分，我方数值分别高 **4.57、0.02、1.55和4.01分**。B1、B2报告完成3次本地重复测试；B3、B4均为每轮60题、3次本地测试的均值。
-
-![AIPOCH Open-Science 的 ASI-Bench B1–B4 成绩分别为79.35、56.11、59.67和59.46分，图中区分本地结果与公开参照](../images/readme/asi-bench-b1-b4.jpg)
-
-本地测试采用seed31415；B1有效计分59项，1项因报告所述评分器异常排除。B3/B4采用v0.32.0及替代裁判。公开参照的任务实例、配置和裁判条件不同；B2的0.02分仅为数值差异。
-
-### 🏆 BiomniBench-DA Public 50：所汇总对照中的最高展示分数，79.05分
-
-AIPOCH Open-Science 使用 **gpt-5.6-sol（xhigh）**，在标记为 BiomniBench-DA Public 50 的50项生物医学数据分析任务内部评测中取得 **79.05分**，为所汇总对照中的最高展示分数。成绩由 Gemini 3.1 Pro 裁判的 **81.04分**与 DeepSeek v4-pro 裁判的 **77.06分**等权平均得到，反映该配置在生物医学数据分析过程中的综合表现。详见[评测报告](https://aipoch.com/blog/open-science-biomnibench-da)。
-
-![AIPOCH Open-Science 的 BiomniBench-DA Public 50 内部评测取得79.05双裁判均分，两位裁判分数分别为77.06与81.04](../images/readme/biomnibench-public50-leaderboard.png)
-
-该对照混合了不同裁判覆盖的记录，不能视为统一裁判条件下的正式排名。
-
-**评测说明：**以上为 AIPOCH Open-Science 于2026年8—10月自行报告的本地或内部评测结果，使用所注明的数据集及划分，未针对当前发布版本重新运行。在官方 Test 题集上进行本地测试，不代表已提交官方榜单或取得榜单名次。参考数值来自历史报告快照，并非实时排名；Validation 与 Test 结果不能直接比较。任务实例、模型配置、裁判覆盖范围和成本核算方式的差异，限制了跨系统比较。数值持平或存在差距，不代表具有统计显著性的提升。
-
-## 核心能力
-
-AIPOCH Open-Science 在一个本地工作区中整合项目管理、多模型智能体执行、Python 和 R Notebook、科学数据连接器、带来源的不可变产物版本，以及受权限控制的人工参与机制。不断变化的目录、打包细节和新增选项应以已安装应用及[最新发行说明](https://github.com/aipoch/open-science/releases/latest)为准。
-
-| 领域                           | 核心能力                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **科学技能**                   | 提供 **23 个内置技能**，并可从 [Skills Marketplace](https://github.com/aipoch/openscience-skill-marketplace) 安装 **525 个技能**，支持一键安装与更新。可通过对话或已完成的工作创建技能，导入技能包及 GitHub 来源，并保存 GitHub 仓库供后续导入时复用；仅保存仓库不会安装其中的技能。市场投稿经审核后发布，本地导入不会自动上架。                                                                                                                                                                                                              |
-| **连接器**                     | 通过 **43 个内置连接器** 访问科学资源，也可添加自定义本地或远程 MCP 连接器。部分内置数据源默认关闭，需要按数据源明确启用。支持工具级权限管理，以及连接器配置的导入和导出。                                                                                                                                                                                                                                                                                                                                                                    |
-| **专家与委派**                 | 从 [Specialist Marketplace](https://github.com/aipoch/openscience-specialist-marketplace) 安装 **10 个专家**，或创建和定制个人专家，由主智能体委派任务。专家包支持导入和导出；市场投稿经审核后发布，本地导入不会自动上架。                                                                                                                                                                                                                                                                                                                    |
-| **模型与智能体后端**           | 连接云端模型、兼容的自定义网关，或使用 Claude、Codex 订阅登录。支持 Claude Code、OpenCode、Codex 和 CodeBuddy 四种智能体后端，并提供模型连接检查、图片输入和推理强度设置。                                                                                                                                                                                                                                                                                                                                                                    |
-| **项目、会话与 `.science` 包** | 管理项目，支持会话置顶、消息分支、侧边对话和历史恢复。将会话导出为**可移植的 `.science` 包**，并导入其他项目或计算机，携带对话分支、所选文件版本、Notebook 记录和验证证据。导入结果为只读历史，不执行代码或恢复凭据；侧边对话和书签不随包导出，文件范围取决于导出选择。                                                                                                                                                                                                                                                                       |
-| **审阅智能体**                 | 按需开启自动审阅，在独立上下文中核对智能体已完成轮次的回复、执行记录及相关文件证据。生成带依据的通过、警告或失败检查项，发现问题后可触发主智能体修正，并在有限轮次内复审。保留审阅日志与问题处理状态，审阅范围限于该轮可用记录。                                                                                                                                                                                                                                                                                                              |
-| **Python、R、Notebook 与 HPC** | 使用托管环境或自配解释器，在本地运行 Python、R、Notebook 和 Shell 任务，支持后台执行与历史记录。也可通过 SSH 连接远程主机或使用 Slurm 提交作业；远程计算需具备下方 FAQ 所述的主机、软件、资源和权限。                                                                                                                                                                                                                                                                                                                                         |
-| **文献库**                     | 导入和管理文献与 PDF，支持合集、标签、项目关联、笔记及重复条目合并。通过 Semantic Scholar 发现论文的参考文献与施引文献，下载和预览补充附件，并拖放导入 PDF 或书目文件。查找开放获取全文，阅读 PDF 并提取图表，在会话中调用库内文献辅助分析。对于 DOI 有效的文献，可手动通过 Crossref 检查已知撤稿或更正；检查会将 DOI 发送给 Crossref，且覆盖范围并不完整，因此没有提示不代表论文未受影响。生成参考文献，将文献导出为 BibTeX 或 RIS，并将 Smart Screening 判定导出为 CSV。 手动设置未读、阅读中或已读状态，支持批量设置所选文献并按状态筛选。 |
-| **科学文件与预览**             | 单个上传文件最大 **10 GiB**，支持项目文件管理及科学数据、PDF、Office 文档、图像、代码和分子结构预览。这是上传大小限制，不代表模型可以读取全部内容；模型上下文、附件解析和预览各有限制。大文件通常需要通过代码分块读取或分析。                                                                                                                                                                                                                                                                                                                 |
-| **产物与溯源**                 | 保存不可变的产物版本及可用的生成代码、输入、执行历史、环境信息和审阅证据。可从已授权文件夹导入产物；AIPOCH Open-Science 会将每个导入文件复制到受管理的产物存储中。在桌面端，可使用完整执行配方、必要输入和可用运行时重放符合条件的版本，比较输出并导出验证记录。证据缺失可能阻止验证，重放检查不证明科学结论有效。                                                                                                                                                                                                                            |
-
-支持持久化 PDF 批注与文档笔记。配置筛选模型后，智能合集可按纳入／排除标准评估文献；AI 判断与人工判断分别记录，用于辅助人工审阅。
-
-翻译版 PDF 可选择将正文和图注重排为单栏、内容优先的版式，同时保留原始图像、表格、公式和参考文献，并提供源文件与输出文件的页码映射，便于对照。新安装中，Notebook 与 Shell 文件夹限制默认开启，将这些运行时限制在工作区、已批准的文件夹和工具所需文件内；此设置不控制智能体原生工具或远程计算机。
-
-桌面端还可将产物溯源导出为 RO-Crate 1.1。与版本绑定的环境包只有在捕获内容完整且兼容目标平台时，才能用于创建托管环境；这不等于完整计算机备份。
-
-## 模型服务商
-
-AIPOCH Open-Science 在产品层面不限定模型：可连接主要云端 LLM 服务商、自定义网关，或复用现有 Claude、Codex 订阅。当前可用服务商取决于所选智能体后端及其支持的 API 协议。可使用以下连接方式：
-
-| 服务商模式           | 工作方式                                                                                                                                                                                                                                                                                                             |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **内置云服务商**     | 从已安装应用显示的服务商列表中选择，并使用要求的密钥进行认证。                                                                                                                                                                                                                                                       |
-| **自定义网关**       | 提供 Base URL 和准确模型 ID，选择智能体后端支持的 API 协议（Messages、Chat Completions 或 Responses），然后执行连接测试。远程网关要求 HTTPS 和 API Key；`localhost`、`127.0.0.1` 或 `[::1]` 等回环端点可以使用 HTTP 并省略密钥。预设包括 Ollama、LM Studio、llama.cpp 和 vLLM。默认 API 格式不保证服务器或模型兼容。 |
-| **Codex 订阅**       | 选择 Codex 智能体框架，然后在服务商类型中选择 Codex 订阅。                                                                                                                                                                                                                                                           |
-| **Claude 订阅**      | 通过两种模式登录 Claude 订阅：**共享**（浏览器登录，将凭据存入默认 `~/.claude` 配置）或**隔离**（应用在自有 `CLAUDE_CONFIG_DIR` 下管理 `claude setup-token`，与 `~/.claude/` 完全隔离，并提供浏览器流程和粘贴令牌的回退方式）。                                                                                      |
-| **xAI (Grok) OAuth** | 使用内置的 xAI (Grok) OAuth 设备登录。可用性取决于 xAI 账户权限和所选后端支持的协议，请在应用中验证连接。                                                                                                                                                                                                            |
-
-有 25 个预设服务商选项，包括 OpenAI、Anthropic、DeepSeek、NVIDIA Build 等；可用模型和地区端点取决于安装版本及所选智能体后端。请以应用中的服务商选择器和连接测试为准。
 
 ## 数据、权限与信任
 
@@ -336,74 +211,49 @@ AIPOCH Open-Science 将项目数据、设置、产物版本和来源证据存储
 
 批准前检查连接器参数和工具活动。切勿在截图或公开问题日志中包含 API Key、访问令牌、患者标识符、未公开数据或敏感本地路径。
 
-## 开发与打包
+## 开发者指南
 
-AIPOCH Open-Science 由普通 Node 后端和 Electron 桌面客户端组成，使用 React、TypeScript、Prisma/SQLite 及基于 ACP 的智能体运行时。
-
-源代码开发前提条件：
-
-- Node.js 24（参见 [`.nvmrc`](../../.nvmrc)）及 npm
-- Git
-- Notebook 执行为可选功能，可使用应用管理的 Python/R 环境或自行配置的兼容解释器。
-
-```bash
-git clone https://github.com/aipoch/open-science.git
-cd open-science
-npm install
-npm run dev
-```
-
-构建命令与开发流程见[开发命令与打包参考](development-quick-reference.md)和[贡献指南](../../CONTRIBUTING.md)。
-
-### Localhost Web 和无界面模式
-
-Web 界面运行在普通 Node 后端上，无需 Electron 或图形显示。
-
-```bash
-npm run dev:web
-npm run pack:backend
-```
-
-Web 界面运行在普通 Node 后端上，无需 Electron 或图形显示。`npm run dev:web` 和 `npm run dev:headless` 会构建并启动后端及 Web 界面，不启动桌面或托盘。`OPEN_SCIENCE_WEB_PORT` 选择端口（默认 `44100`）；Ctrl+C 正常关闭前台服务。
-
-源码开发需要 Node.js 24。已发布的 npm 软件包和本地构建的独立 tarball 均需要 Node.js >=22.13.0。Release 压缩包、Homebrew Formula 和桌面命令启动器自带运行时。
-
-桌面与浏览器共享同一服务。在 v1.0.4 中，退出桌面只会停止它自行启动的后端；若连接的是 CLI 启动的服务，则只断开桌面连接。在当前 `main`（源码构建）中，应用连接及 `open-science start` 的显式保活请求会维持服务运行；退出最后一个应用时，只有不存在显式保活请求，服务才会停止。
-
-[CLI](../../packages/open-science/CLI.md) · [Node](../standalone-runtime.md)
-
-### 移动端远程访问
-
-可以通过 Remote.It 配对，从手机或平板电脑访问同一 localhost Web UI。使用六位 AIPOCH Open-Science 代码配对浏览器，并在桌面端批准一次；无需直接暴露回环服务器，工作区即可保持可访问。浏览器信任可撤销，模式变更或服务关闭会立即使活动远程会话失效。
-
-远程访问要求主机保持开机和联网，持续运行 AIPOCH Open-Science 与 Remote.It 代理，并已将主机添加到登录后的 Remote.It 账户。浏览器授权会到期，也可撤销；详见[远程控制指南](../remote-control.md)。
-
-### 无界面 CLI 和 SDK
-
-无界面 CLI 和零依赖 Node.js SDK 与桌面及 Web 界面使用同一本地守护进程、项目、会话、凭据和权限。详细用法与可发布软件包保存在一起，因此只需维护一份命令参考：
-
-- [CLI 指南](../../packages/open-science/CLI.md) — 安装、服务生命周期、任务自动化、产物、输出格式和退出码
-- [SDK 软件包概览](../../packages/open-science/README.md) — Node.js 快速开始和软件包入口点
-
-独立 CLI 可通过 `open-science mcp` 向外部 MCP 客户端提供研究工具。请先启动并完成所选配置文件对应服务的身份验证。适配器沿用该配置文件的现有权限，并不是独立沙箱或只读视图，因此已连接的客户端可以写入更改并产生模型费用。它不提供任意 Shell 或 RPC 访问、凭据管理、文件导入或导出、下载到指定路径，也不提供远程 HTTP MCP 端点。
+- **开发** · [从源码构建与打包](../development-quick-reference.md) · [参与贡献](../../CONTRIBUTING.md)
+- **运行 Open-Science** · [独立运行环境](../standalone-runtime.md) · [服务生命周期](../../packages/open-science/CLI.md#service-lifecycle) · [移动设备配对](https://aipoch.com/docs/guides/remote-access/#mobile-pairing)
+- **自动化** · [CLI](../../packages/open-science/CLI.md) · [Node.js SDK](../../packages/open-science/README.md) · [连接 MCP 客户端](../../packages/open-science/CLI.md#external-agents-through-mcp)
 
 ## 常见问题
 
-### 为什么模型连接测试失败？
+<a id="为什么模型连接测试失败"></a>
+
+<details>
+<summary>为什么模型连接测试失败？</summary>
 
 答：检查 API Key 是否缺少字符或含有空格，验证 Base URL 和地区，使用服务商准确的模型 ID，并确认网络访问和账户余额。对于 Claude 订阅，根据所选模式重新尝试共享浏览器登录，或刷新隔离的 `claude setup-token` 凭据。
 
-### 为什么设置期间 `Continue` 被禁用？
+</details>
+
+<a id="为什么设置期间-continue-被禁用"></a>
+
+<details>
+<summary>为什么设置期间 <code>Continue</code> 被禁用？</summary>
 
 答：当前步骤尚未满足必需条件。根据活动步骤，修复标记为 `Action needed` 的环境行，安装或修复所选智能体运行时，或验证模型服务商。Notebook 设置是可选的，只影响 Notebook 执行。
 
-### 如何在远程 HPC 集群上运行任务？
+</details>
 
-答：**Remote Compute (SSH)** 始终启用，无需在 Settings 中手动启用。先在 **Settings → Compute** 中注册 SSH 计算主机并使其对当前会话可用，然后通过自然语言或 `/remote-compute-ssh` 使用远程计算。你需要可访问的 SSH 主机、有效认证、所需目录的访问权限，以及任务所需的软件、依赖和计算资源。Direct SSH 不要求调度器；Slurm 模式要求可用的 Slurm 环境和作业提交权限。“始终启用”仅指该 Skill，不代表所有已注册主机始终可用。
+<a id="如何在远程-hpc-集群上运行任务"></a>
 
-### 是否提供命令行界面？
+<details>
+<summary>如何在远程 HPC 集群上运行任务？</summary>
 
-答：提供。启动独立后端需要安装独立 Node 软件包。通过 **Settings → General → Command line tool → Install command** 安装的命令用于控制已运行的桌面实例，此用途无需单独安装 Node.js。例外是 Debian 软件包自带的启动器，它可用自带的 Node 运行时启动自带后端。以下独立启动示例需要先安装独立软件包和普通 Node.js，再初始化本地配置并启动服务：
+答：**Remote Compute (SSH)** 始终启用，无需在 Settings 中手动启用。先在 **Settings → Connections → Compute** 中注册 SSH 计算主机并使其对当前会话可用，然后通过自然语言或 `/remote-compute-ssh` 使用远程计算。你需要可访问的 SSH 主机、有效认证、所需目录的访问权限，以及任务所需的软件、依赖和计算资源。Direct SSH 不要求调度器；Slurm 模式要求可用的 Slurm 环境和作业提交权限。“始终启用”仅指该 Skill，不代表所有已注册主机始终可用。
+
+自行连接的 Kubernetes、Hugging Face Jobs、Modal 和 Ray 目标也受支持。每次外部提交前需批准目标、命令、资源和输出；恢复记录可在重启后继续收集结果，已发布结果可从 Compute Preview 打开。需自行准备账户、软件、资源和权限，云端任务可能产生费用。
+
+</details>
+
+<a id="是否提供命令行界面"></a>
+
+<details>
+<summary>是否提供命令行界面？</summary>
+
+答：支持。安装独立 CLI，或使用 **设置 → 通用 → 命令行工具 → 安装命令** 控制已经运行的桌面实例。通过 npm 安装需要 Node.js；Homebrew 和自带运行时的独立发行包已包含 Node.js。初始化本地配置后，无需打开浏览器即可控制服务并提交科研任务：
 
 ```bash
 # 在后台启动服务
@@ -425,13 +275,25 @@ open-science artifacts download <artifact-id> --output ./report.md
 
 完整命令参考、JSON/JSONL 输出格式、退出码和无界面服务选项请查看 [CLI 指南](../../packages/open-science/CLI.md)。
 
-### 如何检查生成结果的来源？
+</details>
+
+<a id="如何检查生成结果的来源"></a>
+
+<details>
+<summary>如何检查生成结果的来源？</summary>
 
 答：打开生成产物并选择 **Provenance**。选择一个版本，以检查内容标识及可用的生成代码、执行历史、输入、环境清单、生成对话上下文和审查证据。AIPOCH Open-Science 无法验证的证据会标记为不可用。
 
-### 能否修改较早的请求而不丢失后续对话？
+</details>
+
+<a id="能否修改较早的请求而不丢失后续对话"></a>
+
+<details>
+<summary>能否修改较早的请求而不丢失后续对话？</summary>
 
 答：可以。编辑已完成的用户消息并重新发送，从该位置新建分支。原有后续轮次仍然可用，消息旁的修订箭头可在不同路径之间切换。
+
+</details>
 
 ## 贡献者
 
@@ -443,7 +305,7 @@ open-science artifacts download <artifact-id> --output ./report.md
 
 ## 参与项目
 
-AIPOCH Open-Science 通过 GitHub、Discord、X 和 AIPOCH 网站接收缺陷报告、功能建议、设计讨论、社区问题和项目贡献。请选择最符合你目标的渠道，并在公开分享项目详情前查看相关贡献指南与公开发布安全提醒。
+通过报告问题、建议功能、提问或贡献内容，一起改进 AIPOCH Open-Science。选择下方适合的渠道开始参与。
 
 | 渠道                                                                     | 用途                               |
 | ------------------------------------------------------------------------ | ---------------------------------- |
@@ -455,9 +317,32 @@ AIPOCH Open-Science 通过 GitHub、Discord、X 和 AIPOCH 网站接收缺陷报
 
 提交公开问题前，从日志和截图中移除 API Key、令牌、私有文件路径、未公开数据、患者标识符和其他敏感材料。开发工作流请参阅[贡献指南](../../CONTRIBUTING.md)。
 
-> ⭐ **Star 仓库：** 如果本项目对你有帮助，欢迎在 GitHub 上 Star。Star 仓库可以鼓励项目持续开发，只需片刻，却会对项目产生切实影响。
+> 如果 AIPOCH Open-Science 对你有帮助，欢迎在 GitHub 上为仓库 Star。
 
 已交付、部分实现和计划能力见[能力地图](../ROADMAP.md#capability-map)。
+
+<a id="aipoch-open-science-论文与引用"></a>
+
+## 引用
+
+如果你的研究使用了 AIPOCH Open-Science，请引用[AIPOCH Open-Science 预印本](https://arxiv.org/abs/2610.17110)。
+
+<details>
+<summary>BibTeX 引用</summary>
+
+```bibtex
+@misc{ouyang2026aipochopenscienceopensourceai,
+      title={AIPOCH Open-Science: An Open-Source AI Research Workbench with Reproducible .science Packages},
+      author={Wen Ouyang and Bocheng Huang and Qianyu Yao and Fei Sun and Minying Deng and Haoyue Cheng and Wenwen Zhou and Lei Mou and Yusi Wei and Jiang Li and Kun Zhu and Lei Wang and Yi Feng and Jiaheng Dai and Ke Qian and Dan Wang and Yahui Wang and Chenyi Wang and Mingsheng Lyu and Yaqiang Zhang and Ping Zheng and Chunhua Tang and Xinge Ma and Xu Zhang and Youjia Fan and Can Lu and Zhijun Dai and Man Hu and Qiqi Xie and Beinan Liu and Yuanning Guo and Yunze Liu and Jinhong Jiang and Xianjun Fu and Mingwei Zhang and Yuanji Xu and Shilin Xia and Bowen Yang and Mingjun Yu and Jingdun Xie and Xuwei Chen and Xia Zou and Yuzhou Xue and Jianguo Zhou and Chunhao Cao and Donghao Tian and Lei Huang and Jinxiao Li and Shengrong Long and Zefeng Song and Honglin Li and Jiang Luo and Wenying Jiang and Shanshan Li and Lei Dai and Ning Jiang and Ying Cai and Chaohui Li and Chunyan Peng and Hetong Zhao and Angqing Li and Chunyan Yang and Chongyang Sun and Yong Li and Xinyu Shi and Wei Dai and Ming Peng and Chen Sang and Yuanyuan Han and Desong Qiu and Haixin Miao and Jian Xu and Yi Chen and Xiaoliang Shi and Tian Shen and Teng Hu and Shuhao Wang and Yingyong Hou and Huimei Wang},
+      year={2026},
+      eprint={2610.17110},
+      archivePrefix={arXiv},
+      primaryClass={cs.SE},
+      url={https://arxiv.org/abs/2610.17110},
+}
+```
+
+</details>
 
 ## 许可证
 

@@ -80,6 +80,18 @@ const cases = [
   ],
   [
     'open-science-plan/generate_plan',
+    { decision: 'approved', approve: true },
+    'inner_authorization',
+    'plan_record_approved'
+  ],
+  [
+    'open-science-plan/generate_plan',
+    { decision: 'rejected', approve: true },
+    'inner_authorization',
+    'plan_record_rejected'
+  ],
+  [
+    'open-science-plan/generate_plan',
     { approve: true },
     'inner_authorization',
     'plan_record_approved'
@@ -141,8 +153,6 @@ describe('Auto operation policy through the public permission entry', () => {
     ['open-science-notebook/manage_environments', { action: 'list', execute: 'code' }],
     ['open-science-plan/generate_plan', { decision: 'maybe' }],
     ['open-science-plan/generate_plan', { approve: false }],
-    ['open-science-plan/generate_plan', { decision: 'approved', approve: true }],
-    ['open-science-plan/generate_plan', { decision: 'rejected', approve: true }],
     ['open-science-plan/generate_plan', { decision: 'approved', revision: 1 }],
     ['open-science-plan/generate_plan', {}],
     ['open-science-plan/generate_plan', { ...plan, decision: 'approved' }],

@@ -17,6 +17,8 @@ type ProjectFormDialogProps = {
   nameDraft: string
   descriptionDraft: string
   agentContextDraft: string
+  optimizationPromptDraft: string
+  agentTracingDraft?: boolean
   isSubmitting: boolean
   error: string | undefined
   errorDetail?: string
@@ -26,6 +28,8 @@ type ProjectFormDialogProps = {
   onNameChange: (value: string) => void
   onDescriptionChange: (value: string) => void
   onAgentContextChange: (value: string) => void
+  onOptimizationPromptChange: (value: string) => void
+  onAgentTracingChange?: (enabled: boolean) => void
   discardConfirmationOpen: boolean
   onKeepEditing: () => void
   onDiscardChanges: () => void
@@ -59,24 +63,40 @@ const useProjectFormDialog = (
   const [nameDraft, setNameDraft] = useState('')
   const [descriptionDraft, setDescriptionDraft] = useState('')
   const [agentContextDraft, setAgentContextDraft] = useState('')
+  const [optimizationPromptDraft, setOptimizationPromptDraft] = useState('')
+  const [agentTracingDraft, setAgentTracingDraft] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [errorDetail, setErrorDetail] = useState<string>()
   const [conflictProject, setConflictProject] = useState<Project>()
   const [formError, setFormError] = useState<string | undefined>(undefined)
   const [discardConfirmationOpen, setDiscardConfirmationOpen] = useState(false)
-  const initialDraft = useRef({ name: '', description: '', agentContext: '' })
+  const initialDraft = useRef({
+    name: '',
+    description: '',
+    agentContext: '',
+    optimizationPrompt: '',
+    agentTracing: false
+  })
 
   const openCreateDialog = useCallback((): void => {
     // A submission is in flight: ignore reopens so the pending mutation keeps its drafts.
     if (isSubmitting) return
 
-    initialDraft.current = { name: '', description: '', agentContext: '' }
+    initialDraft.current = {
+      name: '',
+      description: '',
+      agentContext: '',
+      optimizationPrompt: '',
+      agentTracing: false
+    }
     setDiscardConfirmationOpen(false)
     setConflictProject(undefined)
     setFormState({ mode: 'create' })
     setNameDraft('')
     setDescriptionDraft('')
     setAgentContextDraft('')
+    setOptimizationPromptDraft('')
+    setAgentTracingDraft(false)
     setFormError(undefined)
     setErrorDetail(undefined)
   }, [isSubmitting])
@@ -89,7 +109,9 @@ const useProjectFormDialog = (
       initialDraft.current = {
         name: project.name,
         description: project.description,
-        agentContext: project.agentContext ?? ''
+        agentContext: project.agentContext ?? '',
+        optimizationPrompt: project.optimizationPrompt ?? '',
+        agentTracing: project.sessionDefaults?.agentTracingEnabled === true
       }
       setDiscardConfirmationOpen(false)
       setConflictProject(undefined)
@@ -101,6 +123,8 @@ const useProjectFormDialog = (
       setNameDraft(project.name)
       setDescriptionDraft(project.description)
       setAgentContextDraft(project.agentContext ?? '')
+      setOptimizationPromptDraft(project.optimizationPrompt ?? '')
+      setAgentTracingDraft(initialDraft.current.agentTracing)
       setFormError(undefined)
       setErrorDetail(undefined)
     },
@@ -119,7 +143,9 @@ const useProjectFormDialog = (
     if (
       nameDraft !== initialDraft.current.name ||
       descriptionDraft !== initialDraft.current.description ||
-      agentContextDraft !== initialDraft.current.agentContext
+      agentContextDraft !== initialDraft.current.agentContext ||
+      optimizationPromptDraft !== initialDraft.current.optimizationPrompt ||
+      agentTracingDraft !== initialDraft.current.agentTracing
     ) {
       setDiscardConfirmationOpen(true)
       return
@@ -138,6 +164,7 @@ const useProjectFormDialog = (
 
     const description = descriptionDraft.trim()
     const agentContext = agentContextDraft.trim()
+    const optimizationPrompt = optimizationPromptDraft.trim()
     const isCreate = formState.mode === 'create'
 
     setIsSubmitting(true)
@@ -145,13 +172,22 @@ const useProjectFormDialog = (
     setErrorDetail(undefined)
 
     const request = isCreate
-      ? createProject({ name, description, agentContext })
+      ? createProject({
+          name,
+          description,
+          agentContext,
+          optimizationPrompt
+        })
       : updateProject({
           id: formState.projectId,
           name,
           description,
           agentContext,
-          expectedUpdatedAt: formState.expectedUpdatedAt
+          optimizationPrompt,
+          expectedUpdatedAt: formState.expectedUpdatedAt,
+          ...(agentTracingDraft !== initialDraft.current.agentTracing
+            ? { agentTracingEnabled: agentTracingDraft }
+            : {})
         })
 
     void request
@@ -206,7 +242,7 @@ const useProjectFormDialog = (
       open: formState !== null,
       title: isEdit ? t('Project Settings') : t('New project'),
       description: isEdit
-        ? t("Update this project's name, description, and agent context.")
+        ? t("Update this project's name, description, agent context, and optimization prompt.")
         : t('Group related sessions under a project. You can rename it later.'),
       submitLabel: isSubmitting
         ? isEdit
@@ -218,6 +254,8 @@ const useProjectFormDialog = (
       nameDraft,
       descriptionDraft,
       agentContextDraft,
+      optimizationPromptDraft,
+      agentTracingDraft: isEdit ? agentTracingDraft : undefined,
       isSubmitting,
       error: formError,
       errorDetail,
@@ -225,10 +263,16 @@ const useProjectFormDialog = (
       onLoadLatest: conflictProject ? () => openEditDialog(conflictProject) : undefined,
       onKeepDraft: conflictProject
         ? () => {
+            const savedTracing = conflictProject.sessionDefaults?.agentTracingEnabled === true
+            if (agentTracingDraft === initialDraft.current.agentTracing) {
+              setAgentTracingDraft(savedTracing)
+            }
             initialDraft.current = {
               name: conflictProject.name,
               description: conflictProject.description,
-              agentContext: conflictProject.agentContext ?? ''
+              agentContext: conflictProject.agentContext ?? '',
+              optimizationPrompt: conflictProject.optimizationPrompt ?? '',
+              agentTracing: savedTracing
             }
             setFormState({
               mode: 'edit',
@@ -243,6 +287,8 @@ const useProjectFormDialog = (
       onNameChange: setNameDraft,
       onDescriptionChange: setDescriptionDraft,
       onAgentContextChange: setAgentContextDraft,
+      onOptimizationPromptChange: setOptimizationPromptDraft,
+      onAgentTracingChange: setAgentTracingDraft,
       discardConfirmationOpen,
       onKeepEditing: () => setDiscardConfirmationOpen(false),
       onDiscardChanges: closeFormDialog,

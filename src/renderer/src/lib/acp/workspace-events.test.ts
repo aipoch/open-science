@@ -32,7 +32,10 @@ import {
 } from '../../stores/session-store'
 import { buildWorkspaceHistoryReplay } from './history-preamble'
 import { saveSessionInOrder } from '../session-persistence/session-persistence'
-import { useWorkspaceOperationErrors } from './workspace-operation-error'
+import {
+  useWorkspaceElicitationFailures,
+  useWorkspaceOperationErrors
+} from './workspace-operation-error'
 import {
   applyWorkspaceRuntimeEvent,
   applyWorkspaceRuntimeEventBatch,
@@ -175,6 +178,7 @@ describe('workspace runtime events', () => {
     resetWorkspaceRuntimeEventOwnerForTests()
     useSessionStore.setState(createInitialSessionState())
     useWorkspaceOperationErrors.setState({ errors: {} })
+    useWorkspaceElicitationFailures.setState({ failures: {} })
     usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
     useNavigationStore.setState({ view: 'home', activeProjectId: undefined })
     useSessionStore.getState().appendUserMessage({
@@ -229,6 +233,8 @@ describe('workspace runtime events', () => {
   it.each([
     'older-prompt',
     'inactive-branch',
+    'inactive-frame',
+    'inactive-message-branch',
     'missing-prompt',
     'terminal',
     'commit-failure'
@@ -246,7 +252,8 @@ describe('workspace runtime events', () => {
         elicitation: {
           message: 'Continue?',
           fields: [],
-          state: 'pending',
+          state: 'answered',
+          continuationPending: true,
           durable: {
             kind: 'agent-user-choice',
             requestId: 'choice',
@@ -271,11 +278,14 @@ describe('workspace runtime events', () => {
           level: 'error',
           promptMessageId: scenario === 'missing-prompt' ? undefined : originalPrompt,
           title: scenario === 'terminal' ? 'Prompt failed' : 'Could not continue the Agent task',
+          agentFrameId: scenario === 'inactive-frame' ? 'another-frame' : undefined,
+          messageBranchId: scenario === 'inactive-message-branch' ? 'another-branch' : undefined,
           terminalCommitFailure: scenario === 'commit-failure' ? 'storage' : undefined,
           text: 'Failure belongs elsewhere'
         })
       )
       expect(useWorkspaceOperationErrors.getState().errors).toEqual({})
+      expect(useWorkspaceElicitationFailures.getState().failures).toEqual({})
       expect(useSessionStore.getState().sessions[0]).toEqual(before)
     }
   )
@@ -382,6 +392,7 @@ describe('workspace runtime events', () => {
         })
       )
       expect(useWorkspaceOperationErrors.getState().errors).toEqual({})
+      expect(useWorkspaceElicitationFailures.getState().failures).toEqual({})
       expect(useSessionStore.getState().sessions[0]).toEqual(before)
     }
   )
@@ -1274,72 +1285,81 @@ describe('workspace runtime events', () => {
     })
     // An opaque ACP-layer failure (no providerError tag, not app-crafted) stays reportable: the event
     // path defers to the text tier rather than suppressing the button.
-    expect(useSessionStore.getState().sessions[0].errorReportable).toBe(true)
+    expect(useSessionStore.getState().sessions[0].failure?.category).toBe('internal')
   })
 
-  it('retains a cancelled prompt as an interrupted turn instead of completing it', async () => {
-    const promptMessageId = useSessionStore.getState().sessions[0].activeRun?.promptMessageId
-    await applyWorkspaceRuntimeEvent(
-      createEvent({
-        id: 'event-1',
-        role: 'assistant',
-        messageId: 'assistant-message-1',
-        text: 'I will search PubMed now.'
-      })
-    )
+  it.each([undefined, 'notebook-authority-lost'] as const)(
+    'retains a cancelled prompt and its interruption cause (%s) instead of completing it',
+    async (interruptionCause) => {
+      const promptMessageId = useSessionStore.getState().sessions[0].activeRun?.promptMessageId
+      await applyWorkspaceRuntimeEvent(
+        createEvent({
+          id: 'event-1',
+          role: 'assistant',
+          messageId: 'assistant-message-1',
+          text: 'I will search PubMed now.'
+        })
+      )
 
-    await applyWorkspaceRuntimeEvent(
-      createEvent({
-        id: 'event-2',
-        kind: 'stop',
-        text: 'cancelled',
+      await applyWorkspaceRuntimeEvent(
+        createEvent({
+          id: 'event-2',
+          kind: 'stop',
+          text: 'cancelled',
+          interruptionCause,
+          turnUsage: { inputTokens: 31, cacheTokens: 15, outputTokens: 14, turnCount: 2 },
+          modelCallUsage: [
+            {
+              id: 'prompt-message:model-call:0',
+              index: 0,
+              inputTokens: 19,
+              cacheTokens: 8,
+              outputTokens: 5
+            },
+            {
+              id: 'prompt-message:model-call:1',
+              index: 1,
+              inputTokens: 12,
+              cacheTokens: 7,
+              outputTokens: 9
+            }
+          ]
+        })
+      )
+
+      const session = useSessionStore.getState().sessions[0]
+      expect(session.status).toBe('error')
+      expect(session.activeRun).toBeUndefined()
+      expect(session.resumeRecovery).toMatchObject({
+        kind: 'resume-required',
+        cause: interruptionCause ?? 'cancelled',
+        promptMessageId
+      })
+      expect(toPersistedSession(session).resumeRecovery).toMatchObject({
+        kind: 'resume-required',
+        cause: interruptionCause ?? 'cancelled',
+        promptMessageId
+      })
+      expect(session.messages[0]).toMatchObject({ id: promptMessageId, interrupted: true })
+      expect(session.messages[1]).toMatchObject({
+        content: 'I will search PubMed now.',
+        status: 'error',
         turnUsage: { inputTokens: 31, cacheTokens: 15, outputTokens: 14, turnCount: 2 },
         modelCallUsage: [
-          {
-            id: 'prompt-message:model-call:0',
-            index: 0,
-            inputTokens: 19,
-            cacheTokens: 8,
-            outputTokens: 5
-          },
-          {
-            id: 'prompt-message:model-call:1',
-            index: 1,
-            inputTokens: 12,
-            cacheTokens: 7,
-            outputTokens: 9
-          }
+          expect.objectContaining({ id: 'prompt-message:model-call:0', index: 0 }),
+          expect.objectContaining({ id: 'prompt-message:model-call:1', index: 1 })
         ]
       })
-    )
-
-    const session = useSessionStore.getState().sessions[0]
-    expect(session.status).toBe('error')
-    expect(session.activeRun).toBeUndefined()
-    expect(session.resumeRecovery).toMatchObject({
-      kind: 'resume-required',
-      cause: 'cancelled',
-      promptMessageId
-    })
-    expect(session.messages[0]).toMatchObject({ id: promptMessageId, interrupted: true })
-    expect(session.messages[1]).toMatchObject({
-      content: 'I will search PubMed now.',
-      status: 'error',
-      turnUsage: { inputTokens: 31, cacheTokens: 15, outputTokens: 14, turnCount: 2 },
-      modelCallUsage: [
-        expect.objectContaining({ id: 'prompt-message:model-call:0', index: 0 }),
-        expect.objectContaining({ id: 'prompt-message:model-call:1', index: 1 })
-      ]
-    })
-    expect(toPersistedSession(session).messages[1]).toMatchObject({
-      turnUsage: { inputTokens: 31, cacheTokens: 15, outputTokens: 14, turnCount: 2 },
-      modelCallUsage: [
-        expect.objectContaining({ id: 'prompt-message:model-call:0', index: 0 }),
-        expect.objectContaining({ id: 'prompt-message:model-call:1', index: 1 })
-      ]
-    })
-    expect(session.messages[1].completedAt).toBeUndefined()
-  })
+      expect(toPersistedSession(session).messages[1]).toMatchObject({
+        turnUsage: { inputTokens: 31, cacheTokens: 15, outputTokens: 14, turnCount: 2 },
+        modelCallUsage: [
+          expect.objectContaining({ id: 'prompt-message:model-call:0', index: 0 }),
+          expect.objectContaining({ id: 'prompt-message:model-call:1', index: 1 })
+        ]
+      })
+      expect(session.messages[1].completedAt).toBeUndefined()
+    }
+  )
 
   it('keeps both cancelled and resumed-completed context points on the owning prompt', async () => {
     const promptMessageId = useSessionStore.getState().sessions[0].activeRun?.promptMessageId
@@ -1676,7 +1696,7 @@ describe('workspace runtime events', () => {
       status: 'idle',
       compacting: undefined,
       error: undefined,
-      errorReportable: undefined,
+      failure: undefined,
       activities: [
         expect.objectContaining({ status: 'failed', title: 'Context compaction failed' })
       ]
@@ -1811,7 +1831,7 @@ describe('workspace runtime events', () => {
     expect(session.error).toContain('Request too large')
     // A non-recovered overflow (providerError=false) is a client-side/size failure the text tier
     // recognizes as expected — it must NOT be forced reportable by the event path.
-    expect(session.errorReportable).toBe(false)
+    expect(session.failure?.category).toBe('input')
   })
 
   it('hides the report button for a provider-tagged error even when its text looks reportable', async () => {
@@ -1827,7 +1847,7 @@ describe('workspace runtime events', () => {
         id: 'event-provider',
         kind: 'error',
         level: 'error',
-        providerError: true,
+        failure: { category: 'service' as const, diagnostics: {} },
         title: 'Prompt failed',
         text: 'Internal error: upstream exploded'
       })
@@ -1836,7 +1856,7 @@ describe('workspace runtime events', () => {
     expect(applied).toBe(true)
     const session = useSessionStore.getState().sessions[0]
     expect(session.status).toBe('error')
-    expect(session.errorReportable).toBe(false)
+    expect(session.failure?.category).toBe('service')
   })
 
   it('projects a Claude Code mid-response connection closure as a resumable interrupted turn', async () => {
@@ -1858,7 +1878,11 @@ describe('workspace runtime events', () => {
         id: 'event-mid-response-closed',
         kind: 'error',
         level: 'error',
-        providerError: true,
+        failure: {
+          category: 'service' as const,
+          reason: 'service/response-interrupted',
+          diagnostics: {}
+        },
         promptMessageId,
         title: 'Prompt failed',
         text: errorText,
@@ -1878,7 +1902,7 @@ describe('workspace runtime events', () => {
         promptMessageId
       }
     })
-    expect(session.errorReportable).toBeUndefined()
+    expect(session.failure).toBeUndefined()
     expect(session.messages[0]).toMatchObject({ id: promptMessageId, interrupted: true })
     expect(session.messages[1]).toMatchObject({
       content: 'The first result is complete. Next I will',
@@ -2385,6 +2409,55 @@ describe('workspace runtime events', () => {
       agentPromptInFlight: undefined,
       awaitingFirstAgentOutput: undefined
     })
+  })
+
+  it('applies live Web progress only on its branch and preserves terminal attempt metadata', async () => {
+    const session = useSessionStore.getState().sessions[0]
+    const frame = session.conversationGraph!.frames[0]
+    const invocationId = 'web-search'
+    const webInvocation = { attempt: 1, configGeneration: 'dispatch' }
+    const progress = {
+      kind: 'tool' as const,
+      toolCallId: invocationId,
+      executionInvocationId: invocationId,
+      appOwned: true as const,
+      toolKind: 'search' as const,
+      status: 'in_progress',
+      promptMessageId: session.messages[0].id,
+      agentFrameId: frame.id,
+      messageBranchId: frame.activeBranchId,
+      webInvocation
+    }
+    await applyWorkspaceRuntimeEvent(
+      createEvent({ id: 'old-branch-progress', ...progress, messageBranchId: 'other-branch' })
+    )
+    expect(useSessionStore.getState().sessions[0].activities ?? []).toHaveLength(0)
+
+    await applyWorkspaceRuntimeEvent(createEvent({ id: 'web-dispatch', ...progress }))
+    expect(useSessionStore.getState().sessions[0].activities).toMatchObject([
+      { status: 'in_progress', webInvocation }
+    ])
+
+    const settled = {
+      ...webInvocation,
+      searchAttempts: [
+        {
+          index: 1 as const,
+          provider: { id: 'exa', auth_mode: 'anonymous' as const, data_policy_version: 'v1' },
+          execution: 'direct_search' as const,
+          started_at: '2026-07-04T08:00:00.000Z',
+          duration_ms: 1,
+          status: 'ok' as const
+        }
+      ]
+    }
+    await applyWorkspaceRuntimeEvent(
+      createEvent({ id: 'web-completed', ...progress, status: 'completed', webInvocation: settled })
+    )
+    await applyWorkspaceRuntimeEvent(createEvent({ id: 'late-web-progress', ...progress }))
+    expect(useSessionStore.getState().sessions[0].activities).toMatchObject([
+      { status: 'completed', webInvocation: settled, eventIds: ['web-dispatch', 'web-completed'] }
+    ])
   })
 
   it('does not route tool events into preview state', async () => {

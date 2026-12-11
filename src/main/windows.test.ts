@@ -21,14 +21,16 @@ const {
   ipcMainRemoveListenerMock,
   showMessageBoxMock,
   showMessageBoxSyncMock,
-  webFrameMainFromIdMock
+  webFrameMainFromIdMock,
+  screenGetPrimaryDisplayMock
 } = vi.hoisted(() => ({
   openExternalMock: vi.fn(async () => undefined),
   ipcMainOnMock: vi.fn(),
   ipcMainRemoveListenerMock: vi.fn(),
   showMessageBoxMock: vi.fn(),
   showMessageBoxSyncMock: vi.fn(),
-  webFrameMainFromIdMock: vi.fn()
+  webFrameMainFromIdMock: vi.fn(),
+  screenGetPrimaryDisplayMock: vi.fn(() => ({ workAreaSize: { width: 1280, height: 960 } }))
 }))
 
 const { windowLogSpies } = vi.hoisted(() => ({
@@ -39,6 +41,9 @@ const { windowLogSpies } = vi.hoisted(() => ({
   }
 }))
 
+vi.mock('./dictation/models', () => ({
+  selectDictationEngines: () => ({ recommended: { revision: 'test', assets: [] } })
+}))
 vi.mock('@aipoch/diagnostics/node', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@aipoch/diagnostics/node')>()),
   createLogger: () => windowLogSpies,
@@ -72,13 +77,13 @@ type PermissionRequestHandler = (
   webContents: unknown,
   permission: string,
   callback: (granted: boolean) => void,
-  details: { isMainFrame: boolean; requestingUrl: string }
+  details: { isMainFrame: boolean; requestingUrl: string; mediaTypes?: string[] }
 ) => void
 type PermissionCheckHandler = (
   webContents: unknown,
   permission: string,
   requestingOrigin: string,
-  details: { isMainFrame: boolean; requestingUrl?: string }
+  details: { isMainFrame: boolean; requestingUrl?: string; mediaType?: string }
 ) => boolean
 let permissionRequestHandler: PermissionRequestHandler | undefined
 let permissionCheckHandler: PermissionCheckHandler | undefined
@@ -121,6 +126,7 @@ class FakeBrowserWindow {
     }>
   }
   webContents = {
+    isDestroyed: (): boolean => this.destroyed,
     id: 101,
     setWindowOpenHandler: (handler: (details: WindowOpenDetails) => unknown): void => {
       windowOpenHandler = handler
@@ -132,7 +138,7 @@ class FakeBrowserWindow {
       if (this.webContentsHandlers.get(event) === handler) this.webContentsHandlers.delete(event)
     },
     send: (...args: unknown[]): void => this.sendMock(...args),
-    getZoomFactor: (): number => 1,
+    getZoomFactor: (): number => this.zoomFactor,
     getURL: (): string => 'file:///app/index.html',
     mainFrame: this.mainFrame,
     session: {
@@ -146,6 +152,10 @@ class FakeBrowserWindow {
       }
     }
   }
+
+  zoomFactor = 1
+  fullScreen = false
+  isFullScreen = (): boolean => this.fullScreen
 
   on(event: string, handler: (event: CloseEvent) => void): this {
     const list = this.handlers.get(event) ?? []
@@ -219,6 +229,7 @@ vi.mock('electron', () => ({
   dialog: { showMessageBox: showMessageBoxMock, showMessageBoxSync: showMessageBoxSyncMock },
   ipcMain: { on: ipcMainOnMock, removeListener: ipcMainRemoveListenerMock },
   shell: { openExternal: openExternalMock },
+  screen: { getPrimaryDisplay: screenGetPrimaryDisplayMock },
   webFrameMain: { fromId: webFrameMainFromIdMock }
 }))
 
@@ -226,7 +237,7 @@ vi.mock('@electron-toolkit/utils', () => ({ is: { dev: false } }))
 
 vi.mock('../../resources/icon.png?asset', () => ({ default: 'icon-path' }))
 
-const { createMainWindow } = await import('./windows')
+const { constrainMainWindowSize, createMainWindow } = await import('./windows')
 
 // A keyDown close chord for the host platform: Cmd+W on macOS, Ctrl+W elsewhere. Built off
 // process.platform so the interception test passes on every CI runner (windows, linux, macOS).
@@ -250,6 +261,47 @@ const findChord = (overrides: Partial<KeyChordInput> = {}): KeyChordInput => ({
   shift: false,
   isAutoRepeat: false,
   ...overrides
+})
+
+describe('main window sizing', () => {
+  it('keeps the preferred size when the work area is large enough', () => {
+    expect(
+      constrainMainWindowSize(
+        { width: 1280, height: 960, minWidth: 1100, minHeight: 720 },
+        { width: 1920, height: 1080 }
+      )
+    ).toEqual({ width: 1280, height: 960, minWidth: 1100, minHeight: 720 })
+  })
+
+  it('clamps the initial and minimum dimensions to a smaller work area', () => {
+    expect(
+      constrainMainWindowSize(
+        { width: 1280, height: 960, minWidth: 1100, minHeight: 720 },
+        { width: 1200, height: 700 }
+      )
+    ).toEqual({ width: 1200, height: 700, minWidth: 1100, minHeight: 700 })
+  })
+
+  it('uses the Windows work area for the native initial window size', () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    screenGetPrimaryDisplayMock.mockReturnValueOnce({
+      workAreaSize: { width: 1200, height: 700 }
+    })
+
+    try {
+      createMainWindow()
+    } finally {
+      Object.defineProperty(process, 'platform', platform!)
+    }
+
+    expect(lastWindowOptions).toMatchObject({
+      width: 1200,
+      height: 700,
+      minWidth: 1100,
+      minHeight: 700
+    })
+  })
 })
 
 // Drives the captured 'close' handlers with a fresh event, then mirrors Electron: an un-prevented
@@ -332,6 +384,28 @@ describe('window presentation', () => {
         preloadPath: expect.stringMatching(/[\\/]preload[\\/]find-overlay\.js$/u)
       })
     )
+  })
+
+  it('offsets the find overlay below the Windows titlebar and clears the inset in fullscreen', () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    try {
+      createMainWindow()
+    } finally {
+      Object.defineProperty(process, 'platform', platform!)
+    }
+
+    const deps = createFindOverlayManagerMock.mock.calls.at(-1)?.[0] as {
+      getTopInset?: () => number
+    }
+    expect(deps.getTopInset).toBeTypeOf('function')
+    expect(deps.getTopInset?.()).toBe(36)
+
+    lastWindow!.zoomFactor = 1.25
+    expect(deps.getTopInset?.()).toBe(45)
+
+    lastWindow!.fullScreen = true
+    expect(deps.getTopInset?.()).toBe(0)
   })
 
   it('forwards trusted preview frame context menus only while the window is alive', async () => {
@@ -431,6 +505,37 @@ describe('window navigation policy', () => {
         isMainFrame: true,
         requestingUrl: 'file:///app/index.html'
       })
+    ).toBe(false)
+  })
+
+  it('grants only audio capture to the app window main frame', () => {
+    createMainWindow()
+    const sender = lastWindow!.webContents
+    const details = { isMainFrame: true, requestingUrl: sender.getURL() }
+    for (const [mediaTypes, expected] of [
+      [['audio'], true],
+      [['audio', 'video'], false],
+      [[], false]
+    ] as const) {
+      const decide = vi.fn()
+      permissionRequestHandler?.(sender, 'media', decide, {
+        ...details,
+        mediaTypes: [...mediaTypes]
+      })
+      expect(decide).toHaveBeenCalledWith(expected)
+    }
+    expect(
+      permissionCheckHandler?.(sender, 'media', 'file://', { ...details, mediaType: 'audio' })
+    ).toBe(true)
+    expect(
+      permissionCheckHandler?.(sender, 'media', 'file://', {
+        ...details,
+        isMainFrame: false,
+        mediaType: 'audio'
+      })
+    ).toBe(false)
+    expect(
+      permissionCheckHandler?.(sender, 'media', 'file://', { ...details, mediaType: 'video' })
     ).toBe(false)
   })
 

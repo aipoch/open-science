@@ -8,6 +8,7 @@ import { SessionPersistenceStateOwner } from '../../../../main/session-persisten
 import { sanitizeRendererSaveSessionOptions } from '../../../../main/session-persistence/renderer-save-options'
 import { preserveImportedSession } from '../../../../main/session-persistence/imported-session'
 import { ARTIFACT_FINALIZATION_INVALID_PROOF } from '../../../../shared/artifacts'
+import { DesktopRuntimeWriteNotSubmittedError } from '../../../../shared/desktop-runtime-recovery'
 import { useWorkspaceOperationErrors } from '../acp/workspace-operation-error'
 import {
   activateConversationBranch,
@@ -20,9 +21,11 @@ import {
 } from '../../../../shared/conversation-graph'
 import {
   materializeSessionConversationGraph,
+  sessionMetadataReceipt,
   SESSION_MANIFEST_VERSION,
   SessionRevisionConflictError,
   type LoadAllSessionsResult,
+  type ListSessionSummariesResult,
   type PersistedChatSession,
   type SessionSummary
 } from '../../../../shared/session-persistence'
@@ -36,11 +39,13 @@ import {
   useSessionStore
 } from '../../stores/session-store'
 import {
+  acknowledgeSessionConversationCommands,
   pendingSessionConversationCommands,
   resetSessionConversationIntentsForTests
 } from '../../stores/session-conversation-intents'
 import {
   MAX_SESSION_REVISION_REBASE_ATTEMPTS,
+  applySessionMetadataReceipt,
   createOrderedSessionPersistence,
   createStoreSaver,
   deriveSessionCatalogRecovery,
@@ -628,7 +633,7 @@ describe('renderer session persistence bridge', () => {
 
   it('hydrates a newer catalog revision instead of the retained content cache', async () => {
     const cached = materializeSessionConversationGraph(
-      createPersistedSession({ revision: 2, title: 'Old' })
+      createPersistedSession({ revision: 2, title: 'Old', status: 'running' })
     )
     const fresh = materializeSessionConversationGraph({ ...cached, revision: 3, title: 'New' })
     useSessionStore.getState().hydrateSessions([cached])
@@ -651,13 +656,25 @@ describe('renderer session persistence bridge', () => {
     }
     const api = createApi({
       loadOne,
+      loadHistoryPage: vi.fn(),
       list: vi.fn().mockResolvedValue({
         sessions: [summary],
         manifest: { version: SESSION_MANIFEST_VERSION, lastSessionId: fresh.id }
       })
     })
     await loadPersistedSession({ projectId: cached.projectId, sessionId: cached.id }, api)
+    // A regular catalog refresh should preserve paging, even with a selected live Session.
     await loadPersistedSessions(api, () => true, { sessionId: cached.id }, true)
+    expect(loadOne).toHaveBeenCalledTimes(1)
+    await loadPersistedSessions(
+      api,
+      () => true,
+      { sessionId: cached.id },
+      true,
+      undefined,
+      undefined,
+      true
+    )
     expect(useSessionStore.getState().sessions[0]).toMatchObject({ revision: 3, title: 'New' })
     expect(loadOne).toHaveBeenCalledTimes(2)
   })
@@ -724,6 +741,46 @@ describe('renderer session persistence bridge', () => {
     ])
   })
 
+  it('uses the current selection when a summary refresh resolves after navigation', async () => {
+    const deferred = createDeferred<ListSessionSummariesResult>()
+    const first = createPersistedSession({ id: 'session-1' })
+    const second = createPersistedSession({ id: 'session-2' })
+    const summary = (session: PersistedChatSession, number: number): SessionSummary => ({
+      number,
+      id: session.id,
+      projectId: session.projectId,
+      title: session.title,
+      status: session.status,
+      presentedStatus: session.status,
+      pinned: false,
+      revision: 1,
+      activeMessageCount: 0,
+      artifactCount: 0,
+      filesRevision: 0,
+      createdAt: session.createdAt,
+      updatedAt: session.updatedAt,
+      needsStartupRecovery: false
+    })
+    const api = createApi({ list: vi.fn().mockReturnValue(deferred.promise) })
+    useSessionStore.setState({ selectedSessionId: first.id })
+
+    const load = loadPersistedSessions(
+      api,
+      () => true,
+      () => ({ sessionId: useSessionStore.getState().selectedSessionId }),
+      true
+    )
+    useSessionStore.setState({ selectedSessionId: second.id })
+    deferred.resolve({
+      sessions: [summary(first, 1), summary(second, 2)],
+      manifest: { version: SESSION_MANIFEST_VERSION, lastSessionId: first.id }
+    })
+
+    await load
+
+    expect(useSessionStore.getState().selectedSessionId).toBe(second.id)
+  })
+
   it('also hydrates unopened Sessions that require startup recovery', async () => {
     const selected = createPersistedSession({ id: 'session-1', projectId: 'project-1' })
     const recovering = createPersistedSession({ id: 'session-2', projectId: 'project-1' })
@@ -759,13 +816,58 @@ describe('renderer session persistence bridge', () => {
     expect(loadOne).toHaveBeenCalledOnce()
     expect(loadOne).toHaveBeenCalledWith({
       projectId: recovering.projectId,
-      sessionId: recovering.id
+      sessionId: recovering.id,
+      reportReadFailure: true
     })
     expect(useSessionStore.getState().sessions).toMatchObject([
       { id: selected.id, contentLoaded: false },
       { id: recovering.id }
     ])
     expect(useSessionStore.getState().sessions[1]?.contentLoaded).not.toBe(false)
+  })
+
+  it('keeps the catalog usable when one selected Session body cannot be read', async () => {
+    const selected = createPersistedSession({ id: 'broken', projectId: 'project-1' })
+    const healthy = createPersistedSession({ id: 'healthy', projectId: 'project-1' })
+    const summary = (session: PersistedChatSession): SessionSummary => ({
+      number: session.id === selected.id ? 1 : 2,
+      id: session.id,
+      projectId: session.projectId,
+      title: session.title,
+      status: session.status,
+      presentedStatus: session.status,
+      pinned: false,
+      revision: 1,
+      activeMessageCount: 0,
+      artifactCount: 0,
+      filesRevision: 0,
+      createdAt: session.createdAt,
+      updatedAt: session.updatedAt,
+      needsStartupRecovery: session.id === selected.id
+    })
+    const api = createApi({
+      list: vi.fn().mockResolvedValue({
+        sessions: [summary(selected), summary(healthy)],
+        manifest: { version: SESSION_MANIFEST_VERSION, lastSessionId: selected.id }
+      }),
+      loadOne: vi.fn().mockRejectedValue(new Error('corrupt body'))
+    })
+    const errors: string[] = []
+
+    await loadPersistedSessions(
+      api,
+      () => true,
+      { sessionId: selected.id },
+      false,
+      new Set(),
+      (failed, error) => errors.push(`${failed.projectId}\0${failed.id}:${String(error)}`)
+    )
+
+    expect(errors).toEqual(['project-1\0broken:Error: corrupt body'])
+    expect(useSessionStore.getState().sessions).toMatchObject([
+      { id: selected.id, contentLoaded: false },
+      { id: healthy.id, contentLoaded: false }
+    ])
   })
 
   it('opens the explicitly selected Session again during a recovery retry', async () => {
@@ -797,7 +899,11 @@ describe('renderer session persistence bridge', () => {
       sessionId: selected.id
     })
 
-    expect(loadOne).toHaveBeenCalledWith({ projectId: selected.projectId, sessionId: selected.id })
+    expect(loadOne).toHaveBeenCalledWith({
+      projectId: selected.projectId,
+      sessionId: selected.id,
+      reportReadFailure: true
+    })
     expect(useSessionStore.getState().sessions[0]?.contentLoaded).not.toBe(false)
   })
 
@@ -886,6 +992,97 @@ describe('renderer session persistence bridge', () => {
       { conflictRebaseFields: ['title'] }
     )
     expect(useSessionStore.getState().sessions[0]?.contentLoaded).not.toBe(false)
+  })
+
+  it('uses narrow commands for unopened metadata edits without hydrating history', async () => {
+    const authority = createPersistedSession({
+      id: 'session-2',
+      projectId: 'project-1',
+      pinned: false
+    })
+    useSessionStore.getState().hydrateSessionSummaries(
+      [
+        {
+          number: 2,
+          id: authority.id,
+          projectId: authority.projectId,
+          title: authority.title,
+          status: 'idle',
+          presentedStatus: 'idle',
+          pinned: false,
+          revision: 0,
+          activeMessageCount: 1000,
+          artifactCount: 0,
+          filesRevision: 0,
+          createdAt: authority.createdAt,
+          updatedAt: authority.updatedAt,
+          needsStartupRecovery: false
+        }
+      ],
+      undefined
+    )
+    const rename = vi.fn(async () =>
+      sessionMetadataReceipt({ ...authority, title: 'Renamed', revision: 1 })
+    )
+    const setPinned = vi.fn(async () =>
+      sessionMetadataReceipt({ ...authority, title: 'Renamed', pinned: true, revision: 2 })
+    )
+    const api = createApi({ rename, setPinned })
+    const save = createStoreSaver(api, useSessionStore.getState())
+    useSessionStore.getState().renameSession(authority.id, 'Renamed')
+    useSessionStore.getState().togglePinned(authority.id)
+    await save(useSessionStore.getState())
+    expect(rename).toHaveBeenCalledWith({
+      projectId: 'project-1',
+      sessionId: 'session-2',
+      expectedTitle: 'Restored',
+      title: 'Renamed'
+    })
+    expect(setPinned).toHaveBeenCalledWith({
+      projectId: 'project-1',
+      sessionId: 'session-2',
+      expectedPinned: false,
+      pinned: true
+    })
+    expect(api.loadOne).not.toHaveBeenCalled()
+    expect(api.saveSession).not.toHaveBeenCalled()
+    expect(useSessionStore.getState().sessions[0]).toMatchObject({
+      title: 'Renamed',
+      pinned: true,
+      contentLoaded: false,
+      messages: [],
+      revision: 2
+    })
+    await save(useSessionStore.getState())
+    expect(rename).toHaveBeenCalledTimes(1)
+    expect(setPinned).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not let a metadata receipt acknowledge unrelated transcript content or a newer local edit', () => {
+    const original = hydrateSession(createPersistedSession({ revision: 3, title: 'Before' }))
+    useSessionStore.setState({ sessions: [original] })
+    useSessionStore.getState().renameSession(original.id, 'Newer local title')
+    applySessionMetadataReceipt(
+      original,
+      sessionMetadataReceipt({
+        ...toPersistedSession(original),
+        title: 'Older receipt',
+        revision: 7
+      }),
+      ['title']
+    )
+    expect(useSessionStore.getState().sessions[0]).toMatchObject({
+      title: 'Newer local title',
+      unsavedTitle: true,
+      revision: 3
+    })
+    useSessionStore.getState().deleteSession(original.id)
+    applySessionMetadataReceipt(
+      original,
+      sessionMetadataReceipt({ ...toPersistedSession(original), title: 'Deleted', revision: 8 }),
+      ['title']
+    )
+    expect(useSessionStore.getState().sessions).toEqual([])
   })
 
   it('does not hydrate a session snapshot after its startup effect is cancelled', async () => {
@@ -1664,25 +1861,28 @@ describe('renderer session persistence bridge', () => {
     )
   })
 
-  it('retains newer authority while persisting a context reset from a delayed archive receipt', async () => {
-    const base = createPersistedSession({ revision: 43 })
-    useSessionStore.getState().hydrateSessions([base])
-    const api = createApi()
-    const save = createStoreSaver(api, useSessionStore.getState())
-    const source = useSessionStore.getState().sessions[0]
-    useSessionStore.getState().applyDurableSessionProjection({
-      source,
-      session: { ...base, revision: 42, archivedAt: 100, branchContextResetRequired: true },
-      mode: 'archive-authority'
-    })
-    const projected = useSessionStore.getState().sessions[0]
-    expect(projected.archivedAt).toBeUndefined()
-    expect(getExternallyHydratedSessionAuthority(projected)?.revision).toBe(43)
-    await save(useSessionStore.getState())
-    expect(api.saveSession).toHaveBeenCalledWith(
-      expect.objectContaining({ revision: 43, branchContextResetRequired: true })
-    )
-  })
+  it.each([undefined, 'main'] as const)(
+    'retains newer authority while persisting a context reset from a delayed archive receipt (owner=%s)',
+    async (runtimeTranscriptOwner) => {
+      const base = createPersistedSession({ revision: 43, runtimeTranscriptOwner })
+      useSessionStore.getState().hydrateSessions([base])
+      const api = createApi()
+      const save = createStoreSaver(api, useSessionStore.getState())
+      const source = useSessionStore.getState().sessions[0]
+      useSessionStore.getState().applyDurableSessionProjection({
+        source,
+        session: { ...base, revision: 42, archivedAt: 100, branchContextResetRequired: true },
+        mode: 'archive-authority'
+      })
+      const projected = useSessionStore.getState().sessions[0]
+      expect(projected.archivedAt).toBeUndefined()
+      expect(getExternallyHydratedSessionAuthority(projected)?.revision).toBe(43)
+      await save(useSessionStore.getState())
+      expect(api.saveSession).toHaveBeenCalledWith(
+        expect.objectContaining({ revision: 43, branchContextResetRequired: true })
+      )
+    }
+  )
 
   it('honors a forced save after archive authority refresh', async () => {
     const base = createPersistedSession({ revision: 42 })
@@ -1814,6 +2014,212 @@ describe('renderer session persistence bridge', () => {
     }
   )
 
+  describe('Main-owned transcript observations', () => {
+    const hydrateMainStream = (): PersistedChatSession => {
+      const base = {
+        ...createCompletedTaskReplyConflict().submitted,
+        runtimeTranscriptOwner: 'main' as const
+      }
+      useSessionStore.getState().hydrateSessions([base])
+      return base
+    }
+
+    const appendChunk = (): void => {
+      useSessionStore.getState().appendAgentMessageChunk({
+        sessionId: 'session-1',
+        streamId: 'provider-stream',
+        eventId: 'next-runtime-event',
+        content: ' more output'
+      })
+    }
+
+    it('does not echo streaming text or a Main receipt back as a snapshot', async () => {
+      const base = hydrateMainStream()
+      const api = createApi()
+      const save = createStoreSaver(api, useSessionStore.getState())
+      const source = useSessionStore.getState().sessions[0]
+      appendChunk()
+      expect(useSessionStore.getState().sessions[0]).toBe(source)
+      const streamed = toPersistedSession(source, useSessionStore.getState().streamingMessages)
+      expect(streamed.messages.at(-1)?.content).toBe('Same runtime reply more output')
+      await save(useSessionStore.getState())
+      expect(api.saveSession).not.toHaveBeenCalled()
+
+      const durable = materializeSessionConversationGraph({
+        ...streamed,
+        // Main appends its reply to the durable prompt, not to the renderer's temporary reply.
+        conversationGraph: createCompletedTaskReplyConflict().base.conversationGraph,
+        revision: (base.revision ?? 0) + 1,
+        updatedAt: Date.now() + 1,
+        status: 'idle',
+        activeRun: undefined,
+        runtimeTranscriptLastRun: base.activeRun,
+        messages: streamed.messages.map((message) =>
+          message.role === 'agent'
+            ? { ...message, id: 'durable-reply', streamId: undefined, status: 'complete' }
+            : message
+        )
+      })
+      useSessionStore.getState().applyDurableSessionProjection({
+        source,
+        session: durable,
+        mode: 'runtime-transcript-authority'
+      })
+      expect(useSessionStore.getState().streamingMessages).toEqual({})
+      expect(useSessionStore.getState().sessions[0].messages.at(-1)).toMatchObject({
+        content: 'Same runtime reply more output',
+        status: 'complete'
+      })
+      await save(useSessionStore.getState())
+      expect(api.saveSession).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      'title',
+      'permissionProfile',
+      'autoReviewEnabled',
+      'memoryEnabled',
+      'agentConfiguration',
+      'pinned'
+    ] as const)('still saves the user preference %s', async (field) => {
+      hydrateMainStream()
+      const api = createApi()
+      const save = createStoreSaver(api, useSessionStore.getState())
+      const store = useSessionStore.getState()
+      switch (field) {
+        case 'title':
+          store.renameSession('session-1', 'User title')
+          break
+        case 'permissionProfile':
+          store.setPermissionProfile('session-1', 'full')
+          break
+        case 'autoReviewEnabled':
+          store.setAutoReviewEnabled('session-1', true)
+          break
+        case 'memoryEnabled':
+          store.setMemoryEnabled('session-1', true)
+          break
+        case 'agentConfiguration':
+          store.setAgentConfiguration('session-1', {
+            providerId: 'test-provider',
+            model: 'test-model',
+            reasoningEffort: 'high'
+          })
+          break
+        case 'pinned':
+          store.togglePinned('session-1')
+      }
+      const edited = useSessionStore.getState().sessions[0]
+      await save(useSessionStore.getState())
+      expect(api.saveSession).toHaveBeenCalledOnce()
+      expect(api.saveSession).toHaveBeenCalledWith(
+        expect.objectContaining({ [field]: edited[field] }),
+        { conflictRebaseFields: [field] }
+      )
+    })
+
+    it('preserves a queued preference edit when later chunks contain no new user intent', async () => {
+      hydrateMainStream()
+      const api = createApi()
+      const persistence = createOrderedSessionPersistence(api)
+      const save = createStoreSaver(api, useSessionStore.getState(), {}, persistence)
+      const blocker = createDeferred<PersistedChatSession>()
+      const blocked = persistence.saveLatestSession('session:other-session', () => blocker.promise)
+      await flushMicrotasks()
+      useSessionStore.getState().setMemoryEnabled('session-1', true)
+      const editedSave = save(useSessionStore.getState())
+      appendChunk()
+      const observedSave = save(useSessionStore.getState())
+      expect(api.saveSession).not.toHaveBeenCalled()
+      blocker.resolve(createPersistedSession({ id: 'other-session' }))
+      await Promise.all([blocked, editedSave, observedSave])
+      expect(api.saveSession).toHaveBeenCalledOnce()
+      expect(api.saveSession).toHaveBeenCalledWith(
+        expect.objectContaining({ memoryEnabled: true }),
+        {
+          conflictRebaseFields: ['memoryEnabled']
+        }
+      )
+      expect(useSessionStore.getState().sessions[0].memoryEnabled).toBe(true)
+    })
+
+    it('still saves a cleared context reset', async () => {
+      const base = hydrateMainStream()
+      useSessionStore.getState().hydrateSessions([{ ...base, branchContextResetRequired: true }])
+      const api = createApi()
+      const save = createStoreSaver(api, useSessionStore.getState())
+      useSessionStore.getState().clearBranchContextReset('session-1')
+      await save(useSessionStore.getState())
+      expect(api.saveSession).toHaveBeenCalledOnce()
+      expect(vi.mocked(api.saveSession).mock.calls[0][0].branchContextResetRequired).toBeUndefined()
+    })
+
+    it('still saves explicit branch selection', async () => {
+      const base = {
+        ...createCompletedTaskReplyConflict().latest,
+        runtimeTranscriptOwner: 'main' as const
+      }
+      const graph = forkEditedConversationMessage(
+        base.conversationGraph!,
+        'cli-prompt',
+        'edited-branch',
+        4
+      )
+      useSessionStore
+        .getState()
+        .hydrateSessions([
+          { ...base, conversationGraph: graph, messages: resolveActiveConversationMessages(graph) }
+        ])
+      const api = createApi()
+      const save = createStoreSaver(api, useSessionStore.getState())
+      const originalBranchId = base.conversationGraph!.frames[0].activeBranchId
+      useSessionStore.getState().activateMessageBranch('session-1', originalBranchId)
+      await save(useSessionStore.getState())
+      expect(api.saveSession).toHaveBeenCalledOnce()
+      expect(
+        vi.mocked(api.saveSession).mock.calls[0][0].conversationGraph?.frames[0].activeBranchId
+      ).toBe(originalBranchId)
+    })
+
+    it('still honors a forced transcript save', async () => {
+      hydrateMainStream()
+      const api = createApi()
+      const save = createStoreSaver(api, useSessionStore.getState())
+      appendChunk()
+      await save(useSessionStore.getState(), { forceTargets: new Set(['session:session-1']) })
+      expect(api.saveSession).toHaveBeenCalledOnce()
+      expect(vi.mocked(api.saveSession).mock.calls[0][0].messages.at(-1)?.content).toBe(
+        'Same runtime reply more output'
+      )
+    })
+
+    it.each(['current', 'acknowledged'] as const)(
+      'requires Main ownership of both snapshots when only %s is Main-owned',
+      async (mainOwned) => {
+        const base = hydrateMainStream()
+        if (mainOwned === 'current') {
+          useSessionStore
+            .getState()
+            .hydrateSessions([{ ...base, runtimeTranscriptOwner: undefined }])
+        }
+        const api = createApi()
+        const save = createStoreSaver(api, useSessionStore.getState())
+        useSessionStore.setState((state) => ({
+          sessions: state.sessions.map((session) => ({
+            ...session,
+            runtimeTranscriptOwner: mainOwned === 'current' ? 'main' : undefined
+          }))
+        }))
+        appendChunk()
+        await save(useSessionStore.getState())
+        expect(api.saveSession).toHaveBeenCalledOnce()
+        expect(vi.mocked(api.saveSession).mock.calls[0][0].messages.at(-1)?.content).toBe(
+          'Same runtime reply more output'
+        )
+      }
+    )
+  })
+
   it('reports only changed safe fields for stale-graph conflict rebasing', async () => {
     const persisted = materializeSessionConversationGraph(
       createPersistedSession({
@@ -1891,36 +2297,43 @@ describe('renderer session persistence bridge', () => {
     expect(useSessionStore.getState().sessions[0].awaitingFirstAgentOutput).toBe(true)
   })
 
-  it('retains safe-field rebase intent for a forced retry after a failed write', async () => {
-    const persisted = createPersistedSession({ projectId: 'project-a', title: 'Original' })
-    useSessionStore.getState().hydrateSessions([persisted])
-    const saveSession = vi
-      .fn()
-      .mockRejectedValueOnce(new Error('database busy'))
-      .mockImplementation(async (session: PersistedChatSession) => session)
-    const failedFields = new Map<string, readonly ['title']>()
-    const api = createApi({ saveSession })
-    const save = createStoreSaver(api, useSessionStore.getState(), {
-      onFailure: (target, _error, context) => {
-        if (context.conflictRebaseFields?.includes('title')) {
-          failedFields.set(target, ['title'])
+  it.each([undefined, 'main'] as const)(
+    'retains safe-field rebase intent for a forced retry after a failed write (owner=%s)',
+    async (runtimeTranscriptOwner) => {
+      const persisted = createPersistedSession({
+        projectId: 'project-a',
+        title: 'Original',
+        runtimeTranscriptOwner
+      })
+      useSessionStore.getState().hydrateSessions([persisted])
+      const saveSession = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('database busy'))
+        .mockImplementation(async (session: PersistedChatSession) => session)
+      const failedFields = new Map<string, readonly ['title']>()
+      const api = createApi({ saveSession })
+      const save = createStoreSaver(api, useSessionStore.getState(), {
+        onFailure: (target, _error, context) => {
+          if (context.conflictRebaseFields?.includes('title')) {
+            failedFields.set(target, ['title'])
+          }
         }
-      }
-    })
+      })
 
-    useSessionStore.getState().renameSession('session-1', 'Local rename')
-    const state = useSessionStore.getState()
-    await expect(save(state)).rejects.toThrow('database busy')
-    await save(state, {
-      forceTargets: new Set(['session:session-1']),
-      conflictRebaseFieldsByTarget: failedFields
-    })
+      useSessionStore.getState().renameSession('session-1', 'Local rename')
+      const state = useSessionStore.getState()
+      await expect(save(state)).rejects.toThrow('database busy')
+      await save(state, {
+        forceTargets: new Set(['session:session-1']),
+        conflictRebaseFieldsByTarget: failedFields
+      })
 
-    expect(saveSession).toHaveBeenLastCalledWith(
-      expect.objectContaining({ title: 'Local rename' }),
-      { conflictRebaseFields: ['title'] }
-    )
-  })
+      expect(saveSession).toHaveBeenLastCalledWith(
+        expect.objectContaining({ title: 'Local rename' }),
+        { conflictRebaseFields: ['title'] }
+      )
+    }
+  )
 
   it('recovers a forced revision conflict without re-entering the ordered save queue', async () => {
     const persisted = materializeSessionConversationGraph(
@@ -2574,6 +2987,102 @@ describe('renderer session persistence bridge', () => {
     expect(saveSession).toHaveBeenCalledTimes(2)
     expect(saveSession.mock.calls[1][0].title).toBe('Latest')
     expect(saveSession.mock.calls[1][1]).toMatchObject({ conflictRebaseFields: ['title'] })
+  })
+
+  it.each(['full', 'metadata'] as const)(
+    'retains all %s edits when a coalesced save is rejected before its task starts',
+    async (mode) => {
+      const authority = createPersistedSession({
+        title: 'Original',
+        pinned: false,
+        runtimeTranscriptOwner: 'main',
+        revision: 1
+      })
+      useSessionStore.getState().hydrateSessions([authority])
+      if (mode === 'metadata') {
+        useSessionStore.setState((state) => ({
+          sessions: state.sessions.map((session) => ({ ...session, contentLoaded: false }))
+        }))
+      }
+      const api = createApi({ loadOne: vi.fn(async () => authority) })
+      const persistence = createOrderedSessionPersistence(api)
+      const save = createStoreSaver(api, useSessionStore.getState(), {}, persistence)
+      useSessionStore.getState().togglePinned(authority.id)
+      const pinned = save(useSessionStore.getState())
+      useSessionStore.getState().renameSession(authority.id, 'Renamed')
+      const renamed = save(useSessionStore.getState())
+      const settled = Promise.allSettled([pinned, renamed])
+      useDesktopRuntimeRecoveryStore.setState({ phase: 'disconnected' })
+      await settled
+
+      expect(api.saveSession).not.toHaveBeenCalled()
+      expect(persistence.recovery.get(`session:${authority.id}`)?.intent).toMatchObject(
+        mode === 'full'
+          ? {
+              kind: 'fields',
+              changes: {
+                title: { before: 'Original', after: 'Renamed' },
+                pinned: { before: false, after: true }
+              },
+              options: { conflictRebaseFields: ['pinned', 'title'] }
+            }
+          : {
+              base: { title: 'Original', pinned: false },
+              session: { title: 'Renamed', pinned: true },
+              options: { conflictRebaseFields: ['pinned', 'title'] }
+            }
+      )
+      useDesktopRuntimeRecoveryStore.setState({ phase: 'connected' })
+      await persistence.recovery.reconcile(
+        async () => authority,
+        {},
+        () => true
+      )
+      expect(persistence.recovery.getSnapshot()).toEqual([
+        expect.objectContaining({ state: 'failed', kind: 'connection', reviewRequired: true })
+      ])
+    }
+  )
+
+  it('retains earlier coalesced commands after their pending buffer has been acknowledged', async () => {
+    const authority = materializeSessionConversationGraph(
+      createPersistedSession({ runtimeTranscriptOwner: 'main', revision: 1 })
+    )
+    useSessionStore.getState().hydrateSessions([authority])
+    const api = createApi({
+      saveSession: vi.fn().mockRejectedValue(new DesktopRuntimeWriteNotSubmittedError())
+    })
+    const persistence = createOrderedSessionPersistence(api)
+    const save = createStoreSaver(api, useSessionStore.getState(), {}, persistence)
+    useSessionStore.getState().appendUserMessage({
+      sessionId: authority.id,
+      content: 'Keep this command in the failed write'
+    })
+    const commands = pendingSessionConversationCommands(authority.id)
+    expect(commands).toHaveLength(2)
+    const appended = save(useSessionStore.getState())
+    acknowledgeSessionConversationCommands({
+      ...authority,
+      runtimeConversationCommandIds: commands.map(({ id }) => id)
+    })
+    expect(pendingSessionConversationCommands(authority.id)).toEqual([])
+    useSessionStore.getState().renameSession(authority.id, 'Renamed')
+    const renamed = save(useSessionStore.getState())
+    await Promise.allSettled([appended, renamed])
+
+    expect(api.saveSession).toHaveBeenCalledOnce()
+    expect(persistence.recovery.get(`session:${authority.id}`)?.intent?.options).toEqual({
+      conversationCommands: commands,
+      conflictRebaseFields: ['title']
+    })
+    await persistence.recovery.reconcile(
+      async () => authority,
+      {},
+      () => true
+    )
+    expect(persistence.recovery.getSnapshot()).toEqual([
+      expect.objectContaining({ state: 'failed', kind: 'connection' })
+    ])
   })
 
   it('bounds fast whole-Session writes during a 30 fps live stream', async () => {
@@ -4836,52 +5345,56 @@ describe('renderer session persistence bridge', () => {
     expect(saveSession.mock.calls[1][0].messages).toEqual(latest.messages)
   })
 
-  it('still saves an unsaved local title after a newer remote Session projection', async () => {
-    const persisted = materializeSessionConversationGraph(
-      createPersistedSession({
-        projectId: 'project-a',
-        revision: 1,
-        title: 'Original'
+  it.each([undefined, 'main'] as const)(
+    'still saves an unsaved local title after a newer remote Session projection (owner=%s)',
+    async (runtimeTranscriptOwner) => {
+      const persisted = materializeSessionConversationGraph(
+        createPersistedSession({
+          projectId: 'project-a',
+          runtimeTranscriptOwner,
+          revision: 1,
+          title: 'Original'
+        })
+      )
+      const remote = materializeSessionConversationGraph({
+        ...persisted,
+        revision: 2,
+        title: 'Remote title',
+        messages: [
+          {
+            id: 'remote-message',
+            role: 'agent',
+            content: 'Saved in another window',
+            status: 'complete',
+            eventIds: [],
+            createdAt: persisted.updatedAt + 1,
+            updatedAt: persisted.updatedAt + 1
+          }
+        ],
+        updatedAt: persisted.updatedAt + 10
       })
-    )
-    const remote = materializeSessionConversationGraph({
-      ...persisted,
-      revision: 2,
-      title: 'Remote title',
-      messages: [
-        {
-          id: 'remote-message',
-          role: 'agent',
-          content: 'Saved in another window',
-          status: 'complete',
-          eventIds: [],
-          createdAt: persisted.updatedAt + 1,
-          updatedAt: persisted.updatedAt + 1
-        }
-      ],
-      updatedAt: persisted.updatedAt + 10
-    })
-    const saveSession = vi
-      .fn<SessionPersistenceApi['saveSession']>()
-      .mockImplementation(async (submitted) => ({
-        ...submitted,
-        revision: (submitted.revision ?? 0) + 1
-      }))
-    const api = createApi({ saveSession })
-    useSessionStore.getState().hydrateSessions([persisted])
-    const save = createStoreSaver(api, useSessionStore.getState())
+      const saveSession = vi
+        .fn<SessionPersistenceApi['saveSession']>()
+        .mockImplementation(async (submitted) => ({
+          ...submitted,
+          revision: (submitted.revision ?? 0) + 1
+        }))
+      const api = createApi({ saveSession })
+      useSessionStore.getState().hydrateSessions([persisted])
+      const save = createStoreSaver(api, useSessionStore.getState())
 
-    useSessionStore.getState().renameSession('session-1', 'Local draft')
-    useSessionStore.getState().upsertPersistedSession(remote)
-    await save(useSessionStore.getState())
+      useSessionStore.getState().renameSession('session-1', 'Local draft')
+      useSessionStore.getState().upsertPersistedSession(remote)
+      await save(useSessionStore.getState())
 
-    expect(useSessionStore.getState().sessions[0].title).toBe('Local draft')
-    expect(useSessionStore.getState().sessions[0].unsavedTitle).toBeUndefined()
-    expect(saveSession).toHaveBeenCalledWith(
-      expect.objectContaining({ title: 'Local draft', revision: 2 }),
-      { conflictRebaseFields: ['title'] }
-    )
-  })
+      expect(useSessionStore.getState().sessions[0].title).toBe('Local draft')
+      expect(useSessionStore.getState().sessions[0].unsavedTitle).toBeUndefined()
+      expect(saveSession).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Local draft', revision: 2 }),
+        { conflictRebaseFields: ['title'] }
+      )
+    }
+  )
 
   it('reports an earlier failed write even when a later queued write succeeds', async () => {
     const api = createApi({
@@ -5226,7 +5739,7 @@ describe('renderer session persistence bridge', () => {
   )
 
   it.each([false, true])(
-    'flushes a queued streaming projection after Main completes the CLI Task (rename=%s)',
+    'saves only a queued user edit after Main completes the CLI Task (rename=%s)',
     async (rename) => {
       const fixture = createCompletedTaskReplyConflict()
       const base = { ...fixture.base, revision: 3, runtimeTranscriptOwner: 'main' as const }
@@ -5291,7 +5804,7 @@ describe('renderer session persistence bridge', () => {
       await blocking
       await assertions
 
-      expect(api.saveSession).toHaveBeenCalledOnce()
+      expect(api.saveSession).toHaveBeenCalledTimes(rename ? 1 : 0)
       expect(repositorySave).toHaveBeenCalledTimes(rename ? 1 : 0)
       expect(durable).toMatchObject({
         status: 'idle',
@@ -5512,19 +6025,22 @@ describe('passive plan projection hydration', () => {
     expect(api.saveSession).not.toHaveBeenCalled()
   })
 
-  it('still saves a real local title edit after displaying a plan', async () => {
-    const base = createPersistedSession({ revision: 42 })
-    useSessionStore.getState().hydrateSessions([base])
-    const api = createApi()
-    const save = createStoreSaver(api, useSessionStore.getState())
-    useSessionStore.getState().setActivePlanProjection(base.id, createHistoricalPlan('plan-a', 1))
-    useSessionStore.getState().renameSession(base.id, 'Edited title')
-    await save(useSessionStore.getState())
-    expect(api.saveSession).toHaveBeenCalledWith(
-      expect.objectContaining({ title: 'Edited title' }),
-      { conflictRebaseFields: ['title'] }
-    )
-  })
+  it.each([undefined, 'main'] as const)(
+    'still saves a real local title edit after displaying a plan (owner=%s)',
+    async (runtimeTranscriptOwner) => {
+      const base = createPersistedSession({ revision: 42, runtimeTranscriptOwner })
+      useSessionStore.getState().hydrateSessions([base])
+      const api = createApi()
+      const save = createStoreSaver(api, useSessionStore.getState())
+      useSessionStore.getState().setActivePlanProjection(base.id, createHistoricalPlan('plan-a', 1))
+      useSessionStore.getState().renameSession(base.id, 'Edited title')
+      await save(useSessionStore.getState())
+      expect(api.saveSession).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Edited title' }),
+        { conflictRebaseFields: ['title'] }
+      )
+    }
+  )
 })
 
 describe('passive summary hydration', () => {
@@ -5556,6 +6072,254 @@ describe('passive summary hydration', () => {
     await save(useSessionStore.getState())
     expect(api.saveSession).not.toHaveBeenCalled()
     expect(api.loadOne).not.toHaveBeenCalled()
+  })
+
+  it('preserves live session state while applying refreshed summary metadata', () => {
+    const base = createPersistedSession({
+      revision: 4,
+      status: 'running',
+      activeRun: { promptMessageId: 'prompt-1', startedAt: 1 },
+      messages: [
+        {
+          id: 'prompt-1',
+          role: 'user',
+          content: 'Keep this loaded message',
+          status: 'complete',
+          eventIds: [],
+          createdAt: 1,
+          updatedAt: 1
+        }
+      ]
+    })
+    useSessionStore.getState().hydrateSessions([base])
+    useSessionStore.setState((state) => ({
+      sessions: state.sessions.map((session) => ({
+        ...session,
+        title: 'Unsaved title',
+        unsavedTitle: true,
+        interactionState: { permission: true, elicitation: false, plan: false }
+      }))
+    }))
+
+    useSessionStore.getState().hydrateSessionSummaries(
+      [
+        {
+          number: 1,
+          id: base.id,
+          projectId: base.projectId,
+          title: 'Refreshed title',
+          status: 'idle',
+          presentedStatus: 'idle',
+          pinned: true,
+          revision: 5,
+          activeMessageCount: 1,
+          artifactCount: 2,
+          filesRevision: 3,
+          createdAt: base.createdAt,
+          updatedAt: base.updatedAt + 1,
+          needsStartupRecovery: false
+        }
+      ],
+      undefined,
+      undefined,
+      undefined,
+      true
+    )
+
+    expect(useSessionStore.getState().sessions[0]).toMatchObject({
+      title: 'Unsaved title',
+      unsavedTitle: true,
+      status: 'running',
+      activeRun: base.activeRun,
+      pinned: true,
+      revision: 5,
+      artifactCount: 2,
+      filesRevision: 3,
+      interactionState: { permission: true, elicitation: false, plan: false }
+    })
+    expect(useSessionStore.getState().sessions[0].contentLoaded).toBeUndefined()
+    expect(useSessionStore.getState().sessions[0].messages[0].content).toBe(
+      'Keep this loaded message'
+    )
+  })
+
+  it('preserves waiting session state while applying refreshed summary metadata', () => {
+    const base = createPersistedSession({
+      revision: 4,
+      status: 'waiting-permission'
+    })
+    useSessionStore.getState().hydrateSessions([base])
+
+    useSessionStore.getState().hydrateSessionSummaries(
+      [
+        {
+          number: 1,
+          id: base.id,
+          projectId: base.projectId,
+          title: base.title,
+          status: 'idle',
+          presentedStatus: 'idle',
+          pinned: base.pinned ?? false,
+          revision: 5,
+          activeMessageCount: 0,
+          artifactCount: 0,
+          filesRevision: 0,
+          createdAt: base.createdAt,
+          updatedAt: base.updatedAt + 1,
+          needsStartupRecovery: false
+        }
+      ],
+      undefined,
+      undefined,
+      undefined,
+      true
+    )
+
+    expect(useSessionStore.getState().sessions[0]).toMatchObject({
+      status: 'waiting-permission',
+      revision: 5
+    })
+  })
+
+  it('keeps newer live metadata when an older summary arrives', () => {
+    const base = createPersistedSession({
+      revision: 5,
+      title: 'Current title',
+      pinned: true,
+      status: 'running',
+      activeRun: { promptMessageId: 'prompt-1', startedAt: 1 }
+    })
+    useSessionStore.getState().hydrateSessions([base])
+
+    useSessionStore.getState().hydrateSessionSummaries(
+      [
+        {
+          number: 1,
+          id: base.id,
+          projectId: base.projectId,
+          title: 'Stale title',
+          status: 'idle',
+          presentedStatus: 'idle',
+          pinned: false,
+          revision: 4,
+          activeMessageCount: 0,
+          artifactCount: 0,
+          filesRevision: 0,
+          createdAt: base.createdAt,
+          updatedAt: base.updatedAt - 1,
+          needsStartupRecovery: false
+        }
+      ],
+      undefined,
+      undefined,
+      undefined,
+      true
+    )
+
+    expect(useSessionStore.getState().sessions[0]).toMatchObject({
+      title: 'Current title',
+      pinned: true,
+      status: 'running',
+      revision: 5
+    })
+  })
+
+  it('does not save an idle transcript after a newer summary revision arrives', async () => {
+    const base = createPersistedSession({
+      revision: 4,
+      pinned: false,
+      messages: [
+        {
+          id: 'message-1',
+          role: 'user',
+          content: 'Older loaded message',
+          status: 'complete',
+          eventIds: [],
+          createdAt: 1,
+          updatedAt: 1
+        }
+      ]
+    })
+    useSessionStore.getState().hydrateSessions([base])
+    const api = createApi()
+    const save = createStoreSaver(api, useSessionStore.getState())
+
+    useSessionStore.getState().hydrateSessionSummaries(
+      [
+        {
+          number: 1,
+          id: base.id,
+          projectId: base.projectId,
+          title: base.title,
+          status: 'idle',
+          presentedStatus: 'idle',
+          revision: 5,
+          pinned: false,
+          activeMessageCount: 2,
+          artifactCount: 0,
+          filesRevision: 0,
+          createdAt: base.createdAt,
+          updatedAt: base.updatedAt + 1,
+          needsStartupRecovery: false
+        }
+      ],
+      undefined,
+      undefined,
+      undefined,
+      true
+    )
+
+    const refreshed = useSessionStore.getState().sessions[0]
+    expect(refreshed.contentLoaded).toBe(false)
+    expect(refreshed.messages).toEqual([])
+    expect(isExternallyHydratedSession(refreshed)).toBe(true)
+
+    await save(useSessionStore.getState())
+
+    expect(api.saveSession).not.toHaveBeenCalled()
+  })
+
+  it('drops a partial history page when a newer summary revision arrives', () => {
+    const base = createPersistedSession({ revision: 4 })
+    useSessionStore.getState().hydrateSessions([base])
+    useSessionStore.setState((state) => ({
+      sessions: state.sessions.map((session) => ({
+        ...session,
+        contentLoaded: false,
+        historyPage: { revision: 4, totalItems: 1, hasMore: true, beforeCursor: 'older' }
+      }))
+    }))
+
+    useSessionStore.getState().hydrateSessionSummaries(
+      [
+        {
+          number: 1,
+          id: base.id,
+          projectId: base.projectId,
+          title: base.title,
+          status: 'idle',
+          presentedStatus: 'idle',
+          revision: 5,
+          pinned: false,
+          activeMessageCount: 1,
+          artifactCount: 0,
+          filesRevision: 0,
+          createdAt: base.createdAt,
+          updatedAt: base.updatedAt + 1,
+          needsStartupRecovery: false
+        }
+      ],
+      undefined,
+      undefined,
+      undefined,
+      true
+    )
+
+    expect(useSessionStore.getState().sessions[0]).toMatchObject({
+      contentLoaded: false,
+      messages: []
+    })
+    expect(useSessionStore.getState().sessions[0].historyPage).toBeUndefined()
   })
 })
 

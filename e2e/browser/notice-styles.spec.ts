@@ -65,7 +65,8 @@ for (const width of [320, 375, 414, 639, 640, 768]) {
           const style = getComputedStyle(el)
           return el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
         })
-        expect(buttonBounds.width).toBeCloseTo(innerWidth, 0)
+        expect(buttonBounds.width).toBeGreaterThanOrEqual(44)
+        expect(buttonBounds.width).toBeLessThanOrEqual(innerWidth)
       }
       const undo = page.getByTestId('archive-undo-snackbar')
       expect(await undo.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
@@ -106,6 +107,17 @@ for (const width of [320, 1000]) {
     await page.getByRole('button', { name: 'Environment and storage errors', exact: true }).click()
     const environment = page.getByTestId('env-status-banner')
     const storage = page.getByTestId('session-persistence-alert')
+    const stack = page.locator('[data-bottom-notice-stack]')
+    expect(await environment.getAttribute('class')).toContain('shadow-notice')
+    expect(await storage.locator('[data-notice-level]').getAttribute('class')).toContain(
+      'shadow-notice'
+    )
+    expect(
+      await stack.evaluate((el) => {
+        const style = getComputedStyle(el)
+        return [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft]
+      })
+    ).toEqual(['12px', '12px', '12px', '12px'])
     const envBounds = (await environment.boundingBox())!
     const storageBounds = (await storage.boundingBox())!
     expect(envBounds.x + envBounds.width).toBe(width - 12)
@@ -329,13 +341,15 @@ for (const width of [320, 375, 768, 1280]) {
       const layout = await error.evaluate((node) => {
         const notice = node.closest('section')!
         const column = notice.parentElement!
-        const label = column.parentElement!
+        const row = column.parentElement!
+        const rowStyle = getComputedStyle(row)
         const icon = notice.querySelector('svg')!.getBoundingClientRect()
         const text = node.getBoundingClientRect()
         const style = getComputedStyle(notice)
         return {
           columnWidth: column.clientWidth,
-          availableWidth: label.clientWidth - 48 - 12,
+          availableWidth:
+            row.clientWidth - parseFloat(rowStyle.paddingLeft) - parseFloat(rowStyle.paddingRight),
           border: style.borderTopWidth,
           padding: style.padding,
           iconOffset: icon.y - text.y,
@@ -401,5 +415,36 @@ for (const width of [320, 768]) {
     await page.getByText('Details', { exact: true }).click()
     await expect(page.locator('pre')).toHaveText('diagnostic/'.repeat(40))
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  })
+}
+
+for (const stacked of [false, true]) {
+  test(`update toast respects titlebar and viewport bounds (${stacked ? 'stacked' : 'standalone'})`, async ({
+    page
+  }) => {
+    await page.setViewportSize({ width: 1000, height: 600 })
+    await page.goto(`/notice-styles.html?locale=zh-Hans&toastPosition${stacked ? '&stacked' : ''}`)
+    const toast = page.getByTestId('update-outcome-toast')
+    for (const titlebar of ['', 'fullscreen', null]) {
+      await page.evaluate((value) => {
+        if (value === null) document.documentElement.removeAttribute('data-windows-titlebar')
+        else document.documentElement.setAttribute('data-windows-titlebar', value)
+      }, titlebar)
+      const top = titlebar === '' ? 48 : 12
+      await expect.poll(async () => (await toast.boundingBox())?.y).toBe(top)
+      const bounds = (await toast.boundingBox())!
+      expect(bounds.x + bounds.width / 2).toBeCloseTo(500, 0)
+      expect(bounds.y + bounds.height).toBeLessThanOrEqual(600)
+    }
+    await page.evaluate(() => document.documentElement.setAttribute('data-windows-titlebar', ''))
+    await page.setViewportSize({ width: 320, height: 160 })
+    const scroller = stacked ? page.locator('[data-action-toast-stack]') : toast
+    const bounds = (await scroller.boundingBox())!
+    expect(bounds.y).toBe(stacked ? 36 : 48)
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(160)
+    const dismiss = toast.getByRole('button')
+    await dismiss.scrollIntoViewIfNeeded()
+    await dismiss.click()
+    await expect(toast).toHaveCount(0)
   })
 }

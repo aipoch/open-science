@@ -81,6 +81,13 @@ const buildZip = (inputs: ZipInput[]): Buffer => {
 }
 
 describe('extractZip', () => {
+  it('shares a byte allowance across ordinary ZIP reads', () => {
+    const archive = buildZip([{ path: 'SKILL.md', content: Buffer.from('sample'), method: 8 }])
+    const budget = { remaining: 8 }
+    expect(extractZip(archive, budget)).toHaveLength(1)
+    expect(budget.remaining).toBe(2)
+    expect(() => extractZip(archive, budget)).toThrow(/decompressed limit/)
+  })
   it('decodes STORE and DEFLATE entries from a real zip byte layout', () => {
     const skill = Buffer.from('---\nname: Foo\n---\nbody', 'utf8')
     const helper = Buffer.from('print("hello from a deflated file")', 'utf8')

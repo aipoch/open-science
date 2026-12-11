@@ -8,6 +8,7 @@ import {
   SESSION_ACTION_CATALOG,
   SESSION_ACTION_RECIPE,
   createSessionActionBindings,
+  isImportedSession,
   type SessionActionInvocation
 } from './session-action-menu'
 
@@ -39,6 +40,80 @@ const invocation = (session: ChatSession): SessionActionInvocation => ({
 })
 
 describe('session action menu', () => {
+  it.each([
+    createSession({
+      packageOrigin: {
+        importId: 'import',
+        sourceProjectId: 'project',
+        sourceSessionId: 'source',
+        importedAt: 1,
+        manifestChecksum: 'a'.repeat(64)
+      }
+    }),
+    createSession({ id: 'import-lazy', contentLoaded: false })
+  ])('recognizes imported sessions before and after hydration', (session) => {
+    expect(isImportedSession(session)).toBe(true)
+  })
+
+  it.each([true, false])(
+    'allows deletion of a stopped first-prompt draft with pending=%s',
+    (isPending) => {
+      const onDeleteSession = vi.fn()
+      const bindings = createSessionActionBindings({
+        canMutateConversations: true,
+        canDeleteConversations: true,
+        canDownloadArtifacts: false,
+        onTogglePin: vi.fn(),
+        onRenameSession: vi.fn(),
+        onDeleteSession
+      })
+      const context = invocation(
+        createSession({ isPending, firstPromptDraft: true, pendingRetryable: true })
+      )
+      const entries = resolveActionMenuEntries(
+        {
+          identityKey: 'stopped-draft',
+          catalog: SESSION_ACTION_CATALOG,
+          recipe: SESSION_ACTION_RECIPE,
+          bindings
+        },
+        context
+      )
+      expect(
+        entries.find((entry) => entry.kind === 'action' && entry.action === 'delete')
+      ).toMatchObject({ disabled: false })
+      bindings.delete.execute?.(context)
+      expect(onDeleteSession).toHaveBeenCalledWith(context.session)
+    }
+  )
+
+  it.each([true, false])('protects a restored first-prompt draft with pending=%s', (isPending) => {
+    const onDeleteSession = vi.fn()
+    const bindings = createSessionActionBindings({
+      canMutateConversations: true,
+      canDeleteConversations: true,
+      canDownloadArtifacts: false,
+      onTogglePin: vi.fn(),
+      onRenameSession: vi.fn(),
+      onDeleteSession
+    })
+    const context = invocation(createSession({ isPending, firstPromptDraft: true }))
+    const entries = resolveActionMenuEntries(
+      {
+        identityKey: 'restored-draft',
+        catalog: SESSION_ACTION_CATALOG,
+        recipe: SESSION_ACTION_RECIPE,
+        bindings
+      },
+      context
+    )
+    expect(entries.some((entry) => entry.kind === 'action' && entry.action === 'delete')).toBe(
+      false
+    )
+    bindings.delete.execute?.(context)
+    expect(onDeleteSession).not.toHaveBeenCalled()
+  })
+
   it('hides capabilities omitted by a menu owner', () => {
     const bindings = createSessionActionBindings({
       canMutateConversations: true,
@@ -60,6 +135,39 @@ describe('session action menu', () => {
     expect(actions).not.toContain('download-artifacts')
     expect(actions).not.toContain('view-notebook')
     expect(actions).not.toContain('delete')
+  })
+
+  it('hides pin controls when the owner disallows pinning', () => {
+    const bindings = createSessionActionBindings({
+      canMutateConversations: true,
+      canDeleteConversations: false,
+      canDownloadArtifacts: false,
+      canTogglePin: false,
+      onTogglePin: vi.fn(),
+      onRenameSession: vi.fn()
+    })
+    const entries = resolveActionMenuEntries(
+      {
+        identityKey: 'imported-session',
+        catalog: SESSION_ACTION_CATALOG,
+        recipe: SESSION_ACTION_RECIPE,
+        bindings
+      },
+      invocation(
+        createSession({
+          packageOrigin: {
+            importId: 'import',
+            sourceProjectId: 'project',
+            sourceSessionId: 'source',
+            importedAt: 1,
+            manifestChecksum: 'a'.repeat(64)
+          }
+        })
+      )
+    )
+    expect(entries.some((entry) => entry.kind === 'action' && entry.action === 'toggle-pin')).toBe(
+      false
+    )
   })
 
   it('offers discussion and replay for ordinary running Sessions and forwards the selected source', async () => {
@@ -96,6 +204,35 @@ describe('session action menu', () => {
     expect(onViewReplay).toHaveBeenCalledWith(context.session)
     expect(onDiscussSession).toHaveBeenCalledWith(context.session)
   })
+  it('opens the Session Artifacts tab before the one-shot bulk actions when the owner provides it', async () => {
+    const onOpenArtifacts = vi.fn()
+    const bindings = createSessionActionBindings({
+      canMutateConversations: true,
+      canDeleteConversations: true,
+      canDownloadArtifacts: true,
+      onTogglePin: vi.fn(),
+      onRenameSession: vi.fn(),
+      onDownloadArtifacts: vi.fn(),
+      onOpenArtifacts
+    })
+    const context = invocation(createSession())
+    const entries = resolveActionMenuEntries(
+      {
+        identityKey: 'artifacts',
+        catalog: SESSION_ACTION_CATALOG,
+        recipe: SESSION_ACTION_RECIPE,
+        bindings
+      },
+      context
+    )
+    const actionIndex = (action: string): number =>
+      entries.findIndex((entry) => entry.kind === 'action' && entry.action === action)
+    expect(actionIndex('view-artifacts')).toBeGreaterThanOrEqual(0)
+    expect(actionIndex('view-artifacts')).toBeLessThan(actionIndex('download-artifacts'))
+    await bindings['view-artifacts'].execute(context)
+    expect(onOpenArtifacts).toHaveBeenCalledWith(context.session)
+  })
+
   it('preserves the existing action order and executes every action for the invocation session', async () => {
     const session = createSession()
     const handlers = {

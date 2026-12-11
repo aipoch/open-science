@@ -1,3 +1,4 @@
+import type { ProviderRequestPolicy } from '@aipoch/providers/transport'
 import type {
   OfficialVendorId,
   CustomReasoningEffortTransport,
@@ -8,12 +9,19 @@ import type { ProviderFailureObserver } from './provider-failure-observation'
 import type { ResponsesNamespacedTool } from '@aipoch/providers/protocol'
 import type { ChatSkillSelectorCandidate, ChatSkillSelectorInput } from './skill-selection-contract'
 
+export type ResponsesReplayOwner = Readonly<{ projectId: string; sessionId: string }>
+
 export type ResponsesToChatCompletionsBridgeTarget = {
   onProviderFailure?: ProviderFailureObserver
+  allowInsecureHttp?: boolean
+  isInsecureHttpAllowed?: (url: string) => Promise<boolean>
   baseUrl: string
   key?: string
+  requestPolicy?: ProviderRequestPolicy
   vendorId?: OfficialVendorId
   reasoningEffortTransport?: CustomReasoningEffortTransport
+  reasoningSupported?: boolean
+  replayIdentity?: Readonly<{ providerId: string; configRevision?: number }>
   // Codex uses a catalog model for its local metadata; bridge providers may need a different
   // upstream model id (for example, DeepSeek's model name).
   model?: string
@@ -34,8 +42,7 @@ export type ResponsesModelTarget = Pick<
 export type ResponsesConnection = {
   baseUrl: string
   token: string
-  // Opaque, non-secret identity for this in-memory bridge instance. Session recovery compares it to
-  // avoid resuming Codex history after the hidden reasoning cache has been lost.
+  // An identity for live continuity. Across bridge instances, resume requires a durable checkpoint.
   continuityToken?: string
   // Absent is the legacy Chat Completions bridge. Native Responses compatibility stays on the
   // Responses wire protocol and opts in explicitly so framework config can preserve its model.

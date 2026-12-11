@@ -6,8 +6,10 @@ import {
 import type { AcpContextWindowSample, AcpModelCallUsage } from '../acp-usage-contract'
 import { sanitizeAnnotations } from '../annotations'
 import type { DelegatedCallerSource } from '../delegated-work-contract'
-import { type AgentFrameworkId, isReasoningEffort } from '../settings'
+import { isReasoningEffort } from '../model-preference-contract'
+import type { AgentFrameworkId } from '../settings'
 import type { PersistedUploadedAttachment } from '../uploads'
+import { isTeamUsageRecordRef, MAX_TEAM_TURN_RECORDS } from '../team'
 import {
   sanitizeMessageImages,
   sanitizeMessageParts,
@@ -31,6 +33,7 @@ import {
   isRecord
 } from './primitives'
 import { sanitizeTurnOutcome } from './turn-outcome'
+import { harnessTurnJournalSchema } from '../harness-turn-contract'
 
 const MESSAGE_ROLES = new Set<PersistedMessageRole>(['user', 'agent'])
 
@@ -104,7 +107,30 @@ export const isAgentResultDeliveryAttribution = (
   )
 }
 
+export const isScheduledWakeAttribution = (
+  value: unknown
+): value is Extract<MessageAttribution, { feature: 'schedule' }> =>
+  isRecord(value) &&
+  hasOnlyFields(value, [
+    'kind',
+    'feature',
+    'purpose',
+    'scheduleId',
+    'occurrenceId',
+    'scheduledAt'
+  ]) &&
+  value.kind === 'application' &&
+  value.feature === 'schedule' &&
+  value.purpose === 'scheduled-wake' &&
+  typeof value.scheduleId === 'string' &&
+  !!value.scheduleId &&
+  typeof value.occurrenceId === 'string' &&
+  !!value.occurrenceId &&
+  typeof value.scheduledAt === 'number' &&
+  Number.isSafeInteger(value.scheduledAt)
+
 export const sanitizeMessageAttribution = (value: unknown): MessageAttribution | undefined => {
+  if (isScheduledWakeAttribution(value)) return { ...value }
   if (isReviewerCorrectionAttribution(value)) {
     return {
       kind: value.kind,
@@ -428,9 +454,31 @@ export const sanitizeMessage = (
     if (sessionId && messageId) sanitized.usageOrigin = { sessionId, messageId }
   }
   if (turnUsage) sanitized.turnUsage = turnUsage
+  const billing = message.teamTurnBilling
+  if (role === 'agent' && isRecord(billing) && Array.isArray(billing.recordRefs)) {
+    const recordRefs = [
+      ...new Set(billing.recordRefs.slice(0, MAX_TEAM_TURN_RECORDS).filter(isTeamUsageRecordRef))
+    ]
+    const incomplete =
+      billing.incomplete === true ||
+      billing.recordRefs.length > MAX_TEAM_TURN_RECORDS ||
+      !billing.recordRefs.every(isTeamUsageRecordRef)
+    if (recordRefs.length || incomplete) {
+      sanitized.teamTurnBilling = { recordRefs, ...(incomplete ? { incomplete: true } : {}) }
+    }
+  }
   if (hasMatchingModelCallTotals) sanitized.modelCallUsage = modelCallUsage
   if (contextWindowSamples.length > 0) sanitized.contextWindowSamples = contextWindowSamples
   if (turnUsageUnavailable) sanitized.turnUsageUnavailable = true
+  if (role === 'agent') {
+    const journal = harnessTurnJournalSchema.safeParse(message.harnessTurn)
+    if (journal.success) sanitized.harnessTurn = journal.data
+    if (
+      message.harnessTurnInvalid === true ||
+      (message.harnessTurn !== undefined && !journal.success)
+    )
+      sanitized.harnessTurnInvalid = true
+  }
   if (structuredOutputEvidence) sanitized.structuredOutputEvidence = structuredOutputEvidence
   if (
     message.structuredOutputEvidenceInvalid === true ||
@@ -441,6 +489,21 @@ export const sanitizeMessage = (
   if (role === 'user') {
     const outcome = sanitizeTurnOutcome(message.turnOutcome)
     if (outcome) sanitized.turnOutcome = outcome
+    if (message.failureHistory !== undefined) {
+      const suppliedHistory = Array.isArray(message.failureHistory) ? message.failureHistory : []
+      const history = suppliedHistory
+        .map(sanitizeTurnOutcome)
+        .filter(
+          (attempt): attempt is Exclude<NonNullable<typeof attempt>, { kind: 'completed' }> =>
+            attempt !== undefined && attempt.kind !== 'completed'
+        )
+      if (history.length) sanitized.failureHistory = history
+      if (
+        (!Array.isArray(message.failureHistory) || history.length !== suppliedHistory.length) &&
+        sanitized.turnOutcome?.kind === 'failed'
+      )
+        sanitized.turnOutcome = { ...sanitized.turnOutcome, execution: undefined }
+    }
   }
   if (role === 'user' && message.interrupted === true) sanitized.interrupted = true
   if (role === 'user') {

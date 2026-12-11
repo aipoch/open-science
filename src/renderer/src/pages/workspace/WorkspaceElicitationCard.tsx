@@ -2,6 +2,7 @@
 import { useId, useEffectEvent, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
+  ArrowDownRight,
   Bot,
   Check,
   ChevronDown,
@@ -9,6 +10,8 @@ import {
   ChevronRight,
   ChevronUp,
   CircleHelp,
+  LoaderCircle,
+  MessageCircleQuestion,
   Minus,
   Pencil
 } from 'lucide-react'
@@ -32,9 +35,15 @@ import {
   type ElicitationValue,
   type PendingElicitationRequest
 } from '../../../../shared/acp'
+import { classifyFailure } from '../../../../shared/failure/classify'
+import {
+  NO_ACTIVE_PROVIDER_MESSAGE,
+  unwrapIpcErrorDetail
+} from '../../../../shared/failure/messages'
 import type { ElicitationEditDraft } from '@/stores/session-store-contract'
 import type { AnnotationPort } from './annotations/annotation-port'
 import { TextAnnotationSurface } from './annotations/TextAnnotationSurface'
+import { ElicitationOptionDetails } from './ElicitationOptionDetails'
 import { ChoiceKindChip } from './ChoiceKindChip'
 import { QuestionSkipButton } from './QuestionSkipButton'
 
@@ -148,6 +157,10 @@ type WorkspaceElicitationCardProps = {
   variant?: 'default' | 'pending-placeholder'
   readOnly?: boolean
   embedded?: boolean
+  collapsed?: boolean
+  onCollapsedChange?: (collapsed: boolean) => void
+  focusRequestId?: number
+  onReveal?: () => void
   onRespond?: (response: ElicitationResponse) => Promise<void>
   onDraftChange?: (answers: ElicitationAnswer[]) => void
   editDraft?: ElicitationEditDraft
@@ -206,6 +219,10 @@ const WorkspaceElicitationCard = ({
   variant = 'default',
   readOnly = false,
   embedded = false,
+  collapsed = false,
+  onCollapsedChange,
+  focusRequestId = 0,
+  onReveal,
   onRespond,
   onDraftChange,
   editDraft,
@@ -216,6 +233,10 @@ const WorkspaceElicitationCard = ({
   const { t } = useTranslation()
   const fieldStatusId = useId()
   const questionTitleId = useId()
+  const contentId = useId()
+  const cardRef = useRef<HTMLDivElement>(null)
+  const previousFocusRequestId = useRef(focusRequestId)
+  const focusOnExpand = useRef(false)
   // Historical surfaces have saved fields but no pending request.
   const questionFields = request?.fields ?? elicitation.fields
   const choiceQuestions = resolveAgentUserChoiceQuestions(questionFields)
@@ -234,6 +255,7 @@ const WorkspaceElicitationCard = ({
       restoredEdit?.activeQuestionIndex ??
       (choiceQuestions ? firstUnansweredQuestionIndex(choiceQuestions, restoredValues) : 0)
   )
+  const responding = useRef(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string>()
   // Accordion review: indexes of the questions whose original content is expanded in place.
@@ -318,6 +340,10 @@ const WorkspaceElicitationCard = ({
     !isPendingPlaceholder &&
     elicitation.state === 'pending'
   )
+  const collapsible = Boolean(
+    embedded && choiceQuestions && !readOnly && elicitation.state === 'pending' && onCollapsedChange
+  )
+  const isCollapsed = collapsible && collapsed
   const isAnsweredSummary = elicitation.state === 'answered' && answers.length > 0
   // Terminal choice cards render their own summary-style header, so the top title hides too.
   const isTerminalChoiceSummary = Boolean(terminalLabel && choiceQuestions)
@@ -431,11 +457,7 @@ const WorkspaceElicitationCard = ({
                   <span className="block break-words text-[13px] font-medium leading-[18px]">
                     {option.label}
                   </span>
-                  {option.description ? (
-                    <span className="mt-px block whitespace-pre-wrap break-words text-xs leading-4 text-text-100">
-                      {option.description}
-                    </span>
-                  ) : null}
+                  <ElicitationOptionDetails option={option} />
                 </span>
               </div>
             )
@@ -502,7 +524,8 @@ const WorkspaceElicitationCard = ({
   }, [values, activeChoiceIndex, canSaveEditDraft])
 
   const respond = async (response: ElicitationResponse): Promise<boolean> => {
-    if (readOnly || !onRespond || isSubmitting) return false
+    if (readOnly || !onRespond || responding.current) return false
+    responding.current = true
     setError(undefined)
     setIsSubmitting(true)
     try {
@@ -513,13 +536,25 @@ const WorkspaceElicitationCard = ({
       onEditDraftChange?.(undefined)
       return true
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Could not submit the response.')
+      setError(caught instanceof Error ? caught.message : String(caught))
       return false
     } finally {
+      responding.current = false
       setIsSubmitting(false)
     }
   }
 
+  const submissionError = error !== undefined && (
+    <div className="mt-2 text-sm">
+      <p role="alert">{t('Could not confirm that your response was submitted.')}</p>
+      {error && (
+        <details className="mt-1 text-xs text-muted-foreground">
+          <summary>{t('Error details')}</summary>
+          {error}
+        </details>
+      )}
+    </div>
+  )
   const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault()
     if (!request || !canSubmit) return
@@ -582,6 +617,32 @@ const WorkspaceElicitationCard = ({
   }, [activeChoiceIndex])
 
   useEffect(() => {
+    if (previousFocusRequestId.current !== focusRequestId) focusOnExpand.current = true
+    previousFocusRequestId.current = focusRequestId
+    if (!focusOnExpand.current || isCollapsed) return
+    focusOnExpand.current = false
+    const selected = cardRef.current?.querySelector<HTMLButtonElement>(
+      'button[data-selected="true"]'
+    )
+    const target =
+      typeof customChoiceValue === 'string' && !agentDecidesSelected
+        ? customAnswerRef.current
+        : (selected ?? optionsRef.current?.querySelector<HTMLButtonElement>('button'))
+    target?.focus({ preventScroll: true })
+    const options = optionsRef.current
+    if (target && options?.contains(target)) {
+      // Reveal the focused choice inside its own scroller without moving the transcript.
+      const viewportTop = options.getBoundingClientRect().top + options.clientTop
+      const targetBounds = target.getBoundingClientRect()
+      const delta =
+        targetBounds.top < viewportTop || targetBounds.height > options.clientHeight
+          ? targetBounds.top - viewportTop
+          : Math.max(0, targetBounds.bottom - viewportTop - options.clientHeight)
+      options.scrollTop += delta
+    }
+  }, [focusRequestId, isCollapsed, customChoiceValue, agentDecidesSelected])
+
+  useEffect(() => {
     const textarea = customAnswerRef.current
     if (!textarea) return
     textarea.style.height = 'auto'
@@ -623,11 +684,58 @@ const WorkspaceElicitationCard = ({
     setError(undefined)
   }
 
+  // Reserve the interaction lane while the saved decision waits for continuation.
+  // Transcript cards have no responder and keep showing the recorded answer.
+  if (
+    !readOnly &&
+    request &&
+    onRespond &&
+    elicitation.continuationPending &&
+    (elicitation.state === 'answered' || elicitation.state === 'declined')
+  ) {
+    return (
+      <div
+        data-testid="elicitation-continuation-progress"
+        role="status"
+        className="flex items-center gap-2 rounded-2xl bg-bg-000 p-4 text-sm text-text-300"
+      >
+        <LoaderCircle
+          className="size-4 animate-spin motion-reduce:animate-none"
+          aria-hidden="true"
+        />
+        {t('Resuming session')}
+      </div>
+    )
+  }
+
+  if (isPendingPlaceholder && choiceQuestions && !readOnly && onReveal) {
+    return (
+      <div data-testid="elicitation-pending-placeholder" className="py-1">
+        <button
+          type="button"
+          onClick={onReveal}
+          className="inline-flex min-h-8 max-w-full items-center gap-2 rounded-lg bg-primary/5 px-2.5 py-1.5 text-left text-[13px] font-medium text-primary transition-colors hover:bg-primary/10 focus-visible:keyboard-focus [@media(pointer:coarse)]:min-h-11"
+        >
+          <MessageCircleQuestion className="size-4 shrink-0" aria-hidden="true" />
+          <span>
+            {t('{{count}} questions awaiting your answer', {
+              count: choiceQuestions.length,
+              defaultValue_one: '{{count}} question awaiting your answer'
+            })}
+          </span>
+          <ArrowDownRight className="size-3.5 shrink-0" aria-hidden="true" />
+        </button>
+      </div>
+    )
+  }
+
   return (
     <div
+      ref={cardRef}
       data-testid="elicitation-card"
       className={cn(
-        'rounded-2xl p-3 text-text-000 sm:p-4',
+        'rounded-2xl text-text-000',
+        isCollapsed ? 'px-3 py-2.5 sm:px-4' : 'p-3 sm:p-4',
         elicitation.state === 'pending' &&
           choiceQuestion &&
           !isPendingPlaceholder &&
@@ -639,43 +747,85 @@ const WorkspaceElicitationCard = ({
         !embedded && elicitation.state === 'pending' && 'border border-border-200 shadow-sm'
       )}
     >
-      {showChoiceProgress && choiceQuestions ? (
-        <div className="pointer-events-none mb-2 flex h-5 justify-end">
-          <span
-            data-testid="elicitation-question-progress"
-            role="status"
-            aria-label={t('Question {{current}} of {{total}}', {
-              current: activeChoiceIndex + 1,
-              total: choiceQuestions.length
-            })}
-            className="inline-flex shrink-0 items-center gap-3 bg-bg-000 pl-3 text-xs leading-5 text-text-300 tabular-nums"
-          >
-            <span aria-hidden="true" className="flex w-16 items-center gap-0.5">
-              {choiceQuestions.map((question, index) => (
-                <span
-                  key={question.choiceField.id}
-                  data-testid="elicitation-question-progress-segment"
-                  data-state={index === activeChoiceIndex ? 'current' : 'upcoming'}
-                  className={cn(
-                    'h-1 min-w-0 flex-1 rounded-full',
-                    index === activeChoiceIndex ? 'bg-text-000' : 'bg-bg-400'
-                  )}
-                />
-              ))}
+      {showChoiceProgress || collapsible ? (
+        <div
+          data-testid="elicitation-panel-toolbar"
+          className={cn('flex min-w-0 items-center justify-end gap-2', !isCollapsed && 'mb-2')}
+        >
+          {isCollapsed ? (
+            <span className="flex min-w-0 flex-1 items-center gap-2 text-[13px] text-text-300">
+              <MessageCircleQuestion className="size-4 shrink-0" aria-hidden="true" />
+              <span className="truncate">{t('Waiting for your answer')}</span>
             </span>
-            <span aria-hidden="true">
-              {t('{{current}} of {{total}}', {
+          ) : null}
+          {showChoiceProgress && choiceQuestions ? (
+            <span
+              data-testid="elicitation-question-progress"
+              role="status"
+              aria-label={t('Question {{current}} of {{total}}', {
                 current: activeChoiceIndex + 1,
                 total: choiceQuestions.length
               })}
+              className="ml-auto inline-flex shrink-0 items-center gap-2 text-xs leading-5 text-text-300 tabular-nums"
+            >
+              <span aria-hidden="true" className="flex w-10 items-center gap-0.5 sm:w-16">
+                {choiceQuestions.map((question, index) => (
+                  <span
+                    key={question.choiceField.id}
+                    data-testid="elicitation-question-progress-segment"
+                    data-state={
+                      index === activeChoiceIndex
+                        ? 'current'
+                        : answerForChoiceQuestion(question, values)
+                          ? 'done'
+                          : 'upcoming'
+                    }
+                    className={cn(
+                      'h-1 min-w-0 flex-1 rounded-full',
+                      index === activeChoiceIndex
+                        ? 'bg-text-000'
+                        : answerForChoiceQuestion(question, values)
+                          ? 'bg-text-300'
+                          : 'bg-bg-400'
+                    )}
+                  />
+                ))}
+              </span>
+              <span aria-hidden="true">
+                {t('{{current}} of {{total}}', {
+                  current: activeChoiceIndex + 1,
+                  total: choiceQuestions.length
+                })}
+              </span>
             </span>
-          </span>
+          ) : null}
+          {collapsible ? (
+            <button
+              type="button"
+              aria-label={isCollapsed ? t('Expand question panel') : t('Collapse question panel')}
+              aria-expanded={!isCollapsed}
+              aria-controls={contentId}
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1 text-xs text-text-300 transition-colors hover:bg-bg-200 hover:text-text-000 focus-visible:keyboard-focus [@media(pointer:coarse)]:relative [@media(pointer:coarse)]:before:absolute [@media(pointer:coarse)]:before:-inset-y-2 [@media(pointer:coarse)]:before:inset-x-0 [@media(pointer:coarse)]:before:content-['']"
+              onClick={() => {
+                if (isCollapsed) focusOnExpand.current = true
+                onCollapsedChange?.(!isCollapsed)
+              }}
+            >
+              {isCollapsed ? t('Expand') : t('Collapse')}
+              {isCollapsed ? (
+                <ChevronUp className="size-3.5" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="size-3.5" aria-hidden="true" />
+              )}
+            </button>
+          ) : null}
         </div>
       ) : null}
 
       {isAnsweredSummary || isTerminalChoiceSummary ? null : (
         <div
           data-testid="elicitation-question-title"
+          hidden={isCollapsed}
           role={elicitation.state === 'pending' && choiceQuestion ? 'region' : undefined}
           aria-labelledby={
             elicitation.state === 'pending' && choiceQuestion ? questionTitleId : undefined
@@ -683,6 +833,7 @@ const WorkspaceElicitationCard = ({
           tabIndex={elicitation.state === 'pending' && choiceQuestion ? 0 : undefined}
           className={cn(
             'flex items-start gap-2',
+            isCollapsed && 'hidden',
             elicitation.state === 'pending' &&
               choiceQuestion &&
               'scrollbar-auto-hide max-h-[min(9rem,12dvh)] overflow-y-auto overscroll-contain focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40'
@@ -737,9 +888,10 @@ const WorkspaceElicitationCard = ({
                 </p>
               </div>
               {field.options?.map((option) => (
-                <p key={option.value} className="text-text-300">
+                <div key={option.value} className="text-text-300">
                   {option.label}
-                </p>
+                  <ElicitationOptionDetails option={option} />
+                </div>
               ))}
             </div>
           ))}
@@ -761,7 +913,9 @@ const WorkspaceElicitationCard = ({
         </p>
       ) : elicitation.state === 'pending' && request && choiceQuestion ? (
         <form
-          className="mt-2 flex min-h-0 flex-1 flex-col"
+          id={contentId}
+          hidden={isCollapsed}
+          className={cn('mt-2 flex min-h-0 flex-1 flex-col', isCollapsed && 'hidden')}
           data-testid="elicitation-choice-mode"
           onSubmit={handleChoiceSubmit}
         >
@@ -808,15 +962,7 @@ const WorkspaceElicitationCard = ({
                     <span className="block break-words text-[13px] font-medium leading-[18px]">
                       {option.label}
                     </span>
-                    {option.description ? (
-                      <span
-                        data-testid="elicitation-option-description"
-                        className="mt-px whitespace-pre-wrap break-words text-xs leading-4 text-text-100"
-                        title={option.description}
-                      >
-                        {option.description}
-                      </span>
-                    ) : null}
+                    <ElicitationOptionDetails option={option} />
                   </span>
                 </button>
               )
@@ -938,14 +1084,10 @@ const WorkspaceElicitationCard = ({
           ) : null}
 
           <p className="sr-only" aria-live="polite">
-            {isSubmitting ? t('Submitting response') : error ? t('Response submission failed') : ''}
+            {isSubmitting ? t('Submitting response') : ''}
           </p>
 
-          {error ? (
-            <p role="alert" className="mt-2 text-sm text-destructive">
-              {t(error)}
-            </p>
-          ) : null}
+          {submissionError}
         </form>
       ) : elicitation.state === 'pending' && request ? (
         <form className="mt-3 space-y-4" onSubmit={handleSubmit}>
@@ -984,11 +1126,7 @@ const WorkspaceElicitationCard = ({
                               onChange={() => setValue(option.value)}
                             />
                             <span className="block text-sm font-medium">{option.label}</span>
-                            {option.description ? (
-                              <span className="mt-1 block text-sm leading-5 text-text-100">
-                                {option.description}
-                              </span>
-                            ) : null}
+                            <ElicitationOptionDetails option={option} />
                           </label>
                         )
                       })}
@@ -1031,11 +1169,7 @@ const WorkspaceElicitationCard = ({
                             }
                           />
                           <span className="block text-sm font-medium">{option.label}</span>
-                          {option.description ? (
-                            <span className="mt-1 block text-sm leading-5 text-text-100">
-                              {option.description}
-                            </span>
-                          ) : null}
+                          <ElicitationOptionDetails option={option} />
                         </label>
                       )
                     })}
@@ -1157,14 +1291,10 @@ const WorkspaceElicitationCard = ({
           </div>
 
           <p className="sr-only" aria-live="polite">
-            {isSubmitting ? t('Submitting response') : error ? t('Response submission failed') : ''}
+            {isSubmitting ? t('Submitting response') : ''}
           </p>
 
-          {error ? (
-            <p role="alert" className="text-sm text-destructive">
-              {t(error)}
-            </p>
-          ) : null}
+          {submissionError}
 
           <div className="flex justify-end gap-2">
             <Button
@@ -1325,14 +1455,14 @@ const WorkspaceElicitationCard = ({
 const WorkspaceElicitationRecovery = ({
   elicitation,
   request,
-  onRespond
-}: Pick<
-  WorkspaceElicitationCardProps,
-  'elicitation' | 'request' | 'onRespond'
->): React.JSX.Element => {
+  onRespond,
+  hasModelConfiguration
+}: Pick<WorkspaceElicitationCardProps, 'elicitation' | 'request' | 'onRespond'> & {
+  hasModelConfiguration?: boolean
+}): React.JSX.Element => {
   const { t } = useTranslation()
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string>()
+  const [error, setError] = useState<{ ending: boolean; detail: string }>()
   const responding = useRef(false)
   const [retryAttempted, setRetryAttempted] = useState(false)
   const respond = async (retry: boolean): Promise<void> => {
@@ -1349,19 +1479,37 @@ const WorkspaceElicitationRecovery = ({
         ...(retry ? { answers: elicitation.answers, retryContinuation: true } : {})
       })
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught))
+      setError({
+        ending: !retry,
+        detail: caught instanceof Error ? caught.message : String(caught)
+      })
     } finally {
       responding.current = false
       setBusy(false)
     }
   }
+  const detail = error?.detail ?? elicitation.continuationRecovery?.error
+  const providerUnavailable =
+    !error?.ending &&
+    detail !== undefined &&
+    (classifyFailure({ origin: 'operation', text: detail }).reason ===
+      'configuration/selected-provider-unavailable' ||
+      (hasModelConfiguration && unwrapIpcErrorDetail(detail) === NO_ACTIVE_PROVIDER_MESSAGE))
   return (
     <div data-testid="elicitation-recovery" className="rounded-2xl bg-bg-000 p-4 shadow-sm">
       <ErrorNotice
-        title={t('Could not continue the task')}
-        description={t(
-          'Your conversation is preserved. End this wait to return to the conversation.'
-        )}
+        title={
+          error?.ending
+            ? t('Could not end this wait.')
+            : providerUnavailable
+              ? t('Session model unavailable')
+              : t('Could not continue the task')
+        }
+        description={
+          elicitation.state === 'answered' || elicitation.state === 'declined'
+            ? t('Your response was saved.')
+            : undefined
+        }
         primaryButton={{
           label: t('End this wait'),
           onClick: () => void respond(false),
@@ -1377,11 +1525,15 @@ const WorkspaceElicitationRecovery = ({
             : undefined
         }
       >
+        {providerUnavailable ? (
+          <p className="text-sm">
+            {t('Select “End this wait”, then choose an available model in the message composer.')}
+          </p>
+        ) : null}
         <details className="max-h-40 overflow-auto whitespace-pre-wrap break-words text-xs">
           <summary>{t('Error details')}</summary>
-          {error ?? elicitation.continuationRecovery?.error}
+          {detail}
         </details>
-        {error ? <p role="alert">{error}</p> : null}
       </ErrorNotice>
     </div>
   )

@@ -1,11 +1,21 @@
 import {
+  bindLaunchLogReader,
+  restartWithLaunchLogReader
+} from '../../packages/open-science/launch-log.mjs'
+import { ResourceRecorder, installResourceRecorder } from './resource-diagnostics/recorder'
+import { ResourceLogStore } from './resource-diagnostics/store'
+import { resourceActivity } from './resource-diagnostics/activity'
+import { ResourceRecording, installResourceRecording } from './resource-diagnostics/recording'
+import {
   configureMainAgentProcessOwnership,
   closeMainAgentProcessOwnership
 } from './acp/main-agent-process-ownership'
 import { DelegatedProcessOwnership } from './delegation/process-ownership'
+import { captureRuntimeWindowsProcessCleanup } from './process-tree-windows'
 import {
   createLocalServiceLifetime,
   LOCAL_SERVICE_STOP_BUDGET_MS,
+  LOCAL_SERVICE_STOP_ESCALATION_MS,
   serviceStopDeadline
 } from './local-service-lifetime'
 import { installNodeFatalErrors } from './node-fatal-errors'
@@ -38,7 +48,9 @@ import {
   prepareCredentialValidation,
   selectStartupCredentialIdentity
 } from './credential-identity/bootstrap'
+import { readCredentialCiphertexts } from './credential-identity/ciphertext-inventory'
 import { consumeCredentialInventoryFromEnv } from './credential-identity/inventory-handoff'
+import { selectDefaultCliCredentialProfile } from './credential-identity/legacy-cli-profile'
 import {
   createNodeSecureStorageCipher,
   initializeNodeWindowsProfileKey
@@ -89,8 +101,25 @@ import { configureSecureStorageCipher } from './secure-storage'
 import { configureCredentialStore, getCredentialStore } from './settings/credential-store-mode'
 import { resolveBootstrapConfigRoot } from './storage/config-root'
 import { resolveElectronProfile } from './storage/electron-profile'
-import { cancelMigrationForQuit, isMigrationInProgress } from './storage/migration-state'
+import {
+  cancelMigrationForQuit,
+  isMigrationInProgress,
+  isMigrationPending
+} from './storage/migration-state'
 import { parseWebModeOptions } from './web-service/options'
+
+// Packaged migration certification reads this launch's SQLite verification, and the CLI
+// surfaces terminal errors even if the process exits before the canonical queue flushes.
+const captureOptions =
+  process.env.OPEN_SCIENCE_CAPTURED_LAUNCH_OUTPUT === '1'
+    ? {
+        mirrorToConsole: (scope: string, message: string) =>
+          (scope === 'main' && message.startsWith('database runtime verified: sqlite_version=')) ||
+          (scope === 'credential-identity' && message === 'Secret Service metadata probe failed') ||
+          (scope === 'node-runtime' &&
+            (message === 'startup failed' || message === 'fatal local service failure'))
+      }
+    : {}
 
 const startupReporter = createBackendStartupReporter()
 // Helpers retain their own protocol and exit contract. Install before asynchronous bootstrap so
@@ -136,11 +165,53 @@ async function main(): Promise<void> {
     generation,
     pid: process.pid
   })
+  const launchLogControl = await bindLaunchLogReader().catch((error: unknown) => {
+    createLogger('node-runtime').warn(
+      'Launch log ownership unavailable; update admission remains protected',
+      diagnosticErrorFields(error)
+    )
+    return undefined
+  })
   const ownership = new RuntimeDirectoryOwnership()
   ownership.acquireSync(configRoot)
   configureRuntimeDirectoryOwnership(ownership)
   // Credential preflight can fail before full application diagnostics are initialized.
-  initLogger({ logDir: join(configRoot, 'logs') })
+  initLogger({
+    logDir: join(configRoot, 'logs'),
+    ...captureOptions,
+    consoleFormat: process.stdout.isTTY ? 'text' : 'json'
+  })
+  const resourceRecording = new ResourceRecording(
+    process.platform === 'win32'
+      ? async () => {
+          const store = new ResourceLogStore({
+            directory: join(configRoot, 'logs', 'resources'),
+            rootDirectory: configRoot,
+            preserveLive: true,
+            onFailure: () => {
+              createLogger('resource-diagnostics').warn('resource journal unavailable')
+              resourceRecording.fail()
+            }
+          })
+          await store.flush()
+          if (store.status.failed) {
+            await store.close(false)
+            throw new Error('Resource journal unavailable')
+          }
+          const recorder = new ResourceRecorder({ runId: randomUUID(), store })
+          installResourceRecorder(recorder)
+          return {
+            settled: () => recorder.settled(),
+            close: async (clean: boolean) => {
+              installResourceRecorder(undefined)
+              await recorder.close(clean)
+            }
+          }
+        }
+      : undefined,
+    (state) => broadcastToRenderers('resource-recording:changed', state)
+  )
+  installResourceRecording(resourceRecording)
   try {
     await configureMainAgentProcessOwnership(
       new DelegatedProcessOwnership(configRoot, 'main-agent-process-ownership')
@@ -170,6 +241,7 @@ async function main(): Promise<void> {
   let stopRequested = false
   let profilePath: string | undefined
   let credentialFailure: CredentialIdentityError | undefined
+  let startupExitCode: number | undefined
   let finishStartup!: () => void
   const startupFinished = new Promise<void>((resolve) => {
     finishStartup = resolve
@@ -178,12 +250,51 @@ async function main(): Promise<void> {
     if (stopRequested) throw new Error('Node runtime startup was cancelled by a shutdown request.')
   }
   let disconnectDatabase: (() => Promise<void>) | undefined
-  const stop = (deadlineAt = serviceStopDeadline()): Promise<void> => {
+  const stop = (deadlineAt = serviceStopDeadline(), forUpdate = false): Promise<void> => {
     stopRequested = true
     runtime?.applicationCommands.beginStopping()
     startupCancellation.abort()
     return (stopping ??= withRuntimeShutdownLifetime(async () => {
       lifetime?.close()
+      let failed = false
+      let cleanupTimer: ReturnType<typeof setTimeout> | undefined
+      let cleanup: ((final?: boolean) => Promise<void>) | undefined
+      if (forUpdate) {
+        try {
+          const reap = captureRuntimeWindowsProcessCleanup()
+          const cleanupDeadline = deadlineAt - LOCAL_SERVICE_STOP_ESCALATION_MS
+          let reaping: Promise<void> | undefined
+          cleanup = async (final = false) => {
+            if (reaping) {
+              await reaping
+              if (!final) return
+            }
+            reaping = reap(Math.min(cleanupDeadline, Date.now() + 4_000))
+              .catch((error) => {
+                failed = true
+                createLogger('node-runtime').error(
+                  'update process cleanup failed',
+                  diagnosticErrorFields(error)
+                )
+              })
+              .finally(() => {
+                reaping = undefined
+              })
+            await reaping
+          }
+          // A stuck disposer must not strand children when the Desktop escalates service stop.
+          cleanupTimer = setTimeout(
+            () => void cleanup!(),
+            Math.max(0, cleanupDeadline - Date.now() - 4_000)
+          )
+        } catch (error) {
+          failed = true
+          createLogger('node-runtime').error(
+            'update process ownership capture failed',
+            diagnosticErrorFields(error)
+          )
+        }
+      }
       // One process-wide deadline covers startup cancellation, preparation, every disposer and
       // the exit record. A failed drain is diagnostic; it cannot leave Node alive indefinitely.
       const deadline = setTimeout(
@@ -200,7 +311,6 @@ async function main(): Promise<void> {
         Math.max(1, deadlineAt - Date.now())
       )
       await startupFinished
-      let failed = false
       try {
         const outcome = preparationOutcome ?? (await runtime?.prepareForQuit())
         if (outcome && outcome !== 'completed') failed = true
@@ -220,6 +330,10 @@ async function main(): Promise<void> {
         () => runtime?.dispose(),
         () => closeMainAgentProcessOwnership(),
         () => disconnectDatabase?.(),
+        async () => {
+          clearTimeout(cleanupTimer)
+          await cleanup?.(true)
+        },
         () => network.close(),
         () => flushLogs()
       ]) {
@@ -244,12 +358,17 @@ async function main(): Promise<void> {
         await writeRuntimeExit(configRoot, {
           generation,
           pid: process.pid,
-          outcome: failed || credentialFailure ? 'failed' : 'clean'
+          outcome: failed || credentialFailure || startupExitCode ? 'failed' : 'clean'
         })
       } catch {
         failed = true
       }
       // A failed child-process drain must not release ownership while this process remains alive.
+      await resourceRecording
+        .close(!failed && !credentialFailure && !startupExitCode)
+        .catch(() => undefined)
+      installResourceRecording(undefined)
+      installResourceRecorder(undefined)
       if (!failed) {
         try {
           await ownership.close()
@@ -270,14 +389,10 @@ async function main(): Promise<void> {
           }
         }
       }
-      process.exitCode = failed || credentialFailure ? 1 : 0
-      if (restartRequested && !desktopWillRestart && !failed) {
-        const { spawn } = await import('node:child_process')
-        const child = spawn(process.execPath, process.argv.slice(1), {
-          detached: true,
-          stdio: 'inherit',
-          env: process.env
-        })
+      const exitCode = failed || credentialFailure ? 1 : (startupExitCode ?? 0)
+      process.exitCode = exitCode
+      if (restartRequested && !desktopWillRestart && exitCode === 0) {
+        const child = restartWithLaunchLogReader(launchLogControl)
         child.once('error', (error) => {
           createLogger('node-runtime').error('restart failed', diagnosticErrorFields(error))
           process.exitCode = 1
@@ -285,17 +400,18 @@ async function main(): Promise<void> {
         child.unref()
       }
       clearTimeout(deadline)
-      process.exit(failed || credentialFailure ? 1 : 0)
+      process.exit(exitCode)
     }))
   }
   const lifetime = await createLocalServiceLifetime({
     configRoot,
     generation,
     explicitStart: !process.argv.includes('--desktop'),
+    deferFirstConnectionTimeout: true,
     onStoppingAdmission: () => runtime?.applicationCommands.beginStopping(),
-    stop: (_reason, deadlineAt) => {
+    stop: (reason, deadlineAt) => {
       // Cancellation must be visible before an already-resolving startup await resumes.
-      void stop(deadlineAt).catch((error) => {
+      void stop(deadlineAt, reason === 'update').catch((error) => {
         throw error
       })
     },
@@ -354,6 +470,15 @@ async function main(): Promise<void> {
           ? join(home, 'Library', 'Application Support')
           : process.env.XDG_CONFIG_HOME || join(home, '.config')
     profilePath = resolveElectronProfile({ appData, configRoot, packaged })
+    const profileSelection = selectDefaultCliCredentialProfile({
+      home,
+      configRoot,
+      profilePath,
+      packaged,
+      credentialStore: getCredentialStore(),
+      startupAttemptId: backendStartupAttemptId
+    })
+    profilePath = profileSelection.profilePath
     const credentialBootstrapLease = acquireCredentialBootstrapLease({
       home,
       profilePath,
@@ -374,10 +499,19 @@ async function main(): Promise<void> {
         profilePath
       })
       abortStartupIfStopping()
+      // Candidate selection releases its temporary leases. Re-read under final ownership and
+      // retain the verified configuration/profile inventory so changed ciphertexts cannot hide.
+      const validationCiphertexts = profileSelection.validationCiphertexts
+        ? [
+            ...profileSelection.validationCiphertexts,
+            ...(preloadedCiphertexts ?? []),
+            ...readCredentialCiphertexts({ configRoot, profilePath })
+          ]
+        : preloadedCiphertexts
       const validateCredentials = prepareCredentialValidation(
         identity,
         { configRoot, profilePath },
-        preloadedCiphertexts
+        validationCiphertexts
       )
       if (identity.backend === 'windows-dpapi') {
         await initializeNodeWindowsProfileKey(profilePath)
@@ -396,6 +530,7 @@ async function main(): Promise<void> {
     }
     const diagnostics = initializeApplicationDiagnostics({
       logDir: join(configRoot, 'logs'),
+      ...captureOptions,
       consoleFormat: process.stdout.isTTY ? 'text' : 'json',
       version: metadata.version,
       isPackaged: packaged,
@@ -407,10 +542,35 @@ async function main(): Promise<void> {
     startupReporter.phase('storage')
     const { prepareApplicationLocations } = await import('./storage/initialize-location')
     abortStartupIfStopping()
-    const { settingsStore, repository } = await prepareApplicationLocations(configRoot)
+    const { settingsStore, repository } = await prepareApplicationLocations(
+      configRoot,
+      process.env.OPEN_SCIENCE_RESTART_DATA_ROOT
+    )
+    const launchingDesktop = process.argv.includes('--desktop')
+    const existingSettings = await settingsStore.readExisting()
     abortStartupIfStopping()
-    const startupSettings = await repository.getSettings()
+    const startupSettings = existingSettings ?? (await repository.getSettings())
     abortStartupIfStopping()
+    let desktopKiloDefaults: Promise<void> | undefined
+    const initializeDesktopKiloDefaults = (): Promise<void> =>
+      (desktopKiloDefaults ??= (async () => {
+        // A desktop client can attach to a running CLI service. Check for settings saved
+        // since that service started.
+        const current =
+          !existingSettings && !launchingDesktop ? await repository.getSettings() : undefined
+        const upgrading =
+          existingSettings !== undefined ||
+          current?.onboardingCompletedAt !== undefined ||
+          Boolean(current?.providers.length)
+        if (runtime) await runtime.initializeDesktopKiloDefaults(upgrading)
+        else await repository.initializeDesktopKiloDefaults(upgrading)
+      })().catch((error) => {
+        desktopKiloDefaults = undefined
+        createLogger('settings').warn(
+          'Could not initialize desktop Kilo defaults.',
+          diagnosticErrorFields(error)
+        )
+      }))
     const localeOwner = new LocalePreferenceOwner(
       [Intl.DateTimeFormat().resolvedOptions().locale],
       repository,
@@ -440,6 +600,11 @@ async function main(): Promise<void> {
         node: process.versions.node
       }
     })
+    // Module evaluation only needs the runtime metadata and composition definitions. Start it while
+    // database verification runs so a slow SQLite open or migration does not serialize all startup
+    // work behind the core runtime import.
+    const coreRuntimeImport = import('./core-runtime')
+    void coreRuntimeImport.catch(() => undefined)
     const earlyChannels = [
       'locale:initialize',
       'locale:set-preference',
@@ -449,7 +614,13 @@ async function main(): Promise<void> {
     const startupCommands: ApplicationCommandByNameDispatcher = {
       commandNames: () => runtime?.applicationCommands.desktop.commandNames() ?? earlyChannels,
       invoke: (name, invocation) => {
-        if (runtime) return runtime.applicationCommands.desktop.invoke(name, invocation)
+        if (runtime) {
+          const commands = runtime.applicationCommands.desktop
+          if (name === 'settings:get-settings') {
+            return initializeDesktopKiloDefaults().then(() => commands.invoke(name, invocation))
+          }
+          return commands.invoke(name, invocation)
+        }
         requireDesktopCaller(invocation.callerContext)
         switch (name) {
           case 'locale:initialize':
@@ -479,6 +650,7 @@ async function main(): Promise<void> {
       ...(passwordStore ? { passwordStore } : {})
     }
     desktop = await startDesktopRuntimeTransport({
+      onResourceActivity: (state) => resourceActivity.setDesktop(state),
       lifetime,
       version: metadata.version,
       generation,
@@ -547,7 +719,8 @@ async function main(): Promise<void> {
         invoke: async (channel, invocation) => {
           if (channel === 'locale:snapshot') return localeOwner.snapshot()
           if (!runtime) throw new Error('The runtime is still starting.')
-          if (channel === 'desktop:update-inspect') return runtime.inspectDesktopUpdate()
+          if (channel === 'desktop:update-inspect')
+            return runtime.inspectDesktopUpdate(invocation.callerLease.signal)
           if (channel === 'desktop:update-gate')
             return runtime.prepareDesktopUpdate(
               z
@@ -607,7 +780,7 @@ async function main(): Promise<void> {
             ].includes(channel)
           )
             throw new Error('Unknown desktop host command.')
-          return runtime.applicationCommands.desktop.invoke(channel, invocation)
+          return startupCommands.invoke(channel, invocation)
         }
       },
       permissionApprovalPresence: {
@@ -625,7 +798,10 @@ async function main(): Promise<void> {
         notificationDelivery?.disconnect()
         runtime?.notificationInbox.configureDesktop()
       },
-      onControllerDisconnect: () => runtime?.abortDesktopUpdate(),
+      onControllerDisconnect: () => {
+        void resourceRecording.stop().catch(() => undefined)
+        runtime?.abortDesktopUpdate()
+      },
       onNotificationView: async (state) => {
         if (state.reason === 'view')
           await runtime?.notificationInbox.syncViewState({
@@ -656,26 +832,66 @@ async function main(): Promise<void> {
       {
         lifetime,
         entryPath: realpathSync(mainEntryPath),
-        launch: process.argv.includes('--desktop') ? 'desktop' : 'cli'
+        launch: process.argv.includes('--desktop') ? 'desktop' : 'cli',
+        inspectRestart: () => {
+          if (desktop?.isConnected() || desktop?.hasLifecycleController()) return 'desktop_owned'
+          if (!runtime || !web || !desktop) return 'unknown'
+          const packageOperation = runtime.packageOperationSnapshot()
+          if (isMigrationInProgress() || isMigrationPending()) return 'installation_busy'
+          if (
+            runtime.hasActivePackageTransfer() ||
+            runtime.getActiveSettingsInstallId() ||
+            ['running', 'awaiting-selection', 'cancelling'].includes(
+              packageOperation?.state ?? ''
+            ) ||
+            packageOperation?.cleanupPending
+          )
+            return 'installation_busy'
+          if (
+            runtime.hasActiveReviewerWork() ||
+            runtime.detectActiveSessions().length ||
+            web.hasRestartBlockingWork?.()
+          )
+            return 'active'
+          return 'idle'
+        },
+        holdRestartAdmission: () => {
+          const releaseCommands = runtime?.applicationCommands.holdUpdateAdmission()
+          const releaseWeb = web?.holdRestartAdmission?.()
+          return () => {
+            releaseWeb?.()
+            releaseCommands?.()
+          }
+        }
       }
     )
     abortStartupIfStopping()
+    // The first-App deadline begins only once Desktop can discover and attach to this runtime.
+    lifetime.startFirstConnectionTimeout()
     startupReporter.phase('database')
     const state = await databaseStartup.start()
     abortStartupIfStopping()
     if (state.phase === 'blocked' && !process.argv.includes('--desktop'))
       throw Object.assign(new Error(state.error.message), state.error)
     await waitForVerifiedDatabaseStartup(databaseStartup, startupCancellation.signal)
+    if (launchingDesktop) await initializeDesktopKiloDefaults()
 
     abortStartupIfStopping()
     startupReporter.phase('runtime')
-    const { createCoreRuntime } = await import('./core-runtime')
+    const { createCoreRuntime } = await coreRuntimeImport
     abortStartupIfStopping()
     configureDesktopFileInteraction(
-      createRemoteDesktopFileInteraction(async (request, callerId) => {
+      createRemoteDesktopFileInteraction(async (request, callerId, signal) => {
         if (!desktop) throw new DesktopCapabilityUnavailable(request.operation)
+        // Film generation owns this background review even if the initiating document reloads.
+        if (request.operation === 'research-video-check')
+          return desktop.requestNative(request, undefined, signal)
         const caller = currentDesktopCaller()
-        return desktop.requestNative(request, callerId ?? caller?.clientId, caller?.signal)
+        return desktop.requestNative(
+          request,
+          callerId ?? caller?.clientId,
+          signal ?? caller?.signal
+        )
       })
     )
     configureDesktopShellInteraction(
@@ -714,7 +930,11 @@ async function main(): Promise<void> {
               )
             )
       },
-      canRequestDesktopCredential: () => desktop?.hasActiveDocuments() ?? false,
+      canRequestCredential: () =>
+        Boolean(
+          desktop?.hasActiveDocuments() ||
+          runtime?.permissionApprovalPresence.hasLocalCredentialClient()
+        ),
       mainEntryPath,
       settingsStore,
       localeOwner,
@@ -796,29 +1016,41 @@ async function main(): Promise<void> {
     if (stopRequested) await stop()
   } catch (error) {
     const cancelled = stopRequested
-    if (credentialFailure || !cancelled) startupReporter.failed(credentialFailure ?? error)
+    if (credentialFailure || !cancelled) {
+      startupExitCode = error instanceof RuntimeOwnershipConflict ? 75 : 1
+      startupReporter.failed(credentialFailure ?? error)
+      // stop() exits the process; record the failure before it flushes logs and releases resources.
+      reportStartupError(credentialFailure ?? error)
+    }
     finishStartup()
     await stop()
     if (credentialFailure) throw credentialFailure
     if (!cancelled) throw error
   }
 }
+let startupErrorReported = false
+const reportStartupError = (error: unknown): void => {
+  if (startupErrorReported) return
+  startupErrorReported = true
+  createLogger('node-runtime').error('startup failed', {
+    ...diagnosticErrorFields(error),
+    ...errorLogFields(error),
+    ...(error instanceof CredentialIdentityError
+      ? {
+          recoveryReason: error.reason,
+          identityProbe: error.probe,
+          // Inventory context is transient UI data, not an additional persisted diagnostic.
+          validationDiagnostic:
+            error.diagnostic?.code === 'inventory-failed' ? undefined : error.diagnostic
+        }
+      : {})
+  })
+}
+
 void main().catch((error: unknown) => {
   try {
     startupReporter.failed(error)
-    createLogger('node-runtime').error('startup failed', {
-      ...diagnosticErrorFields(error),
-      ...errorLogFields(error),
-      ...(error instanceof CredentialIdentityError
-        ? {
-            recoveryReason: error.reason,
-            identityProbe: error.probe,
-            // Inventory context is transient UI data, not an additional persisted diagnostic.
-            validationDiagnostic:
-              error.diagnostic?.code === 'inventory-failed' ? undefined : error.diagnostic
-          }
-        : {})
-    })
+    reportStartupError(error)
   } finally {
     process.exit(error instanceof RuntimeOwnershipConflict ? 75 : 1)
   }

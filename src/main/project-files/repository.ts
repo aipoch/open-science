@@ -46,8 +46,8 @@ class ManagedFileIndexRepository {
       legacyArtifactVersionAdopter,
       legacyUploadVersionUpgrader
     )
-    this.queryOwner = new ProjectFilesQueryOwner(getClient, (projectId) =>
-      this.mutationOwner.isIndexComplete(projectId)
+    this.queryOwner = new ProjectFilesQueryOwner(getClient, (projectId, sessionId) =>
+      this.mutationOwner.getIndexStatus(projectId, sessionId)
     )
   }
 
@@ -78,7 +78,9 @@ class ManagedFileIndexRepository {
     return this.mutationOwner.restoreProject(projectId, token)
   }
 
-  reconcileActiveSessions(sessions: PersistedChatSession[]): Promise<void> {
+  reconcileActiveSessions(
+    sessions: readonly Pick<PersistedChatSession, 'projectId' | 'id'>[]
+  ): Promise<void> {
     return this.mutationOwner.reconcileActiveSessions(sessions)
   }
 

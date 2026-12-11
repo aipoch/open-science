@@ -29,7 +29,8 @@ type NotebookEnvironmentManager = {
     request?: Pick<EnvironmentInstallRequest<EnvironmentRequestContext>, 'context' | 'cwd'>
   ) => Promise<{ environment: EnvironmentInfo; reused: boolean }>
   listEnvironments: (signal?: AbortSignal) => EnvironmentInfo[] | Promise<EnvironmentInfo[]>
-  removeEnvironment: (name: string) => void
+  // May return a promise for best-effort post-removal cache cleanup; removal completes after it.
+  removeEnvironment: (name: string) => unknown
 }
 
 type EnvironmentManagementSession = {
@@ -44,9 +45,11 @@ type NotebookEnvironmentManagementOptions = {
   sessions: () => Iterable<EnvironmentManagementSession>
   ensureRecovered: () => Promise<void>
   assertPrefixRecoverable: (prefix: string) => void
+  hasUnreapedKernelProcesses: (environment: string) => boolean | Promise<boolean>
   environmentOperations: Pick<NotebookEnvironmentOperations, 'runMutation'>
   runtimeRepair: Pick<NotebookRuntimeRepairOwner, 'completeRemovedManagedEnvironment'>
   isAgentEnvironmentCreationEnabled: () => Promise<boolean>
+  invalidateDiscovery?: (language?: NotebookLanguage) => void
 }
 
 /** Owns named-environment validation, lifecycle ordering, and live-use protection. */
@@ -86,7 +89,7 @@ class NotebookEnvironmentManagementOwner {
         signal?.throwIfAborted()
         await this.options.ensureRecovered()
         this.options.assertPrefixRecoverable(envPrefix(this.options.runtimeRoot, name))
-        return this.options.environmentOperations.runMutation(
+        const result = await this.options.environmentOperations.runMutation(
           name,
           async () => {
             signal?.throwIfAborted()
@@ -116,6 +119,8 @@ class NotebookEnvironmentManagementOwner {
           },
           signal
         )
+        this.options.invalidateDiscovery?.(request.language)
+        return result
       }
       case 'list': {
         const environments = await manager.listEnvironments(signal)
@@ -127,18 +132,23 @@ class NotebookEnvironmentManagementOwner {
         this.assertUnused(name)
         await this.options.ensureRecovered()
         this.options.assertPrefixRecoverable(envPrefix(this.options.runtimeRoot, name))
-        return this.options.environmentOperations.runMutation(
+        const result = await this.options.environmentOperations.runMutation(
           name,
           async () => {
             signal?.throwIfAborted()
             this.options.assertPrefixRecoverable(envPrefix(this.options.runtimeRoot, name))
             this.assertUnused(name)
-            manager.removeEnvironment(name)
+            if (await this.options.hasUnreapedKernelProcesses(name))
+              throw new Error('Notebook processes using this environment could not be stopped.')
+            signal?.throwIfAborted()
+            await manager.removeEnvironment(name)
             this.options.runtimeRepair.completeRemovedManagedEnvironment(name)
             return { removed: { name } }
           },
           signal
         )
+        this.options.invalidateDiscovery?.()
+        return result
       }
     }
   }
@@ -159,7 +169,7 @@ class NotebookEnvironmentManagementOwner {
     const name = assertSafeEnvName(`repro-${input.lockChecksum.slice(0, 12)}`)
     await this.options.ensureRecovered()
     this.options.assertPrefixRecoverable(envPrefix(this.options.runtimeRoot, name))
-    return this.options.environmentOperations.runMutation(name, async () => {
+    const result = await this.options.environmentOperations.runMutation(name, async () => {
       const result = await manager.createNamedEnvironmentFromLock!(
         name,
         input.language,
@@ -169,6 +179,8 @@ class NotebookEnvironmentManagementOwner {
       )
       return { environmentName: result.environment.name, reused: result.reused }
     })
+    this.options.invalidateDiscovery?.(input.language)
+    return result
   }
 
   private assertUnused(name: string): void {

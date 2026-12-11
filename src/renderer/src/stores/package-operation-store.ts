@@ -10,6 +10,7 @@ export const usePackageOperationStore = create<{
   browserReceipt?: BrowserPackageTransfer
   errorKind?: 'fork'
   useCaseFailure?: string
+  useCaseFailureMessage?: string
   useCaseSlug?: string
   importError?: string
   setImportError: (error: string | undefined) => void
@@ -19,7 +20,10 @@ export const usePackageOperationStore = create<{
   excludedStorageKeys: string[] | null
   selectionPreset: 'full' | 'compact' | 'custom'
   threshold: string
+  teamCaseDraft: { name: string; description: string } | null
+  retryTeamCaseUpload: boolean
   setThreshold: (threshold: string) => void
+  setTeamCaseDraft: (draft: { name: string; description: string } | null) => void
   receive: (operation: PackageOperationSnapshot | null) => void
   setOpen: (open: boolean) => void
 }>((set) => ({
@@ -29,7 +33,10 @@ export const usePackageOperationStore = create<{
   excludedStorageKeys: null,
   selectionPreset: 'compact',
   threshold: '256',
+  teamCaseDraft: null,
+  retryTeamCaseUpload: false,
   setThreshold: (threshold) => set({ threshold }),
+  setTeamCaseDraft: (teamCaseDraft) => set({ teamCaseDraft }),
   dismiss: () =>
     set((state) =>
       packageOperationActive(state.operation)
@@ -58,6 +65,7 @@ export const usePackageOperationStore = create<{
           ? newReceipt
           : undefined
       const retry =
+        !state.dismissedId &&
         state.operation?.state === 'failed' &&
         operation?.kind === 'export' &&
         state.operation.kind === 'export' &&
@@ -101,6 +109,18 @@ export const usePackageOperationStore = create<{
               ? 'custom'
               : preset,
         threshold: same || retry ? state.threshold : '256',
+        teamCaseDraft:
+          operation?.state === 'succeeded' || operation?.state === 'cancelled'
+            ? null
+            : same || retry
+              ? state.teamCaseDraft
+              : null,
+        retryTeamCaseUpload:
+          retry && state.operation?.exportDestination === 'org-case'
+            ? true
+            : same
+              ? state.retryTeamCaseUpload
+              : false,
         open: operation?.useCaseDownload
           ? same && state.open
           : state.operation?.useCaseDownload &&

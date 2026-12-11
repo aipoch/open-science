@@ -1,10 +1,12 @@
+import type {
+  AgentFrameworkId,
+  ProviderValidationTarget,
+  ReadinessPreflight
+} from '../../shared/settings'
 import {
   providerValidationFailed,
-  providerValidationSucceeded,
-  type AgentFrameworkId,
-  type ProviderValidationTarget,
-  type ReadinessPreflight
-} from '../../shared/settings'
+  providerValidationSucceeded
+} from '../../shared/settings-runtime'
 import type { StoredProvider, StoredSettings } from './types'
 
 // Pure computation of the startup gates from stored settings plus a couple of injected checks.
@@ -19,11 +21,14 @@ export type PreflightInput = {
   codebuddyPathExists: boolean
   // Whether the recorded codex-acp adapter still reports a version.
   codexPathExists: boolean
+  // Main must supply a validated Pi adapter/runtime before exposing Pi as ready.
+  piRuntimeReady?: boolean
+  piRuntimePath?: string
   // The selected framework, resolved (default applied) by the caller.
   agentFrameworkId: AgentFrameworkId
   // Whether a provider's current credentials are usable (subscription auth is checked by its owner;
   // custom credentials must still decrypt).
-  isProviderKeyUsable: (provider: StoredProvider) => boolean
+  isProviderKeyUsable: (provider: StoredProvider) => boolean | undefined
   // Whether the active provider can actually drive the selected framework (endpoint + provider-type
   // compatibility). Resolved by the caller, which has the vendor registry to derive official apiTypes.
   activeProviderCompatible: boolean
@@ -40,6 +45,8 @@ const computePreflight = ({
   opencodePathExists,
   codebuddyPathExists,
   codexPathExists,
+  piRuntimeReady,
+  piRuntimePath,
   agentFrameworkId,
   isProviderKeyUsable,
   activeProviderCompatible,
@@ -50,18 +57,23 @@ const computePreflight = ({
   const opencodeReady = Boolean(settings.opencodePath) && opencodePathExists
   const codebuddyReady = Boolean(settings.codebuddyPath) && codebuddyPathExists
   const codexReady = Boolean(settings.codex?.resolvedPath) && codexPathExists
+  const piReady = piRuntimeReady === true
   const readyByFramework: Record<AgentFrameworkId, boolean> = {
     'claude-code': claudeReady,
     opencode: opencodeReady,
     codex: codexReady,
-    codebuddy: codebuddyReady
+    codebuddy: codebuddyReady,
+    'open-science-agent': true,
+    pi: piReady
   }
   const agentReady = readyByFramework[agentFrameworkId]
   const runtimeConfiguredByFramework: Record<AgentFrameworkId, boolean> = {
     'claude-code': Boolean(settings.claude?.resolvedPath),
     opencode: Boolean(settings.opencodePath),
     codex: Boolean(settings.codex?.resolvedPath),
-    codebuddy: Boolean(settings.codebuddyPath)
+    codebuddy: Boolean(settings.codebuddyPath),
+    'open-science-agent': true,
+    pi: Boolean(piRuntimePath)
   }
   const runtimeReadiness = {
     status: agentReady
@@ -89,7 +101,7 @@ const computePreflight = ({
       : validationFailureCategory === 'ok'
         ? undefined
         : validationFailureCategory
-  const activeProviderKeyUsable = Boolean(activeProvider && isProviderKeyUsable(activeProvider))
+  const activeProviderKeyUsable = activeProvider && isProviderKeyUsable(activeProvider)
   const activeProviderReady = Boolean(
     activeProvider &&
     (activeValidationTarget
@@ -100,16 +112,11 @@ const computePreflight = ({
     activeProviderModelAvailable &&
     activeProviderCompatible
   )
-  const providerReason =
-    activeProvider && (validationFailureReason === 'credential_invalid' || !activeProviderKeyUsable)
-      ? ('credential_invalid' as const)
-      : activeProvider && validationFailureReason
-        ? validationFailureReason
-        : activeProvider && !activeProviderModelAvailable
-          ? ('model-not-found' as const)
-          : activeProvider && !activeProviderCompatible
-            ? ('incompatible' as const)
-            : undefined
+  let providerReason = validationFailureReason
+  if (activeProviderKeyUsable === undefined) providerReason = 'unknown'
+  else if (!activeProviderKeyUsable) providerReason = 'credential_invalid'
+  else if (!providerReason && !activeProviderModelAvailable) providerReason = 'model-not-found'
+  else if (!providerReason && !activeProviderCompatible) providerReason = 'incompatible'
   const providerReadiness = activeProviderReady
     ? ({ status: 'ready' } as const)
     : !activeProvider
@@ -121,6 +128,9 @@ const computePreflight = ({
     opencodeReady,
     codebuddyReady,
     codexReady,
+    openScienceAgentReady: true,
+    piReady,
+    ...(piRuntimePath ? { piRuntimePath } : {}),
     agentFrameworkId,
     agentReady,
     activeProviderReady,

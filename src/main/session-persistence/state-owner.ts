@@ -1,4 +1,9 @@
-import { preserveMainTurnOutcomes, recordRestartTurnOutcome } from './turn-outcome-authority'
+import { classifyFailure } from '../../shared/failure/classify'
+import {
+  preserveMainTurnOutcomes,
+  recordRestartTurnOutcome,
+  recoverDetachedIdleRun
+} from './turn-outcome-authority'
 import {
   setTurnOutcome,
   legacySessionStateForOutcome,
@@ -19,6 +24,7 @@ import {
   sanitizePlanHistoryProjections,
   sanitizeSessionRuntimeContext,
   SessionConfigurationBusyError,
+  SessionRevisionConflictError,
   sessionRevision,
   type DelegationPolicy,
   type PersistedChatMessage,
@@ -44,10 +50,15 @@ import {
 } from './revision-conflict'
 import { mergeMainOwnedRelayProjection } from './relay-projection'
 import { loadSessionMutationAuthority as loadAuthority } from './repository'
-import { saveSessionWithRevision, SessionProjectionAfterCommitError } from './save-session'
+import {
+  saveSessionWithRevision,
+  SessionProjectionAfterCommitError,
+  type MainSessionSaveOptions
+} from './save-session'
 import { isDeepStrictEqual } from 'node:util'
 import { preserveImportedSession } from './imported-session'
 import type { AcpRuntimeEvent } from '../../shared/acp'
+import type { RuntimeSessionMutationOptions } from './runtime-session-mutation'
 
 export type RuntimeTerminalCommitRequest = Readonly<{
   projectId: string
@@ -67,6 +78,7 @@ type SessionSaveAuthority = Readonly<{
   taskRunCommit: boolean
   // Ends with the IPC caller lease that issued the save; preparation receipts follow it.
   callerSignal?: AbortSignal
+  callerDocument?: object
 }>
 
 type PatchSessionRuntimeContextCommand = Readonly<{
@@ -103,11 +115,13 @@ type SessionStateRepository = {
     | { status: 'missing' }
     | { status: 'unreadable' }
   >
+  hasActiveRuntimePrompt?(projectId: string, sessionId: string): boolean
   hasLiveRuntimeSession?(projectId: string, sessionId: string): boolean
   retainRuntimeSessionState?(projectId: string, sessionId: string, retained: boolean): void
   saveSession(
     session: PersistedChatSession,
-    expectedRevision?: number
+    expectedRevision?: number,
+    options?: MainSessionSaveOptions
   ): Promise<PersistedChatSession>
 }
 
@@ -128,6 +142,13 @@ type SessionStateUploads = {
 }
 
 type SessionPersistenceStateOwnerOptions = {
+  webEvidence?: {
+    withCanonicalPublication(
+      candidate: PersistedChatSession,
+      previous: PersistedChatSession | undefined,
+      save: () => Promise<PersistedChatSession>
+    ): Promise<PersistedChatSession>
+  }
   repository: SessionStateRepository
   fileIndex: SessionStateFileIndex
   assertMutable(projectId: string, sessionId: string, operation: 'save' | 'mutate'): void
@@ -559,6 +580,23 @@ class SessionPersistenceStateOwner {
     candidate.revision = current.revision + 1
     const runtimeContext = sanitizeSessionRuntimeContext(candidate)
     if (!runtimeContext) throw new Error('Session runtime context patch is not JSON-safe.')
+    if (
+      session.deletedDiscussionSourceId &&
+      runtimeContext.sessionContext?.bindings.some(
+        (binding) =>
+          binding.projectId === projectId && binding.sessionId === session.deletedDiscussionSourceId
+      )
+    )
+      throw new Error('The discussion source was permanently deleted.')
+    if (session.parentSessionId && Object.hasOwn(patch, 'sessionContext')) {
+      const bindings = runtimeContext.sessionContext?.bindings
+      if (
+        bindings?.length !== 1 ||
+        bindings[0].sessionId !== session.parentSessionId ||
+        bindings[0].projectId !== projectId
+      )
+        throw new Error('A child discussion must keep its parent research Session.')
+    }
 
     const archivePlanProjection = command.archivePlanProjection
       ? sanitizePlanHistoryProjections([command.archivePlanProjection])?.[0]
@@ -860,9 +898,13 @@ class SessionPersistenceStateOwner {
   // Commit restore normalization before attachment makes reads preserve runtime state.
   // Parked/approved Plans also lose their stale run, without a resumeRecovery error.
   async prepareRuntimeResume(scope: { projectId: string; sessionId: string }): Promise<void> {
-    const preserveRuntimeState =
+    const hasLiveRuntime = (): boolean =>
       this.runtimeTerminalFailures.has(scope.sessionId) ||
       (this.options.repository.hasLiveRuntimeSession?.(scope.projectId, scope.sessionId) ?? false)
+    const ownsIdleRun = (): boolean =>
+      hasLiveRuntime() ||
+      (this.options.repository.hasActiveRuntimePrompt?.(scope.projectId, scope.sessionId) ?? false)
+    const preserveRuntimeState = hasLiveRuntime()
     const restored = await this.options.repository.loadSessionWithDiagnostics(
       scope.projectId,
       scope.sessionId,
@@ -870,14 +912,18 @@ class SessionPersistenceStateOwner {
     )
     if (restored.status !== 'found') throw new Error('Session could not be loaded for Resume.')
     if (preserveRuntimeState || this.promptPreparations.ownsPreparation(restored.session)) return
-    if (restored.session.promptPreparation) {
+    // A prompt may be admitted before the provider Session becomes visible. The running
+    // snapshot recovery below also handles stale prompt registrations after provider loss.
+    if (restored.session.status === 'idle' && restored.session.activeRun && ownsIdleRun()) return
+    const recovered = recoverDetachedIdleRun(restored.session)
+    if (recovered.promptPreparation) {
       await this.mutateRuntimeSession(scope, (latest) =>
-        recordRestartTurnOutcome(restored.session, latest)
+        recordRestartTurnOutcome(recovered, latest)
       )
       return
     }
-    if (restored.session.resumeRecovery?.cause !== 'app-restart') {
-      if (restored.session.activeRun) return
+    if (recovered.resumeRecovery?.cause !== 'app-restart') {
+      if (recovered.activeRun) return
       const authority = await loadAuthority(
         this.options.repository,
         scope.projectId,
@@ -887,15 +933,17 @@ class SessionPersistenceStateOwner {
       // Persist the decoder's validated wait even when the old run marker is already absent.
       // Attached reads preserve runtime state, so the question must be waiting on disk first.
       const restoredQuestionWait =
-        restored.session.status === 'waiting-for-user' &&
-        authority.session.status !== 'waiting-for-user'
+        recovered.status === 'waiting-for-user' && authority.session.status !== 'waiting-for-user'
       if (!authority.session.activeRun && !restoredQuestionWait) return
     }
     await this.mutateRuntimeSession(scope, (latest) => {
-      if (sessionRevision(latest) !== sessionRevision(restored.session)) {
+      if (
+        sessionRevision(latest) !== sessionRevision(restored.session) ||
+        (recovered !== restored.session && ownsIdleRun())
+      ) {
         throw new Error('Session changed before restart recovery could be committed.')
       }
-      return recordRestartTurnOutcome(restored.session, latest)
+      return recordRestartTurnOutcome(recovered, latest)
     })
   }
 
@@ -909,7 +957,8 @@ class SessionPersistenceStateOwner {
 
   async mutateRuntimeSession(
     scope: { projectId: string; sessionId: string },
-    mutate: (session: PersistedChatSession) => PersistedChatSession
+    mutate: (session: PersistedChatSession) => PersistedChatSession,
+    options: RuntimeSessionMutationOptions = {}
   ): Promise<PersistedChatSession> {
     this.options.assertMutable(scope.projectId, scope.sessionId, 'mutate')
     const loaded = await loadAuthority(this.options.repository, scope.projectId, scope.sessionId)
@@ -930,24 +979,38 @@ class SessionPersistenceStateOwner {
       throw new Error(`Cannot update a ${loaded.status} runtime Session.`)
     }
     const previous = loaded.session
-    const mutation = mutate(structuredClone(previous))
+    const mutation = mutate(
+      options.immutableCanonicalTranscript ? previous : structuredClone(previous)
+    )
     const transcriptUnchanged =
-      isDeepStrictEqual(mutation.conversationGraph, previous.conversationGraph) &&
-      isDeepStrictEqual(mutation.messages, previous.messages) &&
-      isDeepStrictEqual(mutation.activities, previous.activities) &&
-      isDeepStrictEqual(mutation.activityGroups, previous.activityGroups)
-    const candidate = transcriptUnchanged ? mutation : materializeSessionConversationGraph(mutation)
+      options.immutableCanonicalTranscript ||
+      (isDeepStrictEqual(mutation.conversationGraph, previous.conversationGraph) &&
+        isDeepStrictEqual(mutation.messages, previous.messages) &&
+        isDeepStrictEqual(mutation.activities, previous.activities) &&
+        isDeepStrictEqual(mutation.activityGroups, previous.activityGroups))
+    const candidate = {
+      ...(transcriptUnchanged ? mutation : materializeSessionConversationGraph(mutation)),
+      runtimeTranscriptOwner: 'main' as const
+    }
     if (candidate.id !== previous.id || candidate.projectId !== previous.projectId) {
       throw new Error('Runtime mutation changed its Session identity.')
     }
-    candidate.runtimeTranscriptOwner = 'main'
     if (
       previous.activeRun &&
       !candidate.activeRun &&
       !this.promptPreparations.hasUnadmittedRun(previous)
     )
       candidate.runtimeTranscriptLastRun = previous.activeRun
-    if (isDeepStrictEqual(candidate, previous)) return previous
+    const changes = options.immutableCanonicalTranscript
+      ? options.getChanges?.(candidate)
+      : undefined
+    const changedEntities =
+      changes &&
+      (changes.messages.length ||
+        changes.activities.length ||
+        changes.activityGroups.length ||
+        changes.branches.length)
+    if (!changedEntities && isDeepStrictEqual(candidate, previous)) return previous
     const validation = await validateFinalizedArtifactBindings(
       this.options.provenance,
       candidate,
@@ -955,19 +1018,36 @@ class SessionPersistenceStateOwner {
     )
     if (validation.status === 'conflict') throw validation.error
     let persisted: PersistedChatSession
+    let recorded = false
+    const recordJsonCommit = (session: PersistedChatSession): void => {
+      this.recordSession(session)
+      this.invalidateBindingTopology(scope.projectId, scope.sessionId)
+      recorded = true
+      options.onJsonCommitted?.()
+    }
+    const mutationOptions: MainSessionSaveOptions = {
+      ...(changes ? { runtimeChanges: { previous, changes } } : {}),
+      ...(options.onJsonCommitted ? { onJsonCommitted: recordJsonCommit } : {})
+    }
     try {
-      persisted = await saveSessionWithRevision(
-        this.options.repository,
-        candidate,
-        previous.revision ?? 0
-      )
+      const save = (): Promise<PersistedChatSession> =>
+        changes || options.onJsonCommitted
+          ? saveSessionWithRevision(
+              this.options.repository,
+              candidate,
+              previous.revision ?? 0,
+              mutationOptions
+            )
+          : saveSessionWithRevision(this.options.repository, candidate, previous.revision ?? 0)
+      persisted = this.options.webEvidence
+        ? await this.options.webEvidence.withCanonicalPublication(candidate, previous, save)
+        : await save()
     } catch (error) {
       if (!(error instanceof SessionProjectionAfterCommitError)) throw error
       persisted = error.committedSession
       this.markMetadataIncomplete()
     }
-    this.recordSession(persisted)
-    this.invalidateBindingTopology(scope.projectId, scope.sessionId)
+    if (!recorded) recordJsonCommit(persisted)
     // JSON is the authoritative commit. Derived capture/index/publication failure must not report
     // that this mutation never happened or invite another execution of the provider work.
     try {
@@ -1134,7 +1214,7 @@ class SessionPersistenceStateOwner {
     return this.persistTaskTerminalState(session, command, {
       status: 'idle',
       error: undefined,
-      errorReportable: undefined
+      failure: undefined
     })
   }
 
@@ -1145,7 +1225,7 @@ class SessionPersistenceStateOwner {
     return this.persistTaskTerminalState(session, command, {
       status: 'error',
       error: command.error,
-      errorReportable: command.errorReportable
+      failure: command.failure
     })
   }
 
@@ -1236,13 +1316,20 @@ class SessionPersistenceStateOwner {
   private async persistTaskTerminalState(
     session: PersistedChatSession,
     command: SettleTaskSessionCompletionRequest,
-    terminal: Pick<PersistedChatSession, 'status' | 'error' | 'errorReportable'>
+    terminal: Pick<PersistedChatSession, 'status' | 'error' | 'failure'>
   ): Promise<PersistedChatSession> {
     if (session.runtimeTranscriptOwner === 'main') {
       // Runtime completion has already committed the exact transcript and publication outcome.
       // A superseding turn owns the Session witness as well as its transcript.
-      if (session.activeRun && session.activeRun.promptMessageId !== command.promptMessageId)
+      const runtimeRun = session.activeRun ?? session.runtimeTranscriptLastRun
+      if (
+        runtimeRun &&
+        (runtimeRun.promptMessageId !== command.promptMessageId ||
+          (command.expectedRunStartedAt !== undefined &&
+            runtimeRun.startedAt !== command.expectedRunStartedAt))
+      ) {
         return session
+      }
       if (session.activeRun) {
         if (terminal.status !== 'error')
           throw new Error('Main runtime completion has not committed yet.')
@@ -1251,7 +1338,13 @@ class SessionPersistenceStateOwner {
         return this.mutateRuntimeSession(
           { projectId: session.projectId, sessionId: session.id },
           (latest) => {
-            if (latest.activeRun?.promptMessageId !== command.promptMessageId) return latest
+            if (
+              latest.activeRun?.promptMessageId !== command.promptMessageId ||
+              (command.expectedRunStartedAt !== undefined &&
+                latest.activeRun.startedAt !== command.expectedRunStartedAt)
+            ) {
+              return latest
+            }
             const materialized = materializeSessionConversationGraph(latest)
             const prompt = materialized.conversationGraph?.messages.find(
               ({ id, role }) => id === command.promptMessageId && role === 'user'
@@ -1276,7 +1369,7 @@ class SessionPersistenceStateOwner {
                       timestamp: failureAt,
                       title: 'Task Run failed',
                       text: terminal.error ?? 'Task Run failed.',
-                      providerError: terminal.errorReportable === false,
+                      failure: terminal.failure,
                       ...('interruptionCause' in command &&
                       command.interruptionCause === 'app-restart'
                         ? { interruptionCause: 'app-restart' as const }
@@ -1294,12 +1387,6 @@ class SessionPersistenceStateOwner {
         )
       }
       // Task only records its journal witness for the corresponding completed turn.
-      if (
-        session.runtimeTranscriptLastRun &&
-        session.runtimeTranscriptLastRun.promptMessageId !== command.promptMessageId
-      ) {
-        return session
-      }
       if (session.taskRunCommitId === command.taskRunCommitId) return session
       return this.persistTaskSession({ ...session, taskRunCommitId: command.taskRunCommitId })
     }
@@ -1341,14 +1428,14 @@ class SessionPersistenceStateOwner {
               cause: 'app-restart',
               settledAt: command.updatedAt,
               error: terminal.error,
-              errorReportable: false,
+              failure: classifyFailure({ origin: 'session' }),
               recovery: 'resume'
             }
           : {
               kind: 'failed',
               settledAt: command.updatedAt,
               error: terminal.error,
-              errorReportable: terminal.errorReportable
+              failure: terminal.failure
             }
         : { kind: 'completed', settledAt: command.updatedAt }
     candidate = session.status.startsWith('waiting-')
@@ -1356,7 +1443,7 @@ class SessionPersistenceStateOwner {
           ...candidate,
           status: session.status,
           error: session.error,
-          errorReportable: session.errorReportable,
+          failure: session.failure,
           resumeRecovery: session.resumeRecovery
         }
       : {
@@ -1458,6 +1545,12 @@ class SessionPersistenceStateOwner {
       )
     }
     const authority = authoritative.status === 'found' ? authoritative.session : undefined
+    const assertRecoveryRevision = (current: PersistedChatSession | undefined): void => {
+      const actualRevision = current ? sessionRevision(current) : 0
+      if (options.expectedRevision !== undefined && options.expectedRevision !== actualRevision)
+        throw new SessionRevisionConflictError(options.expectedRevision, actualRevision)
+    }
+    assertRecoveryRevision(authority)
     if (
       !authority &&
       options.conversationCommands?.some(
@@ -1468,6 +1561,22 @@ class SessionPersistenceStateOwner {
       )
     )
       throw new Error('Conversation Branch changed before the user Message was admitted.')
+    const cancellation = options.conversationCommands?.find(
+      (command) => command.kind === 'rollback-prompt' && command.cancelUnconfirmed
+    )
+    if (cancellation) {
+      if (!authority || !saveAuthority.callerSignal)
+        throw new Error('Missing preparation authority.')
+      // The request can overtake an older write. Never merge its renderer snapshot into storage.
+      const next = this.promptPreparations.apply(
+        authority,
+        [cancellation],
+        saveAuthority.callerSignal,
+        saveAuthority.callerDocument
+      )
+      if (next === authority) return authority
+      return this.mutateRuntimeSession({ projectId, sessionId }, () => next)
+    }
     session = preserveMainTurnOutcomes(session, authority)
     const prepareMainOwnership =
       authority && options.conversationCommands?.some(({ kind }) => kind === 'prepare-prompt')
@@ -1497,10 +1606,16 @@ class SessionPersistenceStateOwner {
             this.promptPreparations.apply(
               candidate,
               options.conversationCommands,
-              saveAuthority.callerSignal
+              saveAuthority.callerSignal,
+              saveAuthority.callerDocument
             ),
             authority,
-            false
+            false,
+            options.conversationCommands.some(
+              (command) =>
+                command.kind === 'resume-run' ||
+                (command.kind === 'prepare-prompt' && command.mode === 'resume')
+            )
           )
         } catch (error) {
           // A renderer edit can arrive after the UI becomes idle but before Main commits the
@@ -1509,7 +1624,10 @@ class SessionPersistenceStateOwner {
           // The next terminal save retries the command against an authority with no active run.
           // Real branch identity conflicts still reject.
           if (error instanceof SessionConversationCommandDeferredError)
-            return this.mutateRuntimeSession({ projectId, sessionId }, () => candidate)
+            return this.mutateRuntimeSession({ projectId, sessionId }, (current) => {
+              assertRecoveryRevision(current)
+              return candidate
+            })
           throw error
         }
         if (this.options.uploads)
@@ -1517,7 +1635,10 @@ class SessionPersistenceStateOwner {
             mode: 'live-save'
           })
       }
-      return this.mutateRuntimeSession({ projectId, sessionId }, () => candidate)
+      return this.mutateRuntimeSession({ projectId, sessionId }, (current) => {
+        assertRecoveryRevision(current)
+        return candidate
+      })
     }
     session = {
       ...session,
@@ -1576,10 +1697,16 @@ class SessionPersistenceStateOwner {
           this.promptPreparations.apply(
             authority,
             options.conversationCommands,
-            saveAuthority.callerSignal
+            saveAuthority.callerSignal,
+            saveAuthority.callerDocument
           ),
           authority,
-          false
+          false,
+          options.conversationCommands.some(
+            (command) =>
+              command.kind === 'resume-run' ||
+              (command.kind === 'prepare-prompt' && command.mode === 'resume')
+          )
         )
       } catch (error) {
         if (!(error instanceof SessionConversationCommandDeferredError)) throw error
@@ -1598,9 +1725,20 @@ class SessionPersistenceStateOwner {
     const mainOwnedState = {
       status: stateAuthority?.status ?? ('idle' as const),
       error: stateAuthority?.error,
-      errorReportable: stateAuthority?.errorReportable,
+      failure: stateAuthority?.failure,
       resumeRecovery: stateAuthority?.resumeRecovery
     }
+    // A delayed client snapshot must not reintroduce a run after Main has settled it.
+    // A new Task saves its first run before dispatching the provider prompt.
+    const creatingTaskSession = saveAuthority.taskRunCommit && !authority
+    if (
+      !creatingTaskSession &&
+      mainOwnedState.status === 'idle' &&
+      rendererOwnedSession.activeRun &&
+      !stateAuthority?.activeRun &&
+      !this.options.repository.hasActiveRuntimePrompt?.(projectId, sessionId)
+    )
+      delete rendererOwnedSession.activeRun
     // Once Main has durable Session-details ownership, a stale whole-Session renderer save may
     // continue the transcript but cannot roll back generated/manual copy or its attempt/usage
     // record. New and legacy Sessions can still establish their initial fallback on the first save;
@@ -1618,6 +1756,7 @@ class SessionPersistenceStateOwner {
         : undefined
     const commandProjection = conversationAuthority
       ? {
+          parentSessionId: conversationAuthority.parentSessionId,
           conversationGraph: conversationAuthority.conversationGraph,
           messages: conversationAuthority.messages,
           activities: conversationAuthority.activities,
@@ -1638,6 +1777,13 @@ class SessionPersistenceStateOwner {
       ...commandProjection,
       ...relayProjection,
       ...mainOwnedSessionDetails,
+      ...(authority?.parentSessionId ? { parentSessionId: authority.parentSessionId } : {}),
+      ...(authority?.deletedDiscussionSourceId
+        ? {
+            parentSessionId: undefined,
+            deletedDiscussionSourceId: authority.deletedDiscussionSourceId
+          }
+        : { deletedDiscussionSourceId: undefined }),
       ...(authority?.runtimeContext ? { runtimeContext: authority.runtimeContext } : {}),
       ...(authority?.archivedAt ? { archivedAt: authority.archivedAt } : {}),
       ...(authority?.planHistoryProjections
@@ -1666,6 +1812,7 @@ class SessionPersistenceStateOwner {
         : {}),
       ...(authority ? { computeConcurrencyLimit: authority.computeConcurrencyLimit } : {}),
       ...mainOwnedState,
+      codexHistoryReplayDestination: authority?.codexHistoryReplayDestination,
       promptPreparation: conversationAuthority
         ? conversationAuthority.promptPreparation
         : authority?.promptPreparation,
@@ -1739,11 +1886,11 @@ class SessionPersistenceStateOwner {
       if (bindingValidation.status === 'conflict') throw bindingValidation.error
     }
 
-    const persistedSession = await saveSessionWithRevision(
-      this.options.repository,
-      durableSession,
-      expectedRevision
-    )
+    const save = (): Promise<PersistedChatSession> =>
+      saveSessionWithRevision(this.options.repository, durableSession, expectedRevision)
+    const persistedSession = this.options.webEvidence
+      ? await this.options.webEvidence.withCanonicalPublication(durableSession, authority, save)
+      : await save()
     this.recordSession(persistedSession)
     if (bindingValidation.status === 'valid') {
       this.validatedBindingTopologies.set(key, bindingTopology)

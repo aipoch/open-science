@@ -3,8 +3,9 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { writeDurableJsonFile } from '@aipoch/durable-files'
 import { z } from 'zod'
+import { AUTHENTICATION_QUIT_BUDGET_MS } from './lifecycle-shutdown'
 
-export const LOCAL_SERVICE_STOP_BUDGET_MS = 20_000
+export const LOCAL_SERVICE_STOP_BUDGET_MS = AUTHENTICATION_QUIT_BUDGET_MS + 20_000
 export const LOCAL_SERVICE_STOP_ESCALATION_MS = 3_500
 export const LOCAL_SERVICE_DISCONNECT_GRACE_MS = 20_000
 export const LOCAL_SERVICE_FIRST_CONNECTION_MS = 60_000
@@ -23,6 +24,18 @@ export type ServiceStopOptions = { deadlineAt?: number; requireCleanExit?: boole
 export type AppLeaveAttempt = { attemptId: string; deadlineAt: number }
 export type AppLeaveOptions = Partial<AppLeaveAttempt> & { detachOnDisconnect?: boolean }
 export type AppLeaveResult = ServiceLifetimeSnapshot & { scopeChanged?: true }
+export type ServiceRestartAdmission =
+  'idle' | 'active' | 'unknown' | 'desktop_owned' | 'installation_busy'
+type GuardedStopResult =
+  | { lifetime: ServiceLifetimeSnapshot }
+  | {
+      code:
+        | 'service_busy'
+        | 'service_activity_unknown'
+        | 'service_desktop_owned'
+        | 'service_installation_busy'
+        | 'state_conflict'
+    }
 export class LocalServiceStopIntentError extends Error {
   readonly code = 'service-stop-intent-timeout'
   constructor() {
@@ -56,6 +69,7 @@ export async function readServiceLifetime(
 
 export type LocalServiceLifetime = {
   snapshot(): ServiceLifetimeSnapshot
+  startFirstConnectionTimeout(): void
   preservesService(appId: string, connectionId: string): boolean
   connect(appId: string, connectionId: string): void
   disconnect(appId: string, connectionId: string): void
@@ -63,6 +77,14 @@ export type LocalServiceLifetime = {
   abortLeave(appId: string, connectionId: string, attemptId: string): Promise<void>
   leave(appId: string, connectionId: string, attempt?: AppLeaveOptions): Promise<AppLeaveResult>
   retireIfUnused(): Promise<ServiceLifetimeSnapshot>
+  restartAdmission?(inspect: () => ServiceRestartAdmission): ServiceRestartAdmission
+  stopForRestart?(options: {
+    force: boolean
+    reason?: 'restart' | 'update'
+    generation: string
+    inspect: () => ServiceRestartAdmission
+    holdAdmission: () => () => void
+  }): Promise<GuardedStopResult>
   start(): Promise<ServiceLifetimeSnapshot>
   stop(
     force?: boolean,
@@ -82,6 +104,7 @@ export async function createLocalServiceLifetime(options: {
   report(error: unknown): void
   disconnectGraceMs?: number
   firstConnectionMs?: number
+  deferFirstConnectionTimeout?: boolean
 }): Promise<LocalServiceLifetime> {
   const previous = await readServiceLifetime(options.configRoot).catch(async (error) => {
     // A new service already owns Config Root. Invalid historical intent is evidence, not a live
@@ -114,6 +137,7 @@ export async function createLocalServiceLifetime(options: {
   const apps = new Map<string, Set<string>>()
   let timer: ReturnType<typeof setTimeout> | undefined
   let closed = false
+  let awaitingTransport = options.deferFirstConnectionTimeout ?? false
   let noAppsDeadline = Date.now() + (options.firstConnectionMs ?? LOCAL_SERVICE_FIRST_CONNECTION_MS)
   let reservation: (AppLeaveAttempt & { appId: string; connectionId: string }) | undefined
   const preservedLeaves = new Map<string, string>()
@@ -213,6 +237,8 @@ export async function createLocalServiceLifetime(options: {
     stopping: record.stopping || stopAdmissionRetired,
     apps: apps.size
   })
+  const restartAdmission = (inspect: () => ServiceRestartAdmission): ServiceRestartAdmission =>
+    apps.size || reservation ? 'desktop_owned' : inspect()
   const commit = async (
     reason: NonNullable<ServiceLifetimeRecord['reason']>,
     force = false,
@@ -245,6 +271,7 @@ export async function createLocalServiceLifetime(options: {
     clearTimeout(timer)
     if (
       closed ||
+      awaitingTransport ||
       uncertainWrite ||
       stopAdmissionRetired ||
       reservation ||
@@ -267,6 +294,13 @@ export async function createLocalServiceLifetime(options: {
   grace(options.firstConnectionMs ?? LOCAL_SERVICE_FIRST_CONNECTION_MS)
   return {
     snapshot,
+    startFirstConnectionTimeout(): void {
+      if (!awaitingTransport || closed || record.stopping || stopAdmissionRetired) return
+      awaitingTransport = false
+      const milliseconds = options.firstConnectionMs ?? LOCAL_SERVICE_FIRST_CONNECTION_MS
+      noAppsDeadline = Date.now() + milliseconds
+      grace(milliseconds)
+    },
     preservesService,
     connect(appId: string, connectionId: string): void {
       assertCertain()
@@ -278,6 +312,7 @@ export async function createLocalServiceLifetime(options: {
       const connections = apps.get(appId) ?? new Set<string>()
       connections.add(connectionId)
       apps.set(appId, connections)
+      awaitingTransport = false
       clearTimeout(timer)
     },
     disconnect(appId: string, connectionId: string): void {
@@ -391,6 +426,27 @@ export async function createLocalServiceLifetime(options: {
         await commit('disconnect', true)
         return snapshot()
       }),
+    restartAdmission,
+    stopForRestart: ({ force, reason = 'restart', generation, inspect, holdAdmission }) => {
+      const deadline = serviceStopDeadline()
+      return serialize(async () => {
+        if (generation !== record.generation || snapshot().stopping)
+          return { code: 'state_conflict' }
+        assertCertain()
+        const release = holdAdmission()
+        try {
+          const admission = restartAdmission(inspect)
+          if (admission === 'desktop_owned') return { code: 'service_desktop_owned' }
+          if (admission === 'installation_busy') return { code: 'service_installation_busy' }
+          if (!force && admission === 'active') return { code: 'service_busy' }
+          if (!force && admission === 'unknown') return { code: 'service_activity_unknown' }
+          await commit(reason, true, deadline)
+          return { lifetime: snapshot() }
+        } finally {
+          if (!snapshot().stopping) release()
+        }
+      }, deadline)
+    },
     start: (): Promise<ServiceLifetimeSnapshot> =>
       serialize(async () => {
         assertCertain()

@@ -1,3 +1,4 @@
+import { externalComputeMode } from '../../../shared/compute'
 import type { ComputeAuthenticationErrorCode } from '@aipoch/compute'
 
 import {
@@ -6,6 +7,7 @@ import {
   type SettingsRoute
 } from '@/lib/settings-navigation'
 import { rememberSettingsReturnFocusTarget } from './settings-return-focus'
+import { useNavigationStore, type ResourceCenterIntent } from './navigation-store'
 
 export type SettingsNavigationIntent = Readonly<{
   requestId: number
@@ -21,10 +23,12 @@ export type SettingsNavigationState = {
 
 export type SettingsNavigationActions = {
   openSettings: () => void
+  resumeSettingsRoute: (route: SettingsRoute) => void
   openSettingsToPanel: (panel: SettingsPanelId) => void
   openSettingsToProvider: (providerId: string, model?: string) => void
   openSettingsToConnector: (id: string) => void
   openSettingsToClassification: () => void
+  openSettingsToImageServices: () => void
   openSettingsToOpenAlex: () => void
   closeSettings: () => void
   openSettingsToSkill: (skillId: string) => void
@@ -62,22 +66,43 @@ export const createSettingsNavigationSlice = ({
     })
   }
 
+  const openResource = (route: SettingsRoute, intent: ResourceCenterIntent): void => {
+    if (getState().isSettingsOpen) {
+      // The mounted Settings owner must resolve its dirty/busy leave guard first.
+      openTo(route)
+      return
+    }
+    setState({ pendingSettingsIntent: undefined })
+    useNavigationStore.getState().openResourceCenter('user', intent)
+  }
+
   return {
     openSettings: () => {
       rememberSettingsReturnFocusTarget(getState().isSettingsOpen)
       setState({ isSettingsOpen: true })
     },
 
-    openSettingsToPanel: (panel) => openTo(settingsPanelRoute(panel)),
+    resumeSettingsRoute: openTo,
+
+    openSettingsToPanel: (panel) => {
+      if (panel === 'skills' || panel === 'specialists' || panel === 'connectors') {
+        openResource(settingsPanelRoute(panel), { resource: panel })
+        return
+      }
+      openTo(settingsPanelRoute(panel))
+    },
     openSettingsToProvider: (providerId, model) =>
       openTo({
         panel: 'model',
         view: { kind: 'list', recoveryProviderId: providerId, recoveryModel: model }
       }),
-    openSettingsToConnector: (id) =>
-      openTo({ panel: 'connectors', view: { kind: 'list', recoveryConnectorId: id } }),
+    openSettingsToConnector: (id) => {
+      const view = { kind: 'list' as const, recoveryConnectorId: id }
+      openResource({ panel: 'connectors', view }, { resource: 'connectors', view })
+    },
     openSettingsToClassification: () =>
       openTo({ panel: 'model', view: { kind: 'classification' } }),
+    openSettingsToImageServices: () => openTo({ panel: 'model', view: { kind: 'image-services' } }),
     openSettingsToOpenAlex: () =>
       openTo({ panel: 'credentials', view: { kind: 'service', serviceId: 'openalex' } }),
 
@@ -87,16 +112,27 @@ export const createSettingsNavigationSlice = ({
         pendingSettingsIntent: undefined
       }),
 
-    openSettingsToSkill: (skillId) =>
-      openTo({ panel: 'skills', view: { kind: 'detail', id: skillId } }),
+    openSettingsToSkill: (skillId) => {
+      openResource(
+        { panel: 'skills', view: { kind: 'detail', id: skillId } },
+        { resource: 'skills', skillId }
+      )
+    },
 
-    openSettingsToSpecialist: (specialistId) =>
-      openTo({ panel: 'specialists', view: { kind: 'edit', id: specialistId } }),
+    openSettingsToSpecialist: (specialistId) => {
+      openResource(
+        { panel: 'specialists', view: { kind: 'edit', id: specialistId } },
+        { resource: 'specialists', specialistId }
+      )
+    },
 
     openSettingsToCompute: () => openTo({ panel: 'compute', view: { kind: 'list' } }),
 
     openSettingsToComputeHost: (providerId) =>
-      openTo({ panel: 'compute', view: { kind: 'detail', providerId } }),
+      openTo({
+        panel: 'compute',
+        view: externalComputeMode(providerId) ? { kind: 'list' } : { kind: 'detail', providerId }
+      }),
 
     openSettingsToComputeAuthentication: (providerId, errorCode) => {
       rememberSettingsReturnFocusTarget(getState().isSettingsOpen)

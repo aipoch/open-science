@@ -7,7 +7,7 @@ import { AnnotationMoveTarget } from './AnnotationTransferSource'
 import { useAnnotationDrag } from './use-annotation-drag'
 
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { Textarea } from '@/components/ui/textarea'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import type {
@@ -46,6 +46,9 @@ const sessionItemSourceLabel = (itemType: SessionTextAnnotationItemType, t: TFun
 
 const annotationSourceLabel = (annotation: Annotation, t: TFunction): string => {
   if (annotation.kind === 'image-point') return annotation.source.name
+  if (annotation.kind === 'pptx-slide') {
+    return `${annotation.source.name} · ${t('Slide {{slide}}', { slide: annotation.slideIndex + 1 })}`
+  }
   if (annotation.kind === 'pdf') {
     return `${annotation.source.name} · ${t('Page {{page}}', { page: annotation.selector.pageNumber })}`
   }
@@ -60,7 +63,8 @@ const annotationSourceLabel = (annotation: Annotation, t: TFunction): string => 
 
 const sentAnnotationViews = (
   annotations: readonly Annotation[],
-  t: TFunction
+  t: TFunction,
+  deletedDiscussionSourceId?: string
 ): readonly SentAnnotationCardView[] => {
   const imagePoints = new Map(
     prepareImagePointAnnotations(annotations).points.map((point) => [point.annotationId, point])
@@ -77,6 +81,9 @@ const sentAnnotationViews = (
       return {
         id: annotation.id,
         kind: 'replay',
+        sourceDeleted: Boolean(
+          deletedDiscussionSourceId && target?.sourceSessionId === deletedDiscussionSourceId
+        ),
         content: replayTitle,
         scopeLabel:
           target?.scope === 'session'
@@ -116,6 +123,19 @@ const sentAnnotationViews = (
         source: annotationSourceLabel(annotation, t),
         note: annotation.note,
         image: annotation.selector.image
+      }
+    }
+    if (annotation.kind === 'pptx-slide') {
+      return {
+        id: annotation.id,
+        kind: 'text',
+        content: annotation.region
+          ? t('Selected area')
+          : annotation.shapeId !== undefined
+            ? t('Selected shape')
+            : t('Entire slide'),
+        source: annotationSourceLabel(annotation, t),
+        note: annotation.note
       }
     }
     return {
@@ -161,11 +181,13 @@ const DraggableAnnotationCard = ({
 
 const AnnotationDraftCards = ({
   annotations,
+  fixedParent,
   disabled,
   onUpdateNote,
   onRemove,
   onReveal
 }: {
+  fixedParent?: boolean
   annotations: readonly Annotation[]
   disabled: boolean
   onUpdateNote: (id: string, note: string) => AnnotationValidationError | undefined
@@ -223,6 +245,9 @@ const AnnotationDraftCards = ({
                 return {
                   id: annotation.id,
                   title: step ? step[2] : selection,
+                  showTitle:
+                    annotation.source.kind === 'session-item' &&
+                    annotation.source.itemType === 'notebook-run',
                   stepNumber: step ? Number(step[1]) : undefined
                 }
               })}
@@ -231,8 +256,11 @@ const AnnotationDraftCards = ({
                 const annotation = selectedSteps.find((step) => step.id === id)
                 if (annotation) onReveal?.(annotation)
               }}
-              onRemove={() => replayAnnotations.forEach((annotation) => onRemove(annotation.id))}
-              removeLabel={t('Remove annotation')}
+              onCancelDraft={
+                fixedParent
+                  ? undefined
+                  : () => replayAnnotations.forEach((annotation) => onRemove(annotation.id))
+              }
             />
           </div>
         ) : null}
@@ -359,16 +387,41 @@ const AnnotationDraftCards = ({
                       <span className="block max-w-full truncate">{hoverLabel}</span>
                     </TooltipContent>
                   </Tooltip>
-                  <PopoverContent
+                  <PopoverPanel
+                    aria-label={t('Edit annotation note')}
                     data-annotation-note-editor="true"
                     side="top"
                     align="end"
                     sideOffset={8}
                     collisionPadding={12}
-                    className="z-50 w-80 max-w-[calc(100vw-1.5rem)] space-y-2 border border-border bg-popover p-3 text-popover-foreground shadow-menu"
+                    className="z-50 w-80 max-w-[calc(100vw-1.5rem)]"
+                    bodyClassName="space-y-2 p-3"
                     onCloseAutoFocus={(event) => {
                       event.preventDefault()
                     }}
+                    footer={
+                      <>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => closeEditor(annotation.id)}
+                        >
+                          {t('Cancel')}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          onClick={() => {
+                            const error = onUpdateNote(annotation.id, note)
+                            setValidationError(error)
+                            if (!error) closeEditor(annotation.id)
+                          }}
+                        >
+                          {t('Save')}
+                        </Button>
+                      </>
+                    }
                   >
                     <label className="sr-only" htmlFor={`edit-annotation-${annotation.id}`}>
                       {t('Annotation note')}
@@ -399,28 +452,7 @@ const AnnotationDraftCards = ({
                           : annotationValidationMessage(validationError, t)}
                       </p>
                     ) : null}
-                    <div className="flex justify-end gap-2">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => closeEditor(annotation.id)}
-                      >
-                        {t('Cancel')}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        onClick={() => {
-                          const error = onUpdateNote(annotation.id, note)
-                          setValidationError(error)
-                          if (!error) closeEditor(annotation.id)
-                        }}
-                      >
-                        {t('Save')}
-                      </Button>
-                    </div>
-                  </PopoverContent>
+                  </PopoverPanel>
                 </Popover>
               )
             })}
@@ -432,16 +464,18 @@ const AnnotationDraftCards = ({
 }
 
 const AnnotationMessageCards = ({
+  deletedDiscussionSourceId,
   annotations,
   onReveal
 }: {
+  deletedDiscussionSourceId?: string
   annotations: readonly Annotation[]
   onReveal?: (annotation: Annotation) => void
 }): React.JSX.Element | null => {
   const { t } = useTranslation()
   return (
     <SentAnnotationCards
-      cards={sentAnnotationViews(annotations, t)}
+      cards={sentAnnotationViews(annotations, t, deletedDiscussionSourceId)}
       placement="message"
       onActivate={
         onReveal

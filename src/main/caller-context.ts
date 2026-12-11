@@ -2,7 +2,11 @@ export type CallerSurface = 'electron' | 'web' | 'task'
 export type CallerLocation = 'local' | 'remote'
 export type CallerPrincipalKind = 'human' | 'automation' | 'agent-session'
 export type CallerActionOrigin = 'human' | 'automation' | 'agent-session'
-export type CallerAuthority = 'manage-remote-pairing'
+export type CallerAuthority =
+  | 'manage-remote-pairing'
+  | 'import-local-package-path'
+  | 'relay-task-interactions'
+  | 'manual-literature-search'
 
 export type CallerContext = Readonly<{
   clientId: string
@@ -13,6 +17,8 @@ export type CallerContext = Readonly<{
   principalKind: CallerPrincipalKind
   actionOrigin: CallerActionOrigin
   authorities: readonly CallerAuthority[]
+  /** Set only by the authenticated, same-origin loopback dictation transport. */
+  dictationPage?: string
   isAuthorizationCurrent: () => boolean
 }>
 
@@ -22,13 +28,14 @@ type CreateCallerContextInput = Omit<CallerContext, 'authorities' | 'isAuthoriza
 }
 
 type CreateWebCallerContextOptions = Partial<
-  Pick<CallerContext, 'location' | 'principalKind' | 'actionOrigin'>
+  Pick<CallerContext, 'location' | 'principalKind' | 'actionOrigin' | 'dictationPage'>
 > & {
   authorities?: readonly CallerAuthority[]
   isAuthorizationCurrent?: () => boolean
 }
 
 type CreateTaskCallerContextOptions = Partial<Pick<CallerContext, 'clientId' | 'location'>> & {
+  authenticatedLocalBearer?: boolean
   isAuthorizationCurrent?: () => boolean
 }
 
@@ -64,6 +71,7 @@ const createWebCallerContext = (
     location: options.location ?? 'local',
     principalKind: options.principalKind ?? 'human',
     actionOrigin: options.actionOrigin ?? 'human',
+    ...(options.dictationPage && { dictationPage: options.dictationPage }),
     authorities: options.authorities,
     isAuthorizationCurrent: options.isAuthorizationCurrent
   })
@@ -78,6 +86,10 @@ const createTaskCallerContext = (options: CreateTaskCallerContextOptions = {}): 
     location: options.location ?? 'local',
     principalKind: 'automation',
     actionOrigin: 'automation',
+    authorities:
+      options.authenticatedLocalBearer && options.location !== 'remote'
+        ? ['relay-task-interactions']
+        : [],
     isAuthorizationCurrent: options.isAuthorizationCurrent
   })
 }
@@ -89,6 +101,28 @@ const canSatisfyHumanApproval = (context: CallerContext): boolean =>
   context.isAuthorizationCurrent() &&
   context.principalKind === 'human' &&
   context.actionOrigin === 'human'
+
+export const requireLocalCaller = (context: CallerContext, channel: string): void => {
+  if (context.location !== 'local') {
+    throw new Error(`Channel only available from the local app: ${channel}`)
+  }
+}
+
+export const requireLocalHumanCaller = (callerContext: CallerContext): void => {
+  if (
+    (callerContext.surface !== 'web' && callerContext.surface !== 'electron') ||
+    callerContext.location !== 'local' ||
+    !canSatisfyHumanApproval(callerContext)
+  )
+    throw new Error('This action requires a local human caller.')
+}
+
+const canRelayTaskInteraction = (context: CallerContext): boolean =>
+  context.surface === 'task' &&
+  context.location === 'local' &&
+  context.principalKind === 'automation' &&
+  context.actionOrigin === 'automation' &&
+  hasCallerAuthority(context, 'relay-task-interactions')
 
 const canAccessSessionPlan = (context: CallerContext): boolean =>
   context.isAuthorizationCurrent() &&
@@ -177,6 +211,7 @@ export {
   callerContextForEvent,
   canAccessSessionPlan,
   canMutateSessionDelegationPolicy,
+  canRelayTaskInteraction,
   canSatisfyHumanApproval,
   createCallerContext,
   createElectronCallerContext,

@@ -6,7 +6,7 @@ import {
   CLAUDE_ISOLATED_PROVIDER_ID,
   CLAUDE_SHARED_PROVIDER_ID,
   CODEX_SUBSCRIPTION_PROVIDER_ID
-} from '../../shared/settings'
+} from '../../shared/settings-runtime'
 import { resolveProviderEffectiveModel } from '../../shared/provider-reasoning-effort'
 import type { ProviderView } from '../../shared/settings'
 import type { SettingsService } from './service'
@@ -584,17 +584,19 @@ describe('settings IPC handlers', () => {
     await expect(
       invoke('settings:save-validated-provider', { id: 'p1', type: 'custom', name: 'G' })
     ).resolves.toMatchObject({ providerId: 'p1' })
-    expect(service.saveValidatedProvider).toHaveBeenCalledWith({
-      id: 'p1',
-      type: 'custom',
-      name: 'G'
-    })
+    expect(service.saveValidatedProvider).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'p1', type: 'custom', name: 'G' })
+    )
 
     await invoke('settings:delete-provider', { id: 'p1', scenarioModelHandling: 'inherit' })
     expect(service.deleteProvider).toHaveBeenCalledWith('p1', 'inherit')
 
-    await invoke('settings:validate-provider', { providerId: 'p1' })
-    expect(service.validateProvider).toHaveBeenCalledWith({ providerId: 'p1' })
+    await expect(invoke('settings:validate-provider', { providerId: 'p1' })).resolves.toMatchObject(
+      { ok: true }
+    )
+    expect(service.validateProvider).toHaveBeenCalledWith(
+      expect.objectContaining({ providerId: 'p1' })
+    )
 
     await invoke('settings:cancel-codex-login')
     expect(service.cancelCodexLogin).toHaveBeenCalledOnce()
@@ -905,7 +907,7 @@ describe('settings IPC handlers', () => {
   )
 
   it.each(['p1', 'other'])(
-    'reconnects provider-default Sessions after catalog refresh with active provider %s',
+    'keeps existing Sessions connected when refresh changes the default for future connections (%s)',
     async (activeProviderId) => {
       handlers.clear()
       const service = createFakeService()
@@ -933,7 +935,7 @@ describe('settings IPC handlers', () => {
       })
       await invoke('settings:refresh-provider-models', { providerId: 'p1' })
       expect(resolveProviderEffectiveModel(provider, undefined)).toBe('claude-opus-4-6')
-      expect(onActiveProviderChanged).toHaveBeenCalledWith(['p1'], activeProviderId === 'p1')
+      expect(onActiveProviderChanged).not.toHaveBeenCalled()
     }
   )
 

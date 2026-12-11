@@ -1,7 +1,17 @@
-import { getResumeFailureMessage } from '@/lib/acp/workspace-runtime-prompt-preparation-owner'
-import { pendingWorkspaceElicitations } from '@/lib/acp/useWorkspaceElicitation'
-import { applyWorkspaceRuntimeEvent } from '@/lib/acp/workspace-events'
+import { createLinearConversationGraph } from '../../../../shared/conversation-graph'
 import {
+  pendingWorkspaceElicitations,
+  useWorkspaceElicitationFailures
+} from '@/lib/acp/useWorkspaceElicitation'
+import { applyWorkspaceRuntimeEvent } from '@/lib/acp/workspace-events'
+import type { ElicitationResponse } from '../../../../shared/elicitation'
+import {
+  EXPLICIT_MODEL_PROVIDER_UNAVAILABLE_MESSAGE,
+  NO_ACTIVE_PROVIDER_MESSAGE
+} from '../../../../shared/failure/messages'
+import { getResumeFailureMessage } from '@/lib/acp/workspace-runtime-prompt-preparation-owner'
+import {
+  confirmWorkspaceSendRollback,
   reportWorkspaceOperationError,
   clearWorkspaceOperationError,
   useWorkspaceOperationErrors
@@ -10,14 +20,19 @@ import { annotationTransfers, ANNOTATION_DRAG_TYPE } from './annotations/annotat
 import { parseSideChatAnnotationText, type Annotation } from '../../../../shared/annotations'
 import { SideChatPanel } from './SideChatPanel'
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, useState } from 'react'
+import {
+  ImageComposerBridgeProvider,
+  useImageComposerTarget
+} from './image-edit/image-composer-bridge'
+import { imageEditorScope } from './image-edit/image-editor-state'
 import { createRoot, type Root } from 'react-dom/client'
 import type { PropsWithChildren } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { forkSessionMock, scrollerProps } = vi.hoisted(() => ({
   forkSessionMock: vi.fn(async () => undefined),
-  scrollerProps: { turnOutcomeActions: undefined as unknown }
+  scrollerProps: { turnOutcomeActions: undefined as unknown, onStartResearch: undefined as unknown }
 }))
 vi.mock('@/lib/session-fork', () => ({
   forkSession: forkSessionMock,
@@ -40,7 +55,13 @@ import { createWorkspaceConversationTimeline } from './workspace-conversation-ti
 import { useConversationSubmissions } from './use-conversation-submissions'
 import { FOCUS_COMPOSER_EVENT } from './composer-focus-events'
 import { subscribeAnnotationReveal } from './annotations/annotation-reveal'
-import { docFromText, emptyDoc, type ComposerDoc } from './composer/composer-doc'
+import {
+  docFromTemplate,
+  docFromText,
+  emptyDoc,
+  plainTextFromTemplate,
+  type ComposerDoc
+} from './composer/composer-doc'
 
 import {
   createInitialGrantedFoldersState,
@@ -63,7 +84,6 @@ import type {
   DelegatedQuestionRequest,
   PersistedChatSession
 } from '../../../../shared/session-persistence'
-import { VISION_MODEL_NOT_CONFIGURED_MESSAGE } from '../../../../shared/run-error-classification'
 import { createInitialSettingsState, useSettingsStore } from '@/stores/settings-store'
 import { usePackageOperationStore } from '@/stores/package-operation-store'
 import { useSpecialistStore } from '@/stores/specialist-store'
@@ -239,6 +259,7 @@ vi.mock('./WorkspaceMessageScroller', () => ({
     isResumingSession,
     visiblePermissionPending,
     pendingElicitations = [],
+    pendingElicitationControl,
     onStartResearch,
     activeSession,
     turnOutcomeActions
@@ -250,9 +271,11 @@ vi.mock('./WorkspaceMessageScroller', () => ({
     isResumingSession?: boolean
     visiblePermissionPending?: boolean
     pendingElicitations?: unknown[]
+    pendingElicitationControl?: { activityId: string; onReveal: () => void }
     onStartResearch?: (prompt: string) => void
   }): React.JSX.Element => {
     scrollerProps.turnOutcomeActions = turnOutcomeActions
+    scrollerProps.onStartResearch = onStartResearch
     return (
       <>
         {forkSourceContent}
@@ -275,6 +298,14 @@ vi.mock('./WorkspaceMessageScroller', () => ({
           <span data-testid="resume-progress-indicator">Resuming session</span>
         ) : null}
         <span data-testid="scroller-pending-elicitations">{pendingElicitations.length}</span>
+        {pendingElicitationControl ? (
+          <button
+            data-testid="reveal-pending-elicitation"
+            onClick={pendingElicitationControl.onReveal}
+          >
+            Reveal question
+          </button>
+        ) : null}
         <span data-testid="scroller-credential-pending">{String(credentialPending ?? false)}</span>
         <span data-testid="scroller-visible-permission-pending">
           {String(visiblePermissionPending ?? false)}
@@ -713,6 +744,7 @@ const createPanelDefaults = (): PanelProps => ({
     }
   },
   conversation: {
+    runtimeInteractionInFlight: false,
     optimisticMessage: undefined,
     planProjectionRecoveryError: false,
     availability: {
@@ -733,6 +765,7 @@ const createPanelDefaults = (): PanelProps => ({
       sideChat: { start: vi.fn() },
       reportSessionSizeLimit: vi.fn(),
       resume: vi.fn().mockResolvedValue(undefined),
+      recoverCodexSession: vi.fn().mockResolvedValue(undefined),
       cancel: vi.fn(),
       delete: vi.fn()
     },
@@ -971,6 +1004,37 @@ const dispatchDrag = (
   })
 }
 
+describe('ConversationPanel Web tool cancellation', () => {
+  const activeSession: ChatSession = {
+    id: 'web-session',
+    projectId: 'web-project',
+    title: 'Read web page',
+    cwd: '/workspace',
+    status: 'idle',
+    messages: [],
+    conversationGraph: createLinearConversationGraph({
+      sessionId: 'web-session',
+      messages: [],
+      frameworkId: 'open-science-agent',
+      createdAt: 1,
+      updatedAt: 1
+    }),
+    createdAt: 1,
+    updatedAt: 1
+  }
+  it('retains Stop after remount when the runtime still owns the turn', async () => {
+    const cancel = vi.fn(async () => undefined)
+    renderPanel({
+      view: { activeSession },
+      conversation: { runtimeInteractionInFlight: true, actions: { cancel } }
+    })
+    const stop = container.querySelector<HTMLButtonElement>('[aria-label="Cancel run"]')!
+    expect(stop).not.toBeNull()
+    await act(async () => stop.click())
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+})
+
 describe('ConversationPanel header spacing', () => {
   it('opens Model settings for an unavailable Subagent configuration', () => {
     useSettingsStore.setState({ isLoaded: true })
@@ -1004,6 +1068,41 @@ describe('ConversationPanel header spacing', () => {
     expect(container.textContent).not.toContain('Conversation storage limit reached')
   })
 
+  it.each(['connection', 'conflict'] as const)(
+    'keeps a %s write explanation and recovery entry local after the global warning closes',
+    (kind) => {
+      const reviewPersistence = vi.fn()
+      renderPanel({
+        view: {
+          persistenceBlocked: true,
+          persistenceIssue: {
+            target: 'session:session-1',
+            sessionId: 'session-1',
+            kind,
+            state: 'failed',
+            canDiscard: true,
+            reviewRequired: true
+          }
+        },
+        sessionTools: { reviewPersistence }
+      })
+
+      expect(container.textContent).not.toContain('256 MiB')
+      expect(container.textContent).not.toContain('Conversation storage limit reached')
+      expect(container.textContent).toContain(
+        kind === 'connection'
+          ? 'Some conversation changes could not be confirmed as saved.'
+          : 'This conversation changed in another window. Local changes are retained.'
+      )
+      const review = [...container.querySelectorAll('button')].find(
+        (button) => button.textContent === 'Review recovery options'
+      )
+      expect(review).toBeDefined()
+      act(() => review!.click())
+      expect(reviewPersistence).toHaveBeenCalledOnce()
+    }
+  )
+
   it('keeps storage, turn and operation errors independent above the composer', () => {
     const activeSession: ChatSession = {
       id: 'blocked-failed-turn',
@@ -1018,7 +1117,7 @@ describe('ConversationPanel header spacing', () => {
             kind: 'failed',
             settledAt: 2,
             error: 'Admitted turn failed.',
-            errorReportable: true
+            failure: { category: 'internal' as const, diagnostics: {} }
           }
         }
       ],
@@ -1036,6 +1135,7 @@ describe('ConversationPanel header spacing', () => {
     expect(container.querySelector('[data-slot="turn-outcome-notice"]')?.textContent).toContain(
       'Admitted turn failed.'
     )
+    selectAdditionalNotice()
     expect(container.textContent).toContain('Independent operation failed.')
 
     renderPanel({ view: { activeSession, persistenceBlocked: false, actionError: null } })
@@ -1109,6 +1209,38 @@ describe('ConversationPanel header spacing', () => {
     expect(button.disabled).toBe(false)
     act(() => button.click())
     expect(exportDiagnostics).toHaveBeenCalledWith(expect.objectContaining({ id: session.id }))
+  })
+
+  it('keeps a failed Session body error inside the conversation region', () => {
+    const session: ChatSession = {
+      id: 'broken-session',
+      projectId: 'project-1',
+      title: 'Broken history',
+      cwd: '/workspace',
+      status: 'idle',
+      messages: [],
+      createdAt: 1,
+      updatedAt: 1,
+      contentLoaded: false
+    }
+    const retry = vi.fn()
+    renderPanel({
+      view: {
+        activeSession: session,
+        sessionLoadError:
+          'Could not reload the saved conversation. Retained changes were kept. Please try again.',
+        onRetrySessionLoad: retry
+      }
+    })
+
+    expect(container.querySelector('[data-testid="session-persistence-alert"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="session-switch-skeleton"]')).toBeNull()
+    const button = container.querySelector<HTMLButtonElement>(
+      '[data-testid="session-persistence-retry"]'
+    )
+    expect(button).not.toBeNull()
+    act(() => button?.click())
+    expect(retry).toHaveBeenCalledOnce()
   })
 
   it('opens an empty side chat from the persistent header menu without sending the main draft', async () => {
@@ -1372,7 +1504,9 @@ describe('ConversationPanel composer errors', () => {
       expect(container.textContent).toContain(
         'The Specialist Skills or Connectors could not be loaded. Try sending again.'
       )
-      expect(container.textContent).not.toContain('Error invoking remote method')
+      expect(container.querySelector('h2')?.textContent).not.toContain(
+        'Error invoking remote method'
+      )
       expect(container.textContent).not.toContain('Choose another Specialist before sending')
       expect(container.querySelector('.text-status-warning-foreground')).not.toBeNull()
       expect(getComposerEditor().textContent).toBe('Keep this draft')
@@ -1386,9 +1520,10 @@ describe('ConversationPanel composer errors', () => {
     renderPanel({ composer: { view: { error: 'Annotation payload is too large.' } } })
 
     const alert = container.querySelector('[role="alert"]')
-    expect(alert?.textContent).toContain('Annotation payload is too large.')
-    expect(alert?.querySelector('section')).not.toBeNull()
-    expect(alert?.querySelector('.text-status-failure-foreground')).not.toBeNull()
+    expect(alert?.textContent).toContain('An unexpected application error occurred')
+    const notice = container.querySelector('[data-testid="composer-notice-slot"]')
+    expect(notice?.querySelector('pre')?.textContent).toContain('Annotation payload is too large.')
+    expect(notice?.querySelector('.text-status-failure-foreground')).not.toBeNull()
     expect(alert?.className).not.toContain('bg-red-50')
   })
 
@@ -1404,7 +1539,7 @@ describe('ConversationPanel composer errors', () => {
         cwd: '/workspace',
         status: 'error',
         error: 'Generated file finalization failed: disk temporarily unavailable',
-        errorReportable: true,
+        failure: { category: 'internal' as const, diagnostics: {} },
         messages: [
           {
             ...planOriginMessages()[0],
@@ -1412,7 +1547,7 @@ describe('ConversationPanel composer errors', () => {
               kind: 'failed',
               settledAt: 2,
               error: 'Generated file finalization failed: disk temporarily unavailable',
-              errorReportable: true,
+              failure: { category: 'internal' as const, diagnostics: {} },
               recovery: 'retry-artifact-publication'
             }
           },
@@ -1460,20 +1595,66 @@ describe('ConversationPanel composer errors', () => {
         '[aria-label="Retry Artifact publication"]'
       )
       const report = container.querySelector<HTMLButtonElement>('[aria-label="Report this error"]')
-      const error = Array.from(container.querySelectorAll('span')).find(
-        (element) => element.textContent === activeSession.error
-      )
       expect(retry).not.toBeNull()
       expect(report).not.toBeNull()
-      expect(error?.parentElement?.classList.contains('flex-col')).toBe(true)
+      expect(
+        container.querySelector('[data-slot="turn-outcome-notice"] pre')?.textContent
+      ).toContain(activeSession.error)
       expect(retry?.parentElement?.classList.contains('flex-wrap')).toBe(true)
       expect(container.querySelector('[data-slot="turn-outcome-notice"]')).not.toBeNull()
-      act(() => retry?.click())
       expect(retry?.disabled).toBe(imported)
+      act(() => retry?.click())
       if (imported) expect(request).not.toHaveBeenCalled()
       else expect(request).toHaveBeenCalledExactlyOnceWith('session-artifact-retry', 'plan-origin')
     }
   )
+
+  it('keeps the message viewport and its research action stable under the image editor', () => {
+    const activeSession: ChatSession = {
+      id: 'image-session',
+      cwd: '/workspace',
+      projectId: 'project-a',
+      title: 'Image session',
+      status: 'idle',
+      messages: planOriginMessages(),
+      createdAt: 1,
+      updatedAt: 2
+    }
+    function Editor(): React.JSX.Element {
+      const [viewport, attach] = useState<HTMLDivElement | null>(null)
+      useImageComposerTarget(imageEditorScope(activeSession)!, viewport)
+      return <div ref={attach} />
+    }
+    const props = mergePanelProps(createPanelDefaults(), {
+      view: { activeSession, canEditDraft: true }
+    })
+    const panel = <PanelHarness {...props} />
+    const render = (editing: boolean): void => {
+      act(() =>
+        root.render(
+          <ImageComposerBridgeProvider>
+            {panel}
+            {editing && <Editor />}
+          </ImageComposerBridgeProvider>
+        )
+      )
+    }
+    render(false)
+    const form = getComposerForm()
+    const research = scrollerProps.onStartResearch
+    expect(research).toEqual(expect.any(Function))
+    render(true)
+    const host = container.querySelector('[data-testid="conversation-image-composer"]')!
+    expect(host.hasAttribute('hidden')).toBe(false)
+    expect(host.classList.contains('absolute')).toBe(true)
+    expect(form.hasAttribute('inert')).toBe(true)
+    expect(form.classList.contains('invisible')).toBe(true)
+    expect(form.classList.contains('hidden')).toBe(false)
+    expect(scrollerProps.onStartResearch).toBe(research)
+    render(false)
+    expect(getComposerForm()).toBe(form)
+    expect(form.hasAttribute('inert')).toBe(false)
+  })
 
   it('keeps Turn Outcome actions stable across draft edits but never calls stale handlers', () => {
     const firstRequest = vi.fn()
@@ -1516,7 +1697,7 @@ describe('ConversationPanel composer errors', () => {
       status: 'error',
       error:
         'Generated file finalization cannot be retried: Artifact run claim is missing complete provenance context.',
-      errorReportable: true,
+      failure: { category: 'internal' as const, diagnostics: {} },
       messages: [],
       createdAt: 1,
       updatedAt: 2
@@ -1566,40 +1747,148 @@ describe('ConversationPanel research starters', () => {
     expect(getComposerEditor().classList.contains('min-h-20')).toBe(false)
   })
 
-  it('prepares and appends prompts while preserving structured draft content', () => {
+  it('replaces existing draft and previous quick task prompts with templated variable slots', () => {
     const changeDoc = vi.fn()
     const submit = vi.fn()
-    const starter = (): HTMLButtonElement =>
+    const literatureTemplate =
+      'Search for the 5 most relevant representative biomedical papers from the past [[5 years]] on [[research topic]]. List the title, year, study subject, main findings, and DOI or source link, and briefly explain why each paper is worth reading; if fewer than 5 are found, state so honestly.'
+    const readingTemplate =
+      'Read [[paper title or pasted content]] in depth, outline its research question, study design, and main findings, and explain the evidence using key figures and tables. Point out the main limitations and implications for future research, and cite the corresponding locations in the original text.'
+    const findButton = (label: string): HTMLButtonElement =>
       Array.from(container.querySelectorAll('button')).find(
-        (button) => button.textContent === 'Analyze data'
+        (button) => button.textContent === label
       )!
+
     renderPanel({
       composer: { actions: { changeDoc } },
       conversation: { actions: { submit: { draft: submit } } }
     })
     const form = container.querySelector('[data-testid="ordinary-composer-form"]')
-    act(() => starter().click())
-    expect(changeDoc).toHaveBeenCalledWith(
-      docFromText('Analyze my data and explain the main findings.')
-    )
-    const doc = {
+    act(() => findButton('Find literature').click())
+    expect(changeDoc).toHaveBeenCalledWith(docFromTemplate(literatureTemplate))
+
+    // Existing text or a previous quick task prompt is replaced cleanly rather than stacked.
+    const existingDoc = {
       nodes: [
         { type: 'text' as const, text: 'Existing draft' },
         { type: 'skill' as const, id: 's1', name: 'Skill' }
       ]
     }
-    renderPanel({ composer: { view: { doc }, actions: { changeDoc } } })
+    renderPanel({ composer: { view: { doc: existingDoc }, actions: { changeDoc } } })
     expect(container.querySelector('[data-testid="ordinary-composer-form"]')).toBe(form)
-    act(() => starter().click())
-    expect(changeDoc).toHaveBeenLastCalledWith({
-      nodes: [
-        ...doc.nodes,
-        { type: 'text', text: '\n\nAnalyze my data and explain the main findings.' }
-      ]
-    })
+    act(() => findButton('Deep paper reading').click())
+    expect(changeDoc).toHaveBeenLastCalledWith(docFromTemplate(readingTemplate))
     expect(submit).not.toHaveBeenCalled()
+
+    // Rendering the templated doc shows inline editable slot pills and supports Tab navigation.
+    renderPanel({
+      composer: { view: { doc: docFromTemplate(literatureTemplate) }, actions: { changeDoc } }
+    })
+    const editor = getComposerEditor()
+    const slots = editor.querySelectorAll<HTMLElement>('[data-composer-node-type="slot"]')
+    expect(slots).toHaveLength(2)
+    expect(slots[0].getAttribute('data-slot-placeholder')).toBe('5 years')
+    expect(slots[1].getAttribute('data-slot-placeholder')).toBe('research topic')
+
+    act(() => {
+      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+    })
+    expect(window.getSelection()?.anchorNode).toBe(slots[0])
+    act(() => {
+      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+    })
+    expect(window.getSelection()?.anchorNode).toBe(slots[1])
+    act(() => {
+      editor.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true })
+      )
+    })
+    expect(window.getSelection()?.anchorNode).toBe(slots[0])
+
     renderPanel({ view: { canEditDraft: false } })
-    expect(starter().disabled).toBe(true)
+    expect(findButton('Find literature').disabled).toBe(true)
+  })
+
+  it('previews quick task prompts in muted text on hover, restores original draft on mouseout, and replaces on click', () => {
+    const changeDoc = vi.fn()
+    const literatureTemplate =
+      'Search for the 5 most relevant representative biomedical papers from the past [[5 years]] on [[research topic]]. List the title, year, study subject, main findings, and DOI or source link, and briefly explain why each paper is worth reading; if fewer than 5 are found, state so honestly.'
+    const readingTemplate =
+      'Read [[paper title or pasted content]] in depth, outline its research question, study design, and main findings, and explain the evidence using key figures and tables. Point out the main limitations and implications for future research, and cite the corresponding locations in the original text.'
+
+    renderPanel({
+      composer: { view: { doc: docFromText('Existing draft') }, actions: { changeDoc } }
+    })
+
+    const rail = container.querySelector('[data-testid="research-scenario-rail"]')!
+    const buttons = Array.from(rail.querySelectorAll('button'))
+    expect(buttons.map((button) => button.textContent)).toEqual([
+      'Find literature',
+      'Deep paper reading',
+      'Statistical analysis',
+      'Scientific plotting',
+      'Academic translation',
+      'Paper polishing',
+      'Compare papers',
+      'Method Q&A',
+      'Public datasets',
+      'Debug code',
+      'Reviewer response',
+      'Draft a report'
+    ])
+
+    const editor = getComposerEditor()
+    const preview = (): HTMLElement | null =>
+      container.querySelector('[data-testid="composer-prompt-preview"]')
+    expect(preview()?.getAttribute('data-visible')).toBe('false')
+    expect(preview()?.className).toContain('opacity-0')
+    expect(preview()?.className).toContain('absolute')
+    expect(preview()?.className).toContain('transition-opacity')
+    expect(preview()?.querySelector('span')?.className).toContain('line-clamp-2')
+    expect(editor.classList.contains('opacity-0')).toBe(false)
+    expect(editor.textContent).toBe('Existing draft')
+
+    // Hovering previews clean plain text (without [[...]] markers) while fading out the original draft.
+    act(() => {
+      buttons[0].dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    })
+    expect(preview()?.getAttribute('data-visible')).toBe('true')
+    expect(preview()?.textContent).toBe(plainTextFromTemplate(literatureTemplate))
+    expect(preview()?.textContent).not.toContain('[[')
+    expect(preview()?.className).toContain('text-muted-foreground')
+    expect(preview()?.className).toContain('opacity-100')
+    expect(editor.classList.contains('opacity-0')).toBe(true)
+    expect(changeDoc).not.toHaveBeenCalled()
+
+    // Moving out fades out the preview and shows the original draft again.
+    act(() => {
+      buttons[0].dispatchEvent(new MouseEvent('mouseout', { bubbles: true }))
+    })
+    expect(preview()?.getAttribute('data-visible')).toBe('false')
+    expect(preview()?.className).toContain('opacity-0')
+    expect(editor.classList.contains('opacity-0')).toBe(false)
+    expect(editor.textContent).toBe('Existing draft')
+
+    // Hovering another option then clicking replaces the draft and clears the light preview.
+    act(() => {
+      buttons[1].dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    })
+    expect(preview()?.getAttribute('data-visible')).toBe('true')
+    expect(preview()?.textContent).toBe(plainTextFromTemplate(readingTemplate))
+    act(() => {
+      buttons[1].click()
+    })
+    expect(preview()?.getAttribute('data-visible')).toBe('false')
+    expect(preview()?.className).toContain('opacity-0')
+    expect(editor.classList.contains('opacity-0')).toBe(false)
+    expect(changeDoc).toHaveBeenCalledWith(docFromTemplate(readingTemplate))
+
+    // Disabled state ignores hover previews.
+    renderPanel({ view: { canEditDraft: false }, composer: { actions: { changeDoc } } })
+    act(() => {
+      buttons[0].dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    })
+    expect(preview()?.getAttribute('data-visible')).toBe('false')
   })
 
   it('keeps one editor form through first send and returns to the start only for a new conversation', () => {
@@ -1726,6 +2015,25 @@ describe('ConversationPanel whole-window find', () => {
 })
 
 describe('ConversationPanel session loading presentation', () => {
+  it('shows a history page while retaining its incomplete-authority marker', () => {
+    const partial: ChatSession = {
+      id: 'paged-session',
+      projectId: 'project-a',
+      title: 'Paged',
+      cwd: '/workspace',
+      status: 'idle',
+      contentLoaded: false,
+      messages: [],
+      createdAt: 1,
+      updatedAt: 2,
+      historyPage: { revision: 1, hasMore: true, beforeCursor: 'older', totalItems: 180 }
+    }
+    renderPanel({ view: { activeSession: partial } })
+    expect(container.querySelector('[data-testid="session-switch-skeleton"]')).toBeNull()
+    expect(container.querySelector('[data-testid="scroller-pending-elicitations"]')).not.toBeNull()
+    expect(partial.contentLoaded).toBe(false)
+  })
+
   it('replaces the transcript with a skeleton until lazy Session content is hydrated', () => {
     const loadingSession: ChatSession = {
       id: 'session-loading',
@@ -1774,6 +2082,8 @@ const hasDropOverlay = (): boolean =>
   container.textContent?.includes('Drop files to attach') ?? false
 
 beforeEach(() => {
+  useWorkspaceOperationErrors.setState({ contextResets: {} })
+  useWorkspaceElicitationFailures.setState({ failures: {} })
   vi.stubGlobal(
     'matchMedia',
     vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
@@ -1800,6 +2110,7 @@ beforeEach(() => {
   window.api = {
     notebook: {
       state: vi.fn().mockResolvedValue({ runs: [] }),
+      backgroundTasks: vi.fn().mockResolvedValue({ runs: [] }),
       onChanged: vi.fn(() => vi.fn()),
       cancelBackgroundRun: vi.fn()
     }
@@ -1826,6 +2137,58 @@ afterEach(() => {
   container.remove()
 })
 
+describe('ConversationPanel context reset notice', () => {
+  const session: ChatSession = {
+    id: 'context-reset',
+    projectId: 'project-a',
+    title: 'Context reset',
+    cwd: '/workspace',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1
+  }
+  const notice = 'Continuing in a new context using your saved conversation history.'
+
+  it('expires after six seconds, stays dismissed on return, and allows a later reset', () => {
+    vi.useFakeTimers()
+    useWorkspaceOperationErrors.setState({ contextResets: { [session.id]: true } })
+    renderPanel({ view: { activeSession: session } })
+    act(() => vi.advanceTimersByTime(5999))
+    expect(container.textContent).toContain(notice)
+    renderPanel({ view: { activeSession: { ...session } } })
+    act(() => vi.advanceTimersByTime(1))
+    expect(container.textContent).not.toContain(notice)
+    expect(useWorkspaceOperationErrors.getState().contextResets[session.id]).toBeUndefined()
+
+    renderPanel()
+    renderPanel({ view: { activeSession: session } })
+    expect(container.textContent).not.toContain(notice)
+    act(() => {
+      useWorkspaceOperationErrors.setState({ contextResets: { [session.id]: true } })
+    })
+    expect(container.textContent).toContain(notice)
+    act(() => vi.advanceTimersByTime(6000))
+    expect(container.textContent).not.toContain(notice)
+  })
+
+  it('cancels the previous session timer and expires only the displayed session notice', () => {
+    vi.useFakeTimers()
+    const otherSession = { ...session, id: 'other-context-reset' }
+    useWorkspaceOperationErrors.setState({
+      contextResets: { [session.id]: true, [otherSession.id]: true }
+    })
+    renderPanel({ view: { activeSession: session } })
+    act(() => vi.advanceTimersByTime(3000))
+    renderPanel({ view: { activeSession: otherSession } })
+    act(() => vi.advanceTimersByTime(3000))
+    expect(container.textContent).toContain(notice)
+    act(() => vi.advanceTimersByTime(3000))
+    expect(container.textContent).not.toContain(notice)
+    expect(useWorkspaceOperationErrors.getState().contextResets).toEqual({ [session.id]: true })
+  })
+})
+
 describe('ConversationPanel Specialist reconfigure recovery', () => {
   const activeSession: ChatSession = {
     id: 'session-specialist-retry',
@@ -1839,7 +2202,7 @@ describe('ConversationPanel Specialist reconfigure recovery', () => {
   }
 
   const clickRetry = (): void => {
-    const banner = container.querySelector('[data-testid="reconfigure-error-banner"]')
+    const banner = container.querySelector('[data-notice-operation="reconfigure"]')
     const retryButton = Array.from(banner?.querySelectorAll('button') ?? []).find(
       (button) => button.textContent === 'Retry'
     )
@@ -1869,8 +2232,8 @@ describe('ConversationPanel Specialist reconfigure recovery', () => {
       }
     })
 
-    const banner = container.querySelector('[data-testid="reconfigure-error-banner"]')
-    expect(banner?.textContent).toContain('Could not switch to Specialist B')
+    const banner = container.querySelector('[data-notice-operation="reconfigure"]')
+    expect(banner?.textContent).toContain('An unexpected application error occurred')
     expect(banner?.textContent).toContain('switch rejected')
     clickRetry()
 
@@ -1889,8 +2252,8 @@ describe('ConversationPanel Specialist reconfigure recovery', () => {
         }
       }
     })
-    const banner = container.querySelector('[data-testid="reconfigure-error-banner"]')
-    expect(banner?.textContent).toContain('Could not switch to Specialist B')
+    const banner = container.querySelector('[data-notice-operation="reconfigure"]')
+    expect(banner?.textContent).toContain('An unexpected application error occurred')
     expect(banner?.textContent).toContain('connection lost')
   })
 
@@ -1901,11 +2264,9 @@ describe('ConversationPanel Specialist reconfigure recovery', () => {
         view: { specialist: { reconfigureError: { ...errorView, committed: true, message: '' } } }
       }
     })
-    const banner = container.querySelector('[data-testid="reconfigure-error-banner"]')
-    expect(banner?.textContent).toContain('Specialist switch is pending for Specialist B')
-    expect(banner?.textContent).toContain(
-      'The selection is saved, but the Agent runtime has not applied it yet.'
-    )
+    const banner = container.querySelector('[data-notice-operation="reconfigure"]')
+    expect(banner?.textContent).toContain('An unexpected application error occurred')
+    expect(banner?.textContent).toContain('The agent session could not be reconfigured.')
     expect(banner?.textContent).toContain('Retry')
     expect(banner?.textContent).toContain('Choose another specialist')
     expect(banner?.textContent).toContain('Use None (Main Agent)')
@@ -1932,7 +2293,7 @@ describe('ConversationPanel Specialist reconfigure recovery', () => {
     expect(picker?.getAttribute('aria-busy')).toBe('true')
     expect(picker?.querySelector('.animate-spin')).not.toBeNull()
     expect(progress?.textContent).toContain('Switching to Main Agent')
-    expect(container.querySelector('[data-testid="reconfigure-error-banner"]')).toBeNull()
+    expect(container.querySelector('[data-notice-operation="reconfigure"]')).toBeNull()
   })
 
   it('disables both send controls and Enter while a Specialist switch is in flight', () => {
@@ -1964,24 +2325,21 @@ describe('ConversationPanel Specialist reconfigure recovery', () => {
     expect(editor.textContent).toContain('Keep this draft')
   })
 
-  it.each([
-    ['runtime-application-failed', 'The Agent runtime could not apply the selected Specialist.'],
-    [
-      'pending-state-clear-failed',
-      'The Specialist was applied, but its completion state could not be saved.'
-    ]
-  ] as const)('explains a completed %s failure before offering recovery', (reason, message) => {
-    renderPanel({
-      view: { activeSession },
-      specialist: {
-        view: { specialist: { reconfigureError: { ...errorView, committed: true, reason } } }
-      }
-    })
-    const banner = container.querySelector('[data-testid="reconfigure-error-banner"]')
-    expect(banner?.textContent).toContain(message)
-    expect(banner?.textContent).toContain('Your draft and queued messages are preserved.')
-    expect(container.querySelector('[data-testid="specialist-switch-loading"]')).toBeNull()
-  })
+  it.each(['runtime-application-failed', 'pending-state-clear-failed'] as const)(
+    'explains a completed %s failure before offering recovery',
+    (reason) => {
+      renderPanel({
+        view: { activeSession },
+        specialist: {
+          view: { specialist: { reconfigureError: { ...errorView, committed: true, reason } } }
+        }
+      })
+      const banner = container.querySelector('[data-notice-operation="reconfigure"]')
+      expect(banner?.textContent).toContain('switch rejected')
+      expect(banner?.textContent).toContain('An unexpected application error occurred')
+      expect(container.querySelector('[data-testid="specialist-switch-loading"]')).toBeNull()
+    }
+  )
 
   it('keeps send-barrier Retry routed through draft submission', () => {
     const retrySpecialistSelection = vi.fn(() => false)
@@ -2033,8 +2391,7 @@ describe('ConversationPanel composer intake', () => {
     })
 
     const suggestion = container.querySelector('[data-testid="automatic-reading-suggestion"]')
-    expect(suggestion?.textContent).toContain('Reading')
-    expect(suggestion?.querySelector('svg.lucide-book-open[aria-hidden="true"]')).not.toBeNull()
+    expect(suggestion?.closest('[data-testid="pdf-context-bar"]')?.textContent).toContain('Reading')
     expect(suggestion?.textContent).toContain('1 PDF will be linked when sent')
     expect(suggestion?.textContent).toContain('paper.pdf')
     expect(suggestion?.querySelector('[role="status"]')?.textContent).toBe('Link on send')
@@ -2070,7 +2427,7 @@ describe('ConversationPanel composer intake', () => {
     expect(suggestion.textContent).not.toContain('will be linked when sent')
   })
 
-  it('shows automatic Reading follow-ups alongside linked PDF context', () => {
+  it('groups linked PDFs and automatic follow-ups in a single Reading row', () => {
     const dismissAutomaticReading = vi.fn()
     renderPanel({
       view: {
@@ -2111,8 +2468,12 @@ describe('ConversationPanel composer intake', () => {
       }
     })
 
-    expect(container.querySelector('[data-testid="pdf-context-bar"]')).not.toBeNull()
-    const suggestion = container.querySelector('[data-testid="automatic-reading-suggestion"]')
+    const header = container.querySelector('[data-testid="composer-context-header"]')!
+    expect(header.children).toHaveLength(1)
+    const row = header.querySelector('[data-testid="pdf-context-bar"]')!
+    expect(row.querySelector('[aria-label="Open PDF context first.pdf"]')).not.toBeNull()
+    const suggestion = row.querySelector('[data-testid="automatic-reading-suggestion"]')
+    expect(suggestion?.textContent).toContain('second.pdf')
     expect(suggestion?.textContent).toContain('1 PDF will be linked when sent')
     act(() =>
       suggestion?.querySelector<HTMLButtonElement>('[aria-label="Keep as attachments"]')?.click()
@@ -2899,7 +3260,7 @@ describe('ConversationPanel composer intake', () => {
     expect(elicitationComposer?.classList.contains('overflow-visible')).toBe(true)
     expect(elicitationComposer?.classList.contains('px-px')).toBe(true)
     expect(elicitationComposer?.classList.contains('pb-px')).toBe(true)
-    const resizeHandle = container.querySelector(
+    let resizeHandle = container.querySelector(
       '[aria-label="Resize question panel"]'
     ) as HTMLButtonElement
     expect(resizeHandle).not.toBeNull()
@@ -2917,6 +3278,28 @@ describe('ConversationPanel composer intake', () => {
     expect(scrollSurface.classList.contains('border-border-200')).toBe(true)
     expect(scrollSurface.classList.contains('shadow-sm')).toBe(true)
     expect(scrollSurface.classList.contains('shadow-card-opaque')).toBe(false)
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[aria-label="Collapse question panel"]')!.click()
+    })
+    expect(
+      container.querySelector<HTMLFormElement>('[data-testid="elicitation-choice-mode"]')?.hidden
+    ).toBe(true)
+    expect(container.querySelector('[aria-label="Resize question panel"]')).toBeNull()
+    expectComposerCoveredByBlockingOverlay()
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="reveal-pending-elicitation"]')!
+        .click()
+    })
+    expect(
+      container.querySelector<HTMLFormElement>('[data-testid="elicitation-choice-mode"]')?.hidden
+    ).toBe(false)
+    expect(container.querySelector('[aria-label="Type your own answer"]')).toBe(ownAnswer)
+    expect(document.activeElement).toBe(ownAnswer)
+    expect(ownAnswer.value).toBe('Research draft')
+    resizeHandle = container.querySelector(
+      '[aria-label="Resize question panel"]'
+    ) as HTMLButtonElement
     expectComposerChromeCovered('[aria-label="Open notebook"]')
     expectComposerChromeCovered('[data-testid="background-tasks-chip"]')
 
@@ -2982,6 +3365,10 @@ describe('ConversationPanel composer intake', () => {
     expect((elicitationComposer as HTMLElement).style.height).toBe('398px')
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight })
 
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[aria-label="Collapse question panel"]')!.click()
+    })
+
     renderPanel({
       view: {
         activeSession: {
@@ -3017,6 +3404,9 @@ describe('ConversationPanel composer intake', () => {
     ) as HTMLDivElement
     expect(nextElicitationComposer).not.toBe(elicitationComposer)
     expect(nextElicitationComposer.style.height).toBe('')
+    expect(
+      container.querySelector<HTMLFormElement>('[data-testid="elicitation-choice-mode"]')?.hidden
+    ).toBe(false)
 
     const surfaceFade = container.querySelector('[data-testid="composer-surface-fade"]')
     expect(surfaceFade?.classList.contains('-top-18')).toBe(true)
@@ -3131,6 +3521,7 @@ describe('ConversationPanel composer intake', () => {
     expect(container.querySelector('[data-testid="permission-approval-controls"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="elicitation-composer"]')).toBeNull()
     expectComposerChromeCovered('[aria-label="Open notebook"]')
+    expect(container.querySelector('[data-testid="reveal-pending-elicitation"]')).toBeNull()
     expectComposerChromeCovered('[data-testid="background-tasks-chip"]')
     expectComposerCoveredByBlockingOverlay()
     expect(
@@ -3397,6 +3788,111 @@ describe('ConversationPanel composer intake', () => {
     })
   })
 
+  it('keeps a prepared cold Ask-User answer blocked without showing recovery', async () => {
+    let stored: PersistedChatSession = materializeSessionConversationGraph({
+      id: 'session-cold-choice-flash',
+      projectId: 'project-a',
+      title: 'Cold choice',
+      cwd: '/workspace',
+      status: 'waiting-for-user',
+      runtimeTranscriptOwner: 'main',
+      messages: [
+        {
+          id: 'prompt-cold-choice',
+          role: 'user',
+          content: 'Prepare the report.',
+          status: 'complete',
+          eventIds: [],
+          createdAt: 1,
+          updatedAt: 1
+        }
+      ],
+      activities: [
+        {
+          id: 'tool-cold-choice',
+          kind: 'tool',
+          title: 'Choose an approach',
+          status: 'in_progress',
+          promptMessageId: 'prompt-cold-choice',
+          eventIds: [],
+          sortIndex: 1,
+          createdAt: 2,
+          updatedAt: 2,
+          elicitation: {
+            message: 'Choose an approach',
+            fields: [
+              {
+                id: 'question_0',
+                label: 'Approach',
+                kind: 'single-select',
+                options: [{ value: 'minimal', label: 'Minimal' }]
+              },
+              { id: 'question_0_custom', label: 'Other', kind: 'text' }
+            ],
+            state: 'pending',
+            durable: {
+              kind: 'agent-user-choice',
+              requestId: 'choice-cold',
+              promptMessageId: 'prompt-cold-choice'
+            }
+          }
+        }
+      ],
+      createdAt: 1,
+      updatedAt: 2
+    })
+    useSessionStore.setState({
+      ...createInitialSessionState(),
+      sessions: [hydrateSession(stored)]
+    })
+    useWorkspaceOperationErrors.setState({ errors: {}, diagnostics: {} })
+    const owner = new AcpDurableContinuationContextOwner({
+      loadSessionForContinuation: async () => structuredClone(stored),
+      mutateRuntimeSession: async (_scope, mutate) => {
+        stored = mutate(structuredClone(stored))
+        useSessionStore.getState().applyDurableSessionProjection({
+          source: useSessionStore.getState().sessions[0],
+          session: stored,
+          mode: 'runtime-transcript-authority'
+        })
+        return structuredClone(stored)
+      }
+    })
+    const input = {
+      projectId: stored.projectId,
+      sessionId: stored.id,
+      requestId: 'choice-cold',
+      toolCallId: 'tool-cold-choice',
+      action: 'accept' as const,
+      answers: [{ fieldId: 'question_0', value: 'minimal' }]
+    }
+    const renderCurrent = (): void =>
+      renderPanel({ view: { activeSession: useSessionStore.getState().sessions[0] } })
+    renderCurrent()
+    expect(container.querySelector('[data-testid="elicitation-composer"]')).not.toBeNull()
+    expect(container.textContent).not.toContain('Could not continue the task')
+
+    // Match Main's prepared decision while runtime attachment is still pending.
+    await owner.prepareElicitation(input)
+    renderCurrent()
+    expect(useWorkspaceOperationErrors.getState().errors).toEqual({})
+    expect(container.querySelector('[data-testid="elicitation-recovery"]')).toBeNull()
+    expect(container.textContent).not.toContain('Could not continue the task')
+    expect(container.textContent).not.toContain('End this wait')
+    expect(
+      container.querySelector('[data-testid="ordinary-composer-form"]')?.hasAttribute('inert')
+    ).toBe(true)
+    expect(stored.activities?.[0].elicitation?.answers).toEqual(input.answers)
+
+    // The normal second response retains the exact saved answer for provider delivery.
+    await owner.prepareElicitation({ ...input, continuePrepared: true })
+    renderCurrent()
+    expect(container.querySelector('[data-testid="elicitation-recovery"]')).toBeNull()
+    expect(container.textContent).not.toContain('Could not continue the task')
+    expect(stored.activities?.[0].elicitation?.answers).toEqual(input.answers)
+    expect(stored.activities?.[0].elicitation?.continuationPending).toBe(true)
+  })
+
   it('scopes live Ask-User requests to the active session', () => {
     const fields = [
       {
@@ -3466,6 +3962,62 @@ describe('ConversationPanel composer intake', () => {
     expect(container.textContent).not.toContain('Choose a foreign option')
   })
 
+  it.each([true, false])('ignores a question owned by another branch (live: %s)', (live) => {
+    const original = materializeSessionConversationGraph({
+      id: 'question-branch',
+      cwd: '/workspace',
+      projectId: 'project',
+      title: 'Branch question',
+      status: 'waiting-for-user',
+      messages: [planOriginMessages()[0]],
+      createdAt: 1,
+      updatedAt: 2,
+      activities: [
+        {
+          id: 'ask',
+          kind: 'tool',
+          title: 'Other branch',
+          status: 'in_progress',
+          promptMessageId: planOriginMessages()[0].id,
+          sortIndex: 1,
+          eventIds: [],
+          createdAt: 1,
+          updatedAt: 1,
+          elicitation: {
+            message: 'Other branch question',
+            fields: [],
+            state: 'pending',
+            durable: { kind: 'agent-user-choice', requestId: 'ask' }
+          }
+        }
+      ]
+    })
+    const graph = original.conversationGraph!
+    const sibling = { ...graph.branches[0], id: 'other-branch' }
+    const activeSession = hydrateSession({
+      ...original,
+      conversationGraph: {
+        ...graph,
+        branches: [...graph.branches, sibling],
+        frames: graph.frames.map((frame) => ({ ...frame, activeBranchId: sibling.id }))
+      }
+    })
+    const request = {
+      requestId: 'ask',
+      toolCallId: 'ask',
+      sessionId: original.id,
+      message: 'Other branch question',
+      fields: [],
+      durable: { kind: 'agent-user-choice' as const, requestId: 'ask' }
+    }
+    renderPanel({ view: { activeSession }, elicitation: { requests: live ? [request] : [] } })
+    expect(container.querySelector('[data-testid="elicitation-composer"]')).toBeNull()
+    expect(
+      container.querySelector('[data-testid="ordinary-composer-form"]')?.hasAttribute('inert')
+    ).toBe(false)
+    expect(pendingWorkspaceElicitations(activeSession)).toEqual([])
+  })
+
   it('does not block the composer for an orphaned non-durable Ask-User activity', () => {
     const activeSession: ChatSession = {
       id: 'session-orphaned-choice',
@@ -3514,6 +4066,310 @@ describe('ConversationPanel composer intake', () => {
     expect(getComposerForm().hidden).toBe(false)
     expect(container.textContent).not.toContain('Waiting for a response')
   })
+
+  it.each([NO_ACTIVE_PROVIDER_MESSAGE, EXPLICIT_MODEL_PROVIDER_UNAVAILABLE_MESSAGE])(
+    'shows the current question recovery even when older questions still appear to be waiting (%s)',
+    async (providerError) => {
+      const prompts = ['old-wait', 'old-error', 'current']
+      let stored: PersistedChatSession = materializeSessionConversationGraph({
+        id: 'saved-ask-user-recovery',
+        projectId: 'project-a',
+        title: 'Saved Ask User recovery',
+        cwd: '/workspace',
+        status: 'waiting-for-user',
+        runtimeTranscriptOwner: 'main',
+        messages: [
+          ...prompts.map((key, index) => ({
+            id: key,
+            role: 'user' as const,
+            content: 'Choose an option.',
+            status: 'complete' as const,
+            eventIds: [],
+            createdAt: index * 3 + 1,
+            updatedAt: index * 3 + 1
+          })),
+          {
+            id: 'steering',
+            role: 'user',
+            responseToMessageId: 'current',
+            content: 'Focus on the latest results.',
+            status: 'complete',
+            eventIds: [],
+            createdAt: 10,
+            updatedAt: 10
+          }
+        ],
+        activities: prompts.map((key, index) => ({
+          id: key + '-question',
+          kind: 'tool' as const,
+          title: 'Choose an option',
+          status: 'completed' as const,
+          eventIds: [],
+          promptMessageId: key,
+          sortIndex: index * 3 + 2,
+          createdAt: index * 3 + 2,
+          updatedAt: index * 3 + 3,
+          elicitation: {
+            message: 'Choose an option.',
+            fields: [],
+            state: 'declined' as const,
+            respondedAt: index * 3 + 3,
+            continuationPending: true as const,
+            continuationRecovery:
+              key === 'old-wait'
+                ? undefined
+                : {
+                    error:
+                      key === 'old-error'
+                        ? 'Previous question failed'
+                        : `Error invoking remote method 'acp:resume-session': ApplicationCommandError: ${providerError}`
+                  },
+            durable: {
+              kind: 'agent-user-choice' as const,
+              requestId: key + '-request',
+              promptMessageId: key
+            }
+          }
+        })),
+        createdAt: 1,
+        updatedAt: 10
+      })
+      const owner = new AcpDurableContinuationContextOwner({
+        loadSessionForContinuation: async () => structuredClone(stored),
+        mutateRuntimeSession: async (_scope, mutate) => {
+          stored = mutate(structuredClone(stored))
+          return structuredClone(stored)
+        }
+      })
+      const respond = vi.fn(async ({ action, request, requestId }: ElicitationResponse) => {
+        if (!request) throw new Error('Missing question request')
+        await owner.prepareElicitation({
+          projectId: stored.projectId,
+          sessionId: stored.id,
+          toolCallId: request.toolCallId,
+          requestId,
+          action
+        })
+      })
+      const activeSession = hydrateSession(stored)
+      expect(pendingWorkspaceElicitations(activeSession).map(({ requestId }) => requestId)).toEqual(
+        ['current-request']
+      )
+
+      renderPanel({
+        view: { activeSession },
+        elicitation: { requests: pendingWorkspaceElicitations(activeSession), respond },
+        agentControls: {
+          modelUnavailable: true,
+          modelConfiguration: {
+            providerId: 'removed',
+            model: 'old-model',
+            reasoningEffort: 'default'
+          }
+        }
+      })
+
+      expect(
+        container.querySelector('[data-testid="elicitation-continuation-progress"]')
+      ).toBeNull()
+      const recovery = container.querySelector('[data-testid="elicitation-recovery"]')
+      expect(recovery?.textContent).toContain('Session model unavailable')
+      expect(recovery?.textContent).toContain('Your response was saved.')
+      expect(recovery?.textContent).toContain(
+        'Select “End this wait”, then choose an available model in the message composer.'
+      )
+      expect(recovery?.textContent).toContain(providerError)
+      expect(recovery?.textContent).not.toContain('Previous question failed')
+      expect(recovery?.querySelector('[data-testid="mock-model-picker"]')).toBeNull()
+      expect(recovery?.textContent).not.toContain('Retry continuation')
+
+      await act(async () =>
+        [...(recovery?.querySelectorAll('button') ?? [])]
+          .find((button) => button.textContent === 'End this wait')!
+          .click()
+      )
+
+      expect(respond).toHaveBeenCalledWith(
+        expect.objectContaining({ requestId: 'current-request', action: 'cancel' })
+      )
+      expect(stored.status).toBe('idle')
+      expect(stored.activities?.[0].elicitation?.continuationPending).toBe(true)
+      expect(stored.activities?.[1].elicitation?.continuationRecovery?.error).toBe(
+        'Previous question failed'
+      )
+
+      // Even when a legacy status says "waiting", recorded older questions do not block the composer.
+      const settled = hydrateSession({ ...stored, status: 'waiting-for-user' })
+      renderPanel({ view: { activeSession: settled }, elicitation: { requests: [], respond } })
+      expect(pendingWorkspaceElicitations(settled)).toEqual([])
+      expect(container.querySelector('[data-testid="blocking-composer-overlay"]')).toBeNull()
+      const composer = container.querySelector('[data-testid="ordinary-composer-form"]')
+      expect(composer?.hasAttribute('inert')).toBe(false)
+      expect(composer?.querySelector('[data-testid="mock-model-picker"]')).not.toBeNull()
+    }
+  )
+
+  it('retains the saved-question recovery exit after navigating away during a failed recovery write', async () => {
+    const session: ChatSession = {
+      id: 'saved-question-session',
+      projectId: 'project-a',
+      title: 'Choose',
+      cwd: '/workspace',
+      status: 'waiting-for-user',
+      messages: [],
+      createdAt: 1,
+      updatedAt: 1,
+      activities: [
+        {
+          id: 'saved-question',
+          kind: 'tool',
+          title: 'Choose',
+          status: 'completed',
+          sortIndex: 1,
+          createdAt: 1,
+          updatedAt: 1,
+          eventIds: [],
+          elicitation: {
+            message: 'Choose',
+            fields: [],
+            state: 'answered',
+            continuationPending: true,
+            durable: { kind: 'agent-user-choice', requestId: 'saved-choice' }
+          }
+        }
+      ]
+    }
+    const respond = vi.fn().mockResolvedValue(undefined)
+    renderPanel({ view: { activeSession: session }, elicitation: { respond } })
+    expect(
+      container.querySelector('[data-testid="elicitation-continuation-progress"]')
+    ).not.toBeNull()
+    renderPanel({ view: { activeSession: { ...session, id: 'other-session', activities: [] } } })
+    await act(async () =>
+      useWorkspaceElicitationFailures.setState({
+        failures: {
+          [session.id]: { requestId: 'saved-choice', error: 'Recovery persistence failed' }
+        }
+      })
+    )
+    expect(container.textContent).not.toContain('Recovery persistence failed')
+    renderPanel({ view: { activeSession: session }, elicitation: { respond } })
+    expect(container.querySelector('[data-testid="elicitation-recovery"]')).not.toBeNull()
+    expect(container.textContent).toContain('Recovery persistence failed')
+    expect(container.textContent).not.toContain('Retry continuation')
+    expectComposerCoveredByBlockingOverlay()
+    await act(async () =>
+      [...container.querySelectorAll('button')]
+        .find((button) => button.textContent === 'End this wait')!
+        .click()
+    )
+    expect(respond).toHaveBeenCalledWith(
+      expect.objectContaining({ requestId: 'saved-choice', action: 'cancel' })
+    )
+    const nextQuestion = structuredClone(session)
+    nextQuestion.activities![0].elicitation!.durable!.requestId = 'next-choice'
+    renderPanel({ view: { activeSession: nextQuestion }, elicitation: { respond } })
+    expect(
+      container.querySelector('[data-testid="elicitation-continuation-progress"]')
+    ).not.toBeNull()
+    expect(container.textContent).not.toContain('Recovery persistence failed')
+  })
+
+  it.each(['answered', 'declined'] as const)(
+    'offers End this wait when an asynchronous %s continuation cannot persist recovery',
+    async (decision) => {
+      const persisted = materializeSessionConversationGraph({
+        id: 'async-continuation-failure',
+        projectId: 'project-a',
+        title: 'Choose',
+        cwd: '/workspace',
+        status: 'waiting-for-user',
+        runtimeTranscriptOwner: 'main',
+        messages: [
+          {
+            id: 'choice-prompt',
+            role: 'user',
+            content: 'Prepare the report.',
+            status: 'complete',
+            eventIds: [],
+            createdAt: 1,
+            updatedAt: 1
+          }
+        ],
+        activities: [
+          {
+            id: 'choice-question',
+            kind: 'tool',
+            title: 'Choose',
+            status: 'completed',
+            promptMessageId: 'choice-prompt',
+            sortIndex: 2,
+            createdAt: 2,
+            updatedAt: 3,
+            eventIds: [],
+            elicitation: {
+              message: 'Choose',
+              fields: [],
+              state: decision,
+              respondedAt: 3,
+              continuationPending: true,
+              durable: {
+                kind: 'agent-user-choice',
+                requestId: 'saved-choice',
+                promptMessageId: 'choice-prompt'
+              }
+            }
+          }
+        ],
+        createdAt: 1,
+        updatedAt: 3
+      })
+      const activeSession = hydrateSession(persisted)
+      const respond = vi.fn().mockResolvedValue(undefined)
+      useSessionStore.setState({ ...createInitialSessionState(), sessions: [activeSession] })
+      renderPanel({ view: { activeSession }, elicitation: { requests: [], respond } })
+      expect(
+        container.querySelector('[data-testid="elicitation-continuation-progress"]')
+      ).not.toBeNull()
+
+      await act(async () =>
+        applyWorkspaceRuntimeEvent({
+          id: 'async-continuation-failed',
+          timestamp: 4,
+          kind: 'error',
+          level: 'error',
+          sessionId: activeSession.id,
+          promptMessageId: 'choice-prompt',
+          title: 'Could not continue the Agent task',
+          text: 'Runtime terminal recovery timed out.'
+        })
+      )
+      renderPanel({
+        view: {
+          activeSession,
+          actionError: useWorkspaceOperationErrors.getState().errors[activeSession.id]
+        },
+        elicitation: { requests: [], respond }
+      })
+
+      expect(useSessionStore.getState().sessions[0]).toBe(activeSession)
+      expect(
+        container.querySelector('[data-testid="elicitation-continuation-progress"]')
+      ).toBeNull()
+      expect(container.querySelector('[data-testid="elicitation-recovery"]')).not.toBeNull()
+      expect(container.textContent).toContain('Runtime terminal recovery timed out.')
+      expect(container.textContent).not.toContain('Retry continuation')
+      expectComposerCoveredByBlockingOverlay()
+      await act(async () =>
+        [...container.querySelectorAll('button')]
+          .find((button) => button.textContent === 'End this wait')!
+          .click()
+      )
+      expect(respond).toHaveBeenCalledWith(
+        expect.objectContaining({ requestId: 'saved-choice', action: 'cancel' })
+      )
+    }
+  )
 
   it.each(
     (['before-rearm', 'after-rearm'] as const).flatMap((order) => [
@@ -3614,7 +4470,11 @@ describe('ConversationPanel composer intake', () => {
       useSessionStore.setState({ ...createInitialSessionState(), sessions: [projected] })
       useWorkspaceOperationErrors.setState({ errors: {}, diagnostics: {} })
       renderPanel({ view: { activeSession: projected }, elicitation: { requests: [] } })
-      expect(container.querySelector('[data-testid="elicitation-composer"]')).toBeNull()
+      expect(
+        container.querySelector('[data-testid="elicitation-continuation-progress"]')
+      ).not.toBeNull()
+      expect(container.querySelector('[data-testid="elicitation-recovery"]')).toBeNull()
+      expectComposerCoveredByBlockingOverlay()
       const receiveError = async (): Promise<void> => {
         await applyWorkspaceRuntimeEvent({
           id: 'continuation-failed',
@@ -3646,7 +4506,7 @@ describe('ConversationPanel composer intake', () => {
       // pending question; the event consumer must deliver it to that surface.
       renderPanel({ view: { ...view, actionError: failure }, elicitation: { requests: [] } })
       expect(container.textContent).toContain(
-        authenticationRequired ? 'Sign in to continue this conversation' : failure
+        authenticationRequired ? 'Model provider credentials need attention' : failure
       )
       renderPanel({
         view: {
@@ -3661,8 +4521,12 @@ describe('ConversationPanel composer intake', () => {
       if (authenticationRequired) {
         expect(container.querySelector('[data-testid="elicitation-recovery"]')).not.toBeNull()
         expect(container.querySelector('[data-testid="elicitation-composer"]')).toBeNull()
-        expect(container.querySelector('[data-testid="ordinary-composer-form"]')).toBeNull()
-        expect(container.textContent).toContain('Sign in to continue this conversation')
+        expect(
+          container
+            .querySelector('[data-testid="ordinary-composer-form"]')
+            ?.hasAttribute('inert') ?? true
+        ).toBe(true)
+        expect(container.textContent).toContain('Model provider credentials need attention')
         expect(
           [...container.querySelectorAll('button')].some(
             (button) => button.textContent === 'Model settings'
@@ -3677,7 +4541,7 @@ describe('ConversationPanel composer intake', () => {
           },
           elicitation: { requests: [] }
         })
-        expect(container.textContent).not.toContain('Sign in to continue this conversation')
+        expect(container.textContent).not.toContain('Model configuration needs attention')
         expect(pendingWorkspaceElicitations(current)[0]?.requestId).toBe('report-choice')
         expect(
           current.activities?.find(({ id }) => id === 'report-question')?.elicitation?.answers
@@ -3923,8 +4787,12 @@ describe('ConversationPanel composer intake', () => {
       errorDetail: 'disk full'
     }
     renderPanel({
+      view: { actionError: failed.error },
       composer: {
         view: {
+          error: failed.error,
+          errorDetail: failed.errorDetail,
+          attachmentNotice: { title: failed.error },
           transfers: [
             failed,
             { ...failed, transferId: 'restored', name: 'restored.csv', canRetry: false }
@@ -3936,9 +4804,15 @@ describe('ConversationPanel composer intake', () => {
     const retry = container.querySelector<HTMLButtonElement>(
       '[aria-label="Retry attachment failed.csv"]'
     )
+    expect(
+      container.querySelector('[data-notice-operation="attachment"] h2')?.textContent
+    ).toContain(failed.error)
+    expect(container.querySelector('[data-notice-operation="action"]')).toBeNull()
     expect(retry).not.toBeNull()
     expect(container.querySelector('[aria-label="Retry attachment restored.csv"]')).toBeNull()
-    expect(container.querySelector('[title="disk full"]')).not.toBeNull()
+    expect(container.querySelector('[title$="disk full"]')?.getAttribute('title')).toBe(
+      'Upload failed\ndisk full'
+    )
     act(() => retry?.click())
     expect(retryTransfer).toHaveBeenCalledExactlyOnceWith(failed)
   })
@@ -4381,6 +5255,14 @@ describe('ConversationPanel composer intake', () => {
     ).toBe(false)
   })
 
+  it('keeps an unavailable model in the picker without a duplicate configuration notice', () => {
+    renderPanel({ agentControls: { modelUnavailable: true } })
+
+    expect(container.querySelector('[data-testid="mock-model-picker"]')).not.toBeNull()
+    expect(container.textContent).not.toContain('Model configuration needs attention')
+    expect(container.querySelector('[data-notice-action="open-provider-settings"]')).toBeNull()
+  })
+
   it('threads replay-independent agent controls separately from provider controls', () => {
     renderPanel({
       agentControls: {
@@ -4730,10 +5612,9 @@ describe('ConversationPanel composer intake', () => {
       })
 
       expect(container.querySelector('[data-testid="blocked-composer-side-chat"]')).toBeNull()
-      expect(
-        container.querySelector('[data-testid="blocking-composer-overlay"]')?.textContent
-      ).not.toContain('New side chat')
-      expectComposerCoveredByBlockingOverlay()
+      expect(container.querySelector('[data-testid="blocking-composer-overlay"]')).toBeNull()
+      expect(getComposerForm().classList.contains('invisible')).toBe(false)
+      expect(getComposerForm().hasAttribute('inert')).toBe(true)
       expect(onStartSideChat).not.toHaveBeenCalled()
     }
   )
@@ -4772,10 +5653,9 @@ describe('ConversationPanel composer intake', () => {
     })
 
     expect(container.querySelector('[data-testid="blocked-composer-side-chat"]')).toBeNull()
-    expect(
-      container.querySelector('[data-testid="blocking-composer-overlay"]')?.textContent
-    ).not.toContain('New side chat')
-    expectComposerCoveredByBlockingOverlay()
+    expect(container.querySelector('[data-testid="blocking-composer-overlay"]')).toBeNull()
+    expect(getComposerForm().classList.contains('invisible')).toBe(false)
+    expect(getComposerForm().hasAttribute('inert')).toBe(true)
     expect(onStartSideChat).not.toHaveBeenCalled()
   })
 
@@ -5209,6 +6089,87 @@ describe('ConversationPanel composer intake', () => {
     expect(container.textContent?.match(/"items"/g)).toHaveLength(2)
   })
 
+  it('keeps a restored Side chat error without source metadata in Details', () => {
+    const error = 'Upstream returned a private diagnostic'
+    renderSidePanel({
+      sideChat: {
+        view: {
+          generation: 1,
+          parentSessionId: 'session-existing',
+          projectId: 'project-a',
+          sideSessionId: 'side-1',
+          entries: [],
+          draft: '',
+          running: false,
+          error
+        }
+      }
+    })
+    const notice = container.querySelector('[data-testid="composer-notice-slot"]')
+    expect(notice?.querySelector('h2')?.textContent).toBe('Request failed')
+    expect(notice?.querySelector('details pre')?.textContent).toContain(error)
+  })
+
+  it.each([
+    ['Invalid credentials', 'configuration/auth-failed', 'Model provider error', 401, undefined],
+    [
+      "Unsupported parameter: 'temperature'",
+      'configuration/request-invalid',
+      'Request parameters need attention',
+      400,
+      undefined
+    ],
+    [
+      'Maximum call stack size exceeded',
+      'service/provider-error',
+      'Model request failed',
+      400,
+      'responses'
+    ]
+  ] as const)(
+    'shows the provider detail %s above the composer',
+    (message, reason, title, status, protocol) => {
+      renderSidePanel({
+        sideChat: {
+          view: {
+            generation: 1,
+            parentSessionId: 'session-existing',
+            projectId: 'project-a',
+            sideSessionId: 'side-1',
+            entries: [],
+            draft: 'my follow-up',
+            running: false,
+            error: message,
+            errorDetails: {
+              message,
+              failure: {
+                category: protocol ? 'service' : 'configuration',
+                reason,
+                ...(protocol ? {} : { responseMessage: message }),
+                diagnostics: {
+                  ...(protocol ? { protocol, providerExcerpt: message } : {}),
+                  status,
+                  provider: 'Test provider',
+                  model: 'test-model'
+                }
+              }
+            }
+          }
+        }
+      })
+      const notice = container.querySelector('[data-testid="composer-notice-slot"]')
+      expect(notice?.textContent).toContain(title)
+      expect(notice?.textContent).toContain(message)
+      expect(notice?.textContent).toContain(`status: ${status}`)
+      expect(notice?.textContent).toContain('provider: Test provider')
+      expect(notice?.textContent).toContain('model: test-model')
+      expect(notice?.parentElement?.nextElementSibling?.getAttribute('data-testid')).toBe(
+        'side-chat-composer'
+      )
+      expect(container.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('my follow-up')
+    }
+  )
+
   it('paces only the live Side chat turn and keeps its tool behind visible text', async () => {
     vi.useFakeTimers()
     vi.stubGlobal(
@@ -5276,8 +6237,12 @@ describe('ConversationPanel composer intake', () => {
 
     expect(container.textContent).toContain('Historical answer')
     expect(container.textContent).not.toContain('Flow')
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+    const notice = container.querySelector('[data-testid="composer-notice-slot"]')
+    expect(notice?.querySelector('[role="alert"]')?.textContent).toContain(
       'Could not save Side chat: Disk full'
+    )
+    expect(notice?.parentElement?.nextElementSibling?.getAttribute('data-testid')).toBe(
+      'side-chat-composer'
     )
     expect(container.querySelectorAll('.agent-markdown-streaming')).toHaveLength(1)
 
@@ -5718,7 +6683,12 @@ describe('ConversationPanel interrupted Session recovery', () => {
                 ? undefined
                 : kind === 'cancelled'
                   ? { kind, settledAt: 2, recovery: 'resume' }
-                  : { kind, settledAt: 2, error: 'Original failed turn', errorReportable: true }
+                  : {
+                      kind,
+                      settledAt: 2,
+                      error: 'Original failed turn',
+                      failure: { category: 'internal' as const, diagnostics: {} }
+                    }
           },
           {
             ...prompt,
@@ -5734,17 +6704,17 @@ describe('ConversationPanel interrupted Session recovery', () => {
       }
       renderPanel({ view: { activeSession }, conversation: { actions: { resume } } })
       expect(container.querySelectorAll('[data-slot="session-recovery-notice"]')).toHaveLength(1)
-      expect(
-        container.textContent?.match(/This turn was interrupted\. Resume to continue\./g)
-      ).toHaveLength(1)
+      expect(container.querySelectorAll('[data-testid="composer-notice-slot"] h2')).toHaveLength(1)
       const button = container.querySelector<HTMLButtonElement>('[aria-label="Resume session"]')
       expect(button?.disabled).toBe(false)
       await act(async () => button?.click())
       expect(resume).toHaveBeenCalledOnce()
+      if (kind === 'failed') selectAdditionalNotice()
       expect(container.querySelector('[aria-label="Report this error"]') !== null).toBe(
         kind === 'failed'
       )
 
+      if (kind === 'failed') selectAdditionalNotice()
       renderPanel({
         view: { activeSession },
         conversation: { availability: { resume: false }, actions: { resume } }
@@ -5815,6 +6785,7 @@ describe('ConversationPanel interrupted Session recovery', () => {
     expect(
       container.querySelector<HTMLButtonElement>('[aria-label="Resume session"]')?.disabled
     ).toBe(false)
+    selectAdditionalNotice()
     expect(container.textContent).toContain('New prompt preparation failed.')
     renderPanel({ view: { activeSession: { ...projected, promptPreparation: undefined } } })
     expect(container.querySelector('[aria-label="Resume session"]')).toBeNull()
@@ -6084,11 +7055,11 @@ describe('ConversationPanel interrupted Session recovery', () => {
     expect(container.querySelector('[data-slot="session-recovery-notice"]')?.textContent).toContain(
       'Connection lost'
     )
-    const composerError = Array.from(container.querySelectorAll('span')).find(
-      (node) => node.textContent === 'Resume preparation could not be saved.'
-    )
-    expect(composerError).toBeDefined()
+    selectAdditionalNotice()
+    const composerError = container.querySelector('[data-notice-operation="action"] pre')
+    expect(composerError?.textContent).toContain('Resume preparation could not be saved.')
     expect(composerError?.closest('[data-slot="turn-outcome-notice"]')).toBeNull()
+    selectAdditionalNotice()
     expect(
       container.querySelector<HTMLButtonElement>('[aria-label="Resume session"]')?.disabled
     ).toBe(false)
@@ -6150,6 +7121,7 @@ describe('ConversationPanel interrupted Session recovery', () => {
       expect(
         container.querySelector<HTMLButtonElement>('[aria-label="Resume session"]')?.disabled
       ).toBe(false)
+      selectAdditionalNotice()
       expect(container.textContent).toContain('New prompt preparation failed.')
 
       renderPanel({ view: { activeSession: { ...preparing, promptPreparation: undefined } } })
@@ -6166,7 +7138,7 @@ describe('ConversationPanel interrupted Session recovery', () => {
         kind: 'failed' as const,
         settledAt: 2,
         error: 'Previous admitted failure.',
-        errorReportable: true
+        failure: { category: 'internal' as const, diagnostics: {} }
       }
     }
     const prepared = {
@@ -6209,6 +7181,7 @@ describe('ConversationPanel interrupted Session recovery', () => {
     expect(notices).toHaveLength(1)
     expect(notices[0].getAttribute('data-prompt-message-id')).toBe('plan-origin')
     expect(notices[0].textContent).toContain('Previous admitted failure.')
+    selectAdditionalNotice()
     expect(container.textContent).toContain('Preparation failed.')
 
     renderPanel({
@@ -6320,7 +7293,7 @@ describe('ConversationPanel interrupted Session recovery', () => {
       renderPanel({ view: { activeSession } })
       expect(
         container.querySelector('[data-slot="session-recovery-notice"]')?.textContent
-      ).toContain('连接已断开')
+      ).toContain('连接已断开 — 恢复以重新连接并继续。')
       expect(activeSession.messages[0].turnOutcome).toMatchObject({
         error: 'ACP connection closed'
       })
@@ -6329,9 +7302,13 @@ describe('ConversationPanel interrupted Session recovery', () => {
     }
   })
 
-  it.each(['cancelled', 'connection-lost', 'app-restart'] as const)(
+  it.each([
+    ['cancelled', 'This turn was interrupted. Resume to continue.'],
+    ['connection-lost', 'Connection lost — Resume to reconnect and continue.'],
+    ['app-restart', 'Session was interrupted before the app closed.']
+  ] as const)(
     'retains the original Resume action after routed user messages and %s',
-    async (cause) => {
+    async (cause, expectedMessage) => {
       const onResumeSession = vi.fn().mockResolvedValue(undefined)
       const prompt = planOriginMessages()[0]
       const activeSession: ChatSession = {
@@ -6340,6 +7317,10 @@ describe('ConversationPanel interrupted Session recovery', () => {
         title: 'Interrupted session with steering',
         cwd: '/workspace',
         status: cause === 'cancelled' ? 'idle' : 'error',
+        error:
+          cause === 'cancelled'
+            ? 'Stale provider error'
+            : 'This turn was interrupted. Resume to continue.',
         resumeRecovery: { kind: 'resume-required', promptMessageId: prompt.id, cause },
         messages: [
           {
@@ -6372,10 +7353,66 @@ describe('ConversationPanel interrupted Session recovery', () => {
       )
       expect(resumeButton).not.toBeNull()
       expect(resumeButton?.disabled).toBe(false)
+      const banner = container.querySelector('[data-slot="session-recovery-notice"]')
+      expect(banner?.querySelector('[role="status"]')?.textContent).toBe(expectedMessage)
+      if (cause === 'cancelled') {
+        expect(banner?.querySelectorAll('button')).toHaveLength(1)
+        expect(resumeButton?.textContent).toBe('Resume')
+        expect(container.querySelector('[aria-label="Send message"]')).not.toBeNull()
+      }
       await act(async () => resumeButton?.click())
       expect(onResumeSession).toHaveBeenCalledTimes(1)
     }
   )
+
+  it('offers Resume again after identifying an unrecoverable cold Notebook turn', async () => {
+    const prompt = planOriginMessages()[0]
+    const onResumeSession = vi.fn()
+    renderPanel({
+      view: {
+        activeSession: {
+          id: 'session-cold-notebook-resume',
+          projectId: 'project-a',
+          title: 'Cold Notebook Resume',
+          cwd: '/workspace',
+          status: 'error',
+          resumeRecovery: {
+            kind: 'resume-required',
+            promptMessageId: prompt.id,
+            cause: 'notebook-authority-lost'
+          },
+          messages: [
+            {
+              ...prompt,
+              turnOutcome: {
+                kind: 'interrupted',
+                cause: 'notebook-authority-lost',
+                settledAt: 4,
+                recovery: 'resume'
+              }
+            }
+          ],
+          createdAt: 1,
+          updatedAt: 4
+        }
+      },
+      conversation: {
+        actions: { resume: onResumeSession }
+      }
+    })
+
+    const banner = container.querySelector('[data-slot="session-recovery-notice"]')
+    expect(banner?.textContent).toContain(
+      'Previous Notebook run ended after restart. Continue to start a new run.'
+    )
+    expect(
+      container.querySelector('[data-notice-action="notebook-authority-lost-confirm"]')
+    ).toBeNull()
+    const resume = container.querySelector<HTMLButtonElement>('[data-notice-action="resume"]')
+    expect(resume?.disabled).toBe(false)
+    await act(async () => resume?.click())
+    expect(onResumeSession).toHaveBeenCalledOnce()
+  })
 
   it('shows message-area progress while the Session resume is in flight', async () => {
     let resolveResume: (() => void) | undefined
@@ -7868,10 +8905,10 @@ describe('ConversationPanel fix loop lock', () => {
       ).toBe(true)
 
       const controls = container.querySelector('[data-testid="mock-agent-controls"]')
-      const chooseButton = [...(notice?.querySelectorAll<HTMLButtonElement>('button') ?? [])].find(
-        (button) => button.textContent === 'Choose Specialist'
-      )
-      expect(chooseButton?.closest('[data-testid="specialist-unavailable-notice"]')).toBe(notice)
+      const chooseButton = notice
+        ?.closest('[role="dialog"]')
+        ?.querySelector<HTMLButtonElement>('[data-slot="popover-panel-footer"] button')
+      expect(chooseButton?.textContent).toBe('Choose Specialist')
       expect(controls?.getAttribute('data-open-request')).toBe('0')
       act(() => {
         chooseButton?.click()
@@ -8058,9 +9095,9 @@ describe('ConversationPanel fix loop lock', () => {
     const send = (): void =>
       act(() => container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!.click())
     send()
-    const choose = [...notice()!.querySelectorAll<HTMLButtonElement>('button')].find(
-      (button) => button.textContent === 'Choose Specialist'
-    )!
+    const choose = notice()!
+      .closest('[role="dialog"]')!
+      .querySelector<HTMLButtonElement>('[data-slot="popover-panel-footer"] button')!
     act(() => choose.focus())
     await act(async () => vi.advanceTimersByTimeAsync(7000))
     expect(notice()).not.toBeNull()
@@ -8213,6 +9250,34 @@ describe('ConversationPanel fix loop lock', () => {
         .querySelector('[data-testid="composer-specialist-picker-trigger"]')
         ?.getAttribute('aria-label')
     ).toContain('Specialist A')
+  })
+
+  it('offers Stop while a follow-up message is preparing for dispatch', () => {
+    const cancel = vi.fn()
+    const view = { activeSession: idleSession, sendPreparing: true, canEditDraft: false }
+    // Other operations, such as a memory change, also hold the preparation lock.
+    renderPanel({ view })
+    expect(container.querySelector('[aria-label="Cancel run"]')).toBeNull()
+
+    renderPanel({
+      view,
+      conversation: {
+        optimisticMessage: {
+          id: 'optimistic-follow-up',
+          role: 'user',
+          content: 'Find related papers',
+          status: 'complete',
+          eventIds: [],
+          createdAt: 0,
+          updatedAt: 0
+        },
+        actions: { cancel }
+      }
+    })
+    const stop = container.querySelector<HTMLButtonElement>('[aria-label="Cancel run"]')
+    expect(stop).not.toBeNull()
+    act(() => stop!.click())
+    expect(cancel).toHaveBeenCalledOnce()
   })
 
   it('cancel button is visible when session is running and calls onCancelRun', () => {
@@ -8571,9 +9636,30 @@ describe('ConversationPanel fix loop lock', () => {
 
     const retry = container.querySelector('[aria-label="Stop subagents"]') as HTMLButtonElement
     expect(retry.disabled).toBe(false)
-    const stopAlert = container.querySelector('[role="alert"]') as HTMLElement
-    expect(stopAlert.textContent).toContain('detached cascade unavailable')
+    const stopAlert = container.querySelector(
+      '[data-notice-operation="stop"] [role="status"]'
+    ) as HTMLElement
+    expect(stopAlert.textContent).toContain('Could not confirm that all subagents stopped.')
     expect(stopAlert.classList.contains('sr-only')).toBe(false)
+    const graph = detachedChildSession.conversationGraph!
+    renderPanel({
+      view: {
+        activeSession: {
+          ...detachedChildSession,
+          conversationGraph: {
+            ...graph,
+            frames: graph.frames.map((frame) =>
+              frame.id === graph.rootFrameId ? { ...frame, activeBranchId: 'sibling' } : frame
+            ),
+            branches: [
+              ...graph.branches,
+              { id: 'sibling', agentFrameId: graph.rootFrameId, createdAt: 3, updatedAt: 3 }
+            ]
+          }
+        }
+      }
+    })
+    expect(container.querySelector('[data-notice-operation="stop"]')).toBeNull()
   })
 
   it('uses the same disabled gate for mouse and Enter while branch Stop is pending', () => {
@@ -8621,7 +9707,7 @@ describe('ConversationPanel fix loop lock', () => {
         })
     )
     const runningSession: ChatSession = {
-      ...idleSession,
+      ...detachedChildSession,
       status: 'running',
       activeRun: { promptMessageId: 'msg-1', startedAt: Date.now() }
     }
@@ -8674,6 +9760,18 @@ describe('ConversationPanel fix loop lock', () => {
     expect(retry.disabled).toBe(false)
     expect(queue.disabled).toBe(false)
     expect(container.textContent).toContain('cascade unavailable')
+    renderPanel({
+      view: {
+        activeSession: {
+          ...runningSession,
+          status: 'idle',
+          activeRun: undefined,
+          resumeRecovery: { kind: 'resume-required', cause: 'cancelled', promptMessageId: 'msg-1' }
+        }
+      }
+    })
+    expect(container.querySelector('[data-notice-operation="stop"]')).toBeNull()
+    expect(container.querySelector('[aria-label="Resume session"]')).not.toBeNull()
   })
 
   it('does not carry a pending Stop state or its failure into another Session', async () => {
@@ -9210,7 +10308,7 @@ describe('ConversationPanel notebook bar', () => {
   })
 })
 
-describe('ConversationPanel error box + report affordance', () => {
+describe('ConversationPanel unified failure notices', () => {
   const errorSession: ChatSession = {
     id: 'session-err',
     projectId: 'project-a',
@@ -9218,257 +10316,703 @@ describe('ConversationPanel error box + report affordance', () => {
     cwd: '/workspace',
     status: 'error',
     error: 'Run failed: connection reset',
+    failure: { category: 'internal', diagnostics: {} },
     messages: [],
-    createdAt: Date.now(),
-    updatedAt: Date.now()
+    createdAt: 1,
+    updatedAt: 2
   }
+  const slot = (): HTMLElement | null =>
+    container.querySelector('[data-testid="composer-notice-slot"]')
+  const action = (id: string): HTMLButtonElement | null =>
+    slot()?.querySelector(`[data-notice-action="${id}"]`) ?? null
+  const dismiss = (): void =>
+    act(() => slot()?.querySelector<HTMLButtonElement>('[aria-label="Dismiss error"]')?.click())
 
-  const reportButton = (): HTMLElement | null =>
-    container.querySelector('[aria-label="Report this error"]')
+  it.each(['configuration', 'service', 'environment', 'input', 'internal'] as const)(
+    'uses the category contract for %s regardless of opaque diagnostic prose',
+    (category) => {
+      renderPanel({
+        view: {
+          activeSession: {
+            ...errorSession,
+            failure: {
+              category,
+              diagnostics: { raw: 'Opaque detail', status: 503, requestId: 'request-example' }
+            }
+          }
+        }
+      })
+      expect(slot()?.dataset.noticeCategory).toBe(category)
+      expect(action('report') !== null).toBe(category === 'internal')
+      expect(slot()?.textContent?.includes('Still need help? Report this error')).toBe(
+        ['configuration', 'service', 'environment'].includes(category)
+      )
+      expect(slot()?.querySelector('pre')?.textContent).toContain('Opaque detail')
+      expect(action('copy-error')).not.toBeNull()
+    }
+  )
 
-  const errorBoxText = (): string => container.querySelector('.border-red-200')?.textContent ?? ''
+  it('dismisses only the current failure and retains that choice through unrelated updates', () => {
+    renderPanel({
+      view: { activeSession: errorSession, actionError: 'An independent operation failed' }
+    })
+    expect(slot()?.textContent).toContain(errorSession.error)
+    expect(slot()?.textContent).toContain('1 more notice')
+    dismiss()
+    expect(slot()?.textContent).toContain('An independent operation failed')
+    renderPanel({
+      view: {
+        activeSession: { ...errorSession, updatedAt: 99 },
+        actionError: 'An independent operation failed'
+      }
+    })
+    expect(slot()?.textContent).not.toContain(errorSession.error)
+    dismiss()
+    expect(slot()).toBeNull()
+    renderPanel({
+      view: { activeSession: { ...errorSession, status: 'running', error: undefined } }
+    })
+    renderPanel({ view: { activeSession: errorSession } })
+    expect(slot()?.textContent).toContain(errorSession.error)
+  })
+
+  it('keeps dismissal scoped to the session', () => {
+    renderPanel({ view: { activeSession: errorSession } })
+    dismiss()
+    renderPanel({ view: { activeSession: { ...errorSession, id: 'other-session' } } })
+    expect(slot()?.textContent).toContain(errorSession.error)
+  })
 
   it.each(['composer', 'resume', 'legacy', 'turn'] as const)(
-    'opens Model settings for %s authentication failures without changing the conversation or draft',
+    'opens settings for a classified %s authentication failure without changing the draft',
     (surface) => {
       const openSettingsToPanel = vi.fn()
       const changeDoc = vi.fn()
       useSettingsStore.setState({ openSettingsToPanel })
-      const authenticationError = 'Authentication required'
-      const session: ChatSession = {
+      const failure = {
+        category: 'configuration' as const,
+        reason: 'configuration/auth-failed' as const,
+        diagnostics: { raw: 'Authentication required' }
+      }
+      const activeSession: ChatSession = {
         ...errorSession,
-        error: surface === 'legacy' ? authenticationError : undefined,
         status: surface === 'legacy' ? 'error' : 'idle',
+        error: surface === 'legacy' ? 'Authentication required' : undefined,
+        failure,
         messages:
           surface === 'turn'
             ? [
                 {
                   ...planOriginMessages()[0],
-                  turnOutcome: {
-                    kind: 'failed',
-                    settledAt: 2,
-                    error: authenticationError,
-                    errorReportable: true
-                  }
+                  turnOutcome: { kind: 'failed', settledAt: 2, failure }
                 }
               ]
             : []
       }
-      session.conversationGraph = materializeSessionConversationGraph(session).conversationGraph
-      const snapshot = structuredClone(session)
-      const doc = docFromText('Keep my research draft')
+      const before = structuredClone(activeSession)
       renderPanel({
         view: {
-          activeSession: session,
-          actionError:
-            surface === 'resume' ? getResumeFailureMessage(new Error(authenticationError)) : null
+          activeSession,
+          actionError: surface === 'resume' ? 'Authentication required' : null
         },
         composer: {
-          view: { doc, error: surface === 'composer' ? authenticationError : null },
+          view: {
+            error: surface === 'composer' ? 'Authentication required' : null,
+            doc: docFromText('Keep my draft')
+          },
           actions: { changeDoc }
         }
       })
-
-      expect(container.textContent).toContain('Sign in to continue this conversation')
-      expect(container.textContent).not.toContain('Agent session resume failed:')
-      expect(reportButton()).toBeNull()
-      const button = Array.from(container.querySelectorAll('button')).find(
-        (candidate) => candidate.textContent === 'Model settings'
-      )
-      expect(button).toBeDefined()
-      act(() => button?.click())
-      expect(openSettingsToPanel).toHaveBeenCalledExactlyOnceWith('model')
+      expect(slot()?.dataset.noticeCategory).toBe('configuration')
+      act(() => action('open-provider-settings')?.click())
+      expect(openSettingsToPanel).toHaveBeenCalledWith('model')
       expect(changeDoc).not.toHaveBeenCalled()
-      expect(session).toEqual(snapshot)
-      expect(container.querySelector('[data-testid=ordinary-composer-form]')).toBeNull()
-      expect(doc).toEqual(docFromText('Keep my research draft'))
+      expect(activeSession).toEqual(before)
     }
   )
 
-  it('keeps an independent run failure reportable beside an authentication notice', () => {
+  it('folds an independent failed turn below blocking authentication and preserves its report', () => {
     renderPanel({
-      view: { activeSession: errorSession },
-      composer: { view: { error: 'Authentication required' } }
+      view: {
+        activeSession: errorSession,
+        authenticationRecovery: { required: true, openSettings: vi.fn() }
+      }
     })
-    expect(container.textContent).toContain('Sign in to continue this conversation')
-    expect(errorBoxText()).toContain(errorSession.error)
-    expect(reportButton()).not.toBeNull()
+    expect(slot()?.dataset.noticeCategory).toBe('configuration')
+    expect(action('report')).toBeNull()
+    selectAdditionalNotice()
+    expect(slot()?.dataset.noticeCategory).toBe('internal')
+    expect(action('report')).not.toBeNull()
   })
 
-  it('reports the clicked historical failure while the current turn is non-reportable and preserves the snapshot across navigation', () => {
-    const historicalError = 'Historical opaque failure.'
+  it('opens Model settings from a localized image annotation failure without clearing the draft', async () => {
+    const { i18next } = await import('../../i18n')
+    try {
+      await act(async () => i18next.changeLanguage('zh-Hans'))
+      const error = i18next.t(
+        "The selected model doesn't support images. Configure a Vision model in Settings > Model to enable image support."
+      )
+      const openSettingsToPanel = vi.fn()
+      useSettingsStore.setState({ openSettingsToPanel })
+      renderPanel({
+        view: { actionError: error },
+        composer: {
+          view: {
+            error,
+            errorFailure: {
+              category: 'configuration',
+              reason: 'configuration/vision-model',
+              diagnostics: {}
+            },
+            doc: docFromText('Keep my annotation draft')
+          }
+        }
+      })
+      const settings = action('open-provider-settings')
+      expect(settings?.textContent).toContain(i18next.t('Model settings'))
+      act(() => settings!.click())
+      expect(openSettingsToPanel).toHaveBeenCalledWith('model')
+      expect(getComposerEditor().textContent).toBe('Keep my annotation draft')
+    } finally {
+      await act(async () => i18next.changeLanguage('en'))
+    }
+  })
+
+  it.each([
+    ['configuration/vision-model', 'open-provider-settings', 'model'],
+    ['configuration/codex-cli', 'open-agent-settings', 'agent'],
+    ['configuration/codex-adapter', 'open-agent-settings', 'agent'],
+    ['configuration/claude-cli', 'open-agent-settings', 'agent']
+  ] as const)('routes %s to its existing settings entry', (reason, button, panel) => {
+    const openSettingsToPanel = vi.fn()
+    useSettingsStore.setState({ openSettingsToPanel })
     renderPanel({
       view: {
         activeSession: {
           ...errorSession,
-          error: 'Current provider failure.',
-          errorReportable: false,
+          failure: { category: 'configuration', reason, diagnostics: {} }
+        }
+      }
+    })
+    act(() => action(button)?.click())
+    expect(openSettingsToPanel).toHaveBeenCalledWith(panel)
+    expect(action('report')).toBeNull()
+  })
+
+  it('routes a Team model configuration failure to the Team settings panel', () => {
+    const openSettingsToPanel = vi.fn()
+    useSettingsStore.setState({
+      openSettingsToPanel,
+      providers: [
+        {
+          id: 'builtin-lab',
+          type: 'lab',
+          name: 'team',
+          models: ['team:research-default'],
+          supportsImageInput: false,
+          hasKey: false,
+          needsKey: false,
+          lastValidatedAt: 10
+        }
+      ]
+    })
+    renderPanel({
+      view: {
+        activeSession: {
+          ...errorSession,
+          failure: {
+            category: 'configuration',
+            reason: 'configuration/model-unavailable',
+            diagnostics: {}
+          }
+        }
+      },
+      agentControls: {
+        modelConfiguration: {
+          providerId: 'builtin-lab',
+          model: 'team:research-default',
+          reasoningEffort: 'default'
+        }
+      }
+    })
+    act(() => action('open-provider-settings')?.click())
+    expect(openSettingsToPanel).toHaveBeenCalledWith('team')
+  })
+
+  it('retries a failed prompt through the recovery owner and preserves the draft and attachments', async () => {
+    const revise = vi.fn().mockResolvedValue({ ok: true, disposition: 'sent' })
+    const resume = vi.fn()
+    const retry = vi.fn().mockResolvedValue(undefined)
+    const changeDoc = vi.fn(),
+      removeAttachment = vi.fn()
+    const attachment = {
+      id: 'retained-file',
+      sessionId: 'session-err',
+      originalName: 'cohort.csv',
+      name: 'cohort.csv',
+      path: '/cohort.csv',
+      size: 23,
+      mimeType: 'text/csv'
+    }
+    const prompt = {
+      ...planOriginMessages()[0],
+      content: 'Retry this prompt',
+      turnOutcome: {
+        kind: 'failed' as const,
+        settledAt: 2,
+        failure: { category: 'service' as const, diagnostics: { status: 429 } }
+      }
+    }
+    renderPanel({
+      view: { activeSession: { ...errorSession, messages: [prompt] } },
+      composer: {
+        view: { doc: docFromText('Keep unsent draft'), attachments: [attachment] },
+        actions: { changeDoc, removeAttachment }
+      },
+      conversation: {
+        availability: { revise: false, resume: true },
+        actions: { revise, resume, retry }
+      }
+    })
+    await act(async () => action('retry')?.click())
+    expect(retry).toHaveBeenCalledExactlyOnceWith(prompt.id)
+    expect(revise).not.toHaveBeenCalled()
+    expect(changeDoc).not.toHaveBeenCalled()
+    expect(removeAttachment).not.toHaveBeenCalled()
+    expect(container.textContent).toContain('cohort.csv')
+    expect(resume).not.toHaveBeenCalled()
+    expect(getComposerEditor().textContent).toBe('Keep unsent draft')
+  })
+
+  it('keeps authentication-gated drafts editable while blocking mouse and keyboard sends', () => {
+    const submit = vi.fn(),
+      changeDoc = vi.fn()
+    renderPanel({
+      view: {
+        activeSession: { ...errorSession, status: 'idle', error: undefined },
+        authenticationRecovery: { required: true, openSettings: vi.fn() },
+        canEditDraft: true
+      },
+      composer: {
+        view: { doc: docFromText('Keep editing during sign-in') },
+        actions: { changeDoc }
+      },
+      conversation: { availability: { submit: true }, actions: { submit: { draft: submit } } }
+    })
+    const form = getComposerForm()
+    expect(form.hasAttribute('inert')).toBe(false)
+    expect(form.getAttribute('aria-hidden')).not.toBe('true')
+    expect(form.classList.contains('invisible')).toBe(false)
+    const editor = getComposerEditor()
+    expect(editor.getAttribute('contenteditable')).toBe('true')
+    expect(editor.textContent).toBe('Keep editing during sign-in')
+    const send = container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!
+    expect(send.disabled).toBe(true)
+    act(() => {
+      send.click()
+      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    expect(submit).not.toHaveBeenCalled()
+    expect(changeDoc).not.toHaveBeenCalled()
+  })
+
+  it('does not offer prompt Retry when the recovery command capability is missing', () => {
+    const revise = vi.fn()
+    renderPanel({
+      view: {
+        activeSession: {
+          ...errorSession,
           messages: [
             {
               ...planOriginMessages()[0],
               turnOutcome: {
                 kind: 'failed',
                 settledAt: 2,
-                error: historicalError,
-                errorReportable: true
-              }
-            },
-            {
-              ...planOriginMessages()[0],
-              id: 'later-prompt',
-              createdAt: 3,
-              sortIndex: 2,
-              turnOutcome: {
-                kind: 'failed',
-                settledAt: 4,
-                error: 'Current provider failure.',
-                errorReportable: false
+                failure: { category: 'service', diagnostics: {} }
               }
             }
           ]
         }
-      }
+      },
+      conversation: { actions: { revise, retry: undefined } }
     })
-    expect(container.querySelectorAll('[aria-label="Report this error"]')).toHaveLength(1)
-    act(() => reportButton()?.click())
-    const details = (): HTMLTextAreaElement | null =>
-      document.body.querySelector('textarea[aria-label="Error details"]')
-    expect(details()?.value).toBe(historicalError)
-    renderPanel({
-      view: { activeSession: { ...errorSession, id: 'another-session', error: 'Another failure.' } }
-    })
-    expect(details()?.value).toBe(historicalError)
+    expect(action('retry')).toBeNull()
+    expect(revise).not.toHaveBeenCalled()
   })
 
-  it('shows the error and a Report button for a failed run (status === error)', () => {
-    renderPanel({
-      view: {
-        activeSession: errorSession
+  it('keeps failed recovery available after rejection without editing or accepting the unsent draft', async () => {
+    const retry = vi.fn().mockRejectedValue(new Error('Recovery attempt failed'))
+    const revise = vi.fn(),
+      changeDoc = vi.fn()
+    const prompt = {
+      ...planOriginMessages()[0],
+      turnOutcome: {
+        kind: 'failed' as const,
+        settledAt: 2,
+        failure: { category: 'service' as const, diagnostics: {} }
       }
-    })
-    expect(errorBoxText()).toContain('Run failed: connection reset')
-    expect(reportButton()).not.toBeNull()
-  })
-
-  it('dismisses the current error without changing the run and shows a later failure', () => {
-    renderPanel({ view: { activeSession: errorSession } })
-
-    const dismiss = container.querySelector<HTMLButtonElement>('[aria-label="Dismiss error"]')
-    expect(dismiss).not.toBeNull()
-    act(() => dismiss?.click())
-    expect(errorBoxText()).toBe('')
-    expect(reportButton()).toBeNull()
-
-    renderPanel({ view: { activeSession: errorSession } })
-    expect(errorBoxText()).toBe('')
-
-    renderPanel({
-      view: {
-        activeSession: {
-          ...errorSession,
-          autoReviewEnabled: true,
-          updatedAt: errorSession.updatedAt + 1
-        }
-      }
-    })
-    expect(errorBoxText()).toBe('')
-
-    renderPanel({
-      view: {
-        activeSession: { ...errorSession, status: 'running', error: undefined }
-      }
-    })
-    renderPanel({
-      view: {
-        activeSession: {
-          ...errorSession,
-          updatedAt: errorSession.updatedAt + 2
-        }
-      }
-    })
-    expect(errorBoxText()).toContain('Run failed: connection reset')
-    expect(reportButton()).not.toBeNull()
-  })
-
-  it('shows a repeated transient action error after the dismissed one clears', () => {
-    const idleSession = { ...errorSession, status: 'idle' as const, error: undefined }
-    renderPanel({
-      view: {
-        activeSession: idleSession,
-        actionError: 'Could not send message'
-      }
-    })
-
-    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Dismiss error"]')?.click())
-    expect(errorBoxText()).toBe('')
-
-    renderPanel({ view: { activeSession: idleSession, actionError: null } })
-    renderPanel({
-      view: { activeSession: idleSession, actionError: 'Could not send message' }
-    })
-    expect(errorBoxText()).toContain('Could not send message')
-  })
-
-  it('keeps the same translated action error dismissed when the language changes', async () => {
-    const { i18next } = await import('../../i18n')
-    renderPanel({
-      view: {
-        activeSession: { ...errorSession, status: 'idle', error: undefined },
-        actionError: VISION_MODEL_NOT_CONFIGURED_MESSAGE
-      }
-    })
-    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Dismiss error"]')?.click())
-    expect(errorBoxText()).toBe('')
-
-    try {
-      await act(async () => {
-        await i18next.changeLanguage('zh-Hans')
-      })
-      expect(errorBoxText()).toBe('')
-    } finally {
-      await act(async () => {
-        await i18next.changeLanguage('en')
-      })
     }
+    renderPanel({
+      view: { activeSession: { ...errorSession, messages: [prompt] } },
+      composer: { view: { doc: docFromText('Still not delivered') }, actions: { changeDoc } },
+      conversation: { actions: { retry, revise } }
+    })
+    await act(async () => action('retry')?.click())
+    expect(retry).toHaveBeenCalledExactlyOnceWith(prompt.id)
+    expect(action('retry')?.disabled).toBe(false)
+    expect(slot()?.textContent).toContain('The action could not be completed.')
+    expect(getComposerEditor().textContent).toBe('Still not delivered')
+    expect(changeDoc).not.toHaveBeenCalled()
+    expect(revise).not.toHaveBeenCalled()
   })
 
-  it('renders the error box for a failed run even when it has no error text', () => {
+  it('keeps an older failed publication in the transcript and retries only saving', async () => {
+    const request = vi.fn(),
+      retry = vi.fn(),
+      revise = vi.fn()
+    const olderPrompt = {
+      ...planOriginMessages()[0],
+      id: 'save-results',
+      turnOutcome: {
+        kind: 'failed' as const,
+        settledAt: 2,
+        error: 'EACCES while saving completed results',
+        failure: {
+          category: 'environment' as const,
+          reason: 'environment/filesystem' as const,
+          diagnostics: { raw: 'EACCES while saving completed results' }
+        },
+        recovery: 'retry-artifact-publication' as const
+      }
+    }
+    const laterPrompt = {
+      ...planOriginMessages()[0],
+      id: 'new-instruction',
+      content: 'Explain the findings',
+      createdAt: 3,
+      turnOutcome: { kind: 'completed' as const, settledAt: 4 }
+    }
+    const activeSession = {
+      ...errorSession,
+      status: 'idle' as const,
+      error: undefined,
+      messages: [olderPrompt, laterPrompt]
+    }
+    const original = structuredClone(activeSession)
+    renderPanel({
+      view: { activeSession },
+      conversation: { actions: { retry, revise } },
+      workflows: { artifactFinalization: { request } }
+    })
+    const historical = container.querySelector<HTMLDetailsElement>(
+      '[data-slot="historical-turn-outcome"][data-prompt-message-id="save-results"]'
+    )
+    expect(historical?.open).toBe(false)
+    const notices = [...container.querySelectorAll('[data-testid="composer-notice-slot"]')]
+    expect(notices).toEqual([historical?.querySelector('[data-testid="composer-notice-slot"]')])
+    act(() => historical?.querySelector('summary')?.click())
+    expect(historical?.open).toBe(true)
+    await act(async () =>
+      historical?.querySelector<HTMLButtonElement>('[data-notice-action="retry"]')?.click()
+    )
+    expect(request).toHaveBeenCalledExactlyOnceWith(activeSession.id, 'save-results')
+    expect(retry).not.toHaveBeenCalled()
+    expect(revise).not.toHaveBeenCalled()
+    expect(activeSession).toEqual(original)
+  })
+
+  it('routes a legacy failure with a recorded prompt through the synthesized recovery target', async () => {
+    const resume = vi.fn().mockResolvedValue(undefined),
+      retry = vi.fn(),
+      revise = vi.fn()
+    renderPanel({
+      view: { activeSession: { ...errorSession, messages: planOriginMessages() } },
+      conversation: { availability: { resume: true }, actions: { resume, retry, revise } }
+    })
+    expect(action('retry')?.disabled).toBe(false)
+    await act(async () => action('retry')?.click())
+    expect(retry).toHaveBeenCalledExactlyOnceWith('plan-origin')
+    expect(resume).not.toHaveBeenCalled()
+    expect(revise).not.toHaveBeenCalled()
+  })
+
+  it('deduplicates the same composer and operation error', () => {
+    renderPanel({
+      view: { actionError: 'This annotation could not be added.' },
+      composer: { view: { error: 'This annotation could not be added.' } }
+    })
+    expect(container.querySelectorAll('[data-testid="composer-notice-slot"]')).toHaveLength(1)
+    expect(slot()?.textContent).not.toContain('more notice')
+    expect(slot()?.querySelector('pre')?.textContent).toContain(
+      'This annotation could not be added.'
+    )
+  })
+
+  it.each([undefined, '   '])(
+    'reports a fallback when a failed run has no usable diagnostic (%s)',
+    async (error) => {
+      renderPanel({ view: { activeSession: { ...errorSession, error } } })
+      await act(async () => action('report')?.click())
+      const details = document.body.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Error details"]'
+      )
+      expect(details?.value).toContain('The run failed with no error message.')
+      expect(details?.value).toContain('An unexpected application error occurred')
+    }
+  )
+
+  it('keeps session recovery non-dismissible while folded operation diagnostics remain accessible', () => {
+    const resume = vi.fn().mockResolvedValue(undefined)
+    const activeSession = {
+      ...errorSession,
+      resumeRecovery: { kind: 'resume-required' as const, cause: 'connection-lost' as const }
+    }
+    renderPanel({
+      view: { activeSession, actionError: 'Resume preparation could not be saved.' },
+      conversation: { actions: { resume } }
+    })
+    expect(slot()?.dataset.noticeCategory).toBe('session')
+    expect(slot()?.querySelector('[aria-label="Dismiss error"]')).toBeNull()
+    expect(action('resume')?.disabled).toBe(false)
+    selectAdditionalNotice()
+    expect(slot()?.textContent).toContain('Resume preparation could not be saved.')
+    dismiss()
+    expect(slot()?.dataset.noticeCategory).toBe('session')
+  })
+
+  it('preserves provider interruption details while resuming the existing session', async () => {
+    const resume = vi.fn().mockResolvedValue(undefined)
+    const revise = vi.fn()
+    const failure = {
+      category: 'service' as const,
+      reason: 'service/response-interrupted' as const,
+      diagnostics: {
+        protocol: 'chat-completions' as const,
+        phase: 'stream',
+        requestId: 'cut-stream',
+        provider: 'Example Provider',
+        model: 'example-model'
+      }
+    }
     renderPanel({
       view: {
-        activeSession: { ...errorSession, error: undefined }
-      }
+        activeSession: {
+          ...errorSession,
+          status: 'idle',
+          failure,
+          resumeRecovery: { kind: 'resume-required', cause: 'connection-lost' },
+          messages: [
+            {
+              ...planOriginMessages()[0],
+              turnOutcome: {
+                kind: 'interrupted',
+                settledAt: 2,
+                cause: 'connection-lost',
+                recovery: 'resume',
+                failure
+              }
+            }
+          ]
+        }
+      },
+      conversation: { actions: { resume, revise } }
     })
-    // The shown fallback equals the text seeded into the report (single RUN_FAILED_FALLBACK_ERROR),
-    // upholding the "shown == reported" invariant when a failed run carries no error message.
-    expect(errorBoxText()).toContain('The run failed with no error message.')
-    // Still reportable — the affordance follows the failure status, not the presence of text.
-    expect(reportButton()).not.toBeNull()
+    expect(slot()?.textContent).toContain('The model response was interrupted')
+    expect(slot()?.textContent).toContain('This turn was interrupted. Resume to continue.')
+    const summary = slot()?.querySelector('details > summary')
+    expect(summary?.textContent).toContain('provider: Example Provider')
+    expect(summary?.textContent).toContain('model: example-model')
+    expect(slot()?.querySelector('pre')?.textContent).toContain('cut-stream')
+    expect(slot()?.querySelector('[aria-label="Dismiss error"]')).toBeNull()
+    expect(action('retry')).toBeNull()
+    await act(async () => action('resume')?.click())
+    expect(resume).toHaveBeenCalledOnce()
+    expect(revise).not.toHaveBeenCalled()
   })
 
-  it.each(
-    [true, false].flatMap((canExport) =>
-      [
-        ['Internal error', 'Your conversation is preserved. Try Resume again.'],
-        [
-          'Previous agent cleanup is unconfirmed.',
-          'Previous agent cleanup could not be confirmed. Your conversation is preserved. You can start a new conversation or retry Resume.'
-        ],
-        [
-          'Resume timed out',
-          'The agent did not respond in time. Your conversation is preserved. Try Resume again.'
-        ],
-        [
-          'Resume Runtime Segment does not match the adopted Agent context.',
-          'The selected agent could not be attached to this conversation. Try Resume again.'
-        ]
-      ].map(([failure, explanation]) => ({ canExport, failure, explanation }))
+  it('checks the exact send receipt without resending and only offers send after its rollback', async () => {
+    const activeSession = { ...errorSession, status: 'idle' as const, error: undefined }
+    const check = {
+      id: 'prepare-one',
+      projectId: activeSession.projectId,
+      sessionId: 'durable-id',
+      promptMessageId: 'question',
+      previousAdmissionIds: new Set(['earlier-run'])
+    }
+    const message = 'Lost write receipt'
+    const send = vi.fn()
+    const loadOne = vi.fn().mockResolvedValue({
+      id: check.sessionId,
+      projectId: check.projectId,
+      runtimeSessionAdmissions: [
+        { executionId: 'earlier-run', promptMessageId: check.promptMessageId }
+      ]
+    })
+    window.api.sessions = { ...window.api.sessions, loadOne }
+    act(() =>
+      reportWorkspaceOperationError(activeSession.id, message, {
+        sendCheck: check,
+        rawError: { code: 'payload-write-unconfirmed', message }
+      })
     )
-  )(
-    'shows resume diagnostics for $failure with export capability $canExport',
-    async ({ canExport, failure, explanation }) => {
-      const session = { ...errorSession, status: 'idle' as const, error: undefined }
-      const raw = new Error(`Error invoking remote method 'acp:resume-session': ${failure}`)
+    renderPanel({
+      view: { activeSession, actionError: message },
+      composer: { view: { doc: docFromText('My question') } },
+      conversation: {
+        actions: { submit: { draft: routeDraftSubmit({ send }) } },
+        availability: { submit: true }
+      }
+    })
+    expect(slot()).toBeNull()
+    await act(async () => {})
+    expect(slot()?.dataset.noticeLevel).toBe('warning')
+    expect(loadOne).toHaveBeenCalledExactlyOnceWith({
+      projectId: check.projectId,
+      sessionId: check.sessionId
+    })
+    expect(slot()?.querySelector('details summary')?.textContent).not.toContain('payload-')
+    expect(action('send-again')).toBeNull()
+    await act(async () => action('check-send')!.click())
+    expect(loadOne).toHaveBeenCalledTimes(2)
+    expect(send).not.toHaveBeenCalled()
+    act(() => confirmWorkspaceSendRollback('different-preparation'))
+    expect(action('send-again')).toBeNull()
+    act(() => confirmWorkspaceSendRollback(check.id))
+    expect(action('check-send')).toBeNull()
+    expect(action('send-again')?.disabled).toBe(false)
+    await act(async () => action('send-again')!.click())
+    expect(send).toHaveBeenCalledOnce()
+    act(() => clearWorkspaceOperationError(activeSession.id))
+  })
+
+  it.each([false, true])(
+    'silently confirms delivery and opens only a pending placeholder (pending=%s)',
+    async (pending) => {
+      const openSession = vi.fn()
+      const activeSession = {
+        ...errorSession,
+        status: 'idle' as const,
+        error: undefined,
+        isPending: pending
+      }
+      const message = 'Lost write receipt'
+      const check = {
+        id: 'prepare-two',
+        projectId: activeSession.projectId,
+        sessionId: pending ? 'confirmed-session' : activeSession.id,
+        promptMessageId: 'question-two',
+        previousAdmissionIds: new Set<string>()
+      }
+      const loadOne = vi
+        .fn()
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce({
+          id: check.sessionId,
+          projectId: check.projectId,
+          runtimeSessionAdmissions: [
+            { executionId: 'new-run', promptMessageId: check.promptMessageId }
+          ]
+        })
+      window.api.sessions = { ...window.api.sessions, loadOne }
+      act(() =>
+        reportWorkspaceOperationError(activeSession.id, message, {
+          sendCheck: check,
+          rawError: { code: 'desktop-runtime-disconnected', message }
+        })
+      )
+      renderPanel({ view: { activeSession, actionError: message }, sessionTools: { openSession } })
+      await act(async () => {})
+      expect(action('check-send')).not.toBeNull()
+      await act(async () => action('check-send')!.click())
+      expect(slot()).toBeNull()
+      expect(container.textContent).not.toContain('Message received')
+      if (pending) expect(openSession).toHaveBeenCalledExactlyOnceWith(check.sessionId)
+      else expect(openSession).not.toHaveBeenCalled()
+      act(() => clearWorkspaceOperationError(activeSession.id))
+    }
+  )
+
+  it('directs resume failures for a missing saved provider to the conversation model picker', () => {
+    const activeSession = { ...errorSession, status: 'idle' as const, error: undefined }
+    const raw = new Error(
+      `Error invoking remote method 'acp:resume-session': ApplicationCommandError: ${EXPLICIT_MODEL_PROVIDER_UNAVAILABLE_MESSAGE}`
+    )
+    const message = getResumeFailureMessage(raw)
+    expect(message).toBe(EXPLICIT_MODEL_PROVIDER_UNAVAILABLE_MESSAGE)
+
+    act(() =>
+      reportWorkspaceOperationError(activeSession.id, message, {
+        operation: 'resume',
+        rawError: raw
+      })
+    )
+    renderPanel({ view: { activeSession, actionError: message } })
+
+    expect(slot()?.querySelector('h2')?.textContent).toBe('Session model unavailable')
+    expect(slot()?.textContent).toContain(
+      "Choose an available model in this conversation's model picker, then try again."
+    )
+    expect(action('open-provider-settings')).toBeNull()
+    expect(action('retry')).toBeNull()
+    expect(slot()?.querySelector('pre')?.textContent).toContain(raw.message)
+    act(() => clearWorkspaceOperationError(activeSession.id))
+  })
+
+  it.each([
+    {
+      transport: 'auto',
+      actionId: 'restore-codex-transport',
+      mode: 'restore-transport',
+      title: 'This conversation uses a different connection mode'
+    },
+    {
+      transport: undefined,
+      actionId: 'continue-with-current-setup',
+      mode: 'continue-with-current-setup',
+      title: 'This conversation uses a different setup'
+    }
+  ] as const)(
+    'offers the matching recovery and keeps the draft ($mode)',
+    async ({ transport, actionId, mode, title }) => {
+      const activeSession = { ...errorSession, status: 'idle' as const, error: undefined }
+      const recoverCodexSession = vi.fn(async () => undefined)
+      const rawError = {
+        code: 'CODEX_SESSION_PROVIDER_MISMATCH',
+        message: 'Internal error for open-science-chatgpt-https',
+        parameters: {
+          savedProvider: 'openai',
+          currentProvider: transport ? 'open-science-chatgpt-https' : 'imported',
+          ...(transport ? { recoverableTransport: transport } : {})
+        }
+      }
+      act(() => reportWorkspaceOperationError(activeSession.id, title, { rawError }))
+      renderPanel({
+        view: { activeSession, actionError: title },
+        composer: { view: { doc: docFromText('Keep the draft') } },
+        conversation: { actions: { recoverCodexSession } }
+      })
+
+      expect(slot()?.querySelector('h2')?.textContent).toBe(title)
+      expect(slot()?.querySelector('h2')?.textContent).not.toContain('provider')
+      expect(slot()?.querySelector('summary')?.textContent).toBe('Details')
+      expect(slot()?.querySelector('details pre')?.textContent).toContain(
+        'CODEX_SESSION_PROVIDER_MISMATCH'
+      )
+      if (!transport) expect(slot()?.textContent).toContain('will send your chat history')
+      expect(action(actionId)).not.toBeNull()
+      await act(async () => action(actionId)?.click())
+      expect(recoverCodexSession).toHaveBeenCalledWith(mode)
+      expect(getComposerEditor().textContent).toBe('Keep the draft')
+      act(() => clearWorkspaceOperationError(activeSession.id))
+    }
+  )
+
+  it.each([false, true])(
+    'keeps full operation diagnostics, copy retry and optional export (%s)',
+    async (canExport) => {
+      const raw = new Error('Resume transport rejected a request')
       const message = 'Agent session resume failed: Unknown error'
+      const activeSession = { ...errorSession, status: 'idle' as const, error: undefined }
       const exportDiagnostics = vi.fn()
       const writeText = vi
         .fn()
@@ -9476,486 +11020,119 @@ describe('ConversationPanel error box + report affordance', () => {
         .mockResolvedValue(undefined)
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
       act(() =>
-        reportWorkspaceOperationError(session.id, message, { operation: 'resume', rawError: raw })
+        reportWorkspaceOperationError(activeSession.id, message, {
+          operation: 'resume',
+          rawError: raw
+        })
       )
       renderPanel({
-        view: { activeSession: session, actionError: message },
+        view: { activeSession, actionError: message },
         sessionTools: { exportDiagnostics: canExport ? exportDiagnostics : undefined }
       })
-      const notice = container.querySelector('[data-testid="resume-operation-error"]')!
-      expect(notice).not.toBeNull()
-      expect(notice.classList.contains('bg-card')).toBe(true)
-      expect(notice.classList.contains('border-border')).toBe(true)
-      expect(notice.closest('.border-red-200')).toBeNull()
-      expect(notice.getAttribute('data-notice-inline')).toBeNull()
-      expect(notice.textContent).toContain('Could not resume this conversation')
-      expect(notice.textContent).toContain(explanation)
-      const details = notice.querySelector('details')!
-      expect(details.open).toBe(false)
-      expect(details.parentElement?.classList.contains('pl-7')).toBe(true)
-      expect(details.textContent).toContain(raw.message)
-      act(() => details.querySelector('summary')!.click())
-      expect(details.open).toBe(true)
-      await act(async () => details.querySelector<HTMLButtonElement>('button')!.click())
-      expect(writeText).toHaveBeenCalledWith(raw.stack)
-      expect(details.querySelector('[role="status"]')?.textContent).toBe(
-        'Could not copy details. Select the text and copy it manually.'
+      expect(slot()?.querySelector('pre')?.textContent).toContain(raw.stack)
+      await act(async () => action('copy-error')?.click())
+      expect(writeText).toHaveBeenCalledWith(expect.stringContaining(raw.stack!))
+      expect(slot()?.textContent).toContain(
+        'The action could not be completed. See details and try again.'
       )
-      expect(details.open).toBe(true)
-      await act(async () => details.querySelector<HTMLButtonElement>('button')!.click())
+      await act(async () => action('copy-error')?.click())
       expect(writeText).toHaveBeenCalledTimes(2)
-      expect(details.querySelector('[role="status"]')).toBeNull()
-      const button = Array.from(notice.querySelectorAll('button')).find(
-        (button) => button.textContent === 'Export diagnostics…'
+      expect(slot()?.textContent).not.toContain(
+        'The action could not be completed. See details and try again.'
       )
-      expect(Boolean(button)).toBe(canExport)
-      if (button) {
-        act(() => button.click())
-        expect(exportDiagnostics).toHaveBeenCalledWith(session)
+      expect(action('export-diagnostics') !== null).toBe(canExport)
+      if (canExport) {
+        act(() => action('export-diagnostics')?.click())
+        expect(exportDiagnostics).toHaveBeenCalledWith(activeSession)
       }
       renderPanel({
-        view: { activeSession: { ...session, id: 'different-session' }, actionError: message },
-        sessionTools: { exportDiagnostics }
+        view: { activeSession: { ...activeSession, id: 'different-session' }, actionError: message }
       })
-      expect(container.querySelector('[data-testid="resume-operation-error"]')).toBeNull()
-      act(() => clearWorkspaceOperationError(session.id))
+      expect(slot()?.querySelector('pre')?.textContent).not.toContain(raw.stack)
+      act(() => clearWorkspaceOperationError(activeSession.id))
     }
   )
-
-  it('keeps Resume reachable after dismissal and reopens the same failure on retry or recurrence', async () => {
-    const session: ChatSession = {
-      ...errorSession,
-      resumeRecovery: { kind: 'resume-required', cause: 'connection-lost' }
-    }
-    const message = 'Agent session resume failed: Unknown error'
-    const resume = vi.fn().mockResolvedValue(undefined)
-    const show = (actionError: string | null = message, activeSession = session): void =>
-      renderPanel({ view: { activeSession, actionError }, conversation: { actions: { resume } } })
-    act(() =>
-      reportWorkspaceOperationError(session.id, message, {
-        operation: 'resume',
-        rawError: new Error('Resume timed out')
-      })
-    )
-    const notice = (): Element | null =>
-      container.querySelector('[data-testid="resume-operation-error"]')
-    const dismiss = (): void =>
-      act(() => notice()?.querySelector<HTMLButtonElement>('[aria-label="Dismiss error"]')?.click())
-    show()
-    dismiss()
-    expect(notice()).toBeNull()
-    show(message, { ...session, updatedAt: session.updatedAt + 1 })
-    expect(notice()).toBeNull()
-    const resumeButton = container.querySelector<HTMLButtonElement>(
-      '[aria-label="Resume session"]'
-    )!
-    expect(resumeButton.disabled).toBe(false)
-    await act(async () => resumeButton.click())
-    expect(resume).toHaveBeenCalledOnce()
-    expect(notice()).not.toBeNull()
-    expect(session.error).toBe(errorSession.error)
-    expect(session.resumeRecovery?.kind).toBe('resume-required')
-    dismiss()
-    show(null)
-    show()
-    expect(notice()).not.toBeNull()
-    act(() => clearWorkspaceOperationError(session.id))
-  })
-
-  it('preserves the shared dismissal scope for a coexisting run failure', () => {
-    const message = 'Agent session resume failed: Unknown error'
-    act(() =>
-      reportWorkspaceOperationError(errorSession.id, message, {
-        operation: 'resume',
-        rawError: new Error('Resume timed out')
-      })
-    )
-    renderPanel({ view: { activeSession: errorSession, actionError: message } })
-    const notice = container.querySelector('[data-testid="resume-operation-error"]')!
-    expect(errorBoxText()).toContain(errorSession.error)
-    expect(reportButton()).not.toBeNull()
-    act(() => notice.querySelector<HTMLButtonElement>('[aria-label="Dismiss error"]')?.click())
-    expect(container.querySelector('[data-testid="resume-operation-error"]')).toBeNull()
-    expect(errorBoxText()).toBe('')
-    expect(reportButton()).toBeNull()
-    renderPanel({ view: { activeSession: errorSession, actionError: null } })
-    expect(errorBoxText()).toContain(errorSession.error)
-    act(() => reportButton()?.click())
-    expect(
-      document.body.querySelector<HTMLTextAreaElement>('textarea[aria-label="Error details"]')
-        ?.value
-    ).toBe(errorSession.error)
-    act(() => clearWorkspaceOperationError(errorSession.id))
-  })
-
-  it('shows only the transient actionError, without a Report button, for a non-failed session', () => {
-    renderPanel({
-      view: {
-        activeSession: { ...errorSession, status: 'idle', error: undefined },
-        actionError: 'Could not send message'
-      }
-    })
-    expect(errorBoxText()).toContain('Could not send message')
-    expect(reportButton()).toBeNull()
-  })
-
-  it('shows a composer action error only once when both error surfaces receive it', () => {
-    const annotationError = 'This annotation could not be added.'
-    renderPanel({
-      view: {
-        activeSession: { ...errorSession, status: 'idle', error: undefined },
-        actionError: annotationError
-      },
-      composer: { view: { error: annotationError } }
-    })
-
-    expect(container.textContent?.match(/This annotation could not be added\./g)).toHaveLength(1)
-    expect(errorBoxText()).toContain(annotationError)
-  })
-
-  it('opens Model settings from the image-support action error', () => {
-    const openSettingsToPanel = vi.fn()
-    useSettingsStore.setState({ openSettingsToPanel })
-    renderPanel({
-      view: {
-        activeSession: { ...errorSession, status: 'idle', error: undefined },
-        actionError: VISION_MODEL_NOT_CONFIGURED_MESSAGE
-      }
-    })
-
-    expect(errorBoxText()).toContain("The selected model doesn't support images.")
-    const button = Array.from(container.querySelectorAll('button')).find(
-      (candidate) => candidate.textContent === 'Model settings'
-    )
-    expect(button).toBeDefined()
-    act(() => button?.click())
-    expect(openSettingsToPanel).toHaveBeenCalledWith('model')
-  })
-
-  it('keeps the Model settings recovery action for a persisted legacy Vision error', () => {
-    const openSettingsToPanel = vi.fn()
-    useSettingsStore.setState({ openSettingsToPanel })
-    renderPanel({
-      view: {
-        activeSession: {
-          ...errorSession,
-          error: 'Configure a Vision model in Settings > Model before sending images to this model.'
-        }
-      }
-    })
-
-    expect(errorBoxText()).toContain("The selected model doesn't support images.")
-    expect(reportButton()).toBeNull()
-    const button = Array.from(container.querySelectorAll('button')).find(
-      (candidate) => candidate.textContent === 'Model settings'
-    )
-    act(() => button?.click())
-    expect(openSettingsToPanel).toHaveBeenCalledWith('model')
-  })
-
-  it.each(['', 'Agent session resume failed: ', 'Error invoking remote method: Error: '])(
-    'opens Agent settings for an unsupported native Codex CLI (%s)',
-    (wrapper) => {
-      const openSettingsToPanel = vi.fn()
-      useSettingsStore.setState({ openSettingsToPanel })
-      renderPanel({
-        view: {
-          activeSession: {
-            ...errorSession,
-            interrupted: Boolean(wrapper),
-            error:
-              wrapper +
-              'The installed Codex CLI is incompatible or its version could not be verified. Update Codex CLI to 0.157.1 or later, then re-detect it in Settings.',
-            errorReportable: true
-          }
-        }
-      })
-      expect(reportButton()).toBeNull()
-      expect(container.querySelector('[aria-label="Resume session"]')).toBeNull()
-      const button = Array.from(container.querySelectorAll('button')).find(
-        (candidate) => candidate.textContent === 'Agent settings'
-      )
-      expect(button).toBeDefined()
-      act(() => button?.click())
-      expect(openSettingsToPanel).toHaveBeenCalledWith('agent')
-    }
-  )
-
-  it('opens Agent settings instead of reporting an unsupported Codex ACP version', () => {
-    const openSettingsToPanel = vi.fn()
-    useSettingsStore.setState({ openSettingsToPanel })
-    renderPanel({
-      view: {
-        activeSession: {
-          ...errorSession,
-          error:
-            'Codex ACP adapter 1.1.4 is no longer supported. Update to 1.6.2 or later in settings.',
-          errorReportable: true
-        }
-      }
-    })
-
-    expect(errorBoxText()).toContain('Codex ACP adapter 1.1.4 is no longer supported.')
-    expect(reportButton()).toBeNull()
-    const button = Array.from(container.querySelectorAll('button')).find(
-      (candidate) => candidate.textContent === 'Agent settings'
-    )
-    expect(button).toBeDefined()
-    act(() => button?.click())
-    expect(openSettingsToPanel).toHaveBeenCalledWith('agent')
-  })
-
-  it('opens Agent settings from an unsupported Codex ACP session resume failure', () => {
-    const openSettingsToPanel = vi.fn()
-    useSettingsStore.setState({ openSettingsToPanel })
-    renderPanel({
-      view: {
-        activeSession: {
-          ...errorSession,
-          interrupted: true,
-          error: 'Connection lost — Resume to reconnect and continue.',
-          messages: planOriginMessages(),
-          resumeRecovery: {
-            kind: 'resume-required',
-            promptMessageId: 'plan-origin',
-            cause: 'connection-lost'
-          }
-        },
-        actionError:
-          'Agent session resume failed: Codex ACP adapter 1.1.4 is no longer supported. Update to 1.6.2 or later in settings.'
-      }
-    })
-
-    expect(errorBoxText()).toContain('Agent session resume failed: Codex ACP adapter 1.1.4')
-    expect(container.querySelector('[aria-label="Resume session"]')).not.toBeNull()
-    const button = Array.from(container.querySelectorAll('button')).find(
-      (candidate) => candidate.textContent === 'Agent settings'
-    )
-    expect(button).toBeDefined()
-    act(() => button?.click())
-    expect(openSettingsToPanel).toHaveBeenCalledWith('agent')
-  })
-
-  it('keeps recovery reachable after dismissing a repaired compatibility error', async () => {
-    const resume = vi.fn().mockResolvedValue(undefined)
-    renderPanel({
-      view: {
-        activeSession: {
-          ...errorSession,
-          interrupted: true,
-          error: 'Connection lost — Resume to reconnect and continue.',
-          messages: planOriginMessages(),
-          resumeRecovery: {
-            kind: 'resume-required',
-            promptMessageId: 'plan-origin',
-            cause: 'connection-lost'
-          }
-        },
-        actionError:
-          'Codex ACP adapter 1.1.4 is no longer supported. Update to 1.6.2 or later in settings.'
-      },
-      conversation: { actions: { resume } }
-    })
-
-    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Dismiss error"]')?.click())
-    expect(errorBoxText()).toBe('')
-    const resumeButton = container.querySelector<HTMLButtonElement>('[aria-label="Resume session"]')
-    expect(resumeButton?.disabled).toBe(false)
-    await act(async () => resumeButton?.click())
-    expect(resume).toHaveBeenCalledOnce()
-    // A retry that leaves the same Session failure must reopen its diagnostic.
-    expect(errorBoxText()).toContain('Codex ACP adapter 1.1.4')
-  })
-
-  it('keeps an unrelated session resume failure in the Resume banner', () => {
-    renderPanel({
-      view: {
-        activeSession: {
-          ...errorSession,
-          interrupted: true,
-          error: 'Agent session resume failed: connection reset',
-          messages: planOriginMessages(),
-          resumeRecovery: {
-            kind: 'resume-required',
-            promptMessageId: 'plan-origin',
-            cause: 'connection-lost'
-          }
-        }
-      }
-    })
-
-    expect(container.querySelector('[aria-label="Resume session"]')).not.toBeNull()
-    expect(
-      Array.from(container.querySelectorAll('button')).find(
-        (candidate) => candidate.textContent === 'Agent settings'
-      )
-    ).toBeUndefined()
-  })
-
-  it('shows both a transient actionError and the run failure, keeping the Report button', () => {
-    // Both present: each error gets its own row, and the run failure keeps its report entry — a
-    // transient error must not suppress the ability to report the actual failure.
-    renderPanel({
-      view: {
-        activeSession: errorSession,
-        actionError: 'Could not send message'
-      }
-    })
-    const text = errorBoxText()
-    expect(text).toContain('Could not send message')
-    expect(text).toContain('Run failed: connection reset')
-    expect(reportButton()).not.toBeNull()
-  })
-
-  it('keeps a reportable run action beside unsupported Codex action guidance', () => {
-    renderPanel({
-      view: {
-        activeSession: { ...errorSession, errorReportable: true },
-        actionError:
-          'Codex ACP adapter 1.1.4 is no longer supported. Update to 1.6.2 or later in settings.'
-      }
-    })
-
-    expect(reportButton()).not.toBeNull()
-    expect(
-      Array.from(container.querySelectorAll('button')).some(
-        (candidate) => candidate.textContent === 'Agent settings'
-      )
-    ).toBe(true)
-  })
-
-  it('opens the report dialog when the Report button is clicked', () => {
-    renderPanel({
-      view: {
-        activeSession: errorSession
-      }
-    })
-    act(() => {
-      reportButton()?.click()
-    })
-    // Dialog renders into a portal on document.body.
-    const title = Array.from(document.body.querySelectorAll('*')).find(
-      (el) => el.textContent === 'Report this error' && el.children.length === 0
-    )
-    expect(title).toBeTruthy()
-  })
-
-  it('seeds the dialog with the same fallback text the box shows when a run has no error', () => {
-    // shown == reported: the textarea the user reviews must carry the exact string shown in the box.
-    renderPanel({
-      view: {
-        activeSession: { ...errorSession, error: undefined }
-      }
-    })
-    const shown = errorBoxText()
-    act(() => {
-      reportButton()?.click()
-    })
-    const textarea = document.body.querySelector(
-      'textarea[aria-label="Error details"]'
-    ) as HTMLTextAreaElement | null
-    expect(textarea?.value).toBe('The run failed with no error message.')
-    expect(shown).toContain(textarea?.value ?? '')
-  })
-
-  it('uses the shared fallback for a whitespace-only persisted error', () => {
-    renderPanel({
-      view: {
-        activeSession: { ...errorSession, error: '   ' }
-      }
-    })
-    expect(errorBoxText()).toContain('The run failed with no error message.')
-
-    act(() => {
-      reportButton()?.click()
-    })
-
-    const textarea = document.body.querySelector(
-      'textarea[aria-label="Error details"]'
-    ) as HTMLTextAreaElement | null
-    expect(textarea?.value).toBe('The run failed with no error message.')
-  })
-
-  it('hides the Report button for an app-crafted, actionable failure', () => {
-    // A recognized failure keeps its message but is not a bug worth a GitHub issue.
-    renderPanel({
-      view: {
-        activeSession: {
-          ...errorSession,
-          error: 'Session workspace is missing; start a new conversation.'
-        }
-      }
-    })
-    expect(errorBoxText()).toContain('Session workspace is missing')
-    expect(reportButton()).toBeNull()
-  })
-
-  it('unwraps and localizes an app-owned Vision relay failure', () => {
-    renderPanel({
-      view: {
-        activeSession: {
-          ...errorSession,
-          error:
-            "Error invoking remote method 'acp:send-prompt': Error: The Vision model returned invalid image evidence."
-        }
-      }
-    })
-
-    expect(errorBoxText()).toContain('The Vision model returned invalid image evidence.')
-    expect(errorBoxText()).not.toContain('Error invoking remote method')
-    expect(reportButton()).toBeNull()
-  })
-
-  it('hides the Report button for a model-provider error (tagged non-reportable at the ACP layer)', () => {
-    // A provider/model failure is tagged structurally (errorReportable: false), not by its text —
-    // the raw provider message is kept visible but is not a bug worth a GitHub issue.
-    renderPanel({
-      view: {
-        activeSession: {
-          ...errorSession,
-          error: 'Invalid API key',
-          errorReportable: false
-        }
-      }
-    })
-    expect(errorBoxText()).toContain('Invalid API key')
-    expect(reportButton()).toBeNull()
-  })
-
-  it('shows the Report button when a persisted error predates the reportable flag (undefined)', () => {
-    // Old sessions have no errorReportable; fall back to classifying the text — an opaque failure
-    // stays reportable, an app-crafted reminder does not.
-    renderPanel({
-      view: {
-        activeSession: {
-          ...errorSession,
-          error: 'Run failed: connection reset',
-          errorReportable: undefined
-        }
-      }
-    })
-    expect(reportButton()).not.toBeNull()
-  })
-
-  it('hides the Report button for a persisted Claude API connection failure without the reportable flag', () => {
-    renderPanel({
-      view: {
-        activeSession: {
-          ...errorSession,
-          error: 'Internal error: API Error: Unable to connect to API (ConnectionRefused)',
-          errorReportable: undefined
-        }
-      }
-    })
-    expect(errorBoxText()).toContain('Unable to connect to API (ConnectionRefused)')
-    expect(reportButton()).toBeNull()
-  })
 })
+
+it.each(['legacy', 'turn'] as const)(
+  'keeps an imported %s failure out of the live error area',
+  (surface) => {
+    const response =
+      'stream disconnected before completion: Transport error: network error: error decoding response body'
+    const error = 'Internal error: ' + response
+    const activeSession: ChatSession = {
+      id: 'imported-session',
+      projectId: 'project-a',
+      title: 'Imported research',
+      cwd: '',
+      status: surface === 'legacy' ? 'error' : 'idle',
+      error,
+      messages:
+        surface === 'turn'
+          ? [
+              {
+                id: 'imported-prompt',
+                role: 'user',
+                content: 'Research request',
+                status: 'complete',
+                eventIds: [],
+                createdAt: 1,
+                updatedAt: 1,
+                turnOutcome: { kind: 'failed', settledAt: 2, error }
+              }
+            ]
+          : [],
+      createdAt: 1,
+      updatedAt: 2,
+      packageOrigin: {
+        importId: 'import-operation',
+        sourceProjectId: 'source-project',
+        sourceSessionId: 'source-session',
+        importedAt: 3,
+        manifestChecksum: 'a'.repeat(64)
+      }
+    }
+    const original = structuredClone(activeSession)
+    renderPanel({ view: { activeSession } })
+    const liveAlerts = (): Element[] =>
+      [...container.querySelectorAll('[data-testid="composer-notice-slot"]')].filter(
+        (alert) => !alert.closest('[data-slot="historical-turn-outcome"]')
+      )
+    expect(liveAlerts()).toEqual([])
+    const history = container.querySelector<HTMLDetailsElement>(
+      '[data-slot="historical-turn-outcome"]'
+    )
+    if (surface === 'turn') {
+      expect(history?.open).toBe(false)
+      expect(history?.querySelector('pre')?.textContent).toBe('Info: ' + response)
+      expect(history?.textContent).not.toContain('Internal error:')
+      act(() => history?.querySelector('summary')?.click())
+      expect(history?.open).toBe(true)
+    } else {
+      expect(history).toBeNull()
+      expect(container.textContent).not.toContain(error)
+    }
+    expect(container.textContent).toContain('Fork to continue')
+    expect(activeSession).toEqual(original)
+
+    renderPanel({ view: { activeSession, actionError: 'Could not fork session' } })
+    expect(
+      liveAlerts()
+        .map((alert) => alert.textContent)
+        .join(' ')
+    ).toContain('Could not fork session')
+    expect(
+      liveAlerts()
+        .map((alert) => alert.textContent)
+        .join(' ')
+    ).not.toContain(error)
+  }
+)
 
 it('offers Fork to continue while leaving the imported conversation read-only', async () => {
   forkSessionMock.mockClear()
   const activeSession: ChatSession = {
-    id: 'imported-session',
+    id: 'import-session',
     projectId: 'project-a',
     title: 'Imported research',
     cwd: '',
@@ -9971,12 +11148,21 @@ it('offers Fork to continue while leaving the imported conversation read-only', 
       manifestChecksum: 'a'.repeat(64)
     }
   }
+  renderPanel({
+    view: { activeSession: { ...activeSession, contentLoaded: false, packageOrigin: undefined } }
+  })
+  expect(container.querySelector('[data-testid="session-switch-skeleton"]')).not.toBeNull()
+  expect(
+    container.querySelector('[data-testid="conversation-composer-dock"]')?.childElementCount
+  ).toBe(0)
   renderPanel({ view: { activeSession } })
   const button = [...container.querySelectorAll('button')].find((button) =>
     button.textContent?.includes('Fork to continue')
   )
   expect(button).toBeDefined()
-  expect(container.querySelector('[data-testid="ordinary-composer-form"]')).toBeNull()
+  expect(
+    container.querySelector('[data-testid="ordinary-composer-form"]')?.hasAttribute('inert') ?? true
+  ).toBe(true)
   await act(async () => {
     button!.click()
   })
@@ -10005,6 +11191,72 @@ it('offers Fork to continue while leaving the imported conversation read-only', 
       .getState()
       .items.filter((item) => item.type === 'tool' && item.toolKind === 'replay')
   ).toHaveLength(1)
+})
+
+it('opens an imported replay-only film from the history footer', async () => {
+  window.api.researchVideo = {
+    status: vi.fn(async (scope: { mode?: string }) =>
+      scope.mode === 'operation-replay'
+        ? {
+            result: {
+              id: 'film-1',
+              title: 'Imported film',
+              playerPath: '/imported/player.html',
+              sourcePath: '/imported/sources.zip',
+              duration: 12
+            }
+          }
+        : {}
+    ),
+    start: vi.fn()
+  } as unknown as typeof window.api.researchVideo
+  const activeSession: ChatSession = {
+    id: 'imported-session',
+    projectId: 'project-a',
+    title: 'Imported research',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1,
+    packageOrigin: {
+      importId: 'import-operation',
+      sourceProjectId: 'source-project',
+      sourceSessionId: 'source-session',
+      importedAt: 1,
+      manifestChecksum: 'a'.repeat(64)
+    }
+  }
+  renderPanel({ view: { activeSession } })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  const footer = container.querySelector('[aria-label="Imported research history"]')!
+  const open = [...footer.querySelectorAll('button')].find((button) =>
+    button.textContent?.includes('View research film')
+  )
+  expect(open).toBeDefined()
+  await act(async () => {
+    open!.click()
+  })
+  const dialog = document.querySelector('[role="dialog"]')!
+  const play = [...dialog.querySelectorAll('button')].find((button) =>
+    button.textContent?.includes('Play research film')
+  )
+  expect(play).toBeDefined()
+  expect(dialog.textContent).toContain('Generate again')
+  await act(async () => {
+    play!.click()
+  })
+  expect(usePreviewWorkbenchStore.getState().items).toContainEqual(
+    expect.objectContaining({
+      id: 'research-video-film-1-player',
+      path: '/imported/player.html',
+      title: 'Imported film'
+    })
+  )
+  expect(window.api.researchVideo.start).not.toHaveBeenCalled()
+  expect(usePreviewWorkbenchStore.getState().panelState).toBe('open')
 })
 
 it('shows the branch source chat number and opens that source session', () => {
@@ -10042,7 +11294,11 @@ it('shows the branch source chat number and opens that source session', () => {
 
 it.each(['question', 'delegated question', 'plan', 'permission', 'delegated permission'] as const)(
   'does not reactivate an imported historical %s',
-  (kind) => {
+  async (kind) => {
+    window.api.researchVideo = {
+      start: vi.fn(),
+      status: vi.fn().mockResolvedValue({})
+    } as unknown as typeof window.api.researchVideo
     const activeSession: ChatSession = {
       ...delegatedQuestionSession(),
       packageOrigin: {
@@ -10098,6 +11354,9 @@ it.each(['question', 'delegated question', 'plan', 'permission', 'delegated perm
           : []
       }
     })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
     expect(container.querySelector('[data-testid="permission-approval-controls"]')).toBeNull()
     const importedHistory = container.querySelector('[aria-label="Imported research history"]')
     expect(importedHistory).not.toBeNull()
@@ -10109,9 +11368,273 @@ it.each(['question', 'delegated question', 'plan', 'permission', 'delegated perm
     expect(importedHistory?.textContent).not.toContain('Package source')
     expect(importedHistory?.textContent).not.toContain('Imported on')
     expect(importedHistory?.textContent).toContain('View replay')
+    expect(importedHistory?.textContent).toContain('Generate research film')
+    expect(window.api.researchVideo.start).not.toHaveBeenCalled()
+    expect(getConversationHeader().textContent).not.toContain('Generate research film')
+    expect(getConversationHeader().querySelector('[aria-label="Play research film"]')).toBeNull()
     expect(importedHistory?.textContent).toContain('Fork to continue')
     expect(container.querySelector('[data-testid="blocking-composer-overlay"]')).toBeNull()
     expect(container.textContent).not.toContain('Asked by Researcher')
-    expect(container.querySelector('[data-testid="ordinary-composer-form"]')).toBeNull()
+    expect(
+      container.querySelector('[data-testid="ordinary-composer-form"]')?.hasAttribute('inert') ??
+        true
+    ).toBe(true)
   }
 )
+
+describe('prompt optimization admission', () => {
+  it('passes the fixed prompt optimization provider, model, and reasoning effort to IPC', async () => {
+    const optimizePrompt = vi.fn(async () => ({ text: 'Improved' }))
+    window.api.projects = {
+      optimizePrompt,
+      recordOptimizationEvent: vi.fn(async () => {})
+    } as unknown as typeof window.api.projects
+    useSettingsStore.setState({
+      promptOptimizationModel: {
+        mode: 'fixed',
+        providerId: 'prompt-provider',
+        model: 'prompt-model',
+        reasoningEffort: 'xhigh'
+      }
+    })
+    renderPanel({
+      view: {
+        activeSession: {
+          id: 'optimization-model-session',
+          projectId: 'project',
+          title: 'Session',
+          cwd: '/workspace',
+          status: 'idle',
+          messages: [],
+          createdAt: 1,
+          updatedAt: 1
+        }
+      },
+      composer: { view: { doc: docFromText('Original') } },
+      conversation: { availability: { submit: true } }
+    })
+
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('button[aria-label="Optimize question"]')!.click()
+    )
+
+    expect(optimizePrompt).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: 'project',
+        input: 'Original',
+        agentConfiguration: {
+          providerId: 'prompt-provider',
+          model: 'prompt-model',
+          reasoningEffort: 'xhigh'
+        }
+      })
+    )
+  })
+
+  it.each([false, true])(
+    'routes optimization failures without a send retry or stale diagnostics when oversized=%s',
+    async (oversized) => {
+      let reject!: (error: Error) => void
+      window.api.projects = {
+        optimizePrompt: vi.fn(
+          () =>
+            new Promise((_resolve, fail) => {
+              reject = fail
+            })
+        ),
+        recordOptimizationEvent: vi.fn(async () => {})
+      } as unknown as typeof window.api.projects
+      const submit = vi.fn()
+      const render = (text: string): void =>
+        renderPanel({
+          view: {
+            activeSession: {
+              id: 'optimization-session',
+              projectId: 'project',
+              title: 'Session',
+              cwd: '/workspace',
+              status: 'idle',
+              messages: [],
+              createdAt: 1,
+              updatedAt: 1
+            }
+          },
+          composer: { view: { doc: docFromText(text) } },
+          agentControls: {
+            modelConfiguration: {
+              providerId: 'session',
+              model: 'session-model',
+              reasoningEffort: 'high'
+            }
+          },
+          conversation: { availability: { submit: true }, actions: { submit: { draft: submit } } }
+        })
+      render('Original')
+      act(() =>
+        container
+          .querySelector<HTMLButtonElement>('button[aria-label="Optimize question"]')!
+          .click()
+      )
+      if (oversized) render('x'.repeat(16001))
+      await act(async () => reject(new Error('Optimization unavailable')))
+      const notices = container.querySelectorAll('[data-testid="composer-notice-slot"]')
+      expect(notices).toHaveLength(1)
+      const description = oversized
+        ? 'Shorten your question to optimize it (maximum 16,000 characters).'
+        : 'Could not optimize your question. Your draft was kept. Please try again.'
+      expect(notices[0].textContent).toContain(description)
+      const details = notices[0].querySelector('pre')!.textContent!
+      expect(details.split(description)).toHaveLength(2)
+      if (oversized) expect(details).not.toContain('requestId:')
+      else expect(details).toMatch(/requestId: [\da-f-]{36}/)
+      expect(details).not.toContain('Optimization unavailable')
+      expect(notices[0].querySelector('[data-notice-action="retry"]')).toBeNull()
+      expect(submit).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(['select', 'paste', 'drop'] as const)(
+    'resets optimization when files are added by %s, including while a request is pending',
+    async (method) => {
+      let finish!: (result: { text: string }) => void
+      window.api.projects = {
+        optimizePrompt: vi.fn(
+          () =>
+            new Promise<{ text: string }>((resolve) => {
+              finish = resolve
+            })
+        ),
+        recordOptimizationEvent: vi.fn(async () => {})
+      } as unknown as typeof window.api.projects
+      let doc = docFromText('Original')
+      const render = (): void =>
+        renderPanel({
+          view: {
+            activeSession: {
+              id: 'attachment-session',
+              projectId: 'project',
+              title: 'Session',
+              cwd: '/workspace',
+              status: 'idle',
+              messages: [],
+              createdAt: 1,
+              updatedAt: 1
+            }
+          },
+          composer: {
+            view: { doc },
+            actions: {
+              changeDoc: (next) => {
+                doc = next
+                render()
+              }
+            }
+          },
+          agentControls: {
+            modelConfiguration: { providerId: 'session', model: 'model', reasoningEffort: 'high' }
+          }
+        })
+      const button = (label: string): HTMLButtonElement | null =>
+        container.querySelector(`button[aria-label="${label}"]`)
+      const attach = (): void => {
+        const files = [new File(['data'], 'data.csv', { type: 'text/csv' })]
+        if (method === 'paste') dispatchPaste(files)
+        else if (method === 'drop') dispatchDrag('drop', ['Files'], files)
+        else {
+          const input = container.querySelector<HTMLInputElement>('input[type="file"]')!
+          Object.defineProperty(input, 'files', { configurable: true, value: files })
+          act(() => {
+            input.dispatchEvent(new Event('change', { bubbles: true }))
+          })
+        }
+      }
+      render()
+      act(() => button('Optimize question')!.click())
+      await act(async () => finish({ text: 'Improved' }))
+      expect(button('Undo optimization')).not.toBeNull()
+      attach()
+      expect(button('Undo optimization')).toBeNull()
+      expect(button('Optimize question')).not.toBeNull()
+      expect(doc).toEqual(docFromText('Improved'))
+      act(() => button('Optimize question')!.click())
+      attach()
+      await act(async () => finish({ text: 'Obsolete result' }))
+      expect(doc).toEqual(docFromText('Improved'))
+      expect(button('Undo optimization')).toBeNull()
+      expect(button('Optimize question')).not.toBeNull()
+    }
+  )
+
+  it('keeps undo after a rejected send and clears it only after acceptance', async () => {
+    const recordOptimizationEvent = vi.fn(async () => {})
+    window.api.projects = {
+      optimizePrompt: vi.fn(async () => ({ text: 'Improved' })),
+      recordOptimizationEvent
+    } as unknown as typeof window.api.projects
+    let doc = docFromText('Original')
+    let sessionId = 'pending-session'
+    const submit = vi.fn<PanelProps['conversation']['actions']['submit']['draft']>()
+    const render = (): void =>
+      renderPanel({
+        view: {
+          activeSession: {
+            id: sessionId,
+            projectId: 'project',
+            title: 'Session',
+            cwd: '/workspace',
+            status: 'idle',
+            messages: [],
+            createdAt: 1,
+            updatedAt: 1
+          }
+        },
+        composer: {
+          view: { doc },
+          actions: {
+            changeDoc: (next) => {
+              doc = next
+              render()
+            }
+          }
+        },
+        agentControls: {
+          modelConfiguration: {
+            providerId: 'session',
+            model: 'session-model',
+            reasoningEffort: 'high'
+          }
+        },
+        conversation: { availability: { submit: true }, actions: { submit: { draft: submit } } }
+      })
+    const button = (label: string): HTMLButtonElement | undefined =>
+      container.querySelector<HTMLButtonElement>(
+        `button[aria-label="${label}"]:not([aria-hidden="true"])`
+      ) ??
+      Array.from(container.querySelectorAll('button')).find((node) => node.textContent === label)
+    render()
+    await act(async () => button('Optimize question')!.click())
+    expect(doc).toEqual(docFromText('Improved'))
+    act(() => button('Send message')!.click())
+    expect(submit).toHaveBeenCalledOnce()
+    // WorkspacePage preserves this panel instance when its pending Session binds.
+    sessionId = 'bound-session'
+    render()
+    expect(button('Undo optimization')).toBeDefined()
+    expect(recordOptimizationEvent).not.toHaveBeenCalledWith({ action: 'send' })
+    act(() => button('Undo optimization')!.click())
+    expect(doc).toEqual(docFromText('Original'))
+    await act(async () => button('Optimize question')!.click())
+    act(() => button('Send message')!.click())
+    act(() => submit.mock.calls.at(-1)![0].onAccepted?.())
+    expect(button('Undo optimization')).toBeUndefined()
+    expect(recordOptimizationEvent).toHaveBeenCalledWith({ action: 'send' })
+  })
+})
+
+const selectAdditionalNotice = (index = 0): void => {
+  const slot = [...container.querySelectorAll('[data-testid="composer-notice-slot"]')].find(
+    (notice) => notice.querySelector('button[aria-expanded="false"]')
+  )
+  act(() => slot?.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')?.click())
+  act(() => slot?.querySelectorAll<HTMLButtonElement>('[data-select-notice]')[index]?.click())
+}

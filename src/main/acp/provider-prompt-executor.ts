@@ -1,12 +1,19 @@
+import { startMainSendPhase } from '../send-attempt-diagnostics'
+import { classifySendAttemptError } from '../../shared/send-attempt-diagnostics'
+import { harnessTurnAdapter } from './harness-turn-adapter'
 import type {
   ActiveSession,
   ContentBlock,
   PromptResponse,
   SessionNotification
 } from '@agentclientprotocol/sdk'
+import { setTimeout as wait } from 'node:timers/promises'
 
 import { toAcpTurnTokenUsage } from '../../shared/acp'
 import type { AgentFrameworkId } from '../../shared/settings'
+import type { TeamTurnBilling } from '../../shared/team'
+import { requireTracingFramework } from './task-run-tracing'
+import { HARNESS_STEERING_TURN, HARNESS_TRACE_ENABLED } from '../harness-acp/config'
 import type { AcpBackendGenerationOwner } from './backend-generation-owner'
 import { createClaudeTranscriptReader } from './claude-transcript-reader'
 import { createClaudeCodeTurnAdapter } from './claude-turn-adapter'
@@ -14,6 +21,7 @@ import { codeBuddyTurnAdapter } from './codebuddy-turn-adapter'
 import { createCodexTurnAdapter } from './codex-turn-adapter'
 import { AcpOpenCodeTurnAdapter } from './opencode-turn-adapter'
 import { fetchOpenCodeUsageSnapshot } from './opencode-turn-usage'
+import { piTurnAdapter } from './pi-turn-adapter'
 import type {
   AcpProviderModelCallUsage,
   AcpProviderTurnAdapter,
@@ -29,10 +37,17 @@ type ProviderPromptExecutionInput = Readonly<{
   cwd: string
   frameworkId: AgentFrameworkId
   isCurrent: () => boolean
+  isUserStopped?: () => boolean
   beforeDispatch: () => Promise<'active' | 'cancelled'>
-  captureStop: () => boolean
+  authorizeHarnessTracing?: true | (() => Promise<boolean>)
+  harnessSteeringTurnToken?: string
+  signal?: AbortSignal
+  cancellationCheckpoint?: () => Promise<'active' | 'cancelled'>
+  captureStop: (response: PromptResponse) => boolean
+  onDispatchAttempt?: () => void
   onDispatched?: () => void
   onAccepted: () => void | Promise<void>
+  onTeamTurnBilling?: (billing: TeamTurnBilling) => void
   routeNotification: (notification: SessionNotification) => void
   reportBestEffortFailure?: (stage: ProviderPromptObservationStage, error: unknown) => void
   preDispatchModelCalls?: readonly AcpProviderModelCallUsage[]
@@ -40,8 +55,12 @@ type ProviderPromptExecutionInput = Readonly<{
 
 type AcpProviderPromptExecutorOptions = Readonly<{
   backendGeneration: Pick<AcpBackendGenerationOwner, 'openCodeUsageApi'> &
-    Readonly<{ current: Pick<AcpBackendGenerationOwner['current'], 'adapter'> }>
+    Readonly<{
+      current: Pick<AcpBackendGenerationOwner['current'], 'adapter'> &
+        Partial<Pick<AcpBackendGenerationOwner['current'], 'prompt'>>
+    }>
   opencodeUsageFetch?: typeof fetch
+  recoverOutputTruncation?: boolean
 }>
 
 type ProviderTurnObservationInput = Readonly<{
@@ -63,10 +82,53 @@ type ActiveObservation = Readonly<{
 }>
 
 const EMPTY_FACTS: AcpProviderTurnResult = Object.freeze({})
+const HARNESS_TRACE_AUTHORIZATION_TIMEOUT_MS = 250
 const NOOP_PROBE: AcpProviderTurnProbe = Object.freeze({
   finalize: () => EMPTY_FACTS,
   cancel: () => undefined
 })
+
+async function prepareHarnessPrompt(
+  content: ProviderPromptExecutionInput['content'],
+  authorize: ProviderPromptExecutionInput['authorizeHarnessTracing'],
+  signal: AbortSignal | undefined,
+  steeringTurnToken: string | undefined
+): Promise<ProviderPromptExecutionInput['content']> {
+  let enabled = authorize === true
+  if (typeof authorize === 'function' && !signal?.aborted) {
+    const lookupLifetime = new AbortController()
+    const lookupSignal = signal
+      ? AbortSignal.any([signal, lookupLifetime.signal])
+      : lookupLifetime.signal
+    try {
+      enabled =
+        (await Promise.race([
+          authorize(),
+          wait(HARNESS_TRACE_AUTHORIZATION_TIMEOUT_MS, false, { signal: lookupSignal, ref: false })
+        ])) === true && !signal?.aborted
+    } catch {
+      // Project settings are optional diagnostics authority. Continue the turn without exporting.
+    } finally {
+      lookupLifetime.abort()
+    }
+  }
+  const first: ContentBlock | undefined =
+    typeof content === 'string' ? { type: 'text', text: content } : content[0]
+  if (!first) return content
+  if (
+    !enabled &&
+    !steeringTurnToken &&
+    !Object.hasOwn(first._meta ?? {}, HARNESS_TRACE_ENABLED) &&
+    !Object.hasOwn(first._meta ?? {}, HARNESS_STEERING_TURN)
+  )
+    return content
+  const meta: Record<string, unknown> = { ...first._meta }
+  delete meta[HARNESS_TRACE_ENABLED]
+  delete meta[HARNESS_STEERING_TURN]
+  if (enabled) meta[HARNESS_TRACE_ENABLED] = true
+  if (steeringTurnToken) meta[HARNESS_STEERING_TURN] = steeringTurnToken
+  return [{ ...first, _meta: meta }, ...(typeof content === 'string' ? [] : content.slice(1))]
+}
 
 const reportBestEffort = (
   report: ProviderPromptExecutionInput['reportBestEffortFailure'],
@@ -218,6 +280,13 @@ class AcpProviderPromptExecutor {
 
   async execute(input: ProviderPromptExecutionInput): Promise<ProviderPromptOutcome> {
     const providerSessionId = input.session.sessionId
+    const beginTeamTurn = this.options.backendGeneration.current.prompt?.beginTeamTurn
+    let endTeamTurn: (() => TeamTurnBilling | undefined) | undefined
+    const settleTeamTurn = (): void => {
+      const billing = endTeamTurn?.()
+      endTeamTurn = undefined
+      if (billing) input.onTeamTurnBilling?.(billing)
+    }
     const token = Symbol(providerSessionId)
     const adapter = this.adapterFor(input.frameworkId)
     let probe = NOOP_PROBE
@@ -232,6 +301,8 @@ class AcpProviderPromptExecutor {
       probe,
       report: input.reportBestEffortFailure
     })
+    let finishOutput: ReturnType<typeof startMainSendPhase> | undefined
+    let finishTurn: ReturnType<typeof startMainSendPhase> | undefined
     let probeState: 'open' | 'cancelled' | 'finalized' = 'open'
     const releaseObservation = (): void => {
       if (this.observations.get(providerSessionId)?.token === token) {
@@ -256,11 +327,36 @@ class AcpProviderPromptExecutor {
         return Object.freeze({ kind: 'not-dispatched' })
       }
 
+      let content = input.content
+      if (input.authorizeHarnessTracing === true) requireTracingFramework(input.frameworkId)
+      if (input.frameworkId === 'open-science-agent') {
+        content = await prepareHarnessPrompt(
+          content,
+          input.authorizeHarnessTracing,
+          input.signal,
+          input.harnessSteeringTurnToken
+        )
+        // Stop aborts the lookup before ACP confirms whether it cancelled the prompt.
+        const cancelled =
+          input.signal?.aborted && (await input.cancellationCheckpoint?.()) !== 'active'
+        if (cancelled || !input.isCurrent()) {
+          await cancelProbe()
+          return Object.freeze({ kind: 'not-dispatched' })
+        }
+      }
+
       let promptRequest: Promise<unknown>
+      const finishSubmit = startMainSendPhase('acp-session-prompt')
       try {
-        promptRequest = input.session.prompt(input.content)
+        input.onDispatchAttempt?.()
+        endTeamTurn = beginTeamTurn?.(providerSessionId)
+        promptRequest = input.session.prompt(content)
+        finishSubmit('completed')
+        finishOutput = startMainSendPhase('first-output')
+        finishTurn = startMainSendPhase('turn-terminal')
         input.onDispatched?.()
       } catch (error) {
+        finishSubmit(classifySendAttemptError(error))
         await cancelProbe()
         throw error
       }
@@ -295,14 +391,37 @@ class AcpProviderPromptExecutor {
           } catch (error) {
             reportBestEffort(input.reportBestEffortFailure, 'observe', error)
           }
+          const update = message.notification.update.sessionUpdate
+          if (
+            (update === 'agent_message_chunk' || update === 'agent_thought_chunk') &&
+            input.isUserStopped?.()
+          )
+            continue
+          const notification = message.notification.update
+          const visibleMessage =
+            notification.sessionUpdate === 'agent_message_chunk' &&
+            (notification.content.type !== 'text' || notification.content.text.trim().length > 0)
+          if (visibleMessage || update === 'tool_call' || update === 'plan') {
+            finishOutput?.('completed')
+            finishOutput = undefined
+          }
           input.routeNotification(message.notification)
           continue
         }
-        if (!input.captureStop()) {
+        const providerError = adapter.getPromptError?.(message.response, providerSessionId)
+        if (providerError) throw providerError
+        // A native terminal ends the wait. Only an accepted Stop of this prompt changes
+        // a normal finish to a local interruption. Provider errors and limits keep their outcome.
+        const terminal: PromptResponse =
+          message.response.stopReason === 'end_turn' && input.isUserStopped?.()
+            ? { ...message.response, stopReason: 'cancelled' }
+            : message.response
+        if (!input.captureStop(terminal)) {
           await cancelProbe()
           return Object.freeze({ kind: 'superseded', response: message.response })
         }
 
+        settleTeamTurn()
         probeState = 'finalized'
         releaseObservation()
         let facts = EMPTY_FACTS
@@ -311,16 +430,37 @@ class AcpProviderPromptExecutor {
         } catch (error) {
           reportBestEffort(input.reportBestEffortFailure, 'finalize', error)
         }
+        // OpenCode v1 can return end_turn even when the model stopped at its output limit.
+        const response: PromptResponse =
+          this.options.recoverOutputTruncation &&
+          terminal.stopReason === 'end_turn' &&
+          facts.outputTruncated
+            ? { ...message.response, stopReason: 'max_tokens' }
+            : terminal
+        const completion = response.stopReason === 'cancelled' ? 'cancelled' : 'completed'
+        finishOutput?.(completion, 'no-output')
+        finishOutput = undefined
+        finishTurn?.(completion)
+        finishTurn = undefined
         return Object.freeze({
           kind: 'stopped',
-          response: message.response,
+          response,
           facts: withPreDispatchModelCalls(
-            normalizeFacts(message.response, facts),
+            normalizeFacts(response, facts),
             input.preDispatchModelCalls
           )
         })
       }
+    } catch (error) {
+      finishOutput?.(classifySendAttemptError(error))
+      finishOutput = undefined
+      finishTurn?.(classifySendAttemptError(error))
+      finishTurn = undefined
+      throw error
     } finally {
+      finishOutput?.('cancelled')
+      finishTurn?.('cancelled')
+      settleTeamTurn()
       await cancelProbe()
       releaseObservation()
     }
@@ -335,6 +475,9 @@ class AcpProviderPromptExecutor {
     }
     if (frameworkId === 'codex') return createCodexTurnAdapter()
     if (frameworkId === 'codebuddy') return codeBuddyTurnAdapter
+    // Pi ACP returns aggregate usage on PromptResponse; it has no OpenCode usage API to probe.
+    if (frameworkId === 'pi') return piTurnAdapter
+    if (frameworkId === 'open-science-agent') return harnessTurnAdapter
 
     // Capture one generation's immutable API before adapter.begin awaits. Re-reading the owner for
     // the final snapshot could mix credentials or lose usage after a generation switch.

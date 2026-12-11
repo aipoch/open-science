@@ -2,9 +2,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 import { readPdfFixture } from './read-fixture'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 type Item = { text: string; rect: number[]; baseline: number; height: number; horizontal: boolean }
 type Cell = {
   row: number
@@ -34,9 +32,7 @@ const {
   proveNativeOuterColumnBounds,
   proveNativeOwnedColumnGutters,
   reconcileNativeFinalCellBounds
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-final-cell-bounds.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/table/crop/native-final-cell-bounds.mjs')).href)
 type NativeCell = Cell & { sourceTokens: Item[] }
 type NativeView = {
   cells: NativeCell[]

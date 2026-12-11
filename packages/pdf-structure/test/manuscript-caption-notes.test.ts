@@ -3,10 +3,10 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 const { findCaptionCandidates } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
 )
 const { associateTableNotes, associateContinuedTableNotes } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-notes.mjs')).href
+  pathToFileURL(resolve('resources/table/notes/associate.mjs')).href
 )
 const load = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(
@@ -166,9 +166,7 @@ it('keeps original native pages and table references unchanged', () => {
 })
 
 it('preserves grouped populations and separates ratios from probability lines on a short continuation', async () => {
-  const { refineTable } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-  )
+  const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
   const x = readPdfFixture(
     resolve(
       'test/fixtures/source-grids/continued-paired-outcomes-with-separate-probability-lines.jsonl'
@@ -195,9 +193,7 @@ it('preserves grouped populations and separates ratios from probability lines on
 })
 
 it('separates complete treatment records within ruled sections while retaining centered wrapped labels', async () => {
-  const { refineTable } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-  )
+  const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
   const x = readPdfFixture(
     resolve(
       'test/fixtures/source-grids/ruled-treatment-sections-with-centered-values-and-wrapped-labels.jsonl'
@@ -226,7 +222,7 @@ it.each(['missing-rule', 'incomplete-values', 'ambiguous-value', 'unindented-sec
   'declines sectioned centered records with %s',
   async (variant) => {
     const { recoverRuledRecordFaces } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-ruled-record-faces.mjs')).href
+      pathToFileURL(resolve('resources/table/grids/ruled-record-faces.mjs')).href
     )
     const x = readPdfFixture(
       resolve(

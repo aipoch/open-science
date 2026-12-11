@@ -1,8 +1,169 @@
 import { describe, expect, it } from 'vitest'
 
+import { OPENCODE_CLASSIFICATION_FAILURE_EVENT } from '../diagnostics/opencode-classification'
 import { projectDiagnosticLog, projectDiagnosticSession } from './projection'
 
 describe('diagnostic log projection', () => {
+  it('exports only checked xAI bridge failure evidence', () => {
+    const data = {
+      operationId: 'attempt-1',
+      phase: 'response',
+      status: 502,
+      upstreamStatus: 200,
+      requestId: 'gateway-1',
+      connectionFailure: true,
+      errorCode: 'UND_ERR_SOCKET'
+    }
+    const event = { scope: 'xai-oauth-bridge', msg: 'loopback request failed' }
+    expect(
+      projectDiagnosticLog({
+        ...event,
+        data: { ...data, body: 'private', authorization: 'private' }
+      }).diagnostics
+    ).toEqual(data)
+    expect(
+      projectDiagnosticLog({
+        ...event,
+        data: {
+          phase: 'private',
+          status: 900,
+          requestId: 'invalid value',
+          errorCode: 'private',
+          reason: 'private'
+        }
+      }).diagnostics
+    ).toEqual({})
+  })
+  it.each(['response_failed', 'missing_terminal', 'invalid_response', 'request_timeout'])(
+    'retains the allowlisted xAI stream error code %s',
+    (errorCode) => {
+      expect(
+        projectDiagnosticLog({
+          scope: 'xai-oauth-bridge',
+          msg: 'loopback request failed',
+          data: {
+            phase: 'stream',
+            status: 200,
+            requestId: 'stream-attempt',
+            errorCode,
+            reason: 'request_timeout',
+            message: 'private upstream detail'
+          }
+        }).diagnostics
+      ).toEqual({
+        phase: 'stream',
+        status: 200,
+        requestId: 'stream-attempt',
+        errorCode,
+        reason: 'request_timeout'
+      })
+    }
+  )
+  it('exports only allowlisted OpenCode classification failure details', () => {
+    const event = {
+      scope: 'acp-connection',
+      msg: OPENCODE_CLASSIFICATION_FAILURE_EVENT,
+      data: {
+        stage: 'chunk',
+        reason: 'http-status',
+        endpoint: 'message',
+        attempt: 2,
+        status: 503,
+        elapsedMs: 910,
+        messageId: 'provider-message',
+        error: { message: 'metadata response body' }
+      }
+    }
+    expect(projectDiagnosticLog(event).diagnostics).toEqual({
+      stage: 'chunk',
+      reason: 'http-status',
+      endpoint: 'message',
+      attempt: 2,
+      status: 503,
+      elapsedMs: 910
+    })
+    expect(
+      projectDiagnosticLog({
+        ...event,
+        data: {
+          stage: 'chunk',
+          reason: 'part-not-found',
+          endpoint: 'history',
+          attempt: 4,
+          messageCount: 580,
+          elapsedMs: 1431,
+          directory: '/private/workspace'
+        }
+      }).diagnostics
+    ).toEqual({
+      stage: 'chunk',
+      reason: 'part-not-found',
+      endpoint: 'history',
+      attempt: 4,
+      messageCount: 580,
+      elapsedMs: 1431
+    })
+    expect(
+      projectDiagnosticLog({ ...event, data: { ...event.data, reason: 'raw response' } })
+        .diagnostics
+    ).toBeUndefined()
+  })
+
+  it.each(['never-started', 'started-and-reaped', 'termination-unknown'])(
+    'preserves the recorded Notebook process state %s',
+    (processState) => {
+      expect(
+        projectDiagnosticLog({ scope: 'notebook:network-sandbox', data: { processState } })
+      ).toEqual({ scope: 'notebook:network-sandbox', diagnostics: { processState } })
+    }
+  )
+
+  it('keeps absent, invalid and unrelated Notebook lifecycle evidence out of the export', () => {
+    expect(projectDiagnosticLog({ scope: 'notebook:runtime', data: {} })).toEqual({
+      scope: 'notebook:runtime'
+    })
+    expect(
+      projectDiagnosticLog({
+        scope: 'notebook:network-sandbox',
+        data: {
+          runtime: 'PRIVATE_RUNTIME',
+          stage: 'PRIVATE_STAGE',
+          terminationReason: 'PRIVATE_REASON',
+          cleanupState: 'PRIVATE_STATE',
+          processState: 'PRIVATE_PROCESS_STATE',
+          executionReference: '/private/execution',
+          parentOperationId: 'private operation',
+          processesTerminated: 'false',
+          networkClosed: 1,
+          temporaryResourcesRemoved: null,
+          incompleteStageCount: 4,
+          temporaryCleanupErrorCode: 'EBUSY /private/path',
+          exitCode: '0'
+        }
+      })
+    ).toEqual({ scope: 'notebook:network-sandbox' })
+    expect(
+      projectDiagnosticLog({
+        scope: 'unrelated',
+        data: {
+          runtime: 'powershell',
+          stage: 'execution',
+          terminationReason: 'cancel',
+          cleanupState: 'complete',
+          processState: 'never-started',
+          executionReference: 'execution-1',
+          parentOperationId: 'operation-1',
+          processesTerminated: true,
+          networkClosed: false,
+          temporaryResourcesRemoved: true,
+          incompleteStageCount: 1,
+          temporaryCleanupErrorCode: 'EBUSY',
+          exitCode: null
+        }
+      })
+    ).toEqual({ scope: 'unrelated' })
+  })
+
   it.each(['specialist-resolution', 'acp-provider-session-adoption'])(
     'retains bounded Specialist checkpoints for %s without exporting configuration',
     (operation) => {
@@ -177,6 +338,45 @@ describe('diagnostic log projection', () => {
   it('does not emit arbitrary data from a record without diagnostic fields', () => {
     expect(projectDiagnosticLog({ data: { payload: 'secret', rawOutput: 'secret' } })).toEqual({})
   })
+
+  it('retains failed tool identity without exporting tool payloads', () => {
+    const projected = projectDiagnosticLog({
+      msg: 'tool call failed',
+      data: {
+        tool: 'open-science-notebook/notebook_execute',
+        toolCallId: 'tool-call-1',
+        sessionId: 'session-1',
+        reason: 'connector call rejected: connector_unavailable',
+        rawInput: { code: 'PRIVATE_NOTEBOOK_CODE' },
+        rawOutput: { content: 'PRIVATE_CONNECTOR_RESPONSE' }
+      }
+    })
+
+    expect(projected).toMatchObject({
+      event: 'tool call failed',
+      diagnostics: {
+        toolCallObserved: true,
+        tool: 'open-science-notebook/notebook_execute',
+        toolCallId: 'tool-call-1',
+        hasReportedToolName: true,
+        reason: 'connector call rejected: connector_unavailable'
+      }
+    })
+    expect(JSON.stringify(projected)).not.toContain('PRIVATE_NOTEBOOK_CODE')
+    expect(JSON.stringify(projected)).not.toContain('PRIVATE_CONNECTOR_RESPONSE')
+  })
+
+  it('marks an unsafe reported tool name without exporting it', () => {
+    const projected = projectDiagnosticLog({
+      msg: 'tool call failed',
+      data: { tool: '/Users/alice/private-tool', toolCallId: 'tool-call-2' }
+    })
+
+    expect(projected).toMatchObject({
+      diagnostics: { toolCallObserved: true, hasReportedToolName: true, toolCallId: 'tool-call-2' }
+    })
+    expect(JSON.stringify(projected)).not.toContain('/Users/alice/private-tool')
+  })
 })
 
 describe('diagnostic session projection', () => {
@@ -256,6 +456,7 @@ describe('diagnostic session projection', () => {
         activities: [
           {
             providerToolName: 'Bash',
+            toolDisposition: 'cancelled',
             promptMessageId: 'msg-1',
             rawInput: 'PRIVATE',
             rawOutput: 'PRIVATE'
@@ -272,6 +473,7 @@ describe('diagnostic session projection', () => {
     expect(projected).toHaveProperty('session.resumeRecovery.promptMessageId', 'msg-1')
     expect(projected).toHaveProperty('session.messages.0.attribution.deliveryKey', 'delivery-1')
     expect(projected).toHaveProperty('session.messages.0.attribution.jobIds', ['job-1'])
+    expect(projected).toHaveProperty('session.activities.0.toolDisposition', 'cancelled')
     expect(projected).toHaveProperty('session.activities.0.providerToolName', 'Bash')
     expect(projected).toHaveProperty('session.activities.0.promptMessageId', 'msg-1')
     expect(projected).toHaveProperty(
@@ -320,6 +522,42 @@ it('retains bounded runtime failure context and omits private or unknown diagnos
       }
     })
   ).toEqual({})
+})
+
+it('retains schema-safe credential inventory diagnostics in recovery evidence', () => {
+  const event = {
+    scope: 'desktop-runtime-recovery',
+    msg: 'desktop runtime recovery failed',
+    data: {
+      startupStage: 'credentials',
+      credentialReason: 'windows-profile-key-unavailable',
+      pid: 42,
+      crashesInWindow: 1,
+      timedOut: false,
+      error: { message: 'startup failed', cause: { code: 'EACCES' } },
+      credentialDiagnostic: { code: 'dpapi-unprotect-failed', osStatus: 5 }
+    }
+  }
+  expect(projectDiagnosticLog(event)).toMatchObject({ diagnostics: event.data })
+  expect(
+    projectDiagnosticLog({
+      ...event,
+      data: {
+        ...event.data,
+        credentialDiagnostic: {
+          code: 'inventory-failed',
+          source: 'cookies',
+          stage: 'read-files',
+          reason: 'operation-failed'
+        }
+      }
+    }).diagnostics
+  ).toHaveProperty('credentialDiagnostic', {
+    code: 'inventory-failed',
+    source: 'cookies',
+    stage: 'read-files',
+    reason: 'operation-failed'
+  })
 })
 
 it('preserves permission trace classifications and rejects spoofed raw identity fields', () => {
@@ -381,4 +619,101 @@ it('preserves permission trace classifications and rejects spoofed raw identity 
     }
   })
   expect(JSON.stringify(invalid)).not.toContain('private-')
+})
+
+it.each([
+  ["Unsupported parameter: 'temperature'. PRIVATE_PROMPT", "Unsupported parameter: 'temperature'"],
+  ['Unknown upstream message: PRIVATE_PROMPT', undefined]
+])('exports only the safe part of a confirmed provider message', (message, expected) => {
+  const projected = projectDiagnosticSession({
+    failure: {
+      category: 'service',
+      responseMessage: message,
+      diagnostics: { status: 502, raw: 'Internal error: ' + message }
+    }
+  })
+  expect(JSON.stringify(projected)).not.toContain('PRIVATE_PROMPT')
+  if (expected) expect(JSON.stringify(projected)).toContain(expected)
+})
+
+it.each([
+  ['Maximum call stack size exceeded', 'Maximum call stack size exceeded'],
+  ['Maximum call stack size exceeded. PRIVATE_PROMPT', undefined],
+  ['PRIVATE_PROMPT', undefined]
+])('exports only validated built-in model error excerpts', (providerExcerpt, expected) => {
+  const data = { protocol: 'responses', providerExcerpt, phase: 'response' }
+  const log = projectDiagnosticLog({ scope: 'acp', msg: 'model request failed', data })
+  const saved = projectDiagnosticSession({ failure: { category: 'service', diagnostics: data } })
+  for (const projection of [log, saved]) {
+    expect(JSON.stringify(projection)).not.toContain('PRIVATE_PROMPT')
+    if (expected) expect(JSON.stringify(projection)).toContain(expected)
+    else expect(JSON.stringify(projection)).not.toContain('providerExcerpt')
+  }
+})
+
+it('retains classified failure evidence in session and turn diagnostics with redaction and limits', () => {
+  const failure = {
+    category: 'service',
+    reason: 'service/unavailable',
+    diagnostics: {
+      status: 503,
+      code: 'overloaded',
+      provider: 'Example',
+      model: 'example-model',
+      requestId: 'request-example',
+      raw: 'Authorization: Bearer secret-example\n' + 'x'.repeat(5000),
+      secret: 'DO NOT EXPORT'
+    }
+  }
+  const projection = projectDiagnosticSession({
+    failure,
+    messages: [{ id: 'prompt', turnOutcome: { kind: 'failed', settledAt: 1, failure } }]
+  })
+  expect(projection).toMatchObject({
+    session: {
+      failure: {
+        category: 'service',
+        diagnostics: { status: 503, provider: 'Example', requestId: 'request-example' }
+      },
+      messages: [{ turnOutcome: { failure: { category: 'service' } } }]
+    }
+  })
+  const serialized = JSON.stringify(projection)
+  expect(serialized).not.toContain('secret-example')
+  expect(serialized).not.toContain('DO NOT EXPORT')
+  expect(serialized).toContain('[truncated]')
+})
+
+it('retains film request evidence without exporting the generated content', () => {
+  const fields = {
+    invocationId: 'film-invocation',
+    operationId: 'film-job',
+    frameworkId: 'pi',
+    providerId: 'provider-1',
+    purpose: 'correction',
+    workerRole: 'speech',
+    lane: 1,
+    exitCode: 23,
+    totalMs: 54000,
+    stagesMs: { readiness: 100, voice: 200 },
+    requestId: 'call-1',
+    attempt: 2,
+    phase: 'animation',
+    model: 'example-model',
+    reason: 'max_turn_requests',
+    outputBytes: 0,
+    outputTokens: 4096,
+    durationMs: 54000
+  }
+  expect(
+    projectDiagnosticLog({
+      scope: 'research-video',
+      data: {
+        ...fields,
+        stagesMs: { ...fields.stagesMs, 'private stage': 200, build: -1 },
+        text: 'private draft',
+        prompt: 'private session'
+      }
+    })
+  ).toEqual({ scope: 'research-video', diagnostics: fields })
 })

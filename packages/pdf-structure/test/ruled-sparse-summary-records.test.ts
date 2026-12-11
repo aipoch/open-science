@@ -2,11 +2,9 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { recoverRuledSparseSummaryRecords } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-record-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/record-grid.mjs')).href
 )
 const fixture = (): ReturnType<typeof readPdfFixture> =>
   readPdfFixture(resolve('test/fixtures/ruled-sparse-summary-with-merged-model-records.jsonl'))

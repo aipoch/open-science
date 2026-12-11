@@ -15,6 +15,11 @@ import { fakeSkillParticipant as NOOP_SPECIALIST_PACKAGE_SKILL_PORT } from '../.
 import type { SpecialistPackageSkillPort } from '../ports'
 import { specialistLegacyPayloadContentHash } from './validator'
 
+vi.mock('fflate', async (importOriginal) => {
+  const fflate = await importOriginal<typeof import('fflate')>()
+  return { ...fflate, unzipSync: vi.fn(fflate.unzipSync) }
+})
+
 const encoder = new TextEncoder()
 const catalog: SpecialistPackageCatalogSnapshot = {
   appVersion: '0.9.2',
@@ -92,6 +97,35 @@ describe('specialistExportFileName', () => {
 })
 
 describe('SpecialistPackageService', () => {
+  it('validates and fingerprints attachments with one unzip each', async () => {
+    const service = createPackageService({
+      storageDir,
+      repository: new SpecialistRepository(storageDir),
+      catalog: async () => catalog
+    })
+    const rootArchive = validZip()
+    const wrappedArchive = zipSync(
+      Object.fromEntries(
+        Object.entries(unzipSync(rootArchive)).map(([path, bytes]) => [`bundle/${path}`, bytes])
+      ),
+      { level: 0 }
+    )
+    expect(wrappedArchive).not.toEqual(rootArchive)
+    vi.mocked(unzipSync).mockClear()
+    const first = await service.validateAttachment(rootArchive)
+    expect(first.contentSha256).toMatch(/^[a-f0-9]{64}$/)
+    expect(unzipSync).toHaveBeenCalledTimes(1)
+    const wrapped = await service.validateAttachment(wrappedArchive)
+    expect(wrapped.contentSha256).toBe(first.contentSha256)
+    expect(unzipSync).toHaveBeenCalledTimes(2)
+    const incomplete = await service.validateAttachment(
+      zipSync({ 'README.md': encoder.encode('Example') })
+    )
+    expect(incomplete.summary).toBeUndefined()
+    expect(incomplete.contentSha256).toBeUndefined()
+    expect(incomplete.diagnostics[0].code).toBe('package.archive-layout-invalid')
+  })
+
   it('previews a custom export with owned portable Skills selected by default', async () => {
     const repository = new SpecialistRepository(storageDir)
     await repository.insert({

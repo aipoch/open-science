@@ -1,4 +1,14 @@
+import { isSendDiagnosticId, readSendAttemptEvent } from '../../shared/send-attempt-diagnostics'
+import { isProviderRequestId, providerErrorExcerpt } from '@aipoch/providers/errors'
+import { safeNetworkErrorCode } from '../settings/provider-failure-observation'
+import { readHarnessErrorDiagnostics, readProviderErrorCode } from '../../shared/failure/contract'
 import { diagnosticText, projectDiagnosticError, type DiagnosticTextOptions } from './detail'
+import { AGENT_FRAMEWORK_ID_VALUES, isAgentFrameworkId } from '../../shared/agent-framework-id'
+import { credentialDiagnosticSchema } from '../credential-identity/diagnostic'
+import {
+  OPENCODE_CLASSIFICATION_FAILURE_EVENT,
+  openCodeClassificationDiagnosticSchema
+} from '../diagnostics/opencode-classification'
 
 /** Diagnostic projections keep only known evidence fields and bounded redacted error text. */
 type ObjectValue = Record<string, unknown>
@@ -6,8 +16,10 @@ const object = (value: unknown): ObjectValue =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as ObjectValue) : {}
 const identifier = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,199}$/.test(value)
+const toolIdentity = (value: unknown): value is string =>
+  typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,199}$/.test(value)
 const numbers =
-  'endedAt askedAt acceptedAt uncertainAt dispatchStartedAt sequence laneSequence queuedAt callIndex version schemaVersion number revision createdAt updatedAt completedAt failedAt startedAt archivedAt sortIndex index inputTokens cacheTokens cachedReadTokens cachedWriteTokens outputTokens turnCount contextUsedTokens contextWindowSize terminalExitCode computeConcurrencyLimit round maxRounds respondedAt'.split(
+  'settledAt endedAt acceptedAt uncertainAt dispatchStartedAt sequence laneSequence queuedAt callIndex version schemaVersion number revision createdAt updatedAt completedAt failedAt startedAt archivedAt sortIndex index inputTokens cacheTokens cachedReadTokens cachedWriteTokens outputTokens turnCount contextUsedTokens contextWindowSize terminalExitCode computeConcurrencyLimit round maxRounds respondedAt'.split(
     ' '
   )
 const identities =
@@ -61,10 +73,10 @@ const states: Record<string, readonly string[]> = {
   ],
   cause: ['app-restart', 'cancelled', 'connection-lost'],
   originBindingState: ['root', 'validated', 'legacy-unavailable'],
-  toolDisposition: ['declined', 'permission-closed'],
-  agentFrameworkId: ['claude-code', 'opencode', 'codex', 'codebuddy'],
-  frameworkId: ['claude-code', 'opencode', 'codex', 'codebuddy'],
-  previousFrameworkId: ['claude-code', 'opencode', 'codex', 'codebuddy'],
+  toolDisposition: ['declined', 'permission-closed', 'cancelled'],
+  agentFrameworkId: AGENT_FRAMEWORK_ID_VALUES,
+  frameworkId: AGENT_FRAMEWORK_ID_VALUES,
+  previousFrameworkId: AGENT_FRAMEWORK_ID_VALUES,
   reasoningEffort: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
   runtimeTranscriptOwner: ['main'],
   delegationPolicy: ['allow', 'deny'],
@@ -98,7 +110,6 @@ function fields(value: unknown, options: DiagnosticTextOptions): ObjectValue {
     'autoReviewEnabled',
     'memoryEnabled',
     'specialistBindingPending',
-    'errorReportable',
     'branchContextResetRequired',
     'continuationPending',
     'retryable'
@@ -128,6 +139,40 @@ function fields(value: unknown, options: DiagnosticTextOptions): ObjectValue {
     if (source[key] !== undefined) {
       const error = projectDiagnosticError(source[key], options)
       if (error) result[key] = error
+    }
+  }
+  const failure = object(source.failure)
+  if (
+    ['configuration', 'service', 'environment', 'input', 'session', 'internal'].includes(
+      String(failure.category)
+    )
+  ) {
+    const evidence = object(failure.diagnostics)
+    const diagnostics: ObjectValue = {}
+    if (
+      typeof evidence.status === 'number' &&
+      Number.isInteger(evidence.status) &&
+      evidence.status >= 100 &&
+      evidence.status <= 599
+    )
+      diagnostics.status = evidence.status
+    for (const key of ['code', 'provider', 'model', 'requestId'])
+      if (typeof evidence[key] === 'string')
+        diagnostics[key] = diagnosticText(evidence[key], options, 200)
+    const excerpt = readHarnessErrorDiagnostics(evidence).providerExcerpt
+    if (excerpt) diagnostics.providerExcerpt = excerpt
+    const raw =
+      typeof failure.responseMessage === 'string' &&
+      (failure.category === 'service' || failure.category === 'configuration')
+        ? providerErrorExcerpt(failure.responseMessage)
+        : evidence.raw
+    if (typeof raw === 'string') diagnostics.raw = diagnosticText(raw, options, 4000)
+    result.failure = {
+      category: failure.category,
+      ...(typeof failure.reason === 'string'
+        ? { reason: diagnosticText(failure.reason, options, 200) }
+        : {}),
+      diagnostics
     }
   }
   // Model routing identifiers are protocol metadata, never arbitrary configuration objects.
@@ -177,6 +222,7 @@ export function projectDiagnosticSession(
     }
     if (depth < 4)
       for (const key of [
+        'turnOutcome',
         'receipt',
         'resolvedAgent',
         'executionModel',
@@ -287,9 +333,20 @@ const diagnosticStringFields = [
   'launch',
   'control',
   'generation',
+  'failureGeneration',
+  'startupStage',
+  'credentialReason',
   'step',
   'result'
 ] as const
+
+const notebookLogStates: Record<string, readonly string[]> = {
+  runtime: ['python', 'r', 'repl', 'bash', 'powershell', 'native-posix', 'wsl2-bash'],
+  stage: ['sandbox-prepare', 'execution'],
+  terminationReason: ['cleanup-incomplete', 'cancel', 'timeout', 'exit'],
+  cleanupState: ['complete', 'incomplete'],
+  processState: ['never-started', 'started-and-reaped', 'termination-unknown']
+}
 
 // Permission traces carry fixed product classifications and hashed correlation identities only.
 const permissionLogStates: Record<string, readonly string[]> = {
@@ -299,6 +356,8 @@ const permissionLogStates: Record<string, readonly string[]> = {
     'opencode-anthropic',
     'opencode-openai',
     'codebuddy-openai',
+    'codebuddy-subscription',
+    'pi',
     'codex-responses',
     'codex-responses-compatibility',
     'codex-bridge'
@@ -353,7 +412,153 @@ export function projectDiagnosticLog(
     if (identifier(source[key])) result[key] = diagnosticText(source[key], options, 200)
   if (typeof source.msg === 'string') result.event = diagnosticText(source.msg, options, 2_000)
   const data = object(source.data)
+  if (source.scope === 'xai-oauth-bridge' && source.msg === 'loopback request failed') {
+    const diagnostics: ObjectValue = {}
+    if (identifier(data.operationId)) diagnostics.operationId = data.operationId
+    if (isProviderRequestId(data.requestId)) diagnostics.requestId = data.requestId
+    if (['credential', 'refresh', 'request', 'response', 'stream'].includes(data.phase as string))
+      diagnostics.phase = data.phase
+    for (const key of ['status', 'upstreamStatus']) {
+      const status = data[key]
+      if (typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599)
+        diagnostics[key] = status
+    }
+    if (typeof data.connectionFailure === 'boolean')
+      diagnostics.connectionFailure = data.connectionFailure
+    const errorCode =
+      typeof data.errorCode === 'string' &&
+      ['response_failed', 'missing_terminal', 'invalid_response'].includes(data.errorCode)
+        ? data.errorCode
+        : (readProviderErrorCode(data.errorCode) ?? safeNetworkErrorCode({ code: data.errorCode }))
+    if (errorCode) diagnostics.errorCode = errorCode
+    const reason = readProviderErrorCode(data.reason)
+    if (reason) diagnostics.reason = reason
+    return { ...result, diagnostics }
+  }
+  if (
+    source.msg === 'conversation send phase' &&
+    (source.scope === 'renderer' || source.scope === 'send-attempt')
+  ) {
+    const event = readSendAttemptEvent(data)
+    if (event) result.diagnostics = event
+    return result
+  }
+  if (source.scope === 'acp-connection' && source.msg === OPENCODE_CLASSIFICATION_FAILURE_EVENT) {
+    const event = openCodeClassificationDiagnosticSchema.safeParse(data)
+    if (event.success) result.diagnostics = event.data
+    return result
+  }
   const diagnostic = fields(data, options)
+  if (source.msg === 'tool call failed') {
+    // Tool failure diagnostics retain allowlisted identifiers and presence flags.
+    diagnostic.toolCallObserved = true
+    if (typeof data.tool === 'string') {
+      diagnostic.hasReportedToolName = true
+      if (toolIdentity(data.tool)) diagnostic.tool = diagnosticText(data.tool, options, 200)
+    }
+    if (identifier(data.toolCallId))
+      diagnostic.toolCallId = diagnosticText(data.toolCallId, options, 200)
+  }
+  if (source.msg === 'prompt start' || String(source.msg).startsWith('acp:resume-session ')) {
+    for (const key of ['sendAttemptId', 'promptMessageId', 'promptAttemptId'])
+      if (isSendDiagnosticId(data[key])) diagnostic[key] = data[key]
+  }
+  if (
+    source.scope === 'acp-bridge' &&
+    source.msg === 'bridge upstream error' &&
+    typeof data.status === 'number' &&
+    Number.isInteger(data.status) &&
+    data.status >= 200 &&
+    data.status <= 599
+  )
+    diagnostic.status = data.status
+  if (
+    source.scope === 'acp' &&
+    source.msg === 'model request failed' &&
+    ['chat-completions', 'responses', 'messages'].includes(data.protocol as string)
+  ) {
+    Object.assign(diagnostic, readHarnessErrorDiagnostics(data), { protocol: data.protocol })
+    if (
+      typeof data.status === 'number' &&
+      Number.isInteger(data.status) &&
+      data.status >= 100 &&
+      data.status <= 599
+    )
+      diagnostic.status = data.status
+  }
+  if (source.scope === 'research-video') {
+    if (identifier(data.invocationId))
+      diagnostic.invocationId = diagnosticText(data.invocationId, options, 200)
+    if (isAgentFrameworkId(data.frameworkId)) diagnostic.frameworkId = data.frameworkId
+    if (identifier(data.providerId))
+      diagnostic.providerId = diagnosticText(data.providerId, options, 200)
+    if (data.purpose === 'correction') diagnostic.purpose = data.purpose
+    if (['generation', 'speech'].includes(data.workerRole as string))
+      diagnostic.workerRole = data.workerRole
+    if (data.lane === 0 || data.lane === 1) diagnostic.lane = data.lane
+    if (typeof data.totalMs === 'number' && Number.isFinite(data.totalMs) && data.totalMs >= 0)
+      diagnostic.totalMs = data.totalMs
+    const stages = object(data.stagesMs)
+    const stagesMs: ObjectValue = {}
+    for (const phase of [
+      'preparing',
+      'images',
+      'readiness',
+      'narration-install',
+      'narration-acquire',
+      'writing',
+      'animations',
+      'loading',
+      'voice',
+      'alignment',
+      'mixing',
+      'build',
+      'publishing'
+    ]) {
+      const ms = stages[phase]
+      if (typeof ms === 'number' && Number.isFinite(ms) && ms >= 0) stagesMs[phase] = ms
+    }
+    if (Object.keys(stagesMs).length) diagnostic.stagesMs = stagesMs
+    if (
+      typeof data.totalUnits === 'number' &&
+      Number.isInteger(data.totalUnits) &&
+      data.totalUnits >= 0 &&
+      data.totalUnits <= 16
+    )
+      diagnostic.totalUnits = data.totalUnits
+    if (identifier(data.model)) diagnostic.model = diagnosticText(data.model, options, 200)
+    if (
+      typeof data.outputBytes === 'number' &&
+      Number.isSafeInteger(data.outputBytes) &&
+      data.outputBytes >= 0
+    )
+      diagnostic.outputBytes = data.outputBytes
+  }
+  if (source.scope === 'notebook:runtime' || source.scope === 'notebook:network-sandbox') {
+    for (const [key, allowed] of Object.entries(notebookLogStates))
+      if (allowed.includes(data[key] as string)) diagnostic[key] = data[key]
+    for (const key of ['executionReference', 'parentOperationId'])
+      if (identifier(data[key])) diagnostic[key] = diagnosticText(data[key], options, 200)
+    for (const key of ['processesTerminated', 'networkClosed', 'temporaryResourcesRemoved'])
+      if (typeof data[key] === 'boolean') diagnostic[key] = data[key]
+    if (
+      Number.isInteger(data.incompleteStageCount) &&
+      Number(data.incompleteStageCount) >= 0 &&
+      Number(data.incompleteStageCount) <= 3
+    )
+      diagnostic.incompleteStageCount = data.incompleteStageCount
+    if (
+      typeof data.temporaryCleanupErrorCode === 'string' &&
+      /^(?:E[A-Z0-9_]{1,40}|unknown)$/.test(data.temporaryCleanupErrorCode)
+    )
+      diagnostic.temporaryCleanupErrorCode = data.temporaryCleanupErrorCode
+    // No ordinary exit is different from a zero exit or an older log with no exit evidence.
+    if (data.exitCode === null) diagnostic.exitCode = null
+  }
+  if (source.scope === 'desktop-runtime-recovery') {
+    const credential = credentialDiagnosticSchema.safeParse(data.credentialDiagnostic)
+    if (credential.success) diagnostic.credentialDiagnostic = credential.data
+  }
   if (source.scope === 'permission' && source.msg === 'permission decision trace') {
     for (const [key, allowed] of Object.entries(permissionLogStates)) {
       delete diagnostic[key]
@@ -388,8 +593,7 @@ export function projectDiagnosticLog(
   ) {
     for (const key of ['specialistId', 'backendId'])
       if (identifier(data[key])) diagnostic[key] = diagnosticText(data[key], options, 200)
-    if (['claude-code', 'opencode', 'codex', 'codebuddy'].includes(data.frameworkId as string))
-      diagnostic.frameworkId = data.frameworkId
+    if (isAgentFrameworkId(data.frameworkId)) diagnostic.frameworkId = data.frameworkId
     if (permissionLogStates.modelRoute.includes(data.modelRoute as string))
       diagnostic.modelRoute = data.modelRoute
     if (['identity', 'skills'].includes(data.resolver as string))
@@ -401,7 +605,12 @@ export function projectDiagnosticLog(
   }
   if (data.authorityStatus === 'missing' || data.authorityStatus === 'unreadable')
     diagnostic.authorityStatus = data.authorityStatus
-  for (const key of ['hydrationAvailable', 'startupCleanupEligible', 'metadataComplete'])
+  for (const key of [
+    'hydrationAvailable',
+    'startupCleanupEligible',
+    'metadataComplete',
+    'timedOut'
+  ])
     if (typeof data[key] === 'boolean') diagnostic[key] = data[key]
   for (const key of ['sessionId', 'messageId', 'operationId', 'requestId', 'cachedProjectId'])
     if (identifier(data[key])) diagnostic[key] = diagnosticText(data[key], options, 200)
@@ -436,7 +645,10 @@ export function projectDiagnosticLog(
     'bufferedBytes',
     'byteBudget',
     'frameBudget',
-    'runtimePid'
+    'runtimePid',
+    'pid',
+    'failurePid',
+    'crashesInWindow'
   ])
     if (typeof data[key] === 'number' && Number.isFinite(data[key])) diagnostic[key] = data[key]
   if (typeof data.wasUnresponsive === 'boolean') diagnostic.wasUnresponsive = data.wasUnresponsive

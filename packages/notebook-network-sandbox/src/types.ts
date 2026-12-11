@@ -1,5 +1,7 @@
 import type { TrustedPrivateDestination } from '../runtime/src/gateway/address-policy.js'
 export type NotebookNetworkPolicy = Readonly<{
+  mode?: 'relaxed' | 'strict'
+  strictWhitelist?: readonly import('./network-address.js').StrictNetworkRule[]
   trustedPrivateDestinations?: readonly TrustedPrivateDestination[]
   allowedDomains: readonly string[]
   /** Overrides wildcard allows; an exact allow still represents explicit approval. */
@@ -24,8 +26,10 @@ export type NotebookFilesystemPolicy = Readonly<{
   restrictFolders?: boolean
   privateRoot?: string
   readOnlyRoots: readonly string[]
-  /** Incidental Windows PATH directories; inability to grant them must not block the workload. */
+  /** Windows PATH and saved folder grants that may be unavailable for this workload. */
   optionalReadOnlyRoots?: readonly string[]
+  /** Saved Windows write grants; required runtime/workspace roots belong in readWriteRoots. */
+  optionalReadWriteRoots?: readonly string[]
   readWriteRoots: readonly string[]
   deniedReadRoots: readonly string[]
   deniedWriteRoots: readonly string[]
@@ -63,6 +67,10 @@ export type NotebookSandboxProcessOutcome = Readonly<{
 }>
 
 export type NotebookNetworkAccessRequest = Readonly<{
+  protocol?: 'http' | 'https'
+  addresses?: readonly string[]
+  reason?: string
+  policyAllowed?: boolean
   host: string
   port?: number
   purpose?: 'probe' | 'block'
@@ -87,6 +95,8 @@ export type NotebookNetworkSandboxStatus =
 
 export type NotebookSandboxCommand = Readonly<{
   target?: NotebookSandboxTarget
+  /** Launched persistent kernels are reaped by their epoch owner and drained on disposal. */
+  kernelEpochId?: string
   command: string
   // Protected Windows launches use the exact process argv so PowerShell never has to initialize the
   // AppContainer's working drive before the requested process can start.
@@ -113,8 +123,16 @@ export type NotebookSandboxCommand = Readonly<{
 }>
 
 export type NotebookSandboxedProcess = Readonly<{
+  /** Original WSL launch capability; never accepted from the caller or persisted. */
+  memoryProbe?: import('../runtime/src/platform/wsl2-isolation.js').Wsl2Launch['memoryProbe']
   argv: readonly string[]
   env: NodeJS.ProcessEnv
+  /** Durable proof files for a Windows supervisor Job Object, when one owns this process tree. */
+  processTreeProof?: Readonly<{
+    path: string
+    token: string
+    requestPath: string
+  }>
   // Only launchers backed by a kill-on-close Job Object may provide this proof check.
   confirmProcessTreeTermination?: () => Promise<boolean>
   requestProcessTreeTermination?: () => Promise<boolean>

@@ -3,11 +3,14 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
-const { captionKind, findCaptionCandidates, groupPageLines } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+const { findCaptionCandidates, groupPageLines } = await import(
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
+)
+const { captionKind } = await import(
+  pathToFileURL(resolve('resources/shared/caption-kind.mjs')).href
 )
 const { nativeCaptionOwnedInlineFragments } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-caption-script-order.mjs')).href
+  pathToFileURL(resolve('resources/caption/native-caption-script-order.mjs')).href
 )
 const input = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/source-grids/native-caption-paragraph-layouts.jsonl'))

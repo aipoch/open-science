@@ -4,7 +4,7 @@ name: Source Regression
 # Scheduled failures open or refresh a tracking issue labelled ci-scheduled-failure.
 on:
   schedule:
-    - cron: '37 5,17 * * *' # UTC; 01:37 and 13:37 Asia/Singapore
+    - cron: '37 2,14 * * *' # UTC; 10:37 and 22:37 Asia/Singapore
   workflow_dispatch:
     inputs:
       mode:
@@ -30,7 +30,7 @@ on:
         description: Regression shard for a focused regressions dry-run
         type: choice
         default: all
-        options: [all, '1', '2', '3']
+        options: [all, '1', '2', '3', '4', '5', '6']
       test_pattern:
         description: Optional Playwright title regex for the scheduled-fixes diagnostic only
         type: string
@@ -41,8 +41,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: source-regression-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  # GitHub can delay the twice-daily schedule enough for runs to overlap. Scheduled runs use their
+  # own group so both coverage rounds can run, while manual diagnostics still replace old manual runs.
+  group: source-regression-${{ github.event_name }}-${{ github.event_name == 'schedule' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 jobs:
   static_impact:
@@ -118,11 +120,11 @@ jobs:
           const diagnostics = ['scheduled-fixes', 'workspace-images', 'presentation-screening']
           const { MODE: mode, SHARD: shard } = process.env
           if (!['full', ...groups, ...diagnostics].includes(mode)) throw new Error('Invalid Mac scope')
-          if (!['all', '1', '2', '3'].includes(shard)) throw new Error('Invalid regression shard')
+          if (!['all', '1', '2', '3', '4', '5', '6'].includes(shard)) throw new Error('Invalid regression shard')
           const selected = mode === 'full' ? groups : [mode]
           const include = selected.flatMap(group => group === 'regressions'
-            ? (mode === 'regressions' && shard !== 'all' ? [Number(shard)] : [1, 2, 3]).map(shard => ({ group, shard }))
-            : [{ group, shard: 1 }])
+            ? (mode === 'regressions' && shard !== 'all' ? [Number(shard)] : [1, 2, 3, 4, 5, 6]).map(shard => ({ group, shard }))
+            : (group === 'workspace' ? [1, 2] : [1]).map(shard => ({ group, shard })))
           appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify({ include })}\n`)
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -158,8 +160,8 @@ jobs:
     needs: [macos_setup]
     if: ${{ !cancelled() && needs.macos_setup.result == 'success' }}
     runs-on: macos-15
-    # Presentation has up to 35 minutes of suite budgets; reserve restore/upload time.
-    timeout-minutes: 45
+    # Presentation has up to 45 minutes of suite budgets; reserve restore/upload time.
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.macos_setup.outputs.matrix) }}
@@ -207,8 +209,8 @@ jobs:
         env:
           PLAYWRIGHT_BLOB_OUTPUT_DIR: blob-report/functional
           PLAYWRIGHT_JSON_OUTPUT_NAME: test-results/functional.json
-        # Leave headroom for slower macOS runners to finish every journey and teardown.
-        run: npm run test:e2e:journey -- --fail-on-flaky-tests --global-timeout=900000
+        # Both scheduled runs reached 45/53 at 15 minutes. Keep the per-test deadlines.
+        run: npm run test:e2e:journey -- --fail-on-flaky-tests --global-timeout=1500000
       - name: Run complete Mac workspace journeys
         id: workspace
         if: ${{ matrix.group == 'workspace' }}
@@ -216,7 +218,7 @@ jobs:
         env:
           PLAYWRIGHT_BLOB_OUTPUT_DIR: blob-report/workspace
           PLAYWRIGHT_JSON_OUTPUT_NAME: test-results/workspace.json
-        run: npm run test:e2e:workspace -- --fail-on-flaky-tests --global-timeout=1500000
+        run: npm run test:e2e:workspace -- --fully-parallel --workers=1 --shard=${{ matrix.shard }}/2 --fail-on-flaky-tests --global-timeout=1500000
       - name: Test workspace message images
         id: workspace_images
         if: ${{ matrix.group == 'workspace-images' }}
@@ -229,10 +231,9 @@ jobs:
         if: ${{ matrix.group == 'presentation' }}
         continue-on-error: true
         run: |
-          # All 462 browser tests passed before the 10-minute budget expired in
-          # teardown. Keep visual's separate budget and collect both outcomes.
+          # The 739-test browser suite exceeded 15 minutes on a hosted Mac.
           browser_status=0
-          PLAYWRIGHT_BLOB_OUTPUT_DIR=blob-report/browser PLAYWRIGHT_JSON_OUTPUT_NAME=test-results/browser.json npx playwright test --config e2e/playwright.browser.config.ts --fail-on-flaky-tests --global-timeout=900000 || browser_status=$?
+          PLAYWRIGHT_BLOB_OUTPUT_DIR=blob-report/browser PLAYWRIGHT_JSON_OUTPUT_NAME=test-results/browser.json npx playwright test --config e2e/playwright.browser.config.ts --fail-on-flaky-tests --global-timeout=1500000 || browser_status=$?
           PLAYWRIGHT_BLOB_OUTPUT_DIR=blob-report/visual PLAYWRIGHT_JSON_OUTPUT_NAME=test-results/visual.json npm run test:e2e:visual -- --fail-on-flaky-tests --global-timeout=600000 --output=test-results/visual
           exit "$browser_status"
       - name: Test concurrent screening flights
@@ -260,7 +261,7 @@ jobs:
         with:
           group: ${{ matrix.group }}
           include-capacity: 'false'
-          shard: ${{ matrix.group == 'regressions' && format('{0}/3', matrix.shard) || '' }}
+          shard: ${{ matrix.group == 'regressions' && format('{0}/6', matrix.shard) || '' }}
       - name: Run supplemental delegation
         id: delegation
         if: ${{ matrix.group == 'delegation' }}
@@ -409,7 +410,7 @@ jobs:
     name: Complete installed package verification (Ubuntu)
     if: ${{ github.event_name == 'schedule' || inputs.mode == 'full' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -430,7 +431,12 @@ jobs:
     if: ${{ always() && github.event_name == 'schedule' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # Validation runs may overlap, but updates to the shared tracking issue must be serialized.
+    concurrency:
+      group: source-regression-report
+      cancel-in-progress: false
     permissions:
+      actions: read
       contents: read
       issues: write
     steps:
@@ -457,5 +463,6 @@ jobs:
               runAttempt: Number(process.env.GITHUB_RUN_ATTEMPT),
               headSha: context.sha,
               conclusion: process.env.CONCLUSION,
+              ignoreStaleRuns: true,
               log: core.info
             })

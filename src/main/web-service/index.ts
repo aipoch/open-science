@@ -1,4 +1,6 @@
 import { join } from 'node:path'
+import { existsSync } from 'node:fs'
+import { dictationWorkerPath } from '../dictation/decoder'
 
 import { APP } from '../../shared/app-config'
 import { runtimeMetadata } from '../runtime-metadata'
@@ -7,6 +9,7 @@ import { createLogger } from '@aipoch/diagnostics/node'
 import type { ApplicationCommandComposition } from '../application-command-composition-contract'
 import type { ApplicationEventSource } from '../application-events'
 import type { PermissionApprovalPresence } from '../permission-approval-presence'
+import type { ManagedNotebookSetup } from '../notebook/environment-lifecycle-workflows'
 import { resolveConfigRoot } from '../storage-root'
 import type { TaskControlPorts } from '../tasks/task-control-ports'
 import { FileTaskRunJournal, type TaskRunJournal } from '../tasks/task-run-journal'
@@ -16,7 +19,7 @@ import { loadOrCreateWebToken } from './auth'
 import type { ExternalWebAccess } from './external-access-contract'
 import { startWebHttpServer, type RunningWebServer } from './http-server'
 import { removeWebServiceState, writeWebServiceState, type WebServiceState } from './state-file'
-import { HeadlessTaskApi } from './task-api'
+import { HeadlessTaskApi, type TaskApiPorts } from './task-api'
 
 const log = createLogger('web-service')
 
@@ -41,6 +44,10 @@ export type WebServiceController = {
   isRunning: () => boolean
   // The live port when serving, else undefined (used to build the tray's "Open Web" URL).
   runningPort: () => number | undefined
+  hasRestartBlockingWork?: () => boolean
+  holdRestartAdmission?: () => () => void
+  listenExternal?: (host: string, port: number) => Promise<number>
+  stopExternal?: () => Promise<void>
 }
 
 // The I/O the controller depends on, injectable so the idempotency/attached logic is unit-testable
@@ -77,8 +84,14 @@ const createWebServiceController = (
     requestQuit,
     externalAccess,
     applicationEvents,
+    dictationAvailable,
     permissionApprovalPresence,
     taskAgent,
+    computeHosts,
+    taskNotebook,
+    sessionFilms,
+    taskNotebookEnvironment,
+    taskNotebookRuntimes,
     taskControls,
     computePreferences,
     detectActiveSessions
@@ -88,8 +101,14 @@ const createWebServiceController = (
     requestQuit: () => void
     externalAccess?: ExternalWebAccess
     applicationEvents: ApplicationEventSource
+    dictationAvailable: boolean
     permissionApprovalPresence?: PermissionApprovalPresence
     taskAgent: TaskAgentPort
+    computeHosts?: TaskApiPorts['compute']
+    taskNotebook?: TaskApiPorts['notebook']
+    sessionFilms?: TaskApiPorts['sessionFilms']
+    taskNotebookEnvironment?: ManagedNotebookSetup
+    taskNotebookRuntimes?: import('./task-api').TaskNotebookRuntimes
     taskControls?: TaskControlPorts
     computePreferences: TaskComputePreferencePort
     detectActiveSessions?: () => ReadonlyArray<{ projectId: string; sessionId: string }>
@@ -119,12 +138,18 @@ const createWebServiceController = (
     {
       commands: applicationCommands.task,
       agent: taskAgent,
+      compute: computeHosts,
+      notebook: taskNotebook,
+      sessionFilms,
+      notebookEnvironment: taskNotebookEnvironment,
+      notebookRuntimes: taskNotebookRuntimes,
       controls: taskControls,
       computePreferences,
       detectActiveSessions
     },
     {
       runJournal: createTaskRunJournal(getConfigRoot()),
+      submissionRoot: getConfigRoot(),
       subscribeEvents: (listener) =>
         applicationEvents.subscribe((event) => {
           for (const runtimeEvent of projectTaskRuntimeEvents(event)) listener(runtimeEvent)
@@ -135,6 +160,8 @@ const createWebServiceController = (
     | {
         close: () => Promise<void>
         closeExternalConnections: (principalId?: string) => void
+        listenExternal?: (host: string, port: number) => Promise<number>
+        stopExternal?: () => Promise<void>
         port: number
         configRoot: string
       }
@@ -143,6 +170,8 @@ const createWebServiceController = (
   let closing: Promise<void> | undefined
   let disposal: Promise<void> | undefined
   let disposed = false
+  let restartHolds = 0
+  let mutations = 0
   const stoppedListeners = new Set<() => void>()
 
   const closeRunning = async (): Promise<void> => {
@@ -193,6 +222,9 @@ const createWebServiceController = (
       port,
       token,
       staticRoot: join(info.appPath, 'out', 'web'),
+      // Only advertise the local browser controls when an engine and its worker are both usable.
+      dictationAvailable:
+        dictationAvailable === true && existsSync(dictationWorkerPath(info.appPath)),
       applicationCommands: {
         localWeb: applicationCommands.localWeb,
         remoteWeb: applicationCommands.remoteWeb
@@ -200,6 +232,13 @@ const createWebServiceController = (
       applicationEvents,
       permissionApprovalPresence,
       externalAccess,
+      admitMutation: () => {
+        if (restartHolds > 0) return undefined
+        mutations++
+        return () => {
+          mutations--
+        }
+      },
       tasks,
       waitUntilTasksReady: () => tasks.initialize(),
       // Attached: a graceful shutdown request stops only the web service (the app keeps running). A
@@ -218,6 +257,8 @@ const createWebServiceController = (
       port: server.port,
       configRoot,
       closeExternalConnections: server.closeExternalConnections,
+      listenExternal: server.listenExternal,
+      stopExternal: server.stopExternal,
       close: async () => {
         try {
           await server.close()
@@ -282,7 +323,21 @@ const createWebServiceController = (
       return () => stoppedListeners.delete(listener)
     },
     isRunning: () => running !== undefined,
-    runningPort: () => running?.port
+    runningPort: () => running?.port,
+    hasRestartBlockingWork: () => mutations > 0 || tasks.hasActiveWork(),
+    holdRestartAdmission: () => {
+      restartHolds++
+      return () => {
+        restartHolds--
+      }
+    },
+    listenExternal: (host, port) => {
+      if (!running?.listenExternal) throw new Error('Web service is not running.')
+      return running.listenExternal(host, port)
+    },
+    stopExternal: async () => {
+      await running?.stopExternal?.()
+    }
   }
 }
 

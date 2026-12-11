@@ -1,3 +1,4 @@
+import type { CodeBuddyAccountRequest } from '../../../shared/codebuddy-subscription'
 import type { StoreApi } from 'zustand'
 
 import {
@@ -6,12 +7,13 @@ import {
   codexSubscriptionProviderIdentity,
   xaiSubscriptionProviderIdentity,
   isCodexSubscriptionProvider
-} from '../../../shared/settings'
+} from '../../../shared/settings-runtime'
 import type {
   AgentFrameworkId,
   ProviderDeletionScenarioModelHandling,
   ProviderView,
   RefreshProviderModelsResult,
+  RefreshProviderModelsRequest,
   SettingsSnapshot,
   SaveValidatedProviderResult,
   UpsertProviderRequest,
@@ -34,12 +36,14 @@ export type ProviderAuthActions = {
   persistProvider: (request: UpsertProviderRequest) => Promise<string>
   saveProvider: (request: UpsertProviderRequest) => Promise<SaveProviderResult>
   saveAndActivateProvider: (request: UpsertProviderRequest) => Promise<SaveProviderResult>
+  addOnboardingKiloProvider: () => Promise<void>
   validateProvider: (request: ValidateProviderRequest) => Promise<ValidateProviderResult>
-  cancelCodexLogin: () => Promise<void>
+  cancelCodexLogin: (signInInstallId?: string) => Promise<void>
+  codeBuddyAccount: (request: CodeBuddyAccountRequest) => Promise<ValidateProviderResult>
   loginIsolatedCodex: () => Promise<ValidateProviderResult>
   logoutIsolatedCodex: () => Promise<ValidateProviderResult>
   loginSharedClaude: () => Promise<ValidateProviderResult>
-  cancelSharedClaudeLogin: () => Promise<void>
+  cancelSharedClaudeLogin: (signInInstallId?: string) => Promise<void>
   logoutSharedClaude: () => Promise<ValidateProviderResult>
   loginIsolatedClaude: (token: string) => Promise<ValidateProviderResult>
   loginIsolatedClaudeBrowser: () => Promise<ValidateProviderResult>
@@ -49,9 +53,14 @@ export type ProviderAuthActions = {
   waitXaiOAuthLogin: () => Promise<XaiOAuthLoginResult>
   cancelXaiOAuthLogin: () => Promise<void>
   logoutXaiOAuth: () => Promise<void>
-  refreshProviderModels: (providerId: string) => Promise<RefreshProviderModelsResult>
+  refreshProviderModels: (
+    request: string | RefreshProviderModelsRequest
+  ) => Promise<RefreshProviderModelsResult & { refreshFailed?: boolean }>
   setActiveProvider: (providerId: string, model?: string) => Promise<void>
-  setAgentFramework: (id: AgentFrameworkId) => Promise<void>
+  setAgentFramework: (
+    id: AgentFrameworkId,
+    options?: { runtimeAlreadyDetected: true }
+  ) => Promise<void>
   deleteProvider: (
     providerId: string,
     scenarioModelHandling?: ProviderDeletionScenarioModelHandling
@@ -72,8 +81,10 @@ type ProviderAuthCommands = Pick<
   | 'setAgentFramework'
   | 'validateProvider'
   | 'saveValidatedProvider'
+  | 'addOnboardingKiloProvider'
   | 'cancelCodexLogin'
   | 'cancelClaudeLogin'
+  | 'codeBuddyAccount'
   | 'loginIsolatedCodex'
   | 'logoutIsolatedCodex'
   | 'loginSharedClaude'
@@ -176,11 +187,21 @@ export const createProviderAuthSlice = <Store extends ProviderAuthHost>({
   },
 
   saveAndActivateProvider: async (request) => {
-    const result = await get().saveProvider(request)
-    if (result.providerId) {
-      await get().setActiveProvider(result.providerId, normalizeProviderModel(request.model))
+    if (request.type !== 'official' && request.type !== 'custom') {
+      const result = await get().saveProvider(request)
+      if (result.providerId && result.validation.ok && result.validation.applied !== false)
+        await get().setActiveProvider(result.providerId, normalizeProviderModel(request.model))
+      return result
     }
-    return result
+    const { providerId = '', validation } = await get().saveValidatedProvider(request)
+    if (providerId && validation.ok && validation.applied !== false)
+      await get().setActiveProvider(providerId, normalizeProviderModel(request.model))
+    return { providerId, validation }
+  },
+
+  addOnboardingKiloProvider: async () => {
+    reconcileSnapshot(await getCommands().addOnboardingKiloProvider())
+    void refreshPreflight().catch(() => undefined)
   },
 
   validateProvider: async (request) => {
@@ -193,7 +214,24 @@ export const createProviderAuthSlice = <Store extends ProviderAuthHost>({
     return result
   },
 
-  cancelCodexLogin: () => getCommands().cancelCodexLogin(),
+  cancelCodexLogin: (signInInstallId) =>
+    signInInstallId
+      ? getCommands().cancelCodexLogin(signInInstallId)
+      : getCommands().cancelCodexLogin(),
+
+  codeBuddyAccount: async (request) => {
+    const commands = getCommands()
+    const result = await commands.codeBuddyAccount(request)
+    if (request.action !== 'status' && request.action !== 'cancel') {
+      try {
+        reconcileSnapshot(await commands.getSettings())
+        if (request.action !== 'refresh' || result.category === 'auth') await refreshPreflight()
+      } catch {
+        // The account command has already completed. Settings can reload its projection separately.
+      }
+    }
+    return result
+  },
 
   loginIsolatedCodex: async () => {
     const commands = getCommands()
@@ -219,8 +257,8 @@ export const createProviderAuthSlice = <Store extends ProviderAuthHost>({
     return result
   },
 
-  cancelSharedClaudeLogin: async () => {
-    await getCommands().cancelClaudeLogin()
+  cancelSharedClaudeLogin: async (...args) => {
+    await getCommands().cancelClaudeLogin(...args)
   },
 
   logoutSharedClaude: async () => {
@@ -276,14 +314,15 @@ export const createProviderAuthSlice = <Store extends ProviderAuthHost>({
     await refreshPreflight()
   },
 
-  refreshProviderModels: async (providerId) => {
+  refreshProviderModels: async (request) => {
     const commands = getCommands()
-    const result = await commands.refreshProviderModels({ providerId })
+    const target = typeof request === 'string' ? { providerId: request } : request
+    const result = await commands.refreshProviderModels(target)
+    if (target.draft && result.code !== 'stale') return result
     try {
       reconcileSnapshot(await commands.getSettings())
-    } catch (error) {
-      // Keep the original refresh failure if best-effort reconciliation also fails.
-      if (result.ok) throw error
+    } catch {
+      if (result.ok) return { ...result, refreshFailed: true }
     }
     return result
   },
@@ -308,7 +347,7 @@ export const createProviderAuthSlice = <Store extends ProviderAuthHost>({
     await refreshPreflight()
   },
 
-  setAgentFramework: async (id) => {
+  setAgentFramework: async (id, options) => {
     const write = writeCoordinator.begin('agentFramework')
     let snapshot: SettingsSnapshot
     try {
@@ -324,7 +363,8 @@ export const createProviderAuthSlice = <Store extends ProviderAuthHost>({
     write.succeed()
 
     try {
-      await refreshFrameworkStatus(id)
+      if (options?.runtimeAlreadyDetected) await refreshPreflight()
+      else await refreshFrameworkStatus(id)
     } catch (error) {
       console.error('Failed to refresh agent framework status', error)
     }

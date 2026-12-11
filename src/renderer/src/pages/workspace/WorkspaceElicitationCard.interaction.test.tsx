@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, useState } from 'react'
 import { i18next } from '../../i18n'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -154,6 +154,269 @@ afterEach(() => {
 })
 
 describe('WorkspaceElicitationCard choice question', () => {
+  it.each(['single-select', 'multi-select'] as const)(
+    'shows independent trade-offs in %s choices, review, read-only records and reopened questions',
+    async (kind) => {
+      const options = [
+        {
+          value: 'both',
+          label: 'Both',
+          description: 'Context',
+          pros: '<b>Benefit</b>',
+          cons: 'Cost'
+        },
+        { value: 'pros', label: 'Pros only', pros: 'Benefit alone' },
+        { value: 'cons', label: 'Cons only', cons: 'Cost alone' },
+        { value: 'neither', label: 'Neither' }
+      ]
+      const tradeoffFields: ElicitationField[] = [{ ...fields[0], kind, options }, fields[1]]
+      const tradeoffRequest = { ...request, fields: tradeoffFields }
+      const onRespond = vi.fn().mockResolvedValue(undefined)
+      const pending = { ...activity.elicitation!, fields: tradeoffFields }
+      await act(async () =>
+        root.render(
+          <WorkspaceElicitationCard
+            elicitation={pending}
+            request={tradeoffRequest}
+            onRespond={onRespond}
+          />
+        )
+      )
+      const assertDetails = (): void => {
+        const row = (id: string): Element =>
+          container.querySelector(`[data-testid="elicitation-option-${id}"]`)!
+        expect(row('both').textContent).toContain('ContextPros: <b>Benefit</b>Cons: Cost')
+        expect(row('both').querySelector('b')).toBeNull()
+        expect(row('pros').textContent).toContain('Pros: Benefit alone')
+        expect(row('pros').textContent).not.toContain('Cons:')
+        expect(row('cons').textContent).toContain('Cons: Cost alone')
+        expect(row('cons').textContent).not.toContain('Pros:')
+        expect(row('neither').textContent?.trim()).toMatch(/^(4)?Neither$/)
+        expect(row('neither').querySelectorAll('span.mt-1')).toHaveLength(0)
+      }
+      assertDetails()
+      // The entire explanation remains inside the selection target.
+      await act(async () =>
+        container
+          .querySelector<HTMLSpanElement>('[data-testid="elicitation-option-both"] span.mt-1')!
+          .click()
+      )
+      expect(
+        container
+          .querySelector('[data-testid="elicitation-option-both"]')
+          ?.getAttribute('aria-pressed')
+      ).toBe('true')
+      await act(async () =>
+        container
+          .querySelector('form')!
+          .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      )
+      const answers = [
+        { fieldId: 'question_0', value: kind === 'multi-select' ? ['both'] : 'both' }
+      ]
+      expect(onRespond).toHaveBeenCalledExactlyOnceWith({
+        requestId: request.requestId,
+        action: 'accept',
+        answers
+      })
+      await act(async () =>
+        root.render(
+          <WorkspaceElicitationCard
+            key="review"
+            elicitation={{ ...pending, state: 'answered', answers }}
+          />
+        )
+      )
+      expect(container.textContent).not.toContain('Pros:')
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="elicitation-answer-row"]')!
+          .click()
+      )
+      assertDetails()
+      await act(async () =>
+        root.render(<WorkspaceElicitationCard key="readonly" elicitation={pending} readOnly />)
+      )
+      expect(
+        container.querySelector('[data-testid="elicitation-recorded-pending"]')?.textContent
+      ).toContain('Pros: <b>Benefit</b>Cons: Cost')
+      await act(async () =>
+        root.render(
+          <WorkspaceElicitationCard
+            key="reopened"
+            elicitation={pending}
+            request={tradeoffRequest}
+            onRespond={onRespond}
+          />
+        )
+      )
+      assertDetails()
+    }
+  )
+
+  it.each(['answered', 'declined'] as const)(
+    'shows progress for a saved %s decision while its continuation is pending',
+    async (state) => {
+      const durableRequest = {
+        ...request,
+        durable: { kind: 'agent-user-choice' as const, requestId: request.requestId }
+      }
+      await act(async () =>
+        root.render(
+          <WorkspaceElicitationCard
+            elicitation={{
+              ...activity.elicitation!,
+              state,
+              durable: durableRequest.durable,
+              continuationPending: true
+            }}
+            request={durableRequest}
+            onRespond={vi.fn()}
+            embedded
+          />
+        )
+      )
+      expect(
+        container.querySelector('[data-testid="elicitation-continuation-progress"]')
+      ).not.toBeNull()
+      expect(container.textContent).toContain('Resuming session')
+      expect(container.querySelector('form')).toBeNull()
+      expect(container.querySelector('[data-testid="elicitation-recovery"]')).toBeNull()
+      expect(container.querySelector('button')).toBeNull()
+    }
+  )
+
+  it('keeps the transcript answer visible while its continuation is pending', async () => {
+    await act(async () =>
+      root.render(
+        <WorkspaceElicitationCard
+          elicitation={{
+            ...activity.elicitation!,
+            state: 'answered',
+            answers: [{ fieldId: 'question_0', value: 'clinical' }],
+            continuationPending: true
+          }}
+          request={request}
+        />
+      )
+    )
+    expect(container.textContent).toContain('Clinical statistics')
+    expect(container.querySelector('[data-testid="elicitation-continuation-progress"]')).toBeNull()
+  })
+
+  it('uses the whole pending count as an entry and keeps read-only records complete', async () => {
+    const onReveal = vi.fn()
+    const elicitation = {
+      ...activity.elicitation!,
+      fields: multiQuestionFields
+    }
+    await act(async () => {
+      root.render(
+        <WorkspaceElicitationCard
+          elicitation={elicitation}
+          request={multiQuestionRequest}
+          variant="pending-placeholder"
+          onReveal={onReveal}
+        />
+      )
+    })
+    const entry = container.querySelector<HTMLButtonElement>('button')!
+    expect(entry.textContent).toBe('2 questions awaiting your answer')
+    expect(container.querySelector('h3')).toBeNull()
+    expect(container.querySelector('form')).toBeNull()
+    await act(async () => entry.click())
+    expect(onReveal).toHaveBeenCalledOnce()
+
+    await act(async () => {
+      root.render(
+        <WorkspaceElicitationCard
+          elicitation={elicitation}
+          variant="pending-placeholder"
+          readOnly
+        />
+      )
+    })
+    expect(container.textContent).toContain('No submitted answer recorded.')
+    expect(container.textContent).toContain('Which language should the skill use?')
+  })
+
+  it('preserves the current question and unsubmitted input through collapse and inline reveal', async () => {
+    const onRespond = vi.fn().mockResolvedValue(undefined)
+    const Harness = (): React.JSX.Element => {
+      const [collapsed, setCollapsed] = useState(false)
+      const [focusRequestId, setFocusRequestId] = useState(0)
+      return (
+        <>
+          <button
+            onClick={() => {
+              setCollapsed(false)
+              setFocusRequestId((current) => current + 1)
+            }}
+          >
+            Reveal
+          </button>
+          <WorkspaceElicitationCard
+            elicitation={{ ...activity.elicitation!, fields: multiQuestionFields }}
+            request={multiQuestionRequest}
+            embedded
+            collapsed={collapsed}
+            onCollapsedChange={setCollapsed}
+            focusRequestId={focusRequestId}
+            onRespond={onRespond}
+          />
+        </>
+      )
+    }
+    await act(async () => root.render(<Harness />))
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="elicitation-option-clinical"]')!
+        .click()
+    })
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[aria-label="Next question"]')!.click()
+    })
+    const textarea = container.querySelector<HTMLTextAreaElement>('textarea')!
+    await act(async () => setTextControlValue(textarea, 'Use English and include examples'))
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[aria-label="Collapse question panel"]')!.click()
+    })
+    expect(container.querySelector('form')?.hidden).toBe(true)
+    expect(
+      container.querySelector('[data-testid="elicitation-question-title"]')?.getAttribute('hidden')
+    ).toBe('')
+    expect(
+      container.querySelector('[data-testid="elicitation-question-progress"]')?.textContent
+    ).toBe('2 of 2')
+    expect(onRespond).not.toHaveBeenCalled()
+    await act(async () => {
+      Array.from(container.querySelectorAll('button'))
+        .find((button) => button.textContent === 'Reveal')!
+        .click()
+    })
+    expect(container.querySelector('form')?.hidden).toBe(false)
+    expect(container.querySelector('textarea')).toBe(textarea)
+    expect(textarea.value).toBe('Use English and include examples')
+    expect(document.activeElement).toBe(textarea)
+    await act(async () => {
+      Array.from(container.querySelectorAll('button'))
+        .find((button) => button.textContent === 'Finish')!
+        .click()
+    })
+    expect(onRespond).toHaveBeenCalledWith({
+      requestId: request.requestId,
+      action: 'accept',
+      answers: [
+        { fieldId: 'question_0', value: 'clinical' },
+        {
+          fieldId: 'question_1_custom',
+          status: 'answered',
+          value: 'Use English and include examples'
+        }
+      ]
+    })
+  })
+
   it('keeps an uncommitted durable answer editable after validation rejects it', async () => {
     const durableRequest = {
       ...request,
@@ -185,6 +448,9 @@ describe('WorkspaceElicitationCard choice question', () => {
     expect(container.querySelector('form')).not.toBeNull()
     expect(container.querySelector('[data-testid="elicitation-recovery"]')).toBeNull()
     expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      'Could not confirm that your response was submitted.'
+    )
+    expect(container.querySelector('details')?.textContent).toContain(
       'Invalid structured input response'
     )
     await act(async () =>
@@ -228,6 +494,9 @@ describe('WorkspaceElicitationCard choice question', () => {
     expect(container.querySelector('[data-testid="elicitation-recovery"]')).toBeNull()
     expect(container.querySelector('form')).not.toBeNull()
     expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      'Could not confirm that your response was submitted.'
+    )
+    expect(container.querySelector('details')?.textContent).toContain(
       'The bound specialist is unavailable.'
     )
     expect(container.textContent).not.toContain('Retry continuation')
@@ -911,7 +1180,7 @@ describe('WorkspaceElicitationCard choice question', () => {
       Array.from(
         container.querySelectorAll('[data-testid="elicitation-question-progress-segment"]')
       ).map((segment) => segment.getAttribute('data-state'))
-    ).toEqual(['upcoming', 'current'])
+    ).toEqual(['done', 'current'])
     expect(container.textContent).not.toContain('Finish')
 
     await act(async () => {
@@ -992,7 +1261,7 @@ describe('WorkspaceElicitationCard choice question', () => {
       container.querySelectorAll('[data-testid="elicitation-question-progress-segment"]')
     )
     expect(segments).toHaveLength(8)
-    expect(segments[0]?.parentElement?.classList.contains('w-16')).toBe(true)
+    expect(segments[0]?.parentElement?.classList.contains('sm:w-16')).toBe(true)
     expect(segments.every((segment) => segment.classList.contains('flex-1'))).toBe(true)
     expect(
       container.querySelector('[data-testid="elicitation-question-progress"]')?.textContent
@@ -1398,9 +1667,7 @@ describe('WorkspaceElicitationCard choice question', () => {
     expect(card?.className).toContain('sm:p-4')
     expect(card?.querySelector('h3')?.className).toContain('min-w-0')
     expect(container.querySelector('textarea[aria-label="Type your own answer"]')).not.toBeNull()
-    const longDescription = container.querySelector(
-      '[data-testid="elicitation-option-description"]'
-    )
+    const longDescription = container.querySelector('[data-testid="elicitation-description"]')
     expect(container.querySelector('h3')?.className).toContain('break-words')
     expect(longDescription?.className).toContain('whitespace-pre-wrap')
     expect(longDescription?.className).not.toContain('line-clamp-2')
@@ -1578,10 +1845,17 @@ describe('WorkspaceElicitationCard choice question', () => {
     const finish = Array.from(container.querySelectorAll('button')).find(
       (button) => button.textContent?.trim() === 'Finish'
     )
-    await act(async () => finish?.click())
+    await act(async () => {
+      finish?.click()
+      finish?.click()
+    })
+    expect(onRespond).toHaveBeenCalledTimes(1)
 
     expect(container.querySelector('[data-testid="elicitation-choice-mode"]')).not.toBeNull()
-    expect(container.querySelector('[role="alert"]')?.textContent).toBe('Bridge unavailable')
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      'Could not confirm that your response was submitted.'
+    )
+    expect(container.querySelector('details')?.textContent).toContain('Bridge unavailable')
   })
 
   it('opens an answered choice as a read-only review', async () => {
@@ -2033,7 +2307,10 @@ describe('elicitation reported input regressions', () => {
       })
     )
     await act(async () => button('Finish').click())
-    expect(container.querySelector('[role="alert"]')?.textContent).toBe('Try again')
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      'Could not confirm that your response was submitted.'
+    )
+    expect(container.querySelector('details')?.textContent).toContain('Try again')
     expect(onEditDraftChange).not.toHaveBeenCalledWith(undefined)
     await act(async () => button('Finish').click())
     expect(onEditDraftChange).toHaveBeenLastCalledWith(undefined)

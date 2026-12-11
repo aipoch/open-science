@@ -1,18 +1,67 @@
-import type { OfficialVendor } from './types'
+import {
+  bearerCatalog,
+  publicCatalog,
+  anthropicCatalog,
+  bailianCatalog,
+  openCodeCatalog
+} from './catalog-configurations'
+import type { OfficialModel, OfficialVendor } from './types'
+
+// https://platform.stepfun.ai/docs/en/guides/models/step-5
+const step5: OfficialModel = {
+  id: 'step-5',
+  contextWindow: 1_000_000,
+  maxOutputTokens: 65_536,
+  reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
+}
 
 // The shipped vendor set. Each entry owns its endpoint and catalog; model lists are intentionally
 // conservative so a vendor's unrelated model types do not appear in the composer.
+// Output limits are per vendor and model. Sources (2026-11-21): models.dev/api.json,
+// openrouter.ai/api/v1/models (top_provider.max_completion_tokens), router.requesty.ai/v1/models
+// (max_output_tokens), and the vendors' published limits. Omit unknown or dynamically routed limits.
 const definitions: readonly OfficialVendor[] = [
   {
     id: 'openai',
+    modelsListUrl: 'https://api.openai.com/v1/models',
+    modelsList: { ...bearerCatalog, knownModelsOnly: true, fields: { lifecycle: 'shutdown_date' } },
+    imageGeneration: {
+      regions: [{ id: 'global', baseUrl: 'https://api.openai.com/v1' }],
+      modelsList: { ...bearerCatalog, fields: { lifecycle: 'shutdown_date' } },
+      models: [
+        { id: 'gpt-image-2.6-sunburst', label: 'GPT Image 2.6 Sunburst' },
+        { id: 'gpt-image-2.6-flare', label: 'GPT Image 2.6 Flare' }
+      ]
+    },
     label: 'OpenAI',
     reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh'] },
     apiEndpoints: ['responses'],
     baseUrl: 'https://api.openai.com',
+    responsesBaseUrl: 'https://api.openai.com/v1',
     apiKeyUrl: 'https://platform.openai.com/api-keys',
     // The API exposes a broader mixed catalog (embeddings, image, and audio models); keep the coding
     // catalog curated here instead of importing every id from /v1/models.
     models: [
+      // https://developers.openai.com/api/docs/models/gpt-6.2-sol
+      {
+        id: 'gpt-6.2-sol',
+        contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
+        reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
+      },
+      // https://developers.openai.com/api/docs/models/gpt-6.2-astra
+      {
+        id: 'gpt-6.2-astra',
+        contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
+        reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
+      },
+      // https://developers.openai.com/api/docs/models/gpt-6.1-sol
+      {
+        id: 'gpt-6.1-sol',
+        contextWindow: 1_050_000,
+        reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
+      },
       {
         id: 'gpt-5.6-sol',
         contextWindow: 1_050_000,
@@ -20,12 +69,6 @@ const definitions: readonly OfficialVendor[] = [
       },
       {
         id: 'gpt-6-astra',
-        contextWindow: 1_050_000,
-        reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
-      },
-      // https://developers.openai.com/api/docs/models/gpt-6.1-sol
-      {
-        id: 'gpt-6.1-sol',
         contextWindow: 1_050_000,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
       },
@@ -70,22 +113,26 @@ const definitions: readonly OfficialVendor[] = [
   },
   {
     id: 'anthropic',
+    modelsListUrl: 'https://api.anthropic.com/v1/models',
+    modelsList: anthropicCatalog,
     label: 'Anthropic',
     reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] },
     baseUrl: 'https://api.anthropic.com',
     apiKeyUrl: 'https://console.anthropic.com/settings/keys',
-    modelsListUrl: 'https://api.anthropic.com/v1/models',
     models: [
-      { id: 'claude-opus-5', contextWindow: 1_000_000 },
-      { id: 'claude-opus-5-5', contextWindow: 1_000_000 },
-      { id: 'claude-fable-5-1', contextWindow: 1_000_000 },
-      { id: 'claude-opus-4-8', contextWindow: 1_000_000 },
-      { id: 'claude-sonnet-5', contextWindow: 1_000_000 },
-      { id: 'claude-sonnet-5-5', contextWindow: 1_000_000 },
+      { id: 'claude-opus-5-5', contextWindow: 1_000_000, maxOutputTokens: 128_000 },
+      { id: 'claude-opus-5', contextWindow: 1_000_000, maxOutputTokens: 128_000 },
+      // https://platform.claude.com/docs/en/models/fable-5-2/overview
+      { id: 'claude-fable-5-2', contextWindow: 1_000_000, maxOutputTokens: 128_000 },
+      { id: 'claude-fable-5-1', contextWindow: 1_000_000, maxOutputTokens: 128_000 },
+      { id: 'claude-opus-4-8', contextWindow: 1_000_000, maxOutputTokens: 128_000 },
+      { id: 'claude-sonnet-5', contextWindow: 1_000_000, maxOutputTokens: 128_000 },
+      { id: 'claude-sonnet-5-5', contextWindow: 1_000_000, maxOutputTokens: 128_000 },
       // https://platform.claude.com/docs/en/models/haiku-5-5/overview
-      { id: 'claude-haiku-5-5', contextWindow: 1_000_000 },
+      { id: 'claude-haiku-5-5', contextWindow: 1_000_000, maxOutputTokens: 128_000 },
       {
         id: 'claude-haiku-4-5-20251001',
+        maxOutputTokens: 64_000,
         contextWindow: 200_000,
         reasoningEffort: { supported: false }
       }
@@ -96,6 +143,21 @@ const definitions: readonly OfficialVendor[] = [
   },
   {
     id: 'xai',
+    modelsListUrl: 'https://api.x.ai/v1/language-models',
+    modelsList: {
+      ...bearerCatalog,
+      itemsPath: 'models',
+      fields: {
+        name: 'name',
+        supportsImageInput: { path: 'input_modalities', includes: 'image' },
+        efforts: 'capabilities.reasoning_effort'
+      },
+      enrichment: {
+        url: 'https://api.x.ai/v1/models',
+        itemsPath: 'data',
+        fields: { contextWindow: 'context_length' }
+      }
+    },
     label: 'xAI (Grok)',
     // xAI documents four selectable effort values for Grok 4.6 and 4.7. Models with a different capability
     // override this default below; models without a documented effort control stay unsupported.
@@ -138,12 +200,23 @@ const definitions: readonly OfficialVendor[] = [
     // Keep this curated: the account catalog can also contain Deep Research SKUs with different
     // request semantics, while this provider entry is for the two core text models.
     models: [
-      { id: 'apodex-1.1', contextWindow: 262_144 },
-      { id: 'apodex-1.1-mini', contextWindow: 262_144 }
+      { id: 'apodex-1.1', contextWindow: 262_144, maxOutputTokens: 262_144 },
+      { id: 'apodex-1.1-mini', contextWindow: 262_144, maxOutputTokens: 262_144 }
     ]
   },
   {
     id: 'deepseek',
+    modelsListUrl: 'https://api.deepseek.com/v1/models',
+    modelsList: {
+      ...bearerCatalog,
+      fields: {
+        name: 'name',
+        contextWindow: 'context_window',
+        maxOutputTokens: 'max_output_tokens',
+        supportsImageInput: { path: 'input_modalities', includes: 'image' },
+        efforts: 'effort.supported_levels'
+      }
+    },
     label: 'DeepSeek',
     // DeepSeek V4 supports an explicit thinking-off switch plus high/max reasoning effort.
     reasoningEffort: { supported: true, values: ['none', 'high', 'max'] },
@@ -156,22 +229,17 @@ const definitions: readonly OfficialVendor[] = [
     chatCompletionsBaseUrl: 'https://api.deepseek.com/v1',
     responsesBaseUrl: 'https://api.deepseek.com',
     apiKeyUrl: 'https://platform.deepseek.com/api_keys',
-    modelsListUrl: 'https://api.deepseek.com/v1/models',
     models: [
-      { id: 'deepseek-v4-pro', contextWindow: 1_000_000 },
       // DeepSeek V4.1 Flash uses the stable API id deepseek-flash.
-      { id: 'deepseek-flash', contextWindow: 1_000_000 },
-      { id: 'deepseek-v4-flash', contextWindow: 1_000_000 },
-      { id: 'deepseek-v4-flash-vision-exp', contextWindow: 1_000_000 }
+      { id: 'deepseek-flash', contextWindow: 1_000_000, maxOutputTokens: 384_000 },
+      { id: 'deepseek-v4-pro', contextWindow: 1_000_000, maxOutputTokens: 384_000 },
+      { id: 'deepseek-v4-flash', contextWindow: 1_000_000, maxOutputTokens: 384_000 },
+      { id: 'deepseek-v4-flash-vision-exp', contextWindow: 1_000_000, maxOutputTokens: 384_000 }
     ],
-    // Bundled DeepSeek V4 models serve the native Responses API. Keep the explicit list because the
-    // vendor also exposes non-Responses models through its live model catalog.
-    responsesModels: [
-      'deepseek-flash',
-      'deepseek-v4-pro',
-      'deepseek-v4-flash',
-      'deepseek-v4-flash-vision-exp'
-    ],
+    // DeepSeek's native Responses API accepts the stable `deepseek-flash` id and V4 Pro. The
+    // `deepseek-v4-flash` and `deepseek-v4-flash-vision-exp` aliases remain Chat Completions /
+    // Anthropic-compatible models even though they route to the current Flash backend.
+    responsesModels: ['deepseek-flash', 'deepseek-v4-pro'],
     // V4.1 Flash accepts image input; the legacy Flash ids now route to the same model.
     // Keep Pro text-only, and apply these capabilities to ids received through live refresh too.
     multimodal: {
@@ -180,6 +248,18 @@ const definitions: readonly OfficialVendor[] = [
   },
   {
     id: 'bailian',
+    imageGeneration: {
+      // The chat catalog's global region is US, not Singapore. Do not borrow its key.
+      regions: [{ id: 'china', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' }],
+      modelsList: {
+        ...bailianCatalog,
+        filter: { path: 'inference_metadata.response_modality', includes: 'Image' }
+      },
+      models: [
+        { id: 'qwen-image-3.0-pro', label: 'Qwen Image 3.0 Pro' },
+        { id: 'qwen-image-3.0', label: 'Qwen Image 3.0' }
+      ]
+    },
     label: 'Bailian',
     // Keep effort hidden for models that only expose protocol-specific thinking controls. Models
     // with a documented cross-protocol effort vocabulary override this default below.
@@ -192,6 +272,11 @@ const definitions: readonly OfficialVendor[] = [
     regions: [
       {
         id: 'china',
+        modelsListUrl: 'https://{workspaceId}.cn-beijing.maas.aliyuncs.com/api/v1/models',
+        modelsList: {
+          ...bailianCatalog,
+          inputs: [{ id: 'workspaceId', location: 'url', required: true }]
+        },
         label: 'China',
         baseUrl: 'https://dashscope.aliyuncs.com/apps/anthropic/v1/messages',
         chatCompletionsBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
@@ -199,6 +284,8 @@ const definitions: readonly OfficialVendor[] = [
       },
       {
         id: 'global',
+        modelsListUrl: 'https://dashscope-us.aliyuncs.com/api/v1/models',
+        modelsList: bailianCatalog,
         label: 'Global',
         baseUrl: 'https://dashscope-us.aliyuncs.com/apps/anthropic/v1/messages',
         chatCompletionsBaseUrl: 'https://dashscope-us.aliyuncs.com/compatible-mode/v1',
@@ -209,9 +296,21 @@ const definitions: readonly OfficialVendor[] = [
     // contains image, audio, video, embedding, and other models outside this chat-provider surface.
     models: [
       {
+        id: 'qwen4-max-preview',
+        contextWindow: 1_000_000,
+        maxOutputTokens: 393_216,
+        reasoningEffort: { supported: true, values: ['low', 'medium', 'xhigh'] }
+      },
+      {
         id: 'qwen3.8-max',
         contextWindow: 983_616,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'xhigh'] }
+      },
+      {
+        id: 'qwen4-max',
+        contextWindow: 1_000_000,
+        maxOutputTokens: 262_144,
+        reasoningEffort: { supported: true, values: ['low', 'high', 'xhigh'] }
       },
       { id: 'qwen3.7-plus', contextWindow: 1_000_000 },
       { id: 'qwen3.7-max', contextWindow: 1_000_000 },
@@ -221,21 +320,26 @@ const definitions: readonly OfficialVendor[] = [
       {
         id: 'deepseek-v4-flash-0731',
         contextWindow: 1_000_000,
+        maxOutputTokens: 384_000,
         reasoningEffort: { supported: true, values: ['high', 'max'] }
       },
       {
         id: 'deepseek-v4-pro',
         contextWindow: 1_000_000,
+        maxOutputTokens: 384_000,
         reasoningEffort: { supported: true, values: ['high', 'max'] }
       },
       {
         id: 'deepseek-v4-flash',
         contextWindow: 1_000_000,
+        maxOutputTokens: 384_000,
         reasoningEffort: { supported: true, values: ['high', 'max'] }
       }
     ],
     responsesModels: [
+      'qwen4-max-preview',
       'qwen3.8-max',
+      'qwen4-max',
       'qwen3.7-plus',
       'qwen3.7-max',
       'qwen3.7-flash',
@@ -244,7 +348,9 @@ const definitions: readonly OfficialVendor[] = [
     ],
     multimodal: {
       multimodalModels: [
+        'qwen4-max-preview',
         'qwen3.8-max',
+        'qwen4-max',
         'qwen3.7-plus',
         'qwen3.7-flash',
         'qwen3.6-plus',
@@ -255,51 +361,120 @@ const definitions: readonly OfficialVendor[] = [
   {
     id: 'bailianplan',
     label: 'Bailian for Plan',
-    // The qwen3.8, GLM, and DeepSeek entries below override this conservative default.
     reasoningEffort: { supported: false },
     apiEndpoints: ['messages', 'chat-completions'],
-    baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic',
-    chatCompletionsBaseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
-    apiKeyUrl: 'https://bailian.console.aliyun.com/cn-beijing?tab=plan#/efm/subscription/overview',
+    regions: [
+      {
+        // Existing accounts without a saved region use Beijing.
+        id: 'china',
+        label: 'China (Beijing)',
+        baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic',
+        chatCompletionsBaseUrl:
+          'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+        apiKeyUrl:
+          'https://bailian.console.aliyun.com/cn-beijing?tab=plan#/efm/subscription/overview'
+      },
+      {
+        id: 'global',
+        label: 'International (Singapore)',
+        baseUrl: 'https://token-plan.ap-southeast-1.maas.aliyuncs.com/apps/anthropic',
+        chatCompletionsBaseUrl:
+          'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1',
+        apiKeyUrl:
+          'https://modelstudio.console.alibabacloud.com/ap-southeast-1?tab=plan#/efm/subscription/overview'
+      }
+    ],
+    responsesModels: ['qwen4-max-preview', 'qwen4-max'],
+    // General-purpose chat models listed by both the Beijing and Singapore Token Plans.
     models: [
+      {
+        id: 'qwen4-max-preview',
+        contextWindow: 1_000_000,
+        maxOutputTokens: 393_216,
+        reasoningEffort: { supported: true, values: ['low', 'medium', 'xhigh'] }
+      },
       {
         id: 'qwen3.8-max',
         contextWindow: 983_616,
+        maxOutputTokens: 131_072,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'xhigh'] }
       },
       {
-        id: 'qwen3.8-max-preview',
-        contextWindow: 983_616,
+        id: 'qwen4-max',
+        contextWindow: 1_000_000,
+        maxOutputTokens: 262_144,
+        reasoningEffort: { supported: true, values: ['low', 'high', 'xhigh'] }
+      },
+      { id: 'auto', contextWindow: 1_000_000, maxOutputTokens: 393_216 },
+      {
+        id: 'qwen3.8-flash',
+        contextWindow: 1_000_000,
+        maxOutputTokens: 131_072,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'xhigh'] }
       },
-      { id: 'qwen3.7-max', contextWindow: 1_000_000 },
-      { id: 'qwen3.7-plus', contextWindow: 1_000_000 },
-      { id: 'qwen3.6-flash', contextWindow: 1_000_000 },
+      { id: 'qwen3.7-max', contextWindow: 1_000_000, maxOutputTokens: 131_072 },
+      { id: 'qwen3.7-plus', contextWindow: 1_000_000, maxOutputTokens: 65_536 },
+      { id: 'qwen3.6-flash', contextWindow: 1_000_000, maxOutputTokens: 65_536 },
+      {
+        id: 'glm-5.3',
+        contextWindow: 1_048_576,
+        maxOutputTokens: 131_072,
+        reasoningEffort: { supported: true, values: ['low', 'high', 'max'] }
+      },
       {
         id: 'glm-5.2',
         contextWindow: 1_000_000,
+        maxOutputTokens: 131_072,
         reasoningEffort: { supported: true, values: ['high', 'max'] }
+      },
+      {
+        id: 'deepseek-v4.1-flash',
+        contextWindow: 1_000_000,
+        maxOutputTokens: 393_216,
+        reasoningEffort: { supported: true, values: ['low', 'high', 'max'] }
+      },
+      {
+        id: 'deepseek-v4.1-flash-1017',
+        contextWindow: 1_000_000,
+        maxOutputTokens: 393_216
       },
       {
         id: 'deepseek-v4-pro',
         contextWindow: 1_000_000,
+        maxOutputTokens: 384_000,
         reasoningEffort: { supported: true, values: ['high', 'max'] }
+      },
+      {
+        id: 'deepseek-v4-pro-0813',
+        contextWindow: 1_000_000,
+        maxOutputTokens: 393_216,
+        reasoningEffort: { supported: true, values: ['low', 'high', 'max'] }
       },
       {
         id: 'deepseek-v4-flash-0731',
         contextWindow: 1_000_000,
+        maxOutputTokens: 384_000,
         reasoningEffort: { supported: true, values: ['high', 'max'] }
       }
     ],
     multimodal: {
-      multimodalModels: ['qwen3.8-max', 'qwen3.8-max-preview', 'qwen3.7-plus', 'qwen3.6-flash']
+      multimodalModels: [
+        'qwen3.8-max',
+        'qwen4-max-preview',
+        'qwen4-max',
+        'qwen3.8-flash',
+        'deepseek-v4.1-flash',
+        'deepseek-v4.1-flash-1017',
+        'qwen3.7-plus',
+        'qwen3.6-flash'
+      ]
     }
   },
   {
     id: 'zhipu',
     label: 'Zhipu AI (GLM)',
     reasoningEffort: { supported: false },
-    // GLM serves overseas from Z.AI and mainland China from BigModel (智谱) — different hosts and
+    // GLM serves overseas from Z.AI and mainland China from BigModel (Zhipu AI) — different hosts and
     // separate consoles, so they are distinct endpoints rather than one base URL. Each region also
     // publishes an OpenAI-compatible route under `/api/paas/v4` (not `/v1`), so Codex can bridge it.
     apiEndpoints: ['messages', 'chat-completions'],
@@ -321,31 +496,36 @@ const definitions: readonly OfficialVendor[] = [
     ],
     models: [
       {
-        id: 'glm-5.3',
-        contextWindow: 1_000_000,
-        reasoningEffort: { supported: true, values: ['low', 'high', 'max'] }
-      },
-      {
         id: 'glm-5.3-flash',
         contextWindow: 1_000_000,
+        maxOutputTokens: 131_072,
+        reasoningEffort: { supported: true, values: ['low', 'high', 'max'] }
+      },
+      // Pre-register the Coding Plan model ID for the standard API rollout.
+      { id: 'glm-5.4', contextWindow: 1_000_000 },
+      {
+        id: 'glm-5.3',
+        contextWindow: 1_000_000,
+        maxOutputTokens: 131_072,
         reasoningEffort: { supported: true, values: ['low', 'high', 'max'] }
       },
       {
         id: 'glm-5.2',
         contextWindow: 1_000_000,
+        maxOutputTokens: 131_072,
         reasoningEffort: { supported: true, values: ['none', 'high', 'max'] }
       },
-      { id: 'glm-5.1', contextWindow: 200_000 },
-      { id: 'glm-5', contextWindow: 200_000 },
-      { id: 'glm-5v-turbo', contextWindow: 200_000 },
-      { id: 'glm-5-turbo', contextWindow: 200_000 },
-      { id: 'glm-4.5-air', contextWindow: 128_000 }
+      { id: 'glm-5.1', contextWindow: 200_000, maxOutputTokens: 131_072 },
+      { id: 'glm-5', contextWindow: 200_000, maxOutputTokens: 131_072 },
+      { id: 'glm-5v-turbo', contextWindow: 200_000, maxOutputTokens: 131_072 },
+      { id: 'glm-5-turbo', contextWindow: 200_000, maxOutputTokens: 131_072 },
+      { id: 'glm-4.5-air', contextWindow: 128_000, maxOutputTokens: 98_304 }
     ],
     // GLM usually marks vision variants with a `v` after the major version (e.g. glm-5v-turbo), but
-    // GLM-5.3-Flash is also natively multimodal without that marker.
+    // GLM-5.3-Flash and GLM-5.4 support image input without that marker.
     multimodal: {
       multimodalModelPattern: /glm-\d+v/i,
-      multimodalModels: ['glm-5.3-flash']
+      multimodalModels: ['glm-5.3-flash', 'glm-5.4']
     }
   },
   {
@@ -373,31 +553,43 @@ const definitions: readonly OfficialVendor[] = [
         apiKeyUrl: 'https://bigmodel.cn/glm-coding'
       }
     ],
-    // The coding plan omits glm-5v-turbo, but serves the natively multimodal GLM-5.3-Flash.
     models: [
-      {
-        id: 'glm-5.3',
-        contextWindow: 1_000_000,
-        reasoningEffort: { supported: true, values: ['low', 'high', 'max'] }
-      },
       {
         id: 'glm-5.3-flash',
         contextWindow: 1_000_000,
+        maxOutputTokens: 131_072,
+        reasoningEffort: { supported: true, values: ['low', 'high', 'max'] }
+      },
+      { id: 'glm-5.4', contextWindow: 1_000_000 },
+      {
+        id: 'glm-5.3',
+        contextWindow: 1_000_000,
+        maxOutputTokens: 131_072,
         reasoningEffort: { supported: true, values: ['low', 'high', 'max'] }
       },
       {
         id: 'glm-5.2',
         contextWindow: 1_000_000,
+        maxOutputTokens: 131_072,
         reasoningEffort: { supported: true, values: ['none', 'high', 'max'] }
       },
       { id: 'glm-5.1', contextWindow: 200_000 },
       { id: 'glm-5', contextWindow: 200_000 },
-      { id: 'glm-5-turbo', contextWindow: 200_000 }
+      { id: 'glm-5-turbo', contextWindow: 200_000, maxOutputTokens: 131_072 }
     ],
-    multimodal: { multimodalModels: ['glm-5.3-flash'] }
+    multimodal: { multimodalModels: ['glm-5.3-flash', 'glm-5.4'] }
   },
   {
     id: 'kimi',
+    modelsListUrl: 'https://api.moonshot.cn/v1/models',
+    modelsList: {
+      ...bearerCatalog,
+      fields: {
+        contextWindow: 'context_length',
+        supportsImageInput: 'supports_image_in',
+        supportsReasoning: 'supports_reasoning'
+      }
+    },
     label: 'Kimi (Moonshot)',
     reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] },
     // Moonshot serves both routes on one host: Anthropic /v1/messages under `/anthropic` and the
@@ -407,22 +599,23 @@ const definitions: readonly OfficialVendor[] = [
     baseUrl: 'https://api.moonshot.cn/anthropic',
     chatCompletionsBaseUrl: 'https://api.moonshot.cn/v1',
     apiKeyUrl: 'https://platform.kimi.com/console',
-    modelsListUrl: 'https://api.moonshot.cn/v1/models',
     models: [
-      { id: 'kimi-k3', contextWindow: 1_000_000 },
       // https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart
       {
         id: 'kimi-k3.1-pro',
         contextWindow: 1_048_576,
+        maxOutputTokens: 1_048_576,
         reasoningEffort: { supported: true, values: ['low', 'high', 'max'] }
       },
+      { id: 'kimi-k3', contextWindow: 1_000_000, maxOutputTokens: 1_048_576 },
       {
         id: 'kimi-k3.1-pro-highspeed',
         contextWindow: 1_048_576,
+        maxOutputTokens: 1_048_576,
         reasoningEffort: { supported: true, values: ['low', 'high', 'max'] }
       },
-      { id: 'kimi-k2.7-code', contextWindow: 256_000 },
-      { id: 'kimi-k2.6', contextWindow: 256_000 },
+      { id: 'kimi-k2.7-code', contextWindow: 256_000, maxOutputTokens: 262_144 },
+      { id: 'kimi-k2.6', contextWindow: 256_000, maxOutputTokens: 262_144 },
       { id: 'kimi-k2.5', contextWindow: 256_000 }
     ],
     // Vision arrives with the k3 generation; older k2.x chat models are text-only.
@@ -441,20 +634,36 @@ const definitions: readonly OfficialVendor[] = [
     chatCompletionsBaseUrl: 'https://api.kimi.com/coding/v1',
     apiKeyUrl: 'https://www.kimi.com/code/docs',
     models: [
+      // The coding subscription uses an unprefixed ID and grants up to 1M context by plan.
+      // https://www.kimi.com/code/docs/en/kimi-code/models.html
+      { id: 'k3.1-pro', contextWindow: 1_048_576 },
       {
         id: 'kimi-k3',
         contextWindow: 1_000_000,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
       },
-      { id: 'kimi-for-coding', contextWindow: 1_048_576 },
-      { id: 'kimi-for-coding-highspeed', contextWindow: 256_000 }
+      { id: 'kimi-for-coding', contextWindow: 1_048_576, maxOutputTokens: 32_768 },
+      { id: 'kimi-for-coding-highspeed', contextWindow: 256_000, maxOutputTokens: 32_768 }
     ],
-    // Only the k3 model in this plan is vision-capable; the coding-tuned ids are text-only.
-    multimodal: { multimodalModels: ['kimi-k3', 'kimi-for-coding'] }
+    multimodal: { multimodalModels: ['k3.1-pro', 'kimi-k3', 'kimi-for-coding'] }
   },
   {
     id: 'minimax',
     label: 'MiniMax',
+    // Image hosts are independent of the region's chat API.
+    // https://platform.minimax.io/docs/guides/image-generation
+    // China endpoint verified against https://api.minimax.cn/v1/images/generations.
+    imageGeneration: {
+      regions: [
+        { id: 'global', baseUrl: 'https://api.minimax.io/v1' },
+        { id: 'china', baseUrl: 'https://api.minimax.cn/v1' }
+      ],
+      modelsList: bearerCatalog,
+      models: [
+        { id: 'MiniMax-H3-Image', label: 'MiniMax H3 Image' },
+        { id: 'MiniMax-H3-Image-Highspeed', label: 'MiniMax H3 Image Highspeed' }
+      ]
+    },
     reasoningEffort: { supported: false },
     // MiniMax serves the Anthropic /v1/messages route under `/anthropic`, plus the OpenAI-compatible
     // /v1/chat/completions and OpenAI Responses /v1/responses under `/v1`, from a Global host (.io) and
@@ -464,6 +673,8 @@ const definitions: readonly OfficialVendor[] = [
     regions: [
       {
         id: 'global',
+        modelsListUrl: 'https://api.minimax.io/v1/models',
+        modelsList: bearerCatalog,
         label: 'Global',
         baseUrl: 'https://api.minimax.io/anthropic',
         chatCompletionsBaseUrl: 'https://api.minimax.io/v1',
@@ -471,6 +682,8 @@ const definitions: readonly OfficialVendor[] = [
       },
       {
         id: 'china',
+        modelsListUrl: 'https://api.minimax.cn/v1/models',
+        modelsList: bearerCatalog,
         label: 'China',
         baseUrl: 'https://api.minimaxi.com/anthropic',
         chatCompletionsBaseUrl: 'https://api.minimaxi.com/v1',
@@ -478,20 +691,24 @@ const definitions: readonly OfficialVendor[] = [
       }
     ],
     models: [
+      // M4 and M3.1 always think and support five effort levels (default: max).
+      // https://platform.minimax.cn/docs/guides/text-generation
+      {
+        id: 'MiniMax-M4',
+        contextWindow: 1_000_000,
+        reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
+      },
+      {
+        id: 'MiniMax-M3.1-Flash',
+        contextWindow: 1_000_000,
+        reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
+      },
       // MiniMax documents M3 reasoning as a binary thinking switch: none disables thinking and high
       // enables Adaptive Thinking. Older M2 models remain conservative until documented otherwise.
       {
         id: 'MiniMax-M3',
         contextWindow: 1_000_000,
         reasoningEffort: { supported: true, values: ['none', 'high'] }
-      },
-      // M3.1 always thinks and supports five effort levels (default: max). Keep M3 as the
-      // default and retain the Preview id for existing selections.
-      // https://platform.minimax.cn/docs/guides/text-generation
-      {
-        id: 'MiniMax-M3.1-Flash',
-        contextWindow: 1_000_000,
-        reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
       },
       {
         id: 'MiniMax-M3.1-Flash-Preview',
@@ -501,9 +718,14 @@ const definitions: readonly OfficialVendor[] = [
       { id: 'MiniMax-M2.7', contextWindow: 204_800 },
       { id: 'MiniMax-M2.5', contextWindow: 204_800 }
     ],
-    // M3 and M3.1 are natively multimodal; older M2 models remain text-only.
+    // M4, M3 and M3.1 are natively multimodal; older M2 models remain text-only.
     multimodal: {
-      multimodalModels: ['MiniMax-M3', 'MiniMax-M3.1-Flash', 'MiniMax-M3.1-Flash-Preview']
+      multimodalModels: [
+        'MiniMax-M4',
+        'MiniMax-M3',
+        'MiniMax-M3.1-Flash',
+        'MiniMax-M3.1-Flash-Preview'
+      ]
     }
   },
   {
@@ -519,28 +741,30 @@ const definitions: readonly OfficialVendor[] = [
     regions: [
       {
         id: 'global',
+        modelsListUrl: 'https://api.stepfun.ai/v1/models',
+        modelsList: bearerCatalog,
         label: 'Global',
         baseUrl: 'https://api.stepfun.ai',
         chatCompletionsBaseUrl: 'https://api.stepfun.ai/v1',
-        apiKeyUrl: 'https://platform.stepfun.ai/interface-key',
-        modelsListUrl: 'https://api.stepfun.ai/v1/models'
+        apiKeyUrl: 'https://platform.stepfun.ai/interface-key'
       },
       {
         id: 'china',
+        modelsListUrl: 'https://api.stepfun.com/v1/models',
+        modelsList: bearerCatalog,
         label: 'China',
         baseUrl: 'https://api.stepfun.com',
         chatCompletionsBaseUrl: 'https://api.stepfun.com/v1',
-        apiKeyUrl: 'https://platform.stepfun.com/interface-key',
-        modelsListUrl: 'https://api.stepfun.com/v1/models'
+        apiKeyUrl: 'https://platform.stepfun.com/interface-key'
       }
     ],
     models: [
+      step5,
       { id: 'step-5-preview', contextWindow: 1_000_000 },
       { id: 'step-3.7-flash', contextWindow: 262_144 },
       { id: 'step-3.5-flash', contextWindow: 262_144 }
     ],
-    // Step 5 Preview and step-3.7-flash are multimodal; step-3.5-flash is text-only.
-    multimodal: { multimodalModels: ['step-5-preview', 'step-3.7-flash'] }
+    multimodal: { multimodalModels: [step5.id, 'step-5-preview', 'step-3.7-flash'] }
   },
   {
     id: 'stepplan',
@@ -569,23 +793,26 @@ const definitions: readonly OfficialVendor[] = [
       }
     ],
     // step-router-v1 auto-switches between deepseek-v4-pro and step-3.7-flash; step-3.5-flash-2603 is
-    // the high-frequency-agent build. Step 5 Preview leads as the recommended flagship default.
+    // the high-frequency-agent build.
     models: [
-      { id: 'step-5-preview', contextWindow: 1_000_000 },
-      { id: 'step-3.7-flash', contextWindow: 262_144 },
-      { id: 'step-3.5-flash', contextWindow: 262_144 },
+      step5,
+      { id: 'step-5-preview', contextWindow: 1_000_000, maxOutputTokens: 65_536 },
+      { id: 'step-3.7-flash', contextWindow: 262_144, maxOutputTokens: 256_000 },
+      { id: 'step-3.5-flash', contextWindow: 262_144, maxOutputTokens: 256_000 },
       {
         id: 'step-3.5-flash-2603',
         contextWindow: 262_144,
+        maxOutputTokens: 256_000,
         reasoningEffort: { supported: true, values: ['low', 'high'] }
       },
-      { id: 'step-router-v1', contextWindow: 262_144 }
+      { id: 'step-router-v1', contextWindow: 262_144, maxOutputTokens: 256_000 }
     ],
-    // Step 5 Preview and step-3.7-flash are multimodal; the agent/code builds are text-only.
-    multimodal: { multimodalModels: ['step-5-preview', 'step-3.7-flash'] }
+    multimodal: { multimodalModels: [step5.id, 'step-5-preview', 'step-3.7-flash'] }
   },
   {
     id: 'xiaomimimo',
+    modelsListUrl: 'https://api.xiaomimimo.com/v1/models',
+    modelsList: bearerCatalog,
     label: 'Xiaomi MIMO',
     reasoningEffort: { supported: true, values: ['none', 'high'] },
     // Xiaomi MiMo exposes both routes: Anthropic /v1/messages under `/anthropic` and the OpenAI-compatible
@@ -594,13 +821,12 @@ const definitions: readonly OfficialVendor[] = [
     baseUrl: 'https://api.xiaomimimo.com/anthropic',
     chatCompletionsBaseUrl: 'https://api.xiaomimimo.com/v1',
     apiKeyUrl: 'https://platform.xiaomimimo.com/console/api-keys',
-    modelsListUrl: 'https://api.xiaomimimo.com/v1/models',
     models: [
-      { id: 'mimo-v2.6-pro', contextWindow: 1_000_000 },
-      { id: 'mimo-v2.6-flash', contextWindow: 1_000_000 },
-      { id: 'mimo-v2.6-pro-ultraspeed', contextWindow: 1_000_000 },
-      { id: 'mimo-v2.5-pro', contextWindow: 1_000_000 },
-      { id: 'mimo-v2.5', contextWindow: 1_000_000 }
+      { id: 'mimo-v2.6-pro', contextWindow: 1_000_000, maxOutputTokens: 131_072 },
+      { id: 'mimo-v2.6-flash', contextWindow: 1_000_000, maxOutputTokens: 131_072 },
+      { id: 'mimo-v2.6-pro-ultraspeed', contextWindow: 1_000_000, maxOutputTokens: 131_072 },
+      { id: 'mimo-v2.5-pro', contextWindow: 1_000_000, maxOutputTokens: 131_072 },
+      { id: 'mimo-v2.5', contextWindow: 1_000_000, maxOutputTokens: 131_072 }
     ],
     // V2.6 supports image input on both APIs; keep capabilities scoped to the documented ids.
     // https://mimo.mi.com/docs/en-US/news/latest/v2-6
@@ -623,6 +849,19 @@ const definitions: readonly OfficialVendor[] = [
       // Keep China first: pre-region provider records must retain their original endpoint.
       {
         id: 'china',
+        modelsListUrl: 'https://token.sensenova.cn/v1/models',
+        modelsList: {
+          ...bearerCatalog,
+          filter: { path: 'output_modalities', includes: 'text' },
+          fields: {
+            name: 'name',
+            contextWindow: 'context_length',
+            maxOutputTokens: 'max_output_length',
+            supportsImageInput: { path: 'input_modalities', includes: 'image' },
+            supportsTools: { path: 'supported_features', includes: 'tools' },
+            supportsReasoning: { path: 'supported_features', includes: 'reasoning' }
+          }
+        },
         label: 'China',
         baseUrl: 'https://token.sensenova.cn',
         chatCompletionsBaseUrl: 'https://token.sensenova.cn/v1',
@@ -630,6 +869,7 @@ const definitions: readonly OfficialVendor[] = [
       },
       {
         id: 'global',
+        modelsList: false,
         label: 'Global',
         baseUrl: 'https://token.sensenova.ai',
         chatCompletionsBaseUrl: 'https://token.sensenova.ai/v1',
@@ -639,9 +879,9 @@ const definitions: readonly OfficialVendor[] = [
       }
     ],
     models: [
-      { id: 'sensenova-6.8-flash-lite', contextWindow: 262_144 },
+      { id: 'sensenova-6.8-flash-lite', contextWindow: 262_144, maxOutputTokens: 65_536 },
       { id: 'deepseek-v4-pro', contextWindow: 1_000_000, apiEndpoint: 'chat-completions' },
-      { id: 'deepseek-v4-flash', contextWindow: 1_000_000 },
+      { id: 'deepseek-v4-flash', contextWindow: 1_000_000, maxOutputTokens: 65_536 },
       { id: 'glm-5.2', contextWindow: 1_000_000, apiEndpoint: 'chat-completions' },
       { id: 'kimi-k3', contextWindow: 1_000_000, apiEndpoint: 'chat-completions' },
       // Preserve pinned selections without silently migrating them to a different model.
@@ -653,6 +893,14 @@ const definitions: readonly OfficialVendor[] = [
   },
   {
     id: 'volcengine',
+    imageGeneration: {
+      regions: [{ id: 'china', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3' }],
+      modelsList: {
+        ...bearerCatalog,
+        filter: { path: 'domain', includes: 'ImageGeneration' }
+      },
+      models: [{ id: 'doubao-seedream-5-5-261028', label: 'Seedream 5.5' }]
+    },
     label: 'Volcengine Ark',
     reasoningEffort: { supported: true, values: ['minimal', 'low', 'medium', 'high'] },
     // ByteDance's Volcengine Ark serves all three routes on one host: the Anthropic-compatible
@@ -715,6 +963,8 @@ const definitions: readonly OfficialVendor[] = [
     regions: [
       {
         id: 'international',
+        modelsListUrl: 'https://tokenhub-intl.tencentcloudmaas.com/v1/models',
+        modelsList: { ...bearerCatalog, fields: { name: 'name', lifecycle: 'status' } },
         label: 'International (Singapore)',
         baseUrl: 'https://tokenhub-intl.tencentcloudmaas.com',
         chatCompletionsBaseUrl: 'https://tokenhub-intl.tencentcloudmaas.com/v1',
@@ -722,6 +972,8 @@ const definitions: readonly OfficialVendor[] = [
       },
       {
         id: 'china',
+        modelsListUrl: 'https://tokenhub.tencentmaas.com/v1/models',
+        modelsList: { ...bearerCatalog, fields: { name: 'name', lifecycle: 'status' } },
         label: 'China (Guangzhou)',
         baseUrl: 'https://tokenhub.tencentmaas.com',
         chatCompletionsBaseUrl: 'https://tokenhub.tencentmaas.com/v1',
@@ -729,16 +981,31 @@ const definitions: readonly OfficialVendor[] = [
       }
     ],
     models: [
+      { id: 'hy4', contextWindow: 1_000_000 },
       { id: 'hy4-preview', contextWindow: 1_000_000 },
       { id: 'glm-5.3', contextWindow: 1_000_000 },
       { id: 'glm-5.3-flash', contextWindow: 1_000_000 },
       { id: 'kimi-k3', contextWindow: 1_048_576 },
+      { id: 'deepseek/deepseek-flash', contextWindow: 1_000_000 },
+      { id: 'deepseek-v4.1-flash', contextWindow: 1_000_000 },
       { id: 'deepseek-v4-flash', contextWindow: 1_000_000 },
       { id: 'deepseek-v4-pro', contextWindow: 1_000_000 },
       { id: 'minimax-m3', contextWindow: 1_000_000 }
-    ]
-    // The curated language models above are text-only in TokenHub's model matrix, so no
-    // `multimodal` rule.
+    ],
+    // Image input follows explicit model declarations; the International matrix omits image
+    // labels for Kimi K3 and MiniMax M3, so omission there is not evidence of text-only models.
+    // https://cloud.tencent.com/document/product/1823/130051
+    // https://intl.cloud.tencent.com/zh/document/product/1300/78934
+    multimodal: {
+      multimodalModels: [
+        'hy4',
+        'glm-5.3-flash',
+        'kimi-k3',
+        'deepseek/deepseek-flash',
+        'deepseek-v4.1-flash',
+        'minimax-m3'
+      ]
+    }
   },
   {
     id: 'tencentcodingplan',
@@ -753,13 +1020,13 @@ const definitions: readonly OfficialVendor[] = [
     chatCompletionsBaseUrl: 'https://api.lkeap.cloud.tencent.com/coding/v3',
     apiKeyUrl: 'https://console.cloud.tencent.com/tokenhub/codingplan',
     models: [
-      { id: 'deepseek-v4-flash-202605', contextWindow: 1_000_000 },
-      { id: 'deepseek-v4-pro-202606', contextWindow: 1_000_000 },
-      { id: 'minimax-m2.7', contextWindow: 204_800 },
-      { id: 'glm-5', contextWindow: 200_000 },
+      { id: 'deepseek-v4-flash-202605', contextWindow: 1_000_000, maxOutputTokens: 384_000 },
+      { id: 'deepseek-v4-pro-202606', contextWindow: 1_000_000, maxOutputTokens: 384_000 },
+      { id: 'minimax-m2.7', contextWindow: 204_800, maxOutputTokens: 128_000 },
+      { id: 'glm-5', contextWindow: 200_000, maxOutputTokens: 16_384 },
       { id: 'glm-5.1', contextWindow: 200_000 },
-      { id: 'glm-5.2', contextWindow: 1_000_000 },
-      { id: 'hy3', contextWindow: 256_000 }
+      { id: 'glm-5.2', contextWindow: 1_000_000, maxOutputTokens: 128_000 },
+      { id: 'hy3', contextWindow: 256_000, maxOutputTokens: 128_000 }
     ]
   },
   {
@@ -774,16 +1041,18 @@ const definitions: readonly OfficialVendor[] = [
     chatCompletionsBaseUrl: 'https://tokenhub-intl.tencentcloudmaas.com/plan/v3',
     apiKeyUrl: 'https://console.intl.cloud.tencent.com/tokenhub/tokenplan',
     models: [
-      { id: 'glm-5.2', contextWindow: 1_000_000 },
-      { id: 'kimi-k2.6', contextWindow: 256_000 },
-      { id: 'deepseek-v4-pro-202606', contextWindow: 1_000_000 },
-      { id: 'deepseek-v4-flash-202605', contextWindow: 1_000_000 },
+      { id: 'glm-5.2', contextWindow: 1_000_000, maxOutputTokens: 128_000 },
+      { id: 'kimi-k2.6', contextWindow: 256_000, maxOutputTokens: 256_000 },
+      { id: 'deepseek-v4-pro-202606', contextWindow: 1_000_000, maxOutputTokens: 384_000 },
+      { id: 'deepseek-v4-flash-202605', contextWindow: 1_000_000, maxOutputTokens: 384_000 },
       { id: 'minimax-m3', contextWindow: 1_000_000 }
     ],
     multimodal: { multimodalModels: ['kimi-k2.6'] }
   },
   {
     id: 'nvidia',
+    modelsListUrl: 'https://integrate.api.nvidia.com/v1/models',
+    modelsList: { ...publicCatalog, knownModelsOnly: true },
     label: 'NVIDIA',
     reasoningEffort: { supported: false },
     apiEndpoints: ['chat-completions'],
@@ -805,13 +1074,14 @@ const definitions: readonly OfficialVendor[] = [
   },
   {
     id: 'opencode-go',
+    modelsListUrl: 'https://opencode.ai/inference/go/v1/models',
+    modelsList: openCodeCatalog,
     label: 'OpenCode Go',
     reasoningEffort: { supported: false },
     apiEndpoints: ['chat-completions'],
     baseUrl: 'https://opencode.ai/zen/go/v1',
     apiKeyUrl: 'https://opencode.ai/zen',
-    // OpenCode documents one protocol per model. Keep the catalog bundled so deprecated and temporary
-    // free entries do not appear through the broader live model endpoint.
+    // Offline defaults. Online discovery can add new Go models with supported routes.
     models: [
       { id: 'kimi-k2.7-code', contextWindow: 262_144 },
       {
@@ -882,6 +1152,7 @@ const definitions: readonly OfficialVendor[] = [
       {
         id: 'minimax-m3',
         contextWindow: 1_000_000,
+        maxOutputTokens: 131_072,
         apiEndpoint: 'messages',
         reasoningEffort: { supported: true, values: ['none', 'high'] }
       },
@@ -900,12 +1171,14 @@ const definitions: readonly OfficialVendor[] = [
       {
         id: 'qwen3.8-max',
         contextWindow: 1_000_000,
+        maxOutputTokens: 131_072,
         apiEndpoint: 'messages',
         reasoningEffort: { supported: true, values: ['none', 'high'] }
       },
       {
         id: 'qwen3.8-flash',
         contextWindow: 1_000_000,
+        maxOutputTokens: 131_072,
         apiEndpoint: 'messages',
         reasoningEffort: { supported: true, values: ['low', 'medium', 'xhigh'] }
       },
@@ -918,6 +1191,7 @@ const definitions: readonly OfficialVendor[] = [
       {
         id: 'qwen3.7-plus',
         contextWindow: 1_000_000,
+        maxOutputTokens: 65_536,
         apiEndpoint: 'messages',
         reasoningEffort: { supported: true, values: ['none', 'high'] }
       },
@@ -957,12 +1231,15 @@ const definitions: readonly OfficialVendor[] = [
   },
   {
     id: 'opencode',
+    modelsListUrl: 'https://opencode.ai/inference/v1/models',
+    modelsList: openCodeCatalog,
     label: 'OpenCode Zen',
     reasoningEffort: { supported: false },
     apiEndpoints: ['chat-completions'],
     baseUrl: 'https://opencode.ai/zen/v1',
     apiKeyUrl: 'https://opencode.ai/zen',
-    // Zen also mixes protocols. Exclude Google-native, deprecated, and explicitly
+    // Online discovery uses the protocols advertised for each Zen model.
+    // For the bundled defaults, exclude Google-native, deprecated, and explicitly
     // product-excluded models while preserving the existing Kimi default. Legacy lower-tier
     // models are not backfilled, and the transient limited-time free entries stay out (the
     // two grandfathered free models at the tail predate that policy).
@@ -1015,36 +1292,42 @@ const definitions: readonly OfficialVendor[] = [
       {
         id: 'claude-fable-5-1',
         contextWindow: 1_000_000,
+        maxOutputTokens: 128_000,
         apiEndpoint: 'messages',
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
       },
       {
         id: 'claude-fable-5',
         contextWindow: 1_000_000,
+        maxOutputTokens: 128_000,
         apiEndpoint: 'messages',
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
       },
       {
         id: 'claude-opus-5-5',
         contextWindow: 1_000_000,
+        maxOutputTokens: 128_000,
         apiEndpoint: 'messages',
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
       },
       {
         id: 'claude-opus-5',
         contextWindow: 1_000_000,
+        maxOutputTokens: 128_000,
         apiEndpoint: 'messages',
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
       },
       {
         id: 'claude-sonnet-5-5',
         contextWindow: 1_000_000,
+        maxOutputTokens: 128_000,
         apiEndpoint: 'messages',
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
       },
       {
         id: 'claude-sonnet-5',
         contextWindow: 1_000_000,
+        maxOutputTokens: 128_000,
         apiEndpoint: 'messages',
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
       },
@@ -1135,35 +1418,50 @@ const definitions: readonly OfficialVendor[] = [
       {
         id: 'claude-opus-4-8',
         contextWindow: 1_000_000,
+        maxOutputTokens: 128_000,
         apiEndpoint: 'messages',
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
       },
       {
         id: 'claude-opus-4-7',
         contextWindow: 1_000_000,
+        maxOutputTokens: 128_000,
         apiEndpoint: 'messages',
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
       },
       {
         id: 'claude-opus-4-6',
         contextWindow: 1_000_000,
+        maxOutputTokens: 128_000,
         apiEndpoint: 'messages',
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'max'] }
       },
       {
         id: 'claude-opus-4-5',
         contextWindow: 200_000,
+        maxOutputTokens: 64_000,
         apiEndpoint: 'messages',
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high'] }
       },
       {
         id: 'claude-sonnet-4-6',
         contextWindow: 1_000_000,
+        maxOutputTokens: 64_000,
         apiEndpoint: 'messages',
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'max'] }
       },
-      { id: 'claude-sonnet-4-5', contextWindow: 1_000_000, apiEndpoint: 'messages' },
-      { id: 'claude-haiku-4-5', contextWindow: 200_000, apiEndpoint: 'messages' },
+      {
+        id: 'claude-sonnet-4-5',
+        contextWindow: 1_000_000,
+        maxOutputTokens: 64_000,
+        apiEndpoint: 'messages'
+      },
+      {
+        id: 'claude-haiku-4-5',
+        contextWindow: 200_000,
+        maxOutputTokens: 64_000,
+        apiEndpoint: 'messages'
+      },
       {
         id: 'grok-4.5',
         contextWindow: 500_000,
@@ -1192,6 +1490,7 @@ const definitions: readonly OfficialVendor[] = [
       {
         id: 'qwen3.8-flash',
         contextWindow: 1_000_000,
+        maxOutputTokens: 131_072,
         apiEndpoint: 'messages',
         reasoningEffort: { supported: true, values: ['low', 'medium', 'xhigh'] }
       },
@@ -1210,6 +1509,7 @@ const definitions: readonly OfficialVendor[] = [
       {
         id: 'qwen3.5-plus',
         contextWindow: 262_144,
+        maxOutputTokens: 65_536,
         apiEndpoint: 'messages',
         reasoningEffort: { supported: true, values: ['none', 'high'] }
       },
@@ -1311,7 +1611,7 @@ const definitions: readonly OfficialVendor[] = [
       ]
     }
   },
-  // OpenRouter is an aggregation gateway (many vendors behind one key), so it sits last in the picker.
+  // OpenRouter is an aggregation gateway with many vendors behind one key.
   {
     id: 'openrouter',
     label: 'OpenRouter',
@@ -1331,36 +1631,43 @@ const definitions: readonly OfficialVendor[] = [
       {
         id: 'anthropic/claude-opus-5',
         contextWindow: 1_000_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
       },
       {
         id: 'anthropic/claude-opus-5.5',
         contextWindow: 1_000_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
       },
       {
         id: 'anthropic/claude-sonnet-5.5',
         contextWindow: 1_000_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
       },
       {
         id: 'anthropic/claude-fable-5.1',
         contextWindow: 1_000_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
       },
       {
         id: 'anthropic/claude-opus-4.8',
         contextWindow: 1_000_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
       },
       {
         id: 'anthropic/claude-sonnet-5',
         contextWindow: 1_000_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
       },
       {
         id: 'anthropic/claude-haiku-4.5',
         contextWindow: 200_000,
+        maxOutputTokens: 64_000,
         reasoningEffort: { supported: false }
       },
       // OpenAI
@@ -1370,31 +1677,37 @@ const definitions: readonly OfficialVendor[] = [
       {
         id: 'openai/gpt-6.1-sol',
         contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
       },
       {
         id: 'openai/gpt-6.1-sol-pro',
         contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
       },
       {
         id: 'openai/gpt-6-astra',
         contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
       },
       {
         id: 'openai/gpt-6-astra-pro',
         contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
       },
       {
         id: 'openai/gpt-6-luna',
         contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['none', 'low', 'medium', 'high', 'max'] }
       },
       {
         id: 'openai/gpt-6-luna-pro',
         contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['none', 'low', 'medium', 'high', 'max'] }
       },
       // These profiles are baked from OpenRouter's public model reasoning metadata. Where a model
@@ -1402,127 +1715,152 @@ const definitions: readonly OfficialVendor[] = [
       {
         id: 'openai/gpt-5.6-terra-pro',
         contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['none', 'low', 'medium', 'high', 'max'] }
       },
       {
         id: 'openai/gpt-5.6-terra',
         contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['none', 'low', 'medium', 'high', 'max'] }
       },
       {
         id: 'openai/gpt-5.6-sol-pro',
         contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['none', 'low', 'medium', 'high', 'max'] }
       },
       {
         id: 'openai/gpt-5.6-sol',
         contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['none', 'low', 'medium', 'high', 'max'] }
       },
       {
         id: 'openai/gpt-5.6-luna-pro',
         contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['none', 'low', 'medium', 'high', 'max'] }
       },
       {
         id: 'openai/gpt-5.6-luna',
         contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['none', 'low', 'medium', 'high', 'max'] }
       },
       {
         id: 'openai/gpt-5.5-pro',
         contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['medium', 'high', 'xhigh'] }
       },
       {
         id: 'openai/gpt-5.5',
         contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['none', 'low', 'medium', 'high', 'xhigh'] }
       },
       {
         id: 'openai/gpt-5.3-codex',
         contextWindow: 400_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['none', 'low', 'medium', 'high', 'xhigh'] }
       },
       // Other top-ranked vendors on OpenRouter
       {
         id: 'x-ai/grok-4.7',
         contextWindow: 500_000,
+        maxOutputTokens: 450_000,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh'] }
       },
       {
         id: 'deepseek/deepseek-v4.1-flash',
         contextWindow: 1_048_576,
+        maxOutputTokens: 943_718,
         reasoningEffort: { supported: true, values: ['none', 'low', 'high', 'max'] }
       },
       {
         id: 'z-ai/glm-5.3',
         contextWindow: 1_048_576,
+        maxOutputTokens: 943_718,
         reasoningEffort: { supported: true, values: ['low', 'high', 'max'] }
       },
       {
         id: 'z-ai/glm-5.3-flash',
         contextWindow: 1_048_576,
+        maxOutputTokens: 131_072,
         reasoningEffort: { supported: true, values: ['low', 'high', 'max'] }
       },
       {
         id: 'qwen/qwen3.8-max-0902',
         contextWindow: 1_000_000,
+        maxOutputTokens: 131_072,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh'] }
       },
       {
         id: 'minimax/minimax-m3',
         contextWindow: 1_048_576,
+        maxOutputTokens: 512_000,
         reasoningEffort: { supported: false }
       },
       {
         id: 'xiaomi/mimo-v2.6-pro',
         contextWindow: 1_050_000,
+        maxOutputTokens: 131_072,
         reasoningEffort: { supported: false }
       },
       {
         id: 'xiaomi/mimo-v2.6-flash',
         contextWindow: 1_050_000,
+        maxOutputTokens: 131_072,
         reasoningEffort: { supported: false }
       },
       {
         id: 'google/gemini-3.1-pro-preview',
         contextWindow: 1_048_576,
+        maxOutputTokens: 65_536,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high'] }
       },
       {
         id: 'google/gemini-3.6-flash',
         contextWindow: 1_048_576,
+        maxOutputTokens: 65_536,
         reasoningEffort: { supported: true, values: ['minimal', 'low', 'medium', 'high'] }
       },
       {
         id: 'google/gemini-3.5-flash',
         contextWindow: 1_048_576,
+        maxOutputTokens: 65_536,
         reasoningEffort: { supported: true, values: ['minimal', 'low', 'medium', 'high'] }
       },
       {
         id: 'x-ai/grok-4.5',
         contextWindow: 500_000,
+        maxOutputTokens: 450_000,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high'] }
       },
       {
         id: 'deepseek/deepseek-v4-pro',
         contextWindow: 1_048_576,
+        maxOutputTokens: 384_000,
         reasoningEffort: { supported: true, values: ['none', 'high', 'xhigh'] }
       },
       {
         id: 'z-ai/glm-5.2',
         contextWindow: 1_048_576,
+        maxOutputTokens: 943_718,
         reasoningEffort: { supported: true, values: ['none', 'high', 'xhigh'] }
       },
       {
         id: 'moonshotai/kimi-k3',
         contextWindow: 1_048_576,
+        maxOutputTokens: 943_718,
         reasoningEffort: { supported: true, values: ['low', 'high', 'max'] }
       },
       {
         id: 'qwen/qwen3.7-max',
         contextWindow: 1_000_000,
+        maxOutputTokens: 131_072,
         reasoningEffort: { supported: true, values: ['none', 'high'] }
       },
       // Free, tool-capable entries from https://openrouter.ai/api/v1/models (2026-09-13).
@@ -1536,6 +1874,7 @@ const definitions: readonly OfficialVendor[] = [
       {
         id: 'google/gemma-4-31b-it:free',
         contextWindow: 262_144,
+        maxOutputTokens: 32_768,
         reasoningEffort: { supported: false }
       }
     ],
@@ -1583,7 +1922,16 @@ const definitions: readonly OfficialVendor[] = [
       ]
     }
   },
-  // Requesty is also a multi-vendor gateway, so it follows OpenRouter at the end of the picker.
+  {
+    id: 'vectrust',
+    label: 'Vectrust',
+    requiresConnectionConfiguration: true,
+    apiEndpoints: ['messages', 'chat-completions', 'responses'],
+    apiKeyUrl: 'https://api.openai-next.com/console/token',
+    models: [],
+    reasoningEffort: { supported: false }
+  },
+  // Requesty is another multi-vendor gateway.
   {
     id: 'requesty',
     label: 'Requesty',
@@ -1602,6 +1950,7 @@ const definitions: readonly OfficialVendor[] = [
       {
         id: 'anthropic/claude-sonnet-5',
         contextWindow: 1_000_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
       },
       // https://docs.requesty.ai/features/reasoning: OpenAI max maps to high and none to low.
@@ -1610,31 +1959,37 @@ const definitions: readonly OfficialVendor[] = [
       {
         id: 'anthropic/claude-sonnet-5-5',
         contextWindow: 1_000_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'max'] }
       },
       {
         id: 'anthropic/claude-fable-5.1',
         contextWindow: 1_000_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'max'] }
       },
       {
         id: 'openai/gpt-6.1-sol',
         contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh'] }
       },
       {
         id: 'openai/gpt-6-astra',
         contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh'] }
       },
       {
         id: 'openai/gpt-6-luna',
         contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh'] }
       },
       {
         id: 'google/gemini-3.6-flash',
         contextWindow: 1_048_576,
+        maxOutputTokens: 65_535,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high'] }
       },
       {
@@ -1645,61 +2000,73 @@ const definitions: readonly OfficialVendor[] = [
       {
         id: 'deepseek/deepseek-v4.1-flash',
         contextWindow: 1_000_000,
+        maxOutputTokens: 384_000,
         reasoningEffort: { supported: false }
       },
       {
         id: 'zai/glm-5.3',
         contextWindow: 1_000_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: false }
       },
       {
         id: 'zai/glm-5.3-flash',
         contextWindow: 1_000_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: false }
       },
       {
         id: 'xiaomi/mimo-v2.6-pro',
         contextWindow: 1_048_576,
+        maxOutputTokens: 131_072,
         reasoningEffort: { supported: false }
       },
       {
         id: 'xiaomi/mimo-v2.6-flash',
         contextWindow: 1_048_576,
+        maxOutputTokens: 131_072,
         reasoningEffort: { supported: false }
       },
       {
         id: 'anthropic/claude-opus-5-5',
         contextWindow: 1_000_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
       },
       {
         id: 'anthropic/claude-haiku-4-5',
         contextWindow: 200_000,
+        maxOutputTokens: 64_000,
         reasoningEffort: { supported: false }
       },
       {
         id: 'openai/gpt-5.5',
         contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['none', 'low', 'medium', 'high', 'xhigh'] }
       },
       {
         id: 'openai/gpt-5.4',
         contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh'] }
       },
       {
         id: 'openai/gpt-5.4-mini',
         contextWindow: 400_000,
+        maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh'] }
       },
       {
         id: 'google/gemini-3.1-pro-preview',
         contextWindow: 1_048_576,
+        maxOutputTokens: 65_535,
         reasoningEffort: { supported: false }
       },
       {
         id: 'google/gemini-3.5-flash',
         contextWindow: 1_048_576,
+        maxOutputTokens: 65_535,
         reasoningEffort: { supported: false }
       },
       { id: 'xai/grok-4.6', contextWindow: 500_000, reasoningEffort: { supported: false } }
@@ -1728,6 +2095,145 @@ const definitions: readonly OfficialVendor[] = [
         'google/gemini-3.1-pro-preview',
         'google/gemini-3.5-flash',
         'xai/grok-4.6'
+      ]
+    }
+  },
+  {
+    id: 'cloudflare-ai-gateway',
+    label: 'Cloudflare AI Gateway',
+    cloudProvider: true,
+    requiresConnectionConfiguration: true,
+    apiEndpoints: ['chat-completions', 'messages'],
+    apiKeyUrl: 'https://dash.cloudflare.com/profile/api-tokens',
+    models: [],
+    reasoningEffort: { supported: false }
+  },
+  {
+    id: 'aws-bedrock',
+    label: 'AWS Bedrock',
+    cloudProvider: true,
+    requiresConnectionConfiguration: true,
+    apiEndpoints: ['messages', 'chat-completions'],
+    messagesApiKeyHeader: true,
+    apiKeyUrl: 'https://console.aws.amazon.com/bedrock/home#/api-keys',
+    models: [],
+    reasoningEffort: { supported: false }
+  },
+  {
+    id: 'microsoft-foundry',
+    label: 'Microsoft Foundry',
+    cloudProvider: true,
+    requiresConnectionConfiguration: true,
+    apiEndpoints: ['messages', 'chat-completions'],
+    messagesApiKeyHeader: true,
+    apiKeyUrl: 'https://ai.azure.com/',
+    models: [],
+    reasoningEffort: { supported: false }
+  },
+  {
+    id: 'kilo',
+    label: 'Kilo Gateway',
+    baseUrl: 'https://ai-gateway.kilo.ai/api',
+    chatCompletionsBaseUrl: 'https://ai-gateway.kilo.ai/api/v1',
+    apiEndpoints: ['messages', 'chat-completions', 'responses'],
+    apiKeyUrl: 'https://app.kilo.ai',
+    modelsListUrl: 'https://ai-gateway.kilo.ai/api/v1/models',
+    modelsList: {
+      auth: { header: 'authorization', prefix: 'Bearer ', required: false },
+      filter: { path: 'supported_parameters', includes: 'tools' },
+      fields: {
+        name: 'name',
+        contextWindow: 'context_length',
+        maxOutputTokens: 'top_provider.max_completion_tokens',
+        supportsImageInput: { path: 'architecture.input_modalities', includes: 'image' }
+      }
+    },
+    supportsAnonymousAccess: true,
+    reasoningEffort: { supported: false },
+    // List the free route first. Anonymous entries in the 2026-11-19 /models response
+    // are free, support tools, and only output text. Image input is allowed.
+    models: [
+      {
+        id: 'kilo-auto/free',
+        contextWindow: 256_000,
+        maxOutputTokens: 32_768,
+        supportsAnonymousAccess: true
+      },
+      {
+        id: 'baidu/ernie-5.5-flash-preview:free',
+        contextWindow: 1_024_000,
+        maxOutputTokens: 921_600,
+        supportsAnonymousAccess: true
+      },
+      {
+        id: 'liquid/lfm-3-1.7b:free',
+        contextWindow: 262_144,
+        maxOutputTokens: 8_192,
+        supportsAnonymousAccess: true
+      },
+      {
+        id: 'particle-ai/particle-1:free',
+        contextWindow: 1_048_576,
+        maxOutputTokens: 131_072,
+        supportsAnonymousAccess: true
+      },
+      {
+        id: 'nvidia/nemotron-3.5-super-vl:free',
+        contextWindow: 1_000_000,
+        maxOutputTokens: 131_072,
+        supportsAnonymousAccess: true
+      },
+      {
+        id: 'dots-studio/dots-3-note-preview:free',
+        contextWindow: 512_000,
+        maxOutputTokens: 460_800,
+        supportsAnonymousAccess: true
+      },
+      {
+        id: 'nvidia/nemotron-3.5-lightning:free',
+        contextWindow: 1_000_000,
+        maxOutputTokens: 65_536,
+        supportsAnonymousAccess: true
+      },
+      {
+        id: 'cohere/north-mini-code:free',
+        contextWindow: 256_000,
+        maxOutputTokens: 64_000,
+        supportsAnonymousAccess: true
+      },
+      {
+        id: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+        contextWindow: 1_000_000,
+        maxOutputTokens: 65_536,
+        supportsAnonymousAccess: true
+      },
+      {
+        id: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
+        contextWindow: 256_000,
+        maxOutputTokens: 65_536,
+        supportsAnonymousAccess: true
+      },
+      { id: 'openrouter/free', contextWindow: 200_000, supportsAnonymousAccess: true },
+      {
+        id: 'reflection/beam-free',
+        contextWindow: 1_048_576,
+        maxOutputTokens: 131_072,
+        supportsAnonymousAccess: true
+      },
+      {
+        id: 'stealth/glyph-cluster',
+        contextWindow: 256_000,
+        maxOutputTokens: 256_000,
+        supportsAnonymousAccess: true
+      }
+    ],
+    multimodal: {
+      multimodalModels: [
+        'particle-ai/particle-1:free',
+        'nvidia/nemotron-3.5-super-vl:free',
+        'dots-studio/dots-3-note-preview:free',
+        'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
+        'openrouter/free'
       ]
     }
   }

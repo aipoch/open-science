@@ -1,3 +1,8 @@
+import { isResearchSourceError } from '@aipoch/research-sources/errors'
+import { literatureFailure } from '@aipoch/literature-discovery'
+import type { LiteratureOverviewBatch } from './overview-batch'
+import type { LiteratureOverviewService } from './overview'
+import type { LiteratureSourceSearch } from './source-search'
 import type { LiteratureCitationFormatter } from '@aipoch/literature-citations'
 import type {
   LiteratureBatchJobs,
@@ -8,7 +13,11 @@ import type {
   LiteratureMetadataEnricher,
   LiteratureReferenceResolver
 } from '@aipoch/literature-discovery'
-import type { LiteratureItemView } from '@aipoch/literature-library/contracts'
+import {
+  LITERATURE_IMPORT_TRASHED_MATCH,
+  literatureItemInputSchema,
+  type LiteratureItemView
+} from '@aipoch/literature-library/contracts'
 import type { ArtifactLiteratureManifest } from '../../shared/artifact-literature'
 import type { GetArtifactVersionProvenanceRequest } from '../../shared/artifact-provenance'
 import type { ManagedFileVersionService } from '../managed-file-versions/service'
@@ -17,21 +26,36 @@ import type { ContentRepository } from '../storage/content-repository'
 import { withDataRootWrite } from '../storage/migration-state'
 import type { LiteratureCommandOwner } from './application-commands'
 import type { LiteratureCatalog } from './catalog'
+import type { LiteratureCollector } from './collector'
 import type { LiteratureSupplementAttachments } from './supplement-attachments'
 import type { LiteratureCitationDocument } from './citation-document'
 import { withCitationStyleErrors } from './citation-errors'
 import type { JournalAttributes } from './journal-attributes'
 import type { LiteraturePdfImporter } from './pdf-importer'
 import { transactLiterature } from './transact'
+import { ApplicationCommandError } from '../../shared/application-command-contract'
+import {
+  ZOTERO_BATCH_POLICY_CONFLICT,
+  ZOTERO_FILL_TYPE_CONFLICT,
+  ZOTERO_COLLECTION_CONFLICT,
+  ZOTERO_PREVIEW_CHANGED,
+  ZOTERO_CONNECTION_FAILED,
+  ZOTERO_REQUEST_TIMED_OUT,
+  ZOTERO_LOCAL_API_DISABLED
+} from '../../shared/literature-collector'
 
 type LiteratureCommandServices = Readonly<{
+  literatureSourceSearch: Pick<LiteratureSourceSearch, 'run'>
+  manualLiteratureSourceSearch: Pick<LiteratureSourceSearch, 'run'>
+  literatureOverviewBatch: Pick<LiteratureOverviewBatch, 'run'>
+  literatureOverview: Pick<LiteratureOverviewService, 'run'>
   journalAttributes: Pick<JournalAttributes, 'run'>
   literatureBatchJobs: Pick<LiteratureBatchJobs, 'run'>
   literatureCitationFormatter: Pick<
     LiteratureCitationFormatter,
     'citationStyles' | 'formatReferences' | 'exportReferences' | 'parseReferences'
   >
-  literatureReferenceResolver: Pick<LiteratureReferenceResolver, 'resolve'>
+  literatureReferenceResolver: Pick<LiteratureReferenceResolver, 'lookup'>
   literatureMetadataEnricher: Pick<LiteratureMetadataEnricher<LiteratureItemView>, 'complete'>
   literatureRelatedFinder: Pick<LiteratureRelatedFinder, 'run'>
   literatureSupplementFinder: Pick<LiteratureSupplementFinder, 'run'>
@@ -61,11 +85,16 @@ type LiteratureCommandServices = Readonly<{
     | 'transact'
     | 'contentBlobIdsForItems'
   >
+  literatureCollector: Pick<LiteratureCollector, 'run'>
   literaturePdfImporter: Pick<LiteraturePdfImporter, 'import' | 'cancelImport' | 'addToLiterature'>
   contentRepository: Pick<ContentRepository, 'sweep'>
 }>
 
 export const createLiteratureCommandOwner = ({
+  literatureSourceSearch,
+  manualLiteratureSourceSearch,
+  literatureOverview,
+  literatureOverviewBatch,
   journalAttributes,
   literatureBatchJobs,
   literatureCitationFormatter,
@@ -81,18 +110,84 @@ export const createLiteratureCommandOwner = ({
   literatureCitationDocument,
   literatureCatalog,
   literaturePdfImporter,
+  literatureCollector,
   contentRepository
 }: LiteratureCommandServices): LiteratureCommandOwner => ({
+  searchSource: async (request, signal, access) => {
+    try {
+      const search = access === 'manual' ? manualLiteratureSourceSearch : literatureSourceSearch
+      return await search.run(request, signal)
+    } catch (error) {
+      signal?.throwIfAborted()
+      if (error instanceof Error && 'category' in error) {
+        switch (error.category) {
+          case 'connector_disabled':
+            throw new ApplicationCommandError(
+              'command-failed',
+              '[literature-source-search:disabled]'
+            )
+          case 'connector_policy_blocked':
+          case 'approval_unavailable':
+          case 'user_denied':
+            throw new ApplicationCommandError('command-failed', '[literature-source-search:denied]')
+        }
+      }
+      if (isResearchSourceError(error) && error.code === 'rate_limited')
+        throw new ApplicationCommandError(
+          'command-failed',
+          '[literature-source-search:rate-limited]'
+        )
+      throw error
+    }
+  },
+  collect: async (request, signal) => {
+    try {
+      return await literatureCollector.run(request, signal)
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        [
+          ZOTERO_BATCH_POLICY_CONFLICT,
+          ZOTERO_FILL_TYPE_CONFLICT,
+          ZOTERO_COLLECTION_CONFLICT,
+          ZOTERO_PREVIEW_CHANGED,
+          ZOTERO_CONNECTION_FAILED,
+          ZOTERO_REQUEST_TIMED_OUT,
+          ZOTERO_LOCAL_API_DISABLED
+        ].includes(error.message)
+      )
+        throw new ApplicationCommandError('command-failed', error.message)
+      throw error
+    }
+  },
+  overviewBatch: (request, signal) => literatureOverviewBatch.run(request, signal),
+  studySnapshot: (request, signal) => literatureOverview.run(request, signal),
   getCandidateStates: (request) => literatureCatalog.getCandidateStates(request),
   journals: (request) => journalAttributes.run(request),
   jobs: (request) => literatureBatchJobs.run(request),
   citationStyles: (request) =>
     withCitationStyleErrors(() => literatureCitationFormatter.citationStyles(request)),
-  lookupMetadata: async (doi) => {
-    const [resolved] = await literatureReferenceResolver.resolve([
-      doi.startsWith('pmid:') ? doi : 'doi:' + doi
-    ])
-    return resolved.item
+  lookupMetadata: async (doi, signal) => {
+    const input = doi.trim()
+    const separator = input.indexOf(':')
+    const scheme = separator >= 0 ? input.slice(0, separator).toLowerCase() : ''
+    const reference = ['doi', 'pmid', 'pmcid', 'arxiv'].includes(scheme)
+      ? input
+      : input.startsWith('10.')
+        ? `doi:${input}`
+        : input
+    try {
+      return (await literatureReferenceResolver.lookup(reference, signal)).item
+    } catch (error) {
+      signal?.throwIfAborted()
+      if (['network', 'timeout', 'rate-limit'].includes(literatureFailure(error, 'search').code)) {
+        throw new ApplicationCommandError(
+          'literature-metadata-temporarily-unavailable',
+          'The metadata provider is temporarily unavailable.'
+        )
+      }
+      throw error
+    }
   },
   completeMetadata: (request) => literatureMetadataEnricher.complete(request),
   supplementAttachmentProgress: (request) => literatureSupplementAttachments.progress(request),
@@ -197,9 +292,18 @@ export const createLiteratureCommandOwner = ({
   importPdf: (request, signal) => literaturePdfImporter.import(request, signal),
   cancelPdfImport: (request) => literaturePdfImporter.cancelImport(request.operationId),
   importRecords: async (request) => {
-    const { warnings, ...parsed } = await literatureCitationFormatter.parseReferences(
-      request.content
-    )
+    // Resolved metadata is already native data; do not round-trip it through a citation format.
+    const { warnings, ...parsed } =
+      'items' in request
+        ? {
+            format: 'items' as const,
+            items: request.items.map((item) => literatureItemInputSchema.parse(item)),
+            errors: [],
+            warnings: [],
+            truncated: false,
+            scannedEntries: request.items.length
+          }
+        : await literatureCitationFormatter.parseReferences(request.content)
     const indexes = request.selectedItemIndexes
     if (
       indexes &&
@@ -246,11 +350,13 @@ export const createLiteratureCommandOwner = ({
     return {
       ...parsed,
       entries,
-      imported: await literatureCatalog.importItems(
-        items,
-        request.collectionId,
-        request.duplicatePolicy
-      )
+      imported: await literatureCatalog
+        .importItems(items, request.collectionId, request.duplicatePolicy, request.onTrashedMatch)
+        .catch((error: unknown) => {
+          if (error instanceof Error && error.message === LITERATURE_IMPORT_TRASHED_MATCH)
+            throw new ApplicationCommandError('command-failed', LITERATURE_IMPORT_TRASHED_MATCH)
+          throw error
+        })
     }
   },
   search: (request) => literatureCatalog.search(request),

@@ -1,4 +1,5 @@
 import { acquireRuntimeDirectorySync } from '../src/main/runtime-ownership'
+import { terminateProcessTree } from '../src/main/process-tree'
 import { spawn, execFile, type ChildProcess } from 'node:child_process'
 import { promisify } from 'node:util'
 import { test, expect } from '@playwright/test'
@@ -9,8 +10,11 @@ import type { ElectronApplication } from 'playwright'
 import {
   launchOpenScience,
   launchEnvironment,
+  disconnectFixtureServiceConnection,
+  closeElectronApplicationForCleanup,
   setFixtureServiceReconnectBlocked
 } from './fixtures/electron-app'
+import { openSettingsPage } from './fixtures/settings-preferences'
 import { createProjectViaUi, homeNewProjectButton } from './fixtures/project'
 
 type RuntimeOwner = { pid: number; port: number; generation: string }
@@ -51,9 +55,21 @@ const cleanupRecoveryFixture = async ({
         }))
     if (app) {
       const desktop = app.process()
-      await app.evaluate(({ app }) => app.exit(0)).catch(() => undefined)
-      if (desktop.exitCode === null && desktop.signalCode === null) desktop.kill('SIGKILL')
-      await expect.poll(() => desktop.exitCode !== null || desktop.signalCode !== null).toBe(true)
+      await closeElectronApplicationForCleanup(
+        {
+          close: async () => {
+            await app.evaluate(({ app }) => app.exit(0)).catch(() => undefined)
+            await expect
+              .poll(() => desktop.exitCode !== null || desktop.signalCode !== null)
+              .toBe(true)
+          },
+          forceClose: async () => {
+            if (!(await terminateProcessTree(desktop)).reaped)
+              throw new Error('Recovery fixture desktop process tree was not reaped.')
+          }
+        },
+        { gracefulTimeoutMs: 5_000, forcedTimeoutMs: 10_000 }
+      )
     }
     try {
       // The backend belongs to this unique profile even after app.close() clears the app handle.
@@ -335,37 +351,11 @@ for (const borrowed of [false, true])
             .recoveryNetworkProbe.calls
       )
       const before = owner
-      // Pipe sockets in Electron main contain only the private desktop connection; stdio and the
-      // inspector are excluded by writable/readable handle identity. Assert before injecting loss.
       await app.evaluate(setFixtureServiceReconnectBlocked, true)
-      const destroyed = await app.evaluate(() => {
-        const handles = (
-          process as NodeJS.Process & {
-            _getActiveHandles(): {
-              constructor: { name: string }
-              readable?: boolean
-              writable?: boolean
-              _handle?: { constructor: { name: string } }
-              destroy?: () => void
-            }[]
-          }
-        )._getActiveHandles()
-        const pipes = handles.filter(
-          (handle) =>
-            handle.constructor.name === 'Socket' &&
-            handle.readable &&
-            handle.writable &&
-            handle._handle?.constructor.name === 'Pipe' &&
-            handle !== process.stdin &&
-            handle !== process.stdout &&
-            handle !== process.stderr
-        )
-        if (pipes.length !== 1)
-          throw new Error(`Expected one private desktop pipe, found ${pipes.length}.`)
-        pipes[0].destroy!()
-        return pipes.length
+      expect(await app.evaluate(disconnectFixtureServiceConnection)).toEqual({
+        url: 'ws://localhost/desktop',
+        destroyed: true
       })
-      expect(destroyed).toBe(1)
       await expect(
         page
           .getByTestId('local-service-recovery')
@@ -384,7 +374,6 @@ for (const borrowed of [false, true])
           .getByTestId('local-service-recovery')
           .getByRole('button', { name: 'Retry', exact: true })
       ).toBeEnabled()
-      await page.getByTestId('session-persistence-dismiss').click()
       await app.evaluate(setFixtureServiceReconnectBlocked, false)
       await page
         .getByTestId('local-service-recovery')
@@ -407,6 +396,7 @@ for (const borrowed of [false, true])
           )
         )
         .toBeGreaterThan(networkChecksBeforeLoss)
+      await page.getByTestId('session-persistence-dismiss').click()
       await expect(composer).toContainText('Keep this unsent draft')
       await composer.fill('Keep this unsent draft @recovery-image-0')
       const selected = page.getByRole('option').filter({ hasText: 'recovery-image-0.png' })
@@ -433,12 +423,21 @@ for (const borrowed of [false, true])
         seeded
       )
       await app.evaluate(setFixtureServiceReconnectBlocked, true)
+      const settings = await openSettingsPage(page, 'Network')
+      await settings.getByRole('button', { name: 'Configure proxy' }).click()
+      const proxyMode = settings.getByRole('combobox', { name: 'Proxy mode' })
+      await proxyMode.click()
+      await page.getByRole('option', { name: 'Direct', exact: true }).click()
+      const save = settings.getByRole('button', { name: 'Save', exact: true })
+      await save.focus()
+      const saveBounds = (await save.boundingBox())!
       const lostTitle = 'saved-once-response-loss-fixture'
       await app.evaluate((_electron, marker) => {
         type Pipe = {
           readable?: boolean
           writable?: boolean
           _handle?: { constructor: { name: string } }
+          [key: symbol]: unknown
           emit(event: string, ...args: unknown[]): boolean
           destroy(): void
         }
@@ -447,7 +446,18 @@ for (const borrowed of [false, true])
         )._getActiveHandles()
         const pipe = handles.find(
           (handle) =>
-            handle.readable && handle.writable && handle._handle?.constructor.name === 'Pipe'
+            handle.readable &&
+            handle.writable &&
+            handle._handle?.constructor.name === 'Pipe' &&
+            Object.getOwnPropertySymbols(handle).some((key) => {
+              const owner = handle[key] as
+                { _socket?: Pipe; url?: string; readyState?: number } | undefined
+              return (
+                owner?._socket === handle &&
+                owner.url === 'ws://localhost/desktop' &&
+                owner.readyState === 1
+              )
+            })
         )!
         if (!pipe) throw new Error('Desktop pipe missing')
         const emit = pipe.emit
@@ -470,7 +480,9 @@ for (const borrowed of [false, true])
             await window.api.sessions.saveSession({ ...session!, title })
             return 'unexpected success'
           } catch (error) {
-            return String(error)
+            return error && typeof error === 'object' && 'message' in error
+              ? error.message
+              : String(error)
           }
         },
         { session: savedBeforeLoss, title: lostTitle }
@@ -481,6 +493,25 @@ for (const borrowed of [false, true])
           .getByTestId('local-service-recovery')
           .getByRole('button', { name: 'Retry', exact: true })
       ).toBeVisible()
+      const recoveryDialog = page
+        .getByRole('dialog')
+        .filter({ has: page.getByRole('button', { name: 'Retry', exact: true }) })
+      const savePoint = {
+        x: saveBounds.x + saveBounds.width / 2,
+        y: saveBounds.y + saveBounds.height / 2
+      }
+      expect(
+        await page.evaluate(
+          ({ x, y }) =>
+            document.elementFromPoint(x, y)?.closest('[data-slot="settings-dialog"]') === null,
+          savePoint
+        )
+      ).toBe(true)
+      await page.mouse.click(savePoint.x, savePoint.y)
+      await page.keyboard.press('Escape')
+      await page.keyboard.press('Tab')
+      expect(await recoveryDialog.evaluate((el) => el.contains(document.activeElement))).toBe(true)
+      await page.screenshot({ path: test.info().outputPath('proxy-disconnected.png') })
       await app.evaluate(setFixtureServiceReconnectBlocked, false)
       await page
         .getByTestId('local-service-recovery')
@@ -489,6 +520,15 @@ for (const borrowed of [false, true])
       await expect
         .poll(() => page.evaluate(() => window.api.desktopRuntime?.getState()), { timeout: 20_000 })
         .toMatchObject({ phase: 'connected' })
+      await expect(proxyMode).toHaveText('Direct')
+      expect(
+        (await page.evaluate(() => window.api.settings.getSettings())).networkProxy?.mode ??
+          'system'
+      ).toBe('system')
+      await save.click()
+      await expect(settings.getByText('Proxy settings saved.')).toBeVisible()
+      await page.screenshot({ path: test.info().outputPath('proxy-restored.png') })
+      await page.keyboard.press('Escape')
       const savedAfterRecovery = await page.evaluate(
         (request) => window.api.sessions.loadOne(request),
         seeded
@@ -692,39 +732,7 @@ for (const scenario of [
       await expect(homeNewProjectButton(page)).toBeVisible()
       await app.evaluate(setFixtureServiceReconnectBlocked, true)
       await app.evaluate(
-        ({ BrowserWindow, ipcMain }, quitDisconnect) => {
-          const pipe = (
-            process as NodeJS.Process & {
-              _getActiveHandles(): {
-                readable?: boolean
-                writable?: boolean
-                _handle?: { constructor: { name: string } }
-                destroy(): void
-              }[]
-            }
-          )
-            ._getActiveHandles()
-            .find(
-              (handle) =>
-                handle.readable && handle.writable && handle._handle?.constructor.name === 'Pipe'
-            )
-          if (!pipe) throw new Error('Desktop pipe missing')
-          if (quitDisconnect === 'after-preflight') {
-            ipcMain.prependOnceListener('sessions:flush-response', () => pipe.destroy())
-          } else if (quitDisconnect === 'during-preflight') {
-            const contents = BrowserWindow.getAllWindows()[0].webContents
-            const send = contents.send.bind(contents)
-            contents.send = (channel, ...args) => {
-              if (channel === 'sessions:flush-request') {
-                contents.send = send
-                pipe.destroy()
-              }
-              send(channel, ...args)
-            }
-          } else {
-            pipe.destroy()
-          }
-        },
+        disconnectFixtureServiceConnection,
         scenario === 'connection loss during quit'
           ? 'during-preflight'
           : scenario === 'connection loss after quit preflight'

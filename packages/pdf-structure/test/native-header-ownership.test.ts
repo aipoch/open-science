@@ -5,21 +5,19 @@ import { readPdfFixture } from './read-fixture'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 const { collectTableRules } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { reconcileNativeTieredHeader } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-cell-text.mjs')).href
+  pathToFileURL(resolve('resources/table/cell-text.mjs')).href
 )
 
 const pairedHeaderHelpers = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-header-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href
 )
 const pairedHeaderDonors = (mergedHeader: boolean, rich = false): ReturnType<typeof JSON.parse> => {
   const count = mergedHeader ? 2 : 3,
@@ -1077,9 +1075,7 @@ it.each(['missing leaf', 'overlapping leaf ink', 'missing footer', 'header cross
 const {
   recoverNativeHeaderOwnershipGrid: recover,
   recoverNativeTwoTierParentHeaderGrid: recoverTwoTier
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-header-ownership.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/table/headers/native-header-ownership.mjs')).href)
 const load = (): ReturnType<typeof readPdfFixture> =>
   readPdfFixture(resolve('test/fixtures/native-underlined-two-tier-numeric-header.jsonl'))
 
@@ -1434,6 +1430,130 @@ const wholeParentTiers = (
   }
 }
 
+const scriptedWholeParentTiers = (): ReturnType<typeof JSON.parse> => {
+  const f = wholeParentTiers(true)
+  const first = f.tokens.find((i) => i.text === 'Group A')
+  const at = f.tokens.indexOf(first)
+  const font = (
+    text: string,
+    left: number,
+    right: number,
+    baseline: number,
+    height = 10
+  ): object => ({
+    ...first,
+    text,
+    rect: [left, baseline - height, right, baseline],
+    baseline,
+    height
+  })
+  f.tokens.splice(
+    at,
+    1,
+    font('P', 90, 95, 32),
+    font('min', 95.1, 101, 33.5, 7.3),
+    font('=', 103, 109, 32),
+    font('2', 111, 116, 32)
+  )
+  for (const [index, i] of f.tokens.entries()) i.sourceItem = { pageNumber: 1, index, text: i.text }
+  f.context.sourceContent.items = f.tokens.map((i) => ({
+    str: i.text,
+    dir: 'ltr',
+    width: i.rect[2] - i.rect[0],
+    height: i.height,
+    transform: [i.height, 0, 0, i.height, i.rect[0], 200 - i.baseline],
+    fontName: 'Regular',
+    sourceItem: { ...i.sourceItem }
+  }))
+  return f
+}
+
+it.each(['complete', 'missing group rail', 'different leaf', 'missing scalar'])(
+  'keeps the native short two-tier header and all scalar lanes: %s',
+  (change) => {
+    const f = wholeParentTiers(true)
+    f.tokens = f.tokens.filter((token: { baseline: number }) => token.baseline < 88)
+    f.context.sourceContent.items = f.context.sourceContent.items.slice(0, f.tokens.length)
+    for (const item of f.tokens) {
+      const column = /^Leaf (\d)$/.exec(item.text)
+      if (!column) continue
+      const text =
+        change === 'different leaf' && column[1] === '3'
+          ? 'Leaf C'
+          : Number(column[1]) % 2
+            ? 'Leaf A'
+            : 'Leaf B'
+      item.text = item.sourceItem.text = text
+      const source = f.context.sourceContent.items[item.sourceItem.index]
+      source.str = source.sourceItem.text = text
+    }
+    f.rules = [20, 50, 86].map((y) => [0, y, 250, y])
+    f.rules.push([50, 39, 50, 80], [150, 39, 150, change === 'missing group rail' ? 70 : 80])
+    f.table.cropRect = [0, 19, 250, 88]
+    if (change === 'missing scalar') f.tokens.pop()
+    const original = structuredClone(f)
+    const result = recoverTwoTier(f.table, f.tokens, f.captions, f.rules, f.context)
+    if (change === 'complete') {
+      expect(result?.rows).toHaveLength(4)
+      expect(result?.columns).toHaveLength(5)
+      expect(result?.cropRect).toEqual(f.table.cropRect)
+      expect(result?.spans).toEqual([
+        { row: 0, column: 0, rowSpan: 2, colSpan: 1 },
+        { row: 0, column: 1, rowSpan: 1, colSpan: 2 },
+        { row: 0, column: 3, rowSpan: 1, colSpan: 2 }
+      ])
+      expect(result?.ownedTokens.size).toBe(f.tokens.length - 1)
+    } else expect(result).toBeUndefined()
+    expect(f).toEqual(original)
+  }
+)
+
+it('retains a whole source parent expression with its adjacent native subscript', () => {
+  const f = scriptedWholeParentTiers(),
+    before = structuredClone(f)
+  const p = recoverTwoTier(f.table, f.tokens, f.captions, f.rules, f.context)
+  expect(p?.rows).toHaveLength(6)
+  expect(p?.spans).toContainEqual({ row: 0, column: 1, rowSpan: 1, colSpan: 2 })
+  expect(p?.spans).toContainEqual({ row: 0, column: 3, rowSpan: 1, colSpan: 2 })
+  expect(p?.ownedTokens.size).toBe(f.tokens.length - 1)
+  expect([...p.ownedTokens].map((i) => i.sourceItem)).toContainEqual(
+    f.tokens.find((i) => i.text === 'min').sourceItem
+  )
+  expect(f).toEqual(before)
+})
+
+it.each(['detached', 'same-baseline', 'too-small', 'changed-original', 'duplicate-origin'])(
+  'declines an unsupported parent script: %s',
+  (kind) => {
+    const f = scriptedWholeParentTiers(),
+      i = f.tokens.find((t) => t.text === 'min')
+    const raw = f.context.sourceContent.items[i.sourceItem.index]
+    if (kind === 'detached') {
+      i.rect[0] += 9
+      i.rect[2] += 9
+      raw.transform[4] += 9
+    }
+    if (kind === 'same-baseline') {
+      i.baseline -= 1.5
+      i.rect[1] -= 1.5
+      i.rect[3] -= 1.5
+      raw.transform[5] += 1.5
+    }
+    if (kind === 'too-small') {
+      i.height = 3
+      i.rect[1] = i.baseline - 3
+      raw.height = 3
+      raw.transform[0] = raw.transform[3] = 3
+    }
+    if (kind === 'changed-original') raw.str += '!'
+    if (kind === 'duplicate-origin')
+      i.sourceItem = { ...f.tokens.find((t) => t.text === 'P').sourceItem }
+    const before = structuredClone(f)
+    expect(recoverTwoTier(f.table, f.tokens, f.captions, f.rules, f.context)).toBeUndefined()
+    expect(f).toEqual(before)
+  }
+)
+
 it.each([false, true])(
   'retains whole two-tier parents and independent records with a lower-tier stub: %s',
   (lowerStub) => {
@@ -1645,7 +1765,7 @@ it.each([
       expect(recoverTwoTier(f.table, f.tokens, f.captions, f.rules, f.context)).toBeUndefined()
     if (variant === 'explicit') {
       const { proveNativeTieredHeader } = await import(
-        pathToFileURL(resolve('resources/literature-pdf-native-header-grid.mjs')).href
+        pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href
       )
       recordGrid.nativeTieredHeader = proveNativeTieredHeader(
         f.table,

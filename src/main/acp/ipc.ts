@@ -1,3 +1,4 @@
+import { acpSessionAdmissionIpcResult } from '../../shared/application-command-contract'
 import { app } from 'electron'
 
 import {
@@ -14,6 +15,7 @@ import type {
   AcpContinueInterruptedTurnRequest,
   AcpDeleteSessionRequest,
   AcpPromptRequest,
+  AcpResetSessionContextRequest,
   AcpSteerFollowUpRequest,
   AcpResumeSessionRequest,
   AcpSaveAsSkillRequest,
@@ -29,6 +31,9 @@ import type { AcpHandlerWorkflows } from './handler-workflows'
 import { bindResumeRequestToProject } from './session-project-binding'
 import { installAgentShutdownGuard } from './shutdown-guard'
 import { withAgentAuthenticationRecovery } from './prompt-error'
+import { withNotebookUserOperation } from '../notebook/execution-intent'
+import { callerContextForEvent, canSatisfyHumanApproval } from '../caller-context'
+import { callerLeaseForEvent } from '../caller-lifecycle'
 
 type AcpIpcSessionAdmission = {
   withSessionAvailableById<Result>(
@@ -41,10 +46,10 @@ type AcpSessionMemoryPreferenceResolver = (request: {
   sessionId: string
 }) => Promise<boolean | undefined>
 
-const withDurableMemoryPreference = async (
-  request: AcpResumeSessionRequest,
+const withDurableMemoryPreference = async <Request extends AcpResumeSessionRequest>(
+  request: Request,
   resolveMemoryEnabled?: AcpSessionMemoryPreferenceResolver
-): Promise<AcpResumeSessionRequest> => {
+): Promise<Request> => {
   if (!resolveMemoryEnabled) return request
   const memoryEnabled = await resolveMemoryEnabled({ sessionId: request.sessionId })
   return { ...request, memoryEnabled: memoryEnabled ?? false }
@@ -65,22 +70,41 @@ const registerAcpIpcHandlerSet = (
   )
   ipcMainHandle('acp:disconnect', () => stateCommand(runtime.disconnect()))
   ipcMainHandle('acp:create-session', (_event, request: AcpCreateSessionRequest) =>
-    withAgentAuthenticationRecovery(() => workflows.createSession(request))
+    acpSessionAdmissionIpcResult(() =>
+      withAgentAuthenticationRecovery(() => workflows.createSession(request))
+    )
   )
   ipcMainHandle('acp:resume-session', async (_event, request: AcpResumeSessionRequest) =>
-    withAgentAuthenticationRecovery(async () =>
-      workflows.resumeSession(await withDurableMemoryPreference(request, resolveMemoryEnabled))
+    acpSessionAdmissionIpcResult(() =>
+      withAgentAuthenticationRecovery(async () =>
+        workflows.resumeSession(await withDurableMemoryPreference(request, resolveMemoryEnabled))
+      )
     )
   )
   ipcMainHandle(
     'acp:continue-interrupted-turn',
-    (_event, request: AcpContinueInterruptedTurnRequest) =>
-      stateCommand(workflows.continueInterruptedTurn(request))
+    (_event, request: AcpContinueInterruptedTurnRequest) => {
+      const lease = callerLeaseForEvent(_event)
+      return acpSessionAdmissionIpcResult(() =>
+        stateCommand(
+          workflows.continueInterruptedTurn(
+            canSatisfyHumanApproval(callerContextForEvent(_event))
+              ? withNotebookUserOperation(request, {
+                  assertCurrent: () => {
+                    if (lease.signal.aborted || !lease.isCurrent() || _event.sender?.isDestroyed())
+                      throw new Error('Notebook user operation expired.')
+                  }
+                })
+              : request
+          )
+        )
+      )
+    }
   )
-  ipcMainHandle('acp:reset-session-context', (_event, request: AcpResumeSessionRequest) =>
+  ipcMainHandle('acp:reset-session-context', (_event, request: AcpResetSessionContextRequest) =>
     withAgentAuthenticationRecovery(() =>
       sessionAdmission.withSessionAvailableById(request.sessionId, async (projectId) =>
-        runtime.resetSessionContext(
+        workflows.resetSessionContext(
           await withDurableMemoryPreference(
             bindResumeRequestToProject(request, projectId),
             resolveMemoryEnabled
@@ -98,6 +122,7 @@ const registerAcpIpcHandlerSet = (
   )
   // Prompt calls wait for the turn to stop, then return the latest snapshot.
   ipcMainHandle('acp:send-prompt', (_event, request: AcpPromptRequest) => {
+    const lease = callerLeaseForEvent(_event)
     // Continuation controls are main-process-owned. Renderer input must never suppress a visible
     // user message, impersonate the handoff path, or disable human interaction.
     const {
@@ -120,7 +145,25 @@ const registerAcpIpcHandlerSet = (
       continuation: undefined,
       suppressUserMessage: undefined
     }
-    return stateCommand(workflows.sendPrompt(rendererRequest))
+    return acpSessionAdmissionIpcResult(() =>
+      stateCommand(
+        workflows.sendPrompt(
+          canSatisfyHumanApproval(callerContextForEvent(_event))
+            ? withNotebookUserOperation(rendererRequest, {
+                assertCurrent: () => {
+                  if (lease.signal.aborted || !lease.isCurrent() || _event.sender?.isDestroyed())
+                    throw new Error('Notebook user operation expired.')
+                }
+              })
+            : rendererRequest
+        )
+      )
+    )
+  })
+  ipcMainHandle('acp:continue-notebook-execution', () => {
+    throw new Error(
+      'Submit a new message in the affected conversation to retry Notebook execution.'
+    )
   })
   ipcMainHandle('acp:steer-follow-up', (_event, request: AcpSteerFollowUpRequest) =>
     runtime.steerFollowUp({
@@ -142,7 +185,7 @@ const registerAcpIpcHandlerSet = (
     stateCommand(workflows.saveAsSkill(request))
   )
   ipcMainHandle('acp:cancel', (_event, request: AcpCancelPromptRequest) =>
-    stateCommand(runtime.cancelPrompt(request))
+    stateCommand(runtime.cancelPrompt({ ...request, userInitiated: true }))
   )
   ipcMainHandle('acp:delete-session', async (_event, request: AcpDeleteSessionRequest) => {
     // The coordinator owns session disappearance notifications for delete, connection loss, and

@@ -4,11 +4,834 @@ import { readPdfTranslationCases } from '../fixtures/read-cases'
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- infer synthetic fixture helpers */
 import { expect, it as test } from 'vitest'
 import assert from 'node:assert/strict'
-import {
-  groupPdfTranslationPages as extractDocument,
-  type PdfLayoutPage,
-  type PdfLayoutTextItem
-} from '../../src/reader/layout.js'
+import { groupPdfTranslationPages as extractDocument } from '../../src/reader/layout/layout.js'
+import { type PdfLayoutPage, type PdfLayoutTextItem } from '../../src/reader/layout/types.js'
+
+function interveningBulletPage(scale = 1): PdfLayoutPage {
+  const item = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName = 'Body',
+    hasEOL = true
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width: width * scale,
+    height: 10 * scale,
+    transform: [10 * scale, 0, 0, 10 * scale, x * scale, y * scale],
+    fontName,
+    fontAscent: 0,
+    fontDescent: 0,
+    fontVertical: false,
+    hasEOL
+  })
+  const items = [
+    item('−', 50, 300, 8, 'Marker', false),
+    item(
+      'Please keep the preceding instruction with its final word on the following printed line before reading the next instruction',
+      61.5,
+      300,
+      500
+    ),
+    item('ending.', 53.5, 291.2, 39, 'Body', false),
+    item('−', 50, 281.6, 8, 'Marker', false),
+    item(
+      'This independent instruction must stay after the preceding instruction and its terminal word.',
+      61.5,
+      281.6,
+      435
+    )
+  ]
+  return { page: 1, width: 700 * scale, height: 800 * scale, rotation: 0, items }
+}
+
+test.each([false, true])('separates an aligned native title and byline (%s)', (shifted) => {
+  const title = 'Measurements of seasonal changes in the eastern basin',
+    byline = 'Lina Sample, Coastal Institute, East Harbor and OCL (LS)'
+  const item = (
+    str: string,
+    y: number,
+    width: number,
+    fontName = 'Body',
+    hasEOL = !str
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: str ? 10 : 0,
+    transform: [10, 0, 0, 10, 65, y],
+    fontName,
+    fontAscent: 0.82,
+    fontDescent: -0.22,
+    fontVertical: false,
+    hasEOL
+  })
+  const abstractY = shifted ? 672 : 678,
+    paragraph = 'We compare several measurements from independent sensors in the same coastal area.'
+  const { units } = extractDocument({
+    pages: [
+      {
+        page: 1,
+        width: 600,
+        height: 800,
+        rotation: 0,
+        items: [
+          item(title, 720, 342, 'Heading'),
+          item('', 706, 0),
+          item(byline, 706, 376),
+          item('', abstractY, 0, 'Heading'),
+          item('Abstract', abstractY, 40, 'Heading'),
+          item('', abstractY - 14, 0),
+          item(paragraph, abstractY - 14, 465, 'Body', true),
+          item(
+            'Repeated readings corroborate the variation over the entire observation window.',
+            abstractY - 28,
+            460,
+            'Body',
+            true
+          )
+        ]
+      }
+    ],
+    pageCount: 1
+  })
+  const owner = units.find((unit) => unit.items.includes('1:0'))
+  expect(owner?.source).toBe(shifted ? title + ' ' + byline : title)
+  expect(units.find((unit) => unit.items.includes('1:2'))?.source).toBe(
+    shifted ? title + ' ' + byline : byline
+  )
+  if (!shifted) {
+    expect(owner?.sourceOnly).toBeUndefined()
+    expect(units.find((unit) => unit.items.includes('1:2'))?.sourceOnly).toBeUndefined()
+    expect(units.find((unit) => unit.items.includes('1:2'))?.fragments[0].rect.y).toBeGreaterThan(
+      owner!.fragments[0].rect.bottom
+    )
+  }
+})
+
+test.each(['complete', 'missing abstract evidence', 'shifted byline'] as const)(
+  'keeps a centered of-phrase with its title and leaves the numbered authors separate (%s)',
+  (shape) => {
+    const head = 'ESTIMATING CHANGE WITH ADAPTIVE FILTERS'
+    const tail = 'OF RECORDED SIGNALS UNDER VARYING CONDITIONS'
+    const abstract =
+      shape === 'missing abstract evidence'
+        ? 'ABSTRACT. Independent measurements are sampled across each fixed observation period.'
+        : 'ABSTRACT. A recorded signal is compared with an adaptive filter across several trials.'
+    const row = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      size = 10,
+      fontName = 'Body',
+      hasEOL = !str
+    ): PdfLayoutTextItem => ({
+      str,
+      width,
+      height: str ? size : 0,
+      transform: [size, 0, 0, size, x, y],
+      fontName,
+      fontAscent: 0.8,
+      fontDescent: -0.2,
+      fontVertical: false,
+      dir: 'ltr',
+      hasEOL
+    })
+    const shifted = shape === 'shifted byline' ? 12 : 0
+    const items = [
+      row(head, 151, 710, 298, 11, 'Title', true),
+      row(tail, 189, 696, 222, 11, 'Title'),
+      row('', 148, 666, 0, 9),
+      row('MAYA SAMPLE', 148, 666, 75, 9),
+      row('1', 223, 669.4, 4, 6.5, 'Index'),
+      row(', ROBIN EXAMPLE', 227, 666, 106, 9),
+      row('2', 333, 669.4, 4, 6.5, 'Index'),
+      row(', ANDY SAMPLE', 337, 666, 108, 9),
+      row('3', 445, 669.4, 4, 6.5, 'Index'),
+      row(',', 449, 666, 3, 9, 'Body', true),
+      row('AND LINA SAMPLE', 239 + shifted, 655, 113, 9),
+      row('2', 352 + shifted, 658.4, 4, 6.5, 'Index'),
+      row(',', 356 + shifted, 658.4, 1, 6.5, 'Index'),
+      row('3', 357 + shifted, 658.4, 4, 6.5, 'Index'),
+      row('', 110, 625, 0, 9),
+      row(abstract, 110, 625, 395, 9, 'Body', true),
+      row(
+        'Additional trials compare changes in the baseline over the entire observation window.',
+        101,
+        614,
+        397,
+        9,
+        'Body',
+        true
+      ),
+      row('1. INTRODUCTION', 242, 578, 116, 11, 'Title', true),
+      row(
+        'Independent body prose remains eligible for translation.',
+        100,
+        550,
+        350,
+        11,
+        'Body',
+        true
+      )
+    ]
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 600, height: 800, rotation: 0, items }],
+      pageCount: 1
+    })
+    const title = units.find((unit) => unit.items.includes('1:0'))
+    const joined = shape === 'complete'
+    expect(title).toMatchObject({
+      source: joined ? head + ' ' + tail : head,
+      items: joined ? ['1:0', '1:1'] : ['1:0']
+    })
+    expect(title?.fragments).toHaveLength(joined ? 2 : 1)
+    expect(units.find((unit) => unit.items.includes('1:3'))?.source).toMatch(/^MAYA SAMPLE/)
+    expect(units.find((unit) => unit.items.includes('1:10'))?.source).toMatch(/^AND LINA SAMPLE/)
+    expect(units.find((unit) => unit.items.includes('1:15'))?.source).toMatch(/^ABSTRACT\./)
+  }
+)
+
+test.each([true, false])(
+  'joins a short title tail on a shifted text axis (with abstract witness=%s)',
+  (witness) => {
+    const row = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      fontName: string,
+      height = 12,
+      hasEOL = false
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height,
+      hasEOL,
+      fontName,
+      transform: [height, 0, 0, height, x, y],
+      fontAscent: 0.8,
+      fontDescent: -0.2,
+      fontVertical: false
+    })
+    const title = 'Recording seasonal changes in the eastern shore by repeated surface',
+      tail = 'sampling'
+    const { units } = extractDocument({
+      pages: [
+        {
+          page: 1,
+          width: 600,
+          height: 800,
+          rotation: 0,
+          items: [
+            row('.', 55, 752, 3, 'Body', 10),
+            row(title, 54, 700, 512, 'Title', 12, true),
+            row(tail, 281, 686, 58, 'Title'),
+            row('', 225, 662, 0, 'Body', 0, true),
+            row('A. Reader', 225, 662, 55, 'Body', 10),
+            row('1', 280, 665.6, 4, 'Script', 7),
+            row('and B. Writer', 287, 662, 104, 'Body', 10),
+            row('2', 391, 665.6, 4, 'Script', 7),
+            row('Coastal Field Station', 262, 651, 96, 'Italic', 9, true),
+            row(
+              witness
+                ? 'Our archive includes several seasons (repeated surface sampling).'
+                : 'Our archive includes several seasons (daily aerial observations).',
+              110,
+              550,
+              400,
+              'Abstract',
+              9,
+              true
+            )
+          ]
+        }
+      ]
+    })
+    expect(units.find((unit) => unit.items.includes('1:1'))?.source).toBe(
+      witness ? title + ' ' + tail : title
+    )
+    expect(units.find((unit) => unit.items.includes('1:2'))?.source).toBe(
+      witness ? title + ' ' + tail : tail
+    )
+  }
+)
+
+test('preserves a caption whose PDF contains duplicate figure label streams', () => {
+  const item = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName: string,
+    hasEOL = false
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: 10,
+    transform: [10, 0, 0, 10, x, y],
+    fontName,
+    fontAscent: 0.8,
+    fontDescent: -0.2,
+    fontVertical: false,
+    hasEOL
+  })
+  const page: PdfLayoutPage = {
+    page: 1,
+    width: 600,
+    height: 800,
+    rotation: 0,
+    items: [
+      item('Figure 1.', 90, 400, 30, 'HiddenCaption'),
+      item('Figure 1.', 60, 400.5, 36, 'Caption'),
+      item('Hidden caption text.', 90, 388, 120, 'HiddenCaption', true),
+      item('Visible caption text.', 60, 388.5, 140, 'Caption', true),
+      item(
+        'This ordinary paragraph remains independently available for translation.',
+        60,
+        300,
+        360,
+        'Body',
+        true
+      ),
+      item(
+        'This adjacent column paragraph remains independently available for translation.',
+        300,
+        388,
+        240,
+        'Body',
+        true
+      )
+    ]
+  }
+
+  const result = extractDocument({ pages: [page] }),
+    caption = result.units.find((unit) => unit.source.includes('Figure 1.'))
+  expect(caption?.sourceOnly).toBe(true)
+  expect(
+    result.units.find((unit) => unit.source.startsWith('This ordinary paragraph'))?.sourceOnly
+  ).not.toBe(true)
+  expect(
+    result.units.find((unit) => unit.source.startsWith('This adjacent column paragraph'))
+      ?.sourceOnly
+  ).not.toBe(true)
+
+  const sameFontPage = structuredClone(page)
+  sameFontPage.items = [
+    sameFontPage.items[2],
+    sameFontPage.items[0],
+    sameFontPage.items[1],
+    sameFontPage.items[3],
+    ...sameFontPage.items.slice(4),
+    item('Nearby same-column prose one.', 60, 376, 150, 'Body'),
+    item('Nearby same-column prose two.', 220, 376, 150, 'Body', true)
+  ]
+  for (const entry of sameFontPage.items.slice(0, 4)) entry.fontName = 'Caption'
+  const sameFontResult = extractDocument({ pages: [sameFontPage] })
+  expect(sameFontResult.units.find((unit) => unit.source.includes('Figure 1.'))?.sourceOnly).toBe(
+    true
+  )
+  expect(
+    sameFontResult.units.find((unit) => unit.source.startsWith('Nearby same-column prose'))
+      ?.sourceOnly
+  ).not.toBe(true)
+
+  const referencePage = structuredClone(page)
+  referencePage.items[0].str = 'Figure 2.'
+  referencePage.items[1].str = 'Figure 2.'
+  referencePage.items[2].str = 'shows the measured result.'
+  referencePage.items[3].str = 'shows the measured result.'
+  const referenceResult = extractDocument({ pages: [referencePage] })
+  expect(
+    referenceResult.units.find((unit) => unit.source.includes('Figure 2.'))?.sourceOnly
+  ).not.toBe(true)
+})
+
+test.each([0.5, 1, 2])(
+  'a complete native terminal row remains in its ordinary bullet sentence: %s',
+  (scale) => {
+    const page = interveningBulletPage(scale),
+      before = structuredClone(page),
+      result = extractDocument({ pages: [page] })
+    expect(result.units.map((unit) => unit.items)).toEqual([
+      ['1:0', '1:1', '1:2'],
+      ['1:3', '1:4']
+    ])
+    expect(result.units.every((unit) => !unit.sourceOnly && !unit.preserve)).toBe(true)
+    expect(result.units[0].risks).not.toContain('possible-continuation')
+    expect(result.units.flatMap((unit) => unit.originalStrings)).toEqual(
+      page.items.map((item) => item.str)
+    )
+    expect(page).toEqual(before)
+  }
+)
+
+test.each([
+  'missing peer',
+  'different peer marker',
+  'foreign tail font',
+  'foreign native row',
+  'unequal pitch'
+])('requires a complete repeated native bullet packet: %s', (fault) => {
+  const page = interveningBulletPage()
+  if (fault === 'missing peer') page.items.splice(3)
+  if (fault === 'different peer marker') page.items[3].str = '•'
+  if (fault === 'foreign tail font') page.items[2].fontName = 'Foreign'
+  if (fault === 'foreign native row')
+    page.items.splice(3, 0, {
+      ...page.items[2],
+      str: 'Independent row.',
+      transform: [10, 0, 0, 10, 600, 286],
+      width: 80
+    })
+  if (fault === 'unequal pitch') for (const n of [3, 4]) page.items[n].transform[5] -= 4
+  const result = extractDocument({ pages: [page] }),
+    owner = result.units.find((u) => u.items.includes('1:0'))!
+  expect(owner.items).not.toContain('1:2')
+  const keys = result.units.flatMap((u) => u.items)
+  expect(new Set(keys).size).toBe(keys.length)
+  expect(keys.toSorted()).toEqual(page.items.map((_, n) => `1:${n}`).toSorted())
+})
+
+function protectedHangingPage(scale = 1): PdfLayoutPage {
+  const part = (str: string, x: number, y: number, width: number, font = 10) => ({
+    str,
+    dir: 'ltr',
+    width: width * scale,
+    height: font * scale,
+    transform: [font * scale, 0, 0, font * scale, x * scale, y * scale],
+    fontName: font === 10 ? 'Body' : 'Heading',
+    fontAscent: 0.8,
+    fontDescent: -0.2,
+    fontVertical: false,
+    hasEOL: true
+  })
+  return {
+    page: 1,
+    width: 700 * scale,
+    height: 800 * scale,
+    rotation: 0,
+    items: [
+      part('References', 50, 340, 70, 14),
+      part(
+        'Alpha, A. The first complete study describes several useful measurements.',
+        50,
+        300,
+        400
+      ),
+      part('Journal of Independent Results, pages one through seven.', 86, 288, 280),
+      part(
+        'Beta, B. The second complete study explains a different set of measurements.',
+        50,
+        276,
+        400
+      ),
+      part('Proceedings of Example Research, volume two.', 86, 264, 260),
+      part(
+        'Gamma, C. A third complete record has independent text and measurement descriptions.',
+        50,
+        252,
+        400
+      ),
+      part('Independent published results with complete concluding metadata.', 86, 240, 280)
+    ]
+  }
+}
+
+test.each([0.5, 1, 2])(
+  'already protected native references retain complete hanging record order: %s',
+  (scale) => {
+    const page = protectedHangingPage(scale),
+      before = structuredClone(page),
+      result = extractDocument({ pages: [page] })
+    expect(result.units.every((unit) => unit.sourceOnly && unit.preserve === 'reference')).toBe(
+      true
+    )
+    expect(result.units.flatMap((unit) => unit.items)).toEqual(page.items.map((_, i) => `1:${i}`))
+    for (const n of [1, 3, 5])
+      expect(result.units.find((unit) => unit.items.includes(`1:${n}`))?.items).toEqual([
+        `1:${n}`,
+        `1:${n + 1}`
+      ])
+    expect(page).toEqual(before)
+  }
+)
+
+function continuedHangingPages(): PdfLayoutPage[] {
+  const first = protectedHangingPage(),
+    second = protectedHangingPage()
+  second.page = 2
+  second.items.shift()
+  const prefix = {
+    ...second.items[1],
+    str: 'remaining-resource (accessed 1.1.26).',
+    width: 180,
+    transform: [10, 0, 0, 10, 86, 312]
+  }
+  second.items.unshift(
+    {
+      ...prefix,
+      str: 'https://example.org/complete-native-reference/',
+      width: 440,
+      transform: [10, 0, 0, 10, 86, 324]
+    },
+    prefix
+  )
+  return [first, second]
+}
+
+test('extends a complete protected reference packet while preserving its leading owner', () => {
+  const pages = continuedHangingPages(),
+    saved = structuredClone(pages),
+    result = extractDocument({ pages })
+  expect(result.units.find((u) => u.items.includes('2:0'))?.items).toEqual(['2:0', '2:1'])
+  for (const n of [2, 4, 6])
+    expect(result.units.find((u) => u.items.includes('2:' + n))?.items).toEqual([
+      '2:' + n,
+      '2:' + (n + 1)
+    ])
+  expect(result.units.every((u) => u.sourceOnly && u.preserve === 'reference')).toBe(true)
+  expect(result.units.flatMap((u) => u.items)).toEqual(
+    pages.flatMap((p) => p.items.map((_, i) => p.page + ':' + i))
+  )
+  expect(pages).toEqual(saved)
+})
+
+test('a previously ordered reference page still certifies its adjacent continuation', () => {
+  const pages = continuedHangingPages(),
+    first = pages[0],
+    added: PdfLayoutTextItem[] = [first.items[0]]
+  for (let n = 0; n < 3; n++) {
+    const head = structuredClone(first.items[1 + n * 2]),
+      tail = structuredClone(first.items[2 + n * 2])
+    head.transform[5] = 300 - n * 36
+    tail.transform[5] = 288 - n * 36
+    added.push(head, tail, {
+      ...tail,
+      str: 'Complete independent terminal metadata.',
+      transform: [10, 0, 0, 10, 86, 276 - n * 36],
+      width: 160
+    })
+  }
+  first.items = added
+  const result = extractDocument({ pages })
+  expect(
+    result.units
+      .filter((u) => u.items.some((k) => k.startsWith('1:')))
+      .every((u) => !u.id.includes('-native-'))
+  ).toBe(true)
+  for (const n of [2, 4, 6])
+    expect(result.units.find((u) => u.items.includes('2:' + n))?.items).toEqual([
+      '2:' + n,
+      '2:' + (n + 1)
+    ])
+})
+
+test.each([
+  'previous missing proof',
+  'changed font',
+  'changed anchor',
+  'mixed prefix owner',
+  'nonreference tail'
+])('rejects an incomplete continued reference packet: %s', (fault) => {
+  const pages = continuedHangingPages()
+  if (fault === 'previous missing proof') pages[0].items[4].transform[4] = 92
+  if (fault === 'changed font') for (const item of pages[1].items) item.fontName = 'Other'
+  if (fault === 'changed anchor') for (const item of pages[1].items) item.transform[4] += 1
+  if (fault === 'mixed prefix owner') {
+    pages[1].items[0].width = 280
+    pages[1].items[1].width = 280
+  }
+  if (fault === 'nonreference tail')
+    pages[1].items.push({
+      ...pages[1].items[2],
+      str: 'Appendix',
+      height: 14,
+      fontName: 'Heading',
+      transform: [14, 0, 0, 14, 50, 200],
+      width: 70
+    })
+  const saved = structuredClone(pages),
+    result = extractDocument({ pages })
+  expect(result.units.find((u) => u.items.includes('2:2'))?.items).not.toContain('2:3')
+  expect(
+    result.units
+      .filter((u) => u.items.some((k) => k.startsWith('2:')))
+      .every((u) => !u.id.includes('-native-'))
+  ).toBe(true)
+  expect(pages).toEqual(saved)
+  const keys = result.units.flatMap((u) => u.items)
+  expect(new Set(keys).size).toBe(keys.length)
+})
+
+function continuedPagesWithOutsideOwner(): PdfLayoutPage[] {
+  const pages = continuedHangingPages()
+  for (const page of pages)
+    page.items.unshift({
+      ...page.items[1],
+      str: 'Unchanged outer note',
+      width: 100,
+      transform: [10, 0, 0, 10, 280, 40]
+    })
+  return pages
+}
+
+test('retains an exact earlier-painted outside owner across the reference continuation', () => {
+  const pages = continuedPagesWithOutsideOwner(),
+    saved = structuredClone(pages),
+    result = extractDocument({ pages })
+  for (const n of [3, 5, 7])
+    expect(result.units.find((u) => u.items.includes('2:' + n))?.items).toEqual([
+      '2:' + n,
+      '2:' + (n + 1)
+    ])
+  expect(result.units.find((u) => u.items.includes('2:0'))?.items).toEqual(['2:0'])
+  expect(result.units.find((u) => u.items.includes('2:1'))?.items).toEqual(['2:1', '2:2'])
+  expect(result.units.every((u) => u.sourceOnly && u.preserve === 'reference')).toBe(true)
+  expect(pages).toEqual(saved)
+})
+
+test.each(['font', 'overlap', 'mixed owner', 'late paint'])(
+  'requires complete disjoint inherited outside-owner evidence: %s',
+  (fault) => {
+    const pages = continuedPagesWithOutsideOwner(),
+      item = pages[1].items[0]
+    if (fault === 'font') item.fontName = 'Other'
+    if (fault === 'overlap')
+      for (const page of pages) page.items[0].transform = [10, 0, 0, 10, 86, 288]
+    if (fault === 'mixed owner')
+      pages[1].items.push({
+        ...item,
+        str: 'Further outside text',
+        transform: [10, 0, 0, 10, 280, 28]
+      })
+    if (fault === 'late paint') pages[1].items.push(pages[1].items.shift()!)
+    const result = extractDocument({ pages })
+    expect(
+      result.units
+        .filter((u) => u.items.some((k) => k.startsWith('2:')))
+        .every((u) => !u.id.includes('-native-'))
+    ).toBe(true)
+    const keys = result.units.flatMap((u) => u.items)
+    expect(new Set(keys).size).toBe(keys.length)
+    expect(keys.toSorted()).toEqual(
+      pages.flatMap((p) => p.items.map((_, n) => p.page + ':' + n)).toSorted()
+    )
+  }
+)
+
+test.each([
+  'https://example.org/reference?language=en&part=2',
+  'Published title | independent complete reference metadata.'
+])('keeps literal URL parameters and textual separators in protected records: %s', (text) => {
+  const pages = continuedPagesWithOutsideOwner()
+  pages[1].items[4].str = text
+  const result = extractDocument({ pages })
+  expect(result.units.find((u) => u.items.includes('2:3'))?.items).toEqual(['2:3', '2:4'])
+  expect(result.units.find((u) => u.items.includes('2:4'))?.originalStrings).toContain(text)
+  expect(result.units.every((u) => u.sourceOnly && u.preserve === 'reference')).toBe(true)
+})
+test.each(['https://?language=en', 'https://example.org/x?language=en x = y', 'x|y'])(
+  'rejects unresolved symbolic reference rows even beside URLs: %s',
+  (text) => {
+    const pages = continuedPagesWithOutsideOwner()
+    pages[1].items[4].str = text
+    const result = extractDocument({ pages })
+    expect(
+      result.units
+        .filter((u) => u.items.some((k) => k.startsWith('2:')))
+        .every((u) => !u.id.includes('-native-'))
+    ).toBe(true)
+  }
+)
+
+test('protected hanging references retain complete numeric terminal metadata', () => {
+  const page = protectedHangingPage()
+  page.items[2].str = '46(6/7), 550–559.'
+  const result = extractDocument({ pages: [page] })
+  expect(result.units.find((u) => u.items.includes('1:1'))?.items).toEqual(['1:1', '1:2'])
+  expect(result.units.every((u) => u.sourceOnly && u.preserve === 'reference')).toBe(true)
+})
+
+test.each([
+  'unprotected prose',
+  'third indent',
+  'unknown font',
+  'rotated row',
+  'duplicate ink',
+  'native row inversion',
+  'foreign before heading',
+  'no repeated packet'
+])('keeps an unproved reference packet unchanged: %s', (fault) => {
+  const page = protectedHangingPage()
+  if (fault === 'unprotected prose') page.items[0].str = 'Sources'
+  if (fault === 'third indent') page.items[4].transform[4] = 92
+  if (fault === 'unknown font') delete page.items[2].fontName
+  if (fault === 'rotated row') page.items[2].transform[1] = 1
+  if (fault === 'duplicate ink') page.items.splice(3, 0, structuredClone(page.items[2]))
+  if (fault === 'native row inversion')
+    [page.items[2], page.items[3]] = [page.items[3], page.items[2]]
+  if (fault === 'foreign before heading')
+    page.items.unshift({
+      ...page.items[2],
+      str: 'Independent native note.',
+      transform: [10, 0, 0, 10, 60, 270],
+      width: 130
+    })
+  if (fault === 'no repeated packet') page.items.splice(5)
+  const first = page.items.findIndex((i) => i.str.startsWith('Alpha,')),
+    tail = page.items.findIndex((i) => i.str.startsWith('Journal of')),
+    before = structuredClone(page),
+    result = extractDocument({ pages: [page] })
+  expect(result.units.find((u) => u.items.includes(`1:${first}`))?.items).not.toContain(`1:${tail}`)
+  expect(page).toEqual(before)
+  const keys = result.units.flatMap((u) => u.items)
+  expect(new Set(keys).size).toBe(keys.length)
+})
+
+test.each(['foreign font', 'unknown font', 'other column', 'native interruption'])(
+  'does not infer a prose boundary from an unproved intervening row: %s',
+  (fault) => {
+    const page = interveningBulletPage()
+    if (fault === 'foreign font') page.items[2].fontName = 'Independent'
+    if (fault === 'unknown font') delete page.items[2].fontName
+    if (fault === 'other column') {
+      page.items[2].transform[4] = 600
+      page.items[2].width = 50
+    }
+    if (fault === 'native interruption')
+      page.items.splice(3, 0, {
+        ...page.items[2],
+        str: 'An independent native record outside the local row.',
+        transform: [10, 0, 0, 10, 50, 600]
+      })
+    const before = structuredClone(page),
+      result = extractDocument({ pages: [page] }),
+      owner = result.units.find((unit) => unit.items.includes('1:0'))
+    expect(owner?.items).toContain(fault === 'native interruption' ? '1:4' : '1:3')
+    expect(result.units.flatMap((unit) => unit.items).sort()).toEqual(
+      page.items.map((_, index) => `1:${index}`).sort()
+    )
+    expect(page).toEqual(before)
+  }
+)
+
+function pairedHeadingPage(): PdfLayoutPage {
+  const item = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName: string,
+    size = 10,
+    hasEOL = true
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: size,
+    transform: [size, 0, 0, size, x, y],
+    fontName,
+    fontAscent: 0.7,
+    fontDescent: -0.2,
+    fontVertical: false,
+    hasEOL
+  })
+  return {
+    page: 1,
+    width: 600,
+    height: 800,
+    rotation: 0,
+    items: [
+      item('Procedure One: Initial Survey', 50, 600, 180, 'Heading', 10, false),
+      item('ALPHA', 500, 600, 30, 'Label'),
+      item(
+        'The first procedure contains ordinary explanatory prose across the complete text area.',
+        50,
+        580,
+        420,
+        'Body',
+        9.5
+      ),
+      item('Procedure Two: Final Survey', 50, 480, 180, 'Heading', 10, false),
+      item('BETA', 505, 480, 25, 'Label'),
+      item(
+        'The second procedure also contains independent explanatory prose in the same text area.',
+        50,
+        460,
+        420,
+        'Body',
+        9.5
+      )
+    ]
+  }
+}
+
+test.each([0.5, 1, 2])(
+  'keeps complete native paired heading labels ahead of their body: %s',
+  (scale) => {
+    const page = pairedHeadingPage()
+    page.width *= scale
+    page.height *= scale
+    for (const item of page.items) {
+      item.width *= scale
+      item.height *= scale
+      item.transform = item.transform.map((value) => value * scale)
+    }
+    const before = structuredClone(page),
+      result = extractDocument({ pages: [page] })
+    expect(result.units.flatMap((unit) => unit.items)).toEqual(
+      page.items.map((_, index) => `1:${index}`)
+    )
+    expect(result.units.every((unit) => !unit.sourceOnly)).toBe(true)
+    expect(result.units).toHaveLength(6)
+    expect(page).toEqual(before)
+  }
+)
+
+test.each(['baseline drift', 'foreign font', 'small label', 'extra native item', 'right body'])(
+  'keeps independent column order without complete paired heading evidence: %s',
+  (fault) => {
+    const page = pairedHeadingPage()
+    if (fault === 'baseline drift') page.items[1].transform[5] += 2
+    if (fault === 'foreign font') page.items[4].fontName = 'Independent'
+    if (fault === 'small label') {
+      page.items[1].height = 7
+      page.items[1].transform[0] = page.items[1].transform[3] = 7
+    }
+    if (fault === 'extra native item')
+      page.items.splice(1, 0, {
+        ...page.items[0],
+        str: 'Unowned',
+        width: 40,
+        transform: [10, 0, 0, 10, 300, 600]
+      })
+    if (fault === 'right body')
+      page.items.splice(2, 0, {
+        ...page.items[2],
+        str: 'Independent right column body.',
+        width: 70,
+        transform: [9.5, 0, 0, 9.5, 500, 580]
+      })
+    const before = structuredClone(page),
+      result = extractDocument({ pages: [page] }),
+      ordered = result.units.flatMap((unit) => unit.originalStrings)
+    expect(ordered.indexOf('ALPHA')).toBeGreaterThan(
+      ordered.indexOf(
+        'The first procedure contains ordinary explanatory prose across the complete text area.'
+      )
+    )
+    expect(result.units.flatMap((unit) => unit.items).sort()).toEqual(
+      page.items.map((_, index) => `1:${index}`).sort()
+    )
+    expect(page).toEqual(before)
+  }
+)
 
 function extensibleFunctionPage(fault: string): PdfLayoutPage {
   const native = (
@@ -1200,6 +2023,76 @@ test.each([
   )
   expect(parts).toEqual(saved)
 })
+
+test.each(['complete', 'missing table title', 'broken numeric lane'])(
+  'keeps a wide numeric References column out of bibliography mode (%s)',
+  (shape) => {
+    const grid = (text: string, x: number, y: number, width: number, end = false) => ({
+      ...nativeProseItem(text, x, y, width, 9, end),
+      fontAscent: 1.12,
+      fontDescent: -0.25,
+      fontVertical: false,
+      fontName: 'Grid'
+    })
+    const start = (column: number) => 55 + column * 68
+    const parts: PdfLayoutTextItem[] = [
+      {
+        ...grid(
+          shape === 'missing table title'
+            ? 'Independent comparisons.'
+            : 'Table 2: Trial measurements.',
+          160,
+          88,
+          200,
+          true
+        ),
+        fontName: 'Caption'
+      },
+      ...['Group', 'Mean', 'Spread', 'Count', 'Drift', 'Noise', 'Error', 'References'].map(
+        (label, column) => grid(label, start(column), 120, 38, column === 7)
+      ),
+      ...['Control (8)', 'Station (5)', 'Branch (7)'].flatMap((label, row) => [
+        grid(label, start(0), 135 + row * 14, 41),
+        ...Array.from({ length: 7 }, (_, column) =>
+          grid(
+            `${column + 1}.${row + 1}`,
+            start(column + 1) +
+              24 +
+              (shape === 'broken numeric lane' && row === 1 && column === 6 ? 8 : 0),
+            135 + row * 14,
+            10,
+            column === 6
+          )
+        )
+      ]),
+      {
+        ...nativeProseItem(
+          'An ordinary explanation follows the table and describes the measurement procedure.',
+          60,
+          240,
+          451
+        ),
+        fontName: 'Body'
+      },
+      { ...nativeProseItem('References', 60, 320, 100, 14), fontName: 'Heading' },
+      {
+        ...nativeProseItem('[1] A. Author. An independent research article.', 60, 350, 350),
+        fontName: 'Body'
+      }
+    ]
+    const body = parts.splice(-3)
+    const result = extractDocument({ pages: [page(parts), page(body, 2)] })
+    expect(result.units.find((unit) => unit.source.startsWith('An ordinary'))?.preserve).toBe(
+      shape === 'complete' ? undefined : 'reference'
+    )
+    expect(result.units.find((unit) => unit.source.startsWith('[1] A. Author'))?.preserve).toBe(
+      'reference'
+    )
+    expect(result.units.flatMap((unit) => unit.items).sort()).toEqual(
+      [...parts.map((_, index) => `1:${index}`), ...body.map((_, index) => `2:${index}`)].sort()
+    )
+  }
+)
 
 test.each([
   'complete',
@@ -2634,6 +3527,23 @@ test.each(
     )
 })
 
+test('retains a long non-contact native row with repeated domain punctuation', () => {
+  const text = '!@!.' + '!.'.repeat(50_000) + '@'
+  const inputs = [item(text, 40, 100, 250)]
+  const input = document([page(inputs)])
+  const before = structuredClone(input)
+  const result = extractDocument(input)
+  assert.deepEqual(
+    result.units.flatMap((unit) => unit.originalStrings),
+    [text]
+  )
+  assert.deepEqual(
+    result.units.flatMap((unit) => unit.items),
+    ['1:0']
+  )
+  assert.deepEqual(input, before)
+})
+
 test.each(
   readPdfTranslationCases<{
     name: string
@@ -3896,6 +4806,57 @@ test.each(
   }
 })
 
+test.each([false, true])(
+  'keeps a numbered affiliation with its terminal place row (shifted=%s)',
+  (shifted) => {
+    const row = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      fontName: string,
+      height = 12,
+      hasEOL = false
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height,
+      transform: [height, 0, 0, height, x, y],
+      fontName,
+      fontAscent: 0.7,
+      fontDescent: -0.2,
+      fontVertical: false,
+      hasEOL
+    })
+    const items = [
+      row('An experimental note on image geometry', 60, 700, 290, 'Title', 12, true),
+      row('A. N. Vale', 95, 670, 55, 'Byline'),
+      row('1,', 150, 674.32, 6, 'Number', 8),
+      row('a)', 158, 674.32, 7, 'Marker', 8),
+      row('and B. Mora', 169, 670, 65, 'Byline'),
+      row('2', 234, 674.32, 4, 'Number', 8, true),
+      row('1)', 95, 653.32, 7, 'Marker', 8),
+      row('Research Fellow, Example University,', 103, 649, 240, 'Address', 12, true),
+      row('Canada.', shifted ? 101 : 95, 628, 31, 'Address', 12, true),
+      row('2)', 95, 611.32, 7, 'Marker', 8),
+      row('Senior Researcher, Northshore Institute', 103, 607, 241, 'Address', 12, true)
+    ]
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 600, height: 790, rotation: 0, items }]
+    })
+    const byline = units.find((unit) => unit.items.includes('1:1'))
+    const affiliation = units.find((unit) => unit.items.includes('1:7'))
+    expect(affiliation?.items.includes('1:8')).toBe(!shifted)
+    expect(byline?.sourceOnly ?? false).toBe(!shifted)
+    if (!shifted) {
+      expect(byline?.items).toEqual(['1:1', '1:2', '1:3', '1:4', '1:5'])
+      expect(affiliation?.source).toBe('1)Research Fellow, Example University, Canada.')
+      expect(affiliation?.items).toEqual(['1:6', '1:7', '1:8'])
+    }
+  }
+)
+
 test('keeps author metadata with superscript markers in the original', () => {
   const p = page([
     item('Sara Stoudt 1,2☯, Valeri N. Vasquez 1,3☯, Ciera C. Martinez 1,4*', 40, 100, 500)
@@ -3934,6 +4895,102 @@ test('short lower-case prose tails join, while numeric rows and headings remain 
     assert.equal(extractPage(p).blocks.length, count, text)
   }
 })
+
+test.each([true, false])(
+  'joins a terminal word at the witnessed return margin (aligned=%s)',
+  (aligned) => {
+    const lead = 'The revised procedure applies across the intervals identified by the'
+    const native = (str: string, x: number, y: number, width: number): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height: 10,
+      transform: [10, 0, 0, 10, x, y],
+      fontName: 'Body',
+      fontAscent: 0.75,
+      fontDescent: -0.25,
+      fontVertical: false,
+      hasEOL: true
+    })
+    const items = [
+      native(
+        'The earlier group fills the same printed width across every selected interval.',
+        60,
+        530,
+        400
+      ),
+      native(lead, 75, 480, 385),
+      native('survey.', aligned ? 60 : 56, 467.5, 29)
+    ]
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 600, height: 800, rotation: 0, items }]
+    })
+    const owner = units.find((unit) => unit.items.includes('1:1'))
+    expect(owner?.source).toBe(aligned ? lead + ' survey.' : lead)
+    expect(owner?.items).toEqual(aligned ? ['1:1', '1:2'] : ['1:1'])
+    expect(units.filter((unit) => unit.items.includes('1:2'))).toHaveLength(1)
+  }
+)
+
+test.each([true, false])(
+  'retains an intact mixed header over witnessed integer columns (aligned=%s)',
+  (aligned) => {
+    const row = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      fontName = 'Body',
+      height = 10,
+      hasEOL = false
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height,
+      transform: [height, 0, 0, height, x, y],
+      fontName,
+      fontAscent: 0.75,
+      fontDescent: -0.25,
+      fontVertical: false,
+      hasEOL
+    })
+    const items = [
+      row('Table 1: Measurements for the selected observations.', 182, 515.2, 236, 'Body'),
+      row('', 207, 500, 0, 'Math', 0, true),
+      row('k', 207, 500, 6, 'Math'),
+      row('Size of', 224, 500, 41),
+      row('R', 268, 500, 6, 'Math'),
+      row('k', 274, 498.5, 4, 'Script', 7),
+      row('G', 290, 500, 6, 'Math'),
+      row('(', 297, 500, 4, 'Symbol'),
+      row('R', 301, 500, 6, 'Math'),
+      row('k', 307, 498.5, 4, 'Script', 7),
+      row(') =', 312, 500, 14, 'Symbol'),
+      row('H', 329, 500, 6, 'Math'),
+      row('(', 336, 500, 4, 'Symbol'),
+      row('R', 340, 500, 6, 'Math'),
+      row('k', 346, 498.5, 4, 'Script', 7),
+      row(')', 351, 500, 4, 'Symbol'),
+      row('', 208, 482.5, 0, 'Body', 0, true),
+      ...['4', '15', '106'].flatMap((first, index) => {
+        const y = 482.5 - index * 12.4
+        return [
+          row(first, 213 - first.length * 5, y, first.length * 5),
+          row('8', 248.5, y, 5),
+          row('15', !aligned && index === 1 ? 321 : 317.5, y, 10, 'Body', 10, true)
+        ]
+      })
+    ]
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 600, height: 800, rotation: 0, items }]
+    })
+    const owner = units.find((unit) => unit.items.includes('1:3'))
+    expect(owner?.source).toContain('Size of')
+    expect(owner?.sourceOnly ?? false).toBe(aligned)
+    expect(units.find((unit) => unit.items.includes('1:0'))?.sourceOnly).toBeUndefined()
+  }
+)
 
 test('explicit keyword metadata stays separate after a full-width paragraph ending', () => {
   const p = page([
@@ -5347,6 +6404,57 @@ test.each([false, true])(
 )
 
 test.each([true, false])(
+  'preserves a fixed-pitch Python listing through its page header: %s',
+  (fixedPitch) => {
+    const row = (
+      str: string,
+      y: number,
+      x = 93,
+      width = str.length * 5.23,
+      height = 10,
+      fontName = 'Code'
+    ): PdfLayoutTextItem => ({
+      str,
+      width,
+      height,
+      fontName,
+      dir: 'ltr',
+      hasEOL: true,
+      transform: [height, 0, 0, height, x, y],
+      fontAscent: 0.8,
+      fontDescent: -0.2,
+      fontVertical: false
+    })
+    const description = 'This example compares independent readings.'
+    const pages = [
+      [
+        row('example.py', 114, 93, 54, 10, 'Caption'),
+        row("'''", 102),
+        row(description, 90, 93, fixedPitch ? undefined : 240),
+        row('The procedure is reproduced below.', 78)
+      ],
+      [
+        row('2', 727, 79, 4.6, 8.9, 'Header'),
+        row('MEASUREMENT RESULTS', 727, 230, 149, 8.9, 'Header'),
+        row("'''", 703),
+        row('from statistics import mean', 691),
+        row('def summarize():', 667),
+        row('print(mean([2, 4]))', 655, 112),
+        row('if __name__ == "__main__":', 631),
+        row('summarize()', 619, 112),
+        row('References', 587, 271, 69, 12, 'Heading')
+      ]
+    ].map((items, i) => ({ page: i + 1, width: 612, height: 792, rotation: 0, items }))
+    const { units } = extractDocument({ pages, pageCount: pages.length })
+    const code = units.filter((unit) => unit.sourceOnly && unit.preserve === 'code')
+    expect(code.flatMap((unit) => unit.items).sort()).toEqual(
+      fixedPitch ? ['1:1', '1:2', '1:3', '2:2', '2:3', '2:4', '2:5', '2:6', '2:7'] : []
+    )
+    expect(units.find((unit) => unit.items.includes('2:8'))?.source).toBe('References')
+  }
+)
+
+test.each([true, false])(
   'preserves an imported Python listing only with assignment evidence: %s',
   (code) => {
     const items = [
@@ -5541,24 +6649,74 @@ test('does not absorb a separate same-font prose column into numbered code', () 
   assert.equal(new Set(result.units.flatMap((unit) => unit.items)).size, items.length)
 })
 
-test('does not borrow a later control condition to close an incomplete function declaration', () => {
-  const items = [
-    { ...item('Listing 1: Example function.', 180, 100, 260, 11), fontName: 'caption' },
-    ...[
-      'def compute(values',
-      'x = values.copy()',
-      'y = norm(x)',
-      'if ready(x):',
-      'return x, y'
-    ].map((text, i) => ({
-      ...item(text, i ? 92 : 72, 116 + [0, 12, 36, 48, 60][i], 300),
-      fontName: 'code'
-    }))
-  ]
-  const result = extractDocument(document([page(items)]))
-  assert.ok(result.units.some((unit) => unit.items.includes('1:1') && !unit.sourceOnly))
-  assert.equal(new Set(result.units.flatMap((unit) => unit.items)).size, items.length)
-})
+test.each([
+  ['control condition', 'def compute(values'],
+  ['extra closing parenthesis', `def compute(values)${'\t'.repeat(20_000)})->A:`]
+])(
+  'does not borrow a later closing token for an incomplete function declaration: %s',
+  (_label, definition) => {
+    const items = [
+      { ...item('Listing 1: Example function.', 180, 100, 260, 11), fontName: 'caption' },
+      ...[definition, 'x = values.copy()', 'y = norm(x)', 'if ready(x):', 'return x, y'].map(
+        (text, i) => ({
+          ...item(text, i ? 92 : 72, 116 + [0, 12, 36, 48, 60][i], 300),
+          fontName: 'code'
+        })
+      )
+    ]
+    const result = extractDocument(document([page(items)]))
+    assert.ok(result.units.some((unit) => unit.items.includes('1:1') && !unit.sourceOnly))
+    assert.equal(new Set(result.units.flatMap((unit) => unit.items)).size, items.length)
+  }
+)
+
+test.each(
+  ['Listing 1: A numerical routine.', 'Algorithm 1 A numerical routine.'].flatMap((caption) =>
+    ['complete', 'missing-return', 'separate-native-row', 'comment-font', 'intervening-prose'].map(
+      (fault) => ({ caption, fault })
+    )
+  )
+)(
+  'preserves a closed captioned function with split native side comments: %j',
+  ({ caption, fault }) => {
+    const code = (text: string, x: number, y: number, width: number, end = true) => ({
+      ...item(text, x, y, width, 10, end),
+      fontName: 'code',
+      fontFamily: 'monospace'
+    })
+    const items: PdfLayoutPage['items'] = [
+      { ...item(caption, 72, 100, 340, 11), fontName: 'caption' },
+      code('def compute(values):', 72, 116, 210),
+      code('x = values.copy()', 92, 128, 160, false),
+      code('# Preserve the input.', 360, 128, 130),
+      code('y = norm(x)', 92, 152, 130),
+      code('return x, y', 92, 164, 110, false),
+      code('# Return both arrays.', 360, 164, 130),
+      {
+        ...item('The surrounding paragraph remains available for translation.', 72, 200, 440, 11),
+        fontName: 'caption'
+      }
+    ]
+    if (fault === 'missing-return') items[5].str = 'Unfinished example'
+    if (fault === 'separate-native-row') items[2].hasEOL = true
+    if (fault === 'comment-font') items[3].fontName = 'other-code'
+    if (fault === 'intervening-prose') items[4].str = 'This ordinary sentence explains the input.'
+    const result = extractDocument(document([page(items)]))
+    const body = result.units.filter((unit) =>
+      unit.items.some((key) => Number(key.split(':')[1]) > 0 && Number(key.split(':')[1]) < 7)
+    )
+    assert.equal(
+      body.every((unit) => unit.sourceOnly && unit.preserve === 'code'),
+      fault === 'complete'
+    )
+    assert.ok(result.units.some((unit) => unit.source.startsWith(caption) && !unit.sourceOnly))
+    assert.ok(
+      result.units.some((unit) => unit.source.startsWith('The surrounding') && !unit.sourceOnly)
+    )
+    assert.equal(new Set(result.units.flatMap((unit) => unit.items)).size, items.length)
+    assert.equal(result.units.flatMap((unit) => unit.items).length, items.length)
+  }
+)
 
 test.each(
   ['python', 'matlab'].flatMap((language) =>
@@ -5647,6 +6805,86 @@ test.each([true, false])(
     )
     assert.ok(result.units.some((unit) => unit.source.startsWith('Figure 3') && !unit.sourceOnly))
     assert.equal(result.units.flatMap((unit) => unit.items).length, items.length)
+  }
+)
+
+test.each(['closed', 'mismatched', 'foreign-font'])(
+  'preserves a closed native XML listing while keeping surrounding prose eligible (%s)',
+  (kind) => {
+    const xml = [
+      '<?xml version="1.0"?>',
+      '<records xmlns:ex="urn:example">',
+      '<ex:record title="Synthetic entry"',
+      'status="active"/>',
+      kind === 'mismatched' ? '</ex:records>' : '</records>'
+    ]
+    const listing = xml.map((text, index) => ({
+      ...item(text, 54 + [0, 0, 9, 27, 0][index], 120 + index * 11.5, text.length * 5.1),
+      fontFamily: 'monospace',
+      fontAscent: 0.7,
+      fontDescent: -0.23,
+      fontVertical: false,
+      fontName: kind === 'foreign-font' && index === 3 ? 'Foreign' : 'Code'
+    }))
+    const result = extractDocument(
+      document([
+        page([
+          item('The following example shows the structure of a record.', 54, 95, 240),
+          ...listing,
+          item('Clients read the status before retrieving each entry.', 54, 195, 240)
+        ])
+      ])
+    )
+    const owned = result.units
+      .filter((unit) => unit.preserve === 'code' && unit.sourceOnly)
+      .flatMap((unit) => unit.items)
+      .sort()
+    expect(owned).toEqual(kind === 'closed' ? listing.map((_, i) => '1:' + (i + 1)) : [])
+    expect(result.units.find((unit) => unit.items.includes('1:0'))?.sourceOnly).toBeUndefined()
+    expect(result.units.find((unit) => unit.items.includes('1:6'))?.sourceOnly).toBeUndefined()
+  }
+)
+
+test.each(['aligned', 'skipped step', 'mixed faces'])(
+  'preserves a continuous uncaptioned monospace algorithm (%s)',
+  (shape) => {
+    const mono = (str: string, x: number, y: number, end = true, face = 'Algorithm') => ({
+      ...item(str, x, y, str.length * 5),
+      fontFamily: 'monospace',
+      fontAscent: 0.7,
+      fontDescent: -0.23,
+      fontVertical: false,
+      fontName: face,
+      hasEOL: end
+    })
+    const listing = [
+      mono('Input: a sequence of readings', 50, 140),
+      mono('Output: a pair of flags', 50, 152),
+      mono('1', 55, 176, false),
+      mono('a <- min(readings)', 70, 176),
+      mono('2', 55, 188, false),
+      mono('b <- max(readings)', 70, 188, true, shape === 'mixed faces' ? 'Other' : 'Algorithm'),
+      mono(shape === 'skipped step' ? '4' : '3', 55, 200, false),
+      mono('set flags if a != b', 70, 200),
+      mono('4', 55, 212, false),
+      mono('return the flags', 70, 212)
+    ]
+    const result = extractDocument(
+      document([
+        page([
+          { ...item('An ordinary paragraph introduces the example.', 50, 113), fontName: 'Body' },
+          ...listing,
+          { ...item('The follow-up paragraph stays eligible.', 50, 249), fontName: 'Body' }
+        ])
+      ])
+    )
+    const owned = result.units
+      .filter((unit) => unit.preserve === 'code' && unit.sourceOnly)
+      .flatMap((unit) => unit.items)
+      .sort()
+    expect(owned).toEqual(shape === 'aligned' ? listing.map((_, i) => '1:' + (i + 1)).sort() : [])
+    expect(result.units.find((unit) => unit.items.includes('1:0'))?.sourceOnly).toBeUndefined()
+    expect(result.units.find((unit) => unit.items.includes('1:11'))?.sourceOnly).toBeUndefined()
   }
 )
 
@@ -5751,6 +6989,161 @@ test.each([
     assert.ok(!result.units.some((unit) => unit.source === '81.1' && unit.sourceOnly))
   }
 )
+
+test.each([0, 3])(
+  'uses complete right-aligned table rows to keep header cells separate (%s)',
+  (drift) => {
+    const native = (
+      text: string,
+      x: number,
+      y: number,
+      width: number,
+      fontName = 'Body',
+      end = false
+    ) => ({
+      ...item(text, x, y, width, 10, end),
+      fontName,
+      fontAscent: 0.8,
+      fontDescent: -0.2,
+      fontVertical: false
+    })
+    const header = [
+      native('Group', 75, 400, 18),
+      native('Initial', 123, 400, 49),
+      native('Final', 184, 400, 55),
+      native('Combined', 250, 400, 29),
+      native('Change', 301, 400, 14),
+      native('95% range', 357, 400, 32, 'Body', true)
+    ]
+    const rows = [417.5, 430, 442.5, 455].flatMap((y, index) => [
+      native(
+        ['Initial', 'Control', 'Trial A', 'Trial B'][index],
+        75,
+        y,
+        [21, 11, 37, 37][index],
+        'Labels'
+      ),
+      native('48.3', 154, y, 18),
+      native('52.9', 221, y, 18),
+      native('61.0', 261, y, 18, 'Body', index === 1),
+      ...(index === 1
+        ? []
+        : [
+            native('−', 294.5, y, 8, 'Symbol'),
+            native('3.1', 302.5, y, 12.5),
+            native('[−4.2, +1.7]', 329 + (index === 3 ? drift : 0), y, 60, 'Values', true)
+          ])
+    ])
+    const { units } = extractDocument(document([page([...header, ...rows])]))
+    const change = units.find((unit) => unit.items.includes('1:4'))
+    const range = units.find((unit) => unit.items.includes('1:5'))
+    if (drift) {
+      expect(change).toBe(range)
+      expect(change?.source).toBe('Change 95% range')
+    } else {
+      expect(change?.source).toBe('Change')
+      expect(range?.source).toBe('95% range')
+      expect(range?.fragments[0].rect.x).toBeCloseTo(329)
+      expect(change!.fragments[0].rect.right).toBeLessThan(range!.fragments[0].rect.x)
+    }
+  }
+)
+
+test.each([0, 2])(
+  'separates a native text header from the indexed variable above stacked measurements (%s)',
+  (drift) => {
+    const text = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      height = 7,
+      fontName = 'Body',
+      hasEOL = false
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height,
+      transform: [height, 0, 0, height, x, y],
+      hasEOL,
+      fontName,
+      fontVertical: false,
+      fontAscent: 0.8,
+      fontDescent: -0.2
+    })
+    const items = [
+      text('Table 1.', 55, 731, 35, 9),
+      text('', 100, 697, 0, 0, 'Body', true),
+      text('Region', 100, 697, 25),
+      text('θ', 135, 697, 4, 7, 'Symbol'),
+      text('80', 139, 696, 8, 5, 'Script'),
+      text('', 151, 703, 0, 0, 'Body', true),
+      text('kg', 178, 697, 12),
+      text('−', 190, 700, 5, 5, 'Script'),
+      text('3', 195, 700, 3, 5, 'Script'),
+      text('2', 389, 700, 3, 5, 'Script'),
+      ...[681, 665, 649].flatMap((y, row) => {
+        const errors = 168 + (row === 2 ? drift : 0)
+        return [
+          text(['North', 'South', 'West'][row], 100, y, 25),
+          text(['0.34', '1.02', '2.56'][row], errors - 17, y, 17),
+          text('+0.02', errors, y + 3, 20, 5, 'Script'),
+          text('−0.03', errors, y - 2.2, 20, 5, 'Script'),
+          text('', 100, y - 16, 0, 0, 'Body', true)
+        ]
+      })
+    ]
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 612, height: 792, rotation: 0, items }]
+    })
+    const label = units.find((unit) => unit.items.includes('1:2'))
+    const parameter = units.find((unit) => unit.items.includes('1:3'))
+    if (drift) {
+      expect(label).toBe(parameter)
+      expect(label?.source).toBe('Region θ80')
+    } else {
+      expect(label?.source).toBe('Region')
+      expect(label?.sourceOnly).toBeUndefined()
+      expect(parameter?.items).toEqual(['1:3', '1:4'])
+      expect(parameter?.preserve).toBe('formula')
+      expect(parameter?.sourceOnly).toBe(true)
+      expect(label!.fragments[0].rect.right).toBeLessThan(parameter!.fragments[0].rect.x)
+    }
+  }
+)
+
+test.each([0, 3])('joins a split compound inside consecutive hanging list items (%s)', (drift) => {
+  const native = (text: string, x: number, y: number, width: number) => ({
+    ...item(text, x, y, width),
+    fontName: 'Body',
+    fontAscent: 0.8,
+    fontDescent: -0.2,
+    fontVertical: false
+  })
+  const { units } = extractDocument(
+    document([
+      page([
+        native('The opening describes a fine-grained calibration experiment.', 48, 241, 252),
+        native('1) We include repeated estimates of the complete', 58, 332, 242),
+        native('distribution to produce a credible estimate from fine-', 73, 344, 227),
+        native('grained comparisons.', 73 + drift, 356, 99),
+        native('2) We publish all the measurements and resulting', 58, 368, 242),
+        native('scores using a common calibration.', 73, 380, 166)
+      ])
+    ])
+  )
+  const head = units.find((unit) => unit.items.includes('1:1'))
+  const tail = units.find((unit) => unit.items.includes('1:3'))
+  if (drift) {
+    expect(head?.source).toMatch(/fine-$/u)
+    expect(tail?.source).toBe('grained comparisons.')
+  } else {
+    expect(tail).toBe(head)
+    expect(head?.source).toMatch(/fine-grained comparisons\.$/u)
+  }
+  expect(units.find((unit) => unit.items.includes('1:4'))?.source).toMatch(/^2\) /u)
+})
 
 test('ordinary prose numbers and dash lists do not establish dense native score columns', () => {
   const inputs = [
@@ -6919,6 +8312,37 @@ test('a wrapped two-letter acronym and linked citation stay inside their body pa
   )
 })
 
+const nativeCitationTails = readPdfTranslationCases<{
+  name: string
+  page: PdfLayoutPage
+  joins: [string, [number, number]][]
+}>('wrapped-terminal-citation-tails.jsonl')
+
+test.each(nativeCitationTails)('$name', ({ page, joins }) => {
+  const result = extractDocument({ pages: [page] })
+  for (const [citation, [head, tail]] of joins) {
+    const owner = result.units.find((unit) => unit.items.includes(`1:${tail}`))
+    assert.ok(owner?.items.includes(`1:${head}`))
+    assert.ok(owner.source.endsWith(citation))
+    assert.equal(owner.sourceOnly, undefined)
+  }
+  const claims = result.units.flatMap((unit) => unit.items)
+  assert.equal(claims.length, page.items.length)
+  assert.equal(new Set(claims).size, page.items.length)
+})
+
+test.each(['font', 'gap'])('rejects a wrapped terminal citation with a mismatched %s', (fault) => {
+  const fixture = nativeCitationTails[0]
+  const page = structuredClone(fixture.page)
+  const [, [head, tail]] = fixture.joins[1]
+  if (fault === 'font') page.items[tail].fontName = 'separate'
+  if (fault === 'gap') page.items[tail].transform[5] -= 5
+  const result = extractDocument({ pages: [page] })
+  const owner = result.units.find((unit) => unit.items.includes(`1:${tail}`))
+  assert.ok(owner)
+  assert.ok(!owner.items.includes(`1:${head}`))
+})
+
 test.each(
   readPdfTranslationCases<{ name: string; page: PdfLayoutPage }>(
     'wrapped-citation-native-body.jsonl'
@@ -7149,6 +8573,44 @@ test.each(['[8–10].', '[8, 10].', '[8].'])(
     assert.ok(result.units[0].source.endsWith(citation))
     assert.ok(result.units[1].source.startsWith('Nevertheless'))
     assert.equal(result.units.flatMap((unit) => unit.items).length, inputs.length)
+  }
+)
+
+test.each(['wrap', 'different font', 'another column', 'function operand'])(
+  'a terminal row carrying separate citations needs native word-wrap evidence: %s',
+  (shape) => {
+    const inputs = [
+      item(
+        'The investigation tracks several mechanisms in complex tissues under stress',
+        40,
+        100,
+        234
+      ),
+      item('and follows changing markers such as proteins and phospho-', 40, 112, 234),
+      item(
+        shape === 'function operand' ? 'cos [5], [6].' : 'lipids [5], [6].',
+        shape === 'another column' ? 350 : 40,
+        124,
+        59
+      ),
+      item('Phospholipids also appear in this distinct paragraph.', 50, 136, 224)
+    ].map((part, index) => ({
+      ...part,
+      fontName: shape === 'different font' && index === 2 ? 'other' : 'body'
+    }))
+    const { units } = extractDocument(document([page(inputs)]))
+    const paragraph = units.find((unit) => unit.items.includes('1:1'))!
+    if (shape === 'wrap') {
+      assert.ok(paragraph.source.endsWith('phospholipids [5], [6].'))
+      assert.equal(paragraph.sourceOnly, undefined)
+      assert.deepEqual(paragraph.items, ['1:0', '1:1', '1:2'])
+    } else {
+      assert.ok(!paragraph.items.includes('1:2'))
+    }
+    assert.deepEqual(
+      units.flatMap((unit) => unit.items).sort(),
+      inputs.map((_, i) => `1:${i}`)
+    )
   }
 )
 
@@ -8439,6 +9901,30 @@ test.each(numberedTitleFixtures())('$name keeps its complete native title', ({ p
   )
 })
 
+test.each(['paired quote', 'unmatched quote', 'different font'])(
+  'a wrapped numbered title keeps its quoted ending only with native evidence: %s',
+  (shape) => {
+    const { page, headIndex, tailIndex } = structuredClone(numberedTitleFixtures()[1])
+    page.items = page.items.slice(0, 15)
+    const title = page.items[headIndex + 2]
+    const tail = page.items[tailIndex]
+    title.str =
+      shape === 'unmatched quote' ? 'How to Process the Final' : 'How to Process the “Final'
+    tail.str = 'Record”?'
+    if (shape === 'different font') tail.fontName = 'other-heading'
+    const result = extractDocument({ pages: [page] })
+    const heading = result.units.find((unit) => unit.items.includes(`${page.page}:${headIndex}`))
+    if (shape === 'paired quote') {
+      expect(heading?.source).toBe('3.4 How to Process the “Final Record”?')
+      expect(heading?.items).toEqual(
+        [headIndex, headIndex + 2, tailIndex].map((i) => `${page.page}:${i}`)
+      )
+    } else {
+      expect(heading?.items).not.toContain(`${page.page}:${tailIndex}`)
+    }
+  }
+)
+
 test.each([
   'font',
   'body-font',
@@ -9203,6 +10689,89 @@ test.each([
   assert.equal(keys.length, pages.flatMap((p) => p.items.filter((part) => part.str.trim())).length)
 })
 
+test.each(['native wrap', 'column jump', 'different font', 'intervening text', 'missing EOL'])(
+  'joins a definition wrapped between two inline formulas only with native prose continuity: %s',
+  (shape) => {
+    const run = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      fontName = 'Body',
+      height = 8.9664,
+      hasEOL = false
+    ): PdfLayoutTextItem => ({
+      str,
+      width,
+      height,
+      dir: 'ltr',
+      fontName,
+      transform: [height, 0, 0, height, x, y],
+      fontAscent: 0.715,
+      fontDescent: -0.282,
+      fontVertical: false,
+      hasEOL
+    })
+    const opening = 'is the sample width at offset'
+    const continuation = 'the scale factor,'
+    const firstProse = [
+      run(opening, 123.96, 315.19, 121.91),
+      run('t', 249.56, 315.19, 3.98, 'Italic'),
+      run(',', 253.65, 315.19, 2.29),
+      run('m', 259.96, 315.19, 3.98, 'Italic'),
+      run('is', 267.67, 315.19, 6.54, 'Body', 8.9664, shape !== 'missing EOL')
+    ]
+    const prefix = [
+      run('β(t) = β', 25.11, 315.19, 43.06, 'Greek'),
+      run('1', 68.17, 313.51, 3.49, 'Body', 6.9738),
+      run('t', 96.98, 315.19, 3.98, 'Italic'),
+      run('/', 105.17, 315.19, 5.43),
+      run('t', 110.83, 315.19, 3.98, 'Italic'),
+      run('M', 115.15, 312.01, 4.65, 'Italic', 6.9738)
+    ]
+    const suffix = [
+      run('t', 102.06, 300, 3.98, 'Italic'),
+      run('M', 106.38, 298.26, 4.65, 'Italic', 6.9738),
+      run('=', 115.47, 300, 7.27, 'Operator', 9.343),
+      run('m', 126.7, 300, 3.98, 'Italic'),
+      run('β', 130.95, 300, 6.67, 'Greek'),
+      run('3', 137.91, 303.25, 3.49, 'Body', 6.9738, true),
+      run('1', 137.69, 297.01, 3.49, 'Body', 6.9738)
+    ]
+    const next = run(continuation, 25, 300, 73.86, shape === 'different font' ? 'Other' : 'Body')
+    const items = [...prefix, ...firstProse, next, ...suffix]
+    if (shape === 'column jump') for (const part of [next, ...suffix]) part.transform[4] += 45
+    if (shape === 'intervening text')
+      items.splice(items.indexOf(next), 0, run('Separate annotation', 350, 420, 70))
+    const source = page(items)
+    const result = extractDocument(document([source]))
+    const prose = result.units.find((unit) => unit.source.startsWith(opening))!
+    assert.equal(prose.source.includes(continuation), shape === 'native wrap')
+    assert.ok(!prose.sourceOnly)
+    if (shape === 'native wrap') {
+      const block = result.pages[0].blocks.find(
+        (candidate) => candidate.id === prose.fragments[0].id
+      )!
+      assert.deepEqual(
+        block.lines.map((line) => line.text),
+        [opening + ' t, m is', continuation]
+      )
+      assert.ok(block.lines[0].x > block.lines[1].right)
+      assert.deepEqual(
+        prose.items,
+        [...firstProse, next].map((part) => `1:${items.indexOf(part)}`)
+      )
+      for (const part of [...prefix, ...suffix]) {
+        const key = `1:${items.indexOf(part)}`
+        assert.ok(result.units.find((unit) => unit.items.includes(key))?.sourceOnly)
+      }
+    }
+    const keys = result.units.flatMap((unit) => unit.items)
+    assert.equal(keys.length, new Set(keys).size)
+    assert.equal(keys.length, items.length)
+  }
+)
+
 test.each([
   'rounding',
   'real overlap',
@@ -9333,6 +10902,66 @@ test('native equation/prose rows preserve serial reading order and independent m
   assert.equal(keys.length, new Set(keys).size)
   assert.equal(keys.length, nativePage.items.filter((part) => part.str.trim()).length)
 })
+
+test.each(['paired comparisons', 'single comparison'])(
+  'keeps each independently witnessed comparison qualifier on its own row: %s',
+  (shape) => {
+    const native = (
+        str: string,
+        x: number,
+        baseline: number,
+        width: number,
+        fontName = 'Body'
+      ) => ({
+        ...item(str, x, baseline, width, 10, false),
+        fontName,
+        fontVertical: false
+      }),
+      comparison = (variable: string, relation: string, limit: string, baseline: number) => [
+        native(variable, 156, baseline, 7, 'Math'),
+        native(relation, 167, baseline, 8, 'Symbols'),
+        native(limit, 178, baseline, 7, 'Math')
+      ],
+      firstBaseline = 510,
+      secondBaseline = 526.5,
+      qualifiers = [
+        native('for the coarse setting,', 320, firstBaseline, 101),
+        native('for the fine setting,', 320, secondBaseline, 90)
+      ],
+      paired = shape === 'paired comparisons',
+      items = [
+        ...comparison('a', '≤', '2', firstBaseline),
+        qualifiers[0],
+        { ...native('', 156, secondBaseline, 0), hasEOL: true },
+        ...(paired ? comparison('b', '≥', '7', secondBaseline) : []),
+        qualifiers[1],
+        { ...native('', 156, secondBaseline + 12, 0), hasEOL: true }
+      ],
+      result = extractDocument(document([page(items)])),
+      labels = result.units.filter((unit) => unit.source.startsWith('for the '))
+    assert.deepEqual(
+      labels.map((unit) => unit.source),
+      paired ? qualifiers.map((part) => part.str) : [qualifiers.map((part) => part.str).join(' ')]
+    )
+    assert.ok(labels.every((unit) => !unit.sourceOnly))
+    assert.deepEqual(
+      result.units.filter((unit) => unit.sourceOnly).map((unit) => unit.source),
+      paired ? ['a ≤ 2', 'b ≥ 7'] : ['a ≤ 2']
+    )
+    if (paired) {
+      const [first, second] = labels.map((unit) => {
+        assert.equal(unit.fragments.length, 1)
+        assert.equal(unit.items.length, 1)
+        return unit.fragments[0].rect
+      })
+      assert.equal(first.x, second.x)
+      assert.ok(first.bottom < second.y)
+    }
+    const keys = result.units.flatMap((unit) => unit.items)
+    assert.equal(keys.length, new Set(keys).size)
+    assert.equal(keys.length, items.filter((part) => part.str.trim()).length)
+  }
+)
 
 test.each([
   'display formulas',
@@ -11440,6 +13069,86 @@ for (const fixture of readPdfTranslationCases<{ name: string; page: PdfLayoutPag
   }
 }
 
+test.each(['wrap', 'uncited', 'detached', 'separate prose'])(
+  'requires native citation and hanging-row evidence to join a wrapped footnote (%s)',
+  (shape) => {
+    const run = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      size: number,
+      fontName: string,
+      hasEOL = false
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height: size,
+      transform: [size, 0, 0, size, x, y],
+      fontName,
+      fontAscent: 0.7,
+      fontDescent: -0.2,
+      fontVertical: false,
+      hasEOL
+    })
+    const page: PdfLayoutPage = {
+      page: 1,
+      width: 600,
+      height: 800,
+      rotation: 0,
+      items: [
+        run('Use the alternate calibration', 50, 415, 120, 10, 'Body'),
+        run(shape === 'uncited' ? '3' : '2', 170, 418.6, 4.5, 7, 'Ordinal'),
+        run(
+          '(see the adjustment details for the alternate method).',
+          178,
+          415,
+          211,
+          10,
+          'Body',
+          true
+        ),
+        run('2', 58, 82.8, 3.5, 6, 'Ordinal'),
+        run(
+          'The adjustment uses the larger scale for primary measurements and',
+          64,
+          80,
+          425,
+          8,
+          'Note',
+          true
+        ),
+        run(
+          shape === 'separate prose'
+            ? 'Read the separate note.'
+            : 'the smaller scale for comparison.',
+          shape === 'detached' ? 106 : 64,
+          70.5,
+          140,
+          8,
+          'Note'
+        )
+      ]
+    }
+    const layout = extractDocument({ pages: [page] })
+    const note = layout.units.find((unit) => unit.items.includes('1:3'))
+    const tail = layout.units.find((unit) => unit.items.includes('1:5'))
+    expect(note?.items).toContain('1:4')
+    if (shape === 'wrap') {
+      expect(note).toBe(tail)
+      expect(note?.source).toMatch(/measurements and the smaller scale for comparison\.$/u)
+      expect(note?.fragments).toHaveLength(1)
+      expect(note?.sourceOnly).toBeUndefined()
+    } else {
+      expect(note).not.toBe(tail)
+    }
+    expect(layout.units.flatMap((unit) => unit.items).sort()).toEqual(
+      page.items.map((_, index) => `1:${index}`)
+    )
+  }
+)
+
 for (const fixture of readPdfTranslationCases<{ name: string; page: PdfLayoutPage }>(
   'paired-prose-footnote-native.jsonl'
 )) {
@@ -12830,6 +14539,24 @@ for (const sanitized of [false, true]) {
             }
       )
     }))
+  test.each(['continuous', 'finished sentence', 'different font'])(
+    `terminal figure locator may carry its preposition, sanitized=${sanitized}: %s`,
+    (shape) => {
+      const pages = terminalReferenceInput('synthetic-terminal-figure-reference')
+      const before = pages[0].items[178]
+      const tail = pages[0].items[179]
+      before.str = 'The result of the normalized measurement is displayed'
+      tail.str = 'in Figure 1.'
+      if (shape === 'finished sentence') before.str += '.'
+      if (shape === 'different font') tail.fontName = 'independent-caption-font'
+
+      const result = extractDocument(document(pages))
+      const owner = result.units.find((unit) => unit.items.includes('1:178'))!
+      expect(owner.items.includes('1:179')).toBe(shape === 'continuous')
+      if (shape === 'continuous') expect(owner.source).toContain('displayed in Figure 1.')
+    }
+  )
+
   for (const [name, before, tail, following, sentence] of [
     [
       'synthetic-terminal-figure-reference',
@@ -13953,6 +15680,250 @@ function detachedTerminalBulletFixture(): PdfLayoutTextItem[] {
   ]
 }
 
+function wrappedAcronymBulletPage(): PdfLayoutPage {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    hasEOL = true
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: 9,
+    transform: [9, 0, 0, 9, x, y],
+    hasEOL,
+    fontName: 'body',
+    fontFamily: 'serif',
+    fontAscent: 0.7,
+    fontDescent: -0.2
+  })
+
+  function marker(y: number): PdfLayoutTextItem {
+    return { ...row('•', 70, y, 4.6, false), fontName: 'marker', fontFamily: 'sans-serif' }
+  }
+  return {
+    page: 1,
+    width: 612,
+    height: 792,
+    rotation: 0,
+    items: [
+      row(
+        'Two simple ways of reducing the size of the input are listed below:',
+        55,
+        119,
+        244,
+        false
+      ),
+      marker(105),
+      row('Begin each independent measurement with a standard method called paired', 80, 105, 220),
+      row('sampling (PS)', 80, 94.6, 52, false),
+      marker(81),
+      row('Apply the independent measurement method after sufficient pre-', 80, 81, 220),
+      row('processing of the recorded samples', 80, 70.6, 122)
+    ]
+  }
+}
+
+function expectWrappedAcronymItemsOwned(page: PdfLayoutPage): void {
+  expect(
+    extractDocument(document([page]))
+      .units.flatMap(({ items }) => items)
+      .sort()
+  ).toEqual(page.items.flatMap((item, i) => (item.str.trim() ? [`1:${i}`] : [])).sort())
+}
+
+function fusedMarkerBulletPage(): PdfLayoutPage {
+  const row = (str: string, x: number, y: number, width: number): PdfLayoutTextItem => ({
+    str,
+    width,
+    height: 10,
+    dir: 'ltr',
+    transform: [10, 0, 0, 10, x, y],
+    fontName: 'body',
+    fontFamily: 'serif',
+    fontAscent: 0.7,
+    fontDescent: -0.2,
+    fontVertical: false,
+    hasEOL: true
+  })
+  return {
+    page: 1,
+    width: 600,
+    height: 800,
+    rotation: 0,
+    items: [
+      row('the ending of the preceding complete list item.', 49, 750, 200),
+      row('• Each trial follows a shared procedure for recording stable', 40, 732, 220),
+      row('measurements on all selected samples.', 49, 720, 160),
+      row('• The next trial collects enough observations to estimate', 40, 702, 220),
+      row('the ordinary variation within each collection of independent', 49, 690, 211),
+      row('evaluation examples.', 49, 678, 90),
+      row(
+        'The following ordinary paragraph establishes the complete independent column frame.',
+        20,
+        660,
+        240
+      ),
+      row(
+        'Every measured source keeps its native ownership and all neighboring ink unchanged.',
+        20,
+        648,
+        240
+      ),
+      row('The final sentence closes the body paragraph.', 20, 636, 180)
+    ]
+  }
+}
+
+test('joins a fused bullet marker and its wrapped prose within the witnessed hanging indent', () => {
+  const page = fusedMarkerBulletPage()
+  const { units } = extractDocument({ pages: [page] })
+  const originalStrings = page.items.slice(1, 3).map(({ str }) => str)
+  expect(units.find((unit) => unit.items.includes('1:1'))).toMatchObject({
+    source: originalStrings.join(' '),
+    items: ['1:1', '1:2'],
+    originalStrings
+  })
+  expect(units.find((unit) => unit.items.includes('1:1'))?.fragments).toHaveLength(2)
+  expect(units.find((unit) => unit.items.includes('1:3'))?.items).toEqual(['1:3', '1:4', '1:5'])
+})
+
+test.each(['next bullet', 'literal hyphen', 'missing peer', 'different rail', 'different font'])(
+  'keeps a short hyphenated bullet continuation with a matching next item: %s',
+  (shape) => {
+    const row = (str: string, x: number, y: number, width: number): PdfLayoutTextItem => ({
+      str,
+      width,
+      height: 9,
+      dir: 'ltr',
+      transform: [9, 0, 0, 9, x, y],
+      fontName: 'body',
+      fontFamily: 'serif',
+      fontAscent: 0.7,
+      fontDescent: -0.2,
+      fontVertical: false,
+      hasEOL: true
+    })
+    const tail = shape === 'literal hyphen' ? 'calibration' : 'surements'
+    const items = [
+      row(
+        'The report describes independent measurements from the complete experiment.',
+        60,
+        730,
+        480
+      ),
+      row('• Independent observations establish the reference for each trial', 310, 674, 230),
+      row(
+        `• The procedure requires independent ${shape === 'literal hyphen' ? 're-' : 'mea-'}`,
+        310,
+        660,
+        230
+      ),
+      row(tail, 318, 650, 40),
+      row('• Separate observations provide another reference.', 310, 638, 200)
+    ]
+    if (shape === 'missing peer') items.pop()
+    if (shape === 'different rail') items[4].transform[4] -= 10
+    if (shape === 'different font') items[3].fontName = 'other'
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 600, height: 800, rotation: 0, items }]
+    })
+    const owner = units.find((unit) => unit.items.includes('1:2'))
+    if (shape === 'next bullet' || shape === 'literal hyphen') {
+      expect(owner?.source).toBe(
+        `• The procedure requires independent ${shape === 'literal hyphen' ? 're-calibration' : 'measurements'}`
+      )
+      expect(owner?.items).toEqual(['1:2', '1:3'])
+    } else {
+      expect(owner?.items).not.toContain('1:3')
+    }
+    expect(units.flatMap((unit) => unit.items).sort()).toEqual(
+      items.map((_, index) => `1:${index}`)
+    )
+  }
+)
+
+test.each(['tail font', 'peer indent', 'peer pitch', 'overlapping glyph'])(
+  'keeps a potentially detached bullet tail independent without matching %s',
+  (fault) => {
+    const page = fusedMarkerBulletPage()
+    if (fault === 'tail font') page.items[2].fontName = 'other'
+    if (fault === 'peer indent') page.items[4].transform[4] += 4
+    if (fault === 'peer pitch') page.items[5].transform[5] -= 3
+    if (fault === 'overlapping glyph')
+      page.items.push({ ...page.items[2], str: 'x', width: 4, transform: [10, 0, 0, 10, 52, 720] })
+    const { units } = extractDocument({ pages: [page] })
+    expect(units.find((unit) => unit.items.includes('1:1'))?.items).not.toContain('1:2')
+  }
+)
+
+test('keeps a short acronym definition in its native hanging bullet', () => {
+  const page = wrappedAcronymBulletPage()
+  const result = extractDocument(document([page]))
+  const head = result.units.find((u) => u.items.includes('1:1'))
+  expect(head?.source).toBe(`• ${page.items[2].str} ${page.items[3].str}`)
+  expect(head?.items).toEqual(['1:1', '1:2', '1:3'])
+  expect(head?.originalStrings).toEqual(page.items.slice(1, 4).map(({ str }) => str))
+  expect(head?.fragments).toHaveLength(2)
+  expect(head?.sourceOnly).toBeUndefined()
+  expectWrappedAcronymItemsOwned(page)
+})
+
+const wrappedAcronymControls: [string, (page: PdfLayoutPage) => void][] = [
+  [
+    'mismatched initials',
+    ({ items }) => {
+      items[3].str = 'sampling (SS)'
+    }
+  ],
+  [
+    'mathematical identifier',
+    ({ items }) => {
+      items[3].str = 'function (f)'
+    }
+  ],
+  [
+    'different tail font',
+    ({ items }) => {
+      items[3].fontName = 'formula'
+    }
+  ],
+  [
+    'misaligned hanging rail',
+    ({ items }) => {
+      items[3].transform[4] += 2
+    }
+  ],
+  [
+    'missing wrapped peer',
+    ({ items }) => {
+      items.pop()
+    }
+  ],
+  [
+    'different peer pitch',
+    ({ items }) => {
+      items[6].transform[5] -= 2
+    }
+  ],
+  [
+    'intervening native glyph',
+    ({ items }) => {
+      items.push({ ...items[3], str: 'x', width: 6, transform: [9, 0, 0, 9, 183, 94.6] })
+    }
+  ]
+]
+
+test.each(wrappedAcronymControls)('keeps a hanging acronym separate with %s', (_reason, mutate) => {
+  const page = wrappedAcronymBulletPage()
+  mutate(page)
+  const units = extractDocument(document([page])).units
+  expect(units.find((unit) => unit.items.includes('1:1'))?.items).not.toContain('1:3')
+  expectWrappedAcronymItemsOwned(page)
+})
+
 test('keeps a detached terminal bullet tail separate from the following paragraph', () => {
   const items = detachedTerminalBulletFixture()
   const result = extractDocument({
@@ -14335,6 +16306,439 @@ test.each(['unrelated label', 'different column', 'mixed row style', 'intervenin
     )
   }
 )
+
+function centeredSectionPair(): PdfLayoutPage {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName = 'body',
+    size = 10,
+    hasEOL = true
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: size,
+    transform: [size, 0, 0, size, x, y],
+    fontName,
+    hasEOL,
+    fontAscent: 0.7,
+    fontDescent: -0.2,
+    fontVertical: false
+  })
+  return {
+    page: 1,
+    width: 612,
+    height: 792,
+    rotation: 0,
+    items: [
+      row(
+        'The total remains stable across every complete sample used in this report',
+        52,
+        550,
+        240
+      ),
+      row(
+        'and every trace has an independent measurement with comparable precision.',
+        52,
+        537.5,
+        240
+      ),
+      row('The preceding analysis is complete.', 52, 525, 166),
+      row('2.', 142, 505, 7, 'small-number', 9, false),
+      row('FINDINGS', 155.5, 505, 46.5),
+      row('2.1.', 138, 488.5, 15.5, 'body', 10, false),
+      row('Overview', 160, 488.5, 46, 'subheading'),
+      row('The following measurements describe the complete set of observations', 61, 472, 231),
+      row(
+        'and show that the reported values remain within the expected tolerance.',
+        52,
+        459.5,
+        240
+      ),
+      row('A final example confirms the independent pattern of the measured data.', 52, 447, 240),
+      row(
+        'The data from the supporting runs form another completely separate paragraph',
+        329,
+        620,
+        241
+      ),
+      row(
+        'that independently checks every sample used in the estimation and report.',
+        329,
+        607.5,
+        241
+      )
+    ]
+  }
+}
+
+test('separates centered section and subsection rows in their native body column', () => {
+  const page = centeredSectionPair()
+  const { units } = extractDocument({ pages: [page] })
+  expect(units.find((unit) => unit.items.includes('1:3'))).toMatchObject({
+    source: '2. FINDINGS',
+    items: ['1:3', '1:4']
+  })
+  expect(units.find((unit) => unit.items.includes('1:5'))).toMatchObject({
+    source: '2.1. Overview',
+    items: ['1:5', '1:6']
+  })
+  expect(units.flatMap(({ items }) => items).sort()).toEqual(
+    page.items.map((_, i) => '1:' + i).sort()
+  )
+})
+
+test.each(['unrelated number', 'different center', 'different body right edge'])(
+  'keeps the existing heading grouping without a matching %s',
+  (fault) => {
+    const page = centeredSectionPair()
+    if (fault === 'unrelated number') page.items[5].str = '3.1.'
+    if (fault === 'different center') {
+      page.items[5].transform[4] += 2
+      page.items[6].transform[4] += 2
+    }
+    if (fault === 'different body right edge') page.items[8].width -= 8
+    const { units } = extractDocument({ pages: [page] })
+    expect(units.find((unit) => unit.items.includes('1:3'))?.items).toEqual([
+      '1:3',
+      '1:4',
+      '1:5',
+      '1:6'
+    ])
+  }
+)
+
+function distinctSectionPair(): PdfLayoutPage {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName = 'Text',
+    size = 9.25
+  ): PdfLayoutTextItem => ({
+    str,
+    width,
+    height: size,
+    dir: 'ltr',
+    fontName,
+    hasEOL: true,
+    transform: [size, 0, 0, size, x, y],
+    fontAscent: 0.72,
+    fontDescent: -0.22,
+    fontVertical: false
+  })
+
+  const items = [
+    row('The samples were folded and dried using the same procedure before', 50, 548, 240),
+    row('the inspectors measured their recovery independently at each site.', 50, 537, 221),
+    row('Complete signals were compared with the recorded template to check', 50, 522, 240),
+    row('for small shifts between the inspection dates in this example.', 50, 511, 215),
+    row('The preceding results were verified in a separate trial and closely', 310, 510, 240),
+    row('agreed with the known calibration values.', 310, 499, 157),
+    row('2 Measurement procedure', 310, 464, 124, 'Main Heading', 11),
+    row('2.1 Sample preparation', 310, 449, 95, 'Subheading', 10),
+    row('Following the last calibration, inspectors examined the separate samples', 310, 436, 241),
+    row('before recording the materials used for this trial.', 310, 425, 160)
+  ]
+  return { page: 1, width: 600, height: 800, rotation: 0, items }
+}
+
+test('keeps a section and its first subsection in their original type hierarchy', () => {
+  const page = distinctSectionPair()
+  const { units } = extractDocument({ pages: [page] })
+  expect(units.find((unit) => unit.items.includes('1:6'))).toMatchObject({
+    source: '2 Measurement procedure',
+    items: ['1:6']
+  })
+  expect(units.find((unit) => unit.items.includes('1:7'))).toMatchObject({
+    source: '2.1 Sample preparation',
+    items: ['1:7']
+  })
+  expect(units.flatMap(({ items }) => items).sort()).toEqual(
+    page.items.map((_, i) => '1:' + i).sort()
+  )
+})
+
+test.each(['unrelated number', 'absent row boundary', 'unproved body style'])(
+  'keeps the existing grouping for differently styled headings without %s',
+  (fault) => {
+    const page = distinctSectionPair()
+    if (fault === 'unrelated number') page.items[7].str = '3.1 Sample preparation'
+    if (fault === 'absent row boundary') page.items[6].hasEOL = false
+    if (fault === 'unproved body style') page.items[8].fontName = 'Main Heading'
+    const { units } = extractDocument({ pages: [page] })
+    expect(units.find((unit) => unit.items.includes('1:6'))?.items).toEqual(['1:6', '1:7'])
+  }
+)
+
+function nativeKeyCitationPage(): PdfLayoutPage {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    hasEOL = false
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: 10,
+    transform: [10, 0, 0, 10, x, y],
+    fontName: 'body',
+    fontFamily: 'serif',
+    fontAscent: 0.8,
+    fontDescent: -0.2,
+    fontVertical: false,
+    hasEOL
+  })
+  return {
+    page: 1,
+    width: 600,
+    height: 800,
+    rotation: 0,
+    items: [
+      row(
+        'The ordinary design keeps measured examples within the common frame using tools such as',
+        40,
+        700,
+        230,
+        true
+      ),
+      row('PaletteTool [', 40, 688, 56),
+      row('AB12', 96, 688, 24),
+      row('] or other tools encode comparable categories', 120, 688, 150, true),
+      row(
+        'and preserve every ordinary value in the complete independent frame.',
+        40,
+        676,
+        230,
+        true
+      )
+    ]
+  }
+}
+
+test('keeps a closed reference key inside a witnessed native prose paragraph', () => {
+  const page = nativeKeyCitationPage()
+  const result = extractDocument({ pages: [page] })
+  const owner = result.units.find((unit) => unit.items.includes('1:1'))
+  expect(owner?.source).toContain('PaletteTool [AB12] or other tools encode comparable categories')
+  expect(owner?.sourceOnly).toBeUndefined()
+  expect(owner?.items).toEqual(['1:0', '1:1', '1:2', '1:3', '1:4'])
+  expect(owner?.originalStrings).toEqual(page.items.map((item) => item.str))
+})
+
+test.each([
+  'open bracket',
+  'math name',
+  'different font',
+  'raised glyph',
+  'closed preceding sentence',
+  'different column'
+])('keeps a potentially symbolic reference prefix separate with %s', (fault) => {
+  const page = nativeKeyCitationPage()
+  if (fault === 'open bracket') page.items[3].str = 'or other tools encode comparable categories'
+  if (fault === 'math name') page.items[1].str = 'sin ['
+  if (fault === 'different font') page.items[2].fontName = 'math'
+  if (fault === 'raised glyph') page.items[2].transform[5] += 3
+  if (fault === 'closed preceding sentence') page.items[0].str = 'The prior sentence is complete.'
+  if (fault === 'different column') page.items[0].transform[4] += 20
+  const { units } = extractDocument({ pages: [page] })
+  expect(units.find((unit) => unit.items.includes('1:1'))?.items).not.toContain('1:0')
+})
+
+function nativeDefinitionSeamPage(): PdfLayoutPage {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName = 'body',
+    hasEOL = false,
+    height = 11,
+    horizontalScale = height
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height,
+    fontName,
+    hasEOL,
+    transform: [horizontalScale, 0, 0, height, x, y],
+    fontAscent: 0.71,
+    fontDescent: -0.21,
+    fontVertical: false
+  })
+  return {
+    page: 1,
+    width: 612,
+    height: 792,
+    rotation: 0,
+    items: [
+      row(
+        'The preceding statement specifies the independent values used throughout this proof.',
+        85,
+        446,
+        440,
+        'body',
+        true
+      ),
+      row(
+        'Write the transformed quantities using the following identity.',
+        102,
+        432,
+        420,
+        'body',
+        true
+      ),
+      row('Q=', 270, 404, 19, 'math'),
+      row('R', 297, 404, 13, 'math', true),
+      row('where', 85, 366, 27.3, 'body', false, 11, 10.8),
+      row('M', 116, 366, 8.3, 'math'),
+      row('=', 128, 366, 8.3, 'body'),
+      row('F', 139, 366, 8.2, 'math'),
+      row('(', 147.2, 366, 4.1),
+      row('K', 151.3, 366, 8.6, 'math'),
+      row('−', 162, 366, 8.4, 'symbol'),
+      row('w', 172.7, 366, 5.3, 'math'),
+      row(') and', 178.3, 366, 24.8),
+      row('t', 206.6, 366, 5.7, 'variable'),
+      row('is the row vector indicating the weights of', 216, 366, 242.5, 'body', false, 11, 10.8),
+      row('w', 461.9, 366, 5.3, 'math'),
+      row('in', 470.5, 366, 8.9),
+      row('K', 482.6, 366, 8.5, 'math'),
+      row('−', 493.1, 366, 8.4, 'symbol'),
+      row('w', 504, 366, 5.3, 'math'),
+      row('. In', 509.7, 366, 17.6, 'body', true, 11, 10.8),
+      row('particular,', 85.4, 352.5, 50),
+      row('t', 139, 352.5, 5.7, 'variable'),
+      row('P', 144.8, 356.4, 6.1, 'raised', false, 8),
+      row('t', 151.1, 352.5, 5.7, 'variable'),
+      row('=', 159.3, 352.5, 8.5),
+      row('j', 171.1, 352.5, 5.7, 'math'),
+      row('(', 176.8, 352.5, 4.2),
+      row('w', 181, 352.5, 5.3, 'math'),
+      row(').', 186.6, 352.5, 7.3, 'body', true),
+      row(
+        'Since all measured values are strictly positive, the next independent calculation is straightforward.',
+        103,
+        339,
+        424.5,
+        'body',
+        true
+      )
+    ]
+  }
+}
+
+test('keeps an inline assignment and its predicate on their proved body row', () => {
+  const page = nativeDefinitionSeamPage()
+  const { units } = extractDocument({ pages: [page] })
+  const owner = units.find((unit) => unit.items.includes('1:4'))
+  expect(owner?.source).toContain('where M = F(K − w) and t is the row vector')
+  expect(owner?.items).toEqual(Array.from({ length: 26 }, (_, index) => '1:' + (index + 4)))
+  expect(owner?.originalStrings).toEqual(page.items.slice(4, 30).map((item) => item.str))
+  expect(owner?.sourceOnly).toBeUndefined()
+  expect(units.find((unit) => unit.items.includes('1:30'))?.items).toEqual(['1:30'])
+})
+
+test.each(['broken seam', 'foreign glyph', 'different witness rail'])(
+  'keeps an inline definition boundary without a proved body row with %s',
+  (fault) => {
+    const page = nativeDefinitionSeamPage()
+    if (fault === 'broken seam') page.items[14].transform[4] += 6
+    if (fault === 'foreign glyph')
+      page.items.push({
+        ...page.items[5],
+        str: 'Q',
+        width: 7,
+        transform: [11, 0, 0, 11, 160, 366]
+      })
+    if (fault === 'different witness rail') page.items[30].width -= 25
+    const { units } = extractDocument({ pages: [page] })
+    expect(units.find((unit) => unit.items.includes('1:4'))?.items).not.toContain('1:14')
+  }
+)
+
+test.each(['native period', 'different font', 'raised period', 'distant period', 'baseline index'])(
+  'protects an isolated indexed variable only with its native period: %s',
+  (shape) => {
+    const row = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      fontName = 'body',
+      height = 9,
+      hasEOL = true
+    ): PdfLayoutTextItem => ({
+      str,
+      width,
+      height,
+      dir: 'ltr',
+      transform: [height, 0, 0, height, x, y],
+      fontName,
+      fontFamily: 'serif',
+      fontAscent: 0.7,
+      fontDescent: -0.2,
+      fontVertical: false,
+      hasEOL
+    })
+    const items = [
+      row('The ordinary paragraph describes the independently measured response.', 60, 730, 480),
+      row('g', 100, 700, 5, 'math', 9, false),
+      row(
+        'r',
+        105.08,
+        shape === 'baseline index' ? 700 : 698.6,
+        3.2,
+        'index',
+        shape === 'baseline index' ? 9 : 6.5,
+        false
+      ),
+      row(
+        '.',
+        shape === 'distant period' ? 114 : 109,
+        shape === 'raised period' ? 703 : 700,
+        2.3,
+        shape === 'different font' ? 'other' : 'math'
+      ),
+      row('The subsequent paragraph remains separately translatable.', 60, 660, 480)
+    ]
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 600, height: 800, rotation: 0, items }]
+    })
+    const owner = units.find((unit) => unit.items.includes('1:1'))
+    expect(owner?.sourceOnly === true).toBe(shape === 'native period')
+    if (shape === 'native period') {
+      expect(owner?.source).toBe('gr.')
+      expect(owner?.items).toEqual(['1:1', '1:2', '1:3'])
+    }
+    expect(units.flatMap((unit) => unit.items).sort()).toEqual(
+      items.map((_, index) => `1:${index}`)
+    )
+  }
+)
+
+test('keeps a prose log label eligible outside a native stacked display', () => {
+  const page = centeredSectionPair()
+  page.items = [
+    {
+      ...page.items[4],
+      str: 'log',
+      width: 18,
+      transform: [10, 0, 0, 10, 60, 640]
+    },
+    ...page.items.slice(0, 2)
+  ]
+  const unit = extractDocument({ pages: [page] }).units.find((owner) => owner.source === 'log')
+  expect(unit?.items).toEqual(['1:0'])
+  expect(unit?.sourceOnly).toBeUndefined()
+})
 
 function displayedDualScriptItems(): PdfLayoutTextItem[] {
   return [
@@ -15953,3 +18357,8519 @@ test.each(['complete', 'nonconsecutive captions', 'missing native metrics'])(
     expect(pages).toEqual(saved)
   }
 )
+
+function terminalColumnOrderPage(mode = 'ordinary'): PdfLayoutPage {
+  const page: PdfLayoutPage = {
+    page: 5,
+    width: 520,
+    height: 800,
+    rotation: 0,
+    nativeFolioFontEvidence: {
+      complete: true,
+      fonts: {
+        Body: { ascent: 0.7, descent: -0.2, vertical: false, nativeMetrics: true },
+        Other: { ascent: 0.7, descent: -0.2, vertical: false, nativeMetrics: true }
+      }
+    },
+    items: []
+  }
+  const line = (
+    str: string,
+    x: number,
+    y: number,
+    width = 227,
+    font = 'Body',
+    size = 10
+  ): PdfLayoutTextItem => ({
+    str,
+    width,
+    height: size,
+    dir: 'ltr',
+    fontName: font,
+    fontAscent: 0.7,
+    fontDescent: -0.2,
+    fontVertical: false,
+    transform: [size, 0, 0, size, x, 800 - y - size * 0.85],
+    hasEOL: true
+  })
+  const para = (name: string, x: number, y: number): PdfLayoutTextItem[] => [
+    line(name + ' ordinary narrative gives a complete explanation of the', x, y),
+    line('independent evidence and preserves every original native word.', x, y + 12)
+  ]
+  const prefix = [line('Independent native header prefix.', 20, 60, 220)],
+    leftA = para('Amber', 20, 150),
+    leftB = para('Blue', 20, 620),
+    rightA = para('Cedar', 267, 150),
+    rightB = para('Dune', 267, 620),
+    marker = line('5', 250, 660, 12, 'Body', 8)
+  page.items = [...prefix, ...leftA, ...leftB, ...rightA, ...rightB, marker]
+  if (mode === 'bad-font') delete page.nativeFolioFontEvidence
+  if (mode === 'native-interleave')
+    page.items = [...prefix, ...leftA, ...rightA, ...leftB, ...rightB, marker]
+  if (mode === 'overlap') for (const i of leftB) i.width = 270
+  if (mode === 'nonterminal') page.items.push(line('An independent final note.', 20, 690, 200))
+  if (mode === 'multiple-numbers')
+    page.items.splice(page.items.length - 1, 0, line('5', 250, 646, 12, 'Body', 8))
+  if (mode === 'not-page') marker.str = '73'
+  if (mode === 'missing-frame') page.items = [...prefix, ...leftA, ...rightA, ...rightB, marker]
+  if (mode === 'body-other-face') for (const i of leftB) i.fontName = 'Other'
+  if (mode === 'unsupported-prefix') prefix[0].dir = 'rtl'
+  if (mode === 'missing-prefix') page.items = page.items.filter((i) => !prefix.includes(i))
+  if (mode === 'foreign-prefix-order')
+    page.items = [...leftA, ...prefix, ...leftB, ...rightA, ...rightB, marker]
+  if (mode === 'marker-not-below') marker.transform[5] = 800 - 630 - 8 * 0.85
+  return page
+}
+
+const terminalColumnExpectedHeads: Record<string, string[]> = {
+  ordinary: ['Independent', 'Amber', 'Blue', 'Cedar', 'Dune', '5'],
+  'bad-font': ['Independent', 'Amber', 'Cedar', 'Blue', 'Dune', '5'],
+  'native-interleave': ['Independent', 'Amber', 'Cedar', 'Blue', 'Dune', '5'],
+  overlap: ['Independent', 'Amber', 'Cedar', 'Blue', '5'],
+  nonterminal: ['Independent', 'Amber', 'Cedar', 'Blue', 'Dune', '5', 'An'],
+  'multiple-numbers': ['Independent', 'Amber', 'Cedar', 'Blue', 'Dune', '5', '5'],
+  'not-page': ['Independent', 'Amber', 'Cedar', 'Blue', 'Dune', '73'],
+  'missing-frame': ['Independent', 'Amber', 'Cedar', 'Dune', '5'],
+  'body-other-face': ['Independent', 'Amber', 'Cedar', 'Blue', 'Dune', '5'],
+  'unsupported-prefix': ['Amber', 'Cedar', 'Blue', 'Dune', '5', 'Independent'],
+  'missing-prefix': ['Amber', 'Cedar', 'Blue', 'Dune', '5'],
+  'foreign-prefix-order': ['Independent', 'Amber', 'Cedar', 'Blue', 'Dune', '5'],
+  'marker-not-below': ['Independent', 'Amber', 'Cedar', 'Blue', 'Dune']
+}
+
+test.each([
+  'ordinary',
+  'bad-font',
+  'native-interleave',
+  'overlap',
+  'nonterminal',
+  'multiple-numbers',
+  'not-page',
+  'missing-frame',
+  'body-other-face',
+  'unsupported-prefix',
+  'missing-prefix',
+  'foreign-prefix-order',
+  'marker-not-below'
+])('keeps a native terminal scalar out of proved narrative column cuts: %s', (mode) => {
+  const page = terminalColumnOrderPage(mode),
+    before = JSON.stringify(page),
+    layout = extractDocument({ pages: [page] })
+  expect(layout.pages[0].blocks.map((b) => b.source.split(' ')[0])).toEqual(
+    terminalColumnExpectedHeads[mode]
+  )
+  expect(JSON.stringify(page)).toBe(before)
+  const expectedKeys = page.items
+    .flatMap((item, index) => (item.str.trim() ? [page.page + ':' + index] : []))
+    .sort()
+  expect(layout.pages[0].blocks.flatMap((b) => b.items).sort()).toEqual(expectedKeys)
+  if (mode === 'ordinary') {
+    const scalar = layout.units.find((u) => u.source === '5')
+    expect(scalar).toMatchObject({
+      kind: 'other',
+      sourceOnly: true,
+      preserve: 'literal',
+      items: ['5:9'],
+      originalStrings: ['5']
+    })
+    expect(layout.pages).toHaveLength(1)
+  }
+})
+
+// A raised radical with a multi-glyph operand needs its complete native bar.
+// Keep both ordinary prose and the already protected mathematical prefix.
+function ruledNativeRadicalPage(equation = false) {
+  const fonts: Record<
+    string,
+    { ascent: number; descent: number; vertical: boolean; nativeMetrics: boolean }
+  > = {
+    body: { ascent: 0.7, descent: -0.2, vertical: false, nativeMetrics: true },
+    math: { ascent: 0.7, descent: -0.2, vertical: false, nativeMetrics: true },
+    radical: { ascent: 0.75, descent: -0.194, vertical: false, nativeMetrics: true }
+  }
+  const items: PdfLayoutTextItem[] = []
+  const add = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName = 'math',
+    size = 10,
+    hasEOL = false
+  ) =>
+    items.push({
+      str,
+      width,
+      height: size,
+      dir: 'ltr',
+      transform: [size, 0, 0, size, x, y],
+      fontName,
+      fontAscent: fonts[fontName].ascent,
+      fontDescent: fonts[fontName].descent,
+      fontVertical: false,
+      hasEOL
+    }) - 1
+  add('The preceding paragraph stays ordinary.', 40, 700, 400, 'body', 10, true)
+  let roots: number[],
+    bases: number[],
+    rules: NonNullable<PdfLayoutPage['nativeReferenceEvidence']>['rules']
+  if (equation) {
+    add('p', 40, 688, 6)
+    add(', rs', 46, 688, 15)
+    add('p/', 63, 688, 10)
+    add('2', 73, 688, 5)
+    add('− ', 81, 688, 10)
+    const first = add('√', 91, 696.3, 8.3, 'radical'),
+      firstBase = add('fun', 99.3, 688, 14)
+    add('q', 115, 688, 5)
+    add('=', 123, 688, 7)
+    add('|', 133, 688, 3)
+    add('q', 136, 688, 6)
+    add('uv', 142, 691.6, 6, 'math', 7)
+    add('|', 149, 688, 3)
+    add('2', 152.01, 691.6, 3.5, 'math', 7)
+    add('/', 156, 688, 5)
+    add('(rs', 161, 688, 12)
+    add('q', 175, 688, 6)
+    add('+ 2', 183, 688, 14)
+    const second = add('√', 197.3, 696.3, 8.3, 'radical'),
+      secondBase = add('fun', 205.6, 688, 14)
+    add('q', 221, 688, 5)
+    roots = [first, second]
+    bases = [firstBase, secondBase]
+    rules = [
+      { left: 99.3, right: 120, baseline: 696.5, halfHeight: 0.2, operators: [12] },
+      { left: 205.6, right: 226, baseline: 696.5, halfHeight: 0.2, operators: [13] }
+    ]
+  } else {
+    add('The expression is', 40, 688, 70, 'body')
+    roots = [add('√', 112, 696.3, 8.3, 'radical')]
+    bases = [add('a β', 120.3, 688, 12)]
+    rules = [{ left: 120.3, right: 132.3, baseline: 696.5, halfHeight: 0.2, operators: [12] }]
+  }
+  const tail = add(
+    '), so ordinary explanatory words remain translatable.',
+    equation ? 226 : 136,
+    688,
+    290,
+    'body',
+    10,
+    true
+  )
+  const page: PdfLayoutPage = {
+    page: 1,
+    width: 600,
+    height: 800,
+    rotation: 0,
+    nativeReferenceEvidence: { complete: true, fonts, rules },
+    items
+  }
+  return { page, roots, bases, tail }
+}
+
+for (const equation of [false, true])
+  test(`a native ruled multi-glyph radical retains its row and ordinary prose (${equation ? 'expression' : 'paragraph'})`, () => {
+    const f = ruledNativeRadicalPage(equation),
+      before = structuredClone(f.page),
+      layout = extractDocument({ pages: [f.page], pageCount: 1 })
+    const line = (index: number) =>
+      layout.pages[0].blocks
+        .flatMap((block) => block.lines)
+        .find((row) => row.items.includes(`1:${index}`))
+    const unit = (index: number) =>
+      layout.units.find((value) => value.items.includes(`1:${index}`))!
+    f.roots.forEach((root, i) => assert.equal(line(root), line(f.bases[i])))
+    assert.notEqual(unit(0).sourceOnly, true)
+    assert.notEqual(unit(f.tail).sourceOnly, true)
+    if (equation) {
+      assert.equal(unit(f.roots[0]), unit(f.roots[1]))
+      assert.equal(unit(f.roots[0]).preserve, 'formula')
+      for (const index of [1, 2, 3, 4, 5]) assert.equal(unit(index).sourceOnly, true)
+    }
+    const keys = layout.units.flatMap((value) => value.items)
+    assert.equal(new Set(keys).size, f.page.items.length)
+    assert.equal(keys.length, f.page.items.length)
+    assert.deepEqual(f.page, before)
+  })
+
+for (const fault of [
+  'no-rule',
+  'ordinaryword-without-rule',
+  'displaced-bar',
+  'bar-covers-only-prefix',
+  'native-break',
+  'interposed-owner',
+  'wrong-font-witness',
+  'foreign-bar-text',
+  'ambiguous-rule',
+  'wrong-origin'
+])
+  test(`a multi-glyph radical refuses incomplete native ownership: ${fault}`, () => {
+    const f = ruledNativeRadicalPage(),
+      p = f.page,
+      root = f.roots[0],
+      base = f.bases[0],
+      evidence = p.nativeReferenceEvidence!,
+      rule = evidence.rules[0]
+    if (fault === 'no-rule') evidence.rules = []
+    if (fault === 'ordinaryword-without-rule') {
+      p.items[base].str = 'ordinaryword'
+      evidence.rules = []
+    }
+    if (fault === 'displaced-bar') rule.left += 5
+    if (fault === 'bar-covers-only-prefix') rule.right = rule.left + 3
+    if (fault === 'native-break') p.items[root].hasEOL = true
+    if (fault === 'interposed-owner')
+      p.items.splice(base, 0, {
+        ...p.items[base],
+        str: 'Independent word',
+        transform: [10, 0, 0, 10, 500, 500]
+      })
+    if (fault === 'wrong-font-witness') evidence.fonts.math.descent = -0.25
+    if (fault === 'foreign-bar-text')
+      p.items.push({
+        ...p.items[0],
+        str: 'Foreign paragraph',
+        width: 50,
+        transform: [10, 0, 0, 10, 120, 697]
+      })
+    if (fault === 'ambiguous-rule') evidence.rules.push(structuredClone(rule))
+    if (fault === 'wrong-origin') p.items[root].transform[5] -= 3
+    const before = structuredClone(p),
+      layout = extractDocument({ pages: [p], pageCount: 1 })
+    const line = (index: number) =>
+      layout.pages[0].blocks
+        .flatMap((block) => block.lines)
+        .find((row) => row.items.includes(`1:${index}`))
+    assert.notEqual(line(root), line(fault === 'interposed-owner' ? base + 1 : base))
+    assert.deepEqual(p, before)
+  })
+
+// An independent fraction already has a protected expectation owner. A new
+// multi-glyph radical row must not make that isolated mathematical E prose.
+test.each(['R θ', 'R T'])(
+  'an independent expectation fraction retains its mathematical protection with %s',
+  (radicand) => {
+    const f = ruledNativeRadicalPage(),
+      p = f.page,
+      native = (
+        str: string,
+        x: number,
+        y: number,
+        width: number,
+        fontName = 'math',
+        hasEOL = false
+      ): PdfLayoutTextItem => ({
+        ...p.items[fontName === 'body' ? 0 : fontName === 'radical' ? f.roots[0] : f.bases[0]],
+        str,
+        width,
+        transform: [10, 0, 0, 10, x, y],
+        fontName,
+        hasEOL
+      })
+    p.items = [
+      native(
+        'The complete preceding explanation describes this independent estimate.',
+        40,
+        550,
+        400,
+        'body',
+        true
+      ),
+      native('E', 200, 518, 7.4),
+      native('1', 224, 524.7, 5, 'math', true),
+      native('√', 216.3, 518.3, 8.3, 'radical'),
+      native(radicand, 224.6, 509.8, 12, 'math', true)
+    ]
+    const evidence = p.nativeReferenceEvidence
+    assert.ok(evidence?.complete)
+    evidence.rules = [
+      { left: 216.3, right: 236.6, baseline: 520.5, halfHeight: 0.2, operators: [8] },
+      { left: 224.6, right: 236.6, baseline: 518.5, halfHeight: 0.2, operators: [9] }
+    ]
+    const before = structuredClone(p),
+      result = extractDocument({ pages: [p], pageCount: 1 }),
+      expectation = result.units.find((u) => u.items.includes('1:1'))!
+    assert.equal(expectation.sourceOnly, true)
+    assert.equal(expectation.preserve, 'formula')
+    assert.deepEqual(p, before)
+  }
+)
+
+for (const fault of [
+  'mathematical predecessor',
+  'no explanatory tail',
+  'unfinished tail',
+  'no preceding row',
+  'remote prose',
+  'disjoint prose',
+  'unsupported tail',
+  'unsupported interior',
+  'unknown interior width',
+  'unknown interior metrics'
+])
+  test('a ruled radical needs the complete prose-row collision context: ' + fault, () => {
+    const f = ruledNativeRadicalPage(true),
+      p = f.page
+    if (fault === 'mathematical predecessor') p.items[0].str = 'E'
+    if (fault === 'no explanatory tail') p.items[f.tail].str = 'q'
+    if (fault === 'unfinished tail') p.items[f.tail].hasEOL = false
+    if (fault === 'no preceding row') p.items[0].hasEOL = false
+    if (fault === 'remote prose') p.items[0].transform[5] += 10
+    if (fault === 'disjoint prose') p.items[0].transform[4] = 500
+    if (fault === 'unsupported tail') p.items[f.tail].transform[1] = 1
+    if (fault === 'unsupported interior') p.items[3].transform[1] = 1
+    if (fault === 'unknown interior width') p.items[3].width = Number.NaN
+    if (fault === 'unknown interior metrics') delete p.items[3].fontDescent
+    const before = structuredClone(p),
+      layout = extractDocument({ pages: [p], pageCount: 1 }),
+      line = (index: number) =>
+        layout.pages[0].blocks
+          .flatMap((block) => block.lines)
+          .find((row) => row.items.includes('1:' + index))
+    f.roots.forEach((root, index) => assert.notEqual(line(root), line(f.bases[index])))
+    assert.deepEqual(p, before)
+  })
+
+test('a complete preceding prose row need not end in sentence punctuation', () => {
+  const f = ruledNativeRadicalPage(true),
+    p = f.page
+  p.items[0].str = 'The preceding paragraph stays ordinary'
+  const before = structuredClone(p),
+    result = extractDocument({ pages: [p], pageCount: 1 }),
+    line = (index: number) =>
+      result.pages[0].blocks
+        .flatMap((block) => block.lines)
+        .find((row) => row.items.includes('1:' + index))
+  f.roots.forEach((root, index) => assert.equal(line(root), line(f.bases[index])))
+  assert.notEqual(result.units.find((u) => u.items.includes('1:0'))!.sourceOnly, true)
+  assert.notEqual(result.units.find((u) => u.items.includes('1:' + f.tail))!.sourceOnly, true)
+  assert.deepEqual(p, before)
+})
+
+function terminalWebReferenceFixture(fault = 'complete') {
+  const native = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    hasEOL = true,
+    fontName = 'Reference',
+    height = 7.9701
+  ): PdfLayoutTextItem => ({
+    str,
+    width,
+    height,
+    dir: 'ltr',
+    transform: [height, 0, 0, height, x, y],
+    fontName,
+    fontAscent: 0.678,
+    fontDescent: -0.216,
+    fontVertical: false,
+    hasEOL
+  })
+  const items = [
+    native('References', 52, 700, 70, true, 'Heading', 12),
+    native('[1]', 52, 650, 13.28, false),
+    native('Example Group, “First independent reference,” 2022.', 70.26, 650, 230),
+    native('[2]', 52, 641, 13.28, false),
+    native('Other Group, “Another reference,” https://example.invalid/', 70.26, 641, 230),
+    native('catalogue/research-record', 70.26, 632, 81),
+    native('[3]', 52, 623, 13.28, false),
+    native('A. Author, “A complete article about independently verified systems', 70.26, 623, 230),
+    native('and their reliable boundaries,” Example Journal, 2026. https:', 70.26, 614, 230),
+    native('//example.invalid/complete-reference', 70.26, 605, 172)
+  ]
+  const fonts = Object.fromEntries(
+    ['Reference', 'Heading', 'Other'].map((name) => [
+      name,
+      { ascent: 0.678, descent: -0.216, vertical: false as const, nativeMetrics: true as const }
+    ])
+  )
+  const page: PdfLayoutPage = {
+    page: 1,
+    width: 612,
+    height: 792,
+    rotation: 0,
+    items,
+    nativeReferenceEvidence: { complete: true, rules: [], fonts }
+  }
+  if (fault === 'incomplete proof')
+    page.nativeReferenceEvidence = { complete: false, reason: 'unproved' }
+  if (fault === 'split heading literal') items[0].str = 'Re ferences'
+  if (fault === 'different author font') items[7].fontName = 'Other'
+  if (fault === 'missing peer') items[1].str = '[8]'
+  if (fault === 'wrong hanging rail') items[8].transform[4] += 8
+  if (fault === 'unknown outside font')
+    items.unshift(native('Outside', 420, 730, 40, true, 'Unknown'))
+  if (fault === 'foreign ink domain') items.splice(6, 0, native('Foreign label', 80, 614, 60))
+  if (fault === 'following record')
+    items.push(
+      native('[4]', 52, 596, 13.28, false),
+      native('Independent Group, “A following record,” 2026.', 70.26, 596, 230)
+    )
+  if (fault === 'open URL') items.at(-1)!.str = 'unfinished'
+  if (fault === 'formula author') items[7].str = 'A. Value = B + C, “A complete symbolic expression'
+  if (fault === 'accessor metadata')
+    Object.defineProperty(items[7], 'fontName', { get: () => 'Reference' })
+  if (fault === 'native rule' || fault === 'disjoint native rule')
+    page.nativeReferenceEvidence = {
+      complete: true,
+      fonts,
+      rules: [
+        {
+          left: 20,
+          right: 200,
+          baseline: fault === 'native rule' ? 614 : 300,
+          halfHeight: 0.5,
+          operators: [1]
+        }
+      ]
+    }
+  return {
+    page,
+    raw: { pages: [page], pageCount: fault === 'unknown document end' ? 2 : 1 },
+    marker: items.findIndex((item) => item.str === '[3]'),
+    author: items.findIndex((item) => item.str.startsWith('A. ')),
+    tail: items.findIndex((item) => item.str === '//example.invalid/complete-reference')
+  }
+}
+
+test.each([
+  'complete',
+  'incomplete proof',
+  'split heading literal',
+  'different author font',
+  'missing peer',
+  'wrong hanging rail',
+  'unknown outside font',
+  'foreign ink domain',
+  'following record',
+  'open URL',
+  'formula author',
+  'accessor metadata',
+  'native rule',
+  'disjoint native rule',
+  'unknown document end'
+])('keeps only a closed terminal native web-reference author with its own marker: %s', (fault) => {
+  const { raw, page, marker, author, tail } = terminalWebReferenceFixture(fault),
+    before = JSON.stringify(page),
+    result = extractDocument(raw),
+    owner = (n: number) => result.units.find((unit) => unit.items.includes('1:' + n))
+  const admitted = fault === 'complete' || fault === 'disjoint native rule'
+  expect(owner(marker) === owner(author)).toBe(admitted)
+  if (admitted) expect(owner(tail)).toBe(owner(marker))
+  expect(JSON.stringify(page)).toBe(before)
+  expect(result.units.flatMap((unit) => unit.items).sort()).toEqual(
+    page.items.flatMap((item, n) => (item.str.trim() ? ['1:' + n] : [])).sort()
+  )
+})
+
+function supplementaryFrontmatterFixture(fault = 'complete'): {
+  pages: PdfLayoutPage[]
+  pageCount: number
+} {
+  const part = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    height = 10,
+    fontName = 'Body',
+    hasEOL = true
+  ): PdfLayoutTextItem => ({
+    str,
+    width,
+    height,
+    dir: 'ltr',
+    transform: [height, 0, 0, height, x, y],
+    fontName,
+    fontAscent: 0.7,
+    fontDescent: -0.2,
+    fontVertical: false,
+    hasEOL
+  })
+  const fonts = {
+    Body: { ascent: 0.7, descent: -0.2, vertical: false as const, nativeMetrics: true as const },
+    Heading: { ascent: 0.7, descent: -0.2, vertical: false as const, nativeMetrics: true as const }
+  }
+  const first: PdfLayoutPage = {
+    page: 1,
+    width: 612,
+    height: 792,
+    rotation: 0,
+    items: [
+      part('References', 54, 700, 100, 14, 'Heading'),
+      part('[1] A complete independent reference with publication data, 2024.', 54, 660, 380),
+      part('[2] Another complete bibliographic entry with its own title, 2025.', 54, 646, 380)
+    ]
+  }
+  const items = [
+    part('Supplementary Material for “An independent experiment', 88, 690, 436, 14.4, 'Heading'),
+    part(
+      'with controlled models and conservative source ownership”',
+      115,
+      674,
+      382,
+      14.4,
+      'Heading'
+    ),
+    part('Anonymous submission', 245.5, 640, 121, 12, 'Heading'),
+    part('A', 76, 570, 8.6, 12, 'Heading', false),
+    part('Additional Experimental Controls', 97, 570, 170, 12, 'Heading'),
+    part(
+      'The complete independent experiment uses separate models and controls to verify every source boundary',
+      54,
+      556,
+      234
+    ),
+    part(
+      'while retaining all mathematical and literal regions in their original form.',
+      54,
+      544,
+      234
+    ),
+    part('x = y + 1', 90, 500, 100),
+    part('An ordinary paragraph retains every original source and statement.', 54, 470, 234),
+    part('Independent controls keep the complete narrative in its own frame.', 54, 456, 234),
+    part('The final sentence closes the ordinary body without a role change.', 54, 442, 234)
+  ]
+  const second: PdfLayoutPage = {
+    page: 2,
+    width: 612,
+    height: 792,
+    rotation: 0,
+    items,
+    nativeSectionFontEvidence: { complete: true, fonts }
+  }
+  if (fault === 'incomplete census') second.nativeSectionFontEvidence = { complete: false }
+  if (fault === 'missing close') items[1].str = items[1].str.slice(0, -1)
+  if (fault === 'different section') items[3].str = 'B'
+  if (fault === 'body heading font') items[5].fontName = 'Heading'
+  if (fault === 'open body') items[6].str = items[6].str.slice(0, -1)
+  if (fault === 'foreign frontmatter')
+    items.splice(3, 0, part('Foreign entry', 245, 610, 120, 12, 'Heading'))
+  return { pages: [first, second], pageCount: 2 }
+}
+
+test.each([
+  'complete',
+  'incomplete census',
+  'missing close',
+  'different section',
+  'body heading font',
+  'open body',
+  'foreign frontmatter'
+])('moves only a fully closed native supplementary frontmatter reference boundary: %s', (fault) => {
+  const raw = supplementaryFrontmatterFixture(fault),
+    before = structuredClone(raw),
+    result = extractDocument(raw),
+    title = result.units.find((unit) => unit.items.includes('2:0')),
+    author = result.units.find((unit) => unit.source === 'Anonymous submission')
+  expect(!!title?.sourceOnly).toBe(fault !== 'complete')
+  expect(!!author?.sourceOnly).toBe(fault !== 'complete')
+  expect(result.units.find((unit) => unit.source === 'x = y + 1')?.sourceOnly).toBe(true)
+  expect(raw).toEqual(before)
+})
+
+function parallelFigureCaptionFixture(fault = 'complete'): PdfLayoutPage {
+  const items: PdfLayoutTextItem[] = [],
+    font = 10,
+    add = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      name = 'Body',
+      hasEOL = true
+    ): void => {
+      items.push({
+        str,
+        width,
+        height: font,
+        dir: 'ltr',
+        transform: [font, 0, 0, font, x, y],
+        fontName: name,
+        fontAscent: 0.7,
+        fontDescent: -0.2,
+        fontVertical: false,
+        hasEOL
+      })
+    }
+  for (let n = 0; n < 3; n++) {
+    const x = 80 + n * 135
+    add('Figure ' + (n + 1) + ':', x, 434, 38, 'Body', false)
+    add('Independent title', x + 45, 434, 83, fault === 'same font' ? 'Body' : 'Strong')
+    add('A complete local panel description.', x, 423, 128)
+  }
+  const page: PdfLayoutPage = {
+    page: 1,
+    width: 700,
+    height: 792,
+    rotation: 0,
+    items,
+    nativeSectionFontEvidence: {
+      complete: true,
+      fonts: Object.fromEntries(
+        ['Body', 'Strong'].map((name) => [
+          name,
+          { ascent: 0.7, descent: -0.2, vertical: false as const, nativeMetrics: true as const }
+        ])
+      )
+    }
+  }
+  if (fault === 'incomplete font') page.nativeSectionFontEvidence = { complete: false }
+  if (fault === 'unknown foreign font') add('Independent remote source', 80, 700, 120, 'Unknown')
+  if (fault === 'ordinary prose') for (const n of [0, 3, 6]) items[n].str = 'An independent note:'
+  if (fault === 'nonserial labels') items[3].str = 'Figure 4:'
+  if (fault === 'open terminal') items[2].str = items[2].str.slice(0, -1)
+  if (fault === 'overhanging source') items[2].width = 140
+  if (fault === 'foreign crossing') add('Foreign source', 120, 429, 50)
+  if (fault === 'unclosed continuation') add('An unrelated continuation', 80, 380, 350)
+  if (fault === 'closed next section') add('4.6 Independent controls', 80, 380, 350)
+  if (fault === 'rotated caption') items[1].transform[1] = 1
+  if (fault === 'clipped foreign') add('Foreign source', 690, 700, 30)
+  if (fault === 'single caption') items.splice(3)
+  if (fault === 'narrow external sentence' || fault === 'two external sentences') {
+    add('An external sentence.', 350, 412, 105)
+    if (fault === 'two external sentences') add('Another external statement.', 350, 401, 110)
+    add('4.6 Independent controls', 80, 370, 350)
+  }
+  return page
+}
+
+test.each([
+  'complete',
+  'same font',
+  'closed next section',
+  'incomplete font',
+  'unknown foreign font',
+  'ordinary prose',
+  'nonserial labels',
+  'open terminal',
+  'overhanging source',
+  'foreign crossing',
+  'unclosed continuation',
+  'rotated caption',
+  'clipped foreign',
+  'single caption',
+  'narrow external sentence',
+  'two external sentences'
+])('keeps only complete parallel native figure captions independent: %s', (fault) => {
+  const page = parallelFigureCaptionFixture(fault),
+    before = structuredClone(page),
+    result = extractDocument({ pages: [page], pageCount: 1 }),
+    owners = [0, 3, 6].map((index) =>
+      result.units.find((unit) => unit.items.includes('1:' + index))
+    ),
+    independent =
+      owners.every(Boolean) &&
+      new Set(owners).size === 3 &&
+      owners.every(
+        (owner, n) =>
+          owner!.items.length === 3 &&
+          owner!.items.every(
+            (key) => Number(key.split(':')[1]) >= n * 3 && Number(key.split(':')[1]) < (n + 1) * 3
+          )
+      )
+  expect(independent).toBe(['complete', 'same font', 'closed next section'].includes(fault))
+  if (independent)
+    expect(owners.every((owner) => !owner!.sourceOnly && !owner!.preserve)).toBe(true)
+  if (fault === 'narrow external sentence' || fault === 'two external sentences') {
+    const external = result.units.find((unit) => unit.items.includes('1:9'))
+    expect(external).toBeDefined()
+    expect(external).not.toBe(owners[2])
+    if (fault === 'two external sentences')
+      expect(result.units.find((unit) => unit.items.includes('1:10'))).not.toBe(owners[2])
+  }
+  expect(page).toEqual(before)
+  const included = result.units.flatMap((unit) => unit.items)
+  expect(new Set(included).size).toBe(included.length)
+  for (let index = 0; index < page.items.length; index++) expect(included).toContain('1:' + index)
+})
+
+// The citation stays in its existing owners; only its ordinary lead-in regains
+// eligibility after the complete original body row proves its purpose.
+function alphabeticCitationBody(shape: string): { page: PdfLayoutPage; prefix: number } {
+  const item = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    size = 10
+  ): PdfLayoutTextItem => ({
+    str,
+    width,
+    height: size,
+    dir: 'ltr',
+    fontName: size === 10 ? 'Body' : 'Script',
+    fontAscent: 0.7,
+    fontDescent: -0.2,
+    fontVertical: false,
+    transform: [size * 0.98, 0, 0, size, x, y],
+    hasEOL: false
+  })
+  const items = [
+    {
+      ...item('Our complete ordinary paragraph explains the independently chosen', 60, 200, 460),
+      hasEOL: true
+    },
+    item('approach [', 60, 186, 46),
+    item('ABC12', 106, 186, 26),
+    item(',', 132, 186, 3),
+    item('CDEF34', 139, 186, 27),
+    {
+      ...item(']. This ordinary explanation continues with the existing source.', 166, 186, 370),
+      hasEOL: true
+    },
+    {
+      ...item('Another complete body sentence remains separate and translatable.', 60, 172, 460),
+      hasEOL: true
+    }
+  ]
+  if (shape === 'raised-plus')
+    items.splice(
+      2,
+      1,
+      item('ABC', 106, 186, 14),
+      item('+', 120, 189.5, 6, 7),
+      item('12', 126, 186, 6)
+    )
+  if (shape === 'math-function') items[1].str = 'log ['
+  if (shape === 'not-bibliography-keys') items[2].str = 'ABC'
+  if (shape === 'no-close') items[5].str = 'This ordinary explanation has no reference closure.'
+  if (shape === 'unfinished-row') items[5].hasEOL = false
+  if (shape === 'finished-body') items[0].str += '.'
+  if (shape === 'different-body-font') items[0].fontName = 'Other'
+  if (shape === 'foreign-prefix') items.push({ ...item('x = y', 63, 186, 32), hasEOL: true })
+  const page: PdfLayoutPage = {
+    page: 1,
+    width: 600,
+    height: 800,
+    rotation: 0,
+    items,
+    nativeSectionFontEvidence: {
+      complete: true,
+      fonts: Object.fromEntries(
+        ['Body', 'Script', 'Other'].map((name) => [
+          name,
+          { ascent: 0.7, descent: -0.2, vertical: false as const, nativeMetrics: true as const }
+        ])
+      )
+    }
+  }
+  if (shape === 'missing-native-font') page.nativeSectionFontEvidence = { complete: false }
+  return { page, prefix: 1 }
+}
+
+test.each([
+  'complete',
+  'raised-plus',
+  'math-function',
+  'not-bibliography-keys',
+  'no-close',
+  'unfinished-row',
+  'finished-body',
+  'different-body-font',
+  'foreign-prefix',
+  'missing-native-font'
+])(
+  'restores only an original alphabetic citation lead-in proved by a complete native body wrap: %s',
+  (shape) => {
+    const { page, prefix } = alphabeticCitationBody(shape),
+      saved = structuredClone(page),
+      result = extractDocument({ pages: [page] }),
+      owner = result.units.find((u) => u.items.includes('1:' + prefix))
+    assert.ok(owner)
+    assert.equal(
+      owner.sourceOnly,
+      shape === 'complete' || shape === 'raised-plus' ? undefined : true
+    )
+    if (shape !== 'foreign-prefix') assert.equal(owner.source, page.items[prefix].str)
+    const actual = result.units.flatMap((u) => u.items),
+      expected = page.items.flatMap((i, n) => (i.str.trim() ? ['1:' + n] : []))
+    assert.deepEqual([...actual].sort(), expected.sort())
+    assert.equal(actual.length, new Set(actual).size)
+    assert.deepEqual(
+      result.units.flatMap((u) => u.originalStrings).sort(),
+      page.items
+        .filter((i) => i.str.trim())
+        .map((i) => i.str)
+        .sort()
+    )
+    assert.deepEqual(page, saved)
+  }
+)
+
+test.each([
+  'mixed-case-key',
+  'mixed-key-short-year',
+  'closed-previous-reference',
+  'closed-reference-without-year',
+  'author-possessive',
+  'nonprose-possessive',
+  'far-zero-mark',
+  'overlapping-zero-mark',
+  'article-prose',
+  'article-variable'
+])('requires the complete original native alphabetic citation context: %s', (shape) => {
+  const { page } = alphabeticCitationBody('complete')
+  if (shape.startsWith('mixed-')) {
+    page.items[2].str = shape === 'mixed-key-short-year' ? 'Abc1' : 'Abc12'
+    page.items[4].str = 'Cdef34'
+  }
+  if (shape.startsWith('closed-')) {
+    const native = page.items[0]
+    page.items.splice(
+      0,
+      1,
+      {
+        ...native,
+        str: 'Our complete ordinary paragraph explains the work of these authors [',
+        width: 400,
+        hasEOL: false
+      },
+      {
+        ...native,
+        str: shape === 'closed-reference-without-year' ? 'Def' : 'DEF34',
+        width: 24,
+        transform: [...native.transform.slice(0, 4), 460, 200],
+        hasEOL: false
+      },
+      {
+        ...native,
+        str: ']',
+        width: 4,
+        transform: [...native.transform.slice(0, 4), 484, 200],
+        hasEOL: true
+      }
+    )
+  }
+  if (shape.endsWith('possessive'))
+    page.items[0].str =
+      'The ordinary representation supports this complete conclusion x = 0. ' +
+      (shape === 'author-possessive' ? 'By' : 'via') +
+      ' Writer’s'
+  if (shape.endsWith('zero-mark')) {
+    const native = page.items[0],
+      y = shape === 'far-zero-mark' ? 130 : 186
+    page.items.push(
+      {
+        ...native,
+        str: 'x',
+        width: 6,
+        hasEOL: false,
+        transform: [...native.transform.slice(0, 4), 110, y]
+      },
+      {
+        ...native,
+        str: '\u0338',
+        width: 0,
+        hasEOL: false,
+        transform: [...native.transform.slice(0, 4), 110, y]
+      },
+      {
+        ...native,
+        str: '= 0',
+        width: 15,
+        hasEOL: true,
+        transform: [...native.transform.slice(0, 4), 116, y]
+      }
+    )
+  }
+  if (shape.startsWith('article-'))
+    page.items[5].str =
+      shape === 'article-prose'
+        ? '], a complete ordinary explanation remains in the body.'
+        : '], a + x = y'
+  const prefix = page.items.findIndex((i) => i.str === 'approach ['),
+    before = structuredClone(page),
+    result = extractDocument({ pages: [page] }),
+    owner = result.units.find((u) => u.items.includes('1:' + prefix))
+  assert.ok(owner)
+  assert.equal(
+    owner.sourceOnly,
+    [
+      'mixed-case-key',
+      'closed-previous-reference',
+      'author-possessive',
+      'far-zero-mark',
+      'article-prose'
+    ].includes(shape)
+      ? undefined
+      : true
+  )
+  if (shape !== 'overlapping-zero-mark') assert.equal(owner.source, page.items[prefix].str)
+  const actual = result.units.flatMap((u) => u.items),
+    expected = page.items.flatMap((i, n) => (i.str.trim() ? ['1:' + n] : []))
+  assert.deepEqual([...actual].sort(), expected.sort())
+  assert.equal(actual.length, new Set(actual).size)
+  assert.deepEqual(
+    result.units.flatMap((u) => u.originalStrings).sort(),
+    page.items
+      .filter((i) => i.str.trim())
+      .map((i) => i.str)
+      .sort()
+  )
+  assert.deepEqual(page, before)
+})
+
+test.each([
+  'complete',
+  'mathematical-function',
+  'missing-target',
+  'missing-native-font',
+  'finished-prior-row',
+  'clipped-equation-label',
+  'unknown-equation-font',
+  'single-source-held',
+  'malformed-prior-context'
+])('closes only a native wrapped numeric equation sentence tail: %s', (fault) => {
+  const native = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName = 'Body',
+    hasEOL = false
+  ): PdfLayoutTextItem => ({
+    str,
+    width,
+    height: 10,
+    dir: 'ltr',
+    fontName,
+    fontAscent: 0.8,
+    fontDescent: -0.2,
+    fontVertical: false,
+    transform: [10, 0, 0, 10, x, y],
+    hasEOL
+  })
+  const page: PdfLayoutPage = {
+    page: 1,
+    width: 600,
+    height: 800,
+    rotation: 0,
+    nativeSectionFontEvidence: {
+      complete: true,
+      fonts: {
+        Body: { ascent: 0.8, descent: -0.2, vertical: false, nativeMetrics: true },
+        Reference: { ascent: 0.8, descent: -0.2, vertical: false, nativeMetrics: true }
+      }
+    },
+    items: [
+      native('u = v + w', 120, 700, 100, 'Reference'),
+      native('(7)', 500, 700, 16, 'Reference', true),
+      native('a = b + c', 120, 650, 100, 'Reference'),
+      native('(8)', 500, 650, 16, 'Reference', true),
+      native('d = e + f', 120, 600, 100, 'Reference'),
+      native('(9)', 500, 600, 16, 'Reference', true),
+      native(
+        'This complete ordinary explanation establishes the following useful',
+        40,
+        500,
+        470,
+        'Body',
+        true
+      ),
+      native('conclusion', 40, 486, 50),
+      native('(7)', 94, 486, 16, 'Reference'),
+      native('.', 110, 486, 3, 'Body', true)
+    ]
+  }
+  if (fault === 'mathematical-function') page.items[7].str = 'min'
+  if (fault === 'missing-target') page.items[1].str = '(70)'
+  if (fault === 'missing-native-font') page.nativeSectionFontEvidence = { complete: false }
+  if (fault === 'finished-prior-row') page.items[6].str += '.'
+  if (fault === 'clipped-equation-label') page.items[1].transform[4] = 595
+  if (fault === 'unknown-equation-font') page.items[0].fontName = 'Unproved'
+  if (fault === 'single-source-held')
+    page.items.splice(7, 3, native('conclusion (7).', 40, 486, 73, 'Body', true))
+  if (fault === 'malformed-prior-context') {
+    page.items.splice(
+      6,
+      1,
+      native('This complete ordinary explanation establishes the', 200, 500, 230),
+      native('following useful', 40, 500, 80, 'Body', true)
+    )
+    page.items[6].transform[1] = 0.0005
+  }
+  const saved = structuredClone(page),
+    result = extractDocument({ pages: [page] }),
+    targetIndex = page.items.findIndex((i) => /^(?:conclusion|min)(?: \(7\)\.)?$/u.test(i.str)),
+    owner = result.units.find((u) => u.items.includes('1:' + targetIndex))
+  assert.ok(owner)
+  assert.equal(owner.sourceOnly, fault === 'complete' ? undefined : true)
+  assert.equal(owner.source, fault === 'mathematical-function' ? 'min (7).' : 'conclusion (7).')
+  const indices = result.units.flatMap((u) => u.items)
+  assert.deepEqual([...indices].sort(), page.items.map((_, n) => '1:' + n).sort())
+  assert.equal(new Set(indices).size, indices.length)
+  assert.deepEqual(
+    result.units.flatMap((u) => u.originalStrings).sort(),
+    page.items.map((i) => i.str).sort()
+  )
+  assert.ok(result.units.filter((u) => /^\([789]\)$/u.test(u.source)).every((u) => u.sourceOnly))
+  assert.deepEqual(page, saved)
+})
+
+test.each([
+  'capitalized-function',
+  'author-wrap',
+  'new-sentence',
+  'math-context',
+  'unclosed-locator',
+  'missing-year',
+  'no-body-prose',
+  'clipped-prior',
+  'unknown-context-font',
+  'foreign-zero-mark'
+])('proves a closed located citation lead-in without changing its native source: %s', (shape) => {
+  const { page } = alphabeticCitationBody('complete')
+  page.items[1].str =
+    shape === 'capitalized-function' ? 'Sin [' : shape === 'new-sentence' ? 'By [' : 'Writer ['
+  if (shape === 'new-sentence') page.items[0].str += '.'
+  const key = { ...page.items[2], str: 'Exa24' },
+    close = {
+      ...page.items[5],
+      str: ', Theorem 2.1], this complete ordinary argument establishes the desired result.',
+      transform: [...page.items[5].transform.slice(0, 4), 132, 186],
+      width: 400
+    }
+  page.items.splice(2, 4, key, close)
+  if (shape === 'math-context') {
+    close.str = ', Lemma 2],'
+    close.width = 60
+    close.hasEOL = false
+    page.items.splice(
+      4,
+      0,
+      { ...key, str: 'Q', fontName: 'Other', width: 8, transform: [9.8, 0, 0, 10, 196, 186] },
+      {
+        ...key,
+        str: '′',
+        fontName: 'Script',
+        width: 3,
+        height: 7,
+        transform: [6.86, 0, 0, 7, 204, 189.5]
+      },
+      {
+        ...close,
+        str: 'satisfies the complete independent result in this ordinary argument.',
+        width: 330,
+        transform: [9.8, 0, 0, 10, 210, 186],
+        hasEOL: true
+      }
+    )
+  }
+  if (shape === 'unclosed-locator')
+    close.str = ', Theorem 2.1, this ordinary argument has no closure.'
+  if (shape === 'missing-year') key.str = 'Example'
+  if (shape === 'no-body-prose') close.str = ', Theorem 2.1], x = a + y'
+  if (shape === 'clipped-prior') page.items[0].transform[4] = -4
+  if (shape === 'unknown-context-font') page.items[0].fontName = 'Unproved'
+  if (shape === 'foreign-zero-mark')
+    page.items.push({
+      ...key,
+      str: '\u0338',
+      width: 0,
+      transform: [9.8, 0, 0, 10, 65, 186],
+      hasEOL: true
+    })
+  const saved = structuredClone(page),
+    result = extractDocument({ pages: [page] }),
+    owner = result.units.find((u) => u.items.includes('1:1'))
+  assert.ok(owner)
+  assert.equal(
+    owner.sourceOnly,
+    ['author-wrap', 'new-sentence', 'math-context'].includes(shape) ? undefined : true
+  )
+  if (shape !== 'foreign-zero-mark') assert.equal(owner.source, page.items[1].str)
+  const included = result.units.flatMap((u) => u.items),
+    expected = page.items.flatMap((i, n) => (i.str.trim() ? ['1:' + n] : []))
+  assert.deepEqual([...included].sort(), expected.sort())
+  assert.equal(included.length, new Set(included).size)
+  assert.deepEqual(
+    result.units.flatMap((u) => u.originalStrings).sort(),
+    page.items
+      .filter((i) => i.str.trim())
+      .map((i) => i.str)
+      .sort()
+  )
+  assert.deepEqual(page, saved)
+})
+
+test.each([
+  'tail',
+  'introduction',
+  'unknown-font',
+  'missing-target',
+  'duplicate-target',
+  'clipped-target',
+  'foreign-mark',
+  'unproved-context',
+  'mathematical-prefix'
+])('preserves a whole native equation-reference sentence without splitting Source: %s', (fault) => {
+  const native = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    hasEOL = false
+  ): PdfLayoutTextItem => ({
+    str,
+    width,
+    height: 10,
+    dir: 'ltr',
+    fontName: 'Body',
+    fontAscent: 0.8,
+    fontDescent: -0.2,
+    fontVertical: false,
+    transform: [10, 0, 0, 10, x, y],
+    hasEOL
+  })
+  const makePage = (page: number, items: PdfLayoutTextItem[]): PdfLayoutPage => ({
+    page,
+    width: 600,
+    height: 800,
+    rotation: 0,
+    nativeSectionFontEvidence: {
+      complete: true,
+      fonts: {
+        Body: { ascent: 0.8, descent: -0.2, vertical: false, nativeMetrics: true }
+      }
+    },
+    items
+  })
+  const target = makePage(1, [
+    native('u = v + w', 120, 700, 100),
+    native('(7)', 500, 700, 16, true),
+    native('a = b + c', 120, 650, 100),
+    native('(8)', 500, 650, 16, true),
+    native('d = e + f', 120, 600, 100),
+    native('(9)', 500, 600, 16, true)
+  ])
+  const introduction = fault === 'introduction'
+  const text =
+    fault === 'mathematical-prefix'
+      ? 'sin from (7).'
+      : introduction
+        ? 'Replacing (7):'
+        : 'results from (7).'
+  const page = makePage(2, [
+    native(
+      'This complete ordinary explanation establishes the following useful conclusion.',
+      40,
+      500,
+      470,
+      true
+    ),
+    native(text, 40, 480, 100),
+    native('', 140, 480, 0, true),
+    native(
+      'The next complete ordinary paragraph explains this valid consequence.',
+      40,
+      460,
+      470,
+      true
+    )
+  ])
+  if (fault === 'unknown-font') page.items[1].fontName = 'Unknown'
+  if (fault === 'missing-target') target.items[1].str = '(70)'
+  if (fault === 'duplicate-target') target.items.push(native('(7)', 500, 550, 16, true))
+  if (fault === 'clipped-target') target.items[1].transform[4] = 595
+  if (fault === 'foreign-mark') page.items.push(native('x', 50, 480, 0, true))
+  if (fault === 'unproved-context') {
+    page.items[0].fontName = 'Unknown'
+    page.items[3].fontName = 'Unknown'
+  }
+  const saved = structuredClone([target, page]),
+    result = extractDocument({ pages: [target, page] }),
+    owner = result.units.find((u) => u.items.includes('2:1'))
+  assert.ok(owner)
+  assert.equal(owner.sourceOnly, fault === 'tail' || introduction ? undefined : true)
+  if (fault !== 'foreign-mark') {
+    assert.equal(owner.source, text)
+    assert.deepEqual(owner.items, ['2:1'])
+    assert.deepEqual(owner.originalStrings, [text])
+  }
+  const keys = result.units.flatMap((u) => u.items),
+    expected = [target, page].flatMap((p) =>
+      p.items.flatMap((i, n) => (i.str.trim() ? [p.page + ':' + n] : []))
+    )
+  assert.deepEqual([...keys].sort(), expected.sort())
+  assert.equal(new Set(keys).size, keys.length)
+  assert.ok(result.units.filter((u) => /^\([789]\)$/u.test(u.source)).every((u) => u.sourceOnly))
+  assert.deepEqual([target, page], saved)
+})
+
+test.each([
+  'recall',
+  'proof-part',
+  'operator',
+  'missing-label',
+  'duplicate-label',
+  'missing-proof',
+  'wrong-proof-font',
+  'missing-parts',
+  'unknown-font',
+  'unproved-proof-context'
+])('proves only a native reference clause or locally closed proof-part opener: %s', (shape) => {
+  const item = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName = 'Body',
+    hasEOL = false
+  ): PdfLayoutTextItem => ({
+    str,
+    width,
+    height: 10,
+    dir: 'ltr',
+    fontName,
+    fontAscent: 0.8,
+    fontDescent: -0.2,
+    fontVertical: false,
+    transform: [10, 0, 0, 10, x, y],
+    hasEOL
+  })
+  const page = (page: number, items: PdfLayoutTextItem[]): PdfLayoutPage => ({
+    page,
+    width: 600,
+    height: 800,
+    rotation: 0,
+    nativeSectionFontEvidence: {
+      complete: true,
+      fonts: {
+        Body: { ascent: 0.8, descent: -0.2, vertical: false, nativeMetrics: true },
+        Math: { ascent: 0.8, descent: -0.2, vertical: false, nativeMetrics: true },
+        Proof: { ascent: 0.8, descent: -0.2, vertical: false, nativeMetrics: true }
+      }
+    },
+    items
+  })
+  const target = page(1, [
+    item('u = v + w', 120, 700, 100),
+    item('(7)', 500, 700, 16, 'Body', true),
+    item('a = b + c', 120, 650, 100),
+    item('(8)', 500, 650, 16, 'Body', true),
+    item('d = e + f', 120, 600, 100),
+    item('(9)', 500, 600, 16, 'Body', true),
+    item('This complete ordinary discussion cites the earlier result in', 40, 350, 380),
+    item('(7)', 430, 350, 16),
+    item('and continues independently.', 450, 350, 130, 'Body', true)
+  ])
+  const part = [
+    'proof-part',
+    'missing-proof',
+    'wrong-proof-font',
+    'missing-parts',
+    'unproved-proof-context'
+  ].includes(shape)
+  const body = page(
+    2,
+    part
+      ? [
+          item('Proof of Lemma 7.', 40, 540, 100, 'Proof', true),
+          item(
+            'This complete ordinary explanation establishes the desired conclusion.',
+            40,
+            510,
+            470,
+            'Body',
+            true
+          ),
+          item('Part (i).', 40, 490, 40, 'Proof'),
+          item('For every', 84, 490, 44),
+          item('x ≤ y', 132, 490, 40, 'Math', true),
+          item(
+            'This complete ordinary argument now proves the required independent assertion.',
+            40,
+            476,
+            470,
+            'Body',
+            true
+          ),
+          item('Parts (ii) and (iii).', 40, 400, 100, 'Proof'),
+          item(
+            'Let the remaining ordinary argument establish the final complete conclusion.',
+            144,
+            400,
+            400,
+            'Body',
+            true
+          )
+        ]
+      : [
+          item(
+            'This complete ordinary explanation establishes the following useful conclusion.',
+            40,
+            510,
+            470,
+            'Body',
+            true
+          ),
+          item(shape === 'operator' ? 'Norm from' : 'Observe from', 40, 490, 60),
+          item('(7)', 104, 490, 16),
+          item('that (', 124, 490, 30),
+          item('u,v,w', 158, 490, 28, 'Math'),
+          item(
+            ') yields the complete ordinary assertion in this independent argument.',
+            190,
+            490,
+            350,
+            'Body',
+            true
+          ),
+          item(
+            'The following ordinary explanation preserves the full original context.',
+            40,
+            476,
+            470,
+            'Body',
+            true
+          )
+        ]
+  )
+  if (shape === 'missing-label') target.items[1].str = '(70)'
+  if (shape === 'duplicate-label')
+    target.items.push(item('q = r + s', 120, 550, 100), item('(7)', 500, 550, 16, 'Body', true))
+  if (shape === 'missing-proof') body.items[0].str = 'An independent ordinary statement.'
+  if (shape === 'wrong-proof-font') body.items[0].fontName = 'Body'
+  if (shape === 'missing-parts') body.items[6].str = 'An independent ordinary statement.'
+  const index = body.items.findIndex(
+    (i) => i.str === (part ? 'Part (i).' : shape === 'operator' ? 'Norm from' : 'Observe from')
+  )
+  if (shape === 'unknown-font') body.items[index].fontName = 'Unproved'
+  if (shape === 'unproved-proof-context') body.items[1].fontName = 'Unproved'
+  const saved = structuredClone([target, body]),
+    result = extractDocument({ pages: [target, body] }),
+    owner = result.units.find((u) => u.items.includes('2:' + index))
+  assert.ok(owner)
+  assert.equal(owner.sourceOnly, shape === 'recall' || shape === 'proof-part' ? undefined : true)
+  assert.equal(
+    owner.source,
+    part ? 'Part (i).' : shape === 'operator' ? 'Norm from (7)' : 'Observe from (7)'
+  )
+  const keys = result.units.flatMap((u) => u.items),
+    expected = [target, body].flatMap((p) =>
+      p.items.flatMap((i, n) => (i.str.trim() ? [p.page + ':' + n] : []))
+    )
+  assert.deepEqual([...keys].sort(), expected.sort())
+  assert.equal(new Set(keys).size, keys.length)
+  assert.deepEqual([target, body], saved)
+  assert.ok(
+    result.units
+      .filter((u) => u.items.includes('1:0') || u.items.includes('1:1'))
+      .every((u) => u.sourceOnly)
+  )
+})
+
+function interruptedCaptionBodyPage(): PdfLayoutPage {
+  const text = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    size = 10,
+    font = 'Body',
+    hasEOL = true
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: size,
+    transform: [size, 0, 0, size, x, y],
+    fontName: font,
+    fontAscent: 0.8,
+    fontDescent: -0.2,
+    fontVertical: false,
+    hasEOL
+  })
+  return {
+    page: 1,
+    width: 600,
+    height: 800,
+    rotation: 0,
+    items: [
+      text(
+        'The preceding ordinary explanation establishes the surrounding discussion.',
+        60,
+        400,
+        480
+      ),
+      text('Across these independent conditions the discussion continues with', 60, 388, 480),
+      text('Figure 1:', 60, 220, 45, 10, 'Body', false),
+      text(
+        'Observed values from the complete independent comparison.',
+        110,
+        220,
+        430,
+        8,
+        'Caption'
+      ),
+      text(
+        'an ordinary continuation that remains separate from the completed caption.',
+        60,
+        212,
+        480
+      ),
+      text('The following ordinary sentence preserves the remaining body context.', 60, 200, 480)
+    ]
+  }
+}
+
+test.each(['same row', 'wrong acronym', 'new column'])(
+  'completes a cited hyphenated expansion before the next sentence: %s',
+  (shape) => {
+    const row = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      hasEOL = true
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height: 12,
+      transform: [12, 0, 0, 12, x, y],
+      fontName: 'Body',
+      fontAscent: 0.8,
+      fontDescent: -0.2,
+      fontVertical: false,
+      hasEOL
+    })
+    const inputs: PdfLayoutTextItem[] = [
+      row(
+        'The resulting data show that filter stability improves as pressure rises.',
+        60,
+        680,
+        460
+      ),
+      row('We calculated that operation could be improved using Adaptive Fil-', 60, 665.6, 460),
+      row(
+        shape === 'wrong acronym' ? 'tering (NF) results [4].' : 'tering (AF) results [4].',
+        shape === 'new column' ? 82 : 60,
+        651.2,
+        150,
+        false
+      ),
+      row(
+        'However, the incident pressure still reduces the efficiency of the process',
+        217,
+        651.2,
+        303
+      ),
+      row('under conditions where filtering accuracy cannot be improved further.', 60, 636.8, 450)
+    ]
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 600, height: 800, rotation: 0, items: inputs }]
+    })
+    const owner = units.find((u) => u.items.includes('1:1'))!
+    expect(owner.items.includes('1:2')).toBe(shape === 'same row')
+    if (shape === 'same row') {
+      expect(owner.source).toContain('Adaptive Filtering (AF) results [4].')
+      expect(owner.sourceOnly).toBeUndefined()
+      expect(owner.items).not.toContain('1:3')
+      expect(units.find((u) => u.items.includes('1:3'))!.items).toContain('1:4')
+    }
+    expect(units.flatMap((u) => u.items).toSorted()).toEqual(inputs.map((_, i) => `1:${i}`))
+  }
+)
+
+test('separates a complete smaller-description caption from resumed ordinary body prose', () => {
+  const page = interruptedCaptionBodyPage(),
+    before = structuredClone(page),
+    result = extractDocument({ pages: [page] })
+  const caption = result.units.find((u) => u.items.includes('1:2'))!,
+    body = result.units.find((u) => u.items.includes('1:4'))!
+  assert.deepEqual(caption.items, ['1:2', '1:3'])
+  assert.deepEqual(body.items, ['1:4', '1:5'])
+  assert.equal(caption.sourceOnly, undefined)
+  assert.equal(body.sourceOnly, undefined)
+  assert.deepEqual(
+    result.units.flatMap((u) => u.items),
+    ['1:0', '1:1', '1:2', '1:3', '1:4', '1:5']
+  )
+  assert.deepEqual(page, before)
+})
+
+test.each(['closed', 'missing-space', 'cross-column', 'label'])(
+  'requires native whitespace closure for justified caption context: %s',
+  (variant) => {
+    const page = interruptedCaptionBodyPage(),
+      original = page.items[1]
+    const left = {
+      ...original,
+      str: 'Across these independent conditions',
+      width: 200,
+      hasEOL: false
+    }
+    const space = {
+      ...original,
+      str: ' ',
+      width: 12,
+      hasEOL: false,
+      transform: [...original.transform]
+    }
+    space.transform[4] = 260
+    const right = {
+      ...original,
+      str: 'the discussion continues with',
+      width: 268,
+      transform: [...original.transform]
+    }
+    right.transform[4] = 272
+    if (variant === 'missing-space') space.str = ''
+    if (variant === 'cross-column') {
+      space.width = 180
+      right.transform[4] = 440
+      right.width = 100
+    }
+    if (variant === 'label') {
+      left.hasEOL = true
+      right.str = 'Independent label'
+    }
+    page.items.splice(1, 1, left, space, right)
+    const before = structuredClone(page),
+      result = extractDocument({ pages: [page] })
+    const caption = result.units.find((u) => u.items.includes('1:4'))!
+    assert.equal(caption.items.includes('1:6'), variant !== 'closed')
+    assert.ok(result.units.every((u) => !u.sourceOnly))
+    const keys = result.units.flatMap((u) => u.items)
+    assert.deepEqual(
+      keys,
+      page.items.flatMap((item, i) => (item.str.trim() ? ['1:' + i] : []))
+    )
+    assert.equal(new Set(keys).size, keys.length)
+    assert.deepEqual(page, before)
+  }
+)
+
+test.each([
+  'closed-prior-paragraph',
+  'unfinished-caption',
+  'description-font-continuation',
+  'ordinary-caption-leading',
+  'nearby-ordinary-context',
+  'different-prior-column'
+])(
+  'retains a potentially legitimate mixed-font caption without independent resumed-body evidence: %s',
+  (variant) => {
+    const page = interruptedCaptionBodyPage()
+    if (variant === 'closed-prior-paragraph') page.items[1].str += '.'
+    if (variant === 'unfinished-caption')
+      page.items[3].str = 'Observed values across the following conditions including'
+    if (variant === 'description-font-continuation')
+      for (const item of page.items.slice(4)) item.fontName = 'Caption'
+    if (variant === 'ordinary-caption-leading')
+      for (const item of page.items.slice(4)) item.transform[5] -= 4
+    if (variant === 'nearby-ordinary-context') {
+      page.items[0].transform[5] = 244
+      page.items[1].transform[5] = 232
+    }
+    if (variant === 'different-prior-column')
+      for (const item of page.items.slice(0, 2)) item.transform[4] += 20
+    const before = structuredClone(page),
+      result = extractDocument({ pages: [page] })
+    const caption = result.units.find((u) => u.items.includes('1:2'))!
+    assert.ok(caption.items.includes('1:4'))
+    assert.ok(caption.items.includes('1:5'))
+    assert.equal(caption.sourceOnly, undefined)
+    const keys = result.units.flatMap((u) => u.items)
+    assert.deepEqual(
+      keys,
+      page.items.flatMap((item, index) => (item.str.trim() ? ['1:' + index] : []))
+    )
+    assert.equal(new Set(keys).size, keys.length)
+    assert.deepEqual(page, before)
+  }
+)
+
+function bracketedRecordPage(fault = ''): PdfLayoutPage {
+  const item = (str: string, x: number, y: number, width: number): PdfLayoutTextItem => ({
+    str,
+    width,
+    height: 10,
+    dir: 'ltr',
+    transform: [10, 0, 0, 10, x, y],
+    hasEOL: true,
+    fontName: 'Body',
+    fontAscent: 0.8,
+    fontDescent: -0.2,
+    fontVertical: false
+  })
+  const items = [
+    item(
+      '[Ab21] Alpha Author, The first independent publication has a long introductory title',
+      72,
+      700,
+      460
+    ),
+    item('with its final words and journal information, 2021.', 120, 686, 310),
+    item(
+      '[Cd22] Another Author, The second independent publication has its own complete title, 2022.',
+      72,
+      672,
+      460
+    )
+  ]
+  if (fault === 'headings')
+    items.forEach((i) => {
+      i.str = i.str.replace(/, 202[12]\./u, '.')
+    })
+  if (fault === 'columns') {
+    items[1].transform[4] = 350
+    items[1].width = 180
+  }
+  if (fault === 'native order') [items[1], items[2]] = [items[2], items[1]]
+  if (fault === 'overlap') items[1].transform[5] = 699
+  if (fault === 'rotation') items[1].transform[1] = 1
+  if (fault === 'foreign')
+    items.splice(2, 0, item('Independent material outside this record.', 310, 680, 220))
+  return { page: 1, width: 600, height: 800, rotation: 0, items }
+}
+
+test('keeps a complete native record continuation before the next bracketed record', () => {
+  const page = bracketedRecordPage(),
+    layout = extractDocument({ pages: [page] })
+  expect(layout.units.map((u) => u.items)).toEqual([['1:0', '1:1'], ['1:2']])
+  expect(layout.units.map((u) => u.source)).toEqual([
+    page.items[0].str + ' ' + page.items[1].str,
+    page.items[2].str
+  ])
+  expect(layout.units.every((u) => !u.sourceOnly && !u.preserve)).toBe(true)
+  expect(layout.units.flatMap((u) => u.originalStrings)).toEqual(page.items.map((i) => i.str))
+})
+
+test.each(['headings', 'columns', 'native order', 'overlap', 'rotation', 'foreign'])(
+  'retains bracketed rows without complete independent record proof: %s',
+  (fault) => {
+    const page = bracketedRecordPage(fault),
+      saved = structuredClone(page),
+      layout = extractDocument({ pages: [page] })
+    expect(layout.units.every((u) => !u.id.includes('-native-record-'))).toBe(true)
+    expect(layout.units.flatMap((u) => u.items).sort()).toEqual(
+      page.items.map((_, n) => `1:${n}`).sort()
+    )
+    expect(page).toEqual(saved)
+  }
+)
+
+test('keeps ordinary two-column prose independent of bracket-record repair', () => {
+  const page = bracketedRecordPage()
+  page.items = [
+    {
+      ...page.items[0],
+      str: 'The first ordinary column explains the independent experiment and its measurements.',
+      width: 210
+    },
+    {
+      ...page.items[1],
+      str: 'The ordinary explanation continues on its next physical row.',
+      width: 210,
+      transform: [10, 0, 0, 10, 72, 686]
+    },
+    {
+      ...page.items[2],
+      str: 'The second ordinary column describes separate controls and their complete results.',
+      width: 210,
+      transform: [10, 0, 0, 10, 320, 700]
+    }
+  ]
+  const layout = extractDocument({ pages: [page] })
+  expect(layout.units.every((u) => !u.id.includes('-native-record-'))).toBe(true)
+  expect(layout.units.flatMap((u) => u.items)).toEqual(['1:0', '1:1', '1:2'])
+})
+
+function bracketedRecordSequence(count: number): PdfLayoutPage {
+  const page = bracketedRecordPage(),
+    first = page.items[0],
+    tail = page.items[1]
+  page.items = Array.from({ length: count }, (_, n) => {
+    const year = 2020 + n,
+      y = 700 - n * 28,
+      head = {
+        ...first,
+        str: `[Ab${year}] Author Name, The independently published study describes complete native records${n === count - 1 ? `, ${year}.` : ''}`,
+        transform: [10, 0, 0, 10, 72, y]
+      }
+    return n === count - 1
+      ? [head]
+      : [
+          head,
+          {
+            ...tail,
+            str: `with a complete journal continuation and publication year, ${year}.`,
+            transform: [10, 0, 0, 10, 120, y - 14]
+          }
+        ]
+  }).flat()
+  return page
+}
+
+test('partitions a complete native sequence of four bracketed records', () => {
+  const count = 4,
+    page = bracketedRecordSequence(count),
+    before = structuredClone(page),
+    layout = extractDocument({ pages: [page] })
+  expect(layout.units.map((u) => u.items)).toEqual(
+    Array.from({ length: count }, (_, n) =>
+      n === count - 1 ? [`1:${n * 2}`] : [`1:${n * 2}`, `1:${n * 2 + 1}`]
+    )
+  )
+  expect(layout.units.every((u) => !u.sourceOnly && !u.preserve && u.risks.length === 0)).toBe(true)
+  expect(layout.units.flatMap((u) => u.originalStrings)).toEqual(page.items.map((i) => i.str))
+  expect(page).toEqual(before)
+})
+
+test.each([
+  'unfinished middle record',
+  'undated middle record',
+  'shifted middle marker',
+  'foreign same row'
+])('keeps the entire bracketed sequence unchanged without every record proof: %s', (fault) => {
+  const page = bracketedRecordSequence(4)
+  if (fault === 'unfinished middle record') page.items[3].str = page.items[3].str.slice(0, -1)
+  if (fault === 'undated middle record')
+    page.items[3].str = page.items[3].str.replace('2021', 'recent')
+  if (fault === 'shifted middle marker') page.items[4].transform[4] += 10
+  if (fault === 'foreign same row')
+    page.items.push({
+      ...page.items[3],
+      str: 'Independent other column.',
+      width: 80,
+      transform: [10, 0, 0, 10, 500, page.items[3].transform[5]]
+    })
+  const layout = extractDocument({ pages: [page] })
+  expect(layout.units.every((u) => !u.id.includes('-native-record-'))).toBe(true)
+  expect(layout.units.flatMap((u) => u.items).sort()).toEqual(
+    page.items.map((_, n) => `1:${n}`).sort()
+  )
+})
+
+test.each(['native wrap', 'no EOL', 'intervening owner'])(
+  'joins a split modal clause after a separately owned native formula: %s',
+  (shape) => {
+    const run = (
+      text: string,
+      x: number,
+      y: number,
+      width: number,
+      fontName = 'Body',
+      size = 10,
+      eol = false
+    ): PdfLayoutTextItem => ({ ...item(text, x, y, width, size, eol), fontName })
+    const formula = [
+      run('q', 54, 260, 4.6, 'Math'),
+      run('+', 58.6, 256.4, 6.1, 'Script', 7),
+      run('q', 65.3, 260, 4.6, 'Math'),
+      run('−', 69.9, 256.4, 6.2, 'Script', 7),
+      run('→', 81.1, 260, 10, 'Symbol'),
+      run('ββ', 95.5, 260, 10.9, 'Math')
+    ]
+    const first = run(
+      'cases in which one of the signals would',
+      111.3,
+      260,
+      187.7,
+      'Body',
+      10,
+      shape !== 'no EOL'
+    )
+    const next = run('have missed the control region of the ABC.', 54, 272, 189.5, 'Body', 10, true)
+    const items = [
+      ...formula,
+      first,
+      ...(shape === 'intervening owner' ? [run('Standalone note', 425, 267, 75, 'Other')] : []),
+      next,
+      run(
+        'The separate region contains more data to review after processing.',
+        64,
+        285,
+        235,
+        'Body',
+        10,
+        true
+      )
+    ]
+    const result = extractDocument(document([page(items)]))
+    const owner = result.units.find((unit) => unit.items.includes('1:6'))!
+    expect(owner.items.includes(`1:${items.indexOf(next)}`)).toBe(shape === 'native wrap')
+    for (const [i] of formula.entries())
+      expect(result.units.find((unit) => unit.items.includes(`1:${i}`))?.sourceOnly).toBe(true)
+  }
+)
+
+test.each(['native wrap', 'missing EOL', 'different font', 'wide gap', 'next column'])(
+  'joins a wrapped body word after an unpunctuated numbered run-in heading: %s',
+  (shape) => {
+    const items = [
+      { ...item('2.1.2', 54, 270, 19.9, 10, false), fontName: 'Heading' },
+      { ...item('Sampling Procedure', 88, 270, 89, 10, false), fontName: 'Heading' },
+      {
+        ...item(
+          'The station records each mea-',
+          shape === 'wide gap' ? 192 : 187,
+          270,
+          110,
+          10,
+          shape !== 'missing EOL'
+        ),
+        fontName: 'Body'
+      },
+      {
+        ...item(
+          'surement alongside the related observations collected in the same session.',
+          shape === 'next column' ? 315 : 54,
+          281,
+          243
+        ),
+        fontName: shape === 'different font' ? 'Other' : 'Body'
+      },
+      {
+        ...item(
+          'Each measurement includes the original settings and the reference values.',
+          54,
+          292,
+          243
+        ),
+        fontName: 'Body'
+      },
+      {
+        ...item('More records in this group can be examined with the same tools.', 54, 303, 243),
+        fontName: 'Body'
+      }
+    ]
+    const result = extractDocument(document([page(items)]))
+    const owner = result.units.find((unit) => unit.items.includes('1:2'))!
+    expect(owner.items.includes('1:3')).toBe(shape === 'native wrap')
+    if (shape === 'native wrap') {
+      expect(owner.source).toContain('records each measurement alongside')
+      expect(owner.sourceOnly).toBeUndefined()
+    }
+    const keys = result.units.flatMap((unit) => unit.items)
+    expect(keys.toSorted()).toEqual(items.map((_, index) => `1:${index}`))
+  }
+)
+
+test.each(['wrap', 'open citation', 'next column'])(
+  'keeps a wrapped word in a numbered run-in paragraph with a named citation: %s',
+  (shape) => {
+    const run = (
+      text: string,
+      x: number,
+      y: number,
+      width: number,
+      fontName = 'Body',
+      eol = true,
+      font = 9
+    ) => ({ ...item(text, x, y, width, font, eol), fontName })
+    const inputs = [
+      run('3.2 Data', 54, 100, 95, 'Heading', true, 11),
+      run('3.2.1', 54, 117, 16, 'Label', false),
+      run('Source Files.', 79, 117, 65, 'Label', false),
+      run('Field Log', 147, 117, 64, 'Name', false),
+      run('[', 214, 117, 3, 'Body', false),
+      run('8', 217, 117, 8, 'Body', false),
+      run(
+        shape === 'open citation' ? ' was created to mea-' : '] was created to mea-',
+        225,
+        117,
+        70
+      ),
+      run(
+        'sure performance in remote environments with stable conditions.',
+        shape === 'next column' ? 320 : 54,
+        128,
+        240
+      ),
+      run('To measure performance precisely we use the supporting file.', 54, 139, 240)
+    ]
+    const units = extractDocument(document([page(inputs)])).units
+    const owner = units.find((unit) => unit.items.includes('1:6'))!
+    expect(owner.items.includes('1:7')).toBe(shape === 'wrap')
+    if (shape === 'wrap') {
+      expect(owner.source).toContain('Field Log [8] was created to measure performance')
+      expect(owner.sourceOnly).toBeUndefined()
+    }
+    expect(units.flatMap((unit) => unit.items).toSorted()).toEqual(
+      inputs.map((_, index) => `1:${index}`)
+    )
+  }
+)
+
+test('keeps an independently serialized abstract together beside a decimal plot axis', () => {
+  const run = (
+    text: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName: string,
+    height: number,
+    hasEOL = false
+  ) => ({
+    ...item(text, x, y, width, height, hasEOL),
+    fontName,
+    fontAscent: 0.68,
+    fontDescent: -0.22,
+    fontVertical: false
+  })
+  const body = [
+    run('The input records are complete.', 75, 238, 175, 'Body', 10),
+    run('Next', 256, 238, 13, 'Body', 10, true),
+    run(
+      'we check selected measurements in the group, independently',
+      75,
+      250,
+      194,
+      'Body',
+      10,
+      true
+    ),
+    run(
+      'and compare experimental results accurately, under matched conditions.',
+      75,
+      262,
+      194,
+      'Body',
+      10,
+      true
+    ),
+    run(
+      'Those independent observations, collected under distinct conditions',
+      75,
+      274,
+      194,
+      'Body',
+      10,
+      true
+    ),
+    run('across all test conditions, controlling For Signal-', 75, 286, 194, 'Body', 10, true)
+  ]
+  const tick = (y: number, digit: string) => [
+    run('0', 321, y, 4.4, 'Tick', 8.73),
+    run('.', 325.4, y, 2.4, 'Point', 8.73),
+    run(digit, 327.8, y, 4.4, 'Tick', 8.73)
+  ]
+  const parts = [
+    run('Abstract', 150, 182.5, 44, 'Title', 12),
+    ...body,
+    run('1. Results', 55, 340, 77, 'Title', 12),
+    ...tick(288, '0'),
+    run('', 321, 269.6, 0, 'Tick', 0, true),
+    ...tick(269.6, '2'),
+    run('', 321, 251.1, 0, 'Tick', 0, true),
+    run('0', 321, 251.1, 4.4, 'Tick', 8.73)
+  ]
+  const result = extractDocument(document([{ ...page(parts), width: 612, height: 800 }]))
+  const prose = result.units.find((unit) => unit.items.includes('1:1'))!
+  expect(prose.items).toEqual(body.map((_, n) => `1:${n + 1}`))
+  expect(prose.sourceOnly).toBeUndefined()
+  expect(result.units.find((unit) => unit.source === '0.2')?.sourceOnly).toBe(true)
+  expect(result.units.find((unit) => unit.source === '0.0')?.sourceOnly).toBe(true)
+  const owned = result.units.flatMap((unit) => unit.items)
+  expect(owned).toHaveLength(parts.filter((part) => part.str).length)
+  expect(new Set(owned).size).toBe(owned.length)
+})
+
+test.each(['wrapped definition', 'displaced text', 'different bullet'])(
+  'requires a repeated bullet indent before restoring a wrap after a native interval: %s',
+  (shape) => {
+    const run = (
+      text: string,
+      x: number,
+      y: number,
+      width: number,
+      fontName = 'Body',
+      size = 9.9626,
+      eol = false
+    ) => ({
+      ...item(text, x, y, width, size, eol),
+      fontName,
+      fontAscent: 0.7,
+      fontDescent: -0.2,
+      fontVertical: false
+    })
+    const formula = [
+      run('•', 48, 300, 4.08, 'Bullet', 6.974),
+      run('α', 58, 300, 5.81, 'Math'),
+      run('∈', 69.7, 300, 6.64, 'Math'),
+      run('[0', 82.24, 300, 7.75, 'Operator'),
+      run(',', 89.99, 300, 2.77),
+      run('1]', 94.4, 300, 7.75, 'Operator')
+    ]
+    const items = [
+      ...formula,
+      run(' ', 102.15, 300, 5.18, 'Operator', 0),
+      run(
+        'is a user-defined coefficient controlling response',
+        107.33,
+        300,
+        181.7,
+        'Body',
+        9.9626,
+        true
+      ),
+      run('range and amplitude variation.', shape === 'displaced text' ? 72 : 58, 312, 142.75),
+      run('', 48, 324, 0, 'Bullet', 0, true),
+      run(shape === 'different bullet' ? '▪' : '•', 48, 324, 4.08, 'Bullet', 6.974),
+      run('Conditions keep each measurement within the selected range.', 58, 324, 230),
+      run('The response is recorded at the same settings for all samples.', 58, 336, 231)
+    ]
+    const result = extractDocument(document([page(items)]))
+    const owner = result.units.find((unit) => unit.items.includes('1:7'))!
+    expect(owner.items).toEqual(shape === 'wrapped definition' ? ['1:7', '1:8'] : ['1:7'])
+    const interval = result.units.find((unit) => unit.items.includes('1:0'))!
+    expect(interval.items).toEqual(formula.map((_, index) => `1:${index}`))
+    expect(interval.preserve).toBe('formula')
+    expect(interval.sourceOnly).toBe(true)
+    expect(new Set(result.units.flatMap((unit) => unit.items)).size).toBe(11)
+  }
+)
+
+test.each([
+  'complete row',
+  'empty script line ending',
+  'wrapped word',
+  'foreign glyph',
+  'separate unit',
+  'foreign wrap',
+  'unrelated line ending'
+])('retains only complete native rows around a stacked speed uncertainty: %s', (shape) => {
+  const item = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    size = 12,
+    fontName = 'Body',
+    hasEOL = false
+  ): PdfLayoutTextItem => ({
+    str,
+    width,
+    height: size,
+    dir: 'ltr',
+    transform: [size, 0, 0, size, x, y],
+    fontName,
+    fontAscent: 0.8,
+    fontDescent: -0.2,
+    fontVertical: false,
+    hasEOL
+  })
+  const wraps = shape === 'wrapped word' || shape === 'foreign wrap'
+  const items = [
+    item('An earlier row reports an independent measurement.', 90, 360, 432, 12, 'Body', true),
+    item(
+      wraps
+        ? 'This analysis reports a more precise spec-'
+        : 'This earlier sentence uses a different measurement.',
+      shape === 'foreign wrap' ? 320 : 90,
+      336,
+      432,
+      12,
+      'Body',
+      true
+    ),
+    item(wraps ? 'tral speed (408' : 'The estimated speed is 408', 90, 320, 145),
+    item('+27', 235, 325, 15, 8, 'Script'),
+    item('−', 235, 317, 6, 8, 'Sign'),
+    item('21', 241, 317, 9, 8, 'Script'),
+    item(
+      'km/s), measured in a separate set of observations.',
+      shape === 'separate unit' ? 280 : 255,
+      320,
+      267,
+      12,
+      'Body',
+      true
+    ),
+    item('The next paragraph discusses the results.', 90, 304, 432, 12, 'Body', true)
+  ]
+  const retainedItems = wraps ? items.slice(1, 7) : items.slice(2, 7)
+  const neighboringItems = [items[0], items[7]]
+  if (shape === 'foreign glyph') items.push(item('x', 225, 322, 4, 8, 'Another', true))
+  if (
+    ['empty script line ending', 'wrapped word', 'foreign wrap', 'unrelated line ending'].includes(
+      shape
+    )
+  )
+    items.splice(shape === 'unrelated line ending' ? 3 : 4, 0, {
+      str: '',
+      width: 0,
+      height: 0,
+      dir: 'ltr',
+      transform: [0, 0, 0, 0, 0, 0],
+      hasEOL: true
+    })
+  const page = { page: 1, width: 800, height: 900, rotation: 0, items }
+  const { units } = extractDocument({ pages: [page] })
+  const key = (entry: PdfLayoutTextItem): string => `1:${items.indexOf(entry)}`
+  const retained = units.find((unit) => unit.preserve === 'literal')
+  expect(units.flatMap((unit) => unit.items).sort()).toEqual(
+    items
+      .filter((entry) => entry.str)
+      .map(key)
+      .sort()
+  )
+  if (['complete row', 'empty script line ending', 'wrapped word'].includes(shape)) {
+    expect(retained?.sourceOnly).toBe(true)
+    expect(retained?.items).toEqual(retainedItems.map(key))
+    expect(retained?.originalStrings).toEqual(retainedItems.map((entry) => entry.str))
+    for (const entry of neighboringItems)
+      expect(units.find((unit) => unit.items.includes(key(entry)))?.sourceOnly).not.toBe(true)
+  } else {
+    expect(retained).toBeUndefined()
+  }
+})
+
+test.each([true, false])(
+  'a protected inline formula leaves both sides of a wrapped word together only within one column: %s',
+  (sameColumn) => {
+    const item = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      fontName = 'Body',
+      size = 10,
+      hasEOL = false
+    ): PdfLayoutTextItem => ({
+      str,
+      width,
+      height: size,
+      dir: 'ltr',
+      transform: [size, 0, 0, size, x, y],
+      fontName,
+      fontAscent: 0.85,
+      fontDescent: -0.22,
+      fontVertical: false,
+      hasEOL
+    })
+    const items = [
+      item(
+        'The initial experiment measured values at several widely spaced points.',
+        50,
+        520,
+        242,
+        'Body',
+        10,
+        true
+      ),
+      item(
+        'We compared the first observation with a new reference series.',
+        50,
+        507.5,
+        242,
+        'Body',
+        10,
+        true
+      ),
+      item('The reference values were measured with a spatial resolution of', 50, 495, 242),
+      item('10', 50, 482.5, 10, 'Roman'),
+      item('2', 60, 486.1, 4, 'Script', 7),
+      item('M', 68, 482.5, 9, 'Roman'),
+      item('−', 86, 482.5, 8, 'Operator'),
+      item('10', 97, 482.5, 10, 'Roman'),
+      item('3', 107, 486.1, 4, 'Script', 7),
+      item('M', 114, 482.5, 9, 'Roman'),
+      item(', which helped the sensors to (partly) re-', 130, 482.5, 162, 'Body', 10, true),
+      item('cover the selected reading of', 50, 470, 91),
+      item('M', 145, 470, 10, 'Italic'),
+      item('∗', 155, 468.5, 4, 'Index', 7),
+      item('= 10', 164, 470, 22, 'Roman'),
+      item('4', 186, 473.6, 4, 'Script', 7),
+      item('M', 193, 470, 9, 'Roman'),
+      item('−', 212, 470, 8, 'Operator'),
+      item('10', 223, 470, 10, 'Roman'),
+      item('5', 233, 473.6, 4, 'Script', 7),
+      item('M', 240, 470, 9, 'Roman'),
+      item('samples', 259, 470, 33, 'Body', 10, true),
+      item(
+        'and evaluate the underlying source of uncertainty over time.',
+        50,
+        457.5,
+        242,
+        'Body',
+        10,
+        true
+      )
+    ]
+    if (!sameColumn) for (const entry of items.slice(11)) entry.transform[4] += 295
+    const page = { page: 1, width: 600, height: 800, rotation: 0, items }
+    const { units } = extractDocument({ pages: [page] })
+    const head = units.find((unit) => unit.items.includes('1:10'))
+    const suffix = units.find((unit) => unit.items.includes('1:11'))
+    const formula = units.find((unit) => unit.items.includes('1:18'))
+    expect(units.flatMap((unit) => unit.items).sort()).toEqual(
+      items.map((_, index) => `1:${index}`).sort()
+    )
+    expect(formula?.sourceOnly).toBe(true)
+    expect(formula?.items.includes('1:11')).toBe(false)
+    if (sameColumn) {
+      expect(head).toBe(suffix)
+      expect(head?.source).toContain('re-cover the selected reading')
+    } else {
+      expect(head).not.toBe(suffix)
+    }
+  }
+)
+
+test.each(['same wrap', 'different font', 'unequal leading', 'literal syntax'] as const)(
+  'includes an indented middle row in its native monospace sentence only with complete evidence (%s)',
+  (condition) => {
+    const text = (str: string, x: number, y: number): PdfLayoutTextItem => ({
+      str,
+      width: str.length * 4.5,
+      height: 9,
+      dir: 'ltr',
+      transform: [9, 0, 0, 9, x, y],
+      fontName: 'Body',
+      fontFamily: 'monospace',
+      fontAscent: 0.65,
+      fontDescent: -0.17,
+      fontVertical: false,
+      hasEOL: true
+    })
+    const items = [
+      text('Read the full method description from', 50, 469),
+      text('all examples that use the same', 61, 459),
+      text('settings.', 50, 449),
+      text('Further reading appears below.', 50, 429),
+      ...Array.from({ length: 7 }, (_, index) =>
+        text('Another independent instruction appears here.', 348, 649 - index * 20)
+      )
+    ]
+    if (condition === 'different font') items[1].fontName = 'OtherFont'
+    if (condition === 'unequal leading') items[1].transform[5] -= 2
+    if (condition === 'literal syntax') items[1].str = 'all examples that use this {key}'
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 600, height: 800, rotation: 0, items }]
+    })
+    const paragraph = units.find((unit) => unit.items.includes('1:0'))
+    if (condition === 'same wrap') {
+      expect(paragraph?.items).toEqual(['1:0', '1:1', '1:2'])
+      expect(paragraph?.source).toBe(
+        items
+          .slice(0, 3)
+          .map((item) => item.str)
+          .join(' ')
+      )
+      expect(paragraph?.sourceOnly).not.toBe(true)
+    } else {
+      expect(paragraph?.items).not.toContain('1:1')
+    }
+    expect(units.flatMap((unit) => unit.items).sort()).toEqual(
+      items.map((_, index) => `1:${index}`).sort()
+    )
+  }
+)
+
+test.each(['attached unit', 'detached symbol', 'closed preceding sentence'] as const)(
+  'keeps a wavelength together with its indivisible native prose run (%s)',
+  (condition) => {
+    const text = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      fontName = 'Body',
+      hasEOL = true
+    ): PdfLayoutTextItem => ({
+      str,
+      width,
+      height: 10,
+      dir: 'ltr',
+      transform: [10, 0, 0, 10, x, y],
+      fontName,
+      fontFamily: 'serif',
+      fontAscent: 0.65,
+      fontDescent: -0.17,
+      fontVertical: false,
+      hasEOL
+    })
+    const items = [
+      text('A recent optical experiment found the absorption feature at', 55, 660, 245),
+      text('∼', 40, 649, 6, 'Symbol', false),
+      text('3.2', 46, 649, 13, 'Body', false),
+      text('μ', 63, 649, 5, 'Greek', false),
+      text('m in Sample A, where the material remained stable.', 68, 649, 232),
+      text('Subsequent work considered a wider wavelength interval.', 40, 638, 260),
+      text('This enabled a comparison between the two experiments.', 40, 627, 260)
+    ]
+    if (condition === 'detached symbol') items[4].transform[4] += 3
+    if (condition === 'closed preceding sentence')
+      items[0].str = 'A recent optical experiment confirmed the absorption.'
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 600, height: 800, rotation: 0, items }]
+    })
+    const measurement = units.find((unit) => unit.items.includes('1:2'))
+    expect(measurement?.sourceOnly).toBe(true)
+    expect(units.find((unit) => unit.items.includes('1:5'))?.sourceOnly).not.toBe(true)
+    if (condition === 'attached unit') {
+      expect(measurement?.source).toMatch(/^∼3\.2 μm in Sample A,/u)
+      expect(measurement?.items).toEqual(['1:1', '1:2', '1:3', '1:4'])
+    } else {
+      expect(measurement?.source).toBe('∼3.2 μ')
+      expect(measurement?.items).not.toContain('1:4')
+    }
+    expect(units.flatMap((unit) => unit.items).sort()).toEqual(
+      items.map((_, index) => `1:${index}`).sort()
+    )
+  }
+)
+
+test.each(['witnessed compound', 'unwitnessed compound', 'nearby margin'] as const)(
+  'keeps a source-witnessed broken compound across body columns (%s)',
+  (variant) => {
+    const item = (str: string, x: number, y: number, width: number): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height: 10,
+      transform: [10, 0, 0, 10, x, y],
+      fontName: 'Body',
+      fontAscent: 0.68,
+      fontDescent: -0.215,
+      fontVertical: false,
+      hasEOL: true
+    })
+    const margin: PdfLayoutTextItem = {
+      ...item('Publisher margin', 30, 200, 280),
+      height: 20,
+      transform: [0, 20, -20, 0, variant === 'nearby margin' ? 60 : 29, 200],
+      fontName: 'Margin',
+      fontAscent: undefined,
+      fontDescent: undefined
+    }
+    const items = [
+      margin,
+      item(
+        variant === 'unwitnessed compound'
+          ? 'The material was measured in a separate set of trials.'
+          : 'The cross-linked material was measured in a separate set of trials.',
+        50,
+        115,
+        240
+      ),
+      item('These data establish the baseline for the subsequent response.', 50, 77, 200),
+      item('Figure 2 shows the elements in our densely cross-', 60, 60, 230),
+      item('linked material after exposing the components to an external', 310, 500, 240),
+      item('electrical field in the reference experiment.', 310, 488, 158),
+      item(
+        'The second paragraph observes the distribution we measured in each condition.',
+        310,
+        440,
+        235
+      )
+    ]
+    const result = extractDocument({
+      pages: [{ page: 1, width: 600, height: 800, rotation: 0, items }]
+    })
+    const owner = result.units.find((unit) => unit.items.includes('1:3'))
+    expect(owner).toBeDefined()
+    if (variant === 'witnessed compound') {
+      expect(owner).toMatchObject({ items: ['1:3', '1:4', '1:5'], kind: 'prose-candidate' })
+      expect(owner?.fragments).toHaveLength(2)
+      expect(owner?.source).toContain('densely cross-linked material')
+    } else {
+      expect(owner?.items).toEqual(['1:3'])
+    }
+    expect(result.units.flatMap((unit) => unit.items).sort()).toEqual(items.map((_, i) => `1:${i}`))
+  }
+)
+
+test.each([
+  'witnessed wrap',
+  'uncertain spelling',
+  'foreign print',
+  'missing axis',
+  'terminal wrap',
+  'terminal without witness'
+] as const)('joins a native word across columns below an intervening plot (%s)', (condition) => {
+  const item = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName = 'Body',
+    height = 10,
+    hasEOL = true
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height,
+    transform: [height, 0, 0, height, x, y],
+    fontName,
+    fontAscent: 0.8,
+    fontDescent: -0.2,
+    fontVertical: false,
+    hasEOL
+  })
+  const atBottom = condition.startsWith('terminal')
+  const items = [
+    item(
+      condition === 'uncertain spelling'
+        ? 'The beams were measured across the patterned film.'
+        : 'The beams were distributed across the patterned film.',
+      50,
+      165,
+      240
+    ),
+    item('All samples were initially held at a common temperature', 50, atBottom ? 31 : 100, 240),
+    item('before the voltage was lowered over a series of steps.', 50, atBottom ? 19 : 88, 240),
+    item(
+      'We verified that the external apparatus evenly distrib-',
+      50,
+      atBottom ? 7 : 76,
+      240,
+      'Body',
+      10,
+      false
+    ),
+    item('30', 340, 722, 8, 'Plot', 7.5),
+    item('20', 340, 682, 8, 'Plot', 7.5),
+    item('10', condition === 'missing axis' ? 355 : 340, 642, 8, 'Plot', 7.5),
+    item('Series A', condition === 'foreign print' ? 275 : 450, 608, 32, 'Plot', 12.5),
+    item('Fig. 2. Response of the prepared samples recorded during', 310, 540, 240, 'Caption', 9),
+    item(
+      condition === 'terminal wrap'
+        ? 'the final interval after the energy was distributed.'
+        : 'the final interval after stabilizing the reference measurement.',
+      310,
+      529,
+      195,
+      'Caption',
+      9
+    ),
+    item(
+      atBottom
+        ? 'uted the energy in order to prepare the next trace'
+        : 'uted the stored energy across the chamber. The next trace',
+      310,
+      495,
+      240
+    ),
+    item('was collected at a fixed delay to allow independent checks', 310, 483, 240),
+    item('of both readings from the calibration procedure.', 310, 471, 160),
+    item('The following observation was independent of the prior run.', 310, 415, 240)
+  ]
+  const { units } = extractDocument({
+    pages: [{ page: 1, width: 600, height: 800, rotation: 0, items }]
+  })
+  const owner = units.find((unit) => unit.items.includes('1:3'))
+  expect(owner).toBeDefined()
+  if (
+    condition === 'witnessed wrap' ||
+    condition === 'uncertain spelling' ||
+    condition === 'terminal wrap'
+  ) {
+    expect(owner?.items).toEqual(['1:1', '1:2', '1:3', '1:10', '1:11', '1:12'])
+    expect(owner?.fragments).toHaveLength(2)
+    const uncertain = condition === 'uncertain spelling'
+    expect(owner?.source).toContain(
+      uncertain
+        ? 'distrib-uted the stored'
+        : atBottom
+          ? 'distributed the energy'
+          : 'distributed the stored'
+    )
+    expect(owner?.risks.includes('ambiguous-line-hyphen')).toBe(uncertain)
+  } else {
+    expect(owner?.items).toEqual(['1:1', '1:2', '1:3'])
+  }
+  expect(units.find((unit) => unit.items.includes('1:8'))?.items).toEqual(['1:8', '1:9'])
+  expect(units.flatMap((unit) => unit.items).sort()).toEqual(items.map((_, i) => `1:${i}`).sort())
+})
+
+test.each(['closed', 'broken-gutter', 'unclosed-docstring', 'adjacent-column'])(
+  'checks a numbered Python docstring: %s',
+  (shape) => {
+    const caption = [
+      'Listing 1: Example measurement routine with a docstring.',
+      'The following rows illustrate the closed function.'
+    ].map((text, index) => ({
+      ...item(text, 49, 100 + index * 11, index ? 190 : 225, 9, false),
+      fontName: 'body'
+    }))
+    const rows = [
+      ['def', ' measure(value):'],
+      ['"""'],
+      ['Return the reviewed scale.'],
+      [shape === 'unclosed-docstring' ? 'More notes.' : '"""'],
+      ['# Keep the original scale.'],
+      ['mean = value'],
+      ['scale = 2'],
+      ['return', ' mean']
+    ]
+    const body = rows.flatMap((row, ordinal) => {
+      const y = 125 + ordinal * 8.8,
+        gutter = ordinal + 1 + (shape === 'broken-gutter' && ordinal >= 4 ? 1 : 0)
+      let x = ordinal ? 84 : 64
+      return [
+        { ...item(String(gutter), 46.5, y, 2.5, 5, false), fontName: 'body' },
+        ...row.map((text, n) => {
+          const run = item(text, x, y, text.length * 4.65, 8, false)
+          x += (text.length + 1) * 4.65
+          return {
+            ...run,
+            fontFamily: 'monospace',
+            fontName:
+              n === 0 && (ordinal === 0 || ordinal === 7)
+                ? 'keyword'
+                : ordinal < 5
+                  ? 'comment'
+                  : 'code'
+          }
+        })
+      ]
+    })
+    const prose = {
+      ...item(
+        'This separate paragraph stays available for ordinary translation here.',
+        49,
+        215,
+        238,
+        9,
+        false
+      ),
+      fontName: 'body'
+    }
+    const primaryColumn = [...caption, ...body, prose]
+    const adjacentColumn = [
+      {
+        ...item('The left column introduces an independent experiment.', 49, 116, 225, 9, false),
+        fontName: 'front',
+        fontFamily: 'sans-serif'
+      },
+      {
+        ...item('The left column documents a separate result.', 49, 236, 222, 9, false),
+        fontName: 'front',
+        fontFamily: 'sans-serif'
+      }
+    ]
+    const items = primaryColumn.map((run) => ({ ...run, fontVertical: false }))
+    if (shape === 'adjacent-column') {
+      for (const run of items) run.transform[4] += 302
+      items.splice(caption.length, 0, { ...adjacentColumn[0], fontVertical: false })
+      items.push({ ...adjacentColumn[1], fontVertical: false })
+    }
+    const { units } = extractDocument(document([page(items)]))
+    expect(units.flatMap((unit) => unit.items).sort()).toEqual(items.map((_, n) => `1:${n}`).sort())
+    if (shape === 'adjacent-column') {
+      const captionOwner = units.findIndex((unit) => unit.items.includes('1:0'))
+      expect(captionOwner).toBeGreaterThan(0)
+      for (const index of [caption.length, items.length - 1]) {
+        const owner = units.findIndex((unit) => unit.items.includes(`1:${index}`))
+        expect(owner).toBeGreaterThanOrEqual(0)
+        expect(owner).toBeLessThan(captionOwner)
+        expect(units[owner].sourceOnly).toBeFalsy()
+      }
+      return
+    }
+    const codeUnits = units.filter((unit) =>
+      unit.items.some((key) => {
+        const n = Number(key.split(':')[1])
+        return n >= caption.length && n < items.length - 1
+      })
+    )
+    expect(codeUnits.length).toBeGreaterThan(0)
+    expect(codeUnits.every((unit) => unit.sourceOnly)).toBe(shape === 'closed')
+    for (const index of [0, items.length - 1])
+      expect(units.some((unit) => unit.items.includes(`1:${index}`) && !unit.sourceOnly)).toBe(true)
+  }
+)
+function letteredNativeSectionPage(): PdfLayoutPage {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName = 'body',
+    hasEOL = true
+  ): PdfLayoutTextItem => ({
+    str,
+    width,
+    height: 10,
+    dir: 'ltr',
+    fontName,
+    fontFamily: 'serif',
+    fontAscent: 0.8,
+    fontDescent: -0.2,
+    fontVertical: false,
+    hasEOL,
+    transform: [10, 0, 0, 10, x, y]
+  })
+  return {
+    page: 1,
+    width: 600,
+    height: 800,
+    rotation: 0,
+    items: [
+      row('This paragraph establishes an independent column of ordinary text.', 55, 744, 240),
+      row(
+        'The installed instrument measures every recorded value throughout the trial.',
+        312,
+        745,
+        240
+      ),
+      row(
+        'This final observation completes the preceding body paragraph.',
+        312,
+        733,
+        240,
+        'body',
+        false
+      ),
+      row('', 312, 713, 0, 'title'),
+      row('F. Comparing the first instrument and the', 312, 713, 240, 'title'),
+      row('Reference system records', 312, 701, 80, 'title', false),
+      row('', 322, 686, 0),
+      row('The analysis uses independent measurements taken during each trial.', 322, 686, 230),
+      row('Further records describe the setup in the same frame.', 312, 674, 240),
+      row('A. Follow-up measurements provide independent data', 312, 640, 220, 'title'),
+      row('The next paragraph reports the measurement sequence in full.', 322, 622, 230),
+      row('Every variable is observed with the same instrument.', 312, 610, 225)
+    ]
+  }
+}
+
+test.each([
+  'same heading',
+  'missing peer',
+  'different face',
+  'different margin',
+  'intervening text'
+])('keeps a short lettered heading continuation with native section evidence: %s', (shape) => {
+  const page = letteredNativeSectionPage()
+  if (shape === 'missing peer') page.items[9].str = 'Ordinary indexed record follows'
+  if (shape === 'different face') page.items[5].fontName = 'other-title'
+  if (shape === 'different margin') page.items[5].transform[4] += 3
+  if (shape === 'intervening text') page.items[6].str = 'A foreign text item'
+  const { units } = extractDocument({ pages: [page] })
+  const title = units.find((unit) => unit.items.includes('1:4'))
+  if (shape === 'same heading') {
+    expect(title?.source).toBe('F. Comparing the first instrument and the Reference system records')
+    expect(title?.items).toEqual(['1:4', '1:5'])
+    expect(title?.originalStrings).toEqual(page.items.slice(4, 6).map(({ str }) => str))
+  } else {
+    expect(title?.items).not.toContain('1:5')
+  }
+})
+
+test.each([false, true])(
+  'keeps a hyphenated word in its lettered heading at the hanging margin (shifted=%s)',
+  (shifted) => {
+    const page = letteredNativeSectionPage()
+    const head = page.items[4]
+    const tail = page.items[5]
+    const body = page.items[7]
+    head.str = 'F.'
+    head.width = 8
+    head.hasEOL = false
+    tail.str = 'tion'
+    tail.width = 20
+    tail.transform[4] = shifted ? 329 : 326
+    body.str = 'The analysis verifies the calibration parameters during each trial.'
+    body.transform[4] = 312
+    body.width = 240
+    page.items.splice(5, 0, {
+      ...head,
+      str: 'Comparing detector responses during calibra-',
+      width: 226,
+      hasEOL: true,
+      transform: [10, 0, 0, 10, 326, 713]
+    })
+    const { units } = extractDocument({ pages: [page] })
+    const heading = units.find((unit) => unit.items.includes('1:4'))
+    expect(heading?.items.includes('1:6')).toBe(!shifted)
+    expect(units.filter((unit) => unit.items.includes('1:6'))).toHaveLength(1)
+    if (!shifted) expect(heading?.source).toBe('F. Comparing detector responses during calibration')
+  }
+)
+
+function wrappedNumericCitationPage(scale: number): PdfLayoutPage {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    hasEOL = false,
+    fontName = 'body'
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width: width * scale,
+    height: 10 * scale,
+    transform: [10 * scale, 0, 0, 10 * scale, x * scale, y * scale],
+    fontName,
+    fontAscent: 0.8,
+    fontDescent: -0.2,
+    fontVertical: false,
+    hasEOL
+  })
+  return {
+    page: 1,
+    width: 600 * scale,
+    height: 800 * scale,
+    rotation: 0,
+    items: [
+      row(
+        'These ordinary reports describe several practical systems and autonomous',
+        60,
+        500,
+        400,
+        true
+      ),
+      row('platforms (', 60, 488, 48),
+      row('7', 108, 488, 5),
+      row('), where the surrounding discussion compares several independent', 113, 488, 305),
+      row('methods', 420, 488, 35, true, 'emphasis'),
+      row('and returns to ordinary prose on the following printed row.', 60, 476, 300, true)
+    ]
+  }
+}
+
+test.each([1, 2])(
+  'keeps a closed numeric citation inside the native prose wrap at scale %s',
+  (scale) => {
+    const page = wrappedNumericCitationPage(scale)
+    const { units } = extractDocument({ pages: [page] })
+    const owner = units.find((unit) => unit.items.includes('1:1'))
+    expect(owner?.sourceOnly).toBeUndefined()
+    expect(owner?.source).toContain('autonomous platforms (7), where')
+    expect(owner?.items).toEqual(page.items.map((_, index) => `1:${index}`))
+  }
+)
+
+test.each([
+  'open reference',
+  'function name',
+  'raised numeral',
+  'completed paragraph',
+  'different font'
+])('requires complete native evidence to admit a numeric citation: %s', (shape) => {
+  const page = wrappedNumericCitationPage(1)
+  if (shape === 'open reference')
+    page.items[3].str = ', where the surrounding discussion compares several independent'
+  if (shape === 'function name') page.items[1].str = 'softmax ('
+  if (shape === 'raised numeral') page.items[2].transform[5] += 2
+  if (shape === 'completed paragraph') page.items[0].str += '.'
+  if (shape === 'different font') page.items[2].fontName = 'math'
+  const { units } = extractDocument({ pages: [page] })
+  expect(units.some((unit) => unit.items.includes('1:0') && unit.items.includes('1:2'))).toBe(false)
+})
+
+function logarithmFractionPage(argument: 'fraction' | 'summation' = 'fraction'): PdfLayoutPage {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName = 'body',
+    height = 10,
+    fontDescent = -0.25,
+    hasEOL = false
+  ): PdfLayoutTextItem => ({
+    str,
+    width,
+    height,
+    fontName,
+    dir: 'ltr',
+    fontFamily: 'serif',
+    fontAscent: 0.75,
+    fontDescent,
+    fontVertical: false,
+    hasEOL,
+    transform: [height, 0, 0, height, x, y]
+  })
+  return {
+    page: 1,
+    width: 600,
+    height: 800,
+    rotation: 0,
+    items: [
+      row(
+        'This independent passage states the relationship between the measured quantities.',
+        72,
+        530,
+        420,
+        'body',
+        10,
+        -0.25,
+        true
+      ),
+      row('∑', 216, 509, 15, 'sign'),
+      row('j', 202, 485, 4, 'index', 7.5),
+      row('∈', 207, 486, 6, 'symbol', 7.5),
+      row('M', 214, 486, 6, 'variable', 7.5),
+      row('log', 250, 500, 13.5),
+      row('(', 265.4, argument === 'summation' ? 517 : 514, 7.5, 'delimiter', 10, -2.25),
+      ...(argument === 'summation'
+        ? [
+            row('m', 278.2, 512.5, 4.3, 'index', 6.7),
+            row('∑', 273, 509.4, 14.6, 'delimiter', 10, -2.25),
+            row('r', 274.3, 488.4, 3.4, 'index', 6.7),
+            row('=1', 278.2, 488.4, 9, 'subscript', 6.7),
+            row('r', 289.2, 500, 4.2, 'variable'),
+            row('−', 293.8, 504.1, 5.4, 'symbol', 6.7),
+            row('q', 299.2, 504.1, 3.8, 'index', 6.7),
+            row(')', 304, 517, 7.5, 'delimiter', 10, -2.25),
+            row('.', 311.5, 500, 3, 'body', 10, -0.25, true)
+          ]
+        : [
+            row('1', 272.9, 500, 5.3),
+            row('−', 280.6, 500, 8.2, 'symbol'),
+            row('2', 306, 507, 5.3),
+            row('σ', 311.3, 507, 6, 'variable'),
+            row('j', 317.3, 505.5, 3.4, 'index', 7.5),
+            row('||', 292.6, 493, 5.9, 'symbol'),
+            row('z', 298.5, 493, 4.4, 'variable'),
+            row('|| + ||', 302.9, 493, 24, 'symbol'),
+            row('w', 326.9, 493, 5.6, 'variable'),
+            row('||', 332.5, 493, 5.9, 'symbol'),
+            row(')', 340, 514, 7.5, 'delimiter', 10, -2.25),
+            row('.', 347.5, 500, 3, 'body', 10, -0.25, true)
+          ]),
+      row(
+        'The next statement describes another measured quantity in its own paragraph.',
+        72,
+        465,
+        360,
+        'body',
+        10,
+        -0.25,
+        true
+      )
+    ]
+  }
+}
+
+test.each([
+  'closed fraction',
+  'ordinary delimiters',
+  'different closing face',
+  'missing lower band',
+  'separate operator'
+])('preserves a separately painted logarithm only with a closed stacked argument: %s', (shape) => {
+  const page = logarithmFractionPage()
+  if (shape === 'ordinary delimiters') for (const i of [6, 17]) page.items[i].fontDescent = -0.25
+  if (shape === 'different closing face') page.items[17].fontName = 'other-delimiter'
+  if (shape === 'missing lower band')
+    for (const item of page.items.slice(12, 17)) item.transform[5] = 500
+  if (shape === 'separate operator') page.items[5].transform[4] -= 10
+  const { units } = extractDocument({ pages: [page] })
+  const operator = units.find((unit) => unit.items.includes('1:5'))
+  expect(operator?.items).toEqual(['1:5'])
+  expect(operator?.sourceOnly === true).toBe(shape === 'closed fraction')
+})
+
+test.each([false, true])(
+  'requires a centered upper limit to protect a standalone logarithm of a native sum (%s)',
+  (misaligned) => {
+    const page = logarithmFractionPage('summation')
+    if (misaligned) page.items[7].transform[4] += 3
+    const { units } = extractDocument({ pages: [page] })
+    const operator = units.find((unit) => unit.items.includes('1:5'))
+    expect(operator?.source).toBe('log')
+    expect(operator?.items).toEqual(['1:5'])
+    expect(operator?.preserve).toBe(misaligned ? undefined : 'formula')
+    expect(operator?.sourceOnly).toBe(misaligned ? undefined : true)
+  }
+)
+
+function closedBarRailPage(scale: number): PdfLayoutPage {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    hasEOL = false,
+    extension = false
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width: width * scale,
+    height: 10 * scale,
+    transform: [10 * scale, 0, 0, 10 * scale, x * scale, y * scale],
+    fontName: extension ? 'Extension' : 'Body',
+    fontAscent: extension ? 0.04 : 0.8,
+    fontDescent: extension ? -2.36 : -0.2,
+    fontVertical: false,
+    hasEOL
+  })
+  return {
+    page: 1,
+    width: 600 * scale,
+    height: 800 * scale,
+    rotation: 0,
+    items: [
+      row('The claim considers an ordinary finite dimensional vector space over', 60, 500, 350),
+      row('R', 450, 500, 7, true),
+      row('such that', 60, 482, 45),
+      row('a > b', 120, 482, 25, true),
+      ...[0, 1, 2, 3].map((tier) => row('∣', 350, 496.5 - tier * 6, 3.33, tier < 3, true)),
+      row('max', 353.4, 482.1, 18),
+      row('(', 373, 496.2, 7.3, false, true),
+      row('x', 381, 482.1, 5),
+      row(')', 388, 482.1, 3.9),
+      row(')∣', 391.9, 496.2, 10.63, true, true),
+      ...[0, 1, 2].map((tier) => row('∣', 399.2, 490.5 - tier * 6, 3.33, tier < 2, true)),
+      row('The following ordinary paragraph remains translatable.', 60, 440, 350, true)
+    ]
+  }
+}
+
+test.each([1, 2])('keeps the top bar with its closed native enclosure at scale %s', (scale) => {
+  const page = closedBarRailPage(scale)
+  const { units } = extractDocument({ pages: [page] })
+  expect(units.find((unit) => unit.items.includes('1:4'))).toMatchObject({
+    source: '∣',
+    sourceOnly: true
+  })
+  expect(units.find((unit) => unit.items.includes('1:0'))?.source).not.toContain('∣')
+  expect(units.flatMap((unit) => unit.items).sort()).toEqual(
+    page.items.map((_, index) => `1:${index}`).sort()
+  )
+})
+
+test.each(['unclosed inner frame', 'unclosed outer frame', 'shifted rail', 'missing tier'])(
+  'requires paired native rails to detach the top bar: %s',
+  (shape) => {
+    const page = closedBarRailPage(1)
+    if (shape === 'unclosed inner frame') page.items[9].str = 'x'
+    if (shape === 'unclosed outer frame') page.items[12].str = ')'
+    if (shape === 'shifted rail') page.items[15].transform[4] += 2
+    if (shape === 'missing tier') page.items.splice(6, 1)
+    const { units } = extractDocument({ pages: [page] })
+    expect(units.find((unit) => unit.items.includes('1:4'))?.sourceOnly).not.toBe(true)
+  }
+)
+
+function outputTemplatePage(): PdfLayoutPage {
+  const item = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontFamily = 'monospace',
+    hasEOL = true
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: 10,
+    transform: [10, 0, 0, 10, x, y],
+    fontName: fontFamily === 'monospace' ? 'Mono' : 'Body',
+    fontFamily,
+    fontAscent: 0.8,
+    fontDescent: -0.2,
+    fontVertical: false,
+    hasEOL
+  })
+  return {
+    page: 1,
+    width: 600,
+    height: 800,
+    rotation: 0,
+    items: [
+      item('Choose the best response and return the following output format.', 60, 520, 350),
+      item('{', 60, 480, 6),
+      item('"active":', 72, 468, 54, 'monospace', false),
+      item('true / false,', 128, 468, 78),
+      item('"help": "https://docs.example/help?a=1"', 72, 456, 245),
+      item('}', 60, 444, 6),
+      item(
+        'The following ordinary paragraph describes the limitations and future work.',
+        60,
+        400,
+        390,
+        'serif'
+      )
+    ]
+  }
+}
+test('keeps closed literal output templates native', () => {
+  const page = outputTemplatePage(),
+    after = extractDocument({ pages: [structuredClone(page)] })
+  expect(
+    after.units
+      .filter((u) => u.items.includes('1:2') || u.items.includes('1:4'))
+      .every((u) => u.sourceOnly && u.preserve === 'code')
+  ).toBe(true)
+  expect(after.units.some((u) => !u.sourceOnly && u.source.startsWith('Choose the best'))).toBe(
+    true
+  )
+  expect(
+    after.units.some((u) => !u.sourceOnly && u.source.startsWith('The following ordinary'))
+  ).toBe(true)
+  expect(after.units.flatMap((u) => u.items).sort()).toEqual(
+    page.items.map((_item, index) => `1:${index}`).sort()
+  )
+})
+test.each([
+  [
+    'strict JSON',
+    (p: PdfLayoutPage) => {
+      p.items[3].str = 'true,'
+    }
+  ],
+  [
+    'quoted boolean choice',
+    (p: PdfLayoutPage) => {
+      p.items[3].str = '"true / false",'
+    }
+  ],
+  [
+    'unclosed object',
+    (p: PdfLayoutPage) => {
+      p.items[5].str = ']'
+    }
+  ],
+  [
+    'ordinary quoted prose',
+    (p: PdfLayoutPage) => {
+      p.items[2].str = '"The active flag"'
+      p.items[3].str = 'means true / false.'
+    }
+  ],
+  [
+    'proportional font',
+    (p: PdfLayoutPage) => {
+      p.items[4].fontFamily = 'serif'
+      p.items[4].fontName = 'Body'
+    }
+  ],
+  [
+    'closing margin',
+    (p: PdfLayoutPage) => {
+      p.items[5].transform[4] += 3
+    }
+  ],
+  [
+    'extra native row content',
+    (p: PdfLayoutPage) => {
+      p.items[5].hasEOL = false
+      p.items[6].transform[5] = 444
+    }
+  ]
+] as const)('preserves existing behavior for %s', (_label, mutate) => {
+  const p = outputTemplatePage()
+  mutate(p)
+  expect(extractDocument({ pages: [p] }).units.some((u) => u.preserve === 'code')).toBe(false)
+})
+
+function datedCitationPage(): PdfLayoutPage {
+  const item = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    hasEOL = true
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: 10,
+    transform: [10, 0, 0, 10, x, y],
+    fontName: 'Body',
+    fontAscent: 0.8,
+    fontDescent: -0.2,
+    fontVertical: false,
+    hasEOL
+  })
+  return {
+    page: 1,
+    width: 600,
+    height: 800,
+    rotation: 0,
+    items: [
+      item('The preceding ordinary discussion introduces the relevant', 60, 500, 230),
+      item('development for ordinary models.', 60, 488, 190, false),
+      item('Smith', 255, 488, 35),
+      item('et', 60, 476, 8, false),
+      item('al.', 72, 476, 11, false),
+      item('(2021b)', 87, 476, 36, false),
+      item('established useful methods', 128, 476, 162),
+      item('and the following ordinary discussion continues with the results.', 60, 464, 230)
+    ]
+  }
+}
+test('keeps a wrapped author citation within its body paragraph', () => {
+  const p = datedCitationPage(),
+    result = extractDocument({ pages: [structuredClone(p)] })
+  expect(
+    result.units.some(
+      (u) => !u.sourceOnly && u.source.includes('Smith et al. (2021b) established useful methods')
+    )
+  ).toBe(true)
+  expect(result.units.flatMap((u) => u.items).sort()).toEqual(
+    p.items.map((_item, index) => `1:${index}`).sort()
+  )
+})
+test.each([
+  [
+    'unclosed date',
+    (p: PdfLayoutPage) => {
+      p.items[5].str = '(2021b'
+    }
+  ],
+  [
+    'completed preceding sentence',
+    (p: PdfLayoutPage) => {
+      p.items[2].str = 'Smith.'
+    }
+  ],
+  [
+    'changed body font',
+    (p: PdfLayoutPage) => {
+      p.items[5].fontName = 'Other'
+    }
+  ],
+  [
+    'raised year',
+    (p: PdfLayoutPage) => {
+      p.items[5].transform[5] += 2
+    }
+  ],
+  [
+    'operator suffix',
+    (p: PdfLayoutPage) => {
+      p.items[6].str = '= x + y'
+    }
+  ],
+  [
+    'separate native source',
+    (p: PdfLayoutPage) => {
+      p.items.splice(3, 0, { ...p.items[2], str: 'x', transform: [10, 0, 0, 10, 500, 482] })
+    }
+  ]
+] as const)('requires closed native author continuation for %s', (_label, mutate) => {
+  const p = datedCitationPage()
+  mutate(p)
+  expect(
+    extractDocument({ pages: [p] }).units.some(
+      (unit) =>
+        !unit.sourceOnly && unit.source.includes('Smith et al. (2021b) established useful methods')
+    )
+  ).toBe(false)
+})
+
+function splitMarginFloatPages(scale: number): PdfLayoutPage[] {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    height = 10,
+    hasEOL = true
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width: width * scale,
+    height: height * scale,
+    transform: [height * scale, 0, 0, height * scale, x * scale, y * scale],
+    fontName: 'Body',
+    fontFamily: 'serif',
+    fontAscent: 0.85,
+    fontDescent: -0.25,
+    fontVertical: false,
+    hasEOL
+  })
+  const header = () => [
+    row('D', 496, 756, 6, 10, false),
+    row('RAFT', 502.2, 756, 25, 8, false),
+    row('', 0, 0, 0)
+  ]
+  const body = [
+    row(
+      'The completed example describes how separate groups compare estimated outcomes and',
+      72,
+      124,
+      468
+    ),
+    row(
+      'how the independent reviewers choose a stable representation for the outcomes or',
+      72,
+      112,
+      468
+    )
+  ]
+  const caption = [
+    row(
+      'Figure 2: The small illustration describes the arrangement of the source notes and the',
+      72,
+      353,
+      468
+    ),
+    row('independent records in the printed results.', 72, 341, 215)
+  ]
+  const tail = [
+    row(
+      'until their separate observations provide the context for the next estimate which is',
+      72,
+      317,
+      468
+    ),
+    row('reported with the other measurements in the summary.', 72, 305, 250)
+  ]
+  return [
+    {
+      page: 1,
+      width: 612 * scale,
+      height: 800 * scale,
+      rotation: 0,
+      items: [...header(), ...body, row('1', 303, 42, 5)]
+    },
+    {
+      page: 2,
+      width: 612 * scale,
+      height: 800 * scale,
+      rotation: 0,
+      items: [...header(), ...caption, ...tail, row('2', 303, 42, 5)]
+    }
+  ]
+}
+
+test.each([1, 2])(
+  'continues body prose below a float across a repeated native header at scale %s',
+  (scale) => {
+    const pages = splitMarginFloatPages(scale)
+    const { units } = extractDocument({ pages })
+    const body = units.find((unit) => unit.items.includes('1:4'))
+    expect(body?.items).toEqual(['1:3', '1:4', '2:5', '2:6'])
+    expect(units.some((unit) => unit.source.startsWith('Figure 2:'))).toBe(true)
+    expect(units.flatMap((unit) => unit.items).sort()).toEqual(
+      pages
+        .flatMap((page) =>
+          page.items.flatMap((item, index) => (item.str.trim() ? [`${page.page}:${index}`] : []))
+        )
+        .sort()
+    )
+  }
+)
+
+test.each(['different header', 'body in the margin', 'completed sentence'])(
+  'requires an exact margin witness before a cross-page float: %s',
+  (shape) => {
+    const pages = splitMarginFloatPages(1)
+    if (shape === 'different header') pages[1].items[1].str = 'RAWN'
+    if (shape === 'body in the margin') pages[1].items[0].transform[5] = 730
+    if (shape === 'completed sentence') pages[0].items[4].str += '.'
+    const { units } = extractDocument({ pages })
+    expect(units.some((unit) => unit.items.includes('1:4') && unit.items.includes('2:5'))).toBe(
+      false
+    )
+  }
+)
+
+function fusedDashContinuationPage(): PdfLayoutPage {
+  const row = (str: string, x: number, y: number, width: number): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: 10,
+    transform: [10, 0, 0, 10, x, y],
+    fontName: 'Body',
+    fontAscent: 0.8,
+    fontDescent: -0.2,
+    fontVertical: false,
+    hasEOL: true
+  })
+  return {
+    page: 1,
+    width: 600,
+    height: 800,
+    rotation: 0,
+    items: [
+      row('These instructions govern the next stage of the process.', 62, 528, 248),
+      row('- Keep the source labels inside the CSV', 60, 500, 196),
+      row('header.', 62, 488, 29),
+      row('- record_name must use the following safe value', 60, 476, 195),
+      row('before writing the final report.', 62, 464, 137),
+      row('- Include all independently verified entries in the output.', 60, 452, 196)
+    ]
+  }
+}
+
+test('keeps the short terminal word in its fused dash bullet', () => {
+  const { units } = extractDocument({ pages: [fusedDashContinuationPage()] })
+  const bullet = units.find((unit) => unit.items.includes('1:1'))
+  expect(bullet?.sourceOnly).toBeUndefined()
+  expect(bullet?.source).toBe('- Keep the source labels inside the CSV header.')
+  expect(bullet?.items).toEqual(['1:1', '1:2'])
+})
+
+test.each(['no peer', 'different text face', 'separate row'])(
+  'requires the matching dash peer and native wrap placement: %s',
+  (shape) => {
+    const page = fusedDashContinuationPage()
+    if (shape === 'no peer')
+      page.items[3].str = 'An independent paragraph describes the next action.'
+    if (shape === 'different text face') page.items[2].fontName = 'Other'
+    if (shape === 'separate row') page.items[2].transform[5] -= 2
+    const { units } = extractDocument({ pages: [page] })
+    expect(units.some((unit) => unit.items.includes('1:1') && unit.items.includes('1:2'))).toBe(
+      false
+    )
+  }
+)
+
+function permutationTablePage(scale = 1): PdfLayoutPage {
+  const item = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName = 'Body',
+    hasEOL = false
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width: width * scale,
+    height: 10 * scale,
+    transform: [10 * scale, 0, 0, 10 * scale, x * scale, y * scale],
+    fontName,
+    fontAscent: 0.8,
+    fontDescent: -0.2,
+    fontVertical: false,
+    hasEOL
+  })
+  const rows = [
+    [
+      'Middle',
+      '[PIX] + prompt + context',
+      'The prompt appears between the pixel token and context.'
+    ],
+    ['First', 'prompt + [PIX] + context', 'The prompt appears before the pixel token and context.'],
+    ['Last', '[PIX] + context + prompt', 'The prompt appears after the pixel token and context.']
+  ]
+  return {
+    page: 1,
+    width: 600 * scale,
+    height: 800 * scale,
+    rotation: 0,
+    items: [
+      item('Table 1: Arrangements of the same three input components.', 60, 550, 450, 'Body', true),
+      ...['Mode', 'Tokens', 'Explanation'].map((str, col) =>
+        item(str, [60, 140, 270][col], 525, [50, 70, 100][col], 'Header', col === 2)
+      ),
+      ...rows.flatMap((row, n) =>
+        row.map((str, col) =>
+          item(str, [60, 140, 270][col], 510 - n * 12, [50, 110, 250][col], 'Body', col === 2)
+        )
+      ),
+      item(
+        'The following paragraph discusses a separate ordinary subject.',
+        60,
+        460,
+        400,
+        'Body',
+        true
+      )
+    ]
+  }
+}
+test.each([1, 2])(
+  'keeps each captioned permutation table cell independent at scale %s',
+  (scale) => {
+    const p = permutationTablePage(scale),
+      after = extractDocument({ pages: [structuredClone(p)] })
+    for (let n = 1; n <= 12; n++)
+      expect(after.units.find((u) => u.items.includes(`1:${n}`))?.items).toEqual([`1:${n}`])
+    expect(after.units.flatMap((u) => u.items).sort()).toEqual(
+      p.items.map((_item, index) => `1:${index}`).sort()
+    )
+  }
+)
+test.each([
+  [
+    'missing caption',
+    (p: PdfLayoutPage) => {
+      p.items[0].str = 'Arrangements of the input components.'
+    }
+  ],
+  [
+    'unrelated header',
+    (p: PdfLayoutPage) => {
+      p.items[2].fontName = 'Body'
+    }
+  ],
+  [
+    'incomplete row',
+    (p: PdfLayoutPage) => {
+      p.items.splice(8, 1)
+    }
+  ],
+  [
+    'changed tokens',
+    (p: PdfLayoutPage) => {
+      p.items[8].str = 'prompt + [PIX] + image'
+    }
+  ],
+  [
+    'repeated permutation',
+    (p: PdfLayoutPage) => {
+      p.items[8].str = p.items[5].str
+    }
+  ],
+  [
+    'shifted description',
+    (p: PdfLayoutPage) => {
+      p.items[9].transform[4] += 4
+    }
+  ],
+  [
+    'open frame',
+    (p: PdfLayoutPage) => {
+      p.items[13].transform[5] = 480
+    }
+  ]
+] as const)('requires the complete native table proof for %s', (_label, mutate) => {
+  const p = permutationTablePage()
+  mutate(p)
+  expect(
+    extractDocument({ pages: [p] }).units.find((unit) => unit.items.includes('1:1'))?.items.length
+  ).toBeGreaterThan(1)
+})
+
+function unionPage(scale = 1): PdfLayoutPage {
+  const item = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    font = 10,
+    hasEOL = false,
+    extension = false
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width: width * scale,
+    height: font * scale,
+    transform: [font * scale, 0, 0, font * scale, x * scale, y * scale],
+    fontName: extension ? 'Extension' : font === 7 ? 'Index' : 'Body',
+    fontAscent: extension ? 0.04 : 0.7,
+    fontDescent: extension ? -0.6 : -0.2,
+    fontVertical: false,
+    hasEOL
+  })
+  const frame = (top: number) => [
+    item(
+      'The ordinary paragraph describes the induced subgraph on the surface.',
+      60,
+      top + 4.4,
+      400,
+      10,
+      true
+    ),
+    item('The following expression equals', 60, top - 7.5, 150),
+    item('S', 300, top, 8.33, 10, false, true),
+    { ...item('', 0, 0, 0), height: 0, transform: [0, 0, 0, 0, 0, 0], hasEOL: true },
+    item('i', 308.33, top - 10.5, 4, 7),
+    item('∈', 312.33, top - 10.5, 5, 7),
+    item('[', 317.33, top - 10.5, 2, 7),
+    item('k', 319.33, top - 10.5, 4, 7),
+    item(']', 323.33, top - 10.5, 2, 7),
+    item('x', 328.33, top - 7.5, 5, 10, true)
+  ]
+  return {
+    page: 1,
+    width: 600 * scale,
+    height: 800 * scale,
+    rotation: 0,
+    items: [...frame(495.6), ...frame(435.6)]
+  }
+}
+test.each([1, 2])('keeps indexed extension unions out of preceding prose at scale %s', (scale) => {
+  const p = unionPage(scale),
+    after = extractDocument({ pages: [structuredClone(p)] })
+  for (const key of ['1:2', '1:12'])
+    expect(after.units.find((u) => u.items.includes(key))?.sourceOnly).toBe(true)
+  expect(after.units.flatMap((u) => u.items).sort()).toEqual(
+    p.items.flatMap((item, index) => (item.str.trim() ? [`1:${index}`] : [])).sort()
+  )
+})
+test.each([
+  [
+    'ordinary capital metrics',
+    (p: PdfLayoutPage) => {
+      p.items[2].fontAscent = 0.7
+      p.items[2].fontDescent = -0.2
+    }
+  ],
+  [
+    'missing matching operator',
+    (p: PdfLayoutPage) => {
+      p.items.splice(10)
+    }
+  ],
+  [
+    'different peer font',
+    (p: PdfLayoutPage) => {
+      p.items[12].fontName = 'OtherExtension'
+    }
+  ],
+  [
+    'open index',
+    (p: PdfLayoutPage) => {
+      p.items[8].str = '('
+    }
+  ],
+  [
+    'detached index',
+    (p: PdfLayoutPage) => {
+      for (const n of [4, 5, 6, 7, 8]) p.items[n].transform[4] += 3
+    }
+  ],
+  [
+    'ordinary following word',
+    (p: PdfLayoutPage) => {
+      p.items[9].str = 'ordinary'
+    }
+  ]
+] as const)('requires independent native math evidence for %s', (_label, mutate) => {
+  const p = unionPage()
+  mutate(p)
+  expect(
+    extractDocument({ pages: [p] }).units.find((unit) => unit.items.includes('1:2'))?.sourceOnly
+  ).not.toBe(true)
+})
+
+function completedBulletBeforeHeadingPage(): PdfLayoutPage {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName = 'Body',
+    hasEOL = true
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: 10,
+    transform: [10, 0, 0, 10, x, y],
+    fontName,
+    fontFamily: 'serif',
+    fontAscent: 0.8,
+    fontDescent: -0.2,
+    fontVertical: false,
+    hasEOL
+  })
+  return {
+    page: 1,
+    width: 600,
+    height: 800,
+    rotation: 0,
+    items: [
+      row('An independent paragraph introduces considerations for the collection.', 60, 535, 290),
+      row('•', 60, 510, 3.5, 'Body', false),
+      row('Source notes', 70.5, 510, 56, 'Field', false),
+      row(': references and editing details.', 126.5, 510, 147),
+      row('Interactive Records Explorer.', 71, 498, 141, 'Title', false),
+      row('An independent tool shows', 215, 498, 121),
+      row('which entries satisfy the ordinary criteria described by the reviewers.', 60, 486, 278),
+      row('This paragraph ends before another section.', 60, 474, 201)
+    ]
+  }
+}
+
+test('starts a run-in paragraph after a completed bullet', () => {
+  const { units } = extractDocument({ pages: [completedBulletBeforeHeadingPage()] })
+  const bullet = units.find((unit) => unit.items.includes('1:1'))
+  const paragraph = units.find((unit) => unit.items.includes('1:4'))
+  expect(bullet?.items).toEqual(['1:1', '1:2', '1:3'])
+  expect(paragraph?.items).toEqual(['1:4', '1:5', '1:6', '1:7'])
+})
+
+test.each(['unfinished bullet', 'same type as label', 'no return to margin'])(
+  'does not infer a run-in boundary from a styled phrase alone: %s',
+  (shape) => {
+    const page = completedBulletBeforeHeadingPage()
+    if (shape === 'unfinished bullet') page.items[3].str = ': references and editing details'
+    if (shape === 'same type as label') page.items[4].fontName = 'Field'
+    if (shape === 'no return to margin') page.items[6].transform[4] += 8
+    const { units } = extractDocument({ pages: [page] })
+    expect(units.some((unit) => unit.items.includes('1:1') && unit.items.includes('1:4'))).toBe(
+      true
+    )
+  }
+)
+
+function centeredCoverTitlePage(): PdfLayoutPage {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName: string,
+    height = 10
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height,
+    fontName,
+    fontFamily: 'serif',
+    fontAscent: 0.75,
+    fontDescent: -0.25,
+    fontVertical: false,
+    hasEOL: true,
+    transform: [height, 0, 0, height, x, y]
+  })
+  return {
+    page: 1,
+    width: 600,
+    height: 800,
+    rotation: 0,
+    items: [
+      row('ON THE DISTRIBUTION OF CLOUDS WITH UNUSUAL', 140, 643, 320, 'Title'),
+      row('PATTERNS OF MOTION', 225, 629, 150, 'Title'),
+      row('J. MORGAN AND P. RIVERA', 230, 599, 140, 'Byline', 8),
+      row('Abstract.', 132, 571, 44, 'Abstract', 8),
+      row('Ordinary body text starts here and describes the observation.', 126, 532, 350, 'Body'),
+      row('This line continues the same body paragraph in its regular font.', 126, 520, 350, 'Body')
+    ]
+  }
+}
+
+test('joins a centered cover title before its smaller byline without taking the byline', () => {
+  const { units } = extractDocument({ pages: [centeredCoverTitlePage()] })
+  const owner = units.find((unit) => unit.items.includes('1:0'))
+  expect(owner?.items).toEqual(['1:0', '1:1'])
+  expect(owner?.source).toBe('ON THE DISTRIBUTION OF CLOUDS WITH UNUSUAL PATTERNS OF MOTION')
+  expect(owner?.sourceOnly).toBeUndefined()
+})
+
+test.each([false, true])(
+  'joins a short cover lead with a verified byline (shifted=%s)',
+  (shifted) => {
+    const page = centeredCoverTitlePage()
+    const [lead, tail, author] = page.items
+    lead.str = 'QUANTITATIVE ESTIMATES FOR'
+    lead.width = 190
+    lead.transform[4] = 205
+    tail.str = 'STABLE SYSTEMS IN VARIED CONDITIONS'
+    tail.width = 250
+    tail.transform[4] = 175
+    author.str = 'LUCAS ELIAS MORGAN'
+    if (shifted) author.transform[4] += 8
+    const { units } = extractDocument({ pages: [page] })
+    const owner = units.find((unit) => unit.items.includes('1:0'))
+    expect(owner?.source).toBe(shifted ? lead.str : `${lead.str} ${tail.str}`)
+    expect(owner?.items).toEqual(shifted ? ['1:0'] : ['1:0', '1:1'])
+  }
+)
+
+test.each([false, true])(
+  'joins a coordinated cover title before a centered initials byline (%s)',
+  (shifted) => {
+    const page = centeredCoverTitlePage()
+    const [lead, tail, author, , opening, continuation] = page.items
+    Object.assign(lead, { str: 'NEW ESTIMATES FOR SEASONAL RIVER LEVELS AND', width: 420 })
+    lead.transform[4] = 90
+    Object.assign(tail, { str: 'COASTAL LEVELS', width: 132 })
+    tail.transform[4] = 234
+    Object.assign(author, { str: 'A. M. REED', width: 62 })
+    author.transform[4] = shifted ? 278 : 269
+    opening.transform[5] = 560
+    continuation.transform[5] = 546
+    page.items = [
+      {
+        ...lead,
+        str: 'Draft archive stamp',
+        width: 164,
+        height: 20,
+        fontName: 'Margin',
+        transform: [0, 20, -20, 0, 25, 220]
+      },
+      lead,
+      tail,
+      author,
+      opening,
+      continuation
+    ]
+    const { units } = extractDocument({ pages: [page] })
+    const owner = units.find((unit) => unit.items.includes('1:1'))
+    expect(owner?.source).toBe(shifted ? lead.str : `${lead.str} ${tail.str}`)
+    expect(owner?.items).toEqual(shifted ? ['1:1'] : ['1:1', '1:2'])
+    expect(units.find((unit) => unit.items.includes('1:3'))?.items).toEqual(['1:3'])
+  }
+)
+
+test.each(['uncentered title', 'no abstract label', 'same title and byline font'])(
+  'requires a distinct, verified cover before joining this title: %s',
+  (shape) => {
+    const page = centeredCoverTitlePage()
+    if (shape === 'uncentered title') page.items[1].transform[4] += 8
+    if (shape === 'no abstract label') page.items[3].str = 'Overview.'
+    if (shape === 'same title and byline font') page.items[2].fontName = 'Title'
+    const { units } = extractDocument({ pages: [page] })
+    expect(units.some((unit) => unit.items.includes('1:0') && unit.items.includes('1:1'))).toBe(
+      false
+    )
+  }
+)
+
+test.each([true, false])(
+  'joins a long cover title only above its native accented byline (%s)',
+  (matchedAccent) => {
+    const page = centeredCoverTitlePage()
+    const [first, tail, byline] = page.items
+    tail.str = 'MODELS OF HETEROGENEOUS MOTION'
+    tail.width = 304
+    tail.transform[4] = 148
+    const authorRun = (str: string, x: number, y: number, width: number): PdfLayoutTextItem => ({
+      ...byline,
+      str,
+      width,
+      transform: [8, 0, 0, 8, x, y],
+      hasEOL: false
+    })
+    page.items.splice(
+      2,
+      1,
+      authorRun('MARTA ALV', 246, 599, 59),
+      authorRun('´', matchedAccent ? 305 : 310, 601, 4),
+      { ...authorRun('AREZ', 306, 599, 48), hasEOL: true }
+    )
+    const { units } = extractDocument({ pages: [page] })
+    const owner = units.find((unit) => unit.items.includes('1:0'))
+    expect(owner?.source).toBe(matchedAccent ? [first.str, tail.str].join(' ') : first.str)
+    expect(owner?.items).toEqual(matchedAccent ? ['1:0', '1:1'] : ['1:0'])
+  }
+)
+
+function wrappedCitedNamePage(): PdfLayoutPage {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName = 'Body',
+    hasEOL = true
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: 10,
+    fontName,
+    fontFamily: 'serif',
+    fontAscent: 0.75,
+    fontDescent: -0.25,
+    fontVertical: false,
+    hasEOL,
+    transform: [10, 0, 0, 10, x, y]
+  })
+  return {
+    page: 1,
+    width: 600,
+    height: 800,
+    rotation: 0,
+    items: [
+      row(
+        'Institutions can publish optional awards after thorough independent review',
+        54,
+        565,
+        270
+      ),
+      row('only after the approval (', 54, 553, 100, 'Body', false),
+      row('e.g.', 154.5, 553, 14, 'Emphasis', false),
+      row(', for the “Verified Process”', 168.7, 553, 154),
+      row('labels [7]).', 54, 541, 48),
+      row('An independent paragraph follows after a noticeable gap.', 54, 510, 270)
+    ]
+  }
+}
+
+test('keeps the final cited noun with its open parenthetical prose', () => {
+  const { units } = extractDocument({ pages: [wrappedCitedNamePage()] })
+  const owner = units.find((unit) => unit.items.includes('1:4'))
+  expect(owner?.items).toEqual(['1:0', '1:1', '1:2', '1:3', '1:4'])
+  expect(owner?.source).toContain('“Verified Process” labels [7]).')
+  expect(owner?.sourceOnly).toBeUndefined()
+})
+
+test.each(['no open example', 'detached final line', 'different font'])(
+  'keeps an unsupported cited fragment out of the previous paragraph: %s',
+  (shape) => {
+    const page = wrappedCitedNamePage()
+    if (shape === 'no open example') page.items[1].str = 'only after the approval,'
+    if (shape === 'detached final line') page.items[4].transform[4] += 20
+    if (shape === 'different font') page.items[4].fontName = 'Other'
+    const { units } = extractDocument({ pages: [page] })
+    expect(units.some((unit) => unit.items.includes('1:3') && unit.items.includes('1:4'))).toBe(
+      false
+    )
+  }
+)
+
+function frontColumnTailPage(): PdfLayoutPage {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName = 'Body',
+    hasEOL = true
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: 10,
+    transform: [10, 0, 0, 10, x, y],
+    fontName,
+    fontFamily: 'serif',
+    fontAscent: 0.8,
+    fontDescent: -0.2,
+    fontVertical: false,
+    hasEOL
+  })
+  const blank = { ...row('', 0, 0, 0), height: 0, transform: [0, 0, 0, 0, 0, 0] }
+  return {
+    page: 1,
+    width: 600,
+    height: 800,
+    rotation: 0,
+    items: [
+      row('Illustrations for the Annual Survey of Open Parks', 110, 740, 380, 'Title'),
+      row('An earlier discussion introduces ways to assess park attendance.', 54, 630, 235),
+      row('A survey describes the outcomes of this project in greater detail.', 54, 616, 235),
+      row('The approach compares reports from each individual group in the trial.', 54, 280, 235),
+      row('All earlier results are recorded in the survey.', 54, 267, 210),
+      row('The following approach was adopted by the entire working group', 64, 128, 225),
+      row('and is used to compare the records across many different locations.', 54, 115, 235),
+      row('Figure 1 shows how we use a survey to gather diverse', 54, 102, 235),
+      row('types of records, and includes several examples from the archive.', 317, 634, 235),
+      row('We collected the recordings from different regions of the country.', 317, 621, 235),
+      row('The process ended with a review of the annual report.', 317, 608, 201, 'Body', false),
+      blank,
+      row(
+        'Figure 1: The survey design showing the main groups and stages.',
+        317,
+        370,
+        235,
+        'Caption',
+        false
+      ),
+      blank,
+      row('A second approach compares another set of detailed records', 317, 335, 235),
+      row('and summarizes results for several independent locations.', 317, 322, 235),
+      row('There are multiple examples with interesting patterns in this report.', 317, 100, 235)
+    ]
+  }
+}
+
+test.each(['complete source', 'different caption', 'separate text face', 'lower right opening'])(
+  'validates the native wrap above a first-page figure for %s',
+  (shape) => {
+    const page = frontColumnTailPage()
+    if (shape === 'different caption')
+      page.items[12].str = page.items[12].str.replace('Figure 1', 'Figure 2')
+    if (shape === 'separate text face') page.items[8].fontName = 'Other'
+    if (shape === 'lower right opening')
+      for (const item of page.items.slice(8, 11)) item.transform[5] -= 90
+    const { units } = extractDocument({ pages: [page] })
+    expect(units.some((unit) => unit.items.includes('1:7') && unit.items.includes('1:8'))).toBe(
+      shape === 'complete source'
+    )
+    expect(units.some((unit) => unit.items.includes('1:7') && unit.items.includes('1:12'))).toBe(
+      false
+    )
+    expect(units.flatMap((unit) => unit.items).sort()).toEqual(
+      page.items.flatMap((item, index) => (item.str.trim() ? [`1:${index}`] : [])).sort()
+    )
+  }
+)
+
+function wrappedVariableTerminalPage(): PdfLayoutPage {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName = 'Body',
+    hasEOL = true
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: 10,
+    fontName,
+    fontAscent: 0.75,
+    fontDescent: -0.25,
+    fontVertical: false,
+    hasEOL,
+    transform: [10, 0, 0, 10, x, y]
+  })
+  return {
+    page: 1,
+    width: 600,
+    height: 800,
+    rotation: 0,
+    items: [
+      row('The sample defines a region', 80, 500, 130, 'Body', false),
+      row('Q', 213, 500, 7, 'Math', false),
+      row('with exactly four independent components', 223, 500, 297),
+      row('The inequality is strict so the assumed bound cannot hold for', 80, 488, 440),
+      row('Q', 80, 476, 7, 'Math', false),
+      row('.', 87.5, 476, 2.5),
+      row('The remaining components can now be compared.', 95, 461, 290)
+    ]
+  }
+}
+
+test('keeps a variable and its period in the preceding native prose paragraph', () => {
+  const { units } = extractDocument({ pages: [wrappedVariableTerminalPage()] })
+  const owner = units.find((unit) => unit.items.includes('1:4'))
+  expect(owner?.items).toEqual(['1:0', '1:1', '1:2', '1:3', '1:4', '1:5'])
+  expect(owner?.source).toContain('the assumed bound cannot hold for Q.')
+  expect(owner?.sourceOnly).toBeUndefined()
+})
+
+test.each(['unknown variable', 'separate display', 'foreign period'])(
+  'leaves a terminal variable out of the preceding paragraph when evidence is missing: %s',
+  (shape) => {
+    const page = wrappedVariableTerminalPage()
+    if (shape === 'unknown variable') page.items[1].str = 'R'
+    if (shape === 'separate display')
+      for (const item of page.items.slice(4, 6)) item.transform[4] += 50
+    if (shape === 'foreign period') page.items[5].fontName = 'Other'
+    const { units } = extractDocument({ pages: [page] })
+    expect(units.some((unit) => unit.items.includes('1:3') && unit.items.includes('1:4'))).toBe(
+      false
+    )
+  }
+)
+
+function citedColumnContinuationPage(): PdfLayoutPage {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    hasEOL = true,
+    font = 9
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: font,
+    fontName: font === 9 ? 'Body' : 'Header',
+    fontAscent: 0.75,
+    fontDescent: -0.25,
+    fontVertical: false,
+    hasEOL,
+    transform: [font, 0, 0, font, x, y]
+  })
+  return {
+    page: 1,
+    width: 612,
+    height: 792,
+    rotation: 0,
+    items: [
+      row('Working Paper', 54, 724, 65, true, 7),
+      row('Jordan Reed, Casey Quinn, and Morgan Blake', 440, 724, 118, true, 7),
+      row('The review considered several ways of recording observations', 54, 120, 240),
+      row('across sites with different methods of organizing their tables', 54, 109, 240),
+      row('and identified patterns involving distance [2], size [4] and timing', 54, 98, 240),
+      row('[', 318, 698, 3, false),
+      row('8', 321, 698, 4, false),
+      row(']. These patterns are common across the surveyed regions', 325, 698, 233),
+      row('even when observers use different tools to register changes', 318, 687, 240),
+      row('and report the observed outcomes at different intervals.', 318, 676, 228)
+    ]
+  }
+}
+
+test('joins a citation at the start of the next column to the preceding sentence', () => {
+  const { units } = extractDocument({ pages: [citedColumnContinuationPage()] })
+  const owner = units.find((unit) => unit.items.includes('1:4'))
+  expect(owner?.source).toContain('distance [2], size [4] and timing [8]. These patterns')
+  expect(owner?.fragments).toHaveLength(2)
+  expect(owner?.items).not.toContain('1:1')
+})
+
+test.each(['unrelated lead', 'intervening ink', 'detached citation'])(
+  'keeps a right-column citation separate when the continuation is unproven: %s',
+  (shape) => {
+    const page = citedColumnContinuationPage()
+    if (shape === 'unrelated lead') page.items[7].str = ']. A note about another section follows.'
+    if (shape === 'intervening ink')
+      page.items.splice(5, 0, {
+        ...page.items[4],
+        str: 'Independent note.',
+        width: 65,
+        transform: [9, 0, 0, 9, 54, 50]
+      })
+    if (shape === 'detached citation')
+      for (const item of page.items.slice(5)) item.transform[5] -= 65
+    const { units } = extractDocument({ pages: [page] })
+    expect(units.find((unit) => unit.items.includes('1:4'))?.source).toMatch(/and timing$/u)
+  }
+)
+
+function wrappedTheoremTuplePage(): PdfLayoutPage {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName = 'Body',
+    hasEOL = false
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: 10,
+    transform: [10, 0, 0, 10, x, y],
+    fontName,
+    fontFamily: 'serif',
+    fontAscent: 0.8,
+    fontDescent: -0.2,
+    fontVertical: false,
+    hasEOL
+  })
+  return {
+    page: 1,
+    width: 600,
+    height: 800,
+    rotation: 0,
+    items: [
+      row(
+        'Assume an ordinary witness for the construction exists in the collection.',
+        120,
+        545,
+        340,
+        'Body',
+        true
+      ),
+      row('Lemma 2.', 120, 525, 48, 'Lemma'),
+      row('Given', 173, 525, 24, 'Statement'),
+      row('r', 201, 525, 5, 'Variable'),
+      row(
+        '-labelings of every independent part of a structured object',
+        206.2,
+        525,
+        230,
+        'Statement'
+      ),
+      row('X', 441, 525, 8, 'Variable'),
+      row('=', 452, 525, 8, 'Body', true),
+      row('(', 120, 513, 4),
+      row('U, W', 124, 513, 20, 'Variable'),
+      row(')', 144, 513, 4),
+      row(', a', 148, 513, 13, 'Statement'),
+      row('r', 165, 513, 5, 'Variable'),
+      row('-labeling of', 170.2, 513, 57, 'Statement'),
+      row('X', 232, 513, 8, 'Variable'),
+      row('can be built in linear time.', 245, 513, 116, 'Statement', true),
+      row(
+        'The next discussion is independent and presents another possible method.',
+        126,
+        493,
+        326,
+        'Body',
+        true
+      )
+    ]
+  }
+}
+
+test.each(['matching premise', 'different parameter', 'open pair', 'separate native row'])(
+  'keeps a wrapped theorem equation with its repeated term for %s',
+  (shape) => {
+    const page = wrappedTheoremTuplePage()
+    if (shape === 'different parameter') page.items[11].str = 's'
+    if (shape === 'open pair') page.items[9].str = ']'
+    if (shape === 'separate native row') page.items[6].hasEOL = false
+    const { units } = extractDocument({ pages: [page] })
+    expect(units.some((unit) => unit.items.includes('1:1') && unit.items.includes('1:14'))).toBe(
+      shape === 'matching premise'
+    )
+    expect(units.flatMap((unit) => unit.items).sort()).toEqual(
+      page.items.map((_, index) => `1:${index}`).sort()
+    )
+  }
+)
+
+function compactDecimalBibliographyPages(printedVariants = false): PdfLayoutPage[] {
+  const item = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName = 'Reference',
+    height = 8,
+    hasEOL = true
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height,
+    transform: [height, 0, 0, height, x, y],
+    fontName,
+    fontAscent: 0.82,
+    fontDescent: -0.2,
+    fontVertical: false,
+    hasEOL
+  })
+  const citation = (n: number, x: number, y: number, wrapped = false) => [
+    item(`${n}.`, x, y, 8, 'Reference', 8, false),
+    item(
+      `J. Vale, Journal of Sample Forms, ${n + 10}${wrapped ? ',' : `, ${n + 70} (2007).`}`,
+      x + 18,
+      y,
+      wrapped ? 145 : 211
+    ),
+    ...(wrapped ? [item(`${n + 70} (2007).`, x + 18, y - 10, 60)] : [])
+  ]
+  const left = printedVariants
+    ? [
+        item('1.', 40, 80, 8, 'Reference', 8, false),
+        item('A. Shore,', 58, 80, 45, 'Reference', 8, false),
+        item('Notes on Small-Scale Observa-', 106, 80, 148, 'Title'),
+        item('tions', 58, 70, 23, 'Title', 8, false),
+        item('(Academy Press, 2009).', 85, 70, 98),
+        ...citation(2, 40, 60)
+      ]
+    : [...citation(1, 40, 80), ...citation(2, 40, 70, true)]
+  const right = [...citation(3, 316, 737, true), ...citation(4, 316, 717), ...citation(5, 316, 707)]
+  if (printedVariants) {
+    right.splice(
+      2,
+      1,
+      item('73-75', 334, 727, 26, 'PageNumber', 8, false),
+      item('(2007).', 363, 727, 32)
+    )
+    right[5].str = right[5].str.replace(/^J\./u, 'J,')
+  }
+  return [
+    {
+      page: 1,
+      width: 612,
+      height: 792,
+      rotation: 0,
+      items: [
+        item(
+          'The independent discussion before this section belongs to the article.',
+          40,
+          133,
+          239,
+          'Body',
+          10
+        ),
+        item(
+          'This final sentence describes the previously adopted collection methods.',
+          40,
+          121,
+          239,
+          'Body',
+          10
+        ),
+        item('REFERENCES', 40, 96, 78, 'Heading', 10),
+        ...left,
+        ...right
+      ]
+    },
+    {
+      page: 2,
+      width: 612,
+      height: 792,
+      rotation: 0,
+      items: [
+        item('References with full titles', 47, 737, 118, 'Heading', 10),
+        item('1. J. Vale, Two sample forms, Journal of Sample Forms, 11, 71 (2007).', 47, 716, 251),
+        item('2. J. Vale, Field notes, Journal of Sample Forms, 12, 72 (2007).', 47, 706, 233),
+        item('3. J. Vale, Sample inference, Journal of Sample Forms, 13, 73 (2007).', 47, 696, 242)
+      ]
+    }
+  ]
+}
+
+test.each(['complete records', 'printed variants', 'skipped number', 'unfinished citation'])(
+  'protects compact bibliography continuation only with closed sequential records: %s',
+  (shape) => {
+    const pages = compactDecimalBibliographyPages(shape === 'printed variants')
+    if (shape === 'skipped number') pages[0].items.find((item) => item.str === '4.')!.str = '9.'
+    if (shape === 'unfinished citation')
+      pages[0].items.at(-1)!.str = 'J. Vale, Journal of Sample Forms.'
+    const { units } = extractDocument({ pages, pageCount: 2 })
+    const firstRight = pages[0].items.findIndex((item) => item.str === '3.')
+    const owner = units.find((unit) => unit.items.includes(`1:${firstRight}`))
+    expect(owner?.sourceOnly === true).toBe(
+      shape === 'complete records' || shape === 'printed variants'
+    )
+    expect(units.find((unit) => unit.items.includes('1:0'))?.sourceOnly).toBeUndefined()
+  }
+)
+
+function citedNounWrapPage(): PdfLayoutPage {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    hasEOL = true
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: 9,
+    fontName: 'Body',
+    fontAscent: 0.75,
+    fontDescent: -0.25,
+    fontVertical: false,
+    hasEOL,
+    transform: [9, 0, 0, 9, x, y]
+  })
+  return {
+    page: 1,
+    width: 600,
+    height: 800,
+    rotation: 0,
+    items: [
+      row('The teams kept separate records of all observations made in the field', 54, 370, 240),
+      row('and documented each step of the full procedure on', 54, 359, 240),
+      row('a tablet [', 54, 348, 44, false),
+      row('7', 98, 348, 4.5, false),
+      row(']. In contrast, earlier studies collected responses using', 102.5, 348, 191.5),
+      row('manual checks and summarized only the final results.', 54, 337, 230)
+    ]
+  }
+}
+
+test('keeps a cited noun in its wrapped body paragraph', () => {
+  const { units } = extractDocument({ pages: [citedNounWrapPage()] })
+  const owner = units.find((unit) => unit.items.includes('1:3'))
+  expect(owner?.source).toContain('procedure on a tablet [7]. In contrast')
+  expect(owner?.items).toEqual(['1:0', '1:1', '1:2', '1:3', '1:4', '1:5'])
+  expect(owner?.sourceOnly).toBeUndefined()
+})
+
+test('keeps a displaced bracketed row independent', () => {
+  const page = citedNounWrapPage()
+  for (const item of page.items.slice(2)) item.transform[4] += 25
+  const { units } = extractDocument({ pages: [page] })
+  expect(units.some((unit) => unit.items.includes('1:1') && unit.items.includes('1:3'))).toBe(false)
+})
+
+function stackedInverseFunctionPage(): PdfLayoutPage {
+  const item = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName = 'Math',
+    height = 9,
+    hasEOL = false
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height,
+    transform: [height, 0, 0, height, x, y],
+    fontName,
+    fontAscent: 0.75,
+    fontDescent: -0.23,
+    fontVertical: false,
+    hasEOL
+  })
+  return {
+    page: 1,
+    width: 600,
+    height: 792,
+    rotation: 0,
+    items: [
+      item(
+        'The following expression defines the shape used to compare the samples.',
+        70,
+        380,
+        320,
+        'Body',
+        9,
+        true
+      ),
+      item('⟨', 111, 350, 4),
+      item('q', 115, 350, 4),
+      item('m', 119, 346.8, 5, 'Math', 7),
+      item('⟩', 126, 350, 4),
+      item('=', 142, 350, 7),
+      item('|', 153, 356, 2.5),
+      item('r', 156, 356, 4),
+      item('|', 160.4, 356, 2.5),
+      item('η', 156, 344, 4),
+      item('arcsin', 166, 350, 23, 'Body'),
+      item('Q', 199, 359, 7),
+      item('t', 205.7, 362.5, 3, 'Math', 7),
+      item('−', 218, 359, 7),
+      item('P', 230, 359, 7),
+      item('t', 236.7, 362.5, 3, 'Math', 7),
+      item('Q', 199, 344, 7),
+      item('+', 208, 344, 7),
+      item('P', 230, 344, 7),
+      item('t', 236.7, 347, 3, 'Math', 7),
+      item('.', 247, 350, 2, 'Body'),
+      item('(6)', 289, 350, 11, 'Label'),
+      item(
+        'The following paragraph reports an independent comparison in prose.',
+        70,
+        319,
+        308,
+        'Body',
+        9,
+        true
+      )
+    ]
+  }
+}
+
+test.each(['closed display', 'no equation marker', 'detached argument'])(
+  'protects a standalone inverse function only within a closed native display: %s',
+  (shape) => {
+    const page = stackedInverseFunctionPage()
+    if (shape === 'no equation marker') page.items.find((item) => item.str === '(6)')!.str = 'Note'
+    if (shape === 'detached argument') page.items[16].transform[4] += 14
+    const { units } = extractDocument({ pages: [page] })
+    const operator = units.find((owner) => owner.source === 'arcsin')
+    expect(operator?.sourceOnly === true).toBe(shape === 'closed display')
+    expect(units.find((owner) => owner.items.includes('1:0'))?.sourceOnly).toBeUndefined()
+  }
+)
+
+function wrappedPublisherNoticePage(): PdfLayoutPage {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    size: number,
+    fontName: string,
+    hasEOL = true
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: size,
+    fontName,
+    fontAscent: 0.75,
+    fontDescent: -0.25,
+    fontVertical: false,
+    hasEOL,
+    transform: [size, 0, 0, size, x, y]
+  })
+  return {
+    page: 1,
+    width: 600,
+    height: 800,
+    rotation: 0,
+    items: [
+      row(
+        'We analyzed a series of independent measurements in a controlled setting',
+        54,
+        560,
+        240,
+        10,
+        'Abstract'
+      ),
+      row(
+        'and found that the result could be reproduced with only minor',
+        54,
+        548,
+        240,
+        10,
+        'Abstract'
+      ),
+      row('adjustments.', 54, 536, 57, 10, 'Abstract', false),
+      row('©', 122, 536, 6, 7.5, 'Notice', false),
+      row('2024 Example Research Society under the terms', 133, 536, 160, 7.5, 'Notice'),
+      row(
+        'of the Scholarly Use Agreement. Use is permitted with attribution.',
+        54,
+        524,
+        239,
+        7.5,
+        'Notice'
+      ),
+      row('All other rights are reserved.', 54, 512, 120, 7.5, 'Notice', false),
+      row('https://doi.org/10.0000/example', 54, 493, 130, 8.5, 'Notice')
+    ]
+  }
+}
+
+test('keeps a separately printed license out of the abstract', () => {
+  const { units } = extractDocument({ pages: [wrappedPublisherNoticePage()] })
+  const abstract = units.find((unit) => unit.items.includes('1:2'))
+  expect(abstract?.source).toMatch(/with only minor adjustments\.$/u)
+  expect(abstract?.sourceOnly).toBeUndefined()
+  const notice = units.filter((unit) =>
+    unit.items.some((key) => ['1:3', '1:4', '1:5', '1:6'].includes(key))
+  )
+  expect(notice.flatMap((unit) => unit.items).sort()).toEqual(['1:3', '1:4', '1:5', '1:6'])
+  expect(notice.every((unit) => unit.sourceOnly)).toBe(true)
+})
+
+test('rejects the publisher notice proof when its closing row is absent', () => {
+  const page = wrappedPublisherNoticePage()
+  page.items.splice(6, 1)
+  const { units } = extractDocument({ pages: [page] })
+  expect(units.find((unit) => unit.items.includes('1:4'))?.sourceOnly).toBeUndefined()
+})
+
+function wrappedKeywordListPage(): PdfLayoutPage {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName = 'Body',
+    hasEOL = true
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: 10,
+    transform: [10, 0, 0, 10, x, y],
+    fontName,
+    fontAscent: 0.8,
+    fontDescent: -0.2,
+    fontVertical: false,
+    hasEOL
+  })
+  return {
+    width: 600,
+    height: 800,
+    page: 1,
+    rotation: 0,
+    items: [
+      row('Abstract', 70, 555, 42, 'Title'),
+      row('We recorded an agreement score for every pair of observations.', 70, 537, 318),
+      row('The final comparison used the mean of the recorded values.', 70, 525, 314),
+      row('Keywords:', 70, 500, 46, 'Label', false),
+      row('field sampling, paired observations, agreement', 124, 500, 270),
+      row('score', 70, 488, 25, 'Body', false),
+      row('1. Background', 70, 453, 78, 'Title')
+    ]
+  }
+}
+
+test.each(['complete keyword', 'unwitnessed phrase', 'distant heading'])(
+  'keeps a lone word in the keyword list only with native continuation evidence: %s',
+  (shape) => {
+    const page = wrappedKeywordListPage()
+    if (shape === 'unwitnessed phrase')
+      page.items[1].str = 'We recorded a separate value for every pair of observations.'
+    if (shape === 'distant heading') page.items[6].transform[5] -= 60
+    const { units } = extractDocument({ pages: [page] })
+    const owner = units.find((unit) => unit.items.includes('1:5'))
+    expect(owner?.items.includes('1:3')).toBe(shape === 'complete keyword')
+    expect(owner?.items.includes('1:6')).toBe(false)
+  }
+)
+
+test.each(['matching adjective', 'unwitnessed term', 'different rail', 'printed compound'])(
+  'joins an interrupted keyword term only with its native rail and spelling witness: %s',
+  (shape) => {
+    const page = wrappedKeywordListPage()
+    const [, witness, , label, body, tail, heading] = page.items
+    label.transform[4] = 84
+    body.transform[4] = 134
+    body.width = 386
+    body.str = 'Water: quality — Air: aerosols — Measurement techniques: Spec-'
+    tail.str = 'trometry'
+    tail.width = 37
+    tail.hasEOL = true
+    tail.transform[4] = shape === 'different rail' ? 120 : 133.3
+    heading.str = 'INTRODUCTION'
+    heading.fontName = 'Body'
+    heading.transform[4] = 130
+    witness.str =
+      shape === 'unwitnessed term'
+        ? 'We recorded a reference value for every pair of observations.'
+        : 'We recorded a spectrometric reading for every pair of observations.'
+    if (shape === 'printed compound')
+      page.items[2].str = 'The final comparison used spec-trometry across the samples.'
+
+    const { units } = extractDocument({ pages: [page] })
+    const owner = units.find((unit) => unit.items.includes('1:3'))
+    if (shape === 'matching adjective') {
+      expect(owner?.source).toBe(
+        'Keywords: Water: quality — Air: aerosols — Measurement techniques: Spectrometry'
+      )
+      expect(owner?.items).toEqual(['1:3', '1:4', '1:5'])
+      expect(owner?.originalStrings).toEqual([label.str, body.str, tail.str])
+      expect(owner?.risks).not.toContain('ambiguous-line-hyphen')
+    } else {
+      expect(owner?.source).toBe('Keywords: ' + body.str)
+      expect(owner?.items).toEqual(['1:3', '1:4'])
+      expect(units.find((unit) => unit.items.includes('1:5'))?.source).toBe(tail.str)
+    }
+  }
+)
+
+function subscriptedLogarithmPage(): PdfLayoutPage {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    size = 10,
+    fontName = 'Math',
+    hasEOL = false
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: size,
+    transform: [size, 0, 0, size, x, y],
+    fontName,
+    fontFamily: 'sans-serif',
+    fontAscent: 0.75,
+    fontDescent: -0.25,
+    fontVertical: false,
+    hasEOL
+  })
+  return {
+    page: 1,
+    width: 600,
+    height: 792,
+    rotation: 0,
+    items: [
+      row(
+        'The following estimate bounds the total count in this example.',
+        80,
+        376,
+        320,
+        10,
+        'Body',
+        true
+      ),
+      row('8', 100, 350, 5, 10, 'Body'),
+      row('/', 105, 350, 5),
+      row('log', 112, 350, 13, 10, 'Body'),
+      row('3', 124.9, 347.6, 4, 7, 'Digits'),
+      row('1', 141, 354, 4, 7, 'Digits'),
+      row('1', 131, 346.6, 4, 7, 'Digits'),
+      row('−', 135, 346.6, 6, 7),
+      row('t', 141, 346.6, 4, 7),
+      row('2', 145, 348.5, 3, 5, 'Digits'),
+      row('≈', 153, 350, 7),
+      row('5', 163, 350, 5, 10, 'Body', true),
+      row(
+        'The next paragraph treats a separate case using averaged data.',
+        80,
+        321,
+        311,
+        10,
+        'Body',
+        true
+      )
+    ]
+  }
+}
+
+test.each(['stacked fraction', 'ordinary baseline', 'no quotient'])(
+  'protects an indexed logarithm only with a native quotient and fraction: %s',
+  (shape) => {
+    const page = subscriptedLogarithmPage()
+    if (shape === 'ordinary baseline') page.items[5].transform[5] = 350
+    if (shape === 'no quotient') page.items[2].str = ':'
+    const { units } = extractDocument({ pages: [page] })
+    const operator = units.find((owner) => owner.items.includes('1:3'))
+    expect(operator?.sourceOnly === true).toBe(shape === 'stacked fraction')
+    expect(units.find((owner) => owner.items.includes('1:0'))?.sourceOnly).toBeUndefined()
+  }
+)
+
+function proseAfterInlineCallPage(): PdfLayoutPage {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName = 'Body',
+    font = 12,
+    hasEOL = false
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: font,
+    transform: [font, 0, 0, font, x, y],
+    fontName,
+    fontFamily: 'serif',
+    fontAscent: 0.78,
+    fontDescent: -0.22,
+    fontVertical: false,
+    hasEOL
+  })
+  const call = (x: number, y: number) => [
+    row('MarkPath', x, y, 64, 'Code'),
+    row('(', x + 64, y, 4, 'Operator'),
+    row('r', x + 68, y, 6, 'Variable'),
+    row('2', x + 74, y - 2, 4, 'Script', 8),
+    row(', r', x + 78, y, 11, 'Variable'),
+    row('3', x + 89, y - 2, 4, 'Script', 8),
+    row(', . . . , r', x + 93, y, 31, 'Variable'),
+    row('n', x + 124, y - 2, 4, 'Script', 8),
+    row(';', x + 128.5, y, 3, 'Operator'),
+    row('r', x + 133, y, 6, 'Variable'),
+    row('1', x + 139, y - 2, 4, 'Script', 8),
+    row(')', x + 144, y, 4, 'Operator')
+  ]
+  return {
+    width: 612,
+    height: 792,
+    page: 1,
+    rotation: 0,
+    items: [
+      row(
+        'Consider the remaining pieces of the path in order. Then apply the two procedures',
+        70,
+        300,
+        320
+      ),
+      ...call(392, 300),
+      row('and', 70, 286, 18),
+      ...call(91, 286),
+      row('. Finally, mark the endpoint', 239, 286, 131),
+      row('v', 374, 286, 6, 'Variable'),
+      row('2', 380, 284, 4, 'Script', 8),
+      row(', which can be done because', 384, 286, 156, 'Body', 12, true),
+      row('it has a stable label on both sides. The entire path is now marked.', 70, 272, 363)
+    ]
+  }
+}
+
+test.each(['native wrap', 'different margin', 'no causal link'])(
+  'joins prose after a protected inline call only when the native wrap is proven: %s',
+  (shape) => {
+    const page = proseAfterInlineCallPage()
+    if (shape === 'different margin') page.items.at(-1)!.transform[4] += 20
+    if (shape === 'no causal link') page.items.at(-2)!.str = ', which can be done today'
+    const { units } = extractDocument({ pages: [page] })
+    const terminalKey = `1:${page.items.length - 1}`
+    const owner = units.find((unit) => unit.items.includes(terminalKey))
+    expect(owner?.source.includes('because it has')).toBe(shape === 'native wrap')
+    expect(units.find((unit) => unit.source.startsWith('and MarkPath'))?.preserve).toBe('formula')
+  }
+)
+
+function wordBelowFigureCaptionPage(withCaption: boolean): PdfLayoutPage {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    hasEOL = true
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: 9,
+    fontName: 'Body',
+    fontAscent: 0.75,
+    fontDescent: -0.25,
+    fontVertical: false,
+    hasEOL,
+    transform: [9, 0, 0, 9, x, y]
+  })
+  return {
+    page: 1,
+    width: 612,
+    height: 792,
+    rotation: 0,
+    items: [
+      row(
+        'The stored reconstruction procedure produced consistent independent results.',
+        46,
+        130,
+        250
+      ),
+      row(
+        'The revised protocol indicated that all measurements require reconstruc-',
+        58,
+        60,
+        238,
+        false
+      ),
+      row(
+        withCaption
+          ? 'Fig. 3. The measured series was normalized.'
+          : 'An independently printed observation.',
+        320,
+        580,
+        178
+      ),
+      row(
+        'tion before the independent checks can be compared against other records',
+        320,
+        547,
+        250
+      ),
+      row(
+        'from clinics using the same procedure, while the report accounts for all',
+        320,
+        536,
+        249
+      ),
+      row('missing values that occurred during the review.', 320, 525, 180)
+    ]
+  }
+}
+
+test.each([true, false])(
+  'joins a split word across columns only below its native figure caption (%s)',
+  (withCaption) => {
+    const { units } = extractDocument({ pages: [wordBelowFigureCaptionPage(withCaption)] })
+    const owner = units.find((unit) => unit.items.includes('1:1'))
+    expect(owner?.source.includes('require reconstruction before')).toBe(withCaption)
+    expect(owner?.fragments).toHaveLength(withCaption ? 2 : 1)
+    expect(units.find((unit) => unit.items.includes('1:2'))?.items).toEqual(['1:2'])
+  }
+)
+
+function enclosedFractionPage(): PdfLayoutPage {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName = 'Body',
+    height = 10,
+    hasEOL = false
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height,
+    transform: [height, 0, 0, height, x, y],
+    fontName,
+    fontFamily: 'serif',
+    fontAscent: fontName === 'Delimiters' ? 0.04 : 0.72,
+    fontDescent: fontName === 'Delimiters' ? -1.16 : -0.23,
+    fontVertical: false,
+    hasEOL
+  })
+  return {
+    page: 1,
+    width: 600,
+    height: 800,
+    rotation: 0,
+    items: [
+      row(
+        'Our next estimate concerns a sequence of observed counts.',
+        60,
+        600,
+        280,
+        'Body',
+        10,
+        true
+      ),
+      row('In particular the measured quantity obeys', 60, 585, 188),
+      row('m', 251, 585, 5, 'Variable'),
+      row('≥', 259, 585, 7, 'Signs'),
+      row('⌈', 269, 593, 4.5, 'Delimiters'),
+      row('4', 275, 589, 4, 'Digits', 7),
+      row('r', 279, 589, 4, 'SmallVariable', 7),
+      row('7', 277, 581.5, 4, 'Digits', 7),
+      row('⌉', 285, 593, 4.5, 'Delimiters'),
+      row('. The result holds for every sample.', 289.5, 585, 180, 'Body', 10, true)
+    ]
+  }
+}
+
+test.each(['matching pair', 'mismatched delimiter', 'unaligned denominator'])(
+  'preserves an isolated fraction only when its native delimiters and tiers agree: %s',
+  (shape) => {
+    const page = enclosedFractionPage()
+    if (shape === 'mismatched delimiter') page.items[8].str = '⌋'
+    if (shape === 'unaligned denominator') page.items[7].transform[4] += 1.5
+    const { units } = extractDocument({ pages: [page] })
+    const fraction = units.find((unit) => unit.items.includes('1:4'))
+    expect(fraction?.sourceOnly === true).toBe(shape === 'matching pair')
+    expect(units.find((unit) => unit.items.includes('1:9'))?.sourceOnly).toBeUndefined()
+  }
+)
+
+function prepositionBelowWideFigurePages(isFigure: boolean): PdfLayoutPage[] {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    hasEOL = true
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: 9,
+    fontName: 'Body',
+    fontAscent: 0.75,
+    fontDescent: -0.25,
+    fontVertical: false,
+    hasEOL,
+    transform: [9, 0, 0, 9, x, y]
+  })
+  const size = { width: 612, height: 792, rotation: 0 }
+  const axisLabel = row('Normalized response', 100, 660, 90)
+  const printedAxis = {
+    ...axisLabel,
+    fontName: 'Figure',
+    fontAscent: undefined,
+    fontDescent: undefined,
+    fontVertical: undefined
+  }
+  return [
+    {
+      ...size,
+      page: 1,
+      items: [
+        row('The previous procedure recombined the samples at a steady rate', 320, 82, 250),
+        row('and used a separate calibrated device, whose signal is fed', 320, 71, 249, false)
+      ]
+    },
+    {
+      ...size,
+      page: 2,
+      items: [
+        printedAxis,
+        row(
+          isFigure
+            ? 'Fig. 2. Comparison across all three records.'
+            : 'A note printed above the next section.',
+          48,
+          535,
+          503
+        ),
+        row('into a calibrated reference instrument that records all channels', 48, 503, 249),
+        row('independently before comparing them with the reference signal.', 48, 492, 235)
+      ]
+    }
+  ]
+}
+
+test.each([true, false])(
+  'keeps a preposition after a page break with its preceding verb below a figure (%s)',
+  (isFigure) => {
+    const { units } = extractDocument({ pages: prepositionBelowWideFigurePages(isFigure) })
+    const owner = units.find((unit) => unit.items.includes('1:1'))
+    expect(owner?.source.includes('whose signal is fed into')).toBe(isFigure)
+    expect(owner?.fragments).toHaveLength(isFigure ? 2 : 1)
+    expect(units.find((unit) => unit.items.includes('2:1'))?.items).toEqual(['2:1'])
+  }
+)
+
+test.each([false, true])(
+  'keeps a missing object after a page break when a same-column caption precedes it (detached=%s)',
+  (detached) => {
+    const row = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      hasEOL = true
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height: 9,
+      fontName: 'Body',
+      fontAscent: 0.75,
+      fontDescent: -0.25,
+      fontVertical: false,
+      hasEOL,
+      transform: [9, 0, 0, 9, x, y]
+    })
+    const size = { width: 612, height: 792, rotation: 0 }
+    const { units } = extractDocument({
+      pages: [
+        {
+          ...size,
+          page: 1,
+          items: [
+            row('The second signal was measured twice during calibration.', 320, 71, 250),
+            row(
+              'The sample showed enough contrast for us to measure the signal from the',
+              332,
+              60,
+              238,
+              false
+            )
+          ]
+        },
+        {
+          ...size,
+          page: 2,
+          items: [
+            row('Fig. 3. Detected signal for the comparison.', detached ? 51 : 42, 520, 250),
+            row('reference sensor on the first side of the chamber.', 42, 487, 250),
+            row('Independent readings established the reference.', 42, 476, 250)
+          ]
+        }
+      ]
+    })
+    const owner = units.find((unit) => unit.items.includes('1:1'))
+    expect(owner?.fragments.map((fragment) => fragment.page)).toEqual(detached ? [1] : [1, 2])
+    expect(owner?.source.includes('from the reference sensor')).toBe(!detached)
+    expect(units.find((unit) => unit.items.includes('2:0'))?.items).toEqual(['2:0'])
+  }
+)
+
+function centeredReferencePage(letterSpaced: boolean, centered: boolean): PdfLayoutPage {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName = 'Body',
+    size = 9,
+    hasEOL = true
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: size,
+    transform: [size, 0, 0, size, x, y],
+    fontName,
+    fontAscent: 0.72,
+    fontDescent: -0.23,
+    fontVertical: false,
+    hasEOL
+  })
+  const entries = letterSpaced
+    ? [
+        row('[Ad19]', 50, 680, 36, 'Body', 9, false),
+        row('A. Adams. Notes on regular graphs, 2019.', 95, 680, 170),
+        row('[Be20]', 50, 667, 37, 'Body', 9, false),
+        row('B. Bell. An introduction to finite sets, 2020.', 95, 667, 177),
+        row('[Ca21]', 50, 654, 37, 'Body', 9, false),
+        row('C. Campbell. Tables of partitions, 2021.', 95, 654, 169)
+      ]
+    : [
+        row('Adams, A., & Bell, B. 2019,', 50, 680, 199),
+        row('Graph Studies, 27, 16', 59, 667, 100),
+        row('Campbell, C., & Dunn, D. 2021, Series B, 95', 50, 654, 222),
+        row('Edwards, E. F., & Foster, F. 2017,', 322, 680, 210),
+        row('Journal of Mathematics, 38, 105', 331, 667, 130),
+        row('Gray, G., & Hall, H. 2018, Computing, 92', 322, 654, 220)
+      ]
+  return {
+    page: 1,
+    width: 600,
+    height: 800,
+    rotation: 0,
+    items: [
+      letterSpaced
+        ? row(
+            'The preceding discussion establishes the result for these observations.',
+            50,
+            723,
+            330
+          )
+        : row('4', 54, 723, 5, 'Heading', 10),
+      row(
+        letterSpaced ? 'R e f e r e n c e s' : 'REFERENCES',
+        centered ? 270.35 : 367,
+        698,
+        60,
+        'Heading',
+        10
+      ),
+      ...entries
+    ]
+  }
+}
+
+test.each([true, false])(
+  'preserves the left bibliography under a centered heading (%s)',
+  (letterSpaced) => {
+    const read = (centered: boolean) =>
+      extractDocument({ pages: [centeredReferencePage(letterSpaced, centered)] })
+    const { units } = read(true)
+    const owner = units.find((u) => u.items.includes(letterSpaced ? '1:3' : '1:2'))
+    expect(owner).toMatchObject({ sourceOnly: true, preserve: 'reference' })
+    if (letterSpaced) expect(units.find((u) => u.items.includes('1:0'))?.sourceOnly).toBeUndefined()
+    const offCenter = read(false).units.find((u) => u.items.includes(letterSpaced ? '1:3' : '1:2'))
+    expect(offCenter?.sourceOnly).toBeUndefined()
+  }
+)
+
+function dependentNounBelowFigurePage(completeCaption: boolean): PdfLayoutPage {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width = 250,
+    hasEOL = true
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: 9,
+    fontName: 'Body',
+    fontAscent: 0.75,
+    fontDescent: -0.25,
+    fontVertical: false,
+    hasEOL,
+    transform: [9, 0, 0, 9, x, y]
+  })
+  return {
+    page: 1,
+    width: 612,
+    height: 792,
+    rotation: 0,
+    items: [
+      row('The model was evaluated against measurements on all three surfaces.', 42, 88),
+      row(
+        'After accounting for the instrument response, there is a clear spatial',
+        42,
+        77,
+        250,
+        false
+      ),
+      row(
+        completeCaption
+          ? 'Fig. 2. Reference pattern for all test conditions.'
+          : 'Section 2. Reference pattern for all test conditions.',
+        315,
+        660,
+        248
+      ),
+      row('dependence of the measured response that appears in all three runs.', 315, 636),
+      row('The result is strongest near the edge and weak near the center.', 315, 625),
+      row('Changing the sampling rate produces the same effect.', 315, 614, 197)
+    ]
+  }
+}
+
+test.each([true, false])(
+  'continues a noun phrase across columns below an independent figure caption (%s)',
+  (completeCaption) => {
+    const { units } = extractDocument({ pages: [dependentNounBelowFigurePage(completeCaption)] })
+    const owner = units.find((unit) => unit.items.includes('1:1'))
+    expect(owner?.source.includes('clear spatial dependence of the measured response')).toBe(
+      completeCaption
+    )
+    expect(owner?.fragments).toHaveLength(completeCaption ? 2 : 1)
+    expect(units.find((unit) => unit.items.includes('1:2'))?.items).toEqual(['1:2'])
+    expect(!!owner?.items.includes('1:3')).toBe(completeCaption)
+  }
+)
+
+function constrainedInnerProductPage(aligned: boolean): PdfLayoutPage {
+  const glyph = (
+    str: string,
+    x: number,
+    width: number,
+    fontName = 'Variable',
+    height = 9,
+    y = 200
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height,
+    transform: [height, 0, 0, height, x, y],
+    fontName,
+    fontAscent: 0.74,
+    fontDescent: -0.23,
+    fontVertical: false,
+    hasEOL: false
+  })
+  const end: PdfLayoutTextItem = { ...glyph('', 0, 0, '', 0, 0), hasEOL: true }
+  return {
+    page: 1,
+    width: 612,
+    height: 792,
+    rotation: 0,
+    items: [
+      glyph('(6)', aligned ? 225 : 228, 15, 'Number', 9, 350),
+      glyph('⟨', 103, 3.6, 'Symbol', 9.3),
+      glyph('b', 107, 4),
+      glyph('∗', 111, 3.6, 'Symbol', 7.3, 203.7),
+      end,
+      glyph('j', 111, 3.9, 'Variable', 7, 197.8),
+      glyph('d', 115.6, 3.65),
+      glyph('k', 119.45, 5.45, 'Variable', 7, 198.65),
+      glyph('⟩', 125.6, 3.6, 'Symbol', 9.3),
+      glyph('=', 132, 7.3, 'Operator', 9.3),
+      glyph('1', 142, 4.5, 'Body'),
+      glyph('(', 154, 3.6, 'Operator', 9.3),
+      glyph('|', 157.8, 2.6, 'Symbol', 9.3),
+      glyph('j', 160.6, 5),
+      glyph('|', 165.8, 2.6, 'Symbol', 9.3),
+      glyph(',', 168.5, 2.2, 'Body'),
+      glyph('|', 172.4, 2.6, 'Symbol', 9.3),
+      glyph('k', 175.2, 7),
+      glyph('| ≤', 182.4, 12.6, 'Symbol', 9.3),
+      glyph('M', 198, 7),
+      glyph(')', 205.5, 3.6, 'Operator', 9.3),
+      glyph(',', 211.7, 2.2, 'Body'),
+      glyph('(7)', 225, 15, 'Number'),
+      end
+    ]
+  }
+}
+
+test.each([true, false])(
+  'preserves a numbered inner product with a bounded index interval (%s)',
+  (alignedNumber) => {
+    const { units } = extractDocument({ pages: [constrainedInnerProductPage(alignedNumber)] })
+    const equation = units.find((unit) => unit.source.startsWith('⟨'))
+    expect(equation?.source).toBe('⟨b∗jdk⟩ = 1 (|j|, |k| ≤ M) , (7)')
+    expect(equation?.sourceOnly === true).toBe(alignedNumber)
+    expect(equation?.preserve).toBe(alignedNumber ? 'formula' : undefined)
+  }
+)
+
+function numberedQuotationPage(shape: string): PdfLayoutPage {
+  const row = (str: string, x: number, y: number, width: number): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: 12,
+    transform: [12, 0, 0, 12, x, y],
+    fontName: 'Body',
+    fontAscent: 0.72,
+    fontDescent: -0.23,
+    fontVertical: false,
+    hasEOL: true
+  })
+  const closed = shape === 'closed'
+  const next = shape === 'nonconsecutive' ? 3 : 2
+  return {
+    page: 1,
+    width: 612,
+    height: 792,
+    rotation: 0,
+    items: [
+      row(
+        closed
+          ? '1. “Research groups reported their findings in the next session.”'
+          : '1. “Research groups reported their findings at the end of the first',
+        86,
+        670,
+        454
+      ),
+      row(
+        closed
+          ? 'new reports followed after the participants returned to their work.'
+          : 'session and repeated the measurements the following day.” (Example 2021)',
+        101,
+        654,
+        378
+      ),
+      row(
+        `${next}. “A separate team examined the differences within the full sample.”`,
+        86,
+        628,
+        454
+      )
+    ]
+  }
+}
+
+test.each(['continued', 'closed', 'nonconsecutive'])(
+  'joins a native hanging quotation only inside a consecutive quoted list (%s)',
+  (shape) => {
+    const { units } = extractDocument({ pages: [numberedQuotationPage(shape)] })
+    const first = units.find((unit) => unit.items.includes('1:0'))
+    expect(first?.items).toEqual(shape === 'continued' ? ['1:0', '1:1'] : ['1:0'])
+    expect(units.find((unit) => unit.items.includes('1:2'))?.items).toEqual(['1:2'])
+  }
+)
+function fullRowWordBelowFigurePage(witness: boolean): PdfLayoutPage {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width = 250,
+    hasEOL = true
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: 9,
+    fontName: 'Body',
+    hasEOL,
+    fontAscent: 0.75,
+    fontDescent: -0.25,
+    fontVertical: false,
+    transform: [9, 0, 0, 9, x, y]
+  })
+  return {
+    page: 1,
+    width: 612,
+    height: 792,
+    rotation: 0,
+    items: [
+      row(
+        witness
+          ? 'The calibration finished before the independent measurements began.'
+          : 'The adjustment finished before the independent measurements began.',
+        42,
+        200
+      ),
+      row('Geometry was measured at every location across three separate runs.', 42, 95),
+      row('Averaging could obscure the small changes that were found in the data', 42, 84),
+      row(
+        'and the following experiment checked both the baseline and the calibra-',
+        42,
+        73,
+        250,
+        false
+      ),
+      row('Fig. 2. Distribution of the measured response across all conditions.', 315, 638, 249),
+      row('tion reading for reference. The first run showed a substantial change.', 315, 614),
+      row('The second run was stable and the third run followed the same trend.', 315, 603),
+      row('Repeated measurements ruled out the sampling interval.', 315, 592, 210)
+    ]
+  }
+}
+
+test.each([true, false])(
+  'continues a broken body word across columns below a figure only when the full word is witnessed (%s)',
+  (witness) => {
+    const { units } = extractDocument({ pages: [fullRowWordBelowFigurePage(witness)] })
+    const owner = units.find((u) => u.items.includes('1:3'))
+    expect(owner?.source.includes('baseline and the calibration reading')).toBe(witness)
+    expect(owner?.fragments).toHaveLength(witness ? 2 : 1)
+    expect(units.find((unit) => unit.items.includes('1:4'))?.items).toEqual(['1:4'])
+  }
+)
+
+function terminalBulletWordPage(witness: boolean): PdfLayoutPage {
+  const row = (str: string, x: number, y: number, width: number): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: 12,
+    transform: [12, 0, 0, 12, x, y],
+    fontName: 'Body',
+    fontAscent: 0.72,
+    fontDescent: -0.24,
+    fontVertical: false,
+    hasEOL: true
+  })
+  return {
+    page: 1,
+    width: 612,
+    height: 792,
+    rotation: 0,
+    items: [
+      row(
+        witness
+          ? 'The calibration curve was measured independently.'
+          : 'The reference curve was measured independently.',
+        49,
+        649,
+        245
+      ),
+      row('• Record the detector output and check the calibra-', 66, 626, 229),
+      row('tion curve.', 74, 611, 47),
+      row('• Report the detector output before the reference was set.', 66, 595, 229),
+      row('Review the notes before publishing the final values.', 49, 558, 245)
+    ]
+  }
+}
+
+test.each([true, false])(
+  'joins a short bullet ending at a witnessed line-breaking hyphen (%s)',
+  (witness) => {
+    const { units } = extractDocument({ pages: [terminalBulletWordPage(witness)] })
+    const bullet = units.find((unit) => unit.items.includes('1:1'))
+    expect(bullet?.source.includes('the calibration curve.')).toBe(witness)
+    expect(bullet?.items).toEqual(witness ? ['1:1', '1:2'] : ['1:1'])
+    expect(units.find((unit) => unit.items.includes('1:3'))?.items).toEqual(['1:3'])
+  }
+)
+test.each([true, false])(
+  'protects the bibliography below a caption when the full references corroborate the records (%s)',
+  (matching) => {
+    const pages = compactDecimalBibliographyPages()
+    const [compact, detailed] = pages
+    const firstRight = compact.items.findIndex((item) => item.str === '3.')
+    for (const glyph of compact.items.slice(firstRight)) glyph.transform[5] -= 170
+    const caption = {
+      ...compact.items[0],
+      str: 'Fig. 1. Summary of all observed results.',
+      width: 230,
+      transform: [10, 0, 0, 10, 316, 580] as PdfLayoutTextItem['transform']
+    }
+    compact.items.splice(firstRight, 0, caption)
+    const [title, example] = detailed.items
+    title.str = 'FULL REFERENCES'
+    detailed.items = [
+      title,
+      ...Array.from({ length: 5 }, (_, n) => {
+        const y = 716 - n * 10
+        return [
+          {
+            ...example,
+            str: String(n + 1) + '.',
+            width: 8,
+            hasEOL: false,
+            transform: [8, 0, 0, 8, 47, y] as PdfLayoutTextItem['transform']
+          },
+          {
+            ...example,
+            str: `J. Vale, “Expanded method,” Journal of Sample Forms, ${n + 11}, ${n + 71} (${!matching && n === 2 ? 2008 : 2007}).`,
+            width: 230,
+            transform: [8, 0, 0, 8, 65, y] as PdfLayoutTextItem['transform']
+          }
+        ]
+      }).flat()
+    ]
+    const { units } = extractDocument({ pages, pageCount: 2 })
+    const owner = units.find((unit) => unit.items.includes(`1:${firstRight + 1}`))
+    expect(owner?.sourceOnly === true).toBe(matching)
+    expect(units.find((unit) => unit.items.includes(`1:${firstRight}`))?.sourceOnly).toBeUndefined()
+  }
+)
+
+function repeatedPanelVariablePage(): PdfLayoutPage {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName = 'Body'
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: 9,
+    transform: [9, 0, 0, 9, x, y],
+    fontName,
+    fontAscent: 0.7,
+    fontDescent: -0.2,
+    fontVertical: false,
+    hasEOL: true
+  })
+  return {
+    page: 1,
+    width: 500,
+    height: 600,
+    rotation: 0,
+    items: [
+      row('An independent preceding paragraph.', 50, 400, 230),
+      row('m', 70, 300, 5, 'Diagram'),
+      row('n', 80, 270, 5, 'Diagram'),
+      row('m', 200, 300, 5, 'Diagram'),
+      row('n', 210, 270, 5, 'Diagram'),
+      row('m', 330, 300, 5, 'Diagram'),
+      row('n', 340, 270, 5, 'Diagram'),
+      { ...row('Figure 1:', 50, 200, 39, 'Caption'), hasEOL: false },
+      { ...row('From left to right:', 95, 200, 78, 'Caption'), hasEOL: false },
+      { ...row('the marked vertex', 179, 200, 80, 'Caption'), hasEOL: false },
+      { ...row('m', 264, 200, 5, 'Diagram'), hasEOL: false },
+      row('in three drawings.', 275, 200, 100, 'Caption'),
+      row('This is an independent following paragraph.', 50, 140, 300)
+    ]
+  }
+}
+
+test.each(['matching panels', 'irregular spacing', 'different caption font'])(
+  'preserves repeated figure variables only with native spacing and a caption witness (%s)',
+  (shape) => {
+    const page = repeatedPanelVariablePage()
+    if (shape === 'irregular spacing') page.items[6].transform[4] += 8
+    if (shape === 'different caption font') page.items[10].fontName = 'Other'
+    const { units } = extractDocument({ pages: [page] })
+    const variables = units.filter((u) => u.preserve === 'formula')
+    expect(variables).toHaveLength(shape === 'matching panels' ? 6 : 0)
+    expect(variables.every((u) => u.sourceOnly && /^[mn]$/u.test(u.source))).toBe(true)
+    expect(units.find((u) => u.source.startsWith('Figure 1:'))?.sourceOnly).toBeUndefined()
+  }
+)
+
+test.each([
+  ['alternate heading', true],
+  ['alternate heading', false],
+  ['full-title heading', true],
+  ['full-title heading', false]
+] as const)(
+  'protects the missing compact bibliography records when the expanded list agrees (%s, %s)',
+  (heading, matching) => {
+    const pages = compactDecimalBibliographyPages()
+    const [compact, detailed] = pages
+    const firstRight = compact.items.findIndex((item) => item.str === '3.')
+    if (heading === 'full-title heading') {
+      detailed.items[0].str = 'FULL REFERENCES'
+      compact.items[firstRight + 2].str = 'A73 (2007).'
+    }
+    const firstAuthor = compact.items[firstRight + 1]
+    firstAuthor.str = firstAuthor.str.replace('J. Vale', 'Jo Vale')
+    const copyAt = (glyph: PdfLayoutTextItem, str: string, y: number): PdfLayoutTextItem => ({
+      ...glyph,
+      str,
+      transform: [...glyph.transform.slice(0, 5), y] as PdfLayoutTextItem['transform']
+    })
+    compact.items.push(copyAt(compact.items[firstRight], '6.', 80))
+    compact.items.push(copyAt(firstAuthor, 'J. Vale, Journal of Sample Forms, 16, 76 (2007).', 80))
+    const marker = detailed.items[3]
+    marker.str = marker.str.replace('J. Vale', matching ? 'Jo Vale' : 'Mo Vale')
+    detailed.items.push(
+      copyAt(marker, '4. J. Vale, Additional cases, Journal of Sample Forms, 14, 74 (2007).', 686)
+    )
+    detailed.items.push(
+      copyAt(marker, '5. J. Vale, Notes and comments, Journal of Sample Forms, 15, 75 (2007).', 676)
+    )
+    const { units } = extractDocument({ pages, pageCount: 2 })
+    const owner = units.find((unit) => unit.items.includes(`1:${firstRight}`))
+    expect(owner?.sourceOnly === true).toBe(matching)
+    expect(
+      units.find((unit) => unit.items.includes(`1:${compact.items.length - 2}`))?.preserve
+    ).toBe('reference')
+  }
+)
+
+function numberedVocabularyKeywordPage(onRail: boolean): PdfLayoutPage {
+  const row = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName = 'Body',
+    hasEOL = true
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: 12,
+    fontName,
+    fontAscent: 0.72,
+    fontDescent: -0.22,
+    fontVertical: false,
+    hasEOL,
+    transform: [12, 0, 0, 12, x, y]
+  })
+  return {
+    page: 1,
+    width: 612,
+    height: 792,
+    rotation: 0,
+    items: [
+      row('Keywords:', 85, 488, 52, 'Label', false),
+      row('Soil data (1001), Field survey (1002), Open', 140, 488, 374),
+      row(
+        'source software (1003), Data standards (1004)',
+        onRail ? 140 : 152,
+        473,
+        258,
+        'Body',
+        false
+      ),
+      row('A separate paragraph describes how the observations were collected.', 85, 440, 416)
+    ]
+  }
+}
+
+test.each([true, false])(
+  'keeps a controlled vocabulary keyword on its native continuation rail (%s)',
+  (onRail) => {
+    const { units } = extractDocument({ pages: [numberedVocabularyKeywordPage(onRail)] })
+    const keywords = units.find((unit) => unit.items.includes('1:0'))
+    expect(keywords?.items).toEqual(onRail ? ['1:0', '1:1', '1:2'] : ['1:0', '1:1'])
+    expect(keywords?.source.includes('Open source software (1003)')).toBe(onRail)
+    expect(units.find((unit) => unit.items.includes('1:3'))?.items).toEqual(['1:3'])
+  }
+)
+
+function measuredWordAcrossColumnsPage(aligned: boolean): PdfLayoutPage {
+  const line = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName = 'Body',
+    hasEOL = true
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: 12,
+    transform: [12, 0, 0, 12, x, y],
+    fontName,
+    fontAscent: 0.72,
+    fontDescent: -0.22,
+    fontVertical: false,
+    hasEOL
+  })
+  return {
+    page: 1,
+    width: 612,
+    height: 792,
+    rotation: 0,
+    items: [
+      line('The first radial profile was recorded using the same reference image.', 51, 211, 241),
+      line('The measurement was based on the dimensions of the input image', 51, 120, 241),
+      line('and the edges of its two marked circles. The inner circle has a', 51, 105, 241),
+      line(
+        'radius of 32, while the outer circle represents a radius of',
+        51,
+        90,
+        241,
+        'Body',
+        false
+      ),
+      line('', 0, 0, 0, 'Body', false),
+      line('96', 51, 75, 15, 'Measurement', false),
+      line('. These values were extracted from the radial pro-', 66, 75, 226),
+      line('file, and form the reference limits for the chosen comparison', 320, 715, 241),
+      line('of the two images.', 320, aligned ? 700 : 689, 76),
+      line('A separate paragraph describes the accuracy of these instruments.', 329, 668, 232)
+    ]
+  }
+}
+
+test.each([true, false])(
+  'joins a witnessed measurement word across aligned body columns (%s)',
+  (aligned) => {
+    const { units } = extractDocument({ pages: [measuredWordAcrossColumnsPage(aligned)] })
+    const measurement = units.find((unit) => unit.items.includes('1:5'))
+    expect(measurement?.source.includes('radial profile,')).toBe(aligned)
+    expect(measurement?.fragments).toHaveLength(aligned ? 2 : 1)
+    expect(measurement?.items).not.toContain('1:3')
+  }
+)
+
+test.each([true, false])(
+  'joins a wrapped DOI when its intact native copy agrees (%s)',
+  (matching) => {
+    const row = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      height = 8,
+      fontName = 'Body'
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height,
+      transform: [height, 0, 0, height, x, y],
+      fontName,
+      fontAscent: 0.76,
+      fontDescent: -0.22,
+      fontVertical: false,
+      hasEOL: true
+    })
+    const page: PdfLayoutPage = {
+      page: 1,
+      width: 612,
+      height: 792,
+      rotation: 0,
+      items: [
+        row('The imprint is shown separately.', 53, 300, 182),
+        row(
+          matching
+            ? 'https://doi.org/10.0000/example.note'
+            : 'https://doi.org/10.0000/example.other',
+          53,
+          290,
+          130
+        ),
+        row('Suggested Citation:', 318, 449, 91, 8, 'Bold'),
+        row('A research note on carefully observed geometric patterns.', 318, 439, 239),
+        row('The work describes the full sampling method and its range.', 318, 429, 239),
+        row('Published in the annual proceedings, 2 pages. https://doi.', 318, 419, 240),
+        row('org/10.0000/example.note', 318, 409, 95),
+        row('This independent body paragraph follows the reference.', 318, 375, 240, 11)
+      ]
+    }
+    const { units } = extractDocument({ pages: [page] })
+    const citation = units.find((unit) => unit.items.includes('1:2'))
+    expect(citation?.items).toEqual(['1:2', '1:3', '1:4', '1:5', '1:6'])
+    expect(
+      citation?.source.endsWith(
+        matching ? 'https://doi.org/10.0000/example.note' : 'https://doi. org/10.0000/example.note'
+      )
+    ).toBe(true)
+  }
+)
+
+test.each([true, false])(
+  'joins a cited comparison object on its native text rail (%s)',
+  (aligned) => {
+    const row = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      hasEOL = false,
+      fontName = 'Body'
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height: 10,
+      transform: [10, 0, 0, 10, x, y],
+      fontName,
+      fontVertical: false,
+      fontAscent: 0.75,
+      fontDescent: -0.25,
+      hasEOL
+    })
+    const rail = aligned ? 51 : 60
+    const page: PdfLayoutPage = {
+      page: 1,
+      width: 612,
+      height: 792,
+      rotation: 0,
+      items: [
+        row(
+          'An earlier paragraph explains how the field measurements were collected and compared',
+          51,
+          207.5,
+          511,
+          true
+        ),
+        row(
+          'and what the observers looked for during the initial series of test measurements',
+          51,
+          195,
+          511,
+          true
+        ),
+        row('(e.g.', 51, 182.5, 19),
+        row('Ames et al.,', 77, 182.5, 55),
+        row('in prep.', 136, 182.5, 34, false, 'Italic'),
+        row(').', 170, 182.5, 7),
+        row(
+          'The nearest station offers a convenient reference for the new series of',
+          184,
+          182.5,
+          378,
+          true
+        ),
+        row(
+          'measurements, with the second observatory being at essentially the same distance as',
+          51,
+          170,
+          511,
+          true
+        ),
+        row('Riverton (', rail, 157.5, 43),
+        row('Corin et al. 2007', rail + 43, 157.5, 79),
+        row(').', rail + 122, 157.5, 7),
+        { ...row('', 0, 0, 0, true), height: 0, transform: [0, 0, 0, 0, 0, 0] },
+        row(
+          'A separate paragraph describes the remaining limitations and observations.',
+          60,
+          145,
+          502,
+          true
+        )
+      ]
+    }
+    const { units } = extractDocument({ pages: [page], pageCount: 1 })
+    const clause = units.find((unit) => unit.items.includes('1:7'))
+    const name = units.find((unit) => unit.items.includes('1:8'))
+    expect(clause?.source.endsWith('as Riverton (Corin et al. 2007).')).toBe(aligned)
+    expect(name?.preserve).toBe(aligned ? undefined : 'formula')
+    if (aligned) {
+      expect(name).toBe(clause)
+      expect(clause?.items.slice(-3)).toEqual(['1:8', '1:9', '1:10'])
+      expect(clause?.fragments).toHaveLength(2)
+    }
+    expect(units.find((unit) => unit.items.includes('1:2'))?.preserve).toBe('formula')
+    expect(units.find((unit) => unit.items.includes('1:12'))?.items).toEqual(['1:12'])
+  }
+)
+
+const articleTypeMarginVariants = [
+  'empty marker',
+  'inset figure run',
+  'edge figure run',
+  'paired panel tags',
+  'isolated panel tag',
+  'shifted folio'
+]
+test.each(articleTypeMarginVariants)(
+  'preserves a repeated article-type label with its verified folio rail (%s)',
+  (variant) => {
+    const matching = ['empty marker', 'inset figure run', 'paired panel tags'].includes(variant)
+    const row = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      height = 7,
+      fontName = 'Header',
+      hasEOL = false
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height,
+      transform: [height, 0, 0, height, x, y],
+      fontName,
+      fontAscent: 0.71,
+      fontDescent: -0.21,
+      fontVertical: false,
+      hasEOL
+    })
+    const pages: PdfLayoutPage[] = [1, 2, 3, 4].map((page) => {
+      const left = page % 2 ? 54 : 48
+      const folio = left + 504 + (variant === 'shifted folio' && page % 2 === 0 ? 2 : 0)
+      return {
+        page,
+        width: 612,
+        height: 792,
+        rotation: 0,
+        items: [
+          row('Letter', left, 761, 19),
+          { ...row(' ', left + 19, 761, folio - left - 19), height: 0 },
+          row(String(page), folio, 761, 4),
+          ...(page === 2 && variant.endsWith('figure run')
+            ? [row('Probe', variant === 'inset figure run' ? 225 : left + 4, 661, 20, 6, 'Diagram')]
+            : page === 2 && variant.includes('panel tag')
+              ? [
+                  row('(b)', left + 10, 731, 10, 9, 'Diagram'),
+                  ...(variant === 'paired panel tags'
+                    ? [row('(c)', left + 110, 731, 10, 9, 'Diagram')]
+                    : [])
+                ]
+              : [{ ...row('', 0, 0, 0, 0), hasEOL: true }]),
+          row(
+            'This paragraph contains measurements collected in several different regions.',
+            left,
+            734,
+            240,
+            10,
+            'Body',
+            true
+          ),
+          row(
+            'The analysis helps to explain variation among the recorded patterns.',
+            left,
+            722,
+            240,
+            10,
+            'Body',
+            true
+          ),
+          row(
+            'The samples were collected independently and inspected for defects.',
+            left,
+            710,
+            240,
+            10,
+            'Body',
+            true
+          )
+        ]
+      }
+    })
+    const { units } = extractDocument({ pages })
+    const labels = units.filter((unit) => unit.source === 'Letter')
+    expect(labels.map((unit) => unit.items)).toEqual(
+      ['1:0', '2:0', '3:0', '4:0'].map((key) => [key])
+    )
+    expect(labels.map((unit) => Boolean(unit.sourceOnly))).toEqual(Array(4).fill(matching))
+    expect(
+      units
+        .filter((unit) => unit.source.startsWith('This paragraph'))
+        .every((unit) => !unit.sourceOnly)
+    ).toBe(true)
+  }
+)
+
+test.each([false, true])(
+  'keeps determinant fragments with matching native rails (shifted=%s)',
+  (shifted) => {
+    const item = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      height = 10,
+      fontName = 'Body',
+      hasEOL = false
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height,
+      fontName,
+      fontVertical: false,
+      hasEOL,
+      transform: [height, 0, 0, height, x, y],
+      fontAscent: fontName === 'Rail' ? 0.04 : 0.7,
+      fontDescent: fontName === 'Rail' ? -2.9 : -0.2
+    })
+    const rail = (x: number, y: number) =>
+      Array.from({ length: 9 }, (_, n) => item('∣', x, y - n * 6, 3.3, 10, 'Rail', n < 8))
+    const row = (y: number, n: number) => [
+      item('2', 216, y, 5),
+      item('α', 233, y, 6, 10, 'Math'),
+      item(String(n), 239, y - 1.5, 3, 7, 'Index'),
+      item('· · ·', 259, y, 11),
+      item('β', 289, y, 6, 10, 'Math'),
+      item(String(n), 295, y - 1.5, 3, 7, 'Index', true)
+    ]
+    const items = [
+      item('The expansion uses this array.', 145, 610, 200, 10, 'Body', true),
+      ...rail(212, 588),
+      ...row(580, 1),
+      ...row(565, 2),
+      ...row(540, 3),
+      ...rail(330, shifted ? 586 : 588),
+      item('The terms have independent coefficients.', 145, 510, 200, 10, 'Body', true)
+    ]
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 612, height: 792, rotation: 0, items }]
+    })
+    for (const source of ['∣2', '· · ·']) {
+      const owner = units.find((unit) => unit.source === source)
+      expect(owner).toBeDefined()
+      expect(owner?.preserve).toBe(shifted ? undefined : 'formula')
+      expect(owner?.sourceOnly).toBe(shifted ? undefined : true)
+    }
+    expect(
+      units.filter((unit) => unit.source.startsWith('The ')).map((unit) => unit.sourceOnly)
+    ).toEqual([undefined, undefined])
+  }
+)
+
+test.each(['aligned', 'open citation', 'offset citation'] as const)(
+  'joins a wrapped word and two native author-date citations only with complete evidence (%s)',
+  (shape) => {
+    const row = (
+      str: string,
+      y: number,
+      width: number,
+      x = 54,
+      hasEOL = true
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height: 9,
+      transform: [9, 0, 0, 9, x, y],
+      fontName: 'Body',
+      fontAscent: 0.8,
+      fontDescent: -0.2,
+      fontVertical: false,
+      hasEOL
+    })
+    const items = [
+      row('The survey collected samples throughout the winter.', 470, 225),
+      row('We compare readings from stations near the northern coast.', 440, 231, 64),
+      row('The central station recorded less noise, so we used the sam-', 429, 241),
+      row('ples [Jo et al', 418, 46, 54, false),
+      row(' ', 418, 0.002, 100, false),
+      row('.', 418, 2, 100.002, false),
+      row(' ', 418, 2, 102.002, false),
+      row('2030] from the last survey and the western station [Reed et al', 418, 188, 104, false),
+      row('.', 418, 2, 292),
+      row(
+        shape === 'open citation'
+          ? '2031 following the northern field instrument review.'
+          : '2031] following the northern field instrument review.',
+        407,
+        240,
+        shape === 'offset citation' ? 59 : 54
+      ),
+      row('Both sources used the same calibration throughout the study.', 396, 237),
+      row('The later checks were carried out on separate equipment.', 385, 181)
+    ]
+    for (const index of [4, 6]) items[index].height = 0
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 612, height: 792, rotation: 0, items }]
+    })
+    const lead = units.find((unit) => unit.items.includes('1:2'))
+    const suffix = units.find((unit) => unit.items.includes('1:3'))
+    if (shape === 'aligned') {
+      expect(suffix).toBe(lead)
+      expect(lead?.sourceOnly).toBeUndefined()
+      expect(lead?.source).toContain(
+        'samples [Jo et al. 2030] from the last survey and the western station [Reed et al. 2031]'
+      )
+      expect(lead?.items).toContain('1:9')
+    } else {
+      expect(suffix).not.toBe(lead)
+      expect(lead?.source).toMatch(/\bsam-$/u)
+    }
+    const claims = units.flatMap((unit) => unit.items)
+    expect(new Set(claims).size).toBe(claims.length)
+  }
+)
+
+test.each([true, false])(
+  'joins a split word before native author-date citations (%s)',
+  (aligned) => {
+    const row = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      hasEOL = true
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height: 10,
+      transform: [10, 0, 0, 10, x, y],
+      fontName: 'Body',
+      fontVertical: false,
+      fontAscent: 0.75,
+      fontDescent: -0.25,
+      hasEOL
+    })
+    const offset = aligned ? 0 : 2
+    const page: PdfLayoutPage = {
+      page: 1,
+      width: 612,
+      height: 792,
+      rotation: 0,
+      items: [
+        row('Several time series reveal persistent oscillations.', 320, 450, 241),
+        row('Distinct sampling intervals introduce mild changes', 320, 437.5, 241),
+        row('in the measured signals across the observation window.', 320, 425, 241),
+        row('Some of these patterns could give rise to symmetric multi-', 320, 412.5, 241),
+        row('plets (', 320 + offset, 400, 25, false),
+        row('Naylor et al. 2008', 345 + offset, 400, 76, false),
+        row(') or structured peaks (', 421 + offset, 400, 93, false),
+        row('Baker et al.', 514 + offset, 400, 47),
+        row('2011', 320, 387.5, 20, false),
+        row(') in the spectrum.', 340, 387.5, 76),
+        row('Additional Notes', 381, 337.5, 110)
+      ]
+    }
+    const { units } = extractDocument({ pages: [page], pageCount: 1 })
+    const lead = units.find((unit) => unit.items.includes('1:3'))
+    const suffix = units.find((unit) => unit.items.includes('1:4'))
+    expect(lead?.source.includes('multiplets (Naylor et al. 2008)')).toBe(aligned)
+    expect(suffix?.preserve).toBe(aligned ? undefined : 'formula')
+    if (aligned) {
+      expect(suffix).toBe(lead)
+      expect(lead?.items.slice(-6)).toEqual(['1:4', '1:5', '1:6', '1:7', '1:8', '1:9'])
+      expect(lead?.fragments).toHaveLength(2)
+    }
+    expect(units.find((unit) => unit.items.includes('1:10'))?.items).toEqual(['1:10'])
+  }
+)
+
+test.each([true, false])(
+  'preserves the other column of a closed numbered bibliography (%s)',
+  (continuous) => {
+    const item = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      height = 8,
+      fontName = 'References',
+      hasEOL = false
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height,
+      fontName,
+      hasEOL,
+      fontVertical: false,
+      fontAscent: 0.7,
+      fontDescent: -0.2,
+      transform: [height, 0, 0, height, x, y]
+    })
+    const entry = (number: number, x: number, y: number): PdfLayoutTextItem[] => {
+      const label = number === 7 && !continuous ? 8 : number
+      const authorX = x + (number < 10 ? 7.4 : 11)
+      return [
+        item(label + '.', x, y, number < 10 ? 5.7 : 9.4),
+        item('J.', authorX, y, 5),
+        item('Vale, “Notes on the sampled field,”', authorX + 6, y, 113),
+        item('Journal of Geometry 12, 193 (2012).', x + 11, y - 10, 130)
+      ]
+    }
+    const page: PdfLayoutPage = {
+      page: 1,
+      width: 450,
+      height: 198,
+      rotation: 0,
+      items: [
+        item(
+          'This article discusses measurements of the sampled field.',
+          48,
+          172,
+          166,
+          11,
+          'Body',
+          true
+        ),
+        item('References', 48, 100, 45, 11, 'Label', true),
+        ...[1, 2, 3, 4].flatMap((number) => entry(number, 55, 88 - (number - 1) * 20)),
+        ...[5, 6, 7, 8, 9, 10, 11].flatMap((number) => entry(number, 249, 184 - (number - 5) * 20))
+      ]
+    }
+    const { units } = extractDocument({ pages: [page], pageCount: 1 })
+    const first = units.find((unit) => unit.source.startsWith('5. '))
+    expect(first?.items).toEqual(['1:18', '1:19', '1:20'])
+    expect(first?.preserve).toBe(continuous ? 'reference' : undefined)
+    expect(units.find((unit) => unit.source.startsWith('11. '))?.preserve).toBe('reference')
+    expect(
+      units.find((unit) => unit.source.startsWith('This article '))?.sourceOnly
+    ).toBeUndefined()
+  }
+)
+
+function namedEquationSeamPage(repeatName: boolean): PdfLayoutPage {
+  const item = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    height = 10,
+    font = 'Body',
+    hasEOL = false
+  ): PdfLayoutPage['items'][number] => ({
+    str,
+    width,
+    height,
+    dir: 'ltr',
+    fontName: font,
+    fontAscent: 0.68,
+    fontDescent: -0.21,
+    fontVertical: false,
+    hasEOL,
+    transform: [height, 0, 0, height, x, y]
+  })
+  const items = [
+    item(
+      repeatName
+        ? 'This local relation gives the Bernal equation:'
+        : 'This local relation gives a boundary equation:',
+      120,
+      331.2,
+      176
+    ),
+    item('Next consider a discrete difference', 120, 319.2, 152),
+    item('and write the result as a function where', 120, 307.3, 122.3),
+    item('q', 247.3, 307.3, 4.8, 10, 'Italic'),
+    item('is differentiated with respect to each of', 256.9, 307.3, 202.7),
+    item('H', 464.3, 307.3, 6.4, 10, 'Italic'),
+    item(':', 472.1, 307.3, 2.8),
+    item(')', 215.9, 298.6, 3.1, 7, 'Bracket'),
+    item('′', 190.3, 292.3, 2.2, 5, 'Prime'),
+    item('−', 196.1, 290.3, 6.2, 7, 'Minus'),
+    item('H', 202.3, 290.3, 5.1, 7, 'Small'),
+    item('q', 211.6, 290.3, 4.5, 7, 'Small'),
+    item(')', 216.1, 290.3, 3.1, 7, 'Bracket'),
+    item('.', 220.4, 293.8, 2.8, 10, 'Italic'),
+    item('These relations can also be expressed as a Ber-', 226.7, 293.8, 248.2, 10, 'Body', true),
+    item('nal equation', 120, 279.6, 55.6),
+    item('∮', 180.7, 287.5, 4.7, 10, 'Integral')
+  ]
+  return { page: 1, width: 612, height: 792, rotation: 0, items }
+}
+
+test.each([true, false])(
+  'rejoins a named equation only with its complete native witness (%s)',
+  (repeatName) => {
+    const { units } = extractDocument({ pages: [namedEquationSeamPage(repeatName)] })
+    const head = units.find((unit) => unit.source.startsWith('These relations'))
+    expect(head?.source).toBe(
+      repeatName
+        ? 'These relations can also be expressed as a Bernal equation'
+        : 'These relations can also be expressed as a Ber-'
+    )
+    expect(head?.fragments).toHaveLength(repeatName ? 2 : 1)
+    const formula = units.find((unit) => unit.source.includes('∮'))
+    expect(formula?.preserve).toBe('formula')
+    expect(formula?.sourceOnly).toBe(true)
+  }
+)
+
+test.each([true, false])(
+  'keeps a terminal centered bibliography with split author-year rows (%s)',
+  (aligned) => {
+    const item = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      height = 9,
+      fontName = 'References',
+      hasEOL = true
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height,
+      transform: [height, 0, 0, height, x, y],
+      fontName,
+      hasEOL,
+      fontAscent: 0.7,
+      fontDescent: -0.2,
+      fontVertical: false
+    })
+    const items = [
+      item(
+        'The final paragraph describes independent measurements in each test site.',
+        50,
+        670,
+        420,
+        10,
+        'Body'
+      ),
+      item('REFERENCES', 272, 608, 68, 10, 'Heading'),
+      item('Arden, R., Burke, T., &', 50, 589, 110),
+      item('Voss, D. 2020, Journal of Examples, 4, 24,', 59, 576, 170),
+      item('doi: 10.0000/sample-a', 59, 563, 114),
+      item('Baker, C. D., & Vale, G. ', 50, 550, 120, 9, 'References', false),
+      item('A. 2016, Example Review, 12, 45,', 170, aligned ? 550 : 548, 119),
+      item('doi: 10.0000/sample-b', 59, 537, 114),
+      item('Mora, I. E., Ellis, A., P´', 50, 524, 139, 9, 'References', false),
+      item('al, I., et al. 2020,', 185, 524, 73),
+      item('Example Notes, 4, 22, doi: 10.0000/sample-c', 59, 511, 190),
+      item('Stone, J., Vale, G., et al. 2021, Journal of Examples, 5,', 320, 589, 238),
+      item('32, doi: 10.0000/sample-d', 329, 572, 142),
+      item('Zale, S., Burke, H., & Cora, D. 2006, Review Series, 3,', 320, 551, 228),
+      item('40, doi: 10.0000/sample-e', 329, 534, 136)
+    ]
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 612, height: 792, rotation: 0, items }]
+    })
+    for (const key of ['1:2', '1:7', '1:10']) {
+      const owner = units.find((unit) => unit.items.includes(key))
+      expect(owner).toBeDefined()
+      expect(owner?.sourceOnly).toBe(aligned ? true : undefined)
+      expect(owner?.preserve).toBe(aligned ? 'reference' : undefined)
+    }
+    expect(units.find((unit) => unit.items.includes('1:0'))?.sourceOnly).toBeUndefined()
+  }
+)
+
+test.each([true, false])(
+  'preserves the first lane of a centered bibliography in native column order (%s)',
+  (closed) => {
+    const item = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      height = 9,
+      fontName = 'References',
+      hasEOL = true
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height,
+      transform: [height, 0, 0, height, x, y],
+      fontName,
+      hasEOL,
+      fontAscent: 0.7,
+      fontDescent: -0.2,
+      fontVertical: false
+    })
+    const items = [
+      item(
+        'The method compares each site to a nearby control selected in advance.',
+        60,
+        527,
+        501,
+        10,
+        'Body'
+      ),
+      item(
+        'Every measurement was collected during the same period and checked for drift.',
+        50,
+        514.5,
+        511,
+        10,
+        'Body'
+      ),
+      item(
+        'These results support the final estimate over the full observation period.',
+        50,
+        502,
+        503,
+        10,
+        'Body'
+      ),
+      item(
+        'All data were independently reviewed in the same final assessment.',
+        50,
+        489.5,
+        457,
+        10,
+        'Body'
+      ),
+      item('REFERENCES', 272, 457, 68, 10, 'Body', false),
+      item('Arden, R., Burke, T., &', 50, 438, 200),
+      item('Voss, D. 2020, Example Review, 4, 24,', 59, 422, 153),
+      item('doi: 10.0000/example-a', 59, 406, 127),
+      item('Baker, C. D., & Vale, G. 2016, Examples, 12, 45,', 50, 386, 180),
+      item('doi: 10.0000/example-b', 59, 370, 125),
+      item('Mora, I. E., Ellis, A., V., et al. 2020,', 50, 350, 206),
+      item(
+        closed
+          ? 'Example Notes, 4, 22, doi: 10.0000/example-c'
+          : 'Measurements considered independently.',
+        59,
+        334,
+        190
+      ),
+      ...['Stone', 'Taren', 'Vale', 'Zale'].flatMap((name, index) => [
+        item(`${name}, J., Hale, S., et al. 2021, Example Review, 5,`, 320, 438 - index * 26, 238),
+        item(`32, doi: 10.0000/example-${index + 1}`, 329, 425 - index * 26, 142)
+      ])
+    ]
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 612, height: 792, rotation: 0, items }]
+    })
+    for (const key of ['1:5', '1:8', '1:11']) {
+      const owner = units.find((unit) => unit.items.includes(key))
+      expect(owner).toBeDefined()
+      expect(owner?.sourceOnly).toBe(closed ? true : undefined)
+      expect(owner?.preserve).toBe(closed ? 'reference' : undefined)
+    }
+    expect(units.find((unit) => unit.items.includes('1:0'))?.sourceOnly).toBeUndefined()
+  }
+)
+
+test.each([true, false])(
+  'preserves an entire merged terminal bibliography with a matching folio (%s)',
+  (alignedFolio) => {
+    const item = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      fontName = 'body',
+      hasEOL = true
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height: 11,
+      transform: [11, 0, 0, 11, x, y],
+      fontName,
+      hasEOL,
+      fontAscent: 0.8,
+      fontDescent: -0.2,
+      fontVertical: false
+    })
+    const items = [
+      item('References', 72, 360, 59, 'heading', false),
+      item('N. Green,', 72, 345, 65, 'body', false),
+      item(
+        'A survey of the instrumental range in the extended field.',
+        141,
+        345,
+        390,
+        'title',
+        false
+      ),
+      item('Example Methods, 12, 5 (2019)', 72, 330, 227),
+      item('B. Hall, Guide to signal maps (2017)', 72, 315, 330),
+      item('A. Page, System calibration (2021)', 72, 300, 330),
+      item('R. Stone, Measurements in bursts (2024)', 72, 285, 362),
+      item('https://example.org/observations', 72, 270, 176),
+      item('https://example.org/records', 72, 255, 145),
+      item('1', alignedFolio ? 72 : 106, 28, 6)
+    ]
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 596, height: 843, rotation: 0, items }],
+      pageCount: 1
+    })
+    expect(units[0].items).toEqual(items.slice(0, -1).map((_, index) => `1:${index}`))
+    expect(units[0].sourceOnly).toBe(alignedFolio ? true : undefined)
+    expect(units[0].preserve).toBe(alignedFolio ? 'reference' : undefined)
+    expect(units[1].items).toEqual(['1:9'])
+    expect(units[1].preserve).toBe('literal')
+  }
+)
+
+test.each([true, false])(
+  'preserves surname-initial citations only with aligned native wraps (%s)',
+  (aligned) => {
+    const item = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      height = 9,
+      hasEOL = true
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height,
+      transform: [height, 0, 0, height, x, y],
+      fontName: height === 10 ? 'Title' : 'References',
+      hasEOL,
+      fontAscent: 0.7,
+      fontDescent: -0.2,
+      fontVertical: false
+    })
+    const items = [
+      item('3', 557, 740, 5, 10),
+      item('REFERENCES', 272, 717, 68, 10, false),
+      item('Alder C. D., Green L. R., Gale M., 2012,', 51, 699, 210),
+      item('Example Review, 18, 62', aligned ? 60 : 67, 686, 78),
+      item('Soler A., 2021a, The origin of recurring', 51, 673, 210),
+      item('measurements in the simulated field,', 60, 660, 202),
+      item('Example Reports, 4, 10', 60, 647, 118),
+      item('Soler A., 2021b, Example Review, 32, 90', 51, 634, 153),
+      item('Stone A. C., Mora D. E., 2018, Example Review, 5,', 320, 699, 212),
+      item('32', 329, 684, 44),
+      item('Thorne D., Arden C. M., 2018, Example Review, 7,', 320, 668, 222),
+      item('54', 329, 653, 36),
+      item('Vale B., Hale R. T., Alder C., 2017,', 320, 636, 198),
+      item('Example Letters, 56, 11', 329, 622, 134, 9, false)
+    ]
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 612, height: 792, rotation: 0, items }]
+    })
+    for (const key of ['1:2', '1:4', '1:7']) {
+      const owner = units.find((unit) => unit.items.includes(key))
+      expect(owner).toBeDefined()
+      expect(owner?.sourceOnly).toBe(aligned ? true : undefined)
+      expect(owner?.preserve).toBe(aligned ? 'reference' : undefined)
+    }
+    expect(units.find((unit) => unit.items.includes('1:8'))?.preserve).toBe('reference')
+  }
+)
+
+test.each([true, false])(
+  'rejoins a wrapped body word across matching centered page numbers (%s)',
+  (aligned) => {
+    const item = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      height = 9,
+      fontName = 'Body',
+      hasEOL = true
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height,
+      fontName,
+      hasEOL,
+      fontVertical: false,
+      fontAscent: 0.74,
+      fontDescent: -0.22,
+      transform: [height, 0, 0, height, x, y]
+    })
+    const pages: PdfLayoutPage[] = [
+      {
+        page: 1,
+        width: 600,
+        height: 800,
+        rotation: 0,
+        items: [
+          item(
+            'An independent first column describes the experimental arrangements.',
+            42,
+            700,
+            248
+          ),
+          item('The observations on this page were gathered at equal intervals.', 42, 688, 248),
+          item('If a cycle is unusually long in duration under these settings,', 321, 96, 240),
+          item('changes in the control conditions tend to affect the recorded', 312, 85, 249),
+          item('readings, which reach nearly the same minimum dura-', 312, 74, 249),
+          item('1', 297.5, 36, 5, 9, 'Body', false)
+        ]
+      },
+      {
+        page: 2,
+        width: 600,
+        height: 800,
+        rotation: 0,
+        items: [
+          item('tion (the measured duration is ', 39, 756, 237, 9, 'Body', false),
+          item('t', 276, 756, 5, 9, 'Math', false),
+          item(').', 282, 756, 6),
+          item(
+            'A separate paragraph describes which signals the instrument records.',
+            48,
+            680,
+            234
+          ),
+          item('2', aligned ? 297.5 : 303.5, 36, 5, 9, 'Body', false)
+        ]
+      }
+    ]
+    const { units } = extractDocument({ pages })
+    const body = units.find((unit) => unit.items.includes('1:2'))
+    expect(body?.source.includes('minimum duration (the measured duration')).toBe(aligned)
+    expect(body?.fragments.map((fragment) => fragment.page)).toEqual(aligned ? [1, 2] : [1])
+    expect(units.find((unit) => unit.items.includes('1:5'))?.preserve).toBe('literal')
+  }
+)
+
+test.each([true, false])(
+  'keeps a wrapped theorem argument with the statement when the proof shares its margin (%s)',
+  (aligned) => {
+    const line = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      fontName = 'Body',
+      hasEOL = false,
+      height = 11
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height,
+      transform: [height, 0, 0, height, x, y],
+      fontName,
+      fontVertical: false,
+      fontAscent: 0.72,
+      fontDescent: -0.22,
+      hasEOL
+    })
+    const page: PdfLayoutPage = {
+      page: 1,
+      width: 612,
+      height: 792,
+      rotation: 0,
+      items: [
+        line(
+          'Now the regions can be assembled in sequence (using the method from [1, 2]) to obtain a covering as follows.',
+          66,
+          471.5,
+          487
+        ),
+        line('', 0, 0, 0, 'Body', true, 0),
+        line('Lemma 2.1.', 54, 452, 64, 'Bold'),
+        line('Let', 124, 452, 15, 'Statement'),
+        line('x > y', 144, 452, 26, 'Math'),
+        line('be variables. If', 173, 452, 75, 'Statement'),
+        line('D', 256, 452, 7, 'Math'),
+        line('is a region, then there exists an independent', 271, 452, 228, 'Statement'),
+        line('H', 507, 452, 10, 'Math'),
+        line('t', 517.3, 455.8, 3.5, 'Small', true, 8),
+        line('n', 516, 449.4, 4, 'Small', false, 8),
+        line('-cover', 522, 452, 36, 'Statement', true),
+        line('for', 54, 439, 13.5, 'Statement'),
+        line('D', 71.4, 439, 6.7, 'Math'),
+        line('.', 78.7, 439, 3.3, 'Statement', true),
+        line('Proof.', aligned ? 54 : 57, 419.5, 28, 'Statement'),
+        line('Let', 88, 419.5, 15),
+        line('P', 107, 419.5, 8, 'Math'),
+        line('be a cover for', 120, 419.5, 63),
+        line('D', 188, 419.5, 7, 'Math'),
+        line('such that each row meets an independent condition.', 200, 419.5, 358, 'Body', true),
+        line(
+          'The remaining values satisfy the same relation by applying the earlier construction to each distinct region.',
+          54,
+          406.5,
+          504,
+          'Body',
+          true
+        ),
+        line(
+          'Coverage is maximal, and this proves the claimed statement.',
+          54,
+          393.5,
+          350,
+          'Body',
+          true
+        )
+      ]
+    }
+    const { units } = extractDocument({ pages: [page], pageCount: 1 })
+    const statement = units.find((unit) => unit.source.startsWith('Lemma '))
+    expect(statement?.source.endsWith('for D.')).toBe(aligned)
+    expect(statement?.fragments).toHaveLength(aligned ? 2 : 1)
+    expect(units.some((unit) => unit.source === 'for D.')).toBe(!aligned)
+    expect(units.find((unit) => unit.source.startsWith('Proof.'))?.items[0]).toBe('1:15')
+  }
+)
+
+test.each([true, false])(
+  'releases paired plot captions from the bibliography when both tick bands agree (%s)',
+  (paired) => {
+    const item = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      height: number,
+      fontName: string,
+      hasEOL = true
+    ): PdfLayoutTextItem => ({
+      str,
+      width,
+      height,
+      dir: 'ltr',
+      fontName,
+      fontAscent: 0.7,
+      fontDescent: -0.2,
+      fontVertical: false,
+      hasEOL,
+      transform: [height, 0, 0, height, x, y]
+    })
+    const ticks = (y: number, includeRight = true): PdfLayoutTextItem[] =>
+      Array.from({ length: 6 }, (_, n) => String(n + 1)).flatMap((value, n) => [
+        item(value, 155, y - n * 16, 11, 8, 'Ticks'),
+        ...(includeRight ? [item(value, 355, y - n * 16, 11, 8, 'Ticks')] : [])
+      ])
+    const entries = [
+      [
+        item(
+          'Fig. 1 shows the first result. Fig. 2 shows the measurements after a second observation.',
+          50,
+          165,
+          486,
+          10,
+          'Body'
+        ),
+        item('REFERENCES', 272, 71, 68, 10, 'Heading'),
+        item('North, A. 2011, Example Studies, 1, 22.', 50, 47, 210, 9, 'Body'),
+        item('West, B. 2012, Test Notes, 2, 34.', 319, 47, 220, 9, 'Body')
+      ],
+      [
+        item('2', 555, 737, 5, 10, 'Body'),
+        ...ticks(655),
+        item('Figure 1.', 50, 448, 40, 9, 'Heading', false),
+        item(
+          'First measurements from the independent panels show the distributions of the recorded feature values.',
+          95,
+          448,
+          466,
+          9,
+          'Body'
+        ),
+        item(
+          'Blue markers indicate the final set of samples from the repeated measurement.',
+          50,
+          437,
+          360,
+          9,
+          'Body'
+        ),
+        ...ticks(380, paired),
+        item('Figure 2.', 50, 151, 40, 9, 'Heading', false),
+        item(
+          'Histograms from the reconstructed data show the spread of the different values used in the comparison.',
+          95,
+          151,
+          466,
+          9,
+          'Body'
+        ),
+        item(
+          'The final panels show the spread of the observed quantities during the following measurement period.',
+          50,
+          140,
+          467,
+          9,
+          'Body'
+        ),
+        item('Young, C. 2013, Matched Records, 3, 46.', 50, 112, 211, 9, 'Body'),
+        item('Heath, D. 2014, Analysis Notes, 4, 58.', 319, 112, 218, 9, 'Body')
+      ]
+    ]
+    const pages: PdfLayoutPage[] = entries.map((items, n) => ({
+      page: n + 1,
+      width: 612,
+      height: 792,
+      rotation: 0,
+      items
+    }))
+    const { units } = extractDocument({ pages, pageCount: pages.length })
+    const captions = units.filter((unit) => /^Figure [12]\./u.test(unit.source))
+    expect(captions).toHaveLength(2)
+    for (const caption of captions) {
+      expect(caption.sourceOnly).toBe(paired ? undefined : true)
+      expect(caption.preserve).toBe(paired ? undefined : 'reference')
+      expect(caption.items).toHaveLength(3)
+    }
+    expect(units.find((unit) => unit.source.startsWith('Young, C.'))?.preserve).toBe('reference')
+    const original = pages.flatMap((page) =>
+      page.items.map((run, n) => [`${page.page}:${n}`, run.str])
+    )
+    const owned = units.flatMap((unit) =>
+      unit.items.map((key, n) => [key, unit.originalStrings[n]])
+    )
+    expect(owned.toSorted()).toEqual(original.toSorted())
+  }
+)
+test.each([false, true])(
+  'keeps the first digit with its native owner (tall enclosure: %s)',
+  (enclosed) => {
+    const body = 'the number of pending items is at most'
+    const item = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      fontName = 'Body',
+      height = 10,
+      hasEOL = false
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height,
+      transform: [height, 0, 0, height, x, y],
+      fontName,
+      fontAscent: fontName === 'Tall' ? 0.04 : 0.75,
+      fontDescent: fontName === 'Tall' ? -2.96 : -0.25,
+      fontVertical: false,
+      hasEOL
+    })
+    const items = [
+      item(body, 60, 300, 180),
+      item(' ', 240, 300, 2.8, 'Body', 0),
+      ...(enclosed ? [item('(', 242.8, 308.1, 4.6, 'Tall')] : []),
+      item('1', enclosed ? 247.3 : 242.8, 300, 5, 'Body', 10, !enclosed),
+      ...(enclosed
+        ? [
+            item(' ', 252.3, 300, 2.3, 'Body', 0),
+            item('−', 254.6, 300, 7.8, 'Math'),
+            item('(1', 264.6, 300, 8.85),
+            item('−', 275.7, 300, 7.8, 'Math'),
+            item('a', 285.7, 300, 5.03, 'Variable'),
+            item(')', 290.74, 300, 3.88),
+            item('b', 294.59, 303.65, 3.99, 'Script', 7.3),
+            item(')', 299, 308.1, 4.6, 'Tall'),
+            item('c/', 303.63, 305.83, 8.6, 'Script', 7.3),
+            item('2', 312.2, 305.83, 3.88, 'ScriptNumeric', 7.3)
+          ]
+        : [])
+    ]
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 540, height: 700, rotation: 0, items }]
+    })
+    const prose = units.find((u) => u.items.includes('1:0'))!
+    expect(prose.source).toBe(enclosed ? body : body + ' 1')
+    if (enclosed) {
+      expect(prose.fragments[0].rect.right).toBe(240)
+      expect(units.find((u) => u.items.includes('1:3'))).toMatchObject({
+        sourceOnly: true,
+        preserve: 'formula'
+      })
+      const ownership = units.flatMap((u) => u.items)
+      expect(ownership.toSorted()).toEqual(
+        items.flatMap((i, n) => (i.str.trim() ? ['1:' + n] : [])).toSorted()
+      )
+    }
+  }
+)
+
+test.each([true, false])(
+  'joins a short compound continuation only below an aligned full-width figure (%s)',
+  (wideFigure) => {
+    const item = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      fontName = 'Body',
+      hasEOL = true
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height: 10,
+      transform: [10, 0, 0, 10, x, y],
+      fontName,
+      fontAscent: 0.68,
+      fontDescent: -0.21,
+      fontVertical: false,
+      hasEOL
+    })
+    const page: PdfLayoutPage = {
+      page: 1,
+      width: 600,
+      height: 800,
+      rotation: 0,
+      items: [
+        item(
+          'Figure 1: Alignment of the data collection steps.',
+          55,
+          619,
+          wideFigure ? 490 : 230,
+          'Caption',
+          false
+        ),
+        item('The following notes establish where both columns begin.', 55, 589, 230),
+        item('This paragraph records the original observation.', 55, 577, 185, 'Body', false),
+        item('Protocol adjustments', 55, 154, 143, 'Heading', false),
+        item('The available inputs were initially stored locally.', 55, 136, 230),
+        item('We reviewed the short collection before delivery.', 55, 124, 230),
+        item('The dashboard was transferred along with the files.', 55, 112, 230),
+        item('We continued by creating a task-', 55, 100, 230),
+        item('specific folder for review.', 315, 589, 90, 'Body', false),
+        item('Findings:', 315, 577, 45, 'Heading', false),
+        item('Each recipient verified the archive.', 365, 577, 180),
+        item('This procedure remains available for future deliveries.', 315, 565, 230)
+      ]
+    }
+    const { units } = extractDocument({ pages: [page] })
+    const head = units.find((unit) => unit.source.includes('creating a task-'))
+    expect(head?.source.endsWith(wideFigure ? 'task-specific folder for review.' : 'task-')).toBe(
+      true
+    )
+    expect(head?.fragments).toHaveLength(wideFigure ? 2 : 1)
+    expect(units.some((unit) => unit.source === 'specific folder for review.')).toBe(!wideFigure)
+    expect(units.some((unit) => unit.source.startsWith('Figure 1:'))).toBe(true)
+  }
+)
+
+test.each([true, false])(
+  'joins a contract identifier only after an aligned same-font institutional word wrap (%s)',
+  (sameFont) => {
+    const items = [
+      'The research team assembled an independent collection of observations for analysis.',
+      'The resulting catalogue is available to other teams interested in comparing observations.',
+      'The data processing was performed under a contract with the Northern Climate and Data Adminis-',
+      'tration (1AB2345CD6789).'
+    ].map((str, index): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width: index < 3 ? 500 : 110,
+      height: 10,
+      transform: [10, 0, 0, 10, index ? 50 : 59, 140 - index * 12.5],
+      fontName: sameFont || index < 3 ? 'Body' : 'Different',
+      fontAscent: 0.73,
+      fontDescent: -0.22,
+      fontVertical: false,
+      hasEOL: index < 3
+    }))
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 600, height: 800, rotation: 0, items }]
+    })
+    const body = units.find((unit) => unit.items.includes('1:2'))
+    expect(body?.source.endsWith(sameFont ? 'Administration (1AB2345CD6789).' : 'Adminis-')).toBe(
+      true
+    )
+    expect(body?.items.includes('1:3')).toBe(sameFont)
+    expect(units.flatMap((unit) => unit.items).toSorted()).toEqual(['1:0', '1:1', '1:2', '1:3'])
+  }
+)
+
+test.each([true, false])(
+  'joins an inline heading wrap only at the shared body rail (%s)',
+  (aligned) => {
+    const item = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      fontName = 'Body',
+      hasEOL = true
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height: 11,
+      fontName,
+      fontAscent: 0.7,
+      fontDescent: -0.2,
+      fontVertical: false,
+      hasEOL,
+      transform: [11, 0, 0, 11, x, y]
+    })
+    const rail = aligned ? 60 : 65
+    const items = [
+      item('Earlier we connected the marked sections in the recorded order.', 60, 448, 460),
+      item('This independent sentence terminates the previous part.', 60, 375, 320),
+      item('3.2.', 60, 350, 18, 'Body', false),
+      item('Color groups.', 83, 350, 72, 'Strong', false),
+      item('Suppose the panel', 160, 350, 90, 'Body', false),
+      item('X', 255, 350, 9, 'Math', false),
+      item('has two outlined blocks that are con-', 269, 350, 251),
+      item(
+        'nected by a short line. Record the length of each marked line and',
+        rail,
+        337,
+        520 - rail
+      ),
+      item('check the color of each block in the next step.', rail, 324, 270)
+    ]
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 580, height: 760, rotation: 0, items }],
+      pageCount: 1
+    })
+    const owners = units.filter((unit) => unit.items.includes('1:6') || unit.items.includes('1:7'))
+    expect(owners.map((unit) => unit.items.length)).toEqual(aligned ? [7] : [5, 2])
+    expect(owners[0].source).toContain(aligned ? 'connected by a short line.' : 'that are con-')
+    if (!aligned) expect(owners[1].source).toMatch(/^nected by a short line\./u)
+  }
+)
+
+test.each([true, false])(
+  'keeps a measured numeric table header in its own columns (%s)',
+  (aligned) => {
+    const item = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      hasEOL = false
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height: 9,
+      transform: [9, 0, 0, 9, x, y],
+      fontName: 'Body',
+      fontAscent: 0.76,
+      fontDescent: -0.24,
+      fontVertical: false,
+      hasEOL
+    })
+    const titles = [
+      'Sequence',
+      'Previous label',
+      'Current label',
+      'Elevation change',
+      'Average pressure'
+    ]
+    const items = [
+      item('Table 2.', 95, 718, 37),
+      item('Records that met the verification threshold.', 137, 718, 267, true),
+      item('Measurements are shown in their original units.', 95, 707, 230, true),
+      item(titles[0], 100, 681, 30),
+      item(titles[1], 157, 681, 54),
+      item(titles[2], 255, 681, 54),
+      item(titles[3], 335, 681, 70),
+      item(titles[4], 416, 681, 96, true),
+      item('(cm)', 360, 663, 20),
+      item('(bar)', aligned ? 452 : 435, 663, 24, true)
+    ]
+    for (let row = 0; row < 3; row++) {
+      const y = 647 - row * 13
+      items.push(
+        item(String(row + 1), 126, y, 4),
+        item(String(1234567801 + row), 140, y, 88),
+        item(String(9876543201 + row), 238, y, 87),
+        item('0.081234', 353, y, 35),
+        item('-0.067890', 445, y, 38, true)
+      )
+    }
+    items.push(item('Note—Units are consistent with the measurement records.', 90, 584, 200, true))
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 612, height: 792, rotation: 0, items }]
+    })
+    expect(titles.every((title) => units.some((unit) => unit.source === title))).toBe(aligned)
+    if (aligned)
+      expect(
+        titles.map((title) => units.find((unit) => unit.source === title)?.items.length)
+      ).toEqual([1, 1, 1, 1, 1])
+  }
+)
+
+test.each([true, false])(
+  'separates a raised footnote from a year before a new sentence (%s)',
+  (raised) => {
+    const item = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      height = 10,
+      fontName = 'Body',
+      hasEOL = true
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height,
+      transform: [height, 0, 0, height, x, y],
+      fontName,
+      fontAscent: 0.8,
+      fontDescent: -0.2,
+      fontVertical: false,
+      hasEOL
+    })
+    const items = [
+      item(
+        'The group checked each of the original records before publishing the result.',
+        60,
+        500,
+        480
+      ),
+      item(
+        'The updated archive is expected to open in June 2028.',
+        50,
+        487.5,
+        310,
+        10,
+        'Body',
+        false
+      ),
+      item('7', 360, raised ? 491.1 : 487.5, 4, raised ? 7 : 10, 'Marker', false),
+      item('Another release will follow.', 368.6, 487.5, 171.4),
+      item('Local readers can follow the instructions accompanying that release.', 50, 475, 420)
+    ]
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 600, height: 800, rotation: 0, items }],
+      pageCount: 1
+    })
+    const owner = units.find((unit) => unit.items.includes('1:2'))
+    expect(owner?.source).toContain(raised ? 'June 2028. 7 Another' : 'June 2028.7 Another')
+    expect(owner?.items).toEqual(['1:0', '1:1', '1:2', '1:3', '1:4'])
+  }
+)
+
+test('keeps adjacent styled rule labels on their native rows', () => {
+  const item = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName: string,
+    hasEOL = false
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: 11,
+    transform: [11, 0, 0, 11, x, y],
+    fontName,
+    fontAscent: 0.8,
+    fontDescent: -0.2,
+    fontVertical: false,
+    hasEOL
+  })
+  const first = 'Keep the scale fixed while observing the trace.'
+  const second = 'Repeat the measurement with the reference sample'
+  const page: PdfLayoutPage = {
+    page: 1,
+    width: 612,
+    height: 792,
+    rotation: 0,
+    items: [
+      item('Q3', 70, 680, 16, 'marker'),
+      item(': ' + first, 86, 680, 217, 'body', true),
+      item('Q4', 70, 665, 16, 'marker'),
+      item(': ' + second, 86, 665, 222, 'body', true)
+    ]
+  }
+  const extract = () => extractDocument({ pages: [page], pageCount: 1 }).units
+  expect(extract().map((unit) => [unit.source, unit.fragments.length])).toEqual([
+    ['Q3: ' + first, 1],
+    ['Q4: ' + second, 1]
+  ])
+
+  page.items[2].fontName = 'body'
+  expect(extract().map((unit) => unit.source)).toEqual(['Q3: ' + first + ' Q4: ' + second])
+})
+
+test.each([true, false])(
+  'joins a hyphenated paragraph at the next column with a complete word witness: %s',
+  (witness) => {
+    const row = (str: string, x: number, y: number, width: number): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height: 10,
+      transform: [10, 0, 0, 10, x, y],
+      fontName: 'Body',
+      fontAscent: 0.7,
+      fontDescent: -0.2,
+      fontVertical: false,
+      hasEOL: true
+    })
+    const page: PdfLayoutPage = {
+      page: 1,
+      width: 612,
+      height: 792,
+      rotation: 0,
+      items: [
+        row('The experiment used an enclosure as a calibration reference.', 54, 102, 243),
+        row('It remained stable through all three trials.', 54, 90, 167),
+        row('We compared both measurements after repeating the', 64, 78, 233),
+        row('initial procedure and checked the effect of noise on', 54, 66, 243),
+        row('the output. Neither change affected the measured sensi-', 54, 54, 243),
+        { ...row('tivity of the sensor at 24', 315, 738, 167), hasEOL: false },
+        { ...row('μ', 482, 738, 6), fontName: 'Symbol', hasEOL: false },
+        row('m, recorded under', 488, 738, 70),
+        row('controlled conditions.', 315, 726, 92),
+        row(
+          witness
+            ? 'The sensitivity remains stable under different operating'
+            : 'The output remains stable under different operating',
+          325,
+          714,
+          233
+        ),
+        row('conditions, including changes to the applied voltage and', 315, 702, 243),
+        row('the ambient temperature of the test enclosure.', 315, 690, 177)
+      ]
+    }
+    const { units } = extractDocument({ pages: [page] })
+    const left = units.find((unit) => unit.items.includes('1:4'))!
+    const right = units.find((unit) => unit.items.includes('1:5'))!
+    expect(left === right).toBe(witness)
+    expect(left.fragments).toHaveLength(witness ? 2 : 1)
+    expect(left.source.endsWith(witness ? 'controlled conditions.' : 'sensi-')).toBe(true)
+    expect(units.flatMap((unit) => unit.items).sort()).toEqual(
+      page.items.map((_, n) => `1:${n}`).sort()
+    )
+  }
+)
+
+test.each([false, true])(
+  'keeps a condition with its native predicate (separate row: %s)',
+  (separate) => {
+    const item = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      fontName = 'Body',
+      hasEOL = false
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height: 10,
+      transform: [10, 0, 0, 10, x, y],
+      fontName,
+      fontAscent: 0.8,
+      fontDescent: -0.2,
+      fontVertical: false,
+      hasEOL
+    })
+    const page: PdfLayoutPage = {
+      page: 1,
+      width: 600,
+      height: 800,
+      rotation: 0,
+      items: [
+        item('where', 100, 620, 28),
+        item('t', 131, 620, 5, 'Italic'),
+        item('≥', 139, 620, 8, 'Symbol'),
+        item('2 and', 150, 620, 24),
+        item('q', 177, 620, 5, 'Italic', separate),
+        item('is odd.', separate ? 100 : 185, separate ? 608 : 620, 28),
+        item(
+          'We retain the complete values observed in the test.',
+          separate ? 134 : 219,
+          separate ? 608 : 620,
+          202,
+          'Body',
+          true
+        )
+      ]
+    }
+    const { units } = extractDocument({ pages: [page] })
+    const condition = units.find((unit) => unit.source.startsWith('where t'))
+    if (separate) {
+      expect(condition?.source).toBe('where t ≥ 2 and q')
+      expect(units.some((unit) => unit.source.startsWith('is odd. We retain'))).toBe(true)
+    } else {
+      expect(condition?.source).toBe(
+        'where t ≥ 2 and q is odd. We retain the complete values observed in the test.'
+      )
+      expect(condition?.items).toEqual(page.items.map((_, index) => `1:${index}`))
+      expect(condition?.fragments).toHaveLength(1)
+    }
+  }
+)
+
+test.each([true, false])(
+  'preserves a repeated modulo label when its native subscript touches (%s)',
+  (attached) => {
+    const item = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      scale: number
+    ): PdfLayoutTextItem => ({
+      str,
+      width,
+      height: scale,
+      transform: [scale, 0, 0, scale, x, y],
+      dir: 'ltr',
+      hasEOL: false,
+      fontName: 'Plot',
+      fontAscent: 0.75,
+      fontDescent: -0.2
+    })
+    const items = [500, 330].flatMap((y) => [
+      item('g', 360, y, 3, 1.2),
+      item(' ', 363, y, 3, 1.2),
+      item('modulo', 366, y, 36, 1.2),
+      item(' ', 402, y, 3, 1.2),
+      item('g', 405, y, 4, 1.2),
+      { ...item('', 409, y, 0, 0), hasEOL: true },
+      {
+        ...item('2', attached ? 409 : 418, y - 4.4, 4, 0.7),
+        height: 9.4,
+        transform: [0.7, 0, 0, 9.4, attached ? 409 : 418, y - 4.4]
+      }
+    ])
+    const page: PdfLayoutPage = { page: 1, width: 612, height: 792, rotation: 0, items }
+    const { units } = extractDocument({ pages: [page] })
+    const labels = units.filter((unit) => unit.source === 'g modulo g')
+    expect(labels).toHaveLength(2)
+    expect(labels.every((unit) => unit.sourceOnly && unit.preserve === 'formula')).toBe(attached)
+  }
+)
+
+test.each([true, false])(
+  'preserves a raised modulo numerator with a matching native equation rail (%s)',
+  (aligned) => {
+    const row = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      height = 11,
+      fontName = 'Body',
+      hasEOL = false
+    ): PdfLayoutTextItem => ({
+      str,
+      width,
+      height,
+      dir: 'ltr',
+      transform: [height, 0, 0, height, x, y],
+      fontName,
+      fontAscent: 0.75,
+      fontDescent: -0.2,
+      fontVertical: false,
+      hasEOL
+    })
+    const items = [
+      row('R =', aligned ? 254 : 250, 390, 28),
+      row('3', 282, 397.5, 5),
+      row('k', 288.5, 401.5, 5, 8, 'Script'),
+      row('mod 5', 295.5, 401.5, 23, 8, 'ScriptText'),
+      row('β', 319, 397.5, 5, 11, 'Math'),
+      row('⌊k/3⌋', 325, 401.5, 21, 8, 'Script', true),
+      row('k!!', 307, 382.5, 13, 11, 'Math', true),
+      row('.', 348, 390, 3, 11, 'Math'),
+      row('(7)', 526, 390, 14, 11, 'Body', true)
+    ]
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 612, height: 792, rotation: 0, items }]
+    })
+    const numerator = units.find((unit) => unit.source.includes('mod 5'))
+    expect(numerator?.source).toBe('3 k mod 5β⌊k/3⌋')
+    expect(Boolean(numerator?.sourceOnly)).toBe(aligned)
+    expect(numerator?.preserve).toBe(aligned ? 'formula' : undefined)
+  }
+)
+
+test.each(['wrapped', 'closed', 'separate font'])(
+  'uses the caption description font across native rows after a larger label: %s',
+  (shape) => {
+    const row = (text: string, x: number, y: number, width: number, end = true) => ({
+      ...item(text, x, y, width, 7, end),
+      fontName: 'Caption',
+      fontVertical: false
+    })
+    const paragraph = [
+      { ...item('Fig. 1.', 48, 170, 26, 8.5, false), fontName: 'Label', fontVertical: false },
+      row(
+        'The reinforced enclosure in the test assembly is' + (shape === 'closed' ? ' closed.' : ''),
+        77,
+        170,
+        219
+      ),
+      {
+        ...row('supported by four horizontal beams in the test', 48, 178, 231),
+        ...(shape === 'separate font' ? { fontName: 'Other' } : {})
+      },
+      row('configuration shown in the diagram.', 48, 186, 152),
+      {
+        ...item('This independent paragraph describes the test procedure.', 48, 210),
+        fontName: 'Body'
+      }
+    ]
+    const { units } = extractDocument(document([page(paragraph)]))
+    const caption = units.find((unit) => unit.items.includes('1:0'))
+    expect(caption?.items).toEqual(
+      shape === 'wrapped' ? ['1:0', '1:1', '1:2', '1:3'] : ['1:0', '1:1']
+    )
+    expect(caption?.fragments).toHaveLength(1)
+    expect(units.find((unit) => unit.items.includes('1:4'))?.items).toEqual(['1:4'])
+  }
+)
+
+test('reassembles a wrapped word after separately preserved inline math', () => {
+  const row = (text: string, x: number, y: number, width: number, end = false) => ({
+    ...item(text, x, y, width, 10, end),
+    fontName: 'Body',
+    fontVertical: false
+  })
+  const math = (text: string, x: number, y: number, width: number) => ({
+    ...row(text, x, y, width),
+    fontName: 'Math'
+  })
+  const { units } = extractDocument(
+    document([
+      page([
+        row('In the trial where', 54, 300, 86),
+        math('n', 146, 300, 6),
+        row('= 42 the value of', 157, 300, 76),
+        math('\u000f', 238, 300, 4),
+        row('is of the or-', 246, 300, 53, true),
+        row('der 1', 54, 312, 22),
+        math('/', 76, 312, 5),
+        row('12 of its scale. The order remains stable in each observation.', 81, 312, 218, true),
+        row('The independent measurement confirms this result.', 54, 324, 224, true)
+      ])
+    ])
+  )
+  const word = units.find((unit) => unit.items.includes('1:4'))
+  expect(word?.source).toContain('is of the order 1/12 ')
+  expect(word?.items).toContain('1:5')
+  expect(word?.items).not.toContain('1:3')
+  expect(units.find((unit) => unit.items.includes('1:3'))).toMatchObject({
+    sourceOnly: true,
+    preserve: 'formula'
+  })
+})
+
+test.each([true, false])(
+  'keeps a native word ending before its display after a page turn (%s)',
+  (centered) => {
+    const row = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      fontName = 'Body',
+      hasEOL = false
+    ): PdfLayoutTextItem => {
+      const height = fontName === 'Script' ? 6.97385 : 9.96264
+      return {
+        str,
+        width,
+        height,
+        transform: [height, 0, 0, height, x, y],
+        dir: 'ltr',
+        fontName,
+        fontVertical: false,
+        fontAscent: fontName === 'Script' ? 0.694 : fontName === 'Emphasis' ? 0.716 : 0.75,
+        fontDescent: fontName === 'Script' ? -0.204 : fontName === 'Emphasis' ? -0.205 : -0.25,
+        hasEOL
+      }
+    }
+    const pages = [
+      [
+        row('θ', 392, 82.44, 6, 'Math'),
+        row(', stays close to the reference condi-', 411, 82, 151, 'Body', true),
+        row('The estimated value of', 347, 70, 73),
+        row('σ', 424, 70, 6, 'Math'),
+        row('θ', 429, 69, 5, 'Script'),
+        row('with', 439, 70, 19),
+        row('θ', 463, 70, 6, 'Math'),
+        row('can be described by', 473, 70, 89)
+      ],
+      [
+        row('a model at', 54, 304, 64),
+        row('= 0.42 (Fig. 3(a)).', 140, 304, 89),
+        row('The estimate', 236, 304, 63, 'Body', true),
+        row('maximum', 128, 292, 43, 'Emphasis'),
+        row('in the number of relevant', 174, 292, 125, 'Body', true),
+        row('independent sample regions', 53.99995, 280, 119),
+        row('at the point of classifi-', 189, 280, 110, 'Body', true),
+        row('cation,', 54, 268, 29),
+        row('σ', centered ? 152 : 54, 249, 6, 'Math')
+      ]
+    ].map((items, i) => ({ page: i + 1, width: 612, height: 792, rotation: 0, items }))
+    const { units } = extractDocument({ pages })
+    const paragraph = units.find((unit) => unit.source.includes('can be described by'))
+    expect(paragraph?.source.endsWith('classification,')).toBe(centered)
+    expect(paragraph?.fragments).toHaveLength(centered ? 3 : 2)
+    expect(units.find((unit) => unit.items.includes('2:8'))).toMatchObject({
+      sourceOnly: true,
+      preserve: 'formula'
+    })
+  }
+)
+
+test.each([0, 3])(
+  'separates a fraction denominator from an independent summation index (shift=%s)',
+  (shift) => {
+    const fontMetrics: Record<string, [number, number]> = {
+      LargeMath: [0.04, -1.4],
+      Index: [0.703, -0.204],
+      IndexRelation: [0.577, -0.076],
+      Variable: [0.705, -0.205]
+    }
+    const run = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      fontName = 'Body',
+      size = 10,
+      hasEOL = false
+    ): PdfLayoutTextItem => ({
+      str,
+      width,
+      height: size,
+      fontName,
+      dir: 'ltr',
+      hasEOL,
+      fontVertical: false,
+      transform: [size, 0, 0, size, x, y],
+      fontAscent: fontMetrics[fontName]?.[0] ?? 0.75,
+      fontDescent: fontMetrics[fontName]?.[1] ?? -0.25
+    })
+    const endLine = (x: number, y: number) => run('', x, y, 0, 'Body', 0, true)
+    const items = [
+      run(
+        'These measurements are taken independently before averaging,',
+        70,
+        326,
+        323,
+        'Body',
+        10,
+        true
+      ),
+      run('1', 210.001, 307.12, 4.981),
+      endLine(195, 293.56),
+      run('# states', 195, 293.56, 35.005),
+      endLine(234.12, 309.88),
+      run('∑', 234.12 + shift, 309.88, 14.386, 'LargeMath'),
+      endLine(232.8, 288.52),
+      run('u', 232.8, 288.52, 4.512, 'Index', 7),
+      run('∈', 237.36, 288.52, 5.363, 'IndexRelation', 7),
+      run('S', 242.76, 288.52, 6.528, 'Index', 7),
+      endLine(251.4, 300.4),
+      run('Pr', 251.4, 300.4, 10.735),
+      run('[', 262.08, 308.44, 4.144, 'LargeMath'),
+      run('au', 267.96, 300.4, 10.849, 'Variable'),
+      run('=', 281.52, 300.4, 7.741),
+      run('u', 292.081, 300.4, 5.689, 'Variable'),
+      run(']', 299.4, 308.44, 4.144, 'LargeMath'),
+      run('= 1', 306.36, 300.4, 15.421),
+      run('.', 321.84, 300.4, 2.76, 'Variable'),
+      endLine(70, 269),
+      run('This equality gives the desired value.', 70, 269, 216)
+    ]
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 612, height: 792, rotation: 0, items }]
+    })
+    const denominator = units.find((unit) => unit.originalStrings.includes('# states'))
+    if (shift) {
+      expect(denominator?.source).toBe('# states u∈S')
+      return
+    }
+    const limit = units.find((unit) => unit.originalStrings.includes('∈'))
+    expect(denominator).toMatchObject({
+      source: '# states',
+      sourceOnly: true,
+      preserve: 'formula',
+      originalStrings: ['# states']
+    })
+    expect(limit).toMatchObject({
+      source: 'u∈S',
+      sourceOnly: true,
+      preserve: 'formula',
+      originalStrings: ['u', '∈', 'S']
+    })
+    expect(denominator?.fragments[0].rect.right).toBeLessThan(limit?.fragments[0].rect.x ?? 0)
+    expect(units.flatMap((unit) => unit.items).sort()).toEqual(
+      items.flatMap((item, index) => (item.str ? [`1:${index}`] : [])).sort()
+    )
+  }
+)
+
+test.each([true, false])(
+  'preserves adjoining headings when a two-tier numeric table proves separate columns (%s)',
+  (aligned) => {
+    const item = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      hasEOL = false
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height: 10,
+      transform: [10, 0, 0, 10, x, y],
+      fontName: 'Body',
+      fontAscent: 0.76,
+      fontDescent: -0.24,
+      fontVertical: false,
+      hasEOL
+    })
+    const items = [
+      item('Table 2.', 56, 728, 37),
+      item('Observed measurements sorted by collection.', 102, 728, 212, true),
+      item('Sample', 68, 668, 34),
+      item('Session', 122, 668, 28),
+      item('Reading', 212, 668, 24),
+      item('q', 278, 668, 7),
+      item('e', 326, 668, 7),
+      item('Observer', 503, 668, 37, true),
+      item('/ count', 492, 656, 47, true)
+    ]
+    for (let row = 0; row < 2; row++) {
+      const y = 620 - row * 24
+      items.push(
+        item('k' + (row + 1), 81, y, 10),
+        item(String(10240081 + row), 116, y, 40),
+        item(String(49000 + row) + '.12', 169, y, 68),
+        item('2.04122', 252, y, 33),
+        item('3.17867', 300, y, 33),
+        item('0.57/1024', aligned || row === 0 ? 497 : 507, y, 43, true)
+      )
+    }
+    items.push(item('The adjoining material is a separate paragraph.', 56, 547, 223, true))
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 612, height: 792, rotation: 0, items }]
+    })
+    const header = units.find((unit) => unit.source === 'Sample Session')
+    expect(header?.items).toEqual(['1:2', '1:3'])
+    expect(header?.sourceOnly).toBe(aligned ? true : undefined)
+    expect(units.find((unit) => unit.items.includes('1:21'))?.sourceOnly).toBeUndefined()
+  }
+)
+
+test.each([false, true])(
+  'keeps a residue list with the preceding congruence at the body margin (shifted=%s)',
+  (shifted) => {
+    const item = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      fontName = 'Body',
+      height = 12,
+      hasEOL = false
+    ): PdfLayoutTextItem => ({
+      str,
+      width,
+      height,
+      dir: 'ltr',
+      transform: [height, 0, 0, height, x, y],
+      fontName,
+      fontVertical: false,
+      fontAscent: 0.75,
+      fontDescent: -0.25,
+      hasEOL
+    })
+    const left = shifted ? 84 : 72
+    const items = [
+      item('The result follows from the previous calculation.', 72, 700, 330, 'Body', 12, true),
+      item('where', 72, 670, 29),
+      item('H', 105, 670, 8, 'Math'),
+      item('q', 113, 668, 4, 'Script', 8),
+      item('(', 117, 670, 4, 'Roman'),
+      item('t', 121, 670, 6, 'Math'),
+      item(')', 127, 670, 4, 'Roman'),
+      item(
+        'denotes the number of selected terms which are congruent',
+        135,
+        670,
+        390,
+        'Body',
+        12,
+        true
+      ),
+      item('to', left, 655.5, 10),
+      item('2, 4, 6, · · · ,', left + 14, 655.5, 61, 'Roman'),
+      item('q − 4, q − 2', left + 79, 655.5, 59, 'Math'),
+      item('modulo', left + 142, 655.5, 37),
+      item('q', left + 183, 655.5, 6, 'Math'),
+      item('.', left + 189, 655.5, 3),
+      item('', 72, 630, 0, 'Heading', 0, true),
+      item('Theorem 2.3', 72, 630, 75, 'Heading'),
+      item(
+        'Assume that the next parameter is a positive integer.',
+        151,
+        630,
+        220,
+        'Body',
+        12,
+        true
+      ),
+      item('The next calculation illustrates the final comparison.', 72, 610, 330, 'Body', 12, true)
+    ]
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 600, height: 800, rotation: 0, items }]
+    })
+    const statement = units.find((unit) => unit.items.includes('1:7'))
+    expect(statement?.items.includes('1:8')).toBe(!shifted)
+    expect(units.filter((unit) => unit.items.includes('1:8'))).toHaveLength(1)
+    if (!shifted) expect(statement?.source).toContain('congruent to 2, 4, 6')
+  }
+)
+
+test.each([true, false])(
+  'preserves both hanging citation columns under a larger same-face heading (%s)',
+  (aligned) => {
+    const row = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      height = 10
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height,
+      transform: [height, 0, 0, height, x, y],
+      fontName: 'Serif',
+      hasEOL: true,
+      fontAscent: 0.7,
+      fontDescent: -0.2,
+      fontVertical: false
+    })
+    const body =
+      'The measurements were collected under identical conditions and independently assessed.'
+    const items = [
+      row(body, 50, 660, 461, 11),
+      row('REFERENCES', 273, 600, 66, 11),
+      ...[50, 320].flatMap((x, column) =>
+        ['Vale', 'Mora', 'Stone'].flatMap((name, index) => {
+          const y = 581 - index * 26 - (column && !aligned ? 3 : 0)
+          return [
+            row(`${name}, J. K. 2018, Sample Review,`, x, y, index === 2 ? 164 : 237),
+            row('Studies in Measurement, 9, 90', x + 10, y - 13, index === 2 ? 143 : 215)
+          ]
+        })
+      )
+    ]
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 612, height: 792, rotation: 0, items }]
+    })
+    const leftTail = units.find((unit) => unit.items.includes('1:7'))
+    expect(leftTail).toBeDefined()
+    expect(leftTail?.sourceOnly).toBe(aligned ? true : undefined)
+    expect(leftTail?.preserve).toBe(aligned ? 'reference' : undefined)
+    expect(units.find((unit) => unit.source === body)?.sourceOnly).toBeUndefined()
+  }
+)
+
+test.each(['monospace', 'serif'])(
+  'preserves a complete indexed command in its listing font (%s)',
+  (family) => {
+    const item = (
+      str: string,
+      y: number,
+      width: number,
+      fontFamily = 'serif'
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height: 10,
+      transform: [10, 0, 0, 10, 72, y],
+      fontName: fontFamily === 'monospace' ? 'Mono' : 'Body',
+      fontFamily,
+      hasEOL: true,
+      fontAscent: 0.7,
+      fontDescent: -0.2,
+      fontVertical: false
+    })
+    const command = 'Tools[Series][Expand](factor(q+1)*q, q, r);'
+    const items = [
+      item('The next example evaluates the entire expression in one step.', 720, 330),
+      item(command, 692, 220, family),
+      item('The resulting coefficients can be compared with the previous example.', 660, 360)
+    ]
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 600, height: 792, rotation: 0, items }]
+    })
+    const example = units.find((unit) => unit.items.includes('1:1'))
+    expect(example?.source).toContain(command)
+    expect(example?.preserve).toBe(family === 'monospace' ? 'code' : undefined)
+    expect(units.find((unit) => unit.items.includes('1:0'))?.sourceOnly).toBeUndefined()
+    expect(units.find((unit) => unit.items.includes('1:2'))?.sourceOnly).toBeUndefined()
+  }
+)
+
+test.each([
+  ['joins the justified column turn', 73, 'is assigned to the', true],
+  ['keeps the same phrase above the column foot separate', 95, 'is assigned to the', false],
+  ['keeps a complete preceding sentence separate', 73, 'is already assigned.', false]
+] as const)('%s', (_, headY, headEnd, joined) => {
+  const native = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    hasEOL = true,
+    fontName = 'Body'
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: 11,
+    transform: [11, 0, 0, 11, x, y],
+    fontName,
+    fontAscent: 0.8,
+    fontDescent: -0.2,
+    fontVertical: false,
+    hasEOL
+  })
+  const rail = (text: string, x: number, top: number) =>
+    Array.from({ length: 20 }, (_, row) => native(text, x, top - row * 12.8, 240))
+  const left = 'In this procedure each entry'
+  const right = 'candidate group before it can be processed.'
+  const items = [
+    native('Independent layout observations', 50, 725, 500),
+    ...rail('Different groups use separate processing steps.', 50, 560),
+    native(left, 50, headY, 150, false),
+    native('q', 203, headY, 5, false, 'Variable'),
+    native(headEnd, 211, headY, 79),
+    native(right, 310, 560, 240),
+    native('A new statement starts here and continues onto', 310, 547, 240),
+    native('another line that marks the end of this passage.', 310, 534, 185),
+    ...rail('Additional processing stages are listed in order.', 310, 480)
+  ]
+  const result = extractDocument(
+    document([{ page: 1, width: 600, height: 840, rotation: 0, items }])
+  )
+  const head = result.units.find((unit) => unit.originalStrings.includes(left))
+  const tail = result.units.find((unit) => unit.originalStrings.includes(right))
+  expect(head).toBeDefined()
+  expect(tail).toBeDefined()
+  expect(head === tail).toBe(joined)
+  if (joined) {
+    expect(head!.source).toContain(`${left} q ${headEnd} ${right}`)
+    expect(head!.fragments.map(({ rect }) => rect.x)).toEqual([50, 310])
+  }
+  expect(result.units.flatMap((unit) => unit.items).sort()).toEqual(
+    items.map((_, index) => `1:${index}`).sort()
+  )
+})
+
+test.each([false, true])(
+  'keeps a theorem conclusion together after inline math (%s)',
+  (shifted) => {
+    const item = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      fontName = 'Statement',
+      hasEOL = false
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height: str ? 12 : 0,
+      transform: [12, 0, 0, 12, x, y],
+      fontName,
+      fontAscent: 0.8,
+      fontDescent: -0.2,
+      fontVertical: false,
+      hasEOL
+    })
+    const lead =
+      '. Let H be the order relation for the indexed family. Then there is a finite ordering'
+    const tail = 'of W respecting H .'
+    const tailShift = shifted ? 15 : 0
+    const items = [
+      item('Theorem 3.', 70, 606, 68, 'Bold'),
+      item(
+        'Let the indexed family contain all partitions of the finite set under the stated rule.',
+        145,
+        606,
+        395,
+        'Statement',
+        true
+      ),
+      item(
+        'Suppose that its signature is a permitted assignment for every index, with',
+        70,
+        592,
+        470
+      ),
+      item('', 70, 578, 0, 'Symbol', true),
+      item('|', 70, 578, 4, 'Symbol'),
+      item('S', 74, 578, 8, 'Variable'),
+      item('(', 82, 578, 5, 'Math'),
+      item('t', 87, 578, 5, 'Variable'),
+      item(')', 92, 578, 5, 'Math'),
+      item('|', 97, 578, 3, 'Symbol'),
+      item('=', 104, 578, 9, 'Math'),
+      item('q', 117, 578, 7, 'Variable'),
+      item('. Let', 124, 578, 26),
+      item('H', 154, 578, 8, 'Variable'),
+      item('be the order relation for the indexed family', 168, 578, 219),
+      item('. Then there is a finite ordering', 387, 578, 153, 'Statement', true),
+      item('of', 70 + tailShift, 564, 10),
+      item('W', 84 + tailShift, 564, 9, 'Variable'),
+      item('respecting', 98 + tailShift, 564, 49),
+      item('H', 151 + tailShift, 564, 8, 'Variable'),
+      item('.', 161 + tailShift, 564, 4),
+      item('', 82, 543, 0, 'Body', true),
+      item(
+        'The assumption also implies several independent facts about the indexing rule.',
+        82,
+        543,
+        458,
+        'Body',
+        true
+      )
+    ]
+    const { units } = extractDocument({
+      pageCount: 3,
+      pages: [{ page: 1, width: 612, height: 792, rotation: 0, items }]
+    })
+    const formula = units.find((unit) => unit.source === '|S(t)| = q')
+    const conclusion = units.find((unit) => unit.source.startsWith('. Let H'))
+    expect(formula).toMatchObject({ sourceOnly: true, preserve: 'formula' })
+    expect(conclusion?.source).toBe(shifted ? lead : lead + ' ' + tail)
+    expect(conclusion?.fragments).toHaveLength(shifted ? 1 : 2)
+    expect(units.some((unit) => unit.source === tail)).toBe(shifted)
+    expect(units.flatMap((unit) => unit.items).sort()).toEqual(
+      items.flatMap((run, index) => (run.str.trim() ? ['1:' + index] : [])).sort()
+    )
+  }
+)
+
+test.each([false, true])(
+  'joins a short source phrase below a centered cover title (%s)',
+  (shifted) => {
+    const item = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      height: number,
+      fontName: string,
+      hasEOL = false
+    ): PdfLayoutTextItem => ({
+      str,
+      width,
+      height,
+      dir: 'ltr',
+      transform: [height, 0, 0, height, x, y],
+      fontName,
+      hasEOL,
+      fontAscent: 0.82,
+      fontDescent: -0.18,
+      fontVertical: false
+    })
+    const lead = 'Spectral Variation of Nearby Sources: Contributions from'
+    const tail = 'Rare Sources'
+    const items = [
+      item(lead, 79, 718, 454, 12, 'Title', true),
+      item(tail, shifted ? 250 : 242, 704, 128, 12, 'Title'),
+      item('Anna M. Reed,', 144, 669, 63, 9, 'Names'),
+      item('1', 207, 673, 4, 6, 'Marks'),
+      item('Lee Baker,', 214, 669, 67, 9, 'Names'),
+      item('1', 281, 673, 4, 6, 'Marks'),
+      item('Mira O. Field,', 289, 669, 74, 9, 'Names'),
+      item('2', 363, 673, 4, 6, 'Marks'),
+      item('and Ellis Holt', 371, 669, 89, 9, 'Names'),
+      item('3', 460, 673, 4, 6, 'Marks', true),
+      item('1', 246, 632, 4, 6, 'Marks'),
+      item('Northfield University', 250, 629, 116, 8, 'Office'),
+      item('2', 249, 620, 4, 6, 'Marks'),
+      item('Westbridge College', 253, 617, 111, 8, 'Office'),
+      item('3', 268, 608, 4, 6, 'Marks'),
+      item('Regional Observatory', 272, 605, 72, 8, 'Office'),
+      item('Keywords:', 87, 567, 47, 10, 'Body'),
+      item('sources: ordinary measurements — methods: surveys', 140, 567, 350, 10, 'Body', true),
+      item(
+        'We measured several independent sources under unchanged conditions.',
+        50,
+        467,
+        475,
+        10,
+        'Body',
+        true
+      )
+    ]
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 612, height: 792, rotation: 0, items }]
+    })
+    const owner = units.find((unit) => unit.items.includes('1:0'))
+    expect(owner?.source).toBe(shifted ? lead : `${lead} ${tail}`)
+    expect(owner?.items).toEqual(shifted ? ['1:0'] : ['1:0', '1:1'])
+    expect(units.find((unit) => unit.items.includes('1:2'))?.source).toContain('Anna M. Reed')
+  }
+)
+
+test.each([0, 12])(
+  'retains a centered native parity row below a summation bound (%s)',
+  (offset) => {
+    const item = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      height = 10,
+      fontName = 'Body',
+      hasEOL = false
+    ): PdfLayoutTextItem => ({
+      str,
+      width,
+      height,
+      dir: 'ltr',
+      fontName,
+      fontAscent: 0.78,
+      fontDescent: -0.23,
+      fontVertical: false,
+      hasEOL,
+      transform: [height, 0, 0, height, x, y]
+    })
+    const lead = 'The next display has a native lower condition.',
+      prose = 'The prose below the expression remains eligible.',
+      items = [
+        item(lead, 95, 339, 284, 10, 'Body', true),
+        item('P =', 132, 308.7, 23, 10, 'Symbol'),
+        item('∞', 179.5, 314.2, 6.2, 7.33, 'Symbol'),
+        item('∑︁', 176, 312.2, 0, 10, 'Large'),
+        item('ℓ', 176.5, 290.2, 3.4, 7.33, 'Variable'),
+        item('=', 180.4, 290.2, 4.7, 7.33, 'Symbol'),
+        item('3', 185.1, 290.2, 3.7, 7.33),
+        item('ℓ', 174.2 + offset, 283.95, 3.4, 7.33, 'Variable'),
+        item('odd', 179.7 + offset, 283.95, 11.4, 7.33),
+        item('𝑃ℓ (𝑥) 𝑑𝑥.', 203, 308.73, 54, 10, 'Variable', true),
+        item(prose, 95, 257, 292, 10, 'Body', true)
+      ]
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 612, height: 792, rotation: 0, items }]
+    })
+    const condition = units.find((unit) => unit.source === 'ℓ odd')
+    expect(condition?.items).toEqual(['1:7', '1:8'])
+    expect(condition?.sourceOnly).toBe(offset ? undefined : true)
+    expect(condition?.preserve).toBe(offset ? undefined : 'formula')
+    expect(units.find((unit) => unit.source === prose)?.sourceOnly).toBeUndefined()
+  }
+)
+
+test.each([false, true])(
+  'keeps paired opening captions within their native columns (%s)',
+  (inset) => {
+    const run = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      height = 9
+    ): PdfLayoutTextItem => ({
+      str,
+      height,
+      width,
+      dir: 'ltr',
+      transform: [height, 0, 0, height, x, y],
+      fontName: 'Body',
+      fontAscent: 0.85,
+      fontDescent: -0.25,
+      fontVertical: false,
+      hasEOL: true
+    })
+    const a = [
+      '(a) Summary of the first baseline.',
+      'The first diagram shows the underlying samples',
+      'along with the mean of their repeated measurements',
+      'for each condition.'
+    ]
+    const b = [
+      '(b) Results from the independent comparison.',
+      'The comparison uses matching observations from',
+      'the second period. Each point shows the count',
+      'of confirmed readings assigned to the category',
+      'and the error bars summarize the resulting variance.',
+      'The middle region contains the larger group.',
+      'The last row shows its median.'
+    ]
+    const items = [
+      ...a.map((s, n) => run(s, 108, 560 - n * 10, n === a.length - 1 ? 92 : 194)),
+      ...b.map((s, n) => run(s, 307, 590 - n * 10, n === b.length - 1 ? 106 : 194)),
+      run(
+        'The full body paragraph then compares observations from both diagrams in the experiment.',
+        inset ? 120 : 108,
+        497,
+        397,
+        10
+      )
+    ]
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 612, height: 792, rotation: 0, items }],
+      pageCount: 1
+    })
+    const left = units.find((unit) => unit.items.includes('1:0'))
+    const right = units.find((unit) => unit.items.includes('1:4'))
+    if (inset) {
+      expect(left?.source).not.toBe(a.join(' '))
+      return
+    }
+    expect(left?.source).toBe(a.join(' '))
+    expect(right?.source).toBe(b.join(' '))
+    expect(left?.fragments.length).toBe(1)
+    expect(right?.fragments.length).toBe(1)
+    expect(units.flatMap((unit) => unit.items).toSorted()).toEqual(
+      items.map((_, index) => '1:' + index).toSorted()
+    )
+  }
+)
+
+test.each([true, false])(
+  'closes a native proper name across columns while keeping the intervening footnote (%s)',
+  (witness) => {
+    const row = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      height = 12,
+      hasEOL = true
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height,
+      transform: [height, 0, 0, height, x, y],
+      fontName: 'Body',
+      fontAscent: 0.8,
+      fontDescent: -0.2,
+      fontVertical: false,
+      hasEOL
+    })
+    const previous: PdfLayoutPage = {
+      page: 1,
+      width: 600,
+      height: 800,
+      rotation: 0,
+      items: [
+        row('We describe the measurements from the independent phase of the survey.', 50, 708, 500),
+        row(
+          'The instruments were calibrated by the ' +
+            (witness ? 'Birch' : 'Willow') +
+            ' Laboratory.',
+          50,
+          693,
+          500
+        ),
+        row('The report summarizes the results in three panels.', 50, 678, 310)
+      ]
+    }
+    const page: PdfLayoutPage = {
+      page: 2,
+      width: 600,
+      height: 800,
+      rotation: 0,
+      items: [
+        row('The first column starts at the top of the page', 59, 720, 231),
+        row('and continues independently of the attached notes.', 50, 705, 240),
+        row('Readings from the second survey provide a check', 59, 142, 231),
+        row('on the reported baseline and show the intervals.', 50, 127, 240),
+        row('For the full record we refer to the Birch Labora-', 50, 112, 240, 12, false),
+        row('', 59, 84, 0, 0),
+        row('3', 59, 84, 4, 7, false),
+        row('https://example.org/record', 66, 80, 105, 10, false),
+        row('', 310, 720, 0, 0),
+        row('tory site', 310, 720, 52, 12, false),
+        row('4', 362, 724, 4, 8, false),
+        row('for the same sets of experimental', 369, 720, 181),
+        row('data.', 310, 705, 24),
+        row('These measurements set limits on the expected', 319, 690, 231),
+        row('change in output across the first set of trials.', 310, 675, 240),
+        row('Results agree within uncertainty.', 310, 660, 170)
+      ]
+    }
+    const { units } = extractDocument({ pages: [previous, page], pageCount: 2 })
+    const owner = (index: number) => units.find((unit) => unit.items.includes(`2:${index}`))
+    const left = owner(4)
+    expect(left === owner(9)).toBe(witness)
+    expect(left === owner(12)).toBe(witness)
+    expect(left).not.toBe(owner(6))
+    expect(owner(6)?.source).toBe('3 https://example.org/record')
+    expect(
+      left?.source.endsWith(
+        witness ? 'Laboratory site4 for the same sets of experimental data.' : 'Labora-'
+      )
+    ).toBe(true)
+    expect(
+      units.flatMap((unit) => unit.items.filter((key) => key.startsWith('2:'))).toSorted()
+    ).toEqual(page.items.flatMap((part, index) => (part.str ? [`2:${index}`] : [])).toSorted())
+  }
+)
+
+test.each([false, true])(
+  'joins a centered preposition title with a verified contact line (%s)',
+  (shifted) => {
+    const page = centeredCoverTitlePage()
+    const [head, tail, author, heading, body] = page.items
+    const row = (
+      template: PdfLayoutTextItem,
+      str: string,
+      y: number,
+      width: number,
+      height: number
+    ): PdfLayoutTextItem => ({
+      ...template,
+      str,
+      width,
+      height,
+      transform: [height, 0, 0, height, (page.width - width) / 2, y]
+    })
+    const title = row(head, 'A comparative model of the exchange', 710, 250, 17)
+    const ending = row(tail, 'for the common Alpine meadow', 688, 192, 17)
+    const byline = row(author, 'Anna Morgan', 658, 76, 12)
+    const contact = row(body, 'author@example.test', 644, 122, 12)
+    if (shifted) contact.transform[4] += 8
+    const abstract = row(heading, 'Abstract', 610, 45, 10)
+    const blank = (native: PdfLayoutTextItem): PdfLayoutTextItem => ({
+      ...native,
+      str: '',
+      width: 0,
+      height: 0
+    })
+    page.items = [
+      title,
+      ending,
+      blank(byline),
+      byline,
+      blank(contact),
+      contact,
+      blank(abstract),
+      abstract,
+      body
+    ]
+    const { units } = extractDocument({ pages: [page] })
+    const owner = units.find((unit) => unit.items.includes('1:0'))
+    expect(owner?.source).toBe(shifted ? title.str : title.str + ' ' + ending.str)
+    expect(owner?.items).toEqual(shifted ? ['1:0'] : ['1:0', '1:1'])
+    expect(units.find((unit) => unit.items.includes('1:3'))?.items).toEqual(['1:3'])
+  }
+)
+
+test.each([true, false])(
+  'preserves a compact centered bibliography only when its first lane has closed journal records (%s)',
+  (closed) => {
+    const row = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      height = 9,
+      fontName = 'References',
+      hasEOL = true
+    ): PdfLayoutTextItem => ({
+      str,
+      width,
+      height,
+      dir: 'ltr',
+      transform: [height, 0, 0, height, x, y],
+      fontName,
+      hasEOL,
+      fontAscent: 0.7,
+      fontDescent: -0.2,
+      fontVertical: false
+    })
+    const items = [
+      row(
+        'The inspection combined observations from multiple test sites.',
+        60,
+        629,
+        500,
+        10,
+        'Body'
+      ),
+      row(
+        'The final control measurements were repeated at each test site.',
+        51,
+        616,
+        510,
+        10,
+        'Body'
+      ),
+      row(
+        'These results describe the overall outcome of the calibration.',
+        51,
+        603,
+        443,
+        10,
+        'Body'
+      ),
+      row('REFERENCES', 272, 550, 68, 10, 'Body', false),
+      row('Arden, F., et al. 2016, Research Notes, 17, 243', 51, 531, 170),
+      row('Baird, L., et al. 2012, Review Letters, 24, B27', 51, 515, 185),
+      row('De´', 51, 499, 20, 9, 'References', false),
+      row('lan, D., et al. 2019, Field Notes, 12, D11', 67, 499, 158),
+      row('Evans, M., et al. 2020, Field Reports, 4, 12', 51, 483, 177),
+      row('Finch, B., et al. 1995, Journal Letters, 25, 67', 51, 467, 178),
+      row(
+        closed
+          ? 'Grady, E., et al. 1998, Review Notes, 34, 23'
+          : 'These values were checked after sampling.',
+        51,
+        451,
+        176
+      ),
+      ...['Hale', 'Stone', 'Vale', 'Zane'].map((name, index) =>
+        row(name + ', F., et al. 2021, Research Letters, 13, 25', 321, 531 - index * 13, 178)
+      )
+    ]
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 612, height: 792, rotation: 0, items }]
+    })
+    expect(units.find((unit) => unit.items.includes('1:4'))?.preserve).toBe(
+      closed ? 'reference' : undefined
+    )
+    expect(units.find((unit) => unit.items.includes('1:0'))?.sourceOnly).toBeUndefined()
+  }
+)
+
+test.each([false, true])(
+  'retains an aligned cases brace and its fraction (shifted=%s)',
+  (shifted) => {
+    const row = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      fontName = 'Body',
+      hasEOL = false,
+      height = 12
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height,
+      transform: [height, 0, 0, height, x, y],
+      fontName,
+      fontAscent: fontName === 'Rail' ? 0.03 : 0.72,
+      fontDescent: fontName === 'Rail' ? -1.14 : -0.22,
+      fontVertical: false,
+      hasEOL
+    })
+    const items = [
+      row('The calibration uses the following function.', 90, 690, 199, 'Body', true),
+      row('g(t) =', 169, 650, 31, 'Math', true),
+      ...[...'⎧⎪⎪⎨⎪⎪⎩'].map((str, index) =>
+        row(
+          str,
+          shifted && index === 3 ? 201.3 : 200,
+          [677, 668, 665, 662, 644, 641, 638][index],
+          8.9,
+          'Rail',
+          index === 0 || index === 3,
+          10
+        )
+      ),
+      row('min', 208.9, 658, 19),
+      row('1', 241, 666, 6),
+      row('−', 250, 666, 9, 'Operator'),
+      row('𝑢', 262, 666, 6, 'Variable', true),
+      row('𝑣', 252, 650, 6, 'Variable'),
+      row(',', 273, 658, 4),
+      row('𝑡', 351, 658, 5, 'Variable'),
+      row('>', 359, 658, 8, 'Operator'),
+      row('0,', 370, 658, 8, 'Body', true),
+      row('2,', 208.9, 634, 10),
+      row('𝑡', 351, 634, 5, 'Variable'),
+      row('≤', 359, 634, 8, 'Operator'),
+      row('0.', 370, 634, 8, 'Body', true),
+      row('The threshold stays below the common upper bound.', 90, 610, 205, 'Body', true)
+    ]
+    const { units } = extractDocument({
+      pages: [{ page: 1, width: 612, height: 792, rotation: 0, items }]
+    })
+    for (const source of ['⎧', '⎪⎪⎨', 'min', '𝑣', '⎪⎪', '⎩2,']) {
+      const unit = units.find((unit) => unit.source === source)
+      expect(unit).toBeDefined()
+      expect(unit?.sourceOnly).toBe(shifted ? undefined : true)
+      expect(unit?.preserve).toBe(shifted ? undefined : 'formula')
+    }
+    expect(
+      units.filter((unit) => unit.source.startsWith('The ')).map((unit) => unit.sourceOnly)
+    ).toEqual([undefined, undefined])
+  }
+)
+
+test.each(['aligned', 'shifted continuation', 'unclosed comprehension', 'adjacent column'])(
+  'preserves an uncaptioned monospaced computation between prose paragraphs (%s)',
+  (shape) => {
+    const mono = (str: string, x: number, y: number, end = true, face = 'Code') => ({
+      ...item(str, x, y, str.length * 5),
+      fontFamily: 'monospace',
+      fontAscent: 0.7,
+      fontDescent: -0.23,
+      fontVertical: false,
+      fontName: face,
+      hasEOL: end
+    })
+    const listing = [
+      mono('label = str(raw).strip()', 54, 132),
+      mono('items = fetch(label)', 54, 144),
+      mono('chosen = [x for x in items', 54, 156, false),
+      mono('if', shape === 'shifted continuation' ? 58 : 99, 168, false, 'Keyword'),
+      mono('x[0] == True', shape === 'adjacent column' ? 390 : 114, 168, false),
+      mono('and x[1] == True' + (shape === 'unclosed comprehension' ? '' : ']'), 99, 180),
+      mono('total = count(chosen)', 54, 192, false),
+      mono('return', 54, 204, false, 'Keyword'),
+      mono('float(total)', 89, 204)
+    ]
+    const result = extractDocument(
+      document([
+        page([
+          {
+            ...item('An ordinary paragraph introduces the computation.', 50, 112),
+            fontName: 'Body'
+          },
+          ...listing,
+          {
+            ...item('The follow-up paragraph stays eligible for translation.', 50, 233),
+            fontName: 'Body'
+          }
+        ])
+      ])
+    )
+    const owned = result.units
+      .filter((unit) => unit.preserve === 'code' && unit.sourceOnly)
+      .flatMap((unit) => unit.items)
+      .sort()
+    expect(owned).toEqual(shape === 'aligned' ? listing.map((_, i) => '1:' + (i + 1)).sort() : [])
+    expect(result.units.find((unit) => unit.items.includes('1:0'))?.sourceOnly).toBeUndefined()
+    expect(result.units.find((unit) => unit.items.includes('1:10'))?.sourceOnly).toBeUndefined()
+  }
+)
+
+test.each(['monospace', 'serif'])(
+  'retains a complete computer algebra call between its prose lead and result (%s)',
+  (fontFamily) => {
+    const command = 'sum(1/(j+4)^2,j=2..infinity);'
+    const body = (str: string, y: number, width: number) => ({
+      ...item(str, 68, y, width, 10),
+      fontName: 'Body',
+      fontFamily: 'serif',
+      fontVertical: false
+    })
+    const code = {
+      ...item(command, 68, 476, 175, 10),
+      fontName: 'Code',
+      fontFamily,
+      fontVertical: false
+    }
+    const { units } = extractDocument(
+      document([
+        page([
+          body('We can evaluate the series in Sage:', 452, 210),
+          code,
+          body('Outputs a numerical estimate after a few seconds.', 500, 240)
+        ])
+      ])
+    )
+    const original = units.find((unit) => unit.items.includes('1:1'))
+    expect(original?.source).toBe(command)
+    expect(original?.preserve).toBe(fontFamily === 'monospace' ? 'code' : undefined)
+    expect(original?.sourceOnly).toBe(fontFamily === 'monospace' ? true : undefined)
+  }
+)
+
+test.each([true, false])(
+  'keeps wrapped comparison cells on their own row only with a native caption (%s)',
+  (captioned) => {
+    const item = (
+      str: string,
+      x: number,
+      y: number,
+      width: number,
+      height = 10
+    ): PdfLayoutTextItem => ({
+      str,
+      dir: 'ltr',
+      width,
+      height,
+      transform: [height, 0, 0, height, x, y],
+      fontName: 'Body',
+      fontAscent: 0.8,
+      fontDescent: -0.2,
+      fontVertical: false,
+      hasEOL: true
+    })
+    const items = [
+      item(
+        captioned ? 'Table 1: Comparison of instruments' : 'Comparison of instruments',
+        90,
+        710,
+        200
+      ),
+      item('Instrument', 70, 684, 65),
+      item('Measurement scope', 175, 684, 110),
+      item('Operational limits', 360, 684, 96)
+    ]
+    const scopes = [
+      ['Tracks changes in surface temperature', 'with a calibrated sensor'],
+      ['Captures wider changes in water level', 'during the rainy season'],
+      ['Reports average wind direction', 'during the observation window']
+    ]
+    for (const [n, scope] of scopes.entries()) {
+      const y = 666 - n * 36
+      items.push(
+        item(['Probe Alpha', 'Gauge Beta', 'Vane Gamma'][n], 70, y, 65),
+        item(scope[0], 175, y, 165),
+        item(scope[1], 175.3, y - 12, 130),
+        item('Requires a dry location', 360, y, 124),
+        item('for successful deployment', 360, y - 12, 135)
+      )
+    }
+    items.push(item('Measurement Results', 65, 540, 155, 14))
+    const { pages } = extractDocument({
+      pages: [{ page: 1, width: 600, height: 800, rotation: 0, items }]
+    })
+    const cells = pages[0].blocks.filter((block) => block.tableCell)
+    expect(cells.filter((cell) => cell.source.startsWith('Requires')).length).toBe(
+      captioned ? 3 : 0
+    )
+    if (captioned) {
+      for (const scope of scopes) {
+        expect(cells.some((cell) => cell.source === scope.join(' '))).toBe(true)
+      }
+    }
+  }
+)
+
+test('preserves separate quantity columns when printed numbers use several fonts', () => {
+  const item = (
+    str: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName = 'Body',
+    hasEOL = false
+  ): PdfLayoutTextItem => ({
+    str,
+    dir: 'ltr',
+    width,
+    height: 10,
+    transform: [10, 0, 0, 10, x, y],
+    fontName,
+    fontAscent: 0.8,
+    fontDescent: -0.2,
+    fontVertical: false,
+    hasEOL
+  })
+  const items = [
+    item('Table 1: Archived measurement bundles.', 154, 708, 240, 'Body', true),
+    item('Bundle', 150, 685, 32),
+    item('Description', 270, 685, 54),
+    item('Records', 360, 685, 45),
+    item('Size', 446, 685, 18, 'Body', true)
+  ]
+  const descriptions = ['Coastal temperatures', 'Daily rainfall', 'River water levels']
+  for (const [n, description] of descriptions.entries()) {
+    const y = 669 - n * 11
+    items.push(
+      item(['Collection A', 'Collection B', 'Collection C'][n], 150, y, 61),
+      item(description, 270, y, 72),
+      item(String(12 + n), 375, y, 10, 'Digits'),
+      item(',', 385.1, y, 3, 'Punctuation'),
+      item('000', 390, y, 15, 'Digits'),
+      item(n === 1 ? '200' : '20', n === 1 ? 427 : 421, y, n === 1 ? 15 : 10, 'Digits'),
+      item(n === 1 ? 'Bytes' : 'MBytes', n === 1 ? 444 : 433, y, n === 1 ? 20 : 31, 'Body', true)
+    )
+  }
+  const { pages } = extractDocument({
+    pages: [{ page: 1, width: 600, height: 800, rotation: 0, items }]
+  })
+  const cells = pages[0].blocks.filter((block) => block.tableCell)
+  for (const description of descriptions) {
+    expect(cells.find((cell) => cell.source === description)).toMatchObject({ source: description })
+    expect(cells.find((cell) => cell.source === description)?.sourceOnly).toBeUndefined()
+  }
+  expect(cells.filter((cell) => cell.sourceOnly && /Bytes$/.test(cell.source))).toHaveLength(3)
+  expect(cells.filter((cell) => cell.sourceOnly && /000$/.test(cell.source))).toHaveLength(3)
+})
+
+test.each([true, false])(
+  'releases a native connective that introduces a protected equality (prose follows: %s)',
+  (proseFollows) => {
+    const run = (
+      text: string,
+      x: number,
+      y: number,
+      width: number,
+      fontName = 'Body',
+      size = 9
+    ): PdfLayoutTextItem => ({
+      ...item(text, 50 + x, 660 + y, width, size, false),
+      transform: [size * 0.981, 0, 0, size, 50 + x, 660 + y],
+      fontName,
+      fontFamily: 'sans-serif',
+      fontAscent: fontName === 'Greek' ? 0.482 : 0.715,
+      fontDescent: -0.282,
+      fontVertical: false
+    })
+    const items = [
+      run('where', 0, 0, 24.2),
+      run(' ', 24.2, 0, 2.95),
+      run('K', 27.09, 0, 2.99, 'Italic'),
+      run('ref', 30.01, -1.88, 9.05, 'Italic', 7),
+      run(' ', 39.06, -1.88, 3.2, 'Italic', 7),
+      run('=', 42.26, 0, 7.27, 'Symbol', 9.34),
+      run(' ', 49.53, 0, 2.61, 'Symbol', 9.34),
+      run('2', 52.13, 0, 4.4),
+      run('K', 57.18, 0, 2.99, 'Italic'),
+      run('2', 60.59, 3.25, 3.49, 'Body', 7),
+      run('/', 64.69, 0, 5.43),
+      run('σ', 70.35, 0, 5.48, 'Greek'),
+      run(' ', 75.83, 0, 2.36, 'Greek'),
+      { ...run('is the nominal scale factor of the sensor', 78.19, 0, 171.4), hasEOL: true }
+    ]
+    if (!proseFollows) items[0].hasEOL = true
+    const { units } = extractDocument(document([page(items)]))
+    const connective = units.find((unit) => unit.items.includes('1:0'))
+    const relation = units.find((unit) => unit.items.includes('1:5'))
+    if (proseFollows) {
+      expect(connective).toMatchObject({ source: 'where', items: ['1:0'] })
+      expect(connective?.sourceOnly).toBeUndefined()
+      expect(relation).toMatchObject({ preserve: 'formula', sourceOnly: true })
+      expect(relation?.items).toEqual(['1:2', '1:3', '1:5', '1:7', '1:8', '1:9', '1:10', '1:11'])
+    }
+    expect(units.flatMap((unit) => unit.items).sort()).toEqual(
+      items.flatMap((run, index) => (run.str.trim() ? ['1:' + index] : [])).sort()
+    )
+  }
+)
+
+test('keeps wrapped frequency and angle ranges in their prose paragraph', () => {
+  const run = (
+    text: string,
+    x: number,
+    y: number,
+    width: number,
+    fontName = 'Body',
+    size = 12,
+    eol = false
+  ): PdfLayoutTextItem => ({ ...item(text, x, y, width, size, eol), fontName })
+  const items = [
+    run(
+      'Measurements were recorded at each position across a broad',
+      60,
+      380,
+      468,
+      'Body',
+      12,
+      true
+    ),
+    run('band (8-', 60, 400, 49),
+    run('15', 109, 400, 14),
+    run('Hz, a full period), and captured with a wide', 126, 400, 402, 'Body', 12, true),
+    run('coverage (', 60, 420, 52),
+    run('5', 112, 420, 6, 'Symbols'),
+    run('°', 118, 416, 3, 'Symbols', 8.5),
+    run('-', 124, 420, 4),
+    run('70', 131, 420, 12, 'Symbols'),
+    run('°', 143, 416, 3, 'Symbols', 8.5),
+    run(') over the entire observation window at each point', 146.5, 420, 381.5, 'Body', 12, true),
+    run('while the sensor position remained fixed.', 60, 440, 225, 'Body', 12, true)
+  ]
+  const { units } = extractDocument(document([page(items)]))
+  expect(units).toHaveLength(1)
+  expect(units[0].source).toMatch(/band \(8-15 Hz, a full period\), and captured with a wide/u)
+  expect(units[0].source).toMatch(/wide coverage \(5°\s*-\s*70°\s*\) over/u)
+  expect(units[0].sourceOnly).toBeUndefined()
+  expect(units[0].items).toEqual(items.map((_, i) => `1:${i}`))
+})

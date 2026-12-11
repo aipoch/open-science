@@ -1,4 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
+import { randomUUID } from 'node:crypto'
+import * as desktopInteraction from './desktop-interaction'
+import { currentDesktopCaller } from './desktop-native-contract'
+import { connectDesktopRuntime } from './desktop-runtime-client'
+import { startDesktopRuntimeTransport } from './desktop-runtime-transport'
 
 import {
   createApplicationCommandRouter,
@@ -24,6 +29,7 @@ import {
 } from './data-content-application-commands'
 import {
   materializeSessionConversationGraph,
+  sessionMetadataReceipt,
   SessionDetailsConflictError,
   SessionRevisionConflictError,
   SessionSizeLimitError,
@@ -32,6 +38,7 @@ import {
   type SessionDeletionResult
 } from '../shared/session-persistence'
 import { ApplicationCommandError } from '../shared/application-command-contract'
+import { SessionHistoryCursorStaleError } from '../shared/session-history'
 import * as Artifacts from '../shared/artifacts'
 import { MAIN_DELEGATION_POLICY_LIFECYCLE_CLIENT_ID } from '../shared/lifecycle-events'
 import { ApplicationEventHub } from './application-events'
@@ -92,6 +99,67 @@ const registeredCommands = (): Array<{ name: string }> => {
   return commands
 }
 
+it('routes research video export to the connected desktop document save dialog', async () => {
+  const deps = createDependencies()
+  const content = Buffer.from('<meta name="open-science-research-video" content="1">')
+  deps.managedPreview.readRange.mockImplementation(async () => ({
+    begin: 0,
+    end: content.length,
+    total: content.length,
+    data: content
+  }))
+  const router = createApplicationCommandRouter()
+  registerDataContentApplicationCommands(router.registrar, {
+    ...deps.dependencies,
+    videoExportTools: {
+      available: async () => true,
+      snapshot: vi.fn(),
+      acquire: vi.fn()
+    }
+  })
+  const command = dataContentApplicationCommands.previewResearchVideoExport
+  const server = await startDesktopRuntimeTransport({
+    version: 'test',
+    events: new ApplicationEventHub(),
+    commands: {
+      commandNames: () => [command.name],
+      invoke: (_name, call) =>
+        router.dispatcher.invoke(command, { ...call, args: [{ resourceId: 'resource-1' }] })
+    }
+  })
+  const fileInteraction = vi.spyOn(desktopInteraction, 'desktopFileInteraction').mockReturnValue(
+    desktopInteraction.createRemoteDesktopFileInteraction((request, callerId) => {
+      const caller = currentDesktopCaller()
+      return server.requestNative(request, callerId ?? caller?.clientId, caller?.signal)
+    })
+  )
+  const onNativeRequest = vi.fn(async () => ({ canceled: true }))
+  const client = await connectDesktopRuntime({
+    endpoint: server.endpoint,
+    onNativeRequest,
+    onEvent: () => {},
+    onDisconnect: () => {}
+  })
+  try {
+    const documentId = randomUUID()
+    await expect(
+      client.invoke(documentId, command.name, [{ resourceId: 'resource-1' }])
+    ).resolves.toEqual({ canceled: true })
+    expect(onNativeRequest).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        clientId: documentId,
+        request: expect.objectContaining({ operation: 'save-dialog' })
+      }),
+      expect.any(AbortSignal)
+    )
+  } finally {
+    client.close()
+    await server.close()
+    router.dispose()
+    fileInteraction.mockRestore()
+  }
+})
+
 // The inferred spy surface is intentionally retained so each assertion keeps its exact Vitest type.
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
 const createDependencies = () => {
@@ -116,6 +184,7 @@ const createDependencies = () => {
     finalizeRunArtifacts: vi.fn(async () => []),
     reconcilePendingArtifacts: vi.fn(async () => []),
     openFile: vi.fn(async () => undefined),
+    openInBrowser: vi.fn(async () => undefined),
     readPreview: vi.fn(async () => ({
       content: '',
       encoding: 'utf8' as const,
@@ -136,6 +205,7 @@ const createDependencies = () => {
   const managedFileVersions = {
     inspect: vi.fn(async () => ({ ok: false })),
     saveTextEdit: vi.fn(async () => ({ ok: false })),
+    saveBinaryEdit: vi.fn(async () => ({ ok: false })),
     diffText: vi.fn(async () => ({ ok: false })),
     cancelDiff: vi.fn(() => ({ ok: true, value: { cancelled: false } }))
   }
@@ -175,6 +245,9 @@ const createDependencies = () => {
     updatedAt: 1
   }
   const projects = {
+    optimizePrompt: vi.fn(async () => ({ text: 'Improved' })),
+    cancelPromptOptimization: vi.fn(async () => undefined),
+    recordOptimizationEvent: vi.fn(async () => undefined),
     create: vi.fn(async () => project),
     delete: vi.fn(async () => ({ status: 'cleanup-pending' as const })),
     get: vi.fn(async () => project),
@@ -200,6 +273,8 @@ const createDependencies = () => {
     retryRuntimeTerminalCommit: vi.fn(async () => undefined),
     searchMessages: vi.fn(),
     editDetails: vi.fn(async () => session),
+    rename: vi.fn(async () => sessionMetadataReceipt(session)),
+    setPinned: vi.fn(async () => sessionMetadataReceipt(session)),
     filterPdfContextCandidates: vi.fn(async () => ({
       sources: [],
       pendingAttachmentIds: []
@@ -209,6 +284,7 @@ const createDependencies = () => {
     list: vi.fn(),
     loadAll: vi.fn(),
     loadOne: vi.fn(),
+    loadHistoryPage: vi.fn(),
     loadUsage: vi.fn(),
     saveSession: vi.fn(async () => ({ created: true, session })),
     bindTaskSession: vi.fn(async () => session),
@@ -267,6 +343,17 @@ const createDependencies = () => {
       reportState: vi.fn(),
       dispose: vi.fn()
     },
+    pptxEditCommands: {
+      open: vi.fn(),
+      apply: vi.fn(),
+      save: vi.fn(),
+      close: vi.fn()
+    },
+    pptxDraftCommands: {
+      get: vi.fn(),
+      accept: vi.fn(),
+      reject: vi.fn()
+    },
     fileSaveCommands: {
       'file:artifact-save-progress': vi.fn(),
       'file:cancel-artifact-save': vi.fn(),
@@ -285,6 +372,18 @@ const createDependencies = () => {
     projectFiles,
     projects,
     sessions,
+    teamCases: {
+      listCases: vi.fn(async () => ({
+        ok: true as const,
+        page: { items: [], total: 0, page: 1, page_size: 20 }
+      })),
+      getCase: vi.fn(async () => ({ ok: false as const, errorCode: 'not-found' as const })),
+      importCase: vi.fn(async (caseId: string) => ({
+        status: 'handed-off' as const,
+        caseId
+      })),
+      cancelImport: vi.fn(() => ({ cancelled: false }))
+    },
     uploads,
     withDataRootWrite
   } as unknown as DataContentApplicationCommandDependencies
@@ -303,6 +402,18 @@ const createDependencies = () => {
     projects,
     session,
     sessions,
+    teamCases: {
+      listCases: vi.fn(async () => ({
+        ok: true as const,
+        page: { items: [], total: 0, page: 1, page_size: 20 }
+      })),
+      getCase: vi.fn(async () => ({ ok: false as const, errorCode: 'not-found' as const })),
+      importCase: vi.fn(async (caseId: string) => ({
+        status: 'handed-off' as const,
+        caseId
+      })),
+      cancelImport: vi.fn(() => ({ cancelled: false }))
+    },
     uploads,
     withDataRootWrite
   }
@@ -310,8 +421,29 @@ const createDependencies = () => {
 
 type DataContentCommandKey = keyof typeof dataContentApplicationCommands
 const WRAPPED_COMMAND_KEYS = [
+  'packageAttachmentExpand',
+  'packageAttachmentCancelDrop',
+  'packageAttachmentList',
+  'packageAttachmentRead',
+  'packageAttachmentDelete',
+  'packageAttachmentStageForChat',
+
+  'imageTaskStart',
+  'imageTaskGet',
+  'imageTaskList',
+  'imageTaskCancel',
+  'previewResearchVideoExport',
+  'previewResearchVideoCancel',
+  'researchVideoPresentationActive',
+  'filmPreview',
+  'researchVideoPresentationStart',
+  'researchVideoPresentationStatus',
+  'researchVideoPresentationRemove',
+  'researchVideoPresentationCancel',
+  'previewResearchVideoProgress',
   'artifactFinalizeRun',
   'artifactOpenFile',
+  'artifactOpenInBrowser',
   'lifecycleClientId',
   'runtimeWriterClaim',
   'projectCreate',
@@ -326,7 +458,16 @@ const WRAPPED_COMMAND_KEYS = [
   'sessionExportPackage',
   'sessionImportPackage',
   'sessionPackageOperation',
+  'caseAttachmentOpen',
+  'caseAttachmentRead',
+  'caseAttachmentClose',
+  'caseAttachmentProgress',
   'useCaseCatalog',
+  'useCaseIntroduction',
+  'teamCasesList',
+  'teamCaseDetail',
+  'teamCaseImport',
+  'teamCaseCancelImport',
   'sessionInspectDiagnostics',
   'sessionExportDiagnostics',
   'sessionCancelDiagnostics',
@@ -335,6 +476,7 @@ const WRAPPED_COMMAND_KEYS = [
   'sessionList',
   'sessionLoadAll',
   'sessionLoadOne',
+  'sessionLoadHistoryPage',
   'sessionListRuntimeTerminalFailures',
   'sessionRetryRuntimeTerminalCommit',
   'sessionSearchMessages',
@@ -375,6 +517,383 @@ const dispatchCommand = (
 }
 
 describe('Data and content application commands', () => {
+  it('scopes case preview commands to local renderer leases and rejects source injection', async () => {
+    const router = createApplicationCommandRouter()
+    const deps = createDependencies()
+    const caseAttachments = {
+      open: vi.fn(async () => ({ index: null })),
+      read: vi.fn(async () => ({
+        content: 'note',
+        encoding: 'utf8' as const,
+        size: 4,
+        truncated: false
+      })),
+      close: vi.fn(async () => {}),
+      progress: vi.fn(() => null)
+    }
+    const register = vi.fn(() => ({ ownerId: -1, ownershipKey: 'lease', generation: 7 }))
+    registerDataContentApplicationCommands(router.registrar, {
+      ...deps.dependencies,
+      caseAttachments,
+      managedPreview: { ...deps.dependencies.managedPreview, register }
+    })
+    const identity = { requestId: randomUUID() }
+    const request = { ...identity, source: { kind: 'official', slug: 'example' } }
+    const read = { ...identity, attachmentId: 'att_note', expectedSha256: 'a'.repeat(64) }
+    await expect(dispatchCommand(router, 'caseAttachmentOpen', [request]).result).resolves.toEqual({
+      index: null
+    })
+    expect(caseAttachments.open).toHaveBeenCalledWith(
+      -1,
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      request
+    )
+    await expect(
+      dispatchCommand(router, 'caseAttachmentProgress', [identity]).result
+    ).resolves.toBeNull()
+    expect(caseAttachments.progress).toHaveBeenCalledWith(-1, identity)
+    await expect(
+      dispatchCommand(router, 'caseAttachmentRead', [read], electronCaller).result
+    ).resolves.toMatchObject({ content: 'note' })
+    expect(caseAttachments.read).toHaveBeenCalledWith(-1, read)
+    await expect(
+      dispatchCommand(router, 'caseAttachmentClose', [identity]).result
+    ).resolves.toBeUndefined()
+    expect(caseAttachments.close).toHaveBeenCalledWith(-1, identity)
+    await expect(
+      dispatchCommand(router, 'caseAttachmentOpen', [
+        {
+          ...request,
+          source: { ...request.source, url: 'https://example.test/archive' }
+        }
+      ]).result
+    ).rejects.toMatchObject({ code: 'invalid-command-arguments' })
+    await expect(
+      dispatchCommand(router, 'caseAttachmentOpen', [request], remoteCaller).result
+    ).rejects.toThrow()
+    await expect(
+      dispatchCommand(router, 'caseAttachmentRead', [read], createTaskCallerContext()).result
+    ).rejects.toThrow()
+    await expect(
+      dispatchCommand(
+        router,
+        'previewResourceAcquire',
+        [
+          {
+            source: 'caseAttachment',
+            path: `${identity.requestId}/att_note:${read.expectedSha256}`
+          }
+        ],
+        remoteCaller
+      ).result
+    ).rejects.toThrow()
+    expect(caseAttachments.open).toHaveBeenCalledOnce()
+    expect(caseAttachments.read).toHaveBeenCalledOnce()
+    expect(deps.managedPreview.acquire).not.toHaveBeenCalled()
+    router.dispose()
+  })
+
+  it('gates each package attachment command on a current human caller and the storage write guard', async () => {
+    const router = createApplicationCommandRouter()
+    const deps = createDependencies()
+    const owner = {
+      list: vi.fn().mockResolvedValue([]),
+      read: vi
+        .fn()
+        .mockResolvedValue({ content: 'attachment', encoding: 'utf8', size: 10, truncated: false }),
+      delete: vi.fn().mockResolvedValue(undefined),
+      stageForChat: vi.fn().mockResolvedValue(deps.attachment)
+    }
+    registerDataContentApplicationCommands(router.registrar, {
+      ...deps.dependencies,
+      packageAttachments: owner
+    })
+    const project = { projectId: 'project-1' }
+    const file = { ...project, sessionId: 'session-1', attachmentId: 'att_1' }
+    const removal = { ...file, expectedSha256: 'a'.repeat(64) }
+    const stage = { ...file, targetSessionId: 'session-2' }
+    const invokeAll = (
+      caller: CallerContext,
+      isCurrent: () => boolean = () => true,
+      dispatcher = router.dispatcher
+    ): Promise<PromiseSettledResult<unknown>[]> => {
+      const input = <T>(request: T): ApplicationInvocation<readonly [T]> => {
+        const source = invocation([request] as const, caller)
+        return { ...source, callerLease: { ...source.callerLease, isCurrent } }
+      }
+      return Promise.allSettled([
+        dispatcher.invoke(dataContentApplicationCommands.packageAttachmentList, input(project)),
+        dispatcher.invoke(dataContentApplicationCommands.packageAttachmentRead, input(file)),
+        dispatcher.invoke(dataContentApplicationCommands.packageAttachmentDelete, input(removal)),
+        dispatcher.invoke(
+          dataContentApplicationCommands.packageAttachmentStageForChat,
+          input(stage)
+        )
+      ])
+    }
+    for (const [caller, isCurrent] of [
+      [createTaskCallerContext(), () => true],
+      [createWebCallerContext('attachment-agent', { principalKind: 'agent-session' }), () => true],
+      [
+        createWebCallerContext('revoked-human', { isAuthorizationCurrent: () => false }),
+        () => true
+      ],
+      [callerContext, () => false]
+    ] as const) {
+      expect((await invokeAll(caller, isCurrent)).map((result) => result.status)).toEqual(
+        Array(4).fill('rejected')
+      )
+    }
+    expect(deps.withDataRootWrite).not.toHaveBeenCalled()
+    Object.values(owner).forEach((operation) => expect(operation).not.toHaveBeenCalled())
+    const unavailable = createApplicationCommandRouter()
+    registerDataContentApplicationCommands(unavailable.registrar, deps.dependencies)
+    expect(
+      (await invokeAll(callerContext, () => true, unavailable.dispatcher)).map(
+        ({ status }) => status
+      )
+    ).toEqual(Array(4).fill('rejected'))
+    expect(deps.withDataRootWrite).not.toHaveBeenCalled()
+    Object.keys(owner).forEach(() =>
+      deps.withDataRootWrite.mockRejectedValueOnce(new Error('Storage migration in progress'))
+    )
+    const guarded = await invokeAll(remoteCaller)
+    expect(guarded.map((result) => result.status)).toEqual(Array(4).fill('rejected'))
+    Object.values(owner).forEach((operation) => expect(operation).not.toHaveBeenCalled())
+    expect((await invokeAll(electronCaller)).map((result) => result.status)).toEqual(
+      Array(4).fill('fulfilled')
+    )
+    expect(deps.withDataRootWrite).toHaveBeenCalledTimes(8)
+    expect(owner.list).toHaveBeenCalledWith(project)
+    expect(owner.read).toHaveBeenCalledWith(file)
+    expect(owner.delete).toHaveBeenCalledWith(removal)
+    expect(owner.stageForChat).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: [stage],
+        callerContext: expect.objectContaining({ surface: 'electron', principalKind: 'human' })
+      })
+    )
+  })
+  it('publishes a path-free Film card and acquires only the matching scoped player for paired callers', async () => {
+    const deps = createDependencies()
+    const scope = { projectId: 'p', sessionId: 's', branchId: 'b', mode: 'scene-video' } as const
+    const film = {
+      id: 'published',
+      title: 'A Film',
+      duration: 46,
+      playerPath: '/host/player.html',
+      sourcePath: '/host/source.zip'
+    }
+    const status = vi.fn(async () => ({
+      result: film,
+      error: '/host/model.log',
+      blockingSession: { projectId: 'other', sessionId: 'private' }
+    }))
+    const start = vi.fn(async () => ({}))
+    const cancel = vi.fn()
+    const router = createApplicationCommandRouter()
+    registerDataContentApplicationCommands(router.registrar, {
+      ...deps.dependencies,
+      researchVideoPresentation: {
+        status,
+        start,
+        cancel
+      } as unknown as DataContentApplicationCommandDependencies['researchVideoPresentation']
+    })
+    const card = await dispatchCommand(
+      router,
+      'researchVideoPresentationStatus',
+      [scope],
+      remoteCaller
+    ).result
+    expect(card).toMatchObject({ result: { id: film.id, duration: 46 } })
+    expect(JSON.stringify(card)).not.toMatch(/\/host|private|playerPath|sourcePath/)
+    await dispatchCommand(router, 'researchVideoPresentationStart', [scope], remoteCaller).result
+    expect(start).toHaveBeenCalledExactlyOnceWith(scope, 'web')
+    await expect(
+      dispatchCommand(
+        router,
+        'researchVideoPresentationStart',
+        [{ ...scope, installNarration: true }],
+        remoteCaller
+      ).result
+    ).rejects.toThrow()
+    expect(start).toHaveBeenCalledTimes(1)
+    await dispatchCommand(router, 'researchVideoPresentationCancel', [scope], remoteCaller).result
+    expect(cancel).toHaveBeenCalledWith(scope)
+    await expect(
+      dispatchCommand(router, 'filmPreview', [{ ...scope, filmId: 'different' }], remoteCaller)
+        .result
+    ).rejects.toThrow()
+    expect(deps.managedPreview.acquire).not.toHaveBeenCalled()
+    await dispatchCommand(router, 'filmPreview', [{ ...scope, filmId: film.id }], remoteCaller)
+      .result
+    expect(status).toHaveBeenLastCalledWith(scope)
+    expect(deps.managedPreview.acquire).toHaveBeenCalledWith(
+      expect.objectContaining({ leaseId: remoteCaller.leaseId }),
+      {
+        source: 'local',
+        path: film.playerPath,
+        purpose: 'download'
+      }
+    )
+  })
+
+  it('routes organization case commands to teamCases for local callers and rejects remote or malformed requests', async () => {
+    const deps = createDependencies()
+    const router = createApplicationCommandRouter()
+    registerDataContentApplicationCommands(router.registrar, deps.dependencies)
+
+    await expect(
+      router.dispatcher.invoke(
+        dataContentApplicationCommands.teamCasesList,
+        invocation([{ q: '7Q2M9X4B', page: 1, pageSize: 20 }], electronCaller)
+      )
+    ).resolves.toEqual({ ok: true, page: { items: [], total: 0, page: 1, page_size: 20 } })
+    expect(deps.dependencies.teamCases.listCases).toHaveBeenCalledWith({
+      q: '7Q2M9X4B',
+      page: 1,
+      pageSize: 20
+    })
+
+    await expect(
+      router.dispatcher.invoke(
+        dataContentApplicationCommands.teamCasesList,
+        invocation([{ q: '7Q2M9X4B' }], remoteCaller)
+      )
+    ).rejects.toThrow()
+
+    await expect(
+      router.dispatcher.invoke(
+        dataContentApplicationCommands.teamCasesList,
+        invocation([{ q: '7Q2M9X4B' }], createTaskCallerContext())
+      )
+    ).rejects.toThrow()
+
+    await expect(
+      router.dispatcher.invoke(
+        dataContentApplicationCommands.teamCaseImport,
+        invocation(['case_1'], createTaskCallerContext())
+      )
+    ).rejects.toThrow()
+
+    await expect(
+      router.dispatcher.invoke(
+        dataContentApplicationCommands.teamCasesList,
+        invocation([{ q: '7Q2M9X4B' }], createWebCallerContext('local-web'))
+      )
+    ).resolves.toEqual({ ok: true, page: { items: [], total: 0, page: 1, page_size: 20 } })
+
+    await expect(
+      router.dispatcher.invoke(
+        dataContentApplicationCommands.teamCaseDetail,
+        invocation(['../evil'], electronCaller)
+      )
+    ).rejects.toThrow()
+
+    await expect(
+      router.dispatcher.invoke(
+        dataContentApplicationCommands.teamCaseDetail,
+        invocation(['case_1'], electronCaller)
+      )
+    ).resolves.toEqual({ ok: false, errorCode: 'not-found' })
+    expect(deps.dependencies.teamCases.getCase).toHaveBeenCalledWith('case_1')
+
+    await expect(
+      router.dispatcher.invoke(
+        dataContentApplicationCommands.teamCaseImport,
+        invocation(['case_1'], electronCaller)
+      )
+    ).resolves.toEqual({ status: 'handed-off', caseId: 'case_1' })
+    expect(deps.dependencies.teamCases.importCase).toHaveBeenCalledWith('case_1')
+
+    await expect(
+      router.dispatcher.invoke(
+        dataContentApplicationCommands.teamCaseCancelImport,
+        invocation(['case_1'], electronCaller)
+      )
+    ).resolves.toEqual({ cancelled: false })
+    expect(deps.dependencies.teamCases.cancelImport).toHaveBeenCalledWith('case_1')
+  })
+
+  it('loads bounded history pages and transports stale cursors without falling back to full reads', async () => {
+    const router = createApplicationCommandRouter()
+    const deps = createDependencies()
+    registerDataContentApplicationCommands(router.registrar, deps.dependencies)
+    const request = { projectId: 'project-1', sessionId: 'session-1', limit: 80 }
+    const page = {
+      ...request,
+      revision: 1,
+      session: deps.session,
+      hasMore: false,
+      totalItems: 0
+    }
+    deps.sessions.loadHistoryPage.mockResolvedValueOnce(page)
+    await expect(
+      router.dispatcher.invoke(
+        dataContentApplicationCommands.sessionLoadHistoryPage,
+        invocation([request])
+      )
+    ).resolves.toBe(page)
+    expect(deps.sessions.loadHistoryPage).toHaveBeenCalledExactlyOnceWith(request)
+    expect(deps.withDataRootWrite).toHaveBeenCalledOnce()
+    deps.sessions.loadHistoryPage.mockRejectedValueOnce(new SessionHistoryCursorStaleError())
+    await expect(
+      router.dispatcher.invoke(
+        dataContentApplicationCommands.sessionLoadHistoryPage,
+        invocation([{ ...request, beforeCursor: 'stale' }])
+      )
+    ).rejects.toMatchObject({ code: 'SESSION_HISTORY_CURSOR_STALE' })
+    await expect(
+      router.dispatcher.invoke(
+        dataContentApplicationCommands.sessionLoadHistoryPage,
+        invocation([{ ...request, limit: 201 }])
+      )
+    ).rejects.toThrow()
+    expect(deps.sessions.loadHistoryPage).toHaveBeenCalledTimes(2)
+    expect(deps.sessions.loadOne).not.toHaveBeenCalled()
+  })
+
+  it('routes manual catalog reloads to a fresh fetch and rejects remote callers', async () => {
+    const deps = createDependencies()
+    const refresh = vi.fn(async () => [])
+    const router = createApplicationCommandRouter()
+    registerDataContentApplicationCommands(router.registrar, {
+      ...deps.dependencies,
+      useCaseCatalog: {
+        refresh
+      } as unknown as DataContentApplicationCommandDependencies['useCaseCatalog']
+    })
+    await expect(dispatchCommand(router, 'useCaseCatalog', ['reload']).result).resolves.toEqual([])
+    expect(refresh).toHaveBeenCalledExactlyOnceWith(true)
+    await expect(
+      dispatchCommand(router, 'useCaseCatalog', ['reload'], remoteCaller).result
+    ).rejects.toThrow()
+    expect(refresh).toHaveBeenCalledOnce()
+  })
+
+  it('routes introduction reads by validated slug and rejects remote callers', async () => {
+    const deps = createDependencies()
+    const introduction = vi.fn(async () => '# Research')
+    const router = createApplicationCommandRouter()
+    registerDataContentApplicationCommands(router.registrar, {
+      ...deps.dependencies,
+      useCaseCatalog: {
+        introduction
+      } as unknown as DataContentApplicationCommandDependencies['useCaseCatalog']
+    })
+    await expect(dispatchCommand(router, 'useCaseIntroduction', ['research']).result).resolves.toBe(
+      '# Research'
+    )
+    expect(introduction).toHaveBeenCalledExactlyOnceWith('research')
+    await expect(
+      dispatchCommand(router, 'useCaseIntroduction', ['../private']).result
+    ).rejects.toThrow()
+    await expect(
+      dispatchCommand(router, 'useCaseIntroduction', ['research'], remoteCaller).result
+    ).rejects.toThrow()
+    expect(introduction).toHaveBeenCalledOnce()
+  })
   it('routes explicit terminal retries to their exact Main execution and rejects malformed identity', async () => {
     const deps = createDependencies()
     const router = createApplicationCommandRouter()
@@ -419,6 +938,7 @@ describe('Data and content application commands', () => {
         'artifacts:get-version-provenance',
         'artifacts:get-version-review',
         'artifacts:open-file',
+        'artifacts:open-in-browser',
         'artifacts:read-preview',
         'artifacts:reconcile-pending',
         'artifacts:resolve-version-descriptors',
@@ -430,6 +950,25 @@ describe('Data and content application commands', () => {
         'preview-resources:acquire',
         'preview-resources:read-range',
         'preview-resources:release',
+        'preview-resources:export-research-video',
+        'preview-resources:cancel-research-video-export',
+        'image-tasks:start',
+        'image-tasks:get',
+        'image-tasks:list',
+        'image-tasks:cancel',
+        'research-video:active-sessions',
+        'research-video:acquire-preview',
+        'research-video:start',
+        'research-video:status',
+        'research-video:remove',
+        'research-video:cancel',
+        'preview-resources:research-video-progress',
+        'packageAttachments:expand-dropped-paths',
+        'packageAttachments:cancel-dropped-paths',
+        'packageAttachments:list',
+        'packageAttachments:read',
+        'packageAttachments:delete',
+        'packageAttachments:stage-for-chat',
         'project-files:get-overview',
         'project-files:list-artifact-groups',
         'project-files:list-files',
@@ -437,6 +976,9 @@ describe('Data and content application commands', () => {
         'project-files:repair-index',
         'project-files:resolve-file',
         'project-files:search-artifacts',
+        'projects:optimize-prompt',
+        'projects:cancel-prompt-optimization',
+        'projects:record-optimization-event',
         'projects:create',
         'projects:update-archive',
         'projects:delete',
@@ -450,6 +992,8 @@ describe('Data and content application commands', () => {
         'sessions:delete-session',
         'sessions:delete-recovery-file',
         'sessions:edit-details',
+        'sessions:rename',
+        'sessions:set-pinned',
         'sessions:export-conversation',
         'sessions:inspect-diagnostics',
         'sessions:export-diagnostics',
@@ -458,12 +1002,22 @@ describe('Data and content application commands', () => {
         'sessions:export-package',
         'sessions:import-package',
         'sessions:package-operation',
+        'caseAttachments:open',
+        'caseAttachments:read',
+        'caseAttachments:close',
+        'caseAttachments:progress',
+        'sessions:org-cases-list',
+        'sessions:org-case-detail',
+        'sessions:org-case-import',
+        'sessions:org-case-cancel-import',
         'sessions:use-case-catalog',
+        'sessions:use-case-introduction',
         'sessions:filter-pdf-context-candidates',
         'sessions:link-pdf-context',
         'sessions:list',
         'sessions:load-all',
         'sessions:load-one',
+        'sessions:load-history-page',
         'sessions:list-runtime-terminal-failures',
         'sessions:retry-runtime-terminal-commit',
         'sessions:search-messages',
@@ -493,6 +1047,7 @@ describe('Data and content application commands', () => {
         'uploads:transfer-status',
         'managed-file-versions:inspect',
         'managed-file-versions:save-text-edit',
+        'managed-file-versions:save-binary-edit',
         'managed-file-versions:diff-text',
         'managed-file-versions:cancel-diff',
         'artifacts:session-reproducibility',
@@ -518,7 +1073,14 @@ describe('Data and content application commands', () => {
         'office-preview:open',
         'office-preview:attach-frame',
         'office-preview:close',
-        'office-preview:report-state'
+        'office-preview:report-state',
+        'pptx-edit:open',
+        'pptx-edit:apply',
+        'pptx-edit:save',
+        'pptx-edit:close',
+        'pptx-draft:get',
+        'pptx-draft:accept',
+        'pptx-draft:reject'
       ].map((name) => expect.objectContaining({ name }))
     )
   })
@@ -577,6 +1139,48 @@ describe('Data and content application commands', () => {
         key: 'officePreviewReportState',
         args: ['session-1', { sessionId: 'session-1', phase: 'ready' }],
         owner: deps.dependencies.officePreviewCommands.reportState,
+        passInvocation: true
+      },
+      {
+        key: 'pptxEditOpen',
+        args: [{ source: 'upload', projectId: 'p', fileId: 'f', versionId: 'v' }],
+        owner: deps.dependencies.pptxEditCommands.open,
+        passInvocation: true
+      },
+      {
+        key: 'pptxEditApply',
+        args: [{ sessionId: 's', operations: [] }],
+        owner: deps.dependencies.pptxEditCommands.apply,
+        passInvocation: true
+      },
+      {
+        key: 'pptxEditSave',
+        args: [{ sessionId: 's', operations: [], expectedHeadVersionId: 'v', operationId: 'o' }],
+        owner: deps.dependencies.pptxEditCommands.save,
+        passInvocation: true
+      },
+      {
+        key: 'pptxEditClose',
+        args: ['s'],
+        owner: deps.dependencies.pptxEditCommands.close,
+        passInvocation: true
+      },
+      {
+        key: 'pptxDraftGet',
+        args: [{ source: 'upload', projectId: 'p', fileId: 'f' }],
+        owner: deps.dependencies.pptxDraftCommands.get,
+        passInvocation: true
+      },
+      {
+        key: 'pptxDraftAccept',
+        args: [{ identity: { source: 'upload', projectId: 'p', fileId: 'f' }, draftId: 'd' }],
+        owner: deps.dependencies.pptxDraftCommands.accept,
+        passInvocation: true
+      },
+      {
+        key: 'pptxDraftReject',
+        args: [{ identity: { source: 'upload', projectId: 'p', fileId: 'f' }, draftId: 'd' }],
+        owner: deps.dependencies.pptxDraftCommands.reject,
         passInvocation: true
       },
       {
@@ -711,6 +1315,11 @@ describe('Data and content application commands', () => {
         owner: deps.managedFileVersions.saveTextEdit
       },
       {
+        key: 'managedFileSaveBinaryEdit',
+        args: [request('save')],
+        owner: deps.managedFileVersions.saveBinaryEdit
+      },
+      {
         key: 'managedFileDiffText',
         args: [request('diff')],
         owner: deps.managedFileVersions.diffText,
@@ -777,6 +1386,20 @@ describe('Data and content application commands', () => {
         args: [request('artifact-version-descriptors')],
         owner: deps.artifacts.resolveVersionDescriptors
       },
+      {
+        key: 'sessionRename',
+        args: [
+          { projectId: 'project-1', sessionId: 'session-1', expectedTitle: 'Session', title: 'New' }
+        ],
+        owner: deps.sessions.rename
+      },
+      {
+        key: 'sessionSetPinned',
+        args: [
+          { projectId: 'project-1', sessionId: 'session-1', expectedPinned: false, pinned: true }
+        ],
+        owner: deps.sessions.setPinned
+      },
       { key: 'previewDelete', args: [request('preview-delete')], owner: deps.preview.delete },
       { key: 'previewLoad', args: [request('preview-load')], owner: deps.preview.load },
       { key: 'previewSave', args: [request('preview-save')], owner: deps.preview.save },
@@ -832,6 +1455,27 @@ describe('Data and content application commands', () => {
         key: 'projectFilesSearchArtifacts',
         args: [request('project-files-search')],
         owner: deps.projectFiles.searchArtifacts
+      },
+      {
+        key: 'projectOptimizePrompt',
+        args: [
+          {
+            projectId: 'project-1',
+            input: 'Research this',
+            agentConfiguration: { providerId: 'test', model: 'test', reasoningEffort: 'default' }
+          }
+        ],
+        owner: deps.projects.optimizePrompt
+      },
+      {
+        key: 'projectCancelPromptOptimization',
+        args: [{ projectId: 'project-1', requestId: '50bf17e1-f178-4253-90a0-fd5845b49d26' }],
+        owner: deps.projects.cancelPromptOptimization
+      },
+      {
+        key: 'projectRecordOptimizationEvent',
+        args: [{ action: 'undo' }],
+        owner: deps.projects.recordOptimizationEvent
       },
       { key: 'projectGet', args: ['project-1'], owner: deps.projects.get },
       { key: 'projectList', args: [], owner: deps.projects.list },
@@ -1574,6 +2218,46 @@ describe('Data and content application commands', () => {
     }
   })
 
+  it.each([
+    {
+      command: 'sessionRename' as const,
+      owner: 'rename' as const,
+      request: {
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        expectedTitle: 'Before',
+        title: 'After'
+      }
+    },
+    {
+      command: 'sessionSetPinned' as const,
+      owner: 'setPinned' as const,
+      request: {
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        expectedPinned: false,
+        pinned: true
+      }
+    }
+  ])(
+    'keeps a narrow $command request and preserves its field conflict',
+    async ({ command, owner, request }) => {
+      const router = createApplicationCommandRouter()
+      const deps = createDependencies()
+      registerDataContentApplicationCommands(router.registrar, deps.dependencies)
+      await expect(dispatchCommand(router, command, [request]).result).resolves.toEqual(
+        sessionMetadataReceipt(deps.session)
+      )
+      expect(deps.sessions.loadOne).not.toHaveBeenCalled()
+      expect(deps.sessions.saveSession).not.toHaveBeenCalled()
+      deps.sessions[owner].mockRejectedValueOnce(new SessionDetailsConflictError())
+      await expect(dispatchCommand(router, command, [request]).result).rejects.toMatchObject({
+        name: 'ApplicationCommandError',
+        code: 'session-details-conflict'
+      })
+    }
+  )
+
   it('preserves the Session details conflict code across the application command boundary', async () => {
     const router = createApplicationCommandRouter()
     const deps = createDependencies()
@@ -1770,6 +2454,28 @@ describe('Data and content application commands', () => {
     expect(deps.projects.update).toHaveBeenCalledWith(request)
   })
 
+  it.each([true, false])(
+    'accepts a project tracing setting of %s from Project Settings',
+    async (enabled) => {
+      const router = createApplicationCommandRouter()
+      const deps = createDependencies()
+      registerDataContentApplicationCommands(router.registrar, deps.dependencies)
+      const request = {
+        id: deps.project.id,
+        expectedUpdatedAt: deps.project.updatedAt,
+        agentTracingEnabled: enabled
+      }
+
+      await expect(
+        router.dispatcher.invoke(
+          dataContentApplicationCommands.projectUpdate,
+          invocation([request])
+        )
+      ).resolves.toBe(deps.project)
+      expect(deps.projects.update).toHaveBeenCalledWith(request)
+    }
+  )
+
   it('preserves configuration revision conflicts across the Task command boundary', async () => {
     const router = createApplicationCommandRouter()
     const deps = createDependencies()
@@ -1925,7 +2631,8 @@ describe('Data and content application commands', () => {
       await router.dispatcher.invoke(dataContentApplicationCommands.sessionSave, request)
       expect(deps.sessions.saveSession).toHaveBeenCalledWith(expect.anything(), expect.anything(), {
         taskRunCommit: false,
-        callerSignal: request.callerLease.signal
+        callerSignal: request.callerLease.signal,
+        callerDocument: request.callerLease
       })
     }
   )
@@ -2329,44 +3036,53 @@ describe('Data and content application commands', () => {
     expect(deps.sessions.editDetails).toHaveBeenCalledWith(request)
   })
 
-  it('routes diagnostics without acquiring business write leases or loading sessions', async () => {
-    const router = createApplicationCommandRouter()
-    const deps = createDependencies()
-    registerDataContentApplicationCommands(router.registrar, deps.dependencies)
-    const request = { projectId: 'project-1', sessionId: 'session-1', operationId: 'diagnostic-1' }
-    deps.withDataRootWrite.mockRejectedValue(new Error('Business storage unavailable'))
-    await expect(
-      router.dispatcher.invoke(
-        dataContentApplicationCommands.sessionInspectDiagnostics,
-        invocation([request], electronCaller)
+  it.each(['session', 'application'] as const)(
+    'routes %s diagnostics without acquiring business write leases or loading sessions',
+    async (scope) => {
+      const router = createApplicationCommandRouter()
+      const deps = createDependencies()
+      registerDataContentApplicationCommands(router.registrar, deps.dependencies)
+      const request =
+        scope === 'application'
+          ? { scope, operationId: 'diagnostic-1' }
+          : { projectId: 'project-1', sessionId: 'session-1', operationId: 'diagnostic-1' }
+      deps.withDataRootWrite.mockRejectedValue(new Error('Business storage unavailable'))
+      await expect(
+        router.dispatcher.invoke(
+          dataContentApplicationCommands.sessionInspectDiagnostics,
+          invocation([request], electronCaller)
+        )
+      ).resolves.toEqual({ items: [] })
+      await expect(
+        router.dispatcher.invoke(
+          dataContentApplicationCommands.sessionExportDiagnostics,
+          invocation([{ ...request, selectedItems: [] }], electronCaller)
+        )
+      ).resolves.toEqual({ status: 'cancelled' })
+      await router.dispatcher.invoke(
+        dataContentApplicationCommands.sessionCancelDiagnostics,
+        invocation([{ operationId: request.operationId }], electronCaller)
       )
-    ).resolves.toEqual({ items: [] })
-    await expect(
-      router.dispatcher.invoke(
-        dataContentApplicationCommands.sessionExportDiagnostics,
-        invocation([{ ...request, selectedItems: [] }], electronCaller)
-      )
-    ).resolves.toEqual({ status: 'cancelled' })
-    await router.dispatcher.invoke(
-      dataContentApplicationCommands.sessionCancelDiagnostics,
-      invocation([{ operationId: request.operationId }], electronCaller)
-    )
-    expect(deps.withDataRootWrite).not.toHaveBeenCalled()
-    expect(deps.sessions.loadOne).not.toHaveBeenCalled()
-    expect(deps.sessions.saveSession).not.toHaveBeenCalled()
-    await expect(
-      router.dispatcher.invoke(
-        dataContentApplicationCommands.sessionInspectDiagnostics,
-        invocation([request])
-      )
-    ).rejects.toThrow('Channel only available from the Electron app')
-    await expect(
-      router.dispatcher.invoke(
-        dataContentApplicationCommands.sessionInspectDiagnostics,
-        invocation([{ ...request, sessionId: '../session' }], electronCaller)
-      )
-    ).rejects.toMatchObject({ code: 'invalid-command-arguments' })
-  })
+      expect(deps.withDataRootWrite).not.toHaveBeenCalled()
+      expect(deps.sessions.loadOne).not.toHaveBeenCalled()
+      expect(deps.sessions.saveSession).not.toHaveBeenCalled()
+      await expect(
+        router.dispatcher.invoke(
+          dataContentApplicationCommands.sessionInspectDiagnostics,
+          invocation([request])
+        )
+      ).rejects.toThrow('Channel only available from the Electron app')
+      await expect(
+        router.dispatcher.invoke(
+          dataContentApplicationCommands.sessionInspectDiagnostics,
+          invocation(
+            [{ projectId: 'project-1', sessionId: '../session', operationId: request.operationId }],
+            electronCaller
+          )
+        )
+      ).rejects.toMatchObject({ code: 'invalid-command-arguments' })
+    }
+  )
 
   it('keeps native and local upload/export capability restrictions and standalone invalidation', async () => {
     const router = createApplicationCommandRouter()
@@ -2394,11 +3110,12 @@ describe('Data and content application commands', () => {
     await expect(
       router.dispatcher.invoke(
         dataContentApplicationCommands.sessionExportConversation,
-        invocation([
-          { projectId: 'project-1', sessionId: 'session-1', format: 'markdown' }
-        ] as const)
+        invocation(
+          [{ projectId: 'project-1', sessionId: 'session-1', format: 'markdown' }] as const,
+          remoteCaller
+        )
       )
-    ).rejects.toThrow('Channel only available from the Electron app: sessions:export-conversation')
+    ).rejects.toThrow('Channel only available from the local app: sessions:export-conversation')
     await expect(
       router.dispatcher.invoke(
         dataContentApplicationCommands.uploadStageLocalPath,
@@ -2420,6 +3137,19 @@ describe('Data and content application commands', () => {
       router.dispatcher.invoke(dataContentApplicationCommands.sessionFork, forkInvocation)
     ).resolves.toBeNull()
     expect(deps.electron.forkSession).toHaveBeenCalledWith(forkInvocation)
+    await expect(
+      router.dispatcher.invoke(
+        dataContentApplicationCommands.sessionFork,
+        invocation([{ projectId: 'project-1', sessionId: 'session-1' }] as const)
+      )
+    ).resolves.toBeNull()
+    await expect(
+      router.dispatcher.invoke(
+        dataContentApplicationCommands.sessionFork,
+        invocation([{ projectId: 'project-1', sessionId: 'session-1' }] as const, remoteCaller)
+      )
+    ).rejects.toThrow('local')
+
     const exportInvocation = invocation([exportRequest] as const, electronCaller)
     await expect(
       router.dispatcher.invoke(

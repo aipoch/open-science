@@ -47,29 +47,33 @@ it('bounds test port discovery when every port is denied', async () => {
 
 it('keeps released-source cleanup failures visible and retries without revoking the receipt', async () => {
   const f = await setup({ idleMs: 100 })
-  await f.bridge.begin(launch(f.port))
-  const id = f.bridge.snapshot[0].id
-  await f.chunk('hello')
-  expect((await f.request('/complete', { method: 'POST' })).status).toBe(202)
-  vi.spyOn(fs, 'rm').mockRejectedValueOnce(new Error('File locked'))
-  syncBuiltinESMExports()
-  f.releases[0]()
-  await vi.waitFor(() =>
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    await f.bridge.begin(launch(f.port))
+    const id = f.bridge.snapshot[0].id
+    await f.chunk('hello')
+    expect((await f.request('/complete', { method: 'POST' })).status).toBe(202)
+    vi.spyOn(fs, 'rm').mockRejectedValueOnce(new Error('File locked'))
+    syncBuiltinESMExports()
+    f.releases[0]()
+    await vi.advanceTimersByTimeAsync(0)
     expect(f.bridge.snapshot).toEqual([expect.objectContaining({ id, cleanupPending: true })])
-  )
-  expect(f.bridge.active).toBe(true)
-  // Polling the receipt must not restart expiry while a cleanup failure needs user attention.
-  expect((await f.request('/complete', { method: 'POST' })).status).toBe(202)
-  await new Promise((resolve) => setTimeout(resolve, 150))
-  expect(f.bridge.snapshot[0].cleanupPending).toBe(true)
-  expect(await readdir(f.root)).toHaveLength(1)
-  await f.bridge.cancel(id) // Existing row action doubles as Retry cleanup.
-  expect(f.bridge.active).toBe(false)
-  expect(f.bridge.snapshot).toEqual([])
-  expect(await readdir(f.root)).toEqual([])
-  expect((await f.request('/complete', { method: 'POST' })).status).toBe(202)
-  await f.bridge.cancel(id) // A late duplicate cleanup click cannot revoke an accepted receipt.
-  expect((await f.request('/complete', { method: 'POST' })).status).toBe(202)
+    expect(f.bridge.active).toBe(true)
+    // Polling the receipt must not restart expiry while a cleanup failure needs user attention.
+    expect((await f.request('/complete', { method: 'POST' })).status).toBe(202)
+    await vi.advanceTimersByTimeAsync(150)
+    expect(f.bridge.snapshot[0].cleanupPending).toBe(true)
+    expect(await readdir(f.root)).toHaveLength(1)
+    await f.bridge.cancel(id) // Existing row action doubles as Retry cleanup.
+    expect(f.bridge.active).toBe(false)
+    expect(f.bridge.snapshot).toEqual([])
+    expect(await readdir(f.root)).toEqual([])
+    expect((await f.request('/complete', { method: 'POST' })).status).toBe(202)
+    await f.bridge.cancel(id) // A late duplicate cleanup click cannot revoke an accepted receipt.
+    expect((await f.request('/complete', { method: 'POST' })).status).toBe(202)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('joins source cleanup when release is repeated during shutdown', async () => {
@@ -485,17 +489,23 @@ it('waits for resource acquisition during close and leaves no listener or source
 
 it('releases an expired receipt after import and admits another transfer without restarting', async () => {
   const f = await setup({ idleMs: 40 })
-  await f.bridge.begin(launch(f.port))
-  await f.chunk('hello')
-  expect((await f.request('/complete', { method: 'POST' })).status).toBe(202)
-  await vi.waitFor(async () => {
-    await expect(f.request('/ready')).rejects.toThrow()
-  })
-  expect(await readFile(f.received[0], 'utf8')).toBe('hello')
-  f.releases[0]()
-  await vi.waitFor(async () => expect(await readdir(f.root)).toEqual([]))
-  await f.bridge.begin(launch(f.port))
-  expect((await f.chunk('hello')).status).toBe(200)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    await f.bridge.begin(launch(f.port))
+    await f.chunk('hello')
+    expect((await f.request('/complete', { method: 'POST' })).status).toBe(202)
+    await vi.advanceTimersByTimeAsync(40)
+    await vi.waitFor(async () => {
+      await expect(f.request('/ready')).rejects.toThrow()
+    })
+    expect(await readFile(f.received[0], 'utf8')).toBe('hello')
+    f.releases[0]()
+    await vi.waitFor(async () => expect(await readdir(f.root)).toEqual([]))
+    await f.bridge.begin(launch(f.port))
+    expect((await f.chunk('hello')).status).toBe(200)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('retains the receipt for retry after the source has already been consumed', async () => {

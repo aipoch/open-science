@@ -54,11 +54,11 @@ for (const viewport of [
       await expect(async () => {
         expect(await dialog.evaluate((element, before) => element === before, original)).toBe(true)
         const current = (await dialog.boundingBox())!
-        expect({ x: current.x, y: current.y, width: current.width }).toEqual({
-          x: bounds!.x,
-          y: bounds!.y,
-          width: bounds!.width
-        })
+        expect(current.x).toBe(bounds!.x)
+        expect(current.width).toBe(bounds!.width)
+        expect(
+          Math.abs(current.y + current.height / 2 - (bounds!.y + bounds!.height / 2))
+        ).toBeLessThan(1)
         if (stage.state === 'running' || stage.state === 'cancelling')
           expect(current.height).toBe(bounds!.height)
         await expect(steps).toHaveCount(0)
@@ -207,6 +207,7 @@ test('sensitive export review reserves room for the warning and acknowledgement'
     expect((await dialog.boundingBox())!.y).toBe(bounds!.y)
     expect((await dialog.boundingBox())!.height).toBeGreaterThanOrEqual(bounds!.height)
   }).toPass()
+  await expectLayoutSettled(dialog)
   await expectSingleBodyScroll(dialog, exportAnyway)
   await acknowledgement.check()
   await expect(exportAnyway).toBeEnabled()
@@ -214,12 +215,10 @@ test('sensitive export review reserves room for the warning and acknowledgement'
 })
 
 for (const flow of [
-  { kind: 'export', query: '', action: 'Choose save location…' },
-  { kind: 'import', query: '?import=review', action: 'Import' }
+  { kind: 'export', query: '', action: 'Choose save location…', anchor: 'center' },
+  { kind: 'import', query: '?import=review', action: 'Import', anchor: 'top' }
 ]) {
-  test(`${flow.kind} resizes from a stable top and coordinates incoming content`, async ({
-    page
-  }) => {
+  test(`${flow.kind} retains its anchor and coordinates incoming content`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 })
     await page.emulateMedia({ reducedMotion: 'no-preference' })
     await page.goto(`/session-package.html${flow.query}`)
@@ -242,7 +241,7 @@ for (const flow of [
               height,
               top: y,
               opacity: parseFloat(
-                getComputedStyle(element.querySelector('[data-package-content]')!).opacity
+                getComputedStyle(element.querySelector('[data-workflow-content]')!).opacity
               )
             })
             if (element.getAnimations().some((animation) => animation.playState === 'running'))
@@ -269,12 +268,18 @@ for (const flow of [
           height < Math.max(before.height, after.height) - 1
       )
     ).toBe(true)
-    expect(samples.every(({ top }) => Math.abs(top - before.y) < 1)).toBe(true)
+    const anchor = flow.anchor === 'center' ? before.y + before.height / 2 : before.y
+    expect(
+      samples.every(
+        ({ top, height }) =>
+          Math.abs((flow.anchor === 'center' ? top + height / 2 : top) - anchor) < 1
+      )
+    ).toBe(true)
     expect(samples.every(({ opacity }) => opacity >= 0.7)).toBe(true)
     await expect(async () =>
       expect(
         await dialog
-          .locator('[data-package-content]')
+          .locator('[data-workflow-content]')
           .evaluate((body) => getComputedStyle(body).opacity)
       ).toBe('1')
     ).toPass()
@@ -425,7 +430,10 @@ for (const viewport of [
     const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
     const primary = dialog.getByRole('button', { name: 'Choose save location…', exact: true })
     await dialog.getByRole('button', { name: 'Customize contents', exact: true }).click()
-    await dialog.getByRole('button', { name: 'View files', exact: true }).click()
+    const requiredFiles = dialog.getByRole('button', { name: 'Required files', exact: true })
+    await requiredFiles.focus()
+    await requiredFiles.press('Enter')
+    await expect(requiredFiles).toHaveAttribute('aria-expanded', 'true')
     await expectSingleBodyScroll(dialog, primary)
     await dialog
       .getByRole('checkbox', {
@@ -441,7 +449,7 @@ for (const scenario of [
   { query: 'import=project&many-projects&transfers&queue-full', primary: 'Continue' },
   { query: 'import=progress&transfers&queue-full', primary: 'Run in background' },
   { query: 'import=cleanup&transfers', primary: 'Run in background' },
-  { query: 'evidence', primary: 'Try again' }
+  { query: 'evidence', primary: 'Export anyway' }
 ]) {
   test(`package dialog shares one scroll region with status content: ${scenario.query}`, async ({
     page
@@ -639,7 +647,8 @@ test('full and compact presets simplify selection while retaining evidence', asy
   await page.screenshot({ path: testInfo.outputPath('presets-compact.png') })
   await dialog.getByRole('button', { name: 'Customize contents', exact: true }).click()
   const required = dialog.getByRole('checkbox', { name: 'research-result-0.csv', exact: true })
-  await dialog.getByRole('button', { name: 'Next', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Next', exact: true }).press('Enter')
+  await expect(dialog.getByText('Page 2 of 2', { exact: true })).toBeVisible()
   await expect(required).toBeDisabled()
   await expect(required).toBeChecked()
   await dialog.getByRole('button', { name: 'Required evidence', exact: true }).hover()
@@ -675,16 +684,17 @@ for (const width of [1280, 414]) {
       const search = dialog.getByLabel('Search optional files', { exact: true })
       await expect(search).toBeVisible()
       const after = await dialog.boundingBox()
-      for (const key of ['x', 'y', 'width'] as const)
+      for (const key of ['x', 'width'] as const)
         expect.soft(Math.abs(after![key] - before![key]), `dialog ${key}`).toBeLessThanOrEqual(1)
       await expect(save).toBeInViewport()
-      const filters = dialog.locator('summary').filter({ hasText: /^File filters$/ })
+      expect(after!.y + after!.height / 2).toBeCloseTo(before!.y + before!.height / 2, 0)
+      const filters = dialog.getByRole('button', { name: 'File filters', exact: true })
       await search.scrollIntoViewIfNeeded()
       const inputBox = await search.boundingBox()
       const filterBox = await filters.boundingBox()
       expect
-        .soft(filterBox!.y - inputBox!.y - inputBox!.height, 'search/filter gap')
-        .toBeGreaterThanOrEqual(12)
+        .soft(filterBox!.x - inputBox!.x - inputBox!.width, 'search/filter gap')
+        .toBeGreaterThanOrEqual(1)
       await filters.click()
       const threshold = dialog.getByLabel('Large-file threshold (MiB)')
       const exclude = dialog.getByRole('button', { name: 'Exclude large files', exact: true })
@@ -692,11 +702,14 @@ for (const width of [1280, 414]) {
       expect((await threshold.boundingBox())!.height).toBe((await exclude.boundingBox())!.height)
       await expect(threshold).toHaveAttribute('data-slot', 'input')
       await expect(
-        filters.locator('..').getByRole('button', { name: 'Select all', exact: true })
+        threshold.locator('../..').getByRole('button', { name: 'Select all', exact: true })
       ).toHaveCount(0)
       await page.screenshot({ path: testInfo.outputPath('export-expanded.png') })
       const afterFilters = await dialog.boundingBox()
-      expect.soft(afterFilters!.y).toBeCloseTo(before!.y, 0)
+      expect(afterFilters!.y + afterFilters!.height / 2).toBeCloseTo(
+        before!.y + before!.height / 2,
+        0
+      )
       await expect(save).toBeInViewport()
       expect.soft(afterFilters!.x).toBeGreaterThanOrEqual(0)
       expect.soft(afterFilters!.x + afterFilters!.width).toBeLessThanOrEqual(width)

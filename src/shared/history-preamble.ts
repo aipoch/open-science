@@ -1,5 +1,5 @@
 import type { HistoryReplayDescriptor, HistoryReplayTarget } from './history-replay-contract'
-import { isReviewerCorrectionAttribution } from './session-persistence'
+import { isReviewerCorrectionAttribution, isScheduledWakeAttribution } from './session-persistence'
 import type { MessagePart } from './session-message-contract'
 export { type HistoryReplayDescriptor, type HistoryReplayTarget } from './history-replay-contract'
 
@@ -12,6 +12,8 @@ const HISTORY_REPLAY_POLICIES: Record<HistoryReplayTarget, HistoryReplayPolicy> 
   'claude-code': { contextShare: 0.1, cap: 16_000 },
   opencode: { contextShare: 0.08, cap: 12_000 },
   codebuddy: { contextShare: 0.08, cap: 12_000 },
+  'open-science-agent': { contextShare: 0.08, cap: 12_000 },
+  pi: { contextShare: 0.08, cap: 12_000 },
   'codex-response': { contextShare: 0.1, cap: 16_000 },
   'codex-bridge': { contextShare: 0.05, cap: 8_000 }
 }
@@ -36,6 +38,7 @@ export type HistoryMessage = {
   content: string
   status?: string
   hasReplayMedia?: boolean
+  replayMediaTokenCost?: number
   parts?: MessagePart[]
   relayedFrom?: { kind: 'side-chat'; direction: 'to-main' }
   attribution?: import('./session-persistence').MessageAttribution
@@ -50,21 +53,28 @@ export type HistoryReplaySelection = {
 
 type IndexedHistoryMessage = HistoryMessage & { index: number }
 type HistoryTurn = { index: number; messages: IndexedHistoryMessage[] }
-type ProjectedTurn = { index: number; text: string; selectedMessageIndexes: number[] }
+type ProjectedTurn = {
+  index: number
+  text: string
+  selectedMessageIndexes: number[]
+  mediaCost: number
+}
 
 const isUserMessage = (message: HistoryMessage): boolean => message.role === 'user'
 const isSideChatAdvisory = (message: HistoryMessage): boolean =>
   message.relayedFrom?.kind === 'side-chat' && message.relayedFrom.direction === 'to-main'
 const speakerFor = (
   message: HistoryMessage
-): 'User' | 'Assistant' | 'Side chat advisory' | 'Reviewer correction' =>
+): 'User' | 'Assistant' | 'Side chat advisory' | 'Reviewer correction' | 'Scheduled wake' =>
   isSideChatAdvisory(message)
     ? 'Side chat advisory'
-    : isReviewerCorrectionAttribution(message.attribution)
-      ? 'Reviewer correction'
-      : isUserMessage(message)
-        ? 'User'
-        : 'Assistant'
+    : isScheduledWakeAttribution(message.attribution)
+      ? 'Scheduled wake'
+      : isReviewerCorrectionAttribution(message.attribution)
+        ? 'Reviewer correction'
+        : isUserMessage(message)
+          ? 'User'
+          : 'Assistant'
 const speakerPrefixFor = (message: HistoryMessage): string => `**${speakerFor(message)}:** `
 // These are the selected historical snapshots, never fresh Library lookups or current instructions.
 const historicalReferences = (message: HistoryMessage, compact = false): string => {
@@ -115,7 +125,8 @@ const formatTruncatedUserMessage = (
     estimateHistoryTokens(fullReferences) <= budget / 2
       ? fullReferences
       : historicalReferences(message, true)
-  const contentBudget = budget - estimateHistoryTokens(label + references)
+  const contentBudget =
+    budget - estimateHistoryTokens(label + references) - (message.replayMediaTokenCost ?? 0)
   if (contentBudget < 0) return undefined
   if (contentBudget <= estimateHistoryTokens(MESSAGE_OMISSION_NOTE)) {
     return references ? `${label}${references}` : undefined
@@ -251,11 +262,15 @@ const groupUserLedTurns = (messages: HistoryMessage[]): HistoryTurn[] => {
 const fullTurn = (turn: HistoryTurn): ProjectedTurn => ({
   index: turn.index,
   text: turn.messages.map(formatMessage).join('\n\n'),
-  selectedMessageIndexes: turn.messages.map((message) => message.index)
+  selectedMessageIndexes: turn.messages.map((message) => message.index),
+  mediaCost: turn.messages.reduce(
+    (total, message) => total + (message.replayMediaTokenCost ?? 0),
+    0
+  )
 })
 
 const estimateFormattedMessageTokens = (message: HistoryMessage): number =>
-  estimateHistoryTokens(formatMessage(message))
+  estimateHistoryTokens(formatMessage(message)) + (message.replayMediaTokenCost ?? 0)
 
 const estimateFullTurnTokens = (turn: HistoryTurn): number =>
   turn.messages.reduce(
@@ -271,11 +286,12 @@ const projectTurn = (turn: HistoryTurn, budget: number): ProjectedTurn | undefin
   if (!user) return undefined
   const fullUserCost = estimateFormattedMessageTokens(user)
   const selectedMessageIndexes = [user.index]
+  let mediaCost = user.replayMediaTokenCost ?? 0
 
   if (fullUserCost > budget) {
     const text = formatTruncatedUserMessage(user, budget)
     if (!text) return undefined
-    return { index: turn.index, text, selectedMessageIndexes }
+    return { index: turn.index, text, selectedMessageIndexes, mediaCost }
   }
 
   let lead = formatMessage(user)
@@ -286,35 +302,51 @@ const projectTurn = (turn: HistoryTurn, budget: number): ProjectedTurn | undefin
   for (const advisory of turn.messages.slice(1).filter(isSideChatAdvisory)) {
     const candidate = `${lead}\n\n${formatMessage(advisory)}`
     const reservedAssistantCost = assistant ? estimateHistoryTokens(assistantPrefix) + 2 : 0
-    if (estimateHistoryTokens(candidate) + reservedAssistantCost > budget) break
+    if (
+      estimateHistoryTokens(candidate) +
+        mediaCost +
+        (advisory.replayMediaTokenCost ?? 0) +
+        reservedAssistantCost >
+      budget
+    )
+      break
     lead = candidate
     selectedMessageIndexes.push(advisory.index)
+    mediaCost += advisory.replayMediaTokenCost ?? 0
   }
 
-  if (!assistant) return { index: turn.index, text: lead, selectedMessageIndexes }
+  if (!assistant) return { index: turn.index, text: lead, selectedMessageIndexes, mediaCost }
 
   if (!assistant.content.trim() && assistant.hasReplayMedia) {
     const text = `${lead}\n\n${formatMessage(assistant)}`
-    return estimateHistoryTokens(text) <= budget
+    return estimateHistoryTokens(text) + mediaCost + (assistant.replayMediaTokenCost ?? 0) <= budget
       ? {
           index: turn.index,
           text,
-          selectedMessageIndexes: [...selectedMessageIndexes, assistant.index]
+          selectedMessageIndexes: [...selectedMessageIndexes, assistant.index],
+          mediaCost: mediaCost + (assistant.replayMediaTokenCost ?? 0)
         }
-      : { index: turn.index, text: lead, selectedMessageIndexes }
+      : { index: turn.index, text: lead, selectedMessageIndexes, mediaCost }
   }
 
   const assistantBudget =
-    budget - estimateHistoryTokens(lead) - estimateHistoryTokens(assistantPrefix) - 2
-  if (assistantBudget <= 0) return { index: turn.index, text: lead, selectedMessageIndexes }
+    budget -
+    estimateHistoryTokens(lead) -
+    estimateHistoryTokens(assistantPrefix) -
+    2 -
+    mediaCost -
+    (assistant.replayMediaTokenCost ?? 0)
+  if (assistantBudget <= 0)
+    return { index: turn.index, text: lead, selectedMessageIndexes, mediaCost }
 
   const tail = truncateTextToEstimatedTokens(assistant.content.trim(), assistantBudget, 'end')
-  if (!tail) return { index: turn.index, text: lead, selectedMessageIndexes }
+  if (!tail) return { index: turn.index, text: lead, selectedMessageIndexes, mediaCost }
 
   return {
     index: turn.index,
     text: `${lead}\n\n${assistantPrefix}${tail}`,
-    selectedMessageIndexes: [...selectedMessageIndexes, assistant.index]
+    selectedMessageIndexes: [...selectedMessageIndexes, assistant.index],
+    mediaCost: mediaCost + (assistant.replayMediaTokenCost ?? 0)
   }
 }
 
@@ -338,7 +370,9 @@ const renderLongPacket = (
 const fitTurnForPacket = (
   turn: HistoryTurn,
   budget: number,
-  render: (projection: ProjectedTurn) => string
+  render: (projection: ProjectedTurn) => string,
+  otherMediaCost = 0,
+  mediaFixedCost = 0
 ): ProjectedTurn | undefined => {
   let low = 1
   let high = budget
@@ -349,7 +383,13 @@ const fitTurnForPacket = (
     const projection = projectTurn(turn, middle)
     if (!projection) {
       low = middle + 1
-    } else if (estimateHistoryTokens(render(projection)) <= budget) {
+    } else if (
+      estimateHistoryTokens(render(projection)) +
+        projection.mediaCost +
+        otherMediaCost +
+        (projection.mediaCost + otherMediaCost > 0 ? mediaFixedCost : 0) <=
+      budget
+    ) {
       best = projection
       low = middle + 1
     } else {
@@ -362,7 +402,8 @@ const fitTurnForPacket = (
 
 export const buildHistoryReplay = (
   messages: HistoryMessage[],
-  descriptor: HistoryReplayDescriptor
+  descriptor: HistoryReplayDescriptor,
+  mediaFixedCost = 0
 ): HistoryReplaySelection | undefined => {
   const turns = groupUserLedTurns(messages)
   if (turns.length === 0) return undefined
@@ -378,9 +419,14 @@ export const buildHistoryReplay = (
   const fullConversationPrefix = `${header}\n\n## Conversation\n`
   let fullConversationCost = estimateHistoryTokens(fullConversationPrefix)
   const fullTurns: ProjectedTurn[] = []
+  let fullMediaCost = 0
   for (const turn of turns) {
     fullConversationCost += estimateFullTurnTokens(turn) + (fullTurns.length > 0 ? 2 : 0)
-    if (fullConversationCost > budget) break
+    fullMediaCost += turn.messages.reduce(
+      (total, message) => total + (message.replayMediaTokenCost ?? 0),
+      0
+    )
+    if (fullConversationCost + (fullMediaCost > 0 ? mediaFixedCost : 0) > budget) break
     fullTurns.push(fullTurn(turn))
   }
   if (fullTurns.length === turns.length) {
@@ -391,21 +437,37 @@ export const buildHistoryReplay = (
       preamble: fullConversation,
       selectedMessageIndexes: fullTurns.flatMap((turn) => turn.selectedMessageIndexes),
       budget,
-      estimatedTokens: fullConversationCost
+      estimatedTokens: fullConversationCost + (fullMediaCost > 0 ? mediaFixedCost : 0)
     }
   }
 
   if (turns.length === 1) {
-    const anchor = fitTurnForPacket(turns[0], budget, (projection) =>
+    const turn = turns[0]
+    const render = (projection: ProjectedTurn): string =>
       renderLongPacket(header, projection, [], 1)
-    )
+    let anchor = fitTurnForPacket(turn, budget, render, 0, mediaFixedCost)
+    if (!anchor && fullMediaCost > 0) {
+      // Keep the text when the whole upload manifest prevents replay. The caller fits
+      // the selected messages' uploads into the remaining budget.
+      anchor = fitTurnForPacket(
+        {
+          ...turn,
+          messages: turn.messages.map((message) => ({ ...message, replayMediaTokenCost: 0 }))
+        },
+        budget,
+        render
+      )
+    }
     if (!anchor) return undefined
-    const preamble = renderLongPacket(header, anchor, [], 1)
+    const preamble = render(anchor)
     return {
       preamble,
       selectedMessageIndexes: anchor.selectedMessageIndexes,
       budget,
-      estimatedTokens: estimateHistoryTokens(preamble)
+      estimatedTokens:
+        estimateHistoryTokens(preamble) +
+        anchor.mediaCost +
+        (anchor.mediaCost > 0 ? mediaFixedCost : 0)
     }
   }
 
@@ -414,12 +476,45 @@ export const buildHistoryReplay = (
   const preferredAnchor = projectTurn(anchorTurn, anchorProjectionBudget)
   const anchor =
     preferredAnchor &&
-    estimateHistoryTokens(renderLongPacket(header, preferredAnchor, [], turns.length)) <= budget
+    estimateHistoryTokens(renderLongPacket(header, preferredAnchor, [], turns.length)) +
+      preferredAnchor.mediaCost +
+      (preferredAnchor.mediaCost > 0 ? mediaFixedCost : 0) <=
+      budget
       ? preferredAnchor
-      : fitTurnForPacket(anchorTurn, budget, (projection) =>
-          renderLongPacket(header, projection, [], turns.length)
+      : fitTurnForPacket(
+          anchorTurn,
+          budget,
+          (projection) => renderLongPacket(header, projection, [], turns.length),
+          0,
+          mediaFixedCost
         )
-  if (!anchor) return undefined
+  if (!anchor) {
+    if (!anchorTurn.messages.some((message) => (message.replayMediaTokenCost ?? 0) > 0))
+      return undefined
+    // If the original turn cannot fit atomically, keep the newest turn that can.
+    for (let index = turns.length - 1; index > 0; index -= 1) {
+      const fallback = fitTurnForPacket(
+        turns[index],
+        budget,
+        (projection) =>
+          `${header}\n\n${OMISSION_NOTE}\n\n## Recent conversation\n${projection.text}`,
+        0,
+        mediaFixedCost
+      )
+      if (!fallback) continue
+      const preamble = `${header}\n\n${OMISSION_NOTE}\n\n## Recent conversation\n${fallback.text}`
+      return {
+        preamble,
+        selectedMessageIndexes: fallback.selectedMessageIndexes,
+        budget,
+        estimatedTokens:
+          estimateHistoryTokens(preamble) +
+          fallback.mediaCost +
+          (fallback.mediaCost > 0 ? mediaFixedCost : 0)
+      }
+    }
+    return undefined
+  }
 
   const recent: ProjectedTurn[] = []
   const latestTurn = turns.at(-1)!
@@ -427,11 +522,23 @@ export const buildHistoryReplay = (
   const latestCandidate = latestFull
     ? renderLongPacket(header, anchor, [latestFull], turns.length)
     : undefined
-  if (latestFull && latestCandidate && estimateHistoryTokens(latestCandidate) <= budget) {
+  if (
+    latestFull &&
+    latestCandidate &&
+    estimateHistoryTokens(latestCandidate) +
+      anchor.mediaCost +
+      latestFull.mediaCost +
+      (anchor.mediaCost + latestFull.mediaCost > 0 ? mediaFixedCost : 0) <=
+      budget
+  ) {
     recent.unshift(latestFull)
   } else {
-    const latest = fitTurnForPacket(latestTurn, budget, (projection) =>
-      renderLongPacket(header, anchor, [projection], turns.length)
+    const latest = fitTurnForPacket(
+      latestTurn,
+      budget,
+      (projection) => renderLongPacket(header, anchor, [projection], turns.length),
+      anchor.mediaCost,
+      mediaFixedCost
     )
     if (latest) recent.unshift(latest)
   }
@@ -440,12 +547,29 @@ export const buildHistoryReplay = (
     if (estimateFullTurnTokens(turns[index]) > budget) break
     const turn = fullTurn(turns[index])
     const candidate = renderLongPacket(header, anchor, [turn, ...recent], turns.length)
-    if (estimateHistoryTokens(candidate) > budget) break
+    if (
+      estimateHistoryTokens(candidate) +
+        anchor.mediaCost +
+        turn.mediaCost +
+        recent.reduce((sum, item) => sum + item.mediaCost, 0) +
+        (anchor.mediaCost + turn.mediaCost + recent.reduce((sum, item) => sum + item.mediaCost, 0) >
+        0
+          ? mediaFixedCost
+          : 0) >
+      budget
+    )
+      break
     recent.unshift(turn)
   }
 
   const preamble = renderLongPacket(header, anchor, recent, turns.length)
-  const estimatedTokens = estimateHistoryTokens(preamble)
+  const estimatedTokens =
+    estimateHistoryTokens(preamble) +
+    anchor.mediaCost +
+    recent.reduce((sum, turn) => sum + turn.mediaCost, 0) +
+    (anchor.mediaCost + recent.reduce((sum, turn) => sum + turn.mediaCost, 0) > 0
+      ? mediaFixedCost
+      : 0)
   if (estimatedTokens > budget) return undefined
   return {
     preamble,

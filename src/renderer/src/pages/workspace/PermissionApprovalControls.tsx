@@ -1,3 +1,12 @@
+import { scheduleToolPresentation } from './schedules/schedule-tool-presentation'
+import {
+  findImageToolSourceName,
+  imageToolOperation,
+  readImageToolSource,
+  type ImageSourceSession
+} from './image-tool-presentation'
+import { WorkspaceImageToolCard } from './WorkspaceImageToolCard'
+import { formatNetworkHostname } from '../../../../shared/notebook-network-settings'
 import {
   SplitButton,
   SplitButtonGroup,
@@ -8,7 +17,7 @@ import { ScopeDropdown, type PermissionScope } from './PermissionScopeButton'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 */
 
 import type { TFunction } from 'i18next'
-import { ChevronDown, ChevronRight, Info, TriangleAlert } from 'lucide-react'
+import { ChevronDown, ChevronRight, Info, Search, TriangleAlert } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -59,6 +68,8 @@ import { WorkspaceLiteratureToolCard } from './WorkspaceLiteratureToolCard'
 import { SkillDocumentSheet } from './WorkspaceSkillLoadRow'
 import { WorkspaceToolCodeBlock } from './WorkspaceToolCodeBlock'
 import { WorkspaceToolSummaryCard } from './WorkspaceToolSummaryCard'
+import { searchInputSchema } from '../../../../shared/web-tools'
+import { WebSearchPermissionCard } from './WebSearchPermissionCard'
 
 type PermissionApprovalControlsProps = {
   requests: AcpPermissionRequest[]
@@ -68,6 +79,7 @@ type PermissionApprovalControlsProps = {
   // Session locator for the notebook env badge; optional so the controls render standalone
   // (isolation tests, sessions without notebook context).
   notebookLookup?: NotebookSessionRequest
+  imageSourceSession?: ImageSourceSession
 }
 
 type PermissionApprovalCardProps = Omit<PermissionApprovalControlsProps, 'requests'> & {
@@ -179,7 +191,7 @@ const getScopeConfirmationSubject = (
   const networkApproval = getNotebookNetworkApproval(request)
   if (networkApproval) {
     return {
-      subject: networkApproval.hostname,
+      subject: `${networkApproval.protocol}://${formatNetworkHostname(networkApproval.hostname)}:${networkApproval.port ?? (networkApproval.protocol === 'http' ? 80 : 443)}`,
       codeExecution: false,
       settingsTarget: 'network'
     }
@@ -475,12 +487,40 @@ const NotebookNetworkApprovalDetail = ({
   const [expanded, setExpanded] = useState(false)
   const approval = getNotebookNetworkApproval(request)
   if (!approval) return null
-  const destination = approval.port ? `${approval.hostname}:${approval.port}` : approval.hostname
 
   return (
     <div className="space-y-2 text-xs leading-5 text-muted-foreground">
-      <p>{t('Notebook code requested access to {{destination}}.', { destination })}</p>
-      {approval.reason ? <p>{t('Reason: {{reason}}', { reason: approval.reason })}</p> : null}
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1">
+        <dt>{t('Requested domain')}</dt>
+        <dd className="break-all font-mono text-foreground">
+          {formatNetworkHostname(approval.hostname)}
+        </dd>
+        <dt>{t('Network protocol')}</dt>
+        <dd className="font-mono text-foreground">{approval.protocol.toUpperCase()}</dd>
+        <dt>{t('Port')}</dt>
+        <dd className="font-mono text-foreground">
+          {approval.port ?? (approval.protocol === 'http' ? 80 : 443)}
+        </dd>
+        {approval.addresses?.length ? (
+          <>
+            <dt>{t('Resolved IP addresses')}</dt>
+            <dd className="break-all font-mono text-foreground">{approval.addresses.join(', ')}</dd>
+          </>
+        ) : null}
+      </dl>
+      <div className="flex items-start gap-2 rounded-md bg-status-warning-surface/60 p-3 text-status-warning-foreground dark:bg-status-warning-dark-surface/60 dark:text-status-warning-dark-foreground">
+        <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <p>
+          {t(
+            'This access may involve local services, private networks, cloud credentials, or a Mihomo Fake-IP.'
+          )}
+        </p>
+      </div>
+      <p>
+        {t(
+          'Approval does not replay the command. The agent must check side effects and retry explicitly.'
+        )}
+      </p>
       {approval.runtime &&
       approval.runtime !== 'bash' &&
       request.options.some((option) => option.kind === 'allow_once') ? (
@@ -503,12 +543,36 @@ const NotebookNetworkApprovalDetail = ({
         {t('Details')}
       </button>
       {expanded ? (
-        <p>
-          {t(
-            'This lets Notebook code read from and send data to {{domain}}. Only allow domains you trust. You can revoke saved access anytime in Settings > Network > Notebook network access.',
-            { domain: approval.hostname }
-          )}
-        </p>
+        <div className="space-y-2" role="region">
+          {approval.blockReason === 'addresses-changed' ? (
+            <p>{t('Addresses changed. Review the new addresses before approving again.')}</p>
+          ) : null}
+          {approval.risks?.includes('sensitive') ? (
+            <p>
+              {t(
+                'Sensitive destination: this may expose local services, private networks, or cloud credentials. Approve only if you trust this access.'
+              )}
+            </p>
+          ) : null}
+          {approval.risks?.includes('local') ? (
+            <p>{t('This address may reach the local computer or a loopback service.')}</p>
+          ) : null}
+          {approval.risks?.includes('metadata') ? (
+            <p>{t('This address may expose cloud metadata or credentials.')}</p>
+          ) : null}
+          {approval.risks?.includes('fake-ip') ? (
+            <p>
+              {t('Possible Mihomo Fake-IP: this virtual address is not the final server address.')}
+            </p>
+          ) : null}
+          {approval.reason ? <p>{t('Reason: {{reason}}', { reason: approval.reason })}</p> : null}
+          <p>
+            {t(
+              'This lets Notebook code read from and send data to {{domain}}. Only allow domains you trust. You can revoke saved access anytime in Settings > Network > Agent & Notebook network.',
+              { domain: formatNetworkHostname(approval.hostname) }
+            )}
+          </p>
+        </div>
       ) : null}
     </div>
   )
@@ -585,10 +649,12 @@ const useNotebookEnvironment = (
 
 const PermissionImpactTip = ({
   description,
-  detail
+  detail,
+  scopeDescription
 }: {
   description: string
   detail?: string
+  scopeDescription?: string
 }): React.JSX.Element => {
   const { t } = useTranslation()
 
@@ -609,6 +675,7 @@ const PermissionImpactTip = ({
           <div className="space-y-1">
             {detail ? <p>{detail}</p> : null}
             <p className={detail ? 'text-muted-foreground' : undefined}>{description}</p>
+            {scopeDescription ? <p>{scopeDescription}</p> : null}
           </div>
         </TooltipContent>
       </Tooltip>
@@ -667,6 +734,7 @@ const PermissionApprovalCard = ({
   onRespond,
   embedded = false,
   notebookLookup,
+  imageSourceSession,
   disabled = false,
   onSubmitted
 }: PermissionApprovalCardProps): React.JSX.Element => {
@@ -689,13 +757,16 @@ const PermissionApprovalCard = ({
   // Default to Session when available: it avoids repeated prompts without silently widening to a
   // whole Project or Global grant. Once remains the fallback for requests without Session scope.
   const availableScopes = request ? getAvailableScopes(request.options) : new Set<PermissionScope>()
-  const defaultScope: PermissionScope = availableScopes.has('session')
-    ? 'session'
-    : availableScopes.has('once')
-      ? 'once'
-      : availableScopes.has('project')
-        ? 'project'
-        : 'global'
+  const defaultScope: PermissionScope =
+    getNotebookNetworkApproval(request)?.recordId && availableScopes.has('project')
+      ? 'project'
+      : availableScopes.has('session')
+        ? 'session'
+        : availableScopes.has('once')
+          ? 'once'
+          : availableScopes.has('project')
+            ? 'project'
+            : 'global'
 
   // Reset per-request UI state (scope + open menu) whenever the displayed request changes,
   // so nothing leaks from the previously answered prompt.
@@ -718,7 +789,73 @@ const PermissionApprovalCard = ({
     runtimeSelection && typeof runtimeSelection.previousRuntimeId === 'string'
       ? String(runtimeSelection.previousLabel || runtimeSelection.previousRuntimeId)
       : undefined
+  const imageOperation = imageToolOperation(
+    request.mcpIdentity,
+    request.providerToolName,
+    request.title
+  )
+  const source = imageOperation === 'edit' ? readImageToolSource(request.rawInput) : undefined
+  const sourceName = findImageToolSourceName(source, imageSourceSession)
+  const [resolvedImageSource, setResolvedImageSource] = useState<{ key: string; name: string }>()
+  const sourceFileId = source?.fileId
+  const sourceVersionId = source?.versionId
+  const sourceKind = source?.kind
+  const lookupProjectId = notebookLookup?.projectId
+  const lookupSessionId = notebookLookup?.sessionId
+  const sourceLookupKey = JSON.stringify([
+    sourceKind,
+    sourceFileId,
+    sourceVersionId,
+    lookupProjectId,
+    lookupSessionId
+  ])
+  useEffect(() => {
+    if (
+      sourceName ||
+      !sourceKind ||
+      !sourceFileId ||
+      !sourceVersionId ||
+      !lookupProjectId ||
+      !lookupSessionId
+    )
+      return
+    let active = true
+    void window.api?.previewResources
+      ?.acquire({
+        source: sourceKind === 'artifact-version' ? 'artifact' : 'upload',
+        projectId: lookupProjectId,
+        fileId: sourceFileId,
+        versionId: sourceVersionId,
+        imagePreview: 'thumbnail',
+        ...(sourceKind === 'artifact-version' ? { imageGenerationSessionId: lookupSessionId } : {})
+      })
+      .then((resource) => {
+        if (active && resource.filename)
+          setResolvedImageSource({ key: sourceLookupKey, name: resource.filename })
+        return window.api.previewResources.release({ resourceId: resource.id })
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [
+    sourceName,
+    sourceKind,
+    sourceFileId,
+    sourceVersionId,
+    lookupProjectId,
+    lookupSessionId,
+    sourceLookupKey
+  ])
   const permCode = codeReview || selectedLabel ? undefined : extractPermissionCode(request)
+  // Only the broker-resolved built-in identity gets this presentation. Unknown or invalid
+  // arguments keep the complete generic preview instead of silently losing approval context.
+  const webSearch =
+    isMcpPermissionRequest(request) &&
+    /^open[-_]science[-_]web\/web_search$/.test(request.mcpIdentity ?? '')
+      ? searchInputSchema.safeParse(notebookInput(request.rawInput))
+      : undefined
+  const webSearchInput = webSearch?.success ? webSearch.data : undefined
   // A skills/load_skill approval names the skill being loaded; the section resolves the SKILL.md
   // document (managed catalog first, then the connector-aware main resolver) and falls back to the
   // raw JSON input when no source provides the name.
@@ -729,6 +866,9 @@ const PermissionApprovalCard = ({
     : libraryAction
       ? buildLiteratureLibraryToolSummary(libraryAction, request.rawInput)
       : undefined
+  const schedule = isMcpPermissionRequest(request)
+    ? scheduleToolPresentation(request.mcpIdentity, request.rawInput, t)
+    : undefined
   const notebookSummary = isMcpPermissionRequest(request)
     ? buildNotebookToolSummary(request.mcpIdentity, request.rawInput, undefined, t, true)
     : undefined
@@ -769,10 +909,14 @@ const PermissionApprovalCard = ({
   const sourcePresentation = describePermissionRequest(request)
   const presentation: PermissionPresentation = {
     ...sourcePresentation,
-    actionTitle: t(sourcePresentation.actionTitleKey ?? sourcePresentation.actionTitle, {
-      ...sourcePresentation.actionTitleValues
-    }),
-    categoryLabel: t(sourcePresentation.categoryLabel),
+    actionTitle:
+      schedule?.summary.title ??
+      (webSearchInput
+        ? t('Allow web search?')
+        : t(sourcePresentation.actionTitleKey ?? sourcePresentation.actionTitle, {
+            ...sourcePresentation.actionTitleValues
+          })),
+    categoryLabel: schedule ? t('Schedule') : t(sourcePresentation.categoryLabel),
     description: t(sourcePresentation.description)
   }
   const allowOptionId = getAllowOptionId(request.options, effectiveScope)
@@ -910,6 +1054,7 @@ const PermissionApprovalCard = ({
       }
       className={cn(
         'flex w-full max-w-full flex-col gap-3 bg-card p-4 text-xs leading-5 text-card-foreground outline-none sm:p-5',
+        webSearchInput && 'gap-2.5 sm:p-4',
         !embedded &&
           'mb-2 rounded-xl border border-border shadow-dialog motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-1 motion-safe:duration-200'
       )}
@@ -934,9 +1079,11 @@ const PermissionApprovalCard = ({
         data-testid="permission-header"
         className={cn(
           'flex min-w-0 items-center gap-2',
-          codeReview && 'flex-wrap',
+          codeReview && 'flex-col items-stretch gap-3',
           embedded &&
-            'sticky top-0 z-10 -mx-4 -mt-4 -mb-3 bg-card px-4 pb-3 pt-4 sm:-mx-5 sm:-mt-5 sm:px-5 sm:pt-5'
+            'sticky top-0 z-10 -mx-4 -mt-4 -mb-3 bg-card px-4 pb-3 pt-4 sm:-mx-5 sm:-mt-5 sm:px-5 sm:pt-5',
+          webSearchInput && 'flex-wrap',
+          webSearchInput && embedded && 'sm:-mx-4 sm:-mt-4 sm:px-4 sm:pt-4'
         )}
       >
         {codeReview ? (
@@ -951,30 +1098,47 @@ const PermissionApprovalCard = ({
               </span>
             </div>
             {codeReview.environment ? (
-              <Badge
-                variant="secondary"
-                data-testid="permission-env-badge"
-                className="ml-auto min-w-0 max-w-full whitespace-normal break-all"
-                title={t('Environment')}
-              >
-                {codeReview.environment}
-              </Badge>
+              <div className="min-w-0 rounded-md bg-muted/60 px-3 py-2">
+                <span
+                  data-testid="permission-env-badge"
+                  className="line-clamp-2 select-text whitespace-normal break-all text-xs leading-5 text-muted-foreground"
+                  aria-label={t('Environment')}
+                  title={codeReview.environment}
+                >
+                  {codeReview.environment}
+                </span>
+              </div>
             ) : null}
           </>
         ) : (
           <>
             <div className="flex min-w-0 items-center gap-1.5">
-              <span className={cn(dialogTitleClassName, 'min-w-0 truncate')}>
+              {webSearchInput ? (
+                <Search className="size-4 shrink-0 text-primary" aria-hidden="true" />
+              ) : null}
+              <span
+                className={cn(
+                  dialogTitleClassName,
+                  'min-w-0 truncate',
+                  webSearchInput && 'text-sm'
+                )}
+              >
                 {presentation.actionTitle}
               </span>
-              <PermissionImpactTip description={presentation.description} detail={titleDetail} />
+              <PermissionImpactTip
+                description={presentation.description}
+                detail={titleDetail}
+                scopeDescription={schedule ? scopeDescription : undefined}
+              />
             </div>
-            <PermissionHeaderBadges
-              lookup={notebookLookup}
-              runtime={presentation.notebookRuntime}
-              categoryLabel={presentation.categoryLabel}
-              scopeDescription={scopeDescription}
-            />
+            {!schedule && (
+              <PermissionHeaderBadges
+                lookup={notebookLookup}
+                runtime={presentation.notebookRuntime}
+                categoryLabel={presentation.categoryLabel}
+                scopeDescription={scopeDescription}
+              />
+            )}
           </>
         )}
       </div>
@@ -1032,6 +1196,28 @@ const PermissionApprovalCard = ({
             </p>
           ) : null}
         </div>
+      ) : schedule ? (
+        <div className="space-y-2">
+          <WorkspaceToolSummaryCard summary={schedule.summary} schedule />
+          {schedule.script && (
+            <details>
+              <summary className="cursor-pointer">{t('Script')}</summary>
+              <WorkspaceToolCodeBlock {...schedule.script} />
+            </details>
+          )}
+        </div>
+      ) : webSearchInput ? (
+        <WebSearchPermissionCard key={requestId} input={webSearchInput} />
+      ) : imageOperation ? (
+        <WorkspaceImageToolCard
+          key={requestId}
+          operation={imageOperation}
+          input={request.rawInput}
+          inputFilename={
+            sourceName ??
+            (resolvedImageSource?.key === sourceLookupKey ? resolvedImageSource.name : undefined)
+          }
+        />
       ) : notebookSummary || fileSummary ? (
         <div key={requestId} className="space-y-2">
           <WorkspaceToolSummaryCard
@@ -1078,7 +1264,9 @@ const PermissionApprovalCard = ({
         className={cn(
           'flex flex-wrap items-center justify-end gap-2',
           embedded &&
-            'sticky bottom-0 z-10 -mx-4 -mb-4 bg-card px-4 pb-4 pt-3 sm:-mx-5 sm:-mb-5 sm:px-5 sm:pb-5'
+            'sticky bottom-0 z-10 -mx-4 -mb-4 bg-card px-4 pb-4 pt-3 sm:-mx-5 sm:-mb-5 sm:px-5 sm:pb-5',
+          webSearchInput && 'border-t border-border-200/70 pt-2.5',
+          webSearchInput && embedded && 'sm:-mx-4 sm:-mb-4 sm:px-4 sm:pb-4'
         )}
       >
         {/* Split Allow button: main action + scope chevron; the menu anchors to this group's right edge.
@@ -1102,8 +1290,8 @@ const PermissionApprovalCard = ({
               className={cn(
                 'inline-flex h-8 select-none items-center justify-center gap-1 whitespace-nowrap border-0 px-3 text-sm outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50',
                 isDeleteRequest
-                  ? 'bg-destructive text-destructive-foreground hover:bg-destructive/80'
-                  : 'bg-primary text-primary-foreground hover:bg-primary/80'
+                  ? 'bg-destructive text-destructive-foreground hover:bg-destructive/90'
+                  : 'bg-primary text-primary-foreground hover:bg-primary/90'
               )}
               disabled={disabled || !allowOptionId || isSubmitting}
               onClick={() => {
@@ -1131,8 +1319,8 @@ const PermissionApprovalCard = ({
                   className={cn(
                     'inline-flex h-8 select-none items-center justify-center border-0 px-2 outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50',
                     isDeleteRequest
-                      ? 'bg-destructive text-destructive-foreground hover:bg-destructive/80'
-                      : 'bg-primary text-primary-foreground hover:bg-primary/80'
+                      ? 'bg-destructive text-destructive-foreground hover:bg-destructive/90'
+                      : 'bg-primary text-primary-foreground hover:bg-primary/90'
                   )}
                   disabled={isSubmitting}
                 >
@@ -1198,6 +1386,7 @@ const PermissionApprovalControls = ({
   onRespond,
   embedded = false,
   notebookLookup,
+  imageSourceSession,
   disabled = false
 }: PermissionApprovalControlsProps): React.JSX.Element | null => {
   const { t } = useTranslation()
@@ -1233,6 +1422,7 @@ const PermissionApprovalControls = ({
           onRespond={onRespond}
           embedded={embedded}
           notebookLookup={notebookLookup}
+          imageSourceSession={imageSourceSession}
           disabled={disabled}
           onSubmitted={(requestId) => {
             focusReturnFromRef.current = requestId

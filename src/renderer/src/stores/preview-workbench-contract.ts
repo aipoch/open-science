@@ -1,7 +1,10 @@
+import type { ManagedPreviewSource } from '../../../shared/preview-resources'
 import type { NotebookSessionReference } from '../../../shared/notebook'
 import type { ProjectFileOriginSession } from '../../../shared/project-files'
+import type { PackageResource } from '../../../shared/package-attachment'
 import type { FindingLocator } from '../../../shared/reviewer'
 import type { SessionPdfSourceKind } from '../../../shared/session-persistence'
+import type { ResourceCenterIntent } from '@/lib/settings-navigation'
 
 export type PreviewPanelState = 'open' | 'collapsed'
 
@@ -14,6 +17,7 @@ export type PreviewFileFormat =
   | 'fasta'
   | 'html'
   | 'image'
+  | 'video'
   | 'tiff'
   | 'pdb'
   | 'molecule'
@@ -26,7 +30,7 @@ export type PreviewFileFormat =
 // Distinguishes generated artifacts from user uploads, notebook inputs, and local ("This computer")
 // files when preview readers and header actions differ. 'local' files live outside app storage:
 // their path is an absolute filesystem path read via window.api.localFs.
-export type PreviewFileSource = 'artifact' | 'upload' | 'notebook-input' | 'literature' | 'local'
+export type PreviewFileSource = ManagedPreviewSource
 
 type PreviewItemBase = {
   id: string
@@ -38,9 +42,13 @@ type PreviewItemBase = {
 export type PreviewFileItem = PreviewItemBase & {
   type: 'file'
   source?: PreviewFileSource
+  fromNotebookDataLink?: boolean
+  // Available when the Film owner opened a saved presentation.
+  researchFilmDuration?: number
   path: string
   format: PreviewFileFormat
   name: string
+  isPackageNote?: boolean
   mimeType?: string
   size?: number
   mtimeMs?: number
@@ -51,22 +59,34 @@ export type PreviewFileItem = PreviewItemBase & {
   originSession?: ProjectFileOriginSession
 }
 
+export type ComputeResourceTarget = Readonly<{ projectId: string; sessionId: string }>
+
 // Tool previews share the workbench chrome with files, but keep their own render path.
 export type PreviewToolItem = PreviewItemBase & {
   type: 'tool'
   sideChatId?: string
   // A message chip can request a transient Library scope without changing the durable tab format.
   libraryScopeRequest?: { section?: 'inbox'; collectionId?: string; collectionName?: string }
+  // Runtime-only request. A fresh intent can reopen the same resource after Back.
+  resourceDetailRequest?: ResourceCenterIntent
+  packageResource?: PackageResource
+  // Runtime-only navigation, consumed after the local monitor locates the session or shows the list.
+  computeResourceRequest?: ComputeResourceTarget
   toolKind?:
     | 'notebook'
     | 'files'
     | 'library'
+    | 'marketplace'
     | 'compute'
+    | 'schedule'
     | 'reviewer'
     | 'plan'
     | 'subagents'
     | 'side-chat'
     | 'replay'
+    | 'package-resource'
+    // A stable per-Session Artifacts tab: browses and previews one Session's generated files.
+    | 'session-artifacts'
   // A replay tab retains its source when the left-hand discussion selects another Session.
   replaySourceProjectId?: string
   replaySourceSessionId?: string

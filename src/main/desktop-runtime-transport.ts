@@ -1,3 +1,4 @@
+import { researchVideoExportTimeout } from '@aipoch/research-film/contracts'
 import { processBirthIdentity } from './process-birth-identity'
 import {
   serviceStopDeadline,
@@ -13,7 +14,10 @@ import { runtimePayloadTransfers } from './runtime-payload-transfers'
 import { randomUUID } from 'node:crypto'
 import { WebSocket } from 'ws'
 import { z } from 'zod'
-import { toApplicationCommandErrorEnvelope } from '../shared/application-command-contract'
+import {
+  isSessionReadChannel,
+  toApplicationCommandErrorEnvelope
+} from '../shared/application-command-contract'
 import type { ArtifactReproducibilityCheckState } from '../shared/artifact-reproducibility'
 import type { OfficePreviewRuntimeState } from '../shared/office-preview'
 import type { MarketplaceDownloadProgress } from '../shared/specialist-marketplace'
@@ -54,6 +58,13 @@ const clientId = z.string().uuid()
 const requestSchema = z.discriminatedUnion('kind', [
   z
     .object({
+      kind: z.literal('resource-activity'),
+      foreground: z.boolean(),
+      suspended: z.boolean()
+    })
+    .strict(),
+  z
+    .object({
       kind: z.literal('app-exit'),
       id: z.number().int().positive(),
       generation: z.string().uuid(),
@@ -87,6 +98,12 @@ const requestSchema = z.discriminatedUnion('kind', [
     id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
     channel: z.string().min(1).max(256)
   }),
+  z
+    .object({
+      kind: z.literal('cancel'),
+      id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER)
+    })
+    .strict(),
   webRpcRequestSchema.extend({
     kind: z.literal('invoke'),
     id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
@@ -141,11 +158,13 @@ export async function startDesktopRuntimeTransport(options: {
   onDisconnect?: () => void
   onControllerDisconnect?: () => void
   onConnect?: () => void
+  onResourceActivity?: (state: { foreground: boolean; suspended: boolean }) => void
   onNotificationView?: (state: z.infer<typeof desktopNotificationViewSchema>) => Promise<void>
   onNotificationError?: (error: unknown) => void
 }): Promise<
   Awaited<ReturnType<typeof listenForDesktop>> & {
     isConnected(): boolean
+    hasLifecycleController(): boolean
     hasActiveDocuments(): boolean
     reportOfficePreviewState(clientId: string, state: OfficePreviewRuntimeState): void
     reportMarketplaceProgress(clientId: string, progress: MarketplaceDownloadProgress): void
@@ -168,6 +187,7 @@ export async function startDesktopRuntimeTransport(options: {
   }
   const stream = new InternalWebEventStream()
   const connections = new Map<WebSocket, Map<string, CallerContext>>()
+  let activitySocket: WebSocket | undefined
   let controller:
     | {
         id: string
@@ -281,6 +301,7 @@ export async function startDesktopRuntimeTransport(options: {
           number,
           { clientId?: string; resolve(value: unknown): void; reject(error: Error): void }
         >()
+        const hostOperations = new Map<number, AbortController>()
         const invokeNative = async (
           request: DesktopNativeOperation,
           clientId?: string,
@@ -305,18 +326,23 @@ export async function startDesktopRuntimeTransport(options: {
             const result = await new Promise<unknown>((resolve, reject) => {
               native.set(id, { clientId, resolve, reject })
               signal?.addEventListener('abort', abort, { once: true })
-              timer = setTimeout(
-                abort,
-                request.operation === 'conversation-pdf'
-                  ? request.timeoutMs + 1000
-                  : request.operation === 'reviewer-render'
-                    ? 121_000
-                    : request.operation.startsWith('notification-') ||
-                        request.operation === 'office-frame' ||
-                        request.operation === 'process-memory'
-                      ? 5_000
-                      : 300_000
-              )
+              // Film review can queue behind several exports. Its native owner times each
+              // active inspection; caller cancellation and disconnect also cancel queued work.
+              if (request.operation !== 'research-video-check')
+                timer = setTimeout(
+                  abort,
+                  request.operation === 'research-video-mp4'
+                    ? researchVideoExportTimeout(request.resolution ?? '720p', 3600) + 120_000
+                    : request.operation === 'conversation-pdf'
+                      ? request.timeoutMs + 1000
+                      : request.operation === 'reviewer-render'
+                        ? 121_000
+                        : request.operation.startsWith('notification-') ||
+                            request.operation === 'office-frame' ||
+                            request.operation === 'process-memory'
+                          ? 5_000
+                          : 300_000
+                )
               send(socket, stringifyRpcJson({ kind: 'native-request', id, clientId, request }))
             })
             signal?.throwIfAborted()
@@ -337,6 +363,10 @@ export async function startDesktopRuntimeTransport(options: {
         const cleanup = (): void => {
           if (closed) return
           closed = true
+          if (activitySocket === socket) {
+            activitySocket = undefined
+            options.onResourceActivity?.({ foreground: false, suspended: false })
+          }
           if (preparationAttempt) preparationAttempt.cancelled = true
           if (desktopInstanceId) options.lifetime?.disconnect(desktopInstanceId, connectionId)
           if (attachmentLifecycle) {
@@ -360,6 +390,11 @@ export async function startDesktopRuntimeTransport(options: {
               new DesktopRuntimeDisconnectedError('Desktop disconnected during a native operation.')
             )
           native.clear()
+          for (const operation of hostOperations.values())
+            operation.abort(
+              new DesktopRuntimeDisconnectedError('Desktop disconnected during a host operation.')
+            )
+          hostOperations.clear()
           for (const release of approvalPresence.values()) release()
           approvalPresence.clear()
           callers.clear()
@@ -387,6 +422,10 @@ export async function startDesktopRuntimeTransport(options: {
           } catch {
             socket.close(1008, 'Invalid desktop request.')
             cleanup()
+            return
+          }
+          if (message.kind === 'cancel') {
+            hostOperations.get(message.id)?.abort(new Error('Desktop host operation cancelled.'))
             return
           }
           if (message.kind === 'bootstrap') {
@@ -439,7 +478,11 @@ export async function startDesktopRuntimeTransport(options: {
                   host: '127.0.0.1',
                   credentialStore: 'os'
                 },
-                rpcCapabilities: [RUNTIME_PAYLOAD_CAPABILITY],
+                rpcCapabilities: [
+                  RUNTIME_PAYLOAD_CAPABILITY,
+                  'resource-activity-v1',
+                  'host-cancel-v1'
+                ],
                 pid: process.pid,
                 ...(options.startup ? { startup: options.startup.getState() } : {}),
                 rpcProtocolVersion: WEB_RPC_PROTOCOL_VERSION,
@@ -460,6 +503,16 @@ export async function startDesktopRuntimeTransport(options: {
               )
             })
             options.onConnect?.()
+            return
+          }
+          if (message.kind === 'resource-activity') {
+            if (controls() && activeSocket() === socket) {
+              activitySocket = socket
+              options.onResourceActivity?.({
+                foreground: message.foreground,
+                suspended: message.suspended
+              })
+            }
             return
           }
           if (message.kind === 'notification-view') {
@@ -536,7 +589,10 @@ export async function startDesktopRuntimeTransport(options: {
                 protocolVersion: WEB_RPC_PROTOCOL_VERSION,
                 ok: false,
                 error: {
-                  code: 'command-failed',
+                  code:
+                    'channel' in request && isSessionReadChannel(request.channel)
+                      ? 'response-too-large'
+                      : 'command-failed',
                   message: 'Desktop runtime response exceeds the transport byte budget.'
                 }
               })
@@ -783,6 +839,8 @@ export async function startDesktopRuntimeTransport(options: {
           if (request.kind === 'host-invoke' || request.kind === 'session-event-read') {
             pending.add(request.id)
             const owner = requiresControl ? controller : undefined
+            const operationController = new AbortController()
+            hostOperations.set(request.id, operationController)
             const operation = (async () => {
               try {
                 const eventRead = request.kind === 'session-event-read'
@@ -793,7 +851,8 @@ export async function startDesktopRuntimeTransport(options: {
                   eventRead ? 'sessions:load-one' : request.channel,
                   hostCaller,
                   request.args,
-                  request
+                  request,
+                  operationController.signal
                 )
                 respond({
                   protocolVersion: WEB_RPC_PROTOCOL_VERSION,
@@ -808,6 +867,7 @@ export async function startDesktopRuntimeTransport(options: {
                 })
               } finally {
                 pending.delete(request.id)
+                hostOperations.delete(request.id)
               }
             })()
             owner?.operations.add(operation)
@@ -890,6 +950,7 @@ export async function startDesktopRuntimeTransport(options: {
           ([socket, documents]) => socket.readyState === WebSocket.OPEN && documents.size > 0
         ),
       isConnected: () => activeSocket() !== undefined,
+      hasLifecycleController: () => controller !== undefined,
       reportOfficePreviewState: (clientId, payload) =>
         reportDocument(clientId, 'office-preview:state', payload),
       reportMarketplaceProgress: (clientId, payload) =>

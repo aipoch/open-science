@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { expect } from '@playwright/test'
@@ -13,6 +13,8 @@ import {
   sendPrompt
 } from './certification/helpers'
 import { test } from './fixtures/electron-app'
+import { submitPromptViaUi } from './fixtures/conversation'
+import { readRawOutcomeSession } from './fixtures/session-outcome-fault'
 import { retrySessionRevisionConflict } from './fixtures/session-revision-retry'
 
 const ROOT_PROMPT = 'Coordinate the release-gate delegates.'
@@ -686,6 +688,40 @@ test('resolves a bare Artifact version_id into a delegated read-only input', asy
   expect(evidence?.artifactVersions[0]).toMatch(/^[0-9a-f-]{36}$/)
 })
 
+test('collects a bounded delegation across two Main turns', async ({ app }) => {
+  test.setTimeout(180_000)
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await createProject(page, 'Bounded delegation release gate')
+
+  const releaseFile = join(await app.createTestDirectory('bounded-delegation'), 'release')
+  await sendPrompt(
+    page,
+    `${BOUNDED_COLLECT_PROMPT}\nRelease file: ${JSON.stringify(releaseFile)}`,
+    'Production bounded delegate returned while a Subagent kept running.',
+    120_000
+  )
+  await expect(page.getByRole('button', { name: 'Send message' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Stop subagents' })).toBeVisible()
+  await submitPromptViaUi(page, BOUNDED_RECOLLECT_PROMPT)
+  // Release the child after Turn B reaches the provider so completion cannot race its admission.
+  await expect
+    .poll(async () =>
+      (await app.readFakeAgentPrompts()).some(({ prompt }) =>
+        prompt.includes(BOUNDED_RECOLLECT_PROMPT)
+      )
+    )
+    .toBe(true)
+  await writeFile(releaseFile, '')
+  await expect(
+    page.getByText('Production bounded collect journey completed.', { exact: true })
+  ).toBeVisible({
+    timeout: 120_000
+  })
+  await expectDurableChildStatus(page, 'Complete the bounded fixture after a delay.', 'completed')
+  await expectRenderedChildStatus(page, 'Complete the bounded fixture after a delay.', 'completed')
+})
+
 test('projects real production-composed delegation, permission, and Stop lifecycle', async ({
   app
 }) => {
@@ -701,25 +737,6 @@ test('projects real production-composed delegation, permission, and Stop lifecyc
     120_000
   )
   await expectDurableChildStatus(page, TERMINAL_CHILD, 'completed')
-
-  const releaseFile = join(await app.createTestDirectory('bounded-delegation'), 'release')
-  await sendPrompt(
-    page,
-    `${BOUNDED_COLLECT_PROMPT}\nRelease file: ${JSON.stringify(releaseFile)}`,
-    'Production bounded delegate returned while a Subagent kept running.',
-    120_000
-  )
-  await expect(page.getByRole('button', { name: 'Send message' })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Stop subagents' })).toBeVisible()
-  await writeFile(releaseFile, '')
-  await sendPrompt(
-    page,
-    BOUNDED_RECOLLECT_PROMPT,
-    'Production bounded collect journey completed.',
-    120_000
-  )
-  await expectDurableChildStatus(page, 'Complete the bounded fixture after a delay.', 'completed')
-  await expectRenderedChildStatus(page, TERMINAL_CHILD, 'completed')
 
   const composer = page.getByRole('textbox', { name: 'Ask anything' })
   await composer.fill(PERMISSION_PROMPT)
@@ -741,6 +758,7 @@ test('projects real production-composed delegation, permission, and Stop lifecyc
   })
   await expectDurableChildStatus(page, PERMISSION_CHILD, 'completed')
   await expectRenderedChildStatus(page, PERMISSION_CHILD, 'completed')
+  await expectRenderedChildStatus(page, TERMINAL_CHILD, 'completed')
 
   await composer.fill(STOP_PROMPT)
   await page.getByRole('button', { name: 'Send message' }).click()
@@ -861,6 +879,7 @@ test('routes a delegated user question through one durable card and same-Frame c
         (candidate) => candidate.sourceFrameId === frameTwo.id
       )
       return {
+        providerSessionId: session.providerSessionId,
         question,
         questionTwo,
         attemptCount: owner?.records.find((record) => record.agentFrameId === frame.id)?.attempts
@@ -902,9 +921,10 @@ test('routes a delegated user question through one durable card and same-Frame c
   expect(evidence.childText).toContain('Answer: Narrative')
   expect(evidence.childTextTwo).toContain('Answer: Footnotes')
   const mainProviderContext = (await app.readFakeAgentPrompts())
-    .filter(({ role }) => role === 'main')
+    .filter(({ sessionId }) => sessionId === evidence.providerSessionId)
     .map(({ prompt }) => prompt)
     .join('\n')
+  expect(mainProviderContext).toContain(USER_QUESTION_PROMPT)
   expect(mainProviderContext).not.toContain('Which evidence scope should the researcher use?')
   expect(mainProviderContext).not.toContain('Which result format should the researcher return?')
   expect(mainProviderContext).not.toContain('Which citation style should the reviewer use?')
@@ -1316,50 +1336,54 @@ test('recovers a post-fence receipt persistence failure as uncertain after proce
   const { profile } = await app.captureBrandState()
   const storageRoot = join(dirname(profile), 'storage')
 
-  await sendPrompt(
-    page,
-    RELIABLE_FAILURE_PROMPT,
-    'Reliable post-fence source turn completed.',
-    120_000
-  )
-  // Persistence failure suppresses renderer updates. Observe the fault out of band, then
-  // inspect durable bytes without queuing a load behind the intentionally unfinished turn.
-  await expect
-    .poll(() =>
-      readFile(join(storageRoot, 'e2e-handoff-captures', 'post-fence-released'), 'utf8').catch(
-        (error: NodeJS.ErrnoException) => {
-          if (error.code === 'ENOENT') return ''
-          throw error
-        }
-      )
+  let sessionId: string
+  try {
+    await sendPrompt(
+      page,
+      RELIABLE_FAILURE_PROMPT,
+      'Reliable post-fence source turn completed.',
+      120_000
     )
-    .toBe('released')
-  let sessionId: string | undefined
-  await expect
-    .poll(async () => {
-      const directory = join(storageRoot, 'sessions', projectId)
-      const files = await readdir(directory)
-      const file = files.find((name) => name.endsWith('.json'))
-      if (!file) return undefined
-      const { session } = JSON.parse(await readFile(join(directory, file), 'utf8')) as {
-        session: PersistedChatSession
+    // The fault can disconnect the desktop runtime before another sessions:list call.
+    const row = page
+      .getByRole('navigation', { name: 'Sessions' })
+      .locator('[data-session-id]')
+      .filter({ hasText: RELIABLE_FAILURE_PROMPT.slice(0, 36) })
+    const id = await row.getAttribute('data-session-id')
+    if (!id) throw new Error('The post-fence Session row is missing its identity.')
+    sessionId = id
+    await expect
+      .poll(async () => {
+        const session = await readRawOutcomeSession(app, { projectId, sessionId })
+        const command = session.runtimeContext?.delegatedWork?.messageCommands?.find(
+          ({ requestId }) => requestId === 'e2e-child-post-fence'
+        )
+        return {
+          sessionStatus: session.status,
+          dispatchStarted:
+            command?.receipt.status === 'queued' &&
+            typeof command.receipt.dispatchStartedAt === 'number'
+        }
+      })
+      .toEqual({ sessionStatus: 'running', dispatchStarted: true })
+    await expect
+      .poll(async () => readFile(await app.captureMainLog('post-fence-persistence.log'), 'utf8'))
+      .toContain('EACCES')
+    const log = await readFile(await app.captureMainLog('post-fence-persistence.log'), 'utf8')
+    expect(log).toContain(`${sessionId}.json`)
+  } finally {
+    // The runtime may terminate the provider on persistence failure; restoration belongs to the test.
+    const sessionsRoot = join(storageRoot, 'sessions')
+    for (const entry of await readdir(sessionsRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue
+      const directory = join(sessionsRoot, entry.name)
+      await chmod(directory, 0o700)
+      for (const file of await readdir(directory, { withFileTypes: true })) {
+        if (file.isFile() && file.name.endsWith('.jsonl'))
+          await chmod(join(directory, file.name), 0o600)
       }
-      sessionId = session.id
-      const command = session.runtimeContext?.delegatedWork?.messageCommands?.find(
-        ({ requestId }) => requestId === 'e2e-child-post-fence'
-      )
-      return {
-        sessionStatus: session.status,
-        dispatchStarted:
-          command?.receipt.status === 'queued' &&
-          typeof command.receipt.dispatchStartedAt === 'number'
-      }
-    })
-    .toEqual({ sessionStatus: 'running', dispatchStarted: true })
-  expect(sessionId).toEqual(expect.any(String))
-  const log = await readFile(await app.captureMainLog('post-fence-persistence.log'), 'utf8')
-  expect(log).toContain('EACCES')
-  expect(log).toContain(`${sessionId}.json`)
+    }
+  }
   page = await app.restartAfterCrash()
   await openProjectSession(page, 'Reliable failure window release gate', RELIABLE_FAILURE_PROMPT)
   const messageId = await page.evaluate(
@@ -1371,7 +1395,7 @@ test('recovers a post-fence receipt persistence failure as uncertain after proce
           ({ requestId }) => requestId === 'e2e-child-post-fence'
         )?.messageId
     },
-    { projectId, sessionId: sessionId! }
+    { projectId, sessionId }
   )
   expect(messageId).toEqual(expect.any(String))
   await sendPrompt(
@@ -1389,7 +1413,7 @@ test('recovers a post-fence receipt persistence failure as uncertain after proce
           ({ requestId }) => requestId === 'e2e-child-post-fence'
         )?.receipt
     },
-    { projectId, sessionId: sessionId! }
+    { projectId, sessionId }
   )
   expect(receipt).toMatchObject({ status: 'uncertain', resolution: 'pending' })
 })
@@ -1466,7 +1490,6 @@ test('stops only the active branch and exposes a retryable partial failure', asy
   await expect(page.getByRole('button', { name: 'Send message' })).toBeVisible({ timeout: 30_000 })
 
   const conversation = page.getByRole('region', { name: 'Conversation' })
-  await app.armDelegatedHandoffCleanupSabotage(BRANCH_B_CHILD_TWO)
   await conversation.getByText(BRANCH_A_PROMPT, { exact: true }).hover()
   await conversation.getByRole('button', { name: 'Edit message' }).click()
   await conversation.getByRole('textbox', { name: 'Edit message' }).fill(BRANCH_B_PROMPT)
@@ -1493,8 +1516,12 @@ test('stops only the active branch and exposes a retryable partial failure', asy
   await expectDurableChildStatus(page, BRANCH_B_CHILD, 'cancelled')
   await expectDurableChildStatus(page, BRANCH_B_CHILD_TWO, 'running')
   await expect(
-    page.getByRole('alert', { name: /One or more Subagent Attempts could not be stopped/ })
-  ).toContainText('One or more Subagent Attempts could not be stopped.')
+    page.getByRole('status').filter({
+      has: page.getByRole('heading', {
+        name: 'Could not confirm that all subagents stopped.'
+      })
+    })
+  ).toContainText('Could not confirm that all subagents stopped.')
   await page.getByRole('textbox', { name: 'Ask anything' }).fill('Send gate restored after Stop.')
   await expect(page.getByRole('button', { name: 'Send message' })).toBeEnabled()
   await expect(page.getByRole('button', { name: 'Stop subagents' })).toBeEnabled()

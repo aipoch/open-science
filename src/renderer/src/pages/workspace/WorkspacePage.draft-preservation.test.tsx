@@ -48,6 +48,7 @@ let sidebarProps: {
   onOpenSession: (id: string) => void
   onNewConversation: () => void
   onOpenLiterature?: () => boolean
+  onOpenMarketplace?: () => boolean
   onDownloadArtifacts: (session: ChatSession) => void
   onDeleteSession: (session: ChatSession) => void
 }
@@ -63,7 +64,7 @@ let deleteDialogProps: Parameters<
 const runtime = vi.hoisted(() => ({
   sendMessage: vi.fn(),
   cancelRun: vi.fn(),
-  resumeInterruptedSession: vi.fn(),
+  resumeInterruptedSession: vi.fn(async () => ({ continued: true, resumeRecovery: undefined })),
   respondToPermission: vi.fn()
 }))
 const deleteSession = vi.hoisted(() => vi.fn())
@@ -80,8 +81,11 @@ vi.mock('@/components/ui/resizable', () => ({
 
 vi.mock('@/lib/acp/useWorkspaceAgentRuntime', () => ({
   useWorkspaceAgentRuntime: () => ({
+    sessionCleanups: {},
     actionError: null,
+    clearActionError: vi.fn(),
     pendingPermissions: [],
+    deleteSession,
     sendMessage: runtime.sendMessage,
     cancelRun: runtime.cancelRun,
     resumeInterruptedSession: runtime.resumeInterruptedSession,
@@ -260,7 +264,10 @@ describe('WorkspacePage draft preservation', () => {
     useSettingsStore.setState({ skills: [], defaultPermissionProfile: 'ask' })
     useSpecialistStore.setState({ items: [], isLoaded: false })
     vi.clearAllMocks()
-    runtime.sendMessage.mockResolvedValue({ sessionId: 'sess-a', messageId: 'm1' })
+    runtime.sendMessage.mockImplementation(async (request) => {
+      request.onPreparationStarted?.()
+      return { sessionId: 'sess-a', messageId: 'm1' }
+    })
     deleteSession.mockReset().mockImplementation(({ sessionId }: { sessionId: string }) => {
       useSessionStore.getState().deleteSession(sessionId)
       return Promise.resolve({ status: 'deleted', runtimeDetached: true })
@@ -1430,10 +1437,7 @@ describe('WorkspacePage draft preservation', () => {
     expect(runtime.sendMessage).toHaveBeenCalledWith(
       expect.objectContaining({ text: '', annotations: [annotation] })
     )
-    expect(conversationProps.conversation.optimisticMessage).toMatchObject({
-      content: '',
-      annotations: [annotation]
-    })
+    expect(runtime.sendMessage.mock.calls[0][0].composerSnapshot.annotations[0]).toBe(annotation)
     expect(conversationProps.composer.view.annotations).toEqual([annotation])
 
     await act(async () => {
@@ -1499,7 +1503,10 @@ describe('WorkspacePage draft preservation', () => {
   it('restores a failed prepared send only to its original conversation draft', async () => {
     const failedSend = createDeferred<{ sessionId: string; messageId: string } | undefined>()
     const attachment = createAttachment('failed-send-a')
-    runtime.sendMessage.mockReturnValueOnce(failedSend.promise)
+    runtime.sendMessage.mockImplementationOnce((request) => {
+      request.onPreparationStarted?.()
+      return failedSend.promise
+    })
     await renderPage()
 
     await act(async () => {
@@ -1536,7 +1543,10 @@ describe('WorkspacePage draft preservation', () => {
     const failedSend = createDeferred<{ sessionId: string; messageId: string } | undefined>()
     const firstAttachment = createAttachment('failed-send-first')
     const newerAttachment = createAttachment('failed-send-newer')
-    runtime.sendMessage.mockReturnValueOnce(failedSend.promise)
+    runtime.sendMessage.mockImplementationOnce((request) => {
+      request.onPreparationStarted?.()
+      return failedSend.promise
+    })
     await renderPage()
 
     await act(async () => {
@@ -1622,6 +1632,17 @@ describe('WorkspacePage draft preservation', () => {
     expect(useNavigationStore.getState().view).toBe('library')
     expect(useNavigationStore.getState().pendingLiteratureProjectId).toBe('proj-1')
     expect(usePreviewWorkbenchStore.getState().items).toEqual([])
+  })
+
+  it('opens the marketplace beside the conversation without replacing its draft', async () => {
+    await renderPage()
+    const before = useSessionStore.getState().selectedSessionId
+    expect(sidebarProps.onOpenMarketplace).toBeTypeOf('function')
+    await act(async () => sidebarProps.onOpenMarketplace!())
+    expect(useNavigationStore.getState().view).toBe('workspace')
+    expect(useSessionStore.getState().selectedSessionId).toBe(before)
+    expect(usePreviewWorkbenchStore.getState().activeItemId).toBe('tool:project:marketplace')
+    expect(usePreviewWorkbenchStore.getState().panelState).toBe('open')
   })
 
   it('opens Library Preview without leaving the conversation when persistence is ready', async () => {

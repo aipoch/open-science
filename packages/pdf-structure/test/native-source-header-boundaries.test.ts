@@ -7,13 +7,11 @@ const {
   proveNativeOrdinalMetricHeader,
   proveNativeRepeatedLeafHeader,
   proveNativeUnruledPairedParentHeader
-} = await import(pathToFileURL(resolve('resources/literature-pdf-native-header-grid.mjs')).href)
+} = await import(pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href)
 const { proveCaptionedNativeDefinitionFrame, hasTableEvidence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-evidence.mjs')).href
+  pathToFileURL(resolve('resources/table/evidence.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const fixture = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/source-grids', `${name}.jsonl`))
 

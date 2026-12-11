@@ -1,6 +1,8 @@
+import { providerErrorExcerpt } from '../transport/body'
 import { randomBytes } from 'node:crypto'
 import { createLogger } from '@aipoch/diagnostics/node'
 import {
+  throwIfUpstreamError,
   responseEnvelope,
   responseFunctionIdentity,
   chatUsageToResponsesUsage,
@@ -11,6 +13,9 @@ import {
   ResponsesProtocolError
 } from './response'
 import type { ResponsesNamespacedTool } from './types'
+
+export type ReplayReply = { reasoning: string; callIds: string[]; messageId?: string }
+
 // Provider protocol objects are validated while each supported field is consumed.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type JsonObject = Record<string, any>
@@ -21,10 +26,7 @@ export function createResponseStreamState(
 ): {
   drain(): JsonObject[]
   consume(chunk: JsonObject): void
-  finish(
-    error: unknown,
-    sawDone: boolean
-  ): { reasoning: string; callIds: string[]; messageId?: string }
+  finish(error: unknown, sawDone: boolean): { reply: ReplayReply; completed: boolean } | undefined
 } {
   let events: JsonObject[] = []
   const emit = (type: string, sequence: number, fields: JsonObject = {}): void => {
@@ -38,12 +40,9 @@ export function createResponseStreamState(
   let reasoning = ''
   let usage: JsonObject | undefined
   let sequence = 0
-  emit('response.created', sequence++, {
-    response: responseEnvelope(responseId, model, [])
-  })
-  emit('response.in_progress', sequence++, {
-    response: responseEnvelope(responseId, model, [])
-  })
+  const response = responseEnvelope(responseId, model, output, 'in_progress')
+  emit('response.created', sequence++, { response })
+  emit('response.in_progress', sequence++, { response })
 
   let terminalFinishReason: string | undefined
   const ensureToolItem = (index: number): JsonObject => {
@@ -70,6 +69,7 @@ export function createResponseStreamState(
     return item
   }
   const consume = (chunk: JsonObject): void => {
+    throwIfUpstreamError(chunk.error)
     usage = chatUsageToResponsesUsage(chunk.usage) ?? usage
     const finishReason = chunk.choices?.[0]?.finish_reason
     if (typeof finishReason === 'string' && finishReason.length > 0) {
@@ -145,10 +145,7 @@ export function createResponseStreamState(
       if (finished) throw new Error('Response is already terminal')
       consume(chunk)
     },
-    finish(
-      streamError: unknown,
-      sawDone: boolean
-    ): { reasoning: string; callIds: string[]; messageId?: string } {
+    finish(streamError, sawDone) {
       if (finished) throw new Error('Response is already terminal')
       finished = true
       let terminal = chatTerminalDetails(undefined)
@@ -190,13 +187,34 @@ export function createResponseStreamState(
           item
         })
       }
+      const terminalResponse = { ...response, usage: usage ?? null }
       if (streamError instanceof ResponsesProtocolError) {
-        log.warn('bridge unsupported upstream output', { model, type: streamError.type })
-        emit('response.failed', sequence++, {
-          response: responseEnvelope(responseId, model, output, undefined, 'failed', {
-            type: streamError.type,
-            message: streamError.message
+        if (streamError.type === 'upstream_error') {
+          const excerpt = providerErrorExcerpt(streamError.message)
+          log.warn('upstream reported a stream error', {
+            ...(excerpt ? { error: { message: excerpt } } : {}),
+            model,
+            phase: 'stream',
+            ...(streamError.message === 'Maximum call stack size exceeded'
+              ? { reason: 'stack-overflow' }
+              : {})
           })
+        } else {
+          log.warn('bridge upstream protocol error', {
+            model,
+            phase: 'stream',
+            reason: streamError.type
+          })
+        }
+        emit('response.failed', sequence++, {
+          response: {
+            ...response,
+            status: 'failed',
+            error: {
+              type: streamError.type,
+              message: streamError.message
+            }
+          }
         })
       } else if (streamError) {
         log.warn('bridge stream error', {
@@ -204,49 +222,63 @@ export function createResponseStreamState(
           error: streamError instanceof Error ? streamError.message : String(streamError)
         })
         emit('response.failed', sequence++, {
-          response: responseEnvelope(responseId, model, output, usage, 'failed', {
-            type: 'upstream_error',
-            message: 'Upstream stream ended before completion'
-          })
+          response: {
+            ...terminalResponse,
+            status: 'failed',
+            error: {
+              type: 'upstream_error',
+              message: 'Upstream stream ended before completion'
+            }
+          }
         })
       } else if (terminal.status === 'completed' && terminalFinishReason) {
         emit('response.completed', sequence++, {
-          response: responseEnvelope(responseId, model, output, usage)
+          response: { ...terminalResponse, status: 'completed' }
         })
       } else if (terminalFinishReason) {
         log.warn('bridge stream incomplete', { model, finishReason: terminalFinishReason })
         emit('response.incomplete', sequence++, {
           response: {
-            ...responseEnvelope(responseId, model, output, usage, 'incomplete'),
-            incomplete_details: terminal.incomplete_details
+            ...terminalResponse,
+            ...terminal
           }
         })
       } else if (sawDone) {
         emit('response.completed', sequence++, {
-          response: responseEnvelope(responseId, model, output, usage)
+          response: { ...terminalResponse, status: 'completed' }
         })
       } else {
         log.warn('bridge stream truncated (no terminal finish_reason)', { model })
         emit('response.failed', sequence++, {
-          response: responseEnvelope(responseId, model, output, usage, 'failed', {
-            type: 'upstream_incomplete',
-            message: 'Upstream stream ended without a terminal finish_reason'
-          })
+          response: {
+            ...terminalResponse,
+            status: 'failed',
+            error: {
+              type: 'upstream_incomplete',
+              message: 'Upstream stream ended without a terminal finish_reason'
+            }
+          }
         })
       }
 
       const toolCalls = output.filter((item) => item.type === 'function_call')
-      log.info('bridge turn completed (stream)', {
+      const status = events.at(-1)?.response?.status
+      log.info(status === 'completed' ? 'bridge turn completed (stream)' : 'bridge stream ended', {
+        status,
         model,
         textItems: output.filter((item) => item.type === 'message').length,
         toolCalls: toolCalls.length,
         toolNames: toolCalls.map((item) => item.name)
       })
 
+      if (status === 'failed') return undefined
       return {
-        reasoning,
-        callIds: toolCalls.map((item) => String(item.call_id)),
-        ...(textItem ? { messageId: String(textItem.id) } : {})
+        completed: status === 'completed',
+        reply: {
+          reasoning,
+          callIds: toolCalls.map((item) => String(item.call_id)),
+          ...(textItem ? { messageId: String(textItem.id) } : {})
+        }
       }
     }
   }

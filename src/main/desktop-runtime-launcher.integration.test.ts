@@ -1,9 +1,34 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  writeFile
+} from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { pathToFileURL } from 'node:url'
+import { once } from 'node:events'
+import { inspectInstallationProcessesAsync } from './update/installation-occupancy'
+import { processBirthIdentity } from './process-birth-identity'
+import { prefetchSystemBootIdentity } from './system-boot-identity'
+import {
+  inspectInstallationAvailability,
+  captureInstallationHelperExit,
+  beginInstallationUpdateAsync,
+  advanceInstallationUpdate,
+  advanceInstallationUpdateAsync
+} from './update/installation-protection'
+import * as childProcess from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
-import { startOrAttachDesktopBackend } from './desktop-runtime-launcher'
+import { build } from 'esbuild'
+import { desktopBackendPaths, startOrAttachDesktopBackend } from './desktop-runtime-launcher'
+import { buildMacosServiceLauncher } from '../../scripts/build-macos-service-launcher.mjs'
 import { resolveElectronProfile } from './storage/electron-profile'
 const children = vi.hoisted(() => [] as ChildProcess[])
 vi.mock('node:child_process', async (original) => {
@@ -18,7 +43,14 @@ vi.mock('node:child_process', async (original) => {
   }
 })
 const roots: string[] = []
+const replacements: { pid: number; birth: string }[] = []
 afterEach(async () => {
+  for (const { pid, birth } of replacements.splice(0)) {
+    if (processBirthIdentity(pid) === birth) {
+      process.kill(pid, 'SIGTERM')
+      await vi.waitFor(() => expect(processBirthIdentity(pid)).not.toBe(birth))
+    }
+  }
   for (const child of children.splice(0)) {
     if (child.exitCode === null && child.signalCode === null) {
       const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
@@ -45,6 +77,457 @@ server.listen(0,'127.0.0.1',()=>fs.writeFileSync(path.join(root,'runtime-owner.j
 process.once('SIGTERM',()=>server.close());
 `
 describe('ordinary Node desktop launcher', () => {
+  it.each(['desktop', 'cli'])(
+    'admits launch-log readers, checks foreign occupants, and releases the installation on shutdown (%s)',
+    async (surface) => {
+      const root = await realpath(await mkdtemp(join(tmpdir(), 'update-launch-ownership-')))
+      roots.push(root)
+      const installationRoot = join(root, 'installed app')
+      const configRoot = join(root, 'config')
+      const stateRoot = join(root, 'state')
+      const entry = join(installationRoot, 'resources/backend/out/backend/index.cjs')
+      const command = join(installationRoot, 'node' + (process.platform === 'win32' ? '.exe' : ''))
+      const bootstrap = join(installationRoot, 'resources/backend/installation-startup.cjs')
+      await mkdir(dirname(entry), { recursive: true })
+      await mkdir(configRoot)
+      await copyFile(process.execPath, command)
+      await copyFile('packages/open-science/installation-startup.cjs', bootstrap)
+      const previousStateRoot = process.env.OPEN_SCIENCE_INSTALLATION_STATE_ROOT
+      process.env.OPEN_SCIENCE_INSTALLATION_STATE_ROOT = stateRoot
+      try {
+        await build({
+          stdin: {
+            contents: `import { registerInstallationRuntime } from './src/main/update/installation-protection';
+import * as log from './packages/open-science/launch-log.mjs';
+async function main() {
+${fixtureSource
+  .replace(
+    ' res.end(JSON.stringify({generation,pid:process.pid,desktopGeneration',
+    ` if(req.url==='/restart') {
+      res.end('restarting');
+      setImmediate(()=>{
+        const child=log.restartWithLaunchLogReader(launchLogControl);
+        child.unref();process.exit(0);
+      });return;
+    }
+    if(req.url==='/stop') {
+      // The writer must outlive the backend on Windows to hold the reader's input open.
+      const writer=require('node:child_process').spawn(${JSON.stringify(process.execPath)}, ['-e',
+        "const fs=require('node:fs');const timer=setInterval(()=>{if(fs.existsSync(process.argv[1])||!fs.existsSync(require('node:path').dirname(process.argv[1])))clearInterval(timer)},20);setTimeout(()=>process.exit(0),120000).unref()",
+        ${JSON.stringify(join(root, 'release-reader'))}], {detached:true,windowsHide:true,stdio:['ignore','inherit','inherit']});
+      writer.once('spawn',()=>{ writer.unref();res.end('stopping');server.close(); });return;
+    }
+    res.end(JSON.stringify({generation,pid:process.pid,desktopGeneration`
+  )
+  .replace(
+    'const server=http',
+    'setTimeout(()=>process.exit(2),300000).unref();\nconst server=http'
+  )
+  .replace(
+    "req.headers['x-open-science-runtime-generation']!==generation",
+    "(req.url!=='/api/bootstrap'&&req.headers['x-open-science-runtime-generation']!==generation)"
+  )
+  .replace(
+    'server.listen(',
+    `const installationLease=registerInstallationRuntime({installationRoot:${JSON.stringify(installationRoot)}, configRoot:root, generation});
+process.once('exit',()=>installationLease.release());
+const launchLogControl=await log.bindLaunchLogReader();
+server.listen(`
+  )}
+} main().catch(error => {console.error(error);process.exit(1)});`,
+            resolveDir: process.cwd()
+          },
+          outfile: entry,
+          bundle: true,
+          platform: 'node',
+          format: 'cjs',
+          packages: 'external',
+          banner: {
+            js: `require = require('node:module').createRequire(${JSON.stringify(join(process.cwd(), 'package.json'))});`
+          }
+        })
+        const options = {
+          configRoot,
+          profilePath: configRoot,
+          version: 'test',
+          command,
+          entry,
+          packaged: true,
+          timeoutMs: 10000
+        }
+        let backendProcess: ChildProcess | undefined
+        if (surface === 'desktop') {
+          backendProcess = (await startOrAttachDesktopBackend(options)).startedProcess
+        } else {
+          const { startCommand } = await import(
+            pathToFileURL(join(process.cwd(), 'packages/open-science/cli.mjs')).href
+          )
+          const result = await startCommand(
+            { configRoot, port: 0, timeoutMs: 10000 },
+            {
+              locateBackend: async () => ({ command, entry, development: false }),
+              findServiceState: async () => {
+                try {
+                  return {
+                    ...JSON.parse(await readFile(join(configRoot, 'runtime-owner.json'), 'utf8')),
+                    configRoot
+                  }
+                } catch (error) {
+                  if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+                  throw error
+                }
+              },
+              readWebToken: async () => readFile(join(configRoot, 'web-token'), 'utf8'),
+              isAlive: (pid: number) => {
+                try {
+                  process.kill(pid, 0)
+                  return true
+                } catch {
+                  return false
+                }
+              },
+              fetch,
+              now: Date.now,
+              sleep: (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
+              log: () => {},
+              warn: () => {}
+            }
+          )
+          expect(result.started).toBe(true)
+          backendProcess = children.find((child) => child.pid === result.state.pid)
+        }
+        expect(backendProcess).toBeDefined()
+        const owner = JSON.parse(await readFile(join(configRoot, 'runtime-owner.json'), 'utf8'))
+        const location = { installationRoot, stateRoot }
+        const runtime = { pid: owner.pid, generation: owner.generation, configRoot }
+        const reader = children.find((child) => child.spawnargs.includes('--input-type=commonjs'))
+        expect(reader?.pid).toBeDefined()
+        const readerBirth = processBirthIdentity(reader!.pid!)
+        expect(readerBirth).toBeTruthy()
+        const expectAvailable = async (expectedRuntime: typeof runtime): Promise<void> => {
+          const runtimeBirth = processBirthIdentity(expectedRuntime.pid)
+          expect(runtimeBirth).toBeTruthy()
+          // Hosted Windows provisioning can briefly hold the executable after a launch.
+          // Keep both intended processes live while waiting for actual admission.
+          await vi.waitFor(
+            async () => {
+              await expect(
+                inspectInstallationAvailability({
+                  ...location,
+                  runtime: expectedRuntime
+                })
+              ).resolves.toBeUndefined()
+              expect(processBirthIdentity(expectedRuntime.pid)).toBe(runtimeBirth)
+              expect(processBirthIdentity(reader!.pid!)).toBe(readerBirth)
+            },
+            { timeout: 60000, interval: 250 }
+          )
+        }
+        await expectAvailable(runtime)
+        expect((await startOrAttachDesktopBackend(options)).startedProcess).toBeUndefined()
+        await expectAvailable(runtime)
+        if (process.platform === 'darwin' && surface === 'desktop') {
+          const otherRoot = join(root, 'other profile')
+          await mkdir(otherRoot)
+          const other = await startOrAttachDesktopBackend({
+            ...options,
+            configRoot: otherRoot,
+            profilePath: otherRoot
+          })
+          expect(other.startedProcess).toBeDefined()
+          const otherOwner = JSON.parse(
+            await readFile(join(otherRoot, 'runtime-owner.json'), 'utf8')
+          )
+          const otherBirth = processBirthIdentity(otherOwner.pid)
+          expect(otherBirth).toBeTruthy()
+          try {
+            await expect(
+              inspectInstallationAvailability({ ...location, runtime })
+            ).rejects.toMatchObject({
+              reason: 'installation-busy',
+              recovery: {
+                detail: 'other-runtime',
+                blockingProcesses: expect.arrayContaining([
+                  expect.objectContaining({ pid: otherOwner.pid })
+                ])
+              }
+            })
+            const response = await fetch(`http://127.0.0.1:${otherOwner.port}/api/bootstrap`, {
+              headers: { authorization: 'Bearer ' + 'x'.repeat(43) }
+            })
+            expect(await response.json()).toMatchObject({
+              pid: otherOwner.pid,
+              generation: otherOwner.generation
+            })
+            expect(processBirthIdentity(otherOwner.pid)).toBe(otherBirth)
+            expect(backendProcess!.exitCode).toBeNull()
+          } finally {
+            const child = other.startedProcess!
+            if (child.exitCode === null && child.signalCode === null) {
+              const exited = once(child, 'exit')
+              child.kill('SIGTERM')
+              await exited
+            }
+          }
+          await expectAvailable(runtime)
+        }
+        const foreign = childProcess.spawn(
+          command,
+          ['-e', "process.stdout.write('ready');process.stdin.resume()"],
+          { stdio: ['pipe', 'pipe', 'ignore'] }
+        )
+        const foreignExit = once(foreign, 'exit')
+        await once(foreign.stdout!, 'data')
+        try {
+          if (process.platform === 'darwin') {
+            expect(await inspectInstallationProcessesAsync(installationRoot)).toContain(foreign.pid)
+            await expectAvailable(runtime)
+            expect(foreign.exitCode).toBeNull()
+          } else {
+            await expect(
+              inspectInstallationAvailability({ ...location, runtime })
+            ).rejects.toMatchObject({
+              reason: 'installation-busy',
+              recovery: {
+                detail: 'foreign-process',
+                blockingProcesses: expect.arrayContaining([
+                  expect.objectContaining({ pid: foreign.pid })
+                ])
+              }
+            })
+          }
+        } finally {
+          foreign.stdin!.end()
+          await foreignExit
+        }
+        await expectAvailable(runtime)
+        const restarted = once(backendProcess!, 'exit')
+        await fetch(`http://127.0.0.1:${owner.port}/restart`, {
+          headers: {
+            authorization: 'Bearer ' + 'x'.repeat(43),
+            'x-open-science-runtime-generation': owner.generation
+          }
+        })
+        await restarted
+        let replacement: typeof owner
+        await vi.waitFor(
+          async () => {
+            replacement = JSON.parse(await readFile(join(configRoot, 'runtime-owner.json'), 'utf8'))
+            expect(replacement.pid).not.toBe(owner.pid)
+          },
+          { timeout: 10000 }
+        )
+        const birth = processBirthIdentity(replacement.pid)
+        expect(birth).toBeTruthy()
+        replacements.push({ pid: replacement.pid, birth: birth! })
+        await expectAvailable({
+          pid: replacement.pid,
+          generation: replacement.generation,
+          configRoot
+        })
+        expect(await inspectInstallationProcessesAsync(installationRoot)).toEqual(
+          expect.arrayContaining([replacement.pid, reader!.pid])
+        )
+        await prefetchSystemBootIdentity()
+        const record = await beginInstallationUpdateAsync({
+          ...location,
+          runtime: { pid: replacement.pid, generation: replacement.generation, configRoot },
+          currentVersion: '1',
+          targetVersion: '2',
+          targetManifest: { version: '2', files: {} },
+          startupOptions: {
+            configRoot,
+            dataRoot: configRoot,
+            profilePath: configRoot,
+            port: 44100,
+            host: '127.0.0.1',
+            credentialStore: 'file'
+          }
+        })
+        const waitForHelpers = captureInstallationHelperExit(location, record.runtime)
+        advanceInstallationUpdate(location, record.operationId, 'stopping')
+        const stopped = await fetch(`http://127.0.0.1:${replacement.port}/stop`, {
+          headers: {
+            authorization: 'Bearer ' + 'x'.repeat(43),
+            'x-open-science-runtime-generation': replacement.generation
+          }
+        })
+        expect(stopped.status).toBe(200)
+        await vi.waitFor(() => expect(processBirthIdentity(replacement.pid)).toBeUndefined())
+        expect(processBirthIdentity(reader!.pid!)).toBe(readerBirth)
+        advanceInstallationUpdate(location, record.operationId, 'stopped', true, true)
+        try {
+          const handoff = advanceInstallationUpdateAsync(location, record.operationId, 'handoff')
+          if (process.platform === 'darwin') {
+            await expect(handoff).rejects.toMatchObject({
+              reason: 'installation-busy',
+              message: 'Services still hold this installation.'
+            })
+          } else {
+            await expect(handoff).rejects.toMatchObject({
+              reason: 'installation-busy',
+              recovery: {
+                blockingProcesses: expect.arrayContaining([
+                  expect.objectContaining({ pid: reader!.pid })
+                ])
+              }
+            })
+          }
+        } finally {
+          await writeFile(join(root, 'release-reader'), '')
+          await waitForHelpers()
+        }
+        expect(processBirthIdentity(reader!.pid!)).toBeUndefined()
+        await expect(
+          advanceInstallationUpdateAsync(location, record.operationId, 'handoff')
+        ).resolves.toMatchObject({ phase: 'handoff' })
+      } finally {
+        await writeFile(join(root, 'release-reader'), '')
+        if (previousStateRoot === undefined) delete process.env.OPEN_SCIENCE_INSTALLATION_STATE_ROOT
+        else process.env.OPEN_SCIENCE_INSTALLATION_STATE_ROOT = previousStateRoot
+      }
+    },
+    240000
+  )
+  it.each([true, false])(
+    'resolves bundled npm in the actual Node backend (packaged: %s)',
+    async (packaged) => {
+      const root = await realpath(await mkdtemp(join(tmpdir(), 'desktop npm 空间-')))
+      roots.push(root)
+      const paths = desktopBackendPaths({
+        applicationPath: join(root, 'application'),
+        resourcesPath: join(root, 'resources'),
+        packaged
+      })
+      if (paths.serviceLauncher) buildMacosServiceLauncher(paths.serviceLauncher)
+      const runtime = dirname(paths.command)
+      const npmBin = join(runtime, 'node_modules/npm/bin')
+      await mkdir(npmBin, { recursive: true })
+      await mkdir(dirname(paths.entry), { recursive: true })
+      await copyFile(process.execPath, paths.command)
+      await writeFile(join(runtime, 'version.json'), '{"stagingVersion":2}')
+      for (const name of ['npm', 'npx'])
+        await writeFile(
+          join(npmBin, `${name}-cli.js`),
+          `process.stdout.write(JSON.stringify({node:process.execPath,args:process.argv.slice(2)}))`
+        )
+      const resolver = join(root, 'resolver.cjs')
+      await build({
+        stdin: {
+          contents: `export { prepareMcpStdioLaunch } from './src/main/connectors/mcp-stdio-launch';
+            export { EXTRA_PATH_DIRS } from './src/main/settings/shell-path';`,
+          resolveDir: process.cwd(),
+          loader: 'ts'
+        },
+        bundle: true,
+        platform: 'node',
+        format: 'cjs',
+        outfile: resolver
+      })
+      await writeFile(
+        paths.entry,
+        `const {prepareMcpStdioLaunch,EXTRA_PATH_DIRS}=require(${JSON.stringify(resolver)});
+// Isolate installed-tool discovery only; process.execPath and the resolver are real.
+EXTRA_PATH_DIRS.length=0;
+const results=['npm','npx'].map(command=>{
+ const launch=prepareMcpStdioLaunch({command,args:['space argument','a&b','$(literal)'],env:{...process.env,PATH:${JSON.stringify(join(root, 'empty-bin'))}}});
+ const output=require('node:child_process').execFileSync(launch.command,launch.args,{env:launch.env,encoding:'utf8'});
+ return {command:launch.command,result:JSON.parse(output)};
+});
+require('node:fs').writeFileSync(${JSON.stringify(join(root, 'npm-observed.json'))},JSON.stringify({electron:process.versions.electron??null,node:process.execPath,results}));
+${fixtureSource}`
+      )
+      const launch = await startOrAttachDesktopBackend({
+        configRoot: root,
+        profilePath: root,
+        version: 'test',
+        ...paths,
+        packaged,
+        timeoutMs: 10000
+      })
+      expect(launch.startedProcess?.pid).toBeGreaterThan(0)
+      const observed = JSON.parse(await readFile(join(root, 'npm-observed.json'), 'utf8'))
+      expect(observed).toEqual({
+        electron: null,
+        node: paths.command,
+        results: ['npm', 'npx'].map(() => ({
+          command: paths.command,
+          result: { node: paths.command, args: ['space argument', 'a&b', '$(literal)'] }
+        }))
+      })
+    }
+  )
+  it.each(['deadline', 'abort'] as const)(
+    'stops abandoned credential startup and its helper after %s',
+    async (mode) => {
+      const root = await mkdtemp(join(tmpdir(), 'desktop-abandoned-credentials-'))
+      roots.push(root)
+      const entry = join(root, 'fixture.cjs')
+      await writeFile(
+        entry,
+        `const fs = require('node:fs'), path = require('node:path');
+      process.send({protocolVersion:1,attemptId:process.env.OPEN_SCIENCE_STARTUP_ATTEMPT,stage:'credentials',kind:'progress'});
+      require('node:child_process').spawnSync(process.execPath, ['-e', "setTimeout(() => require('node:fs').writeFileSync(require('node:path').join(process.env.OPEN_SCIENCE_CONFIG_ROOT, 'late-startup'), 'continued'), 900)"]);
+      setInterval(() => {}, 1000);`
+      )
+      const cancellation = new AbortController()
+      await expect(
+        startOrAttachDesktopBackend({
+          configRoot: root,
+          profilePath: root,
+          version: 'test',
+          command: process.execPath,
+          entry,
+          packaged: true,
+          timeoutMs: mode === 'deadline' ? 300 : 5000,
+          signal: cancellation.signal,
+          onStatus() {
+            if (mode === 'abort') cancellation.abort()
+          }
+        })
+      ).rejects.toMatchObject(
+        mode === 'deadline' ? { stage: 'credentials', canRetry: true } : { name: 'AbortError' }
+      )
+      await new Promise((resolve) => setTimeout(resolve, 1000))
+      expect(await readdir(root)).not.toContain('late-startup')
+    }
+  )
+  it('allows credential authorization beyond the ordinary startup deadline and retains retry after exit', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'desktop-credential-wait-'))
+    roots.push(root)
+    const entry = join(root, 'fixture.cjs')
+    await writeFile(
+      entry,
+      `
+      process.send({protocolVersion:1,attemptId:process.env.OPEN_SCIENCE_STARTUP_ATTEMPT,stage:'credentials',kind:'progress'});
+      setTimeout(() => { process.send({protocolVersion:1,attemptId:process.env.OPEN_SCIENCE_STARTUP_ATTEMPT,stage:'credentials',kind:'failed',code:'credential-unavailable',reason:'native-secret-operation-failed'}); process.exitCode=1; process.disconnect(); }, 300);
+    `
+    )
+    const now = Date.now.bind(Date)
+    let elapsed = 0
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + elapsed)
+    try {
+      await expect(
+        startOrAttachDesktopBackend({
+          configRoot: root,
+          profilePath: root,
+          version: 'test',
+          command: process.execPath,
+          entry,
+          packaged: true,
+          onStatus(status) {
+            if (status.kind === 'progress') elapsed = 241_000
+          }
+        })
+      ).rejects.toMatchObject({
+        stage: 'credentials',
+        canRetry: true,
+        credentialFailure: { reason: 'native-secret-operation-failed' }
+      })
+    } finally {
+      clock.mockRestore()
+    }
+  })
   it('hands a target-bound credential snapshot to one backend attempt and removes it after startup', async () => {
     const root = await mkdtemp(join(tmpdir(), 'desktop-launch-inventory-'))
     roots.push(root)
@@ -141,6 +624,52 @@ ${fixtureSource}`
     })
     await expect(stat(stalePath)).resolves.toBeDefined()
   })
+
+  it.each([
+    { name: 'NODE_OPTIONS', packaged: true },
+    { name: 'Node_Options', packaged: true },
+    { name: 'NODE_OPTIONS', packaged: false }
+  ])(
+    'applies the Node options policy for $name with packaged=$packaged',
+    async ({ name, packaged }) => {
+      const root = await mkdtemp(join(tmpdir(), 'desktop-launch-node-options-'))
+      roots.push(root)
+      const entry = join(root, 'fixture.cjs')
+      await writeFile(
+        entry,
+        `const optionsKeys = Object.keys(process.env).filter((name) => name.toUpperCase() === 'NODE_OPTIONS');
+require('node:fs').writeFileSync(
+  require('node:path').join(process.env.OPEN_SCIENCE_CONFIG_ROOT, 'node-options-observed.json'),
+  JSON.stringify(optionsKeys)
+);
+${fixtureSource}`
+      )
+      const previous = Object.entries(process.env).filter(
+        ([key]) => key.toUpperCase() === 'NODE_OPTIONS'
+      )
+      for (const [key] of previous) delete process.env[key]
+      process.env[name] = '--stack-trace-limit=17'
+      try {
+        await startOrAttachDesktopBackend({
+          configRoot: root,
+          profilePath: join(root, 'profile'),
+          version: 'test',
+          command: process.execPath,
+          entry,
+          packaged,
+          timeoutMs: 10000
+        })
+      } finally {
+        delete process.env[name]
+        for (const [key, value] of previous) {
+          if (value !== undefined) process.env[key] = value
+        }
+      }
+      expect(JSON.parse(await readFile(join(root, 'node-options-observed.json'), 'utf8'))).toEqual(
+        packaged ? [] : [name]
+      )
+    }
+  )
 
   it('removes a credential snapshot when startup fails before publishing an endpoint', async () => {
     const root = await mkdtemp(join(tmpdir(), 'desktop-launch-inventory-failure-'))
@@ -249,7 +778,12 @@ ${fixtureSource}`
       }
     })
     expect(launched.startedProcess?.pid).toBeGreaterThan(0)
-    expect(children.length).toBe(2)
+    expect(
+      children.filter(
+        (child) =>
+          child.spawnargs.includes(entry) && !child.spawnargs.includes('--input-type=commonjs')
+      )
+    ).toHaveLength(2)
   })
   it('gives up with a recoverable error when the lock stays held after exit 75', async () => {
     const root = await mkdtemp(join(tmpdir(), 'desktop-launch-exit75-held-'))
@@ -269,6 +803,39 @@ ${fixtureSource}`
         terminationDeps: { lockHeld: () => true }
       })
     ).rejects.toThrow('still owned by another process')
+  })
+  it('releases the launch log reader if the backend executable disappears at spawn', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'desktop-capture-spawn-failure-'))
+    roots.push(root)
+    const entry = join(root, 'fixture.cjs')
+    await writeFile(entry, '')
+    const spawn = childProcess.spawn
+    const real = await vi.importActual<typeof childProcess>('node:child_process')
+    const spy = vi
+      .spyOn(childProcess, 'spawn')
+      .mockImplementation((...args) =>
+        Array.isArray(args[1]) &&
+        args[1].includes(entry) &&
+        !args[1].includes('--input-type=commonjs')
+          ? real.spawn(join(root, 'missing-executable'), [], { stdio: 'ignore' })
+          : spawn(...args)
+      )
+    try {
+      await expect(
+        startOrAttachDesktopBackend({
+          configRoot: root,
+          profilePath: root,
+          version: 'test',
+          command: process.execPath,
+          entry,
+          packaged: true
+        })
+      ).rejects.toMatchObject({ code: 'ENOENT' })
+      expect(children).toHaveLength(1)
+      await vi.waitFor(() => expect(children[0].exitCode).toBe(0))
+    } finally {
+      spy.mockRestore()
+    }
   })
   it('reports a backend that exits cleanly before publishing an endpoint instead of a startup timeout', async () => {
     const root = await mkdtemp(join(tmpdir(), 'desktop-launch-clean-exit-'))

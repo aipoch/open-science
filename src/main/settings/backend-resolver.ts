@@ -1,4 +1,9 @@
-import { randomUUID } from 'node:crypto'
+import { codeBuddyAccounts } from '../../shared/codebuddy-subscription'
+import { codeBuddyAccountEnvironment } from './codebuddy-profile'
+import { importCodeBuddyHistory, type CodeBuddySessionProfile } from './codebuddy-session-profile'
+import { ProviderRuntimeProjectionOwner } from './provider-runtime-projection'
+import type { StoredProvider } from './types'
+import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 
 import type { GrantedLocalRoot } from '../../shared/local-fs'
@@ -9,15 +14,16 @@ import type { ResolvedReasoningEffort } from '@aipoch/providers'
 import {
   buildActiveModelIncompatibleMessage,
   CODEX_BRIDGE_UNSUPPORTED_MESSAGE,
+  TEAM_NO_COMPATIBLE_MODEL_MESSAGE,
   NO_ACTIVE_PROVIDER_MESSAGE
-} from '../../shared/run-error-classification'
+} from '../../shared/failure/messages'
 import type { CodexSubscriptionTransport } from '../../shared/settings'
 import {
   DEFAULT_CONVERSATION_SKILL_IMPORT_ENABLED,
   DEFAULT_REASONING_EFFORT,
   isCodexSubscriptionProvider,
   usesAppProviderTransport
-} from '../../shared/settings'
+} from '../../shared/settings-runtime'
 import {
   getAgentFramework,
   releaseResolvedAgentBackendLeases,
@@ -30,9 +36,10 @@ import { codeBuddyStorageDir } from '../agent-framework/codebuddy'
 import { codexStorageDir, codexSubscriptionStorageDir } from '../agent-framework/codex'
 import { opencodeConfigDir } from '../agent-framework/opencode'
 import { renderConnectorInstructions } from '../connectors/skill-document-renderer'
-import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-server'
+import { harnessEntryPath } from '../harness-acp/config'
+import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-constants'
 import type { AgentRuntimeManager } from './agent-runtime-manager'
-import { BackendRoutePlanner } from './backend-route-planner'
+import { BackendRoutePlanner, supportedReasoningValues } from './backend-route-planner'
 import {
   BackendSelectionOwner,
   type AgentBackendSelection,
@@ -40,7 +47,11 @@ import {
   type ExplicitAgentBackendTarget
 } from './backend-selection-owner'
 import type { ClaudeRuntimeModelConfig } from './claude-config-provision'
-import { ensureCodexAuthHome, resolveEffectiveCodexSubscriptionTransport } from './codex-auth'
+import {
+  ensureCodexAuthHome,
+  readCodexSubscriptionRoute,
+  resolveEffectiveCodexSubscriptionTransport
+} from './codex-auth'
 import type { ConnectorSettingsModule } from './connector-settings'
 import {
   CLAUDE_SHARED_DISCONNECTED_MESSAGE,
@@ -48,13 +59,17 @@ import {
   type ProviderRuntimeTarget,
   type RuntimeProviderModelSelection
 } from './provider-accounts'
-import type { ResolvedProvider } from './provider-env'
-import { buildProviderEnv } from './provider-env'
+import { buildProviderEnv, resolveProviderOutputLimit, type ResolvedProvider } from './provider-env'
 import {
   ProviderTransportOwner,
   type ProviderTransportOwnerOptions
 } from './provider-transport-owner'
 import type { StoredSettings } from './types'
+import { DEFAULT_NOTEBOOK_NETWORK_SETTINGS } from '../../shared/notebook-network'
+import {
+  providerNetworkDestination,
+  providerNetworkDestinationIsTrusted
+} from '../../shared/provider-network-authorization'
 
 export type { AgentBackendSelection, ExplicitAgentBackendTarget } from './backend-selection-owner'
 
@@ -65,12 +80,16 @@ export type AdmittedAgentBackendTarget = ExplicitAgentBackendTarget &
   }>
 
 export type AgentBackendResolutionContext = {
+  codeBuddySession?: CodeBuddySessionProfile
   forcedSkillIds?: string[]
   skillWhitelist?: string[]
   systemPromptAppends?: string[]
   grantedLocalRoots?: readonly Pick<GrantedLocalRoot, 'path' | 'access'>[]
   includeSkillAndConnectorContext?: boolean
   forceCodexNativeResponsesCompatibility?: boolean
+  isolateConfiguration?: boolean
+  // A disposable single-target runtime can set a process-wide output budget safely.
+  useResolvedModelOutputLimit?: boolean
 }
 
 const userSkillDirectorySystemPromptAppend = (storageRoot: string): string =>
@@ -104,7 +123,7 @@ export type AgentBackendRuntimePort = Pick<
   | 'materializeAgentConfigFiles'
   | 'reserveOpenCodeUsagePort'
   | 'resolveCodexProxyEnvironment'
->
+> & { resolvePiExecutable?: () => Promise<string> }
 
 export type AgentBackendProviderPort = Pick<
   ProviderAccountsModule,
@@ -127,6 +146,31 @@ export type AgentBackendResolverOptions = ProviderTransportOwnerOptions & {
 
 // Coordinates stable backend decisions while ProviderTransportOwner owns every live generation.
 // The constructor is intentionally side-effect free; runtime resources start only inside resolve calls.
+const providerHttpIsTrusted = (settings: StoredSettings, baseUrl?: string): boolean =>
+  providerNetworkDestinationIsTrusted(
+    baseUrl ?? '',
+    settings.notebookNetwork?.trustedPrivateDestinations ?? []
+  )
+
+const runtimeTargetOptions = (
+  settings: StoredSettings,
+  provider: StoredProvider
+): Readonly<{ allowInsecureHttp: true }> | undefined =>
+  providerHttpIsTrusted(settings, provider.baseUrl) ? { allowInsecureHttp: true } : undefined
+
+const resolveRuntimeTargetForSettings = (
+  providers: AgentBackendProviderPort,
+  settings: StoredSettings,
+  provider: StoredProvider,
+  selection: RuntimeProviderModelSelection,
+  framework: ReturnType<typeof getAgentFramework>
+): ProviderRuntimeTarget => {
+  const options = runtimeTargetOptions(settings, provider)
+  return options
+    ? providers.resolveRuntimeTarget(provider, selection, framework, options)
+    : providers.resolveRuntimeTarget(provider, selection, framework)
+}
+
 export class AgentBackendResolver {
   private readonly readSettings: () => Promise<StoredSettings>
   private readonly providers: AgentBackendProviderPort
@@ -142,7 +186,7 @@ export class AgentBackendResolver {
     transport: CodexSubscriptionTransport
   ) => Promise<void>
 
-  constructor(options: AgentBackendResolverOptions) {
+  constructor(private readonly options: AgentBackendResolverOptions) {
     this.readSettings = options.readSettings
     this.providers = options.providers
     this.runtime = options.runtime
@@ -158,7 +202,16 @@ export class AgentBackendResolver {
         this.providers.resolveRuntimeReasoningEffortProfile(provider, model)
     })
     this.planner = new BackendRoutePlanner({ providers: this.providers })
-    this.transports = new ProviderTransportOwner(options)
+    this.transports = new ProviderTransportOwner({
+      ...options,
+      isProviderHttpAllowed: async (url) => {
+        const settings = await this.readSettings()
+        return providerNetworkDestinationIsTrusted(
+          url,
+          settings.notebookNetwork?.trustedPrivateDestinations ?? []
+        )
+      }
+    })
     this.ensureCodexSubscriptionHome =
       options.ensureCodexSubscriptionHome ??
       ((transport) => ensureCodexAuthHome('isolated', this.storageRoot, transport))
@@ -206,7 +259,21 @@ export class AgentBackendResolver {
     const storedProvider = settings.providers.find((provider) => provider.id === providerId)
     if (!storedProvider) return undefined
 
-    const target = this.providers.resolveRuntimeTarget(storedProvider, modelSelection, framework)
+    let target: ProviderRuntimeTarget
+    try {
+      target = resolveRuntimeTargetForSettings(
+        this.providers,
+        settings,
+        storedProvider,
+        modelSelection,
+        framework
+      )
+    } catch (error) {
+      if (error instanceof Error && error.message === TEAM_NO_COMPATIBLE_MODEL_MESSAGE) {
+        return undefined
+      }
+      throw error
+    }
     if (!target.frameworkCompatible || (frameworkId === 'codex' && !target.modelBridgeSupported)) {
       return undefined
     }
@@ -240,6 +307,111 @@ export class AgentBackendResolver {
     return this.resolveBackendSelection(await this.selection.resolveExplicitTarget(target), context)
   }
 
+  // Resolve a draft in disposable storage without publishing it or observing live account health.
+  async resolveValidationTarget(
+    provider: ResolvedProvider,
+    settings: StoredSettings,
+    storageRoot: string,
+    codexAuthenticationHome?: string
+  ): Promise<ResolvedAgentBackend> {
+    const codexSubscription =
+      settings.agentFrameworkId === 'codex' && isCodexSubscriptionProvider(provider.type)
+    const codeBuddySubscription =
+      settings.agentFrameworkId === 'codebuddy' &&
+      provider.type === 'codebuddy-subscription' &&
+      provider.codeBuddyAuthMode === 'shared' &&
+      provider.codeBuddySite !== undefined
+    if (
+      provider.type !== 'custom' &&
+      provider.type !== 'official' &&
+      !codexSubscription &&
+      !codeBuddySubscription
+    )
+      throw new Error(
+        'ACP provider validation requires an API-key provider or supported subscription.'
+      )
+    const configuration = { ...provider }
+    delete configuration.key
+    const candidate: StoredProvider = {
+      ...configuration,
+      id: codexSubscription
+        ? 'builtin-codex-subscription'
+        : codeBuddySubscription
+          ? codeBuddyAccounts[provider.codeBuddySite!].id
+          : 'validation',
+      name: 'Validation',
+      apiEndpoints: [...(provider.apiEndpoints ?? ['messages'])]
+    }
+    const projection = new ProviderRuntimeProjectionOwner()
+    const providers: AgentBackendProviderPort = {
+      resolveRuntimeTarget: (stored, selection, framework) => {
+        const target = projection.resolveRuntimeTarget(stored, selection, framework, {
+          allowInsecureHttp: provider.allowInsecureHttp
+        })
+        return { ...target, provider: { ...target.provider, ...provider } }
+      },
+      resolveRuntimeModelCatalog: (stored, framework) => [
+        providers.resolveRuntimeTarget(stored, { kind: 'provider-default' }, framework, {
+          allowInsecureHttp: provider.allowInsecureHttp
+        })
+      ],
+      resolveRuntimeReasoningEffortProfile: (stored, model) =>
+        projection.resolveRuntimeReasoningEffortProfile(stored, model)
+    }
+    const candidateGrant = provider.allowInsecureHttp
+      ? providerNetworkDestination(provider.baseUrl ?? '')
+      : undefined
+    const snapshot: StoredSettings = {
+      ...settings,
+      ...(candidateGrant
+        ? {
+            notebookNetwork: {
+              ...DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+              trustedPrivateDestinations: [candidateGrant]
+            }
+          }
+        : {}),
+      providers: [candidate],
+      activeProviderId: candidate.id,
+      activeModel: provider.model
+    }
+    const resolver = new AgentBackendResolver({
+      ...this.options,
+      storageRoot,
+      providers,
+      onProviderFailure: undefined,
+      readSettings: async () => snapshot
+    })
+    const backend = await resolver.resolveExplicitTarget(
+      {
+        frameworkId: settings.agentFrameworkId ?? 'open-science-agent',
+        providerId: candidate.id,
+        model: provider.model
+          ? { kind: 'required', id: provider.model }
+          : { kind: 'provider-default' },
+        reasoningEffort: DEFAULT_REASONING_EFFORT
+      },
+      {
+        includeSkillAndConnectorContext: false,
+        isolateConfiguration: true,
+        skillWhitelist: [],
+        systemPromptAppends: []
+      }
+    )
+    return {
+      ...backend,
+      ...(codexSubscription
+        ? {
+            env: {
+              ...backend.env,
+              CODEX_HOME: codexAuthenticationHome ?? codexSubscriptionStorageDir(this.storageRoot)
+            }
+          }
+        : {}),
+      ...(backend.sessionModel ? { sessionModelRequired: true } : {})
+    }
+  }
+
   // Direct, tool-less features need the same admitted provider/model as an Agent session, but do
   // not need a framework process. Resolve the provider through the existing runtime projection so
   // credentials and vendor endpoints are still derived in one main-process-only seam.
@@ -251,7 +423,9 @@ export class AgentBackendResolver {
     const selection = await this.selection.resolveExplicitTarget(target)
     const stored = selection.settings.providers.find(({ id }) => id === selection.providerId)
     if (!stored) throw new Error(NO_ACTIVE_PROVIDER_MESSAGE)
-    const runtime = this.providers.resolveRuntimeTarget(
+    const runtime = resolveRuntimeTargetForSettings(
+      this.providers,
+      selection.settings,
       stored,
       selection.modelSelection,
       getAgentFramework('opencode')
@@ -310,7 +484,9 @@ export class AgentBackendResolver {
       ? settings.providers.find((provider) => provider.id === settings.activeProviderId)
       : undefined
     if (!activeProvider) throw new Error(NO_ACTIVE_PROVIDER_MESSAGE)
-    return this.providers.resolveRuntimeTarget(
+    return resolveRuntimeTargetForSettings(
+      this.providers,
+      settings,
       activeProvider,
       { kind: 'configured', requestedModel: settings.activeModel },
       framework
@@ -332,12 +508,98 @@ export class AgentBackendResolver {
       : undefined
     if (!storedProvider) throw new Error(NO_ACTIVE_PROVIDER_MESSAGE)
 
-    const target = this.providers.resolveRuntimeTarget(storedProvider, modelSelection, framework)
+    const target = resolveRuntimeTargetForSettings(
+      this.providers,
+      settings,
+      storedProvider,
+      modelSelection,
+      framework
+    )
     if (!target.frameworkCompatible) {
       throw new Error(buildActiveModelIncompatibleMessage(framework.displayName))
     }
     if (framework.id === 'codex' && !target.modelBridgeSupported) {
       throw new Error(CODEX_BRIDGE_UNSUPPORTED_MESSAGE)
+    }
+    if (framework.id === 'open-science-agent') {
+      // The host owns credential revocation and process lifetime; the child receives only a bridge token.
+      const lease = await this.transports.acquireHarness(target, new AbortController().signal)
+      try {
+        const includeSkills = context.includeSkillAndConnectorContext !== false
+        const skillRoot = join(this.storageRoot, 'open-science-agent', 'skill-runtime')
+        const discovery = includeSkills
+          ? await this.runtime.prepareAgentSkillDiscovery(
+              settings,
+              skillRoot,
+              new Set(context.forcedSkillIds ?? []),
+              context.skillWhitelist
+            )
+          : undefined
+        const provider = {
+          ...target.provider,
+          apiEndpoints: [lease.route.protocol],
+          model: lease.route.model,
+          agentProviderId: JSON.stringify([
+            'open-science-agent',
+            target.providerId,
+            target.configRevision,
+            lease.route.model
+          ])
+        }
+        const executablePath = harnessEntryPath(this.skillRuntimeMcpEntryPath)
+        const effort =
+          resolvedEffort ??
+          this.planner.projectModelChange({ settings, frameworkId, target, effortIntent })
+            ?.reasoningEffort
+        const config = framework.prepareModelConfig(provider, {
+          storageRoot: this.storageRoot,
+          executablePath,
+          responsesConnection: lease.connection,
+          reasoningEffort: effort === 'default' ? undefined : effort,
+          reasoningEfforts: supportedReasoningValues(target.reasoningEffortProfile)
+        })
+        return {
+          framework,
+          providerId: target.providerId,
+          providerName: target.providerName,
+          backendId: `open-science-agent:${target.providerId}`,
+          modelRoute: 'open-science-agent',
+          executablePath,
+          env: config.env ?? {},
+          args: config.args,
+          authentication: config.authentication,
+          sessionModel: config.sessionModel,
+          sessionEffort: effort === 'default' ? undefined : effort,
+          contextWindow: provider.contextWindow ?? 32_768,
+          contextUsageModel: provider.model,
+          supportsImageInput: provider.supportsImageInput === true,
+          systemPromptAppends: [
+            ...(context.systemPromptAppends ?? []),
+            ...(includeSkills ? [renderConnectorInstructions()] : [])
+          ],
+          ...(discovery
+            ? {
+                sessionOptions: {
+                  [OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION]: {
+                    command: process.execPath,
+                    entryPath: this.skillRuntimeMcpEntryPath,
+                    root: skillRoot,
+                    skillsDirectory: join(skillRoot, 'skills'),
+                    mainAllowedNames: discovery.mainAllowedNames
+                  }
+                }
+              }
+            : {}),
+          providerTransportLease: {
+            setTarget: () => false,
+            beginTeamTurn: lease.beginTeamTurn,
+            release: lease.release
+          }
+        }
+      } catch (error) {
+        await lease.release()
+        throw error
+      }
     }
     const forceNativeResponsesCompatibility =
       context.forceCodexNativeResponsesCompatibility === true &&
@@ -352,6 +614,7 @@ export class AgentBackendResolver {
     const forcedSkillIds = new Set(context.forcedSkillIds ?? [])
     const includeSkillAndConnectorContext = context.includeSkillAndConnectorContext !== false
     const codeBuddySkillRuntimeRoot = join(codeBuddyStorageDir(this.storageRoot), 'skill-runtime')
+    const piSkillRuntimeRoot = join(this.storageRoot, 'pi', 'skill-runtime')
     const codexSkillRuntimeRoot = isCodexSubscriptionProvider(target.provider.type)
       ? codexSubscriptionStorageDir(this.storageRoot)
       : codexStorageDir(this.storageRoot)
@@ -373,14 +636,19 @@ export class AgentBackendResolver {
             )
           : framework.id === 'codebuddy'
             ? await this.runtime.resolveCodeBuddyExecutable(settings.codebuddyPath)
-            : await this.runtime.resolveOpencodeExecutable(settings.opencodePath)
+            : framework.id === 'pi'
+              ? await this.runtime.resolvePiExecutable?.()
+              : await this.runtime.resolveOpencodeExecutable(settings.opencodePath)
+    if (!executablePath) throw new Error('The selected agent executable is unavailable.')
     const codexNativeVersion =
       framework.id === 'codex'
         ? await this.runtime.probeCodexNativeVersion(settings.codex?.nativePath)
         : undefined
     const opencodeVersion =
       framework.id === 'opencode'
-        ? await this.runtime.probeOpencodeVersion(executablePath)
+        ? await this.runtime.probeOpencodeVersion(executablePath).catch((cause: unknown) => {
+            throw new Error('OpenCode CLI version check failed.', { cause })
+          })
         : undefined
     const opencodeMajorVersion = opencodeVersion?.startsWith('2.') ? 2 : 1
     if (framework.id === 'opencode' && !/^[12]\.\d+\./.test(opencodeVersion ?? '')) {
@@ -395,6 +663,8 @@ export class AgentBackendResolver {
     ) {
       throw new Error(CLAUDE_SHARED_DISCONNECTED_MESSAGE)
     }
+    if (target.providerType === 'codebuddy-subscription' && target.disconnectedAt !== undefined)
+      throw new Error('Connect your CodeBuddy CLI account in Settings.')
     const plan = this.planner.planBackend({
       settings,
       frameworkId,
@@ -421,16 +691,28 @@ export class AgentBackendResolver {
         executablePath,
         plan.claudeModelConfig,
         includeSkillAndConnectorContext,
-        context.skillWhitelist
+        context.skillWhitelist,
+        context.isolateConfiguration
       )
+      const outputLimit =
+        context.useResolvedModelOutputLimit && usesAppProviderTransport(target.provider.type)
+          ? resolveProviderOutputLimit({ ...target.provider, model: target.effectiveModel })
+          : undefined
       const transport = await this.transports.acquire({ activeTarget: target, plan })
       return {
         framework,
         providerId: target.providerId,
+        providerName: target.providerName,
         backendId: `${framework.id}:${target.providerId}`,
         modelRoute,
         executablePath: claudeExecutablePath,
-        env: { ...envOverrides, ...(transport.environment ?? {}) },
+        env: {
+          ...envOverrides,
+          ...(transport.environment ?? {}),
+          ...(outputLimit === undefined
+            ? {}
+            : { CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(outputLimit) })
+        },
         sessionOptions,
         sessionEffort,
         contextWindow,
@@ -453,6 +735,22 @@ export class AgentBackendResolver {
     if (codexSubscriptionTransport) {
       await this.ensureCodexSubscriptionHome(codexSubscriptionTransport)
     }
+    const { replayDestination: subscriptionDestination, ...codexRoute } =
+      (codexSubscriptionTransport
+        ? await readCodexSubscriptionRoute(this.storageRoot, true).catch(() => undefined)
+        : undefined) ?? {}
+    const codexHistoryReplayDestination =
+      framework.id === 'codex' && (!codexSubscriptionTransport || subscriptionDestination)
+        ? createHash('sha256')
+            .update(
+              JSON.stringify([
+                target.providerId,
+                modelRoute,
+                subscriptionDestination ?? target.configRevision
+              ])
+            )
+            .digest('hex')
+        : undefined
     const backendProviderId = plan.backendProviderId
     let skillDiscovery: Awaited<ReturnType<AgentRuntimeManager['prepareAgentSkillDiscovery']>> = {
       connectorSkillNames: [],
@@ -466,14 +764,20 @@ export class AgentBackendResolver {
           ? join(codeBuddySkillRuntimeRoot, '.claude')
           : framework.id === 'codex'
             ? codexSkillRuntimeRoot
-            : opencodeConfigDir(this.storageRoot)
+            : framework.id === 'pi'
+              ? piSkillRuntimeRoot
+              : opencodeConfigDir(this.storageRoot)
       skillDiscovery = includeSkillAndConnectorContext
         ? await this.runtime.prepareAgentSkillDiscovery(
             settings,
             skillsRoot,
             forcedSkillIds,
             context.skillWhitelist,
-            ...(framework.id === 'codebuddy' ? [{ directoryLayout: 'agent-facing' as const }] : [])
+            ...(framework.id === 'codebuddy'
+              ? [{ directoryLayout: 'agent-facing' as const }]
+              : framework.id === 'opencode' && opencodeMajorVersion === 2
+                ? [{ directoryLayout: 'agent-facing-shared' as const }]
+                : [])
           )
         : skillDiscovery
       connectorInstructions = includeSkillAndConnectorContext ? renderConnectorInstructions() : ''
@@ -494,8 +798,13 @@ export class AgentBackendResolver {
     ]
 
     try {
+      if (framework.id === 'pi' && !transport.piModelBridge) {
+        throw new Error('The Pi model bridge is unavailable.')
+      }
+      const codeBuddySession = framework.id === 'codebuddy' ? context.codeBuddySession : undefined
       const modelConfig = framework.prepareModelConfig(provider, {
         storageRoot: this.storageRoot,
+        ...(codeBuddySession ? { codeBuddySession } : {}),
         executablePath,
         ...(skillDiscovery ? { skillDiscovery } : {}),
         ...(context.grantedLocalRoots?.length
@@ -505,6 +814,7 @@ export class AgentBackendResolver {
           ? { nativeVersion: codexNativeVersion ?? opencodeVersion }
           : {}),
         responsesConnection,
+        ...(transport.piModelBridge ? { piModelBridge: transport.piModelBridge } : {}),
         reasoningEffort: sessionEffort,
         reasoningEfforts: supportedReasoningEfforts,
         providerModelCatalog,
@@ -513,6 +823,21 @@ export class AgentBackendResolver {
           ? { systemPromptAppends: persistentSystemPromptAppends }
           : {})
       })
+      if (codeBuddySession?.providerSessionId) {
+        const legacy =
+          provider.codeBuddySite && provider.type === 'codebuddy-subscription'
+            ? codeBuddyAccountEnvironment(
+                this.storageRoot,
+                provider.codeBuddySite,
+                provider.codeBuddyAuthMode
+              ).CODEBUDDY_CONFIG_DIR
+            : codeBuddyStorageDir(this.storageRoot)
+        await importCodeBuddyHistory(
+          legacy!,
+          modelConfig.env!.CODEBUDDY_CONFIG_DIR!,
+          codeBuddySession.providerSessionId
+        )
+      }
       await this.runtime.materializeAgentConfigFiles(modelConfig.configFiles)
       const opencodeUsagePort =
         framework.id === 'opencode' && opencodeMajorVersion === 1
@@ -529,9 +854,29 @@ export class AgentBackendResolver {
       return {
         framework,
         providerId: target.providerId,
+        providerName: target.providerName,
+        ...(provider.codeBuddyAuthMode === 'shared' && provider.codeBuddySite
+          ? { codeBuddySharedSite: provider.codeBuddySite }
+          : {}),
         ...(codexSubscriptionTransport ? { codexSubscriptionTransport } : {}),
+        ...(framework.id === 'codex'
+          ? {
+              codexConnection: {
+                codexCliVersion: codexNativeVersion,
+                codexAcpVersion: settings.codex?.version,
+                ...(codexSubscriptionTransport
+                  ? {
+                      configuredTransport: target.provider.codexTransport ?? 'auto',
+                      codexAutoUseHttps: target.provider.codexAutoUseHttps === true,
+                      ...codexRoute
+                    }
+                  : {})
+              }
+            }
+          : {}),
         backendId: `${framework.id}:${backendProviderId}`,
         modelRoute,
+        ...(codexHistoryReplayDestination ? { codexHistoryReplayDestination } : {}),
         ...(modelRoute === 'codex-bridge' && responsesConnection?.continuityToken
           ? { providerContinuityToken: responsesConnection.continuityToken }
           : {}),
@@ -565,7 +910,12 @@ export class AgentBackendResolver {
           ? { proxyEnvironmentMode: proxyEnv === undefined ? 'inherit' : 'replace' }
           : {}),
         sessionModel,
-        ...(framework.id === 'codex' && isCodexSubscriptionProvider(provider.type) && sessionModel
+        ...((framework.id === 'pi' ||
+          (modelRoute === 'codebuddy-subscription' &&
+            (modelSelection.kind === 'required' ||
+              (modelSelection.kind === 'configured' && modelSelection.requestedModel))) ||
+          (framework.id === 'codex' && isCodexSubscriptionProvider(provider.type))) &&
+        sessionModel
           ? { sessionModelRequired: true }
           : {}),
         sessionEffort,
@@ -587,7 +937,12 @@ export class AgentBackendResolver {
                           root: codexSkillRuntimeRoot,
                           skillsDirectory: join(codexSkillRuntimeRoot, 'skills')
                         }
-                      : {})
+                      : framework.id === 'pi'
+                        ? {
+                            root: piSkillRuntimeRoot,
+                            skillsDirectory: join(piSkillRuntimeRoot, 'skills')
+                          }
+                        : {})
                 }
               }
             }
@@ -622,7 +977,8 @@ export class AgentBackendResolver {
     resolvedExecutablePath?: string,
     modelConfig?: ClaudeRuntimeModelConfig,
     includeSkillAndConnectorContext = true,
-    allowedNames?: readonly string[]
+    allowedNames?: readonly string[],
+    isolateConfiguration = false
   ): Promise<AgentSpawnConfig> {
     const executablePath =
       resolvedExecutablePath ??
@@ -631,6 +987,18 @@ export class AgentBackendResolver {
       throw new Error(CLAUDE_SHARED_DISCONNECTED_MESSAGE)
     }
     const provider = target.provider
+    if (isolateConfiguration && usesAppProviderTransport(provider.type)) {
+      return {
+        executablePath,
+        envOverrides: buildProviderEnv(provider, {
+          storageRoot: this.storageRoot,
+          claudeExecutablePath: executablePath,
+          userClaudeConfigDir: this.userClaudeDir
+        }),
+        sessionOptions: { settings: { ...(modelConfig ?? {}) }, settingSources: [] },
+        contextWindow: provider.contextWindow
+      }
+    }
     const runtimeConfig = await this.runtime.provisionClaudeRuntimeConfig(
       settings,
       forcedSkillIds,

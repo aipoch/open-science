@@ -1,4 +1,7 @@
+import { recoverableConversationPrompt } from './conversation-recovery'
+import { discussionParentForFirstMessage } from './replay-reference'
 import { z } from 'zod'
+import { AGENT_FRAMEWORK_ID_VALUES } from './agent-framework-id'
 import type { SessionConversationCommand } from './conversation-command-contract'
 import {
   activateConversationBranch,
@@ -10,17 +13,18 @@ import {
   resolveActiveConversationMessages,
   synchronizeActiveConversationMessages
 } from './conversation-graph'
-import { materializeSessionConversationGraph } from './session-persistence'
+import { resolveTurnOutcome, materializeSessionConversationGraph } from './session-persistence'
 import type { PersistedChatSession } from './session-persistence'
 export { type SessionConversationCommand } from './conversation-command-contract'
 
 const identity = z.string().min(1).max(256)
+const selectedBranchId = z.string().min(1).max(512)
 const commandBase = {
   id: identity,
   timestamp: z.number().finite().nonnegative(),
   preparationId: identity.optional()
 }
-const agentFrameworkId = z.enum(['claude-code', 'opencode', 'codex', 'codebuddy'])
+const agentFrameworkId = z.enum(AGENT_FRAMEWORK_ID_VALUES)
 const segmentSchema = z.object({
   id: identity,
   frameworkId: agentFrameworkId,
@@ -38,7 +42,13 @@ const wireCommands = z
         promptMessageId: identity,
         mode: z.enum(['new', 'resume', 'rearm'])
       }),
-      z.object({ ...commandBase, kind: z.literal('rollback-prompt'), preparationId: identity }),
+      z.object({
+        ...commandBase,
+        kind: z.literal('rollback-prompt'),
+        preparationId: identity,
+        preserveSubmittedMessage: z.boolean().optional(),
+        cancelUnconfirmed: z.literal(true).optional()
+      }),
       z.object({
         ...commandBase,
         kind: z.literal('append-user'),
@@ -64,8 +74,8 @@ const wireCommands = z
       z.object({
         ...commandBase,
         kind: z.literal('select-branch'),
-        branchId: identity,
-        previousBranchId: identity
+        branchId: selectedBranchId,
+        previousBranchId: selectedBranchId
       }),
       z.object({ ...commandBase, kind: z.literal('open-segment'), segment: segmentSchema }),
       z.object({
@@ -83,6 +93,16 @@ export const sanitizeSessionConversationCommands = (
 ): SessionConversationCommand[] => {
   if (value === undefined) return []
   const commands = wireCommands.parse(value)
+  if (
+    commands.some(
+      (command) =>
+        command.kind === 'rollback-prompt' &&
+        command.cancelUnconfirmed &&
+        (commands.length !== 1 || command.preserveSubmittedMessage)
+    )
+  ) {
+    throw new Error('Cancelling an unconfirmed preparation requires a standalone rollback.')
+  }
   return commands.map((command): SessionConversationCommand => {
     if (command.kind !== 'append-user') return command
     // Reuse the already-sanitized Session message; options cannot smuggle an unsanitized message,
@@ -212,6 +232,14 @@ export const applySessionConversationCommands = (
         if (branch.id !== command.branchId || branch.headMessageId !== command.parentMessageId) {
           throw new Error('Conversation Branch changed before the user Message was admitted.')
         }
+        if (!graph.messages.length && !result.parentSessionId) {
+          const parentSessionId = discussionParentForFirstMessage(
+            result.projectId,
+            command.message.annotations
+          )
+          if (parentSessionId && parentSessionId !== result.id)
+            result = { ...result, parentSessionId }
+        }
         graph = synchronizeActiveConversationMessages(
           graph,
           [
@@ -263,7 +291,7 @@ export const applySessionConversationCommands = (
           status: 'idle',
           activeRun: undefined,
           error: undefined,
-          errorReportable: undefined,
+          failure: undefined,
           branchContextResetRequired: true
         }
         break
@@ -281,7 +309,14 @@ export const applySessionConversationCommands = (
           throw new Error('Cannot select a running or changed conversation Branch.')
         }
         graph = activateConversationBranch(graph, command.branchId)
-        result = { ...result, branchContextResetRequired: true }
+        result = {
+          ...result,
+          status: 'idle',
+          error: undefined,
+          failure: undefined,
+          branchContextResetRequired: true,
+          filesRevision: (result.filesRevision ?? 0) + 1
+        }
         break
       case 'open-segment':
         {
@@ -311,8 +346,7 @@ export const applySessionConversationCommands = (
         if (prompt?.role !== 'user') throw new Error('Run prompt is not on the selected Branch.')
         if (
           command.kind === 'resume-run' &&
-          (result.resumeRecovery?.kind !== 'resume-required' ||
-            result.resumeRecovery.promptMessageId !== command.run.promptMessageId)
+          !recoverableConversationPrompt(result, command.run.promptMessageId)
         ) {
           throw new Error('Resume no longer matches the interrupted turn.')
         }
@@ -340,12 +374,15 @@ export const applySessionConversationCommands = (
         if ((result.runtimeTranscriptLastRun?.startedAt ?? -1) >= command.run.startedAt) {
           throw new Error('The requested conversation run has already settled.')
         }
+        const previousOutcome = resolveTurnOutcome(result, prompt.id)
+        if (command.kind === 'resume-run' && previousOutcome && !prompt.turnOutcome)
+          prompt.turnOutcome = previousOutcome
         result = {
           ...result,
           activeRun: command.run,
           status: 'running',
           error: undefined,
-          errorReportable: undefined,
+          failure: undefined,
           // Resume validates this durable marker after the renderer has prepared its run.
           // Runtime admission consumes it; a different prompt must never inherit it.
           resumeRecovery:

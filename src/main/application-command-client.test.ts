@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import type { ApplicationCommandByNameDispatcher } from './application-command-composition'
-import type { ApplicationInvocation } from './application-command-router'
+import type { ApplicationCallerLease, ApplicationInvocation } from './application-command-router'
 import { createCallerContext, createWebCallerContext } from './caller-context'
 import { createApplicationCommandClient } from './application-command-client'
+import { callerLeaseOwnershipKey } from './caller-lifecycle'
 
 describe('Application command client', () => {
   it('reuses a caller lease until release, then replaces and aborts it', async () => {
@@ -85,6 +86,123 @@ describe('Application command client', () => {
     expect(invocations[0]?.callerLease.signal.aborted).toBe(true)
     expect(invocations[1]?.callerLease.signal.aborted).toBe(false)
     expect(invocations[1]?.callerLease.isCurrent()).toBe(true)
+  })
+
+  it.each(['deadline', 'invocation'] as const)(
+    'cancels only the executing PDF lease on %s abort',
+    async (reason) => {
+      vi.useFakeTimers()
+      const client = createApplicationCommandClient()
+      const context = createWebCallerContext('pdf-caller')
+      const parent = client.leaseFor(context)
+      const invocation = new AbortController()
+      const entered = Promise.withResolvers<ApplicationCallerLease>()
+      const stopped = vi.fn()
+      const channel = 'pdf-translation:generate-pdf'
+      const dispatcher: ApplicationCommandByNameDispatcher = {
+        commandNames: () => [channel],
+        invoke: vi.fn(async (_name, { callerLease, args }) => {
+          if (!args.length) return { available: true }
+          return new Promise((_, reject) => {
+            callerLease.signal.addEventListener(
+              'abort',
+              () => {
+                stopped()
+                reject(callerLease.signal.reason)
+              },
+              { once: true }
+            )
+            entered.resolve(callerLease)
+          })
+        })
+      }
+      try {
+        const pending = client.invoke(
+          dispatcher,
+          channel,
+          context,
+          ['PDF'],
+          { acceptPayload: 1 },
+          invocation.signal
+        )
+        const settled = Promise.allSettled([pending])
+        const scoped = await entered.promise
+        expect(scoped).not.toBe(parent)
+        expect(scoped.owner).toBe(parent)
+        expect(callerLeaseOwnershipKey(scoped)).toBe(callerLeaseOwnershipKey(parent))
+        expect(scoped.isCurrent()).toBe(true)
+        if (reason === 'deadline') {
+          await vi.advanceTimersByTimeAsync(3 * 60_000)
+          expect(await settled).toMatchObject([
+            { status: 'rejected', reason: { code: 'payload-write-unconfirmed' } }
+          ])
+          expect(invocation.signal.aborted).toBe(false)
+        } else {
+          invocation.abort()
+          expect(await settled).toEqual([{ status: 'rejected', reason: invocation.signal.reason }])
+        }
+        expect(stopped).toHaveBeenCalledOnce()
+        expect(scoped.isCurrent()).toBe(false)
+        expect(parent.signal.aborted).toBe(false)
+        expect(client.leaseFor(context)).toBe(parent)
+        await expect(
+          client.invoke(dispatcher, channel, context, [], { acceptPayload: 1 })
+        ).resolves.toEqual({ available: true })
+      } finally {
+        client.dispose()
+        vi.useRealTimers()
+      }
+    }
+  )
+
+  it('keeps payload transfer identity stable when an invocation has cancellation', async () => {
+    const dispatcher: ApplicationCommandByNameDispatcher = {
+      commandNames: () => ['sessions:load-one'],
+      invoke: vi.fn(async () => ({ text: 'x'.repeat(10 * 1024 * 1024) }))
+    }
+    const client = createApplicationCommandClient()
+    const context = createWebCallerContext('payload-transfer')
+    const cancellation = new AbortController()
+
+    const descriptor = (await client.invoke(
+      dispatcher,
+      'sessions:load-one',
+      context,
+      [],
+      { acceptPayload: 1 },
+      cancellation.signal
+    )) as { $payload: { snapshotId: string; byteLength: number } }
+    expect(descriptor.$payload.byteLength).toBeGreaterThan(0)
+
+    const page = await client.invoke(
+      dispatcher,
+      'sessions:load-one',
+      context,
+      [],
+      {
+        acceptPayload: 1,
+        transfer: {
+          kind: 'read',
+          snapshotId: descriptor.$payload.snapshotId,
+          offset: 0
+        }
+      },
+      cancellation.signal
+    )
+    expect(page).toMatchObject({ offset: 0 })
+
+    await client.invoke(
+      dispatcher,
+      'sessions:load-one',
+      context,
+      [],
+      {
+        acceptPayload: 1,
+        transfer: { kind: 'release', snapshotId: descriptor.$payload.snapshotId }
+      },
+      cancellation.signal
+    )
+    client.dispose()
   })
 })
 

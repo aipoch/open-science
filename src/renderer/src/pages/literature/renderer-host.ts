@@ -9,13 +9,15 @@ import type {
   LiteratureScopeReference,
   SessionPdfContextSource
 } from '../../../../shared/session-persistence'
-import type { ManagedPreviewResource } from '../../../../shared/preview-resources'
+import type {
+  ManagedPreviewResource,
+  ManagedPreviewSource
+} from '../../../../shared/preview-resources'
 import type {
   NcbiCredentialsView,
   OpenAlexCredentialView,
   OpenAlexCredentialValidation,
   SetOpenAlexCredentialRequest,
-  SetSemanticScholarCredentialRequest,
   ValidateOpenAlexCredentialRequest
 } from '../../../../shared/settings'
 
@@ -28,6 +30,7 @@ export type LiteraturePreviewFormat =
   | 'fasta'
   | 'html'
   | 'image'
+  | 'video'
   | 'tiff'
   | 'pdb'
   | 'molecule'
@@ -46,7 +49,7 @@ export type LiteraturePreviewItem = {
   title: string
   type: 'file'
   format: LiteraturePreviewFormat
-  source?: 'artifact' | 'upload' | 'notebook-input' | 'literature' | 'local'
+  source?: ManagedPreviewSource
   path: string
   name: string
   mimeType?: string
@@ -143,7 +146,6 @@ export type LiteratureRendererHost = {
   }>
   useSettingsStore: SelectorStore<{
     ncbi: NcbiCredentialsView
-    semanticScholar?: { hasApiKey: boolean }
     openAlex: OpenAlexCredentialView
     encryptionAvailable: boolean
     loadConnectors(): Promise<void>
@@ -153,7 +155,6 @@ export type LiteratureRendererHost = {
     setOpenAlexCredential(request: SetOpenAlexCredentialRequest): Promise<void>
     isSettingsOpen: boolean
     openSettingsToClassification(): void
-    setSemanticScholarCredential(request: SetSemanticScholarCredentialRequest): Promise<void>
   }>
   useProjectFormDialog(options?: {
     onCreated?: (project: LiteratureProject) => void

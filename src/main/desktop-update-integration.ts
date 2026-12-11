@@ -16,6 +16,7 @@ import type { RuntimeDirectoryLease } from './runtime-ownership'
 import { RuntimeStopError, isRuntimeProcessAlive } from './runtime-stop-confirmation'
 import type { CreateStrategyOptions } from './update/create-strategy'
 import {
+  captureInstallationHelperExit,
   advanceInstallationUpdate,
   advanceInstallationUpdateAsync,
   beginInstallationUpdateAsync,
@@ -26,29 +27,36 @@ import {
   inspectInstallationAvailability,
   installationRecoveryStatus,
   installationRootForEntry,
+  releasePreparingInstallationUpdate,
   type InstallationLocation,
   type InstallationManifest,
   type InstallationUpdateRecord
 } from './update/installation-protection'
 import type { InstallReadiness } from './update/strategy'
 
-/** A cancelled read must not keep its caller or a subsequent recovery action waiting. */
-async function boundedRead<T>(read: Promise<T>, signal: AbortSignal): Promise<T> {
+/** A cancelled read must reject locally and also cancel the remote host operation when supported. */
+async function boundedRead<T>(
+  read: (signal: AbortSignal) => Promise<T>,
+  signal: AbortSignal
+): Promise<T> {
   signal.throwIfAborted()
+  const timeout = new AbortController()
+  const combined = AbortSignal.any([signal, timeout.signal])
   let timer: ReturnType<typeof setTimeout> | undefined
   let onAbort: (() => void) | undefined
   try {
-    return await Promise.race([
-      read,
-      new Promise<never>((_, reject) => {
-        onAbort = () => reject(signal.reason)
-        signal.addEventListener('abort', onAbort, { once: true })
-        timer = setTimeout(
-          () => reject(new Error('The service readiness check timed out.')),
-          15_000
-        )
-      })
-    ])
+    const operation = read(combined)
+    const cancellation = new Promise<never>((_, reject) => {
+      onAbort = () =>
+        reject(signal.reason ?? new Error('The service readiness check was cancelled.'))
+      signal.addEventListener('abort', onAbort, { once: true })
+      timer = setTimeout(() => {
+        const error = new Error('The service readiness check timed out.')
+        timeout.abort(error)
+        reject(error)
+      }, 15_000)
+    })
+    return await Promise.race([operation, cancellation])
   } finally {
     if (timer) clearTimeout(timer)
     if (onAbort) signal.removeEventListener('abort', onAbort)
@@ -61,9 +69,11 @@ export function createDesktopUpdateIntegration(options: {
   client(): DesktopRuntimeClient
   currentVersion: string
   allowedProcessIds(): number[]
+  // NSIS handles live file locks after Desktop has saved its state and stopped its runtime.
+  installerHandlesOccupancy?: boolean
   verifyArtifact(status: UpdateStatus, signal?: AbortSignal): Promise<InstallationManifest>
   // True when the downloaded channel lacks supervised-replacement acceptance. Such installs keep
-  // the pre-supervision electron-updater handoff behind the same runtime stop and occupancy checks.
+  // the electron-updater handoff after the runtime stop.
   legacyInstall?(status: UpdateStatus): boolean
   preparedDebGate?(): DebSystemdGate | undefined
   verifyInstallerReady?(): Promise<void>
@@ -87,11 +97,14 @@ export function createDesktopUpdateIntegration(options: {
   | 'releaseInstallHandoff'
 > {
   let record: InstallationUpdateRecord | undefined = inspectInstallationUpdate(options.location)
-  let legacy: { config: RuntimeStartupOptions; stopped: boolean } | undefined
+  type RuntimeTarget = Pick<InstallationUpdateRecord, 'runtime' | 'startupOptions'>
+  let legacy: (RuntimeTarget & { stopped: boolean }) | undefined
+  let gatedClient: DesktopRuntimeClient | undefined
   let consent: { token: string; generation: string } | undefined
   let pending: Promise<unknown> | undefined
   let cancellation = new AbortController()
   let cancelRequested = false
+  let waitForHelpers: ReturnType<typeof captureInstallationHelperExit> | undefined
   const checkCancellation = (): void => {
     if (cancelRequested)
       throw new UpdateLifecycleError('user-cancelled', 'Installation was cancelled before handoff.')
@@ -118,11 +131,44 @@ export function createDesktopUpdateIntegration(options: {
       : legacy?.stopped
         ? legacyStoppedRecovery()
         : undefined
+  const confirmRuntimeTarget = async (
+    client: DesktopRuntimeClient,
+    target: RuntimeTarget
+  ): Promise<void> => {
+    const info = await boundedRead((signal) => client.refreshControl(signal), cancellation.signal)
+    if (
+      options.client() !== client ||
+      info.control !== 'granted' ||
+      info.generation !== target.runtime.generation ||
+      client.processId() !== target.runtime.pid ||
+      JSON.stringify(info.startupOptions) !== JSON.stringify(target.startupOptions)
+    )
+      throw new UpdateLifecycleError(
+        'runtime-not-controlled',
+        'The confirmed service configuration has changed.',
+        recovery()
+      )
+  }
+  const abortRuntimeGate = async (): Promise<void> => {
+    if (!gatedClient) return
+    await gatedClient.invokeHost('desktop:update-abort')
+    gatedClient = undefined
+  }
+  const deferPreparingMacInstall = (): void => {
+    if (process.platform !== 'darwin' || record?.phase !== 'preparing') return
+    releasePreparingInstallationUpdate(options.location, record.operationId)
+    record = undefined
+  }
   const inspectStoppedLegacyInstallation = async (signal: AbortSignal): Promise<void> => {
+    if (options.installerHandlesOccupancy) return
     try {
       // The exited Runtime and its remaining helpers no longer receive an occupancy exemption.
       await inspectInstallationAvailability(
-        { ...options.location, allowedProcessIds: options.allowedProcessIds },
+        {
+          ...options.location,
+          allowedProcessIds: options.allowedProcessIds,
+          requireIdle: process.platform === 'darwin'
+        },
         signal
       )
       signal.throwIfAborted()
@@ -183,8 +229,8 @@ export function createDesktopUpdateIntegration(options: {
           const active = legacy
           legacy = undefined
           try {
-            if (active.stopped) await options.restart(active.config)
-            else await options.client().invokeHost('desktop:update-abort')
+            if (active.stopped) await options.restart(active.startupOptions)
+            else await abortRuntimeGate()
           } finally {
             options.setClosing(false)
           }
@@ -253,6 +299,7 @@ export function createDesktopUpdateIntegration(options: {
             )
           // Server rejects this during shutdown or unsettled lifecycle operations, including on a new socket.
           await active.invokeHost('desktop:update-abort')
+          gatedClient = undefined
           liveRecovered = true
         }
         if (old.phase === 'stopping' && !liveRecovered) {
@@ -283,6 +330,7 @@ export function createDesktopUpdateIntegration(options: {
             )
           }
           options.retainLease(lease)
+          gatedClient = undefined
           const clean =
             (await readRuntimeExitOutcome(
               old.startupOptions.configRoot,
@@ -298,8 +346,8 @@ export function createDesktopUpdateIntegration(options: {
           )
           options.onStopped()
         }
-        // Abort the still-live task gate before clearing protection. A stopped host must never be called.
-        if (old.phase === 'preparing') await options.client().invokeHost('desktop:update-abort')
+        // Abort this attempt's task gate before clearing protection.
+        if (old.phase === 'preparing') await abortRuntimeGate()
         intent = result === 'verified' && !cancel ? 'complete' : 'cancel'
         config = await finishInstallationRecoveryAsync(options.location, old.operationId, intent)
       }
@@ -339,6 +387,29 @@ export function createDesktopUpdateIntegration(options: {
       options.setClosing(false)
       return resultStatus
     })
+  const prepareRuntimeStop = async (
+    target: RuntimeTarget,
+    apply: UpdateApplyOptions | undefined
+  ): Promise<{ client: DesktopRuntimeClient; result: InstallReadiness }> => {
+    const client = options.client()
+    await options.flushRenderer?.('preflight')
+    checkCancellation()
+    await confirmRuntimeTarget(client, target)
+    gatedClient = client
+    const result = (await client.invokeHost('desktop:update-gate', [
+      apply ?? {}
+    ])) as InstallReadiness
+    if ((!result.completed || !result.reaped) && !result.stopAuthorized) {
+      // The backend releases its admission holds before returning a refusal.
+      gatedClient = undefined
+      return { result, client }
+    }
+    checkCancellation()
+    await options.flushRenderer?.('final')
+    checkCancellation()
+    await confirmRuntimeTarget(client, target)
+    return { result, client }
+  }
   const legacyGate = async (
     active: NonNullable<typeof legacy>,
     apply: UpdateApplyOptions | undefined
@@ -347,17 +418,12 @@ export function createDesktopUpdateIntegration(options: {
       return { completed: true, reaped: false, runtimeStopped: true, recovery: recovery() }
     options.setClosing(true)
     try {
-      await options.flushRenderer?.('preflight')
-      checkCancellation()
-      const result = (await options
-        .client()
-        .invokeHost('desktop:update-gate', [apply ?? {}])) as InstallReadiness
+      const { result, client } = await prepareRuntimeStop(active, apply)
       if ((!result.completed || !result.reaped) && !result.stopAuthorized) {
+        legacy = undefined
         options.setClosing(false)
         return result
       }
-      checkCancellation()
-      await options.flushRenderer?.('final')
       checkCancellation()
       options.onProgress?.({
         recovery: {
@@ -369,17 +435,15 @@ export function createDesktopUpdateIntegration(options: {
           canRetryInstall: false
         }
       })
-      const lease = await options.client().stopRuntime('update')
-      options.retainLease(lease)
+      const lease = await client.stopRuntime('update')
       active.stopped = true
+      gatedClient = undefined
+      options.retainLease(lease)
       options.onStopped()
       return { ...result, runtimeStopped: true }
     } catch (error) {
       if (!active.stopped) {
-        await options
-          .client()
-          .invokeHost('desktop:update-abort')
-          .catch(() => undefined)
+        await abortRuntimeGate().catch(() => undefined)
         options.setClosing(false)
       }
       if (error instanceof RuntimeStopError) {
@@ -424,25 +488,17 @@ export function createDesktopUpdateIntegration(options: {
             return { reason: 'runtime-stop-unclean', recovery: recovery() }
           if (record.phase === 'preparing') {
             const active = options.client()
-            const current = active.runtimeInfo()
-            if (
-              current.control !== 'granted' ||
-              current.generation !== record.runtime.generation ||
-              active.processId() !== record.runtime.pid ||
-              JSON.stringify(current.startupOptions) !== JSON.stringify(record.startupOptions)
-            )
-              throw new UpdateLifecycleError(
-                'runtime-not-controlled',
-                'The confirmed service configuration has changed.',
-                recovery()
-              )
-            options.validateConfiguration(current.startupOptions)
+            await confirmRuntimeTarget(active, record)
+            options.validateConfiguration(record.startupOptions)
           }
           return undefined
         }
         const client = options.client()
-        const info = client.runtimeInfo()
-        if (info.control !== 'granted')
+        const info = await boundedRead(
+          (signal) => client.refreshControl(signal),
+          cancellation.signal
+        )
+        if (info.control !== 'granted' || options.client() !== client)
           throw new UpdateLifecycleError(
             'runtime-not-controlled',
             'Another Desktop controls this service.',
@@ -458,6 +514,11 @@ export function createDesktopUpdateIntegration(options: {
             }
           )
         options.validateConfiguration(info.startupOptions)
+        const runtime = {
+          pid: client.processId(),
+          generation: info.generation,
+          configRoot: info.startupOptions.configRoot
+        }
         if (info.launch === 'cli') {
           if (
             !consent ||
@@ -494,21 +555,18 @@ export function createDesktopUpdateIntegration(options: {
           }
         })
         if (options.legacyInstall?.(status)) {
-          // Same occupancy proof as a supervised install: never replace files another runtime uses.
-          await inspectInstallationAvailability(
-            {
-              ...options.location,
-              runtime: {
-                pid: client.processId(),
-                generation: info.generation,
-                configRoot: info.startupOptions.configRoot
+          if (!options.installerHandlesOccupancy)
+            await inspectInstallationAvailability(
+              {
+                ...options.location,
+                runtime,
+                allowedProcessIds: options.allowedProcessIds,
+                requireIdle: process.platform === 'darwin'
               },
-              allowedProcessIds: options.allowedProcessIds()
-            },
-            cancellation.signal
-          )
+              cancellation.signal
+            )
           checkCancellation()
-          legacy = { config: info.startupOptions, stopped: false }
+          legacy = { runtime, startupOptions: info.startupOptions, stopped: false }
           return undefined
         }
         const targetManifest = await options.verifyArtifact(status, cancellation.signal)
@@ -520,13 +578,9 @@ export function createDesktopUpdateIntegration(options: {
             targetVersion: status.latest,
             targetManifest,
             preparedDebGate: options.preparedDebGate?.(),
-            runtime: {
-              pid: client.processId(),
-              generation: info.generation,
-              configRoot: info.startupOptions.configRoot
-            },
+            runtime,
             startupOptions: info.startupOptions,
-            allowedProcessIds: options.allowedProcessIds()
+            allowedProcessIds: options.allowedProcessIds
           },
           cancellation.signal
         )
@@ -558,21 +612,18 @@ export function createDesktopUpdateIntegration(options: {
         options.setClosing(true)
         let stopped = false
         try {
-          await options.flushRenderer?.('preflight')
-          checkCancellation()
-          const result = (await options
-            .client()
-            .invokeHost('desktop:update-gate', [apply ?? {}])) as InstallReadiness
+          const { result, client } = await prepareRuntimeStop(record, apply)
           if ((!result.completed || !result.reaped) && !result.stopAuthorized) {
+            deferPreparingMacInstall()
             options.setClosing(false)
             return { ...result, recovery: recovery() }
           }
           checkCancellation()
-          await options.flushRenderer?.('final')
-          checkCancellation()
+          waitForHelpers = captureInstallationHelperExit(options.location, record.runtime)
           record = advanceInstallationUpdate(options.location, record.operationId, 'stopping')
           publish()
-          const lease = await options.client().stopRuntime('update')
+          const lease = await client.stopRuntime('update')
+          gatedClient = undefined
           options.retainLease(lease)
           const clean =
             (await readRuntimeExitOutcome(
@@ -629,12 +680,16 @@ export function createDesktopUpdateIntegration(options: {
         }
         if (!record)
           throw new UpdateLifecycleError('install-failed', 'Installation protection is missing.')
+        await (waitForHelpers ?? captureInstallationHelperExit(options.location, record.runtime))(
+          cancellation.signal
+        )
+        checkCancellation()
         record = await advanceInstallationUpdateAsync(
           options.location,
           record.operationId,
           'handoff',
           undefined,
-          { allowedProcessIds: options.allowedProcessIds(), signal: cancellation.signal }
+          { allowedProcessIds: options.allowedProcessIds, signal: cancellation.signal }
         )
         options.onHandoff()
         publish()
@@ -692,6 +747,7 @@ export function createDesktopUpdateIntegration(options: {
               try {
                 const lease = await options.client().waitForStopped(undefined, false)
                 options.retainLease(lease)
+                gatedClient = undefined
                 const clean =
                   (await readRuntimeExitOutcome(
                     record.runtime.configRoot,
@@ -729,7 +785,7 @@ export function createDesktopUpdateIntegration(options: {
               {
                 ...options.location,
                 ...(record.phase === 'stopping' ? { runtime: record.runtime } : {}),
-                allowedProcessIds: options.allowedProcessIds()
+                allowedProcessIds: options.allowedProcessIds
               },
               checking
             )
@@ -747,7 +803,10 @@ export function createDesktopUpdateIntegration(options: {
             }
           }
           const client = options.client()
-          const info = await boundedRead(client.refreshControl(), checking)
+          const info = await boundedRead(
+            (readSignal) => client.refreshControl(readSignal),
+            checking
+          )
           checking.throwIfAborted()
           if (info.control !== 'granted')
             return {
@@ -777,20 +836,22 @@ export function createDesktopUpdateIntegration(options: {
               'The confirmed service changed; cancel this update before checking a replacement service.'
             )
           options.validateConfiguration(info.startupOptions)
-          await inspectInstallationAvailability(
-            {
-              ...options.location,
-              runtime: {
-                pid: client.processId(),
-                generation: info.generation,
-                configRoot: info.startupOptions.configRoot
+          if (!options.installerHandlesOccupancy)
+            await inspectInstallationAvailability(
+              {
+                ...options.location,
+                runtime: {
+                  pid: client.processId(),
+                  generation: info.generation,
+                  configRoot: info.startupOptions.configRoot
+                },
+                allowedProcessIds: options.allowedProcessIds,
+                requireIdle: process.platform === 'darwin' && !record
               },
-              allowedProcessIds: options.allowedProcessIds()
-            },
-            checking
-          )
+              checking
+            )
           const current = (await boundedRead(
-            client.invokeHost('desktop:update-inspect'),
+            (readSignal) => client.invokeHost('desktop:update-inspect', [], readSignal),
             checking
           )) as InstallReadiness
           checking.throwIfAborted()
@@ -840,20 +901,9 @@ export function createDesktopUpdateIntegration(options: {
         legacy = undefined
         const release = exclusive(async () => {
           try {
-            if (active.stopped) await options.restart(active.config)
-            else await options.client().invokeHost('desktop:update-abort')
-            options.onProgress?.({
-              recovery: active.stopped
-                ? undefined
-                : {
-                    phase: 'preparing',
-                    runtime: 'running',
-                    installation: 'unchanged',
-                    canCancel: true,
-                    canRecover: false,
-                    canRetryInstall: false
-                  }
-            })
+            if (active.stopped) await options.restart(active.startupOptions)
+            else await abortRuntimeGate()
+            options.onProgress?.({ recovery: undefined })
           } finally {
             options.setClosing(false)
           }
@@ -867,11 +917,17 @@ export function createDesktopUpdateIntegration(options: {
         )
         return
       }
-      if (record?.phase !== 'preparing' || pending) return
-      // Restore live admission after a refused gate; the durable installation marker remains.
+      if (
+        record?.phase !== 'preparing' ||
+        pending ||
+        (!gatedClient && process.platform !== 'darwin')
+      )
+        return
       const abort = exclusive(async () => {
         try {
-          await options.client().invokeHost('desktop:update-abort')
+          await abortRuntimeGate()
+          deferPreparingMacInstall()
+          publish()
         } finally {
           options.setClosing(false)
         }

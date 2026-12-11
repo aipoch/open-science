@@ -5,6 +5,7 @@ import { NotebookLocalRpcServer } from './local-rpc-server'
 type RpcConnection = {
   endpoint: string
   token: string
+  nonce?: string
 }
 
 const callCapabilities = async (
@@ -14,7 +15,11 @@ const callCapabilities = async (
 ): Promise<{ response: Response; payload: Record<string, unknown> }> => {
   const response = await fetch(connection.endpoint, {
     method: 'POST',
-    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    headers: {
+      authorization: `Bearer ${token}`,
+      'content-type': 'application/json',
+      ...(connection.nonce ? { 'x-open-science-control-invocation': connection.nonce } : {})
+    },
     body: JSON.stringify({ method: 'capabilitiesCall', params })
   })
   return {
@@ -29,7 +34,11 @@ const callHostSdkHelp = async (
 ): Promise<{ response: Response; payload: Record<string, unknown> }> => {
   const response = await fetch(connection.endpoint, {
     method: 'POST',
-    headers: { authorization: `Bearer ${connection.token}`, 'content-type': 'application/json' },
+    headers: {
+      authorization: `Bearer ${connection.token}`,
+      'content-type': 'application/json',
+      ...(connection.nonce ? { 'x-open-science-control-invocation': connection.nonce } : {})
+    },
     body: JSON.stringify({ method: 'hostSdkHelp', params: { query } })
   })
   return {
@@ -154,7 +163,9 @@ describe('capabilitiesCall RPC', () => {
       toolInvocationId: 'tool-1'
     })
 
-    await expect(callCapabilities(connection)).resolves.toMatchObject({
+    await expect(
+      callCapabilities({ ...connection, nonce: endInvocation.nonce })
+    ).resolves.toMatchObject({
       payload: { result: { delegate: false, sendFrameMessage: false } }
     })
 
@@ -301,7 +312,7 @@ describe('capabilitiesCall RPC', () => {
     })
   })
 
-  it('does not advertise host.viewImage without a trusted execution workspace', async () => {
+  it('advertises version-based image viewing without a workspace', async () => {
     server = new NotebookLocalRpcServer({ execute: async () => ({}) } as never, {
       transport: 'tcp',
       hostViewImage: {
@@ -324,14 +335,29 @@ describe('capabilitiesCall RPC', () => {
       toolInvocationId: 'tool-1'
     })
 
-    await expect(callCapabilities(connection)).resolves.toMatchObject({
-      payload: { result: { viewImage: false } }
+    await expect(
+      callCapabilities({ ...connection, nonce: endInvocation.nonce })
+    ).resolves.toMatchObject({
+      payload: { result: { viewImage: true } }
     })
+
+    const view = (source: { versionId: string } | { path: string }): Promise<Response> =>
+      fetch(connection.endpoint, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${connection.token}`,
+          'content-type': 'application/json',
+          'x-open-science-control-invocation': endInvocation.nonce
+        },
+        body: JSON.stringify({ method: 'viewImageCall', params: { source } })
+      })
+    expect((await view({ versionId: 'registered-version' })).status).toBe(200)
+    expect((await view({ path: 'plot.png' })).status).toBe(403)
 
     endInvocation()
   })
 
-  it('reports host.viewImage unavailable from host.help without a trusted execution workspace', async () => {
+  it('reports host.viewImage available from host.help without a workspace', async () => {
     server = new NotebookLocalRpcServer({ execute: async () => ({}) } as never, {
       transport: 'tcp',
       hostViewImage: {
@@ -354,8 +380,10 @@ describe('capabilitiesCall RPC', () => {
       toolInvocationId: 'tool-1'
     })
 
-    await expect(callHostSdkHelp(connection, 'viewImage')).resolves.toMatchObject({
-      payload: { result: { availability: { status: 'unavailable' } } }
+    await expect(
+      callHostSdkHelp({ ...connection, nonce: endInvocation.nonce }, 'viewImage')
+    ).resolves.toMatchObject({
+      payload: { result: { availability: { status: 'available' } } }
     })
 
     endInvocation()
@@ -386,7 +414,9 @@ describe('capabilitiesCall RPC', () => {
       toolInvocationId: 'tool-1'
     })
 
-    await expect(callCapabilities(connection)).resolves.toMatchObject({
+    await expect(
+      callCapabilities({ ...connection, nonce: endInvocation.nonce })
+    ).resolves.toMatchObject({
       payload: { result: { viewImage: true } }
     })
 
@@ -418,7 +448,9 @@ describe('capabilitiesCall RPC', () => {
       toolInvocationId: 'tool-1'
     })
 
-    await expect(callCapabilities(connection)).resolves.toMatchObject({
+    await expect(
+      callCapabilities({ ...connection, nonce: endInvocation.nonce })
+    ).resolves.toMatchObject({
       payload: { result: { viewImage: false } }
     })
 

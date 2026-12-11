@@ -1,7 +1,28 @@
+import {
+  PACKAGE_ATTACHMENT_FILE_LIMIT,
+  PACKAGE_ATTACHMENT_LIMIT,
+  packageAttachmentDraftSchema,
+  packageAttachmentReferenceSchema,
+  packageNotePageSchema,
+  packageResourceKindSchema,
+  packageResourceProblemSchema,
+  packageResourceUploadSchema,
+  type PackageResourceProblem,
+  type PackageResourceUpload,
+  type PackageNotePage,
+  packageAttachmentSelectionSchema,
+  type PackageAttachmentDraft
+} from './package-attachment'
 import { z } from 'zod'
 import { useCaseSourceSchema } from './use-cases'
 import { PROJECT_NAME_MAX_LENGTH } from './projects'
 import { defineApplicationCommandContract, validationCodec } from './application-command-contract'
+import { packageWebOmissionSchema, type PackageWebOmission } from './session-package-web'
+import {
+  teamCaseUploadMetadataSchema,
+  teamCaseUploadedSummarySchema,
+  type TeamCaseUploadedSummary
+} from './team-cases'
 
 export type SensitiveContentEvidence = {
   location: string
@@ -18,6 +39,11 @@ export type SensitiveContentEvidence = {
 }
 
 const identity = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/)
+export const sessionPackageRequestSchema = z
+  .object({ projectId: identity, sessionId: identity })
+  .strict()
+export type SessionPackageRequest = z.infer<typeof sessionPackageRequestSchema>
+
 const checksum = z.string().regex(/^[a-f0-9]{64}$/)
 export const PACKAGE_RO_CRATE_METADATA = 'ro-crate-metadata.json'
 export const PACKAGE_MAX_FILE_BYTES = 32 * 1024 ** 3
@@ -72,11 +98,16 @@ export type PackageSelectableFile = PackageExcludedFile & {
 
 export type PackageFileSelection = {
   excludedStorageKeys: readonly string[]
+  excludedAttachmentResourceKeys?: readonly string[]
   includePdfNotes: boolean
+  includeResearchFilms?: boolean
 }
 
 export type PackageSelectionSummary = {
+  packageAttachments?: z.infer<typeof packageAttachmentSelectionSchema>
+  webOmissions?: PackageWebOmission[]
   pdfNotesAvailable?: boolean
+  researchFilms?: { count: number; sizeBytes: number }
   retainedFiles: Array<PackageExcludedFile & { checksum?: string }>
   metadataBytes: number
 }
@@ -136,6 +167,7 @@ export type PackageProgress = {
     | 'validating'
     | 'compressing'
     | 'saving'
+    | 'uploading'
     | 'importing'
     | 'choosing-location'
     | 'confirming'
@@ -157,10 +189,89 @@ export type BrowserPackageTransfer = {
   totalBytes: number
 }
 
+const agentPackageSourcePathSchema = z
+  .string()
+  .min(1)
+  .max(32768)
+  .regex(/\.science$/i)
+const agentPackageOperationReferenceSchema = z
+  .object({
+    correlationId: z.uuid(),
+    sourcePath: agentPackageSourcePathSchema.optional(),
+    destinationPath: agentPackageSourcePathSchema.optional()
+  })
+  .strict()
+export type AgentPackageOperationReference = z.infer<typeof agentPackageOperationReferenceSchema>
+
+const agentPackageFailureSchema = z.enum([
+  'destination-conflict',
+  'requires-user',
+  'content-changed',
+  'export-review-expired',
+  'export-receipt-unconfirmed',
+  'invalid-archive',
+  'invalid-member-name',
+  'ro-crate-mismatch',
+  'source-unavailable',
+  'requires-update',
+  'import-unconfirmed',
+  'fork-waiting-approval',
+  'fork-notebook-refused'
+])
+
+export const packageFileDigestSchema = z
+  .object({ sizeBytes: z.number().int().nonnegative(), checksum })
+  .strict()
+export type PackageFileDigest = z.infer<typeof packageFileDigestSchema>
+const sensitiveExportBindingSchema = z.strictObject({
+  destinationPath: agentPackageSourcePathSchema,
+  expiresAt: z.number().int().positive(),
+  sizeBytes: packageFileDigestSchema.shape.sizeBytes,
+  sha256: checksum
+})
+const sensitiveExportDecision = z.enum(['approved', 'rejected'])
+export const sensitiveExportDecisionSchema = sensitiveExportBindingSchema.extend({
+  source: z.enum(['user_relay', 'desktop']),
+  decision: sensitiveExportDecision
+})
+export type SensitiveExportDecision = z.infer<typeof sensitiveExportDecisionSchema>
+const sensitiveExportReviewSchema = z
+  .object({
+    expiresAt: z.number().int().positive(),
+    destination: z.string().max(32768).optional(),
+    fileDigest: packageFileDigestSchema,
+    agentDetails: z
+      .strictObject({
+        fileScope: z.strictObject({
+          fileCount: z.number().int().nonnegative(),
+          includesSessionHistory: z.literal(true)
+        }),
+        findings: z
+          .array(
+            z.strictObject({
+              source: z.enum(['session_metadata', 'package_metadata', 'research_file']),
+              rule: z.enum(['field', 'assignment', 'url', 'token'])
+            })
+          )
+          .max(20)
+      })
+      .optional()
+  })
+  .strict()
+
 export type PackageOperationSnapshot = {
   id: string
   kind: 'export' | 'import' | 'fork'
+  packageNotePage?: PackageNotePage
+  packageResourceUpload?: PackageResourceUpload
+  packageResourceInvalidFormat?: true
+  packageResourceProblem?: PackageResourceProblem
+  packageAttachmentDuplicate?: string
+  packageAttachmentDraft?: PackageAttachmentDraft
   session?: SessionPackageRequest
+  sessionTitle?: string
+  exportDestination?: 'local' | 'org-case'
+  agent?: AgentPackageOperationReference & { failure?: z.infer<typeof agentPackageFailureSchema> }
   importTarget?: SessionPackageImportRequest
   presentationRevision?: number
   importRequestId?: string
@@ -177,62 +288,148 @@ export type PackageOperationSnapshot = {
   summary?: PackageSelectionSummary
   result?: {
     filePath?: string
+    fileDigest?: PackageFileDigest
+    webOmissions?: PackageWebOmission[]
+    uploadedCase?: TeamCaseUploadedSummary
     imported?: SessionPackageRequest
+    packageSummary?: SessionPackageSummary
     recovery?: SessionPackageRequest & { operationId: string; outcome: 'committed' | 'unconfirmed' }
   }
   error?: string
   sensitiveContent?: SensitiveContentEvidence[]
+  sensitiveExportReview?: z.infer<typeof sensitiveExportReviewSchema>
+  sensitiveExportDecision?: SensitiveExportDecision
   cleanupPending?: boolean
   transferBytesPerSecond?: number
   ioBytesPerSecond?: number
+  exportBlocked?: boolean
 }
 
-export const packageOperationRequestSchema = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('snapshot') }).strict(),
-  z.object({ action: z.literal('cancel'), operationId: identity }).strict(),
-  z
-    .object({
-      action: z.literal('cancel-browser-transfer'),
+export const packageOperationRequestSchema = z
+  .discriminatedUnion('action', [
+    z.strictObject({
+      action: z.literal('inspect-attachment-resource'),
       operationId: identity,
-      transferId: identity
-    })
-    .strict(),
-  z
-    .object({
-      action: z.literal('select-project'),
+      kind: packageResourceKindSchema,
+      pendingId: z.uuid()
+    }),
+    z.strictObject({
+      action: z.literal('inspect-attachment-upload'),
       operationId: identity,
-      target: sessionPackageImportRequestSchema.refine(
-        (target) => Boolean(target.projectId || target.projectName),
-        'Choose an import destination.'
-      )
-    })
-    .strict(),
-  z.object({ action: z.literal('confirm-import'), operationId: identity }).strict(),
-  z
-    .object({ action: z.literal('discard-import'), operationId: identity, requestId: identity })
-    .strict(),
-  z.object({ action: z.literal('next-import'), operationId: identity }).strict(),
-  z.object({ action: z.literal('dismiss-queue-warning'), operationId: identity }).strict(),
-  z.object({ action: z.literal('retry-import'), operationId: identity }).strict(),
-  z.object({ action: z.literal('export-with-sensitive-content'), operationId: identity }).strict(),
-  z.object({ action: z.literal('reveal'), operationId: identity }).strict(),
-  z.object({ action: z.literal('retry-cleanup'), operationId: identity }).strict(),
-  z
-    .object({
-      action: z.literal('set-speed'),
+      kind: packageResourceKindSchema.or(z.literal('file')),
+      pendingId: z.uuid(),
+      matchContentOnly: z.literal(true).optional()
+    }),
+    z.strictObject({
+      action: z.literal('read-attachment-note-page'),
       operationId: identity,
-      bytesPerSecond: transferRateSchema.nullable()
-    })
-    .strict(),
-  z
-    .object({
-      action: z.literal('select'),
+      offset: z.number().int().nonnegative(),
+      pendingId: z.uuid().optional()
+    }),
+    z.strictObject({
+      action: z.literal('update-attachment-draft'),
       operationId: identity,
-      excludedStorageKeys: z.array(z.string().max(2048)).max(10000),
-      includePdfNotes: z.boolean().optional()
-    })
-    .strict()
-])
+      draft: packageAttachmentDraftSchema
+    }),
+    z.strictObject({
+      action: z.literal('delete-attachment'),
+      operationId: identity,
+      attachmentId: packageAttachmentReferenceSchema.shape.attachmentId,
+      baseRevision: packageAttachmentDraftSchema.shape.baseRevision
+    }),
+    z.object({ action: z.literal('snapshot') }).strict(),
+    z
+      .strictObject({
+        action: z.literal('lookup-agent-operation'),
+        operationId: z.uuid().optional(),
+        correlationId: z.uuid().optional()
+      })
+      .refine(({ operationId, correlationId }) => Boolean(operationId || correlationId)),
+    agentPackageOperationReferenceSchema
+      .extend({
+        action: z.literal('agent-export'),
+        session: sessionPackageRequestSchema,
+        destinationPath: agentPackageSourcePathSchema
+      })
+      .strict(),
+    z
+      .object({
+        action: z.literal('agent-import'),
+        correlationId: z.uuid(),
+        sourcePath: agentPackageSourcePathSchema,
+        target: sessionPackageImportRequestSchema
+      })
+      .strict(),
+    z
+      .object({
+        action: z.literal('agent-fork'),
+        correlationId: z.uuid(),
+        session: sessionPackageRequestSchema
+      })
+      .strict(),
+    z.object({ action: z.literal('cancel'), operationId: identity }).strict(),
+    z
+      .object({
+        action: z.literal('cancel-browser-transfer'),
+        operationId: identity,
+        transferId: identity
+      })
+      .strict(),
+    z
+      .object({
+        action: z.literal('select-project'),
+        operationId: identity,
+        target: sessionPackageImportRequestSchema.refine(
+          (target) => Boolean(target.projectId || target.projectName),
+          'Choose an import destination.'
+        )
+      })
+      .strict(),
+    z.object({ action: z.literal('confirm-import'), operationId: identity }).strict(),
+    z
+      .object({ action: z.literal('discard-import'), operationId: identity, requestId: identity })
+      .strict(),
+    z.object({ action: z.literal('next-import'), operationId: identity }).strict(),
+    z.object({ action: z.literal('dismiss-queue-warning'), operationId: identity }).strict(),
+    z.object({ action: z.literal('retry-import'), operationId: identity }).strict(),
+    z
+      .object({ action: z.literal('export-with-sensitive-content'), operationId: identity })
+      .strict(),
+    sensitiveExportBindingSchema.extend({
+      action: z.literal('respond-export-review'),
+      operationId: z.uuid(),
+      source: z.literal('user_relay'),
+      decision: sensitiveExportDecision
+    }),
+    z.object({ action: z.literal('reveal'), operationId: identity }).strict(),
+    z.object({ action: z.literal('retry-cleanup'), operationId: identity }).strict(),
+    z
+      .object({
+        action: z.literal('set-speed'),
+        operationId: identity,
+        bytesPerSecond: transferRateSchema.nullable()
+      })
+      .strict(),
+    z
+      .object({
+        action: z.literal('select'),
+        operationId: identity,
+        excludedStorageKeys: z.array(z.string().max(2048)).max(10000),
+        includePdfNotes: z.boolean().optional(),
+        includeResearchFilms: z.boolean().optional(),
+        destination: z.enum(['local', 'org-case']).optional(),
+        orgCase: teamCaseUploadMetadataSchema.optional()
+      })
+      .strict()
+  ])
+  .refine(
+    (request) =>
+      request.action !== 'select' ||
+      (request.destination === 'org-case'
+        ? request.orgCase !== undefined
+        : request.orgCase === undefined),
+    'team case metadata is required only for uploads to a team.'
+  )
 export type PackageOperationRequest = z.infer<typeof packageOperationRequestSchema>
 
 export const packageOriginSchema = z
@@ -246,11 +443,6 @@ export const packageOriginSchema = z
   })
   .strict()
 export type SessionPackageOrigin = z.infer<typeof packageOriginSchema>
-
-export const sessionPackageRequestSchema = z
-  .object({ projectId: identity, sessionId: identity })
-  .strict()
-export type SessionPackageRequest = z.infer<typeof sessionPackageRequestSchema>
 
 export const packageInventoryEntrySchema = z
   .object({
@@ -266,13 +458,30 @@ export const packageInventoryEntrySchema = z
   })
   .strict()
 
+const packageFeatureSchema = z.enum([
+  'attachment',
+  'attachment-resources-v1',
+  'attachment-folders-v1',
+  'attachment-capacity-v1',
+  'literature',
+  'ro-crate',
+  'content-dedupe',
+  'research-film',
+  'scene-video-film',
+  'log-evidence',
+  'compute-log-evidence',
+  'web-evidence-v2',
+  'web-restricted-result-v1',
+  'web-search-operations-v1'
+])
+
 export const sessionPackageManifestSchema = z
   .object({
     format: z.literal('open-science-session'),
     // content-dedupe lets logical inventory entries share one content-addressed object path.
     requiredFeatures: z
-      .array(z.enum(['literature', 'ro-crate', 'content-dedupe']))
-      .max(3)
+      .array(packageFeatureSchema)
+      .max(packageFeatureSchema.options.length)
       .optional(),
     schemaVersion: z.literal(1),
     createdAt: z.number().int().nonnegative(),
@@ -309,16 +518,37 @@ export const sessionPackagePreviewSchema = z
     messageCount: z.number().int().nonnegative(),
     fileCount: z.number().int().nonnegative(),
     totalBytes: z.number().int().nonnegative(),
-    omissions: sessionPackageManifestSchema.shape.omissions
+    packageAttachments: z
+      .strictObject({
+        count: z
+          .number()
+          .int()
+          .positive()
+          .max(PACKAGE_ATTACHMENT_FILE_LIMIT + 2 * PACKAGE_ATTACHMENT_LIMIT),
+        size: z.number().int().nonnegative(),
+        hasReadme: z.boolean()
+      })
+      .optional(),
+    omissions: sessionPackageManifestSchema.shape.omissions,
+    webOmissions: z.array(packageWebOmissionSchema).max(100).optional()
   })
   .strict()
 export type SessionPackagePreview = z.infer<typeof sessionPackagePreviewSchema>
+
+const sessionPackageSummarySchema = sessionPackagePreviewSchema
+  .omit({ omissions: true, webOmissions: true })
+  .extend({
+    omissionCount: z.number().int().nonnegative(),
+    externalOmissionCount: z.number().int().nonnegative()
+  })
+export type SessionPackageSummary = z.infer<typeof sessionPackageSummarySchema>
 
 export const sessionPackageReceiptSchema = packageOriginSchema
   .extend({
     schemaVersion: z.literal(1),
     projectId: identity,
     sessionId: identity,
+    nativeLogOrigin: z.literal(true).optional(),
     // Source graph/runtime IDs are opaque (including composite separators); only remapped
     // destination IDs become filesystem identities and must satisfy the path-safe schema.
     identities: z.record(z.string().min(1).max(4096), identity),
@@ -339,7 +569,11 @@ export const sessionPackageReceiptSchema = packageOriginSchema
 export type SessionPackageReceipt = z.infer<typeof sessionPackageReceiptSchema>
 
 const exportResultSchema = z
-  .object({ saved: z.boolean(), filePath: z.string().optional() })
+  .object({
+    saved: z.boolean(),
+    filePath: z.string().optional(),
+    uploadedCase: teamCaseUploadedSummarySchema.optional()
+  })
   .strict()
 export type SessionPackageExportResult = z.infer<typeof exportResultSchema>
 export type SessionPackageImportResult = SessionPackageRequest | null
@@ -347,7 +581,18 @@ const packageOperationSnapshotSchema: z.ZodType<PackageOperationSnapshot> = z
   .object({
     id: identity,
     kind: z.enum(['export', 'import', 'fork']),
+    packageNotePage: packageNotePageSchema.optional(),
+    packageResourceUpload: packageResourceUploadSchema.optional(),
+    packageResourceInvalidFormat: z.literal(true).optional(),
+    packageResourceProblem: packageResourceProblemSchema.optional(),
+    packageAttachmentDuplicate: z.string().min(1).max(512).optional(),
+    packageAttachmentDraft: packageAttachmentDraftSchema.optional(),
     session: sessionPackageRequestSchema.optional(),
+    sessionTitle: z.string().max(1000).optional(),
+    exportDestination: z.enum(['local', 'org-case']).optional(),
+    agent: agentPackageOperationReferenceSchema
+      .extend({ failure: agentPackageFailureSchema.optional() })
+      .optional(),
     importTarget: sessionPackageImportRequestSchema.optional(),
     presentationRevision: z.number().int().nonnegative().optional(),
     importRequestId: identity.optional(),
@@ -406,6 +651,7 @@ const packageOperationSnapshotSchema: z.ZodType<PackageOperationSnapshot> = z
           'validating',
           'compressing',
           'saving',
+          'uploading',
           'importing',
           'choosing-location',
           'confirming',
@@ -438,18 +684,31 @@ const packageOperationSnapshotSchema: z.ZodType<PackageOperationSnapshot> = z
       .optional(),
     summary: z
       .object({
+        packageAttachments: packageAttachmentSelectionSchema.optional(),
+        webOmissions: z.array(packageWebOmissionSchema).max(100).optional(),
         retainedFiles: z
           .array(packageExcludedFileSchema.extend({ checksum: checksum.optional() }))
           .max(10000),
         metadataBytes: z.number().nonnegative(),
-        pdfNotesAvailable: z.boolean().optional()
+        pdfNotesAvailable: z.boolean().optional(),
+        researchFilms: z
+          .object({
+            count: z.number().int().positive().max(1000),
+            sizeBytes: z.number().int().nonnegative().max(PACKAGE_MAX_BYTES)
+          })
+          .strict()
+          .optional()
       })
       .strict()
       .optional(),
     result: z
       .object({
         filePath: z.string().optional(),
+        fileDigest: packageFileDigestSchema.optional(),
+        webOmissions: z.array(packageWebOmissionSchema).max(100).optional(),
+        uploadedCase: teamCaseUploadedSummarySchema.optional(),
         imported: sessionPackageRequestSchema.optional(),
+        packageSummary: sessionPackageSummarySchema.optional(),
         recovery: sessionPackageRequestSchema
           .extend({ operationId: identity, outcome: z.enum(['committed', 'unconfirmed']) })
           .optional()
@@ -457,6 +716,8 @@ const packageOperationSnapshotSchema: z.ZodType<PackageOperationSnapshot> = z
       .strict()
       .optional(),
     error: z.string().optional(),
+    sensitiveExportReview: sensitiveExportReviewSchema.optional(),
+    sensitiveExportDecision: sensitiveExportDecisionSchema.optional(),
     sensitiveContent: z
       .array(
         z
@@ -495,7 +756,8 @@ const packageOperationSnapshotSchema: z.ZodType<PackageOperationSnapshot> = z
       .optional(),
     cleanupPending: z.boolean().optional(),
     transferBytesPerSecond: transferRateSchema.optional(),
-    ioBytesPerSecond: z.number().nonnegative().optional()
+    ioBytesPerSecond: z.number().nonnegative().optional(),
+    exportBlocked: z.boolean().optional()
   })
   .strict()
 export const sessionPackageCommandContracts = {
@@ -539,7 +801,10 @@ export const sessionPackageCommandContracts = {
             ])
             .optional(),
           z
-            .object({ nonInteractive: z.literal(true) })
+            .object({
+              nonInteractive: z.literal(true).optional(),
+              stagedUpload: z.literal(true).optional()
+            })
             .strict()
             .optional()
         ])

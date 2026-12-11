@@ -1,3 +1,4 @@
+import { usePackageAttachments } from '@/lib/package-attachments/use-package-attachments'
 import {
   useCallback,
   useEffect,
@@ -8,6 +9,7 @@ import {
   type RefObject,
   type SetStateAction
 } from 'react'
+import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 
@@ -30,15 +32,87 @@ import {
   type ProjectFilesIndexScope
 } from './use-project-files-index'
 
+// Select copy from the operation and its cursor. A refresh can retain items even when it
+// restarts at the first page, so item count cannot identify a continuation failure.
+const fileLoadMessage = (
+  t: TFunction,
+  page: Pick<PageState<unknown>, 'error' | 'failedCursor'> | undefined,
+  searching = false
+): string | undefined => {
+  if (!page?.error) return undefined
+  const message = searching
+    ? page.failedCursor
+      ? t('Could not load more search results.')
+      : t('Could not load search results.')
+    : page.failedCursor
+      ? t('Could not load more project files.')
+      : t('Could not load project files')
+  return page.error.connection
+    ? [message, t('Reconnect to the local service and try again.')].join('\n')
+    : message
+}
+
+type IndexWarning = {
+  message: string
+  checkingStatus: boolean
+  button?: {
+    children: string
+    'aria-label'?: string
+    disabled: boolean
+    onClick: () => Promise<void>
+  }
+}
+
+const indexWarning = (index: ProjectFilesIndexState, t: TFunction): IndexWarning | undefined => {
+  if (index.overview.isIndexComplete) return undefined
+  if (index.overview.onlyUnsupportedLegacyArtifacts) {
+    return { message: t('This version cannot index some older artifacts.'), checkingStatus: false }
+  }
+  const error = index.repairError
+  let message = t('Some files could not be indexed yet.')
+  if (error?.connection === 'desktop-runtime-not-submitted') {
+    message = t('Reconnect to the local service and retry indexing.')
+  } else if (
+    error?.detail === 'Project files cannot be repaired until the sessions directory is readable.'
+  ) {
+    message = t('Restore read access to the sessions folder, then retry indexing.')
+  } else if (error) {
+    return {
+      message: index.overviewError
+        ? t('Could not check the file index status.')
+        : error.connection
+          ? t('Reconnect to check whether indexing finished.')
+          : t('Could not confirm whether indexing finished.'),
+      checkingStatus: true,
+      button: {
+        children: t('Check index status'),
+        onClick: index.reloadOverview,
+        disabled: !index.isOverviewLoaded
+      }
+    }
+  }
+  return {
+    message,
+    checkingStatus: false,
+    button: {
+      children: t(index.isRepairing ? 'Retrying...' : 'Retry'),
+      'aria-label': t('Retry indexing project files'),
+      onClick: index.repairIndex,
+      disabled: index.isRepairing
+    }
+  }
+}
+
 type ProjectFilesFilterOption = {
   id: string
   label: string
   count: number
-  kind: 'all' | 'uploads' | 'session'
+  kind: 'all' | 'uploads' | 'session' | 'packageAttachments'
   originSession?: ProjectFileOriginSession
 }
 
 type ProjectFilesQueryModel = {
+  packageAttachments: ReturnType<typeof usePackageAttachments>
   indexes: Record<'catalogIndex' | 'index' | 'sessionOptionsIndex', ProjectFilesIndexState>
   filter: {
     effectiveFilterId: string
@@ -253,6 +327,8 @@ const useProjectFilesQueryModel = (activeProjectId: string | undefined): Project
     },
     [getSessionTitle, t]
   )
+  const packageAttachments = usePackageAttachments(activeProjectId)
+  const attachmentCount = packageAttachments.groups.reduce((n, g) => n + g.index.files.length, 0)
   const filterOptions = useMemo<ProjectFilesFilterOption[]>(() => {
     const options: ProjectFilesFilterOption[] = [
       {
@@ -266,6 +342,12 @@ const useProjectFilesQueryModel = (activeProjectId: string | undefined): Project
         label: t('Your uploads'),
         count: catalogIndex.overview.uploadCount,
         kind: 'uploads'
+      },
+      {
+        id: 'package-attachments',
+        label: t('Science package attachments'),
+        count: attachmentCount,
+        kind: 'packageAttachments'
       },
       ...filterGroupItems.filter(isVisibleArtifactGroup).map((group) => ({
         id: `session:${group.sessionId}`,
@@ -303,6 +385,7 @@ const useProjectFilesQueryModel = (activeProjectId: string | undefined): Project
     catalogIndex.artifactsBySession,
     catalogIndex.overview,
     filterGroupItems,
+    attachmentCount,
     archivedSessionIdSet,
     isVisibleArtifactGroup,
     selectedSessionFallback,
@@ -414,7 +497,7 @@ const useProjectFilesQueryModel = (activeProjectId: string | undefined): Project
   // Search follows the selected collection but leaves catalog cursors mounted, so clearing the query
   // restores the previous grouped view without rebuilding its loaded pages.
   const searchIndex = useProjectFilesIndex(
-    isSearchActive ? activeProjectId : undefined,
+    isSearchActive && effectiveFilterId !== 'package-attachments' ? activeProjectId : undefined,
     undefined,
     isSearchActive ? { filenameContains: debouncedSearchQuery } : undefined,
     searchScope,
@@ -454,9 +537,25 @@ const useProjectFilesQueryModel = (activeProjectId: string | undefined): Project
       selectedFilterOption.originSession
     ]
   )
+  const attachmentQuery = searchQuery.trim().toLowerCase()
+  const visibleAttachmentGroups = useMemo(
+    () =>
+      effectiveFilterId === 'package-attachments' && attachmentQuery
+        ? packageAttachments.groups.map((group) => ({
+            ...group,
+            index: {
+              ...group.index,
+              files: group.index.files.filter((file) =>
+                file.originalName.toLowerCase().includes(attachmentQuery)
+              )
+            }
+          }))
+        : packageAttachments.groups,
+    [attachmentQuery, effectiveFilterId, packageAttachments.groups]
+  )
   // Catalog counts remain authoritative even when a collapsed section has not loaded its file page.
   // Search counts come from the scoped search index because they describe matches, not the catalog.
-  const visibleFileCount = isSearchActive
+  const indexedFileCount = isSearchActive
     ? isAllFilter
       ? index.overview.totalCount
       : isUploadsFilter
@@ -557,6 +656,7 @@ const useProjectFilesQueryModel = (activeProjectId: string | undefined): Project
     (index.uploads.totalCount > 0 || Boolean(index.uploads.error))
 
   return {
+    packageAttachments: { ...packageAttachments, groups: visibleAttachmentGroups },
     indexes: { catalogIndex, index, sessionOptionsIndex },
     filter: {
       effectiveFilterId,
@@ -586,11 +686,20 @@ const useProjectFilesQueryModel = (activeProjectId: string | undefined): Project
       showsUploadsSection,
       visibleArtifactFiles,
       visibleArtifactGroups,
-      visibleFileCount,
+      visibleFileCount:
+        effectiveFilterId === 'package-attachments'
+          ? visibleAttachmentGroups.reduce((count, group) => count + group.index.files.length, 0)
+          : indexedFileCount,
       visibleUploadFiles
     }
   }
 }
 
-export { readPersistedProjectFilesFilter, useProjectFileInfiniteLoad, useProjectFilesQueryModel }
+export {
+  fileLoadMessage,
+  indexWarning,
+  readPersistedProjectFilesFilter,
+  useProjectFileInfiniteLoad,
+  useProjectFilesQueryModel
+}
 export type { ProjectFilesFilterOption }

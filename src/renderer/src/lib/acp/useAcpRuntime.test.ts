@@ -235,15 +235,32 @@ describe('useAcpRuntime snapshot action failures', () => {
     expect(result.current.isConnecting).toBe(false)
   })
 
-  it('normalizes non-Error rejections into UI-safe text', async () => {
+  it('keeps a late connection failure out of a fresh draft', async () => {
+    const deferred = createDeferred<AcpStateSnapshot>()
+    acpApi.connect.mockReturnValueOnce(deferred.promise)
+    const { result } = await mountRuntime()
+    let inFlight: Promise<AcpRuntimeState | undefined>
+    act(() => {
+      inFlight = result.current.connect('/workspace/project')
+    })
+    act(() => result.current.clearActionError())
+    await act(async () => {
+      deferred.reject(new Error('previous connection failed'))
+      await inFlight
+    })
+    expect(result.current.actionError).toBeNull()
+    expect(result.current.isConnecting).toBe(false)
+  })
+
+  it('returns cancellation rejection to the initiating surface', async () => {
     acpApi.cancel.mockRejectedValueOnce('raw failure string')
     const { result } = await mountRuntime()
 
     await act(async () => {
-      await result.current.cancel('session-1')
+      await expect(result.current.cancel('session-1')).rejects.toBe('raw failure string')
     })
 
-    expect(result.current.actionError).toBe('raw failure string')
+    expect(result.current.actionError).toBeNull()
   })
 })
 
@@ -512,6 +529,40 @@ describe('useAcpRuntime payload construction', () => {
       resumeFallback,
       contextReset: true
     })
+  })
+
+  it('forwards historical bindings without replaying them as attachments', async () => {
+    const { result } = await mountRuntime()
+    const binding = { id: 'old', versionId: 'v1', name: 'same.txt' }
+    await act(async () => {
+      await result.current.sendPrompt(
+        'session-1',
+        'continue',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        [binding] as never
+      )
+    })
+    expect(acpApi.sendPrompt).toHaveBeenCalledWith(
+      expect.objectContaining({
+        historyAttachmentBindings: [binding]
+      })
+    )
+    expect(acpApi.sendPrompt.mock.calls[0][0]).not.toHaveProperty('historyAttachments')
   })
 
   it('omits the history/resume fields entirely when they are absent or empty', async () => {
@@ -1025,4 +1076,21 @@ it('binds the first service identity without losing already admitted startup ord
   expect(acceptAcpRuntimeSnapshotRevision({ revision: 5 })).toBe(true)
   expect(acceptAcpRuntimeSnapshotRevision(startup)).toBe(false)
   unmount()
+})
+
+describe('captured runtime API during asynchronous prompt preparation', () => {
+  it('observes retirement before the awaiting sender resumes, without retaining a stale Session', async () => {
+    acpApi.getState.mockResolvedValueOnce(
+      createSnapshot({ sessionIds: ['session-1'], revision: 1 })
+    )
+    const { result } = await mountRuntime()
+    const preparingSend = result.current
+    expect(preparingSend.state.sessionIds).toEqual(['session-1'])
+    await act(async () => {
+      capturedStateListener!(createSnapshot({ sessionIds: [], revision: 2 }))
+      await Promise.resolve()
+      expect(preparingSend.state.sessionIds).toEqual([])
+    })
+    expect(result.current.state.sessionIds).toEqual([])
+  })
 })

@@ -1,3 +1,4 @@
+import { extractPdfText } from '../uploads/pdf-text-extraction'
 import sharp from 'sharp'
 import * as attachmentMedia from '../uploads/attachment-media'
 import type { ContentBlock } from '@agentclientprotocol/sdk'
@@ -23,7 +24,6 @@ import { createLiteratureAttachmentVersionReference } from '../../shared/literat
 import { createUploadVersionReference, type UploadedAttachment } from '../../shared/uploads'
 import { estimateHistoryTokens } from '../../shared/history-preamble'
 import {
-  extractPdfText,
   MAX_AUTO_PROCESS_IMAGE_BYTES,
   MAX_AUTO_EXTRACT_PDF_BYTES
 } from '../uploads/attachment-media'
@@ -34,7 +34,12 @@ import {
   FileReferenceResolver
 } from './file-reference-resolver'
 import { AcpClassificationImageLoader } from './classification-image-loader'
-import { AcpPromptContentOwner, resolvePdfPreparationScope } from './prompt-content-owner'
+import {
+  AcpPromptContentOwner,
+  resolvePdfPreparationScope,
+  type PrepareAcpPromptContentInput,
+  type PreparedAcpPromptContent
+} from './prompt-content-owner'
 import { ImageInputCompatibilityOwner } from './image-input-compatibility-owner'
 import type {
   RestrictedInferenceRunInput,
@@ -57,8 +62,8 @@ vi.mock('@aipoch/diagnostics/node', async (importOriginal) => {
   }
 })
 
-vi.mock('../uploads/attachment-media', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../uploads/attachment-media')>()
+vi.mock('../uploads/pdf-text-extraction', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../uploads/pdf-text-extraction')>()
   return { ...actual, extractPdfText: vi.fn(actual.extractPdfText) }
 })
 
@@ -231,12 +236,306 @@ const createTrustedLease = (bytes: Buffer): TrustedLeaseFixture => {
   return { size: bytes.byteLength, read, readRange, copyTo, verifyUnchanged, close }
 }
 
+type VersionedUploadFixture = {
+  attachment: UploadedAttachment
+  lease: TrustedLeaseFixture & {
+    logicalFile: { id: string; projectId: string; sessionId: string; displayName: string }
+    version: {
+      id: string
+      versionNumber: number
+      filename: string
+      contentType: string
+      checksum: string
+      createdAt: Date
+    }
+  }
+}
+
+const createVersionedUpload = (
+  versionId: string,
+  name: string,
+  bytes: Buffer,
+  mimeType: string
+): VersionedUploadFixture => {
+  const identity = { projectId: 'project-1', sessionId: 'session-1', fileId: `file-${versionId}` }
+  const createdAt = new Date('2026-09-02T00:00:00.000Z')
+  const checksum = '1'.repeat(64)
+  const attachment: UploadedAttachment = {
+    id: identity.fileId,
+    versionId,
+    versionNumber: 1,
+    sessionId: identity.sessionId,
+    name,
+    originalName: name,
+    path: createUploadVersionReference(versionId, identity),
+    mimeType,
+    size: bytes.byteLength,
+    checksum,
+    createdAt: createdAt.toISOString()
+  }
+  const lease = {
+    ...createTrustedLease(bytes),
+    logicalFile: {
+      id: identity.fileId,
+      projectId: identity.projectId,
+      sessionId: identity.sessionId,
+      displayName: name
+    },
+    version: {
+      id: versionId,
+      versionNumber: 1,
+      filename: name,
+      contentType: mimeType,
+      checksum,
+      createdAt
+    }
+  }
+  return { attachment, lease }
+}
+
+const setupNativeUploadPrompt = (
+  uploads: VersionedUploadFixture[],
+  inlineImageBudgetBytes?: number
+): {
+  owner: AcpPromptContentOwner
+  prepare: (overrides?: Partial<PrepareAcpPromptContentInput>) => Promise<PreparedAcpPromptContent>
+  openVersion: ReturnType<typeof vi.fn>
+  openLatest: ReturnType<typeof vi.fn>
+  resolveManagedUploadPath: ReturnType<typeof vi.fn>
+} => {
+  const openVersion = vi.fn(async (_identity: unknown, versionId: string) => {
+    const upload = uploads.find(({ attachment }) => attachment.versionId === versionId)
+    if (!upload) throw new Error('The exact upload Version is unavailable.')
+    return upload.lease
+  })
+  const openLatest = vi.fn()
+  const resolveManagedUploadPath = vi.fn()
+  const owner = new AcpPromptContentOwner({
+    uploadRepository: { resolveManagedUploadPath } as never,
+    managedFileVersions: { openLatest, openVersion } as never,
+    fileReferenceResolver: new FileReferenceResolver([]),
+    inlineImageBudgetBytes
+  })
+  const prepare = (
+    overrides: Partial<PrepareAcpPromptContentInput> = {}
+  ): Promise<PreparedAcpPromptContent> =>
+    owner.prepare({
+      appSessionId: 'session-1',
+      projectId: 'project-1',
+      text: 'Compare the files.',
+      historyImages: [],
+      historyUploads: [],
+      currentUploads: uploads.map(({ attachment }) => attachment),
+      references: [],
+      codexSkillInputs: [],
+      skillImportEnabled: false,
+      uploadReferencesOnly: true,
+      nativeCurrentUploadImages: true,
+      ...overrides
+    })
+  return { owner, prepare, openLatest, openVersion, resolveManagedUploadPath }
+}
+
 afterEach(async () => {
   vi.restoreAllMocks()
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
 })
 
 describe('AcpPromptContentOwner', () => {
+  it('reads current images in upload order from exact Versions while keeping every file reference', async () => {
+    const history = createVersionedUpload('history', 'history.png', imageBytes, 'image/png')
+    const corrupt = createVersionedUpload(
+      'corrupt',
+      'plot.png',
+      Buffer.from('not an image'),
+      'image/png'
+    )
+    const red = createVersionedUpload('red', 'plot.png', imageBytes, 'image/png')
+    const notes = createVersionedUpload(
+      'notes',
+      'notes.txt',
+      Buffer.from('private notes'),
+      'text/plain'
+    )
+    const blue = createVersionedUpload(
+      'blue',
+      'plot.png',
+      historyImageBytes,
+      'application/octet-stream'
+    )
+    const missing = createVersionedUpload('missing', 'plot.png', imageBytes, 'image/png')
+    const oversized = createVersionedUpload('large', 'large.png', imageBytes, 'image/png')
+    oversized.attachment.size = MAX_AUTO_PROCESS_IMAGE_BYTES + 1
+    const uploads = [corrupt, red, notes, missing, oversized, blue]
+    const fixture = setupNativeUploadPrompt([corrupt, red, notes, oversized, blue])
+    const prepared = await fixture.prepare({
+      historyUploads: [history.attachment],
+      currentUploads: uploads.map(({ attachment }) => attachment)
+    })
+    try {
+      expect(fixture.openVersion.mock.calls).toEqual(
+        [corrupt, red, missing, blue].map(({ attachment }) => [
+          { source: 'upload', projectId: 'project-1', fileId: attachment.id },
+          attachment.versionId
+        ])
+      )
+      expect(fixture.openLatest).not.toHaveBeenCalled()
+      expect(fixture.resolveManagedUploadPath).not.toHaveBeenCalled()
+      for (const { lease } of [corrupt, red, blue]) {
+        expect(lease.close).toHaveBeenCalledOnce()
+        expect(lease.copyTo).not.toHaveBeenCalled()
+      }
+      const blocks = contentBlocks(prepared.content)
+      expect(blocks.filter((block) => block.type === 'image')).toEqual([
+        expect.objectContaining({
+          type: 'image',
+          ...(await attachmentMedia.prepareModelImageData(imageBytes))
+        }),
+        expect.objectContaining({
+          type: 'image',
+          ...(await attachmentMedia.prepareModelImageData(historyImageBytes))
+        })
+      ])
+      expect(
+        blocks.some((block) => block.type === 'resource' || block.type === 'resource_link')
+      ).toBe(false)
+      // The upload-reference filter must not hide the reason a native image was omitted.
+      const omitted = blocks.find(
+        (block) => block.type === 'text' && block.text.includes('<omitted_image>')
+      )
+      if (omitted?.type !== 'text') throw new Error('Expected an omitted-image notice.')
+      expect(omitted.text).toContain('"plot.png"')
+      expect(omitted.text).toContain('could not be read')
+      expect(prepared.unreadableUploads).toEqual([
+        { id: corrupt.attachment.id, versionId: corrupt.attachment.versionId }
+      ])
+      expect(prepared.uploadReferences).toEqual(
+        [history, ...uploads].map(({ attachment }) => attachment)
+      )
+      expect(prepared.turnInputs?.uploads).toEqual(prepared.uploadReferences)
+      expect(prepared.historyImageCount).toBe(0)
+    } finally {
+      prepared.close()
+    }
+  })
+
+  it('reserves pasted image slots and keeps excess uploads as references', async () => {
+    const uploads = Array.from({ length: 4 }, (_, index) =>
+      createVersionedUpload(String(index), `plot-${index}.png`, imageBytes, 'image/png')
+    )
+    const fixture = setupNativeUploadPrompt(uploads)
+    const prepared = await fixture.prepare({
+      currentImages: [
+        {
+          mimeType: 'image/png',
+          data: historyImageBytes.toString('base64'),
+          byteLength: historyImageBytes.byteLength
+        }
+      ]
+    })
+    try {
+      const blocks = contentBlocks(prepared.content)
+      expect(blocks.filter((block) => block.type === 'image')).toEqual([
+        expect.objectContaining(await attachmentMedia.prepareModelImageData(historyImageBytes)),
+        ...Array.from({ length: 3 }, () => expect.objectContaining({ type: 'image' }))
+      ])
+      expect(prepared.uploadReferences).toEqual(uploads.map(({ attachment }) => attachment))
+      expect(fixture.openVersion).toHaveBeenCalledTimes(3)
+    } finally {
+      prepared.close()
+    }
+  })
+
+  it('honors the Session image budget on later prompts and can deliver the same Version after reset', async () => {
+    const upload = createVersionedUpload('plot', 'plot.png', imageBytes, 'image/png')
+    const { data } = await attachmentMedia.prepareModelImageData(imageBytes)
+    const fixture = setupNativeUploadPrompt([upload], data.length)
+    const first = await fixture.prepare()
+    const exhausted = await fixture.prepare()
+    fixture.owner.resetSession('session-1')
+    const restored = await fixture.prepare()
+    try {
+      expect(contentBlocks(first.content)).toContainEqual(
+        expect.objectContaining({ type: 'image', data })
+      )
+      expect(contentBlocks(exhausted.content).every((block) => block.type === 'text')).toBe(true)
+      expect(contentBlocks(restored.content)).toContainEqual(
+        expect.objectContaining({ type: 'image', data })
+      )
+      expect(exhausted.uploadReferences).toEqual([upload.attachment])
+    } finally {
+      first.close()
+      exhausted.close()
+      restored.close()
+    }
+  })
+
+  it('releases image bytes reserved by an abandoned follow-up and charges a submitted retry', async () => {
+    const upload = createVersionedUpload('plot', 'plot.png', imageBytes, 'image/png')
+    const { data } = await attachmentMedia.prepareModelImageData(imageBytes)
+    const fixture = setupNativeUploadPrompt([upload], data.length)
+    const reserve = { reserveNativeUploadImageBudget: new AbortController().signal }
+    const abandoned = await fixture.prepare(reserve)
+    const concurrent = await fixture.prepare()
+    abandoned.close()
+    const retry = await fixture.prepare(reserve)
+    retry.commitImageBudget?.()
+    retry.close()
+    const exhausted = await fixture.prepare()
+    try {
+      expect(contentBlocks(abandoned.content)).toContainEqual(
+        expect.objectContaining({ type: 'image', data })
+      )
+      expect(contentBlocks(concurrent.content).every((block) => block.type === 'text')).toBe(true)
+      expect(contentBlocks(retry.content)).toContainEqual(
+        expect.objectContaining({ type: 'image', data })
+      )
+      expect(contentBlocks(exhausted.content).every((block) => block.type === 'text')).toBe(true)
+    } finally {
+      concurrent.close()
+      exhausted.close()
+    }
+  })
+
+  it('does not open historical reference bytes during prompt preparation', async () => {
+    const openVersion = vi.fn()
+    const openLatest = vi.fn()
+    const owner = new AcpPromptContentOwner({
+      uploadRepository: {} as never,
+      managedFileVersions: { openVersion, openLatest } as never,
+      fileReferenceResolver: new FileReferenceResolver([])
+    })
+    const attachment = {
+      id: 'one',
+      versionId: 'old',
+      sessionId: 's',
+      name: 'same.txt',
+      originalName: 'same.txt',
+      path: 'untrusted',
+      size: 1
+    }
+    const prepared = await owner.prepare({
+      appSessionId: 's',
+      projectId: 'p',
+      text: 'continue',
+      historyImages: [],
+      historyUploads: [attachment],
+      currentUploads: [],
+      references: [],
+      codexSkillInputs: [],
+      skillImportEnabled: false,
+      pinUploadVersions: true
+    })
+    expect(openVersion).not.toHaveBeenCalled()
+    expect(openLatest).not.toHaveBeenCalled()
+    expect(
+      contentBlocks(prepared.content).some(
+        (block) => block.type === 'text' && block.text.includes('same.txt')
+      )
+    ).toBe(false)
+    prepared.close()
+  })
+
   it.each([
     ['current-upload', 'empty'],
     ['history-upload', 'empty'],
@@ -301,27 +600,25 @@ describe('AcpPromptContentOwner', () => {
         codexSkillInputs: [],
         skillImportEnabled: false
       })
-      if (kind === 'empty') {
-        await expect(preparation).rejects.toMatchObject({
-          code: 'IMAGE_PROCESSING_FAILED',
-          sourceBytes: 0,
-          message: expect.stringContaining(`Image "${name}" is empty (0 bytes).`),
-          cause: expect.objectContaining({
-            code: 'IMAGE_PROCESSING_FAILED',
-            message: 'Failed to safely process 0-byte image.'
-          })
-        })
-        await expect(preparation).rejects.toThrow(
-          source === 'history-upload'
-            ? 'Start a new conversation and upload a non-empty image.'
-            : 'Remove this attachment or select a non-empty image.'
-        )
-      } else if (kind === 'corrupt') {
-        await expect(preparation).rejects.toMatchObject({
-          code: 'IMAGE_PROCESSING_FAILED',
-          sourceBytes: bytes.length,
-          message: `Failed to safely process ${bytes.length}-byte image.`
-        })
+      if (kind === 'empty' || kind === 'corrupt') {
+        const prepared = await preparation
+        try {
+          const blocks = contentBlocks(prepared.content)
+          expect(blocks.filter((block) => block.type === 'image')).toEqual([])
+          const notice = blocks.find(
+            (block) => block.type === 'text' && block.text.includes(`"${name}"`)
+          )
+          if (notice?.type !== 'text') throw new Error('Expected an unreadable-image notice.')
+          expect(notice.text).toContain(
+            kind === 'empty' ? 'it is empty' : 'the file is damaged or is not a supported image'
+          )
+          expect(notice.text).toContain(`Tell the user that "${name}" could not be read`)
+          if (source === 'current-upload') {
+            expect(prepared.turnInputs?.uploads.map((upload) => upload.name)).toEqual([name])
+          }
+        } finally {
+          prepared.close()
+        }
       } else {
         const prepared = await preparation
         try {
@@ -341,6 +638,114 @@ describe('AcpPromptContentOwner', () => {
       expect(await readFile(path)).toEqual(bytes)
     }
   )
+
+  it('reports a valid image over the pixel limit as too large without marking it unreadable', async () => {
+    const root = await createRoot()
+    const hugePng = await sharp({
+      create: { width: 8001, height: 8000, channels: 3, background: 'white' }
+    })
+      .png({ compressionLevel: 1 })
+      .toBuffer()
+    const uploads = new UploadRepository(root)
+    const staged = await stageUploadFixtures(uploads, {
+      files: [
+        { name: 'huge.png', mimeType: 'image/png', content: hugePng.toString('base64') },
+        { name: 'ok.png', mimeType: 'image/png', content: imageBytes.toString('base64') }
+      ]
+    })
+    const owner = new AcpPromptContentOwner({
+      uploadRepository: uploads,
+      fileReferenceResolver: createManagedFileReferenceResolver({ uploads })
+    })
+
+    const prepared = await owner.prepare({
+      appSessionId: 'target-session',
+      projectId: 'default-project',
+      text: 'Look at huge.png and ok.png.',
+      historyImages: [],
+      historyUploads: [],
+      currentUploads: staged,
+      references: [],
+      codexSkillInputs: [],
+      skillImportEnabled: false
+    })
+
+    try {
+      const blocks = contentBlocks(prepared.content)
+      const notice = blocks.find(
+        (block) => block.type === 'text' && block.text.includes('"huge.png"')
+      )
+      if (notice?.type !== 'text') throw new Error('Expected an oversized-image notice.')
+      expect(notice.text).toContain('exceeds the image size or pixel processing limits')
+      expect(notice.text).toContain('too large to process')
+      expect(notice.text).not.toContain('damaged')
+      expect(blocks.filter((block) => block.type === 'image')).toHaveLength(1)
+      // A valid but oversized image is omitted, but the attachment chip stays healthy.
+      expect(prepared.unreadableUploads).toBeUndefined()
+    } finally {
+      prepared.close()
+    }
+  })
+
+  it('keeps the readable images when one attachment in the same message is corrupt', async () => {
+    const root = await createRoot()
+    // A headless-but-truncated PNG decodes its metadata and then fails inside sharp, which is the
+    // reported failure shape ("vipspng: libpng read error"), not an early header rejection.
+    const truncatedPng = imageBytes.subarray(0, 62)
+    const uploads = new UploadRepository(root)
+    const staged = await stageUploadFixtures(uploads, {
+      files: [
+        { name: 'q.jpg', mimeType: 'image/jpeg', content: imageBytes.toString('base64') },
+        {
+          name: 'p.png',
+          mimeType: 'image/png',
+          content: truncatedPng.toString('base64')
+        },
+        { name: 'r.png', mimeType: 'image/png', content: imageBytes.toString('base64') }
+      ]
+    })
+    const owner = new AcpPromptContentOwner({
+      uploadRepository: uploads,
+      fileReferenceResolver: createManagedFileReferenceResolver({ uploads })
+    })
+
+    const prepared = await owner.prepare({
+      appSessionId: 'target-session',
+      projectId: 'default-project',
+      text: 'Compare q.jpg, r.png, and p.png.',
+      historyImages: [],
+      historyUploads: [],
+      currentUploads: staged,
+      references: [],
+      codexSkillInputs: [],
+      skillImportEnabled: false
+    })
+
+    try {
+      const blocks = contentBlocks(prepared.content)
+      // The two readable images still reach the model.
+      expect(blocks.filter((block) => block.type === 'image')).toHaveLength(2)
+      const notices = blocks.filter(
+        (block) => block.type === 'text' && block.text.includes('could not be read')
+      )
+      expect(notices).toHaveLength(1)
+      const notice = notices[0]
+      if (notice?.type !== 'text') throw new Error('Expected an unreadable-image notice.')
+      expect(notice.text).toContain('"p.png"')
+      expect(notice.text).toContain('62 B')
+      expect(notice.text).not.toContain('"q.jpg"')
+      expect(notice.text).not.toContain('"r.png"')
+      expect(prepared.unreadableUploads).toEqual([{ id: staged[1]!.id }])
+      // The broken upload stays in the turn inputs for reference, but not as an image.
+      expect(prepared.turnInputs?.uploads.map((upload) => upload.name)).toEqual([
+        'q.jpg',
+        'p.png',
+        'r.png'
+      ])
+    } finally {
+      prepared.close()
+    }
+  })
 
   it('injects the send-time PDF page snapshot instead of a document-prefix preview', async () => {
     const root = await createRoot()
@@ -988,6 +1393,79 @@ describe('AcpPromptContentOwner', () => {
       })
     ).rejects.toThrow('anchored read failed')
     expect(trustedLease.close).toHaveBeenCalledOnce()
+  })
+
+  it('passes an exact managed image reference to a text-only Agent without reading pixels', async () => {
+    const path = join(await createRoot(), 'figure.png')
+    await writeFile(path, 'image fixture')
+    const trustedLease = {
+      size: 13,
+      read: vi.fn(),
+      readRange: vi.fn(),
+      copyTo: vi.fn(),
+      verifyUnchanged: vi.fn(),
+      close: vi.fn(async () => {})
+    }
+    const reference = {
+      id: 'figure-mention',
+      source: 'artifact' as const,
+      sourceFileId: 'figure',
+      versionId: 'figure-first',
+      path: 'artifact-version:figure-first',
+      name: 'figure.png'
+    }
+    const owner = new AcpPromptContentOwner({
+      fileReferenceResolver: new FileReferenceResolver([
+        {
+          source: 'artifact',
+          resolve: async () => ({
+            absolutePath: path,
+            name: reference.name,
+            mimeType: 'image/png',
+            allowSkillImportReference: false,
+            sourceFileId: 'figure',
+            sourceSessionId: 'session-1',
+            versionId: 'figure-first',
+            trustedLease
+          })
+        }
+      ])
+    })
+
+    const result = await owner.prepare({
+      appSessionId: 'session-1',
+      projectId: 'project-1',
+      text: 'Change the region to blue',
+      historyImages: [],
+      historyUploads: [],
+      currentUploads: [],
+      references: [reference],
+      codexSkillInputs: [],
+      skillImportEnabled: false,
+      imageReferencesOnly: true
+    })
+
+    expect(result.turnInputs?.references).toEqual([reference])
+    expect(result.content).toEqual([
+      { type: 'text', text: 'Change the region to blue' },
+      {
+        type: 'text',
+        text: expect.stringContaining(
+          JSON.stringify({
+            name: 'figure.png',
+            source: {
+              sourceKind: 'artifact-version',
+              sourceFileId: 'figure',
+              inputFileVersionId: 'figure-first'
+            }
+          })
+        )
+      }
+    ])
+    expect(trustedLease.readRange).not.toHaveBeenCalled()
+    expect(trustedLease.copyTo).not.toHaveBeenCalled()
+    expect(trustedLease.close).toHaveBeenCalledOnce()
+    result.close()
   })
 
   it('registers the exact head identity resolved at Agent turn start', async () => {
@@ -2021,6 +2499,23 @@ it.each(['current failure', 'historical failure', 'image budget', 'evidence budg
     const owner = new AcpPromptContentOwner({
       uploadRepository: {} as UploadRepository,
       managedFileVersions: {
+        openVersion: vi.fn(async () => ({
+          ...lease,
+          logicalFile: {
+            id: 'upload-1',
+            projectId: 'project-1',
+            sessionId: 'session-1',
+            displayName: 'history.png'
+          },
+          version: {
+            id: 'version-1',
+            versionNumber: 1,
+            filename: 'history.png',
+            contentType: 'image/png',
+            checksum: 'a'.repeat(64),
+            createdAt: new Date('2026-09-01T00:00:00.000Z')
+          }
+        })),
         openLatest: vi.fn(async () => ({
           ...lease,
           logicalFile: {

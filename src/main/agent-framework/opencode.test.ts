@@ -3,7 +3,12 @@ import { join } from 'node:path'
 
 import { describe, expect, it, vi } from 'vitest'
 
-import { buildOpencodeConfig, createOpencodeFramework, opencodeFramework } from './opencode'
+import {
+  OPENCODE_NOTEBOOK_CHECK_COMMAND,
+  buildOpencodeConfig,
+  createOpencodeFramework,
+  opencodeFramework
+} from './opencode'
 
 const fakeChild = {} as ChildProcessWithoutNullStreams
 
@@ -30,6 +35,7 @@ it('generates a 2.x plugin that exposes app MCP identities without changing fore
     ['foreign', { codemode: true }]
   ])
   const hooks = new Map<string, () => Promise<void>>()
+  const addCommand = vi.fn()
   const list = vi
     .fn()
     .mockResolvedValueOnce([])
@@ -39,11 +45,15 @@ it('generates a 2.x plugin that exposes app MCP identities without changing fore
       transform: async (apply: (editor: unknown) => void) => apply({ list: () => servers }),
       list: async () => ({ data: [{ name: 'open_science_notebook' }, { name: 'foreign' }] })
     },
+    command: { transform: async (apply: (editor: unknown) => void) => apply({ add: addCommand }) },
     tool: { list },
     session: {
       hook: async (name: string, callback: () => Promise<void>) => hooks.set(name, callback)
     }
   })
+  expect(addCommand).toHaveBeenCalledWith(
+    expect.objectContaining({ name: OPENCODE_NOTEBOOK_CHECK_COMMAND })
+  )
   expect([...servers.values()].map((server) => server.codemode)).toEqual([false, false, true])
   await hooks.get('prompt')!()
   expect(list).toHaveBeenCalledTimes(2)
@@ -524,7 +534,7 @@ describe('opencodeFramework.prepareModelConfig', () => {
     {
       name: 'reported output larger than context',
       limits: { contextWindow: 64_000, maxOutputTokens: 128_000 },
-      expected: { context: 64_000, output: 64_000 }
+      expected: { context: 64_000, input: 64_000, output: 64_000 }
     }
   ])('projects $name into both authoritative OpenCode config layers', ({ limits, expected }) => {
     const config = opencodeFramework.prepareModelConfig(
@@ -547,6 +557,44 @@ describe('opencodeFramework.prepareModelConfig', () => {
       if (expected === undefined) expect(model).not.toHaveProperty('limit')
       else expect(model.limit).toEqual(expected)
     }
+  })
+
+  it('passes the largest known catalog budget through OpenCode 1.x without lowering other models', () => {
+    const provider = {
+      type: 'custom' as const,
+      baseUrl: 'https://gateway.example/v1',
+      model: 'model-a',
+      contextWindow: 200_000,
+      maxOutputTokens: 12_000
+    }
+    const context = {
+      storageRoot: '/data',
+      executablePath: '/bin/opencode',
+      providerModelCatalog: [
+        { provider },
+        {
+          provider: {
+            ...provider,
+            vendorId: 'anthropic' as const,
+            model: 'claude-haiku-4-5-20251001',
+            maxOutputTokens: undefined
+          }
+        }
+      ]
+    }
+    const v1 = opencodeFramework.prepareModelConfig(provider, {
+      ...context,
+      nativeVersion: '1.18.3'
+    })
+    const v2 = opencodeFramework.prepareModelConfig(provider, {
+      ...context,
+      nativeVersion: '2.1.4'
+    })
+
+    expect(v1.env?.OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX).toBe('64000')
+    const models = JSON.parse(v1.env!.OPENCODE_CONFIG_CONTENT).provider.anthropic.models
+    expect(models['model-a'].limit.output).toBe(12_000)
+    expect(v2.env).not.toHaveProperty('OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX')
   })
 
   it('declares image capability in the pinned layer for a multimodal model', () => {
@@ -763,7 +811,7 @@ describe('opencodeFramework.prepareModelConfig', () => {
     const expectedModels = {
       'deepseek-v4-pro': {
         options: { reasoningEffort: 'high', thinking: { type: 'enabled' } },
-        limit: { context: 128_000, output: 32_000 }
+        limit: { context: 128_000, input: 128_000, output: 128_000 }
       },
       'deepseek-v3.2': {
         attachment: true,

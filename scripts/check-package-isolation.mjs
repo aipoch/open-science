@@ -32,8 +32,11 @@ async function fingerprint(dir) {
 
 const registry = JSON.parse(await readFile('scripts/ci/package-test-boundaries.json', 'utf8'))
 const plan = familyVerificationPlan([
+  'resilient-download',
   'pdf-structure',
   'pdf-translation',
+  'research-film',
+  'research-sources',
   'literature-citations',
   'journal-catalog',
   'literature-discovery',
@@ -61,6 +64,7 @@ const lockHash = createHash('sha256')
   .update(await readFile(join(root, 'package-lock.json')))
   .digest('hex')
 const resume = process.argv.includes('--resume')
+const sourceTests = !process.argv.includes('--skip-tests')
 const forced = new Set(
   (process.argv.find((a) => a.startsWith('--force=')) ?? '').slice(8).split(',').filter(Boolean)
 )
@@ -143,6 +147,7 @@ for (const e of entries) {
   if (
     resume &&
     r.consumer === 'exports, declarations, private paths passed' &&
+    (!sourceTests || r.source === 'build and tests passed') &&
     !r.error &&
     !forced.has(name) &&
     JSON.stringify(r.inputs) === JSON.stringify(inputs)
@@ -150,6 +155,7 @@ for (const e of entries) {
     continue
   r.inputs = inputs
   delete r.error
+  delete r.tests
   r.source = 'pending'
   r.consumer = 'pending'
   try {
@@ -190,19 +196,21 @@ for (const e of entries) {
       r.consumer = 'build prerequisite only'
       continue
     }
-    await run(
-      'npm',
-      ['test', '--', '--reporter=default', '--reporter=json', '--outputFile=test-report.json'],
-      dir,
-      'isolated-' + name + '-test'
-    )
-    r.source = 'build and tests passed'
-    const test = JSON.parse(await readFile(join(dir, 'test-report.json'), 'utf8'))
-    r.tests = {
-      total: test.numTotalTests,
-      passed: test.numPassedTests,
-      failed: test.numFailedTests,
-      pending: test.numPendingTests
+    if (sourceTests) {
+      await run(
+        'npm',
+        ['test', '--', '--reporter=default', '--reporter=json', '--outputFile=test-report.json'],
+        dir,
+        'isolated-' + name + '-test'
+      )
+      r.source = 'build and tests passed'
+      const test = JSON.parse(await readFile(join(dir, 'test-report.json'), 'utf8'))
+      r.tests = {
+        total: test.numTotalTests,
+        passed: test.numPassedTests,
+        failed: test.numFailedTests,
+        pending: test.numPendingTests
+      }
     }
     const consumer = join(attempt, 'consumer')
     await mkdir(consumer, { recursive: true })
@@ -248,15 +256,27 @@ for (const e of entries) {
       specs.map((s, i) => `import * as E${i} from '${s}'; void E${i};`).join('\n')
     )
 
+    const privateSpecs = [
+      `${e.manifest.name}/src/index.js`,
+      ...(name === 'research-sources'
+        ? ['pubmed', 'errors'].flatMap((entry) => [
+            `${e.manifest.name}/src/${entry}.js`,
+            `${e.manifest.name}/dist/${entry}.js`
+          ])
+        : []),
+      ...(!Object.hasOwn(e.manifest.exports, '.') ? [e.manifest.name] : [])
+    ]
     await writeFile(
       join(consumer, 'check.mjs'),
-      `import assert from 'node:assert/strict';\nfor(const spec of ${JSON.stringify(specs)}) await import(spec);\nawait assert.rejects(import('${e.manifest.name}/src/index.js'),{code:'ERR_PACKAGE_PATH_NOT_EXPORTED'});\n`
+      `import assert from 'node:assert/strict';\nimport { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\nfor(const spec of ${JSON.stringify(specs)}) await import(spec);\nfor(const spec of ${JSON.stringify(privateSpecs)}) {\n  await assert.rejects(import(spec),{code:'ERR_PACKAGE_PATH_NOT_EXPORTED'});\n  assert.throws(() => require(spec),{code:'ERR_PACKAGE_PATH_NOT_EXPORTED'});\n}\n`
     )
     await run(process.execPath, ['check.mjs'], consumer, 'consumer-' + name + '-runtime')
     if (
       [
         'pdf-structure',
         'pdf-translation',
+        'research-film',
+        'research-sources',
         'literature-citations',
         'journal-catalog',
         'literature-discovery',
@@ -284,21 +304,23 @@ for (const e of entries) {
       'consumer-' + name + '-type-tools'
     )
     const browserEntries =
-      name === 'pdf-translation'
-        ? ['contracts', 'text', 'reader'].map((entry) => e.manifest.name + '/' + entry)
-        : name === 'pdf-structure'
-          ? [e.manifest.name + '/result']
-          : name === 'literature-citations'
-            ? ['contracts', 'csl', 'exchange'].map((entry) => e.manifest.name + '/' + entry)
-            : name === 'literature-discovery'
-              ? ['contracts', 'jobs'].map((entry) => e.manifest.name + '/' + entry)
-              : name === 'literature-screening'
-                ? ['contracts', 'rules'].map((entry) => e.manifest.name + '/' + entry)
-                : name === 'literature-library'
-                  ? ['contracts', 'client', 'item'].map((entry) => e.manifest.name + '/' + entry)
-                  : name === 'journal-catalog'
-                    ? ['contracts', 'files'].map((entry) => e.manifest.name + '/' + entry)
-                    : []
+      name === 'research-film'
+        ? [e.manifest.name + '/contracts']
+        : name === 'pdf-translation'
+          ? ['contracts', 'text', 'reader'].map((entry) => e.manifest.name + '/' + entry)
+          : name === 'pdf-structure'
+            ? [e.manifest.name + '/result']
+            : name === 'literature-citations'
+              ? ['contracts', 'csl', 'exchange'].map((entry) => e.manifest.name + '/' + entry)
+              : name === 'literature-discovery'
+                ? ['contracts', 'jobs'].map((entry) => e.manifest.name + '/' + entry)
+                : name === 'literature-screening'
+                  ? ['contracts', 'rules'].map((entry) => e.manifest.name + '/' + entry)
+                  : name === 'literature-library'
+                    ? ['contracts', 'client', 'item'].map((entry) => e.manifest.name + '/' + entry)
+                    : name === 'journal-catalog'
+                      ? ['contracts', 'files'].map((entry) => e.manifest.name + '/' + entry)
+                      : []
     if (browserEntries.length) {
       await writeFile(
         join(consumer, 'browser.ts'),

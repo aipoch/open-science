@@ -5,6 +5,7 @@ import { RefreshCw, TriangleAlert } from 'lucide-react'
 import { Trans, useTranslation } from 'react-i18next'
 import { ExternalTextLink } from '@/components/ExternalTextLink'
 import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
 import { selectAnyInstalling, useSettingsStore } from '@/stores/settings-store'
 import type {
   AgentFrameworkId,
@@ -17,7 +18,7 @@ import {
   getClaudeInstallSources,
   getCodexInstallSources,
   getOpencodeInstallSources
-} from '../../../../shared/settings'
+} from '../../../../shared/settings-runtime'
 import {
   isSupportedCodexAcpVersion,
   isSupportedCodexCliVersion,
@@ -30,6 +31,7 @@ import { AgentFrameworkCard } from './AgentFrameworkCard'
 import { isSupportedClaudeCliVersion } from '../../../../shared/claude-runtime'
 import { ModelFrameworkCompatibilityAlert } from './ModelFrameworkCompatibilityAlert'
 import { AgentFrameworkIcon } from './provider-icons'
+import { PI_SDK_VERSION } from '../../../../shared/agent-framework-id'
 import { RepairFrameworkDialog } from './RepairFrameworkDialog'
 import { SettingsSection } from './SettingsLayout'
 import { SwitchFrameworkDialog } from './SwitchFrameworkDialog'
@@ -38,6 +40,7 @@ import { UninstallRuntimeDialog } from './UninstallRuntimeDialog'
 // The agent frameworks the settings page manages, keyed by their short name (used for the
 // uninstall dialog target and the framework card descriptors).
 type FrameworkKey = 'claude' | 'opencode' | 'codex' | 'codebuddy'
+type FrameworkCardKey = FrameworkKey | 'pi' | 'open-science-agent'
 
 type AgentPanelProps = {
   variant?: 'settings' | 'onboarding'
@@ -83,6 +86,9 @@ const AgentPanel = ({
   const opencodeInstall = useSettingsStore((state) => state.installStates.opencode)
   const codexInstall = useSettingsStore((state) => state.installStates.codex)
   const codebuddyInstall = useSettingsStore((state) => state.installStates.codebuddy)
+  const installPi = useSettingsStore((state) => state.installPi)
+  const uninstallPi = useSettingsStore((state) => state.uninstallPi)
+  const piInstall = useSettingsStore((state) => state.installStates.pi)
   // Any install running locks the framework selector and every card's uninstall button.
   const anyInstalling = useSettingsStore(selectAnyInstalling)
   const npmAvailable = useSettingsStore((state) => state.npmAvailable)
@@ -131,7 +137,7 @@ const AgentPanel = ({
 
   // The app-managed runtime pending an uninstall confirmation (null = dialog closed), plus the
   // in-flight flag so the dialog and status cards can show progress and stay locked during removal.
-  const [pendingUninstall, setPendingUninstall] = useState<FrameworkKey | null>(null)
+  const [pendingUninstall, setPendingUninstall] = useState<FrameworkCardKey | null>(null)
   const [pendingRepair, setPendingRepair] = useState<FrameworkKey | null>(null)
   const [isUninstalling, setIsUninstalling] = useState(false)
   // The framework the user picked (via a card) but hasn't confirmed switching to yet.
@@ -139,7 +145,6 @@ const AgentPanel = ({
   const [isSwitching, setIsSwitching] = useState(false)
   const [frameworkDetectionError, setFrameworkDetectionError] = useState<string | undefined>()
   const [installActionError, setInstallActionError] = useState<string | undefined>()
-  const onboardingAutoSelectAttempted = useRef(false)
   const onboardingSwitchInFlight = useRef(false)
   const onboardingUserIntentVersion = useRef(0)
   const onboardingPendingSwitch = useRef<OnboardingSwitchRequest | null>(null)
@@ -164,6 +169,7 @@ const AgentPanel = ({
       if (pendingUninstall === 'claude') await uninstallClaude()
       else if (pendingUninstall === 'opencode') await uninstallOpencode()
       else if (pendingUninstall === 'codex') await uninstallCodex()
+      else if (pendingUninstall === 'pi') await uninstallPi()
       else await uninstallCodeBuddy()
 
       setPendingUninstall(null)
@@ -263,41 +269,6 @@ const AgentPanel = ({
     (!codex.version || isSupportedCodexAcpVersion(codex.version)) &&
     isSupportedCodexCliVersion(codex.nativeVersion)
 
-  // First-run users should land on a runtime they can actually use. Registry order is the stable
-  // tie-breaker, and this onboarding-only preference never changes Settings selection behavior.
-  useEffect(() => {
-    if (
-      !isOnboarding ||
-      onboardingAutoSelectAttempted.current ||
-      onboardingUserIntentVersion.current > 0
-    ) {
-      return
-    }
-
-    const readyByFramework: Record<AgentFrameworkId, boolean> = {
-      'claude-code': preflight.claudeReady,
-      opencode: preflight.opencodeReady,
-      codex: codexReady,
-      codebuddy: preflight.codebuddyReady
-    }
-    if (readyByFramework[agentFrameworkId]) return
-
-    const installedFramework = agentFrameworks.find((framework) => readyByFramework[framework.id])
-    if (!installedFramework) return
-
-    onboardingAutoSelectAttempted.current = true
-    queueOnboardingSwitch(installedFramework.id)
-  }, [
-    agentFrameworkId,
-    agentFrameworks,
-    isOnboarding,
-    preflight.claudeReady,
-    codexReady,
-    preflight.codebuddyReady,
-    preflight.opencodeReady,
-    queueOnboardingSwitch
-  ])
-
   // The section-level Re-detect re-scans all frameworks at once; the per-card detect buttons
   // were removed in favor of this single action.
   const isDetectingAnyFramework =
@@ -332,7 +303,7 @@ const AgentPanel = ({
   // points at each agent's own repository — for Codex that is the ACP adapter repo, since the app
   // talks to Codex through the agentclientprotocol/codex-acp bridge.
   type FrameworkCardModel = {
-    key: FrameworkKey
+    key: FrameworkCardKey
     frameworkId: AgentFrameworkId
     name: string
     icon: React.ReactNode
@@ -379,7 +350,7 @@ const AgentPanel = ({
             )
           : t('Install Claude Agent below, or install it manually and re-detect.'),
       uninstallCommand: 'npm uninstall -g @anthropic-ai/claude-code',
-      managed: claudeManaged,
+      managed: claudeManaged || preflight.claudeReady,
       installSources: getClaudeInstallSources(window.api?.platform),
       install: claudeInstall,
       onInstall: (source) =>
@@ -426,15 +397,6 @@ const AgentPanel = ({
       description: t("OpenAI's coding agent, connected through the Codex ACP adapter."),
       ready: codexReady,
       installed: Boolean(codex.resolvedPath),
-      updateRequired: Boolean(
-        codex.resolvedPath &&
-        ((codex.version && !isSupportedCodexAcpVersion(codex.version)) ||
-          !isSupportedCodexCliVersion(codex.nativeVersion))
-      ),
-      minimumVersion:
-        codex.version && !isSupportedCodexAcpVersion(codex.version)
-          ? MINIMUM_CODEX_ACP_VERSION
-          : undefined,
       versionDetail:
         codex.resolvedPath || codex.version || codex.nativeVersion
           ? t('Codex CLI {{nativeVersion}}, ACP {{adapterVersion}}', {
@@ -443,7 +405,10 @@ const AgentPanel = ({
             })
           : undefined,
       updateAvailable: Boolean(
-        codexManaged && codex.nativeManaged && hasCodexNativeUpdate(codex.nativeVersion)
+        codexReady &&
+        codexManaged &&
+        codex.nativeManaged &&
+        hasCodexNativeUpdate(codex.nativeVersion)
       ),
       updateHint:
         codex.resolvedPath &&
@@ -452,7 +417,7 @@ const AgentPanel = ({
           ? t(
               'Repair installs an app-managed Codex CLI without changing your external installation. You can also update it manually and re-detect.'
             )
-          : hasCodexNativeUpdate(codex.nativeVersion)
+          : codexReady && hasCodexNativeUpdate(codex.nativeVersion)
             ? codexManaged && codex.nativeManaged
               ? t(
                   'Update to the tested Codex CLI v{{version}}. Close Codex sessions before updating.',
@@ -490,7 +455,9 @@ const AgentPanel = ({
       uninstallCommand: 'npm uninstall -g @agentclientprotocol/codex-acp',
       managed: codexManaged,
       installSources:
-        codex.resolvedPath && !isSupportedCodexCliVersion(codex.nativeVersion)
+        codex.resolvedPath &&
+        (!isSupportedCodexCliVersion(codex.nativeVersion) ||
+          (codex.version && !isSupportedCodexAcpVersion(codex.version)))
           ? getCodexInstallSources().filter((source) => source.id === 'managed')
           : getCodexInstallSources(),
       install: codexInstall,
@@ -525,6 +492,65 @@ const AgentPanel = ({
       }
     }
   ]
+
+  // Main owns registration and readiness. Older/incomplete backends do not expose a Pi card.
+  if (agentFrameworks.some(({ id }) => id === 'pi')) {
+    frameworkCards.push({
+      key: 'pi',
+      frameworkId: 'pi',
+      name: 'Pi',
+      icon: <AgentFrameworkIcon frameworkId="pi" size={24} />,
+      description: t(
+        'Minimal open-source coding agent, installed separately through the Pi ACP adapter.'
+      ),
+      ready: preflight.piReady === true,
+      installed: Boolean(preflight.piRuntimePath),
+      updateRequired: Boolean(preflight.piRuntimePath) && !preflight.piReady,
+      version: preflight.piReady ? PI_SDK_VERSION : undefined,
+      path: preflight.piRuntimePath,
+      sourceLabel: 'earendil-works/pi',
+      sourceUrl: 'https://github.com/earendil-works/pi',
+      notReadyHint: null,
+      uninstallCommand: '',
+      managed: true,
+      installSources: [
+        {
+          id: 'managed',
+          labelKey: 'App-managed download (recommended)',
+          displayCommand: '',
+          requiresNpm: false
+        }
+      ],
+      install: piInstall,
+      onInstall: () => installPi()
+    })
+  }
+
+  if (agentFrameworks.some(({ id }) => id === 'open-science-agent')) {
+    frameworkCards.unshift({
+      key: 'open-science-agent',
+      frameworkId: 'open-science-agent',
+      name: 'Open-Science Agent',
+      icon: <AgentFrameworkIcon frameworkId="open-science-agent" size={24} />,
+      description: t('Built-in experimental agent. Uses your API account and managed tools.'),
+      ready: preflight.openScienceAgentReady === true,
+      installed: true,
+      version: '0.1.0',
+      sourceLabel: 'aipoch/open-science',
+      sourceUrl: 'https://github.com/aipoch/open-science',
+      notReadyHint: null,
+      uninstallCommand: '',
+      managed: false,
+      installSources: [],
+      install: {
+        isInstalling: false,
+        installLogs: [],
+        installProgress: null,
+        installError: undefined
+      },
+      onInstall: async () => undefined
+    })
+  }
 
   const installedFrameworks = frameworkCards.filter(
     (card) => card.ready || card.installed || card.updateRequired
@@ -610,6 +636,12 @@ const AgentPanel = ({
         (check) => check.id === 'agent' && check.status === 'failed'
       ))
 
+  const repairDisabled =
+    anyInstalling ||
+    isUninstalling ||
+    isDetectingAnyFramework ||
+    promptInFlight ||
+    (!isOnboarding && isSwitching)
   const pendingRepairCard = frameworkCards.find((card) => card.key === pendingRepair)
   const installedRadioId =
     installedFrameworks.find((card) => card.ready && card.frameworkId === agentFrameworkId)
@@ -672,7 +704,12 @@ const AgentPanel = ({
       onSelect={() => requestSwitch(card.frameworkId)}
       radioTabIndex={card.ready ? (card.frameworkId === installedRadioId ? 0 : -1) : undefined}
       onRepairRequired={
-        cardNeedsRepair(card) && !card.updateRequired ? () => setPendingRepair(card.key) : undefined
+        card.key !== 'open-science-agent' &&
+        card.key !== 'pi' &&
+        cardNeedsRepair(card) &&
+        !card.updateRequired
+          ? () => setPendingRepair(card.key as FrameworkKey)
+          : undefined
       }
       selectDisabled={
         anyInstalling ||
@@ -686,9 +723,9 @@ const AgentPanel = ({
       isDetecting={isDetectingAnyFramework}
       promptInFlight={promptInFlight}
       onUninstall={() => {
-        setPendingUninstall(card.key)
+        if (card.key !== 'open-science-agent') setPendingUninstall(card.key)
       }}
-      showUninstall={!isOnboarding}
+      showUninstall={!isOnboarding && card.key !== 'open-science-agent'}
       installSources={card.installSources}
       install={card.install}
       installRunning={anyInstalling || (!isOnboarding && isSwitching)}
@@ -699,13 +736,20 @@ const AgentPanel = ({
   )
 
   return (
-    <div className="space-y-5 p-5">
+    <div className={cn('space-y-5', isOnboarding ? 'onboarding-agent-panel' : 'p-5')}>
       {/* The runtime cards double as the framework selector: pick a card to make it the active
           backend (confirmed, since it starts a fresh session). Cards are grouped by install state
           so management (Installed) and acquisition (Available) don't compete for attention — but
           the active runtime can't be uninstalled (switch to the other one first). */}
       <SettingsSection
         data-settings-anchor="agent.framework"
+        className={
+          isOnboarding
+            ? 'p-0 [&_:where(h2)]:text-[0.9375rem] [&_:where(h2)]:leading-[1.4]'
+            : undefined
+        }
+        headerClassName={isOnboarding ? 'sm:gap-3' : undefined}
+        contentClassName={isOnboarding ? 'mt-4' : undefined}
         title={title}
         headingAs={isOnboarding ? 'h2' : 'h3'}
         aria-label={title}
@@ -828,7 +872,7 @@ const AgentPanel = ({
       {isOnboarding ? null : (
         <>
           <UninstallRuntimeDialog
-            framework={pendingUninstall}
+            framework={pendingUninstall === 'open-science-agent' ? null : pendingUninstall}
             isUninstalling={isUninstalling}
             onCancel={() => setPendingUninstall(null)}
             onConfirm={() => void handleConfirmUninstall()}
@@ -844,14 +888,14 @@ const AgentPanel = ({
         name={pendingRepairCard?.name ?? null}
         sources={pendingRepairCard?.installSources ?? []}
         installing={pendingRepairCard?.install.isInstalling ?? false}
-        disabled={anyInstalling || isUninstalling || (!isOnboarding && isSwitching)}
+        disabled={repairDisabled}
         npmAvailable={npmAvailable}
         blockedInstallSources={
           pendingRepairCard?.frameworkId === agentFrameworkId ? blockedInstallSources : {}
         }
         onCancel={() => setPendingRepair(null)}
         onRepair={(source) => {
-          if (!pendingRepairCard) return
+          if (!pendingRepairCard || repairDisabled) return
           setPendingRepair(null)
           void installFramework(pendingRepairCard, source)
         }}

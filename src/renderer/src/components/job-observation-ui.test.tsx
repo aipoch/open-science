@@ -308,6 +308,18 @@ describe('RemoteJobRow', () => {
 import { CompletedJobCard } from './CompletedJobCard'
 
 describe('CompletedJobCard', () => {
+  it('shows an external scheduler cancellation as cancelled instead of failed', () => {
+    act(() =>
+      root.render(
+        <CompletedJobCard
+          job={makeJob({ status: 'failed', error_code: 'job_cancelled' })}
+          onOpen={vi.fn()}
+        />
+      )
+    )
+    expect(container.textContent).toContain('Cancelled')
+    expect(container.textContent).not.toContain('failed')
+  })
   it.each([
     ['success', 'finished'],
     ['failed', 'failed'],
@@ -327,7 +339,7 @@ describe('CompletedJobCard', () => {
       root.render(<CompletedJobCard job={job} onOpen={vi.fn()} />)
     })
     const card = container.querySelector('[data-testid="completed-job-card"]')
-    expect(card?.innerHTML).toContain('text-green-600')
+    expect(card?.innerHTML).toContain('text-status-success-foreground')
   })
 
   it('renders red text for failed', () => {
@@ -336,7 +348,7 @@ describe('CompletedJobCard', () => {
       root.render(<CompletedJobCard job={job} onOpen={vi.fn()} />)
     })
     const card = container.querySelector('[data-testid="completed-job-card"]')
-    expect(card?.innerHTML).toContain('text-red-600')
+    expect(card?.innerHTML).toContain('text-status-failure-foreground')
   })
 
   it('calls onOpen when clicked', () => {

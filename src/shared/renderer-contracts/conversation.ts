@@ -1,3 +1,4 @@
+import type { CaseAttachmentApi } from '../case-attachments'
 // Ordered fragments keep the public registration order when capabilities interleave.
 import type {
   SessionDiagnosticRequest,
@@ -7,6 +8,7 @@ import type {
 } from '../session-diagnostics'
 
 import type { MessageSearchRequest, MessageSearchPage } from '../message-search'
+import type { LoadSessionHistoryPageRequest, SessionHistoryPage } from '../session-history'
 
 import type {
   SideChatCloseRequest,
@@ -41,6 +43,9 @@ import type {
   DeleteSessionRecoveryFileRequest,
   DelegationPolicy,
   EditSessionDetailsRequest,
+  RenameSessionRequest,
+  SetSessionPinnedRequest,
+  SessionMetadataReceipt,
   FilterSessionPdfContextCandidatesRequest,
   FilterSessionPdfContextCandidatesResult,
   LinkSessionPdfContextRequest,
@@ -82,6 +87,8 @@ import {
   WEB,
   RUNTIME_VALIDATED,
   LOCAL,
+  LOCAL_METHOD,
+  LOCAL_EVENT,
   MAPPED_ELECTRON,
   POSITIONAL,
   EVENT,
@@ -93,13 +100,44 @@ import {
 export const backgroundResultDeliveryGetSessionActivityContracts = {
   'backgroundResultDelivery.getSessionActivity': callable<
     (request: BackgroundResultDeliverySessionRequest) => Promise<SessionBackgroundResultActivity>
-  >()('background-result-delivery', ['background-result-delivery:session-activity', ELECTRON]),
+  >()('background-result-delivery', ['background-result-delivery:session-activity', LOCAL_METHOD]),
   'backgroundResultDelivery.getProjectActivity': callable<
     (request: BackgroundResultDeliveryProjectRequest) => Promise<ProjectBackgroundActivity>
-  >()('background-result-delivery', ['background-result-delivery:project-activity', ELECTRON]),
+  >()('background-result-delivery', ['background-result-delivery:project-activity', LOCAL_METHOD]),
   'backgroundResultDelivery.onChanged': callable<
     (listener: AcpListener<ProjectBackgroundActivityChangedEvent>) => RemoveListener
-  >()('background-result-delivery', ['background-result-delivery:changed', ELECTRON_EVENT])
+  >()('background-result-delivery', ['background-result-delivery:changed', LOCAL_EVENT])
+} as const
+
+export const caseAttachmentContracts = {
+  'caseAttachments.open': callable<CaseAttachmentApi['open']>()('case-attachments', [
+    'caseAttachments:open',
+    LOCAL,
+    undefined,
+    undefined,
+    RUNTIME_VALIDATED
+  ]),
+  'caseAttachments.read': callable<CaseAttachmentApi['read']>()('case-attachments', [
+    'caseAttachments:read',
+    LOCAL,
+    undefined,
+    undefined,
+    RUNTIME_VALIDATED
+  ]),
+  'caseAttachments.close': callable<CaseAttachmentApi['close']>()('case-attachments', [
+    'caseAttachments:close',
+    LOCAL,
+    undefined,
+    undefined,
+    RUNTIME_VALIDATED
+  ]),
+  'caseAttachments.progress': callable<CaseAttachmentApi['progress']>()('case-attachments', [
+    'caseAttachments:progress',
+    LOCAL,
+    undefined,
+    undefined,
+    RUNTIME_VALIDATED
+  ])
 } as const
 
 export const handoffListContracts = {
@@ -122,9 +160,16 @@ export const sessionsDeleteSessionContracts = {
   'sessions.editDetails': callable<
     (request: EditSessionDetailsRequest) => Promise<PersistedChatSession>
   >()('sessions', ['sessions:edit-details', WEB, undefined, undefined, RUNTIME_VALIDATED]),
+  'sessions.rename': callable<(request: RenameSessionRequest) => Promise<SessionMetadataReceipt>>()(
+    'sessions',
+    ['sessions:rename', WEB, undefined, undefined, RUNTIME_VALIDATED]
+  ),
+  'sessions.setPinned': callable<
+    (request: SetSessionPinnedRequest) => Promise<SessionMetadataReceipt>
+  >()('sessions', ['sessions:set-pinned', WEB, undefined, undefined, RUNTIME_VALIDATED]),
   'sessions.exportConversation': callable<
     (request: ExportConversationRequest) => Promise<ExportConversationResult>
-  >()('sessions', ['sessions:export-conversation', MAPPED_ELECTRON]),
+  >()('sessions', ['sessions:export-conversation', LOCAL_METHOD]),
   'sessions.inspectDiagnostics': callable<
     (request: SessionDiagnosticRequest) => Promise<SessionDiagnosticInspection>
   >()('sessions', [
@@ -149,7 +194,7 @@ export const sessionsDeleteSessionContracts = {
   ),
   'sessions.fork': callable<
     (request: SessionPackageRequest) => Promise<SessionPackageRequest | null>
-  >()('sessions', ['sessions:fork', MAPPED_ELECTRON, undefined, undefined, RUNTIME_VALIDATED]),
+  >()('sessions', ['sessions:fork', LOCAL, undefined, undefined, RUNTIME_VALIDATED]),
   'sessions.exportPackage': callable<
     (
       request: SessionPackageRequest,
@@ -160,7 +205,7 @@ export const sessionsDeleteSessionContracts = {
     (
       request?: SessionPackageImportRequest,
       file?: File | string | import('../use-cases').UseCaseSource,
-      options?: { readonly nonInteractive: true }
+      options?: { readonly nonInteractive?: true; readonly stagedUpload?: true }
     ) => Promise<SessionPackageImportResult>
   >()('sessions', [
     'sessions:import-package',
@@ -170,8 +215,15 @@ export const sessionsDeleteSessionContracts = {
     RUNTIME_VALIDATED
   ]),
   'sessions.useCaseCatalog': callable<
-    (mode: 'cached' | 'refreshed') => Promise<import('../use-cases').UseCase[]>
+    (mode: 'cached' | 'refreshed' | 'reload') => Promise<import('../use-cases').UseCase[]>
   >()('sessions', ['sessions:use-case-catalog', LOCAL, undefined, undefined, RUNTIME_VALIDATED]),
+  'sessions.useCaseIntroduction': callable<(slug: string) => Promise<string | null>>()('sessions', [
+    'sessions:use-case-introduction',
+    LOCAL,
+    undefined,
+    undefined,
+    RUNTIME_VALIDATED
+  ]),
   'sessions.packageOperation': callable<
     (
       request: import('../session-package').PackageOperationRequest
@@ -182,6 +234,35 @@ export const sessionsDeleteSessionContracts = {
       listener: (snapshot: import('../session-package').PackageOperationSnapshot) => void
     ) => RemoveListener
   >()('sessions', ['sessions:package-operation-changed', EVENT]),
+  'sessions.onCatalogChanged': callable<(listener: () => void) => RemoveListener>()('sessions', [
+    'sessions:catalog-changed',
+    EVENT
+  ]),
+  'sessions.orgCasesList': callable<
+    (
+      query?: import('../team-cases').ListTeamCasesQuery
+    ) => Promise<import('../team-cases').ListTeamCasesResult>
+  >()('sessions', ['sessions:org-cases-list', LOCAL, undefined, undefined, RUNTIME_VALIDATED]),
+  'sessions.orgCaseDetail': callable<
+    (caseId: string) => Promise<import('../team-cases').GetTeamCaseDetailResult>
+  >()('sessions', ['sessions:org-case-detail', LOCAL, undefined, undefined, RUNTIME_VALIDATED]),
+  'sessions.orgCaseImport': callable<
+    (caseId: string) => Promise<import('../team-cases').ImportTeamCaseResult>
+  >()('sessions', ['sessions:org-case-import', LOCAL, undefined, undefined, RUNTIME_VALIDATED]),
+  'sessions.orgCaseCancelImport': callable<
+    (caseId?: string) => Promise<import('../team-cases').CancelTeamCaseImportResult>
+  >()('sessions', [
+    'sessions:org-case-cancel-import',
+    LOCAL,
+    undefined,
+    undefined,
+    RUNTIME_VALIDATED
+  ]),
+  'sessions.onOrgCaseDownload': callable<
+    (
+      listener: (snapshot: import('../team-cases').TeamCaseDownloadSnapshot | null) => void
+    ) => RemoveListener
+  >()('sessions', ['sessions:org-case-download-changed', EVENT]),
   'sessions.list': callable<() => Promise<ListSessionSummariesResult>>()('sessions', [
     'sessions:list'
   ]),
@@ -208,6 +289,9 @@ export const sessionsDeleteSessionContracts = {
   'sessions.loadOne': callable<
     (request: LoadSessionRequest) => Promise<PersistedChatSession | undefined>
   >()('sessions', ['sessions:load-one']),
+  'sessions.loadHistoryPage': callable<
+    (request: LoadSessionHistoryPageRequest) => Promise<SessionHistoryPage | undefined>
+  >()('sessions', ['sessions:load-history-page']),
   'sessions.listRuntimeTerminalFailures': callable<
     () => Promise<import('../acp').AcpRuntimeEvent[]>
   >()('sessions', ['sessions:list-runtime-terminal-failures']),
@@ -277,29 +361,29 @@ export const sessionsDeleteSessionContracts = {
 export const sideChatCancelContracts = {
   'sideChat.cancel': callable<(request: SideChatSessionRequest) => Promise<void>>()('side-chat', [
     'side-chat:cancel',
-    ELECTRON
+    LOCAL_METHOD
   ]),
   'sideChat.close': callable<(request: SideChatCloseRequest) => Promise<void>>()('side-chat', [
     'side-chat:close',
-    ELECTRON
+    LOCAL_METHOD
   ]),
   'sideChat.list': callable<() => Promise<SideChatSnapshotList>>()('side-chat', [
     'side-chat:list',
-    ELECTRON
+    LOCAL_METHOD
   ]),
   'sideChat.onEvent': callable<(listener: AcpListener<SideChatRuntimeEvent>) => RemoveListener>()(
     'side-chat',
-    ['side-chat:event', ELECTRON_EVENT]
+    ['side-chat:event', LOCAL_EVENT]
   ),
   'sideChat.onRelayDelivered': callable<
     (listener: AcpListener<SideChatRelayDeliveredEvent>) => RemoveListener
-  >()('side-chat', ['side-chat:relay-delivered', ELECTRON_EVENT]),
+  >()('side-chat', ['side-chat:relay-delivered', LOCAL_EVENT]),
   'sideChat.send': callable<(request: SideChatPromptRequest) => Promise<void>>()('side-chat', [
     'side-chat:send',
-    ELECTRON
+    LOCAL_METHOD
   ]),
   'sideChat.start': callable<(request: SideChatStartRequest) => Promise<SideChatStartResponse>>()(
     'side-chat',
-    ['side-chat:start', ELECTRON]
+    ['side-chat:start', LOCAL_METHOD]
   )
 } as const

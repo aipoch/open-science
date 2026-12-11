@@ -1,12 +1,30 @@
 import { describe, expect, it } from 'vitest'
+import {
+  DesktopRuntimeDisconnectedError,
+  DesktopRuntimeWriteNotSubmittedError
+} from './desktop-runtime-recovery'
 
 import {
+  acpSessionAdmissionIpcResult,
   ApplicationCommandError,
+  CODEX_SESSION_PROVIDER_MISMATCH,
   toApplicationCommandErrorEnvelope,
   unwrapApplicationCommandOutcome
 } from './application-command-contract'
 
 describe('application command contract', () => {
+  it.each([new DesktopRuntimeDisconnectedError(), new DesktopRuntimeWriteNotSubmittedError()])(
+    'preserves the reviewed connection failure category $code',
+    (error) => {
+      const envelope = toApplicationCommandErrorEnvelope(error)
+      expect(envelope).toEqual({ code: error.code, message: error.message })
+      expect(() => unwrapApplicationCommandOutcome({ ok: false, error: envelope })).toThrow(
+        expect.objectContaining({ code: error.code })
+      )
+      expect(envelope).not.toHaveProperty('cause')
+    }
+  )
+
   it('preserves only public application command error codes', () => {
     expect(
       toApplicationCommandErrorEnvelope(
@@ -116,4 +134,34 @@ it.each([
   )
   expect(wire.error).toEqual({ code, message: 'Settings could not be loaded.' })
   expect(() => unwrapApplicationCommandOutcome(wire)).toThrow(expect.objectContaining({ code }))
+})
+
+it('carries a bounded Codex mismatch through the ACP admission envelope', async () => {
+  const parameters = {
+    savedProvider: 'openai',
+    currentProvider: 'open-science-chatgpt-https',
+    recoverableTransport: 'auto' as const
+  }
+  const result = await acpSessionAdmissionIpcResult(async () => {
+    throw new ApplicationCommandError(CODEX_SESSION_PROVIDER_MISMATCH, 'Codex mismatch', parameters)
+  })
+
+  expect(() => unwrapApplicationCommandOutcome(JSON.parse(JSON.stringify(result)))).toThrow(
+    expect.objectContaining({ code: CODEX_SESSION_PROVIDER_MISMATCH, parameters })
+  )
+})
+
+it.each([
+  undefined,
+  { savedProvider: 'openai', currentProvider: 'openai' },
+  { savedProvider: 'openai', currentProvider: 'https://private.invalid' },
+  { savedProvider: 'openai', currentProvider: 'other', recoverableTransport: 'tcp' },
+  { savedProvider: 'openai', currentProvider: 'other', privatePath: '/tmp/private' }
+])('rejects a malformed Codex mismatch envelope: %j', (parameters) => {
+  expect(() =>
+    unwrapApplicationCommandOutcome({
+      ok: false,
+      error: { code: CODEX_SESSION_PROVIDER_MISMATCH, message: 'Codex mismatch', parameters }
+    })
+  ).toThrow(expect.objectContaining({ code: 'invalid-command-result' }))
 })

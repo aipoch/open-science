@@ -15,9 +15,11 @@ import {
 // Legacy entries require no migration of their existing authorization contract.
 const registrations: Record<
   string,
-  'allow_once' | 'inner_authorization' | 'legacy' | 'operations'
+  'allow_once' | 'host_web' | 'inner_authorization' | 'legacy' | 'operations' | 'review'
 > = {
   "artifacts/mcp-server.ts:'write_artifact_file'": 'allow_once',
+  "image-model/mcp-server.ts:'generate_image'": 'allow_once',
+  "image-model/mcp-server.ts:'edit_image'": 'allow_once',
   'literature/library-mcp-server.ts:LITERATURE_LIBRARY_SEARCH_TOOL_NAME': 'allow_once',
   'literature/library-mcp-server.ts:LITERATURE_LIBRARY_FORMAT_REFERENCES_TOOL_NAME': 'allow_once',
   'literature/library-mcp-server.ts:LITERATURE_LIBRARY_FORMAT_DOCUMENT_TOOL_NAME': 'allow_once',
@@ -29,16 +31,33 @@ const registrations: Record<
   'literature/mcp-server.ts:LITERATURE_READ_DOCUMENT_TOOL_NAME': 'allow_once',
   "literature/mcp-server.ts:'list_pdf_elements'": 'allow_once',
   "literature/mcp-server.ts:'read_pdf_element'": 'allow_once',
+  // Reading annotations use the verified Literature identity; read-only calls skip the prompt,
+  // while create remains a one-call Auto approval.
+  "literature/mcp-server.ts:'list_pdf_annotations'": 'allow_once',
+  "literature/mcp-server.ts:'locate_pdf_annotation_target'": 'allow_once',
+  "literature/mcp-server.ts:'create_pdf_annotation'": 'allow_once',
+  // PPTX tools never save: propose only stages a draft that the user must accept in the preview.
+  "pptx-edit/mcp-server.ts:'read_pptx_outline'": 'allow_once',
+  "pptx-edit/mcp-server.ts:'propose_pptx_operations'": 'allow_once',
   'notebook/mcp-server.ts:definition.name': 'operations',
   'reviewer/mcp-server.ts:REVIEWER_MCP_TOOLS.readTurn': 'legacy',
   'reviewer/mcp-server.ts:REVIEWER_MCP_TOOLS.queryExecutionLog': 'legacy',
   'reviewer/mcp-server.ts:REVIEWER_MCP_TOOLS.readArtifact': 'legacy',
   'reviewer/mcp-server.ts:REVIEWER_MCP_TOOLS.submitFindings': 'legacy',
+  "schedules/mcp.ts:'list_schedules'": 'allow_once',
+  "schedules/mcp.ts:'create_schedule'": 'allow_once',
+  "schedules/mcp.ts:'update_schedule'": 'allow_once',
+  "schedules/mcp.ts:'close_schedule'": 'allow_once',
+  "schedules/mcp.ts:'manage_current_schedule'": 'allow_once',
   "session-plan/plan-mcp-server.ts:'generate_plan'": 'operations',
   "session-plan/plan-mcp-server.ts:'update_step_status'": 'legacy',
   'side-chat/host-message-mcp-server.ts:HOST_SEND_MESSAGE_TOOL_NAME': 'legacy',
   'skills/mcp-server.ts:REQUEST_SKILL_IMPORT_TOOL_NAME': 'inner_authorization',
-  'skills/runtime-mcp-server.ts:LOAD_SKILL_TOOL_NAME': 'legacy'
+  'skills/runtime-mcp-server.ts:LOAD_SKILL_TOOL_NAME': 'legacy',
+  // Host route ownership and the current permission mode are checked before dispatch. Auto may
+  // allow these read-only capabilities; external same-name tools do not inherit that authority.
+  'web/mcp-server.ts:WEB_FETCH_TOOL_NAME': 'host_web',
+  'web/mcp-server.ts:WEB_SEARCH_TOOL_NAME': 'host_web'
 }
 const notebookOperations: Record<string, 'inner_authorization' | 'legacy' | 'operations'> = {
   ask_user_question: 'inner_authorization',
@@ -150,39 +169,94 @@ describe('Auto operation completeness against real tool registrations', () => {
       literatureDiscovery: digest(readSource(join(mainRoot, 'literature/discovery-contract.ts'))),
       planSchema: digest(z.toJSONSchema(generatePlanToolSchema)),
       planValidation: digest(readSource(join(mainRoot, '../shared/session-plan/contract.ts'))),
-      activityDeclaration: digest(readSource(join(mainRoot, '../shared/activity-groups.ts')))
+      activityDeclaration: digest(readSource(join(mainRoot, '../shared/activity-groups.ts'))),
+      webTools: digest(readSource(join(mainRoot, '../shared/web-tools.ts')))
     }
     expect({ definitions, notebookSchemas, sharedContracts }).toEqual({
       definitions: {
-        // Reviewed: authorized-folder import guidance only; strict inputs and the
-        // allow-once disposition remain unchanged. Source access is checked by the artifact owner.
+        // Reviewed: errors name a code and next step, and legacy top-level content/encoding is
+        // rejected in favor of source. Allow-once disposition and owner-checked source access are unchanged.
         'artifacts/mcp-server.ts':
-          '0150b09ce68441eefcfafd751f6c52039e068a62d5d55e0bc0beca8343a61cc2',
+          '9e0e7684e9ce91f56ba4e6bfc49bcd2a1bb97bf6dd2a22bd686307c9d634dde2',
+        // Image tools use the current turn capability and the configured model's operation schema.
+        'image-model/mcp-server.ts':
+          'a83381424a1c34c05d37c2a3fe9efc71ef47c08dfd561861170d4f165fae893c',
+        // Reviewed: save_to_inbox/acquire_pdf advertise candidates as objects; the same strict
+        // candidate schema now validates inline records in the handler before any save or download.
+        // Citation tool descriptions are shortened only. Trusted origin, permission inputs and
+        // allow-once disposition are unchanged. Shared contracts were extracted from the runtime
+        // handlers without changing the automatically handled operation branches.
         'literature/library-mcp-server.ts':
-          'f6eddd996e4651c56586435e7c0845a437dd7d3b8c18dfe0ff634eb0e8bbefd6',
-        // Reviewed: desktop regions come only from the message snapshot; strict tool inputs
-        // preserve linked-PDF identity, mounted-server checks and single-use authorization.
+          'a243f2ab289a861466bb203213f8ee747224345c52220aacfe758a3f119ee3ef',
+        // Reviewed: errors keep specific codes with a next step and annotation cursors are opaque
+        // strings. Strict inputs, mounted-server checks and single-use authorization are unchanged.
+        // Presentation helpers and contracts were extracted without changing handler branches.
         'literature/mcp-server.ts':
-          'e1ec395347887d9b6645ae0f74c268901712e26ff5b93ec7b128d46134c986ed',
-        // Reviewed: Windows Bioconductor installer guidance only; schemas, handlers and Auto
-        // operation dispositions are unchanged.
+          '10a2eec347f763a29d87725b2dca1676814b387e4603defbfff4a4f37574b1ab',
+        // Reviewed: calls require a mounted route and current turn. Task edits are scoped to the
+        // originating conversation, and unattended mutations are limited to the task's own trigger.
+        'schedules/mcp.ts': '4c7322e66195808835ae282899a90c51777f79cf0ccf07ee7cdb6d2607b63f52',
+
+        // Reviewed: propose_pptx_operations only stages a draft; saving needs a user accept in the preview.
+        'pptx-edit/mcp-server.ts':
+          '3bd949c59a19ad322a31d9c3274600e5d4c46023ffe5190115952c8029bda4bb',
+        // Reviewed: interpreter descriptions now explain idle reclamation and volatile variables.
+        // Tool schemas, handlers, operation classifiers and Auto dispositions are unchanged.
+        // Reviewed: scoped manual-stop feedback only decorates successful/error tool responses.
+        // Strict inputs, RPC method selection and Auto authorization dispositions are unchanged.
+        // Main-only initial connection preparation changes no tool schemas, handlers or Auto dispositions.
+        // Reviewed: default runtime advice and no-retry guidance for declines and stops only change
+        // tool text. RPC dispatch, input schemas and Auto authorization remain unchanged.
+        // Reviewed: terminal status and diagnostics are projected after RPC dispatch. Background
+        // query and cancel still require the registered action and its validated Run identity.
+        // The read-only state request limits history to the ten runs its response can display.
+        // Directory discovery publishes its existing result fields using the MCP default dialect.
+        // Output paging reads one persisted Run through the existing session-scoped state route.
+        // Paging and handoff extraction project results only; no Auto operation branch changed.
+        // notebook_restart describes starting fresh on the next execution. Its schema and dispatch are unchanged.
+        // Reviewed: memory refusals carry a code and ask for a new message through the existing
+        // tool schemas, RPC dispatch and authorization paths.
+        // Input guidance names Upload and Artifact Versions. Schema and dispatch are unchanged.
+        // Reviewed: PDF page and image instructions change guidance only. Registered schemas,
+        // RPC dispatch and Auto classification stay unchanged; query/cancel/list positive cases
+        // and malformed/mutating negative cases remain in auto-operation-policy.test.ts.
+        // Reviewed: main-process connection activation can replace the prepared execution intent
+        // for its dispatch. The registered tools, RPC methods and Auto dispositions are unchanged.
+        // Reviewed: list_authorized_directories drops the internal record revision from its result
+        // schema and projection. Its RPC method, input schema and Auto disposition are unchanged.
         'notebook/mcp-server.ts':
-          'eeb9c3c6aab1c72f32fc6e4f0045a4aac34cf8881e014e8538fe5174cea261d8',
+          'f614f7e931a6d4e0bdc9db01f33f76d45c03167a3715f783a95cf6b23b60eeb8',
+
+        // Reviewed: explicit decisions take precedence over legacy approval and still reach
+        // the existing Plan authorization checks. Decisions mixed with Plan content are rejected.
         'session-plan/plan-mcp-server.ts':
-          'b32ac73d8a2655f556c50b067892eb4caa3940acdcae6df7d8475d81cf7b98d9',
-        'skills/mcp-server.ts': '3064af8275f8026e9dbf84b445f3a5061d41619c523def579c4b759c0aac338b'
+          'b855d00999c97ace5f7b319bc973232a15542f133f25a48afe95bb65eaef2c66',
+        // Reviewed: import errors carry codes and next steps; the schema and preview handoff are unchanged.
+        'skills/mcp-server.ts': '75e23698e0b11be9919ae224e1516ba82241aa703a20ae29c50448c35ce1d8da',
+        // Reviewed: strict shared inputs enter the host-owned route. Search sends queries to
+        // anonymous Exa and returns one bounded evidence envelope. Required filters are preserved.
+        // Receipt hooks observe revocation and return the authoritative cancellation result.
+        // Both tools share result validation and check cancellation before returning the envelope.
+        'web/mcp-server.ts': '27bccd06a2b18dd547a4454b0f0864dee2a305d5b6b09f744ba9d571512f3154'
       },
       notebookSchemas: {
-        ask_user_question: '87edfae3e0bfa12e06917f12d87b55a4c44a486550541e7ca4f6f1086e576cee',
+        // Reviewed: pros/cons are optional trimmed strings capped at 4000 characters; they only
+        // annotate choices and do not affect option identities, answers or authorization.
+        ask_user_question: '7c4a9484087130798fec4a767b43804bed689aceceaa250db53ef79d6c09f003',
         background_run: '4198921bb3f61261431524f7e57c92d8713bfe5db49c360a30b66b3cc4e027fd',
         manage_environments: '15d33c6e75c14aaddad62bc062f714238ae7c87ab08976d77efd1f77e8641675',
-        request_network_access: '6b5a49d73cc704691da193510764101bc5577b48bb7c0fa8bf99f1b29b500f95'
+        request_network_access: '019beadbad4627d5ad4dc2c1bfbf5cc3f777ecf5382df20291952cadbba3eeaf'
       },
       sharedContracts: {
         activityDeclaration: '1739b6cfadd2912aa53f4d11bf69d908da37d5f822476a998b928e9de7ddffdc',
         literatureDiscovery: '3ded9eab859b472f0d20d7a232c8971a517f3b493db318efb0a07753278fdee6',
-        planSchema: '16f6ba38e7ae9320c2fb9d1a215592c11ada256781882e5e3f16336eb303cfb7',
-        planValidation: 'fb649e539cdd8f71abd34ec329ca7ee378cf7605fcbe8d0123b7703ed7dedddb'
+        planSchema: 'c2ad11adc69debd0b7bc3ef591f1b6f4f7b50f3a80e7ecb35158788878dbe002',
+        // Reviewed: the MCP handler and Auto classifier share explicit-decision precedence.
+        planValidation: '5aec4540357ad278d0f7a836a67a3f275a5a8a08a30718521f5d13fc11a3f72c',
+        // Reviewed: strict search/fetch inputs reject provider, network and replay options.
+        // Bounded attempts, usage and provenance fields grant no permission or execution authority.
+        // The saved-envelope reader validates results for evidence and presentation.
+        webTools: 'bf80012978d94e4bc68d2e08ff76f5c422b8f4b6bf67dee0faf5690e5ced2ff1'
       }
     })
   })

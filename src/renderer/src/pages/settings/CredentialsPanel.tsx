@@ -1,4 +1,10 @@
+import { providerDisplayName } from '@/lib/provider-display-name'
 import type { CredentialsServiceId, CredentialsView } from '../../lib/settings-navigation'
+import { RayCredentials } from './RayCredentials'
+import rayIcon from '@/assets/provider-icons/ray.svg'
+import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../shared/web-caller-location'
+import { ComputeAccountRow, ComputeCredentialDetail } from './ComputeAccountControls'
+import { computeAccountActionsAvailable } from './use-compute-account'
 import { ExternalTextLink } from '@/components/ExternalTextLink'
 import { InlineNotice } from '@/components/ui/inline-notice'
 import { useFileCredentialNotice } from './use-file-credential-notice'
@@ -63,11 +69,11 @@ export function CredentialsPanel({
   onLeaveStateChange
 }: CredentialsPanelProps): React.JSX.Element {
   const { t } = useTranslation()
+  const rayTokensAvailable =
+    typeof window !== 'undefined' &&
+    document.documentElement.getAttribute(WEB_CALLER_LOCATION_ATTRIBUTE) !== 'remote' &&
+    typeof window.api?.compute?.listRayTokens === 'function'
   const fileCredentialNotice = useFileCredentialNotice()
-  const semanticScholar = useSettingsStore((state) => state.semanticScholar)
-  const setSemanticScholarCredential = useSettingsStore(
-    (state) => state.setSemanticScholarCredential
-  )
   const openAlex = useSettingsStore((state) => state.openAlex)
   const ncbi = useSettingsStore((state) => state.ncbi)
   const customServers = useSettingsStore((state) => state.customServers)
@@ -125,7 +131,8 @@ export function CredentialsPanel({
         emailDraft.value !== storedEmail))
 
   const delegatesLeaveState =
-    view.kind === 'service' && (view.serviceId === 'unpaywall' || view.serviceId === 'github')
+    view.kind === 'service' &&
+    (view.serviceId === 'unpaywall' || view.serviceId === 'github' || view.serviceId === 'ray')
   useLayoutEffect(() => {
     if (view.kind === 'service' && !delegatesLeaveState) onLeaveStateChange?.({ dirty, busy })
   }, [busy, delegatesLeaveState, dirty, onLeaveStateChange, view.kind])
@@ -279,6 +286,19 @@ export function CredentialsPanel({
   }
 
   if (view.kind === 'service') {
+    if (view.serviceId === 'ray')
+      return rayTokensAvailable ? (
+        <RayCredentials onLeaveStateChange={onLeaveStateChange} />
+      ) : (
+        <p className="p-5 text-sm text-muted-foreground">{t('Desktop only')}</p>
+      )
+    if (view.serviceId === 'hugging-face' || view.serviceId === 'modal') {
+      return computeAccountActionsAvailable() ? (
+        <ComputeCredentialDetail key={view.serviceId} provider={view.serviceId} />
+      ) : (
+        <p className="p-5 text-sm text-muted-foreground">{t('Desktop only')}</p>
+      )
+    }
     if (view.serviceId === 'unpaywall')
       return (
         <div className="space-y-5 p-5">
@@ -298,20 +318,12 @@ export function CredentialsPanel({
           />
         </div>
       )
-    const isDesktopOnlyService =
-      view.serviceId === 'github' ||
-      view.serviceId === 'openalex' ||
-      view.serviceId === 'semantic-scholar'
+    const isDesktopOnlyService = view.serviceId === 'github' || view.serviceId === 'openalex'
     if (isDesktopOnlyService && desktopCredentialAvailability === 'checking') {
       return <p className="p-5 text-sm text-muted-foreground">{t('Checking…')}</p>
     }
     if (isDesktopOnlyService && desktopCredentialAvailability === 'unavailable') {
-      const serviceLabel =
-        view.serviceId === 'github'
-          ? t('GitHub')
-          : view.serviceId === 'semantic-scholar'
-            ? t('Semantic Scholar')
-            : t('OpenAlex')
+      const serviceLabel = view.serviceId === 'github' ? t('GitHub') : t('OpenAlex')
       return (
         <div className="space-y-5 p-5">
           <div>
@@ -340,51 +352,23 @@ export function CredentialsPanel({
       )
     }
 
-    const isSemanticScholar = view.serviceId === 'semantic-scholar'
     const isOpenAlex = view.serviceId === 'openalex'
-    const isKeyService = isOpenAlex || isSemanticScholar
-    const hasKey = isSemanticScholar
-      ? semanticScholar?.hasApiKey
-      : isOpenAlex
-        ? openAlex.hasApiKey
-        : ncbi.hasApiKey
-    const saveSemanticScholar = async (value: string): Promise<void> => {
-      if (busy) return
-      setBusy(true)
-      setMessage(undefined)
-      try {
-        await setSemanticScholarCredential({ apiKey: value })
-        setApiKeyDraft({ serviceId: view.serviceId, value: '' })
-        onLeaveStateChange?.(null)
-        onNavigate({ kind: 'list' })
-      } catch {
-        setMessage(t('Could not save the Semantic Scholar API key.'))
-      } finally {
-        setBusy(false)
-      }
-    }
+    const isKeyService = isOpenAlex
+    const hasKey = isOpenAlex ? openAlex.hasApiKey : ncbi.hasApiKey
     return (
       <div className="space-y-5 p-5">
         <div>
           <h2 className="text-base font-semibold">
-            {isSemanticScholar
-              ? t('Semantic Scholar')
-              : isOpenAlex
-                ? t('OpenAlex API key')
-                : t('Literature access')}
+            {isOpenAlex ? t('OpenAlex API key') : t('Literature access')}
           </h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            {isSemanticScholar
+            {isOpenAlex
               ? t(
-                  'Optional API key for citation discovery. Requests send only the current paper identifier or title to Semantic Scholar.'
+                  'Used by OpenAlex tools in the Literature Connector. Basic queries work without a key; adding one raises your daily limit.'
                 )
-              : isOpenAlex
-                ? t(
-                    'Used by OpenAlex tools in the Literature Connector. Basic queries work without a key; adding one raises your daily limit.'
-                  )
-                : t(
-                    'Contact information and an optional NCBI API key used by research-service Connector calls.'
-                  )}
+              : t(
+                  'Contact information and an optional NCBI API key used by research-service Connector calls.'
+                )}
           </p>
         </div>
         {!isKeyService ? (
@@ -411,11 +395,9 @@ export function CredentialsPanel({
             </label>
             <ExternalTextLink
               href={
-                isSemanticScholar
-                  ? 'https://www.semanticscholar.org/product/api'
-                  : isOpenAlex
-                    ? 'https://openalex.org/settings/api'
-                    : 'https://account.ncbi.nlm.nih.gov/settings/'
+                isOpenAlex
+                  ? 'https://openalex.org/settings/api'
+                  : 'https://account.ncbi.nlm.nih.gov/settings/'
               }
               className="whitespace-nowrap text-xs"
             >
@@ -455,7 +437,7 @@ export function CredentialsPanel({
               type="button"
               variant="outline"
               disabled={busy}
-              onClick={() => void (isSemanticScholar ? saveSemanticScholar('') : clearOpenAlex())}
+              onClick={() => void clearOpenAlex()}
             >
               {t('Remove key')}
             </Button>
@@ -487,13 +469,7 @@ export function CredentialsPanel({
               (Boolean(apiKey.trim()) && !encryptionAvailable) ||
               (isKeyService && !apiKey.trim())
             }
-            onClick={() =>
-              void (isSemanticScholar
-                ? saveSemanticScholar(apiKey.trim())
-                : isOpenAlex
-                  ? saveOpenAlex()
-                  : saveLiterature())
-            }
+            onClick={() => void (isOpenAlex ? saveOpenAlex() : saveLiterature())}
           >
             {busy ? t('Saving…') : t('Save')}
           </Button>
@@ -503,14 +479,6 @@ export function CredentialsPanel({
   }
 
   const services = [
-    {
-      id: 'semantic-scholar' as const,
-      label: t('Semantic Scholar'),
-      description: t('Optional API key for citation discovery.'),
-      configured: Boolean(semanticScholar?.hasApiKey),
-      desktopOnly: true,
-      Icon: BookOpen
-    },
     {
       id: 'github' as const,
       label: t('GitHub'),
@@ -570,6 +538,28 @@ export function CredentialsPanel({
             )}
         </p>
         <div className="mt-4 divide-y divide-border rounded-xl border border-border">
+          {computeAccountActionsAvailable() &&
+            (['hugging-face', 'modal'] as const).map((provider) => (
+              <ComputeAccountRow
+                key={provider}
+                provider={provider}
+                onManage={() => onNavigate({ kind: 'service', serviceId: provider })}
+              />
+            ))}
+          {rayTokensAvailable && (
+            <div className="flex min-w-0 items-center gap-3 px-4 py-3">
+              <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/40">
+                <img src={rayIcon} alt="" className="size-5 dark:invert" />
+              </span>
+              <div className="min-w-0 flex-1 text-sm font-medium">{t('Ray Jobs')}</div>
+              <Button
+                variant="outline"
+                onClick={() => onNavigate({ kind: 'service', serviceId: 'ray' })}
+              >
+                {t('Manage')}
+              </Button>
+            </div>
+          )}
           {services.map(({ id, label, description, configured, desktopOnly, Icon }) => {
             const checking = desktopOnly && desktopCredentialAvailability === 'checking'
             const unavailable = desktopOnly && desktopCredentialAvailability === 'unavailable'
@@ -763,7 +753,7 @@ export function CredentialsPanel({
                   <KeyRound className="size-4 text-muted-foreground" aria-hidden="true" />
                 </span>
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium">{provider.name}</p>
+                  <p className="truncate text-sm font-medium">{providerDisplayName(provider, t)}</p>
                   <p className="text-xs text-muted-foreground">
                     {provider.hasKey ? t('API key configured') : t('Provider authentication')}
                   </p>

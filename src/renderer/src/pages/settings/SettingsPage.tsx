@@ -1,3 +1,14 @@
+import { TEAM_PROVIDER_TYPE } from '../../../../shared/team'
+import {
+  sameConfiguredProviderConnection,
+  sameProviderCredentialScope,
+  supportsConfiguredProviderModelList
+} from '@aipoch/providers'
+import { modelCatalogErrorMessage } from './model-catalog-feedback'
+import type { RefreshProviderModelsResult } from '../../../../shared/settings'
+import { codeBuddySiteForId } from '../../../../shared/codebuddy-subscription'
+import { localSettingsCommandsAvailable } from '@/lib/session-package-capabilities'
+import { CodeBuddySignIn } from './CodeBuddySubscriptionRow'
 import { type SettingsEditorLeaveState, SettingsFormFooter } from './SettingsLayout'
 import { dismissSettingsManualUpdateGuide } from './settings-manual-update-guide'
 import { createBookmarkPreviewItem } from '../workspace/annotations/annotation-reveal'
@@ -13,12 +24,17 @@ import {
   Archive,
   ArrowLeft,
   ArrowRight,
+  ArrowUpRight,
+  ScrollText,
+  Users,
+  Bell,
   Bot,
   Brain,
   BrainCircuit,
   ChartNoAxesCombined,
   Cloud,
   Globe,
+  Handshake,
   KeyRound,
   LockKeyhole,
   Maximize2,
@@ -26,11 +42,10 @@ import {
   MessageSquare,
   Minimize2,
   MonitorSmartphone,
-  ScrollText,
+  Palette,
   Settings2,
   TerminalSquare,
   Tags as TagsIcon,
-  Users,
   X,
   Zap
 } from 'lucide-react'
@@ -50,17 +65,15 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import {
-  resolveCodexSubscriptionType,
-  type ValidateProviderResult,
-  type ProviderView,
-  type UpsertProviderRequest
+import type {
+  ValidateProviderResult,
+  ProviderView,
+  UpsertProviderRequest
 } from '../../../../shared/settings'
+import { resolveCodexSubscriptionType } from '../../../../shared/settings-runtime'
 import { APP } from '../../../../shared/app-config'
-import type { SpecialistListItem } from '../../../../shared/specialist'
 import { Button } from '@/components/ui/button'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
-import type { SkillEditorLeaveState } from './SkillEditor'
 import type { NetworkEditorLeaveState } from './NotebookNetworkDomainsForm'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
@@ -68,7 +81,8 @@ import { cn } from '@/lib/utils'
 import type { SessionCatalogRecovery } from '@/lib/session-persistence/session-persistence'
 import { preloadComputeHosts, useComputeStore } from '@/stores/compute-store'
 import { useMemoryStore } from '@/stores/memory-store'
-import { useNavigationStore } from '@/stores/navigation-store'
+import { ConnectorsNavIcon } from './connector-icons'
+import { useNavigationStore, type ResourceCenterIntent } from '@/stores/navigation-store'
 import { useProjectStore } from '@/stores/project-store'
 import { useSessionStore } from '@/stores/session-store'
 import {
@@ -89,29 +103,32 @@ import { useSpecialistStore } from '@/stores/specialist-store'
 import { useTagStore } from '@/stores/tag-store'
 import { ProvidersPanel } from './ProvidersPanel'
 import { ModelPanel } from './ModelPanel'
-import type { SkillsView } from '@/lib/settings-navigation'
 import type { ConnectorsView } from '@/lib/settings-navigation'
-import type { SpecialistsView } from '@/lib/settings-navigation'
-import { ResourceTagSummary } from './ResourceTagControls'
-import { ConnectorsNavIcon } from './connector-icons'
-import type { ComputeView } from '@/lib/settings-navigation'
+import { computeTargetAddLabels, type ComputeView } from '@/lib/settings-navigation'
 import type { ArchivedView } from '@/lib/settings-navigation'
 import type { MemoryView } from '@/lib/settings-navigation'
 import type { TagsView } from '@/lib/settings-navigation'
 import type { CredentialsView } from '@/lib/settings-navigation'
-import { resolveVendorModelsUrl } from '@aipoch/providers'
 import { ProviderForm } from './ProviderForm'
+import { ProviderKindPicker } from './ProviderKindPicker'
 import {
   createEmptyProviderFormValue,
   defaultCustomApiEndpoint,
   defaultProviderKindKey,
+  providerKindAvailability,
   getProviderFormErrors,
+  hasConfirmedEmptyLocalModelList,
   hasProviderFormErrors,
   providerFormApiEndpoints,
+  providerFormLocalModels,
+  providerFormManualModels,
+  providerFormModel,
+  cloudModelFormRows,
   providerFormTokenLimits,
   providerKindPatch,
   type ProviderFormValue
 } from './provider-form-value'
+import { providerModelFormRow, mergeLocalModels } from './provider-model-form'
 import { SettingsPanelLoadingBoundary } from './SettingsPanelLoadingBoundary'
 import { localizeProviderResourceMessage } from './validation-message'
 import { ProviderTestResultCard } from './ProviderTestResultCard'
@@ -121,6 +138,12 @@ import type { SettingsWriteErrorCode } from '../../../../shared/settings'
 
 const AgentPanel = lazy(async () => ({ default: (await import('./AgentPanel')).AgentPanel }))
 const GeneralPanel = lazy(async () => ({ default: (await import('./GeneralPanel')).GeneralPanel }))
+const AppearancePanel = lazy(async () => ({
+  default: (await import('./AppearancePanel')).AppearancePanel
+}))
+const NotificationsPanel = lazy(async () => ({
+  default: (await import('./NotificationsPanel')).NotificationsPanel
+}))
 const NetworkPanel = lazy(async () => ({ default: (await import('./NetworkPanel')).NetworkPanel }))
 const StoragePanel = lazy(async () => {
   const panelModule = await loadSettingsPanel(
@@ -147,27 +170,6 @@ const RemoteControlPanel = lazy(async () => {
   await panelModule.RemoteControlPanel.preload().catch(() => undefined)
   return { default: panelModule.RemoteControlPanel }
 })
-const SkillsPanel = lazy(async () => {
-  const panelModule = await loadSettingsPanel(
-    () => import('./SkillsPanel'),
-    () => useSettingsStore.getState().loadSkills()
-  )
-  return { default: panelModule.SkillsPanel }
-})
-const ConnectorsPanel = lazy(async () => {
-  const panelModule = await loadSettingsPanel(
-    () => import('./ConnectorsPanel'),
-    () => useSettingsStore.getState().loadConnectors()
-  )
-  return { default: panelModule.ConnectorsPanel }
-})
-const SpecialistsPanel = lazy(async () => {
-  const panelModule = await loadSettingsPanel(
-    () => import('./SpecialistsPanel'),
-    () => useSpecialistStore.getState().load()
-  )
-  return { default: panelModule.SpecialistsPanel }
-})
 const MemoryPanel = lazy(async () => {
   const panelModule = await import('./MemoryPanel')
   return { default: panelModule.MemoryPanel }
@@ -186,18 +188,6 @@ const TagsPanel = lazy(async () => {
   )
   return { default: panelModule.TagsPanel }
 })
-const ConnectorDetailView = lazy(async () => ({
-  default: (await import('./ConnectorDetailView')).ConnectorDetailView
-}))
-const ConnectorAddForm = lazy(async () => ({
-  default: (await import('./ConnectorAddForm')).ConnectorAddForm
-}))
-const ConnectorExportView = lazy(async () => ({
-  default: (await import('./ConnectorExportView')).ConnectorExportView
-}))
-const ConnectorImportView = lazy(async () => ({
-  default: (await import('./ConnectorImportView')).ConnectorImportView
-}))
 const ComputePanel = lazy(async () => {
   const panelModule = await loadSettingsPanel(
     () => import('./ComputePanel'),
@@ -207,6 +197,9 @@ const ComputePanel = lazy(async () => {
 })
 const ComputeAddForm = lazy(async () => ({
   default: (await import('./ComputeAddForm')).ComputeAddForm
+}))
+const ComputeTargetEditor = lazy(async () => ({
+  default: (await import('./ComputeTargetEditor')).ComputeTargetEditor
 }))
 const ComputeHostDetail = lazy(async () => ({
   default: (await import('./ComputeHostDetail')).ComputeHostDetail
@@ -230,6 +223,7 @@ const ArchivedPanel = lazy(async () => ({
 const TokenUsagePanel = lazy(async () => ({
   default: (await import('./TokenUsagePanel')).TokenUsagePanel
 }))
+const TeamPanel = lazy(async () => ({ default: (await import('./TeamPanel')).TeamPanel }))
 
 type SettingsPageProps = {
   open: boolean
@@ -248,6 +242,9 @@ type SettingsPageHandle = {
   closeActivePane: () => boolean
 }
 
+const catalogParameterKey = (parameters?: Record<string, string>): string =>
+  JSON.stringify(Object.entries(parameters ?? {}).sort())
+
 // Builds a form value from an existing provider (never carrying the plaintext key).
 const toFormValue = (provider: ProviderView): ProviderFormValue =>
   createEmptyProviderFormValue({
@@ -255,6 +252,9 @@ const toFormValue = (provider: ProviderView): ProviderFormValue =>
       provider.type === 'codex-shared' || provider.type === 'codex-isolated'
         ? resolveCodexSubscriptionType(provider)
         : provider.type,
+    codeBuddyAuthMode: provider.codeBuddyAuthMode,
+    codeBuddySite:
+      provider.type === 'codebuddy-subscription' ? codeBuddySiteForId(provider.id) : undefined,
     codexTransport: provider.codexTransport ?? 'auto',
     name: provider.name,
     baseUrl: provider.baseUrl ?? '',
@@ -267,7 +267,30 @@ const toFormValue = (provider: ProviderView): ProviderFormValue =>
     reasoningEffortPreset: provider.reasoningEffortPreset ?? 'standard-5',
     reasoningEffortTransport: provider.reasoningEffortTransport ?? 'reasoning-effort',
     vendorId: provider.vendorId,
-    region: provider.region
+    region: provider.region,
+    cloudflare: provider.cloudflare,
+    manualConnection: provider.manualConnection,
+    localPresetId: provider.localPresetId,
+    syncedLocalModels: provider.localPresetId
+      ? (provider.modelCatalog?.models ?? provider.syncedLocalModelIds?.map((id) => ({ id })))
+      : undefined,
+    manualModels:
+      provider.type === 'official' && supportsConfiguredProviderModelList(provider.vendorId)
+        ? (provider.manualModels?.map(providerModelFormRow) ?? cloudModelFormRows(provider))
+        : undefined,
+    localModels: provider.localPresetId
+      ? (provider.localModels?.map(providerModelFormRow) ??
+        (provider.model
+          ? [
+              providerModelFormRow({
+                id: provider.model,
+                contextWindow: provider.contextWindow,
+                reasoningEffortPreset: provider.reasoningEffortPreset
+              })
+            ]
+          : []))
+      : undefined,
+    catalogParameters: provider.catalogParameters
   })
 
 const toUpsertRequest = (
@@ -279,7 +302,9 @@ const toUpsertRequest = (
   codexTransport: value.codexTransport,
   name: value.name,
   baseUrl: value.baseUrl,
-  model: value.model,
+  model: providerFormModel(value),
+  localModels: providerFormLocalModels(value),
+  manualModels: providerFormManualModels(value),
   ...providerFormTokenLimits(value),
   apiEndpoints: providerFormApiEndpoints(value),
   supportsImageInput: value.supportsImageInput,
@@ -287,6 +312,10 @@ const toUpsertRequest = (
   reasoningEffortTransport: value.type === 'custom' ? value.reasoningEffortTransport : undefined,
   vendorId: value.vendorId,
   region: value.region,
+  cloudflare: value.cloudflare,
+  manualConnection: value.manualConnection,
+  localPresetId: value.type === 'custom' ? (value.localPresetId ?? null) : undefined,
+  catalogParameters: value.catalogParameters,
   key: value.key || undefined
 })
 
@@ -304,12 +333,9 @@ type SettingsPanel = {
 // Keyed rather than derived: the old code sliced a prefix off the key and cast the result, which hid
 // that one panel had no lowercase entry at all and rendered a raw key path to screen readers.
 const PANEL_NAME_LOWER = {
-  Skills: 'skills',
   Model: 'model',
   Network: 'network',
-  Connectors: 'connectors',
   Compute: 'compute',
-  Specialists: 'specialists',
   Memory: 'memory',
   Tags: 'tags',
   Credentials: 'credentials',
@@ -330,7 +356,11 @@ type SettingsGroup = {
 const SETTINGS_GROUPS: ReadonlyArray<SettingsGroup> = [
   {
     labelKey: 'System',
-    panels: [{ id: 'general', labelKey: 'General', Icon: Settings2 }]
+    panels: [
+      { id: 'general', labelKey: 'General', Icon: Settings2 },
+      { id: 'appearance', labelKey: 'Appearance', Icon: Palette },
+      { id: 'notifications', labelKey: 'Notifications', Icon: Bell }
+    ]
   },
   {
     labelKey: 'Intelligence',
@@ -348,7 +378,9 @@ const SETTINGS_GROUPS: ReadonlyArray<SettingsGroup> = [
       { id: 'connectors', labelKey: 'Connectors', Icon: ConnectorsNavIcon },
       { id: 'network', labelKey: 'Network', Icon: Globe },
       { id: 'remote-control', labelKey: 'Remote', Icon: MonitorSmartphone },
-      { id: 'credentials', labelKey: 'Credentials', Icon: KeyRound }
+      { id: 'team', labelKey: 'Team', Icon: Handshake },
+      { id: 'credentials', labelKey: 'Credentials', Icon: KeyRound },
+      { id: 'compute', labelKey: 'Compute', Icon: Zap }
     ]
   },
   {
@@ -358,7 +390,6 @@ const SETTINGS_GROUPS: ReadonlyArray<SettingsGroup> = [
       { id: 'permissions', labelKey: 'Permissions', Icon: LockKeyhole },
       { id: 'runtimes', labelKey: 'Runtimes', Icon: TerminalSquare },
       { id: 'storage', labelKey: 'Storage', Icon: Cloud },
-      { id: 'compute', labelKey: 'Compute', Icon: Zap },
       { id: 'usage', labelKey: 'Usage', Icon: ChartNoAxesCombined },
       { id: 'archived', labelKey: 'Archived', Icon: Archive }
     ]
@@ -378,6 +409,8 @@ const SETTINGS_WRITE_ERROR_COPY: Record<SettingsWriteErrorCode, string> = {
     'Could not save Session details model. Refresh the model catalog and try again.',
   'reviewer-model': 'Could not save Reviewer model. Refresh the model catalog and try again.',
   'subagent-model': 'Could not save Subagent model. Refresh the model catalog and try again.',
+  'prompt-optimization-model':
+    'Could not save Prompt optimization model. Refresh the model catalog and try again.',
   'vision-model': 'Could not save Vision model. Refresh the model catalog and try again.',
   notifications: 'Could not save notification preference. Try again.',
   'notification-content': 'Could not save notification preference. Try again.',
@@ -487,16 +520,11 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
   const refreshPreflight = useSettingsStore((state) => state.refreshPreflight)
   const settingsWriteError = useSettingsStore((state) => state.settingsWriteError)
   const clearSettingsWriteError = useSettingsStore((state) => state.clearSettingsWriteError)
-  const canImportInstalledSkills =
-    typeof window.api.settings.listAgentHomeSkills === 'function' &&
-    typeof window.api.settings.importAgentHomeSkills === 'function'
-
   // Settings navigation history (browser-like back/forward). Each entry contains only its active
   // panel route, so unrelated panel views cannot form impossible combinations.
   const [history, setHistory] = useState<SettingsRoute[]>([INITIAL_SETTINGS_ROUTE])
   const [historyIndex, setHistoryIndex] = useState(0)
   const skillLeaveReturnFocus = useRef<HTMLElement | null>(null)
-  const skillEditorLeaveState = useRef<SkillEditorLeaveState | null>(null)
   const networkEditorLeaveState = useRef<NetworkEditorLeaveState | null>(null)
   const [networkEditorBusy, setNetworkEditorBusy] = useState(false)
   const onNetworkLeaveStateChange = useCallback((state: NetworkEditorLeaveState | null) => {
@@ -504,16 +532,11 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
     setNetworkEditorBusy(state?.busy ?? false)
     if (state && !state.dirty && !state.busy) setPendingSkillLeave(null)
   }, [])
-  const providerEditorLeaveState = useRef<SkillEditorLeaveState | null>(null)
-  const [skillEditorBusy, setSkillEditorBusy] = useState(false)
+  const providerEditorLeaveState = useRef<SettingsEditorLeaveState | null>(null)
   const [pendingSkillLeave, setPendingSkillLeave] = useState<(() => void) | null>(null)
-  const pendingSkillLeaveOwner = useRef<
-    'connection' | 'network' | 'provider' | 'skill' | 'resource' | null
-  >(null)
-  const onSkillEditorLeaveStateChange = useCallback((state: SkillEditorLeaveState | null) => {
-    skillEditorLeaveState.current = state
-    setSkillEditorBusy(state?.busy ?? false)
-  }, [])
+  const pendingSkillLeaveOwner = useRef<'connection' | 'network' | 'provider' | 'resource' | null>(
+    null
+  )
   const resourceEditorLeaveState = useRef<SettingsEditorLeaveState | null>(null)
   const [resourceEditorBusy, setResourceEditorBusy] = useState(false)
   const onResourceEditorLeaveStateChange = useCallback((state: SettingsEditorLeaveState | null) => {
@@ -546,16 +569,13 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
         ? 'network'
         : providerEditorLeaveState.current
           ? 'provider'
-          : skillEditorLeaveState.current
-            ? 'skill'
-            : resourceEditorLeaveState.current
-              ? 'resource'
-              : null
+          : resourceEditorLeaveState.current
+            ? 'resource'
+            : null
     const state =
       connectionEditorLeaveState.current ??
       networkEditorLeaveState.current ??
       providerEditorLeaveState.current ??
-      skillEditorLeaveState.current ??
       resourceEditorLeaveState.current
     if (state?.dirty || state?.busy) {
       const focused = document.activeElement
@@ -569,6 +589,23 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
       setPendingSkillLeave(() => leave)
     } else leave()
   }, [])
+  const currentRoute = history[historyIndex]
+  const openResourceFromSettings = useCallback(
+    (intent: ResourceCenterIntent, onNavigated?: () => void): void => {
+      requestLeave(() => {
+        const navigation = useNavigationStore.getState()
+        navigation.openResourceCenter(
+          'user',
+          { ...intent, settingsOrigin: { view: navigation.view, route: currentRoute } },
+          () => {
+            onClose()
+            onNavigated?.()
+          }
+        )
+      })
+    },
+    [currentRoute, onClose, requestLeave]
+  )
   const requestClose = (): void => requestLeave(onClose)
   const returnFocusRef = useRef<HTMLElement | null>(null)
   // Whether the dialog is enlarged to near-fullscreen via the maximize control.
@@ -586,8 +623,6 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
   const mobileNavTriggerRef = useRef<HTMLButtonElement | null>(null)
   const mobileNavWasOpenRef = useRef(false)
   const codebuddyAutoDetectAttempted = useRef(false)
-  const skills = useSettingsStore((state) => state.skills)
-  const connectors = useSettingsStore((state) => state.connectors)
   const customServers = useSettingsStore((state) => state.customServers)
   const deviceCredentials = useSettingsStore((state) => state.deviceCredentials)
   const computeHosts = useComputeStore((state) => state.hosts)
@@ -607,6 +642,10 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
   const [providerBase, setProviderBase] = useState<ProviderView>()
   const [isSaving, setIsSaving] = useState(false)
   const [isRefreshingModels, setIsRefreshingModels] = useState(false)
+  const [catalogPreview, setCatalogPreview] = useState<{
+    signature: string
+    result: RefreshProviderModelsResult & { refreshFailed?: boolean }
+  }>()
   const [statusMessage, setStatusMessage] = useState<string | undefined>(undefined)
   const [statusOk, setStatusOk] = useState(false)
   const [busyProviderId, setBusyProviderId] = useState<string | undefined>(undefined)
@@ -625,6 +664,7 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
   const [savedProviderWarning, setSavedProviderWarning] = useState<'reconnect' | 'refresh'>()
   const [connectionResult, setConnectionResult] = useState<ValidateProviderResult>()
   const formOperationGeneration = useRef(0)
+  const catalogOperationGeneration = useRef(0)
   const savingOperation = useRef(false)
 
   // Refresh settings whenever the dialog opens so external changes are reflected.
@@ -670,17 +710,42 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
     if (!pendingSettingsIntent || pendingSettingsIntent.requestId === seededIntentId.current) return
     seededIntentId.current = pendingSettingsIntent.requestId
     consumePendingSettingsIntent(pendingSettingsIntent.requestId)
+    const route = pendingSettingsIntent.route
+    if (route.panel === 'skills' || route.panel === 'connectors' || route.panel === 'specialists') {
+      openResourceFromSettings(
+        route.panel === 'connectors'
+          ? { resource: 'connectors', view: route.view }
+          : route.panel === 'skills'
+            ? {
+                resource: 'skills',
+                skillId: route.view.kind === 'detail' ? route.view.id : undefined
+              }
+            : {
+                resource: 'specialists',
+                specialistId: route.view.kind === 'edit' ? route.view.id : undefined
+              }
+      )
+      return
+    }
+    // Returning to the still-mounted route preserves its Back/Forward history.
+    if (route === currentRoute) return
     requestLeave(() => {
-      setHistory([pendingSettingsIntent.route])
+      setHistory([route])
       setHistoryIndex(0)
     })
-  }, [consumePendingSettingsIntent, open, pendingSettingsIntent, requestLeave])
+  }, [
+    consumePendingSettingsIntent,
+    currentRoute,
+    open,
+    openResourceFromSettings,
+    pendingSettingsIntent,
+    requestLeave
+  ])
 
   useEffect(() => {
     if (!open) setPendingSkillLeave(null)
   }, [open])
 
-  const currentRoute = history[historyIndex]
   const activePanel = currentRoute.panel
 
   useEffect(() => {
@@ -746,11 +811,7 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
   const projects = useProjectStore((state) =>
     isUsageVisible ? state.projects : EMPTY_USAGE_PROJECTS
   )
-  const skillsView: SkillsView =
-    currentRoute.panel === 'skills' ? currentRoute.view : { kind: 'list' }
   const modelView: ModelView = currentRoute.panel === 'model' ? currentRoute.view : { kind: 'list' }
-  const connectorsView: ConnectorsView =
-    currentRoute.panel === 'connectors' ? currentRoute.view : { kind: 'list' }
   const notebookNetworkAvailable =
     typeof window.api.settings.getNotebookNetworkStatus === 'function' &&
     !document.documentElement.hasAttribute('data-open-science-notebook-network-unavailable')
@@ -761,8 +822,13 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
       : { kind: 'list' }
   const computeView: ComputeView =
     currentRoute.panel === 'compute' ? currentRoute.view : { kind: 'list' }
-  const specialistsView: SpecialistsView =
-    currentRoute.panel === 'specialists' ? currentRoute.view : { kind: 'list' }
+  const editingComputeTarget = useComputeStore((state) =>
+    computeView.kind === 'target-editor' && computeView.providerId
+      ? state[`${computeView.backend}Targets`].find(
+          (target) => target.providerId === computeView.providerId
+        )
+      : undefined
+  )
   const archivedView: ArchivedView =
     currentRoute.panel === 'archived' ? currentRoute.view : { kind: 'list' }
   const memoryView: MemoryView =
@@ -783,31 +849,23 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
     if (activeTagId) setSelectedTagId(activeTagId)
   }, [activeTagId, setSelectedTagId])
 
-  const retainsConnectorDraft = (target: SettingsRoute): boolean => {
-    if (currentRoute.panel !== 'connectors' || target.panel !== 'connectors') return false
-    if (
-      !['add', 'edit'].includes(currentRoute.view.kind) ||
-      target.view.kind !== currentRoute.view.kind
-    )
-      return false
-    return (
-      JSON.stringify({ ...currentRoute.view, credentialView: undefined }) ===
-      JSON.stringify({ ...target.view, credentialView: undefined })
-    )
-  }
-  const requestRouteLeave = (target: SettingsRoute, leave: () => void): void => {
-    if (retainsConnectorDraft(target)) leave()
-    else requestLeave(leave)
-  }
-
   // Pushes a complete active route, dropping any forward entries. Routes contain only serializable
   // navigation values, so comparing the whole route automatically covers fields added later.
   const navigate = (route: SettingsRoute, onNavigated?: () => void): void => {
+    if (route.panel === 'skills' || route.panel === 'connectors' || route.panel === 'specialists') {
+      openResourceFromSettings(
+        route.panel === 'connectors'
+          ? { resource: 'connectors', view: route.view }
+          : { resource: route.panel },
+        onNavigated
+      )
+      return
+    }
     if (JSON.stringify(route) === JSON.stringify(currentRoute)) {
       onNavigated?.()
       return
     }
-    requestRouteLeave(route, () => {
+    requestLeave(() => {
       setHistory((entries) => [...entries.slice(0, historyIndex + 1), route])
       setHistoryIndex((index) => index + 1)
       onNavigated?.()
@@ -822,11 +880,6 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
         : settingsPanelRoute(panel),
       onNavigated
     )
-  }
-
-  const navigateTag = (tagId: string): void => {
-    setSelectedTagId(tagId)
-    navigate({ panel: 'tags', view: { kind: 'list', tagId } })
   }
 
   const recordSelectedTag = useCallback(
@@ -846,16 +899,9 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
     [historyIndex]
   )
 
-  // Navigates within the skills panel (list/detail/create/edit/import) as a history entry.
-  const navigateSkills = (skills: SkillsView): void => navigate({ panel: 'skills', view: skills })
-
-  // Navigates within the connectors panel (list/detail/add/edit) as a history entry.
+  // Connector links leave Settings and open their owner in Resource Center.
   const navigateConnectors = (connectors: ConnectorsView): void =>
     navigate({ panel: 'connectors', view: connectors })
-
-  // Navigates within the specialists panel (list/create) as a history entry.
-  const navigateSpecialists = (specialists: SpecialistsView): void =>
-    navigate({ panel: 'specialists', view: specialists })
 
   // Navigates within the network panel (package-mirror list vs. configure) as a history entry, so the
   // configure form gets a proper "Network / Package mirror" breadcrumb + back/forward.
@@ -877,65 +923,31 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
     navigate({ panel: 'credentials', view: credentials })
 
   // Shared header breadcrumb for a drilled-in sub-view (null when on a panel's list, so the plain
-  // panel title shows). Covers both the skills and model panels.
+  // panel title shows).
   const breadcrumb = ((): {
     rootLabelKey: DrillablePanelName
     rootTo: SettingsRoute
-    parents?: ReadonlyArray<{
-      label: string
-      to: SettingsRoute
-      ariaLabel: string
-      onClick?: () => void
-    }>
     leaf: string
   } | null => {
-    if (activePanel === 'skills' && skillsView.kind !== 'list') {
-      if (
-        skillsView.kind === 'marketplace' ||
-        skillsView.kind === 'marketplace-detail' ||
-        skillsView.kind === 'marketplace-batch'
-      ) {
-        return {
-          rootLabelKey: 'Skills',
-          rootTo: { panel: 'skills', view: { kind: 'list' } },
-          ...(skillsView.kind !== 'marketplace'
-            ? {
-                parents: [
-                  {
-                    label: t('Marketplace'),
-                    to: { panel: 'skills', view: { kind: 'marketplace' } },
-                    ariaLabel: t('Back to {{panel}}', { panel: t('Marketplace') })
-                  }
-                ]
-              }
-            : {}),
-          leaf:
-            skillsView.kind === 'marketplace-detail'
-              ? skillsView.displayName
-              : skillsView.kind === 'marketplace-batch'
-                ? t('Batch manage')
-                : t('Marketplace')
-        }
-      }
-      const leaf =
-        skillsView.kind === 'create'
-          ? t('New skill')
-          : skillsView.kind === 'upload'
-            ? t('Upload skills')
-            : skillsView.kind === 'import'
-              ? t('Import from GitHub')
-              : skillsView.kind === 'import-agent-home'
-                ? t('Import installed skills')
-                : (() => {
-                    const name = skills.find((skill) => skill.id === skillsView.id)?.name ?? ''
-                    return skillsView.kind === 'edit' ? t('Edit {{name}}', { name }).trim() : name
-                  })()
+    if (
+      activePanel === 'model' &&
+      (modelView.kind === 'image-services' ||
+        modelView.kind === 'image-service-create' ||
+        modelView.kind === 'image-service-edit')
+    )
       return {
-        rootLabelKey: 'Skills',
-        rootTo: { panel: 'skills', view: { kind: 'list' } },
-        leaf
+        rootLabelKey: 'Model',
+        rootTo: {
+          panel: 'model',
+          view: { kind: modelView.kind === 'image-services' ? 'list' : 'image-services' }
+        },
+        leaf:
+          modelView.kind === 'image-services'
+            ? t('Image services')
+            : modelView.kind === 'image-service-create'
+              ? t('Add image service')
+              : t('Edit image service')
       }
-    }
     if (
       activePanel === 'model' &&
       (modelView.kind === 'classification-create' || modelView.kind === 'classification-edit')
@@ -967,131 +979,25 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
           networkView.kind === 'proxy'
             ? t('Proxy')
             : networkView.kind === 'domains'
-              ? t('Notebook network access')
+              ? t('Agent & Notebook network')
               : t('Package mirror')
-      }
-    }
-    if (activePanel === 'connectors' && connectorsView.kind !== 'list') {
-      if (connectorsView.kind === 'add' && connectorsView.credentialView === 'create') {
-        const addConnectorRoute: SettingsRoute = {
-          panel: 'connectors',
-          view: {
-            kind: 'add',
-            transport: connectorsView.transport,
-            ...(connectorsView.template ? { template: connectorsView.template } : {})
-          }
-        }
-        return {
-          rootLabelKey: 'Connectors',
-          rootTo: { panel: 'connectors', view: { kind: 'list' } },
-          parents: [
-            {
-              label: t('Add connector'),
-              to: addConnectorRoute,
-              ariaLabel: t('Back to {{panel}}', { panel: t('Add connector') }),
-              onClick: () => setHistoryIndex((index) => Math.max(0, index - 1))
-            }
-          ],
-          leaf: t('New credential')
-        }
-      }
-      if (connectorsView.kind === 'edit' && connectorsView.credentialView === 'create') {
-        const connectorName =
-          customServers.find((server) => server.id === connectorsView.id)?.name ?? t('connector')
-        const editConnectorLabel = t('Edit {{name}}', { name: connectorName }).trim()
-        return {
-          rootLabelKey: 'Connectors',
-          rootTo: { panel: 'connectors', view: { kind: 'list' } },
-          parents: [
-            {
-              label: editConnectorLabel,
-              to: { panel: 'connectors', view: { kind: 'edit', id: connectorsView.id } },
-              ariaLabel: t('Back to {{panel}}', { panel: editConnectorLabel }),
-              onClick: () => setHistoryIndex((index) => Math.max(0, index - 1))
-            }
-          ],
-          leaf: t('New credential')
-        }
-      }
-      const leaf =
-        connectorsView.kind === 'add'
-          ? t('Add connector')
-          : connectorsView.kind === 'import'
-            ? t('Import Connector or MCP configuration')
-            : connectorsView.kind === 'export'
-              ? t('Export {{name}}', {
-                  name:
-                    customServers.find((s) => s.id === connectorsView.id)?.name ?? t('connector')
-                }).trim()
-              : connectorsView.kind === 'edit'
-                ? t('Edit {{name}}', {
-                    name:
-                      customServers.find((s) => s.id === connectorsView.id)?.name ?? t('connector')
-                  }).trim()
-                : (connectors.find((c) => c.id === connectorsView.id)?.displayName ?? '')
-      return {
-        rootLabelKey: 'Connectors',
-        rootTo: { panel: 'connectors', view: { kind: 'list' } },
-        leaf
       }
     }
     if (activePanel === 'compute' && computeView.kind !== 'list') {
       const leaf =
         computeView.kind === 'add'
           ? t('Add SSH host')
-          : (computeHosts.find((host) => host.providerId === computeView.providerId)?.displayName ??
-            computeView.providerId)
+          : computeView.kind === 'target-editor'
+            ? computeView.providerId
+              ? editingComputeTarget
+                ? t('Edit {{name}}', { name: editingComputeTarget.displayName })
+                : t('Edit')
+              : t(computeTargetAddLabels[computeView.backend])
+            : (computeHosts.find((host) => host.providerId === computeView.providerId)
+                ?.displayName ?? computeView.providerId)
       return {
         rootLabelKey: 'Compute',
         rootTo: { panel: 'compute', view: { kind: 'list' } },
-        leaf
-      }
-    }
-    if (activePanel === 'specialists' && specialistsView.kind !== 'list') {
-      const rootTo: SettingsRoute = {
-        panel: 'specialists',
-        view: { kind: 'list' }
-      }
-      if (
-        specialistsView.kind === 'marketplace-sources' ||
-        specialistsView.kind === 'marketplace-release'
-      ) {
-        return {
-          rootLabelKey: 'Specialists',
-          rootTo,
-          parents: [
-            {
-              label: t('Marketplace'),
-              to: { panel: 'specialists', view: { kind: 'marketplace' } },
-              ariaLabel: t('Back to Marketplace')
-            }
-          ],
-          leaf:
-            specialistsView.kind === 'marketplace-sources'
-              ? t('Marketplace sources')
-              : specialistsView.id
-        }
-      }
-      const editingSpecialist =
-        specialistsView.kind === 'edit'
-          ? specialistItems.find(
-              (item): item is Extract<SpecialistListItem, { kind: 'custom' }> =>
-                item.kind === 'custom' && item.id === specialistsView.id
-            )
-          : undefined
-      const leaf =
-        specialistsView.kind === 'create'
-          ? t('New specialist')
-          : specialistsView.kind === 'marketplace'
-            ? t('Marketplace')
-            : specialistsView.kind === 'import'
-              ? t('Import ZIP')
-              : specialistsView.kind === 'export'
-                ? t('Export ZIP')
-                : (editingSpecialist?.name ?? t('Edit specialist'))
-      return {
-        rootLabelKey: 'Specialists',
-        rootTo,
         leaf
       }
     }
@@ -1122,15 +1028,19 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
           : credentialsView.kind === 'credential'
             ? (deviceCredentials.find(({ id }) => id === credentialsView.id)?.displayName ??
               t('Credential'))
-            : credentialsView.serviceId === 'github'
-              ? t('GitHub')
-              : credentialsView.serviceId === 'semantic-scholar'
-                ? t('Semantic Scholar')
-                : credentialsView.serviceId === 'openalex'
-                  ? t('OpenAlex')
-                  : credentialsView.serviceId === 'unpaywall'
-                    ? t('Unpaywall')
-                    : t('Literature access')
+            : credentialsView.serviceId === 'hugging-face'
+              ? 'Hugging Face'
+              : credentialsView.serviceId === 'modal'
+                ? 'Modal'
+                : credentialsView.serviceId === 'ray'
+                  ? t('Ray Jobs')
+                  : credentialsView.serviceId === 'github'
+                    ? t('GitHub')
+                    : credentialsView.serviceId === 'openalex'
+                      ? t('OpenAlex')
+                      : credentialsView.serviceId === 'unpaywall'
+                        ? t('Unpaywall')
+                        : t('Literature access')
       return {
         rootLabelKey: 'Credentials',
         rootTo: { panel: 'credentials', view: { kind: 'list' } },
@@ -1151,12 +1061,12 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
 
   const goBack = (): void => {
     if (!canGoBack) return
-    requestRouteLeave(history[historyIndex - 1], () => setHistoryIndex((index) => index - 1))
+    requestLeave(() => setHistoryIndex((index) => index - 1))
   }
 
   const goForward = (): void => {
     if (!canGoForward) return
-    requestRouteLeave(history[historyIndex + 1], () => setHistoryIndex((index) => index + 1))
+    requestLeave(() => setHistoryIndex((index) => index + 1))
   }
 
   useImperativeHandle(ref, () => ({
@@ -1197,9 +1107,19 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
     }
   }))
 
-  // Only create/edit locations open a provider form.
+  // Add provider first shows the kind picker; the form opens once a kind is chosen, or for an edit.
+  const isProviderPickerOpen =
+    activePanel === 'model' && modelView.kind === 'create' && !modelView.providerKindKey
   const isProviderFormOpen =
-    activePanel === 'model' && (modelView.kind === 'create' || modelView.kind === 'edit')
+    activePanel === 'model' &&
+    ((modelView.kind === 'create' && Boolean(modelView.providerKindKey)) ||
+      modelView.kind === 'edit')
+  // Kinds offered when adding a provider; the picker and the form's type dropdown share them.
+  const createKindAvailability = providerKindAvailability(
+    agentFrameworkId,
+    providers,
+    localSettingsCommandsAvailable('codeBuddyAccount')
+  )
   // Resolve the edited provider from the live store so a model refresh (which updates the cache) is
   // reflected in the form; undefined until the provider is found (or when creating).
   const editingProvider =
@@ -1208,32 +1128,78 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
       : undefined
   const providerEditTargetMissing = modelView.kind === 'edit' && editingProvider === undefined
   // Required-field errors for the open draft; a custom provider must be complete before it can save.
-  const formErrors = getProviderFormErrors(formValue, { hasStoredKey: editingProvider?.hasKey })
+  const credentialSource =
+    editingProvider && sameProviderCredentialScope(editingProvider, formValue)
+      ? editingProvider
+      : undefined
+  const regionalCredential =
+    credentialSource?.region === formValue.region ? credentialSource : undefined
+  const parameters = catalogParameterKey(formValue.catalogParameters)
+  const catalogSource =
+    !formValue.key &&
+    parameters === catalogParameterKey(regionalCredential?.catalogParameters) &&
+    (!formValue.localPresetId ||
+      (regionalCredential?.localPresetId === formValue.localPresetId &&
+        regionalCredential.baseUrl?.trim() === formValue.baseUrl.trim()))
+      ? regionalCredential
+      : undefined
   const providerConflict =
     editingProvider &&
     providerBase &&
     (editingProvider.configRevision ?? 0) !== (providerBase.configRevision ?? 0)
-  const canSave =
+  const canRunProviderOperation =
     !isSaving &&
     !isTestingConnection &&
+    !isRefreshingModels &&
     !providerEditTargetMissing &&
-    !providerConflict &&
-    !hasProviderFormErrors(formErrors)
+    !providerConflict
 
   // Seed the form value when entering a create/edit sub-view (adjust-state-during-render, keyed on the
   // sub-view so typing isn't clobbered by background store updates; edit guards until the provider
-  // loads). A create pre-selects the official vendor matching the active agent framework. Also
-  // clears any stale status message on entry.
-  const modelViewKey = modelView.kind === 'edit' ? `edit:${modelView.providerId}` : modelView.kind
+  // loads). A create is seeded from the kind chosen in the picker. Also clears any stale status
+  // message on entry.
+  const modelViewKey =
+    modelView.kind === 'edit'
+      ? `edit:${modelView.providerId}`
+      : modelView.kind === 'create'
+        ? `create:${modelView.providerKindKey ?? ''}`
+        : modelView.kind
+  const catalogSignature = JSON.stringify([
+    modelViewKey,
+    editingProvider && (editingProvider.configRevision ?? 0),
+    formValue.type,
+    formValue.vendorId,
+    formValue.region,
+    formValue.localPresetId,
+    formValue.localPresetId ? formValue.baseUrl : undefined,
+    parameters,
+    formValue.key
+  ])
+  const visibleCatalogPreview =
+    catalogPreview?.signature === catalogSignature ? catalogPreview.result : undefined
+  const visibleModelCatalog = visibleCatalogPreview?.catalog ?? catalogSource?.modelCatalog
+  const saveEmptyLocalModels =
+    modelView.kind === 'edit' && hasConfirmedEmptyLocalModelList(formValue, visibleModelCatalog)
+  const formErrors = getProviderFormErrors(formValue, {
+    hasStoredKey: credentialSource?.hasKey,
+    modelCatalog: visibleModelCatalog,
+    allowEmptyLocalModels: saveEmptyLocalModels
+  })
+  const canSave = canRunProviderOperation && !hasProviderFormErrors(formErrors)
   const [seededModelView, setSeededModelView] = useState<string | undefined>(modelViewKey)
   if (open && modelViewKey !== seededModelView) {
     setSeededModelView(modelViewKey)
-    if (modelView.kind === 'create') {
+    if (modelView.kind === 'create' && modelView.providerKindKey) {
       const initial = createEmptyProviderFormValue(
-        providerKindPatch(defaultProviderKindKey(agentFrameworkId))
+        providerKindPatch(
+          modelView.providerKindKey,
+          customApiEndpoint,
+          activeFramework?.supportedApiTypes
+        )
       )
       setFormValue(initial)
       setProviderDraftBaseline(initial)
+      setProviderBase(undefined)
     } else if (modelView.kind === 'edit') {
       const provider = providers.find((entry) => entry.id === modelView.providerId)
       if (provider) {
@@ -1246,11 +1212,19 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
     setStatusMessage(undefined)
   }
 
-  const providerFormDirty = Object.entries({ ...providerDraftBaseline, ...formValue }).some(
-    ([key, value]) =>
-      key !== 'providerFormTouched' &&
-      value !== providerDraftBaseline[key as keyof ProviderFormValue]
-  )
+  const catalogNeedsSave = Boolean(visibleCatalogPreview?.draftToken)
+  const providerFormDirty =
+    catalogNeedsSave ||
+    !sameConfiguredProviderConnection(providerDraftBaseline, formValue) ||
+    Object.entries({ ...providerDraftBaseline, ...formValue }).some(
+      ([key, value]) =>
+        key !== 'providerFormTouched' &&
+        key !== 'cloudflare' &&
+        key !== 'manualConnection' &&
+        (key === 'catalogParameters'
+          ? parameters !== catalogParameterKey(providerDraftBaseline.catalogParameters)
+          : value !== providerDraftBaseline[key as keyof ProviderFormValue])
+    )
   useEffect(() => {
     // This draft shares Settings' existing leave decision; the baseline contains no secret input.
     providerEditorLeaveState.current =
@@ -1266,6 +1240,13 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
     setIsSaving(false)
     savingOperation.current = false
   }, [open, historyIndex, formValue])
+
+  // Renaming the provider or editing model settings preserves pending and completed catalog refreshes.
+  useEffect(() => {
+    catalogOperationGeneration.current += 1
+    setIsRefreshingModels(false)
+    setCatalogPreview(undefined)
+  }, [open, historyIndex, catalogSignature])
 
   useEffect(() => {
     // A save can publish its own committed revision before the command returns.
@@ -1284,7 +1265,26 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
     navigate({ panel: 'model', view: { kind: 'create' } })
   }
 
+  const selectProviderKind = (providerKindKey: string): void =>
+    navigate({ panel: 'model', view: { kind: 'create', providerKindKey } })
+
+  // Return to the picker the user came from, keeping history linear; otherwise open a fresh one.
+  const navigateModel = (view: ModelView): void => {
+    const route: SettingsRoute = { panel: 'model', view }
+    const returningToPicker =
+      view.kind === modelView.kind &&
+      ((view.kind === 'create' && !view.providerKindKey) ||
+        (view.kind === 'image-service-create' && !view.vendorId))
+    if (returningToPicker && JSON.stringify(history[historyIndex - 1]) === JSON.stringify(route))
+      goBack()
+    else navigate(route)
+  }
+
   const openEdit = (provider: ProviderView): void => {
+    if (provider.type === TEAM_PROVIDER_TYPE) {
+      navigatePanel('team')
+      return
+    }
     postSaveValidationGeneration.current += 1
     postSaveValidationProviderId.current = undefined
     setBusyProviderId(undefined)
@@ -1293,9 +1293,18 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
   }
 
   const closeForm = (): void => navigate({ panel: 'model', view: { kind: 'list' } })
-  const canTestConnection = formValue.type === 'custom' || formValue.type === 'official'
+  const finishProviderForm = (): void => {
+    // The completed write has settled this draft. It must not prompt or honor an older leave request.
+    providerEditorLeaveState.current = null
+    skillLeaveReturnFocus.current = null
+    setPendingSkillLeave(null)
+    closeForm()
+  }
+  const canTestConnection =
+    !saveEmptyLocalModels && (formValue.type === 'custom' || formValue.type === 'official')
   const prospectiveRequest = (): UpsertProviderRequest => ({
     ...toUpsertRequest(formValue, editingProvider?.id),
+    catalogDraftToken: visibleCatalogPreview?.draftToken,
     ...(modelView.kind === 'edit'
       ? { requireExisting: true, expectedConfigRevision: providerBase?.configRevision ?? 0 }
       : {})
@@ -1347,10 +1356,10 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
           result.runtimeReconnectFailed ? 'reconnect' : result.refreshFailed ? 'refresh' : undefined
         )
       } else {
-        // Subscription authentication continues through its existing flow.
         const providerId = await persistProvider(prospectiveRequest())
         if (generation !== formOperationGeneration.current) return
-        if (providerId) {
+        // Persist directly when the catalog confirms no models are available instead of probing a model.
+        if (providerId && !saveEmptyLocalModels) {
           const validationGeneration = ++postSaveValidationGeneration.current
           postSaveValidationProviderId.current = providerId
           setBusyProviderId(providerId)
@@ -1372,11 +1381,7 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
             })
         }
       }
-      // The completed write has settled this draft. It must not prompt or honor an older leave request.
-      providerEditorLeaveState.current = null
-      skillLeaveReturnFocus.current = null
-      setPendingSkillLeave(null)
-      closeForm()
+      finishProviderForm()
     } catch (error) {
       if (generation !== formOperationGeneration.current) return
       setStatusOk(false)
@@ -1393,33 +1398,82 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
     }
   }
 
-  // Pulls the vendor's live model list for the provider being edited; on success the form's tags and
-  // the model selectors reflect it. On failure the bundled catalog stays in place.
-  const handleRefreshModels = async (providerId: string): Promise<void> => {
+  // Refresh a saved provider in place when the form is unchanged. Unsaved edits still use a draft
+  // snapshot so a failed or cancelled refresh cannot write over the provider being edited.
+  const handleRefreshModels = async (): Promise<void> => {
+    if (!canRunProviderOperation) return
+    const generation = ++catalogOperationGeneration.current
     setIsRefreshingModels(true)
-    setStatusMessage(undefined)
-
+    const localPresetId = formValue.localPresetId
+    const refreshSavedProvider =
+      !localPresetId &&
+      modelView.kind === 'edit' &&
+      Boolean(editingProvider?.id) &&
+      !providerFormDirty
     try {
-      const result = await refreshProviderModels(providerId)
-
-      setStatusOk(result.ok)
-      setStatusMessage(
-        result.ok
-          ? t('Loaded {{count}} models from the vendor.', {
-              defaultValue_one: 'Loaded {{count}} model from the vendor.',
-              count: result.models?.length ?? 0
-            })
-          : t("Couldn't fetch models: {{reason}}. Using the bundled list.", {
-              reason: result.message
-                ? localizeProviderResourceMessage(result.message, t)
-                : t('request failed')
-            })
+      const savedTarget = editingProvider
+        ? {
+            providerId: editingProvider.id,
+            expectedConfigRevision: providerBase?.configRevision ?? 0
+          }
+        : {}
+      const result = await refreshProviderModels(
+        refreshSavedProvider
+          ? savedTarget
+          : {
+              ...savedTarget,
+              draft: {
+                ...toUpsertRequest(formValue, editingProvider?.id),
+                catalogDraftToken: visibleCatalogPreview?.draftToken
+              }
+            }
       )
+      if (generation !== catalogOperationGeneration.current) return
+      if (localPresetId && result.ok) {
+        setFormValue((current) => {
+          if (
+            current.localPresetId !== localPresetId ||
+            current.baseUrl !== formValue.baseUrl ||
+            current.key !== formValue.key
+          )
+            return current
+          const localModels = mergeLocalModels(
+            current.localModels ?? [],
+            result.catalog?.models ?? result.models ?? [],
+            current.syncedLocalModels
+          )
+          return { ...current, localModels, syncedLocalModels: result.catalog?.models }
+        })
+        setCatalogPreview(
+          result.catalog || result.draftToken ? { signature: catalogSignature, result } : undefined
+        )
+      } else if (refreshSavedProvider && result.ok && !result.refreshFailed) {
+        setCatalogPreview(undefined)
+      } else {
+        setCatalogPreview({
+          signature: catalogSignature,
+          result: result.ok
+            ? result
+            : {
+                ...result,
+                catalog: result.catalog ?? visibleCatalogPreview?.catalog,
+                draftToken: result.draftToken ?? visibleCatalogPreview?.draftToken
+              }
+        })
+      }
     } catch {
-      setStatusOk(false)
-      setStatusMessage(t('Could not refresh models from the vendor.'))
+      if (generation === catalogOperationGeneration.current)
+        setCatalogPreview({
+          signature: catalogSignature,
+          result: {
+            ok: false,
+            category: 'unknown',
+            catalog: visibleCatalogPreview?.catalog,
+            draftToken: visibleCatalogPreview?.draftToken
+          }
+        })
     } finally {
-      setIsRefreshingModels(false)
+      if (generation === catalogOperationGeneration.current) setIsRefreshingModels(false)
     }
   }
 
@@ -1463,6 +1517,12 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
           onEscapeKeyDown={(event) => {
             // The inline guide owns Escape even after focus moves to another Settings control.
             if (dismissSettingsManualUpdateGuide(event)) return
+            // Let a pending network choice consume Escape before the dialog's capture handler closes it.
+            if (networkEditorLeaveState.current?.cancelPendingMode) {
+              event.preventDefault()
+              networkEditorLeaveState.current.cancelPendingMode()
+              return
+            }
             if (
               event.target instanceof Element &&
               event.target.closest('[data-testid="permission-undo-stack"]')
@@ -1595,6 +1655,14 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                                     aria-hidden="true"
                                   />
                                   <span className="min-w-0 flex-1 truncate">{t(labelKey)}</span>
+                                  {(id === 'skills' ||
+                                    id === 'specialists' ||
+                                    id === 'connectors') && (
+                                    <ArrowUpRight
+                                      className="size-3.5 shrink-0"
+                                      aria-hidden="true"
+                                    />
+                                  )}
                                 </button>
                               </li>
                             )
@@ -1696,21 +1764,6 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                         >
                           {t(breadcrumb.rootLabelKey)}
                         </button>
-                        {breadcrumb.parents?.map((parent) => (
-                          <span key={parent.label} className="contents">
-                            <span className="shrink-0 text-muted-foreground" aria-hidden="true">
-                              ›
-                            </span>
-                            <button
-                              type="button"
-                              onClick={parent.onClick ?? (() => navigate(parent.to))}
-                              aria-label={parent.ariaLabel}
-                              className="shrink-0 text-muted-foreground transition-colors motion-reduce:transition-none hover:text-foreground"
-                            >
-                              {parent.label}
-                            </button>
-                          </span>
-                        ))}
                         <span className="shrink-0 text-muted-foreground" aria-hidden="true">
                           ›
                         </span>
@@ -1822,17 +1875,14 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
               >
                 <div
                   className={cn(
-                    'mx-auto w-full',
-                    activePanel === 'skills' &&
-                      (skillsView.kind === 'marketplace' || skillsView.kind === 'marketplace-batch')
-                      ? 'max-w-none'
-                      : 'max-w-[880px]',
+                    'mx-auto w-full max-w-[880px]',
                     (activePanel === 'model' &&
                       (modelView.kind === 'classification-create' ||
-                        modelView.kind === 'classification-edit')) ||
+                        modelView.kind === 'classification-edit' ||
+                        modelView.kind === 'image-service-create' ||
+                        modelView.kind === 'image-service-edit')) ||
                       activePanel === 'memory' ||
-                      activePanel === 'tags' ||
-                      (activePanel === 'skills' && skillsView.kind === 'marketplace-batch')
+                      activePanel === 'tags'
                       ? 'h-full'
                       : 'min-h-full'
                   )}
@@ -1847,70 +1897,11 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                         modelView.kind === 'local-models' ||
                         modelView.kind === 'classification')
                         ? 'model:tabs'
-                        : activePanel === 'skills' &&
-                            (skillsView.kind === 'marketplace' ||
-                              skillsView.kind === 'marketplace-detail' ||
-                              skillsView.kind === 'marketplace-batch')
-                          ? 'skills:marketplace'
-                          : activePanel === 'connectors' &&
-                              (connectorsView.kind === 'add' || connectorsView.kind === 'edit') &&
-                              connectorsView.credentialView === 'create'
-                            ? `${activePanel}:${Math.max(0, historyIndex - 1)}`
-                            : `${activePanel}:${historyIndex}`
+                        : `${activePanel}:${historyIndex}`
                     }
                     onClose={requestClose}
                   >
-                    {activePanel === 'skills' ? (
-                      <SkillsPanel
-                        view={skillsView}
-                        onNavigate={navigateSkills}
-                        onEditorLeaveStateChange={onSkillEditorLeaveStateChange}
-                        onSaved={() => {
-                          // Only the completed write can bypass the dirty/pending guard.
-                          onSkillEditorLeaveStateChange(null)
-                          skillLeaveReturnFocus.current = null
-                          setPendingSkillLeave(null)
-                          navigateSkills({ kind: 'list' })
-                        }}
-                        onOpenGitHubCredential={() =>
-                          navigate({
-                            panel: 'credentials',
-                            view: { kind: 'service', serviceId: 'github' }
-                          })
-                        }
-                        onOpenTag={navigateTag}
-                        onOpenSpecialist={(usage) =>
-                          navigate({
-                            panel: 'specialists',
-                            view:
-                              usage.kind === 'builtin'
-                                ? { kind: 'builtin', id: usage.id }
-                                : { kind: 'edit', id: usage.id }
-                          })
-                        }
-                        canImportInstalledSkills={canImportInstalledSkills}
-                      />
-                    ) : activePanel === 'specialists' ? (
-                      <SpecialistsPanel
-                        view={specialistsView}
-                        onNavigate={navigateSpecialists}
-                        onOpenTag={navigateTag}
-                        onOpenSkillDetail={(skillId) =>
-                          navigate({
-                            panel: 'skills',
-                            view: { kind: 'detail', id: skillId }
-                          })
-                        }
-                        onOpenConnectorDetail={(connectorId) =>
-                          navigate({
-                            panel: 'connectors',
-                            view: customServers.some((server) => server.id === connectorId)
-                              ? { kind: 'edit', id: connectorId }
-                              : { kind: 'detail', id: connectorId }
-                          })
-                        }
-                      />
-                    ) : activePanel === 'tags' ? (
+                    {activePanel === 'tags' ? (
                       <>
                         {openingTagAnnotation ? (
                           <div
@@ -1935,9 +1926,9 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                           onSelectedTagChange={recordSelectedTag}
                           onOpenResource={(reference) => {
                             if (reference.resourceType === 'catalog.skill') {
-                              navigate({
-                                panel: 'skills',
-                                view: { kind: 'detail', id: reference.resourceId }
+                              openResourceFromSettings({
+                                resource: 'skills',
+                                skillId: reference.resourceId
                               })
                               return
                             }
@@ -1966,12 +1957,10 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                             const specialist = specialistItems.find(
                               (item) => item.id === reference.resourceId
                             )
-                            navigate({
-                              panel: 'specialists',
-                              view:
-                                specialist?.kind === 'builtin'
-                                  ? { kind: 'builtin', id: reference.resourceId }
-                                  : { kind: 'edit', id: reference.resourceId }
+                            openResourceFromSettings({
+                              resource: 'specialists',
+                              specialistId: reference.resourceId,
+                              specialistKind: specialist?.kind === 'builtin' ? 'builtin' : 'edit'
                             })
                           }}
                         />
@@ -1986,130 +1975,6 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                           useNavigationStore.getState().openProject(projectId, 'user', onClose)
                         }}
                       />
-                    ) : activePanel === 'connectors' ? (
-                      connectorsView.kind === 'detail' ? (
-                        <div>
-                          <ResourceTagSummary
-                            reference={{
-                              resourceType: 'catalog.connector',
-                              resourceId: connectorsView.id
-                            }}
-                            className="px-5 pt-5"
-                            onOpenTag={navigateTag}
-                          />
-                          <ConnectorDetailView
-                            onOpenSpecialist={(usage) =>
-                              navigate({
-                                panel: 'specialists',
-                                view:
-                                  usage.kind === 'builtin'
-                                    ? { kind: 'builtin', id: usage.id }
-                                    : { kind: 'edit', id: usage.id }
-                              })
-                            }
-                            key={connectorsView.id}
-                            id={connectorsView.id}
-                            onManagePermissions={() => navigatePanel('permissions')}
-                            onManageCredentials={() =>
-                              navigate({
-                                panel: 'credentials',
-                                view: { kind: 'service', serviceId: 'openalex' }
-                              })
-                            }
-                          />
-                        </div>
-                      ) : connectorsView.kind === 'add' ? (
-                        open && (
-                          <ConnectorAddForm
-                            active={open}
-                            key={connectionDraftGeneration}
-                            onLeaveStateChange={onConnectionEditorLeaveStateChange}
-                            initialTransport={connectorsView.transport}
-                            initialTemplate={connectorsView.template}
-                            credentialViewOpen={connectorsView.credentialView === 'create'}
-                            onCredentialViewChange={(open) => {
-                              if (open) {
-                                navigateConnectors({ ...connectorsView, credentialView: 'create' })
-                              } else {
-                                goBack()
-                              }
-                            }}
-                            onDone={() => navigateConnectors({ kind: 'list' })}
-                            onCancel={() => navigateConnectors({ kind: 'list' })}
-                          />
-                        )
-                      ) : connectorsView.kind === 'import' ? (
-                        <ConnectorImportView
-                          onUse={(template) =>
-                            navigateConnectors({
-                              kind: 'add',
-                              transport: template.transport === 'stdio' ? 'local' : 'remote',
-                              template
-                            })
-                          }
-                          onCancel={() => navigateConnectors({ kind: 'list' })}
-                        />
-                      ) : connectorsView.kind === 'export' ? (
-                        <ConnectorExportView
-                          key={connectorsView.id}
-                          id={connectorsView.id}
-                          onDone={() => navigateConnectors({ kind: 'list' })}
-                        />
-                      ) : connectorsView.kind === 'edit' ? (
-                        <div>
-                          {connectorsView.credentialView !== 'create' ? (
-                            <ResourceTagSummary
-                              reference={{
-                                resourceType: 'catalog.connector',
-                                resourceId: connectorsView.id
-                              }}
-                              className="px-5 pt-5"
-                              onOpenTag={navigateTag}
-                            />
-                          ) : null}
-                          {open && (
-                            <ConnectorAddForm
-                              active={open}
-                              key={connectionDraftGeneration}
-                              onLeaveStateChange={onConnectionEditorLeaveStateChange}
-                              editServer={customServers.find((s) => s.id === connectorsView.id)}
-                              editServerId={connectorsView.id}
-                              credentialViewOpen={connectorsView.credentialView === 'create'}
-                              onCredentialViewChange={(open) => {
-                                if (open) {
-                                  navigateConnectors({
-                                    ...connectorsView,
-                                    credentialView: 'create'
-                                  })
-                                } else {
-                                  goBack()
-                                }
-                              }}
-                              onDone={() => navigateConnectors({ kind: 'list' })}
-                              onCancel={() => navigateConnectors({ kind: 'list' })}
-                            />
-                          )}
-                        </div>
-                      ) : (
-                        <ConnectorsPanel
-                          recoveryConnectorId={
-                            connectorsView.kind === 'list'
-                              ? connectorsView.recoveryConnectorId
-                              : undefined
-                          }
-                          onNavigate={navigateConnectors}
-                          onOpenTag={navigateTag}
-                          onOpenSpecialist={(usage) =>
-                            navigate({
-                              panel: 'specialists',
-                              view:
-                                usage.kind === 'builtin'
-                                  ? { kind: 'builtin', id: usage.id }
-                                  : { kind: 'edit', id: usage.id }
-                            })
-                          }
-                        />
-                      )
                     ) : activePanel === 'compute' ? (
                       computeView.kind === 'add' ? (
                         // Revoke completion authority before the dialog's exit animation unmounts.
@@ -2120,6 +1985,16 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                               navigateCompute({ kind: 'detail', providerId })
                             }
                             onCancel={() => navigateCompute({ kind: 'list' })}
+                          />
+                        )
+                      ) : computeView.kind === 'target-editor' ? (
+                        open && (
+                          <ComputeTargetEditor
+                            key={`${computeView.backend}:${computeView.providerId ?? 'new'}:${connectionDraftGeneration}`}
+                            view={computeView}
+                            target={editingComputeTarget}
+                            onLeaveStateChange={onConnectionEditorLeaveStateChange}
+                            onBack={() => navigateCompute({ kind: 'list' })}
                           />
                         )
                       ) : computeView.kind === 'detail' ? (
@@ -2194,8 +2069,14 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                       <TokenUsagePanel sessions={sessions} projects={projects} />
                     ) : activePanel === 'general' ? (
                       <GeneralPanel />
+                    ) : activePanel === 'appearance' ? (
+                      <AppearancePanel />
+                    ) : activePanel === 'notifications' ? (
+                      <NotificationsPanel />
                     ) : activePanel === 'remote-control' ? (
                       <RemoteControlPanel />
+                    ) : activePanel === 'team' ? (
+                      <TeamPanel />
                     ) : activePanel === 'agent' ? (
                       <AgentPanel
                         title={t('Agent framework')}
@@ -2207,7 +2088,7 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                       // Add/edit provider is a secondary page reached via the shared back/forward arrows.
                       <div className="p-5">
                         {/* Secret writes fail closed when the OS keychain is unavailable. */}
-                        {!encryptionAvailable ? (
+                        {!encryptionAvailable && formValue.type !== 'codebuddy-subscription' ? (
                           <ErrorNotice
                             inline
                             role="alert"
@@ -2297,48 +2178,78 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                             </Button>
                           </ErrorNotice>
                         ) : null}
+                        {visibleCatalogPreview?.refreshFailed ? (
+                          <ErrorNotice
+                            inline
+                            role="alert"
+                            tone="amber"
+                            description={t(
+                              'Model list saved. The latest settings could not be loaded.'
+                            )}
+                            primaryButton={{
+                              label: t('Retry'),
+                              onClick: async () => {
+                                const generation = catalogOperationGeneration.current
+                                if (
+                                  (await load()) &&
+                                  generation === catalogOperationGeneration.current
+                                )
+                                  setCatalogPreview(undefined)
+                              }
+                            }}
+                          />
+                        ) : null}
                         <ProviderForm
                           key={`${modelViewKey}:${providerBase?.configRevision ?? 'draft'}`}
                           value={formValue}
                           onChange={(patch) =>
                             setFormValue((current) => ({ ...current, ...patch }))
                           }
-                          hasStoredKey={editingProvider?.hasKey}
-                          maskedKey={editingProvider?.maskedKey}
-                          needsKey={editingProvider?.needsKey}
+                          hasStoredKey={credentialSource?.hasKey}
+                          catalogHasStoredKey={Boolean(regionalCredential?.hasKey)}
+                          maskedKey={credentialSource?.maskedKey}
+                          needsKey={credentialSource?.needsKey && !formValue.key.trim()}
                           errors={formErrors}
-                          supportedModels={
-                            editingProvider?.type === formValue.type &&
-                            editingProvider?.vendorId === formValue.vendorId &&
-                            editingProvider?.region === formValue.region
-                              ? editingProvider?.models
-                              : undefined
-                          }
+                          supportedModels={catalogSource?.models}
                           onRefreshModels={
-                            editingProvider?.type === 'official' &&
-                            editingProvider.hasKey &&
-                            editingProvider.vendorId &&
-                            resolveVendorModelsUrl(editingProvider.vendorId, editingProvider.region)
-                              ? () => void handleRefreshModels(editingProvider.id)
+                            canRunProviderOperation ? handleRefreshModels : undefined
+                          }
+                          modelCatalog={visibleModelCatalog}
+                          modelCatalogStatus={
+                            visibleCatalogPreview?.catalogStatus ??
+                            catalogSource?.modelCatalogStatus
+                          }
+                          catalogNeedsSave={catalogNeedsSave}
+                          catalogError={
+                            visibleCatalogPreview && !visibleCatalogPreview.ok
+                              ? modelCatalogErrorMessage(visibleCatalogPreview.code, t)
                               : undefined
                           }
                           isRefreshingModels={isRefreshingModels}
                           disabled={isSaving}
                           encryptionAvailable={encryptionAvailable}
-                          showCodexSubscriptions={
-                            agentFrameworkId === 'codex' && modelView.kind === 'create'
-                          }
-                          showClaudeIsolated={
-                            agentFrameworkId === 'claude-code' && modelView.kind === 'create'
+                          {...(modelView.kind === 'create' ? createKindAvailability : {})}
+                          onChangeProviderKind={
+                            modelView.kind === 'create'
+                              ? () => navigateModel({ kind: 'create' })
+                              : undefined
                           }
                           defaultCustomApiEndpoint={customApiEndpoint}
                           framework={activeFramework}
                         />
                       </div>
+                    ) : isProviderPickerOpen ? (
+                      <div className="p-5">
+                        <ProviderKindPicker
+                          {...createKindAvailability}
+                          recommendedKey={defaultProviderKindKey(agentFrameworkId)}
+                          onSelect={selectProviderKind}
+                        />
+                      </div>
                     ) : (
                       <ModelPanel
                         view={modelView}
-                        navigate={(view) => navigate({ panel: 'model', view })}
+                        navigate={navigateModel}
                         local={modelView.kind === 'local-models'}
                         onChange={(local) =>
                           navigate({
@@ -2379,6 +2290,9 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                           recoveryModel={
                             modelView.kind === 'list' ? modelView.recoveryModel : undefined
                           }
+                          onManageImages={() =>
+                            navigate({ panel: 'model', view: { kind: 'image-services' } })
+                          }
                           onCreateProvider={openCreate}
                           onEditProvider={openEdit}
                           busyProviderId={busyProviderId}
@@ -2408,34 +2322,49 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                       description={statusMessage}
                     />
                   ) : null}
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      {canTestConnection ? (
+                  {formValue.type === 'codebuddy-subscription' && formValue.codeBuddySite ? (
+                    <CodeBuddySignIn
+                      key={formValue.codeBuddySite + (formValue.codeBuddyAuthMode ?? 'isolated')}
+                      mode={formValue.codeBuddyAuthMode ?? 'isolated'}
+                      site={formValue.codeBuddySite}
+                      onAdded={finishProviderForm}
+                      onCancel={closeForm}
+                    />
+                  ) : (
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        {canTestConnection ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            disabled={!canSave}
+                            onClick={() => void handleTestConnection()}
+                          >
+                            {isTestingConnection ? (
+                              <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                            ) : null}
+                            {isTestingConnection ? t('Testing…') : t('Test connection')}
+                          </Button>
+                        ) : null}
+                      </div>
+                      <div className="flex gap-2">
                         <Button
                           type="button"
-                          variant="outline"
-                          disabled={!canSave}
-                          onClick={() => void handleTestConnection()}
+                          variant="ghost"
+                          onClick={closeForm}
+                          disabled={isSaving}
                         >
-                          {isTestingConnection ? (
+                          {t('Cancel')}
+                        </Button>
+                        <Button type="button" onClick={() => void handleSave()} disabled={!canSave}>
+                          {isSaving ? (
                             <Loader2 className="size-4 animate-spin" aria-hidden="true" />
                           ) : null}
-                          {isTestingConnection ? t('Testing…') : t('Test connection')}
+                          {isSaving ? t('Saving…') : t('Save')}
                         </Button>
-                      ) : null}
+                      </div>
                     </div>
-                    <div className="flex gap-2">
-                      <Button type="button" variant="ghost" onClick={closeForm} disabled={isSaving}>
-                        {t('Cancel')}
-                      </Button>
-                      <Button type="button" onClick={() => void handleSave()} disabled={!canSave}>
-                        {isSaving ? (
-                          <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-                        ) : null}
-                        {isSaving ? t('Saving…') : t('Save')}
-                      </Button>
-                    </div>
-                  </div>
+                  )}
                 </SettingsFormFooter>
               ) : null}
             </div>
@@ -2469,16 +2398,13 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                     : t(
                         'Your provider edits have not been saved. Discard them and leave the editor?'
                       )
-                  : skillEditorBusy
-                    ? t('Wait for the current skill operation to finish before leaving.')
-                    : t('Your skill edits have not been saved. Discard them and leave the editor?')
+                  : t('Your changes have not been saved. Discard them and leave the editor?')
         }
         cancelLabel={t('Keep editing')}
         confirmLabel={t('Discard changes')}
         loading={
           connectionEditorBusy ||
           networkEditorBusy ||
-          skillEditorBusy ||
           resourceEditorBusy ||
           (isProviderFormOpen && isSaving)
         }
@@ -2500,7 +2426,6 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
           if (
             connectionEditorLeaveState.current?.busy ||
             networkEditorLeaveState.current?.busy ||
-            skillEditorLeaveState.current?.busy ||
             resourceEditorLeaveState.current?.busy ||
             providerEditorLeaveState.current?.busy
           )

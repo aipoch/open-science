@@ -7,11 +7,13 @@ import { HighlightedCodeLines } from './HighlightedCodeLines'
 const NotebookCodeBlock = ({
   code,
   language,
-  highlightLine
+  highlightLine,
+  deferHighlight
 }: {
   code: string
   language?: string
   highlightLine?: number
+  deferHighlight?: boolean
 }): React.JSX.Element => {
   const { t } = useTranslation()
   const [copied, setCopied] = useState(false)
@@ -49,6 +51,7 @@ const NotebookCodeBlock = ({
               code={code}
               language={language}
               highlightLine={highlightLine}
+              deferHighlight={deferHighlight}
               rowClassName="flex min-w-max"
               lineNumberClassName="inline-block pr-4"
               contentClassName="min-w-0 flex-1 whitespace-pre break-normal"

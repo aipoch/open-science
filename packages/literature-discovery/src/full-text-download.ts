@@ -1,15 +1,12 @@
 import { LiteratureProviderError } from './provider-error.js'
-import { lookup } from 'node:dns/promises'
-import { Agent, get } from 'node:https'
-import { connect as connectTls } from 'node:tls'
-import type { Duplex } from 'node:stream'
-export type ProxyTunnel = (
-  proxy: URL,
-  address: string,
-  port: number,
-  signal: AbortSignal
-) => Promise<Duplex>
-import { BlockList, isIP } from 'node:net'
+import {
+  publicDownloadUrl as fullTextUrl,
+  isPublicDownloadAddress as isPublicFullTextAddress,
+  requestPublicHttps,
+  type PublicDownloadTunnel
+} from '@aipoch/resilient-download'
+export { fullTextUrl, isPublicFullTextAddress }
+export type ProxyTunnel = PublicDownloadTunnel
 import type { LiteratureFullTextProgress } from './contracts.js'
 
 export class FullTextRateLimitError extends Error {
@@ -21,47 +18,20 @@ export class FullTextRateLimitError extends Error {
 }
 const retryAfterByOrigin = new Map<string, number>()
 
-const privateAddresses = new BlockList()
-for (const [address, prefix] of [
-  ['0.0.0.0', 8],
-  ['10.0.0.0', 8],
-  ['100.64.0.0', 10],
-  ['127.0.0.0', 8],
-  ['169.254.0.0', 16],
-  ['172.16.0.0', 12],
-  ['192.0.0.0', 24],
-  ['192.0.2.0', 24],
-  ['192.168.0.0', 16],
-  ['198.18.0.0', 15],
-  ['198.51.100.0', 24],
-  ['203.0.113.0', 24],
-  ['224.0.0.0', 4],
-  ['240.0.0.0', 4]
-] as const)
-  privateAddresses.addSubnet(address, prefix, 'ipv4')
-
-export const isPublicFullTextAddress = (address: string): boolean =>
-  isIP(address) === 4
-    ? !privateAddresses.check(address, 'ipv4')
-    : isIP(address) === 6 && /^[23][0-9a-f]{3}:/iu.test(address)
-
-export const fullTextUrl = (value: string): URL => {
-  const url = new URL(value)
-  if (
-    url.protocol !== 'https:' ||
-    url.username ||
-    url.password ||
-    (url.port && url.port !== '443') ||
-    isIP(url.hostname.replace(/^\[|\]$/gu, '')) ||
-    !url.hostname.includes('.') ||
-    /\.(localhost|local|internal)$/iu.test(url.hostname)
-  )
-    throw new Error('Full-text links must use public HTTPS URLs.')
-  return url
+// Europe PMC article routes and the PDF API it redirects to share the PMCID encoding.
+export const europePmcPdfPmcid = (url: URL): string | undefined => {
+  if (!['europepmc.org', 'www.europepmc.org'].includes(url.hostname)) return undefined
+  const article = /^\/articles\/(PMC\d+)\/?$/u.exec(url.pathname)
+  if (article && url.searchParams.get('pdf') === 'render') return article[1].toUpperCase()
+  const pmcid = url.searchParams.get('pmcid')
+  if (/^\/api\/getPdf\/?$/u.test(url.pathname) && pmcid && /^PMC\d+$/iu.test(pmcid))
+    return pmcid.toUpperCase()
+  return undefined
 }
 
-// Resolve and pin a public address for every connection, including redirects. Never send
-// application cookies or provider credentials to a PDF host.
+// Pin public DNS answers, including after redirects. Uniform fake-IP answers delegate
+// resolution and final-address policy to the configured proxy. Never send application
+// cookies or provider credentials to a PDF host.
 export const downloadFullText = async (
   rawUrl: string,
   maxBytes: number,
@@ -82,72 +52,17 @@ export const downloadFullText = async (
     signal.throwIfAborted()
     // Europe PMC's article route can return a browser challenge. Use its current PDF
     // API directly while retaining the reviewed candidate URL and attachment provenance.
-    const europeArticle = /^\/articles\/(PMC\d+)\/?$/u.exec(url.pathname)
-    if (
-      ['europepmc.org', 'www.europepmc.org'].includes(url.hostname) &&
-      europeArticle &&
-      url.searchParams.get('pdf') === 'render'
-    ) {
-      url = new URL(`https://europepmc.org/api/getPdf?pmcid=${europeArticle[1]}`)
+    const europePmcid = europePmcPdfPmcid(url)
+    if (europePmcid) {
+      url = new URL(`https://europepmc.org/api/getPdf?pmcid=${europePmcid}`)
     }
     const retryAt = retryAfterByOrigin.get(url.origin) ?? retryAfterByOrigin.get(origin)
     if (retryAt && retryAt > Date.now()) throw new FullTextRateLimitError(retryAt)
-    const proxy = await resolveProxy?.(url.href)
-    signal.throwIfAborted()
-    const agent = proxy ? new Agent({ keepAlive: false }) : undefined
-    if (agent && proxy) {
-      const target = url
-      agent.createConnection = (_options, callback) => {
-        void lookup(target.hostname, { all: true })
-          .then(async (addresses) => {
-            signal.throwIfAborted()
-            if (
-              !addresses.length ||
-              addresses.some(({ address }) => !isPublicFullTextAddress(address))
-            ) {
-              throw new Error('Full-text host did not resolve to a public address.')
-            }
-            if (!tunnel)
-              throw new Error('A proxy tunnel adapter is required for proxied downloads.')
-            const socket = await tunnel(new URL(proxy), addresses[0]!.address, 443, signal)
-            // CONNECT uses the pinned IP. TLS still authenticates the original publisher hostname.
-            return connectTls({ socket, servername: target.hostname })
-          })
-          .then(
-            (socket) => callback?.(null, socket),
-            (error: Error) => callback?.(error, undefined!)
-          )
-        return undefined
-      }
-    }
-    const response = await new Promise<import('node:http').IncomingMessage>((resolve, reject) => {
-      const request = get(
-        url,
-        {
-          signal,
-          ...(agent ? { agent } : {}),
-          headers: {
-            Accept: options.accept ?? 'application/pdf',
-            'User-Agent': 'Open-Science/1.0'
-          },
-          lookup: (hostname, options, callback) => {
-            void lookup(hostname, { all: true }).then(
-              (addresses) => {
-                const address = addresses.find((entry) => isPublicFullTextAddress(entry.address))
-                if (
-                  !address ||
-                  addresses.some((entry) => !isPublicFullTextAddress(entry.address))
-                ) {
-                  callback(new Error('Full-text host did not resolve to a public address.'), '', 4)
-                } else callback(null, options.all ? addresses : address.address, address.family)
-              },
-              (error: Error) => callback(error, '', 4)
-            )
-          }
-        },
-        resolve
-      )
-      request.on('error', reject)
+    const response = await requestPublicHttps(url.href, signal, {
+      accept: options.accept ?? 'application/pdf',
+      resolveProxy,
+      tunnel,
+      allowProxyHostnameResolution: true
     })
     if ([301, 302, 303, 307, 308].includes(response.statusCode ?? 0)) {
       response.destroy()

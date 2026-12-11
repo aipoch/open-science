@@ -3,7 +3,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 
 const { nativeProseInkTopLimit, nativeOwnedFigureInkBottom, nativeFigureLabelBounds } =
-  await import(pathToFileURL(resolve('resources/literature-pdf-figure-crop-geometry.mjs')).href)
+  await import(pathToFileURL(resolve('resources/figure/crop-geometry.mjs')).href)
 const fixture = (): ReturnType<typeof JSON.parse> => ({
   figure: {
     rect: [10, 100, 200, 250],

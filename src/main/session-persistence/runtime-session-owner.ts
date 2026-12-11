@@ -1,3 +1,5 @@
+import { recoverableConversationPrompt } from '../../shared/conversation-recovery'
+import { classifyFailure } from '../../shared/failure/classify'
 import { hasPendingSandboxNetworkApproval } from '../../shared/sandbox-network-approval'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import { isDeepStrictEqual } from 'node:util'
@@ -11,11 +13,14 @@ import {
 import { hasDurableRuntimeSessionAdmission } from '../../shared/runtime-session-admission'
 import {
   applyRuntimeSessionEvents,
+  applyRuntimeSessionEventsWithChanges,
   attachRuntimeSessionArtifacts,
+  type RuntimeSessionChanges,
   type RuntimeSessionScope
 } from '../../shared/runtime-session-projection'
 import {
   INTERRUPTED_TURN_ERROR,
+  latestTurnAnchor,
   materializeSessionConversationGraph,
   setTurnOutcome,
   type MessageAttribution,
@@ -23,7 +28,10 @@ import {
   type PersistedChatSession
 } from '../../shared/session-persistence'
 import type { AgentFrameworkId } from '../../shared/settings'
+import { DelegationSettlementAdmissionError } from '../../shared/task-continuation'
+import { uploadIdentityKey } from '../../shared/uploads'
 import { matchPlanDelivery } from '../session-plan/plan-delivery'
+import type { RuntimeSessionMutationOptions } from './runtime-session-mutation'
 
 const log = createLogger('session-persistence')
 
@@ -31,10 +39,10 @@ const DEFAULT_FLUSH_INTERVAL_MS = 2_000
 const MAX_RETAINED_TURNS = 500
 const MAX_RETAINED_PUBLICATIONS = 500
 export const TERMINAL_COMMIT_MAX_ATTEMPTS = 3
-export const TERMINAL_COMMIT_RETRY_BUDGET_MS = 2_000
+export const TERMINAL_COMMIT_RETRY_BUDGET_MS = 30_000
 export const TERMINAL_COMMIT_INITIAL_BUDGET_MS = 500
-export const TERMINAL_ADMISSION_WAIT_BUDGET_MS =
-  TERMINAL_COMMIT_INITIAL_BUDGET_MS + TERMINAL_COMMIT_RETRY_BUDGET_MS
+export const TERMINAL_ADMISSION_WAIT_BUDGET_MS = 2_500
+export const TERMINAL_CONTINUATION_WAIT_BUDGET_MS = 30_000
 
 export type RuntimeSessionTurnScope = RuntimeSessionScope & {
   projectId: string
@@ -63,8 +71,19 @@ export type RuntimeSessionAdmission = {
   // Main-only identity of the fenced reliable message; never serialized as provider binding.
   delegatedMessageId?: string
   // Main-owned application turns create their prompt and execution authority in one commit.
-  applicationPrompt?: { text: string; attribution: MessageAttribution }
+  applicationPrompt?: {
+    text: string
+    attribution: MessageAttribution
+    beforeSessionWrite?: () => Promise<void>
+  }
   approvedHandoffContinuation?: boolean
+  // Set only for a wake emitted by Main's live child settlement dispatcher.
+  delegationSettlement?: boolean
+}
+
+export type RuntimeSessionContinuationAdmission = {
+  signal: AbortSignal
+  assertCurrent: () => void
 }
 
 export type RuntimeSessionArtifactPublicationReceipt = {
@@ -99,10 +118,14 @@ type RuntimeSessionOwnerDependencies = {
   loadSession(scope: RuntimeSessionTurnScope): Promise<PersistedChatSession | undefined>
   mutateSession(
     scope: RuntimeSessionTurnScope,
-    mutate: (latest: PersistedChatSession) => PersistedChatSession
+    mutate: (latest: PersistedChatSession) => PersistedChatSession,
+    options?: RuntimeSessionMutationOptions
   ): Promise<PersistedChatSession>
   finalizeArtifacts(request: { claimId: string; messageId: string }): Promise<ArtifactFile[]>
   onCommitted?(session: PersistedChatSession): void
+  // Publishes a Main-owned Session snapshot that has no corresponding provider event, such as the
+  // durable unreadable-image marker, so the active renderer projects it immediately.
+  publishSessionUpdated?(session: PersistedChatSession): void
   onTerminalCommitExhausted?(
     scope: RuntimeSessionTurnScope,
     event: AcpRuntimeEvent,
@@ -122,8 +145,10 @@ type Turn = {
   acceptedEventIds: Set<string>
   terminalEventIds: Set<string>
   tail: Promise<void>
+  flushOperation?: Promise<PersistedChatSession | undefined>
   cancelScheduledFlush?: () => void
   terminalObserved: boolean
+  terminalReceipt?: { eventId: string; promise: Promise<void>; resolve: () => void }
   replayConsumptionPending: boolean
   approvedHandoffFailures?: Map<string, () => boolean>
   approvedHandoffContinuation?: () => boolean
@@ -251,6 +276,21 @@ const admitApplicationPrompt = (
   if (!application) return session
   if (application.attribution.kind !== 'application')
     throw new Error('Runtime application prompt requires application attribution.')
+  if (application.attribution.feature === 'schedule') {
+    if (session.conversationGraph?.messages.some((message) => message.id === scope.promptMessageId))
+      throw new Error('Scheduled occurrence has already been admitted.')
+    if (
+      session.activeRun ||
+      session.status.startsWith('waiting-') ||
+      session.runtimeContext?.plan?.approval === 'pending' ||
+      session.runtimeContext?.permission?.state === 'pending' ||
+      hasPendingSandboxNetworkApproval(session) ||
+      session.resumeRecovery ||
+      session.promptPreparation ||
+      session.packageOrigin
+    )
+      throw new Error('The scheduled conversation needs attention before starting another turn.')
+  }
   if (session.archivedAt !== undefined)
     throw new Error('Cannot admit an application prompt to an archived Session.')
   if (session.activeRun && session.activeRun.promptMessageId !== scope.promptMessageId)
@@ -315,9 +355,7 @@ const resolvePromptRuntimeSegmentId = (
     .filter(({ agentFrameId }) => agentFrameId === scope.agentFrameId)
     .at(-1)
   const originalSegment = graph?.runtimeSegments.find(({ id }) => id === prompt.runtimeSegmentId)
-  const hasRecovery =
-    session.resumeRecovery?.kind === 'resume-required' &&
-    session.resumeRecovery.promptMessageId === scope.promptMessageId
+  const hasRecovery = recoverableConversationPrompt(session, scope.promptMessageId) !== undefined
   const hasAdmission =
     graph &&
     hasDurableRuntimeSessionAdmission(
@@ -418,6 +456,51 @@ const continuationRunFor = (
   return {
     promptMessageId: scope.promptMessageId,
     startedAt: Math.max(now, (session.runtimeTranscriptLastRun?.startedAt ?? 0) + 1)
+  }
+}
+
+const delegationSettlementRunFor = (
+  session: PersistedChatSession,
+  scope: RuntimeSessionTurnScope,
+  now: number
+): PersistedActiveRun => {
+  const graph = session.conversationGraph
+  const previous = session.runtimeTranscriptLastRun
+  // The settlement scheduler captures the prompt's own Segment. Reliable message delivery can
+  // create a new Segment on the same branch; an older wake must not borrow that execution scope.
+  const segment = graph?.runtimeSegments.findLast(
+    ({ agentFrameId }) => agentFrameId === scope.agentFrameId
+  )
+  if (
+    !graph ||
+    graph.rootFrameId !== scope.agentFrameId ||
+    graph.activeFrameId !== scope.agentFrameId ||
+    graph.frames.find(({ id }) => id === scope.agentFrameId)?.activeBranchId !==
+      scope.messageBranchId ||
+    segment?.id !== scope.runtimeSegmentId ||
+    segment.endedAt !== undefined ||
+    previous?.promptMessageId !== scope.promptMessageId
+  )
+    throw new DelegationSettlementAdmissionError()
+  const prompt = latestTurnAnchor(resolveActiveConversationMessages(graph))
+  if (prompt?.id !== scope.promptMessageId) throw new DelegationSettlementAdmissionError()
+  if (hasPendingSandboxNetworkApproval(session))
+    throw new DelegationSettlementAdmissionError('network_approval_pending')
+  if (
+    prompt.turnOutcome?.kind !== 'completed' ||
+    session.activeRun ||
+    session.status !== 'idle' ||
+    session.archivedAt !== undefined ||
+    session.packageOrigin ||
+    session.resumeRecovery ||
+    session.promptPreparation ||
+    session.runtimeContext?.permission?.state === 'pending' ||
+    session.runtimeContext?.plan?.approval === 'pending'
+  )
+    throw new Error('The parent Session is not ready for a background continuation.')
+  return {
+    promptMessageId: scope.promptMessageId,
+    startedAt: Math.max(now, previous.startedAt + 1)
   }
 }
 
@@ -547,14 +630,110 @@ export class RuntimeSessionOwner {
     }
   }
 
-  async assertAdmissionAvailable(sessionId: string): Promise<void> {
-    const pending = [...this.turns.values()]
-      .filter(
-        (turn) =>
-          turn.scope.sessionId === sessionId &&
-          (turn.terminalCommit || (turn.terminalObserved && turn.pending.length > 0))
+  private pendingTerminalTurns(sessionId: string): Turn[] {
+    return [...this.turns.values()].filter(
+      (turn) =>
+        turn.scope.sessionId === sessionId &&
+        (turn.terminalCommit || (turn.terminalObserved && turn.pending.length > 0))
+    )
+  }
+
+  private async waitForStorage<Result>(
+    operation: Promise<Result>,
+    signal: AbortSignal,
+    deadline: number
+  ): Promise<Result> {
+    let onAbort!: () => void
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const aborted = new Promise<never>((_, reject) => {
+      onAbort = () => reject(signal.reason)
+      if (signal.aborted) onAbort()
+      else signal.addEventListener('abort', onAbort, { once: true })
+    })
+    const timedOut = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => {
+          reject(new Error('Main runtime completion has not committed yet.'))
+        },
+        Math.max(0, deadline - Date.now())
       )
-      .map((turn) => turn.tail)
+    })
+    try {
+      return await Promise.race([operation, aborted, timedOut])
+    } finally {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', onAbort)
+    }
+  }
+
+  async waitForTerminalWrites(
+    sessionId: string,
+    signal: AbortSignal,
+    deadline = Date.now() + TERMINAL_CONTINUATION_WAIT_BUDGET_MS
+  ): Promise<void> {
+    signal.throwIfAborted()
+    const startedAt = Date.now()
+    let waiting = false
+    try {
+      for (;;) {
+        signal.throwIfAborted()
+        if (Date.now() >= deadline)
+          throw new Error('Main runtime completion has not committed yet.')
+        const pending = this.pendingTerminalTurns(sessionId).map((turn) => {
+          // A delayed flush has no unsettled tail yet. Start it here and observe its real
+          // failure, while leaving retained terminal batches available for atomic adoption.
+          const operation =
+            turn.flushOperation ??
+            (turn.terminalCommit ? turn.tail : this.flush(sessionId, turn.scope.promptMessageId))
+          return { turn, tail: turn.tail, operation }
+        })
+        if (pending.length > 0 && !waiting) {
+          waiting = true
+          try {
+            log.debug('Waiting for runtime terminal writes before continuation', { sessionId })
+          } catch (loggingError) {
+            void loggingError
+          }
+        }
+        await this.waitForStorage(
+          Promise.all(pending.map(({ operation }) => operation)),
+          signal,
+          deadline
+        )
+        signal.throwIfAborted()
+        if (
+          pending.every(
+            ({ turn, tail }) =>
+              turn.tail === tail && (turn.pending.length === 0 || turn.terminalCommit)
+          ) &&
+          this.pendingTerminalTurns(sessionId).every((turn) =>
+            pending.some((entry) => entry.turn === turn)
+          )
+        )
+          return
+      }
+    } catch (error) {
+      try {
+        if (!signal.aborted && Date.now() >= deadline) {
+          log.warn('Runtime terminal write wait timed out', {
+            sessionId,
+            elapsedMs: Date.now() - startedAt
+          })
+        } else if (signal.aborted && waiting) {
+          log.debug('Runtime terminal write wait cancelled', {
+            sessionId,
+            elapsedMs: Date.now() - startedAt
+          })
+        }
+      } catch (loggingError) {
+        void loggingError
+      }
+      throw error
+    }
+  }
+
+  async assertAdmissionAvailable(sessionId: string): Promise<void> {
+    const pending = this.pendingTerminalTurns(sessionId).map((turn) => turn.tail)
     if (pending.length === 0) return
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
@@ -572,13 +751,78 @@ export class RuntimeSessionOwner {
     }
   }
 
+  // Prompt preparation proves which uploaded images could not be decoded. Persist that fact on the
+  // containing Message so every renderer shows the same warning, including after a reload. A failed
+  // marker write is logged by the caller and never changes the prompt outcome.
+  async markPromptUploadsUnreadable(input: {
+    projectId: string
+    sessionId: string
+    promptMessageId: string
+    uploads: ReadonlyArray<Readonly<{ id: string; versionId?: string }>>
+  }): Promise<void> {
+    const identities = new Set(input.uploads.map(uploadIdentityKey))
+    if (identities.size === 0) return
+    const scope: RuntimeSessionTurnScope = {
+      projectId: input.projectId,
+      sessionId: input.sessionId,
+      promptMessageId: input.promptMessageId,
+      agentFrameId: '',
+      messageBranchId: '',
+      runtimeSegmentId: '',
+      executionId: `attachment-integrity:${input.promptMessageId}`
+    }
+    const markMessage = <
+      Message extends { id: string; uploads?: Array<{ id: string; versionId?: string }> }
+    >(
+      message: Message
+    ): Message => {
+      if (message.id !== input.promptMessageId) return message
+      const matches = (upload: { id: string; versionId?: string }): boolean =>
+        identities.has(uploadIdentityKey(upload))
+      if (!message.uploads?.some(matches)) return message
+      return {
+        ...message,
+        uploads: message.uploads.map((upload) =>
+          matches(upload) ? { ...upload, imageUnreadable: true as const } : upload
+        )
+      }
+    }
+    const committed = await this.dependencies.mutateSession(scope, (latest) => ({
+      ...latest,
+      messages: latest.messages.map(markMessage),
+      ...(latest.conversationGraph
+        ? {
+            conversationGraph: {
+              ...latest.conversationGraph,
+              messages: latest.conversationGraph.messages.map(markMessage)
+            }
+          }
+        : {})
+    }))
+    this.publishSessionUpdated(committed)
+  }
+
   async begin(
     scope: RuntimeSessionTurnScope,
-    admission: RuntimeSessionAdmission = {}
+    admission: RuntimeSessionAdmission = {},
+    continuation?: RuntimeSessionContinuationAdmission
   ): Promise<PersistedChatSession> {
-    // Bound only waiting for an already-owned physical write, before queuing any admission work.
-    // A timeout cannot leave a callback that later admits an orphan turn after the caller rejected.
-    await this.assertAdmissionAvailable(scope.sessionId)
+    // Continuations have a fresh storage budget after Skill/reload preparation. Controls stay
+    // separate from admission because its remaining provider bindings are persisted below.
+    const deadline = Date.now() + TERMINAL_CONTINUATION_WAIT_BUDGET_MS
+    const assertCurrent = (): void => {
+      if (!continuation) return
+      continuation.signal.throwIfAborted()
+      continuation.assertCurrent()
+      if (Date.now() >= deadline) throw new Error('Main runtime completion has not committed yet.')
+    }
+    const wait = <Result>(operation: Promise<Result>): Promise<Result> =>
+      continuation ? this.waitForStorage(operation, continuation.signal, deadline) : operation
+    assertCurrent()
+    if (continuation)
+      await this.waitForTerminalWrites(scope.sessionId, continuation.signal, deadline)
+    else await this.assertAdmissionAvailable(scope.sessionId)
+    assertCurrent()
     // Detached responses are published against the stopped interaction. Plan feedback
     // then starts a different prompt, while approval/question answers reuse the old one.
     // A queued follow-up must not wait behind detached terminal retries. Include prior terminal
@@ -588,10 +832,12 @@ export class RuntimeSessionOwner {
     for (const turn of this.turns.values()) {
       if (turn.scope.sessionId === scope.sessionId && turn.terminalObserved) {
         if (turn.terminalCommit) priorBatches.push({ turn, batch: turn.pending.slice() })
-        else await this.flush(scope.sessionId, turn.scope.promptMessageId)
+        else await wait(this.flush(scope.sessionId, turn.scope.promptMessageId))
       }
     }
-    let loaded = await this.dependencies.loadSession(scope)
+    assertCurrent()
+    let loaded = await wait(this.dependencies.loadSession(scope))
+    assertCurrent()
     if (!loaded) throw new Error('Runtime Session turn is not durable.')
     for (const { turn, batch } of priorBatches) loaded = this.applyTurnEvents(loaded, turn, batch)
     const sameExecution =
@@ -608,9 +854,14 @@ export class RuntimeSessionOwner {
       loaded = admitApplicationPrompt(loaded, scope, admission, this.now())
       loaded = admitDelegatedMessage(loaded, scope, admission, this.now())
     }
-    const continuationRun =
-      continuationRunFor(loaded, scope, this.now(), admission.planDeliveryCommandId) ??
-      this.approvedHandoffRunFor(loaded, scope, admission)
+    const resolveContinuationRun = (
+      session: PersistedChatSession
+    ): PersistedActiveRun | undefined =>
+      admission.delegationSettlement && !sameExecution
+        ? delegationSettlementRunFor(session, scope, this.now())
+        : (continuationRunFor(session, scope, this.now(), admission.planDeliveryCommandId) ??
+          this.approvedHandoffRunFor(session, scope, admission))
+    const continuationRun = resolveContinuationRun(loaded)
     const promptRuntimeSegmentId = sameExecution
       ? previousTurn.promptRuntimeSegmentId
       : admission.delegatedMessageId
@@ -649,15 +900,20 @@ export class RuntimeSessionOwner {
     }
     // The coordinator stamps Main's runtime ownership in this identity mutation. Await it before
     // provider dispatch so a renderer save can never become the first durable writer for the turn.
-    const session = await this.mutateSession(scope, 'begin-turn', (latest) => {
+    const admissionStarted = Promise.withResolvers<void>()
+    await admission.applicationPrompt?.beforeSessionWrite?.()
+    assertCurrent()
+    const committing = this.mutateSession(scope, 'begin-turn', (latest) => {
+      // This callback can be queued behind a global operation. A rejected wait must never
+      // gain durable execution authority when that operation eventually releases the lane.
+      assertCurrent()
+      admissionStarted.resolve()
       for (const { turn, batch } of priorBatches) latest = this.applyTurnEvents(latest, turn, batch)
       latest = admitApplicationPrompt(latest, scope, admission, this.now())
       latest = admitDelegatedMessage(latest, scope, admission, this.now())
-      // Re-derive against the durable record Main is about to write: only a still-parked turn may
-      // be continued, and its re-armed run has to be newer than the run it replaces.
-      const resumedRun =
-        continuationRunFor(latest, scope, this.now(), admission.planDeliveryCommandId) ??
-        this.approvedHandoffRunFor(latest, scope, admission)
+      // Recheck against the durable record Main is about to write, including the parent path for
+      // a settlement wake. A re-armed run must be newer than the run it replaces.
+      const resumedRun = resolveContinuationRun(latest)
       if (
         !admission.delegatedMessageId &&
         resolvePromptRuntimeSegmentId(latest, scope) !== promptRuntimeSegmentId
@@ -670,12 +926,14 @@ export class RuntimeSessionOwner {
         delegatedMessageId: _delegatedMessageId,
         applicationPrompt: _applicationPrompt,
         approvedHandoffContinuation: _approvedHandoffContinuation,
+        delegationSettlement: _delegationSettlement,
         ...runtimeBinding
       } = admission
       void _planDeliveryCommandId
       void _delegatedMessageId
       void _applicationPrompt
       void _approvedHandoffContinuation
+      void _delegationSettlement
       const durableAdmission = {
         executionId: scope.executionId,
         promptMessageId: scope.promptMessageId,
@@ -716,6 +974,12 @@ export class RuntimeSessionOwner {
       }
       return next
     })
+    if (continuation) {
+      await wait(Promise.race([admissionStarted.promise, committing.then(() => undefined)]))
+    }
+    // Once the physical admission write starts, await its result rather than abandoning it.
+    // Prompt workflow owns cancellation before dispatch after an already-started write finishes.
+    const session = await committing
     for (const { turn, batch } of priorBatches) {
       turn.pending = turn.pending.filter((event) => !batch.some(({ id }) => id === event.id))
       if (turn.terminalCommit && turn.pending.length === 0) {
@@ -878,6 +1142,8 @@ export class RuntimeSessionOwner {
         runtimeSegmentId: turn.scope.runtimeSegmentId
       }
     }
+    const { promise, resolve } = Promise.withResolvers<void>()
+    turn.terminalReceipt = { eventId: event.id, promise, resolve }
     this.accept(event)
     try {
       await this.flushTerminalWithin(turn, TERMINAL_COMMIT_INITIAL_BUDGET_MS, event.id)
@@ -990,7 +1256,11 @@ export class RuntimeSessionOwner {
   private async flushTerminalWithin(turn: Turn, budget: number, eventId: string): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined
     let timedOut = false
-    const flushed = this.flush(turn.scope.sessionId, turn.scope.promptMessageId)
+    const flush = this.flush(turn.scope.sessionId, turn.scope.promptMessageId)
+    // The lane continues indexing and may drain more events. Only this terminal event's
+    // authoritative commit can acknowledge it before the full flush completes.
+    const receipt = turn.terminalReceipt
+    const flushed = receipt?.eventId === eventId ? Promise.race([receipt.promise, flush]) : flush
     // A write that outlives its budget may still commit. Judge it by its eventual result so a slow
     // success publishes the real terminal instead of leaving only the uncommitted live release.
     void flushed.then(
@@ -1030,11 +1300,7 @@ export class RuntimeSessionOwner {
     const turn = this.turns.get(turnKey(sessionId, promptMessageId))
     const commit = turn?.terminalCommit
     if (!turn || !commit || turn.scope.executionId !== executionId) return
-    await this.flushTerminalWithin(
-      turn,
-      TERMINAL_COMMIT_INITIAL_BUDGET_MS + TERMINAL_COMMIT_RETRY_BUDGET_MS,
-      commit.event.id
-    )
+    await this.flushTerminalWithin(turn, TERMINAL_ADMISSION_WAIT_BUDGET_MS, commit.event.id)
     if (turn.terminalCommit !== commit) return
     turn.terminalCommit = undefined
     this.publishTerminal({ ...commit.event, publicationOwner: 'main' }, commit.publish)
@@ -1095,7 +1361,7 @@ export class RuntimeSessionOwner {
       interruptionCause: 'terminal-commit-failed',
       terminalCommitFailure: missing ? 'missing-record' : 'storage',
       terminalCommitError: message,
-      errorReportable: false,
+      failure: classifyFailure({ origin: 'session' }),
       publicationOwner: 'main'
     }
     try {
@@ -1131,9 +1397,14 @@ export class RuntimeSessionOwner {
     turn.cancelScheduledFlush?.()
     turn.cancelScheduledFlush = undefined
     const operation = turn.tail.then(() => this.flushTurn(turn))
+    turn.flushOperation = operation
     turn.tail = operation.then(
-      () => undefined,
-      () => undefined
+      () => {
+        if (turn.flushOperation === operation) turn.flushOperation = undefined
+      },
+      () => {
+        if (turn.flushOperation === operation) turn.flushOperation = undefined
+      }
     )
     return operation
   }
@@ -1143,7 +1414,11 @@ export class RuntimeSessionOwner {
     while (turn.pending.length > 0 || turn.replayConsumptionPending) {
       const batch = turn.pending.slice()
       const consumeReplay = turn.replayConsumptionPending
-      committed = await this.mutateSession(turn.scope, 'flush-events', (latest) => {
+      let projection: PersistedChatSession | undefined
+      let changes: RuntimeSessionChanges | undefined
+      const applyBatch = (latest: PersistedChatSession): PersistedChatSession => {
+        projection = undefined
+        changes = undefined
         if (this.turns.get(turnKey(turn.scope.sessionId, turn.scope.promptMessageId)) !== turn)
           return latest
         // Admission may have included this batch while an older physical write was waiting for
@@ -1163,9 +1438,17 @@ export class RuntimeSessionOwner {
           latest.activeRun.startedAt > turn.runStartedAt
         )
           return latest
-        const next = this.applyTurnEvents(latest, turn, remainingBatch)
+        // A guarded handoff batch may return latest unchanged. Replay receipt cleanup still
+        // owns a fresh root so the pure-mutation path never deletes fields from its input.
+        const reduced: { session: PersistedChatSession; changes?: RuntimeSessionChanges } =
+          consumeReplay || remainingBatch.some(({ id }) => turn.approvedHandoffFailures?.has(id))
+            ? { session: this.applyTurnEvents(latest, turn, remainingBatch) }
+            : applyRuntimeSessionEventsWithChanges(latest, turn.scope, remainingBatch)
+        const next = { ...reduced.session }
+        changes = reduced.changes
         if (consumeReplay) {
           delete next.pendingHistoryReplay
+          delete next.codexHistoryReplayDestination
           delete next.branchContextResetRequired
           // Only decisions from before this Attempt were delivered by its prompt. A new question
           // answered during this Attempt belongs to a later continuation and keeps its receipt.
@@ -1198,7 +1481,23 @@ export class RuntimeSessionOwner {
           }
           next.updatedAt = Math.max(next.updatedAt, this.now())
         }
+        projection = next
         return next
+      }
+      const receipt = turn.terminalReceipt
+      const acknowledge =
+        receipt && batch.some(({ id }) => id === receipt.eventId) ? receipt.resolve : undefined
+      committed = await this.mutateSession(turn.scope, 'flush-events', applyBatch, {
+        // The projection is produced by applyBatch during the mutation, so bind the hint lazily.
+        getChanges: (candidate) =>
+          projection &&
+          candidate.conversationGraph === projection.conversationGraph &&
+          candidate.messages === projection.messages &&
+          candidate.activities === projection.activities &&
+          candidate.activityGroups === projection.activityGroups
+            ? changes
+            : undefined,
+        ...(acknowledge ? { onJsonCommitted: acknowledge } : {})
       })
       const committedIds = new Set(batch.map(({ id }) => id))
       turn.pending = turn.pending.filter(({ id }) => !committedIds.has(id))
@@ -1324,10 +1623,17 @@ export class RuntimeSessionOwner {
     scope: RuntimeSessionTurnScope,
     phase:
       'begin-turn' | 'prepare-permission' | 'flush-events' | 'stage-artifacts' | 'attach-artifacts',
-    mutate: (latest: PersistedChatSession) => PersistedChatSession
+    mutate: (latest: PersistedChatSession) => PersistedChatSession,
+    options?: RuntimeSessionMutationOptions
   ): Promise<PersistedChatSession> {
     try {
-      return await this.dependencies.mutateSession(scope, mutate)
+      return await this.dependencies.mutateSession(scope, mutate, {
+        ...(phase === 'flush-events' || phase === 'stage-artifacts' || phase === 'attach-artifacts'
+          ? { immutableCanonicalTranscript: true as const }
+          : {}),
+        ...(options?.getChanges ? { getChanges: options.getChanges } : {}),
+        ...(options?.onJsonCommitted ? { onJsonCommitted: options.onJsonCommitted } : {})
+      })
     } catch (error) {
       try {
         log.warn('Runtime Session mutation failed', {
@@ -1346,6 +1652,14 @@ export class RuntimeSessionOwner {
         // Logging cannot change the rejection or discard the batch retained for retry.
       }
       throw error
+    }
+  }
+
+  private publishSessionUpdated(session: PersistedChatSession): void {
+    try {
+      this.dependencies.publishSessionUpdated?.(session)
+    } catch {
+      // Publication is observational and cannot erase a durable marker.
     }
   }
 

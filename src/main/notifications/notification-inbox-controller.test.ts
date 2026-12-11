@@ -23,6 +23,11 @@ const repository = (
     markRead: vi.fn(async () => ({ changed: true, unreadCount: 0, latestSequence: 1 })),
     markAllRead: vi.fn(async () => ({ changed: true, unreadCount: 0, latestSequence: 1 })),
     markSessionsRead: vi.fn(async () => ({ changed: true, unreadCount: 0, latestSequence: 1 })),
+    markVisibleSessionsRead: vi.fn(async () => ({
+      changed: true,
+      unreadCount: 0,
+      latestSequence: 1
+    })),
     markSessionTaskOutcomesRead: vi.fn(async () => ({
       changed: true,
       unreadCount: 0,
@@ -78,6 +83,30 @@ describe('createNotificationInboxController', () => {
     inbox.configureDesktop()
     inbox.refreshBadge()
     expect(setCount).toHaveBeenCalledOnce()
+  })
+
+  it('waits for the viewed film notification to be recorded before marking it read', async () => {
+    const available = Promise.withResolvers<boolean>()
+    const db = repository()
+    const inbox = createNotificationInboxController({ repository: db, onChanged: vi.fn() })
+    inbox.setSessionAvailability(() => available.promise)
+    const id = 'research-film:["p","s","film-1"]'
+    const recording = inbox.record({
+      dedupeKey: id,
+      kind: 'task.completed',
+      projectId: 'p',
+      sessionId: 's',
+      originId: 'film-1',
+      title: 'Research film ready',
+      summary: 'A task completed.'
+    })
+    const reading = inbox.markRead([id])
+    await Promise.resolve()
+    expect(db.markRead).not.toHaveBeenCalled()
+    available.resolve(true)
+    await Promise.all([recording, reading])
+    expect(db.record).toHaveBeenCalledWith(expect.objectContaining({ id }))
+    expect(db.markRead).toHaveBeenCalledWith([id], expect.any(Number))
   })
 
   it('expires only transient authorization requests during startup restore', async () => {
@@ -292,15 +321,15 @@ describe('createNotificationInboxController', () => {
     inbox.handleWindowCreated()
     resolveFocus(true)
     await oldView
-    expect(db.markSessionsRead).not.toHaveBeenCalled()
+    expect(db.markVisibleSessionsRead).not.toHaveBeenCalled()
     const detachedView = inbox.syncViewState({ visibleSessionId: 'old-session' })
     inbox.configureDesktop()
     resolveFocus(true)
     await detachedView
-    expect(db.markSessionsRead).not.toHaveBeenCalled()
+    expect(db.markVisibleSessionsRead).not.toHaveBeenCalled()
   })
 
-  it('auto-acknowledges all session notifications when a conversation becomes visible', async () => {
+  it('auto-acknowledges visible conversation notifications', async () => {
     const db = repository()
     const inbox = createNotificationInboxController({
       repository: db,
@@ -311,7 +340,7 @@ describe('createNotificationInboxController', () => {
 
     await inbox.syncViewState({ visibleSessionId: 'session-1' })
 
-    expect(db.markSessionsRead).toHaveBeenCalledWith(['session-1'], 5000)
+    expect(db.markVisibleSessionsRead).toHaveBeenCalledWith(['session-1'], 5000)
     expect(db.markSessionTaskOutcomesRead).not.toHaveBeenCalled()
   })
 })

@@ -1,3 +1,4 @@
+import { notebookExecutionIntent, markNotebookExecutionIntent } from '../notebook/execution-intent'
 import { runtimeMetadata } from '../runtime-metadata'
 import { parseArtifactVersionLocator } from '../../shared/artifact-version-locator'
 import { parseUploadVersionReference } from '../../shared/uploads'
@@ -18,6 +19,7 @@ import {
   DelegateMessagePreAcceptanceError
 } from '../delegation/execution-port'
 import { createProductionDelegatedWorkComposition } from '../delegation/production-composition'
+import type { DelegatedWorkRecordCommands } from '../delegation/session-records'
 import { createProductionDelegatedFrameworkRuntime } from '../delegation/production-framework-runtime'
 import { createDelegationSettlementContinuationDispatch } from '../delegation/settlement-continuation-dispatch'
 import { GrantedLocalRootsRepository } from '../local-fs/granted-roots-repository'
@@ -29,12 +31,7 @@ import type { NotebookRuntimeService } from '../notebook/runtime-service'
 import { createPermissionGrantRegistry } from '../permission-grants/registry'
 import { broadcastToRenderers } from '../renderer-broadcast'
 import { type ReviewerCommandOwner } from '../reviewer/ipc'
-import type {
-  SessionPersistenceCommands,
-  SessionCatalog,
-  SessionMutation,
-  SessionRuntimeContextCommands
-} from '../session-persistence/coordinator'
+import type { SessionPersistenceCommands } from '../session-persistence/coordinator'
 import { createDefaultSessionRepository } from '../session-persistence/ipc'
 import { createSessionRuntimeLookup } from '../session-persistence/runtime-lookup'
 import { SettingsService } from '../settings/service'
@@ -82,31 +79,8 @@ export function composeDelegation({
   artifactHandlersRef: { current: ArtifactHandlers | undefined }
   reviewerCommandOwnerRef: { current: ReviewerCommandOwner | undefined }
   permissionGrantRegistry: Awaited<ReturnType<typeof createPermissionGrantRegistry>>
-  sessionPersistenceCoordinator: SessionCatalog &
-    SessionMutation &
-    SessionRuntimeContextCommands &
-    Pick<
-      SessionPersistenceCommands,
-      | 'acknowledgeUncertainMessage'
-      | 'admitMessageCommand'
-      | 'admitQuestion'
-      | 'applyAgentEvent'
-      | 'attachDelegatedMessageArtifacts'
-      | 'cancelQuestions'
-      | 'completeChildTurn'
-      | 'confirmQuestion'
-      | 'createChildren'
-      | 'readChildren'
-      | 'saveSession'
-      | 'settleMessage'
-      | 'startAttemptRuntime'
-      | 'startContinuationAttempt'
-      | 'startMessageDispatch'
-      | 'startPendingMessageTurn'
-      | 'submitStructuredOutput'
-      | 'transitionAttempt'
-      | 'updateQuestionDraft'
-    >
+  sessionPersistenceCoordinator: DelegatedWorkRecordCommands &
+    Pick<SessionPersistenceCommands, 'saveSession'>
   archiveCoordinator: ArchiveCoordinator
   notebookService: NotebookRuntimeService
   specialistService: SpecialistService
@@ -129,6 +103,10 @@ export function composeDelegation({
   const delegatedFrameworks = createProductionDelegatedFrameworkRuntime({
     capacity: 4,
     dataRoot: resolveDataRoot(),
+    // Attempts that resolve the same OpenCode process and Skill configuration share one process.
+    // Other frameworks keep a runtime per Attempt: Codex pins CODEX_HOME per Attempt, Claude Code
+    // spawns a native process per Session, and CodeBuddy serializes prompts per process.
+    shareDelegateRuntimes: true,
     runtime: {
       appVersion: runtimeMetadata().version,
       mcpEntryPath: mainEntryPath,
@@ -146,7 +124,6 @@ export function composeDelegation({
       permissionGrantRegistry,
       grantedRootsRepository,
       specialistService,
-      sessionPersistenceCoordinator,
       getShellRuntimeBinding: getAvailableShellRuntimeBinding
     },
     notebookRpcServer: requireNotebookRpcServer,
@@ -159,7 +136,8 @@ export function composeDelegation({
     repository: artifactRepository,
     runRegistry: artifactRunRegistry,
     notebookArtifactSourceScope: createNotebookArtifactSourceScopeProvider(dataRoot),
-    issueRpcCapability: (binding) => requireNotebookRpcServer().issueArtifactRunCapability(binding),
+    issueRpcCapability: (binding, isOwnerActive) =>
+      requireNotebookRpcServer().issueArtifactRunCapability(binding, undefined, isOwnerActive),
     revokeRpcCapability: (token) => requireNotebookRpcServer().revokeArtifactRunCapability(token),
     provenance: artifactProvenanceRepository
   })
@@ -186,6 +164,12 @@ export function composeDelegation({
     onAgentRuntimeUpdate: (update) => broadcastToRenderers('acp:agent-runtime-update', update),
     settlementContinuations: {
       dispatch: createDelegationSettlementContinuationDispatch({
+        trackTaskContinuation: (identity, send) => {
+          const activeRuntime = runtimeRef.current
+          return activeRuntime
+            ? activeRuntime.trackTaskContinuation(identity, send)
+            : send(() => undefined)
+        },
         sendAppContinuationObserved: (request, onProviderPromptAccepted) => {
           const activeRuntime = runtimeRef.current
           if (!activeRuntime) {
@@ -301,25 +285,28 @@ export function composeDelegation({
         ) {
           throw new Error('Parent message durable root provenance is unavailable.')
         }
+        const prompt = {
+          sessionId: delivery.session.sessionId,
+          text:
+            `[Delegated ${delivery.kind} from Frame ${delivery.sourceFrameId}, ` +
+            `Attempt ${delivery.sourceAttemptId}]\n\n${delivery.text}`,
+          suppressUserMessage: true,
+          provenanceContext: {
+            // Suppressed continuations create no user node; replies retain the durable origin.
+            promptMessageId: delivery.originMessageId,
+            originMessageId: delivery.originMessageId,
+            rootFrameId: graph.rootFrameId,
+            agentFrameId: graph.rootFrameId,
+            messageBranchId: delivery.rootBranchId,
+            messageBranchAncestry: [delivery.rootBranchId],
+            messageAncestry: [delivery.originMessageId],
+            runtimeSegmentId: `delegated-message-${delivery.messageId}`
+          }
+        }
+        const intent = notebookExecutionIntent(delivery)
+        if (intent) markNotebookExecutionIntent(prompt, intent)
         return runtime.startContinuationWhenDispatchAdmitted(
-          {
-            sessionId: delivery.session.sessionId,
-            text:
-              `[Delegated ${delivery.kind} from Frame ${delivery.sourceFrameId}, ` +
-              `Attempt ${delivery.sourceAttemptId}]\n\n${delivery.text}`,
-            suppressUserMessage: true,
-            provenanceContext: {
-              // Suppressed continuations create no user node; replies retain the durable origin.
-              promptMessageId: delivery.originMessageId,
-              originMessageId: delivery.originMessageId,
-              rootFrameId: graph.rootFrameId,
-              agentFrameId: graph.rootFrameId,
-              messageBranchId: delivery.rootBranchId,
-              messageBranchAncestry: [delivery.rootBranchId],
-              messageAncestry: [delivery.originMessageId],
-              runtimeSegmentId: `delegated-message-${delivery.messageId}`
-            }
-          },
+          prompt,
           async (resumeSession) => {
             let latest = await sessionRepository.loadSession(
               delivery.session.projectId,

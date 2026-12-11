@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  ApplicationCommandError,
+  MODEL_HTTP_DESTINATION_NOT_ALLOWED
+} from '../../../../shared/application-command-contract'
 import { sanitizeSessionConversationCommands } from '../../../../shared/session-conversation-command'
 import { SessionPromptPreparationOwner } from '../../../../main/session-persistence/prompt-preparation-owner'
 import {
@@ -13,7 +17,12 @@ import type {
 import type { UploadedAttachment } from '../../../../shared/uploads'
 import { resetSessionConversationIntentsForTests } from '../../stores/session-conversation-intents'
 import {
+  createInitialPreviewWorkbenchState,
+  usePreviewWorkbenchStore
+} from '../../stores/preview-workbench-store'
+import {
   createInitialSessionState,
+  hydrateSession,
   toPersistedSession,
   useSessionStore
 } from '../../stores/session-store'
@@ -31,12 +40,44 @@ import {
   hasPendingWorkspacePromptRollback,
   resetWorkspacePromptRollbacksForTests
 } from './workspace-prompt-preparation'
-import { finalizeWorkspaceAttachments } from './workspace-runtime-attachment-owner'
+import {
+  finalizeWorkspaceAttachments,
+  partitionWorkspacePromptAttachments
+} from './workspace-runtime-attachment-owner'
 import { initI18n, prepareI18nLocale } from '../../i18n'
 import {
   clearWorkspaceOperationError,
   useWorkspaceOperationErrors
 } from './workspace-operation-error'
+
+describe('upload reference partition', () => {
+  it.each(['opencode', 'open-science-agent', 'codex'] as const)(
+    'handles mixed uploads for %s',
+    (agentFrameworkId) => {
+      const image = {
+        id: 'image',
+        name: 'image.png',
+        originalName: 'image.png',
+        mimeType: 'image/png'
+      } as UploadedAttachment
+      const text = {
+        id: 'text',
+        name: 'note.txt',
+        originalName: 'note.txt',
+        mimeType: 'text/plain'
+      } as UploadedAttachment
+      const result = partitionWorkspacePromptAttachments({
+        latestAttachments: [image, text],
+        supportsImageInput: false,
+        supportsImageRelay: false,
+        agentFrameworkId
+      })
+      expect(result.currentAttachments).toEqual(
+        agentFrameworkId === 'codex' ? [text] : [image, text]
+      )
+    }
+  )
+})
 
 const gate = (): { promise: Promise<void>; resolve: () => void } => {
   let resolve!: () => void
@@ -88,6 +129,7 @@ const mainBoundary = (
   read: (id?: string) => PersistedChatSession | undefined
 } => {
   const owner = new SessionPromptPreparationOwner()
+  const caller = new AbortController()
   const waiting = gate()
   const durable = new Map<string, PersistedChatSession>()
   const saveSession = vi.fn<SessionPersistenceApi['saveSession']>(async (candidate, options) => {
@@ -107,7 +149,11 @@ const mainBoundary = (
         expect(
           candidate.conversationGraph?.messages.some(({ id }) => id === command.message.id)
         ).toBe(true)
-    const applied = owner.apply(authority, sanitizeSessionConversationCommands(commands, candidate))
+    const applied = owner.apply(
+      authority,
+      sanitizeSessionConversationCommands(commands, candidate),
+      caller.signal
+    )
     const saved = {
       ...applied,
       revision: (authority.revision ?? 0) + 1,
@@ -128,7 +174,8 @@ const mainBoundary = (
         saveSession,
         deleteSession,
         saveManifest: vi.fn(async () => undefined),
-        loadOne: async (id: string) => structuredClone(durable.get(id))
+        loadOne: async ({ sessionId }: { sessionId: string }) =>
+          structuredClone(durable.get(sessionId))
       }
     }
   })
@@ -145,11 +192,124 @@ beforeEach(() => {
   resetSessionConversationIntentsForTests()
   resetSessionPersistenceWriteFailuresForTests()
   useSessionStore.setState(createInitialSessionState())
+  usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
   useWorkspaceOperationErrors.setState({ errors: {} })
 })
 afterEach(() => vi.unstubAllGlobals())
 
+const settleCleanup = async (): Promise<void> => {
+  for (let index = 0; index < 150; index += 1) await Promise.resolve()
+}
+
 describe('prompt admission across Main preparation and pending binding', () => {
+  it('loads complete history before sending from a display-only page', async () => {
+    const main = mainBoundary()
+    const authority = await main.saveSession({
+      id: 'bound-session',
+      projectId: 'project',
+      title: 'History',
+      cwd: '/workspace',
+      status: 'idle',
+      createdAt: 1,
+      updatedAt: 2,
+      messages: [1, 2].map((index) => ({
+        id: `history-${index}`,
+        role: 'user',
+        content: `Past ${index}`,
+        status: 'complete',
+        createdAt: index,
+        updatedAt: index,
+        eventIds: []
+      }))
+    })
+    useSessionStore.setState({
+      sessions: [
+        {
+          ...hydrateSession(authority),
+          conversationGraph: undefined,
+          messages: authority.messages.slice(-1),
+          contentLoaded: false,
+          historyPage: {
+            revision: authority.revision ?? 0,
+            totalItems: 2,
+            hasMore: true,
+            beforeCursor: 'earlier'
+          }
+        }
+      ]
+    })
+    window.api.sessions.loadOne = vi.fn().mockResolvedValue(authority)
+    main.saveSession.mockClear()
+    const agent = runtime()
+    Object.assign(agent.state, { promptInFlightSessionIds: [], pendingPermissions: [] })
+    await sendWorkspaceMessage(agent, {
+      sessionId: 'bound-session',
+      text: 'Continue',
+      projectId: 'project',
+      cwd: '/workspace'
+    })
+    expect(window.api.sessions.loadOne).toHaveBeenCalledWith({
+      projectId: 'project',
+      sessionId: 'bound-session'
+    })
+    expect(main.saveSession.mock.calls[0][0].messages.map(({ id }) => id)).toContain('history-1')
+    expect(main.read()?.messages.map(({ id }) => id)).toContain('history-1')
+    expect(agent.sendPrompt).toHaveBeenCalledOnce()
+    expect(useSessionStore.getState().sessions[0].contentLoaded).toBeUndefined()
+    expect(useSessionStore.getState().sessions[0].historyPage).toBeUndefined()
+  })
+
+  it('tracks staged uploads as publishing from send start through finalization', async () => {
+    mainBoundary()
+    const agent = runtime()
+    const staged: UploadedAttachment = {
+      id: 'pdf-upload',
+      sessionId: '.pending',
+      path: '/uploads/.pending/paper.pdf',
+      name: 'paper.pdf',
+      originalName: 'paper.pdf',
+      mimeType: 'application/pdf',
+      size: 3
+    }
+    let releaseFinalize!: () => void
+    const finalizeGate = new Promise<void>((resolve) => {
+      releaseFinalize = resolve
+    })
+    const finalizeSession = vi.fn(async () => {
+      await finalizeGate
+      return [
+        {
+          ...staged,
+          sessionId: 'bound-session',
+          path: 'upload-version:project/bound-session/pdf-upload/pdf-v1',
+          versionId: 'pdf-v1',
+          versionNumber: 1,
+          checksum: 'a'.repeat(64)
+        }
+      ]
+    })
+    Object.assign(window.api, { uploads: { finalizeSession } })
+    const sending = sendWorkspaceMessage(
+      agent,
+      {
+        text: 'Read my PDF',
+        attachments: [staged],
+        projectId: 'project',
+        cwd: '/workspace'
+      },
+      { awaitPendingPreparation: true }
+    )
+
+    await vi.waitFor(() => expect(finalizeSession).toHaveBeenCalledOnce())
+    expect(usePreviewWorkbenchStore.getState().publishingUploadIds).toContain('pdf-upload')
+
+    releaseFinalize()
+    expect(await sending).toBeDefined()
+    await vi.waitFor(() =>
+      expect(usePreviewWorkbenchStore.getState().publishingUploadIds).not.toContain('pdf-upload')
+    )
+  })
+
   it('deduplicates a Main seed push before binding and dispatches the exact tagged prompt', async () => {
     const main = mainBoundary()
     const agent = runtime()
@@ -183,15 +343,87 @@ describe('prompt admission across Main preparation and pending binding', () => {
       )
       const pending = useSessionStore.getState().sessions.find(({ isPending }) => isPending)!
       await cancelWorkspaceRun(agent, pending.id)
+      if (phase === 'prepare') {
+        await vi.waitFor(() => expect(main.deleteSession).toHaveBeenCalledOnce())
+      }
       main.waiting.resolve()
       expect(await sending).toBeUndefined()
+      await settleCleanup()
       expect(agent.sendPrompt).not.toHaveBeenCalled()
-      expect(main.read()?.messages).toEqual([])
-      expect(main.read()?.conversationGraph?.messages).toEqual([])
-      expect(main.read()?.activeRun).toBeUndefined()
-      expect(
-        useSessionStore.getState().sessions.find(({ id }) => id === 'bound-session')?.messages
-      ).toEqual([])
+      expect(main.read()).toBeUndefined()
+      expect(main.deleteSession).toHaveBeenCalledExactlyOnceWith({
+        projectId: 'project',
+        sessionId: 'bound-session'
+      })
+      // This boundary fake does not broadcast native deletion; any cached seed must stay idle.
+      const cachedSeed = useSessionStore
+        .getState()
+        .sessions.find(({ id }) => id === 'bound-session')
+      expect(cachedSeed?.messages ?? []).toEqual([])
+      expect(cachedSeed?.activeRun).toBeUndefined()
+      expect(useSessionStore.getState().sessions.find(({ id }) => id === pending.id)).toMatchObject(
+        {
+          messages: [],
+          status: 'idle',
+          activeRun: undefined
+        }
+      )
+    }
+  )
+
+  it.each(['seed', 'prepare-prompt'] as const)(
+    'resends a stopped first message while its %s acknowledgement is missing',
+    async (phase) => {
+      const main = mainBoundary()
+      const agent = runtime()
+      agent.createSession.mockResolvedValueOnce({
+        sessionId: 'stopped-session',
+        cwd: '/workspace',
+        frameworkId: 'codex'
+      })
+      const release = gate()
+      const entered = gate()
+      const save = main.saveSession.getMockImplementation()!
+      main.saveSession.mockImplementation(async (session, options) => {
+        const saved = await save(session, options)
+        if (
+          session.id === 'stopped-session' &&
+          (phase === 'seed' || options?.conversationCommands?.some(({ kind }) => kind === phase))
+        ) {
+          entered.resolve()
+          await release.promise
+        }
+        return saved
+      })
+      const input = { text: 'First question', projectId: 'project', cwd: '/workspace' }
+      const lifecycle = { awaitPendingPreparation: true }
+      try {
+        const sending = sendWorkspaceMessage(agent, input, lifecycle)
+        await entered.promise
+        const pendingId = useSessionStore.getState().sessions.find(({ isPending }) => isPending)!.id
+        await cancelWorkspaceRun(agent, pendingId)
+        expect(await sending).toBeUndefined()
+        await vi.waitFor(() =>
+          expect(
+            useSessionStore.getState().sessions.find(({ id }) => id === pendingId)
+          ).toMatchObject({
+            pendingRetryable: true,
+            pendingBindingSessionId: undefined
+          })
+        )
+        const retry = await sendWorkspaceMessage(
+          agent,
+          { ...input, sessionId: pendingId },
+          lifecycle
+        )
+        expect(retry?.sessionId).toBe('bound-session')
+        expect(main.read('stopped-session')).toBeUndefined()
+        expect(main.read()?.messages.map(({ content }) => content)).toEqual([input.text])
+        expect(agent.sendPrompt).toHaveBeenCalledOnce()
+      } finally {
+        release.resolve()
+        await settleCleanup()
+      }
     }
   )
 
@@ -245,6 +477,57 @@ describe('prompt admission across Main preparation and pending binding', () => {
     expect(finalizeSession).toHaveBeenCalledOnce()
   })
 
+  it.each(['seed', 'prepare-prompt', 'append-user'] as const)(
+    'continues the first send once after a slow %s acknowledgement',
+    async (phase) => {
+      vi.useFakeTimers()
+      const main = mainBoundary()
+      const agent = runtime()
+      const rejected = vi.fn<NonNullable<SendWorkspaceMessageIntent['onPreparationRejected']>>()
+      const entered = gate()
+      const release = gate()
+      let held = false
+      const save = main.saveSession.getMockImplementation()!
+      main.saveSession.mockImplementation(async (session, options) => {
+        const result = await save(session, options)
+        if (
+          !held &&
+          (phase === 'seed' ||
+            options?.conversationCommands?.some((command) => command.kind === phase))
+        ) {
+          held = true
+          entered.resolve()
+          await release.promise
+        }
+        return result
+      })
+      const input = { projectId: 'project', cwd: '/workspace', text: 'Keep this first question' }
+      const lifecycle = { awaitPendingPreparation: true }
+      try {
+        const sending = sendWorkspaceMessage(
+          agent,
+          {
+            ...input,
+            onPreparationRejected: rejected
+          },
+          lifecycle
+        )
+        await entered.promise
+        await vi.advanceTimersByTimeAsync(15_001)
+        expect(rejected).not.toHaveBeenCalled()
+        expect(agent.sendPrompt).not.toHaveBeenCalled()
+        release.resolve()
+        const result = await sending
+        expect(result?.sessionId).toBe('bound-session')
+        expect(main.read()?.messages.map(({ content }) => content)).toEqual([input.text])
+        expect(agent.sendPrompt).toHaveBeenCalledOnce()
+      } finally {
+        release.resolve()
+        vi.useRealTimers()
+      }
+    }
+  )
+
   it('discards the persisted seed and runtime Session when preparation fails, so a retry adds no ghost', async () => {
     const main = mainBoundary(undefined, true, true)
     const agent = runtime()
@@ -272,7 +555,7 @@ describe('prompt admission across Main preparation and pending binding', () => {
     )
   })
 
-  it('reports an Operation Error that includes a failed seed cleanup', async () => {
+  it('reports the original Operation Error independently of failed seed cleanup', async () => {
     const main = mainBoundary(undefined, true, true)
     main.deleteSession.mockResolvedValueOnce({
       status: 'failed',
@@ -288,12 +571,12 @@ describe('prompt admission across Main preparation and pending binding', () => {
     const reported = Object.values(useWorkspaceOperationErrors.getState().errors)
     expect(reported).toHaveLength(1)
     expect(reported[0]).toContain('Preparation write failed')
-    expect(reported[0]).toMatch(/could not be removed/i)
+    expect(reported[0]).toBe('Preparation write failed')
     expect(main.deleteSession).toHaveBeenCalledTimes(1)
     expect(main.deleteSession.mock.calls[0][0].sessionId).toBe('bound-session')
   })
 
-  it('localizes the failed seed cleanup sentence and its Session cleanup fragment', async () => {
+  it('preserves the original preparation failure in a translated locale when cleanup fails', async () => {
     await prepareI18nLocale('zh-Hans')
     initI18n('zh-Hans')
     try {
@@ -311,7 +594,7 @@ describe('prompt admission across Main preparation and pending binding', () => {
       const reported = Object.values(useWorkspaceOperationErrors.getState().errors)
       expect(reported).toHaveLength(1)
       expect(reported[0]).toContain('Preparation write failed')
-      expect(reported[0]).toContain('未发送的会话无法移除（智能体会话清理未完成。）')
+      expect(reported[0]).toBe('Preparation write failed')
       expect(reported[0]).not.toMatch(/could not be removed/i)
     } finally {
       initI18n('en')
@@ -449,6 +732,41 @@ describe('Stop before an existing Session prompt reaches Main', () => {
     await saveSessionInOrder(toPersistedSession(useSessionStore.getState().sessions[0]))
   }
 
+  it('passes a human submission time through delayed dispatch without persisting it', async () => {
+    const { main, agent } = await existing()
+    const notebookSubmission = { refusalId: 'refusal', sessionId: 'bound-session' }
+    const result = await sendWorkspaceMessage(
+      agent,
+      { ...input, notebookSubmission },
+      { flushPersistence: saveCurrent }
+    )
+    expect(result).toBeDefined()
+    expect(agent.sendPrompt.mock.calls[0]?.at(-1)).toEqual(notebookSubmission)
+    expect(main.read()?.conversationGraph?.messages.at(-1)?.content).toBe(input.text)
+    expect(JSON.stringify(main.read())).not.toContain('notebookSubmission')
+  })
+
+  it('preserves a model HTTP denial when a fresh Notebook submission is rejected', async () => {
+    const { agent } = await existing()
+    const notebookSubmission = { refusalId: 'refusal', sessionId: input.sessionId }
+    agent.sendPrompt.mockRejectedValueOnce(
+      new ApplicationCommandError(MODEL_HTTP_DESTINATION_NOT_ALLOWED, 'Destination blocked')
+    )
+
+    const result = await sendWorkspaceMessage(
+      agent,
+      { ...input, notebookSubmission },
+      { flushPersistence: saveCurrent, awaitPromptAdmission: true }
+    )
+
+    expect(result).toBeUndefined()
+    expect(agent.sendPrompt.mock.calls[0]?.at(-1)).toEqual(notebookSubmission)
+    expect(useWorkspaceOperationErrors.getState().failures[input.sessionId]).toMatchObject({
+      reason: 'configuration/model-http-destination-not-allowed',
+      diagnostics: { code: MODEL_HTTP_DESTINATION_NOT_ALLOWED }
+    })
+  })
+
   it.each(['prepare', 'flush'] as const)(
     'rolls back an exact unsent preparation after Stop during %s',
     async (phase) => {
@@ -459,6 +777,7 @@ describe('Stop before an existing Session prompt reaches Main', () => {
         if (phase === 'flush' && useSessionStore.getState().sessions[0].activeRun)
           await waiting.promise
       })
+      vi.useFakeTimers()
       const sending = sendWorkspaceMessage(agent, input, { flushPersistence: flush })
       await vi.waitFor(() =>
         phase === 'prepare'
@@ -469,11 +788,18 @@ describe('Stop before an existing Session prompt reaches Main', () => {
             ).toBe(true)
           : expect(useSessionStore.getState().sessions[0].activeRun).toBeDefined()
       )
+      try {
+        await vi.advanceTimersByTimeAsync(15_001)
+        expect(useWorkspaceOperationErrors.getState().errors).toEqual({})
+      } finally {
+        vi.useRealTimers()
+      }
       const stopping = cancelWorkspaceRun(agent, input.sessionId)
       main.waiting.resolve()
       waiting.resolve()
       await stopping
       expect(await sending).toBeUndefined()
+      await settleCleanup()
       expect(agent.sendPrompt).not.toHaveBeenCalled()
       expect(agent.cancel).not.toHaveBeenCalled()
       expect(main.read()?.messages).toEqual([])
@@ -539,9 +865,10 @@ describe('Stop before an existing Session prompt reaches Main', () => {
       }
     })
     await vi.waitFor(() => expect(useSessionStore.getState().sessions[0].activeRun).toBeDefined())
-    const stopped = expect(cancelWorkspaceRun(agent, input.sessionId)).rejects.toThrow('Disk full')
+    const stopped = expect(cancelWorkspaceRun(agent, input.sessionId)).resolves.toBeUndefined()
     waiting.resolve()
     await Promise.all([sending, stopped])
+    await settleCleanup()
     expect(hasPendingWorkspacePromptRollback(input.sessionId)).toBe(true)
     expect(agent.sendPrompt).not.toHaveBeenCalled()
     expect(agent.cancel).not.toHaveBeenCalled()
@@ -569,11 +896,68 @@ describe('Stop before an existing Session prompt reaches Main', () => {
     const stopping = cancelWorkspaceRun(agent, input.sessionId)
     waiting.resolve()
     await Promise.all([sending, stopping])
+    await settleCleanup()
     expect(main.read()?.messages).toEqual([])
     expect(main.read()?.promptPreparation).toBeUndefined()
     expect(agent.sendPrompt).not.toHaveBeenCalled()
     expect(useWorkspaceOperationErrors.getState().errors).toEqual({})
   })
+
+  it.each(['before commit', 'after commit'])(
+    'sends again after Stop while the original prepare acknowledgement is missing %s',
+    async (timing) => {
+      const { main, agent } = await existing()
+      const entered = gate()
+      const release = gate()
+      const save = main.saveSession.getMockImplementation()!
+      let first = true
+      main.saveSession.mockImplementation(async (candidate, options) => {
+        if (!first || !options?.conversationCommands?.some(({ kind }) => kind === 'prepare-prompt'))
+          return save(candidate, options)
+        first = false
+        if (timing === 'after commit') {
+          const saved = await save(candidate, options)
+          entered.resolve()
+          await release.promise
+          return saved
+        }
+        entered.resolve()
+        await release.promise
+        return save(candidate, options)
+      })
+      try {
+        const sending = sendWorkspaceMessage(agent, input, { flushPersistence: saveCurrent })
+        await entered.promise
+        await cancelWorkspaceRun(agent, input.sessionId)
+        expect(await sending).toBeUndefined()
+        await vi.waitFor(() => {
+          expect(
+            main.saveSession.mock.calls.some(([, options]) =>
+              options?.conversationCommands?.some(
+                (command) => command.kind === 'rollback-prompt' && command.cancelUnconfirmed
+              )
+            )
+          ).toBe(true)
+          expect(main.read()?.promptPreparation).toBeUndefined()
+        })
+        const next = await sendWorkspaceMessage(
+          agent,
+          { ...input, text: 'Later question' },
+          {
+            flushPersistence: saveCurrent
+          }
+        )
+        expect(next).toBeDefined()
+        release.resolve()
+        await settleCleanup()
+        expect(agent.sendPrompt).toHaveBeenCalledOnce()
+        expect(main.read()?.messages.map(({ content }) => content)).toEqual(['Later question'])
+      } finally {
+        release.resolve()
+        await settleCleanup()
+      }
+    }
+  )
 
   it('settles the old Stop before a later send and never cancels the later prompt', async () => {
     const { main, agent } = await existing()
@@ -588,6 +972,7 @@ describe('Stop before an existing Session prompt reaches Main', () => {
     const stopping = cancelWorkspaceRun(agent, input.sessionId)
     waiting.resolve()
     await Promise.all([sending, stopping])
+    await settleCleanup()
     const next = await sendWorkspaceMessage(
       agent,
       { ...input, text: 'Later question' },

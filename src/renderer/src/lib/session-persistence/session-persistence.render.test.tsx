@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import type { AcpRuntimeEvent } from '../../../../shared/acp'
+import {
+  DesktopRuntimeDisconnectedError,
+  DesktopRuntimeWriteNotSubmittedError
+} from '../../../../shared/desktop-runtime-recovery'
 import { useWorkspaceOperationErrors } from '../acp/workspace-operation-error'
+import { rollbackRecoveredWorkspacePrompt } from '../acp/workspace-prompt-preparation'
 import { resetSessionConversationIntentsForTests } from '../../stores/session-conversation-intents'
 import { act } from 'react'
 import {
@@ -34,6 +39,7 @@ import {
 import {
   flushSessionPersistence,
   resetSessionPersistenceWriteFailuresForTests,
+  saveSessionInOrder,
   useSessionPersistence,
   type SessionPersistenceState
 } from './session-persistence'
@@ -69,6 +75,7 @@ describe('session persistence startup', () => {
   let saveSession: ReturnType<typeof vi.fn>
   let saveManifest: ReturnType<typeof vi.fn>
   let reconcilePendingArtifactsApi: ReturnType<typeof vi.fn>
+  let recoveryEpoch = 0
   let reportRendererFailure: ReturnType<typeof vi.fn>
 
   beforeEach(async () => {
@@ -115,7 +122,9 @@ describe('session persistence startup', () => {
   })
 
   const Probe = (): React.JSX.Element => {
-    const persistence: SessionPersistenceState = useSessionPersistence()
+    const persistence: SessionPersistenceState = useSessionPersistence(
+      rollbackRecoveredWorkspacePrompt
+    )
 
     return (
       <div
@@ -132,6 +141,9 @@ describe('session persistence startup', () => {
         data-deletion-ready={String(persistence.canDeleteSessionsAndProjects)}
         data-write-retryable={String(persistence.writeErrorRetryable)}
         data-persistence-blocked={persistence.persistenceBlockedSessionIds.join(',')}
+        data-checking={String(persistence.isCheckingWrites)}
+        data-write-targets={persistence.writeIssues.map(({ target }) => target).join(',')}
+        data-session-load-errors={JSON.stringify(persistence.sessionLoadErrorsBySession)}
       >
         <span data-testid="load-error">{persistence.loadError ?? 'sessions available'}</span>
         <span data-testid="load-warning">{persistence.loadWarning ?? 'no load warnings'}</span>
@@ -148,6 +160,18 @@ describe('session persistence startup', () => {
         </button>
         <button type="button" data-testid="retry-writes" onClick={persistence.retryWrites}>
           Retry writes
+        </button>
+        <button type="button" data-testid="review-writes" onClick={persistence.reviewWriteIssues}>
+          Review writes
+        </button>
+        <button
+          type="button"
+          data-testid="discard-write"
+          onClick={() => {
+            void persistence.discardWrite('session:session-1')
+          }}
+        >
+          Discard retained changes
         </button>
         <button
           type="button"
@@ -202,6 +226,301 @@ describe('session persistence startup', () => {
     return loadOne
   }
 
+  it('opens selected history through a page without loading or saving the complete transcript', async () => {
+    const persisted = createPersistedSession({
+      number: 1,
+      messages: [
+        {
+          id: 'last-message',
+          role: 'user',
+          content: 'Latest page',
+          status: 'complete',
+          eventIds: [],
+          createdAt: 1,
+          updatedAt: 1
+        }
+      ]
+    })
+    const loadOne = installHistory([persisted])
+    window.api.sessions.loadHistoryPage = vi.fn().mockResolvedValue({
+      projectId: persisted.projectId,
+      sessionId: persisted.id,
+      revision: 0,
+      session: persisted,
+      totalItems: 200,
+      hasMore: true,
+      beforeCursor: 'earlier'
+    })
+    await act(async () => root.render(<Probe />))
+    await act(async () => {
+      useSessionStore.getState().selectSession(persisted.id)
+      await Promise.resolve()
+    })
+    expect(window.api.sessions.loadHistoryPage).toHaveBeenCalledOnce()
+    expect(loadOne).not.toHaveBeenCalled()
+    expect(saveSession).not.toHaveBeenCalled()
+    const displayed = useSessionStore.getState().sessions[0]
+    expect(displayed.messages[0].content).toBe('Latest page')
+    expect(displayed.contentLoaded).toBe(false)
+    expect(displayed.historyPage?.hasMore).toBe(true)
+  })
+
+  it('replays pending Session Details recovery after an existing history load finishes', async () => {
+    const persisted = createPersistedSession({ number: 1 })
+    const loadOne = installHistory([persisted])
+    let resolveHistoryPage!: (value: {
+      projectId: string
+      sessionId: string
+      revision: number
+      session: PersistedChatSession
+      totalItems: number
+      hasMore: boolean
+    }) => void
+    const historyPage = new Promise<{
+      projectId: string
+      sessionId: string
+      revision: number
+      session: PersistedChatSession
+      totalItems: number
+      hasMore: boolean
+    }>((resolve) => {
+      resolveHistoryPage = resolve
+    })
+    window.api.sessions.loadHistoryPage = vi.fn().mockReturnValue(historyPage)
+
+    await act(async () => root.render(<Probe />))
+    await act(async () => {
+      useSessionStore.getState().selectSession(persisted.id)
+      await Promise.resolve()
+    })
+    expect(window.api.sessions.loadHistoryPage).toHaveBeenCalledOnce()
+
+    await act(async () => {
+      useSessionStore.getState().requestSessionDetailsRecovery({
+        projectId: persisted.projectId,
+        sessionId: persisted.id
+      })
+      await Promise.resolve()
+    })
+    expect(loadOne).not.toHaveBeenCalled()
+
+    await act(async () => {
+      resolveHistoryPage({
+        projectId: persisted.projectId,
+        sessionId: persisted.id,
+        revision: 0,
+        session: persisted,
+        totalItems: 1,
+        hasMore: false
+      })
+      await historyPage
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(loadOne).toHaveBeenCalledWith({
+      projectId: persisted.projectId,
+      sessionId: persisted.id,
+      recoverSessionDetails: true,
+      reportReadFailure: true
+    })
+  })
+
+  it('recovers Session Details when an existing history page is reopened', async () => {
+    const persisted = createPersistedSession({ number: 1 })
+    const loadOne = installHistory([persisted])
+    window.api.sessions.loadHistoryPage = vi.fn().mockResolvedValue({
+      projectId: persisted.projectId,
+      sessionId: persisted.id,
+      revision: 0,
+      session: persisted,
+      totalItems: 1,
+      hasMore: false
+    })
+    await act(async () => root.render(<Probe />))
+    await act(async () => {
+      useSessionStore.getState().selectSession(persisted.id)
+      await Promise.resolve()
+    })
+    expect(useSessionStore.getState().sessions[0].historyPage).toBeDefined()
+    expect(loadOne).not.toHaveBeenCalled()
+
+    await act(async () => {
+      useSessionStore.getState().requestSessionDetailsRecovery({
+        projectId: persisted.projectId,
+        sessionId: persisted.id
+      })
+      await Promise.resolve()
+    })
+
+    expect(loadOne).toHaveBeenCalledWith({
+      projectId: persisted.projectId,
+      sessionId: persisted.id,
+      recoverSessionDetails: true,
+      reportReadFailure: true
+    })
+    expect(useSessionStore.getState().sessionDetailsRecoveryRequest).toBeUndefined()
+    expect(useSessionStore.getState().sessions[0].contentLoaded).not.toBe(false)
+  })
+
+  it('does not retry a failed recovery for a Session with an existing history page', async () => {
+    const persisted = createPersistedSession({ number: 1 })
+    const loadOne = installHistory([persisted])
+    window.api.sessions.loadHistoryPage = vi.fn().mockResolvedValue({
+      projectId: persisted.projectId,
+      sessionId: persisted.id,
+      revision: 0,
+      session: persisted,
+      totalItems: 1,
+      hasMore: false
+    })
+    loadOne.mockRejectedValue(new Error('recovery failed'))
+
+    await act(async () => root.render(<Probe />))
+    await act(async () => {
+      useSessionStore.getState().selectSession(persisted.id)
+      await Promise.resolve()
+    })
+    await act(async () => {
+      useSessionStore.getState().requestSessionDetailsRecovery({
+        projectId: persisted.projectId,
+        sessionId: persisted.id
+      })
+      await Promise.resolve()
+    })
+
+    await vi.waitFor(() => expect(loadOne).toHaveBeenCalledOnce())
+    await act(async () => {
+      useSessionStore.getState().selectSession(persisted.id)
+      await Promise.resolve()
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(loadOne).toHaveBeenCalledOnce()
+    expect(useSessionStore.getState().sessionDetailsRecoveryRequest).toEqual({
+      projectId: persisted.projectId,
+      sessionId: persisted.id
+    })
+    useSessionStore.setState({ sessionDetailsRecoveryRequest: undefined })
+  })
+
+  it.each([
+    'none',
+    'recovery',
+    'elicitation draft',
+    'interaction',
+    'staged upload',
+    'background stream'
+  ] as const)(
+    'reclaims inactive history pages while preserving %s ownership',
+    async (protectedState) => {
+      const histories = Array.from({ length: 18 }, (_, index) =>
+        createPersistedSession({
+          id: `paged-${index}`,
+          number: index + 1,
+          messages: [
+            {
+              id: `message-${index}`,
+              role: 'user',
+              content: `Page ${index}`,
+              status: 'complete',
+              eventIds: [],
+              createdAt: 1,
+              updatedAt: 1
+            }
+          ]
+        })
+      )
+      const loadOne = installHistory(histories)
+      window.api.sessions.loadHistoryPage = vi.fn(async ({ sessionId }) => {
+        const session = histories.find(({ id }) => id === sessionId)!
+        return {
+          projectId: session.projectId,
+          sessionId,
+          revision: 0,
+          session,
+          totalItems: 100,
+          hasMore: true,
+          beforeCursor: 'earlier'
+        }
+      })
+      await act(async () => root.render(<Probe />))
+      for (const history of histories) {
+        await act(async () => {
+          useSessionStore.getState().selectSession(history.id)
+          await Promise.resolve()
+        })
+        if (history !== histories[0] || protectedState === 'none') continue
+        await act(async () => {
+          if (protectedState === 'background stream') {
+            useSessionStore.setState({
+              streamingMessages: {
+                [history.messages[0].id]: {
+                  sessionId: history.id,
+                  content: 'Pending chunk',
+                  eventIds: ['chunk'],
+                  updatedAt: 2
+                }
+              }
+            })
+            return
+          }
+          useSessionStore.setState((state) => ({
+            sessions: state.sessions.map((session) => {
+              if (session.id !== history.id) return session
+              switch (protectedState) {
+                case 'recovery':
+                  return { ...session, needsStartupRecovery: true }
+                case 'elicitation draft':
+                  return {
+                    ...session,
+                    elicitationEditDrafts: {
+                      draft: { requestId: 'draft', values: {}, activeQuestionIndex: 0 }
+                    }
+                  }
+                case 'interaction':
+                  return {
+                    ...session,
+                    interactionState: { permission: true, elicitation: false, plan: false }
+                  }
+                case 'staged upload':
+                  return {
+                    ...session,
+                    messages: session.messages.map((message) => ({
+                      ...message,
+                      uploads: [
+                        {
+                          id: 'file',
+                          sessionId: '.pending',
+                          name: 'file',
+                          originalName: 'file',
+                          size: 1
+                        }
+                      ]
+                    }))
+                  }
+              }
+            })
+          }))
+        })
+      }
+      const retained = useSessionStore.getState().sessions.filter((session) => session.historyPage)
+      expect(retained.length).toBeLessThanOrEqual(protectedState === 'none' ? 16 : 17)
+      const evicted = histories.find((history) => !retained.some((row) => row.id === history.id))!
+      if (protectedState === 'none') expect(evicted.id).toBe(histories[0].id)
+      else
+        expect(retained.find(({ id }) => id === histories[0].id)?.messages[0].content).toBe(
+          'Page 0'
+        )
+      expect(loadOne).not.toHaveBeenCalled()
+      expect(saveSession).not.toHaveBeenCalled()
+      await act(async () => {
+        useSessionStore.getState().selectSession(evicted.id)
+        await Promise.resolve()
+      })
+      expect(window.api.sessions.loadHistoryPage).toHaveBeenCalledTimes(19)
+    }
+  )
+
   it('shows retained terminal storage failures globally and retries only the exact execution', async () => {
     loadAll.mockReset().mockResolvedValue(emptyLoadResult())
     const event: AcpRuntimeEvent = {
@@ -244,6 +563,67 @@ describe('session persistence startup', () => {
     expect(container.querySelector('[data-testid="write-error"]')?.textContent).toBe(
       'changes saved'
     )
+  })
+
+  it('keeps the app ready while catalog hydration is pending and refreshes on completion', async () => {
+    const first = createPersistedSession({ number: 1 })
+    const second = createPersistedSession({ id: 'session-2', number: 2, title: 'Rebuilt' })
+    const summary = (session: PersistedChatSession): SessionSummary => ({
+      number: session.number!,
+      id: session.id,
+      projectId: session.projectId,
+      title: session.title,
+      status: session.status,
+      presentedStatus: session.status,
+      pinned: false,
+      revision: 0,
+      activeMessageCount: session.messages.length,
+      artifactCount: 0,
+      filesRevision: 0,
+      createdAt: 1,
+      updatedAt: 1,
+      needsStartupRecovery: false
+    })
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce({
+        sessions: [summary(first)],
+        manifest: { version: SESSION_MANIFEST_VERSION },
+        diagnostics: {
+          isComplete: true,
+          catalogHydrationPending: true,
+          warnings: [],
+          isProjectDeletionRecoveryComplete: true
+        }
+      })
+      .mockResolvedValueOnce({
+        sessions: [summary(first), summary(second)],
+        manifest: { version: SESSION_MANIFEST_VERSION },
+        diagnostics: emptyLoadResult().diagnostics
+      })
+    let catalogChanged: (() => void) | undefined
+    window.api.sessions.list = list
+    window.api.sessions.onCatalogChanged = vi.fn((listener: () => void) => {
+      catalogChanged = listener
+      return vi.fn()
+    })
+
+    await act(async () => root.render(<Probe />))
+    expect(container.querySelector('div')?.dataset.ready).toBe('true')
+    expect(container.querySelector('div')?.dataset.catalogComplete).toBe('false')
+    expect(container.querySelector('div')?.dataset.deletionReady).toBe('false')
+    expect(container.querySelector('[data-testid="load-error"]')?.textContent).toBe(
+      'sessions available'
+    )
+
+    await act(async () => {
+      catalogChanged?.()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(container.querySelector('div')?.dataset.catalogComplete).toBe('true')
+    expect(container.querySelector('div')?.dataset.deletionReady).toBe('true')
+    expect(useSessionStore.getState().sessions.map(({ id }) => id)).toEqual([first.id, second.id])
   })
 
   it.each(['storage', 'missing-record'] as const)(
@@ -568,11 +948,116 @@ describe('session persistence startup', () => {
     )
   })
 
+  it.each(['metadata', 'conversation'] as const)(
+    'releases idle history after its %s edits reach disk and restores the saved body',
+    async (edit) => {
+      const histories = Array.from({ length: 18 }, (_, i) =>
+        createPersistedSession({ id: `saved-${edit}-${i}`, number: i + 1 })
+      )
+      installHistory(histories)
+      saveSession.mockImplementation(async (session) => {
+        const index = histories.findIndex(({ id }) => id === session.id)
+        const durable: PersistedChatSession = structuredClone(session)
+        if (edit === 'conversation' && durable.conversationGraph) {
+          // Main sets the durable branch timestamp and omits empty artifact lists.
+          durable.conversationGraph.branches = durable.conversationGraph.branches.map((branch) => ({
+            ...branch,
+            updatedAt: branch.updatedAt + 1
+          }))
+          if (!durable.artifacts?.length) delete durable.artifacts
+        }
+        histories[index] = durable
+        return structuredClone(durable)
+      })
+      await act(async () => root.render(<Probe />))
+      for (const { id } of histories) {
+        await act(async () => {
+          useSessionStore.getState().selectSession(id)
+          await Promise.resolve()
+        })
+        await act(async () => {
+          const store = useSessionStore.getState()
+          if (edit === 'metadata') store.togglePinned(id)
+          else {
+            useSessionStore.setState((state) => ({
+              sessions: state.sessions.map((s) =>
+                s.id === id ? { ...s, isPending: false, artifacts: [] } : s
+              )
+            }))
+            store.appendUserMessage({ sessionId: id, content: 'Question' })
+            store.appendAgentMessageChunk({
+              sessionId: id,
+              streamId: `response-${id}`,
+              eventId: `event-${id}`,
+              content: 'Answer'
+            })
+            store.finishRun(id)
+          }
+          await flushSessionPersistence()
+        })
+      }
+      expect(
+        useSessionStore.getState().sessions.filter((s) => s.contentLoaded !== false)
+      ).toHaveLength(16)
+      expect(
+        useSessionStore.getState().sessions.find((s) => s.id === histories[0].id)?.messages
+      ).toEqual([])
+      await act(async () => {
+        useSessionStore.getState().selectSession(histories[0].id)
+        await Promise.resolve()
+      })
+      const restored = useSessionStore.getState().sessions.find((s) => s.id === histories[0].id)!
+      if (edit === 'metadata') expect(restored.pinned).toBe(true)
+      else
+        expect(restored.messages.map((m) => m.content)).toEqual(
+          expect.arrayContaining(['Question', 'Answer'])
+        )
+    }
+  )
+
+  it('reclaims an inactive edited history when its pending save settles', async () => {
+    const histories = Array.from({ length: 17 }, (_, i) =>
+      createPersistedSession({ id: `pending-pin-${i}`, number: i + 1 })
+    )
+    installHistory(histories)
+    let acknowledge!: () => void
+    saveSession.mockImplementationOnce(
+      (submitted) =>
+        new Promise((resolve) => {
+          acknowledge = () => {
+            histories[0] = structuredClone(submitted)
+            resolve(structuredClone(submitted))
+          }
+        })
+    )
+    await act(async () => root.render(<Probe />))
+    for (const history of histories) {
+      await act(async () => {
+        useSessionStore.getState().selectSession(history.id)
+      })
+      if (history === histories[0])
+        await act(async () => {
+          useSessionStore.getState().togglePinned(history.id)
+        })
+    }
+    const first = (): ChatSession =>
+      useSessionStore.getState().sessions.find(({ id }) => id === histories[0].id)!
+    expect(first().contentLoaded).not.toBe(false)
+    // No additional navigation or edit is needed to trim after the last write resolves.
+    await act(async () => {
+      acknowledge()
+      await flushSessionPersistence()
+    })
+    expect(first()).toMatchObject({ contentLoaded: false, pinned: true })
+  })
+
   it.each(
-    (['read-only', 'failed-save', 'pending-save', 'running'] as const).flatMap((mode) => [
-      { mode, bodySize: 64 * 1024, count: 40, retained: 16 },
-      { mode, bodySize: 8 * 1024 * 1024, count: 6, retained: 3 }
-    ])
+    (['read-only', 'failed-save', 'pending-save', 'running', 'pending-replay'] as const).flatMap(
+      (mode) => [
+        { mode, bodySize: 64 * 1024, count: 40, retained: 16 },
+        { mode, bodySize: 8 * 1024 * 1024, count: 6, retained: 3 }
+      ]
+    )
   )(
     'bounds $bodySize-character historical bodies without discarding $mode state',
     async ({ mode, bodySize, count, retained }) => {
@@ -580,6 +1065,8 @@ describe('session persistence startup', () => {
         createPersistedSession({
           id: `history-${index}`,
           number: index + 1,
+          pendingHistoryReplay:
+            index === 0 && mode === 'pending-replay' ? { kind: 'all' } : undefined,
           messages: [
             {
               id: `message-${index}`,
@@ -666,6 +1153,7 @@ describe('session persistence startup', () => {
         expect(first.contentLoaded).not.toBe(false)
         expect(first.messages[0].content).toBe(persisted[0].messages[0].content)
         if (mode === 'failed-save') expect(first.title).toBe('Unsaved title')
+        if (mode === 'pending-replay') expect(first.pendingHistoryReplay).toEqual({ kind: 'all' })
       }
       // Navigating back loads the original body; unloading must neither save empty content nor
       // trigger an immediate reload of every evicted summary through the saver subscription.
@@ -850,7 +1338,8 @@ describe('session persistence startup', () => {
     expect(loadOne).toHaveBeenCalledOnce()
     expect(loadOne).toHaveBeenLastCalledWith({
       projectId: selected.projectId,
-      sessionId: selected.id
+      sessionId: selected.id,
+      reportReadFailure: true
     })
 
     await act(async () => {
@@ -858,7 +1347,11 @@ describe('session persistence startup', () => {
       await Promise.resolve()
     })
     expect(loadOne).toHaveBeenCalledTimes(2)
-    expect(loadOne).toHaveBeenLastCalledWith({ projectId: lazy.projectId, sessionId: lazy.id })
+    expect(loadOne).toHaveBeenLastCalledWith({
+      projectId: lazy.projectId,
+      sessionId: lazy.id,
+      reportReadFailure: true
+    })
 
     await act(async () => {
       useSessionStore.getState().deleteSession(lazy.id)
@@ -967,7 +1460,15 @@ describe('session persistence startup', () => {
       surface: 'unknown',
       context: 'session-save',
       errorCategory: 'error',
-      fingerprint: expect.stringMatching(/^[a-f0-9]{8}$/)
+      fingerprint: expect.stringMatching(/^[a-f0-9]{8}$/),
+      sessionWrite: {
+        target: 'session',
+        sessionId: 'session-1',
+        projectId: 'project-a',
+        code: 'unknown',
+        epoch: 0,
+        phase: 'rejected'
+      }
     })
     await expect(flushSessionPersistence()).rejects.toThrow('could not write')
 
@@ -1167,7 +1668,7 @@ describe('session persistence startup', () => {
     expect(saveSession.mock.calls.at(-1)?.[0].id).toBe('session-1')
   })
 
-  it('replaces unsaved local changes with durable content when retrying a conflict', async () => {
+  it('retains conflicting local changes until the user explicitly discards them', async () => {
     const restored = createPersistedSession({ revision: 1 })
     const latest = createPersistedSession({ revision: 2, title: 'Durable title' })
     loadAll.mockReset().mockResolvedValue({ ...emptyLoadResult(), sessions: [latest] })
@@ -1185,12 +1686,25 @@ describe('session persistence startup', () => {
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="retry-writes"]')!.click()
     })
-    expect(useSessionStore.getState().sessions[0].title).toBe('Durable title')
+    expect(useSessionStore.getState().sessions[0].title).toBe('Unsaved local title')
     expect(saveSession).toHaveBeenCalledOnce()
+    await expect(flushSessionPersistence()).rejects.toThrow()
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="discard-write"]')!.click()
+    })
+    expect(useSessionStore.getState().sessions[0].title).toBe('Durable title')
     await expect(flushSessionPersistence()).resolves.toBeUndefined()
+    expect(reportRendererFailure).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionWrite: expect.objectContaining({
+          sessionId: 'session-1',
+          recovery: expect.objectContaining({ event: 'forgotten', reason: 'explicit-discard' })
+        })
+      })
+    )
   })
 
-  it('reloads after a Session revision conflict instead of resending stale JSON', async () => {
+  it('checks current authority before an explicit conflict retry without losing the local intent', async () => {
     const restored = createPersistedSession({ revision: 1 })
     loadAll.mockReset().mockResolvedValue({
       ...emptyLoadResult(),
@@ -1209,7 +1723,7 @@ describe('session persistence startup', () => {
     })
 
     expect(container.querySelector('[data-testid="write-error"]')?.textContent).toBe(
-      'This conversation changed in another window. Your local changes were not saved. Retry to reload the latest version before closing the app.'
+      'This conversation changed in another window. Local changes are retained. Review the conversation, then retry or discard the retained changes.'
     )
     expect(saveSession).toHaveBeenCalledOnce()
 
@@ -1219,10 +1733,11 @@ describe('session persistence startup', () => {
       await Promise.resolve()
     })
 
-    // Web has no loadOne command: conflict recovery falls back to loadAll once, then the explicit
-    // retry reloads the full durable snapshot again.
-    expect(loadAll).toHaveBeenCalledTimes(3)
+    // An incomplete legacy authority cannot justify resending the retained graph.
+    expect(loadAll.mock.calls.length).toBeGreaterThanOrEqual(3)
     expect(saveSession).toHaveBeenCalledOnce()
+    expect(useSessionStore.getState().sessions[0].title).toBe('Local title')
+    await expect(flushSessionPersistence()).rejects.toThrow()
   })
 
   it('clears an unresolved revision conflict after its Session is durably deleted', async () => {
@@ -1325,13 +1840,330 @@ describe('session persistence startup', () => {
     )
   })
 
+  it.each([false, true])(
+    'checks a late lost acknowledgement with diagnostics unavailable=%s',
+    async (diagnosticsUnavailable) => {
+      if (diagnosticsUnavailable)
+        reportRendererFailure.mockImplementation(() => {
+          throw new Error('diagnostics unavailable')
+        })
+      const original = createPersistedSession({ revision: 1, runtimeTranscriptOwner: 'main' })
+      loadAll.mockReset().mockResolvedValue({ ...emptyLoadResult(), sessions: [original] })
+      let resolveRead!: (session: PersistedChatSession) => void
+      window.api.sessions.loadOne = vi.fn(
+        () =>
+          new Promise<PersistedChatSession>((resolve) => {
+            resolveRead = resolve
+          })
+      )
+      saveSession.mockRejectedValueOnce(new DesktopRuntimeDisconnectedError())
+      await act(async () => root.render(<Probe />))
+      await act(async () =>
+        useSessionStore.getState().renameSession(original.id, 'Saved but reply lost')
+      )
+      expect(container.querySelector('div')?.dataset.checking).toBe('true')
+      expect(container.querySelector('[data-testid="write-error"]')?.textContent).toBe(
+        'changes saved'
+      )
+      expect(container.querySelector('div')?.dataset.writeTargets).toBe('session:session-1')
+      await expect(flushSessionPersistence()).rejects.toThrow()
+      await act(async () =>
+        resolveRead({ ...original, title: 'Saved but reply lost', revision: 2 })
+      )
+      expect(container.querySelector('div')?.dataset.checking).toBe('false')
+      expect(container.querySelector('div')?.dataset.writeTargets).toBe('')
+      await expect(flushSessionPersistence()).resolves.toBeUndefined()
+      expect(saveSession).toHaveBeenCalledOnce()
+      const notices = reportRendererFailure.mock.calls
+        .map(([report]) => report.sessionWrite)
+        .filter((write) => write?.recovery?.event === 'notice-changed')
+      expect(notices.map((write) => write.recovery.notice)).toEqual(['checking', 'hidden'])
+      expect(notices.every((write) => write.sessionId === original.id)).toBe(true)
+    }
+  )
+
+  it.each([false, true])(
+    'retries compact preferences only when their field remains safe (conflict: %s)',
+    async (conflict) => {
+      const original = createPersistedSession({
+        revision: undefined,
+        runtimeTranscriptOwner: 'main',
+        title: 'Original'
+      })
+      const latest = {
+        ...original,
+        revision: 4,
+        pinned: true,
+        title: conflict ? 'Remote edit' : 'Original'
+      }
+      loadAll.mockReset().mockResolvedValue({ ...emptyLoadResult(), sessions: [original] })
+      window.api.sessions.loadOne = vi.fn(async () => latest)
+      saveSession.mockRejectedValueOnce(new DesktopRuntimeDisconnectedError())
+      await act(async () => root.render(<Probe />))
+      await act(async () => useSessionStore.getState().renameSession(original.id, 'Local edit'))
+      await act(async () =>
+        useDesktopRuntimeRecoveryStore.setState({ phase: 'disconnected', epoch: ++recoveryEpoch })
+      )
+      await act(async () => useDesktopRuntimeRecoveryStore.setState({ phase: 'connected' }))
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[data-testid="retry-writes"]')!.click()
+      )
+      if (conflict) {
+        expect(saveSession).toHaveBeenCalledTimes(1)
+        await expect(flushSessionPersistence()).rejects.toThrow()
+      } else {
+        expect(saveSession.mock.calls.at(-1)?.[0]).toMatchObject({
+          title: 'Local edit',
+          pinned: true
+        })
+        expect(saveSession.mock.calls.at(-1)?.[1]).toMatchObject({ expectedRevision: 4 })
+        await expect(flushSessionPersistence()).resolves.toBeUndefined()
+      }
+    }
+  )
+
+  it('retains a not-submitted preference across reconnect and retries only on user action', async () => {
+    const original = createPersistedSession({ revision: 1, runtimeTranscriptOwner: 'main' })
+    loadAll.mockReset().mockResolvedValue({ ...emptyLoadResult(), sessions: [original] })
+    window.api.sessions.loadOne = vi.fn(async () => original)
+    saveSession.mockRejectedValueOnce(new DesktopRuntimeWriteNotSubmittedError())
+    await act(async () => root.render(<Probe />))
+    await act(async () =>
+      useSessionStore.getState().renameSession(original.id, 'Retained local title')
+    )
+    await act(async () =>
+      useDesktopRuntimeRecoveryStore.setState({ phase: 'disconnected', epoch: ++recoveryEpoch })
+    )
+    await act(async () => useDesktopRuntimeRecoveryStore.setState({ phase: 'reconciling' }))
+    await act(async () => useDesktopRuntimeRecoveryStore.setState({ phase: 'connected' }))
+    expect(useSessionStore.getState().sessions[0].title).toBe('Retained local title')
+    expect(saveSession).toHaveBeenCalledOnce()
+    expect(container.querySelector('[data-testid="write-error"]')?.textContent).toContain(
+      'could not be confirmed as saved'
+    )
+    await expect(flushSessionPersistence()).rejects.toThrow()
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="retry-writes"]')!.click()
+    )
+    expect(saveSession.mock.calls.at(-1)?.[0].title).toBe('Retained local title')
+    expect(saveSession.mock.calls.at(-1)?.[1]).toMatchObject({
+      expectedRevision: 1,
+      conflictRebaseFields: ['title']
+    })
+    expect(useSessionStore.getState().sessions[0].title).toBe('Retained local title')
+    await expect(flushSessionPersistence()).resolves.toBeUndefined()
+    expect(reportRendererFailure).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionWrite: expect.objectContaining({
+          sessionId: original.id,
+          recovery: expect.objectContaining({ event: 'retry-started', expectedRevision: 1 })
+        })
+      })
+    )
+    expect(reportRendererFailure).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionWrite: expect.objectContaining({
+          sessionId: original.id,
+          recovery: expect.objectContaining({ event: 'resolved', reason: 'save-acknowledged' })
+        })
+      })
+    )
+  })
+
+  it.each(['full', 'metadata'] as const)(
+    'retries every coalesced preference after a not-submitted %s save',
+    async (mode) => {
+      let authority = createPersistedSession({
+        number: 1,
+        revision: 1,
+        runtimeTranscriptOwner: 'main',
+        title: 'Original',
+        pinned: false
+      })
+      const other = createPersistedSession({ id: 'other-session', number: 2 })
+      if (mode === 'metadata') installHistory([other, authority])
+      else loadAll.mockReset().mockResolvedValue({ ...emptyLoadResult(), sessions: [authority] })
+      window.api.sessions.loadOne = vi.fn(async ({ sessionId }) =>
+        structuredClone(sessionId === authority.id ? authority : other)
+      )
+      saveSession.mockImplementation(async (submitted, options) => {
+        const next = { ...authority, revision: (authority.revision ?? 0) + 1 }
+        for (const field of options?.conflictRebaseFields ?? []) {
+          Object.assign(next, { [field]: submitted[field] })
+        }
+        authority = next
+        return structuredClone(authority)
+      })
+      saveSession.mockRejectedValueOnce(new DesktopRuntimeWriteNotSubmittedError())
+      await act(async () => root.render(<Probe />))
+      const current = (): ChatSession =>
+        useSessionStore.getState().sessions.find(({ id }) => id === authority.id)!
+      expect(current().contentLoaded === false).toBe(mode === 'metadata')
+
+      await act(async () => {
+        useSessionStore.getState().togglePinned(authority.id)
+        useSessionStore.getState().renameSession(authority.id, 'Renamed')
+      })
+      expect(saveSession).toHaveBeenCalledOnce()
+      expect(saveSession.mock.calls[0][1]?.conflictRebaseFields).toEqual(['pinned', 'title'])
+      await expect(flushSessionPersistence()).rejects.toThrow()
+      expect(authority).toMatchObject({ title: 'Original', pinned: false })
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[data-testid="dismiss-write-warning"]')!.click()
+      )
+      expect(container.querySelector('[data-testid="write-error"]')?.textContent).toBe(
+        'changes saved'
+      )
+      expect(container.querySelector('div')?.dataset.persistenceBlocked).toBe(authority.id)
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[data-testid="review-writes"]')!.click()
+      )
+      expect(container.querySelector('[data-testid="write-error"]')?.textContent).toContain(
+        'could not be confirmed as saved'
+      )
+      expect(saveSession).toHaveBeenCalledOnce()
+
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[data-testid="retry-writes"]')!.click()
+      )
+
+      expect(authority).toMatchObject({ title: 'Renamed', pinned: true })
+      expect(current()).toMatchObject({
+        title: 'Renamed',
+        pinned: true
+      })
+      expect(container.querySelector('[data-testid="write-error"]')?.textContent).toBe(
+        'changes saved'
+      )
+      await expect(flushSessionPersistence()).resolves.toBeUndefined()
+    }
+  )
+
+  it('retries an independent terminal failure alongside retained local changes', async () => {
+    const original = createPersistedSession({ revision: 1, runtimeTranscriptOwner: 'main' })
+    loadAll.mockReset().mockResolvedValue({ ...emptyLoadResult(), sessions: [original] })
+    window.api.sessions.loadOne = vi.fn(async ({ sessionId }) =>
+      sessionId === original.id ? original : undefined
+    )
+    const event: AcpRuntimeEvent = {
+      id: 'terminal-failure',
+      timestamp: 1,
+      kind: 'error',
+      level: 'error',
+      sessionId: 'other',
+      promptMessageId: 'prompt-other',
+      terminalCommitFailure: 'storage',
+      terminalScope: {
+        projectId: 'project-a',
+        executionId: 'other-execution',
+        startedAt: 1,
+        agentFrameId: 'frame',
+        messageBranchId: 'branch',
+        runtimeSegmentId: 'segment'
+      }
+    }
+    const list = vi.fn().mockResolvedValue([event])
+    const retryTerminal = vi.fn(async () => {
+      list.mockResolvedValue([])
+    })
+    window.api.sessions.listRuntimeTerminalFailures = list
+    window.api.sessions.retryRuntimeTerminalCommit = retryTerminal
+    saveSession.mockRejectedValueOnce(new DesktopRuntimeWriteNotSubmittedError())
+    await act(async () => root.render(<Probe />))
+    await act(async () =>
+      useSessionStore.getState().renameSession(original.id, 'Retained local title')
+    )
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="retry-writes"]')!.click()
+    )
+    expect(retryTerminal).toHaveBeenCalledExactlyOnceWith({
+      projectId: 'project-a',
+      sessionId: 'other',
+      promptMessageId: 'prompt-other',
+      executionId: 'other-execution'
+    })
+    expect(saveSession.mock.calls.at(-1)?.[0].title).toBe('Retained local title')
+    await expect(flushSessionPersistence()).resolves.toBeUndefined()
+  })
+
+  it('keeps a failed write visible when reloading the saved catalog fails', async () => {
+    const original = createPersistedSession({ revision: 1, runtimeTranscriptOwner: 'main' })
+    loadAll.mockReset().mockResolvedValueOnce({ ...emptyLoadResult(), sessions: [original] })
+    saveSession.mockRejectedValueOnce(new Error('disk full'))
+    await act(async () => root.render(<Probe />))
+    await act(async () => useSessionStore.getState().renameSession(original.id, 'Unsaved title'))
+    expect(container.querySelector('[data-testid="write-error"]')?.textContent).toContain(
+      'could not save'
+    )
+    loadAll.mockRejectedValueOnce(new Error('catalog unavailable'))
+
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="retry-load"]')!.click()
+    )
+
+    expect(container.querySelector('[data-testid="load-error"]')?.textContent).not.toBe(
+      'sessions available'
+    )
+    expect(container.querySelector('[data-testid="write-error"]')?.textContent).toContain(
+      'could not save'
+    )
+    expect(container.querySelector('div')?.dataset.writeTargets).toBe('session:session-1')
+    await expect(flushSessionPersistence()).rejects.toThrow()
+  })
+
+  it.each(['save', 'external'] as const)(
+    'keeps %s size-limit failures blocked while rechecking the catalog',
+    async (source) => {
+      const original = createPersistedSession({
+        id: source === 'save' ? 'session-1' : 'session-plan',
+        revision: 1,
+        runtimeTranscriptOwner: 'main'
+      })
+      loadAll.mockReset().mockResolvedValueOnce({ ...emptyLoadResult(), sessions: [original] })
+      saveSession.mockRejectedValueOnce(
+        Object.assign(new Error('Session exceeds the persistence limit.'), {
+          code: 'session-size-limit'
+        })
+      )
+      await act(async () => root.render(<Probe />))
+      await act(async () => {
+        if (source === 'save')
+          useSessionStore.getState().renameSession(original.id, 'Unsaved title')
+        else
+          container
+            .querySelector<HTMLButtonElement>('[data-testid="report-plan-size-limit"]')!
+            .click()
+      })
+      let rejectReload!: (error: Error) => void
+      loadAll.mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectReload = reject
+          })
+      )
+
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[data-testid="retry-load"]')!.click()
+      )
+
+      expect(container.querySelector('div')?.dataset.persistenceBlocked).toBe(original.id)
+      expect(container.querySelector('div')?.dataset.writeRetryable).toBe('false')
+      expect(container.querySelector('[data-testid="write-error"]')?.textContent).toContain(
+        'exceeded the 256 MiB storage limit'
+      )
+      await act(async () => rejectReload(new Error('catalog unavailable')))
+      expect(container.querySelector('div')?.dataset.persistenceBlocked).toBe(original.id)
+      expect(container.querySelector('div')?.dataset.writeRetryable).toBe('false')
+      if (source === 'save') await expect(flushSessionPersistence()).rejects.toThrow()
+    }
+  )
+
   it('settles an incomplete reconnect read while keeping storage recovery and write gates active', async () => {
     loadAll.mockReset().mockResolvedValue(emptyLoadResult())
     await act(async () => root.render(<Probe />))
     expect(container.querySelector('div')?.dataset.ready).toBe('true')
-    await act(async () =>
-      useDesktopRuntimeRecoveryStore.setState({ phase: 'disconnected', epoch: 41 })
-    )
+    const epoch = ++recoveryEpoch
+    await act(async () => useDesktopRuntimeRecoveryStore.setState({ phase: 'disconnected', epoch }))
     loadAll.mockResolvedValue({
       ...emptyLoadResult(),
       diagnostics: {
@@ -1342,7 +2174,7 @@ describe('session persistence startup', () => {
       }
     })
     const reconciled = vi.fn()
-    void waitForDesktopSessionRecovery(41).then(reconciled)
+    void waitForDesktopSessionRecovery(epoch).then(reconciled)
     await act(async () => useDesktopRuntimeRecoveryStore.setState({ phase: 'reconciling' }))
     expect(reconciled).toHaveBeenCalledOnce()
     await act(async () => useDesktopRuntimeRecoveryStore.setState({ phase: 'connected' }))
@@ -1370,6 +2202,146 @@ describe('session persistence startup', () => {
     expect(container.querySelector('[data-testid="load-error"]')?.textContent).toBe(
       'sessions available'
     )
+  })
+
+  it('retains a confirmed unadmitted preparation through reconnect for exact storage retry', async () => {
+    const original = createPersistedSession({ revision: 1, runtimeTranscriptOwner: 'main' })
+    const prepare = {
+      kind: 'prepare-prompt',
+      id: 'prepare-disconnected',
+      timestamp: 2,
+      promptMessageId: 'draft',
+      mode: 'new'
+    } as const
+    const durable: PersistedChatSession = {
+      ...original,
+      revision: 2,
+      promptPreparation: {
+        id: prepare.id,
+        projectId: original.projectId,
+        sessionId: original.id,
+        promptMessageId: prepare.promptMessageId,
+        preparedAt: prepare.timestamp,
+        mode: prepare.mode,
+        previousState: { status: 'idle' },
+        expectedState: { status: 'idle' }
+      },
+      runtimeConversationCommandIds: [prepare.id]
+    }
+    const started = Promise.withResolvers<void>()
+    const acknowledgment = Promise.withResolvers<PersistedChatSession>()
+    loadAll.mockReset().mockResolvedValue({ ...emptyLoadResult(), sessions: [original] })
+    window.api.sessions.loadOne = vi.fn(async () => durable)
+    saveSession.mockImplementationOnce(() => {
+      started.resolve()
+      return acknowledgment.promise
+    })
+    await act(async () => root.render(<Probe />))
+    await act(async () => {
+      const pending = saveSessionInOrder(original, undefined, undefined, {
+        conversationCommands: [prepare]
+      })
+      await started.promise
+      useDesktopRuntimeRecoveryStore.setState({ phase: 'disconnected', epoch: ++recoveryEpoch })
+      acknowledgment.reject(new DesktopRuntimeDisconnectedError())
+      await expect(pending).rejects.toMatchObject({ code: 'desktop-runtime-disconnected' })
+    })
+    loadAll.mockResolvedValue({ ...emptyLoadResult(), sessions: [durable] })
+    await act(async () => useDesktopRuntimeRecoveryStore.setState({ phase: 'reconciling' }))
+    await act(async () => useDesktopRuntimeRecoveryStore.setState({ phase: 'connected' }))
+    expect(saveSession).toHaveBeenCalledOnce()
+    expect(container.querySelector('div')?.dataset.writeTargets).toBe('session:session-1')
+    expect(container.querySelector('div')?.dataset.checking).toBe('false')
+    expect(reportRendererFailure.mock.calls).toEqual(
+      expect.arrayContaining([
+        [
+          expect.objectContaining({
+            sessionWrite: expect.objectContaining({
+              recovery: expect.objectContaining({ reason: 'prompt-rollback-required' })
+            })
+          })
+        ]
+      ])
+    )
+    saveSession.mockImplementationOnce(async (_, options) => ({
+      ...durable,
+      revision: 3,
+      promptPreparation: undefined,
+      runtimeConversationCommandIds: [prepare.id, options.conversationCommands[0].id]
+    }))
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="retry-writes"]')!.click()
+    )
+    expect(saveSession).toHaveBeenCalledTimes(2)
+    expect(saveSession).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 2 }), {
+      conversationCommands: [
+        expect.objectContaining({ kind: 'rollback-prompt', preparationId: prepare.id })
+      ]
+    })
+    expect(container.querySelector('div')?.dataset.writeTargets).toBe('')
+    await expect(flushSessionPersistence()).resolves.toBeUndefined()
+  })
+
+  it('acknowledges reconnect reads while retaining a failed manifest write for explicit retry', async () => {
+    loadAll
+      .mockReset()
+      .mockResolvedValueOnce({
+        ...emptyLoadResult(),
+        diagnostics: { isComplete: false, warnings: [] }
+      })
+      .mockResolvedValue(emptyLoadResult())
+    saveManifest
+      .mockRejectedValueOnce(new Error('manifest disk full'))
+      .mockRejectedValueOnce(new Error('manifest still full'))
+      .mockResolvedValue(undefined)
+    await act(async () => root.render(<Probe />))
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="retry-load"]')!.click()
+    )
+    expect(saveManifest).toHaveBeenCalledOnce()
+    expect(container.querySelector('div')?.dataset.ready).toBe('false')
+
+    for (let recovery = 0; recovery < 2; recovery++) {
+      const epoch = ++recoveryEpoch
+      await act(async () =>
+        useDesktopRuntimeRecoveryStore.setState({ phase: 'disconnected', epoch })
+      )
+      const acknowledged = vi.fn()
+      void waitForDesktopSessionRecovery(epoch).then(acknowledged)
+      await act(async () => useDesktopRuntimeRecoveryStore.setState({ phase: 'reconciling' }))
+      expect(acknowledged).toHaveBeenCalledOnce()
+      expect(container.querySelector('div')?.dataset.loading).toBe('false')
+      await act(async () => useDesktopRuntimeRecoveryStore.setState({ phase: 'connected' }))
+      expect(container.querySelector('div')?.dataset.ready).toBe('false')
+    }
+
+    // A storage reload after transport recovery must not erase the outstanding write notice.
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="retry-load"]')!.click()
+    )
+    expect(saveManifest).toHaveBeenCalledOnce()
+    expect(container.querySelector('div')?.dataset.ready).toBe('false')
+    expect(container.querySelector('[data-testid="write-error"]')?.textContent).toContain(
+      'could not save'
+    )
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="retry-writes"]')!.click()
+    )
+    expect(saveManifest).toHaveBeenCalledTimes(2)
+    expect(container.querySelector('div')?.dataset.ready).toBe('false')
+    expect(container.querySelector('[data-testid="write-error"]')?.textContent).toContain(
+      'could not save'
+    )
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="retry-writes"]')!.click()
+    )
+    expect(saveManifest).toHaveBeenCalledTimes(3)
+    expect(container.querySelector('div')?.dataset.ready).toBe('true')
+    expect(container.querySelector('[data-testid="write-error"]')?.textContent).toBe(
+      'changes saved'
+    )
+    expect(saveSession).not.toHaveBeenCalled()
+    expect(reconcilePendingArtifactsApi).not.toHaveBeenCalled()
   })
 
   it('keeps persistence blocked when the durable Session scan is incomplete', async () => {
@@ -1894,7 +2866,11 @@ describe('session persistence startup', () => {
     await act(async () =>
       container.querySelector<HTMLButtonElement>('[data-testid="retry-load"]')!.click()
     )
-    expect(loadOne).toHaveBeenCalledWith({ projectId: first.projectId, sessionId: first.id })
+    expect(loadOne).toHaveBeenCalledWith({
+      projectId: first.projectId,
+      sessionId: first.id,
+      reportReadFailure: true
+    })
     act(() => useSessionStore.getState().selectSession(second.id))
     await act(async () => release(first))
     expect(useSessionStore.getState().selectedSessionId).toBe(second.id)
@@ -1908,5 +2884,72 @@ describe('session persistence startup', () => {
     expect(loadOne).toHaveBeenCalledTimes(2)
     expect(saveSession).not.toHaveBeenCalled()
     expect(saveManifest).toHaveBeenCalledWith({ lastSessionId: second.id })
+  })
+
+  it('keeps a newer lazy-load error when an older request settles after retry', async () => {
+    const session = createPersistedSession({ number: 1 })
+    const summary: SessionSummary = {
+      number: 1,
+      id: session.id,
+      projectId: session.projectId,
+      title: session.title,
+      status: session.status,
+      presentedStatus: session.status,
+      pinned: false,
+      revision: 0,
+      activeMessageCount: 0,
+      artifactCount: 0,
+      filesRevision: 0,
+      createdAt: session.createdAt,
+      updatedAt: session.updatedAt,
+      needsStartupRecovery: false
+    }
+    let resolveOldRequest: (value: PersistedChatSession) => void = () => undefined
+    const oldRequest = new Promise<PersistedChatSession>((resolve) => {
+      resolveOldRequest = resolve
+    })
+    loadAll.mockReset().mockResolvedValue(emptyLoadResult())
+    window.api.sessions.list = vi.fn().mockResolvedValue({
+      sessions: [summary],
+      manifest: { version: SESSION_MANIFEST_VERSION, lastSessionId: session.id },
+      diagnostics: emptyLoadResult().diagnostics
+    })
+    const loadOne = vi.fn(({ sessionId }: { sessionId: string }) => {
+      expect(sessionId).toBe(session.id)
+      return loadOne.mock.calls.length === 1
+        ? oldRequest
+        : Promise.reject({ code: 'response-too-large', message: 'private diagnostic' })
+    })
+    window.api.sessions.loadOne = loadOne
+
+    await act(async () => root.render(<Probe />))
+    await act(async () => {
+      useSessionStore.getState().selectSession(session.id)
+      await Promise.resolve()
+    })
+    expect(loadOne).toHaveBeenCalledOnce()
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="retry-load"]')?.click()
+    })
+    await vi.waitFor(() => expect(loadOne).toHaveBeenCalledTimes(3))
+    await vi.waitFor(() =>
+      expect(container.querySelector('[data-testid="load-error"]')?.textContent).toBe(
+        'sessions available'
+      )
+    )
+    expect(container.querySelector('div')?.dataset.sessionLoadErrors).toContain(
+      `${session.projectId}\\u0000${session.id}`
+    )
+
+    expect(container.querySelector('div')?.dataset.sessionLoadErrors).toContain(
+      'The requested conversation history exceeds the transfer limit.'
+    )
+
+    await act(async () => resolveOldRequest(session))
+
+    expect(container.querySelector('div')?.dataset.sessionLoadErrors).toContain(
+      `${session.projectId}\\u0000${session.id}`
+    )
   })
 })

@@ -16,17 +16,18 @@ const files = (dir: string): string[] =>
     )
     .filter((file) => file.endsWith('.ts') && !file.endsWith('.test.ts'))
 const allowed: Record<string, string[]> = {
+  errors: ['errors'],
   providers: ['providers', 'protocols', 'models', 'discovery'],
   protocols: ['protocols'],
   transport: ['transport'],
   responses: ['responses', 'protocols', 'transport'],
-  discovery: ['discovery', 'transport.ts'],
+  discovery: ['discovery', 'protocols', 'transport.ts', 'errors.ts'],
   models: ['models', 'protocols', 'transport', 'errors.ts']
 }
 it('keeps internal responsibilities acyclic and independent of host source and facades', () => {
   const edges = new Map<string, string[]>()
   for (const file of files(root)) {
-    const local = relative(root, file),
+    const local = relative(root, file).replaceAll('\\', '/'),
       owner = local.split('/')[0]
     const source = createSourceFile(file, readFileSync(file, 'utf8'), ScriptTarget.Latest, true)
     const imports: string[] = []
@@ -35,13 +36,16 @@ it('keeps internal responsibilities acyclic and independent of host source and f
       if (!node.moduleSpecifier || !isStringLiteral(node.moduleSpecifier)) continue
       const spec = node.moduleSpecifier.text
       if (!spec.startsWith('.')) {
+        expect(owner, `${local} must not import ${spec}`).not.toBe('errors')
         expect(spec).toMatch(/^(?:node:|js-tiktoken\/|zod$|@aipoch\/diagnostics(?:\/node)?$)/)
         continue
       }
       const target = resolve(dirname(file), spec + '.ts'),
-        destination = relative(root, target)
+        destination = relative(root, target).replaceAll('\\', '/')
       expect(destination, local).not.toMatch(/^\.\./)
-      if (allowed[owner])
+      if (owner === 'transport' && destination === 'protocols/gateway-policies.ts') {
+        expect(isImportDeclaration(node) && node.importClause?.isTypeOnly).toBe(true)
+      } else if (allowed[owner])
         expect(allowed[owner], `${local} -> ${destination}`).toContain(destination.split('/')[0])
       if (
         owner === 'providers' &&

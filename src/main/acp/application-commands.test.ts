@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AcpStateSnapshot } from '../../shared/acp'
 import { toAcpStateCommandResponse } from '../../shared/acp'
 import { SessionSizeLimitError } from '../../shared/session-persistence'
+import { ApplicationCallerLeaseRegistry } from '../caller-lifecycle'
+import { notebookUserOperation } from '../notebook/execution-intent'
 import {
   createApplicationCommandRouter,
   type ApplicationCallerLease,
@@ -50,7 +52,6 @@ const createDependencies = (): AcpApplicationCommandDependencies => ({
     getState: vi.fn(() => ({ ...commandResponse.result, revision: commandResponse.revision })),
     connect: vi.fn(async () => snapshot),
     disconnect: vi.fn(async () => snapshot),
-    resetSessionContext: vi.fn(async () => ({ ...sessionResponse, contextReset: true })),
     compactSession: vi.fn(async () => snapshot),
     cancelPrompt: vi.fn(async () => snapshot),
     steerFollowUp: vi.fn(async () => ({
@@ -69,6 +70,7 @@ const createDependencies = (): AcpApplicationCommandDependencies => ({
   workflows: {
     createSession: vi.fn(async () => sessionResponse),
     resumeSession: vi.fn(async () => sessionResponse),
+    resetSessionContext: vi.fn(async () => ({ ...sessionResponse, contextReset: true })),
     continueInterruptedTurn: vi.fn(async () => snapshot),
     saveAsSkill: vi.fn(async () => snapshot),
     sendPrompt: vi.fn(async () => snapshot)
@@ -139,6 +141,7 @@ describe('ACP application commands', () => {
       'acp:compact-session',
       'acp:connect',
       'acp:continue-interrupted-turn',
+      'acp:continue-notebook-execution',
       'acp:create-session',
       'acp:delete-session',
       'acp:discard-unavailable-plan',
@@ -231,10 +234,15 @@ describe('ACP application commands', () => {
     expect(dependencies.runtime.disconnect).toHaveBeenCalledWith()
     expect(dependencies.workflows.createSession).toHaveBeenCalledWith(createSession)
     expect(dependencies.workflows.resumeSession).toHaveBeenCalledWith(resumeSession)
-    expect(dependencies.workflows.continueInterruptedTurn).toHaveBeenCalledWith(interruptedTurn)
-    expect(dependencies.runtime.resetSessionContext).toHaveBeenCalledWith(resumeSession)
+    expect(dependencies.workflows.continueInterruptedTurn).toHaveBeenCalledWith(
+      expect.objectContaining(interruptedTurn)
+    )
+    expect(dependencies.workflows.resetSessionContext).toHaveBeenCalledWith(resumeSession)
     expect(dependencies.runtime.compactSession).toHaveBeenCalledWith(compactSession)
-    expect(dependencies.runtime.cancelPrompt).toHaveBeenCalledWith(cancel)
+    expect(dependencies.runtime.cancelPrompt).toHaveBeenCalledWith({
+      ...cancel,
+      userInitiated: true
+    })
     expect(dependencies.runtime.deleteSession).toHaveBeenCalledWith(deleteSession)
     expect(dependencies.runtime.respondToPermission).toHaveBeenCalledWith(permission)
     expect(dependencies.runtime.respondToElicitation).toHaveBeenCalledWith(elicitation)
@@ -247,10 +255,7 @@ describe('ACP application commands', () => {
     (operation) => {
       it.each([401, 403, 429])('only normalizes authentication status %s', async (statusCode) => {
         const dependencies = createDependencies()
-        const method =
-          operation === 'resetSessionContext'
-            ? dependencies.runtime.resetSessionContext
-            : dependencies.workflows[operation]
+        const method = dependencies.workflows[operation]
         vi.mocked(method).mockRejectedValueOnce(
           Object.assign(new Error(`Provider status ${statusCode}`), {
             name: 'RequestError',
@@ -300,6 +305,74 @@ describe('ACP application commands', () => {
     ).rejects.toThrow('Only a current human caller can continue an interrupted turn.')
 
     expect(dependencies.workflows.continueInterruptedTurn).toHaveBeenCalledTimes(1)
+    const [continued] = vi.mocked(dependencies.workflows.continueInterruptedTurn).mock.calls[0]
+    expect(notebookUserOperation(continued)).toEqual({ assertCurrent: expect.any(Function) })
+  })
+
+  it('grants Notebook submission authority only to ordinary prompts from a human caller', async () => {
+    const dependencies = createDependencies()
+    const router = createApplicationCommandRouter()
+    registerAcpCommands(router.registrar, dependencies)
+    const request = {
+      sessionId: 'session-1',
+      text: 'Try the analysis on a smaller dataset.',
+      notebookSubmission: { refusalId: 'refusal', sessionId: 'session-1' }
+    }
+    await expect(
+      router.dispatcher.invoke(
+        acpCommands.continueNotebookExecution,
+        invocation([{ ...request, projectId: 'project-1', refusalId: 'refusal' }])
+      )
+    ).rejects.toThrow('Submit a new message')
+    expect(dependencies.workflows.sendPrompt).not.toHaveBeenCalled()
+
+    await router.dispatcher.invoke(
+      acpCommands.sendPrompt,
+      invocation([request], createTaskCallerContext())
+    )
+    expect(
+      notebookUserOperation(vi.mocked(dependencies.workflows.sendPrompt).mock.calls[0][0])
+    ).toBeUndefined()
+    await router.dispatcher.invoke(
+      acpCommands.sendPrompt,
+      invocation([request], createWebCallerContext('local-web'))
+    )
+    expect(
+      notebookUserOperation(vi.mocked(dependencies.workflows.sendPrompt).mock.calls[1][0])
+    ).toEqual({ assertCurrent: expect.any(Function) })
+  })
+
+  it('expires Notebook submission authority when the document lease ends during prompt preparation', async () => {
+    const dependencies = createDependencies()
+    const prepared = Promise.withResolvers<void>()
+    vi.mocked(dependencies.workflows.sendPrompt).mockImplementation(async (request) => {
+      await prepared.promise
+      notebookUserOperation(request)!.assertCurrent()
+      return snapshot
+    })
+    const router = createApplicationCommandRouter()
+    registerAcpCommands(router.registrar, dependencies)
+    const context = createWebCallerContext('notebook-human')
+    const leases = new ApplicationCallerLeaseRegistry()
+    const caller = leases.acquire(context)
+    const pending = router.dispatcher.invoke(acpCommands.sendPrompt, {
+      callerContext: context,
+      callerLease: caller.lease,
+      args: [
+        {
+          sessionId: 'session-1',
+          text: 'Continue execution after checking memory.',
+          notebookSubmission: { refusalId: 'refusal', sessionId: 'session-1' }
+        }
+      ]
+    })
+    await vi.waitFor(() => expect(dependencies.workflows.sendPrompt).toHaveBeenCalledOnce())
+    const rejected = expect(pending).rejects.toThrow('Notebook user operation expired.')
+    caller.release()
+    prepared.resolve()
+    await rejected
+    router.dispose()
+    leases.dispose()
   })
 
   it.each([
@@ -342,11 +415,13 @@ describe('ACP application commands', () => {
 
     await router.dispatcher.invoke(acpCommands.sendPrompt, invocation([request]))
 
-    expect(dependencies.workflows.sendPrompt).toHaveBeenCalledWith({
-      ...request,
-      continuation: undefined,
-      suppressUserMessage: undefined
-    })
+    expect(dependencies.workflows.sendPrompt).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ...request,
+        continuation: undefined,
+        suppressUserMessage: undefined
+      })
+    )
     expect(request.continuation.originatingTurnToken).toBe('renderer-forged-turn')
   })
 
@@ -512,7 +587,7 @@ describe('ACP application commands', () => {
     expect(dependencies.runtime.discardUnavailableSessionPlan).toHaveBeenCalledTimes(1)
   })
 
-  it('routes Plan decisions and revision feedback from current humans and Task automation', async () => {
+  it('routes Plan decisions from current humans and local Task relays, not declared caller identities', async () => {
     const dependencies = createDependencies()
     const router = createApplicationCommandRouter()
     registerAcpCommands(router.registrar, dependencies)
@@ -540,6 +615,13 @@ describe('ACP application commands', () => {
         acpCommands.respondPlan,
         invocation([request], createTaskCallerContext())
       )
+    ).rejects.toThrow('Plan responses require a current human caller')
+    const relay = { ...request, source: 'user_relay' as const, expectedBranchId: 'branch-1' }
+    await expect(
+      router.dispatcher.invoke(
+        acpCommands.respondPlan,
+        invocation([relay], createTaskCallerContext({ authenticatedLocalBearer: true }))
+      )
     ).resolves.toMatchObject({ changed: true })
     await expect(
       router.dispatcher.invoke(
@@ -551,13 +633,11 @@ describe('ACP application commands', () => {
       router.dispatcher.invoke(
         acpCommands.respondPlan,
         invocation(
-          [request],
+          [relay],
           createWebCallerContext('agent-origin', { actionOrigin: 'agent-session' })
         )
       )
-    ).rejects.toThrow(
-      'Only a current human or Task automation caller can respond to a Session Plan.'
-    )
+    ).rejects.toThrow('Plan responses require a current human caller')
   })
 
   it('preserves the Session size-limit code for Plan responses', async () => {
@@ -643,7 +723,7 @@ describe('ACP application commands', () => {
     ).rejects.toThrow('Restore this archived Session before continuing.')
     expect(admittedById).toHaveBeenCalledTimes(2)
     expect(admittedById).toHaveBeenCalledWith(request.sessionId)
-    expect(dependencies.runtime.resetSessionContext).not.toHaveBeenCalled()
+    expect(dependencies.workflows.resetSessionContext).not.toHaveBeenCalled()
     expect(dependencies.runtime.compactSession).not.toHaveBeenCalled()
   })
 
@@ -662,7 +742,7 @@ describe('ACP application commands', () => {
       invocation([request], createWebCallerContext('local-web'))
     )
 
-    expect(dependencies.runtime.resetSessionContext).toHaveBeenCalledWith({
+    expect(dependencies.workflows.resetSessionContext).toHaveBeenCalledWith({
       ...request,
       projectId: persistedProjectId
     })
@@ -693,7 +773,7 @@ describe('ACP application commands', () => {
       )
     ).rejects.toThrow('Session does not belong to the requested Project.')
 
-    expect(dependencies.runtime.resetSessionContext).not.toHaveBeenCalled()
+    expect(dependencies.workflows.resetSessionContext).not.toHaveBeenCalled()
   })
 
   it('does not nest Session admission around the coordinator follow-up guard', async () => {

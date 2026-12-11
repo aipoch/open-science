@@ -19,10 +19,12 @@ import {
   resetSessionConversationIntentsForTests
 } from '../../stores/session-conversation-intents'
 import { toPersistedSession, useSessionStore, type ChatSession } from '../../stores/session-store'
+import { ensureSessionContentLoaded } from '../session-persistence/session-history'
 import { resetWorkspacePromptRollbacksForTests } from './workspace-prompt-preparation'
 import { useWorkspaceOperationErrors } from './workspace-operation-error'
 import { createWorkspaceRuntimeSessionLifecycleOwner } from './workspace-runtime-session-lifecycle-owner'
 import { sendWorkspaceMessage } from './workspace-runtime-command-owner'
+import { resetSessionPersistenceWriteFailuresForTests } from '../session-persistence/session-persistence'
 
 // Exercise the renderer intent boundary and Main admission against the same durable authority.
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
@@ -180,13 +182,38 @@ const harness = (contextReset = false, withRoutedMessages = false) => {
     saveSession,
     receiveSaveResponse,
     admission,
+    retry: (promptMessageId = 'prompt-1') =>
+      owner.resume(runtime as never, 'session-1', async () => {}, {
+        flushPersistence: flush,
+        promptMessageId,
+        rejectOnFailure: true
+      }),
     resume: (drain = async (): Promise<void> => {}) =>
       owner.resume(runtime as never, 'session-1', drain, { flushPersistence: flush })
   }
 }
 
+const showIndexedHistoryPage = (): ChatSession => {
+  const source = useSessionStore.getState().sessions[0]
+  const graph = source.conversationGraph!
+  const partial: ChatSession = {
+    ...source,
+    contentLoaded: false,
+    conversationGraph: undefined,
+    historyPage: {
+      revision: source.revision ?? 0,
+      messageBranchId: graph.frames.find(({ id }) => id === graph.activeFrameId)!.activeBranchId,
+      hasMore: false,
+      totalItems: source.messages.length
+    }
+  }
+  useSessionStore.setState({ sessions: [partial] })
+  return partial
+}
+
 describe('interrupted workspace recovery across renderer and Main authority', () => {
   beforeEach(() => {
+    resetSessionPersistenceWriteFailuresForTests()
     resetWorkspacePromptRollbacksForTests()
     resetSessionConversationIntentsForTests()
     useWorkspaceOperationErrors.setState({ errors: {} })
@@ -195,6 +222,160 @@ describe('interrupted workspace recovery across renderer and Main authority', ()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
+
+  it('releases an explicit Retry after an earlier Session save stops responding', async () => {
+    const h = harness()
+    const earlierSave = Promise.withResolvers<void>()
+    h.flush.mockImplementationOnce(() => earlierSave.promise)
+    vi.useFakeTimers()
+    try {
+      const rejected = expect(h.retry()).rejects.toThrow('Waiting for earlier conversation changes')
+      await vi.advanceTimersByTimeAsync(15_000)
+      await rejected
+      expect(h.runtime.resumeSession).not.toHaveBeenCalled()
+      expect(h.durable().messages.map(({ id }) => id)).toEqual(['prompt-1'])
+    } finally {
+      earlierSave.resolve()
+      vi.useRealTimers()
+    }
+    await expect(h.retry()).resolves.toMatchObject({ continued: true })
+    expect(h.providerDispatch).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    { contextReset: false, alreadyAttached: false },
+    { contextReset: true, alreadyAttached: false },
+    { contextReset: false, alreadyAttached: true },
+    { contextReset: true, alreadyAttached: true }
+  ])('hydrates an indexed recovery page before capturing its identity: %j', async (options) => {
+    const h = harness(options.contextReset)
+    showIndexedHistoryPage()
+    if (options.alreadyAttached) h.runtime.state.sessionIds = ['session-1']
+    const loadOne = vi.spyOn(window.api.sessions, 'loadOne')
+    const drain = vi.fn(async () => {
+      // Attachment can publish the full authority after the initial indexed view was displayed.
+      useSessionStore.getState().upsertPersistedSession(structuredClone(h.durable()))
+    })
+
+    await h.resume(drain)
+
+    expect(loadOne).toHaveBeenCalledWith({ projectId: 'project-1', sessionId: 'session-1' })
+    expect(loadOne.mock.invocationCallOrder[0]).toBeLessThan(drain.mock.invocationCallOrder[0])
+    expect(h.runtime.resumeSession).toHaveBeenCalledTimes(options.alreadyAttached ? 0 : 1)
+    if (!options.alreadyAttached)
+      expect(loadOne.mock.invocationCallOrder[0]).toBeLessThan(
+        h.runtime.resumeSession.mock.invocationCallOrder[0]
+      )
+    expect(h.continuation).toHaveBeenCalledOnce()
+    expect(h.providerDispatch).toHaveBeenCalledOnce()
+    expect(h.providerDispatch.mock.calls[0][0].provenanceContext?.promptMessageId).toBe('prompt-1')
+    expect(
+      h
+        .durable()
+        .messages.filter(({ role }) => role === 'user')
+        .map(({ id }) => id)
+    ).toEqual(['prompt-1'])
+    expect(h.durable().messages.find(({ id }) => id === 'prompt-1')?.content).toBe(
+      'Continue research'
+    )
+    expect(h.durable().activeRun?.promptMessageId).toBe('prompt-1')
+    expect(useSessionStore.getState().sessions[0].contentLoaded).toBeUndefined()
+  })
+
+  it('reports a failed recovery history read without attaching or dispatching', async () => {
+    const h = harness()
+    const partial = showIndexedHistoryPage()
+    const loadOne = vi
+      .spyOn(window.api.sessions, 'loadOne')
+      .mockRejectedValueOnce(new Error('Recovery history unavailable'))
+
+    await h.resume()
+
+    expect(loadOne).toHaveBeenCalledOnce()
+    expect(h.runtime.resumeSession).not.toHaveBeenCalled()
+    expect(h.continuation).not.toHaveBeenCalled()
+    expect(h.providerDispatch).not.toHaveBeenCalled()
+    expect(h.flush).not.toHaveBeenCalled()
+    expect(useSessionStore.getState().sessions[0]).toBe(partial)
+    expect(useWorkspaceOperationErrors.getState().errors['session-1']).toContain(
+      'Recovery history unavailable'
+    )
+  })
+
+  it.each(['deleted', 'replaced', 'branch', 'prompt'] as const)(
+    'does not install stale recovery history or resume when the indexed Session is %s during loading',
+    async (changed) => {
+      const h = harness()
+      const partial = showIndexedHistoryPage()
+      const replacement: ChatSession = {
+        ...partial,
+        ...(changed === 'replaced' ? { createdAt: partial.createdAt + 1 } : {}),
+        ...(changed === 'branch'
+          ? { historyPage: { ...partial.historyPage!, messageBranchId: 'another-branch' } }
+          : {}),
+        ...(changed === 'prompt'
+          ? { resumeRecovery: { ...partial.resumeRecovery!, promptMessageId: 'another-prompt' } }
+          : {})
+      }
+      const current = changed === 'deleted' ? [] : [replacement]
+      const loadOne = vi.spyOn(window.api.sessions, 'loadOne').mockImplementationOnce(async () => {
+        useSessionStore.setState({ sessions: current })
+        return structuredClone(h.durable())
+      })
+
+      await h.resume()
+
+      expect(loadOne).toHaveBeenCalledOnce()
+      expect(h.runtime.resumeSession).not.toHaveBeenCalled()
+      expect(h.continuation).not.toHaveBeenCalled()
+      expect(h.providerDispatch).not.toHaveBeenCalled()
+      expect(h.flush).not.toHaveBeenCalled()
+      expect(useSessionStore.getState().sessions).toEqual(current)
+      if (changed !== 'deleted') {
+        expect(useSessionStore.getState().sessions[0]).toBe(replacement)
+        expect(replacement.contentLoaded).toBe(false)
+        expect(replacement.conversationGraph).toBeUndefined()
+      }
+    }
+  )
+
+  it.each(['replaced', 'prompt'] as const)(
+    'does not resume an invalidated indexed Session after a shared history read restores its old %s identity',
+    async (changed) => {
+      const h = harness()
+      const partial = showIndexedHistoryPage()
+      let resolveHistory!: (authority: PersistedChatSession) => void
+      const loadOne = vi.spyOn(window.api.sessions, 'loadOne').mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveHistory = resolve
+          })
+      )
+      const loading = ensureSessionContentLoaded({ projectId: 'project-1', sessionId: 'session-1' })
+      const resuming = h.resume()
+      useSessionStore.setState({
+        sessions: [
+          {
+            ...partial,
+            ...(changed === 'replaced'
+              ? { createdAt: partial.createdAt + 1 }
+              : {
+                  resumeRecovery: { ...partial.resumeRecovery!, promptMessageId: 'another-prompt' }
+                })
+          }
+        ]
+      })
+
+      resolveHistory(structuredClone(h.durable()))
+      await Promise.all([loading, resuming])
+
+      expect(loadOne).toHaveBeenCalledOnce()
+      expect(h.runtime.resumeSession).not.toHaveBeenCalled()
+      expect(h.continuation).not.toHaveBeenCalled()
+      expect(h.providerDispatch).not.toHaveBeenCalled()
+      expect(h.flush).not.toHaveBeenCalled()
+    }
+  )
 
   it.each([false, true])(
     'resumes the owning prompt after routed replies with contextReset=%s',
@@ -361,37 +542,46 @@ describe('interrupted workspace recovery across renderer and Main authority', ()
     }
   )
 
-  it('preserves Main outcome when attachment has no recovery marker', async () => {
+  it('recovers a legacy failed turn when attachment has no recovery marker', async () => {
     const h = harness(true)
     delete h.durable().resumeRecovery
     useSessionStore.setState({
       sessions: [{ ...useSessionStore.getState().sessions[0], resumeRecovery: undefined }]
     })
+    const call = h.continuation.getMockImplementation()!
+    h.continuation.mockImplementationOnce(async (request) => {
+      expect(h.durable().messages[0].turnOutcome).toMatchObject({ kind: 'failed' })
+      return call(request)
+    })
     await h.resume()
     expect(h.runtime.resumeSession).toHaveBeenCalledOnce()
-    expect(h.continuation).not.toHaveBeenCalled()
-    expect(useSessionStore.getState().sessions[0].status).toBe('error')
+    expect(h.continuation).toHaveBeenCalledOnce()
+    expect(useWorkspaceOperationErrors.getState().errors['session-1']).toBeUndefined()
+    expect(h.providerDispatch.mock.calls[0][0].text).toContain('Continue the interrupted turn')
   })
 
-  it('coalesces concurrent recovery requests until dispatch settles', async () => {
-    const h = harness(true)
-    let release!: () => void
-    h.providerDispatch.mockImplementationOnce(
-      () =>
-        new Promise<void>((resolve) => {
-          release = resolve
-        })
-    )
-    const first = h.resume()
-    const second = h.resume()
-    expect(second).toBe(first)
-    await vi.waitFor(() => expect(h.providerDispatch).toHaveBeenCalledOnce())
-    // One preference barrier and one prepared-continuation barrier, shared by both clicks.
-    expect(h.flush.mock.calls).toEqual([['session:session-1'], ['session:session-1']])
-    release()
-    await Promise.all([first, second])
-    expect(useSessionStore.getState().sessions[0].error).toBeUndefined()
-  })
+  it.each([false, true])(
+    'coalesces concurrent recovery requests until dispatch settles (indexed=%s)',
+    async (indexed) => {
+      const h = harness(true)
+      if (indexed) showIndexedHistoryPage()
+      let release!: () => void
+      h.providerDispatch.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            release = resolve
+          })
+      )
+      const first = h.resume()
+      const second = h.resume()
+      expect(second).toBe(first)
+      await vi.waitFor(() => expect(h.providerDispatch).toHaveBeenCalledOnce())
+      expect(h.flush.mock.calls).toEqual([['session:session-1'], ['session:session-1']])
+      release()
+      await Promise.all([first, second])
+      expect(useSessionStore.getState().sessions[0].error).toBeUndefined()
+    }
+  )
 
   it('admits context reset even when the clock has not advanced past the old segment', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(1)
@@ -400,6 +590,7 @@ describe('interrupted workspace recovery across renderer and Main authority', ()
     useSessionStore.setState({ sessions: [structuredClone(h.durable()) as ChatSession] })
     await h.resume()
     expect(useSessionStore.getState().sessions[0].error).toBeUndefined()
+    expect(useWorkspaceOperationErrors.getState().errors['session-1']).toBeUndefined()
     expect(h.providerDispatch).toHaveBeenCalledOnce()
     expect(h.durable().activeRun!.startedAt).toBeGreaterThan(1)
     expect(h.durable().conversationGraph!.runtimeSegments.at(-1)!.startedAt).toBeGreaterThan(1)
@@ -430,6 +621,54 @@ describe('interrupted workspace recovery across renderer and Main authority', ()
     }
   )
 
+  it('resumes after a terminal projection opened a renderer-only Runtime Segment', async () => {
+    const h = harness(true)
+    const session = h.durable()
+    session.agentModel = 'deepseek-v4-flash'
+    session.pendingHistoryReplay = { kind: 'all' }
+    useSessionStore.setState({
+      sessions: [
+        {
+          ...useSessionStore.getState().sessions[0],
+          agentModel: session.agentModel,
+          pendingHistoryReplay: session.pendingHistoryReplay,
+          status: 'running',
+          activeRun: { promptMessageId: 'prompt-1', startedAt: 1 }
+        }
+      ]
+    })
+    useSessionStore.getState().interruptRun('session-1', 'app-restart', 'Interrupted', 'prompt-1')
+    const localSegment = useSessionStore
+      .getState()
+      .sessions[0].conversationGraph!.runtimeSegments.at(-1)!.id
+    expect(session.conversationGraph!.runtimeSegments.some(({ id }) => id === localSegment)).toBe(
+      false
+    )
+    await h.resume()
+    expect(useWorkspaceOperationErrors.getState().errors['session-1']).toBeUndefined()
+    const admittedSegment =
+      h.providerDispatch.mock.calls[0]?.[0].provenanceContext?.runtimeSegmentId
+    expect(admittedSegment).not.toBe(localSegment)
+    expect(
+      h.durable().conversationGraph!.runtimeSegments.some(({ id }) => id === admittedSegment)
+    ).toBe(true)
+    expect(h.providerDispatch).toHaveBeenCalledOnce()
+  })
+
+  it('releases the rejected run segment and reuses its durable segment on retry', async () => {
+    const h = harness(true)
+    h.continuation.mockRejectedValueOnce(new Error('Continuation rejected'))
+    await h.resume()
+    expect(useWorkspaceOperationErrors.getState().errors['session-1']).toContain(
+      'Continuation rejected'
+    )
+    expect(useSessionStore.getState().sessions[0].activeRunRuntimeSegmentId).toBeUndefined()
+    const segmentId = h.continuation.mock.calls[0][0].contextReset!.runtimeSegmentId
+    await h.resume()
+    expect(h.providerDispatch).toHaveBeenCalledOnce()
+    expect(h.providerDispatch.mock.calls[0][0].provenanceContext?.runtimeSegmentId).toBe(segmentId)
+  })
+
   it('keeps failed persistence retryable and never dispatches before admission commits', async () => {
     const h = harness(true)
     h.saveSession.mockRejectedValueOnce(new Error('disk full'))
@@ -441,6 +680,7 @@ describe('interrupted workspace recovery across renderer and Main authority', ()
     expect(useSessionStore.getState().sessions[0].resumeRecovery?.promptMessageId).toBe('prompt-1')
     await h.resume()
     expect(useSessionStore.getState().sessions[0].error).toBeUndefined()
+    expect(useWorkspaceOperationErrors.getState().errors['session-1']).toBeUndefined()
     expect(h.providerDispatch).toHaveBeenCalledOnce()
     expect(pendingSessionConversationCommands('session-1')).toEqual([])
   })
@@ -480,8 +720,8 @@ describe('interrupted workspace recovery across renderer and Main authority', ()
     await h.resume()
     const reported = useWorkspaceOperationErrors.getState().errors['session-1']
     expect(reported).toContain('Provider unreachable')
-    expect(reported).toContain('No space left on device')
-    expect(reported).toMatch(/rolled back/i)
+    expect(reported).not.toContain('No space left on device')
+    expect(reported).not.toMatch(/rolled back/i)
     expect(h.durable().promptPreparation).toBeDefined()
     failRollback = false
     await h.resume()
@@ -510,4 +750,193 @@ describe('interrupted workspace recovery across renderer and Main authority', ()
     expect(rollbackCommands).toEqual([])
     expect(h.durable().promptPreparation).toBeUndefined()
   })
+})
+
+describe('ordinary failure recovery uses durable execution evidence', () => {
+  beforeEach(() => {
+    resetSessionPersistenceWriteFailuresForTests()
+    resetWorkspacePromptRollbacksForTests()
+    resetSessionConversationIntentsForTests()
+    useWorkspaceOperationErrors.setState({ errors: {} })
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  const fail = (h: ReturnType<typeof harness>, notStarted = false): void => {
+    delete h.durable().resumeRecovery
+    for (const prompt of [h.durable().messages[0], h.durable().conversationGraph!.messages[0]])
+      prompt.turnOutcome = {
+        kind: 'failed',
+        settledAt: 2,
+        error: 'Internal error',
+        ...(notStarted ? { execution: 'not-started' } : {})
+      }
+    useSessionStore.setState({ sessions: [structuredClone(h.durable()) as ChatSession] })
+  }
+
+  it.each([false, true])(
+    'keeps original message and branch while recovering (safe resend=%s)',
+    async (notStarted) => {
+      const h = harness()
+      fail(h, notStarted)
+      const branch = h.durable().conversationGraph!.branches[0].id
+      await h.retry()
+      expect(h.providerDispatch).toHaveBeenCalledOnce()
+      const dispatched = h.providerDispatch.mock.calls[0][0]
+      expect(dispatched.text).toBe(
+        notStarted
+          ? 'Continue research'
+          : 'Continue the interrupted turn from where it stopped. Do not repeat completed work or completed tool calls unless needed to finish the original request. If any operations were denied permission in this turn, continue only with independent work that is already permitted. Do not retry the denied operations or use another tool or route to perform them. Explain what could not be completed.\n\nOriginal user request:\nContinue research'
+      )
+      expect(dispatched.provenanceContext?.promptMessageId).toBe('prompt-1')
+      expect(dispatched.suppressUserMessage).toBe(true)
+      expect(h.durable().conversationGraph!.branches.map(({ id }) => id)).toEqual([branch])
+      expect(h.durable().messages.map(({ id }) => id)).toEqual(['prompt-1'])
+    }
+  )
+
+  it('retains original upload and image bytes when a safe resend replaces its provider context', async () => {
+    const h = harness(true)
+    fail(h, true)
+    for (const prompt of [h.durable().messages[0], h.durable().conversationGraph!.messages[0]]) {
+      prompt.uploads = [
+        {
+          id: 'input-data',
+          sessionId: 'session-1',
+          name: 'data.csv',
+          originalName: 'data.csv',
+          size: 12,
+          versionId: 'data-version',
+          versionNumber: 1
+        }
+      ]
+      prompt.images = [{ id: 'input-image', mimeType: 'image/png', data: 'YQ==', byteLength: 1 }]
+    }
+    useSessionStore.setState({ sessions: [structuredClone(h.durable()) as ChatSession] })
+    await h.retry()
+    expect(h.providerDispatch).toHaveBeenCalledOnce()
+    expect(h.providerDispatch.mock.calls[0][0]).toMatchObject({
+      text: 'Continue research',
+      attachments: [{ id: 'input-data', versionId: 'data-version' }],
+      historyImages: [{ mimeType: 'image/png', data: 'YQ==', byteLength: 1 }],
+      contextReset: true
+    })
+  })
+
+  it('reconstructs the authored Save as skill instruction after a pre-dispatch failure', async () => {
+    const h = harness()
+    fail(h, true)
+    for (const prompt of [h.durable().messages[0], h.durable().conversationGraph!.messages[0]]) {
+      prompt.turnIntent = 'save-as-skill'
+      prompt.content = 'Save as skill'
+    }
+    useSessionStore.setState({ sessions: [structuredClone(h.durable()) as ChatSession] })
+    await h.retry()
+    expect(h.providerDispatch).toHaveBeenCalledOnce()
+    expect(h.providerDispatch.mock.calls[0][0].text).toContain(
+      'Distill this session into a reusable Skill'
+    )
+    expect(h.providerDispatch.mock.calls[0][0].text).toContain('evidence')
+  })
+
+  it('rejects stale Retry identities without attaching or dispatching', async () => {
+    const h = harness()
+    fail(h)
+    await expect(h.retry('old-prompt')).rejects.toThrow('Recovery no longer matches')
+    expect(h.runtime.resumeSession).not.toHaveBeenCalled()
+    expect(h.providerDispatch).not.toHaveBeenCalled()
+  })
+
+  it('coalesces Retry only when the requested prompt matches the in-flight recovery', async () => {
+    const h = harness()
+    fail(h)
+    const first = h.retry()
+    expect(h.retry()).toBe(first)
+    await expect(h.retry('old-prompt')).resolves.toMatchObject({ continued: false })
+    await expect(first).resolves.toMatchObject({ continued: true })
+    expect(h.providerDispatch).toHaveBeenCalledOnce()
+  })
+
+  it('preserves the failure and rejects ordinary recovery errors without resetting context', async () => {
+    const h = harness()
+    fail(h)
+    h.runtime.resumeSession.mockRejectedValueOnce(new Error('temporary transport failure'))
+    await expect(h.retry()).rejects.toThrow('temporary transport failure')
+    expect(h.runtime.resetSessionContext).not.toHaveBeenCalled()
+    expect(h.durable().messages[0].turnOutcome?.kind).toBe('failed')
+    expect(h.providerDispatch).not.toHaveBeenCalled()
+    await h.retry()
+    expect(h.providerDispatch).toHaveBeenCalledOnce()
+  })
+})
+
+it('retains one accepted new instruction and its attachment across a lost acknowledgement and restart', async () => {
+  resetSessionPersistenceWriteFailuresForTests()
+  resetWorkspacePromptRollbacksForTests()
+  resetSessionConversationIntentsForTests()
+  const h = harness()
+  delete h.durable().resumeRecovery
+  for (const message of [h.durable().messages[0], h.durable().conversationGraph!.messages[0]])
+    message.turnOutcome = { kind: 'failed', settledAt: 2, error: 'Unknown failure' }
+  useSessionStore.setState({ sessions: [structuredClone(h.durable()) as ChatSession] })
+  h.runtime.resumeSession.mockRejectedValueOnce(new Error('ordinary recovery failure'))
+  await expect(h.retry()).rejects.toThrow('ordinary recovery failure')
+  expect(h.runtime.resetSessionContext).not.toHaveBeenCalled()
+  h.runtime.sendPrompt.mockImplementationOnce(async (...args: unknown[]) => {
+    const provenance = args[9] as NonNullable<AcpPromptRequest['provenanceContext']>
+    await h.admission.begin({
+      projectId: 'project-1',
+      sessionId: 'session-1',
+      executionId: 'instruction-execution',
+      promptMessageId: provenance.promptMessageId,
+      agentFrameId: provenance.agentFrameId!,
+      messageBranchId: provenance.messageBranchId!,
+      runtimeSegmentId: provenance.runtimeSegmentId!
+    })
+    throw new Error('Accepted response was lost')
+  })
+  const branch = h.durable().conversationGraph!.branches[0].id
+  const appended = vi.fn()
+  const accepted = vi.fn()
+  const attachment = {
+    id: 'data',
+    sessionId: 'session-1',
+    name: 'data.csv',
+    originalName: 'data.csv',
+    path: 'upload-version:project-1/session-1/data/version-1',
+    fileUrl: '',
+    size: 10,
+    mimeType: 'text/csv',
+    versionId: 'version-1',
+    versionNumber: 1
+  }
+  const instruction = {
+    sessionId: 'session-1',
+    projectId: 'project-1',
+    messageId: 'instruction-1',
+    text: 'Use the second dataset instead',
+    attachments: [attachment],
+    onMessageAppended: appended,
+    onPromptAccepted: accepted
+  }
+  await sendWorkspaceMessage(h.runtime as never, instruction, {
+    flushPersistence: h.flush,
+    awaitPromptAdmission: true
+  })
+  // Rehydrate only durable state: no in-memory draft or optimistic identity can authorize a replay.
+  useSessionStore.setState({ sessions: [structuredClone(h.durable()) as ChatSession] })
+  await sendWorkspaceMessage(h.runtime as never, instruction, {
+    flushPersistence: h.flush,
+    awaitPromptAdmission: true
+  })
+  expect(h.runtime.sendPrompt).toHaveBeenCalledOnce()
+  expect(appended).toHaveBeenCalledOnce()
+  expect(accepted).not.toHaveBeenCalled() // a lost response never clears the unsent draft on speculation
+  expect(h.durable().messages.filter(({ id }) => id === 'instruction-1')).toHaveLength(1)
+  expect(h.durable().messages.find(({ id }) => id === 'instruction-1')?.uploads).toMatchObject([
+    { id: 'data', versionId: 'version-1' }
+  ])
+  expect(h.durable().conversationGraph!.branches.map(({ id }) => id)).toEqual([branch])
 })

@@ -13,7 +13,8 @@ import {
   FILE_MISSING_MESSAGE_KEY,
   FILE_OUTSIDE_STORAGE_MESSAGE_KEY,
   isMissingFileError,
-  isOutsideStorageError
+  isOutsideStorageError,
+  isPackageAttachmentChangedError
 } from './preview-errors'
 import { usePreviewRuntime } from './preview-runtime-context'
 
@@ -39,6 +40,7 @@ const FORMAT_LOADING_TITLE_KEYS = {
   text: 'Preparing text file',
   tiff: 'Preparing image',
   unknown: 'Preparing preview',
+  video: 'Preparing preview',
   word: 'Preparing document'
 } as const satisfies Record<PreviewFileFormat, string>
 
@@ -58,6 +60,7 @@ const FORMAT_BADGES: Record<PreviewFileFormat, string> = {
   text: 'TXT',
   tiff: 'TIFF',
   unknown: 'FILE',
+  video: 'VIDEO',
   word: 'DOCX'
 }
 
@@ -226,12 +229,23 @@ const getPreviewFailureMessage = (error: unknown, t: TFunction): string | undefi
       'The image could not be decoded or resized within the preview safety limits. Download the original to view it.'
     )
   }
+  if (isPackageAttachmentChangedError(error)) {
+    return t('This attachment was replaced. Open it again to preview the latest version.')
+  }
   if (/(?:Image preview|Managed preview file|Verified Reviewer artifact) changed/i.test(message)) {
     return t(
       'The file changed while its preview was being prepared. Retry to load the latest version.'
     )
   }
-  if (/Image preview request failed with status/.test(message)) {
+  if (message === 'Managed preview request failed with status 401.') {
+    return t(
+      'Access to this preview requires an authenticated connection. Reconnect to Open-Science and try again.'
+    )
+  }
+  if (/^Managed preview request failed with status 5\d\d\.$/u.test(message)) {
+    return t('The preview server returned an error. Try again later.')
+  }
+  if (/(?:Image|Managed) preview request failed with status/.test(message)) {
     return t('The preview resource could not be loaded. Retry to request it again.')
   }
   if (/EACCES|EPERM|permission denied/i.test(message)) {
@@ -266,7 +280,7 @@ export const PreviewErrorCard = (props: {
       name={name}
       title={t(unavailable ? 'File unavailable' : 'Preview unavailable')}
       message={message}
-      retryable={props.retryable ?? !outside}
+      retryable={props.retryable ?? (!outside && !isPackageAttachmentChangedError(error))}
     />
   )
 }
@@ -304,7 +318,7 @@ export const PreviewUnsupportedContent = ({
           </p>
           {source === 'local' ? (
             <LocalFileFallbackAction path={path} className="mt-3" />
-          ) : (
+          ) : source !== 'caseAttachment' && source !== 'packageAttachment' ? (
             <ManagedFileDownloadButton
               source={source}
               path={path}
@@ -318,7 +332,7 @@ export const PreviewUnsupportedContent = ({
               appearance="primary"
               wrapperClassName="mt-3"
             />
-          )}
+          ) : null}
           <span className="sr-only">{name}</span>
         </div>
       </div>

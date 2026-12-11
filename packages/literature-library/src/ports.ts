@@ -38,9 +38,12 @@ export interface LibraryStore {
   identityMatches(
     identifiers: readonly NormalizedIdentifier[]
   ): Promise<{ id: string; identifiers: { scheme: string; normalizedValue: string }[] }[]>
-  importIdentityRecords(
-    identifiers: readonly NormalizedIdentifier[]
-  ): Promise<{ id: string; item: Pick<LiteratureItemInput, 'title' | 'identifiers'> }[]>
+  importIdentityRecords(identifiers: readonly NormalizedIdentifier[]): Promise<
+    {
+      id: string
+      item: Pick<LiteratureItemInput, 'title' | 'identifiers'> & { inTrash?: boolean }
+    }[]
+  >
   collection(id: string): Promise<{ id: string; smart: boolean } | null>
   collectionState(id: string): Promise<{
     description: string
@@ -79,6 +82,7 @@ export interface LibraryStore {
   replaceMetadata(id: string, expectedRevision: number, item: LiteratureItemInput): Promise<void>
   metadataReceipt(operationId: string): Promise<MetadataReceipt | null>
   saveMetadataReceipt(operationId: string, receipt: MetadataReceipt): Promise<void>
+  // Existing candidate metadata stays frozen; new discovery evidence may be merged.
   attachSource(input: {
     source: LiteratureSourceInput
     itemId?: string

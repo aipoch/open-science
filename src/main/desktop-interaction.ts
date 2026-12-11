@@ -1,3 +1,9 @@
+import type {
+  FilmVisualResult,
+  ResearchVideoProgress,
+  ResearchVideoResolution
+} from '@aipoch/research-film/contracts'
+import type { VideoEncoderPaths } from '@aipoch/research-film'
 import type { CliLauncherEnv } from './cli-launcher-contract'
 import type { z } from 'zod'
 import type {
@@ -18,6 +24,19 @@ export type DesktopInteraction = Readonly<{
   notificationCtor: typeof Notification
   hasFocusedWindow: () => boolean
   hasWindow: () => boolean
+  checkResearchVideoHtml?: (
+    request: { htmlPath: string; includeFrames: boolean; sceneVideo?: true },
+    signal: AbortSignal
+  ) => Promise<FilmVisualResult>
+  renderResearchVideo?: (
+    request: {
+      htmlPath: string
+      resolution?: ResearchVideoResolution
+      sceneVideo?: true
+    } & VideoEncoderPaths,
+    signal: AbortSignal
+  ) => Promise<string>
+  researchVideoProgress?: (request: { htmlPath: string }) => Promise<ResearchVideoProgress | null>
   printConversationPdf(request: {
     htmlPath: string
     timeoutMs: number
@@ -75,9 +94,13 @@ export type DesktopFileInteraction = Readonly<{
   ): Promise<{ canceled: boolean; filePath?: string }>
   confirm(
     options: z.infer<typeof desktopMessageOptionsSchema>,
-    callerId?: string
+    callerId?: string,
+    signal?: AbortSignal
   ): Promise<{ response: number }>
   printConversationPdf: DesktopInteraction['printConversationPdf']
+  renderResearchVideo?: DesktopInteraction['renderResearchVideo']
+  checkResearchVideoHtml?: DesktopInteraction['checkResearchVideoHtml']
+  researchVideoProgress?: DesktopInteraction['researchVideoProgress']
 }>
 let fileInteraction: DesktopFileInteraction | undefined
 export function configureDesktopFileInteraction(value: DesktopFileInteraction): void {
@@ -97,12 +120,19 @@ export function desktopFileInteraction(): DesktopFileInteraction {
       return host.chooseFiles(parent, options)
     },
     chooseSavePath: (options, callerId) => host.chooseSavePathForCaller(callerId, options),
-    confirm: (options) => host.confirm(options),
+    confirm: (options, _callerId, signal) => host.confirm({ ...options, signal }),
+    renderResearchVideo: host.renderResearchVideo,
+    checkResearchVideoHtml: host.checkResearchVideoHtml,
+    researchVideoProgress: host.researchVideoProgress,
     printConversationPdf: host.printConversationPdf
   }
 }
 export function createRemoteDesktopFileInteraction(
-  request: (operation: DesktopNativeOperation, callerId?: string) => Promise<unknown>
+  request: (
+    operation: DesktopNativeOperation,
+    callerId?: string,
+    signal?: AbortSignal
+  ) => Promise<unknown>
 ): DesktopFileInteraction {
   return {
     chooseFiles: async (options, callerId) =>
@@ -115,8 +145,23 @@ export function createRemoteDesktopFileInteraction(
         canceled: boolean
         filePath?: string
       },
-    confirm: async (options, callerId) =>
-      (await request({ operation: 'message-box', options }, callerId)) as { response: number },
+    confirm: async (options, callerId, signal) =>
+      (await request({ operation: 'message-box', options }, callerId, signal)) as {
+        response: number
+      },
+    researchVideoProgress: async (options) =>
+      (await request({
+        operation: 'research-video-progress',
+        ...options
+      })) as ResearchVideoProgress | null,
+    renderResearchVideo: async (options) =>
+      (await request({ operation: 'research-video-mp4', ...options })) as string,
+    checkResearchVideoHtml: async (options, signal) =>
+      (await request(
+        { operation: 'research-video-check', ...options },
+        undefined,
+        signal
+      )) as FilmVisualResult,
     printConversationPdf: async (options) => {
       // The runtime created and owns this private export directory. A file handoff avoids limiting
       // existing exports to the WebSocket frame budget; normal export cleanup removes it on failure.

@@ -15,7 +15,9 @@ export const mainlineGroups = {
   windows: /window|shortcut|keyboard|tray|native|app_lifecycle/
 }
 const specGroups = {
+  'e2e/composed-analysis.spec.ts': ['conversation'],
   'e2e/electron-foundation.spec.ts': ['projects', 'notebook'],
+  'e2e/custom-provider-http.spec.ts': ['conversation'],
   'e2e/workspace-conversation.spec.ts': ['conversation'],
   'e2e/workspace-files.spec.ts': ['files'],
   'e2e/windows-window-system.spec.ts': ['windows']
@@ -87,7 +89,10 @@ export function runMainlineSelection(environment = process.env) {
     )
   )
   const plan = selectWindowsMainline(changes, loadModuleImpactManifest())
-  if (environment.GITHUB_OUTPUT) appendFileSync(environment.GITHUB_OUTPUT, `grep=${plan.grep}\n`)
+  if (environment.GITHUB_OUTPUT) {
+    appendFileSync(environment.GITHUB_OUTPUT, `grep=${plan.grep}\n`)
+    appendFileSync(environment.GITHUB_OUTPUT, `groups=${JSON.stringify(plan.groups)}\n`)
+  }
   if (environment.GITHUB_STEP_SUMMARY) {
     const escape = (text) =>
       text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')

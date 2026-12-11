@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -13,11 +14,13 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #else
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/file.h>
 #include <unistd.h>
 #ifdef __linux__
+#include <linux/openat2.h>
 #include <sys/syscall.h>
 #ifndef RENAME_NOREPLACE
 #define RENAME_NOREPLACE (1 << 0)
@@ -25,6 +28,7 @@
 #endif
 #ifdef __APPLE__
 #include <stdio.h>
+#include <sys/clonefile.h>
 #ifndef RENAME_EXCL
 #define RENAME_EXCL 0x00000004
 #endif
@@ -955,7 +959,344 @@ napi_value RecoverAnchoredRemoval(napi_env env, napi_callback_info info) {
 #endif
 }
 
+// Windows cannot use a long path as the process cwd. Keep its path and ancestors bound while
+// the synchronous worker uses absolute paths instead. No delete sharing means none of those
+// directories can be renamed/replaced until the request returns and closes this lease.
+struct DirectoryLease {
+#ifdef _WIN32
+  std::vector<HANDLE> handles;
+  void Close() {
+    for (HANDLE handle : handles) CloseHandle(handle);
+    handles.clear();
+  }
+#else
+  void Close() {}
+#endif
+  ~DirectoryLease() { Close(); }
+};
+
+constexpr napi_type_tag kDirectoryLeaseTag{0x46737b826eb846b1, 0xb4f686f596963d7c};
+
+napi_value OpenDirectoryLease(napi_env env, napi_callback_info info) {
+  size_t argc = 3;
+  napi_value argv[3];
+  std::string root;
+  uint64_t dev = 0, ino = 0;
+  bool dev_ok = false, ino_ok = false;
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 3 ||
+      !ReadString(env, argv[0], &root) || root.find('\0') != std::string::npos ||
+      napi_get_value_bigint_uint64(env, argv[1], &dev, &dev_ok) != napi_ok ||
+      napi_get_value_bigint_uint64(env, argv[2], &ino, &ino_ok) != napi_ok || !dev_ok || !ino_ok)
+    return ThrowError(env, "Invalid directory lease arguments.", "EINVAL");
+#ifdef _WIN32
+  // Only absolute DOS paths. UNC/device paths cannot prove local directory ownership.
+  if (root.compare(0, 4, "\\\\?\\") == 0) root.erase(0, 4);
+  if (root.size() < 3 || !((root[0] >= 'A' && root[0] <= 'Z') ||
+                         (root[0] >= 'a' && root[0] <= 'z')) || root[1] != ':' ||
+      (root[2] != '\\' && root[2] != '/'))
+    return ThrowError(env, "Directory leases require a local absolute path.", "ENOTSUP");
+  std::vector<std::string> components;
+  if (!SplitRelativePath(root.substr(3), &components))
+    return ThrowError(env, "Invalid directory lease path.", "EINVAL");
+  const auto wide_root = Utf8ToWide(root.substr(0, 3));
+  if (wide_root.empty()) return ThrowError(env, "Invalid directory lease path.", "EINVAL");
+  std::wstring path = L"\\\\?\\" + wide_root.substr(0, 2) + L"\\";
+  auto lease = std::make_unique<DirectoryLease>();
+  for (size_t index = 0; index <= components.size(); ++index) {
+    const auto parent = path;
+    if (index != 0) {
+      const auto component = Utf8ToWide(components[index - 1]);
+      if (component.empty()) return ThrowError(env, "Invalid directory lease path.", "EINVAL");
+      if (path.back() != L'\\') path.push_back(L'\\');
+      path.append(component);
+    }
+    HANDLE handle = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES | FILE_TRAVERSE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (handle == INVALID_HANDLE_VALUE)
+      return ThrowError(env, "Could not bind the evidence directory.", WindowsErrorCode(GetLastError()));
+    lease->handles.push_back(handle);
+    BY_HANDLE_FILE_INFORMATION attributes{};
+    if (!GetFileInformationByHandle(handle, &attributes) ||
+        (attributes.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+        (attributes.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || IsRemoteHandle(handle))
+      return ThrowError(env, "Unsafe evidence directory.", "ELOOP");
+    const auto anchored = HandlePath(handle);
+    auto anchored_parent = ParentPath(anchored);
+    if (index == 1 && anchored_parent.size() == 6) anchored_parent.push_back(L'\\');
+    if (anchored.empty() || (index != 0 && !SamePath(anchored_parent, parent)))
+      return ThrowError(env, "Evidence directory escaped its parent.", "ELOOP");
+    if (index == components.size() &&
+        (attributes.dwVolumeSerialNumber != dev ||
+         ((static_cast<uint64_t>(attributes.nFileIndexHigh) << 32) | attributes.nFileIndexLow) != ino))
+      return ThrowError(env, "Evidence directory changed before binding.", "ESTALE");
+    path = anchored;
+  }
+  napi_value value;
+  if (napi_create_object(env, &value) != napi_ok ||
+      napi_type_tag_object(env, value, &kDirectoryLeaseTag) != napi_ok ||
+      napi_wrap(env, value, lease.get(), [](napi_env, void* data, void*) {
+        delete static_cast<DirectoryLease*>(data);
+      }, nullptr, nullptr) != napi_ok)
+    return ThrowError(env, "Could not create the directory lease.", "EIO");
+  lease.release();
+  return value;
+#else
+  return ThrowError(env, "Directory leases are only required on Windows.", "ENOTSUP");
+#endif
+}
+
+napi_value CloseDirectoryLease(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value value;
+  bool tagged = false;
+  DirectoryLease* lease = nullptr;
+  if (napi_get_cb_info(env, info, &argc, &value, nullptr, nullptr) != napi_ok || argc != 1 ||
+      napi_check_object_type_tag(env, value, &kDirectoryLeaseTag, &tagged) != napi_ok || !tagged ||
+      napi_unwrap(env, value, reinterpret_cast<void**>(&lease)) != napi_ok || !lease)
+    return ThrowError(env, "Invalid directory lease.", "EINVAL");
+  lease->Close();
+  napi_value undefined;
+  napi_get_undefined(env, &undefined);
+  return undefined;
+}
+
+#ifndef _WIN32
+// All descendant lookups and mutations use one component relative to an open directory.
+// The parent binding also lets us stop working on a directory that has been detached.
+struct CacheDirectory {
+  int fd;
+  const CacheDirectory* parent;
+  const char* name;
+  struct stat identity;
+
+  bool Attached() const {
+    if (!parent) return true;
+    struct stat visible {};
+    return parent->Attached() &&
+        fstatat(parent->fd, name, &visible, AT_SYMLINK_NOFOLLOW) == 0 &&
+        visible.st_dev == identity.st_dev && visible.st_ino == identity.st_ino;
+  }
+};
+
+struct CacheClear {
+  napi_async_work work = nullptr;
+  napi_deferred deferred = nullptr;
+  std::string root;
+  uint64_t dev = 0, ino = 0, removed = 0, retained = 0;
+  bool bound = false;
+};
+
+int OpenCacheChild(int parent, const char* name) {
+  constexpr int flags = O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC;
+#ifdef __linux__
+  // A bind mount can point outside the cache while reporting the same st_dev. If the
+  // kernel cannot enforce this restriction, leave the subtree for the caller to report.
+  struct open_how how {};
+  how.flags = flags;
+  how.resolve = RESOLVE_NO_XDEV;
+  return static_cast<int>(syscall(SYS_openat2, parent, name, &how, sizeof(how)));
+#else
+  return openat(parent, name, flags);
+#endif
+}
+
+bool EmptyCacheDirectory(const CacheDirectory& dir, CacheClear* clear) {
+  const int scan = openat(dir.fd, ".", O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+  if (scan < 0) { ++clear->retained; return false; }
+  DIR* stream = fdopendir(scan);
+  if (!stream) { close(scan); ++clear->retained; return false; }
+  const auto before = clear->retained;
+  for (;;) {
+    errno = 0;
+    const dirent* item = readdir(stream);
+    if (!item) {
+      if (errno) ++clear->retained;
+      break;
+    }
+    const char* name = item->d_name;
+    if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+    if (!dir.Attached()) { ++clear->retained; break; }
+    struct stat entry {};
+    if (fstatat(dir.fd, name, &entry, AT_SYMLINK_NOFOLLOW) < 0) {
+      if (errno != ENOENT) ++clear->retained;
+      continue;
+    }
+    const bool directory = S_ISDIR(entry.st_mode);
+    if (directory) {
+      RemovalFd child(OpenCacheChild(dir.fd, name));
+      struct stat opened {};
+      if (child.value < 0 || fstat(child.value, &opened) < 0 ||
+          opened.st_dev != dir.identity.st_dev || opened.st_dev != entry.st_dev ||
+          opened.st_ino != entry.st_ino) {
+        ++clear->retained;
+        continue;
+      }
+      if (!EmptyCacheDirectory({child.value, &dir, name, opened}, clear)) continue;
+    }
+    struct stat visible {};
+    if (!dir.Attached()) { ++clear->retained; break; }
+    if (fstatat(dir.fd, name, &visible, AT_SYMLINK_NOFOLLOW) < 0) {
+      if (errno != ENOENT) ++clear->retained;
+      continue;
+    }
+    if (visible.st_dev != entry.st_dev || visible.st_ino != entry.st_ino) {
+      ++clear->retained;
+      continue;
+    }
+    if (unlinkat(dir.fd, name, directory ? AT_REMOVEDIR : 0) < 0) {
+      if (errno != ENOENT) ++clear->retained;
+    } else if (S_ISREG(visible.st_mode) && visible.st_nlink == 1) {
+      clear->removed += visible.st_size;
+    }
+  }
+  closedir(stream);
+  return clear->retained == before;
+}
+
+void RunCacheClear(napi_env, void* data) {
+  auto* clear = static_cast<CacheClear*>(data);
+  // Walk the canonical absolute path without following intermediate links.
+  std::vector<std::string> names;
+  std::istringstream path(clear->root.substr(1));
+  for (std::string part; std::getline(path, part, '/');) {
+    if (part.empty() || part == "." || part == "..") return;
+    names.push_back(part);
+  }
+  if (names.empty()) return;
+  std::vector<std::unique_ptr<RemovalFd>> handles;
+  std::vector<CacheDirectory> chain;
+  chain.reserve(names.size() + 1);
+  handles.emplace_back(new RemovalFd(open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)));
+  if (handles.back()->value < 0) return;
+  chain.push_back({handles.back()->value, nullptr, nullptr, {}});
+  for (const auto& name : names) {
+    const auto& parent = chain.back();
+    handles.emplace_back(new RemovalFd(openat(parent.fd, name.c_str(),
+        O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC)));
+    int fd = handles.back()->value;
+    struct stat opened {};
+    if (fd < 0 || fstat(fd, &opened) < 0) return;
+    chain.push_back({fd, &parent, name.c_str(), opened});
+  }
+  const auto& root = chain.back();
+  if (static_cast<uint64_t>(root.identity.st_dev) != clear->dev ||
+      static_cast<uint64_t>(root.identity.st_ino) != clear->ino || !root.Attached()) return;
+  clear->bound = true;
+  EmptyCacheDirectory(root, clear);
+}
+
+void FinishCacheClear(napi_env env, napi_status status, void* data) {
+  std::unique_ptr<CacheClear> clear(static_cast<CacheClear*>(data));
+  napi_value result, value;
+  if (status == napi_ok && clear->bound) {
+    napi_create_object(env, &result);
+    napi_create_double(env, static_cast<double>(clear->removed), &value);
+    napi_set_named_property(env, result, "removedBytes", value);
+    napi_create_double(env, static_cast<double>(clear->retained), &value);
+    napi_set_named_property(env, result, "retainedEntries", value);
+    napi_resolve_deferred(env, clear->deferred, result);
+  } else {
+    napi_create_string_utf8(env, "Could not bind the cache directory.", NAPI_AUTO_LENGTH, &value);
+    napi_create_error(env, nullptr, value, &result);
+    napi_reject_deferred(env, clear->deferred, result);
+  }
+  napi_delete_async_work(env, clear->work);
+}
+
+napi_value ClearDirectoryContents(napi_env env, napi_callback_info info) {
+  size_t argc = 3;
+  napi_value argv[3], promise, name;
+  bool dev_ok = false, ino_ok = false;
+  auto clear = std::make_unique<CacheClear>();
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 3 ||
+      !ReadString(env, argv[0], &clear->root) || clear->root.size() < 2 ||
+      clear->root[0] != '/' || clear->root.find('\0') != std::string::npos ||
+      napi_get_value_bigint_uint64(env, argv[1], &clear->dev, &dev_ok) != napi_ok || !dev_ok ||
+      napi_get_value_bigint_uint64(env, argv[2], &clear->ino, &ino_ok) != napi_ok || !ino_ok)
+    return ThrowError(env, "Invalid cache directory binding.", "EINVAL");
+  napi_create_promise(env, &clear->deferred, &promise);
+  napi_create_string_utf8(env, "clear-directory-contents", NAPI_AUTO_LENGTH, &name);
+  if (napi_create_async_work(env, nullptr, name, RunCacheClear, FinishCacheClear,
+                             clear.get(), &clear->work) != napi_ok ||
+      napi_queue_async_work(env, clear->work) != napi_ok) {
+    if (clear->work) napi_delete_async_work(env, clear->work);
+    return ThrowError(env, "Could not schedule cache clearing.", "EIO");
+  }
+  clear.release();
+  return promise;
+}
+#endif
+
+#ifdef __APPLE__
+struct FileClone {
+  std::string source, destination;
+  napi_async_work work = nullptr;
+  napi_deferred deferred;
+  int error = 0;
+};
+
+void RunFileClone(napi_env, void* data) {
+  auto* clone = static_cast<FileClone*>(data);
+  RemovalFd source(open(clone->source.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+  struct stat state {};
+  if (source.value < 0 || fstat(source.value, &state) != 0) {
+    clone->error = errno;
+  } else if (!S_ISREG(state.st_mode)) {
+    clone->error = EINVAL;
+  } else if (fclonefileat(source.value, AT_FDCWD, clone->destination.c_str(), CLONE_NOOWNERCOPY) != 0) {
+    clone->error = errno;
+  }
+}
+
+void FinishFileClone(napi_env env, napi_status status, void* data) {
+  std::unique_ptr<FileClone> clone(static_cast<FileClone*>(data));
+  napi_value result;
+  if (status == napi_ok && !clone->error) {
+    napi_get_undefined(env, &result);
+    napi_resolve_deferred(env, clone->deferred, result);
+  } else {
+    napi_value code, message;
+    napi_create_string_utf8(env, PosixErrorCode(clone->error), NAPI_AUTO_LENGTH, &code);
+    napi_create_string_utf8(env, "Could not clone the file.", NAPI_AUTO_LENGTH, &message);
+    napi_create_error(env, code, message, &result);
+    napi_reject_deferred(env, clone->deferred, result);
+  }
+  napi_delete_async_work(env, clone->work);
+}
+
+napi_value CloneRegularFile(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value argv[2], promise, name;
+  auto clone = std::make_unique<FileClone>();
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 2 ||
+      !ReadString(env, argv[0], &clone->source) || !ReadString(env, argv[1], &clone->destination) ||
+      clone->source.find('\0') != std::string::npos || clone->destination.find('\0') != std::string::npos)
+    return ThrowError(env, "Invalid clone path.", "EINVAL");
+  napi_create_promise(env, &clone->deferred, &promise);
+  napi_create_string_utf8(env, "clone-regular-file", NAPI_AUTO_LENGTH, &name);
+  if (napi_create_async_work(env, nullptr, name, RunFileClone, FinishFileClone,
+                             clone.get(), &clone->work) != napi_ok ||
+      napi_queue_async_work(env, clone->work) != napi_ok) {
+    if (clone->work) napi_delete_async_work(env, clone->work);
+    return ThrowError(env, "Could not schedule the file clone.", "EIO");
+  }
+  clone.release();
+  return promise;
+}
+#endif
+
 napi_value Init(napi_env env, napi_value exports) {
+#ifdef __APPLE__
+  napi_value clone;
+  napi_create_function(env, "cloneRegularFile", NAPI_AUTO_LENGTH, CloneRegularFile, nullptr, &clone);
+  napi_set_named_property(env, exports, "cloneRegularFile", clone);
+#endif
+#ifndef _WIN32
+  napi_value clear;
+  napi_create_function(env, "clearDirectoryContents", NAPI_AUTO_LENGTH, ClearDirectoryContents, nullptr, &clear);
+  napi_set_named_property(env, exports, "clearDirectoryContents", clear);
+#endif
   napi_value publish;
   napi_create_function(
       env, "publishNoReplace", NAPI_AUTO_LENGTH, PublishNoReplace, nullptr, &publish);
@@ -970,6 +1311,12 @@ napi_value Init(napi_env env, napi_value exports) {
   napi_value recover;
   napi_create_function(env, "recoverAnchoredRemoval", NAPI_AUTO_LENGTH, RecoverAnchoredRemoval, nullptr, &recover);
   napi_set_named_property(env, exports, "recoverAnchoredRemoval", recover);
+  napi_value open_lease;
+  napi_create_function(env, "openDirectoryLease", NAPI_AUTO_LENGTH, OpenDirectoryLease, nullptr, &open_lease);
+  napi_set_named_property(env, exports, "openDirectoryLease", open_lease);
+  napi_value close_lease;
+  napi_create_function(env, "closeDirectoryLease", NAPI_AUTO_LENGTH, CloseDirectoryLease, nullptr, &close_lease);
+  napi_set_named_property(env, exports, "closeDirectoryLease", close_lease);
   return exports;
 }
 

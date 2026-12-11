@@ -13,6 +13,7 @@ import {
 import { errorDetail } from '@/lib/error-detail'
 import { useProjectStore } from '@/stores/project-store'
 import { useSessionStore } from '@/stores/session-store'
+import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
 import type {
   ManagedFileIdentity,
@@ -20,6 +21,7 @@ import type {
   ManagedFileVersionDiffResult,
   ManagedFileVersionInspectResult
 } from '../../../../shared/managed-file-versions'
+import { PENDING_UPLOAD_SESSION_ID } from '../../../../shared/uploads'
 import type { PreviewDownloadVersionContext } from './previews/preview-runtime-context'
 
 type ManagedVersionMode = 'view' | 'edit' | 'diff'
@@ -28,6 +30,9 @@ type ManagedVersionWorkflow = {
   inspect: ManagedFileVersionInspectResult | undefined
   inspectLoading: boolean
   inspectError: { code?: string; message?: string } | undefined
+  // A just-sent or draft attachment keeps its staged bytes until send-time publication creates the
+  // managed upload. Preview must wait for that identity instead of reporting a missing file.
+  uploadPublicationPending: boolean
   navigationInspect: ManagedFileVersionInspectResult | undefined
   controlsInspect: ManagedFileVersionInspectResult | undefined
   diffResult: ManagedFileVersionDiffResult | undefined
@@ -85,6 +90,39 @@ const useManagedVersionWorkflow = ({
   }>({})
   const activeDiffRequestId = useRef<string | undefined>(undefined)
   const source = item.source ?? 'artifact'
+  const draftStagedUploadIds = usePreviewWorkbenchStore((state) => state.draftStagedUploadIds)
+  const publishingUploadIds = usePreviewWorkbenchStore((state) => state.publishingUploadIds)
+  // A staged upload has no managed-file row until send-time finalization publishes it. Treat that
+  // window as a pending identity so the panel waits instead of reporting FILE_NOT_FOUND.
+  const sessionHoldsStagedUpload = useSessionStore((state) => {
+    if (source !== 'upload' || !item.managedFileId) return false
+    const uploadId = item.managedFileId
+    return state.sessions.some(
+      (session) =>
+        // Only a live send can publish these bytes. A settled or failed run keeps the ordinary
+        // missing-file error instead of waiting forever on a stale staged record.
+        (session.status === 'running' || session.isPending === true) &&
+        session.messages.some((message) =>
+          message.uploads?.some(
+            (upload) =>
+              upload.id === uploadId &&
+              upload.sessionId === PENDING_UPLOAD_SESSION_ID &&
+              !upload.versionId
+          )
+        )
+    )
+  })
+  const uploadPublicationPending =
+    source === 'upload' &&
+    item.managedFileId !== undefined &&
+    (publishingUploadIds.includes(item.managedFileId) ||
+      // A draft preview keeps `.pending` as its tab session while the optimistic send already has
+      // its own generated id, so match the upload id inside any live send rather than the session
+      // id. The explicit publishing set also covers sends into an existing Session, where the
+      // message is appended only after finalization.
+      (item.sessionId === PENDING_UPLOAD_SESSION_ID &&
+        draftStagedUploadIds.includes(item.managedFileId)) ||
+      sessionHoldsStagedUpload)
   const identity = useMemo(
     () =>
       (source === 'artifact' || source === 'upload') && projectId && item.managedFileId
@@ -122,12 +160,15 @@ const useManagedVersionWorkflow = ({
         sourceItem.originSession?.deletedAt,
         sessionRevision,
         projectLifecycle,
+        uploadPublicationPending,
         refresh
       ])
     : undefined
   const inspect =
     storedInspect && storedInspect.key === requestKey ? storedInspect.value : undefined
   const inspectError = inspectFailure?.key === requestKey ? inspectFailure?.error : undefined
+  // `requestKey` includes the staging transition, so a failed probe retries as soon as the upload's
+  // message record advances to its published Version.
   const inspectLoading = Boolean(
     requestKey &&
     typeof window.api.managedFileVersions?.inspect === 'function' &&
@@ -235,6 +276,14 @@ const useManagedVersionWorkflow = ({
       .then((result) => {
         if (!active || refresh !== refreshGeneration.current) return
         if (!result.ok) {
+          // A staged upload has no catalog row yet, and briefly no published head while its first
+          // Version finalizes. Keep checking until the message record advances instead of showing
+          // a missing-file error during that expected window.
+          if (
+            uploadPublicationPending &&
+            (result.error.code === 'FILE_NOT_FOUND' || result.error.code === 'VERSION_NOT_FOUND')
+          )
+            return
           setInspectFailure({ key: requestKey, error: result.error })
           return leaveDiffMode()
         }
@@ -262,7 +311,7 @@ const useManagedVersionWorkflow = ({
     return () => {
       active = false
     }
-  }, [identity, item.selectedVersionId, requestKey, refresh, resetDiff])
+  }, [identity, item.selectedVersionId, requestKey, refresh, resetDiff, uploadPublicationPending])
 
   useEffect(() => {
     if (mode !== 'diff' || !identity || !requestKey || !inspect?.canDiff) return
@@ -294,6 +343,7 @@ const useManagedVersionWorkflow = ({
     inspect,
     inspectLoading,
     inspectError,
+    uploadPublicationPending,
     navigationInspect,
     controlsInspect,
     // Navigation may survive a refresh; comparison content belongs to one confirmed inspection.

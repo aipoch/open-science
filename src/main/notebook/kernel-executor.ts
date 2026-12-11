@@ -1,8 +1,18 @@
+import {
+  createNotebookCellPreview,
+  type NotebookCellPreview
+} from '../../shared/notebook-process-monitor'
 import { createLogger } from '@aipoch/diagnostics/node'
+import { NotebookExecutionAdmissionError } from './execution-admission'
+import { createNotebookMemorySampler } from './resource-memory'
+import type { NotebookOwnedResource, NotebookResourceCleanupResult } from './owned-resources'
+import type { analyzeNotebookSourceFileAccess } from '@aipoch/notebook-analysis'
+import { observeResourceProcess, recordResourceEvent } from '../resource-diagnostics/recorder'
+import { resourceActivity } from '../resource-diagnostics/activity'
 import { resolveExternalRLibrary } from '@aipoch/environment'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdtempSync, realpathSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { readFile, rm, stat, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
@@ -15,8 +25,13 @@ import {
   notebookErrorRecovery
 } from '../../shared/notebook-execution-error'
 import { nodeRuntimeEnvironment } from '../node-process-host'
+import {
+  hasVerifiedWindowsProcessTreeMember,
+  reapWindowsOwnedJob,
+  spawnWindowsOwnedProcess
+} from '../process-tree-windows'
 import { runtimeMetadataIfConfigured } from '../runtime-metadata'
-import { kernelExecutableReadRoot } from './kernel-executable-read-root'
+import { condaRLibraryReadRoot, kernelExecutableReadRoot } from './kernel-executable-read-root'
 import { diagnoseKernelExit } from './kernel-exit-diagnostics'
 import { prepareReplCellBindings, type ReplCellBindings } from './repl-cell-bindings'
 import { prepareShellNpmEnvironment } from './shell-npm-environment'
@@ -47,8 +62,11 @@ import {
 import {
   assertProcessTreeSupport,
   createPosixProcessTreeOwnership,
+  hasVerifiedPosixProcessTreeMember,
+  registerProcessTreeOwnership,
   terminateProcessTree,
   trackOwnedPosixProcessTree,
+  capturePosixProcessTreeIdentity,
   type ProcessTreeKillResult
 } from '../process-tree'
 import {
@@ -110,6 +128,10 @@ import type {
 import { notebookInterpreterIdentity } from './session-aggregate'
 import { TimeoutController } from './timeout-controller'
 import { startWorkingFileObservation, type WorkingFileObservation } from './working-file-observer'
+import {
+  OS_TEMPORARY_PREFIXES,
+  createOwnedTemporaryDirectorySync
+} from '../owned-temporary-directory'
 
 // Driver-internal process kind. 'python'/'r' are the data kernels selected by the agent-facing
 // NotebookLanguage; 'repl' is the control-plane Node kernel reached only via the control path. The
@@ -142,14 +164,13 @@ type IdleTimerHandle = unknown
 type ScheduleIdleTimer = (fn: () => void, ms: number) => IdleTimerHandle
 type CancelIdleTimer = (handle: IdleTimerHandle) => void
 
-// Idle-shutdown is OFF by default: a notebook kernel is a PERSISTENT namespace (the agent is told to
-// reuse variables across cells), so silently dropping it after a pause — then respawning a fresh,
-// empty namespace on the next cell — makes a long analysis fail unpredictably. Reclaiming an idle
-// kernel is opt-in via OPEN_SCIENCE_KERNEL_IDLE_MS (a positive ms value); 0 / unset keeps kernels
-// alive until an explicit shutdown/restart or session teardown.
+// The executor-level request timer is off by default. Application composition explicitly disables
+// it and uses NotebookIdleReclamation, which also protects model turns and background activity.
+// Direct executor consumers can still opt into this legacy timer via OPEN_SCIENCE_KERNEL_IDLE_MS.
 const DEFAULT_IDLE_MS = 0
 const DEFAULT_CANCELLATION_GRACE_MS = 2_000
 const DEFAULT_NAMESPACE_INSPECTION_TIMEOUT_MS = 5_000
+const executorLog = createLogger('notebook:kernel-executor')
 // Queued behind an interrupted R request before its queue is released. The sleep gives a SIGINT that
 // raced with the original response an interruptible, side-effect-free request to land in.
 const R_INTERRUPT_PROBE_CODE = 'base::Sys.sleep(0.05)'
@@ -205,10 +226,9 @@ const createBoundedKernelOutput = (onLimit: (error: Error) => void): Transform =
   })
 }
 
-// Resolves the idle window: an explicit option wins, then OPEN_SCIENCE_KERNEL_IDLE_MS (a positive ms
-// value opts INTO idle reclaim), else DEFAULT_IDLE_MS (0 = disabled). A value <= 0 disables idle
-// shutdown, so kernels persist until an explicit teardown — see DEFAULT_IDLE_MS for why that is the
-// default.
+// Resolves the request-level idle window: explicit option, then OPEN_SCIENCE_KERNEL_IDLE_MS,
+// then DEFAULT_IDLE_MS. Non-positive values disable this timer; application session-aware
+// reclamation remains independent of it.
 const resolveIdleTimeoutMs = (configured?: number): number => {
   if (configured !== undefined) return configured
   const raw = Number(process.env.OPEN_SCIENCE_KERNEL_IDLE_MS)
@@ -270,6 +290,8 @@ export type NotebookKernelExecutorOptions = {
   // Process-ownership boundary injections keep post-exit identity/reaping tests deterministic.
   registerOwnedProcessGroup?: typeof trackOwnedPosixProcessTree
   terminateTree?: typeof terminateProcessTree
+  // Lets the application move large source file-access analysis off the main event loop.
+  analyzeSourceFileAccess?: typeof analyzeNotebookSourceFileAccess
 }
 
 // One in-flight request awaiting a matching loop response line.
@@ -290,6 +312,10 @@ type PendingRequest = {
 
 // One persistent loop process for a (kind, env), reused across cells until it exits or is killed.
 type ProcState = {
+  lastCell?: NotebookCellPreview
+  startedAt: number
+  cleanupResult?: NotebookResourceCleanupResult
+  cleanupPending?: boolean
   kind: KernelProcessKind
   // Resolved env name backing this proc (DEFAULT_PY_ENV / DEFAULT_R_ENV or a named env); '' for the
   // env-agnostic repl. Reported to the idle/terminated callbacks so the caller keys per-env status.
@@ -300,12 +326,16 @@ type ProcState = {
   // Identity belongs to the spawn, never to a later request reusing this process.
   kernelEpochId?: string
   child: ChildProcessWithoutNullStreams
+  sampleMemory: ReturnType<typeof createNotebookMemorySampler>
   readline: Interface
   pending?: PendingRequest
-  beginSandboxExecution: () => () => void
+  beginSandboxExecution: NonNullable<
+    import('./process-sandbox').NotebookSandboxedSpawn['beginExecution']
+  >
+  waitForNetworkApprovals?: () => Promise<void>
   stderrTail: string
   annotateStderr: (stderr: string) => string
-  teardownProcess: () => Promise<ProcessTreeKillResult>
+  teardownProcess: (force?: boolean) => Promise<ProcessTreeKillResult>
   cleanupSandbox: (
     reason: NotebookSandboxCleanupReason,
     processOutcome: NotebookSandboxProcessOutcome
@@ -330,11 +360,32 @@ type ProcState = {
   protectedDirs: Set<string>
 }
 
+type KernelStartOperation = {
+  key: ProcessKey
+  kind: KernelProcessKind
+  env: string
+  startedAt: number
+  kernelEpochId?: string
+  controller: AbortController
+  completion: Promise<ProcState>
+  proc?: ProcState
+  hasLiveProcess?: () => boolean
+  cleanup?: (force?: boolean) => Promise<NotebookResourceCleanupResult>
+  cleanupResult?: NotebookResourceCleanupResult
+}
+
 // Marks timeouts distinctly so persisted run status can reflect timeout instead of failure.
 class NotebookExecutionTimeoutError extends Error {
   constructor(message: string) {
     super(message)
     this.name = 'NotebookExecutionTimeoutError'
+  }
+}
+
+class NotebookKernelStartupError extends Error {
+  constructor() {
+    super('Notebook kernel could not start.')
+    this.name = 'NotebookKernelStartupError'
   }
 }
 
@@ -347,7 +398,8 @@ const kernelExitReason = (code: number | null, signal: NodeJS.Signals | null): s
 const kernelExitError = (
   proc: ProcState,
   code: number | null,
-  signal: NodeJS.Signals | null
+  signal: NodeJS.Signals | null,
+  message = `Notebook kernel process exited${kernelExitReason(code, signal)}.`
 ): Error => {
   const pending = proc.pending
   if (pending?.timeout?.timedOut && pending.timeoutMs !== undefined) {
@@ -357,18 +409,16 @@ const kernelExitError = (
   }
   const stderr = proc.annotateStderr(proc.stderrTail).trim()
   return new NotebookKernelExitError(
-    `Notebook kernel process exited${kernelExitReason(code, signal)}.` +
-      (stderr ? `\n${stderr}` : ''),
+    `${message}${stderr ? `\n${stderr}` : ''}\nThe interpreter's in-memory state was lost.`,
     {
       execution: 'may-have-run',
-      retryAfter: 'cleanup-verified',
+      retryAfter: 'runtime-ready',
       kernel: {
         kind: proc.kind,
         ...(proc.kind !== 'repl' ? { environment: proc.env } : {}),
         exitCode: code,
         signal,
-        cause: 'unknown',
-        cleanup: 'unverified'
+        cause: 'unknown'
       }
     }
   )
@@ -442,12 +492,19 @@ const resolveProcessKey = (request: NotebookExecutionRequest): ProcessKey => {
 // down instead of reusing its process + stale in-memory state. Kept OUT of the process key so there is
 // still exactly ONE proc per (kind, env), matching the (kind, env)-keyed status/lock tracking upstream.
 // Converts process, spawn, timeout, and loop errors into normal notebook execution results.
+const interruptedExecutionRecovery = {
+  execution: 'may-have-run',
+  retryAfter: 'runtime-ready'
+} as const
+
 const errorToExecutionResult = (
   error: unknown,
   request: NotebookExecutionRequest,
   kernelDispatched = false,
   helperModulesInitialized: readonly string[] = []
 ): NotebookExecutionResult => {
+  if (!kernelDispatched && request.signal?.aborted && error === request.signal.reason)
+    error = new NotebookExecutionCancelledError()
   if (error instanceof NotebookRuntimeAccessCancelledError) {
     return {
       status: 'cancelled',
@@ -464,6 +521,7 @@ const errorToExecutionResult = (
     return {
       status: 'cancelled',
       kernelDispatched,
+      ...(kernelDispatched ? { recovery: interruptedExecutionRecovery } : {}),
       stdout: '',
       stderr: '',
       traceback: '',
@@ -475,10 +533,25 @@ const errorToExecutionResult = (
   }
 
   const message = error instanceof Error ? error.message : String(error)
+  const recovery = notebookErrorRecovery(error)
 
   return {
     status: error instanceof NotebookExecutionTimeoutError ? 'timeout' : 'failed',
-    ...(notebookErrorRecovery(error) ? { recovery: notebookErrorRecovery(error) } : {}),
+    ...(!kernelDispatched && error instanceof NotebookExecutionAdmissionError
+      ? { executionStarted: false, recovery: error.recovery }
+      : {}),
+    ...(error instanceof NotebookKernelStartupError
+      ? {
+          executionStarted: false,
+          recovery: { execution: 'not-started', retryAfter: 'runtime-ready' }
+        }
+      : {}),
+    ...(recovery
+      ? { recovery: { ...recovery, execution: kernelDispatched ? 'may-have-run' : 'not-started' } }
+      : {}),
+    ...(kernelDispatched && error instanceof NotebookExecutionTimeoutError
+      ? { recovery: interruptedExecutionRecovery }
+      : {}),
     kernelDispatched,
     stdout: '',
     stderr: message,
@@ -534,19 +607,167 @@ const helperInitializationError = (
 // NotebookExecutionResult (mapLoopOutputs). The python/r data loops and the repl control loop coexist
 // as independent processes; the requested kind never triggers a restart of another.
 class NotebookKernelExecutor implements NotebookExecutor {
+  resources(): NotebookOwnedResource[] {
+    const owners = new Set([...this.procs.values(), ...this.pendingTeardowns.keys()])
+    const processes: NotebookOwnedResource[] = Array.from(owners, (proc) => ({
+      identity: proc,
+      activeWorkIdentity: proc.pending,
+      group: 'kernel',
+      kind: proc.kind,
+      phase: this.pendingTeardowns.has(proc)
+        ? 'cleanup-pending'
+        : proc.pending
+          ? 'running'
+          : 'idle',
+      startedAt: proc.startedAt,
+      laneKey: this.laneKey,
+      executionDomain: 'host',
+      processKey: proc.key,
+      environment: proc.env,
+      kernelEpochId: proc.kernelEpochId,
+      sampleMemory: proc.sampleMemory,
+      hasLiveProcess: () => this.hasLiveProcess(proc),
+      release: (force) => this.releaseProc(proc, force)
+    }))
+    return [
+      ...processes,
+      ...Array.from(this.starting, (operation): NotebookOwnedResource => ({
+        identity: operation,
+        group: 'kernel',
+        kind: operation.kind,
+        phase: operation.cleanupResult?.reaped === false ? 'cleanup-pending' : 'starting',
+        startedAt: operation.startedAt,
+        laneKey: this.laneKey,
+        executionDomain: 'host',
+        processKey: operation.key,
+        environment: operation.env,
+        kernelEpochId: operation.kernelEpochId,
+        hasLiveProcess: () =>
+          operation.proc
+            ? this.hasLiveProcess(operation.proc)
+            : operation.hasLiveProcess?.() === true,
+        release: (force) => this.releaseStart(operation, force)
+      }))
+    ]
+  }
+
+  private async releaseStart(
+    operation: KernelStartOperation,
+    force?: boolean
+  ): Promise<NotebookResourceCleanupResult> {
+    operation.controller.abort()
+    await operation.completion.catch(() => undefined)
+    const result = operation.proc
+      ? await this.releaseProc(operation.proc, force)
+      : ((await operation.cleanup?.(force)) ?? { reaped: true })
+    operation.cleanupResult = result
+    if (result.reaped) this.starting.delete(operation)
+    return result
+  }
+
+  private hasVerifiedChild(child: ChildProcessWithoutNullStreams): boolean {
+    if (this.platform !== process.platform) return false
+    return this.platform === 'win32'
+      ? hasVerifiedWindowsProcessTreeMember(child)
+      : hasVerifiedPosixProcessTreeMember(child)
+  }
+
+  private hasLiveProcess(proc: ProcState): boolean {
+    return (
+      !proc.cleanupResult?.reaped &&
+      (this.procs.get(proc.key) === proc || this.pendingTeardowns.has(proc)) &&
+      this.hasVerifiedChild(proc.child)
+    )
+  }
+
+  private async releaseProc(
+    proc: ProcState,
+    force?: boolean
+  ): Promise<NotebookResourceCleanupResult> {
+    if (proc.cleanupResult?.reaped) return proc.cleanupResult
+    if (force && !this.hasLiveProcess(proc)) {
+      return {
+        reaped: false,
+        error: new Error('The original Notebook process could not be verified.')
+      }
+    }
+    this.dropProc(proc)
+    this.rejectPending(proc, new NotebookExecutionCancelledError())
+    proc.readline.close()
+    const pending = this.pendingTeardowns.get(proc)
+    if (pending) {
+      const result = await pending.completion
+      if (result.reaped) return result
+      if (!force) return pending.retry()
+      if (!this.hasLiveProcess(proc)) return result
+      return this.killChildTracked(proc, 'cancel', true)
+    }
+    return this.killChildTracked(proc, 'cancel', force)
+  }
+
+  monitoredProcesses(): import('./process-monitor').MonitoredKernelProcess[] {
+    const live = [...this.procs.values()]
+    const pending = [...this.pendingTeardowns.keys()]
+    return [...new Set([...live, ...pending])].map((proc) => ({
+      identity: proc,
+      processKey: proc.key,
+      kernelEpochId: proc.kernelEpochId,
+      pid: proc.child.pid,
+      startedAt: proc.startedAt,
+      lastCell: proc.lastCell,
+      status:
+        this.procs.get(proc.key) === proc
+          ? proc.pending
+            ? 'running'
+            : 'idle'
+          : proc.cleanupPending
+            ? 'cleaning'
+            : 'cleanup-failed',
+      hasLiveProcess: () => this.hasLiveProcess(proc),
+      terminate: async (force) => {
+        if (this.procs.get(proc.key) === proc || (force && this.pendingTeardowns.has(proc))) {
+          const result = await this.releaseProc(proc, force)
+          if (!result.reaped) {
+            this.notifyTerminated(proc)
+            throw new Error('Notebook process-tree cleanup remains incomplete.')
+          }
+        } else if (this.pendingTeardowns.has(proc)) {
+          const result = await this.reconcilePendingTeardown(proc)
+          if (!result?.reaped) throw new Error('Notebook process-tree cleanup remains incomplete.')
+        } else throw new Error('Notebook process changed. Refresh the list.')
+      }
+    }))
+  }
+
+  idleProcesses(): ReturnType<NonNullable<NotebookExecutor['idleProcesses']>> {
+    return Array.from(this.procs.values(), (proc) => ({
+      identity: proc,
+      processKey: proc.key,
+      executionDomain: 'host',
+      release: async () => {
+        if (this.procs.get(proc.key) !== proc || !proc.alive || proc.pending) return false
+        return (await this.releaseProc(proc)).reaped
+      },
+      retire: () => {
+        if (this.procs.get(proc.key) !== proc || !proc.alive || proc.pending) return false
+        this.dropProc(proc)
+        void this.killChildTracked(proc)
+        return true
+      }
+    }))
+  }
+
   private readonly procs = new Map<ProcessKey, ProcState>()
-  // In-flight process-tree teardowns, keyed by the process key of the proc being reaped. A dropped
-  // proc's tree is killed asynchronously; ensureProc awaits any pending teardown for a key before
-  // spawning its replacement, so two live process trees for the SAME (kind, env) never briefly coexist.
-  // Retain both the current result and same-process cleanup retry until every teardown stage succeeds.
-  // shutdown() includes these results in its reaped guarantee.
+  private readonly starting = new Set<KernelStartOperation>()
+  private lifecycleGeneration = 0
+  // In-flight process-tree teardowns retain every old proc independently across degraded restarts.
+  // New epochs may start before old cleanup settles; shutdown() still includes every entry in its
+  // reaped guarantee, and explicit resource release can retry the exact same proc.
   private readonly pendingTeardowns = new Map<
-    ProcessKey,
+    ProcState,
     {
-      completion: Promise<ProcessTreeKillResult>
-      retry: () => Promise<ProcessTreeKillResult>
-      failure: () => Error | undefined
-      owner: ProcState
+      completion: Promise<NotebookResourceCleanupResult>
+      retry: () => Promise<NotebookResourceCleanupResult>
     }
   >()
   // One temp dir the loops write captured figures into; created lazily, reused, removed on shutdown.
@@ -569,6 +790,7 @@ class NotebookKernelExecutor implements NotebookExecutor {
   private readonly registerOwnedProcessGroup: typeof trackOwnedPosixProcessTree
   private readonly canTrackPosixProcesses: boolean
   private readonly terminateTree: typeof terminateProcessTree
+  private readonly analyzeSourceFileAccess?: typeof analyzeNotebookSourceFileAccess
 
   constructor(options: NotebookKernelExecutorOptions = {}) {
     this.pythonLoopPath = options.pythonLoopPath ?? defaultPythonLoopPath()
@@ -587,6 +809,7 @@ class NotebookKernelExecutor implements NotebookExecutor {
     this.processSandbox = options.processSandbox
     this.processLifecycle = options.processLifecycle
     this.laneKey = options.laneKey
+    this.analyzeSourceFileAccess = options.analyzeSourceFileAccess
     this.registerOwnedProcessGroup = options.registerOwnedProcessGroup ?? trackOwnedPosixProcessTree
     this.canTrackPosixProcesses =
       process.platform !== 'win32' || options.registerOwnedProcessGroup !== undefined
@@ -595,6 +818,7 @@ class NotebookKernelExecutor implements NotebookExecutor {
 
   // Sends one cell to the kind's loop and resolves with the mapped execution result.
   async execute(request: NotebookExecutionRequest): Promise<NotebookExecutionResult> {
+    const endObservation = resourceActivity.begin()
     let workingFileObservation: WorkingFileObservation | undefined
     let kernelDispatched = false
     let cwdBefore: string | undefined
@@ -609,7 +833,17 @@ class NotebookKernelExecutor implements NotebookExecutor {
 
       const proc = await this.ensureProc(key, kind, env, request)
       if (proc.pending) throw new Error('Notebook execution is already running.')
-      endSandboxExecution = proc.beginSandboxExecution()
+      endSandboxExecution = proc.beginSandboxExecution({
+        commandText: request.code,
+        executionReference: request.runId ?? randomUUID(),
+        signal: request.signal,
+        onNetworkWaitChange: (waiting) => {
+          const pending = proc.pending
+          if (!pending?.timeout || pending.timeout.timedOut) return
+          pending.timeout.disarm()
+          if (!waiting && pending.timeoutMs !== undefined) pending.timeout.arm(pending.timeoutMs)
+        }
+      })
       if (kind !== 'repl') {
         cwdBefore = proc.cwd
         request = { ...request, cwd: cwdBefore }
@@ -656,20 +890,23 @@ class NotebookKernelExecutor implements NotebookExecutor {
         }
       }
       const replBindings = kind === 'repl' ? await prepareReplCellBindings(request.code) : undefined
-      workingFileObservation = await startWorkingFileObservation({
-        ...request,
-        ...(kind === 'repl'
-          ? {
-              sourceFileAccessContext: {
-                staticStrings: [],
-                staticCollections: [],
-                localFileWrappers: [],
-                ...request.sourceFileAccessContext,
-                replPersistentBindings: true
+      workingFileObservation = await startWorkingFileObservation(
+        {
+          ...request,
+          ...(kind === 'repl'
+            ? {
+                sourceFileAccessContext: {
+                  staticStrings: [],
+                  staticCollections: [],
+                  localFileWrappers: [],
+                  ...request.sourceFileAccessContext,
+                  replPersistentBindings: true
+                }
               }
-            }
-          : {})
-      })
+            : {})
+        },
+        { analyzeSourceFileAccess: this.analyzeSourceFileAccess }
+      )
       // sendRequest installs proc.pending synchronously. Revalidate immediately before that handoff:
       // an involuntary drop while ensureProc was finishing must settle this execute() locally rather
       // than dispatching to a stale child whose guarded exit handler can no longer reject the run.
@@ -687,6 +924,7 @@ class NotebookKernelExecutor implements NotebookExecutor {
         },
         replBindings
       )
+      await proc.waitForNetworkApprovals?.()
       const status = cancelled
         ? 'cancelled'
         : timedOut
@@ -719,6 +957,9 @@ class NotebookKernelExecutor implements NotebookExecutor {
       return {
         status,
         kernelDispatched,
+        ...(kernelDispatched && (timedOut || cancelled)
+          ? { recovery: interruptedExecutionRecovery }
+          : {}),
         ...(!timedOut && !cancelled && response.executionStarted !== undefined
           ? { executionStarted: response.executionStarted }
           : {}),
@@ -759,7 +1000,11 @@ class NotebookKernelExecutor implements NotebookExecutor {
           : {})
       }
     } finally {
-      endSandboxExecution?.()
+      try {
+        endSandboxExecution?.()
+      } finally {
+        endObservation()
+      }
     }
   }
 
@@ -787,6 +1032,10 @@ class NotebookKernelExecutor implements NotebookExecutor {
   // true only when every kernel tree was cleanly reaped, so shutdownAll can gate the update-install
   // uninstall on all interpreter file handles being released.
   async shutdown(): Promise<ProcessTreeKillResult> {
+    this.lifecycleGeneration++
+    const figuresDir = this.figuresDir
+    this.figuresDir = undefined
+    const starts = Array.from(this.starting, (operation) => this.releaseStart(operation))
     const procs = Array.from(this.procs.values())
     this.procs.clear()
 
@@ -795,56 +1044,89 @@ class NotebookKernelExecutor implements NotebookExecutor {
       this.rejectPending(proc, new Error('Notebook kernel was shut down.'))
       proc.readline.close()
     }
-    // A hard-timeout/idle/identity-change drop moves its tree kill into pendingTeardowns and removes
-    // the proc from `procs`, so a teardown started just before shutdown is invisible to the loop above.
-    // Snapshot and await those too: a still-dying old tree must not let the reaped result greenlight the
-    // update-install uninstall while it still holds an interpreter file handle.
-    const pending = Array.from(this.pendingTeardowns.keys(), (key) =>
-      this.reconcilePendingTeardown(key)
+    // Snapshot every old proc, including multiple degraded epochs for the same process key. New work
+    // admitted by restart() is absent from this snapshot and owns a different figures directory.
+    const pending = Array.from(this.pendingTeardowns.keys(), (proc) =>
+      this.reconcilePendingTeardown(proc)
     )
-    const [results, pendingResults] = await Promise.all([
+    const [results, pendingResults, startResults] = await Promise.all([
       Promise.all(procs.map((proc) => this.killChildTracked(proc))),
-      Promise.all(pending)
+      Promise.all(pending),
+      Promise.allSettled(starts)
     ])
 
-    if (this.figuresDir) {
-      await rm(this.figuresDir, { recursive: true, force: true }).catch(() => {})
-      this.figuresDir = undefined
-    }
-    // Reaped only when every current proc AND every outstanding teardown reaped its whole tree.
+    if (figuresDir) await rm(figuresDir, { recursive: true, force: true }).catch(() => {})
+    // Reaped only when every captured proc AND every outstanding teardown reaped its whole tree.
     return {
       reaped:
         results.every((result) => result.reaped) &&
-        pendingResults.every((result) => result?.reaped === true)
+        pendingResults.every((result) => result?.reaped === true) &&
+        startResults.every((result) => result.status === 'fulfilled' && result.value.reaped)
     }
   }
 
   // Tears down all loops so the next execute() lazily respawns a clean process per language.
   async restart(): Promise<void> {
-    const result = await this.shutdown()
-    if (!result.reaped) {
-      throw new Error(
-        'Notebook kernel restart refused because a persistent process tree was not reaped.'
-      )
-    }
+    const cleanup = this.shutdown()
+    void cleanup.then(
+      (result) => {
+        if (!result.reaped)
+          executorLog.warn('Notebook kernel restart cleanup remains pending', { ...result })
+      },
+      (error: unknown) => {
+        executorLog.warn('Notebook kernel restart cleanup failed', {
+          error: error instanceof Error ? error.message : String(error)
+        })
+      }
+    )
   }
 
-  // Physically tears down ONE (kind, env) kernel: drop it from the routing map FIRST (so its exit
-  // handler is a no-op — no spurious 'terminated' status), fail any pending run, then kill + await the
-  // child. A dropped proc still requires its pending teardown to succeed before switching.
+  // Runtime switches, Reset and permission revocation need a physical stop for this key.
+  // Include every retained generation and any start already in flight.
   async terminate(kind: KernelProcessKind, env: string): Promise<void> {
     const key: ProcessKey = kind === 'repl' ? 'repl' : `${kind}:${env}`
-    const proc = this.procs.get(key)
-    if (proc) {
-      this.dropProc(proc)
-      this.rejectPending(proc, new Error('Notebook kernel was torn down for a runtime switch.'))
-    }
-    const result = await (proc ? this.killChildTracked(proc) : this.reconcilePendingTeardown(key))
-    if (result && !result.reaped) {
+    const pending = Array.from(this.pendingTeardowns.keys()).filter((proc) => proc.key === key)
+    const starts = Array.from(this.starting).filter((operation) => operation.key === key)
+    const current = this.detachProcessForTermination(key)
+    const results = await Promise.allSettled([
+      ...pending.map((proc) => this.reconcilePendingTeardown(proc)),
+      ...starts.map((operation) => this.releaseStart(operation)),
+      ...(current ? [this.killChildTracked(current)] : [])
+    ])
+    if (results.some((result) => result.status === 'rejected' || !result.value?.reaped)) {
+      if (current) this.notifyTerminated(current)
       throw new Error(
         `Notebook kernel runtime switch refused because the ${key} persistent process tree was not reaped.`
       )
     }
+  }
+
+  // A Notebook restart may admit a successor while the old process is still being cleaned up.
+  async restartProcess(kind: KernelProcessKind, env: string): Promise<void> {
+    const key: ProcessKey = kind === 'repl' ? 'repl' : `${kind}:${env}`
+    const current = this.detachProcessForTermination(key)
+    if (!current) return
+    void this.killChildTracked(current).then(
+      (result) => {
+        if (!result.reaped)
+          executorLog.warn('Notebook kernel cleanup remains pending', { processKey: key })
+      },
+      (error: unknown) => {
+        executorLog.warn('Notebook kernel cleanup failed', {
+          processKey: key,
+          error: error instanceof Error ? error.message : String(error)
+        })
+      }
+    )
+  }
+
+  private detachProcessForTermination(key: ProcessKey): ProcState | undefined {
+    const proc = this.procs.get(key)
+    if (!proc) return undefined
+    this.dropProc(proc)
+    this.rejectPending(proc, new Error('Notebook kernel was torn down for a runtime switch.'))
+    proc.readline.close()
+    return proc
   }
 
   // Checked before ever spawning a loop for a (kind, env), so a not-yet-provisioned environment fails
@@ -879,14 +1161,73 @@ class NotebookKernelExecutor implements NotebookExecutor {
 
   // Reuses a live loop for the (kind, env) or spawns a fresh one, wiring its readline, stderr drain,
   // and exit handling.
-  private async ensureProc(
+  private ensureProc(
     key: ProcessKey,
     kind: KernelProcessKind,
     env: string,
     request: NotebookExecutionRequest
   ): Promise<ProcState> {
+    const existing = this.procs.get(key)
+    if (
+      existing?.alive &&
+      existing.interpreterIdentity === notebookInterpreterIdentity(request.resolvedInterpreter)
+    ) {
+      return this.prepareProc(key, kind, env, request, this.lifecycleGeneration)
+    }
+    const controller = new AbortController()
+    const abort = (): void => controller.abort()
+    request.signal?.addEventListener('abort', abort, { once: true })
+    if (request.signal?.aborted) abort()
+    const operation: KernelStartOperation = {
+      key,
+      kind,
+      env,
+      controller,
+      startedAt: Date.now(),
+      kernelEpochId: request.kernelEpochId,
+      completion: Promise.resolve(undefined as never)
+    }
+    this.starting.add(operation)
+    operation.completion = this.prepareProc(
+      key,
+      kind,
+      env,
+      { ...request, signal: controller.signal },
+      this.lifecycleGeneration,
+      operation
+    )
+      .then((proc) => {
+        operation.proc = proc
+        if (controller.signal.aborted) {
+          this.dropProc(proc)
+          void this.killChildTracked(proc)
+          this.notifyTerminated(proc)
+          throw new NotebookExecutionCancelledError()
+        }
+        return proc
+      })
+      .finally(() => {
+        request.signal?.removeEventListener('abort', abort)
+        if (operation.cleanupResult?.reaped !== false) this.starting.delete(operation)
+      })
+    return operation.completion
+  }
+
+  private async prepareProc(
+    key: ProcessKey,
+    kind: KernelProcessKind,
+    env: string,
+    request: NotebookExecutionRequest,
+    generation: number,
+    operation?: KernelStartOperation
+  ): Promise<ProcState> {
     const identity = notebookInterpreterIdentity(request.resolvedInterpreter)
     const existing = this.procs.get(key)
+    if (request.executionAdmission) {
+      await request.executionAdmission.prepare(existing?.alive ? 'dispatch' : 'create')
+      request.executionAdmission.assertCurrent(existing?.alive ? 'dispatch' : 'create')
+    }
+    if (generation !== this.lifecycleGeneration) throw new NotebookExecutionCancelledError()
     if (existing && existing.alive) {
       if (existing.interpreterIdentity === identity) {
         // Start of a new request on this proc: disarm the idle timer armed after its last completion.
@@ -901,23 +1242,7 @@ class NotebookKernelExecutor implements NotebookExecutor {
       this.killChildTracked(existing)
     }
 
-    // Wait out any in-flight teardown for this key (a prior hard-timeout/idle/identity-change drop) so
-    // we never run two live process trees for the same (kind, env) at once.
-    const pending = await this.reconcilePendingTeardown(key)
-    if (pending && !pending.reaped) {
-      const cause = this.pendingTeardowns.get(key)?.failure()
-      throw new NotebookExecutionStopError(
-        cause ? `${cause.message}\nNotebook process tree could not be stopped.` : undefined,
-        {
-          cause,
-          ...(notebookErrorRecovery(cause)
-            ? { recovery: { ...notebookErrorRecovery(cause)!, execution: 'not-started' as const } }
-            : {})
-        }
-      )
-    }
-
-    const spawned = await this.spawnLoop(kind, env, request)
+    const spawned = await this.spawnLoop(kind, env, request, generation, operation)
     const child = spawned.child
     const boundedOutput = createBoundedKernelOutput((error) => {
       if (this.procs.get(key) !== proc) return
@@ -929,13 +1254,16 @@ class NotebookKernelExecutor implements NotebookExecutor {
     })
     const readline = createInterface({ input: boundedOutput })
     const proc: ProcState = {
+      startedAt: spawned.startedAt,
       kind,
       env,
       key,
-      kernelEpochId: request.kernelEpochId,
+      kernelEpochId: spawned.kernelEpochId,
       child,
+      sampleMemory: spawned.sampleMemory,
       readline,
       beginSandboxExecution: spawned.beginSandboxExecution,
+      waitForNetworkApprovals: spawned.waitForNetworkApprovals,
       stderrTail: '',
       annotateStderr: spawned.annotateStderr,
       teardownProcess: spawned.teardownProcess,
@@ -951,53 +1279,41 @@ class NotebookKernelExecutor implements NotebookExecutor {
     child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
       proc.stderrTail = `${proc.stderrTail}${chunk}`.slice(-64 * 1024)
     })
-    // A late async pipe error (e.g. EPIPE if the loop died mid-write) must not surface as an
-    // uncaught error on the main process; fail any pending run instead, or swallow it if none is
-    // in flight. Same stale-proc guard as the exit handler below.
-    child.stdin.on('error', () => {
+    const handleProcessError = (
+      error: Error,
+      message: string,
+      reason: NotebookSandboxCleanupReason
+    ): void => {
       if (this.procs.get(key) !== proc) return
-      this.rejectPending(proc, new Error('Notebook kernel stdin pipe failed.'))
-    })
-    child.on('error', (error) => {
-      if (this.procs.get(key) !== proc) return
-      proc.alive = false
-      this.disarmIdleTimer(proc)
-      this.procs.delete(key)
-      proc.readline.close()
-      proc.terminationError = error
-      void this.killChildTracked(proc, 'spawn-failed').then((result) => {
-        this.rejectPending(proc, result.reaped ? error : new NotebookExecutionStopError())
-        this.notifyTerminated(proc, {
-          reason: 'error',
-          name: error.name,
-          message: error.message,
-          ...(typeof (error as NodeJS.ErrnoException).code === 'string'
-            ? { code: (error as NodeJS.ErrnoException).code }
-            : {})
-        })
-      })
-    })
-    // Process liveness follows exit, not close: a descendant may inherit stdio and keep those pipes
-    // open after the kernel itself is dead. stderrTail is therefore the bounded data drained so far.
-    child.on('exit', (code, signal) => {
-      // Stale exit: this proc was already replaced (dropped after a hard kill, or a respawn) before
-      // the event fired, so it must not touch the live proc or its pending run.
-      if (this.procs.get(key) !== proc) return
-      proc.alive = false
-      this.disarmIdleTimer(proc)
-      this.procs.delete(key)
-      proc.readline.close()
-      const terminationError = kernelExitError(proc, code, signal)
-      const diagnosis = diagnoseKernelExit({
-        pid: child.pid,
-        signal,
-        platform: this.platform,
-        stderr: proc.stderrTail
-      })
+      const terminationError = kernelExitError(proc, null, null, message)
       proc.terminationError = terminationError
-      // Publish the crash as soon as the direct child exits. Process-tree and sandbox cleanup still
-      // gate settlement of any in-flight execution, but status observers should not have to wait for
-      // that asynchronous cleanup to learn that the live kernel is gone.
+      this.dropProc(proc)
+      void this.killChildTracked(proc, reason)
+      this.notifyTerminated(proc, {
+        reason: 'error',
+        name: error.name,
+        message: error.message,
+        ...(typeof (error as NodeJS.ErrnoException).code === 'string'
+          ? { code: (error as NodeJS.ErrnoException).code }
+          : {})
+      })
+      this.rejectPending(proc, terminationError)
+    }
+    // EPIPE may arrive before exit. Retire the broken loop immediately so no later request can
+    // reuse its pipe or its epoch, and let the exit handler ignore this detached process.
+    child.stdin.on('error', (error) => {
+      handleProcessError(error, 'Notebook kernel stdin pipe failed.', 'exit')
+    })
+    child.on('error', (error) =>
+      handleProcessError(error, 'Notebook kernel process failed.', 'spawn-failed')
+    )
+    // An inherited stdio pipe can stay open after the direct child exits.
+    child.on('exit', (code, signal) => {
+      if (this.procs.get(key) !== proc) return
+      const terminationError = kernelExitError(proc, code, signal)
+      proc.terminationError = terminationError
+      this.dropProc(proc)
+      void this.reconcileExitedProc(proc)
       this.notifyTerminated(proc, {
         reason: 'exit',
         exitCode: code,
@@ -1006,54 +1322,40 @@ class NotebookKernelExecutor implements NotebookExecutor {
           ? { stderr: boundedRuntimeDiagnostic(proc.annotateStderr(proc.stderrTail)).text }
           : {})
       })
-      void this.killChildTracked(proc, 'exit').then(async (initial) => {
-        let result = initial
-        // A late native observation or resource close can settle after the direct child exit.
-        // Reconcile the same owned tree twice; never replay the cell or replace an unproven tree.
-        for (const delay of [100, 300]) {
-          if (result.reaped) break
-          await new Promise((resolve) => setTimeout(resolve, delay))
-          // Another caller may already have settled this epoch and admitted its successor.
-          // Reconcile the captured process, never the successor now occupying the same key.
-          result = await this.teardownProc(proc, 'exit')
-        }
-        if (terminationError instanceof NotebookKernelExitError) {
-          terminationError.recovery = {
-            ...terminationError.recovery,
-            retryAfter: result.reaped ? 'runtime-ready' : 'cleanup-verified',
-            kernel: {
-              ...terminationError.recovery.kernel!,
-              cause: await diagnosis,
-              cleanup: result.reaped ? 'verified' : 'unverified'
-            }
-          }
-        }
-        if (terminationError instanceof NotebookKernelExitError) {
-          const kernel = terminationError.recovery.kernel!
-          terminationError.message +=
-            kernel.cause === 'os-memory-pressure'
-              ? '\nThe operating system killed this process under memory pressure.'
-              : kernel.cause === 'nul-initialization-unavailable'
-                ? '\nElectron could not initialize the Windows NUL device in the restricted process.'
-                : '\nExit cause: unknown.'
-          terminationError.message += "\nThe exited interpreter's in-memory state was lost."
-          if (!result.reaped)
-            terminationError.message += '\nProcess-tree cleanup could not be verified.'
-        }
-        this.rejectPending(
-          proc,
-          result.reaped
-            ? terminationError
-            : new NotebookExecutionStopError(
-                `${terminationError.message}\nNotebook process tree could not be stopped.`,
-                { cause: terminationError }
-              )
-        )
-      })
+      // Diagnostics have their own bounded budget and do not depend on process or sandbox cleanup.
+      const diagnosed =
+        terminationError instanceof NotebookKernelExitError
+          ? diagnoseKernelExit({
+              pid: child.pid,
+              signal,
+              platform: this.platform,
+              stderr: proc.stderrTail
+            }).then((cause) => {
+              terminationError.recovery = {
+                ...terminationError.recovery,
+                kernel: { ...terminationError.recovery.kernel!, cause }
+              }
+              if (cause === 'os-memory-pressure')
+                terminationError.message +=
+                  '\nThe operating system killed this process under memory pressure.'
+              else if (cause === 'nul-initialization-unavailable')
+                terminationError.message +=
+                  '\nElectron could not initialize the Windows NUL device in the restricted process.'
+              return terminationError
+            })
+          : terminationError
+      this.rejectPending(proc, diagnosed)
     })
 
+    if (operation) operation.proc = proc
+    if (generation !== this.lifecycleGeneration) {
+      this.dropProc(proc)
+      void this.killChildTracked(proc)
+      throw new NotebookExecutionCancelledError()
+    }
     // Register before piping buffered stdout: pipe() can synchronously flush data that already arrived
-    // after spawn, and the overflow callback must be able to identify and drop this proc.
+    // after spawn, and the overflow callback must be able to identify and drop this proc. No await may
+    // separate this generation check from the map write.
     this.procs.set(key, proc)
     child.stdout.pipe(boundedOutput)
     return proc
@@ -1065,19 +1367,28 @@ class NotebookKernelExecutor implements NotebookExecutor {
   private async spawnLoop(
     kind: KernelProcessKind,
     env: string,
-    request: NotebookExecutionRequest
+    request: NotebookExecutionRequest,
+    generation: number,
+    operation?: KernelStartOperation
   ): Promise<{
+    startedAt: number
+    kernelEpochId: string
     child: ChildProcessWithoutNullStreams
+    sampleMemory: ReturnType<typeof createNotebookMemorySampler>
     cwd: string
-    beginSandboxExecution: () => () => void
+    beginSandboxExecution: NonNullable<
+      import('./process-sandbox').NotebookSandboxedSpawn['beginExecution']
+    >
+    waitForNetworkApprovals?: () => Promise<void>
     annotateStderr: (stderr: string) => string
-    teardownProcess: () => Promise<ProcessTreeKillResult>
+    teardownProcess: (force?: boolean) => Promise<ProcessTreeKillResult>
     cleanupSandbox: (
       reason: NotebookSandboxCleanupReason,
       processOutcome: NotebookSandboxProcessOutcome
     ) => Promise<NotebookSandboxCleanupResult>
   }> {
     assertProcessTreeSupport(this.platform)
+    if (generation !== this.lifecycleGeneration) throw new NotebookExecutionCancelledError()
     const figuresDir = this.ensureFiguresDir()
     // Control-plane REPL may omit a runtime root; package cache belongs to a managed runtime directory.
     const workloadCacheEnv = request.runtimeRoot
@@ -1117,7 +1428,12 @@ class NotebookKernelExecutor implements NotebookExecutor {
       loopPath = this.replLoopPath
       // Node otherwise realpaths the main module before loading it. A Windows AppContainer can read
       // the explicitly granted script but cannot enumerate its drive root or unrelated ancestors.
-      args = [...(this.platform === 'win32' ? ['--preserve-symlinks-main'] : []), loopPath]
+      // The sandbox opts into env proxies; keep that runtime advisory out of cell output.
+      args = [
+        '--disable-warning=UNDICI-EHPA',
+        ...(this.platform === 'win32' ? ['--preserve-symlinks-main'] : []),
+        loopPath
+      ]
     } else {
       // Data kernel (python/r). The loop SCRIPT is chosen by kind; the INTERPRETER is either resolved
       // by the Runtime Registry (a managed env bin, or an external/overlay interpreter for BYO) or,
@@ -1173,6 +1489,8 @@ class NotebookKernelExecutor implements NotebookExecutor {
     if (rLibrary && (await resolveExternalRLibrary(rLibrary)) !== rLibrary) {
       throw new Error('The authorized R package library changed. Select and authorize it again.')
     }
+    const kernelEpochId = request.kernelEpochId ?? randomUUID()
+    if (operation) operation.kernelEpochId = kernelEpochId
     const sandboxed = this.processSandbox
       ? await this.processSandbox.wrap({
           executable: invocation.executable,
@@ -1186,6 +1504,7 @@ class NotebookKernelExecutor implements NotebookExecutor {
           sessionId: sessionId!,
           projectId: projectId!,
           runtime: kind,
+          kernelEpochId,
           ...admission,
           ...(windowsRuntime !== undefined
             ? { windowsProtectionRequired: windowsRuntime !== null }
@@ -1204,6 +1523,9 @@ class NotebookKernelExecutor implements NotebookExecutor {
               ...(kind === 'r' ? [request.resolvedInterpreter?.rLibrary ?? ''] : []),
               request.inputRoot ?? '',
               kernelExecutableReadRoot(invocation.executable, kind, this.platform),
+              ...(kind === 'r' && request.resolvedInterpreter
+                ? [condaRLibraryReadRoot(invocation.executable, this.platform)]
+                : []),
               loopPath,
               ...(kind === 'repl' ? [loopPackageConfigPath(loopPath)] : []),
               ...(this.platform === 'win32' ? [] : environmentPathRoots(spawnEnv, this.platform))
@@ -1232,49 +1554,65 @@ class NotebookKernelExecutor implements NotebookExecutor {
     const nativeTerminationProof = sandboxed?.confirmProcessTreeTermination
     let processProof: Promise<ProcessTreeKillResult> | undefined
     let windowsOsProof: Promise<ProcessTreeKillResult> | undefined
-    const kernelEpochId = request.kernelEpochId ?? randomUUID()
     let terminationAttempt = 0
     const log = createLogger('notebook:kernel-termination')
     // One owner supplies both executor and sandbox admission with evidence for this exact spawn.
     // Keep successful proof before settling the receipt; failed observations remain retryable.
-    const teardownProcess = async (): Promise<ProcessTreeKillResult> => {
+    const teardownProcess = async (force?: boolean): Promise<ProcessTreeKillResult> => {
+      recordResourceEvent('kernel-teardown-started', {
+        kernelEpochId,
+        sessionId: request.sessionId,
+        projectId: request.projectId,
+        kind,
+        pid: child?.pid,
+        attempt: terminationAttempt + 1
+      })
       if (!processProof) {
         const attempt = ++terminationAttempt
         const proof = (async () => {
           // POSIX retries verify recorded birth identities. Windows taskkill only addresses a PID,
           // so never repeat it after the first attempt; only its native owner may supply late proof.
+          const windowsJobName = ownershipIntent?.record.windowsJobName
           const killOwnedChild = (): Promise<ProcessTreeKillResult> =>
-            this.killChild(child).catch(() => {
-              log.warn('kernel process termination attempt failed', {
-                sessionId: request.sessionId,
-                projectId: request.projectId,
-                kernelEpochId,
-                runtime: kind,
-                phase: 'process-termination',
-                attempt,
-                failureCategory: 'termination-error'
-              })
-              return { reaped: false }
-            })
+            this.killChild(child, force && this.platform !== 'win32' ? 'SIGKILL' : undefined).catch(
+              () => {
+                log.warn('kernel process termination attempt failed', {
+                  sessionId: request.sessionId,
+                  projectId: request.projectId,
+                  kernelEpochId,
+                  runtime: kind,
+                  phase: 'process-termination',
+                  attempt,
+                  failureCategory: 'termination-error'
+                })
+                return { reaped: false }
+              }
+            )
           // On Windows the native supervisor owns the Job proof. Ask it to terminate first;
           // taskkill is only a conservative fallback because it can kill the proof publisher.
-          const osResult =
-            this.platform === 'win32' &&
-            sandboxed?.confirmProcessState &&
-            sandboxed.requestProcessTreeTermination
-              ? (await sandboxed.requestProcessTreeTermination().catch(() => false))
-                ? { reaped: true }
+          const requestNativeTermination =
+            this.platform === 'win32' && sandboxed?.confirmProcessState
+              ? sandboxed.requestProcessTreeTermination
+              : undefined
+          const osResult = requestNativeTermination
+            ? (await requestNativeTermination().catch(() => false))
+              ? { reaped: true }
+              : force
+                ? { reaped: false }
                 : await (windowsOsProof ??= killOwnedChild())
-              : this.platform === 'win32'
-                ? await (windowsOsProof ??= killOwnedChild())
-                : await killOwnedChild()
+            : this.platform !== 'win32'
+              ? await killOwnedChild()
+              : force
+                ? { reaped: false }
+                : await (windowsOsProof ??= killOwnedChild())
           let result = osResult
           if (
             this.platform === 'win32' &&
             nativeTerminationProof &&
             sandboxed?.requestProcessTreeTermination
           ) {
-            result = { reaped: await nativeTerminationProof().catch(() => false) }
+            const nativeReaped = await nativeTerminationProof().catch(() => false)
+            if (!windowsJobName) result = { reaped: nativeReaped }
           } else if (!result.reaped && (await nativeTerminationProof?.().catch(() => false))) {
             result = { reaped: true }
           }
@@ -1292,6 +1630,11 @@ class NotebookKernelExecutor implements NotebookExecutor {
             // shutdown budget still applies and must not turn an unfinished drain into success.
             await new Promise<void>((resolve) => child.once('exit', () => resolve()))
           }
+          // The inner proof covers the workload only. Settle the outer host and any remaining
+          // descendants as well, without depending on a supervisor that may already have crashed.
+          if (windowsJobName && (!force || !requestNativeTermination || result.reaped)) {
+            result = { reaped: await reapWindowsOwnedJob(windowsJobName).catch(() => false) }
+          }
           log.info('kernel process termination proof', {
             sessionId: request.sessionId,
             projectId: request.projectId,
@@ -1308,6 +1651,16 @@ class NotebookKernelExecutor implements NotebookExecutor {
                 }
               : {}),
             ...result
+          })
+          recordResourceEvent('kernel-teardown-proof', {
+            kernelEpochId,
+            sessionId: request.sessionId,
+            projectId: request.projectId,
+            kind,
+            pid: child.pid,
+            attempt,
+            osReaped: osResult.reaped,
+            reaped: result.reaped
           })
           return result
         })()
@@ -1350,7 +1703,9 @@ class NotebookKernelExecutor implements NotebookExecutor {
         const nativeState =
           processOutcome.processState === 'never-started'
             ? processOutcome.processState
-            : await sandboxed?.confirmProcessState?.().catch(() => undefined)
+            : ownershipIntent?.record.windowsJobName && processOutcome.processesTerminated
+              ? 'started-and-reaped'
+              : await sandboxed?.confirmProcessState?.().catch(() => undefined)
         const state =
           nativeState ??
           processOutcome.processState ??
@@ -1382,14 +1737,18 @@ class NotebookKernelExecutor implements NotebookExecutor {
           processKey: kind === 'repl' ? 'repl' : `${kind}:${env}`,
           kernelEpochId
         },
-        ownerToken
+        ownerToken,
+        sandboxed?.processTreeProof,
+        this.platform === 'win32'
       )
     }
     const kernelExecutable = sandboxed?.executable ?? invocation.executable
     const kernelArgs = sandboxed?.args ?? invocation.args
     const spawnExecutable = ownershipIntent ? process.execPath : kernelExecutable
+    // This Node host inherits the proxy opt-in even for Python/R, and shares the cell's stderr.
     const spawnArgs = ownershipIntent
       ? [
+          '--disable-warning=UNDICI-EHPA',
           this.processHostPath,
           ownershipIntent.path,
           ownershipIntent.record.receiptId,
@@ -1413,68 +1772,197 @@ class NotebookKernelExecutor implements NotebookExecutor {
     }
     let child: ChildProcessWithoutNullStreams
     let spawnAdmission: Readonly<{ started: () => void; notStarted: () => void }> | undefined
+    const cleanupUnstarted = async (): Promise<NotebookResourceCleanupResult> => {
+      let result: NotebookResourceCleanupResult
+      try {
+        const cleanup = await cleanupSandbox(
+          'spawn-failed',
+          withNotebookSandboxProcessState({ processesTerminated: true }, 'never-started')
+        )
+        result = {
+          ...cleanup,
+          reaped:
+            cleanup.processesTerminated &&
+            cleanup.networkClosed &&
+            cleanup.temporaryResourcesRemoved
+        }
+      } catch (error) {
+        result = { reaped: false, error }
+      }
+      if (operation) operation.cleanupResult = result
+      return result
+    }
+    if (operation) operation.cleanup = cleanupUnstarted
     try {
+      if (request.executionAdmission) await request.executionAdmission.prepare('create')
+      if (request.signal?.aborted) throw new NotebookExecutionCancelledError()
+      request.executionAdmission?.assertCurrent('create')
       // No await may separate this check from spawn: settings mutations must not interleave
       // between validating the prepared launch and creating its process.
       spawnAdmission = sandboxed?.beginSpawn?.()
-      child = spawn(spawnExecutable, spawnArgs, {
+      const spawnOptions = {
         cwd: spawnCwd,
         env: effectiveSpawnEnv,
         // The desktop's Node backend has no console to inherit; hide the outer host too.
         windowsHide: true,
         // Persistent kernels own a private POSIX process group. This gives teardown a stable OS-level
         // container that remains addressable even when the loop leader exits before its descendants.
-        // Windows descendants are contained by the sandbox host's kill-on-close Job Object and the
-        // taskkill /T fallback used by terminateProcessTree.
-        detached: this.platform !== 'win32',
-        ...(rpcTokenFileDescriptor ? { stdio: ['pipe', 'pipe', 'pipe', 'pipe'] } : {})
-      })
+        // Windows production hosts are atomically contained in a durable named Job below.
+        detached: this.platform !== 'win32'
+      }
+      child = ownershipIntent?.record.windowsJobName
+        ? spawnWindowsOwnedProcess(
+            ownershipIntent.record.windowsJobName,
+            spawnExecutable,
+            spawnArgs,
+            {
+              ...spawnOptions,
+              stdio: 'pipe'
+            }
+          )
+        : spawn(spawnExecutable, spawnArgs, {
+            ...spawnOptions,
+            ...(rpcTokenFileDescriptor ? { stdio: ['pipe', 'pipe', 'pipe', 'pipe'] } : {})
+          })
+      const windowsJobName = ownershipIntent?.record.windowsJobName
+      if (windowsJobName) {
+        registerProcessTreeOwnership(child, {
+          terminate: async () => ({ reaped: await reapWindowsOwnedJob(windowsJobName) }),
+          // The executor settles its receipt only after sandbox/host termination proof agrees.
+          settled: () => {}
+        })
+      }
     } catch (error) {
       spawnAdmission?.notStarted()
       if (ownershipIntent) this.processLifecycle?.abandonSpawn(ownershipIntent)
-      await cleanupSandbox(
-        'spawn-failed',
-        withNotebookSandboxProcessState({ processesTerminated: true }, 'never-started')
-      )
+      await cleanupUnstarted()
       throw error
     }
     child.once('spawn', () => spawnAdmission?.started())
+    const startedAt = Date.now()
+    try {
+      // laneKey is the existing owner's serialized identity, not a path or an inferred session.
+      const lane = JSON.parse(this.laneKey ?? '[]') as unknown[]
+      observeResourceProcess(
+        child,
+        {
+          kernelEpochId,
+          sessionId: request.sessionId ?? lane[1],
+          projectId: request.projectId ?? lane[0],
+          kind,
+          role: 'notebook',
+          lane: lane[2],
+          frameId: lane[3],
+          attempt: lane[4],
+          receiptId: ownershipIntent?.record.receiptId
+        },
+        () => terminationAttempt > 0
+      )
+    } catch {
+      /* Missing diagnostic lane metadata cannot affect process admission. */
+    }
     child.once('error', () => spawnAdmission?.notStarted())
     if (this.platform !== 'win32' && this.canTrackPosixProcesses)
       this.registerOwnedProcessGroup(child, processTreeOwnership.token)
-    const cleanupFailedSpawn = async (): Promise<void> => {
-      const result = await teardownProcess()
-      if (!ownershipReceipt && ownershipIntent && result.reaped) {
-        this.processLifecycle?.abandonSpawn(ownershipIntent)
+    const sampleMemory = createNotebookMemorySampler(child, this.platform)
+    const hasLiveStartupProcess = (): boolean =>
+      operation !== undefined &&
+      this.starting.has(operation) &&
+      !operation.cleanupResult?.reaped &&
+      this.hasVerifiedChild(child)
+    let failedSpawnCleanup: Promise<NotebookResourceCleanupResult> | undefined
+    const cleanupFailedSpawn = async (force?: boolean): Promise<NotebookResourceCleanupResult> => {
+      if (force && failedSpawnCleanup) {
+        const pending = await failedSpawnCleanup
+        if (pending.reaped || pending.processesTerminated) return pending
       }
-      await cleanupSandbox(
-        'spawn-failed',
-        withNotebookSandboxProcessState(
-          { processesTerminated: result.reaped },
-          child.pid === undefined
-            ? 'never-started'
-            : result.reaped
-              ? 'started-and-reaped'
-              : 'termination-unknown'
+      if (force && !hasLiveStartupProcess())
+        return {
+          ...operation?.cleanupResult,
+          reaped: false,
+          error: new Error('The original Notebook process could not be verified.')
+        }
+      failedSpawnCleanup ??= (async () => {
+        const result = await teardownProcess(force)
+        if (ownershipIntent && result.reaped) this.processLifecycle?.abandonSpawn(ownershipIntent)
+        const cleanup = await cleanupSandbox(
+          'spawn-failed',
+          withNotebookSandboxProcessState(
+            { processesTerminated: result.reaped },
+            child.pid === undefined
+              ? 'never-started'
+              : result.reaped
+                ? 'started-and-reaped'
+                : 'termination-unknown'
+          )
         )
-      )
+        return {
+          ...result,
+          ...cleanup,
+          reaped:
+            cleanup.processesTerminated &&
+            cleanup.networkClosed &&
+            cleanup.temporaryResourcesRemoved
+        }
+      })()
+        .catch((error: unknown) => ({ reaped: false, error }))
+        .then((result) => {
+          if (operation) {
+            operation.cleanupResult = result
+            if (result.reaped) this.starting.delete(operation)
+          }
+          if (!result.reaped) {
+            failedSpawnCleanup = undefined
+            executorLog.warn('Notebook kernel startup cleanup remains pending', { kernelEpochId })
+          }
+          return result
+        })
+      return failedSpawnCleanup
+    }
+    if (operation) {
+      operation.hasLiveProcess = hasLiveStartupProcess
+      operation.cleanup = cleanupFailedSpawn
     }
     const recordOwnership = (): void => {
       if (!ownershipIntent || child.pid === undefined || ownershipReceipt) return
+      const birthToken = capturePosixProcessTreeIdentity(child)?.birthToken
       ownershipReceipt = this.processLifecycle?.recordSpawned(ownershipIntent, {
         pid: child.pid,
         processStartToken: readProcessStartToken(child.pid),
+        ...(birthToken ? { posixBirthToken: birthToken } : {}),
         commandIdentityMarker: ownershipIntent.record.receiptId
       })
     }
+    const rejectStartedKernel = (error: unknown): never => {
+      // recordSpawned can fail after promoting the receipt. Keep the exact path for settlement
+      // after verified reaping, and retire the epoch even while ownership remains unconfirmed.
+      if (ownershipIntent && child.pid !== undefined && !ownershipReceipt) {
+        ownershipReceipt = {
+          path: ownershipIntent.activePath(child.pid),
+          receiptId: ownershipIntent.record.receiptId,
+          laneKey: ownershipIntent.record.laneKey
+        }
+      }
+      if (operation) operation.cleanupResult = { reaped: false }
+      void cleanupFailedSpawn()
+      this.onTerminated?.(
+        kind,
+        env,
+        {
+          reason: 'error',
+          name: 'KernelStartupError',
+          message: error instanceof Error ? error.message : String(error)
+        },
+        kernelEpochId
+      )
+      throw new NotebookKernelStartupError()
+    }
     try {
-      // ChildProcess.pid is populated synchronously for a successful spawn. The parent commits it
-      // before yielding; if main dies first, kernel_process_host atomically activates the same receipt
-      // before it starts the actual loop.
+      // The parent records the child before yielding. If main dies first, the process host
+      // activates this receipt before it starts the loop.
       recordOwnership()
     } catch (error) {
-      await cleanupFailedSpawn()
-      throw error
+      rejectStartedKernel(error)
     }
     try {
       await new Promise<void>((resolve, reject) => {
@@ -1482,6 +1970,7 @@ class NotebookKernelExecutor implements NotebookExecutor {
         child.once('error', reject)
       })
     } catch (error) {
+      if (child.pid !== undefined) rejectStartedKernel(error)
       await cleanupFailedSpawn()
       throw error
     }
@@ -1491,22 +1980,24 @@ class NotebookKernelExecutor implements NotebookExecutor {
         throw new Error('Kernel process did not expose a valid pid.')
       }
     } catch (error) {
-      await cleanupFailedSpawn()
-      throw error
+      rejectStartedKernel(error)
     }
     if (rpcTokenFileDescriptor) {
       const tokenPipe = child.stdio[rpcTokenFileDescriptor]
       if (!tokenPipe || !('end' in tokenPipe)) {
-        await cleanupFailedSpawn()
-        throw new Error('Notebook RPC credential pipe was not created.')
+        return rejectStartedKernel(new Error('Notebook RPC credential pipe was not created.'))
       }
       tokenPipe.on('error', () => undefined)
       tokenPipe.end(request.mcpRpcToken)
     }
     return {
+      startedAt,
+      kernelEpochId,
       child,
+      sampleMemory,
       cwd: spawnCwd ?? process.cwd(),
       beginSandboxExecution: sandboxed?.beginExecution ?? (() => () => undefined),
+      waitForNetworkApprovals: sandboxed?.waitForNetworkApprovals,
       annotateStderr: sandboxed?.annotateStderr ?? ((stderr) => stderr),
       teardownProcess,
       cleanupSandbox
@@ -1625,16 +2116,23 @@ class NotebookKernelExecutor implements NotebookExecutor {
 
   // Frames one request onto the loop's stdin and returns a promise settled by the matching response
   // line, the timeout manager, or an unexpected process exit.
-  private sendRequest(
+  private async sendRequest(
     proc: ProcState,
     reqId: string,
     request: NotebookExecutionRequest,
     onDispatch: () => void,
     replBindings?: ReplCellBindings
   ): Promise<{ response: KernelLoopResponse; timedOut: boolean; cancelled: boolean }> {
+    if (request.executionAdmission) await request.executionAdmission.prepare('dispatch')
     return new Promise((resolve, reject) => {
       if (request.signal?.aborted) {
         reject(new NotebookExecutionCancelledError())
+        return
+      }
+      if (!proc.alive || this.procs.get(proc.key) !== proc) {
+        reject(
+          proc.terminationError ?? new Error('Notebook kernel process exited before execution.')
+        )
         return
       }
       const timeoutMs = request.timeoutMs
@@ -1651,51 +2149,28 @@ class NotebookKernelExecutor implements NotebookExecutor {
         signal: request.signal,
         timeoutMs
       }
+      const stopTimeout = (): void => {
+        if (proc.pending !== pending) return
+        this.stopPendingExecution(
+          proc,
+          new NotebookExecutionTimeoutError(`Notebook execution timed out after ${timeoutMs}ms.`),
+          'timeout'
+        )
+      }
       const timeout =
         timeoutMs === undefined
           ? undefined
           : new TimeoutController({
-              // SIGINT (soft) goes to the direct loop so it can interrupt gracefully. The hard
-              // SIGKILL is routed through terminateProcessTree, which reaps descendants too.
               kill: (signal) => {
                 if (proc.pending !== pending) return
-                if (this.platform === 'win32') {
-                  // Windows SIGINT terminates only the leader, losing the tree before taskkill can
-                  // prove descendant cleanup. Use the same owned-tree teardown as cancellation.
-                  proc.pending = undefined
-                  this.dropProc(proc)
-                  void this.killChildTracked(proc, 'timeout').then((result) => {
-                    this.clearPendingResources(pending)
-                    this.notifyTerminated(proc)
-                    reject(
-                      result.reaped
-                        ? new NotebookExecutionTimeoutError(
-                            `Notebook execution timed out after ${timeoutMs}ms.`
-                          )
-                        : new NotebookExecutionStopError()
-                    )
-                  })
-                  return
-                }
-                if (signal === 'SIGKILL') this.killChildTracked(proc)
+                // Windows SIGINT terminates the leader outside its owned-tree teardown.
+                if (this.platform === 'win32' || signal === 'SIGKILL') stopTimeout()
                 else {
                   proc.child.kill(signal)
                   if (proc.kind === 'r') this.queueRInterruptProbe(proc, pending)
                 }
               },
-              onHardTimeout: () => {
-                // Drop the wedged loop so the next execute respawns it, then fail this run.
-                if (proc.pending?.reqId !== reqId) return
-                this.clearPendingResources(proc.pending)
-                proc.pending = undefined
-                this.dropProc(proc)
-                this.notifyTerminated(proc)
-                reject(
-                  new NotebookExecutionTimeoutError(
-                    `Notebook execution timed out after ${timeoutMs}ms.`
-                  )
-                )
-              }
+              onHardTimeout: stopTimeout
             })
       pending.timeout = timeout
       proc.pending = pending
@@ -1706,71 +2181,57 @@ class NotebookKernelExecutor implements NotebookExecutor {
           pending.cancelled = true
           pending.timeout?.disarm()
 
-          // Node maps SIGINT to TerminateProcess on Windows, so it cannot preserve this headless
-          // kernel's namespace. Make that platform limitation explicit: drop and reap the whole
-          // process tree, mark the kernel terminated, and let the next execute lazily respawn it.
+          const stopCancelled = (): void => {
+            if (proc.pending !== pending) return
+            this.stopPendingExecution(proc, new NotebookExecutionCancelledError(), 'cancel')
+          }
           if (this.platform === 'win32') {
-            this.clearPendingResources(pending)
-            proc.pending = undefined
-            this.dropProc(proc)
-            void this.killChildTracked(proc).then(
-              (result) => {
-                this.notifyTerminated(proc)
-                pending.reject(
-                  result.reaped
-                    ? new NotebookExecutionCancelledError()
-                    : new NotebookExecutionStopError()
-                )
-              },
-              (cause) => pending.reject(new NotebookExecutionStopError(undefined, { cause }))
-            )
+            stopCancelled()
             return
           }
 
           proc.child.kill('SIGINT')
           if (proc.kind === 'r') this.queueRInterruptProbe(proc, pending)
-          pending.cancellationTimer = this.scheduleIdleTimer(() => {
-            pending.cancellationTimer = undefined
-            if (proc.pending !== pending) return
-            this.clearPendingResources(pending)
-            proc.pending = undefined
-            this.dropProc(proc)
-            void this.killChildTracked(proc).then(
-              (result) => {
-                this.notifyTerminated(proc)
-                pending.reject(
-                  result.reaped
-                    ? new NotebookExecutionCancelledError()
-                    : new NotebookExecutionStopError()
-                )
-              },
-              (cause) => pending.reject(new NotebookExecutionStopError(undefined, { cause }))
-            )
-          }, this.cancellationGraceMs)
+          pending.cancellationTimer = this.scheduleIdleTimer(
+            stopCancelled,
+            this.cancellationGraceMs
+          )
         }
         request.signal.addEventListener('abort', pending.abortListener, { once: true })
       }
 
       try {
+        const assertDispatch = (): void => {
+          if (request.signal?.aborted) throw new NotebookExecutionCancelledError()
+          request.executionAdmission?.assertCurrent('dispatch')
+          if (!proc.alive || this.procs.get(proc.key) !== proc)
+            throw (
+              proc.terminationError ?? new Error('Notebook kernel process exited before execution.')
+            )
+        }
         if (proc.kind === 'r') {
-          proc.child.stdin.write(frameRRequest(reqId, request.code))
+          const frame = frameRRequest(reqId, request.code)
+          assertDispatch()
+          proc.child.stdin.write(frame)
         } else {
           // Python and the repl (JS) loop share the same JSON-lines request framing.
           const protectedDirAdditions = (request.protectedDirs ?? []).filter(
             (directory) => !proc.protectedDirs.has(directory)
           )
-          proc.child.stdin.write(
-            framePythonRequest(
-              reqId,
-              replBindings?.source ?? request.code,
-              request.controlInvocationId,
-              protectedDirAdditions,
-              request.language === 'python' ? request.pythonRandomState : undefined,
-              replBindings?.publisher
-            )
+          const frame = framePythonRequest(
+            reqId,
+            replBindings?.source ?? request.code,
+            request.controlInvocationId,
+            protectedDirAdditions,
+            request.language === 'python' ? request.pythonRandomState : undefined,
+            replBindings?.publisher,
+            request.controlInvocationNonce
           )
+          assertDispatch()
+          proc.child.stdin.write(frame)
           for (const directory of protectedDirAdditions) proc.protectedDirs.add(directory)
         }
+        proc.lastCell = createNotebookCellPreview(request.code)
         onDispatch()
       } catch (error) {
         this.clearPendingResources(pending)
@@ -1914,18 +2375,28 @@ class NotebookKernelExecutor implements NotebookExecutor {
     proc.readline.close()
   }
 
-  // Fails the loop's current run once (if any), clearing its timeout first.
-  private rejectPending(proc: ProcState, error: Error): void {
+  private stopPendingExecution(
+    proc: ProcState,
+    error: Error,
+    reason: NotebookSandboxCleanupReason
+  ): void {
+    proc.terminationError = error
+    this.dropProc(proc)
+    void this.killChildTracked(proc, reason)
+    this.notifyTerminated(proc)
+    this.rejectPending(proc, error)
+  }
+
+  // Fails the loop's current run once, clearing timers before any bounded exit diagnosis.
+  private rejectPending(proc: ProcState, error: Error | Promise<Error>): void {
     const pending = proc.pending
     if (!pending) return
 
     this.clearPendingResources(pending)
     proc.pending = undefined
-    pending.reject(
-      pending.cancelled && !(error instanceof NotebookExecutionStopError)
-        ? new NotebookExecutionCancelledError()
-        : error
-    )
+    if (pending.cancelled) pending.reject(new NotebookExecutionCancelledError())
+    else if (error instanceof Error) pending.reject(error)
+    else void error.then(pending.reject, pending.reject)
     this.rearmIdleTimerIfLive(proc)
   }
 
@@ -1993,29 +2464,58 @@ class NotebookKernelExecutor implements NotebookExecutor {
     }
   }
 
-  // Fire-and-forget tree teardown for a DROPPED proc, tracked by its key so ensureProc can await it
-  // before respawning a replacement for the same (kind, env). Clears only after confirmed reaping.
+  private async reconcileExitedProc(proc: ProcState): Promise<void> {
+    let result = await this.killChildTracked(proc, 'exit')
+    // Late native proof can arrive after exit. Delayed attempts join any cleanup another caller
+    // already started, and only the tracked attempt may remove this process from the resource list.
+    for (const delay of [100, 300]) {
+      if (result.reaped) return
+      await new Promise<void>((resolve) => setTimeout(resolve, delay).unref())
+      result = await this.killChildTracked(proc, 'exit')
+    }
+  }
+
+  // Fire-and-forget tree teardown for a DROPPED proc. Entry identity prevents an older retry from
+  // clearing a newer attempt, while ProcState identity prevents one epoch from overwriting another.
   private killChildTracked(
     proc: ProcState,
-    reason: NotebookSandboxCleanupReason = 'cancel'
-  ): Promise<ProcessTreeKillResult> {
-    const done = this.teardownProc(proc, reason)
-    this.pendingTeardowns.set(proc.key, {
+    reason: NotebookSandboxCleanupReason = 'cancel',
+    force?: boolean
+  ): Promise<NotebookResourceCleanupResult> {
+    if (proc.cleanupResult?.reaped) return Promise.resolve(proc.cleanupResult)
+    const pending = this.pendingTeardowns.get(proc)
+    if (proc.cleanupPending && pending) return pending.completion
+    proc.cleanupPending = true
+    const done = this.teardownProc(proc, reason, force).finally(() => {
+      if (this.pendingTeardowns.get(proc)?.completion === done) proc.cleanupPending = false
+    })
+    const entry = {
       completion: done,
-      retry: () => this.killChildTracked(proc, reason),
-      failure: () => proc.terminationError,
-      owner: proc
+      retry: () => this.killChildTracked(proc, reason)
+    }
+    this.pendingTeardowns.set(proc, entry)
+    void done.then((result) => {
+      if (result.reaped && this.pendingTeardowns.get(proc) === entry) {
+        this.pendingTeardowns.delete(proc)
+      } else if (!result.reaped) {
+        executorLog.warn('Notebook kernel cleanup remains pending', {
+          processKey: proc.key,
+          kernelEpochId: proc.kernelEpochId,
+          reason
+        })
+      }
     })
     return done
   }
 
   private teardownProc(
     proc: ProcState,
-    reason: NotebookSandboxCleanupReason
-  ): Promise<ProcessTreeKillResult> {
+    reason: NotebookSandboxCleanupReason,
+    force?: boolean
+  ): Promise<NotebookResourceCleanupResult> {
     return (
-      proc
-        .teardownProcess()
+      Promise.resolve()
+        .then(() => proc.teardownProcess(force))
         .then(async (result) => {
           const cleanup = await this.cleanupProc(
             proc,
@@ -2026,6 +2526,10 @@ class NotebookKernelExecutor implements NotebookExecutor {
             )
           )
           return {
+            ...result,
+            processesTerminated: cleanup.processesTerminated,
+            networkClosed: cleanup.networkClosed,
+            temporaryResourcesRemoved: cleanup.temporaryResourcesRemoved,
             reaped:
               cleanup.processesTerminated &&
               cleanup.networkClosed &&
@@ -2033,15 +2537,11 @@ class NotebookKernelExecutor implements NotebookExecutor {
           }
         })
         // A rejected cleanup is still an unconfirmed teardown, not a permanently rejected barrier.
-        .catch(() => ({ reaped: false }))
+        .catch((error: unknown) => ({ reaped: false, error }))
         .then((result) => {
-          // Keep an unsuccessful teardown as a barrier: neither a replacement kernel nor shutdown
-          // may claim that the old process tree is gone merely because the kill attempt settled.
           if (result.reaped) {
+            proc.cleanupResult = result
             markNotebookKernelExitCleanedUp(proc.terminationError)
-            if (this.pendingTeardowns.get(proc.key)?.owner === proc) {
-              this.pendingTeardowns.delete(proc.key)
-            }
           }
           return result
         })
@@ -2049,13 +2549,12 @@ class NotebookKernelExecutor implements NotebookExecutor {
   }
 
   private async reconcilePendingTeardown(
-    key: ProcessKey
+    proc: ProcState
   ): Promise<ProcessTreeKillResult | undefined> {
-    const pending = this.pendingTeardowns.get(key)
+    const pending = this.pendingTeardowns.get(proc)
     if (!pending) return undefined
     const result = await pending.completion
-    // Retry cleanup for the same owned process. The sandbox can validate a late native proof;
-    // an old PID or a settled taskkill attempt alone never permits a replacement kernel.
+    // Explicit cleanup and shutdown still retry the exact owned process until every stage succeeds.
     return result.reaped ? result : pending.retry()
   }
 
@@ -2089,8 +2588,11 @@ class NotebookKernelExecutor implements NotebookExecutor {
   // Returns { reaped } so shutdown()/shutdownAll() can tell a clean teardown (all trees gone, file
   // handles released) from a degraded one — the update-install gate refuses the NSIS uninstall unless
   // every kernel tree was cleanly reaped. terminateProcessTree never rejects.
-  private async killChild(child: ChildProcessWithoutNullStreams): Promise<ProcessTreeKillResult> {
-    const result = await this.terminateTree(child)
+  private async killChild(
+    child: ChildProcessWithoutNullStreams,
+    signal?: NodeJS.Signals
+  ): Promise<ProcessTreeKillResult> {
+    const result = await (signal ? this.terminateTree(child, signal) : this.terminateTree(child))
     child.removeAllListeners('exit')
     child.removeAllListeners('close')
     return result
@@ -2099,7 +2601,10 @@ class NotebookKernelExecutor implements NotebookExecutor {
   // Creates the per-executor figures dir on first use and reuses it thereafter.
   private ensureFiguresDir(): string {
     if (!this.figuresDir) {
-      this.figuresDir = mkdtempSync(join(tmpdir(), 'open-science-kernel-figs-'))
+      this.figuresDir = createOwnedTemporaryDirectorySync(
+        tmpdir(),
+        OS_TEMPORARY_PREFIXES.kernelFigures
+      )
     }
     return this.figuresDir
   }

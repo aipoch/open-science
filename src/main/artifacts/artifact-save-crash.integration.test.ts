@@ -32,6 +32,23 @@ beforeAll(async () => {
     platform: 'node',
     format: 'cjs',
     packages: 'external',
+    // The child never analyzes worker-sized sources; a worker import would fall back in-process.
+    plugins: [
+      {
+        name: 'node-worker-stub',
+        setup: (plugin) => {
+          plugin.onResolve({ filter: /\?nodeWorker$/ }, ({ path }) => ({
+            path,
+            namespace: 'node-worker-stub'
+          }))
+          plugin.onLoad({ filter: /.*/, namespace: 'node-worker-stub' }, () => ({
+            contents:
+              "export default () => { throw new Error('Worker unavailable in this child.') }",
+            loader: 'js'
+          }))
+        }
+      }
+    ],
     logLevel: 'silent'
   })
 })
@@ -93,7 +110,8 @@ describe('Artifact save durability across process termination', () => {
           const pending = await readdir(
             join(root, 'artifacts/project-1/artifact-session-1/.pending/artifact-run-1')
           )
-          expect(pending.some((name) => name.endsWith('.tmp'))).toBe(true)
+          // Startup recovery owns no live write, so the crashed copy is removed, not published.
+          expect(pending.filter((name) => name !== '.metadata')).toEqual([])
         } else if (phase === 'before-version') {
           expect(result.versions).toEqual([])
           expect(result.recovered.recoveredMessageArtifacts).toEqual([])

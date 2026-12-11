@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { spawnSync } from 'node:child_process'
+import { mkdtemp, mkdir, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -123,6 +124,29 @@ describe('Windows runtime component preparation', () => {
         allowDownload: false
       })
     ).rejects.toThrow('not ready')
+  })
+  it('reaps staging left by an exited host before preparing and keeps live staging', async () => {
+    const f = await fixture()
+    const parent = join(f.root, 'cache', 'node', 'x64')
+    const dead = spawnSync(process.execPath, ['-e', '']).pid!
+    const old = new Date(Date.now() - 25 * 60 * 60 * 1000)
+    const names = {
+      dead: `.prepare-${dead}-abc123`,
+      live: `.prepare-${process.ppid}-abc123`,
+      legacyOld: '.prepare-Old001',
+      legacyFresh: '.prepare-New001',
+      unrelated: 'notes'
+    }
+    for (const name of Object.values(names)) {
+      await mkdir(join(parent, name, 'runtime'), { recursive: true })
+      await utimes(join(parent, name), old, old)
+    }
+    await utimes(join(parent, names.legacyFresh), new Date(), new Date())
+    const selected = await f.store.select([release()], f.request)
+    expect((await readdir(parent)).sort()).toEqual(
+      [names.live, names.legacyFresh, names.unrelated, release().archive.sha256].sort()
+    )
+    expect(selected.root).toBe(join(parent, release().archive.sha256))
   })
   it('cleans an interrupted download without promoting or probing it', async () => {
     const f = await fixture()

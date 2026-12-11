@@ -58,6 +58,14 @@ test('embedded question keeps its title and actions fixed while scrolling and re
     await page.getByTestId('elicitation-composer-scroll').evaluate((node) => node.scrollTop)
   ).toBe(0)
   const handle = page.getByRole('separator', { name: 'Resize question panel' })
+  await handle.hover()
+  const background = await handle.evaluate((element) => getComputedStyle(element).backgroundColor)
+  await page.mouse.down()
+  try {
+    await expect(handle).toHaveCSS('background-color', background)
+  } finally {
+    await page.mouse.up()
+  }
   await handle.focus()
   await handle.press('ArrowDown')
   const smaller = await page.getByTestId('elicitation-composer').boundingBox()
@@ -413,30 +421,54 @@ test('skip menu reverses its edge animation smoothly and keeps the arrow in sync
     .toBe(0)
   await menu.evaluate((element) => {
     ;(element as HTMLElement).dataset.instance = 'original'
+    // Freeze both the clip and Radix Presence animation partway through the exit.
+    // Driver round trips on a busy CI runner must not consume the 160 ms reversal window.
+    let frame = 0
+    const observer = new MutationObserver(() => {
+      cancelAnimationFrame(frame)
+      if (element.getAttribute('data-state') !== 'closed') return
+      frame = requestAnimationFrame(() => {
+        if (element.getAttribute('data-state') !== 'closed') return
+        for (const animation of element.getAnimations()) {
+          animation.pause()
+          animation.currentTime = 40
+        }
+      })
+    })
+    observer.observe(element, { attributes: true, attributeFilter: ['data-state'] })
+    element.addEventListener(
+      'stop-freezing-exit',
+      () => {
+        observer.disconnect()
+        cancelAnimationFrame(frame)
+        for (const animation of element.getAnimations()) {
+          if (animation.playState === 'paused') animation.play()
+        }
+      },
+      { once: true }
+    )
   })
   await page.keyboard.press('Escape')
   await expect
-    .poll(
-      () =>
-        menu.evaluate(
-          (element) =>
-            element
-              .getAnimations()
-              .find(
-                (animation) =>
-                  animation.effect instanceof KeyframeEffect &&
-                  animation.effect.getKeyframes().some((frame) => 'clipPath' in frame)
-              )
-              ?.effect?.getTiming().duration
-        ),
-      { intervals: [5], timeout: 100 }
+    .poll(() =>
+      menu.evaluate(
+        (element) =>
+          element
+            .getAnimations()
+            .find(
+              (animation) =>
+                animation.effect instanceof KeyframeEffect &&
+                animation.effect.getKeyframes().some((frame) => 'clipPath' in frame) &&
+                animation.playState === 'paused'
+            )
+            ?.effect?.getTiming().duration
+      )
     )
     .toBe(160)
   expect(
     await trigger.locator('svg').evaluate((element) => getComputedStyle(element).transitionDuration)
   ).toBe('0.16s')
-  // Reverse during the 160 ms exit, before Radix Presence removes the node.
-  await page.waitForTimeout(40)
+  // Reopen through the real trigger while the original node is still exiting.
   const before = await menu.evaluate((element) => getComputedStyle(element).clipPath)
   expect(before).not.toBe('inset(0%)')
   await trigger.click()
@@ -456,8 +488,8 @@ test('skip menu reverses its edge animation smoothly and keeps the arrow in sync
   await page.keyboard.press('ArrowDown')
   await expect(page.getByRole('menuitem', { name: 'Skip all' })).toBeFocused()
   await expect(menu).toHaveAttribute('data-instance', 'original')
+  await menu.dispatchEvent('stop-freezing-exit')
   await page.getByRole('heading', { name: 'Which outputs?' }).click()
-  await page.emulateMedia({ reducedMotion: 'reduce' })
   await expect(menu).toHaveCount(0)
 })
 
@@ -553,5 +585,98 @@ for (const side of ['top', 'bottom'] as const) {
     expect(clips.some((clip) => clip > 1 && clip < 99)).toBe(true)
     expect(clips.at(-1)).toBe(0)
     await expect(page.getByRole('menu')).toHaveAttribute('data-side', side)
+  })
+}
+
+for (const single of [true, false]) {
+  test(`trade-offs wrap, remain keyboard accessible and survive ${single ? 'single' : 'multi'} choice review`, async ({
+    page
+  }) => {
+    await page.setViewportSize({ width: 390, height: 700 })
+    await page.goto(
+      `/ask-user.html?tradeoffs=1&embedded=1&locale=zh-Hans${single ? '&single=1' : ''}`
+    )
+    const both = page.getByTestId('elicitation-option-Option 1')
+    const pros =
+      'Editable source for research category 1, shared with collaborators in the project storage bucket.'
+    const cons =
+      'Execution environment for research category 1 requires separate setup and deployment permissions.'
+    await expect(both).toHaveAccessibleName(new RegExp(`Option 1.*优点: ${pros}.*缺点: ${cons}`))
+    await expect(both.getByText(`优点: ${pros}`, { exact: true })).toBeVisible()
+    const box = await both.boundingBox()
+    expect(box!.width).toBeLessThan(390)
+    expect(await both.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true)
+    expect(
+      await both
+        .getByText(`优点: ${pros}`, { exact: true })
+        .evaluate((node) => node.getBoundingClientRect().height)
+    ).toBeGreaterThan(16)
+    const prosOnly = page.getByTestId('elicitation-option-Option 2')
+    await expect(prosOnly).not.toContainText('缺点:')
+    await expect(page.getByTestId('elicitation-option-Option 3')).not.toContainText('优点:')
+    await expect(page.getByTestId('elicitation-option-Option 4')).not.toContainText(/优点:|缺点:/)
+    await both.focus()
+    await page.keyboard.press('Space')
+    await expect(both).toHaveAttribute('aria-pressed', 'true')
+    if (single) {
+      await prosOnly.getByText(/优点:/).click()
+      await expect(prosOnly).toHaveAttribute('aria-pressed', 'true')
+      await expect(both).toHaveAttribute('aria-pressed', 'false')
+    } else {
+      await prosOnly.getByText(/优点:/).click()
+      await expect(prosOnly).toHaveAttribute('aria-pressed', 'true')
+      await expect(both).toHaveAttribute('aria-pressed', 'true')
+    }
+    await page.getByRole('button', { name: '完成', exact: true }).click()
+    expect(JSON.parse(await page.getByTestId('submitted-answer').innerText()).answers).toEqual([
+      { fieldId: 'question_0', value: single ? 'Option 2' : ['Option 1', 'Option 2'] }
+    ])
+    await expect(page.getByTestId('elicitation-card')).not.toContainText('优点:')
+    await page.getByTestId('elicitation-answer-row').click()
+    await expect(page.getByTestId('elicitation-option-Option 1')).toContainText(`优点: ${pros}`)
+    await expect(page.getByTestId('elicitation-option-Option 1')).toContainText(`缺点: ${cons}`)
+  })
+}
+
+for (const single of [true, false]) {
+  test(`delegate trade-offs are described and selectable for ${single ? 'single' : 'multi'} choice`, async ({
+    page
+  }) => {
+    await page.setViewportSize({ width: 390, height: 700 })
+    await page.goto(
+      `/ask-user.html?delegate=1&tradeoffs=1&locale=zh-Hans${single ? '&single=1' : ''}`
+    )
+    const first = page.getByRole('button', { name: 'Option 1', exact: true })
+    await expect(first).toHaveAccessibleDescription(
+      /Research category 1.*优点: Editable source.*缺点: Execution environment/
+    )
+    await expect(first.getByText(/优点:/)).toBeVisible()
+    await expect(
+      page.getByRole('button', { name: 'Option 2', exact: true })
+    ).toHaveAccessibleDescription(/优点:/)
+    await expect(
+      page.getByRole('button', { name: 'Option 2', exact: true })
+    ).not.toHaveAccessibleDescription(/缺点:/)
+    await expect(
+      page.getByRole('button', { name: 'Option 3', exact: true })
+    ).not.toHaveAccessibleDescription(/优点:/)
+    await expect(
+      page.getByRole('button', { name: 'Option 4', exact: true })
+    ).toHaveAccessibleDescription('Research category 4')
+    expect(await first.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true)
+    await first.focus()
+    await page.keyboard.press('Space')
+    await expect(first).toHaveAttribute('aria-pressed', 'true')
+    const second = page.getByRole('button', { name: 'Option 2', exact: true })
+    await second.getByText(/优点:/).click()
+    await expect(second).toHaveAttribute('aria-pressed', 'true')
+    await expect(first).toHaveAttribute('aria-pressed', single ? 'false' : 'true')
+    await page.getByRole('button', { name: '完成', exact: true }).click()
+    expect(
+      JSON.parse(await page.getByTestId('submitted-answer').innerText()).delegatedQuestion
+    ).toMatchObject({
+      action: 'confirm',
+      answers: [{ questionIndex: 0, value: single ? 'Option 2' : ['Option 1', 'Option 2'] }]
+    })
   })
 }

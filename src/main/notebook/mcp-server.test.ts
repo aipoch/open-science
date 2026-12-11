@@ -69,11 +69,14 @@ import {
   serializeNotebookToolResult
 } from './mcp-server'
 import { NotebookLocalRpcServer } from './local-rpc-server'
+import { HostViewImageError } from './host-view-image-service'
 import { NotebookRunRepository } from './repository'
+import { healthyNotebookMemoryPolicy } from './memory-policy.test-support'
 import {
   NotebookRuntimeService,
   type NotebookExecutionRequest,
-  type NotebookExecutionResult
+  type NotebookExecutionResult,
+  type NotebookShellResult
 } from './runtime-service'
 
 const tokenizer = new Tiktoken(cl100kBase)
@@ -267,8 +270,7 @@ describe('notebook MCP server config', () => {
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('OPEN_SCIENCE_RUNTIME_DIR')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain('~/.open-science/runtime/')
     // The prompt guides relative writes to the working directory rather than a guessed absolute path.
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('writable session workspace')
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('plain relative paths')
+    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('`notebookPath` is Notebook-relative.')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain(
       '~/.open-science/notebooks/default-project/<sessionId>/'
     )
@@ -276,31 +278,28 @@ describe('notebook MCP server config', () => {
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain(
       'The notebook runtime does not classify files for you'
     )
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('not an execution verdict')
+    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('not a verdict')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain(
-      '`stale` means a tracked dependency changed after that run'
+      '`stale` means a tracked dependency changed since the run'
     )
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain(
-      'does not mean the run failed or its captured output is incorrect'
+      'does not mean failure or incorrect captured output'
     )
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('write_artifact_file')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('open-science-artifacts')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain(
       '`open-science-artifacts.write_artifact_file`'
     )
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('"kind": "localPath"')
+    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('kind:"localPath"')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain(
       'for binary final outputs, read base64 content'
     )
     // write_artifact_file now resolves a relative name against the notebook data dir, so the guidance
     // must steer the model to the saved relative filename — not to a rebuilt absolute path. Guard the
     // old "use an ABSOLUTE path" / "will not resolve a bare relative name" wording from regressing.
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('Reuse saved relative filename and runId')
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain(
-      '`write_artifact_file({ "filename": "plot.png", "source": { "kind": "localPath", "path": "plot.png" }, "producerRunId": "<runId>" })`'
-    )
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toMatch(/validation errors.*correct once/i)
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toMatch(/never repeat.*identical.*failed arguments/i)
+    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('saved relative filename')
+    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('producerRunId')
+    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('source: {kind:"localPath",path}')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain('use an ABSOLUTE path')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain('will not resolve a bare relative name')
   })
@@ -314,19 +313,22 @@ describe('notebook MCP server config', () => {
   })
 
   it('directs agents to concise Host SDK help without prefetching every topic', () => {
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('Main/root agents')
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain("await host.help('delegate')")
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('role-aware catalog')
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('field descriptions')
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toMatch(/do not prefetch.*topics/i)
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('Delegate agents should use the same catalog')
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('unavailable root-only topics remain visible')
+    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('`repl_execute` call forms')
+    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain('role-aware catalog')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain('host.sendFrameMessage(')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain('host.send_message(')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain('{task')
 
-    expect(REPL_EXECUTE_DOC).toContain("await host.help('delegate')")
+    expect(REPL_EXECUTE_DOC).toContain("host.help('delegate')")
     expect(REPL_EXECUTE_DOC).toMatch(/do not prefetch.*topics/i)
+    expect(REPL_EXECUTE_DOC).toContain("return JSON.stringify(await host.help('topic'))")
+    expect(REPL_EXECUTE_DOC).toContain('catalog visibility does not grant access')
+    expect(REPL_EXECUTE_DOC).toContain('History does not restore variables')
+    expect(REPL_EXECUTE_DOC).toContain('never probe old names or replay side effects')
+    expect(REPL_EXECUTE_DOC).toContain('host.viewImage({ path: "inputs/example.png" })')
+    expect(REPL_EXECUTE_DOC).toContain('host.readPdfPage({ path: "inputs/report.pdf", page: 3')
+    expect(REPL_EXECUTE_DOC).toContain('empty text is not visual evidence')
+    expect(REPL_EXECUTE_DOC).toContain('Omit profile to inherit the parent')
   })
 
   it('does not inject a 4000-character output instruction into agent guidance', () => {
@@ -349,8 +351,8 @@ describe('notebook MCP server config', () => {
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('notebook_execute')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain('append code deltas')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain('finish the cell')
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('repeat kernelSkillIds per dependent cell')
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('call directly in code')
+    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('Repeat kernelSkillIds for dependent cells')
+    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('call Skills directly')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('never import')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toMatch(/host registry|injected exports|live kernel/i)
     const executeTool = NOTEBOOK_RPC_TOOLS.find((entry) => entry.name === 'notebook_execute')
@@ -391,15 +393,18 @@ describe('notebook MCP server config', () => {
     ])
   })
 
-  it('allows explicit network approval before a connection while preserving scoped grants', () => {
-    const tool = NOTEBOOK_RPC_TOOLS.find((candidate) => candidate.name === 'request_network_access')
-
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('A failed connection is not required')
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('call `request_network_access`')
-    expect(tool?.description).toContain(
-      'before connecting or after OPEN_SCIENCE_NETWORK_DOMAIN_BLOCKED'
-    )
-    expect(tool?.description).toContain('Execute or retry only when the result is allowed')
+  it('requires a trusted block record and an access purpose', () => {
+    const tool = NOTEBOOK_RPC_TOOLS.find(
+      (candidate) => candidate.name === 'request_network_access'
+    )!
+    expect(
+      z.object(tool.inputSchema).safeParse({ hostname: 'example.org', reason: 'Download data' })
+        .success
+    ).toBe(false)
+    expect(
+      z.object(tool.inputSchema).safeParse({ recordId: 'trusted-record', reason: 'Download data' })
+        .success
+    ).toBe(true)
   })
 
   it.each(['aborted', 'user-decision', 'approval-surface-unavailable'])(
@@ -436,9 +441,8 @@ describe('notebook MCP server config', () => {
         const delivered = await client.callTool({
           name: 'request_network_access',
           arguments: {
-            hostname: 'data.example.org',
-            reason: 'Download the dataset.',
-            runtime: 'python'
+            recordId: 'trusted-record',
+            reason: 'Download the dataset.'
           }
         })
         expect(delivered.content).toEqual([{ type: 'text', text: JSON.stringify(result, null, 2) }])
@@ -493,8 +497,7 @@ describe('notebook MCP server config', () => {
               toolName === 'bash_execute'
                 ? { command: 'sample-client request' }
                 : {
-                    hostname: 'service.example.test',
-                    runtime: 'python',
+                    recordId: 'trusted-record',
                     reason: 'Read the fixture.'
                   }
           },
@@ -579,7 +582,7 @@ describe('notebook MCP server config', () => {
     expect(names(true)).not.toEqual(expect.arrayContaining(['wsl_setup_activate']))
   })
 
-  it('publishes remember_memory with a root object output schema', async () => {
+  it('publishes object output schemas compatible with the default MCP dialect', async () => {
     const environment = {
       endpoint: 'http://127.0.0.1:4567',
       token: 'secret-token',
@@ -596,9 +599,11 @@ describe('notebook MCP server config', () => {
 
     try {
       const { tools } = await client.listTools()
-      const rememberTool = tools.find(({ name }) => name === 'remember_memory')
-
-      expect(rememberTool?.outputSchema).toEqual(expect.objectContaining({ type: 'object' }))
+      for (const name of ['list_authorized_directories', 'remember_memory']) {
+        const schema = tools.find((tool) => tool.name === name)?.outputSchema
+        expect(schema).toMatchObject({ type: 'object' })
+        expect(schema).not.toHaveProperty('$schema')
+      }
     } finally {
       await client.close()
       await server.close()
@@ -744,22 +749,112 @@ describe('notebook MCP server config', () => {
     const toolNames = NOTEBOOK_RPC_TOOLS.map((tool) => tool.name)
     expect(toolNames).toContain('manage_environments')
 
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('manage_environments')
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('process.env.OPEN_SCIENCE_HANDOFF_DIR')
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain('./handoff/')
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND.toLowerCase()).toContain('separate')
+    const environment = NOTEBOOK_RPC_TOOLS.find((tool) => tool.name === 'manage_environments')
+    expect(environment?.description).toContain('separate')
+    expect(REPL_EXECUTE_DOC).toContain('process.env.OPEN_SCIENCE_HANDOFF_DIR')
+    expect(REPL_EXECUTE_DOC).not.toContain('./handoff/')
   })
 })
 
 describe('ask_user_question tool', () => {
   const tool = NOTEBOOK_RPC_TOOLS.find((entry) => entry.name === 'ask_user_question')
 
+  it('publishes optional trade-off annotations and preserves all four combinations', () => {
+    const schema = z.object(tool!.inputSchema)
+    expect(z.toJSONSchema(schema)).toMatchObject({
+      properties: {
+        questions: {
+          items: {
+            properties: {
+              options: {
+                items: {
+                  required: ['label'],
+                  properties: {
+                    description: {
+                      type: 'string',
+                      description: 'Additional context when the label alone is unclear.'
+                    },
+                    pros: {
+                      type: 'string',
+                      maxLength: 4000,
+                      description:
+                        "One concrete advantage of choosing this option for the user's task. Omit if not applicable."
+                    },
+                    cons: {
+                      type: 'string',
+                      maxLength: 4000,
+                      description:
+                        'One concrete cost, limitation, or prerequisite of choosing this option. Omit if not applicable.'
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    })
+    expect(tool!.description).toContain('Include pros/cons only for meaningful trade-offs.')
+    expect(tool!.description).toContain("Use the user's language and omit unsupported claims.")
+    const options = [
+      { label: 'Both', description: 'Context', pros: 'Benefit', cons: 'Cost' },
+      { label: 'Pros only', pros: 'Benefit' },
+      { label: 'Cons only', cons: 'Cost' },
+      { label: 'Neither' }
+    ]
+    const question = { question: 'Which approach?', kind: 'single-select', options }
+    expect(schema.parse({ questions: [question] })).toEqual({ questions: [question] })
+    expect(
+      sanitizeAgentUserChoiceRequest({ sessionId: 'session-1', questions: [question] })
+    ).toEqual({ sessionId: 'session-1', questions: [question] })
+    for (const field of ['description', 'pros', 'cons'] as const) {
+      for (const invalid of [[], '  ', 'x'.repeat(4001), null, 42]) {
+        const questions = [
+          { ...question, options: [{ label: 'A', [field]: invalid }, { label: 'B' }] }
+        ]
+        expect(schema.safeParse({ questions }).success).toBe(false)
+        expect(
+          sanitizeAgentUserChoiceRequest({ sessionId: 'session-1', questions })
+        ).toBeUndefined()
+      }
+      const boundaryQuestions = [
+        { ...question, options: [{ label: 'A', [field]: 'x'.repeat(4000) }, { label: 'B' }] }
+      ]
+      expect(schema.safeParse({ questions: boundaryQuestions }).success).toBe(true)
+      expect(
+        sanitizeAgentUserChoiceRequest({ sessionId: 'session-1', questions: boundaryQuestions })
+      ).toBeDefined()
+      if (field !== 'description') {
+        const paddedQuestions = [
+          {
+            ...question,
+            options: [{ label: 'A', [field]: `  ${'x'.repeat(4000)}  ` }, { label: 'B' }]
+          }
+        ]
+        const parsed = schema.parse({ questions: paddedQuestions })
+        expect(
+          sanitizeAgentUserChoiceRequest({ sessionId: 'session-1', questions: paddedQuestions })
+        ).toEqual({ sessionId: 'session-1', ...parsed })
+      }
+      const questions = [
+        { ...question, options: [{ label: 'A', [field]: '  text  ' }, { label: 'B' }] }
+      ]
+      expect(schema.parse({ questions })).toMatchObject({
+        questions: [{ options: [{ [field]: 'text' }, { label: 'B' }] }]
+      })
+      expect(
+        sanitizeAgentUserChoiceRequest({ sessionId: 'session-1', questions })?.questions[0]
+          .options[0][field]
+      ).toBe('text')
+    }
+  })
+
   it('accepts 1-3 compact questions', () => {
     expect(tool).toBeDefined()
     expect(tool?.method).toBe('requestUserInput')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('ask_user_question')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('materially different interpretations')
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('first tool call')
+    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('`ask_user_question` first')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('all 1-3 known questions in one call')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('do not inspect or use other tools first')
 
@@ -868,6 +963,38 @@ describe('ask_user_question tool', () => {
     ).toBe('single-select')
   })
 
+  it('exposes non-blank constraints to schema-level validation and keeps sanitize as the semantic boundary', () => {
+    const emitted = z.toJSONSchema(z.object(tool!.inputSchema))
+    const questionItems = (
+      emitted.properties?.questions as { items?: { properties?: Record<string, unknown> } }
+    ).items?.properties
+    const optionItems = (
+      questionItems?.options as { items?: { properties?: Record<string, unknown> } }
+    ).items?.properties
+    // Pi validates the emitted JSON Schema before its permission hook, so a whitespace-only
+    // required string fails without reaching the app. Optional fields stay pattern-free to fit
+    // the static context budget; zod and the sanitizer still reject them.
+    expect((questionItems?.question as { pattern?: string }).pattern).toBe('\\S')
+    expect((optionItems?.label as { pattern?: string }).pattern).toBe('\\S')
+
+    const schema = z.object(tool!.inputSchema)
+    const malformed = [
+      // Whitespace-only strings: JSON Schema pattern and the zod chain both reject.
+      { question: '   ', options: [{ label: 'A' }, { label: 'B' }] },
+      { question: 'Pick?', header: ' ', options: [{ label: 'A' }, { label: 'B' }] },
+      { question: 'Pick?', options: [{ label: ' ' }, { label: 'B' }] },
+      { question: 'Pick?', options: [{ label: 'A', description: ' ' }, { label: 'B' }] },
+      // Duplicate labels are unexpressible in JSON Schema; both layers must reject them.
+      { question: 'Pick?', options: [{ label: 'A' }, { label: 'A' }] }
+    ]
+    for (const question of malformed) {
+      expect(schema.safeParse({ questions: [question] }).success).toBe(false)
+      expect(
+        sanitizeAgentUserChoiceRequest({ sessionId: 'session-1', questions: [question] })
+      ).toBeUndefined()
+    }
+  })
+
   it('validates multiple answers without losing label boundaries or custom text', () => {
     const labels = ['A, B', 'A', 'Quote " and newline\nend']
     const question = {
@@ -953,6 +1080,170 @@ describe('notebook_execute tool', () => {
     }
   })
 
+  it.each([
+    ['Notebook execution turn ended before request admission.', 'Do not retry in this turn'],
+    ['WSL_SETUP_DIAGNOSTICS_STALE', 'then retry once'],
+    ['Notebook Runtime binding does not match its pending host admission.', 'Do not retry']
+  ])('chooses the 409 next step from the conflict: %s', async (error, nextStep) => {
+    const server = createNotebookMcpServer({
+      endpoint: 'http://127.0.0.1:4567',
+      token: 'test-token',
+      projectId: 'project-1',
+      sessionId: 'session-1',
+      workspaceCwd: '/workspace'
+    })
+    const client = new ModelContextProtocolClient({ name: 'conflict-repro', version: '1.0.0' })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    const fetchRpc = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(JSON.stringify({ error }), { status: 409 }))
+    try {
+      await server.connect(serverTransport)
+      await client.connect(clientTransport)
+      const result = await client.callTool({
+        name: 'notebook_execute',
+        arguments: { code: 'print(42)' }
+      })
+      const text = (result.content as { text: string }[])[0]!.text
+      expect(text).toContain(`${error}\n`)
+      expect(text).toContain(nextStep)
+    } finally {
+      fetchRpc.mockRestore()
+      await client.close()
+      await server.close()
+    }
+  })
+
+  it.each([
+    ['NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION: Execution was stopped.', 'send a new message'],
+    [
+      'Notebook execution declined: this code requires one-time approval.',
+      'Wait for the user to authorize a different action.'
+    ],
+    ['Notebook runtime selection declined.', 'Wait for the user to authorize a different action.']
+  ])(
+    'does not suggest retry for a stopped or declined Notebook action: %s',
+    async (error, guidance) => {
+      const server = createNotebookMcpServer({
+        endpoint: 'http://127.0.0.1:4567',
+        token: 'test-token',
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        workspaceCwd: '/workspace'
+      })
+      const client = new ModelContextProtocolClient({ name: 'notebook-stop', version: '1.0.0' })
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+      const fetchRpc = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(JSON.stringify({ error }), { status: 500 }))
+      try {
+        await server.connect(serverTransport)
+        await client.connect(clientTransport)
+        const result = await client.callTool({
+          name: 'notebook_execute',
+          arguments: { code: 'print(42)' }
+        })
+        expect(result.isError).toBe(true)
+        const text = (result.content as { text: string }[])[0]!.text
+        expect(text).toContain(guidance)
+        expect(text).not.toMatch(/retrying once|retry once/i)
+      } finally {
+        fetchRpc.mockRestore()
+        await client.close()
+        await server.close()
+      }
+    }
+  )
+
+  it('returns memory refusals as errors from the originating MCP tools', async () => {
+    const environment = {
+      endpoint: 'http://127.0.0.1:4567',
+      token: 'test-token',
+      projectId: 'project-1',
+      sessionId: 'session-1',
+      workspaceCwd: '/workspace'
+    }
+    const server = createNotebookMcpServer(environment)
+    const client = new ModelContextProtocolClient({ name: 'memory-refusal', version: '1.0.0' })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    const fetchRpc = vi.spyOn(globalThis, 'fetch')
+    try {
+      await server.connect(serverTransport)
+      await client.connect(clientTransport)
+      for (const [name, args, code] of [
+        ['notebook_execute', { code: '1' }, 'NOTEBOOK_MEMORY_PRESSURE'],
+        ['notebook_execute', { language: 'r', code: '1' }, 'NOTEBOOK_MEMORY_UNAVAILABLE'],
+        ['repl_execute', { code: '1' }, 'NOTEBOOK_MEMORY_PRESSURE'],
+        ['bash_execute', { command: 'pwd' }, 'NOTEBOOK_MEMORY_UNAVAILABLE']
+      ] as const) {
+        const error = {
+          code,
+          message: 'Execution was not started.',
+          recovery: {
+            execution: 'not-started',
+            retryAfter: 'runtime-ready',
+            guidance:
+              'Report the failure and wait for a new user request before retrying Notebook execution.'
+          }
+        }
+        fetchRpc.mockResolvedValueOnce(new Response(JSON.stringify({ error }), { status: 409 }))
+        const result = await client.callTool({ name, arguments: args })
+        expect(result.isError).toBe(true)
+        expect(JSON.parse((result.content as { text: string }[])[0].text)).toEqual(error)
+      }
+    } finally {
+      fetchRpc.mockRestore()
+      await client.close()
+      await server.close()
+    }
+  })
+
+  it('reports failed foreground cells and failed background Runs as tool errors', async () => {
+    const server = createNotebookMcpServer({
+      endpoint: 'http://127.0.0.1:4567',
+      token: 'test-token',
+      projectId: 'project-1',
+      sessionId: 'session-1',
+      workspaceCwd: '/workspace'
+    })
+    const client = new ModelContextProtocolClient({ name: 'run-failure', version: '1.0.0' })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    const query = { action: 'query', runId: 'run-1' }
+    const cases = [
+      ['notebook_execute', { code: 'raise' }, { status: 'failed' }, true],
+      ['notebook_execute', { language: 'r', code: 'x' }, { status: 'timeout' }, true],
+      ['repl_execute', { code: 'x' }, { status: 'failed' }, true],
+      ['bash_execute', { command: 'x' }, { status: 'timeout', exitCode: null }, true],
+      [
+        'bash_execute',
+        { command: 'x' },
+        { status: 'failed', exitCode: null, errorCode: 'shell-cleanup-incomplete' },
+        true
+      ],
+      ['background_run', query, { run: { status: 'failed' } }, true],
+      ['background_run', query, { run: { status: 'interrupted' } }, true],
+      ['background_run', query, { run: { status: 'timeout' } }, true],
+      ['background_run', query, { run: { status: 'completed', exitCode: 2 } }, true],
+      ['background_run', query, { run: { status: 'cancelled' } }, false],
+      ['notebook_execute', { code: 'ok' }, { status: 'completed' }, false],
+      ['repl_execute', { code: 'x', background: true }, { status: 'failed', runId: 'run-1' }, false]
+    ] as const
+    const fetchRpc = vi.spyOn(globalThis, 'fetch')
+    try {
+      await server.connect(serverTransport)
+      await client.connect(clientTransport)
+      for (const [name, args, result, failed] of cases) {
+        fetchRpc.mockResolvedValueOnce(new Response(JSON.stringify({ result })))
+        const response = await client.callTool({ name, arguments: args })
+        expect(response.isError === true, JSON.stringify({ name, result })).toBe(failed)
+      }
+    } finally {
+      fetchRpc.mockRestore()
+      await client.close()
+      await server.close()
+    }
+  })
+
   it('accepts an explicit background mode and documents its durable receipt lifecycle', () => {
     const schema = z.object(tool?.inputSchema ?? {})
 
@@ -966,7 +1257,7 @@ describe('notebook_execute tool', () => {
     })
     expect(tool?.description).toMatch(/save the returned runId/i)
     expect(tool?.description).toContain('dependency-point query guidance')
-    expect(tool?.description).toContain('explicitly cancel')
+    expect(tool?.description).toContain('cancel with background_run')
     const receipt = {
       runId: 'run-1',
       executionType: 'python-notebook-run',
@@ -1254,14 +1545,14 @@ describe('background_run tool', () => {
       runId: 'run-1'
     })
     expect(() => schema.parse({ action: 'retry', runId: 'run-1' })).toThrow()
-    expect(tool?.description).toMatch(/query a saved runId.*non-blocking/i)
+    expect(tool?.description).toMatch(/query or cancel the saved runId/i)
     expect(tool?.description).toMatch(/non-blocking snapshot/i)
     expect(tool?.description).toMatch(/never scan Run history/i)
     expect(tool?.description).not.toMatch(/once|never.*poll|do not poll/i)
     expect(tool?.description).toContain('followUpDelivery:"suppressed"')
     expect(tool?.description).toContain('"committed"')
     expect(tool?.description).toContain('follow-up Turn')
-    expect(tool?.description).toMatch(/submissionIdentity.*recovers only a missing receipt/i)
+    expect(tool?.description).toMatch(/submissionIdentity only recovers a missing receipt/i)
   })
 
   it('preserves the durable receipt internally and flattens compact query output', () => {
@@ -1464,11 +1755,13 @@ describe('repl_execute tool', () => {
     // The control-plane repl takes no language/cellId — it is distinct from notebook_execute.
     expect(Object.keys(tool?.inputSchema ?? {})).toEqual(['code', 'background', 'timeoutMs'])
     expect(tool?.description).toMatch(/background:true/u)
-    expect(tool?.description).toMatch(/background-safe/iu)
     expect(tool?.description).toMatch(
-      /host\.mcp.*host\.compute.*host\.llm.*host\.delegate.*host\.viewImage/u
+      /background:true supports host\.mcp, host\.compute, host\.llm, host\.delegate/u
     )
-    expect(tool?.description).toMatch(/host\.agents\.switch.*unsafe/u)
+    expect(tool?.description).toMatch(
+      /Foreground.*host\.viewImage, host\.agents\.switch and user input/u
+    )
+    expect(tool?.description).toContain('BACKGROUND_HOST_METHOD_UNSAFE requires foreground')
   })
 
   it('maps background REPL execution to the shared compact receipt', () => {
@@ -1530,6 +1823,31 @@ describe('repl_execute tool', () => {
     ).toEqual([{ type: 'text', text: expect.any(String) }])
   })
 
+  it('delivers only text to a text-only model after Vision inspects a plot (#1159)', () => {
+    const evidence = '<attached-image-evidence>Sine and Cosine</attached-image-evidence>'
+    const content = buildNotebookToolContent(
+      { status: 'completed', viewImages: [{ evidence }] },
+      tool!
+    )
+
+    expect(content).toEqual([
+      { type: 'text', text: expect.stringContaining('"status": "completed"') },
+      { type: 'text', text: evidence }
+    ])
+  })
+
+  it('rejects a relay result carrying both evidence and raw pixels', () => {
+    expect(() =>
+      buildNotebookToolContent(
+        {
+          status: 'completed',
+          viewImages: [{ evidence: 'plot', data: 'YQ==', mimeType: 'image/png' }]
+        },
+        tool!
+      )
+    ).toThrow(/invalid transient image content/u)
+  })
+
   it('fails the entire transient image attachment when any image block is malformed', () => {
     const valid = Buffer.from('valid-image').toString('base64')
 
@@ -1549,6 +1867,9 @@ describe('repl_execute tool', () => {
 
   it('describes the control-plane repl (host.mcp + handoff) distinctly from notebook_execute', () => {
     expect(tool?.description).toBe(REPL_EXECUTE_DOC)
+    expect(tool?.description).toMatch(
+      /Use images visible in this message\. For other file images or details, .*host\.viewImage/
+    )
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('host.capabilities')
     expect(tool?.description).toContain('host.capabilities')
     expect(tool?.description).toContain('host.llm')
@@ -1580,7 +1901,7 @@ describe('repl_execute tool', () => {
     expect(tool?.description).toContain('role-aware catalog')
     expect(tool?.description).toContain('field descriptions')
     expect(tool?.description).toMatch(/do not prefetch.*topics/i)
-    expect(tool?.description).toContain('Delegate agents should use the same catalog')
+    expect(tool?.description).toContain('Delegate agents cannot delegate')
     expect(tool?.description).not.toContain('host.sendFrameMessage(')
     expect(tool?.description).not.toContain('host.send_message(')
   })
@@ -1639,7 +1960,84 @@ describe('repl_execute tool', () => {
     }
   })
 
-  it('delivers verified REPL exit recovery in the immediate MCP response and history', async () => {
+  it('delivers image evidence failure separately from long stderr in a real MCP response', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'image-failure-mcp-'))
+    const stderr = 'existing diagnostic\n'.repeat(500)
+    const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
+      configRoot: root,
+      dataRoot: root,
+      projectId: 'default-project',
+      repository: new NotebookRunRepository(root),
+      executorFactory: () => ({
+        execute: async () => ({
+          status: 'completed',
+          stdout: 'computed 42',
+          stderr,
+          traceback: '',
+          cwdAfter: root,
+          outputs: [{ type: 'stream', name: 'stdout', text: 'computed 42' }]
+        }),
+        shutdown: async () => ({ reaped: true })
+      })
+    })
+    service.setMcpRpcConnectionResolver(async () => ({
+      endpoint: 'http://127.0.0.1:1',
+      token: 'control-token',
+      completeControlInvocation: async () => {
+        throw new HostViewImageError(
+          'could not prepare image evidence.',
+          new Error('private provider detail')
+        )
+      },
+      discardControlInvocation: vi.fn()
+    }))
+    const rpc = new NotebookLocalRpcServer(service, { transport: 'tcp' })
+    const connection = await rpc.issueSessionConnection(
+      'session-1',
+      'default-project',
+      'root-frame-session-1',
+      true,
+      service.createExecutionIntent({ projectId: 'default-project', sessionId: 'session-1' })
+    )
+    const mcp = createNotebookMcpServer({
+      ...connection,
+      projectId: 'default-project',
+      sessionId: 'session-1',
+      workspaceCwd: root
+    })
+    const client = new ModelContextProtocolClient({ name: 'image-failure-test', version: '1' })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    try {
+      await mcp.connect(serverTransport)
+      await client.connect(clientTransport)
+      const response = await client.callTool({
+        name: 'repl_execute',
+        arguments: { code: 'return 42' }
+      })
+      expect(response.isError).not.toBe(true)
+      expect(response.content).toEqual([
+        { type: 'text', text: expect.stringContaining('computed 42') },
+        { type: 'text', text: 'host.viewImage could not prepare image evidence.' }
+      ])
+      const preview = JSON.parse((response.content as { text: string }[])[0].text)
+      expect(preview).toMatchObject({ status: 'completed', stdout: 'computed 42', truncated: true })
+      expect(preview.stderr).toContain('existing diagnostic')
+      expect(JSON.stringify(response)).not.toContain('private provider detail')
+      expect(
+        (await service.state({ sessionId: 'session-1', workspaceCwd: root })).runs.at(-1)?.text
+          .stderr
+      ).toBe(stderr)
+    } finally {
+      await client.close()
+      await mcp.close()
+      await rpc.close()
+      await service.dispose()
+      await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+    }
+  })
+
+  it('delivers REPL exit recovery in the immediate MCP response and history', async () => {
     const root = await mkdtemp(join(tmpdir(), 'repl-exit-mcp-'))
     const recovery = {
       execution: 'may-have-run' as const,
@@ -1648,11 +2046,11 @@ describe('repl_execute tool', () => {
         kind: 'repl' as const,
         signal: 'SIGKILL',
         exitCode: null,
-        cause: 'unknown' as const,
-        cleanup: 'verified' as const
+        cause: 'unknown' as const
       }
     }
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -1674,7 +2072,9 @@ describe('repl_execute tool', () => {
     const connection = await rpc.issueSessionConnection(
       'session-1',
       'default-project',
-      'root-frame-session-1'
+      'root-frame-session-1',
+      true,
+      service.createExecutionIntent({ projectId: 'default-project', sessionId: 'session-1' })
     )
     const mcp = createNotebookMcpServer({
       ...connection,
@@ -1694,11 +2094,14 @@ describe('repl_execute tool', () => {
       const text = (response.content as Array<{ type: string; text?: string }>).find(
         (item) => item.type === 'text'
       )!.text!
-      expect(JSON.parse(text).recovery).toMatchObject(recovery)
-      expect(JSON.parse(text).recovery.guidance).toContain('no extra restart')
-      expect(
-        (await service.state({ sessionId: 'session-1', workspaceCwd: root })).runs.at(-1)?.recovery
-      ).toEqual(recovery)
+      const run = (await service.state({ sessionId: 'session-1', workspaceCwd: root })).runs.at(-1)!
+      const result = JSON.parse(text)
+      expect(response.isError).toBe(true)
+      expect(result).toMatchObject({ runId: run.runId, status: 'failed', recovery })
+      expect(result.recovery.guidance).toContain(
+        'The next execution starts a fresh interpreter if needed.'
+      )
+      expect(run.recovery).toEqual(recovery)
     } finally {
       await client.close()
       await mcp.close()
@@ -1747,6 +2150,7 @@ describe('repl_execute tool', () => {
       return execution
     })
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -1789,7 +2193,9 @@ describe('repl_execute tool', () => {
     const connection = await rpcServer.issueSessionConnection(
       'session-1',
       'default-project',
-      'root-frame-session-1'
+      'root-frame-session-1',
+      true,
+      service.createExecutionIntent({ projectId: 'default-project', sessionId: 'session-1' })
     )
     const mcpServer = createNotebookMcpServer({
       endpoint: connection.endpoint,
@@ -1891,6 +2297,43 @@ describe('repl_execute tool', () => {
 })
 
 describe('bash_execute tool', () => {
+  it.each([0, 1])('reports Shell exit %s through the MCP failure flag', async (exitCode) => {
+    const server = createNotebookMcpServer({
+      endpoint: 'http://127.0.0.1:4567',
+      token: 'test-token',
+      projectId: 'project-1',
+      sessionId: 'session-1',
+      workspaceCwd: process.cwd()
+    })
+    const client = new ModelContextProtocolClient({ name: 'notebook-test', version: '1.0.0' })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    const stderr = exitCode === 0 ? '' : 'ls: input: Operation not permitted'
+    const shellResult: NotebookShellResult = { stdout: '', stderr, exitCode }
+    // Reproduce the reported runtime result at the existing RPC boundary, not an OS denial.
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => ({ result: shellResult })
+    } as Response)
+    try {
+      await server.connect(serverTransport)
+      await client.connect(clientTransport)
+      const result = await client.callTool({
+        name: 'bash_execute',
+        arguments: { command: 'ls input' }
+      })
+      expect(fetch).toHaveBeenCalledTimes(1)
+      const text = (result.content as Array<{ type: string; text?: string }>).find(
+        (item) => item.type === 'text'
+      )?.text
+      expect(JSON.parse(text!)).toMatchObject({ exitCode, ...(stderr ? { stderr } : {}) })
+      expect(result.isError === true).toBe(exitCode !== 0)
+    } finally {
+      fetch.mockRestore()
+      await client.close()
+      await server.close()
+    }
+  })
+
   const tool = NOTEBOOK_RPC_TOOLS.find((entry) => entry.name === 'bash_execute')
 
   it('supports foreground compatibility and durable background Shell receipts', () => {
@@ -1909,7 +2352,7 @@ describe('bash_execute tool', () => {
     })
     expect(() => schema.parse({})).toThrow()
     expect(Object.keys(tool?.inputSchema ?? {})).toEqual(['command', 'background', 'timeoutMs'])
-    expect(tool?.description).toContain('explicitly cancel')
+    expect(tool?.description).toContain('cancel with background_run')
     expect(tool?.description).toContain('nohup')
 
     const receipt = {
@@ -1932,9 +2375,8 @@ describe('bash_execute tool', () => {
 
   it('describes shell continuity and the boundaries that reset its state', () => {
     expect(tool?.description).toBe(BASH_EXECUTE_DOC)
-    expect(tool?.description).toContain('retain variables, exports, functions, and cwd')
-    expect(tool?.description).toContain('earlier commands are never replayed')
-    expect(tool?.description).toContain('resets its state')
+    expect(tool?.description).toContain('share variables, exports, functions and cwd')
+    expect(tool?.description).toContain('idle reclamation reset state without replay')
   })
 
   it.each(['5.1', '7.6'] as const)(
@@ -1955,10 +2397,10 @@ describe('bash_execute tool', () => {
       expect(windowsDoc).toContain('unhandled cmdlet failure')
       expect(windowsDoc).toContain('native programs must emit UTF-8')
       expect(windowsDoc).toContain('write_artifact_file')
-      expect(windowsDoc).toContain('Do NOT copy a generated notebook output into the workspace')
+      expect(windowsDoc).toContain('Do not copy them via Shell')
       // Aligned with the relative-path artifact flow: point at the saved relative filename, not the
       // old "generated file's absolute local path" wording.
-      expect(windowsDoc).toContain('same relative filename you saved with')
+      expect(windowsDoc).toContain('Publish Notebook files by relative filename')
       expect(windowsDoc).not.toContain("generated file's absolute local path")
     }
   )
@@ -2561,6 +3003,21 @@ describe('notebook control tool results', () => {
     }
   })
 
+  it('projects directory discovery without the internal record revision', () => {
+    const tool = NOTEBOOK_RPC_TOOLS.find(
+      (candidate) => candidate.name === 'list_authorized_directories'
+    )!
+    const directories = [
+      {
+        path: '/Users/test/Research',
+        name: 'Research',
+        access: 'ro' as const,
+        grantedAt: '2026-10-21T00:00:00.000Z'
+      }
+    ]
+    expect(tool.mapResult?.({ revision: 'revision-1', directories }, {})).toEqual({ directories })
+  })
+
   it('pages selectable runtimes without making omitted runtime IDs undiscoverable', () => {
     const compact = compactListRuntimesResult(
       {
@@ -2813,13 +3270,38 @@ describe('manage_environments tool', () => {
 })
 
 describe('compactNotebookExecutionResult', () => {
-  it.each([false, true, undefined])(
-    'preserves dispatch evidence without inferring legacy state: %s',
-    (kernelDispatched) => {
+  it('asks for a new user request without adding the generic Bash retry hint after memory refusal', () => {
+    const result = compactNotebookExecutionResult({
+      runId: 'refused-bash',
+      kernelKind: 'bash',
+      status: 'failed',
+      recovery: {
+        execution: 'not-started',
+        retryAfter: 'runtime-ready',
+        memoryRejectionCode: 'NOTEBOOK_MEMORY_PRESSURE'
+      }
+    })
+    expect(result).toMatchObject({
+      runId: 'refused-bash',
+      errorCode: 'NOTEBOOK_MEMORY_PRESSURE',
+      recovery: { guidance: expect.stringContaining('wait for a new user request') }
+    })
+    expect(result).not.toHaveProperty('hint')
+  })
+
+  it.each([
+    [false, false],
+    [true, false],
+    [true, true],
+    [undefined, undefined]
+  ])(
+    'preserves dispatch and execution evidence without inferring legacy state: %s, %s',
+    (kernelDispatched, executionStarted) => {
       const run = {
         runId: 'failed-run',
         status: 'timeout',
         kernelDispatched,
+        executionStarted,
         stderr: 'kernel stopped'
       }
       const foreground = compactNotebookExecutionResult(run)
@@ -2832,6 +3314,9 @@ describe('compactNotebookExecutionResult', () => {
         )
         if (kernelDispatched === undefined) expect(received).not.toHaveProperty('kernelDispatched')
         else expect(received.kernelDispatched).toBe(kernelDispatched)
+        if (run.executionStarted === undefined)
+          expect(received).not.toHaveProperty('executionStarted')
+        else expect(received.executionStarted).toBe(run.executionStarted)
         expect(received.runId).toBe('failed-run')
         expect(received.status).toBe('timeout')
       }
@@ -2845,7 +3330,9 @@ describe('compactNotebookExecutionResult', () => {
       status: 'failed',
       recovery,
       stdout: 'x'.repeat(100_000),
-      stderr: 'cleanup failed',
+      stderr: 'first diagnostic\n' + '\0'.repeat(12000) + '\nfinal cause',
+      errorCode: 'shell-cleanup-incomplete',
+      executionStarted: false,
       exitCode: null
     }
     const foreground = compactNotebookExecutionResult(run) as Record<string, unknown>
@@ -2855,7 +3342,14 @@ describe('compactNotebookExecutionResult', () => {
     expect(background.recovery).toEqual(foreground.recovery)
     for (const result of [foreground, background]) {
       const serialized = serializeNotebookToolResult(result, NOTEBOOK_MCP_EXECUTION_RESULT_LIMIT)
-      expect(JSON.parse(serialized).recovery).toEqual(foreground.recovery)
+      expect(serialized.length).toBeLessThanOrEqual(NOTEBOOK_MCP_EXECUTION_RESULT_LIMIT)
+      const parsed = JSON.parse(serialized)
+      expect(parsed).toMatchObject({
+        recovery: foreground.recovery,
+        errorCode: run.errorCode,
+        executionStarted: false
+      })
+      expect(parsed.stderr).toMatch(/^first diagnostic[\s\S]*final cause$/u)
     }
     expect(foreground.truncated).toBe(true)
   })
@@ -3117,6 +3611,30 @@ describe('compactNotebookExecutionResult', () => {
     expect(compact.traceback).toBe(traceback)
   })
 
+  it('corrects imports of injected document Skill helpers without suggesting package installation', () => {
+    for (const [skillId, moduleName] of [
+      ['pdf-generation', 'pdf_generation'],
+      ['pptx-generation', 'pptx_generation']
+    ] as const) {
+      const traceback = [
+        'Traceback (most recent call last):',
+        '  File "<cell>", line 3, in <module>',
+        `ModuleNotFoundError: No module named '${moduleName}'`
+      ].join('\n')
+      const compact = compactNotebookExecutionResult(
+        {
+          ...runSummary({ traceback }),
+          kernelKind: 'python',
+          status: 'failed'
+        },
+        { kernelSkillIds: [skillId] }
+      ) as { hint?: string; traceback: string }
+
+      expect(compact.hint).toContain(`Kernel Skill "${skillId}"`)
+      expect(compact.hint).toContain(`Do not install ${moduleName}`)
+    }
+  })
+
   it('corrects imports of injected figure Skill helpers without suggesting package installation', () => {
     const kernelSkillIds = ['figure-style', 'figure-composer', 'paper-narrative']
 
@@ -3295,10 +3813,25 @@ describe('compactNotebookStateResult', () => {
     expect(parsed.recentRuns[1].recovery.guidance).toContain('not started')
   })
 
-  it('applies the state projection and smaller global budget to notebook_state', () => {
+  it('requests only the recent runs used by the notebook_state projection', async () => {
     const tool = NOTEBOOK_RPC_TOOLS.find((entry) => entry.name === 'notebook_state')
-    expect(tool?.mapResult).toBe(compactNotebookStateResult)
+    expect(tool?.mapResult?.({ runs: [] }, {})).toEqual(compactNotebookStateResult({ runs: [] }))
     expect(tool?.resultLimitChars).toBe(NOTEBOOK_MCP_STATE_RESULT_LIMIT)
+    await callNotebookRpc(
+      {
+        endpoint: 'http://localhost',
+        token: 'token',
+        sessionId: 'session',
+        workspaceCwd: '/work',
+        projectId: 'project'
+      },
+      tool!.method,
+      {},
+      async (_endpoint, init) => {
+        expect(JSON.parse(String(init.body)).params.historyLimit).toBe(10)
+        return Response.json({ result: {} })
+      }
+    )
   })
 
   it('returns bounded recent metadata without duplicating the complete run history', () => {
@@ -3513,3 +4046,180 @@ describe('compactRestartResult', () => {
 })
 
 ;(await import('../../../test/runtime-metadata')).configureTestRuntimeMetadata()
+
+describe('manual kernel termination feedback', () => {
+  const environment = {
+    endpoint: 'http://127.0.0.1:4567',
+    token: 'secret',
+    projectId: 'p1',
+    sessionId: 's1',
+    workspaceCwd: '/workspace'
+  }
+  const events = [
+    {
+      id: 'event',
+      instanceId: 'kernel',
+      projectId: 'p1',
+      sessionId: 's1',
+      kind: 'python',
+      requestedAt: 1,
+      comment: 'Use smaller batches',
+      status: 'stopped'
+    }
+  ]
+  it('keeps feedback visible even when a tool maps its result', async () => {
+    const raw = await callNotebookRpc(
+      environment,
+      'state',
+      {},
+      async () =>
+        new Response(JSON.stringify({ result: { ok: true }, manualKernelTerminations: events }))
+    )
+    expect(raw).toEqual({ ok: true })
+    const content = buildNotebookToolContent(raw, { mapResult: () => ({ summary: 'done' }) })
+    expect(content).toHaveLength(2)
+    expect(content[1]).toMatchObject({
+      type: 'text',
+      text: expect.stringContaining('Use smaller batches')
+    })
+  })
+  it('includes the user reason in interrupted tool errors', async () => {
+    await expect(
+      callNotebookRpc(
+        environment,
+        'execute',
+        {},
+        async () =>
+          new Response(
+            JSON.stringify({ error: 'Kernel exited', manualKernelTerminations: events }),
+            { status: 500 }
+          )
+      )
+    ).rejects.toThrow('Use smaller batches')
+  })
+})
+
+describe('saved Shell workflow output recovery', () => {
+  const stateTool = NOTEBOOK_RPC_TOOLS.find((tool) => tool.name === 'notebook_state')!
+  const shellTool = NOTEBOOK_RPC_TOOLS.find((tool) => tool.name === 'bash_execute')!
+  const handoff = { orderId: 'synthetic-order', workflowRunId: 'synthetic-run', cacheReady: true }
+  const stdout = JSON.stringify({
+    data: { outline: '提纲'.repeat(4500), stream: { outline: '提纲'.repeat(4500) } },
+    _handoff: handoff
+  })
+
+  it('preserves a trailing handoff through the actual Shell projection and final serializer', () => {
+    const raw = { runId: 'outline-run', status: 'completed', stdout, stderr: '\0'.repeat(10000) }
+    const projected = shellTool.mapResult!(raw, {})
+    const reply = JSON.parse(
+      serializeNotebookToolResult(projected, NOTEBOOK_MCP_EXECUTION_RESULT_LIMIT)
+    )
+    expect(reply.stdoutHandoff).toEqual(handoff)
+    expect(reply.truncated).toBe(true)
+    expect(raw.stdout).toBe(stdout)
+    const fallback = JSON.parse(
+      serializeNotebookToolResult(
+        { ...(projected as object), extra: 'x'.repeat(50000) },
+        NOTEBOOK_MCP_EXECUTION_RESULT_LIMIT
+      )
+    )
+    expect(fallback.stdoutHandoff).toEqual(handoff)
+    expect(JSON.stringify(fallback).length).toBeLessThanOrEqual(NOTEBOOK_MCP_EXECUTION_RESULT_LIMIT)
+  })
+
+  it('pages original stdout after reset without repeating the generation', () => {
+    const state = {
+      kernelStatus: 'idle',
+      runs: [
+        { runId: 'outline-run', status: 'completed', text: { stdout } },
+        { runId: 'timeout-run', status: 'timeout', text: { stdout: '' } }
+      ]
+    }
+    let offset = 0
+    let recovered = ''
+    for (;;) {
+      const reply = JSON.parse(
+        serializeNotebookToolResult(
+          stateTool.mapResult!(state, {
+            runIds: ['outline-run'],
+            outputStream: 'stdout',
+            outputOffset: offset
+          }),
+          NOTEBOOK_MCP_STATE_RESULT_LIMIT
+        )
+      )
+      recovered += reply.text
+      expect(reply.captureTruncated).toBe(false)
+      if (reply.nextOffset === null) break
+      expect(reply.nextOffset).toBeGreaterThan(offset)
+      offset = reply.nextOffset
+    }
+    expect(recovered).toBe(stdout)
+    expect(JSON.parse(recovered)._handoff).toEqual(handoff)
+    expect(() =>
+      stateTool.mapResult!(state, { runIds: ['foreign-run'], outputStream: 'stdout' })
+    ).toThrow('unavailable')
+    expect(() => stateTool.mapResult!(state, { outputStream: 'stdout' })).toThrow('exactly one')
+    expect(() =>
+      stateTool.mapResult!(state, {
+        runIds: ['outline-run'],
+        outputStream: 'stdout',
+        outputOffset: stdout.length + 1
+      })
+    ).toThrow('offset')
+  })
+
+  it('forwards the targeted run through the strict RPC boundary without page-only fields', async () => {
+    const { resolveNotebookLocalRpcHandler } = await import('./local-rpc-notebook-adapter')
+    const input = {
+      runIds: ['old-run'],
+      outputStream: 'stdout',
+      outputOffset: 8000,
+      outputLimit: 1000
+    }
+    const raw = await callNotebookRpc(
+      {
+        endpoint: 'http://localhost',
+        token: 'token',
+        sessionId: 'bound-session',
+        projectId: 'project',
+        workspaceCwd: '/work'
+      },
+      'state',
+      input,
+      async (_endpoint, init) => {
+        const params = JSON.parse(String(init.body)).params
+        const state = vi.fn(async (request: unknown) => request)
+        const handler = resolveNotebookLocalRpcHandler({ state } as never, 'state', params)
+        await handler(params)
+        expect(state).toHaveBeenCalledWith(
+          expect.objectContaining({ sessionId: 'bound-session', runIds: ['old-run'] })
+        )
+        expect(params).not.toHaveProperty('outputOffset')
+        expect(params).not.toHaveProperty('outputStream')
+        return Response.json({ result: { runs: [{ runId: 'old-run', text: { stdout } }] } })
+      }
+    )
+    const result = stateTool.mapResult!(raw, input) as { text: string }
+    expect(result.text).toBe(stdout.slice(8000, 9000))
+  })
+
+  it('bounds escaped output pages and reports capture loss without fabricating metadata', () => {
+    const raw = { runId: 'r', truncated: true, text: { stdout: '\0'.repeat(4000) } }
+    const reply = stateTool.mapResult!(
+      { runs: [raw] },
+      { runIds: ['r'], outputStream: 'stdout' }
+    ) as { text: string; nextOffset: number; captureTruncated: boolean }
+    expect(reply.captureTruncated).toBe(true)
+    expect(reply.nextOffset).toBe(reply.text.length)
+    expect(serializeNotebookToolResult(reply, NOTEBOOK_MCP_STATE_RESULT_LIMIT)).not.toContain(
+      'preview truncated'
+    )
+    for (const text of [
+      '{ "_handoff":',
+      JSON.stringify({ _handoff: { value: 'x'.repeat(3000) } })
+    ]) {
+      expect(shellTool.mapResult!({ stdout: text }, {})).not.toHaveProperty('stdoutHandoff')
+    }
+  })
+})

@@ -52,6 +52,33 @@ their normal meaning; the selection is neither truncated nor expanded to the ful
 removes the temporary file after the command exits, including test or spawn failures. Forced parent
 termination can leave a file in the OS temporary directory; it contains test arguments only.
 
+### Packaged default Agent conversations
+
+The release suite selects eleven journeys using `@default-agent-release` from
+`e2e/default-agent-conversation.spec.ts`, `e2e/builtin-harness.spec.ts`, and
+`e2e/harness-provider-errors.spec.ts`. `scripts/ci/run-default-agent-conversation.mjs` requires a
+packaged executable and executes the production selection without retries. The exact inventory
+and first-attempt report validator live in `scripts/ci/default-agent-conversation.mjs`.
+See [the CI dry-run entry](ci.md#default-agent-conversation-release-certification) for all five
+native packages. Run the focused verifier, release workflow and certification evidence tests
+when changing selection or failure propagation. A source-only run does not certify installed bytes.
+
+### Built-in Web tool controls
+
+The `web_tools` module covers anonymous Exa, public fetch, invocation receipts,
+snapshot continuation and branch ownership. The Harness integration exercises search,
+fetch and citation through Chat Completions, Responses and Messages with deterministic
+fixtures. Run the host receipt, permission and renderer contract suites when changing
+the integration. A cancellation that wins before publication cannot promote a late
+success or grant snapshot ownership.
+
+Run `npm run test:e2e:web-tools` after building the Electron test application, or
+dispatch `web-tools-development.yml`. These
+manual journeys include a public Exa search-to-citation smoke test, fetch and
+cancellation, offline branches, and research package export/import. The smoke uses a
+local deterministic model fixture and real Web networking. Record the test network and
+proxy when evaluating a target environment.
+
 ### Dependency boundaries and explainable convergence
 
 `test:affected` refines a declared selection against immutable merge-base, head and actual checkout
@@ -157,6 +184,23 @@ requested viewport width to take effect. Keep keyboard submission, conditional n
 reply/failure waits and scenario-specific assertions in the caller. The explicitly named
 `activatePermissionDecisionViaDom` preserves an existing Windows overlay workaround for permission
 state tests; it must not replace real pointer activation in hit-testing or accessibility journeys.
+
+### Conversation mainline decisions and recovery
+
+Run `npm run test:e2e -- e2e/composed-analysis.spec.ts` after `npm run build:e2e`.
+The local model scripts tool calls. Electron, the built-in Agent, Session storage, the Notebook REPL
+and the Artifact Version preview run through their production entrypoints.
+
+| Decision   | Composed CSV journey                                                                                                                                                                         | Independent regression                                                                                                                                       |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Plan       | A mismatched version cannot release the pending Plan. UI approval releases the exact version once.                                                                                           | `e2e/session-plan-recovery.spec.ts` dismisses a Plan and checks persisted rejection and absence of execution.                                                |
+| Ask User   | The pending cohort question holds computation. The selected cohort determines the sum. A second question holds publication across relaunch, retains its Run ID, and requires its own answer. | `e2e/browser/ask-user.spec.ts` records individual skips and skipping all questions. `e2e/interaction-restart.spec.ts` answers restored multi-question forms. |
+| Permission | Deny leaves a failed Notebook Run with no kernel dispatch or output file. Replaying its ID cannot authorize the new, scoped request. Allow executes once.                                    | `e2e/interaction-restart.spec.ts` exercises restored permission decisions and separate requests for explicitly continued Notebook work.                      |
+
+The checkpoint is a completed Notebook Run and a pending publication question on the same message
+branch. Reopen the recent Session and answer that question to continue. The test verifies the
+persisted decisions, upload version, Run IDs, publication provenance and decoded chart. Provider
+session IDs can change between continuations.
 
 ## Fast impact-registration gate
 

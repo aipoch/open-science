@@ -53,6 +53,7 @@ type DelegateExecutionEvent =
       providerToolName?: AcpPermissionRequest['providerToolName']
       isMcp?: AcpPermissionRequest['isMcp']
       toolKind?: AcpPermissionRequest['toolKind']
+      taskBranchId?: string
       options: readonly Readonly<{
         optionId: string
         name: string
@@ -93,6 +94,8 @@ type DelegateExecutionInput = Readonly<{
   // Admission-only capability. It is never persisted; the durable owner releases it after this
   // Attempt settles, while the production runtime consumes only the lease-free backend view.
   executionBackend?: ResolvedAgentBackend
+  /** First Attempt ID of this multi-child admission. Process-local sharing scope only. */
+  delegateBatchId?: string
   task: string
   inputs: readonly string[]
   workspaceCwd?: string
@@ -140,7 +143,10 @@ type RunningDelegateExecution = Readonly<{
     turn?: DelegateChildTurnIdentity
   ): Promise<DelegateMessageAcceptanceEvidence>
   setPermissionProfile(profile: PermissionProfileId): Promise<void>
-  respondToPermission(response: DelegatePermissionResponse): Promise<void>
+  respondToPermission(
+    response: DelegatePermissionResponse,
+    decision?: import('../acp/permission-broker').TaskPermissionDecision
+  ): Promise<void>
   cancel(): Promise<void>
 }>
 

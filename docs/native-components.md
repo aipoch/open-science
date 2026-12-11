@@ -40,6 +40,24 @@ This is not a dedicated all-five-target CDN gate. A passing job checks its own t
 local cache does not prove that the CDN object is still available. Before merging a catalog update,
 verify downloads for every target from a clean native-component cache as described below.
 
+## Build a standalone distribution from source
+
+After installing locked build dependencies and generating Prisma Client, run
+`OPEN_SCIENCE_BUILD_NATIVE_FROM_SOURCE=1 npm run stage:backend` to compile the three
+first-party packages with node-gyp and stage the standalone backend in `out/standalone`.
+For an offline build, supply Node headers for the target runtime through `npm_config_nodedir`.
+The build needs a C++ toolchain, Python and the platform libraries used by each package.
+On macOS, the build passes the catalog's `macosMinimum` to node-gyp through
+`MACOSX_DEPLOYMENT_TARGET`. The selected Node headers can specify a higher minimum.
+Check the resulting Mach-O files with `vtool -show-build` before declaring a distribution's
+minimum supported macOS version.
+
+On Linux, distributors can set `PRISMA_QUERY_ENGINE_LIBRARY` to the absolute path of a
+locally compiled `.node` library from the locked Prisma Engines commit. Staging verifies
+the commit reported by the loaded library and packages it under the target's engine names.
+A source-built macOS helper has its distributor's signing identity. Existing Keychain items
+can require authorization when switching distributions.
+
 ## Update the binaries
 
 Regenerate artifacts when native sources, the pinned toolchain, or the producer recipe changes:
@@ -94,12 +112,12 @@ existing credentials or permission records.
 
 Notebook also reuses prepared artifacts, but has separate owners, catalogs, and download timing:
 
-| Component                                  | Normal consumption                                                                                                                                                                       | Update and validation                                                                                                                                                                                                                                                |
-| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The three native packages above            | Downloaded during dependency installation/build and shipped in application resources.                                                                                                    | Source fingerprint and per-target byte checks; publish all five targets and update the native catalog.                                                                                                                                                               |
-| Managed Python/R environment packs         | Downloaded from the versioned CDN bundle when a managed environment is needed; a local offline bundle can also be supplied.                                                              | Update environment specs and `DEFAULT_ENV_VERSION` together, then run **Stage runtime bundle** in its default Python/R mode with the matching version. Release packaging checks the platform manifest; consumption verifies the selected archive's size and SHA-256. |
-| Windows protected Notebook Node/PowerShell | Verified compatible official installations take precedence; otherwise protection setup reuses or downloads catalog-pinned signed components. Application installers omit these runtimes. | Separate source preparation, signing, and CDN publication; the application catalog is `src/main/notebook/windows-runtime-catalog.json`. Packaging checks CDN availability and size; full archive hashing is a separate check and occurs on consumption.              |
-| Windows Notebook AppContainer host         | `notebook-appcontainer-host.exe` is bundled under `resources/notebook-network-sandbox`.                                                                                                  | The application build still invokes its Cargo/MSVC build. It is outside the three-package catalog above.                                                                                                                                                             |
+| Component                                  | Normal consumption                                                                                                                                                                       | Update and validation                                                                                                                                                                                                                                                   |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The three native packages above            | Downloaded during dependency installation/build and shipped in application resources.                                                                                                    | Source fingerprint and per-target byte checks; publish all five targets and update the native catalog.                                                                                                                                                                  |
+| Managed Python/R environment packs         | Downloaded from the versioned CDN bundle when a managed environment is needed; a local offline bundle can also be supplied.                                                              | Update environment specs and `DEFAULT_BUNDLE_VERSION` together, then run **Stage runtime bundle** in its default Python/R mode with the matching version. Release packaging checks the platform manifest; consumption verifies the selected archive's size and SHA-256. |
+| Windows protected Notebook Node/PowerShell | Verified compatible official installations take precedence; otherwise protection setup reuses or downloads catalog-pinned signed components. Application installers omit these runtimes. | Separate source preparation, signing, and CDN publication; the application catalog is `src/main/notebook/windows-runtime-catalog.json`. Packaging checks CDN availability and size; full archive hashing is a separate check and occurs on consumption.                 |
+| Windows Notebook AppContainer host         | `notebook-appcontainer-host.exe` is bundled under `resources/notebook-network-sandbox`.                                                                                                  | The application build still invokes its Cargo/MSVC build. It is outside the three-package catalog above.                                                                                                                                                                |
 
 The Python/R bundle gate checks version/platform metadata and availability; it is not this native
 source-fingerprint gate. See [the bundle workflow](../.github/workflows/stage-runtime-bundle.yml)
@@ -215,6 +233,25 @@ keeps the upstream short `7z-out` path inside the installer's private plugin dir
 publication never proceeds to successor launch. Cleanup targets only this installer's verified
 stage; uncertain identities and interrupted older stages are preserved rather than swept by name.
 There is no user-data migration, new runtime state, persistent service or handoff-schema change.
+
+Old-program cleanup diagnostics travel from the bundled uninstaller through a fresh, explicit
+report path for each launch. These reports are evidence only: they do not authorize deletion or
+change cleanup success. Original file errors, deletion cancellation, attribute restoration and
+NSIS move-back outcomes remain separate. After the existing outer retry fails, the outer installer
+saves a text report under the current user's `LocalAppData/Open-Science/logs/installer/` and shows
+one native notice; silent runs only log and return failure. Manual uninstall saves the same
+diagnostics without adding retries. A log-write failure cannot stop recovery or change the original
+failure, and a missing child report must not reuse a preceding attempt's cause. Temporary reports
+stay inside the parent installer context; the persistent text is local and is not uploaded.
+
+Extraction reports distinguish script/process failures from actual 7-Zip exit codes and retain
+the failed operation and known path. Errors from draining other children remain separate from the
+original failure; the outer installer preserves that source and records its wrapper exit source.
+
+The notice uses the installer's product name and selected language (Simplified/Traditional Chinese,
+with English fallback). Its PowerShell resource retains a UTF-8 BOM for Windows PowerShell 5.1.
+Run `scripts/windows-program-cleanup.test.ts` with `NSIS_TEST_COMPILER` or `OPEN_SCIENCE_MAKENSIS`
+for real parent/child, persistent-lock, recovery-fault and single-notice coverage.
 
 Run `scripts/windows-install-publication.test.ts`, `scripts/windows-installer-extractor.test.ts` and
 the packaging/signing regressions. Set `OPEN_SCIENCE_MAKENSIS` to the real compiler and

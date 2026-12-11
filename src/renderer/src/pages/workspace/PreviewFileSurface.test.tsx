@@ -15,7 +15,10 @@ import { useNavigationStore } from '@/stores/navigation-store'
 import { useSearchMessageFocusStore } from '@/stores/search-message-focus-store'
 import { useProjectStore } from '@/stores/project-store'
 import { i18next } from '@/i18n'
+import { installWebRendererContracts } from '../../../web/api-installer'
 import { createNotebookInputPreviewKey } from '../../../../shared/notebook'
+import { packageAttachmentPreviewPath } from '../../../../shared/package-attachment'
+import { registerPackageAttachmentReceiver } from './project-file-mention-transfer'
 import {
   createInitialSessionState,
   type ChatSession,
@@ -33,6 +36,7 @@ vi.mock('./ArtifactProvenancePanel', () => ({
     item: PreviewFileItem
     onClose: () => void
     onVersionChange?: (item: PreviewFileItem) => boolean
+    preserveVersionSelection?: boolean
     initialTab?: 'sources'
     tooltipClassName?: string
   }) => {
@@ -271,6 +275,8 @@ beforeEach(() => {
     value: {
       saveManagedFile: vi.fn().mockResolvedValue({ saved: true }),
       artifacts: {
+        openFile: vi.fn().mockResolvedValue(undefined),
+        openInBrowser: vi.fn().mockResolvedValue(undefined),
         getLineage: vi.fn().mockResolvedValue({
           artifactId: 'artifact-1',
           filename: 'sin.png',
@@ -363,6 +369,53 @@ describe('PreviewFileSurface header', () => {
   })
 })
 
+describe('PreviewFileSurface image draft provenance', () => {
+  it('keeps draft content while allowing Provenance to inspect another version', async () => {
+    const startingItem = {
+      ...item,
+      selectedVersionId: 'version-2',
+      versionNumber: 2,
+      path: 'artifact-version:project-1/session-1/artifact-1/version-2'
+    }
+    await act(async () => {
+      root.render(
+        <PreviewFileSurface item={startingItem} provenanceEntry="leading" onClose={vi.fn()} />
+      )
+    })
+    await click(container.querySelector('[aria-label="Open Provenance for sin.png"]'))
+
+    const draftVersion = {
+      ...startingItem,
+      selectedVersionId: 'version-2',
+      versionNumber: 2,
+      path: 'artifact-version:project-1/session-1/artifact-1/version-2'
+    }
+    await act(async () => {
+      previewContentSpy.mock.lastCall?.[0].onImageEditorVersionChange?.(draftVersion)
+    })
+
+    expect(provenancePanelSpy.mock.lastCall?.[0]).toEqual(
+      expect.objectContaining({
+        item: expect.objectContaining({ selectedVersionId: 'version-2' }),
+        preserveVersionSelection: true
+      })
+    )
+    expect(provenancePanelSpy.mock.lastCall?.[0]).not.toHaveProperty('lockVersion')
+    expect(previewContentSpy.mock.lastCall?.[0].item.selectedVersionId).toBe('version-2')
+    const selectedVersion = {
+      ...draftVersion,
+      selectedVersionId: 'version-1',
+      versionNumber: 1,
+      path: 'artifact-version:project-1/session-1/artifact-1/version-1'
+    }
+    await act(async () => {
+      expect(provenancePanelSpy.mock.lastCall?.[0].onVersionChange?.(selectedVersion)).toBe(true)
+    })
+
+    expect(previewContentSpy.mock.lastCall?.[0].item.selectedVersionId).toBe('version-2')
+  })
+})
+
 describe('PreviewFileSurface file mentions', () => {
   let previousNavigation: ReturnType<typeof useNavigationStore.getState>
   beforeEach(() => {
@@ -410,6 +463,235 @@ describe('PreviewFileSurface file mentions', () => {
     expect(
       container.querySelector<HTMLButtonElement>('[aria-label="Mention README.md"]')?.disabled
     ).toBe(true)
+  })
+})
+
+describe('PreviewFileSurface staged upload publication', () => {
+  const stagedPath = '/managed/uploads/default-project/.pending/staged-file-1/notes.md'
+  const stagedItem: PreviewFileItem = {
+    id: 'upload:staged-file-1',
+    managedFileId: 'staged-file-1',
+    projectId: 'project-1',
+    sessionId: 'session-1',
+    type: 'file',
+    title: 'notes.md',
+    name: 'notes.md',
+    path: stagedPath,
+    format: 'markdown',
+    source: 'upload'
+  }
+  const stagedUpload = {
+    id: 'staged-file-1',
+    sessionId: '.pending',
+    name: 'notes.md',
+    originalName: 'notes.md',
+    mimeType: 'text/markdown',
+    size: 6,
+    path: stagedPath
+  }
+
+  const setSessionUpload = (upload: typeof stagedUpload | Record<string, unknown>): void => {
+    useSessionStore.setState({
+      sessions: [
+        {
+          id: 'session-1',
+          projectId: 'project-1',
+          title: 'Session',
+          cwd: '/workspace',
+          status: 'running',
+          messages: [
+            {
+              id: 'message-1',
+              role: 'user',
+              content: 'Review this file',
+              status: 'complete',
+              eventIds: [],
+              sortIndex: 0,
+              uploads: [upload as never],
+              createdAt: 1,
+              updatedAt: 1
+            }
+          ],
+          createdAt: 1,
+          updatedAt: 1
+        }
+      ],
+      selectedSessionId: 'session-1'
+    })
+  }
+
+  it('waits for send-time publication instead of reporting a missing upload', async () => {
+    setSessionUpload(stagedUpload)
+    const inspect = vi.mocked(window.api.managedFileVersions.inspect)
+    inspect.mockClear()
+    inspect.mockResolvedValue({
+      ok: false,
+      error: { code: 'FILE_NOT_FOUND', message: 'Managed Upload was not found.' }
+    })
+
+    await act(async () => {
+      root.render(<PreviewFileSurface item={stagedItem} onClose={vi.fn()} />)
+    })
+
+    // The probe runs, but its not-found result is the expected staging window.
+    expect(inspect).toHaveBeenCalledWith({
+      source: 'upload',
+      projectId: 'project-1',
+      fileId: 'staged-file-1'
+    })
+    expect(container.textContent).not.toContain('Version check failed.')
+    expect(container.textContent).not.toContain('Managed Upload was not found.')
+    expect(container.textContent).toContain('Preparing document')
+    expect(previewContentSpy).not.toHaveBeenCalled()
+
+    inspect.mockResolvedValue({ ok: true, value: managedInspect })
+    await act(async () => {
+      setSessionUpload({
+        ...stagedUpload,
+        sessionId: 'session-1',
+        versionId: 'upload-v2',
+        versionNumber: 2
+      })
+      await Promise.resolve()
+    })
+
+    expect(inspect).toHaveBeenLastCalledWith({
+      source: 'upload',
+      projectId: 'project-1',
+      fileId: 'staged-file-1'
+    })
+    expect(container.textContent).not.toContain('Preparing document')
+    expect(container.querySelector('[data-testid="preview-content"]')).not.toBeNull()
+  })
+
+  it('waits for a staged draft attachment that has not been sent', async () => {
+    usePreviewWorkbenchStore.setState({ draftStagedUploadIds: ['staged-file-1'] })
+    const inspect = vi.mocked(window.api.managedFileVersions.inspect)
+    inspect.mockClear()
+    inspect.mockResolvedValue({
+      ok: false,
+      error: { code: 'VERSION_NOT_FOUND', message: 'Managed file has no published version.' }
+    })
+
+    await act(async () => {
+      root.render(
+        <PreviewFileSurface item={{ ...stagedItem, sessionId: '.pending' }} onClose={vi.fn()} />
+      )
+    })
+
+    expect(container.textContent).not.toContain('Version check failed.')
+    expect(container.textContent).toContain('Preparing document')
+  })
+
+  it('waits when a draft-origin preview outlives its attachment into the optimistic send', async () => {
+    const inspect = vi.mocked(window.api.managedFileVersions.inspect)
+    inspect.mockClear()
+    inspect.mockResolvedValue({
+      ok: false,
+      error: { code: 'FILE_NOT_FOUND', message: 'Managed Upload was not found.' }
+    })
+    // The composer clears its draft ids as soon as the optimistic send owns the attachment, while
+    // the already-open tab still carries `.pending` as its session id.
+    useSessionStore.setState({
+      sessions: [
+        {
+          id: 'optimistic-session',
+          projectId: 'project-1',
+          title: 'Session',
+          cwd: '/workspace',
+          status: 'running',
+          isPending: true,
+          messages: [
+            {
+              id: 'message-1',
+              role: 'user',
+              content: 'Review this file',
+              status: 'complete',
+              eventIds: [],
+              sortIndex: 0,
+              uploads: [stagedUpload as never],
+              createdAt: 1,
+              updatedAt: 1
+            }
+          ],
+          createdAt: 1,
+          updatedAt: 1
+        }
+      ],
+      selectedSessionId: 'optimistic-session'
+    })
+    expect(usePreviewWorkbenchStore.getState().draftStagedUploadIds).toEqual([])
+
+    await act(async () => {
+      root.render(
+        <PreviewFileSurface item={{ ...stagedItem, sessionId: '.pending' }} onClose={vi.fn()} />
+      )
+    })
+
+    expect(inspect).toHaveBeenCalled()
+    expect(container.textContent).not.toContain('Version check failed.')
+    expect(container.textContent).toContain('Preparing document')
+
+    // Binding replaces the optimistic session with its durable id while the tab stays `.pending`.
+    await act(async () => {
+      useSessionStore.setState((state) => ({
+        sessions: state.sessions.map((session) => ({ ...session, id: 'durable-session' })),
+        selectedSessionId: 'durable-session'
+      }))
+      await Promise.resolve()
+    })
+    expect(container.textContent).not.toContain('Version check failed.')
+    expect(container.textContent).toContain('Preparing document')
+
+    inspect.mockResolvedValue({ ok: true, value: managedInspect })
+    await act(async () => {
+      useSessionStore.setState((state) => ({
+        sessions: state.sessions.map((session) => ({
+          ...session,
+          messages: session.messages.map((message) => ({
+            ...message,
+            uploads: [
+              {
+                ...stagedUpload,
+                sessionId: 'durable-session',
+                versionId: 'upload-v2',
+                versionNumber: 2
+              } as never
+            ]
+          }))
+        }))
+      }))
+      await Promise.resolve()
+    })
+
+    expect(container.textContent).not.toContain('Preparing document')
+    expect(container.querySelector('[data-testid="preview-content"]')).not.toBeNull()
+  })
+
+  it('waits for an existing-session send before its uploaded message is appended', async () => {
+    const inspect = vi.mocked(window.api.managedFileVersions.inspect)
+    inspect.mockClear()
+    inspect.mockResolvedValue({
+      ok: false,
+      error: { code: 'FILE_NOT_FOUND', message: 'Managed Upload was not found.' }
+    })
+    // Existing Sessions keep no composer draft ids, and the prompt is appended only after
+    // finalization. The send attempt itself owns the publication window.
+    usePreviewWorkbenchStore.getState().markUploadsPublishing(['staged-file-1'])
+
+    await act(async () => {
+      root.render(<PreviewFileSurface item={stagedItem} onClose={vi.fn()} />)
+    })
+    expect(container.textContent).not.toContain('Version check failed.')
+    expect(container.textContent).toContain('Preparing document')
+
+    inspect.mockResolvedValue({ ok: true, value: managedInspect })
+    await act(async () => {
+      usePreviewWorkbenchStore.getState().settleUploadsPublishing(['staged-file-1'])
+      await Promise.resolve()
+    })
+    expect(container.textContent).not.toContain('Preparing document')
+    expect(container.querySelector('[data-testid="preview-content"]')).not.toBeNull()
   })
 })
 
@@ -520,17 +802,15 @@ describe('PreviewFileSurface managed text versions', () => {
     )
     await click(notice.querySelector('button'))
     expect(inspect).toHaveBeenLastCalledWith(failedRequest)
-    expect(
-      [...container.querySelectorAll('[role="status"]')].some((status) =>
-        status.textContent?.includes('Checking version…')
-      )
-    ).toBe(true)
+    const header = container.querySelector('[data-testid="preview-card-header"]')!
+    expect(header.querySelector('[role="status"]')?.textContent).toContain('Checking version…')
     await act(async () =>
       finish({
         ok: true,
         value: { ...managedInspect, selectedVersionId: failedRequest.versionId! }
       })
     )
+    expect(header.textContent).not.toContain('Checking version…')
     expect(container.querySelector('[role="alert"]')).toBeNull()
     expect(container.querySelector('[aria-label="Edit README.md"]')).not.toBeNull()
   })
@@ -921,7 +1201,8 @@ describe('PreviewFileSurface managed text versions', () => {
         root.render(<PreviewFileSurface item={{ ...managedUploadItem, name }} onClose={vi.fn()} />)
       )
       expect(
-        container.querySelector('[data-testid="managed-preview-version-navigation"]') !== null
+        container.querySelector('[data-testid="managed-preview-version-navigation"] > span') !==
+          null
       ).toBe(isText)
       expect(container.querySelector('[role="alert"]')).toBeNull()
       expect(container.textContent).not.toContain('Checking version…')
@@ -962,7 +1243,8 @@ describe('PreviewFileSurface managed text versions', () => {
         })
       )
       expect(
-        container.querySelector('[data-testid="managed-preview-version-navigation"]')?.textContent
+        container.querySelector('[data-testid="managed-preview-version-navigation"] > span')
+          ?.textContent
       ).toContain('v1')
     }
     expectSelectedDownload()
@@ -1087,6 +1369,122 @@ describe('PreviewFileSurface managed text versions', () => {
       expect.objectContaining({ annotationBlockedByHistoricalVersion: true })
     )
   })
+
+  it.each(['publish', 'save', 'history', 'draft', 'pending'] as const)(
+    'keeps open provenance bound to the confirmed content during %s',
+    async (action) => {
+      const artifactItem: PreviewFileItem = {
+        ...managedUploadItem,
+        id: 'artifact-1',
+        artifactId: 'artifact-1',
+        managedFileId: 'artifact-1',
+        selectedVersionId: undefined,
+        source: 'artifact'
+      }
+      const versions = [1, 2, 3].map((n) => ({
+        ...managedInspect.versions[1],
+        id: `artifact-v${n}`,
+        versionNumber: n,
+        source: 'artifact' as const,
+        fileId: 'artifact-1'
+      }))
+      let head = versions[1]
+      let notify!: Parameters<typeof window.api.projectFiles.onChanged>[0]
+      window.api.projectFiles = {
+        ...window.api.projectFiles,
+        onChanged: vi.fn((listener) => {
+          notify = listener
+          return vi.fn()
+        })
+      }
+      window.api.managedFileVersions.inspect = vi.fn(async (request) => {
+        const selected = versions.find((v) => v.id === request.versionId) ?? head
+        return {
+          ok: true as const,
+          value: {
+            ...managedInspect,
+            source: 'artifact' as const,
+            fileId: 'artifact-1',
+            versions,
+            headVersionId: head.id,
+            selectedVersionId: selected.id,
+            selectedVersion: selected,
+            text: `# Version ${selected.versionNumber}\n`
+          }
+        }
+      })
+      window.api.managedFileVersions.saveTextEdit = vi.fn(async () => {
+        head = versions[2]
+        return {
+          ok: true as const,
+          value: {
+            kind: 'created' as const,
+            replayed: false,
+            version: head,
+            headVersionId: head.id
+          }
+        }
+      })
+      await act(async () =>
+        root.render(
+          <PreviewFileSurface item={artifactItem} provenanceEntry="leading" onClose={vi.fn()} />
+        )
+      )
+      await click(container.querySelector('[aria-label="Open Provenance for README.md"]'))
+      const panelVersion = (): string =>
+        provenancePanelSpy.mock.lastCall?.[0].item.selectedVersionId
+      expect(panelVersion()).toBe('artifact-v2')
+      if (action === 'history') {
+        await act(async () =>
+          provenancePanelSpy.mock.lastCall?.[0].onVersionChange({
+            ...artifactItem,
+            selectedVersionId: 'artifact-v1',
+            versionNumber: 1,
+            path: 'artifact-version:project-1/session-1/artifact-1/artifact-v1'
+          })
+        )
+      }
+      if (action === 'save' || action === 'draft') {
+        await click(container.querySelector('[aria-label="Edit README.md"]'))
+        await changeTextarea(
+          container.querySelector<HTMLTextAreaElement>('textarea')!,
+          '# Unsaved draft\n'
+        )
+      }
+      if (action === 'save') await click(container.querySelector('[aria-label="Save changes"]'))
+      else {
+        head = versions[2]
+        const nextInspect = await window.api.managedFileVersions.inspect({
+          source: 'artifact',
+          projectId: 'project-1',
+          fileId: 'artifact-1'
+        })
+        let confirm!: (value: typeof nextInspect) => void
+        if (action === 'pending')
+          vi.mocked(window.api.managedFileVersions.inspect).mockReturnValueOnce(
+            new Promise((resolve) => {
+              confirm = resolve
+            })
+          )
+        await act(async () =>
+          notify({ projectId: 'project-1', sources: ['artifact'], kind: 'upsert' })
+        )
+        if (action === 'pending') {
+          expect(panelVersion()).toBe('artifact-v2')
+          expect(previewContentSpy.mock.lastCall?.[0].item.selectedVersionId).toBe('artifact-v2')
+          await act(async () => confirm(nextInspect))
+        }
+      }
+      expect(panelVersion()).toBe(
+        action === 'history' ? 'artifact-v1' : action === 'draft' ? 'artifact-v2' : 'artifact-v3'
+      )
+      if (action === 'draft')
+        expect(container.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe(
+          '# Unsaved draft\n'
+        )
+      else expect(previewContentSpy.mock.lastCall?.[0].item.selectedVersionId).toBe(panelVersion())
+    }
+  )
 
   it('supplies the exact head Version when annotating a default managed Artifact', async () => {
     const managedArtifactItem: PreviewFileItem = {
@@ -1377,7 +1775,7 @@ describe('PreviewFileSurface managed text versions', () => {
       container.querySelector('[aria-label="Compare README.md with its source version"]')
     ).not.toBeNull()
     expect(
-      container.querySelector('[data-testid="managed-preview-version-navigation"]')
+      container.querySelector('[data-testid="managed-preview-version-navigation"] > span')
     ).not.toBeNull()
   })
 
@@ -2033,7 +2431,8 @@ describe('PreviewFileSurface managed text versions', () => {
     expect(container.querySelector('[aria-label="Stop comparing README.md"]')).toBeNull()
     expect(container.querySelector('[data-testid="preview-content"]')).not.toBeNull()
     expect(
-      container.querySelector('[data-testid="managed-preview-version-navigation"]')?.textContent
+      container.querySelector('[data-testid="managed-preview-version-navigation"] > span')
+        ?.textContent
     ).toBe('v2')
 
     await click(container.querySelector('[aria-label="Previous file version"]'))
@@ -2043,7 +2442,8 @@ describe('PreviewFileSurface managed text versions', () => {
     })
 
     expect(
-      container.querySelector('[data-testid="managed-preview-version-navigation"]')?.textContent
+      container.querySelector('[data-testid="managed-preview-version-navigation"] > span')
+        ?.textContent
     ).toBe('v1')
   })
 
@@ -2463,8 +2863,88 @@ describe('PreviewFileSurface managed text versions', () => {
 
     expect(container.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('# Draft\n')
     expect(
-      container.querySelector('[data-testid="managed-preview-version-navigation"]')?.textContent
+      container.querySelector('[data-testid="managed-preview-version-navigation"] > span')
+        ?.textContent
     ).toBe('v2')
+  })
+
+  it.each([false, true])(
+    'moves to the next version without retaining an obsolete editor (dirty=%s)',
+    async (dirty) => {
+      const historicalItem = { ...managedUploadItem, selectedVersionId: 'upload-v1' }
+      window.api.managedFileVersions.inspect = vi.fn().mockResolvedValue({
+        ok: true,
+        value: {
+          ...managedInspect,
+          selectedVersionId: 'upload-v1',
+          text: '# Historical\n'
+        }
+      })
+      usePreviewWorkbenchStore.getState().activateProject('project-1')
+      usePreviewWorkbenchStore.getState().upsertAndActivateItem(historicalItem)
+      await act(async () =>
+        root.render(
+          <PreviewFileSurface item={historicalItem} onClose={vi.fn()} workbenchConnected />
+        )
+      )
+      await click(container.querySelector('[aria-label="Edit README.md"]'))
+      const editor = container.querySelector<HTMLTextAreaElement>('textarea')!
+      if (dirty) await changeTextarea(editor, '# Keep draft\n')
+      const next = container.querySelector<HTMLButtonElement>('[aria-label="Next file version"]')
+      await click(next)
+      if (dirty) {
+        expect(discardConfirmation()).not.toBeNull()
+        await cancelDiscard()
+        expect(editor.value).toBe('# Keep draft\n')
+        await click(next)
+        await confirmDiscard()
+      }
+      expect(container.querySelector('textarea')).toBeNull()
+      expect(usePreviewWorkbenchStore.getState().items[0]).toMatchObject({
+        selectedVersionId: 'upload-v2'
+      })
+    }
+  )
+
+  it('offers an explicit restoration of unchanged historical text', async () => {
+    window.api.managedFileVersions.inspect = vi.fn().mockResolvedValue({
+      ok: true,
+      value: {
+        ...managedInspect,
+        selectedVersionId: 'upload-v1',
+        text: '# Historical\n'
+      }
+    })
+    window.api.managedFileVersions.saveTextEdit = vi.fn().mockResolvedValue({
+      ok: true,
+      value: {
+        kind: 'created',
+        replayed: false,
+        version: { ...managedInspect.versions[1], id: 'upload-v3', versionNumber: 3 },
+        headVersionId: 'upload-v3'
+      }
+    })
+    await act(async () =>
+      root.render(
+        <PreviewFileSurface
+          item={{ ...managedUploadItem, selectedVersionId: 'upload-v1' }}
+          onClose={vi.fn()}
+        />
+      )
+    )
+    await click(container.querySelector('[aria-label="Edit README.md"]'))
+    const save = container.querySelector<HTMLButtonElement>('[aria-label="Save changes"]')!
+    expect(save.disabled).toBe(false)
+    expect(save.textContent).toBe('Restore as new version')
+    await click(save)
+    expect(window.api.managedFileVersions.saveTextEdit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        restore: true,
+        basedOnVersionId: 'upload-v1',
+        expectedHeadVersionId: 'upload-v2',
+        content: '# Historical\n'
+      })
+    )
   })
 
   it('does not guard again when a connected save publishes its new version', async () => {
@@ -2492,7 +2972,7 @@ describe('PreviewFileSurface managed text versions', () => {
 
     expect(discardConfirmation()).toBeNull()
     expect(usePreviewWorkbenchStore.getState().items[0]).toMatchObject({
-      selectedVersionId: 'upload-v3'
+      selectedVersionId: undefined
     })
   })
 
@@ -3283,7 +3763,9 @@ describe('PreviewFileSurface Provenance entry', () => {
     expect(
       container.querySelector('[aria-label="Compare sin.png with its source version"]')
     ).toBeNull()
-    expect(container.querySelector('[data-testid="managed-preview-version-navigation"]')).toBeNull()
+    expect(
+      container.querySelector('[data-testid="managed-preview-version-navigation"] > span')
+    ).toBeNull()
     expect(container.querySelector('[data-testid="preview-content"]')).not.toBeNull()
     expect(container.querySelector('[aria-label="Download options for sin.png"]')).not.toBeNull()
     expect(container.querySelector('[aria-label="Close preview of sin.png"]')).not.toBeNull()
@@ -4542,6 +5024,38 @@ const localItem: PreviewFileItem = {
   source: 'local'
 }
 
+const localHtmlItem: PreviewFileItem = {
+  ...localItem,
+  id: 'local:/Users/example/reports/report.html',
+  title: 'report.html',
+  name: 'report.html',
+  path: '/Users/example/reports/report.html',
+  format: 'html'
+}
+
+const managedHtmlItem: PreviewFileItem = {
+  ...item,
+  id: 'artifact-html-1',
+  artifactId: undefined,
+  managedFileId: 'artifact-html-1',
+  projectId: 'project-1',
+  versionNumber: 1,
+  title: 'immersive-showcase.html',
+  name: 'immersive-showcase.html',
+  path: 'artifact-version:project-1/session-1/artifact-html-1/version-1',
+  format: 'html',
+  source: 'artifact'
+}
+
+const managedExtensionlessHtmlItem: PreviewFileItem = {
+  ...managedHtmlItem,
+  title: 'report',
+  name: 'report',
+  path: 'artifact-version:project-1/session-1/artifact-html-1/version-1',
+  format: 'html',
+  mimeType: 'text/html; charset=UTF-8'
+}
+
 const setupLocalApi = (): void => {
   Object.defineProperty(navigator, 'clipboard', {
     configurable: true,
@@ -4549,7 +5063,8 @@ const setupLocalApi = (): void => {
   })
   window.api.localFs = {
     reveal: vi.fn(),
-    openPath: vi.fn()
+    openPath: vi.fn(),
+    openInBrowser: vi.fn()
   } as unknown as typeof window.api.localFs
   window.api.saveManagedFile = vi.fn().mockResolvedValue({ saved: true })
   window.api.uploads = {
@@ -4575,7 +5090,7 @@ const clickHeaderAction = async (label: string): Promise<void> => {
   await click(button)
 }
 
-describe('PreviewFileSurface local file header', () => {
+describe('PreviewFileSurface file header actions', () => {
   beforeEach(() => {
     setupLocalApi()
   })
@@ -4651,6 +5166,29 @@ describe('PreviewFileSurface local file header', () => {
     })
   })
 
+  it('offers browser and containing-folder actions only for local HTML files', async () => {
+    await act(async () => {
+      root.render(<PreviewFileSurface item={localHtmlItem} onClose={vi.fn()} />)
+    })
+    await openMenu(container.querySelector('[aria-label="More actions"]'))
+
+    const menu = document.body.querySelector('[role="menu"]')
+    expect(menu?.textContent).toContain('Open in browser')
+    expect(menu?.textContent).toContain('Reveal in folder')
+    expect(
+      [...(menu?.querySelectorAll<HTMLElement>('[data-action-id]') ?? [])].map(
+        (item) => item.dataset.actionId
+      )
+    ).toEqual(['copy-path', 'open-in-browser', 'reveal-in-folder', 'download', 'save-as-artifact'])
+
+    await clickMenuItem('Open in browser')
+    expect(window.api.localFs.openInBrowser).toHaveBeenCalledWith(localHtmlItem.path)
+
+    await openMenu(container.querySelector('[aria-label="More actions"]'))
+    await clickMenuItem('Reveal in folder')
+    expect(window.api.localFs.reveal).toHaveBeenCalledWith(localHtmlItem.path)
+  })
+
   it('opens the local file capabilities from the preview content context menu', async () => {
     await act(async () => {
       root.render(<PreviewFileSurface item={localItem} onClose={vi.fn()} />)
@@ -4674,6 +5212,229 @@ describe('PreviewFileSurface local file header', () => {
     expect(menu?.textContent).toContain('Save as artifact')
     expect(menu?.textContent).not.toContain('On this machine')
   })
+
+  it('shows the browser action before download for managed HTML previews', async () => {
+    await act(async () => {
+      root.render(<PreviewFileSurface item={managedHtmlItem} onClose={vi.fn()} />)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    const browserButton = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Open in browser"]'
+    )
+    const downloadButton = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Download immersive-showcase.html"]'
+    )
+    expect(browserButton).not.toBeNull()
+    expect(downloadButton).not.toBeNull()
+    expect(
+      browserButton!.compareDocumentPosition(downloadButton!) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+
+    await click(browserButton)
+    expect(window.api.artifacts.openInBrowser).toHaveBeenCalledWith({
+      artifactId: 'artifact-html-1',
+      projectId: 'project-1',
+      versionNumber: 1
+    })
+
+    await act(async () => {
+      container
+        .querySelector('[data-testid="preview-content"]')
+        ?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+      await Promise.resolve()
+    })
+    expect(
+      document.body.querySelector('[data-testid="preview-content-context-menu"]')?.textContent
+    ).toContain('Open in browser')
+    await clickMenuItem('Open in browser')
+    expect(window.api.artifacts.openInBrowser).toHaveBeenLastCalledWith({
+      artifactId: 'artifact-html-1',
+      projectId: 'project-1',
+      versionNumber: 1
+    })
+  })
+
+  it.each(['local', 'remote'] as const)(
+    'hides unavailable browser actions on %s Web while keeping downloads usable',
+    async (location) => {
+      // Older or partial Web adapters must not expose an action they cannot execute.
+      const webApi: Record<string, unknown> = {}
+      const saveManagedFile = vi.fn().mockResolvedValue({ saved: true })
+      installWebRendererContracts(webApi, {
+        availableRpcChannels: new Set(location === 'local' ? ['artifacts:open-file'] : []),
+        restrictedRpcChannels: new Set(location === 'remote' ? ['artifacts:open-file'] : []),
+        invoke: vi.fn(),
+        subscribe: () => () => undefined,
+        nativeAdapters: { saveManagedFile }
+      })
+      window.api.artifacts = webApi.artifacts as typeof window.api.artifacts
+      window.api.saveManagedFile = webApi.saveManagedFile as typeof window.api.saveManagedFile
+      window.api.managedFileVersions.inspect = vi.fn().mockResolvedValue({
+        ok: true,
+        value: {
+          ...managedInspect,
+          source: 'artifact',
+          fileId: 'artifact-html-1',
+          headVersionId: 'html-v1',
+          selectedVersionId: 'html-v1',
+          canEdit: false,
+          versions: [
+            {
+              ...managedInspect.versions[0],
+              id: 'html-v1',
+              source: 'artifact',
+              fileId: 'artifact-html-1',
+              displayName: 'immersive-showcase.html',
+              contentType: 'text/html'
+            }
+          ]
+        }
+      })
+      await act(async () => {
+        root.render(<PreviewFileSurface item={managedHtmlItem} onClose={vi.fn()} />)
+      })
+
+      expect(container.querySelector('[aria-label="Open in browser"]')).toBeNull()
+      await click(container.querySelector('[aria-label="Download immersive-showcase.html"]'))
+      expect(saveManagedFile).toHaveBeenCalledTimes(1)
+
+      await act(async () => {
+        container
+          .querySelector('[data-testid="preview-content"]')
+          ?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+      })
+      const menu = document.body.querySelector('[data-testid="preview-content-context-menu"]')
+      expect(menu).not.toBeNull()
+      expect(menu?.textContent).not.toContain('Open in browser')
+      await clickMenuItem('Download')
+      expect(saveManagedFile).toHaveBeenCalledTimes(2)
+      expect(saveManagedFile).toHaveBeenLastCalledWith({
+        source: 'artifact',
+        projectId: 'project-1',
+        fileId: 'artifact-html-1',
+        versionId: 'html-v1',
+        suggestedName: 'immersive-showcase.html'
+      })
+      expect(container.querySelector('[aria-label="Saved immersive-showcase.html"]')).not.toBeNull()
+      expect(
+        document.body.querySelector('[data-testid="local-file-action-error-toast"]')
+      ).toBeNull()
+    }
+  )
+
+  it.each(['local', 'remote'] as const)(
+    'opens managed HTML from the %s Web header and menu',
+    async (location) => {
+      const webApi: Record<string, unknown> = {}
+      const openInBrowser = vi.fn().mockResolvedValue(undefined)
+      installWebRendererContracts(webApi, {
+        availableRpcChannels: new Set(location === 'local' ? ['artifacts:open-file'] : []),
+        restrictedRpcChannels: new Set(location === 'remote' ? ['artifacts:open-file'] : []),
+        invoke: vi.fn(),
+        subscribe: () => () => undefined,
+        nativeAdapters: { 'artifacts.openInBrowser': openInBrowser }
+      })
+      window.api.artifacts = webApi.artifacts as typeof window.api.artifacts
+      await act(async () => {
+        root.render(<PreviewFileSurface item={managedHtmlItem} onClose={vi.fn()} />)
+      })
+      await click(container.querySelector('[aria-label="Open in browser"]'))
+      await act(async () => {
+        container
+          .querySelector('[data-testid="preview-content"]')
+          ?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+      })
+      await clickMenuItem('Open in browser')
+      expect(openInBrowser).toHaveBeenCalledTimes(2)
+      expect(openInBrowser).toHaveBeenLastCalledWith({
+        projectId: 'project-1',
+        artifactId: 'artifact-html-1',
+        versionNumber: 1
+      })
+    }
+  )
+
+  it('shows the browser action for extensionless managed HTML MIME previews', async () => {
+    await act(async () => {
+      root.render(<PreviewFileSurface item={managedExtensionlessHtmlItem} onClose={vi.fn()} />)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(container.querySelector('[aria-label="Open in browser"]')).not.toBeNull()
+    await click(container.querySelector('[aria-label="Open in browser"]'))
+    expect(window.api.artifacts.openInBrowser).toHaveBeenCalledWith({
+      artifactId: 'artifact-html-1',
+      projectId: 'project-1',
+      versionNumber: 1
+    })
+  })
+
+  it('opens the latest managed HTML version when no version is selected', async () => {
+    await act(async () => {
+      root.render(
+        <PreviewFileSurface
+          item={{
+            ...managedExtensionlessHtmlItem,
+            selectedVersionId: undefined,
+            versionNumber: undefined
+          }}
+          onClose={vi.fn()}
+        />
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    await click(container.querySelector('[aria-label="Open in browser"]'))
+    expect(window.api.artifacts.openInBrowser).toHaveBeenCalledWith({
+      artifactId: 'artifact-html-1',
+      projectId: 'project-1'
+    })
+  })
+
+  it.each([undefined, 'html-v1'])(
+    'opens the rendered managed HTML Version with selection %s',
+    async (selection) => {
+      const versions = managedInspect.versions.map((version, index) => ({
+        ...version,
+        id: `html-v${index + 1}`,
+        fileId: 'artifact-html-1',
+        source: 'artifact' as const,
+        displayName: 'immersive-showcase.html',
+        contentType: 'text/html'
+      }))
+      window.api.managedFileVersions.inspect = vi.fn().mockResolvedValue({
+        ok: true,
+        value: {
+          ...managedInspect,
+          source: 'artifact',
+          fileId: 'artifact-html-1',
+          headVersionId: 'html-v2',
+          selectedVersionId: selection ?? 'html-v2',
+          versions
+        }
+      })
+      await act(async () => {
+        root.render(
+          <PreviewFileSurface
+            item={{ ...managedHtmlItem, selectedVersionId: selection, path: '/stale/report.html' }}
+            onClose={vi.fn()}
+          />
+        )
+      })
+      const renderedVersion = previewContentSpy.mock.lastCall?.[0].item.selectedVersionId
+      expect(renderedVersion).toBe(selection ?? 'html-v2')
+      await click(container.querySelector('[aria-label="Open in browser"]'))
+      expect(window.api.artifacts.openInBrowser).toHaveBeenCalledWith({
+        projectId: 'project-1',
+        artifactId: 'artifact-html-1',
+        versionNumber: selection ? 1 : 2
+      })
+    }
+  )
 
   it('leaves context-menu events outside the preview content region untouched', async () => {
     await act(async () => {
@@ -4816,6 +5577,30 @@ describe('PreviewFileSurface local file header', () => {
     )
   })
 
+  it('retries browser opening with the same immutable Version after a launch failure', async () => {
+    vi.mocked(window.api.artifacts.openInBrowser).mockRejectedValueOnce(
+      new Error('browser unavailable')
+    )
+    await act(async () => {
+      root.render(<PreviewFileSurface item={managedHtmlItem} onClose={vi.fn()} />)
+    })
+    await click(container.querySelector('[aria-label="Open in browser"]'))
+    const toast = document.body.querySelector('[data-testid="local-file-action-error-toast"]')
+    expect(toast?.textContent).toContain('Could not open this file.')
+    expect(toast?.textContent).toContain('browser unavailable')
+    await click(
+      [...(toast?.querySelectorAll<HTMLButtonElement>('button') ?? [])].find(
+        (button) => button.textContent === 'Retry'
+      ) ?? null
+    )
+    expect(window.api.artifacts.openInBrowser).toHaveBeenCalledTimes(2)
+    expect(window.api.artifacts.openInBrowser).toHaveBeenLastCalledWith({
+      projectId: 'project-1',
+      artifactId: 'artifact-html-1',
+      versionNumber: 1
+    })
+  })
+
   it('shows a retryable toast when a local file download fails', async () => {
     const saveManagedFile = vi.mocked(window.api.saveManagedFile)
     saveManagedFile.mockRejectedValueOnce(new Error('destination denied'))
@@ -4953,6 +5738,51 @@ const seedWorkspaceStores = (): void => {
 }
 
 describe('PreviewFileSurface View in context entry', () => {
+  it('stages a package attachment by ID and shows a failed staging action', async () => {
+    seedWorkspaceStores()
+    const receive = vi.fn().mockResolvedValueOnce(true).mockRejectedValueOnce(new Error('failed'))
+    const unregister = registerPackageAttachmentReceiver(receive)
+    try {
+      const item: PreviewFileItem = {
+        id: 'package-note',
+        type: 'file',
+        format: 'markdown',
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        source: 'packageAttachment',
+        name: 'introduction.md',
+        title: 'introduction.md',
+        path: packageAttachmentPreviewPath('att_note', 'a'.repeat(64))
+      }
+      await act(async () => root.render(<PreviewFileSurface item={item} onClose={vi.fn()} />))
+      const add = async (): Promise<void> => {
+        await act(async () => {
+          container
+            .querySelector('[data-testid="preview-content"]')
+            ?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+        })
+        const menu = document.querySelector('[data-testid="preview-content-context-menu"]')
+        const action = [...(menu?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])].find(
+          (row) => row.textContent === 'Add to chat'
+        )
+        expect(action).toBeDefined()
+        await act(async () => action?.click())
+      }
+      await add()
+      expect(receive).toHaveBeenCalledExactlyOnceWith({
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        attachmentId: 'att_note'
+      })
+      await add()
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        'Could not attach the file. Try again.'
+      )
+    } finally {
+      unregister()
+    }
+  })
+
   it('locates the source message of the selected artifact version after navigation', async () => {
     seedWorkspaceStores()
     useSearchMessageFocusStore.setState({ pending: undefined })

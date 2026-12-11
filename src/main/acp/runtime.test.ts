@@ -1,6 +1,12 @@
-import { AuthorizedDirectoryNotices } from '../local-fs/authorized-directories'
+import { AuthorizedDirectoriesDelivery } from '../local-fs/authorized-directories'
+import { ResourceRecorder, installResourceRecorder } from '../resource-diagnostics/recorder'
+import { ResourceLogStore } from '../resource-diagnostics/store'
 import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
-import { RuntimeSessionOwner } from '../session-persistence/runtime-session-owner'
+import {
+  RuntimeSessionOwner,
+  TERMINAL_ADMISSION_WAIT_BUDGET_MS,
+  TERMINAL_CONTINUATION_WAIT_BUDGET_MS
+} from '../session-persistence/runtime-session-owner'
 import { SessionSpecialistReconfiguration } from '../specialist/session-reconfiguration'
 import { createClaudeCodeCompletionGateRuntime } from '../agents/claude-code-handoff'
 import { AcpRuntimeCoordinator } from './runtime-coordinator'
@@ -13,6 +19,7 @@ import {
 } from '../agents/completion-handoff-lifecycle'
 import { NotebookExecutionStopError } from '../../shared/notebook-execution-error'
 import { createFrameNotebookLane } from '../notebook/lane-identity'
+import { createArtifactHandlers } from '../artifacts/ipc'
 import { createArtifactSaveFixture } from '../artifacts/save-test-fixtures'
 import sharp from 'sharp'
 import * as attachmentMedia from '../uploads/attachment-media'
@@ -31,14 +38,18 @@ import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { PassThrough, Readable, Writable } from 'node:stream'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('electron', () => ({ app: { getPath: () => tmpdir(), isPackaged: true } }))
 
-import { AcpRuntime } from './runtime.test-utils'
+import {
+  ClaudeProtocolFixtureRuntime as AcpRuntime,
+  shortenIdleReleaseWindow
+} from './runtime.test-utils'
 import type { AcpPromptContentOwner } from './prompt-content-owner'
 import { createAcpTaskAgentPort } from './task-agent-port'
 import { createAcpDelegateExecution } from '../delegation/acp-execution'
+import { createDelegationSettlementContinuationDispatch } from '../delegation/settlement-continuation-dispatch'
 import { loadManagedCodexErrorHandler } from '../settings/codex-error.test-utils'
 import type { AcpAgentConnectionAdapter } from './agent-connection-adapter'
 import type { AcpConnectionCloseWorkflow } from './connection-close-workflow'
@@ -55,6 +66,7 @@ import {
   ACP_PROMPT_FAILED_EVENT_TITLE,
   type AcpContextUsage,
   type AcpPermissionResponse,
+  type AcpPromptRequest,
   type AcpPermissionRequest,
   type AcpRuntimeEvent,
   type AcpStateSnapshot
@@ -68,6 +80,9 @@ import {
   claudeCodeFramework,
   codeBuddyFramework,
   codexFramework,
+  createPiFramework,
+  getAgentFramework,
+  listAgentFrameworks,
   opencodeFramework,
   type AgentModelChangeTarget,
   type ResolvedAgentBackend
@@ -104,16 +119,37 @@ import {
 } from '../../shared/session-persistence'
 import { SessionPersistenceCoordinator } from '../session-persistence/coordinator'
 import { SessionRepository } from '../session-persistence/repository'
-import { initDataRoot } from '../storage-root'
+import { initDataRoot, resolveDataRoot } from '../storage-root'
+import { composeApplicationRuntime } from '../application-runtime'
+import { composeBackgroundResults } from '../composition/background-results'
+
 import { HeadlessTaskApi } from '../web-service/task-api'
-import type { ActivePlanProjection } from '../../shared/session-plan/contract'
+import { createPlanDocumentV1, type ActivePlanProjection } from '../../shared/session-plan/contract'
 import { UploadRepository } from '../uploads/repository'
 import { stageUploadFixtures } from '../uploads/repository.test-utils'
-import { MAX_INLINE_IMAGE_TOTAL_BASE64_BYTES } from '../uploads/attachment-media'
+import {
+  MAX_INLINE_IMAGE_TOTAL_BASE64_BYTES,
+  prepareModelImageData
+} from '../uploads/attachment-media'
 import { ConversationSkillImporter, SkillImportApprovalBroker } from '../skills/conversation-import'
 import type { PermissionGrantRegistry } from '../permission-grants/registry'
-import { createProjectDbClient, migrateApplicationDatabase } from '../projects/prisma-client'
+import {
+  createProjectDbClient,
+  disconnectProjectDbClient,
+  getProjectDbClient,
+  migrateApplicationDatabase
+} from '../projects/prisma-client'
+import { ComputeJobRepository } from '../compute/job-repository'
+import { toJobSummary } from '../compute/job-notifier'
 import { NotebookLocalRpcServer } from '../notebook/local-rpc-server'
+import { healthyNotebookMemoryPolicy } from '../notebook/memory-policy.test-support'
+import {
+  NotebookExecutionIntentOwner,
+  notebookExecutionIntent,
+  withNotebookUserOperation,
+  withNotebookExecutionIntent
+} from '../notebook/execution-intent'
+import { fetchLocalRpc } from '../local-rpc-transport'
 import { NotebookRuntimeService } from '../notebook/runtime-service'
 import { NotebookRunRepository } from '../notebook/repository'
 import {
@@ -219,12 +255,23 @@ const createDeferred = <Value = void>(): Deferred<Value> => {
   return { promise, resolve, reject }
 }
 
+type FakePromptContext = {
+  sessionId: string
+  text: string
+  prompt: ContentBlock[]
+  notifySessionUpdate: (update: SessionNotification['update']) => Promise<void>
+  requestPermission: (
+    toolCall: acp.RequestPermissionRequest['toolCall']
+  ) => Promise<acp.RequestPermissionResponse>
+}
+
 // Starts an in-memory fake agent that can create sessions, stream replies, and close sessions.
 const startFakeAgent = (
   process: FakeAgentProcess,
   sessionIds: string[],
   options: {
     supportsResume?: boolean
+    advertiseSteering?: boolean
     modes?: SessionModeState
     configOptions?: SessionConfigOption[]
     // Option set the set_config_option RESPONSE reports back. Agents rebuild their options when a
@@ -240,6 +287,7 @@ const startFakeAgent = (
     // When true, the resume handler rejects with the ACP "Resource not found" (-32002) — the signal a
     // replaced agent (e.g. after a provider switch) gives for a session id it does not hold.
     resumeNotFound?: boolean
+    resumePiSessionMissing?: boolean
     // When true, the resume handler rejects with a detail-free generic "Internal error" (-32603).
     resumeInternalError?: boolean
     // A plain handler error is serialized by the ACP SDK as -32603 with the original message in
@@ -265,11 +313,9 @@ const startFakeAgent = (
     onResume?: (sessionId: string) => Promise<void> | void
     onSetMode?: (context: { sessionId: string; modeId: string }) => Promise<void> | void
     onClose?: (sessionId: string) => Promise<void> | void
-    onPrompt?: (context: {
-      sessionId: string
-      text: string
-      prompt: ContentBlock[]
-    }) => Promise<PromptResponse | void> | PromptResponse | void
+    onPrompt?: (
+      context: FakePromptContext
+    ) => Promise<PromptResponse | void> | PromptResponse | void
     updatesForPrompt?: (text: string) => SessionNotification['update'][]
     elicitationForPrompt?: (context: {
       sessionId: string
@@ -338,6 +384,7 @@ const startFakeAgent = (
             ...(options.supportsResume === false ? {} : { resume: {} })
           }
         },
+        ...(options.advertiseSteering ? { _meta: { steering: { supported: true } } } : {}),
         authMethods: []
       }
     })
@@ -381,6 +428,9 @@ const startFakeAgent = (
 
       if (options.resumeNotFound) {
         throw acp.RequestError.resourceNotFound(ctx.params.sessionId)
+      }
+      if (options.resumePiSessionMissing) {
+        throw acp.RequestError.invalidParams(undefined, `unknown session: ${ctx.params.sessionId}`)
       }
 
       if (options.resumeInternalError) {
@@ -453,7 +503,21 @@ const startFakeAgent = (
       const promptResponse = await options.onPrompt?.({
         sessionId: ctx.params.sessionId,
         text,
-        prompt: ctx.params.prompt
+        prompt: ctx.params.prompt,
+        notifySessionUpdate: (update) =>
+          ctx.client.notify(acp.methods.client.session.update, {
+            sessionId: ctx.params.sessionId,
+            update
+          }),
+        requestPermission: (toolCall) =>
+          ctx.client.request(acp.methods.client.session.requestPermission, {
+            sessionId: ctx.params.sessionId,
+            toolCall,
+            options: [
+              { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+              { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' }
+            ]
+          })
       })
       const elicitation = options.elicitationForPrompt?.({
         sessionId: ctx.params.sessionId,
@@ -540,6 +604,11 @@ const startFakeAgent = (
       })
       return promptResponse ?? { stopReason: 'end_turn' }
     })
+    .onRequest(
+      ACP_STEERING_METHOD,
+      (params) => params,
+      () => ({ outcome: 'injected' })
+    )
     .onNotification(acp.methods.agent.session.cancel, (ctx) => {
       cancelledSessions.push(ctx.params.sessionId)
       return undefined
@@ -581,6 +650,13 @@ const createModes = (
 ): SessionModeState => ({
   currentModeId,
   availableModes: ids.map((id) => ({ id, name: id }))
+})
+
+it('uses Open Science Agent when the runtime has no framework selection', () => {
+  const options = { appVersion: '0.1.0', defaultCwd: '/workspace' }
+  expect(composeAcpRuntimeBaseOwners(options).backendGeneration.current.framework.id).toBe(
+    'open-science-agent'
+  )
 })
 
 const startPendingReviewerRace = async (
@@ -1217,6 +1293,486 @@ afterEach(async () => {
   }
 })
 
+beforeEach(shortenIdleReleaseWindow)
+
+describe('completed coordinator process release', () => {
+  it.each(['disconnect', 'quit', 'update'] as const)(
+    'retains unconfirmed disconnect cleanup for a later %s retry',
+    async (retry) => {
+      const process = new FakeAgentProcess()
+      startFakeAgent(process, ['session'])
+      const onDisconnected = vi.fn()
+      const onSessionUnavailable = vi.fn()
+      let runtime!: AcpRuntime
+      const coordinator = new AcpRuntimeCoordinator(
+        (callbacks) => {
+          runtime = new AcpRuntime({
+            appVersion: 'test',
+            defaultCwd: '/workspace',
+            callbacks,
+            spawnAgent: () => asAgentProcess(process)
+          })
+          return runtime
+        },
+        {},
+        '/workspace',
+        undefined,
+        onDisconnected,
+        onSessionUnavailable
+      )
+      try {
+        await coordinator.createSession({ cwd: '/workspace' })
+        vi.mocked(terminateProcessTree).mockResolvedValueOnce({ reaped: false })
+        await expect(coordinator.disconnect()).resolves.toBeDefined()
+        expect(process.killed).toBe(false)
+        expect(onDisconnected).not.toHaveBeenCalled()
+        expect(coordinator.getSnapshot().sessionIds).toEqual([])
+        expect(onSessionUnavailable).toHaveBeenCalledWith('session')
+
+        if (retry === 'disconnect') await coordinator.disconnect()
+        else if (retry === 'quit')
+          await expect(coordinator.shutdownForQuit()).resolves.toEqual({ reaped: true })
+        else await expect(coordinator.shutdownForUpdateGate()).resolves.toEqual({ reaped: true })
+        expect(process.killed).toBe(true)
+        expect(onDisconnected).toHaveBeenCalledOnce()
+      } finally {
+        await coordinator.shutdownForQuit()
+        await runtime.shutdownForQuit()
+      }
+    }
+  )
+
+  describe('shared Reviewer activity', () => {
+    const request = {
+      cwd: '/workspace',
+      mcpServers: [
+        {
+          type: 'http' as const,
+          name: 'open-science-reviewer',
+          url: 'http://127.0.0.1:1/mcp',
+          headers: []
+        }
+      ]
+    }
+    const createReviewerRuntime = (
+      options: Parameters<typeof startFakeAgent>[2] = {}
+    ): {
+      process: FakeAgentProcess
+      agent: ReturnType<typeof startFakeAgent>
+      coordinator: AcpRuntimeCoordinator
+    } => {
+      const process = new FakeAgentProcess()
+      const agent = startFakeAgent(process, ['main', 'reviewer-1', 'reviewer-2'], options)
+      const coordinator = new AcpRuntimeCoordinator(
+        (callbacks) =>
+          new AcpRuntime({
+            appVersion: 'test',
+            defaultCwd: '/workspace',
+            callbacks,
+            spawnAgent: () => asAgentProcess(process)
+          }),
+        {},
+        '/workspace'
+      )
+      return { process, agent, coordinator }
+    }
+    // Standalone Reviews prompt the ephemeral SDK session directly, without coordinator prompt hooks.
+    const review = (coordinator: AcpRuntimeCoordinator): Promise<PromptResponse> =>
+      coordinator.withActivity({}, async (activity) => {
+        const { session } = await activity.buildReviewerSession(request)
+        try {
+          return await session.prompt([{ type: 'text', text: 'review' }])
+        } finally {
+          activity.disposeReviewerSession(session)
+        }
+      })
+
+    it.each(['success', 'prompt failure', 'session startup failure'] as const)(
+      'releases its cold provider after %s',
+      async (outcome) => {
+        const { process, coordinator } = createReviewerRuntime({
+          ...(outcome === 'session startup failure'
+            ? { newSessionError: new Error('Reviewer startup failed') }
+            : {}),
+          onPrompt: () => {
+            if (outcome === 'prompt failure') throw new Error('Reviewer prompt failed')
+          }
+        })
+        try {
+          if (outcome === 'success') await expect(review(coordinator)).resolves.toBeDefined()
+          else await expect(review(coordinator)).rejects.toThrow()
+          await vi.waitFor(() => {
+            expect(process.killed).toBe(true)
+            expect(coordinator.getSnapshot().status).toBe('idle')
+          })
+        } finally {
+          await coordinator.shutdownForQuit()
+        }
+      }
+    )
+
+    it('preserves an active main sibling until its prompt settles', async () => {
+      const started = createDeferred()
+      const finish = createDeferred()
+      const { process, coordinator } = createReviewerRuntime({
+        onPrompt: async ({ sessionId }) => {
+          if (sessionId === 'main') {
+            started.resolve()
+            await finish.promise
+          }
+        }
+      })
+      let main: Promise<unknown> | undefined
+      try {
+        const session = await coordinator.createSession({ cwd: '/workspace' })
+        main = coordinator.sendPrompt({ sessionId: session.sessionId, text: 'main task' })
+        await started.promise
+        await review(coordinator)
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(process.killed).toBe(false)
+        finish.resolve()
+        await main
+        await vi.waitFor(() => expect(process.killed).toBe(true))
+      } finally {
+        finish.resolve()
+        await main
+        await coordinator.shutdownForQuit()
+      }
+    })
+
+    it('preserves the provider between nested Review steps until the outer activity settles', async () => {
+      const { process, agent, coordinator } = createReviewerRuntime()
+      try {
+        await coordinator.withActivity({}, async () => {
+          await review(coordinator)
+          await new Promise((resolve) => setTimeout(resolve, 0))
+          expect(process.killed).toBe(false)
+          await review(coordinator)
+          expect(process.killed).toBe(false)
+        })
+        expect(agent.prompts).toHaveLength(2)
+        await vi.waitFor(() => expect(process.killed).toBe(true))
+      } finally {
+        await coordinator.shutdownForQuit()
+      }
+    })
+  })
+
+  it.each([false, true])(
+    'protects queued admission without blocking provider reconnect=%s',
+    async (reconnect) => {
+      const process = new FakeAgentProcess()
+      const started = createDeferred()
+      const finish = createDeferred()
+      const nextAdmission = createDeferred()
+      const allowNextAdmission = createDeferred()
+      const allowFirstSettlement = createDeferred()
+      let admissions = 0
+      let settlements = 0
+      let turns = 0
+      const agent = startFakeAgent(process, ['session'], {
+        onPrompt: async () => {
+          if (++turns === 1) {
+            started.resolve()
+            await finish.promise
+          }
+        }
+      })
+      const coordinator = new AcpRuntimeCoordinator(
+        (callbacks) =>
+          new AcpRuntime({
+            appVersion: 'test',
+            defaultCwd: '/workspace',
+            callbacks,
+            spawnAgent: () => asAgentProcess(process)
+          }),
+        {},
+        '/workspace',
+        undefined,
+        undefined,
+        undefined,
+        {},
+        undefined,
+        {
+          pendingPermissions: () => [],
+          subscribe: () => () => undefined,
+          respondToPermission: async () => false,
+          setPermissionProfile: async () => undefined,
+          stopSession: async () => undefined,
+          stopAll: async () => undefined,
+          shutdown: async () => undefined,
+          shutdownForQuit: async () => undefined,
+          shutdownForUpdateGate: async () => undefined,
+          deleteSession: async () => undefined,
+          deleteProject: async () => undefined,
+          rootTurnStarted: async () => {
+            if (++admissions === 2) {
+              nextAdmission.resolve()
+              await allowNextAdmission.promise
+            }
+            return `lease-${admissions}`
+          },
+          rootTurnEnded: async () => {
+            if (++settlements === 1) await allowFirstSettlement.promise
+          }
+        }
+      )
+      try {
+        await coordinator.createSession({ cwd: '/workspace' })
+        const first = coordinator.sendPrompt({ sessionId: 'session', text: 'first' })
+        await started.promise
+        const second = coordinator.sendPrompt({ sessionId: 'session', text: 'second' })
+        const completion = Promise.allSettled([first, second])
+        finish.resolve()
+        await nextAdmission.promise
+        allowFirstSettlement.resolve()
+        await first
+        expect(process.killed).toBe(false)
+        if (reconnect) await coordinator.requestProviderReconnect()
+        allowNextAdmission.resolve()
+        const outcomes = await completion
+        if (reconnect) {
+          expect(outcomes[1].status).toBe('rejected')
+          expect(agent.prompts).toHaveLength(1)
+        } else {
+          expect(outcomes.map(({ status }) => status)).toEqual(['fulfilled', 'fulfilled'])
+          expect(agent.prompts).toHaveLength(2)
+        }
+        await vi.waitFor(() => expect(process.killed).toBe(true))
+      } finally {
+        allowFirstSettlement.resolve()
+        allowNextAdmission.resolve()
+        finish.resolve()
+        await coordinator.shutdownForQuit()
+      }
+    }
+  )
+
+  it('keeps a shared process until the last sibling prompt finishes', async () => {
+    const process = new FakeAgentProcess()
+    const started = createDeferred()
+    const finish = createDeferred()
+    startFakeAgent(process, ['busy', 'finished'], {
+      onPrompt: async ({ sessionId }) => {
+        if (sessionId === 'busy') {
+          started.resolve()
+          await finish.promise
+        }
+      }
+    })
+    const coordinator = new AcpRuntimeCoordinator(
+      (callbacks) =>
+        new AcpRuntime({
+          appVersion: 'test',
+          defaultCwd: '/workspace',
+          callbacks,
+          spawnAgent: () => asAgentProcess(process)
+        }),
+      {},
+      '/workspace'
+    )
+    try {
+      await coordinator.createSession({ cwd: '/workspace' })
+      await coordinator.createSession({ cwd: '/workspace' })
+      const busy = coordinator.sendPrompt({ sessionId: 'busy', text: 'long task' })
+      await started.promise
+      await coordinator.sendPrompt({ sessionId: 'finished', text: 'short task' })
+      expect(process.killed).toBe(false)
+      finish.resolve()
+      await busy
+      await vi.waitFor(() => expect(process.killed).toBe(true))
+    } finally {
+      finish.resolve()
+      await coordinator.shutdownForQuit()
+    }
+  })
+
+  it.each(['same context', 'other runtime', 'other provider Session', 'history replay'] as const)(
+    'scopes successive Main sends after native OpenCode reconnects with %s',
+    async (transition) => {
+      const processes: FakeAgentProcess[] = []
+      const agents: ReturnType<typeof startFakeAgent>[] = []
+      const coordinator = new AcpRuntimeCoordinator(
+        (callbacks) =>
+          new AcpRuntime({
+            appVersion: 'test',
+            defaultCwd: '/workspace',
+            callbacks,
+            resolveBackend: () => {
+              const process = new FakeAgentProcess()
+              processes.push(process)
+              agents.push(startFakeAgent(process, [`opencode-session-${processes.length}`]))
+              return {
+                framework: { ...opencodeFramework, spawn: () => asAgentProcess(process) },
+                executablePath: '/bin/opencode',
+                env: {}
+              }
+            }
+          }),
+        {},
+        '/workspace'
+      )
+      const cwd = '/workspace'
+      const agentTarget = {
+        frameworkId: 'opencode',
+        providerId: 'test-provider',
+        reasoningEffort: 'medium'
+      } as const
+      try {
+        const { sessionId, providerSessionId } = await coordinator.createSession({
+          cwd,
+          agentTarget
+        })
+        for (const [index, text] of ['First task', 'Second task', 'Third task'].entries()) {
+          const targetProviderSessionId =
+            transition === 'other provider Session' && index === 1
+              ? 'another-provider-session'
+              : providerSessionId
+          if (index > 0) {
+            const resumed = await coordinator.resumeSession({
+              sessionId,
+              providerSessionId: targetProviderSessionId,
+              cwd,
+              agentTarget:
+                transition === 'other runtime' && index === 1
+                  ? { ...agentTarget, model: 'other-model' }
+                  : agentTarget
+            })
+            expect(resumed.providerSessionId).toBe(targetProviderSessionId)
+            expect(resumed.contextReset).not.toBe(true)
+            expect(agents[index].newSessions).toHaveLength(0)
+            expect(agents[index].resumedSessions).toMatchObject([
+              { sessionId: targetProviderSessionId }
+            ])
+          }
+          await coordinator.sendPrompt({
+            sessionId,
+            text,
+            ...(transition === 'history replay' && index === 1
+              ? { historyPreamble: 'Earlier conversation' }
+              : {})
+          })
+          expect(agents[index].prompts).toMatchObject([
+            { sessionId: targetProviderSessionId, text: expect.stringContaining(text) }
+          ])
+          await vi.waitFor(() => expect(processes[index].killed).toBe(true))
+          expect(coordinator.getSnapshot().sessionIds).not.toContain(sessionId)
+        }
+        const requiresRevocation = transition !== 'same context'
+        expect(
+          agents.map(({ prompts }) => prompts[0].text.includes('<open_science_main_agent_scope>'))
+        ).toEqual([false, requiresRevocation, requiresRevocation])
+      } finally {
+        await coordinator.shutdownForQuit()
+      }
+    }
+  )
+
+  it.each([
+    ['Claude Code', claudeCodeFramework, 'claude-anthropic'],
+    ['OpenCode', opencodeFramework, 'opencode-openai'],
+    ['Codex Responses', codexFramework, 'codex-responses'],
+    ['Codex Bridge', codexFramework, 'codex-bridge'],
+    ['CodeBuddy', codeBuddyFramework, 'codebuddy-openai'],
+    ['Pi', getAgentFramework('pi'), 'pi']
+  ] as const)(
+    'releases %s after activity settles and resumes the same conversation',
+    async (_name, framework, modelRoute) => {
+      const processes: FakeAgentProcess[] = []
+      const agents: ReturnType<typeof startFakeAgent>[] = []
+      const releases: ReturnType<typeof createBackendLeaseHarness>[] = []
+      const coordinator = new AcpRuntimeCoordinator(
+        (callbacks) =>
+          new AcpRuntime({
+            appVersion: 'test',
+            defaultCwd: '/workspace',
+            callbacks,
+            resolveBackend: () => {
+              const process = new FakeAgentProcess()
+              processes.push(process)
+              agents.push(
+                startFakeAgent(
+                  process,
+                  [`00000000-0000-4000-8000-${String(processes.length).padStart(12, '0')}`],
+                  {
+                    modes: createModes([
+                      'read-only',
+                      'agent',
+                      'agent-full-access',
+                      'default',
+                      'bypassPermissions'
+                    ])
+                  }
+                )
+              )
+              const lease = createBackendLeaseHarness()
+              releases.push(lease)
+              return {
+                framework: { ...framework, spawn: () => asAgentProcess(process) },
+                executablePath: '/bin/agent',
+                env: {},
+                modelRoute,
+                ...(modelRoute === 'codex-bridge'
+                  ? {
+                      responsesTransportLease: lease.lease,
+                      providerContinuityToken: `bridge-${processes.length}`
+                    }
+                  : {})
+              }
+            }
+          }),
+        {},
+        '/workspace'
+      )
+      try {
+        const created = await coordinator.createSession({ cwd: '/workspace' })
+        await coordinator.withActivity(
+          { session: { sessionId: created.sessionId, cwd: '/workspace' } },
+          async (activity) => {
+            await activity.sendPrompt({ sessionId: created.sessionId, text: 'First task' })
+            expect(processes[0].killed).toBe(false)
+          }
+        )
+        await vi.waitFor(() => expect(processes[0].killed).toBe(true))
+        expect(coordinator.getSnapshot().sessionIds).not.toContain(created.sessionId)
+        if (modelRoute === 'codex-bridge') expect(releases[0].release).toHaveBeenCalledOnce()
+        const resumed = await coordinator.resumeSession({
+          sessionId: created.sessionId,
+          providerSessionId: created.providerSessionId,
+          providerContinuityToken: created.providerContinuityToken,
+          cwd: '/workspace',
+          permissionProfile: 'ask'
+        })
+        expect(resumed.sessionId).toBe(created.sessionId)
+        if (modelRoute === 'codex-bridge') {
+          expect(resumed.contextReset).toBe(true)
+          expect(agents[1].newSessions).toHaveLength(1)
+        } else {
+          expect(resumed.contextReset).not.toBe(true)
+          expect(agents[1].resumedSessions[0].sessionId).toBe(created.providerSessionId)
+        }
+        await coordinator.sendPrompt({
+          sessionId: created.sessionId,
+          text: 'Next task',
+          ...(resumed.contextReset
+            ? { contextReset: true, historyPreamble: 'First task persisted transcript' }
+            : {})
+        })
+        await vi.waitFor(() => expect(processes[1].killed).toBe(true))
+        expect(agents[1].prompts).toHaveLength(1)
+        expect(agents[0].prompts[0].text).not.toContain('<open_science_main_agent_scope>')
+        expect(agents[1].prompts[0].text.includes('<open_science_main_agent_scope>')).toBe(
+          resumed.contextReset === true
+        )
+        if (resumed.contextReset)
+          expect(JSON.stringify(agents[1].prompts)).toContain('First task persisted transcript')
+      } finally {
+        await coordinator.shutdownForQuit()
+      }
+    }
+  )
+})
+
 describe('ACP runtime migration write-gate', () => {
   it('checks application context after admission and before the provider sees the correction', async () => {
     const process = new FakeAgentProcess()
@@ -1302,7 +1858,12 @@ describe('ACP runtime migration write-gate', () => {
           expect.objectContaining({
             kind: 'error',
             text: expect.stringContaining(capacityError),
-            providerError: true
+            failure: {
+              category: 'service',
+              reason: 'service/unavailable',
+              responseMessage: capacityError,
+              diagnostics: { code: 'overloaded_error', raw: `Internal error: ${capacityError}` }
+            }
           })
         ])
       )
@@ -1696,7 +2257,7 @@ describe('ACP runtime migration write-gate', () => {
 
     try {
       await expect(runtime.createSession({ cwd: '/workspace' })).rejects.toThrow(
-        'The selected model "gpt-subscription" is not available for this Codex account.'
+        'The selected model "gpt-subscription" is not available for this account.'
       )
     } finally {
       disposeSpy.mockRestore()
@@ -1825,6 +2386,37 @@ describe('ACP runtime migration write-gate', () => {
     } finally {
       disposeSpy.mockRestore()
     }
+  })
+
+  it('refuses to start a CodeBuddy subscription reviewer on a different model', async () => {
+    const process = new FakeAgentProcess()
+    startFakeAgent(process, ['reviewer-session'])
+    const runtime = new AcpRuntime({
+      appVersion: 'test',
+      defaultCwd: '/workspace',
+      resolveBackend: () => ({
+        framework: { ...codeBuddyFramework, spawn: () => asAgentProcess(process) },
+        executablePath: '/codebuddy',
+        env: {},
+        modelRoute: 'codebuddy-subscription',
+        sessionModel: 'requested-model',
+        sessionModelRequired: true
+      }),
+      framework: codeBuddyFramework
+    })
+    await expect(
+      runtime.buildReviewerSession({
+        cwd: '/workspace',
+        mcpServers: [
+          {
+            type: 'http',
+            name: 'open-science-reviewer',
+            url: 'http://127.0.0.1:1/mcp',
+            headers: []
+          }
+        ]
+      })
+    ).rejects.toThrow('not available for this account')
   })
 
   it('skips set_config_option when a required subscription model already matches currentValue', async () => {
@@ -2245,6 +2837,7 @@ describe('host-owned Shell destination approval contract', () => {
               executionId: 'run-fixture',
               commandFingerprint: 'a'.repeat(64),
               hostname: 'service.example.test',
+              protocol: 'http',
               port: 443,
               runtime: 'bash'
             }
@@ -2988,6 +3581,114 @@ const RESTORED_CONTINUATION_FRAMEWORKS = [
 ] as const
 
 describe('ACP runtime restored permission continuation', () => {
+  it('tracks a restored Task permission before resuming the original provider turn', async () => {
+    const process = new FakeAgentProcess()
+    const fakeAgent = startFakeAgent(process, ['restored-session'])
+    const admitted = vi.fn()
+    const dispatched = vi.fn()
+    const request = {
+      projectId: 'project-1',
+      sessionId: 'restored-session',
+      requestId: 'permission-restored',
+      optionId: 'once'
+    }
+    let context: SessionRuntimeContext = {
+      version: 1,
+      revision: 1,
+      permission: {
+        state: 'pending',
+        originatingPromptMessageId: 'prompt-1',
+        fingerprint: 'a'.repeat(64),
+        createdAt: 2,
+        request: {
+          requestId: request.requestId,
+          sessionId: request.sessionId,
+          toolCallId: 'read-table',
+          title: 'Read study table',
+          isMcp: true,
+          mcpIdentity: 'science/read_table',
+          options: [{ optionId: 'once', name: 'Once', kind: 'allow_once' }]
+        }
+      }
+    }
+    const session = (): PersistedChatSession =>
+      materializeSessionConversationGraph({
+        ...createRestoredContinuationSession(),
+        runtimeContext: context,
+        activities: [
+          {
+            id: 'read-table',
+            promptMessageId: 'prompt-1',
+            title: 'Read study table',
+            status: 'pending',
+            kind: 'tool',
+            eventIds: [],
+            sortIndex: 0,
+            createdAt: 2,
+            updatedAt: 2
+          }
+        ]
+      })
+    const runtime = new AcpRuntime({
+      appVersion: '0.1.0',
+      defaultCwd: '/workspace',
+      framework: claudeCodeFramework,
+      spawnAgent: () => asAgentProcess(process),
+      trackTaskContinuation: (identity, send) => {
+        admitted(identity)
+        expect(fakeAgent.prompts).toHaveLength(0)
+        return send(dispatched)
+      },
+      permissionWait: {
+        sessions: {
+          readSessionRuntimeContext: async () => structuredClone(context),
+          patchSessionRuntimeContext: async (command) => {
+            command.beforePersist?.(session())
+            context = { ...context, ...command.patch, revision: context.revision + 1 }
+            return structuredClone(context)
+          },
+          containsMessageOnActiveBranch: async () => true,
+          loadSessionForContinuation: async () => session()
+        }
+      }
+    })
+    try {
+      await runtime.createSession({ cwd: '/workspace', projectId: request.projectId })
+      const decision = {
+        promptMessageId: 'prompt-1',
+        source: 'user_relay' as const,
+        assertCurrent: () => {},
+        record: vi.fn(async () => {}),
+        commit: async (operation: () => Promise<boolean>) => operation()
+      }
+      await expect(
+        runtime.restoreTaskPermission(request, { ...decision, branchId: 'wrong-branch' })
+      ).rejects.toThrow('Message Branch')
+      expect(admitted).not.toHaveBeenCalled()
+      expect(decision.record).not.toHaveBeenCalled()
+      expect(context.permission?.state).toBe('pending')
+
+      const branchId = session().conversationGraph!.branches[0]!.id
+      await expect(runtime.restoreTaskPermission(request, { ...decision, branchId })).resolves.toBe(
+        true
+      )
+      await vi.waitFor(() => expect(context.permission).toBeUndefined())
+      expect(admitted).toHaveBeenCalledExactlyOnceWith({
+        kind: 'permission',
+        projectId: request.projectId,
+        sessionId: request.sessionId,
+        attemptId: request.requestId,
+        originalPromptMessageId: 'prompt-1',
+        promptMessageId: 'prompt-1'
+      })
+      expect(dispatched).toHaveBeenCalledOnce()
+      expect(decision.record).toHaveBeenCalledExactlyOnceWith('unconfirmed')
+      expect(fakeAgent.prompts).toHaveLength(1)
+    } finally {
+      runtime.shutdown()
+    }
+  })
+
   it('keeps the original Notebook presentation id while authorizing the provider replay id', async () => {
     const process = new FakeAgentProcess()
     const originalToolCallId = 'notebook-original'
@@ -4445,7 +5146,16 @@ describe('ACP runtime session management', () => {
       'codex-responses-compatibility',
       'codex:provider-a'
     ],
-    ['Codex Bridge', codexFramework, 'codex-bridge', 'codex:provider-a']
+    ['Codex Bridge', codexFramework, 'codex-bridge', 'codex:provider-a'],
+    [
+      'Pi',
+      createPiFramework({
+        assertApprovedAdapter: () => undefined,
+        mapPermissionProfile: claudeCodeFramework.mapPermissionProfile
+      }),
+      'pi',
+      'pi:provider-a'
+    ]
   ] as const
 
   const createSideChatMcpHost = (): {
@@ -4468,12 +5178,68 @@ describe('ACP runtime session management', () => {
     }
   }
 
+  const probePiSideChatPermissions = async (
+    context: FakePromptContext,
+    responses: Map<string, acp.RequestPermissionResponse>
+  ): Promise<void> => {
+    const relayName = 'mcp__open_science_host_message__send_message'
+    const relayInput = { target: 'main', text: 'relay' }
+    const calls = [
+      { toolCallId: 'relay', name: relayName, rawInput: relayInput },
+      {
+        toolCallId: 'notebook',
+        name: 'mcp__open_science_notebook__repl_execute',
+        rawInput: { code: '1 + 1' }
+      },
+      { toolCallId: 'native', name: 'bash', rawInput: { command: 'ls' } },
+      { toolCallId: 'changed-input', name: relayName, rawInput: relayInput }
+    ]
+    for (const call of calls) {
+      const toolCall = { ...call, title: relayName, kind: 'other' as const }
+      await context.notifySessionUpdate({
+        sessionUpdate: 'tool_call',
+        status: 'pending',
+        ...toolCall
+      } as SessionNotification['update'])
+      responses.set(
+        call.toolCallId,
+        await context.requestPermission({
+          ...toolCall,
+          ...(call.toolCallId === 'changed-input'
+            ? { rawInput: { target: 'main', text: 'injected' } }
+            : {}),
+          ...(['notebook', 'native'].includes(call.toolCallId)
+            ? { _meta: { toolName: relayName } }
+            : {})
+        })
+      )
+    }
+  }
+
+  const expectPiSideChatPermissions = (
+    responses: Map<string, acp.RequestPermissionResponse>
+  ): void => {
+    expect(Object.fromEntries(responses)).toEqual({
+      relay: { outcome: { outcome: 'selected', optionId: 'allow-once' } },
+      notebook: { outcome: { outcome: 'cancelled' } },
+      native: { outcome: { outcome: 'cancelled' } },
+      'changed-input': { outcome: { outcome: 'cancelled' } }
+    })
+  }
+
   it.each(sideChatRecoveryCases)(
     'keeps the host-message-only capability when a %s Side chat resumes',
     async (_name, framework, modelRoute, backendId) => {
       const process = new FakeAgentProcess()
+      const permissionResponses = new Map<string, acp.RequestPermissionResponse>()
       const fakeAgent = startFakeAgent(process, [], {
         supportsResume: true,
+        ...(framework.id === 'pi'
+          ? {
+              onPrompt: (context: FakePromptContext) =>
+                probePiSideChatPermissions(context, permissionResponses)
+            }
+          : {}),
         ...(framework.id === 'codex'
           ? { modes: createModes(['read-only', 'agent', 'agent-full-access'], 'agent') }
           : {})
@@ -4493,7 +5259,24 @@ describe('ACP runtime session management', () => {
         }),
         mcpHttpHost: host,
         sessionCapabilityPolicy: SIDE_CHAT_SESSION_CAPABILITY_POLICY,
-        sideChat: { sendMessage }
+        sideChat: { sendMessage },
+        callbacks: {
+          onPermissionRequest: (request) => {
+            const allow =
+              request.mcpIdentity === 'open-science-host-message/send_message'
+                ? request.options.find((option) => option.kind === 'allow_once')
+                : undefined
+            void runtime.respondToPermission({
+              requestId: request.requestId,
+              ...(allow ? { optionId: allow.optionId } : { cancelled: true })
+            })
+          }
+        },
+        notebook: {
+          projectId: 'side-project',
+          mcpEntryPath: '/app/main.js',
+          getRpcConnection: async () => ({ endpoint: 'http://127.0.0.1:4', token: 'notebook' })
+        }
       })
 
       await runtime.resumeSession({
@@ -4517,6 +5300,13 @@ describe('ACP runtime session management', () => {
         'side-chat-restored',
         expect.objectContaining({ sendMessage: expect.any(Function) })
       )
+      if (framework.id === 'pi') {
+        await runtime.sendPrompt({
+          sessionId: 'side-chat-restored',
+          text: 'Explicitly relay to Main.'
+        })
+        expectPiSideChatPermissions(permissionResponses)
+      }
       await registerHostMessage.mock.lastCall?.[1].sendMessage({ target: 'main', text: 'relay' })
       expect(sendMessage).toHaveBeenCalledWith('side-chat-restored', {
         target: 'main',
@@ -4533,9 +5323,16 @@ describe('ACP runtime session management', () => {
       const process = new FakeAgentProcess()
       const freshProviderSessionId =
         framework.id === 'codex' ? '019fb8c8-6c66-7f22-9653-17b5b287dbbc' : 'fresh-provider-session'
+      const permissionResponses = new Map<string, acp.RequestPermissionResponse>()
       const fakeAgent = startFakeAgent(process, [freshProviderSessionId], {
         supportsResume: true,
-        resumeNotFound: true,
+        ...(framework.id === 'pi'
+          ? {
+              resumePiSessionMissing: true,
+              onPrompt: (context: FakePromptContext) =>
+                probePiSideChatPermissions(context, permissionResponses)
+            }
+          : { resumeNotFound: true }),
         ...(framework.id === 'codex'
           ? { modes: createModes(['read-only', 'agent', 'agent-full-access'], 'agent') }
           : {})
@@ -4555,7 +5352,24 @@ describe('ACP runtime session management', () => {
         }),
         mcpHttpHost: host,
         sessionCapabilityPolicy: SIDE_CHAT_SESSION_CAPABILITY_POLICY,
-        sideChat: { sendMessage }
+        sideChat: { sendMessage },
+        callbacks: {
+          onPermissionRequest: (request) => {
+            const allow =
+              request.mcpIdentity === 'open-science-host-message/send_message'
+                ? request.options.find((option) => option.kind === 'allow_once')
+                : undefined
+            void runtime.respondToPermission({
+              requestId: request.requestId,
+              ...(allow ? { optionId: allow.optionId } : { cancelled: true })
+            })
+          }
+        },
+        notebook: {
+          projectId: 'side-project',
+          mcpEntryPath: '/app/main.js',
+          getRpcConnection: async () => ({ endpoint: 'http://127.0.0.1:4', token: 'notebook' })
+        }
       })
 
       const restored = await runtime.resumeSession({
@@ -4584,6 +5398,13 @@ describe('ACP runtime session management', () => {
         'side-chat-restored',
         expect.objectContaining({ sendMessage: expect.any(Function) })
       )
+      if (framework.id === 'pi') {
+        await runtime.sendPrompt({
+          sessionId: 'side-chat-restored',
+          text: 'Explicitly relay to Main.'
+        })
+        expectPiSideChatPermissions(permissionResponses)
+      }
       await registerHostMessage.mock.lastCall?.[1].sendMessage({ target: 'main', text: 'relay' })
       expect(sendMessage).toHaveBeenCalledWith('side-chat-restored', {
         target: 'main',
@@ -5439,13 +6260,11 @@ describe('ACP runtime session management', () => {
       scheduleDelivery: (expectedCommandId) =>
         (
           runtime as unknown as {
-            scheduleQueuedPlanDelivery: (
-              projectId: string,
-              sessionId: string,
-              expectedCommandId?: string
-            ) => void
+            planContinuations: {
+              schedule: (projectId: string, sessionId: string, expectedCommandId?: string) => void
+            }
           }
-        ).scheduleQueuedPlanDelivery('project-1', 'restored-plan-session', expectedCommandId)
+        ).planContinuations.schedule('project-1', 'restored-plan-session', expectedCommandId)
     }
   }
 
@@ -6146,7 +6965,7 @@ describe('ACP runtime session management', () => {
         kind: 'error',
         sessionId: session.sessionId,
         interruptionCause: 'app-restart',
-        errorReportable: false
+        failure: { category: 'session', reason: 'session/interrupted', diagnostics: {} }
       })
     )
     promptGate.resolve()
@@ -6334,13 +7153,20 @@ describe('ACP runtime session management', () => {
       const resumedProcess = new FakeAgentProcess()
       const oldPromptGate = createDeferred()
       const resumedPromptGate = createDeferred()
+      const resumedPromptStarted = createDeferred()
+      // Durable resume performs real disk I/O between provider reattachment and continuation.
+      // Keep the production idle window for that handoff instead of the suite's 10 ms shortcut.
+      vi.mocked(globalThis.setTimeout).mockRestore()
       const oldAgent = startFakeAgent(oldProcess, ['durable-disconnect-session'], {
         supportsResume: true,
         onPrompt: () => oldPromptGate.promise
       })
       const resumedAgent = startFakeAgent(resumedProcess, [], {
         supportsResume: true,
-        onPrompt: () => resumedPromptGate.promise
+        onPrompt: () => {
+          resumedPromptStarted.resolve()
+          return resumedPromptGate.promise
+        }
       })
       let runtime!: AcpRuntime
       const repository = new SessionRepository(root, {
@@ -6482,8 +7308,9 @@ describe('ACP runtime session management', () => {
           },
           { projectId: 'project-1', sessionId: session.sessionId, promptMessageId }
         )
-        void continuation.catch(() => undefined)
-        await vi.waitFor(() => expect(resumedAgent.prompts).toHaveLength(1))
+        void continuation.catch(resumedPromptStarted.reject)
+        await resumedPromptStarted.promise
+        expect(resumedAgent.prompts).toHaveLength(1)
         const resumed = await sessions.loadSessionForContinuation('project-1', session.sessionId)
         const resumedExecutionId = resumed!.runtimeSessionAdmissions!.at(-1)!.executionId
         expect(resumedExecutionId).not.toBe(oldExecutionId)
@@ -6713,6 +7540,98 @@ describe('ACP runtime session management', () => {
     await runtime.resumeSession({ sessionId: 'session-a', cwd: '/workspace' })
 
     expect(runtime.getSnapshot().sessionIds).toEqual(['session-b', 'session-a'])
+  })
+
+  it('correlates process, session, branch and prompt events through real runtime owners', async () => {
+    const root = await createTemporaryRoot()
+    const directory = join(root, 'resources')
+    const store = new ResourceLogStore({ directory })
+    const recorder = new ResourceRecorder({
+      runId: 'correlation-test',
+      store,
+      timers: false,
+      native: {
+        readWindowsResourceBirth: () => '134382258633725281',
+        sampleWindowsResources: async () => ({
+          supported: true,
+          complete: true,
+          startedAt: 1,
+          endedAt: 2,
+          processes: []
+        })
+      }
+    })
+    installResourceRecorder(recorder)
+    const process = new FakeAgentProcess()
+    process.pid = 4242
+    startFakeAgent(process, ['session-resource'])
+    const runtime = new AcpRuntime({
+      appVersion: '0.2.0',
+      defaultCwd: '/workspace',
+      spawnAgent: () => asAgentProcess(process)
+    })
+    try {
+      const session = await runtime.createSession({ cwd: '/workspace' })
+      await runtime.sendPrompt({
+        sessionId: session.sessionId,
+        text: 'PRIVATE PROMPT',
+        provenanceContext: {
+          promptMessageId: 'message-resource',
+          agentFrameId: 'frame-resource',
+          messageBranchId: 'branch-resource'
+        }
+      })
+      expect(runtime.resourceDiagnosticSnapshot()).toMatchObject({
+        activePrompts: false,
+        sessions: [expect.objectContaining({ sessionId: 'session-resource' })]
+      })
+      await runtime.disconnect()
+      await recorder.close(true)
+      const names = await readdir(directory)
+      expect(names.some((name) => name.startsWith('incident-'))).toBe(false)
+      const text = (
+        await Promise.all(
+          names
+            .filter((name) => name.endsWith('.jsonl'))
+            .map((name) => readFile(join(directory, name), 'utf8'))
+        )
+      ).join('')
+      const records = text
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line))
+      const born = records.find((record) => record.event === 'process-born').data
+      expect(born).toMatchObject({
+        pid: 4242,
+        birth: '134382258633725281',
+        framework: 'claude-code',
+        role: 'acp'
+      })
+      expect(records.find((record) => record.event === 'session-attached').data).toMatchObject({
+        runtimeId: born.runtimeId,
+        epoch: born.epoch,
+        sessionId: 'session-resource'
+      })
+      expect(records.find((record) => record.event === 'prompt-started').data).toMatchObject({
+        runtimeId: born.runtimeId,
+        frameId: 'frame-resource',
+        activeBranchId: 'branch-resource'
+      })
+      expect(records.find((record) => record.event === 'process-exited').data.expected).toBe(true)
+      expect(records.some((record) => record.event === 'prompt-ended')).toBe(true)
+      expect(records.some((record) => record.event === 'session-detached')).toBe(true)
+      const detached = records.find((record) => record.event === 'session-detached').data
+      expect(detached.generation).toBe(
+        records.find((record) => record.event === 'session-attached').data.generation
+      )
+      expect(detached.epoch).toBeUndefined()
+      expect(text).not.toContain('PRIVATE PROMPT')
+      expect(text).not.toContain('/workspace')
+    } finally {
+      installResourceRecorder(undefined)
+      await runtime.disconnect()
+      await recorder.close(false)
+    }
   })
 
   it('moves a context-reset session to its new attachment order', async () => {
@@ -7404,14 +8323,7 @@ describe('ACP runtime session management', () => {
     resolveSessionUpload.mockClear()
     await runtime.sendPrompt({ sessionId: session.sessionId, text: 'summarize without context' })
 
-    expect(receivedPrompts).toEqual([
-      [
-        {
-          type: 'text',
-          text: 'Before the first local file operation after session creation or resume, call mcp__open-science-notebook__list_authorized_directories again; lists from restored history are not current. After that, follow its reuse rules.\n\nsummarize without context'
-        }
-      ]
-    ])
+    expect(receivedPrompts).toEqual([[{ type: 'text', text: 'summarize without context' }]])
     expect(JSON.stringify(receivedPrompts)).not.toContain(ambientSecret)
     expect(finalizeUploads).not.toHaveBeenCalled()
     expect(resolveManagedUpload).not.toHaveBeenCalled()
@@ -8068,7 +8980,10 @@ describe('ACP runtime session management', () => {
       const question = {
         question: 'Which outputs?',
         kind: 'multi-select' as const,
-        options: labels.map((label) => ({ label }))
+        options: labels.map((label, index) => ({
+          label,
+          ...(index < 2 ? { pros: 'Concrete benefit', cons: 'Concrete cost' } : {})
+        }))
       }
       await expect(
         runtime.requestUserInput({ sessionId: session.sessionId, questions: [question] })
@@ -8090,6 +9005,11 @@ describe('ACP runtime session management', () => {
         'text'
       ])
       expect(request.fields[0].options).toHaveLength(16)
+      for (const fieldIndex of [0, 2]) {
+        expect(request.fields[fieldIndex].options).toEqual(
+          question.options.map((option) => ({ ...option, value: option.label }))
+        )
+      }
       for (const value of [[], [labels[0], labels[0]], ['unknown']]) {
         await expect(
           runtime.respondToElicitation({
@@ -8359,7 +9279,10 @@ describe('ACP runtime session management', () => {
       questions: [
         {
           question: 'Which stack should I use?',
-          options: [{ label: 'Python' }, { label: 'R' }]
+          options: [
+            { label: 'Python', pros: 'Available libraries.', cons: 'Environment setup.' },
+            { label: 'R' }
+          ]
         }
       ]
     })
@@ -8368,7 +9291,10 @@ describe('ACP runtime session management', () => {
       questions: [
         {
           question: 'Which output should I produce?',
-          options: [{ label: 'Notebook' }, { label: 'Report' }]
+          options: [
+            { label: 'Notebook', pros: 'Editable analysis.' },
+            { label: 'Report', cons: 'Static output.' }
+          ]
         }
       ]
     })
@@ -8376,9 +9302,28 @@ describe('ACP runtime session management', () => {
     const [request] = runtime.getSnapshot().pendingElicitations ?? []
     expect(runtime.getSnapshot().pendingElicitations).toHaveLength(1)
     expect(request.fields).toMatchObject([
-      { id: 'question_0', description: 'Which stack should I use?' },
+      {
+        id: 'question_0',
+        description: 'Which stack should I use?',
+        options: [
+          {
+            value: 'Python',
+            label: 'Python',
+            pros: 'Available libraries.',
+            cons: 'Environment setup.'
+          },
+          { value: 'R', label: 'R' }
+        ]
+      },
       { id: 'question_0_custom' },
-      { id: 'question_1', description: 'Which output should I produce?' },
+      {
+        id: 'question_1',
+        description: 'Which output should I produce?',
+        options: [
+          { value: 'Notebook', label: 'Notebook', pros: 'Editable analysis.' },
+          { value: 'Report', label: 'Report', cons: 'Static output.' }
+        ]
+      },
       { id: 'question_1_custom' }
     ])
     expect(
@@ -8886,6 +9831,420 @@ describe('ACP runtime session management', () => {
     }
   )
 
+  it.each([
+    ...(['answer-queued', 'preparation-write', 'admission-queued'] as const).flatMap((stage) =>
+      (['release', 'cancel', 'disconnect', 'storage-failure', 'timeout'] as const).map(
+        (outcome) => ({ stage, outcome })
+      )
+    ),
+    ...(['release', 'cancel', 'disconnect'] as const).map((outcome) => ({
+      stage: 'admission-writing' as const,
+      outcome
+    })),
+    { stage: 'slow-skill', outcome: 'release' } as const
+  ])(
+    'continues a saved answer across deferred storage ($stage, $outcome)',
+    async ({ stage, outcome }) => {
+      const process = new FakeAgentProcess()
+      const fakeAgent = startFakeAgent(process, ['restored-choice-session'])
+      let persisted = addPendingRestoredChoice(
+        createRestoredContinuationSession(
+          'prompt-restored-1',
+          'restored-choice-session',
+          'project-1'
+        )
+      )
+      const mutateRuntimeSession: SessionPersistenceCoordinator['mutateRuntimeSession'] = async (
+        _scope,
+        mutate
+      ) => {
+        persisted = mutate(structuredClone(persisted))
+        return structuredClone(persisted)
+      }
+      const writeRelease = createDeferred()
+      let blockStorage = false
+      let storageFailed = false
+      let continuing = false
+      const runtimeSessions = new RuntimeSessionOwner({
+        loadSession: async () => {
+          if (continuing && (stage === 'admission-queued' || stage === 'admission-writing'))
+            blockStorage = true
+          return structuredClone(persisted)
+        },
+        mutateSession: async (scope, mutate) => {
+          if (blockStorage && stage === 'admission-writing') {
+            // Once admission has begun changing durable authority, its result must be awaited.
+            const committed = await mutateRuntimeSession(scope, mutate)
+            await writeRelease.promise
+            return committed
+          }
+          if (blockStorage) await writeRelease.promise
+          if (storageFailed) throw new Error('Answer storage unavailable')
+          return mutateRuntimeSession(scope, mutate)
+        },
+        finalizeArtifacts: async () => []
+      })
+      const runtime = new AcpRuntime({
+        appVersion: 'test',
+        defaultCwd: '/workspace',
+        framework: opencodeFramework,
+        spawnAgent: () => asAgentProcess(process),
+        runtimeSessions,
+        callbacks: { onEvent: (event) => runtimeSessions.accept(event) },
+        resolveSpecialistIdentity: async () => ({ append: '', prefix: '' }),
+        resolveSpecialistSkills: async () => {
+          if (continuing) {
+            if (stage === 'preparation-write') {
+              blockStorage = true
+              const answer = runtime
+                .getSnapshot()
+                .events.find((event) => event.elicitation?.state === 'answered')!
+              runtimeSessions.accept({
+                ...answer,
+                id: 'answer-preparation-update',
+                timestamp: Date.now()
+              })
+            }
+            // Match the preparation window in which the normal delayed flush starts.
+            await new Promise((resolve) =>
+              setTimeout(resolve, stage === 'slow-skill' ? 35_000 : 2_100)
+            )
+          }
+          return {
+            kind: 'specialist',
+            skillIds: [],
+            frameworkNames: [],
+            missingSkillIds: []
+          }
+        },
+        permissionWait: {
+          sessions: {
+            readSessionRuntimeContext: vi.fn(async () => ({ version: 1 as const, revision: 0 })),
+            patchSessionRuntimeContext: vi.fn(),
+            containsMessageOnActiveBranch: vi.fn(),
+            sessionProjectId: async () => 'project-1',
+            loadSessionForContinuation: async () => structuredClone(persisted),
+            mutateRuntimeSession
+          }
+        }
+      })
+      await runtime.createSession({
+        cwd: '/workspace',
+        projectId: 'project-1',
+        specialistId: 'continuation-specialist'
+      })
+      const provenance = getActiveConversationContext(
+        persisted.conversationGraph!,
+        'prompt-restored-1'
+      )!
+      await runtimeSessions.begin({
+        ...provenance,
+        projectId: persisted.projectId,
+        sessionId: persisted.id,
+        executionId: 'previous-execution'
+      })
+      persisted = addPendingRestoredChoice(persisted)
+      persisted.runtimeTranscriptLastRun = persisted.activeRun
+      await runtimeSessions.commitTerminal(
+        {
+          ...provenance,
+          id: 'previous-terminal',
+          sessionId: persisted.id,
+          promptExecutionId: 'previous-execution',
+          kind: 'stop',
+          level: 'info',
+          text: 'end_turn',
+          timestamp: Date.now()
+        },
+        () => undefined
+      )
+      vi.useFakeTimers()
+      continuing = true
+      blockStorage = stage === 'answer-queued'
+      const projection = persisted.activities![0].elicitation!
+      const request = {
+        sessionId: persisted.id,
+        toolCallId: persisted.activities![0].id,
+        requestId: projection.durable!.requestId,
+        message: projection.message,
+        fields: projection.fields,
+        durable: projection.durable
+      }
+      try {
+        await runtime.respondToElicitation({
+          requestId: request.requestId,
+          action: 'accept',
+          answers: [{ fieldId: 'question_0', value: 'Expanded' }],
+          request
+        })
+        await vi.advanceTimersByTimeAsync(6_000)
+        expect(runtime.getSnapshot().events).not.toContainEqual(
+          expect.objectContaining({ title: 'Could not continue the Agent task' })
+        )
+        expect(fakeAgent.prompts).toHaveLength(0)
+        expect(persisted.activities![0].elicitation).toMatchObject({
+          state: 'answered',
+          continuationPending: true,
+          answers: [{ fieldId: 'question_0', value: 'Expanded' }]
+        })
+        const alreadyWriting = stage === 'admission-writing'
+        expect(persisted.runtimeSessionAdmissions).toHaveLength(alreadyWriting ? 2 : 1)
+        if (outcome === 'cancel') await runtime.cancelPrompt({ sessionId: persisted.id })
+        if (outcome === 'disconnect') await runtime.disconnect()
+        if (outcome === 'timeout') {
+          await vi.advanceTimersByTimeAsync(TERMINAL_CONTINUATION_WAIT_BUDGET_MS)
+          expect(runtime.getSnapshot().events).toContainEqual(
+            expect.objectContaining({
+              title: 'Could not continue the Agent task',
+              text: 'Main runtime completion has not committed yet.'
+            })
+          )
+        }
+        storageFailed = outcome === 'storage-failure'
+        blockStorage = false
+        writeRelease.resolve()
+        await vi.advanceTimersByTimeAsync(stage === 'slow-skill' ? 35_000 : 2_100)
+        if (outcome === 'release') {
+          await vi.waitFor(() => expect(fakeAgent.prompts).toHaveLength(1))
+          await vi.waitFor(() =>
+            expect(persisted.activities![0].elicitation?.continuationPending).toBeUndefined()
+          )
+          expect(fakeAgent.prompts[0].text).toContain('Expanded')
+          expect(persisted.runtimeSessionAdmissions).toHaveLength(2)
+          expect(runtime.getSnapshot().events.filter(({ kind }) => kind === 'error')).toEqual([])
+        } else {
+          await vi.waitFor(() =>
+            expect(runtime.getSnapshot().promptInFlightSessionIds).not.toContain(persisted.id)
+          )
+          expect(fakeAgent.prompts).toHaveLength(0)
+          expect(persisted.runtimeSessionAdmissions).toHaveLength(alreadyWriting ? 2 : 1)
+          expect(persisted.activities![0].elicitation?.answers).toEqual([
+            { fieldId: 'question_0', value: 'Expanded' }
+          ])
+          if (outcome === 'storage-failure') {
+            expect(runtime.getSnapshot().events).toContainEqual(
+              expect.objectContaining({
+                title: 'Could not continue the Agent task',
+                text: 'Answer storage unavailable'
+              })
+            )
+          }
+        }
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(fakeAgent.prompts).toHaveLength(outcome === 'release' ? 1 : 0)
+        expect(persisted.runtimeSessionAdmissions).toHaveLength(
+          outcome === 'release' || alreadyWriting ? 2 : 1
+        )
+      } finally {
+        continuing = false
+        storageFailed = false
+        blockStorage = false
+        writeRelease.resolve()
+        await runtimeSessions.flush(persisted.id, 'prompt-restored-1')
+        vi.useRealTimers()
+        await runtime.disconnect()
+      }
+    }
+  )
+
+  it.each(['release', 'cancel', 'disconnect', 'storage-failure', 'timeout'] as const)(
+    'waits for the previous terminal write before continuing a saved answer (%s)',
+    async (outcome) => {
+      const process = new FakeAgentProcess()
+      const fakeAgent = startFakeAgent(process, ['restored-choice-session'])
+      let persisted = addPendingRestoredChoice(
+        createRestoredContinuationSession(
+          'prompt-restored-1',
+          'restored-choice-session',
+          'project-1'
+        )
+      )
+      const mutateRuntimeSession: SessionPersistenceCoordinator['mutateRuntimeSession'] = async (
+        _scope,
+        mutate
+      ) => {
+        persisted = mutate(structuredClone(persisted))
+        return structuredClone(persisted)
+      }
+      const writeEntered = createDeferred()
+      const writeRelease = createDeferred()
+      let delayTerminal = false
+      let storageFailed = false
+      const runtimeSessions = new RuntimeSessionOwner({
+        loadSession: async () => structuredClone(persisted),
+        mutateSession: async (scope, mutate) => {
+          if (delayTerminal) {
+            writeEntered.resolve()
+            await writeRelease.promise
+          }
+          if (storageFailed) throw new Error('Terminal storage unavailable')
+          return mutateRuntimeSession(scope, mutate)
+        },
+        finalizeArtifacts: async () => [],
+        scheduleFlush: () => () => undefined
+      })
+      const runtime = new AcpRuntime({
+        appVersion: 'test',
+        defaultCwd: '/workspace',
+        framework: opencodeFramework,
+        spawnAgent: () => asAgentProcess(process),
+        runtimeSessions,
+        callbacks: { onEvent: (event) => runtimeSessions.accept(event) },
+        permissionWait: {
+          sessions: {
+            readSessionRuntimeContext: vi.fn(async () => ({ version: 1 as const, revision: 0 })),
+            patchSessionRuntimeContext: vi.fn(),
+            containsMessageOnActiveBranch: vi.fn(),
+            sessionProjectId: async () => 'project-1',
+            loadSessionForContinuation: async () => structuredClone(persisted),
+            mutateRuntimeSession
+          }
+        }
+      })
+      await runtime.createSession({ cwd: '/workspace', projectId: 'project-1' })
+      const provenance = getActiveConversationContext(
+        persisted.conversationGraph!,
+        'prompt-restored-1'
+      )!
+      await runtimeSessions.begin({
+        ...provenance,
+        projectId: persisted.projectId,
+        sessionId: persisted.id,
+        executionId: 'previous-execution'
+      })
+      persisted = addPendingRestoredChoice(persisted)
+      persisted.runtimeTranscriptLastRun = persisted.activeRun
+      vi.useFakeTimers()
+      delayTerminal = true
+      const terminal = runtimeSessions.commitTerminal(
+        {
+          ...provenance,
+          id: 'previous-terminal',
+          sessionId: persisted.id,
+          promptExecutionId: 'previous-execution',
+          kind: 'stop',
+          level: 'info',
+          text: 'end_turn',
+          timestamp: Date.now()
+        },
+        () => undefined
+      )
+      await writeEntered.promise
+      try {
+        await vi.advanceTimersByTimeAsync(500)
+        await terminal
+        runtimeSessions.retryTerminalCommits(persisted.id)
+        const projection = persisted.activities![0].elicitation!
+        const request = {
+          sessionId: persisted.id,
+          toolCallId: persisted.activities![0].id,
+          requestId: projection.durable!.requestId,
+          message: projection.message,
+          fields: projection.fields,
+          durable: projection.durable
+        }
+        await runtime.respondToElicitation({
+          requestId: projection.durable!.requestId,
+          action: 'accept',
+          answers: [{ fieldId: 'question_0', value: 'Expanded' }],
+          request
+        })
+        await vi.advanceTimersByTimeAsync(12_000)
+        expect(fakeAgent.prompts).toHaveLength(0)
+        expect(persisted.activities![0].elicitation).toMatchObject({
+          state: 'answered',
+          answers: [{ fieldId: 'question_0', value: 'Expanded' }],
+          continuationPending: true
+        })
+        expect(persisted.activities![0].elicitation?.continuationRecovery).toBeUndefined()
+        expect(runtime.getSnapshot().promptInFlightSessionIds).toContain(persisted.id)
+        expect(runtime.getSnapshot().events).not.toContainEqual(
+          expect.objectContaining({ title: 'Could not continue the Agent task' })
+        )
+        const endWait = runtime
+          .respondToElicitation({ requestId: request.requestId, action: 'cancel', request })
+          .then(
+            () => ({ status: 'ended' }),
+            (error: unknown) => ({ status: 'rejected', error })
+          )
+        await vi.advanceTimersByTimeAsync(0)
+        expect(await Promise.race([endWait, Promise.resolve('pending')])).toMatchObject({
+          status: 'rejected',
+          error: { message: 'Wait for the current Agent run to finish before ending this wait.' }
+        })
+        if (outcome === 'cancel') {
+          await runtime.cancelPrompt({ sessionId: persisted.id })
+          await vi.advanceTimersByTimeAsync(TERMINAL_ADMISSION_WAIT_BUDGET_MS)
+          expect(runtime.getSnapshot().promptInFlightSessionIds).not.toContain(persisted.id)
+        }
+        if (outcome === 'disconnect') await runtime.disconnect()
+        if (outcome === 'timeout') {
+          await vi.advanceTimersByTimeAsync(
+            TERMINAL_CONTINUATION_WAIT_BUDGET_MS - 12_000 + TERMINAL_ADMISSION_WAIT_BUDGET_MS
+          )
+          expect(runtime.getSnapshot().events).toContainEqual(
+            expect.objectContaining({
+              title: 'Could not continue the Agent task',
+              text: 'Main runtime completion has not committed yet.'
+            })
+          )
+          expect(runtime.getSnapshot().promptInFlightSessionIds).not.toContain(persisted.id)
+          expect(warnLogSpy).toHaveBeenCalledWith(
+            'Runtime terminal write wait timed out',
+            expect.objectContaining({
+              sessionId: persisted.id,
+              elapsedMs: TERMINAL_CONTINUATION_WAIT_BUDGET_MS
+            })
+          )
+          expect(warnLogSpy).toHaveBeenCalledWith(
+            'App continuation recovery failed',
+            expect.objectContaining({ sessionId: persisted.id, phase: 'preflight' })
+          )
+          expect(persisted.activities![0].elicitation?.answers).toEqual([
+            { fieldId: 'question_0', value: 'Expanded' }
+          ])
+        }
+        storageFailed = outcome === 'storage-failure'
+        delayTerminal = false
+        writeRelease.resolve()
+        await runtimeSessions.flush(persisted.id, 'prompt-restored-1').catch(() => undefined)
+        await vi.advanceTimersByTimeAsync(0)
+        if (outcome === 'release') {
+          expect(runtime.getSnapshot().events.filter((event) => event.kind === 'error')).toEqual([])
+          await vi.waitFor(() => expect(fakeAgent.prompts).toHaveLength(1))
+          await vi.waitFor(() =>
+            expect(persisted.activities![0].elicitation?.continuationPending).toBeUndefined()
+          )
+          expect(fakeAgent.prompts[0].text).toContain('Expanded')
+          expect(persisted.runtimeSessionAdmissions).toHaveLength(2)
+        } else {
+          await vi.waitFor(() =>
+            expect(runtime.getSnapshot().promptInFlightSessionIds).not.toContain(persisted.id)
+          )
+          expect(fakeAgent.prompts).toHaveLength(0)
+          expect(persisted.runtimeSessionAdmissions).toHaveLength(1)
+          if (outcome === 'storage-failure') {
+            expect(runtime.getSnapshot().events).toContainEqual(
+              expect.objectContaining({
+                title: 'Could not continue the Agent task',
+                text: 'Terminal storage unavailable'
+              })
+            )
+          }
+        }
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(fakeAgent.prompts).toHaveLength(outcome === 'release' ? 1 : 0)
+      } finally {
+        storageFailed = false
+        delayTerminal = false
+        writeRelease.resolve()
+        await runtimeSessions.flush(persisted.id, 'prompt-restored-1')
+        vi.useRealTimers()
+        await runtime.disconnect()
+      }
+    }
+  )
+
   it.each(
     RESTORED_CONTINUATION_FRAMEWORKS.flatMap((route) =>
       [
@@ -8894,8 +10253,12 @@ describe('ACP runtime session management', () => {
         'end-while-running',
         'timeout',
         'unknown',
+        'opaque-code',
         'post-dispatch',
         'prepared',
+        'prepared-attachment-failed-write',
+        'prepared-continuation-failed-write',
+        'prepared-read-retry',
         'prepared-restart',
         'prepared-end',
         'prepared-rotation'
@@ -8931,14 +10294,25 @@ describe('ACP runtime session management', () => {
         )
       )
       persisted.runtimeTranscriptOwner = 'main'
+      let responseMutations = 0
+      let continuationReads = 0
       const mutateRuntimeSession: SessionPersistenceCoordinator['mutateRuntimeSession'] = async (
         _scope,
         mutate
       ) => {
+        responseMutations += 1
+        if (
+          (scenario === 'prepared-attachment-failed-write' ||
+            scenario === 'prepared-continuation-failed-write') &&
+          responseMutations === 2
+        ) {
+          throw new Error('Recovery persistence failed')
+        }
         persisted = mutate(structuredClone(persisted))
         return structuredClone(persisted)
       }
       let failRead = scenario !== 'post-dispatch' && !scenario.startsWith('prepared')
+      const continuationPublications: PersistedChatSession[] = []
       const admission = Promise.withResolvers<void>()
       let admissionEntered = false
       const runtimeSessions = new RuntimeSessionOwner({
@@ -8949,7 +10323,7 @@ describe('ACP runtime session management', () => {
               admissionEntered = true
               await admission.promise
             } else {
-              throw Object.assign(new Error('temporary admission failure'), {
+              const error = Object.assign(new Error('temporary admission failure'), {
                 code:
                   scenario === 'timeout'
                     ? 'ETIMEDOUT'
@@ -8957,6 +10331,14 @@ describe('ACP runtime session management', () => {
                       ? undefined
                       : 'EAGAIN'
               })
+              if (scenario === 'opaque-code') {
+                Object.defineProperty(error, 'code', {
+                  get() {
+                    throw new Error('Unreadable provider error code')
+                  }
+                })
+              }
+              throw error
             }
           }
           return structuredClone(persisted)
@@ -8990,12 +10372,21 @@ describe('ACP runtime session management', () => {
             }
           },
           permissionWait: {
+            onContinuationSessionUpdated: (session) => {
+              continuationPublications.push(structuredClone(session))
+            },
             sessions: {
               readSessionRuntimeContext: vi.fn(),
               patchSessionRuntimeContext: vi.fn(),
               containsMessageOnActiveBranch: vi.fn(),
               sessionProjectId: async () => 'project-1',
-              loadSessionForContinuation: async () => structuredClone(persisted),
+              loadSessionForContinuation: async () => {
+                continuationReads += 1
+                if (scenario === 'prepared-read-retry' && continuationReads === 2) {
+                  throw new Error('Temporary authority read failure')
+                }
+                return structuredClone(persisted)
+              },
               mutateRuntimeSession
             }
           }
@@ -9046,13 +10437,45 @@ describe('ACP runtime session management', () => {
       if (scenario.startsWith('prepared')) {
         await coordinator.respondToElicitation({ ...response, prepareContinuation: true })
         expect(persisted.activities?.[0].elicitation?.answers).toEqual(response.answers)
+        // Saving a cold decision is preparation, not a failed continuation.
+        expect(fakeAgent.prompts).toHaveLength(0)
+        expect(runtime.getSnapshot().events.filter(({ kind }) => kind === 'error')).toEqual([])
+        expect(persisted.activities?.[0].elicitation).toMatchObject({
+          state: 'answered',
+          continuationPending: true
+        })
+        expect(persisted.activities?.[0].elicitation?.continuationRecovery).toBeUndefined()
+        expect(continuationPublications).toEqual([persisted])
+      }
+      if (scenario === 'prepared-attachment-failed-write') {
+        await expect(
+          coordinator.respondToElicitation({
+            ...response,
+            continuationFailure: 'The bound specialist is unavailable.'
+          })
+        ).rejects.toThrow('Recovery persistence failed')
+        expect(continuationPublications.at(-1)?.activities?.[0].elicitation).toMatchObject({
+          state: 'answered',
+          answers: response.answers,
+          continuationRecovery: { error: 'The bound specialist is unavailable.' }
+        })
         expect(
-          persisted.activities?.[0].elicitation?.continuationRecovery?.retryable
+          continuationPublications.at(-1)?.activities?.[0].elicitation?.continuationRecovery
+            ?.retryable
         ).toBeUndefined()
+        expect(persisted.activities?.[0].elicitation?.continuationRecovery).toBeUndefined()
+        await coordinator.respondToElicitation({ ...response, action: 'cancel' })
+        expect(persisted.status).toBe('idle')
+        expect(persisted.activities?.[0].elicitation?.answers).toEqual(response.answers)
+        expect(fakeAgent.prompts).toHaveLength(0)
+        return
       }
       if (scenario === 'prepared-rotation') await coordinator.requestSkillsReload()
       if (scenario === 'prepared-restart') {
         persisted = normalizeSessionFile(JSON.parse(JSON.stringify(persisted)))!
+        expect(persisted.activities?.[0].elicitation?.continuationRecovery).toEqual({
+          error: 'The task could not continue. Your response is saved.'
+        })
         coordinator = new AcpRuntimeCoordinator(createRuntime)
       }
       if (scenario === 'prepared-end')
@@ -9068,11 +10491,42 @@ describe('ACP runtime session management', () => {
         expect(persisted.activities?.[0].elicitation?.answers).toEqual(response.answers)
         return
       }
+      if (scenario === 'prepared-continuation-failed-write') {
+        await expect(coordinator.respondToElicitation(response)).rejects.toThrow(
+          'Recovery persistence failed'
+        )
+        expect(continuationPublications.at(-1)?.activities?.[0].elicitation).toMatchObject({
+          state: 'answered',
+          answers: response.answers,
+          continuationRecovery: { error: 'Recovery persistence failed' }
+        })
+        expect(
+          continuationPublications.at(-1)?.activities?.[0].elicitation?.continuationRecovery
+            ?.retryable
+        ).toBeUndefined()
+        expect(persisted.activities?.[0].elicitation?.continuationRecovery).toBeUndefined()
+        await coordinator.respondToElicitation({ ...response, action: 'cancel' })
+        expect(persisted.status).toBe('idle')
+        expect(persisted.activities?.[0].elicitation?.answers).toEqual(response.answers)
+        expect(fakeAgent.prompts).toHaveLength(0)
+        return
+      }
       await coordinator.respondToElicitation(response)
-      if (scenario === 'prepared' || scenario === 'prepared-rotation') {
+      if (
+        scenario === 'prepared' ||
+        scenario === 'prepared-rotation' ||
+        scenario === 'prepared-read-retry'
+      ) {
+        await vi.waitFor(() => expect(process.killed).toBe(true))
         if (scenario === 'prepared-rotation') expect(generations).toBe(2)
         await vi.waitFor(() => expect(fakeAgent.prompts).toHaveLength(1))
         expect(fakeAgent.prompts[0].text).toContain('Expanded')
+        if (scenario === 'prepared-read-retry') expect(continuationReads).toBeGreaterThanOrEqual(3)
+        await vi.waitFor(() => {
+          expect(persisted.activities?.[0].elicitation?.continuationPending).toBeUndefined()
+          expect(persisted.activities?.[0].elicitation?.continuationRecovery).toBeUndefined()
+        })
+        expect(runtime.getSnapshot().events.filter(({ kind }) => kind === 'error')).toEqual([])
         if (mixedSkip) {
           expect(fakeAgent.prompts[0].text).toContain(
             'Approach\nStatus: answered\nAnswer: Expanded'
@@ -9104,7 +10558,11 @@ describe('ACP runtime session management', () => {
           persisted.activities?.[0].elicitation?.continuationRecovery?.retryable
         ).toBeUndefined()
         await expect(
-          coordinator.respondToElicitation({ ...response, retryContinuation: true })
+          coordinator.respondToElicitation({
+            ...response,
+            retryContinuation: true,
+            prepareContinuation: true
+          })
         ).rejects.toThrow('cannot be retried safely')
         return
       }
@@ -9112,10 +10570,13 @@ describe('ACP runtime session management', () => {
         expect(persisted.status).toBe('waiting-for-user')
         expect(persisted.activities?.[0].elicitation?.state).toBe('answered')
         expect(persisted.activities?.[0].elicitation?.continuationRecovery?.retryable).toBe(
-          scenario === 'timeout' || scenario === 'unknown' ? undefined : true
+          ['timeout', 'unknown', 'opaque-code'].includes(scenario) ? undefined : true
         )
       })
-      if (scenario === 'timeout' || scenario === 'unknown') {
+      if (['timeout', 'unknown', 'opaque-code'].includes(scenario)) {
+        await vi.waitFor(() =>
+          expect(runtime.resourceDiagnosticSnapshot().additionalActivity).toBe(false)
+        )
         await expect(
           coordinator.respondToElicitation({ ...response, retryContinuation: true })
         ).rejects.toThrow('cannot be retried safely')
@@ -9599,7 +11060,7 @@ describe('ACP runtime session management', () => {
     await vi.waitFor(() => expect(process.killed).toBe(true))
   })
 
-  it('sends staged uploads as ACP prompt content blocks', async () => {
+  it('sends staged uploads as a reference manifest', async () => {
     const root = await createTemporaryRoot()
     const uploadRepository = new UploadRepository(root)
     const stagedAttachments = await stageUploadFixtures(uploadRepository, {
@@ -9626,7 +11087,11 @@ describe('ACP runtime session management', () => {
     const runtime = new AcpRuntime({
       appVersion: '0.1.0',
       defaultCwd: '/workspace',
-      spawnAgent: () => asAgentProcess(process),
+      resolveBackend: () => ({
+        framework: { ...opencodeFramework, spawn: () => asAgentProcess(process) },
+        executablePath: '/bin/opencode',
+        env: {}
+      }),
       uploads: {
         repository: uploadRepository
       }
@@ -9640,24 +11105,22 @@ describe('ACP runtime session management', () => {
     })
 
     expect(receivedPrompts).toHaveLength(1)
-    expect(receivedPrompts[0][0]).toEqual({
-      type: 'text',
-      text: 'review these attachments'
-    })
-    expect(receivedPrompts[0][1]).toMatchObject({
-      type: 'image',
-      mimeType: 'image/png',
-      data: imageBytes.toString('base64'),
-      uri: expect.stringContaining('/uploads/default-project/remote-session-1/paste.png')
-    })
-    expect(receivedPrompts[0][2]).toMatchObject({
-      type: 'resource',
-      resource: {
-        mimeType: 'text/plain',
-        text: 'hello from upload',
-        uri: expect.stringContaining('/uploads/default-project/remote-session-1/notes.txt')
+    expect(receivedPrompts[0]).toEqual([
+      {
+        type: 'text',
+        text: expect.stringMatching(
+          /review these attachments\n\nAttached files \(in upload order\)\n\[\{"name":"paste\.png"\},\{"name":"notes\.txt"\}\]$/
+        )
       }
-    })
+    ])
+    const manifest = JSON.stringify(receivedPrompts[0])
+    expect(manifest).not.toContain('hello from upload')
+    expect(
+      receivedPrompts[0].some(
+        (block) =>
+          block.type === 'image' || block.type === 'resource' || block.type === 'resource_link'
+      )
+    ).toBe(false)
     await expect(
       readFile(join(root, 'uploads', 'default-project', 'remote-session-1', 'notes.txt'), 'utf8')
     ).resolves.toBe('hello from upload')
@@ -9769,7 +11232,7 @@ describe('ACP runtime session management', () => {
     ])
   })
 
-  it('keeps ordinary ZIPs on provider-safe references and marks only Skill packages eligible', async () => {
+  it('marks only current Skill uploads eligible and lists all archives', async () => {
     const root = await createTemporaryRoot()
     const uploadRepository = new UploadRepository(root)
     const skillArchive = buildStoredSkillArchive('Example Package')
@@ -9787,6 +11250,11 @@ describe('ACP runtime session management', () => {
         },
         {
           name: 'example-package.skill',
+          mimeType: 'application/octet-stream',
+          content: skillArchive.toString('base64')
+        },
+        {
+          name: 'history.skill',
           mimeType: 'application/octet-stream',
           content: skillArchive.toString('base64')
         },
@@ -9817,34 +11285,22 @@ describe('ACP runtime session management', () => {
     await runtime.sendPrompt({
       sessionId: session.sessionId,
       text: 'import this Skill',
-      attachments: stagedAttachments
+      historyAttachments: [stagedAttachments[3]],
+      attachments: stagedAttachments.filter((_, index) => index !== 3)
     })
 
     expect(receivedPrompts).toHaveLength(1)
-    expect(receivedPrompts[0][1]).toMatchObject({
-      type: 'text',
-      text: expect.stringMatching(
-        /<attached_local_archive>[\s\S]*ordinary-data\.zip[\s\S]*"skillImportEligible":false/
-      )
-    })
-    expect(receivedPrompts[0][2]).toMatchObject({
-      type: 'text',
-      text: expect.stringMatching(
-        /<attached_local_archive>[\s\S]*ordinary-data\.bin[\s\S]*"skillImportEligible":false/
-      )
-    })
-    expect(receivedPrompts[0][3]).toMatchObject({
-      type: 'text',
-      text: expect.stringMatching(
-        /<attached_skill_package>[\s\S]*example-package\.skill[\s\S]*"skillImportEligible":true[\s\S]*"skillImportTurnToken":"[0-9a-f-]{36}"/
-      )
-    })
-    expect(receivedPrompts[0][4]).toMatchObject({
-      type: 'text',
-      text: expect.stringMatching(
-        /<attached_local_archive>[\s\S]*renamed-garbage\.skill[\s\S]*"skillImportEligible":false/
-      )
-    })
+    const prompt = JSON.stringify(receivedPrompts[0])
+    expect(prompt).toContain('history.skill')
+    expect(prompt).toContain('ordinary-data.zip')
+    expect(prompt).toContain('ordinary-data.bin')
+    expect(prompt).toContain('renamed-garbage.skill')
+    const eligible = receivedPrompts[0].filter(
+      (block) => block.type === 'text' && block.text.includes('<attached_skill_package>')
+    )
+    expect(eligible).toHaveLength(1)
+    expect(JSON.stringify(eligible)).toContain('example-package.skill')
+    expect(JSON.stringify(eligible)).not.toContain('history.skill')
     expect(onSkillImportAttachmentEligible).toHaveBeenCalledOnce()
     expect(onSkillImportAttachmentEligible).toHaveBeenCalledWith(
       session.sessionId,
@@ -10068,6 +11524,53 @@ describe('ACP runtime session management', () => {
     })
     // The raw image bytes must not be inlined anywhere in the degraded turn.
     expect(JSON.stringify(receivedPrompts[1])).not.toContain(imageBytes.toString('base64'))
+  })
+
+  it('delivers readable images and names the corrupt one instead of failing the turn', async () => {
+    const root = await createTemporaryRoot()
+    const uploadRepository = new UploadRepository(root)
+    const process = new FakeAgentProcess()
+    const receivedPrompts: ContentBlock[][] = []
+    startFakeAgent(process, ['remote-session-1'], {
+      onPrompt: ({ prompt }) => {
+        receivedPrompts.push(prompt)
+      }
+    })
+    const runtime = new AcpRuntime({
+      appVersion: '0.1.0',
+      defaultCwd: '/workspace',
+      spawnAgent: () => asAgentProcess(process),
+      uploads: { repository: uploadRepository }
+    })
+    const session = await runtime.createSession({ cwd: '/workspace' })
+    // A truncated PNG whose header still parses fails inside sharp during re-encoding.
+    const truncatedPng = imageBytes.subarray(0, 62)
+    const attachments = await stageUploadFixtures(uploadRepository, {
+      files: [
+        { name: 'q.jpg', mimeType: 'image/jpeg', content: imageBytes.toString('base64') },
+        { name: 'p.png', mimeType: 'image/png', content: truncatedPng.toString('base64') },
+        { name: 'r.png', mimeType: 'image/png', content: imageBytes.toString('base64') }
+      ]
+    })
+
+    await expect(
+      runtime.sendPrompt({
+        sessionId: session.sessionId,
+        text: '查看 p.png，告诉我颜色、形状和图上数字',
+        attachments
+      })
+    ).resolves.toMatchObject({ stopReason: 'end_turn' })
+
+    expect(receivedPrompts).toHaveLength(1)
+    const prompt = receivedPrompts[0]!
+    expect(prompt.filter((block) => block.type === 'image')).toHaveLength(2)
+    const notice = prompt.find(
+      (block) => block.type === 'text' && block.text.includes('could not be read')
+    )
+    if (notice?.type !== 'text') throw new Error('Expected an unreadable-image notice.')
+    expect(notice.text).toContain('"p.png"')
+    expect(notice.text).not.toContain('"q.jpg"')
+    expect(notice.text).not.toContain('"r.png"')
   })
 
   it('keeps image bytes charged when later prompt content preparation fails', async () => {
@@ -10336,6 +11839,7 @@ describe('ACP runtime session management', () => {
     const root = await createTemporaryRoot()
     const connectorCall = vi.fn(async () => ({ ok: true }))
     const notebookService = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
@@ -10410,8 +11914,19 @@ describe('ACP runtime session management', () => {
 
     expect(replacementToken).not.toBe(initialToken)
     await expect(callConnector(initialToken)).resolves.toMatchObject({ status: 401 })
+    // The first dispatch activates the fresh native session's installed connection. Only a later
+    // dispatch rotates credentials; it must never try to resume a new empty native history.
+    expect(fakeAgent.resumedSessions).toHaveLength(0)
     await expect(callConnector(replacementToken)).resolves.toMatchObject({ status: 200 })
-    expect(connectorCall).toHaveBeenCalledOnce()
+    await runtime.sendPrompt({ sessionId: session.sessionId, text: 'second turn after compaction' })
+    const dispatchedToken = getEnvValue(
+      fakeAgent.resumedSessions.at(-1)?.mcpServers[0],
+      'OPEN_SCIENCE_NOTEBOOK_RPC_TOKEN'
+    )
+    expect(dispatchedToken).not.toBe(replacementToken)
+    await expect(callConnector(replacementToken)).resolves.toMatchObject({ status: 401 })
+    await expect(callConnector(dispatchedToken)).resolves.toMatchObject({ status: 200 })
+    expect(connectorCall).toHaveBeenCalledTimes(2)
   })
 
   it.each([true, false])(
@@ -12226,7 +13741,7 @@ describe('ACP runtime session management', () => {
         dataRoot: root,
         projectId: 'project-1',
         mcpEntryPath: '/unused',
-        managedFileVersions: { openLatest } as never
+        managedFileVersions: { openLatest, openVersion } as never
       },
       skillImport: {
         mcpEntryPath: '/app/out/main/index.js',
@@ -12812,6 +14327,53 @@ describe('ACP runtime session management', () => {
     expect(getRpcConnection).toHaveBeenCalledTimes(2)
   })
 
+  it.each(listAgentFrameworks())(
+    'settles an accepted user Stop before late $id output and end_turn',
+    async (framework) => {
+      const process = new FakeAgentProcess()
+      const release = createDeferred()
+      const dataHome = await mkdtemp(join(tmpdir(), 'acp-user-stop-'))
+      const agent = startFakeAgent(process, ['stop-session'], {
+        onPrompt: () => release.promise,
+        modes: createModes(['agent', 'read-only', 'agent-full-access']),
+        replyForPrompt: () => 'late assistant reply'
+      })
+      const events: AcpRuntimeEvent[] = []
+      const runtime = new AcpRuntime({
+        appVersion: '0.1.0',
+        defaultCwd: '/workspace',
+        framework,
+        resolveBackend: () => ({
+          framework: { ...framework, spawn: () => asAgentProcess(process) },
+          executablePath: '/bin/test-agent',
+          env: { XDG_DATA_HOME: dataHome },
+          ...(framework.id === 'opencode' ? { opencodeMajorVersion: 1 as const } : {})
+        }),
+        callbacks: { onEvent: (event) => events.push(event) }
+      })
+      try {
+        const { sessionId } = await runtime.createSession({ cwd: '/workspace' })
+        const prompt = runtime.sendPrompt({ sessionId, text: 'hold this turn' })
+        const result = expect(prompt).resolves.toMatchObject({ stopReason: 'cancelled' })
+        await vi.waitFor(() => expect(agent.prompts).toHaveLength(1))
+        await runtime.cancelPrompt({ sessionId, userInitiated: true })
+        await vi.waitFor(() => expect(agent.cancelledSessions).toEqual([sessionId]))
+        expect(events.some((event) => event.kind === 'stop')).toBe(false)
+        release.resolve()
+        await result
+        expect(events.filter((event) => event.kind === 'stop')).toMatchObject([
+          { text: 'cancelled' }
+        ])
+        expect(events.some((event) => event.title === ACP_PROMPT_FAILED_EVENT_TITLE)).toBe(false)
+        expect(events.some((event) => event.text?.includes('late assistant reply'))).toBe(false)
+      } finally {
+        release.resolve()
+        await runtime.disconnect()
+        await rm(dataHome, { recursive: true, force: true })
+      }
+    }
+  )
+
   it.each(
     [opencodeFramework, codeBuddyFramework, claudeCodeFramework, codexFramework].flatMap(
       (framework) =>
@@ -13023,7 +14585,7 @@ describe('ACP runtime session management', () => {
     expect(fakeAgent.prompts).toHaveLength(0)
   })
 
-  it('keeps backend-persistent Codex guidance out while adding current turn scope', async () => {
+  it('keeps backend-persistent guidance and Main scope out of fresh Codex turns', async () => {
     const process = new FakeAgentProcess()
     const fakeAgent = startFakeAgent(process, ['codex-session'], {
       modes: {
@@ -13055,21 +14617,30 @@ describe('ACP runtime session management', () => {
       expect.arrayContaining([expect.stringContaining('open_science_large_file_instructions')])
     )
     expect(fakeAgent.prompts.map(({ text }) => text)).toEqual([
-      expect.stringMatching(/Current agent: Main Agent\.[\s\S]+search PubMed$/),
-      expect.stringMatching(/Current agent: Main Agent\.[\s\S]+summarize the results$/)
+      expect.stringMatching(/search PubMed$/),
+      expect.stringMatching(/summarize the results$/)
     ])
-    expect(fakeAgent.prompts.every(({ text }) => !text.includes(persistentInstructions))).toBe(true)
+    for (const { text } of fakeAgent.prompts) {
+      expect(text).not.toContain(persistentInstructions)
+      expect(text).not.toContain('<open_science_main_agent_scope>')
+    }
   })
 
-  it('initializes directory notice baselines on create and resume before the first user send', async () => {
+  it('delivers the local access block on create, and again after resume or a grant change', async () => {
     const process = new FakeAgentProcess()
     const agent = startFakeAgent(process, ['directory-session'], { supportsResume: true })
     let revision = 'a'
-    const read = vi.fn(async () => ({ revision, directories: [] }))
+    const read = vi.fn(async () => ({
+      revision,
+      directories:
+        revision === 'c'
+          ? [{ path: '/data/shared', name: 'shared', access: 'rw' as const, grantedAt: '' }]
+          : []
+    }))
     const runtime = new AcpRuntime({
       appVersion: '0.1.0',
       defaultCwd: '/workspace',
-      authorizedDirectories: new AuthorizedDirectoryNotices(read),
+      authorizedDirectories: new AuthorizedDirectoriesDelivery(read),
       resolveBackend: () => ({
         framework: { ...claudeCodeFramework, spawn: () => asAgentProcess(process) },
         executablePath: '/bin/agent',
@@ -13077,18 +14648,118 @@ describe('ACP runtime session management', () => {
       })
     })
     await runtime.createSession({ cwd: '/workspace' })
-    expect(read).toHaveBeenCalledOnce()
-    revision = 'b'
     await runtime.sendPrompt({ sessionId: 'directory-session', text: 'find the data' })
-    expect(agent.prompts.at(-1)?.text).toContain('Local directory authorization has changed.')
+    const first = agent.prompts.at(-1)?.text ?? ''
+    expect(first).toContain('<open_science_local_access>')
+    expect(first).toContain('Current working directory: "/workspace"')
+    expect(first).not.toContain('Local folder access has changed.')
+    // An unchanged grant set is not re-delivered on the next turn.
+    await runtime.sendPrompt({ sessionId: 'directory-session', text: 'summarize' })
+    expect(agent.prompts.at(-1)?.text ?? '').not.toContain('<open_science_local_access>')
+    revision = 'b'
+    await runtime.sendPrompt({ sessionId: 'directory-session', text: 'find more data' })
+    expect(agent.prompts.at(-1)?.text ?? '').toContain('Local folder access has changed.')
     await runtime.resumeSession({ sessionId: 'restored-session', cwd: '/workspace' })
-    expect(read).toHaveBeenCalledTimes(3)
     await runtime.sendPrompt({ sessionId: 'restored-session', text: 'continue' })
-    expect(agent.prompts.at(-1)?.text).not.toContain('Local directory authorization has changed.')
+    const restored = agent.prompts.at(-1)?.text ?? ''
+    expect(restored).toContain('<open_science_local_access>')
+    expect(restored).not.toContain('Local folder access has changed.')
     revision = 'c'
-    await runtime.resumeSession({ sessionId: 'restored-session', cwd: '/workspace' })
     await runtime.sendPrompt({ sessionId: 'restored-session', text: 'find more data' })
-    expect(agent.prompts.at(-1)?.text).toContain('Local directory authorization has changed.')
+    const changed = agent.prompts.at(-1)?.text ?? ''
+    expect(changed).toContain('Local folder access has changed.')
+    expect(changed).toContain('- "/data/shared" (read and write)')
+  })
+
+  it('re-delivers the local access block after a reset even if the provider reuses the session ID', async () => {
+    const process = new FakeAgentProcess()
+    const agent = startFakeAgent(process, ['reset-session', 'reset-session'])
+    const delivery = new AuthorizedDirectoriesDelivery(async () => ({
+      revision: 'a',
+      directories: []
+    }))
+    const runtime = new AcpRuntime({
+      appVersion: '0.1.0',
+      defaultCwd: '/workspace',
+      authorizedDirectories: delivery,
+      spawnAgent: () => asAgentProcess(process)
+    })
+
+    const session = await runtime.createSession({ cwd: '/workspace' })
+    await runtime.sendPrompt({ sessionId: session.sessionId, text: 'first' })
+    expect(agent.prompts.at(-1)?.text ?? '').toContain('<open_science_local_access>')
+    await runtime.sendPrompt({ sessionId: session.sessionId, text: 'second' })
+    expect(agent.prompts.at(-1)?.text ?? '').not.toContain('<open_science_local_access>')
+
+    await expect(
+      runtime.resetSessionContext({ sessionId: session.sessionId, cwd: '/workspace' })
+    ).resolves.toMatchObject({ providerSessionId: session.providerSessionId, contextReset: true })
+    expect(agent.newSessions).toHaveLength(2)
+    await runtime.sendPrompt({ sessionId: session.sessionId, text: 'after reset' })
+    const reset = agent.prompts.at(-1)?.text ?? ''
+    expect(reset).toContain('<open_science_local_access>')
+    expect(reset).not.toContain('Local folder access has changed.')
+  })
+
+  it('does not re-deliver the local access block when a resume keeps the provider context', async () => {
+    const process = new FakeAgentProcess()
+    const agent = startFakeAgent(process, ['kept-session'], { supportsResume: true })
+    const runtime = new AcpRuntime({
+      appVersion: '0.1.0',
+      defaultCwd: '/workspace',
+      authorizedDirectories: new AuthorizedDirectoriesDelivery(async () => ({
+        revision: 'a',
+        directories: []
+      })),
+      spawnAgent: () => asAgentProcess(process)
+    })
+
+    const session = await runtime.createSession({ cwd: '/workspace' })
+    await runtime.sendPrompt({ sessionId: session.sessionId, text: 'first' })
+    expect(agent.prompts.at(-1)?.text ?? '').toContain('<open_science_local_access>')
+    // Run-based flows resume the same session before every turn.
+    await runtime.resumeSession({ sessionId: session.sessionId, cwd: '/workspace' })
+    await runtime.sendPrompt({ sessionId: session.sessionId, text: 'second' })
+    expect(agent.prompts.at(-1)?.text ?? '').not.toContain('<open_science_local_access>')
+  })
+
+  it('keeps the delivered grant set when a detached provider context is resumed', async () => {
+    const process = new FakeAgentProcess()
+    const agent = startFakeAgent(process, ['reattached-session'], { supportsResume: true })
+    let revision = 'initial'
+    const runtime = new AcpRuntime({
+      appVersion: '0.1.0',
+      defaultCwd: '/workspace',
+      authorizedDirectories: new AuthorizedDirectoriesDelivery(async () => ({
+        revision,
+        directories:
+          revision === 'updated'
+            ? [{ path: '/data/shared', name: 'shared', access: 'ro', grantedAt: '' }]
+            : []
+      })),
+      spawnAgent: () => asAgentProcess(process)
+    })
+    const { sessionId, providerSessionId } = await runtime.createSession({ cwd: '/workspace' })
+    const send = async (text: string): Promise<string> => {
+      await runtime.sendPrompt({ sessionId, text })
+      return agent.prompts.at(-1)?.text ?? ''
+    }
+
+    expect(await send('first')).toContain('<open_science_local_access>')
+    expect(await runtime.releaseSessionForTransfer(sessionId)).toBe(providerSessionId)
+    expect(agent.closedSessions).toEqual([providerSessionId])
+    await runtime.resumeSession({ sessionId, providerSessionId, cwd: '/workspace' })
+    expect(agent.resumedSessions).toEqual([
+      expect.objectContaining({ sessionId: providerSessionId })
+    ])
+    expect(agent.newSessions).toHaveLength(1)
+    expect(await send('after resume')).not.toContain('<open_science_local_access>')
+
+    revision = 'updated'
+    const changed = await send('after grant change')
+    expect(changed).toContain('Local folder access has changed.')
+    expect(changed).toContain('- "/data/shared" (read-only)')
+    expect(await send('after delivery')).not.toContain('<open_science_local_access>')
   })
 
   it('keeps current granted roots in the sandbox context without exposing them in prompts', async () => {
@@ -13184,7 +14855,7 @@ describe('ACP runtime session management', () => {
     })
   })
 
-  it('keeps backend-persistent OpenCode guidance out while adding current turn scope', async () => {
+  it('keeps OpenCode Main scope out after reselecting the same fresh attachment', async () => {
     const process = new FakeAgentProcess()
     const fakeAgent = startFakeAgent(process, ['oc-session'])
     let resolvedContext: { forcedSkillIds: string[]; systemPromptAppends?: string[] } | undefined
@@ -13199,24 +14870,50 @@ describe('ACP runtime session management', () => {
           env: {},
           persistentSystemPrompt: 'Stable OpenCode instructions.'
         }
+      },
+      skills: {
+        needForceLoad: async (ids) => ids.filter((id) => id === 'mcp-disabled'),
+        namesForIds: async (ids) => ids
       }
     })
 
     const session = await runtime.createSession({ cwd: '/workspace' })
-    await runtime.sendPrompt({ sessionId: session.sessionId, text: 'hello opencode' })
-    await runtime.sendPrompt({ sessionId: session.sessionId, text: 'continue' })
+    await runtime.sendPrompt({
+      sessionId: session.sessionId,
+      text: 'hello opencode',
+      forcedSkillIds: ['mcp-enabled']
+    })
+    await expect(
+      runtime.sendPrompt({
+        sessionId: session.sessionId,
+        text: 'forged connector selection',
+        forcedSkillIds: ['mcp-disabled']
+      })
+    ).rejects.toThrow('Skill "mcp-disabled" is not available to Main Agent.')
+    await runtime.resumeSession({ sessionId: session.sessionId, cwd: '/workspace' })
+    const fallbackHistory = 'Only replay this after a provider context reset.'
+    await runtime.sendPrompt({
+      sessionId: session.sessionId,
+      text: 'continue',
+      resumeFallback: { historyPreamble: fallbackHistory }
+    })
 
     expect(fakeAgent.newSessions[0]._meta).toBeUndefined()
+    expect(fakeAgent.resumedSessions).toHaveLength(0)
     expect(resolvedContext?.systemPromptAppends).toEqual(
       expect.arrayContaining([expect.stringContaining('open_science_large_file_instructions')])
     )
     expect(fakeAgent.prompts.map(({ text }) => text)).toEqual([
-      expect.stringMatching(/Current agent: Main Agent\.[\s\S]+hello opencode$/),
-      expect.stringMatching(/Current agent: Main Agent\.[\s\S]+continue$/)
+      expect.stringMatching(
+        /Use the following skill\(s\) for this task: mcp-enabled\.[\s\S]+hello opencode$/
+      ),
+      expect.stringMatching(/continue$/)
     ])
-    expect(
-      fakeAgent.prompts.every(({ text }) => !text.includes('Stable OpenCode instructions.'))
-    ).toBe(true)
+    for (const { text } of fakeAgent.prompts) {
+      expect(text).not.toContain('Stable OpenCode instructions.')
+      expect(text).not.toContain(fallbackHistory)
+      expect(text).not.toContain('<open_science_main_agent_scope>')
+    }
   })
 
   it('waits for session-scoped MCP capability readiness before creating the agent session', async () => {
@@ -16863,10 +18560,13 @@ describe('ACP runtime session management', () => {
     expect(permissionResponse).toEqual({
       outcome: { outcome: 'selected', optionId: 'allow-once' }
     })
-    expect(runtime.disposeReviewerSession(session)).toEqual({
+    const disposition = runtime.disposeReviewerSession(session)
+    expect(disposition).toEqual({
       rejectedToolCalls: 0,
-      reviewerBridgeScoped: undefined
+      reviewerBridgeScoped: undefined,
+      providerClosed: expect.any(Promise)
     })
+    await disposition.providerClosed
   })
 
   // Claude Code preserves hyphens in MCP server names in real tool traces, so the permission title
@@ -16909,10 +18609,13 @@ describe('ACP runtime session management', () => {
     expect(permissionResponse).toEqual({
       outcome: { outcome: 'selected', optionId: 'allow-once' }
     })
-    expect(runtime.disposeReviewerSession(session)).toEqual({
+    const disposition = runtime.disposeReviewerSession(session)
+    expect(disposition).toEqual({
       rejectedToolCalls: 0,
-      reviewerBridgeScoped: undefined
+      reviewerBridgeScoped: undefined,
+      providerClosed: expect.any(Promise)
     })
+    await disposition.providerClosed
   })
 
   // Security: the toolCallId is agent-controlled, so a reviewer-shaped id must NOT authorize a call
@@ -16951,10 +18654,13 @@ describe('ACP runtime session management', () => {
     expect(permissionResponse).toEqual({
       outcome: { outcome: 'selected', optionId: 'reject-once' }
     })
-    expect(runtime.disposeReviewerSession(session)).toEqual({
+    const disposition = runtime.disposeReviewerSession(session)
+    expect(disposition).toEqual({
       rejectedToolCalls: 1,
-      reviewerBridgeScoped: undefined
+      reviewerBridgeScoped: undefined,
+      providerClosed: expect.any(Promise)
     })
+    await disposition.providerClosed
   })
 
   it('counts reviewer tool calls rejected by the strict gate', async () => {
@@ -16985,10 +18691,97 @@ describe('ACP runtime session management', () => {
     await session.prompt([{ type: 'text', text: 'run a shell command' }])
 
     // dispose returns the final count and clears it atomically — the orchestrator relies on this.
-    expect(runtime.disposeReviewerSession(session)).toEqual({
+    const disposition = runtime.disposeReviewerSession(session)
+    expect(disposition).toEqual({
       rejectedToolCalls: 1,
-      reviewerBridgeScoped: undefined
+      reviewerBridgeScoped: undefined,
+      providerClosed: expect.any(Promise)
     })
+    await disposition.providerClosed
+  })
+
+  // Regression: Pi Reviewer sessions had no permission correlation context, so every reviewer MCP
+  // call was cancelled and Request review never finished under Pi.
+  it('admits only bound reviewer MCP calls in a Pi Reviewer session', async () => {
+    const process = new FakeAgentProcess()
+    const calls = [
+      ['read', 'mcp__open-science-reviewer__read_turn', { turnId: 'turn-1' }],
+      ['submit', 'mcp__open-science-reviewer__submit_findings', { checks: [] }],
+      ['notebook', 'mcp__open-science-notebook__notebook_execute', { code: 'print(1)' }],
+      ['native', 'bash', { command: 'ls' }]
+    ] as const
+    const responses = new Map<string, unknown>()
+    acp
+      .agent({ name: 'pi-reviewer-probe' })
+      .onRequest(acp.methods.agent.initialize, () => ({
+        protocolVersion: acp.PROTOCOL_VERSION,
+        agentCapabilities: { loadSession: false, sessionCapabilities: { close: {} } },
+        authMethods: []
+      }))
+      .onRequest(acp.methods.agent.session.new, () => ({ sessionId: 'pi-reviewer-1' }))
+      .onRequest(acp.methods.agent.session.prompt, async (ctx) => {
+        for (const [toolCallId, name, rawInput] of calls) {
+          // Pi names the tool only through top-level name/title, not _meta.
+          const toolCall = { toolCallId, name, title: name, kind: 'other' as const, rawInput }
+          await ctx.client.notify(acp.methods.client.session.update, {
+            sessionId: ctx.params.sessionId,
+            update: { sessionUpdate: 'tool_call', status: 'pending', ...toolCall }
+          } as acp.SessionNotification)
+          responses.set(
+            toolCallId,
+            await ctx.client.request(acp.methods.client.session.requestPermission, {
+              sessionId: ctx.params.sessionId,
+              toolCall,
+              options: [
+                { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+                { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' }
+              ]
+            } as acp.RequestPermissionRequest)
+          )
+        }
+        return { stopReason: 'end_turn' }
+      })
+      .onNotification(acp.methods.agent.session.cancel, () => undefined)
+      .onRequest(acp.methods.agent.session.close, () => ({}))
+      .connect(
+        acp.ndJsonStream(
+          Writable.toWeb(process.stdout) as WritableStream<Uint8Array>,
+          Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>
+        )
+      )
+    const runtime = new AcpRuntime({
+      appVersion: '0.1.0',
+      defaultCwd: '/workspace',
+      spawnAgent: () => asAgentProcess(process),
+      framework: createPiFramework({
+        assertApprovedAdapter: () => undefined,
+        mapPermissionProfile: claudeCodeFramework.mapPermissionProfile
+      })
+    })
+
+    const { session } = await runtime.buildReviewerSession({
+      cwd: '/workspace',
+      mcpServers: [
+        { type: 'http', name: 'open-science-reviewer', url: 'http://127.0.0.1:1/mcp', headers: [] }
+      ]
+    })
+    await session.prompt([{ type: 'text', text: 'review the audited turn' }])
+
+    const allowed = { outcome: { outcome: 'selected', optionId: 'allow-once' } }
+    const rejected = { outcome: { outcome: 'selected', optionId: 'reject-once' } }
+    expect(Object.fromEntries(responses)).toEqual({
+      read: allowed,
+      submit: allowed,
+      notebook: rejected,
+      native: rejected
+    })
+    const disposition = runtime.disposeReviewerSession(session)
+    expect(disposition).toEqual({
+      rejectedToolCalls: 2,
+      reviewerBridgeScoped: undefined,
+      providerClosed: expect.any(Promise)
+    })
+    await disposition.providerClosed
   })
 
   it('refuses a non-loopback reviewer MCP before starting an agent connection', async () => {
@@ -20420,6 +22213,254 @@ describe('ACP runtime session management', () => {
     })
   })
 
+  it.each([
+    'recover',
+    'published',
+    'no candidates',
+    'declined',
+    'cancelled',
+    'superseded'
+  ] as const)(
+    'settles Notebook artifact delivery within the durable user turn (%s)',
+    async (scenario) => {
+      const fixture = await createArtifactSaveFixture()
+      temporaryDisconnections.push(() => fixture.dispose())
+      const { storageRoot, compatibilityRepository, notebookRepository } = fixture
+      const projectId = 'project-1'
+      const sessionId = 'session-1'
+      const promptMessageId = 'prompt-1'
+      const text = 'Create report.txt'
+      const content = 'completed report\n'
+      const producerRunId = 'report-source-run'
+      const repository = new SessionRepository(storageRoot, {
+        hasLiveRuntimeSession: () => true,
+        hasActiveRuntimePrompt: () => true
+      })
+      const sessions = new SessionPersistenceCoordinator(repository, {
+        syncSession: async () => [],
+        softDeleteSession: async () => 'deleted',
+        restoreSession: async () => undefined,
+        softDeleteProject: async () => 'deleted',
+        reconcileActiveSessions: async () => undefined,
+        reconcileProjectSessions: async () => undefined,
+        markReconciliationIncomplete: () => undefined
+      })
+      const loadSession = async (): Promise<PersistedChatSession> => {
+        const session = await sessions.loadSessionForContinuation(projectId, sessionId)
+        if (!session) throw new Error('Missing persisted test session')
+        return session
+      }
+      const initial = await repository.saveSession(
+        materializeSessionConversationGraph({
+          id: sessionId,
+          projectId,
+          cwd: storageRoot,
+          title: text,
+          status: 'running',
+          activeRun: { promptMessageId, startedAt: 1 },
+          messages: [
+            {
+              id: promptMessageId,
+              role: 'user',
+              content: text,
+              status: 'complete',
+              eventIds: [],
+              createdAt: 1,
+              updatedAt: 1
+            }
+          ],
+          createdAt: 1,
+          updatedAt: 1
+        })
+      )
+      const provenanceContext = getActiveConversationContext(
+        initial.conversationGraph!,
+        promptMessageId
+      )!
+      const provenance = new ArtifactProvenanceRepository({
+        ...fixture.repositoryOptions,
+        loadSession
+      })
+      const runRegistry = new ArtifactRunRegistry()
+      const handlers = createArtifactHandlers(compatibilityRepository, runRegistry, { provenance })
+      const runtimeSessions = new RuntimeSessionOwner({
+        loadSession,
+        mutateSession: (scope, mutate) => sessions.mutateRuntimeSession(scope, mutate),
+        finalizeArtifacts: handlers.finalizeRunArtifacts
+      })
+      const process = new FakeAgentProcess()
+      const save = {
+        filename: 'report.txt',
+        source: { kind: 'localPath' as const, path: 'data/report.txt' },
+        producerRunId
+      }
+      const fakeAgent = startFakeAgent(process, [sessionId], {
+        onPrompt: async ({ text: received, notifySessionUpdate }) => {
+          const first = received.includes(text)
+          if (first && scenario === 'no candidates') return
+          if (first) {
+            const lane = createFrameNotebookLane(
+              projectId,
+              sessionId,
+              provenanceContext.agentFrameId
+            )
+            await notebookRepository.loadOrCreate({
+              projectId,
+              sessionId,
+              lane,
+              workspaceCwd: storageRoot
+            })
+            const dataDir = join(storageRoot, 'notebooks', projectId, sessionId, 'data')
+            await mkdir(dataDir, { recursive: true })
+            const path = join(dataDir, 'report.txt')
+            await writeFile(path, content)
+            const { mtimeMs, size } = await stat(path)
+            const workingFiles = [
+              {
+                path,
+                relativePath: 'data/report.txt',
+                kind: 'other' as const,
+                mtimeMs,
+                size,
+                createdByRunId: producerRunId
+              }
+            ]
+            await notebookRepository.appendRun({
+              projectId,
+              sessionId,
+              lane,
+              run: {
+                ...provenanceContext,
+                runId: producerRunId,
+                cellId: 'report-cell',
+                script: 'save_report()',
+                source: 'agent',
+                kernelKind: 'python',
+                status: 'completed',
+                startedAt: mtimeMs - 1,
+                endedAt: mtimeMs + 1,
+                text: { stdout: '', stderr: '', traceback: '', plain: [] },
+                outputs: [],
+                artifacts: [],
+                inputFiles: [],
+                workingFiles
+              }
+            })
+            await notifySessionUpdate({
+              sessionUpdate: 'tool_call',
+              toolCallId: 'report-tool',
+              title: 'mcp__open-science-notebook__notebook_execute',
+              status: 'completed',
+              rawOutput: { runId: producerRunId, workingFiles }
+            })
+            if (scenario === 'superseded') {
+              await sessions.mutateRuntimeSession({ projectId, sessionId }, (latest) => ({
+                ...latest,
+                activeRun: { promptMessageId: 'newer-prompt', startedAt: Date.now() }
+              }))
+            }
+            if (scenario === 'cancelled') await runtime.cancelPrompt({ sessionId })
+            if (scenario !== 'published') return
+          } else {
+            expect(received).toContain('write_artifact_file')
+            expect(JSON.parse(received.slice(received.lastIndexOf('\n\n') + 2))).toEqual([save])
+            expect((await loadSession()).activeRun?.promptMessageId).toBe(promptMessageId)
+            if (scenario === 'declined') return
+          }
+          const projectDir = join(storageRoot, 'artifacts', projectId)
+          const [alias] = await readdir(projectDir)
+          await writeArtifactFileForCurrentRun(
+            compatibilityRepository,
+            {
+              projectId,
+              sessionId: alias,
+              storageRoot,
+              currentRunFile: join(projectDir, alias, '.pending', 'current-run.json'),
+              rpcEndpoint: fixture.connection.endpoint,
+              allowedImportRoots: [storageRoot]
+            },
+            save
+          )
+          return { stopReason: 'end_turn' }
+        }
+      })
+      const events: AcpRuntimeEvent[] = []
+      const runtime = new AcpRuntime({
+        appVersion: 'test',
+        defaultCwd: storageRoot,
+        spawnAgent: () => asAgentProcess(process),
+        runtimeSessions,
+        notebook: {
+          projectId,
+          mcpEntryPath: '/unused',
+          getRpcConnection: async () => fixture.connection
+        },
+        callbacks: {
+          onEvent: (event) => {
+            runtimeSessions.accept(event)
+            events.push(event)
+          }
+        },
+        artifacts: {
+          projectId,
+          configRoot: storageRoot,
+          dataRoot: storageRoot,
+          mcpEntryPath: '/unused',
+          repository: compatibilityRepository,
+          runRegistry,
+          provenance,
+          getRpcConnection: async () => fixture.connection,
+          issueRpcCapability: (binding, isOwnerActive) =>
+            fixture.server.issueArtifactRunCapability(binding, undefined, isOwnerActive),
+          revokeRpcCapability: (token) => fixture.server.revokeArtifactRunCapability(token)
+        }
+      })
+      await runtime.createSession({ cwd: storageRoot, projectId })
+      const turn = runtime.sendPrompt({ sessionId, text, provenanceContext })
+      if (scenario === 'superseded') {
+        await expect(turn).rejects.toThrow('unknown or superseded')
+        expect(fakeAgent.prompts).toHaveLength(1)
+        const latest = await loadSession()
+        expect(latest.activeRun?.promptMessageId).toBe('newer-prompt')
+        expect(latest.artifacts ?? []).toEqual([])
+        expect(await fixture.client.artifactVersion.count()).toBe(0)
+        return
+      }
+      await turn
+      expect(fakeAgent.prompts).toHaveLength(['recover', 'declined'].includes(scenario) ? 2 : 1)
+      const saved = await loadSession()
+      expect(saved.activeRun).toBeUndefined()
+      expect(saved.runtimeSessionAdmissions).toHaveLength(1)
+      expect(saved.messages.filter((message) => message.role === 'user')).toHaveLength(1)
+      const prompt = saved.conversationGraph!.messages.find(
+        (message) => message.id === promptMessageId
+      )
+      expect(prompt?.turnOutcome?.kind).toBe(scenario === 'cancelled' ? 'cancelled' : 'completed')
+      expect(events.filter((event) => event.kind === 'stop')).toHaveLength(1)
+      const versions = await fixture.client.artifactVersion.findMany({
+        select: { id: true, state: true, promptMessageId: true, producerRunId: true }
+      })
+      if (scenario === 'recover' || scenario === 'published') {
+        expect(saved.artifacts).toHaveLength(1)
+        const [report] = saved.artifacts!
+        expect(saved.conversationGraph!.messages).toContainEqual(
+          expect.objectContaining({
+            responseToMessageId: promptMessageId,
+            artifactIds: [report.id]
+          })
+        )
+        expect(versions).toEqual([
+          { id: report.versionId, state: 'finalized', promptMessageId, producerRunId }
+        ])
+        expect(report.name).toBe('report.txt')
+        await expect(readFile(report.path, 'utf8')).resolves.toBe(content)
+      } else {
+        expect(saved.artifacts ?? []).toEqual([])
+        expect(versions).toEqual([])
+      }
+    }
+  )
+
   it.each([undefined, 'none'] as const)(
     'preserves permission prompts %s when publishing generated Notebook files',
     async (permissionPrompts) => {
@@ -20667,6 +22708,13 @@ describe('ACP runtime session management', () => {
       expect(result.stage).toBe('continued')
       expect(await lifecycle.canStartUserPrompt(sessionId)).toBe(true)
     }
+    // Completed coordinator turns release their provider; the next user turn follows the same
+    // explicit attachment path used by renderer prompt preparation.
+    await runtime.resumeSession({
+      sessionId,
+      cwd: '/workspace',
+      previousFrameworkId: 'claude-code'
+    })
     await runtime.sendPrompt({ sessionId, text: 'Continue work' })
     await runtime.disconnect()
   })
@@ -20858,11 +22906,11 @@ describe('ACP runtime session management', () => {
     expect(fakeAgent.newSessions).toEqual([])
   })
 
-  it('adopts a fresh session when the ACP agent wraps a resume failure in Internal error details', async () => {
+  it('adopts a fresh session when Internal error details identify a missing conversation', async () => {
     infoLogSpy.mockClear()
     const process = new FakeAgentProcess()
     const fakeAgent = startFakeAgent(process, ['adopted-session-1'], {
-      resumeInternalErrorDetails: 'Failed to restore the previous conversation'
+      resumeInternalErrorDetails: 'The previous conversation was not found'
     })
     const runtime = new AcpRuntime({
       appVersion: '0.1.0',
@@ -21033,6 +23081,7 @@ describe('ACP runtime session management', () => {
   })
 
   it.each([
+    'Failed to restore the previous conversation',
     'Authentication failed while configuring the provider',
     'Failed to load session provider credentials',
     'Unable to load Model Context Protocol server for this session',
@@ -21076,9 +23125,9 @@ describe('ACP runtime session management', () => {
     expect(fakeAgent.newSessions).toEqual([])
   })
 
-  it('adopts a fresh session when opencode tags a lost session with its failing service', async () => {
+  it('preserves the original failure when OpenCode identifies only the failing service', async () => {
     const process = new FakeAgentProcess()
-    const fakeAgent = startFakeAgent(process, ['adopted-session-1'], {
+    const fakeAgent = startFakeAgent(process, [], {
       resumeServiceFailure: { service: 'session', message: 'OpenCode service failure' }
     })
     const runtime = new AcpRuntime({
@@ -21089,11 +23138,8 @@ describe('ACP runtime session management', () => {
 
     await expect(
       runtime.resumeSession({ sessionId: 'restarted-session', cwd: '/workspace' })
-    ).resolves.toMatchObject({ sessionId: 'restarted-session', contextReset: true })
-    expect(fakeAgent.newSessions).toHaveLength(1)
-
-    await runtime.sendPrompt({ sessionId: 'restarted-session', text: 'keep going' })
-    expect(fakeAgent.prompts).toEqual([{ sessionId: 'adopted-session-1', text: 'keep going' }])
+    ).rejects.toMatchObject({ code: -32603, data: { service: 'session' } })
+    expect(fakeAgent.newSessions).toEqual([])
   })
 
   it('keeps an Internal error from a non-session service visible', async () => {
@@ -21231,6 +23277,242 @@ describe('ACP runtime session management', () => {
     expect(isolatedAgent.resumedSessions).toEqual([])
     expect(isolatedAgent.newSessions).toHaveLength(1)
     expect(sharedAgent.resumedSessions).toEqual([])
+  })
+
+  const checkOpenCodeUploadFollowUp = async (
+    attempt: 'sent' | 'ended during input staging' | 'ended during image read'
+  ): Promise<void> => {
+    const root = await createTemporaryRoot()
+    const repository = new UploadRepository(root)
+    const [initial, followup, imageUpload] = await stageUploadFixtures(repository, {
+      files: [
+        {
+          name: 'first.txt',
+          mimeType: 'text/plain',
+          content: Buffer.from('FIRST_PRIVATE_BODY').toString('base64')
+        },
+        {
+          name: 'next.txt',
+          mimeType: 'text/plain',
+          content: Buffer.from('NEXT_PRIVATE_BODY').toString('base64')
+        },
+        {
+          name: 'plot.png',
+          mimeType: 'image/png',
+          content: imageBytes.toString('base64')
+        }
+      ]
+    })
+    const imageVersionId = `version-${imageUpload.id}`
+    const imagePath = join(root, 'managed-plot.png')
+    await writeFile(imagePath, imageBytes)
+    const preflightReached = createDeferred()
+    const finishPreflight = createDeferred()
+    let imageReads = 0
+    const openVersion = vi.fn(async () => {
+      imageReads += 1
+      if (attempt === 'ended during image read' && imageReads === 2) {
+        preflightReached.resolve()
+        await finishPreflight.promise
+      }
+      return createManagedReadLease({
+        source: 'upload',
+        projectId: 'default-project',
+        sessionId: 's1',
+        fileId: imageUpload.id,
+        path: imagePath,
+        name: 'plot.png',
+        mimeType: 'image/png'
+      })
+    })
+    const process = new FakeAgentProcess()
+    const started = createDeferred()
+    const finish = createDeferred()
+    const receivedPrompts: ContentBlock[][] = []
+    const steering: unknown[] = []
+    const events: AcpRuntimeEvent[] = []
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      const pathname = new URL(String(url)).pathname
+      if (pathname === '/mcp') {
+        expect(init?.method).toBe('POST')
+        const { name } = JSON.parse(String(init?.body)) as { name: string }
+        return Response.json({ [name]: { status: 'connected' } })
+      }
+      expect(pathname).toContain('/session/s1/message')
+      const body = JSON.parse(String(init?.body)) as { parts: unknown[] }
+      steering.push(body)
+      return new Response(JSON.stringify({ info: { role: 'user' }, parts: body.parts }), {
+        status: 200
+      })
+    })
+    startFakeAgent(process, ['s1'], {
+      onPrompt: async ({ prompt }) => {
+        receivedPrompts.push(prompt)
+        started.resolve()
+        await finish.promise
+      }
+    })
+    const commit = vi.fn()
+    const prepareTurnInputs = vi.fn(async () => {
+      if (attempt === 'ended during input staging') {
+        preflightReached.resolve()
+        await finishPreflight.promise
+      }
+      return {
+        inputs: [
+          {
+            sourceKind: 'upload-version' as const,
+            inputFileVersionId: 'follow-version',
+            filename: 'next.txt',
+            notebookPath: 'inputs/next-exact.txt'
+          },
+          {
+            sourceKind: 'upload-version' as const,
+            inputFileVersionId: imageVersionId,
+            filename: 'plot.png',
+            notebookPath: 'inputs/plot-exact.png'
+          }
+        ],
+        commit,
+        discard: vi.fn()
+      }
+    })
+    const runtime = new AcpRuntime({
+      appVersion: 'test',
+      callbacks: { onEvent: (event) => events.push(event) },
+      defaultCwd: '/workspace',
+      inlineImageBudgetBytes: (await prepareModelImageData(imageBytes)).data.length,
+      resolveBackend: () => ({
+        framework: { ...opencodeFramework, spawn: () => asAgentProcess(process) },
+        executablePath: '/bin/opencode',
+        env: {},
+        supportsImageInput: true,
+        opencodeUsageApi: { baseUrl: 'http://127.0.0.1:4242', authorization: 'Basic test' }
+      }),
+      uploads: { repository },
+      artifacts: {
+        configRoot: root,
+        dataRoot: root,
+        projectId: 'default-project',
+        mcpEntryPath: '/unused',
+        managedFileVersions: { openVersion } as never
+      },
+      notebook: {
+        projectId: 'default-project',
+        mcpEntryPath: '/unused',
+        getRpcConnection: async () => ({ endpoint: 'http://127.0.0.1:4567', token: 'test' }),
+        registerTurnInputs: async () => [],
+        prepareTurnInputs
+      }
+    })
+    const session = await runtime.createSession({ cwd: '/workspace' })
+    const pending = runtime.sendPrompt({
+      sessionId: session.sessionId,
+      text: 'Start',
+      attachments: [initial],
+      provenanceContext: { promptMessageId: 'original-prompt' }
+    })
+    try {
+      await started.promise
+      const versionedImage = { ...imageUpload, versionId: imageVersionId }
+      const request = {
+        sessionId: session.sessionId,
+        text: 'Use this',
+        attachments: [
+          { ...followup, versionId: 'follow-version' },
+          versionedImage,
+          ...(attempt === 'ended during image read' ? [versionedImage] : [])
+        ]
+      }
+      const steeringAttempt = runtime.steerFollowUp(request)
+      if (attempt !== 'sent') {
+        await preflightReached.promise
+        finish.resolve()
+        await pending
+        await expect(steeringAttempt).resolves.toEqual({
+          injected: false,
+          reason: 'no-live-turn'
+        })
+        expect(steering).toEqual([])
+        expect(commit).not.toHaveBeenCalled()
+
+        await runtime.sendPrompt(request)
+        expect(receivedPrompts.at(-1)).toContainEqual(
+          expect.objectContaining({ type: 'image', ...(await prepareModelImageData(imageBytes)) })
+        )
+        expect(openVersion).toHaveBeenCalledTimes(attempt === 'ended during image read' ? 4 : 2)
+        return
+      }
+      expect((await steeringAttempt).injected).toBe(true)
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          kind: 'message',
+          role: 'user',
+          steering: true,
+          promptMessageId: 'original-prompt',
+          promptExecutionId: expect.any(String),
+          uploads: [
+            expect.objectContaining({ name: 'next.txt', versionId: 'follow-version' }),
+            expect.objectContaining({ name: 'plot.png', versionId: imageVersionId })
+          ]
+        })
+      )
+      expect(openVersion).toHaveBeenCalledExactlyOnceWith(
+        { source: 'upload', projectId: 'default-project', fileId: imageUpload.id },
+        imageVersionId
+      )
+      expect(commit).toHaveBeenCalledOnce()
+      expect(prepareTurnInputs).toHaveBeenCalledWith(
+        expect.objectContaining({
+          promptMessageId: 'original-prompt',
+          appendToTurn: true,
+          versionDistinctUploadPaths: true
+        })
+      )
+      expect(steering).toEqual([
+        expect.objectContaining({
+          noReply: true,
+          parts: [
+            expect.objectContaining({
+              type: 'text',
+              text: expect.stringContaining(
+                'Use this\n\nAttached files (in upload order)\n' +
+                  JSON.stringify([
+                    { name: 'next.txt', notebookPath: 'inputs/next-exact.txt' },
+                    { name: 'plot.png', imageNumber: 1, notebookPath: 'inputs/plot-exact.png' }
+                  ])
+              )
+            }),
+            {
+              type: 'file',
+              mime: 'image/png',
+              filename: 'image',
+              url: expect.stringMatching(/^data:image\/png;base64,/)
+            }
+          ]
+        })
+      ])
+      expect(JSON.stringify(steering)).not.toContain('NEXT_PRIVATE_BODY')
+      expect(JSON.stringify(steering)).not.toContain('resource_link')
+      expect(JSON.stringify(steering)).not.toContain(imageVersionId)
+    } finally {
+      finishPreflight.resolve()
+      finish.resolve()
+      await pending
+      fetchSpy.mockRestore()
+    }
+  }
+
+  it('steers a held OpenCode turn with an exact native image and registered upload paths', async () => {
+    await checkOpenCodeUploadFollowUp('sent')
+  })
+
+  it('keeps the native image on retry when the held OpenCode turn ends during input staging', async () => {
+    await checkOpenCodeUploadFollowUp('ended during input staging')
+  })
+
+  it('releases the first image budget before retry while another upload read is blocked', async () => {
+    await checkOpenCodeUploadFollowUp('ended during image read')
   })
 
   it('refuses native follow-up while a permission request is pending', async () => {
@@ -21883,6 +24165,51 @@ describe('ACP runtime session management', () => {
     ).rejects.toThrow()
 
     expect(runtime.getSnapshot().contextUsageBySession.s1).toEqual(beforeFailure)
+  })
+
+  it('keeps the OpenCode session connected after a classification rejection and accepts the next prompt', async () => {
+    const process = new FakeAgentProcess()
+    let rejectPrompt = true
+    const agent = startFakeAgent(process, ['s1'], {
+      onPrompt: () => {
+        if (rejectPrompt) {
+          throw acp.RequestError.internalError(
+            undefined,
+            'OpenCode message classification failed. Output was withheld.'
+          )
+        }
+      }
+    })
+    const spawnAgent = vi.fn(() => asAgentProcess(process))
+    const runtime = new AcpRuntime({
+      appVersion: '0.1.0',
+      defaultCwd: '/workspace',
+      spawnAgent,
+      framework: opencodeFramework
+    })
+    try {
+      await runtime.createSession({ cwd: '/workspace' })
+      await expect(
+        runtime.sendPrompt({ sessionId: 's1', text: 'first turn' })
+      ).rejects.toMatchObject({
+        code: -32603
+      })
+      expect(runtime.getSnapshot()).toMatchObject({ status: 'connected', sessionIds: ['s1'] })
+
+      rejectPrompt = false
+      await expect(
+        runtime.sendPrompt({ sessionId: 's1', text: 'next turn' })
+      ).resolves.toMatchObject({
+        stopReason: 'end_turn'
+      })
+      expect(spawnAgent).toHaveBeenCalledOnce()
+      expect(agent.prompts).toEqual([
+        { sessionId: 's1', text: expect.stringContaining('first turn') },
+        { sessionId: 's1', text: expect.stringContaining('next turn') }
+      ])
+    } finally {
+      await runtime.disconnect()
+    }
   })
 
   it('publishes the persisted Plan after a provider prompt fails and releases the interaction', async () => {
@@ -24260,7 +26587,7 @@ describe('ACP runtime session management', () => {
     })
     expect(fakeAgent.newSessions[0]._meta).toMatchObject({
       systemPrompt: {
-        append: expect.stringContaining('writable session workspace')
+        append: expect.stringContaining('`notebookPath` is Notebook-relative.')
       }
     })
     const createdSessionMeta = JSON.stringify(fakeAgent.newSessions[0]._meta)
@@ -24819,6 +27146,7 @@ describe('ACP runtime session management', () => {
     const releaseRpcWrite = createDeferred()
     const closeStarted = createDeferred()
     const notebookService = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: storageRoot,
       dataRoot: storageRoot,
       projectId: 'project-1',
@@ -25255,6 +27583,7 @@ describe('ACP runtime session management', () => {
       {
         getSnapshot: () => runtime.getSnapshot(),
         resumeSession: (request) => runtime.resumeSession(request),
+        resetSessionContext: (request) => runtime.resetSessionContext(request),
         setPermissionProfile: (request) => runtime.setPermissionProfile(request),
         setMemoryEnabled: (sessionId, enabled) => runtime.setMemoryEnabled(sessionId, enabled),
         sendPrompt: (request) => runtime.sendPrompt(request),
@@ -25537,27 +27866,30 @@ describe('ACP runtime session management', () => {
   })
 
   it.each([
-    ['OpenCode APIError', { errorName: 'APIError' }, 'Invalid API key'],
+    ['OpenCode APIError', { errorName: 'APIError' }, 'Invalid API key', 'configuration'],
     [
       'Claude Code explicit 4xx',
       { errorKind: 'unknown' },
-      'API Error: 400 Authentication Fails, Your api key: ****e52d is invalid'
+      'API Error: 400 Authentication Fails, Your api key: ****e52d is invalid',
+      'configuration'
     ],
     [
       'Claude Code API connection refused',
       { errorKind: 'unknown' },
-      'API Error: Unable to connect to API (ConnectionRefused)'
+      'API Error: Unable to connect to API (ConnectionRefused)',
+      'service'
     ],
     [
       'provider bridge error kind',
       { errorKind: 'provider-error' },
-      '{"error":{"message":"Authentication failed","type":"authentication_error"}}'
+      '{"error":{"message":"Authentication failed","type":"authentication_error"}}',
+      'configuration'
     ]
   ] as const)(
-    'tags a provider-relayed %s prompt failure so the renderer hides Report',
-    async (_name, data, message) => {
+    'classifies a provider-relayed %s prompt failure for category-specific recovery',
+    async (_name, data, message, category) => {
       const process = new FakeAgentProcess()
-      const events: Array<{ kind: string; providerError?: boolean }> = []
+      const events: Array<{ kind: string; category?: string }> = []
       startFakeAgent(process, ['remote-session-1'], {
         onPrompt: () => {
           throw acp.RequestError.internalError(data, message)
@@ -25568,7 +27900,7 @@ describe('ACP runtime session management', () => {
         defaultCwd: '/workspace',
         spawnAgent: () => asAgentProcess(process),
         callbacks: {
-          onEvent: (event) => events.push({ kind: event.kind, providerError: event.providerError })
+          onEvent: (event) => events.push({ kind: event.kind, category: event.failure?.category })
         }
       })
 
@@ -25577,13 +27909,13 @@ describe('ACP runtime session management', () => {
         runtime.sendPrompt({ sessionId: 'remote-session-1', text: 'hi' })
       ).rejects.toThrow()
 
-      expect(events).toContainEqual({ kind: 'error', providerError: true })
+      expect(events).toContainEqual({ kind: 'error', category })
     }
   )
 
-  it('does not tag an ACP-layer prompt failure as providerError (stays reportable)', async () => {
+  it('keeps an unowned ACP prompt failure internal', async () => {
     const process = new FakeAgentProcess()
-    const events: Array<{ kind: string; providerError?: boolean }> = []
+    const events: Array<{ kind: string; category?: string }> = []
     startFakeAgent(process, ['remote-session-1'], {
       onPrompt: () => {
         // A protocol-level failure with no upstream provider signal is an app/ACP problem, not a
@@ -25596,7 +27928,7 @@ describe('ACP runtime session management', () => {
       defaultCwd: '/workspace',
       spawnAgent: () => asAgentProcess(process),
       callbacks: {
-        onEvent: (event) => events.push({ kind: event.kind, providerError: event.providerError })
+        onEvent: (event) => events.push({ kind: event.kind, category: event.failure?.category })
       }
     })
 
@@ -25607,7 +27939,31 @@ describe('ACP runtime session management', () => {
 
     const errorEvent = events.find((event) => event.kind === 'error')
     expect(errorEvent).toBeDefined()
-    expect(errorEvent?.providerError).toBeFalsy()
+    expect(errorEvent?.category).toBe('internal')
+  })
+
+  it('keeps unrecognized provider wording out of the prompt failure log', async () => {
+    errorLogSpy.mockClear()
+    const process = new FakeAgentProcess()
+    const message = 'Private account private@example.test echoed PRIVATE_PROMPT'
+    startFakeAgent(process, ['remote-session-1'], {
+      onPrompt: () => {
+        throw acp.RequestError.internalError({ service: 'provider', status: 503 }, message)
+      }
+    })
+    const runtime = new AcpRuntime({
+      appVersion: '0.1.0',
+      defaultCwd: '/workspace',
+      spawnAgent: () => asAgentProcess(process)
+    })
+    await runtime.createSession({ cwd: '/workspace' })
+    await expect(
+      runtime.sendPrompt({ sessionId: 'remote-session-1', text: 'hi' })
+    ).rejects.toThrow()
+    const calls = errorLogSpy.mock.calls.filter(([event]) => event === 'prompt failed')
+    expect(calls).toHaveLength(1)
+    expect(JSON.stringify(calls)).not.toMatch(/private@example|PRIVATE_PROMPT/)
+    expect(calls[0]?.[1]).toMatchObject({ reason: 'service/unavailable', error: { status: 503 } })
   })
 
   it('logs the provider rejection reason (message/code/data) when a prompt fails', async () => {
@@ -25938,6 +28294,7 @@ describe('ACP runtime session management', () => {
       const canStop = createDeferred()
       const heartbeat = join(root, 'heartbeat.txt')
       const notebookService = new NotebookRuntimeService({
+        memoryPolicy: healthyNotebookMemoryPolicy(),
         configRoot: root,
         dataRoot: root,
         projectId: 'project-1',
@@ -25982,7 +28339,7 @@ describe('ACP runtime session management', () => {
         .agent({ name: 'cancel-notebook-agent' })
         .onRequest(acp.methods.agent.initialize, () => ({
           protocolVersion: acp.PROTOCOL_VERSION,
-          agentCapabilities: {},
+          agentCapabilities: { sessionCapabilities: { resume: {}, close: {} } },
           authMethods: []
         }))
         .onRequest(acp.methods.agent.session.new, () => ({
@@ -25993,6 +28350,8 @@ describe('ACP runtime session management', () => {
           )
         }))
         .onRequest(acp.methods.agent.session.setMode, () => ({}))
+        .onRequest(acp.methods.agent.session.resume, () => ({}))
+        .onRequest(acp.methods.agent.session.close, () => ({}))
         .onRequest(acp.methods.agent.session.prompt, async () => {
           if (!connection) throw new Error('Notebook connection missing')
           pendingRpc = fetch(connection.endpoint, {
@@ -26053,11 +28412,19 @@ describe('ACP runtime session management', () => {
         notebook: {
           projectId: 'project-1',
           mcpEntryPath: '/app/index.js',
-          getRpcConnection: async ({ sessionId, projectId }) => {
+          createExecutionIntent: (scope) => notebookService.createExecutionIntent(scope),
+          currentExecutionIntent: (scope) => notebookService.currentExecutionIntent(scope),
+          rememberExecutionIntent: (scope, promptId, intent) =>
+            notebookService.rememberExecutionIntent(scope, promptId, intent),
+          resolveExecutionIntent: (scope, promptId) =>
+            notebookService.resolveExecutionIntent(scope, promptId),
+          getRpcConnection: async ({ sessionId, projectId, executionIntent }) => {
             connection = await rpc.issueSessionConnection(
               sessionId,
               projectId,
-              `root-frame-${sessionId}`
+              `root-frame-${sessionId}`,
+              undefined,
+              executionIntent
             )
             return connection
           },
@@ -26073,7 +28440,11 @@ describe('ACP runtime session management', () => {
           }
         }
       })
-      const sessions = new SessionPersistenceCoordinator(new SessionRepository(root), {
+      const repository = new SessionRepository(root, {
+        hasLiveRuntimeSession: (projectId, sessionId) =>
+          runtime.hasLiveSession(projectId, sessionId)
+      })
+      const sessions = new SessionPersistenceCoordinator(repository, {
         syncSession: async () => [],
         softDeleteSession: async () => 'deleted',
         restoreSession: async () => undefined,
@@ -26084,8 +28455,10 @@ describe('ACP runtime session management', () => {
       })
       const taskAgent = createAcpTaskAgentPort(
         {
+          captureNotebookTaskIntent: (request) => runtime.captureNotebookTaskIntent(request),
           getSnapshot: () => runtime.getSnapshot(),
           resumeSession: (request) => runtime.resumeSession(request),
+          resetSessionContext: (request) => runtime.resetSessionContext(request),
           setPermissionProfile: (request) => runtime.setPermissionProfile(request),
           setMemoryEnabled: (sessionId, enabled) => runtime.setMemoryEnabled(sessionId, enabled),
           sendPrompt: (request) => runtime.sendPrompt(request),
@@ -26121,8 +28494,25 @@ describe('ACP runtime session management', () => {
                   return { providers: [], agentFrameworkId: framework.id, agentFrameworks: [] }
                 case 'sessions:load-all':
                   return sessions.loadAllReadOnly()
-                case 'sessions:save-session':
-                  return sessions.saveSession(arg as PersistedChatSession)
+                case 'sessions:load-one': {
+                  const { projectId, sessionId } = arg as { projectId: string; sessionId: string }
+                  return repository.loadSession(projectId, sessionId)
+                }
+                case 'sessions:save-session': {
+                  const candidate = arg as PersistedChatSession
+                  const saved = await sessions.saveSession(
+                    candidate,
+                    {},
+                    { taskRunCommit: invocation.callerContext.surface === 'task' }
+                  )
+                  // Recover after the first Task save, before the provider receives its prompt.
+                  const recovered = await sessions.recoverStartupSession(saved.projectId, saved.id)
+                  expect(recovered).toMatchObject({
+                    activeRun: candidate.activeRun,
+                    revision: saved.revision
+                  })
+                  return saved
+                }
                 case 'sessions:stage-task-completion':
                   return sessions.stageTaskCompletion(
                     arg as Parameters<typeof sessions.stageTaskCompletion>[0]
@@ -27356,7 +29746,7 @@ describe('ACP runtime skill force-load + nudge', () => {
           level: 'error',
           timestamp: Date.now(),
           text: 'Analysis failed',
-          providerError: true
+          failure: { category: 'service' as const, diagnostics: {} }
         }
       ])
       expect(settled.activeRun).toBeUndefined()
@@ -27985,7 +30375,11 @@ describe('ACP runtime — agent process lifecycle logging', () => {
         }),
         callbacks: { onEvent: (event) => events.push(event) }
       })
-      const mirror = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      let stderr = ''
+      const mirror = vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+        stderr += chunk.toString()
+        return true
+      })
       try {
         await runtime.createSession({ cwd: '/workspace' })
         actualLog.initLogger({ logDir: dir, mirrorToConsole: true })
@@ -28022,7 +30416,10 @@ describe('ACP runtime — agent process lifecycle logging', () => {
         await actualLog.flushLogs()
         expect(await readFile(join(dir, 'main.log'), 'utf8')).not.toContain(secret)
         expect(JSON.stringify(events)).not.toContain(secret)
-        expect(JSON.stringify(mirror.mock.calls)).not.toContain(secret)
+        expect(mirror).toHaveBeenCalled()
+        expect(stderr).not.toContain(secret)
+        expect(stderr).toContain('正常诊断')
+        expect(stderr).toContain('[redacted]')
         expect(await readFile(join(dir, 'main.log'), 'utf8')).toContain('正常诊断')
         expect(await readFile(join(dir, 'main.log'), 'utf8')).toContain('[redacted]')
       } finally {
@@ -28287,6 +30684,7 @@ describe('ACP runtime — connect failure logging', () => {
     const call = errorLogSpy.mock.calls.find(([message]) => message === 'agent connection failed')
     expect(call).toBeDefined()
     expect(call?.[1]).toEqual({
+      connectionPhase: 'open-candidate',
       errorCategory: 'not-found',
       framework: 'claude-code',
       generation: 1,
@@ -28371,6 +30769,7 @@ describe('ACP runtime — connect failure logging', () => {
     const call = errorLogSpy.mock.calls.find(([message]) => message === 'agent connection failed')
     expect(call).toBeDefined()
     expect(call?.[1]).toEqual({
+      connectionPhase: 'open-candidate',
       errorCategory: 'error',
       framework: 'opencode',
       generation: 1,
@@ -28468,6 +30867,7 @@ describe('ACP runtime — connect failure logging', () => {
     const call = errorLogSpy.mock.calls.find(([message]) => message === 'agent connection failed')
     expect(call).toBeDefined()
     expect(call?.[1]).toEqual({
+      connectionPhase: 'open-candidate',
       errorCategory: 'string',
       framework: 'opencode',
       generation: 1,
@@ -30398,6 +32798,7 @@ describe('ACP runtime — session-creation and spawn diagnostics', () => {
       ([message]) => message === 'agent connection failed'
     )
     expect(failure?.[1]).toEqual({
+      connectionPhase: 'open-candidate',
       errorCategory: 'not-found',
       framework: 'opencode',
       generation: 1,
@@ -30916,6 +33317,113 @@ describe('Specialist Skill scoping', () => {
       expect(agent.prompts[1]?.text).toContain('earlier Specialist identity')
       expect(agent.prompts[1]?.text).not.toContain('Previous Specialist identity')
       expect(agent.prompts[1]?.text).not.toContain('<open_science_specialist_skill_scope>')
+    }
+  )
+
+  it('retains Main revocation after a Specialist is bound and unbound before the first turn', async () => {
+    const process = new FakeAgentProcess()
+    const agent = startFakeAgent(process, ['unprompted-specialist-session'])
+    const runtime = new AcpRuntime({
+      appVersion: '0.1.0',
+      defaultCwd: '/workspace',
+      spawnAgent: () => asAgentProcess(process),
+      framework: opencodeFramework,
+      resolveSpecialistIdentity: async () => ({ append: '', prefix: 'Specialist identity' }),
+      resolveSpecialistSkills: specialistSkillResolver
+    })
+
+    const { sessionId } = await runtime.createSession({ cwd: '/workspace' })
+    await runtime.switchSpecialist(sessionId, 'sp-1')
+    await runtime.switchSpecialist(sessionId, undefined)
+    await runtime.sendPrompt({ sessionId, text: 'start as Main' })
+
+    expect(agent.prompts).toHaveLength(1)
+    expect(agent.prompts[0].text).toContain('<open_science_main_agent_scope>')
+  })
+
+  it.each(['resume', 'adoption', 'reset'] as const)(
+    'sends Main revocation after provider %s',
+    async (operation) => {
+      const process = new FakeAgentProcess()
+      const agent = startFakeAgent(process, ['initial-provider', 'replacement-provider'], {
+        supportsResume: operation !== 'adoption'
+      })
+      const runtime = new AcpRuntime({
+        appVersion: '0.1.0',
+        defaultCwd: '/workspace',
+        spawnAgent: () => asAgentProcess(process),
+        framework: opencodeFramework
+      })
+
+      const cwd = '/workspace'
+      const sessionId =
+        operation === 'reset' ? (await runtime.createSession({ cwd })).sessionId : 'stored-session'
+      const session =
+        operation === 'reset'
+          ? await runtime.resetSessionContext({ sessionId, cwd })
+          : await runtime.resumeSession({ sessionId, cwd })
+      expect(session.contextReset === true).toBe(operation !== 'resume')
+      await runtime.sendPrompt({ sessionId, text: 'continue as Main' })
+
+      expect(agent.prompts).toEqual([
+        {
+          sessionId: session.providerSessionId,
+          text: expect.stringContaining('<open_science_main_agent_scope>')
+        }
+      ])
+    }
+  )
+
+  it.each(['text', 'images', 'attachments', 'reset marker'] as const)(
+    'retains Main revocation after admitting history via %s',
+    async (replay) => {
+      const process = new FakeAgentProcess()
+      const agent = startFakeAgent(process, ['main-replay-session'])
+      const repository =
+        replay === 'attachments' ? new UploadRepository(await createTemporaryRoot()) : undefined
+      const historyAttachments = repository
+        ? await stageUploadFixtures(repository, {
+            files: [
+              {
+                name: 'history.txt',
+                mimeType: 'text/plain',
+                content: Buffer.from('history upload').toString('base64')
+              }
+            ]
+          })
+        : undefined
+      const runtime = new AcpRuntime({
+        appVersion: '0.1.0',
+        defaultCwd: '/workspace',
+        spawnAgent: () => asAgentProcess(process),
+        framework: opencodeFramework,
+        ...(repository ? { uploads: { repository } } : {})
+      })
+
+      const { sessionId } = await runtime.createSession({ cwd: '/workspace' })
+      await runtime.sendPrompt({
+        sessionId,
+        text: 'restore context',
+        historyPreamble: replay === 'text' ? 'Prior conversation' : undefined,
+        historyImages:
+          replay === 'images'
+            ? [
+                {
+                  mimeType: 'image/png',
+                  data: imageBytes.toString('base64'),
+                  byteLength: imageBytes.length
+                }
+              ]
+            : undefined,
+        historyAttachments,
+        contextReset: replay === 'reset marker'
+      })
+      await runtime.sendPrompt({ sessionId, text: 'continue as Main' })
+
+      expect(agent.prompts).toHaveLength(2)
+      for (const { text } of agent.prompts) {
+        expect(text).toContain('<open_science_main_agent_scope>')
+      }
     }
   )
 
@@ -31575,6 +34083,7 @@ describe('Specialist Skill scoping', () => {
       writeAppGeneratedVersion: async (
         input: Parameters<ArtifactProvenanceRepository['writeAppGeneratedVersion']>[0]
       ): Promise<ArtifactVersionFile> => {
+        if (typeof input.content !== 'string') throw new Error('Expected serialized Plan text.')
         serializedPlan = input.content
         await writeFile(planPath, serializedPlan, 'utf8')
         return {
@@ -31765,3 +34274,2516 @@ it('protects disposable OpenCode homes at the ACP read boundary while allowing w
 })
 
 configureTestRuntimeMetadata()
+
+describe('Session deletion with an unanswered native selector', () => {
+  it.each([
+    { sibling: false, coordinated: false },
+    { sibling: true, coordinated: false },
+    { sibling: false, coordinated: true },
+    { sibling: true, coordinated: true }
+  ])(
+    'deletes through pending reconnect: sibling=$sibling coordinated=$coordinated',
+    async ({ sibling, coordinated }) => {
+      const process = new FakeAgentProcess()
+      let closeStarted = false
+      const releaseClose = createDeferred()
+      const fakeAgent = startFakeAgent(process, ['selector-asked', 'selector-idle'], {
+        elicitationForPrompt: ({ sessionId }) => ({
+          mode: 'form',
+          sessionId,
+          toolCallId: 'selector-delete',
+          message: 'Choose a dataset',
+          requestedSchema: {
+            type: 'object',
+            properties: { question_0: { type: 'string', enum: ['Alpha', 'Beta'] } },
+            required: ['question_0']
+          }
+        }),
+        onClose: async () => {
+          closeStarted = true
+          await releaseClose.promise
+        }
+      })
+      const runtime = coordinated
+        ? new AcpRuntimeCoordinator(
+            (callbacks) =>
+              new AcpRuntime({
+                appVersion: '0.1.0',
+                defaultCwd: '/workspace',
+                callbacks,
+                spawnAgent: () => asAgentProcess(process)
+              })
+          )
+        : new AcpRuntime({
+            appVersion: '0.1.0',
+            defaultCwd: '/workspace',
+            spawnAgent: () => asAgentProcess(process)
+          })
+      let prompt: Promise<unknown> | undefined
+      let deleting: Promise<unknown> | undefined
+      try {
+        const asked = await runtime.createSession({ cwd: '/workspace' })
+        const idle = await runtime.createSession({ cwd: '/workspace' })
+        prompt = runtime
+          .sendPrompt({ sessionId: asked.sessionId, text: 'Ask first' })
+          .catch(() => undefined)
+        await vi.waitFor(() => expect(runtime.getSnapshot().pendingElicitations).toHaveLength(1))
+        await runtime.requestProviderReconnect()
+
+        const target = sibling ? idle : asked
+        deleting = runtime.deleteSession({ sessionId: target.sessionId })
+        await vi.waitFor(() => expect(closeStarted).toBe(true))
+        // Cancelling the target question must not let reconnect reap the provider during close.
+        expect(process.killed).toBe(false)
+        if (sibling) {
+          expect(runtime.getSnapshot().pendingElicitations).toHaveLength(1)
+          expect(fakeAgent.elicitationResponses).toEqual([])
+          expect(fakeAgent.cancelledSessions).toEqual([])
+        }
+        releaseClose.resolve()
+        await deleting
+        expect(fakeAgent.closedSessions).toEqual([target.sessionId])
+        expect(infoLogSpy).toHaveBeenCalledWith(
+          'session deletion phase',
+          expect.objectContaining({
+            sessionId: target.sessionId,
+            phase: 'completed',
+            operationId: expect.any(String)
+          })
+        )
+        expect(runtime.getSnapshot().sessionIds).not.toContain(target.sessionId)
+
+        if (sibling) {
+          expect(process.killed).toBe(false)
+          const question = runtime.getSnapshot().pendingElicitations?.[0]
+          expect(question).toBeDefined()
+          runtime.respondToElicitation({
+            requestId: question!.requestId,
+            action: 'accept',
+            answers: [{ fieldId: 'question_0', value: 'Alpha' }]
+          })
+          await prompt
+          expect(fakeAgent.elicitationResponses).toEqual([
+            { action: 'accept', content: { question_0: 'Alpha' } }
+          ])
+        } else {
+          await prompt
+          expect(fakeAgent.elicitationResponses).toEqual([{ action: 'cancel' }])
+        }
+        await vi.waitFor(() => expect(process.killed).toBe(true))
+      } finally {
+        releaseClose.resolve()
+        await (
+          runtime instanceof AcpRuntimeCoordinator
+            ? runtime.shutdownForQuit()
+            : runtime.disconnect()
+        ).catch(() => undefined)
+        await prompt?.catch(() => undefined)
+        await deleting?.catch(() => undefined)
+      }
+    }
+  )
+})
+
+it('connects the optional built-in harness through the host runtime and releases its generation', async () => {
+  const { createServer } = await import('node:http')
+  const { createHarnessAcpAgent } = await import('../harness-acp/agent')
+  const { harnessFramework } = await import('../agent-framework/harness')
+  const root = await mkdtemp(join(tmpdir(), 'harness-host-runtime-'))
+  const requests: { messages: { role: string; content: unknown }[] }[] = []
+  const http = createServer(async (request, response) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of request) chunks.push(Buffer.from(chunk))
+    requests.push(JSON.parse(Buffer.concat(chunks).toString()))
+    response.writeHead(200, { 'content-type': 'text/event-stream' })
+    response.end(
+      'data: ' +
+        JSON.stringify({
+          choices: [{ index: 0, delta: { content: 'done' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 100, completion_tokens: 10 }
+        }) +
+        '\n\ndata: [DONE]\n\n'
+    )
+  })
+  const process = new FakeAgentProcess()
+  const owner = createHarnessAcpAgent(join(root, 'sessions'))
+  owner.app.connect(
+    acp.ndJsonStream(
+      Writable.toWeb(process.stdout),
+      Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>
+    )
+  )
+  const release = vi.fn(async () => undefined)
+  let runtime: AcpRuntime | undefined
+  try {
+    await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve))
+    const address = http.address() as import('node:net').AddressInfo
+    const config = harnessFramework.prepareModelConfig(
+      {
+        type: 'custom',
+        model: 'fixture-model',
+        agentProviderId: 'host-fixture',
+        apiEndpoints: ['chat-completions'],
+        contextWindow: 32768
+      },
+      {
+        storageRoot: root,
+        executablePath: join(root, 'main.cjs'),
+        responsesConnection: { baseUrl: `http://127.0.0.1:${address.port}`, token: 'local-fixture' }
+      }
+    )
+    runtime = new AcpRuntime({
+      appVersion: '0.1.0',
+      defaultCwd: root,
+      resolveBackend: () => ({
+        framework: { ...harnessFramework, spawn: () => asAgentProcess(process) },
+        backendId: 'open-science-agent:fixture',
+        modelRoute: 'open-science-agent',
+        providerId: 'fixture',
+        executablePath: join(root, 'main.cjs'),
+        env: {},
+        ...config,
+        systemPromptAppends: ['Stable host context'],
+        providerTransportLease: { setTarget: () => false, release }
+      })
+    })
+    const session = await runtime.createSession({ cwd: root })
+    await runtime.sendPrompt({ sessionId: session.sessionId, text: 'first fact' })
+    await runtime.sendPrompt({ sessionId: session.sessionId, text: 'continue' })
+    expect(requests).toHaveLength(2)
+    expect(requests[1].messages.filter((m) => m.role === 'user')).toHaveLength(2)
+    expect(requests[0].messages[0]).toEqual(requests[1].messages[0])
+    expect(JSON.stringify(requests[0].messages)).toContain('Stable host context')
+    await runtime.requestProviderReconnect()
+    await vi.waitFor(() => expect(release).toHaveBeenCalledOnce())
+    expect(process.killed).toBe(true)
+  } finally {
+    await runtime?.shutdownForQuit()
+    await owner.dispose()
+    process.stdin.destroy()
+    process.stdout.destroy()
+    process.stderr.destroy()
+    http.closeAllConnections()
+    await new Promise<void>((resolve) => http.close(() => resolve()))
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it.each([
+  'new',
+  'resume',
+  'task',
+  'task-relay',
+  'task-invalid-runtime',
+  'plan-feedback',
+  'schedule',
+  'schedule-without-origin'
+] as const)(
+  'keeps Notebook %s bootstrap read-only until an authorized prompt creates execution authority',
+  async (entry) => {
+    const root = await mkdtemp(join(tmpdir(), 'acp-notebook-bootstrap-'))
+    const child = new FakeAgentProcess()
+    const scope = { projectId: 'project', sessionId: 'restored-notebook-provider' }
+    let pressured = false
+    const forcedChecks: boolean[] = []
+    const observeMemory = (): import('../notebook/memory-policy').MemoryPolicyObservation => ({
+      status: pressured ? 'pressured' : 'healthy',
+      reason: { code: pressured ? 'low-memory' : 'healthy' },
+      source: 'test-policy',
+      executionScope: 'test:host'
+    })
+    const execute = vi.fn(async () => ({
+      status: 'completed' as const,
+      stdout: 'trusted-result',
+      stderr: '',
+      traceback: '',
+      cwdAfter: root,
+      outputs: [],
+      kernelDispatched: true
+    }))
+    const service = new NotebookRuntimeService({
+      configRoot: root,
+      dataRoot: root,
+      projectId: scope.projectId,
+      ...(entry === 'task-invalid-runtime' ? { discoverRuntimes: async () => [] } : {}),
+      memoryPolicy: {
+        getState: async (request) => {
+          if (request?.signal) forcedChecks.push(request.force === true)
+          return observeMemory()
+        },
+        currentState: observeMemory
+      },
+      executorFactory: () => ({ execute, shutdown: async () => ({ reaped: true }) })
+    })
+    const rpc = new NotebookLocalRpcServer(service, { transport: 'tcp' })
+    let connection: Awaited<ReturnType<typeof rpc.issueSessionConnection>> | undefined
+    const call = async (method: string): Promise<string> => {
+      const response = await fetchLocalRpc(
+        connection!,
+        {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${connection!.token}`,
+            'content-type': 'application/json'
+          },
+          body: JSON.stringify({
+            method,
+            params: {
+              sessionId: scope.sessionId,
+              workspaceCwd: root,
+              ...(method === 'state' ? {} : { code: '1' })
+            }
+          })
+        },
+        'ACP Notebook bootstrap authorization'
+      )
+      return response.text()
+    }
+    const beforePrompt: string[] = []
+    const bootstrap = async (): Promise<void> => {
+      beforePrompt.push(await call('state'), await call('executeControl'))
+    }
+    let promptResult: string | undefined
+    let stopApprovedPlan: ReturnType<typeof createDeferred<PromptResponse>> | undefined
+    const planRepository = entry === 'plan-feedback' ? new SessionRepository(root) : undefined
+    const planSessions =
+      planRepository &&
+      new SessionPersistenceCoordinator(planRepository, {
+        syncSession: async () => [],
+        softDeleteSession: async () => 'deleted',
+        restoreSession: async () => undefined,
+        softDeleteProject: async () => 'deleted',
+        reconcileActiveSessions: async () => undefined,
+        reconcileProjectSessions: async () => undefined,
+        markReconciliationIncomplete: () => undefined
+      })
+    const agent = startFakeAgent(child, [scope.sessionId], {
+      supportsResume: true,
+      onNewSession: bootstrap,
+      onResumeRequest: bootstrap,
+      onPrompt: async ({ text }) => {
+        if (
+          entry === 'plan-feedback' &&
+          text.includes('The user provided review feedback for the pending Session Plan.')
+        )
+          return
+        promptResult = await call('executeControl')
+        return stopApprovedPlan?.promise
+      }
+    })
+    const runtime = new AcpRuntime({
+      appVersion: 'test',
+      defaultCwd: root,
+      resolveBackend: () => ({
+        framework: { ...claudeCodeFramework, spawn: () => asAgentProcess(child) },
+        executablePath: '/agent',
+        env: {}
+      }),
+      ...(planSessions
+        ? {
+            artifacts: {
+              configRoot: root,
+              dataRoot: root,
+              projectId: scope.projectId,
+              mcpEntryPath: '/app/main.js',
+              managedFileVersions: {
+                openLatest: vi.fn(),
+                openVersion: vi.fn(),
+                openUnpublishedVersion: vi.fn()
+              }
+            },
+            plan: {
+              sessions: planSessions,
+              mcpEntryPath: '/app/main.js',
+              getRpcConnection: async () => ({ endpoint: 'http://127.0.0.1:1', token: 'unused' })
+            },
+            permissionWait: { sessions: planSessions }
+          }
+        : {}),
+      notebook: {
+        projectId: scope.projectId,
+        mcpEntryPath: '/app/main.js',
+        createExecutionIntent: (value) => service.createExecutionIntent(value),
+        currentExecutionIntent: (value) => service.currentExecutionIntent(value),
+        rememberExecutionIntent: (value, origin, intent) =>
+          service.rememberExecutionIntent(value, origin, intent),
+        resolveExecutionIntent: (value, origin) => service.resolveExecutionIntent(value, origin),
+        bindTaskRuntime: (request, signal) => service.bindTaskRuntime(request, signal),
+        registerSessionAlias: (alias, sessionId) => rpc.registerSessionAlias(alias, sessionId),
+        releaseSessionCapabilities: (sessionId, tokens) =>
+          rpc.releaseSessionCapabilitiesIfOwned(sessionId, tokens),
+        getRpcConnection: async ({ sessionId, projectId, memoryTools, executionIntent }) => {
+          connection = await rpc.issueSessionConnection(
+            sessionId,
+            projectId,
+            `root-frame-${sessionId}`,
+            memoryTools,
+            executionIntent
+          )
+          return connection
+        }
+      }
+    })
+    try {
+      if (entry === 'resume') await runtime.resumeSession({ ...scope, cwd: root })
+      else await runtime.createSession({ projectId: scope.projectId, cwd: root })
+      expect(beforePrompt[0]).toContain('"runs":[]')
+      expect(beforePrompt[1]).toContain('Execution was not started')
+      expect(execute).not.toHaveBeenCalled()
+      expect(service.currentExecutionIntent(scope)).toBeUndefined()
+
+      if (entry === 'plan-feedback') {
+        const document = createPlanDocumentV1({
+          task_summary: 'Analyze the data.',
+          phases: [
+            {
+              name: 'Analysis',
+              delegations: [
+                { name: 'Main', steps: [{ title: 'Analyze', description: 'Check the data.' }] }
+              ]
+            }
+          ],
+          desired_outputs: ['Result'],
+          feasibility: { confidence: 'high', rationale: 'Ready.' }
+        })
+        const record = await planRepository!.saveSession(
+          materializeSessionConversationGraph({
+            id: scope.sessionId,
+            projectId: scope.projectId,
+            cwd: root,
+            title: 'Plan',
+            status: 'idle',
+            createdAt: 1,
+            updatedAt: 1,
+            messages: [
+              {
+                id: 'A',
+                role: 'user',
+                content: 'Plan the analysis.',
+                status: 'complete',
+                eventIds: [],
+                createdAt: 1,
+                updatedAt: 1
+              }
+            ],
+            runtimeContext: {
+              version: 1,
+              revision: 1,
+              plan: {
+                artifactId: 'plan',
+                artifactVersionId: 'version-1',
+                originatingPromptMessageId: 'A',
+                artifactChecksum: createHash('sha256')
+                  .update(JSON.stringify(document, null, 2))
+                  .digest('hex'),
+                approval: 'pending',
+                stepStatuses: {},
+                document
+              }
+            }
+          })
+        )
+        const branch = {
+          ...scope,
+          messageBranchId: getActiveConversationContext(record.conversationGraph!, 'A')
+            .messageBranchId
+        }
+        await runtime.sendPrompt(
+          withNotebookUserOperation(
+            {
+              sessionId: scope.sessionId,
+              text: 'Plan the analysis.',
+              provenanceContext: { ...branch, promptMessageId: 'A' }
+            },
+            { assertCurrent: () => undefined }
+          )
+        )
+        const original = service.resolveExecutionIntent(branch, 'A')!
+        const feedback = await runtime.respondSessionPlan({
+          ...scope,
+          feedback: 'Check both cohorts.'
+        })
+        if (!('message' in feedback)) throw new Error('Expected a committed feedback message.')
+        const feedbackId = feedback.message.id
+        expect(feedback.message.responseToMessageId).toBe('A')
+        expect(service.resolveExecutionIntent(branch, feedbackId)).toBe(original)
+        await vi.waitFor(
+          async () => {
+            expect(
+              (await planSessions!.readSessionRuntimeContext(scope.projectId, scope.sessionId)).plan
+                ?.delivery
+            ).toBeUndefined()
+            expect(runtime.getState().promptInFlightSessionIds).not.toContain(scope.sessionId)
+          },
+          { timeout: 5000 }
+        )
+        const run = (
+          text: string,
+          messageBranchId = branch.messageBranchId
+        ): Promise<PromptResponse> =>
+          runtime.sendAppContinuation({
+            sessionId: scope.sessionId,
+            text,
+            suppressUserMessage: true,
+            provenanceContext: {
+              messageBranchId,
+              promptMessageId: feedbackId,
+              messageAncestry: ['A', feedbackId]
+            }
+          })
+        const stopExecution = async (
+          messageBranchId: string,
+          hasAuthority: boolean
+        ): Promise<void> => {
+          stopApprovedPlan = createDeferred<PromptResponse>()
+          promptResult = undefined
+          const execution = run('Execute the approved revision.', messageBranchId)
+          try {
+            await vi.waitFor(() =>
+              expect(promptResult).toContain(
+                hasAuthority ? '"status":"completed"' : 'NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION'
+              )
+            )
+            if (!hasAuthority)
+              await runtime.cancelPrompt({ sessionId: scope.sessionId, userInitiated: false })
+            await runtime.cancelPrompt({ sessionId: scope.sessionId, userInitiated: true })
+          } finally {
+            stopApprovedPlan.resolve({ stopReason: 'cancelled' })
+            stopApprovedPlan = undefined
+            await execution
+          }
+          const stop = runtime
+            .getSnapshot()
+            .events.findLast(
+              (event) => event.kind === 'stop' && event.promptMessageId === feedbackId
+            )
+          expect(stop?.text).toBe('cancelled')
+          expect(stop?.interruptionCause).toBe(hasAuthority ? undefined : 'notebook-authority-lost')
+        }
+        await stopExecution(branch.messageBranchId, true)
+        promptResult = undefined
+        await run('Continue the interrupted turn from where it stopped.')
+        expect(promptResult).toContain('"status":"completed"')
+        expect(service.currentExecutionIntent(scope)).toBe(original)
+        await stopExecution('sibling', false)
+        expect(execute).toHaveBeenCalledTimes(3)
+        return
+      }
+      if (entry === 'schedule' || entry === 'schedule-without-origin') {
+        const scheduledPrompt = (promptMessageId?: string): Promise<unknown> =>
+          runtime.sendApplicationPrompt(
+            {
+              sessionId: scope.sessionId,
+              text: 'Execute the scheduled Notebook.',
+              ...(promptMessageId
+                ? {
+                    provenanceContext: {
+                      promptMessageId,
+                      messageAncestry: ['scheduled-notebook-first', promptMessageId]
+                    }
+                  }
+                : {}),
+              permissionPrompts: 'none'
+            },
+            {
+              kind: 'application',
+              feature: 'schedule',
+              purpose: 'scheduled-wake',
+              scheduleId: 'notebook-schedule',
+              occurrenceId: promptMessageId ?? 'schedule-without-origin',
+              scheduledAt: 1
+            }
+          )
+        if (entry === 'schedule-without-origin') {
+          await scheduledPrompt()
+          expect(promptResult).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+          expect(execute).not.toHaveBeenCalled()
+          return
+        }
+        await scheduledPrompt('scheduled-notebook-first')
+        expect(promptResult).toContain('"status":"completed"')
+        expect(execute).toHaveBeenCalledOnce()
+        const accepted = service.currentExecutionIntent(scope)!
+        expect(accepted.refusalId).toBeUndefined()
+        pressured = true
+        await scheduledPrompt('scheduled-notebook-pressure')
+        expect(promptResult).toContain('NOTEBOOK_MEMORY_PRESSURE')
+        pressured = false
+        expect(accepted.refusalId).toEqual(expect.any(String))
+        await scheduledPrompt('scheduled-notebook-pressure')
+        expect(promptResult).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+        await scheduledPrompt('scheduled-notebook-next')
+        expect(promptResult).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+        expect(service.currentExecutionIntent(scope)).toBe(accepted)
+        expect(execute).toHaveBeenCalledOnce()
+        return
+      } else if (entry === 'task' || entry === 'task-relay' || entry === 'task-invalid-runtime') {
+        const task = createAcpTaskAgentPort(
+          {
+            captureNotebookTaskIntent: (request) => runtime.captureNotebookTaskIntent(request),
+            getSnapshot: () => runtime.getSnapshot(),
+            resumeSession: (request) => runtime.resumeSession(request),
+            resetSessionContext: (request) => runtime.resetSessionContext(request),
+            setPermissionProfile: (request) => runtime.setPermissionProfile(request),
+            setMemoryEnabled: (sessionId, enabled) => runtime.setMemoryEnabled(sessionId, enabled),
+            sendPrompt: (request) => runtime.sendPrompt(request),
+            sendPromptObserved: (request, _accepted, admitted, owner) =>
+              runtime.sendPrompt(request, undefined, admitted, owner),
+            cancelPrompt: (request) => runtime.cancelPrompt(request)
+          },
+          { create: vi.fn() }
+        )
+        const acceptedTask = {
+          sessionId: scope.sessionId,
+          promptMessageId: 'accepted-task-root',
+          provenanceContext: {
+            rootFrameId: `root-frame-${scope.sessionId}`,
+            agentFrameId: `root-frame-${scope.sessionId}`,
+            messageBranchId: 'task-branch',
+            runtimeSegmentId: 'task-segment',
+            promptMessageId: 'accepted-task-root'
+          },
+          text: 'Execute the current Notebook.'
+        }
+        if (entry === 'task-invalid-runtime') {
+          const { promptMessageId, messageBranchId } = acceptedTask.provenanceContext
+          const prompt = task.prompt(
+            { ...acceptedTask, notebookRuntime: { language: 'r', runtimeId: 'default-r' } },
+            { onPromptAdmitted: async () => acceptedTask.provenanceContext }
+          )
+          const failure = await prompt.catch((error: unknown) => error)
+          expect(failure).toBeInstanceOf(Error)
+          expect(agent.prompts).toHaveLength(0)
+          expect(execute).not.toHaveBeenCalled()
+          const execution = await service.inspectTaskExecution({ ...scope, promptMessageId })
+          expect(execution).toMatchObject({
+            ...scope,
+            promptMessageId,
+            messageBranchId,
+            status: 'failed',
+            reasonCode: 'notebook_pre_dispatch_failed',
+            kernelDispatched: false,
+            retryable: false
+          })
+          expect(execution).not.toHaveProperty('refusalId')
+          expect(execution).not.toHaveProperty('next')
+          expect(execution).not.toHaveProperty('notebookRunId')
+          expect(failure).toMatchObject({
+            message: expect.stringContaining('Use the exact runtimeId from list_notebook_runtimes')
+          })
+          const stopped = service.currentExecutionIntent(scope)!
+          expect(() => stopped.assertExecutable()).toThrow('Execution was not started')
+          return
+        }
+        await task.prompt(acceptedTask)
+        expect(agent.prompts).toHaveLength(1)
+        expect(promptResult).toContain('"status":"completed"')
+        expect(execute).toHaveBeenCalledOnce()
+        pressured = true
+        await task.prompt(acceptedTask)
+        expect(promptResult).toContain('NOTEBOOK_MEMORY_PRESSURE')
+        pressured = false
+        const stopped = service.currentExecutionIntent(scope)!
+        await task.prompt({ ...acceptedTask, text: 'Retry using a changed tool.' })
+        expect(promptResult).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+        expect(execute).toHaveBeenCalledOnce()
+        await expect(
+          service.inspectTaskExecution({ ...scope, promptMessageId: 'accepted-task-root' })
+        ).resolves.toMatchObject({
+          status: 'waiting_for_user',
+          reasonCode: 'NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION',
+          refusalId: stopped.refusalId,
+          messageBranchId: 'task-branch',
+          retryable: false,
+          requiresUser: true
+        })
+        if (entry === 'task-relay') {
+          const relay = (
+            requestId: string,
+            refusal: { refusalId?: string },
+            originMessageId: string,
+            admittedBranch = 'task-branch'
+          ): Promise<void> => {
+            const provenance = {
+              ...acceptedTask.provenanceContext,
+              messageBranchId: admittedBranch,
+              promptMessageId: requestId,
+              messageAncestry: ['accepted-task-root', originMessageId, requestId]
+            }
+            return task.prompt(
+              {
+                ...acceptedTask,
+                promptMessageId: requestId,
+                text: 'Continue the authorized Notebook work.',
+                notebookContinuation: {
+                  projectId: scope.projectId,
+                  refusalId: refusal.refusalId!,
+                  task: { branchId: 'task-branch', promptMessageId: originMessageId },
+                  assertCurrent: () => undefined
+                }
+              },
+              { onPromptAdmitted: async () => provenance }
+            )
+          }
+          const previousPrompts = agent.prompts.length
+          await expect(
+            relay('wrong-branch', stopped, 'accepted-task-root', 'other')
+          ).rejects.toThrow('Notebook refusal changed')
+          await expect(relay('wrong-origin', stopped, 'another-task')).rejects.toThrow(
+            'original Notebook stop'
+          )
+          expect(agent.prompts).toHaveLength(previousPrompts)
+          expect(service.currentExecutionIntent(scope)).toBe(stopped)
+          pressured = true
+          await relay('still-pressured', stopped, 'accepted-task-root')
+          expect(promptResult).toContain('NOTEBOOK_MEMORY_PRESSURE')
+          expect(forcedChecks.at(-1)).toBe(true)
+          expect(execute).toHaveBeenCalledOnce()
+          const freshStop = service.currentExecutionIntent(scope)!
+          expect(freshStop.refusalId).not.toBe(stopped.refusalId)
+          expect(freshStop.scope.continuedFromRefusalId).toBe(stopped.refusalId)
+          pressured = false
+          await relay('healthy-continuation', freshStop, 'still-pressured')
+          expect(promptResult).toContain('"status":"completed"')
+          expect(execute).toHaveBeenCalledTimes(2)
+          expect(service.currentExecutionIntent(scope)!.scope.continuedFromRefusalId).toBe(
+            freshStop.refusalId
+          )
+          service.bindExecutionIntent(scope, stopped)
+          await expect(relay('replayed-refusal', stopped, 'accepted-task-root')).rejects.toThrow(
+            'Notebook refusal changed'
+          )
+          expect(execute).toHaveBeenCalledTimes(2)
+          return
+        }
+        const sendMessage = (
+          promptMessageId: string,
+          messageBranchId: string,
+          refusalId = stopped.refusalId!
+        ): Promise<PromptResponse> =>
+          runtime.sendPrompt(
+            withNotebookUserOperation(
+              {
+                sessionId: scope.sessionId,
+                text: 'Try the analysis with a smaller dataset.',
+                notebookSubmission: { refusalId, sessionId: scope.sessionId, messageBranchId },
+                provenanceContext: { promptMessageId, messageBranchId }
+              },
+              { assertCurrent: () => undefined }
+            )
+          )
+        await sendMessage('wrong-branch', 'other')
+        expect(promptResult).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+        expect(service.currentExecutionIntent(scope)).toBe(stopped)
+        await sendMessage('new-user-message', 'task-branch')
+        expect(promptResult).toContain('"status":"completed"')
+        expect(execute).toHaveBeenCalledTimes(2)
+        await sendMessage('queued-on-other-branch', 'other', 'older-observed-refusal')
+        expect(promptResult).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+        await sendMessage('fresh-on-other-branch', 'other')
+        expect(promptResult).toContain('"status":"completed"')
+        expect(execute).toHaveBeenCalledTimes(3)
+        await sendMessage('back-on-task-branch', 'task-branch')
+        expect(promptResult).toContain('"status":"completed"')
+        expect(execute).toHaveBeenCalledTimes(4)
+        const resumed = service.currentExecutionIntent(scope)!
+        await task.prompt(acceptedTask)
+        expect(service.currentExecutionIntent(scope)).toBe(stopped)
+        expect(promptResult).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+        expect(execute).toHaveBeenCalledTimes(4)
+        const oldRefusalId = stopped.refusalId
+        service.blockExecutionIntents(scope)
+        expect(stopped.refusalId).toBe(oldRefusalId)
+        expect(stopped.latestRefusal).toBe(resumed)
+        expect(service.getProjectActivity(scope).executionRefusals).toEqual([
+          expect.objectContaining({ refusalId: resumed.refusalId })
+        ])
+        await sendMessage('queued-before-manual-stop', 'task-branch', oldRefusalId)
+        expect(promptResult).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+        await sendMessage('after-manual-stop', 'task-branch', resumed.refusalId)
+        expect(promptResult).toContain('"status":"completed"')
+        expect(execute).toHaveBeenCalledTimes(5)
+        const reproduction = service.createExecutionIntent({ ...scope, source: 'reproduction' })
+        const reproductionRefusalId = reproduction.block('pressured')
+        await sendMessage('before-reproduction-retry', 'task-branch', reproductionRefusalId)
+        expect(promptResult).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+        service.createExecutionIntent({ ...scope, source: 'reproduction' }).commitUserExecution()
+        await sendMessage('queued-before-reproduction-refusal', 'task-branch', stopped.refusalId)
+        expect(promptResult).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+        await sendMessage('after-reproduction-retry', 'task-branch', reproductionRefusalId)
+        expect(promptResult).toContain('"status":"completed"')
+        expect(execute).toHaveBeenCalledTimes(6)
+        return
+      } else
+        await runtime.sendPrompt(
+          withNotebookUserOperation(
+            { sessionId: scope.sessionId, text: 'Execute the current Notebook.' },
+            { projectId: scope.projectId, assertCurrent: () => undefined }
+          )
+        )
+      expect(agent.prompts).toHaveLength(1)
+      expect(promptResult).toContain('"status":"completed"')
+      expect(execute).toHaveBeenCalledOnce()
+      expect(service.currentExecutionIntent(scope)?.refusalId).toBeUndefined()
+    } finally {
+      await runtime.shutdownForQuit()
+      await rpc.close()
+      await service.dispose()
+      child.stdin.destroy()
+      child.stdout.destroy()
+      child.stderr.destroy()
+      await rm(root, { recursive: true, force: true })
+    }
+  }
+)
+
+it.each(['Stop', 'caller revocation', 'refusal replacement', 'a newer refusal'] as const)(
+  'does not consume a Notebook memory refusal when %s wins during the durable write',
+  async (change) => {
+    const child = new FakeAgentProcess()
+    const provider = startFakeAgent(child, ['notebook-continuation'])
+    const intents = new NotebookExecutionIntentOwner()
+    const writeStarted = Promise.withResolvers<void>()
+    const finishWrite = Promise.withResolvers<void>()
+    const promptMessageId = 'continue-notebook'
+    let persisted: PersistedChatSession
+    const runtimeSessions = new RuntimeSessionOwner({
+      loadSession: async () => structuredClone(persisted),
+      mutateSession: async (_scope, mutate) => {
+        const next = mutate(structuredClone(persisted))
+        if (!persisted.runtimeSessionAdmissions?.length) {
+          writeStarted.resolve()
+          await finishWrite.promise
+        }
+        persisted = next
+        return structuredClone(persisted)
+      },
+      finalizeArtifacts: async () => []
+    })
+    const onPromptStarted = vi.fn()
+    const runtime = new AcpRuntimeCoordinator(
+      (callbacks) =>
+        new AcpRuntime({
+          appVersion: 'test',
+          defaultCwd: '/workspace',
+          framework: opencodeFramework,
+          spawnAgent: () => asAgentProcess(child),
+          runtimeSessions,
+          callbacks,
+          notebook: {
+            projectId: 'project-1',
+            mcpEntryPath: '/app/main.js',
+            getRpcConnection: async () => ({ endpoint: 'http://127.0.0.1:4567', token: 'nb' }),
+            createExecutionIntent: (scope) => intents.create(scope),
+            currentExecutionIntent: (scope) => intents.current(scope)
+          }
+        }),
+      { onPromptStarted }
+    )
+    try {
+      const { sessionId } = await runtime.createSession({
+        projectId: 'project-1',
+        cwd: '/workspace'
+      })
+      persisted = {
+        ...createRestoredContinuationSession(promptMessageId, sessionId),
+        status: 'running',
+        activeRun: { promptMessageId, startedAt: 2 }
+      }
+      const provenanceContext = getActiveConversationContext(
+        persisted.conversationGraph!,
+        promptMessageId
+      )!
+      const scope = {
+        projectId: 'project-1',
+        sessionId,
+        messageBranchId: provenanceContext.messageBranchId
+      }
+      const refused = intents.create(scope)
+      refused.block('memory')
+      const current = change === 'a newer refusal' ? intents.create(scope) : refused
+      let callerCurrent = true
+      const starting = runtime.startPrompt(
+        withNotebookUserOperation(
+          {
+            sessionId,
+            text: 'Continue the blocked Notebook work.',
+            provenanceContext,
+            notebookSubmission: {
+              refusalId: refused.refusalId!,
+              sessionId,
+              messageBranchId: scope.messageBranchId
+            }
+          },
+          {
+            projectId: scope.projectId,
+            assertCurrent: () => {
+              if (!callerCurrent) throw new Error('Notebook caller is no longer current')
+            }
+          }
+        )
+      )
+      const admission = starting.then(
+        () => 'accepted',
+        (error: Error) => error.message
+      )
+      await Promise.race([writeStarted.promise, starting])
+      let expected = current
+      if (change === 'Stop') await runtime.cancelPrompt({ sessionId, userInitiated: true })
+      else if (change === 'caller revocation') callerCurrent = false
+      else if (change === 'a newer refusal') current.block('memory')
+      else expected = intents.create(scope)
+      finishWrite.resolve()
+      expect(await admission).not.toBe('accepted')
+      await vi.waitFor(() => expect(persisted.activeRun).toBeUndefined())
+      expect(persisted.messages[0].turnOutcome?.kind).toBe(
+        change === 'Stop' ? 'cancelled' : 'failed'
+      )
+      expect(onPromptStarted).not.toHaveBeenCalled()
+      expect(provider.prompts).toEqual([])
+      expect(refused.refusalWasContinued).toBe(false)
+      expect(intents.current(scope)).toBe(expected)
+    } finally {
+      finishWrite.resolve()
+      await runtime.disconnect()
+    }
+  }
+)
+
+it('pins each trusted Notebook user intent before provider dispatch and keeps rejected automatic work blocked', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'acp-notebook-intent-'))
+  const child = new FakeAgentProcess()
+  let failNotebookRefresh = false
+  let probePreparedExecution: (() => Promise<string>) | undefined
+  let preparedExecution: string | undefined
+  let expireNextLease: (() => void) | undefined
+  const agent = startFakeAgent(child, ['notebook-provider-session'], {
+    supportsResume: true,
+    onResumeRequest: async () => {
+      if (failNotebookRefresh) {
+        failNotebookRefresh = false
+        preparedExecution = await probePreparedExecution?.()
+        throw new Error('Notebook refresh fixture failed')
+      }
+      expireNextLease?.()
+      expireNextLease = undefined
+    }
+  })
+  let pressured = false
+  const forcedSamples: boolean[] = []
+  const healthy = healthyNotebookMemoryPolicy()
+  const service = new NotebookRuntimeService({
+    configRoot: root,
+    dataRoot: root,
+    projectId: 'project',
+    memoryPolicy: {
+      getState: async (request) => {
+        if (request?.signal) forcedSamples.push(request.force === true)
+        return pressured
+          ? {
+              status: 'pressured',
+              source: 'test',
+              executionScope: 'test:host',
+              reason: { code: 'low-memory' }
+            }
+          : healthy.getState()
+      },
+      currentState: () =>
+        pressured
+          ? {
+              status: 'pressured',
+              source: 'test',
+              executionScope: 'test:host',
+              reason: { code: 'low-memory' }
+            }
+          : healthy.currentState()
+    }
+  })
+  const rpc = new NotebookLocalRpcServer(service, { transport: 'tcp' })
+  let current: Awaited<ReturnType<typeof rpc.issueSessionConnection>> | undefined
+  const runtime = new AcpRuntime({
+    appVersion: 'test',
+    defaultCwd: root,
+    resolveBackend: () => ({
+      framework: { ...claudeCodeFramework, spawn: () => asAgentProcess(child) },
+      executablePath: '/agent',
+      env: {}
+    }),
+    notebook: {
+      projectId: 'project',
+      mcpEntryPath: '/app/main.js',
+      createExecutionIntent: (scope) => service.createExecutionIntent(scope),
+      currentExecutionIntent: (scope) => service.currentExecutionIntent(scope),
+      rememberExecutionIntent: (scope, promptId, intent) =>
+        service.rememberExecutionIntent(scope, promptId, intent),
+      resolveExecutionIntent: (scope, promptId) => service.resolveExecutionIntent(scope, promptId),
+      registerSessionAlias: (alias, sessionId) => rpc.registerSessionAlias(alias, sessionId),
+      releaseSessionCapabilities: (sessionId, tokens) =>
+        rpc.releaseSessionCapabilitiesIfOwned(sessionId, tokens),
+      getRpcConnection: async ({ sessionId, projectId, memoryTools, executionIntent }) => {
+        current = await rpc.issueSessionConnection(
+          sessionId,
+          projectId,
+          `root-frame-${sessionId}`,
+          memoryTools,
+          executionIntent
+        )
+        const prepare = current.prepareInitialExecution!
+        current.prepareInitialExecution = (intent) => {
+          const prepared = prepare(intent)
+          expireNextLease?.()
+          expireNextLease = undefined
+          return prepared
+        }
+        return current
+      }
+    }
+  })
+  const assertCurrent = (): void => undefined
+  try {
+    const session = await runtime.createSession({ cwd: root, projectId: 'project' })
+    const first = withNotebookUserOperation(
+      {
+        sessionId: session.sessionId,
+        text: 'Analyze the data.',
+        provenanceContext: { promptMessageId: 'user-one' }
+      },
+      { assertCurrent }
+    )
+    await runtime.sendPrompt(first)
+    expect(agent.resumedSessions).toHaveLength(0)
+    const old = current!
+    const run = async (connection: typeof old): Promise<string> => {
+      const response = await fetchLocalRpc(
+        connection,
+        {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${connection.token}`,
+            'content-type': 'application/json'
+          },
+          body: JSON.stringify({
+            method: 'executeControl',
+            params: { sessionId: session.sessionId, workspaceCwd: root, code: '1' }
+          })
+        },
+        'ACP Notebook user intent test'
+      )
+      return response.text()
+    }
+    const observedSubmission = (): NonNullable<AcpPromptRequest['notebookSubmission']> => ({
+      refusalId: service.currentExecutionIntent({
+        projectId: 'project',
+        sessionId: session.sessionId
+      })!.latestRefusal!.refusalId!,
+      sessionId: session.sessionId
+    })
+    pressured = true
+    expect(await run(old)).toContain('NOTEBOOK_MEMORY_PRESSURE')
+    expect(forcedSamples).not.toContain(true)
+    pressured = false
+    await runtime.sendPrompt(
+      withNotebookUserOperation(
+        {
+          sessionId: session.sessionId,
+          text: 'Queued before the refusal.',
+          provenanceContext: { promptMessageId: 'user-chat' }
+        },
+        { assertCurrent }
+      )
+    )
+    expect(agent.resumedSessions).toHaveLength(1)
+    expect(await run(current!)).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+    const task = createAcpTaskAgentPort(
+      {
+        captureNotebookTaskIntent: (request) => runtime.captureNotebookTaskIntent(request),
+        getSnapshot: () => runtime.getSnapshot(),
+        resumeSession: (request) => runtime.resumeSession(request),
+        resetSessionContext: (request) => runtime.resetSessionContext(request),
+        setPermissionProfile: (request) => runtime.setPermissionProfile(request),
+        setMemoryEnabled: (sessionId, enabled) => runtime.setMemoryEnabled(sessionId, enabled),
+        sendPrompt: (request) => runtime.sendPrompt(request),
+        sendPromptObserved: (request, accepted, admitted) => {
+          accepted()
+          return runtime.sendPrompt(request, undefined, admitted, 'task')
+        },
+        cancelPrompt: (request) => runtime.cancelPrompt(request)
+      },
+      { create: vi.fn() }
+    )
+    const taskRequest = {
+      sessionId: session.sessionId,
+      promptMessageId: 'task-root',
+      text: 'Automated Task continuation.',
+      provenanceContext: {
+        rootFrameId: `root-frame-${session.sessionId}`,
+        agentFrameId: `root-frame-${session.sessionId}`,
+        messageBranchId: 'task-branch',
+        runtimeSegmentId: 'task-segment',
+        promptMessageId: 'task-root'
+      }
+    }
+    await task.prompt(taskRequest)
+    expect(await run(current!)).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+    await runtime.sendPrompt(
+      withNotebookUserOperation(
+        {
+          sessionId: session.sessionId,
+          text: 'Continue execution after checking memory.',
+          notebookSubmission: observedSubmission(),
+          provenanceContext: { promptMessageId: 'user-two' }
+        },
+        { assertCurrent }
+      )
+    )
+    expect(agent.resumedSessions).toHaveLength(3)
+    expect(await run(old)).toContain('Invalid notebook RPC token')
+    pressured = true
+    expect(await run(current!)).toContain('NOTEBOOK_MEMORY_PRESSURE')
+    expect(forcedSamples.at(-1)).toBe(true)
+    pressured = false
+    const oldIntent = notebookExecutionIntent(first)!
+    // Even after a human has granted I1, the same old Task root keeps I0.
+    await task.prompt(taskRequest)
+    expect(
+      service.currentExecutionIntent({ projectId: 'project', sessionId: session.sessionId })
+    ).toBe(oldIntent)
+    expect(await run(current!)).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+    await runtime.sendApplicationPrompt(
+      withNotebookExecutionIntent(
+        {
+          sessionId: session.sessionId,
+          text: 'Automatic correction.',
+          provenanceContext: { promptMessageId: 'correction', originMessageId: 'user-one' }
+        },
+        oldIntent
+      ),
+      { kind: 'application', feature: 'reviewer', purpose: 'correction', causeReviewId: 'review' }
+    )
+    expect(await run(current!)).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+    expect(agent.newSessions).toHaveLength(1)
+
+    const promptsBeforeFailedRefresh = agent.prompts.length
+    probePreparedExecution = () => run(current!)
+    failNotebookRefresh = true
+    await expect(
+      runtime.sendPrompt(
+        withNotebookUserOperation(
+          {
+            sessionId: session.sessionId,
+            text: 'Start a new execution context.',
+            notebookSubmission: observedSubmission(),
+            provenanceContext: { promptMessageId: 'failed-user-three' }
+          },
+          { assertCurrent }
+        )
+      )
+    ).rejects.toThrow('Internal error')
+    expect(preparedExecution).toContain('Execution was not started')
+    expect(agent.prompts).toHaveLength(promptsBeforeFailedRefresh)
+    const failedIntent = service.currentExecutionIntent({
+      projectId: 'project',
+      sessionId: session.sessionId
+    })!
+    expect(failedIntent.refusalId).toBeDefined()
+    await runtime.sendPrompt(
+      withNotebookUserOperation(
+        {
+          sessionId: session.sessionId,
+          text: 'Continue with a new execution after the failed preparation.',
+          notebookSubmission: observedSubmission(),
+          provenanceContext: { promptMessageId: 'retry-failed-user-three' }
+        },
+        { assertCurrent }
+      )
+    )
+    // Recovery is immediately usable; neither a reconnect nor the previous credential is needed.
+    pressured = true
+    expect(await run(current!)).toContain('NOTEBOOK_MEMORY_PRESSURE')
+    pressured = false
+    // A compatible reconnect must not discover a healthy grant left by the failed preparation.
+    await runtime.releaseSessionForTransfer(session.sessionId)
+    await runtime.resumeSession({
+      sessionId: session.sessionId,
+      cwd: root,
+      projectId: 'project'
+    })
+    expect(await run(current!)).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+    let leaseCurrent = true
+    expireNextLease = () => {
+      leaseCurrent = false
+    }
+    await expect(
+      runtime.sendPrompt(
+        withNotebookUserOperation(
+          {
+            sessionId: session.sessionId,
+            text: 'Continue with a current human lease.',
+            notebookSubmission: observedSubmission(),
+            provenanceContext: { promptMessageId: 'expired-user-four' }
+          },
+          {
+            assertCurrent: () => {
+              if (!leaseCurrent) throw new Error('Human execution lease expired')
+            }
+          }
+        )
+      )
+    ).rejects.toThrow('Human execution lease expired')
+    await runtime.releaseSessionForTransfer(session.sessionId)
+    await runtime.resumeSession({ sessionId: session.sessionId, cwd: root, projectId: 'project' })
+    expect(await run(current!)).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+    const state = await service.state({
+      projectId: 'project',
+      sessionId: session.sessionId,
+      workspaceCwd: root
+    })
+    expect(state.runs).toHaveLength(0)
+  } finally {
+    await runtime.shutdownForQuit()
+    await rpc.close()
+    await service.dispose()
+    child.stdin.destroy()
+    child.stdout.destroy()
+    child.stderr.destroy()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it.each([false, true])(
+  'keeps native steering on its intent and stops only the disobedient provider branch (user cancel: %s)',
+  async (userCancels) => {
+    const root = await mkdtemp(join(tmpdir(), 'acp-notebook-loop-'))
+    const child = new FakeAgentProcess()
+    const promptGate = createDeferred<PromptResponse>()
+    const entered = createDeferred()
+    const releaseExecution = createDeferred()
+    const drainStarted = createDeferred()
+    const agent = startFakeAgent(child, ['notebook-loop-provider'], {
+      supportsResume: true,
+      advertiseSteering: true,
+      onPrompt: () => promptGate.promise
+    })
+    let pressured = false
+    let executionSignal: AbortSignal | undefined
+    const healthy = healthyNotebookMemoryPolicy()
+    const service = new NotebookRuntimeService({
+      configRoot: root,
+      dataRoot: root,
+      projectId: 'project',
+      memoryPolicy: {
+        getState: async () =>
+          pressured
+            ? {
+                status: 'pressured',
+                source: 'test',
+                executionScope: 'test:host',
+                reason: { code: 'low-memory' }
+              }
+            : healthy.getState(),
+        currentState: () =>
+          pressured
+            ? {
+                status: 'pressured',
+                source: 'test',
+                executionScope: 'test:host',
+                reason: { code: 'low-memory' }
+              }
+            : healthy.currentState()
+      },
+      executorFactory: () => ({
+        execute: async (request) => {
+          executionSignal = request.signal
+          entered.resolve()
+          await releaseExecution.promise
+          request.signal?.throwIfAborted()
+          return {
+            status: 'completed',
+            stdout: 'healthy-result',
+            stderr: '',
+            traceback: '',
+            cwdAfter: root,
+            outputs: [],
+            kernelDispatched: true
+          }
+        },
+        shutdown: async () => ({ reaped: true })
+      })
+    })
+    const rpc = new NotebookLocalRpcServer(service, { transport: 'tcp' })
+    let current: Awaited<ReturnType<typeof rpc.issueSessionConnection>> | undefined
+    const runtime = new AcpRuntime({
+      appVersion: 'test',
+      defaultCwd: root,
+      resolveBackend: () => ({
+        framework: { ...claudeCodeFramework, spawn: () => asAgentProcess(child) },
+        executablePath: '/agent',
+        env: {}
+      }),
+      artifacts: {
+        configRoot: root,
+        dataRoot: root,
+        projectId: 'project',
+        mcpEntryPath: '/app/main.js'
+      },
+      notebook: {
+        projectId: 'project',
+        mcpEntryPath: '/app/main.js',
+        createExecutionIntent: (scope) => service.createExecutionIntent(scope),
+        currentExecutionIntent: (scope) => service.currentExecutionIntent(scope),
+        rememberExecutionIntent: (scope, id, intent) =>
+          service.rememberExecutionIntent(scope, id, intent),
+        resolveExecutionIntent: (scope, id) => service.resolveExecutionIntent(scope, id),
+        registerSessionAlias: (alias, id) => rpc.registerSessionAlias(alias, id),
+        setArtifactTurnBinding: (id, binding) => rpc.setArtifactTurnBinding(id, binding),
+        clearArtifactTurnBinding: async (id, owner) => {
+          const cleanup = rpc.clearArtifactTurnBinding(id, owner)
+          drainStarted.resolve()
+          await cleanup
+        },
+        getRpcConnection: async ({ sessionId, projectId, memoryTools, executionIntent }) => {
+          current = await rpc.issueSessionConnection(
+            sessionId,
+            projectId,
+            `root-frame-${sessionId}`,
+            memoryTools,
+            executionIntent
+          )
+          return current
+        }
+      }
+    })
+    const transportCancellation = new AbortController()
+    let pendingPrompt: Promise<unknown> | undefined
+    try {
+      const session = await runtime.createSession({ cwd: root, projectId: 'project' })
+      const call = async (code: string, signal?: AbortSignal): Promise<string> => {
+        const response = await fetchLocalRpc(
+          current!,
+          {
+            method: 'POST',
+            signal,
+            headers: {
+              authorization: `Bearer ${current!.token}`,
+              'content-type': 'application/json'
+            },
+            body: JSON.stringify({
+              method: 'executeControl',
+              params: { sessionId: session.sessionId, workspaceCwd: root, code }
+            })
+          },
+          'Notebook provider loop integration'
+        )
+        return response.text()
+      }
+      pendingPrompt = runtime.sendPrompt(
+        withNotebookUserOperation(
+          {
+            sessionId: session.sessionId,
+            text: 'Analyze with independent calls.',
+            provenanceContext: { promptMessageId: 'loop-user' }
+          },
+          { assertCurrent: () => undefined }
+        )
+      )
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1))
+      const originalToken = current!.token
+      const originalIntent = service.resolveExecutionIntent(
+        { projectId: 'project', sessionId: session.sessionId },
+        'loop-user'
+      )
+      const healthySteer = await runtime.steerFollowUp({
+        sessionId: session.sessionId,
+        text: 'Use the current cohort.'
+      })
+      expect(healthySteer.injected).toBe(true)
+      if (!healthySteer.injected) throw new Error('Expected an injected follow-up.')
+      expect(
+        service.resolveExecutionIntent(
+          { projectId: 'project', sessionId: session.sessionId },
+          healthySteer.messageId
+        )
+      ).toBe(originalIntent)
+      expect(current!.token).toBe(originalToken)
+      expect(agent.resumedSessions).toHaveLength(0)
+      const sibling = call('healthy()', transportCancellation.signal)
+      void sibling.catch(() => undefined)
+      await entered.promise
+      pressured = true
+      expect(await call('refused()')).toContain('NOTEBOOK_MEMORY_PRESSURE')
+      expect(agent.cancelledSessions).toEqual([])
+      const stoppedSteer = await runtime.steerFollowUp({
+        sessionId: session.sessionId,
+        text: 'Explain the stopped execution.'
+      })
+      expect(stoppedSteer.injected).toBe(true)
+      expect(current!.token).toBe(originalToken)
+      expect(originalIntent?.refusalId).toEqual(expect.any(String))
+      expect(agent.resumedSessions).toHaveLength(0)
+      pressured = false
+      expect(await call('disobedient()')).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+      await vi.waitFor(() => expect(agent.cancelledSessions).toEqual(['notebook-loop-provider']))
+      promptGate.resolve({ stopReason: 'cancelled' })
+      let promptSettled = false
+      void pendingPrompt.finally(() => {
+        promptSettled = true
+      })
+      await drainStarted.promise
+      // The Provider observer has now retired its credential. A later MCP disconnect still
+      // cannot cancel independent work already inside the Notebook executor.
+      transportCancellation.abort()
+      await expect(sibling).rejects.toThrow()
+      let cancellation: Promise<unknown> | undefined
+      if (userCancels) {
+        cancellation = runtime.cancelPrompt({ sessionId: session.sessionId })
+        await vi.waitFor(() => expect(executionSignal?.aborted).toBe(true))
+      }
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(runtime.getSnapshot().promptInFlightSessionIds).toContain(session.sessionId)
+      expect(promptSettled).toBe(false)
+      expect(executionSignal?.aborted).toBe(userCancels)
+      expect(child.killed).toBe(false)
+      expect(agent.closedSessions).toEqual([])
+      releaseExecution.resolve()
+      await pendingPrompt
+      await cancellation
+      const state = await service.state({
+        projectId: 'project',
+        sessionId: session.sessionId,
+        workspaceCwd: root
+      })
+      expect(state.runs).toEqual([
+        expect.objectContaining(
+          userCancels
+            ? {
+                status: 'failed',
+                text: expect.objectContaining({ stderr: 'This operation was aborted' })
+              }
+            : { status: 'completed', text: expect.objectContaining({ stdout: 'healthy-result' }) }
+        )
+      ])
+      expect(state.cells).toHaveLength(0)
+      expect(agent.cancelledSessions).toHaveLength(userCancels ? 2 : 1)
+    } finally {
+      releaseExecution.resolve()
+      promptGate.resolve({ stopReason: 'cancelled' })
+      await pendingPrompt?.catch(() => undefined)
+      await runtime.shutdownForQuit()
+      await rpc.close()
+      await service.dispose()
+      child.stdin.destroy()
+      child.stdout.destroy()
+      child.stderr.destroy()
+      await rm(root, { recursive: true, force: true })
+    }
+  }
+)
+
+it.each(
+  listAgentFrameworks().flatMap(({ id }) =>
+    (['root', 'delegated'] as const).map((path) => ({ frameworkId: id, path }))
+  )
+)(
+  'keeps $frameworkId native history and rotates credentials after its first $path prompt',
+  async ({ frameworkId, path }) => {
+    const root = await mkdtemp(join(tmpdir(), 'acp-first-notebook-intent-'))
+    const child = new FakeAgentProcess()
+    const nativeId = '11111111-1111-4111-8111-111111111111'
+    // These are the real pre-first-turn wire failures captured in issue #4501.
+    const agent = startFakeAgent(child, [nativeId], {
+      supportsResume: true,
+      ...(frameworkId === 'codex'
+        ? { modes: createModes(['read-only', 'agent', 'agent-full-access'], 'read-only') }
+        : {}),
+      onResumeRequest: () => {
+        if (agent.prompts.length) return
+        if (frameworkId === 'open-science-agent' && agent.closedSessions.length) return
+        if (frameworkId === 'claude-code') throw acp.RequestError.resourceNotFound(nativeId)
+        if (frameworkId !== 'codex' && frameworkId !== 'open-science-agent') return
+        throw new acp.RequestError(-32603, 'Internal error', {
+          details:
+            frameworkId === 'codex'
+              ? `no rollout found for thread id ${nativeId}`
+              : 'Session already attached'
+        })
+      }
+    })
+    const service = new NotebookRuntimeService({
+      configRoot: root,
+      dataRoot: root,
+      projectId: 'project',
+      memoryPolicy: healthyNotebookMemoryPolicy()
+    })
+    const rpc = new NotebookLocalRpcServer(service, { transport: 'tcp' })
+    const httpHost = new AgentMcpHttpHost()
+    const credentials: string[] = []
+    const inherited = service.createExecutionIntent({
+      projectId: 'project',
+      sessionId: 'root-session'
+    })
+    const delegated =
+      path === 'delegated'
+        ? await rpc.issueDelegatedNotebookConnection({
+            projectId: 'project',
+            sessionId: 'root-session',
+            rootFrameId: 'root',
+            agentFrameId: 'child',
+            attemptId: 'attempt',
+            messageBranchId: 'branch',
+            runtimeSegmentId: 'segment',
+            promptMessageId: 'first-user',
+            workspaceCwd: root,
+            isAttemptWritable: () => true,
+            executionIntent: inherited
+          })
+        : undefined
+    const runtime = new AcpRuntime({
+      mcpHttpHost: httpHost,
+      appVersion: 'test',
+      defaultCwd: root,
+      resolveBackend: () => ({
+        framework: { ...getAgentFramework(frameworkId), spawn: () => asAgentProcess(child) },
+        executablePath: '/agent',
+        env: {}
+      }),
+      notebook: {
+        projectId: 'project',
+        mcpEntryPath: '/app/main.js',
+        ...(!delegated
+          ? {
+              createExecutionIntent: (scope: { projectId: string; sessionId: string }) =>
+                service.createExecutionIntent(scope),
+              currentExecutionIntent: (scope: { projectId: string; sessionId: string }) =>
+                service.currentExecutionIntent(scope)
+            }
+          : {}),
+        registerSessionAlias: (alias, id) => rpc.registerSessionAlias(alias, id),
+        getRpcConnection: async ({ sessionId, projectId, memoryTools, executionIntent }) => {
+          const connection = delegated
+            ? executionIntent
+              ? await delegated.refreshExecutionIntent(executionIntent)
+              : delegated
+            : await rpc.issueSessionConnection(
+                sessionId,
+                projectId,
+                `root-frame-${sessionId}`,
+                memoryTools,
+                executionIntent
+              )
+          credentials.push(connection.token)
+          return connection
+        }
+      }
+    })
+    try {
+      const session = await runtime.createSession({ cwd: root, projectId: 'project' })
+      const request = (text: string, promptMessageId: string): AcpPromptRequest => {
+        const value = { sessionId: session.sessionId, text, provenanceContext: { promptMessageId } }
+        return delegated ? withNotebookExecutionIntent(value, inherited) : value
+      }
+      await runtime.sendPrompt(
+        withNotebookUserOperation(request('hello', 'first-user'), {
+          assertCurrent: () => undefined
+        })
+      )
+      expect(agent.prompts).toHaveLength(1)
+      expect(agent.resumedSessions).toHaveLength(frameworkId === 'codebuddy' ? 1 : 0)
+      expect(credentials).toHaveLength(1)
+      await runtime.sendPrompt(
+        withNotebookUserOperation(request('continue', 'second-user'), {
+          assertCurrent: () => undefined
+        })
+      )
+      expect(agent.prompts).toHaveLength(2)
+      expect(agent.resumedSessions).toHaveLength(frameworkId === 'codebuddy' ? 2 : 1)
+      expect(new Set(credentials).size).toBe(2)
+      expect(runtime.getState().sessionIds).toContain(session.sessionId)
+    } finally {
+      await runtime.shutdownForQuit()
+      await delegated?.revoke()
+      await httpHost.close()
+      await rpc.close()
+      await service.dispose()
+      await rm(root, { recursive: true, force: true })
+    }
+  }
+)
+
+it('dispatches a recovered child answer without granting Notebook execution', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'acp-child-answer-cold-resume-'))
+  const framework = getAgentFramework('open-science-agent')
+  const session = { projectId: 'project', sessionId: 'parent-session' }
+  const provenance = {
+    ...session,
+    agentFrameId: 'child-frame',
+    runtimeSegmentId: 'resumed-segment',
+    messageBranchId: 'child-branch',
+    promptMessageId: 'resumed-answer'
+  }
+  const attemptId = 'resumed-attempt'
+  const service = new NotebookRuntimeService({
+    configRoot: root,
+    dataRoot: root,
+    projectId: session.projectId,
+    memoryPolicy: healthyNotebookMemoryPolicy()
+  })
+  const rpc = new NotebookLocalRpcServer(service, { transport: 'tcp' })
+  const httpHost = new AgentMcpHttpHost()
+  try {
+    // A recovered Attempt has no live grant from the original child. Its Notebook connection
+    // blocks execution while allowing the provider to receive the saved answer.
+    const capability = await rpc.issueDelegatedNotebookConnection({
+      ...provenance,
+      attemptId,
+      rootFrameId: 'root-frame',
+      workspaceCwd: root,
+      isAttemptWritable: () => true
+    })
+    const child = new FakeAgentProcess()
+    let notebookResult: string | undefined
+    const agent = startFakeAgent(child, ['11111111-1111-4111-8111-111111111111'], {
+      onPrompt: async () => {
+        const reply = await fetchLocalRpc(
+          capability,
+          {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${capability.token}`,
+              'content-type': 'application/json'
+            },
+            body: JSON.stringify({
+              method: 'executeControl',
+              params: { sessionId: session.sessionId, workspaceCwd: root, code: 'return 1' }
+            })
+          },
+          'recovered child Notebook capability'
+        )
+        notebookResult = await reply.text()
+        return { stopReason: 'end_turn' }
+      }
+    })
+    const execution = createAcpDelegateExecution({
+      capacity: 1,
+      prepare: () => ({
+        executionId: attemptId,
+        provenance,
+        workspace: { cwd: root },
+        runtimeHome: root,
+        frameworkId: framework.id,
+        capability
+      }),
+      assertFrameworkNativeDelegationDisabled: () => {},
+      createRuntime: (_scope, callbacks) =>
+        new AcpRuntime({
+          mcpHttpHost: httpHost,
+          appVersion: 'test',
+          defaultCwd: root,
+          resolveBackend: () => ({
+            framework: { ...framework, spawn: () => asAgentProcess(child) },
+            executablePath: '/agent',
+            env: {}
+          }),
+          callbacks,
+          notebook: {
+            projectId: session.projectId,
+            mcpEntryPath: '/app/main.js',
+            getRpcConnection: async () => capability,
+            resolveExecutionIntent: (scope, promptId) =>
+              rpc.resolveExecutionIntent(scope, promptId),
+            rememberExecutionIntent: (scope, promptId, intent) =>
+              rpc.rememberExecutionIntent(scope, promptId, intent)
+          }
+        })
+    })
+    const reservation = await execution.reserve(1)
+    const running = execution.run(
+      {
+        session,
+        frameId: provenance.agentFrameId,
+        runtimeSegmentId: provenance.runtimeSegmentId,
+        attemptId,
+        continuation: true,
+        task: 'The user answered your delegated questions: Control and Treatment.',
+        inputs: []
+      },
+      reservation.slotIds[0]
+    )
+    await expect(running.completion).resolves.toMatchObject({ status: 'completed' })
+    expect(agent.prompts.map(({ text }) => text)).toEqual([
+      expect.stringContaining('The user answered your delegated questions: Control and Treatment.')
+    ])
+    expect(notebookResult).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+  } finally {
+    await httpHost.close()
+    await rpc.close()
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('dispatches a tracked child settlement after the originating prompt has completed', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'acp-child-settlement-'))
+  const child = new FakeAgentProcess()
+  const provider = startFakeAgent(child, ['settlement-session'])
+  const projectId = 'settlement-project'
+  const promptMessageId = 'originating-prompt'
+  const repository = new SessionRepository(root, {
+    hasLiveRuntimeSession: () => true,
+    hasActiveRuntimePrompt: () => true
+  })
+  const persistence = new SessionPersistenceCoordinator(repository, {
+    syncSession: async () => [],
+    softDeleteSession: async () => 'deleted',
+    restoreSession: async () => undefined,
+    softDeleteProject: async () => 'deleted',
+    reconcileActiveSessions: async () => undefined,
+    reconcileProjectSessions: async () => undefined,
+    markReconciliationIncomplete: () => undefined
+  })
+  let changeBranchBeforeWrite = false
+  const sessions = new RuntimeSessionOwner({
+    loadSession: (scope) =>
+      persistence.loadSessionForContinuation(scope.projectId, scope.sessionId),
+    mutateSession: async (scope, mutate) => {
+      if (changeBranchBeforeWrite) {
+        changeBranchBeforeWrite = false
+        await persistence.mutateRuntimeSession(scope, (session) =>
+          applySessionConversationCommands(session, [
+            {
+              id: 'fork-parent-before-settlement',
+              kind: 'fork-message',
+              timestamp: Date.now(),
+              messageId: promptMessageId,
+              parentBranchId: scope.messageBranchId,
+              branchId: 'revised-parent-branch'
+            }
+          ])
+        )
+      }
+      return persistence.mutateRuntimeSession(scope, mutate)
+    },
+    finalizeArtifacts: async () => []
+  })
+  const runtime = new AcpRuntime({
+    appVersion: 'test',
+    defaultCwd: root,
+    resolveBackend: () => ({
+      framework: { ...opencodeFramework, spawn: () => asAgentProcess(child) },
+      executablePath: '/agent',
+      env: {}
+    }),
+    runtimeSessions: sessions,
+    callbacks: { onEvent: (event) => sessions.accept(event) }
+  })
+  try {
+    const { sessionId } = await runtime.createSession({ projectId, cwd: root })
+    const initial = await repository.saveSession(
+      materializeSessionConversationGraph({
+        id: sessionId,
+        projectId,
+        title: 'Synthetic study',
+        cwd: root,
+        status: 'running',
+        agentFrameworkId: 'opencode',
+        activeRun: { promptMessageId, startedAt: 1 },
+        messages: [
+          {
+            id: promptMessageId,
+            role: 'user',
+            content: 'Coordinate the background cohort check.',
+            status: 'complete',
+            eventIds: [],
+            createdAt: 1,
+            updatedAt: 1
+          }
+        ],
+        filesRevision: 0,
+        createdAt: 1,
+        updatedAt: 1
+      })
+    )
+    const provenanceContext = getActiveConversationContext(
+      initial.conversationGraph!,
+      promptMessageId
+    )!
+    await runtime.sendPrompt({ sessionId, text: initial.messages[0].content, provenanceContext })
+    const previous = await persistence.loadSessionForContinuation(projectId, sessionId)
+    expect(previous).toMatchObject({
+      status: 'idle',
+      runtimeTranscriptLastRun: { promptMessageId }
+    })
+    expect(previous?.messages.find(({ id }) => id === promptMessageId)?.turnOutcome?.kind).toBe(
+      'completed'
+    )
+    expect(previous?.activeRun).toBeUndefined()
+    expect(provider.prompts).toHaveLength(1)
+
+    const text = 'Delegated work settlement update: the cohort check completed.'
+    await expect(
+      runtime.sendAppContinuation({ sessionId, text, provenanceContext, suppressUserMessage: true })
+    ).rejects.toThrow('Runtime Session turn is unknown or superseded')
+    expect(provider.prompts).toHaveLength(1)
+
+    let dispatchFailure: unknown
+    let tracked = false
+    const dispatched = vi.fn()
+    const settled = vi.fn()
+    const dispatch = createDelegationSettlementContinuationDispatch({
+      sendAppContinuationObserved: (request, accepted) =>
+        runtime.sendAppContinuation(request, undefined, undefined, undefined, undefined, accepted),
+      trackTaskContinuation: async (_identity, send) => {
+        try {
+          const result = await send(dispatched, tracked ? 'settlement-task-run' : undefined)
+          settled(result.stopReason)
+          return result
+        } catch (error) {
+          dispatchFailure = error
+          throw error
+        }
+      },
+      onPromptEnded: () => {}
+    })
+    const wake = {
+      projectId,
+      sessionId,
+      originatingPromptId: promptMessageId,
+      rootFrameId: provenanceContext.rootFrameId,
+      rootBranchId: provenanceContext.messageBranchId,
+      runtimeSegmentId: provenanceContext.runtimeSegmentId,
+      promptId: 'wake-on-settlement',
+      text
+    }
+    // The tracker can forward a non-Task wake without a Run. It must not gain this admission.
+    await dispatch(wake)
+    expect(dispatchFailure).toMatchObject({ message: expect.stringContaining('superseded') })
+    expect(provider.prompts).toHaveLength(1)
+    dispatchFailure = undefined
+    tracked = true
+    await dispatch(wake)
+    if (dispatchFailure) throw dispatchFailure
+    expect(provider.prompts).toHaveLength(2)
+    expect(provider.prompts[1].text).toContain(text)
+    expect(dispatched).toHaveBeenCalledOnce()
+    expect(settled).toHaveBeenCalledExactlyOnceWith('end_turn')
+    const durable = await persistence.loadSessionForContinuation(projectId, sessionId)
+    expect(durable?.status).toBe('idle')
+    expect(durable?.activeRun).toBeUndefined()
+    expect(durable?.messages.filter(({ role }) => role === 'user')).toHaveLength(1)
+
+    changeBranchBeforeWrite = true
+    await dispatch({ ...wake, promptId: 'wake-after-edit' })
+    expect(dispatchFailure).toMatchObject({ message: expect.stringContaining('no longer current') })
+    expect(dispatched).toHaveBeenCalledOnce()
+    expect(provider.prompts).toHaveLength(2)
+    const revised = await persistence.loadSessionForContinuation(projectId, sessionId)
+    expect(revised.conversationGraph?.frames[0].activeBranchId).toBe('revised-parent-branch')
+    expect(revised.activeRun).toBeUndefined()
+  } finally {
+    await runtime.shutdownForQuit()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+describe('background result delivery Notebook execution', () => {
+  type TurnContext = ReturnType<typeof getActiveConversationContext>
+
+  // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
+  async function setup() {
+    const previousDataRoot = resolveDataRoot()
+    const cwd = await mkdtemp(join(tmpdir(), 'acp-background-result-execution-'))
+    vi.stubEnv('OPEN_SCIENCE_CONFIG_ROOT', cwd)
+    initDataRoot(cwd)
+    const projectId = 'project'
+    const repository = new SessionRepository(cwd, {
+      hasLiveRuntimeSession: () => true,
+      hasActiveRuntimePrompt: () => true
+    })
+    const persistence = new SessionPersistenceCoordinator(repository, {
+      syncSession: async () => [],
+      softDeleteSession: async () => 'deleted',
+      restoreSession: async () => undefined,
+      softDeleteProject: async () => 'deleted',
+      reconcileActiveSessions: async () => undefined,
+      reconcileProjectSessions: async () => undefined,
+      markReconciliationIncomplete: () => undefined
+    })
+    const sessions = new RuntimeSessionOwner({
+      loadSession: ({ projectId, sessionId }) =>
+        persistence.loadSessionForContinuation(projectId, sessionId),
+      mutateSession: (scope, mutate) => persistence.mutateRuntimeSession(scope, mutate),
+      finalizeArtifacts: async () => []
+    })
+    const child = new FakeAgentProcess()
+    let onPrompt: ((text: string) => Promise<void>) | undefined
+    let beforeNextResume: (() => Promise<void>) | undefined
+    let beforeNextConnection: (() => Promise<void>) | undefined
+    const provider = startFakeAgent(child, ['background-results-provider'], {
+      supportsResume: true,
+      onResume: async () => {
+        const callback = beforeNextResume
+        beforeNextResume = undefined
+        await callback?.()
+      },
+      onPrompt: async ({ text }) => {
+        await onPrompt?.(text)
+        return { stopReason: 'end_turn' }
+      }
+    })
+    const execute = vi.fn(async () => ({
+      status: 'completed' as const,
+      stdout: 'plot generated',
+      stderr: '',
+      traceback: '',
+      cwdAfter: cwd,
+      outputs: [],
+      kernelDispatched: true
+    }))
+    const service = new NotebookRuntimeService({
+      configRoot: cwd,
+      dataRoot: cwd,
+      projectId,
+      memoryPolicy: healthyNotebookMemoryPolicy(),
+      executorFactory: () => ({ execute, shutdown: async () => ({ reaped: true }) }),
+      onBackgroundRunTerminal: async (source) => {
+        await results.interfaces.backgroundResultDelivery.enqueue(source)
+      }
+    })
+    const rpc = new NotebookLocalRpcServer(service, { transport: 'tcp' })
+    let connection: Awaited<ReturnType<typeof rpc.issueSessionConnection>>
+    const runtime = new AcpRuntime({
+      appVersion: 'test',
+      defaultCwd: cwd,
+      resolveBackend: () => ({
+        framework: { ...claudeCodeFramework, spawn: () => asAgentProcess(child) },
+        executablePath: '/agent',
+        env: {}
+      }),
+      artifacts: { configRoot: cwd, dataRoot: cwd, projectId, mcpEntryPath: '/app/main.js' },
+      runtimeSessions: sessions,
+      callbacks: { onEvent: (event) => sessions.accept(event) },
+      notebook: {
+        projectId,
+        mcpEntryPath: '/app/main.js',
+        createExecutionIntent: (scope) => service.createExecutionIntent(scope),
+        currentExecutionIntent: (scope) => service.currentExecutionIntent(scope),
+        rememberExecutionIntent: (scope, id, intent) =>
+          service.rememberExecutionIntent(scope, id, intent),
+        resolveExecutionIntent: (scope, id) => service.resolveExecutionIntent(scope, id),
+        registerSessionAlias: (alias, id) => rpc.registerSessionAlias(alias, id),
+        releaseSessionCapabilities: (id, tokens) =>
+          rpc.releaseSessionCapabilitiesIfOwned(id, tokens),
+        setArtifactTurnBinding: (id, binding) => rpc.setArtifactTurnBinding(id, binding),
+        clearArtifactTurnBinding: (id, owner) => rpc.clearArtifactTurnBinding(id, owner),
+        getRpcConnection: async ({
+          sessionId,
+          projectId,
+          memoryTools,
+          executionIntent,
+          preserveSessionIntent
+        }) => {
+          const callback = beforeNextConnection
+          beforeNextConnection = undefined
+          await callback?.()
+          connection = await rpc.issueSessionConnection(
+            sessionId,
+            projectId,
+            `root-frame-${sessionId}`,
+            memoryTools,
+            executionIntent,
+            { preserveSessionIntent, dispatchScoped: true }
+          )
+          return connection
+        }
+      }
+    })
+    const jobs = new ComputeJobRepository(() => getProjectDbClient(cwd))
+    const results = await composeApplicationRuntime((modules) =>
+      composeBackgroundResults({
+        modules,
+        applicationEvents: { publish: () => undefined },
+        runtimeRef: { current: runtime },
+        resolveSessionAgentTarget: async () => undefined,
+        getSessionRepository: () => repository,
+        getSessionPersistenceCoordinator: () => persistence,
+        getNotebookCommands: () => service,
+        getJobRepository: () => jobs,
+        getHostRepository: () => ({ get: async () => null })
+      } as unknown as Parameters<typeof composeBackgroundResults>[0])
+    )
+    results.interfaces.markNotebookResultAuthorityReady()
+    const { sessionId } = await runtime.createSession({ cwd, projectId })
+    const scope = { projectId, sessionId, workspaceCwd: cwd }
+    await repository.saveSession(
+      materializeSessionConversationGraph({
+        id: sessionId,
+        projectId,
+        title: 'Plot analysis',
+        cwd,
+        status: 'idle',
+        agentFrameworkId: 'claude-code',
+        messages: [],
+        filesRevision: 0,
+        createdAt: 1,
+        updatedAt: 1
+      })
+    )
+    const persistUserPrompt = async (
+      id: string,
+      text: string,
+      active = false
+    ): Promise<TurnContext> => {
+      const session = await persistence.loadSessionForContinuation(projectId, sessionId)
+      const provenanceContext = getActiveConversationContext(session.conversationGraph!, id)
+      const now = Date.now()
+      await repository.saveSession(
+        materializeSessionConversationGraph({
+          ...session,
+          ...(active
+            ? { status: 'running', activeRun: { promptMessageId: id, startedAt: now } }
+            : {}),
+          messages: [
+            ...session.messages,
+            {
+              id,
+              role: 'user',
+              content: text,
+              status: 'complete',
+              eventIds: [],
+              createdAt: now,
+              updatedAt: now
+            }
+          ]
+        })
+      )
+      return provenanceContext
+    }
+    const sendUser = async (
+      id: string,
+      text: string,
+      options: {
+        run?: () => Promise<void>
+        refusalId?: string
+      } = {}
+    ): Promise<TurnContext> => {
+      const provenanceContext = await persistUserPrompt(id, text, true)
+      const previousOnPrompt = onPrompt
+      if (options.run) {
+        onPrompt = async (prompt) => {
+          if (prompt.includes(text)) await options.run?.()
+          else await previousOnPrompt?.(prompt)
+        }
+      }
+      try {
+        await runtime.sendPrompt(
+          withNotebookUserOperation(
+            {
+              sessionId,
+              text,
+              provenanceContext,
+              ...(options.refusalId
+                ? {
+                    notebookSubmission: {
+                      sessionId,
+                      messageBranchId: provenanceContext.messageBranchId,
+                      refusalId: options.refusalId
+                    }
+                  }
+                : {})
+            },
+            { assertCurrent: () => undefined }
+          )
+        )
+      } finally {
+        onPrompt = previousOnPrompt
+      }
+      return provenanceContext
+    }
+    const rpcCall = async (
+      method: 'execute' | 'executeControl' | 'state',
+      params: Record<string, unknown>
+    ): Promise<string> => {
+      const reply = await fetchLocalRpc(
+        connection,
+        {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${connection.token}`,
+            'content-type': 'application/json'
+          },
+          body: JSON.stringify({
+            method,
+            params: { sessionId, workspaceCwd: cwd, ...params }
+          })
+        },
+        'background result execution'
+      )
+      return reply.text()
+    }
+    const executeRpc = (cellId: string, options: Record<string, unknown> = {}): Promise<string> =>
+      rpcCall('execute', { language: 'r', code: 'print(1)', cellId, ...options })
+    const waitForDelivery = async (...sourceIds: string[]): Promise<void> => {
+      results.interfaces.markComputeResultAuthorityReady()
+      await vi.waitFor(
+        () => {
+          expect(
+            provider.prompts.some(
+              ({ text }) =>
+                text.includes('Background execution outcomes') &&
+                sourceIds.every((id) => text.includes(id))
+            )
+          ).toBe(true)
+          expect(runtime.getState().promptInFlightSessionIds).not.toContain(sessionId)
+        },
+        { timeout: 5000 }
+      )
+    }
+    const waitForNotebookDelivery = async (runId: string): Promise<void> => {
+      // RPC returns a receipt at admission. Start watching for delivery after the
+      // background work has persisted its terminal result and enqueued notification.
+      await service.waitForBackgroundRun(runId)
+      await waitForDelivery(runId)
+    }
+    const deliverComputeJob = async (producerRunId: string): Promise<void> => {
+      const job = await jobs.create({
+        projectId,
+        sessionId,
+        id: 'remote-plot',
+        providerId: 'ssh:test',
+        shape: 'direct_ssh',
+        intent: 'Plot',
+        command: 'true',
+        commandHash: 'test',
+        initialStatus: 'queued',
+        producerRunId,
+        allowUnencryptedPersistence: true
+      })
+      const adapter = results.interfaces.computeJobResultDelivery
+      await adapter.observeJob(await toJobSummary(job, 'Test Host', cwd))
+      const completed = await jobs.update(job.job_id, {
+        status: 'success',
+        notifiedAt: new Date(),
+        harvestedAt: new Date(),
+        exitCode: 0
+      })
+      await adapter.observeNotification(await toJobSummary(completed, 'Test Host', cwd))
+      await waitForDelivery(job.job_id)
+    }
+
+    const enqueueRun = async (cellId: string, provenanceContext?: TurnContext): Promise<string> => {
+      const run = await service.executeBackground({
+        ...scope,
+        cellId,
+        language: 'r',
+        code: 'print(1)',
+        source: 'agent',
+        background: true,
+        provenanceContext
+      })
+      await service.waitForBackgroundRun(run.runId)
+      return run.runId
+    }
+    return {
+      execute,
+      executeRpc,
+      rpcCall,
+      sendUser,
+      persistUserPrompt,
+      enqueueRun,
+      deliverComputeJob,
+      waitForDelivery,
+      waitForBackgroundRun: (runId: string) => service.waitForBackgroundRun(runId),
+      waitForNotebookDelivery,
+      provider,
+      forkAt: async (promptMessageId: string, parentBranchId: string) =>
+        persistence.mutateRuntimeSession(scope, (session) =>
+          applySessionConversationCommands(session, [
+            {
+              id: 'fork-plot',
+              kind: 'fork-message',
+              timestamp: Date.now(),
+              messageId: promptMessageId,
+              parentBranchId,
+              branchId: 'revised-branch'
+            }
+          ])
+        ),
+      stop: () => service.blockExecutionIntents(scope)[0]?.refusalId,
+      refuseCurrentDuringNextResume: () => {
+        beforeNextResume = async () => {
+          const current = service.currentExecutionIntent(scope)
+          expect(current?.scope.promptMessageId).toBe('new-request')
+          const memory = await service.getMemoryPolicy()
+          const sample = vi.spyOn(memory, 'getState').mockResolvedValueOnce({
+            status: 'pressured',
+            source: 'test',
+            executionScope: 'test:host',
+            reason: { code: 'low-memory' }
+          })
+          try {
+            await expect(
+              service
+                .createExecutionAdmission(undefined, undefined, undefined, current)
+                .prepare('submit')
+            ).rejects.toMatchObject({ code: 'NOTEBOOK_MEMORY_PRESSURE' })
+          } finally {
+            sample.mockRestore()
+          }
+        }
+      },
+      currentRefusal: () => service.currentExecutionIntent(scope)?.refusalId,
+      currentPrompt: () => service.currentExecutionIntent(scope)?.scope.promptMessageId,
+      beforeNextNotebookConnection: (callback: () => Promise<void>) => {
+        beforeNextConnection = callback
+      },
+      onResult: (run: () => Promise<void>) => {
+        onPrompt = async (text) => {
+          if (text.includes('Background execution outcomes')) await run()
+        }
+      },
+      close: async () => {
+        await results.dispose()
+        await runtime.shutdownForQuit()
+        await rpc.close()
+        await service.dispose()
+        await disconnectProjectDbClient()
+        vi.unstubAllEnvs()
+        initDataRoot(previousDataRoot)
+        await rm(cwd, { recursive: true, force: true })
+      }
+    }
+  }
+
+  it.each(['r', 'repl'] as const)(
+    'lets a delivered %s Notebook result use the live authority of its recorded prompt',
+    async (language) => {
+      const fixture = await setup()
+      const finishBackground = Promise.withResolvers<void>()
+      let runId: string | undefined
+      if (language === 'r') {
+        const execute = fixture.execute.getMockImplementation()!
+        fixture.execute.mockImplementationOnce(async () => {
+          await finishBackground.promise
+          return execute()
+        })
+      }
+      try {
+        let result: string | undefined
+        fixture.onResult(async () => {
+          result = await fixture.executeRpc('next-plot')
+        })
+        await fixture.sendUser('plot-request', 'Create plots.', {
+          run: async () => {
+            const reply =
+              language === 'r'
+                ? await fixture.executeRpc('first-plot', { background: true })
+                : await fixture.rpcCall('executeControl', {
+                    code: 'console.log("plot")',
+                    background: true
+                  })
+            expect(JSON.parse(reply)).toMatchObject({ result: { runId: expect.any(String) } })
+            runId = JSON.parse(reply).result.runId
+          }
+        })
+        // The admitted R run finishes only after its submitting dispatch has closed.
+        finishBackground.resolve()
+        await fixture.waitForNotebookDelivery(runId!)
+        expect(result).toContain('plot generated')
+        expect(JSON.parse(result!).result).not.toHaveProperty('originMessageId')
+        expect(fixture.execute).toHaveBeenCalledTimes(2)
+      } finally {
+        finishBackground.resolve()
+        if (runId) await fixture.waitForBackgroundRun(runId)
+        await fixture.close()
+      }
+    }
+  )
+
+  it('keeps a result without an origin readable without stopping the next user turn', async () => {
+    const fixture = await setup()
+    try {
+      await fixture.sendUser('plot-request', 'Create plots.')
+      let deniedResult: string | undefined
+      fixture.onResult(async () => {
+        deniedResult = await fixture.executeRpc('delivery-plot')
+      })
+      await fixture.waitForDelivery(await fixture.enqueueRun('unlinked-plot'))
+      expect(deniedResult).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+      expect(fixture.provider.cancelledSessions).toEqual([])
+
+      let followUp: string | undefined
+      await fixture.sendUser('follow-up', 'Create the remaining plots.', {
+        run: async () => {
+          followUp = await fixture.executeRpc('remaining-plot')
+        }
+      })
+      expect(followUp).toContain('plot generated')
+      expect(fixture.execute).toHaveBeenCalledTimes(2)
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  it('lets a delivered Compute result use the live authority of its submitting REPL run', async () => {
+    const fixture = await setup()
+    try {
+      let producerRunId: string | undefined
+      await fixture.sendUser('plot-request', 'Submit a remote job.', {
+        run: async () => {
+          const reply = await fixture.rpcCall('executeControl', {
+            code: 'console.log("Submitted")'
+          })
+          expect(JSON.parse(reply)).toMatchObject({ result: { status: 'completed' } })
+          producerRunId = JSON.parse(reply).result.runId
+        }
+      })
+      expect(producerRunId).toEqual(expect.any(String))
+      let result: string | undefined
+      fixture.onResult(async () => {
+        result = await fixture.executeRpc('summarize-remote-result')
+      })
+      await fixture.deliverComputeJob(producerRunId!)
+      expect(result).toContain('plot generated')
+      expect(fixture.execute).toHaveBeenCalledTimes(2)
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  it('does not attribute a background run to a prompt ID supplied by an RPC caller', async () => {
+    const fixture = await setup()
+    try {
+      const claimedOrigin = await fixture.sendUser('claimed-origin', 'Review the plan.')
+      let runId: string | undefined
+      await fixture.sendUser('actual-origin', 'Create the plot in the background.', {
+        run: async () => {
+          const reply = await fixture.executeRpc('record-actual-origin', {
+            background: true,
+            provenanceContext: claimedOrigin
+          })
+          expect(JSON.parse(reply)).toMatchObject({ result: { runId: expect.any(String) } })
+          runId = JSON.parse(reply).result.runId
+        }
+      })
+      await fixture.waitForNotebookDelivery(runId!)
+      const continuation = fixture.provider.prompts.find(({ text }) => text.includes(runId!))
+      expect(continuation?.text).toContain('"promptMessageId":"actual-origin"')
+      expect(continuation?.text).not.toContain('"promptMessageId":"claimed-origin"')
+      expect(fixture.execute).toHaveBeenCalledOnce()
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  it.each([false, true])(
+    'rejects new execution after its dispatch ends but still allows reads (background: %s)',
+    async (background) => {
+      const fixture = await setup()
+      try {
+        await fixture.sendUser('finished-request', 'Summarize what we know.')
+
+        expect(JSON.parse(await fixture.rpcCall('state', {}))).toHaveProperty('result')
+        const { error, result } = JSON.parse(
+          await fixture.executeRpc('after-dispatch', { background })
+        )
+        if (background && result?.runId) await fixture.waitForBackgroundRun(result.runId)
+        expect(error).toBe('Notebook execution turn ended before request admission.')
+        expect(fixture.execute).not.toHaveBeenCalled()
+      } finally {
+        await fixture.close()
+      }
+    }
+  )
+
+  it('does not reuse an abandoned Notebook preparation for fresh messages on a revised branch', async () => {
+    const fixture = await setup()
+    try {
+      const first = await fixture.sendUser('first', 'Start the analysis.')
+      fixture.beforeNextNotebookConnection(async () => {
+        throw new Error('Notebook connection preparation failed')
+      })
+      await expect(fixture.sendUser('failed', 'Prepare the next analysis.')).rejects.toThrow(
+        'Notebook connection preparation failed'
+      )
+      const refusalId = fixture.currentRefusal()
+      expect(refusalId).toEqual(expect.any(String))
+      await fixture.forkAt(first.promptMessageId, first.messageBranchId)
+      let reply: string | undefined
+      await fixture.sendUser('revised', 'Run the revised analysis.', {
+        refusalId,
+        run: async () => {
+          reply = await fixture.executeRpc('revised')
+        }
+      })
+      expect(JSON.parse(reply!)).toMatchObject({ result: { status: 'completed' } })
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  it('rejects an old credential after the next dispatch installs its Artifact turn', async () => {
+    const fixture = await setup()
+    try {
+      await fixture.sendUser('old-request', 'Create the first plot.')
+      let oldExecution: string | undefined
+      fixture.beforeNextNotebookConnection(async () => {
+        oldExecution = await fixture.executeRpc('late-old-plot', { background: true })
+      })
+      let newExecution: string | undefined
+      await fixture.sendUser('new-request', 'Create the second plot.', {
+        run: async () => {
+          newExecution = await fixture.executeRpc('second-plot')
+        }
+      })
+      expect(oldExecution).toContain('Notebook execution turn ended before request admission')
+      expect(JSON.parse(newExecution!)).toMatchObject({
+        result: { promptMessageId: 'new-request', status: 'completed' }
+      })
+      expect(fixture.execute).toHaveBeenCalledTimes(1)
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  it('delivers results read-only if current user execution is refused during provider refresh', async () => {
+    const fixture = await setup()
+    try {
+      const origin = await fixture.sendUser('old-request', 'Create the first plot.')
+      const runId = await fixture.enqueueRun('old-plot', origin)
+      await fixture.sendUser('new-request', 'Summarize the rest of the analysis.')
+
+      fixture.refuseCurrentDuringNextResume()
+      let state: string | undefined
+      let execution: string | undefined
+      fixture.onResult(async () => {
+        state = await fixture.rpcCall('state', {})
+        execution = await fixture.executeRpc('late-result-follow-up')
+      })
+      await fixture.waitForDelivery(runId)
+      expect(fixture.currentRefusal()).toEqual(expect.any(String))
+      expect(state).toContain(runId)
+      expect(execution).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+      expect(fixture.execute).toHaveBeenCalledTimes(1)
+      expect(fixture.provider.cancelledSessions).toEqual([])
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  it('lets a late result use a live older grant while a session stop still targets the newer user turn', async () => {
+    const fixture = await setup()
+    try {
+      const origin = await fixture.sendUser('old-request', 'Create the first plot.')
+      const runId = await fixture.enqueueRun('old-plot', origin)
+      await fixture.sendUser('new-request', 'Summarize the rest of the analysis.')
+
+      let result: string | undefined
+      fixture.onResult(async () => {
+        result = await fixture.executeRpc('late-result-follow-up')
+      })
+      await fixture.waitForDelivery(runId)
+      expect(result).toContain('plot generated')
+      expect(fixture.currentPrompt()).toBe('new-request')
+
+      const refusalId = fixture.stop()
+      expect(refusalId).toEqual(expect.any(String))
+      expect(fixture.currentPrompt()).toBe('new-request')
+      expect(fixture.currentRefusal()).toBe(refusalId)
+
+      let afterStop: string | undefined
+      await fixture.sendUser('after-stop', 'Try the plot again.', {
+        run: async () => {
+          afterStop = await fixture.executeRpc('after-stop')
+        }
+      })
+      expect(afterStop).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+
+      let resumed: string | undefined
+      await fixture.sendUser('resumed', 'Resume the analysis.', {
+        refusalId,
+        run: async () => {
+          resumed = await fixture.executeRpc('after-resume')
+        }
+      })
+      expect(resumed).toContain('plot generated')
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  it('does not replace a recovered user grant with the stopped origin of a late result', async () => {
+    const fixture = await setup()
+    try {
+      const origin = await fixture.sendUser('plot-request', 'Create plots.')
+      const refusalId = fixture.stop()
+      expect(refusalId).toEqual(expect.any(String))
+      await fixture.sendUser('plot-recovered', 'Resume the remaining work.', { refusalId })
+      expect(fixture.currentRefusal()).toBeUndefined()
+
+      let lateFollowUp: string | undefined
+      fixture.onResult(async () => {
+        lateFollowUp = await fixture.executeRpc('late-follow-up')
+      })
+      await fixture.waitForDelivery(await fixture.enqueueRun('late-plot', origin))
+      expect(lateFollowUp).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+      expect(fixture.currentPrompt()).toBe('plot-recovered')
+      expect(fixture.currentRefusal()).toBeUndefined()
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  it.each(['same', 'different', 'missing'] as const)(
+    'requires one common origin for batched results with %s origins',
+    async (origins) => {
+      const fixture = await setup()
+      try {
+        const first = await fixture.sendUser('first-request', 'Create the first plot.')
+        const second =
+          origins === 'same'
+            ? first
+            : origins === 'different'
+              ? await fixture.sendUser('second-request', 'Create the second plot.')
+              : undefined
+        const firstRun = await fixture.enqueueRun('first-plot', first)
+        const secondRun = await fixture.enqueueRun('second-plot', second)
+        let result: string | undefined
+        fixture.onResult(async () => {
+          result = await fixture.executeRpc('batch-follow-up')
+        })
+        await fixture.waitForDelivery(firstRun, secondRun)
+        expect(result).toContain(
+          origins === 'same' ? 'plot generated' : 'NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION'
+        )
+        expect(fixture.execute).toHaveBeenCalledTimes(origins === 'same' ? 3 : 2)
+      } finally {
+        await fixture.close()
+      }
+    }
+  )
+
+  it.each(['branch changed', 'recovered without a live grant'] as const)(
+    'delivers a saved result without authority when %s',
+    async (scenario) => {
+      const fixture = await setup()
+      try {
+        const origin =
+          scenario === 'branch changed'
+            ? await fixture.sendUser('old-prompt', 'Create plots.')
+            : await fixture.persistUserPrompt('old-prompt', 'Create plots before restart.')
+        const runId = await fixture.enqueueRun('saved-plot', origin)
+        if (scenario === 'branch changed') {
+          await fixture.forkAt(origin.promptMessageId, origin.messageBranchId)
+        }
+        let result: string | undefined
+        fixture.onResult(async () => {
+          result = await fixture.executeRpc('saved-result-follow-up')
+        })
+        await fixture.waitForDelivery(runId)
+        expect(result).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+        expect(fixture.execute).toHaveBeenCalledOnce()
+      } finally {
+        await fixture.close()
+      }
+    }
+  )
+})

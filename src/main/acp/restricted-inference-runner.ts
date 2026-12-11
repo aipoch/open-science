@@ -1,5 +1,6 @@
 import { mkdir, mkdtemp, readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createLogger } from '@aipoch/diagnostics/node'
 import {
   extractRestrictedInferenceUsage,
   RestrictedInferenceError,
@@ -10,7 +11,7 @@ import {
 
 import { type AcpRuntimeEvent } from '../../shared/acp'
 import type { AcpTurnTokenUsage } from '../../shared/acp-usage-contract'
-import { isCodexSubscriptionProviderId } from '../../shared/settings'
+import { isCodexSubscriptionProviderId } from '../../shared/settings-runtime'
 import type { ResolvedAgentBackend } from '../agent-framework/types'
 import type { ExplicitAgentBackendTarget } from '../settings/backend-target'
 import { prepareRestrictedBackend } from './restricted-runtime-profile'
@@ -18,10 +19,12 @@ import { AcpRuntime } from './runtime'
 import { composeAcpRuntimeBaseOwners } from './runtime-base-composition'
 import type { AcpRuntimeOptions } from './runtime-contract'
 import { composeAcpRuntimeSessionOwners } from './runtime-session-composition'
+import { extractProviderPromptFailure } from './provider-session-notice'
 
 const STALE_PROFILE_AGE_MS = 24 * 60 * 60 * 1000
 const DEFAULT_OUTPUT_LIMIT_BYTES = 256 * 1024
 const PROVIDER_DEFAULT_MODEL = 'provider-default'
+const log = createLogger('restricted-inference')
 
 type RestrictedInferenceRuntime = Pick<
   AcpRuntime,
@@ -35,14 +38,23 @@ type RestrictedInferenceRunnerOptions = Readonly<{
   resolveTarget: (
     target: ExplicitAgentBackendTarget,
     context: {
+      storageRoot: string
       systemPromptAppends: string[]
       includeSkillAndConnectorContext: false
+      useResolvedModelOutputLimit?: true
       forceCodexNativeResponsesCompatibility?: true
     }
   ) => Promise<ResolvedAgentBackend>
   now?: () => number
   createRuntime?: (options: AcpRuntimeOptions) => RestrictedInferenceRuntime
+  // Use the supplied task contract without Workspace instructions, skills or client tools.
+  taskOnly?: boolean
   allowNativeCodexSubscription?: boolean
+  allowCodeBuddySubscription?: boolean
+  // Validation must exercise the configured route, including native Responses.
+  preserveModelRoute?: boolean
+  // Automatic Film retries must not overlap a disposable runtime whose exit is unconfirmed.
+  requireConfirmedCleanup?: boolean
 }>
 
 type ActiveRun = {
@@ -145,7 +157,10 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
     let jobRoot: string | undefined
     let backend: ResolvedAgentBackend | undefined
     let backendTransferred = false
+    let deferredProfileCleanup = false
     let runtime: RestrictedInferenceRuntime | undefined
+    let runtimeShutdown: Promise<{ reaped: boolean } | undefined> | undefined
+    let inferenceFailure: unknown
     let sessionId: string | undefined
     let toolLessBridgeScopeRegistered = false
     let toolViolation = false
@@ -157,7 +172,30 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
     const cancelPrompt = (): void => {
       if (runtime && sessionId) void runtime.cancelPrompt({ sessionId }).catch(() => undefined)
     }
-    const onAbort = (): void => cancelPrompt()
+    const shutdownRuntime = (): typeof runtimeShutdown => {
+      if (runtime) runtimeShutdown ??= runtime.shutdownForQuit().catch(() => undefined)
+      return runtimeShutdown
+    }
+    const finishRuntime = async (): Promise<void> => {
+      const outcome = await shutdownRuntime()
+      if (this.options.requireConfirmedCleanup && runtime && outcome?.reaped !== true) {
+        const failure = new RestrictedInferenceError(
+          'transport-unavailable',
+          'Research film model cleanup could not be confirmed. Automatic retry was stopped.',
+          turnUsage
+        )
+        failure.cause = inferenceFailure
+        throw failure
+      }
+      if (backend && !backendTransferred) await releaseUnattachedBackend(backend)
+      if (jobRoot && !deferredProfileCleanup)
+        await rm(jobRoot, { recursive: true, force: true }).catch(() => undefined)
+    }
+    const onAbort = (): void => {
+      cancelPrompt()
+      // ACP cancellation requires a session id; while connecting, stop the disposable runtime.
+      if (!sessionId || this.options.preserveModelRoute) void shutdownRuntime()
+    }
     active.controller.signal.addEventListener('abort', onAbort, { once: true })
     const ensureActive = (): void => {
       if (active.controller.signal.aborted) {
@@ -166,6 +204,16 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
     }
 
     const onEvent = (event: AcpRuntimeEvent): void => {
+      if (event.kind === 'system' && event.status === 'provider-notice') {
+        log[event.level === 'warning' ? 'warn' : event.level](
+          'Restricted inference provider notice',
+          {
+            code: 'provider-notice',
+            level: event.level
+          }
+        )
+        return
+      }
       if (event.kind === 'message' && event.role === 'assistant' && event.text) {
         assistantBytes += Buffer.byteLength(event.text, 'utf8')
         if (outputLimitBytes !== undefined && assistantBytes > outputLimitBytes) {
@@ -193,26 +241,64 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
         input.target.frameworkId === 'codex' &&
         isCodexSubscriptionProviderId(input.target.providerId) &&
         this.options.allowNativeCodexSubscription === true
-      backend = await this.options.resolveTarget(input.target, {
+      const resolvingBackend = this.options.resolveTarget(input.target, {
         // Install restricted instructions only in the disposable profile prepared below. OpenCode
         // materializes resolver appends into the shared Main Agent config before this isolation step.
+        storageRoot: profileRoot,
         systemPromptAppends: [],
         includeSkillAndConnectorContext: false,
-        ...(nativeCodexSubscriptionAllowed ? {} : { forceCodexNativeResponsesCompatibility: true })
+        ...(input.target.frameworkId === 'claude-code'
+          ? { useResolvedModelOutputLimit: true }
+          : {}),
+        ...(nativeCodexSubscriptionAllowed || this.options.preserveModelRoute
+          ? {}
+          : { forceCodexNativeResponsesCompatibility: true })
       })
+      const signal = active.controller.signal
+      let abortResolution = (): void => undefined
+      const cancelled = new Promise<never>((_resolve, reject) => {
+        abortResolution = () =>
+          reject(new RestrictedInferenceError('cancelled', 'Restricted inference was cancelled.'))
+        signal.addEventListener('abort', abortResolution, { once: true })
+        if (signal.aborted) abortResolution()
+      })
+      try {
+        backend = await Promise.race([resolvingBackend, cancelled])
+      } catch (error) {
+        if (signal.aborted) {
+          // A non-cancellable version probe/config writer may finish later. Never launch it;
+          // release its acquired transports before removing the profile it may still write to.
+          deferredProfileCleanup = true
+          const abandonedRoot = jobRoot
+          void resolvingBackend
+            .then(releaseUnattachedBackend, () => undefined)
+            .finally(() => rm(abandonedRoot, { recursive: true, force: true }))
+            .catch(() => log.warn('Abandoned restricted inference profile cleanup failed'))
+        }
+        throw error
+      } finally {
+        signal.removeEventListener('abort', abortResolution)
+      }
       ensureActive()
       const resolvedBackend = await prepareRestrictedBackend(backend, profileRoot, {
+        taskOnly: this.options.taskOnly,
+        allowCodeBuddySubscription: this.options.allowCodeBuddySubscription,
         agentName: input.agentName,
         description: input.description,
         systemPrompt: input.systemPrompt,
-        openCodePermissions: { '*': 'deny' },
-        steps: 1
+        // OpenCode's step cap injects a forced-summary prompt on the last step. With
+        // steps: 1 that overrides the requested output format on the first request.
+        // Denied tools and the runtime guards below enforce tool-less inference.
+        openCodePermissions: { '*': 'deny' }
       })
       backend = resolvedBackend
       ensureActive()
       const bridge = resolvedBackend.responsesTransportLease
       const nativeCodexSubscriptionToolingDisabled =
-        resolvedBackend.framework.id === 'codex' && nativeCodexSubscriptionAllowed
+        resolvedBackend.framework.id === 'codex' &&
+        (nativeCodexSubscriptionAllowed ||
+          (this.options.preserveModelRoute === true &&
+            resolvedBackend.modelRoute === 'codex-responses'))
       if (
         resolvedBackend.framework.id === 'codex' &&
         !nativeCodexSubscriptionToolingDisabled &&
@@ -226,6 +312,12 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
 
       const runtimeOptions: AcpRuntimeOptions = {
         appVersion: this.options.appVersion,
+        separateProviderNotices: true,
+        recoverOutputTruncation: true,
+        sessionCapabilityPolicy:
+          this.options.taskOnly || resolvedBackend.framework.id === 'open-science-agent'
+            ? { role: 'restricted-inference', delegation: 'denied' }
+            : undefined,
         defaultCwd: cwd,
         resolveBackend: () => {
           backendTransferred = true
@@ -244,10 +336,15 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
       }
       runtime = this.runtimeFactory(runtimeOptions)
       ensureActive()
-      const created = await runtime.createSession({ cwd, permissionProfile: 'ask' })
+      const created = await runtime
+        .createSession({ cwd, permissionProfile: 'ask' })
+        .catch((error) => {
+          ensureActive()
+          throw error
+        })
       sessionId = created.sessionId
       ensureActive()
-      if (bridge) {
+      if (bridge?.registerToolLessSession && bridge.unregisterToolLessSession) {
         bridge.registerToolLessSession!(sessionId)
         toolLessBridgeScopeRegistered = true
       }
@@ -272,6 +369,14 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
         )
       }
       ensureActive()
+      // Only this prompt response owns the outcome; earlier session notices do not.
+      const failure = extractProviderPromptFailure(response._meta)
+      if (failure === 'invalid')
+        throw new RestrictedInferenceError(
+          'transport-unavailable',
+          'The provider returned an unsupported inference outcome.'
+        )
+      if (failure === 'error') throw new Error('The provider reported a failed inference.')
       if (toolLessBridgeScopeRegistered) {
         const observed = bridge!.unregisterToolLessSession!(sessionId)
         toolLessBridgeScopeRegistered = false
@@ -291,6 +396,7 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
         ...(turnUsage ? { usage: Object.freeze({ ...turnUsage }) } : {})
       })
     } catch (error) {
+      inferenceFailure = error
       if (turnUsage && error instanceof RestrictedInferenceError && !error.usage) {
         throw new RestrictedInferenceError(
           error.code,
@@ -311,11 +417,12 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
       if (sessionId && toolLessBridgeScopeRegistered) {
         backend?.responsesTransportLease?.unregisterToolLessSession?.(sessionId)
       }
-      await runtime?.shutdownForQuit().catch(() => undefined)
-      if (backend && !backendTransferred) await releaseUnattachedBackend(backend)
-      if (jobRoot) await rm(jobRoot, { recursive: true, force: true }).catch(() => undefined)
-      this.activeRuns.delete(active)
-      active.finish()
+      try {
+        await finishRuntime()
+      } finally {
+        this.activeRuns.delete(active)
+        active.finish()
+      }
     }
   }
 

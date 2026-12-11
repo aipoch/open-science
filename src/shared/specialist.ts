@@ -69,6 +69,7 @@ export type CompletionHandoffLifecycleEvent = {
     artifactIds: string[]
   }
   continuation?: { outcome: string; switchReadback?: unknown }
+  cancelled?: true
   failure?: { retryFrom: CompletionHandoffRetryFrom; message: string }
   // A rejected/cancelled approval removes its pre-approval projection. It carries the same safe
   // identity fields as the prior upsert so renderers can remove only that card.
@@ -181,3 +182,10 @@ export type DuplicateSpecialistRequest = { id: string }
 export type ContributionTemplateExportResult = { saved: boolean }
 export type SpecialistPackageReportSaveResult = { saved: boolean }
 export type SpecialistExportSaveResult = { saved: boolean }
+export type SpecialistExportResult =
+  | SpecialistExportSaveResult
+  | {
+      suggestedName: string
+      mimeType: 'application/zip'
+      dataBase64: string
+    }

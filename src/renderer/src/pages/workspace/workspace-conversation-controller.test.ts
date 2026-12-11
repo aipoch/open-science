@@ -9,6 +9,8 @@ import {
   useSessionStore
 } from '@/stores/session-store'
 import type { TextAnnotation } from '../../../../shared/annotations'
+import type { NotebookExecutionRefusal } from '../../../../shared/execution-recovery'
+import type { NotebookProjectActivity } from '../../../../shared/notebook'
 import {
   createInitialPreviewWorkbenchState,
   usePreviewWorkbenchStore
@@ -26,6 +28,14 @@ import {
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const textDoc = (text: string): ComposerDoc => ({ nodes: [{ type: 'text', text }] })
+
+const refusalAtOrder = (order: number): NotebookExecutionRefusal => ({
+  projectId: 'project-a',
+  sessionId: 'session-a',
+  generation: 'backend-a',
+  refusalId: `refusal-${order}`,
+  order
+})
 
 const quotedAnnotation = (): TextAnnotation => ({
   id: 'annotation-side-chat',
@@ -184,10 +194,17 @@ const options = (
       }
     },
     runtime: {
-      sendMessage: vi.fn(() => Promise.resolve({ sessionId: 'session-a', messageId: 'message-a' })),
+      sendMessage: vi.fn(async (request) => {
+        request.onPreparationStarted?.()
+        return { sessionId: 'session-a', messageId: 'message-a' }
+      }),
       resendEditedMessage: vi.fn(() => Promise.resolve(true)),
       cancelRun: vi.fn(() => Promise.resolve()),
-      resumeInterruptedSession: vi.fn(() => Promise.resolve()),
+      retryMessage: vi.fn(async () => {}),
+      resumeInterruptedSession: vi.fn(() =>
+        Promise.resolve({ continued: true, resumeRecovery: undefined })
+      ),
+      recoverCodexSession: vi.fn(async () => undefined),
       ensureSessionReady: vi.fn(() => Promise.resolve())
     },
     sideChatOpen: false,
@@ -293,10 +310,165 @@ afterEach(() => {
   for (const hook of mounted.splice(0)) hook.unmount()
   usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
   sessionStorage.clear()
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
 describe('workspace conversation controller', () => {
+  it('turns a confirmed cold Notebook Resume into a new message without touching the draft', async () => {
+    vi.stubGlobal('api', {
+      notebook: {
+        getProjectActivity: async () => ({
+          kernels: [],
+          backgroundRuns: [],
+          executionRefusals: [refusalAtOrder(1)]
+        })
+      }
+    })
+    const recovered = session({
+      status: 'error',
+      resumeRecovery: {
+        kind: 'resume-required',
+        promptMessageId: 'message-user-a',
+        cause: 'notebook-authority-lost'
+      }
+    })
+    const input = options({ activeSession: recovered })
+    const hook = renderWithComposer(input)
+    mounted.push(hook)
+    act(() => hook.composer.current.actions.changeDoc(textDoc('Keep this unsent draft')))
+    input.runtime.resumeInterruptedSession = vi.fn(async () => ({
+      continued: false,
+      resumeRecovery: recovered.resumeRecovery
+    }))
+
+    expect(hook.composer.current.view.doc).toEqual(textDoc('Keep this unsent draft'))
+    expect(hook.result.current.availability.submit).toBe(true)
+    await act(async () => hook.result.current.actions.resume())
+
+    expect(input.runtime.resumeInterruptedSession).toHaveBeenCalledOnce()
+    expect(input.runtime.sendMessage).toHaveBeenCalledOnce()
+    expect(input.runtime.sendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: recovered.id,
+        projectId: recovered.projectId,
+        text: 'Continue the current task.',
+        requireExistingSession: true
+      })
+    )
+    expect(hook.composer.current.view.doc).toEqual(textDoc('Keep this unsent draft'))
+  })
+
+  it('does not automatically send a new message after an ordinary Resume', async () => {
+    const input = options()
+    const hook = renderWithComposer(input)
+    mounted.push(hook)
+
+    await act(async () => hook.result.current.actions.resume())
+
+    expect(input.runtime.resumeInterruptedSession).toHaveBeenCalledOnce()
+    expect(input.runtime.sendMessage).not.toHaveBeenCalled()
+  })
+
+  it('finishes the same cold Resume click when Notebook authority loss arrives after admission', async () => {
+    let publish!: (refusal: NotebookExecutionRefusal) => void
+    vi.stubGlobal('api', {
+      notebook: {
+        getProjectActivity: async () => ({
+          kernels: [],
+          backgroundRuns: [],
+          executionRefusals: []
+        }),
+        onExecutionRefused: (listener: typeof publish) => {
+          publish = listener
+          return vi.fn()
+        }
+      }
+    })
+    const cold = session({
+      status: 'error',
+      resumeRecovery: {
+        kind: 'resume-required',
+        promptMessageId: 'message-user-a',
+        cause: 'app-restart'
+      }
+    })
+    const input = options({ activeSession: cold })
+    const hook = renderWithComposer(input)
+    mounted.push(hook)
+    act(() => hook.composer.current.actions.changeDoc(textDoc('Keep this unsent draft')))
+    let pending!: Promise<void>
+    await act(async () => {
+      pending = hook.result.current.actions.resume()
+      await Promise.resolve()
+      void hook.result.current.actions.resume()
+    })
+    expect(input.runtime.sendMessage).not.toHaveBeenCalled()
+    const stopped = {
+      ...cold,
+      resumeRecovery: { ...cold.resumeRecovery!, cause: 'notebook-authority-lost' as const }
+    }
+    publish(refusalAtOrder(2))
+    hook.rerender({
+      ...input,
+      activeSession: stopped,
+      promptInFlightSessionIds: [cold.id]
+    })
+    expect(input.runtime.sendMessage).not.toHaveBeenCalled()
+    await act(async () => {
+      hook.rerender({ ...input, activeSession: stopped })
+      await Promise.resolve()
+    })
+    expect(input.runtime.sendMessage).toHaveBeenCalledOnce()
+    expect(input.runtime.sendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        notebookSubmission: {
+          refusalId: 'refusal-2',
+          sessionId: cold.id,
+          messageBranchId: undefined
+        }
+      })
+    )
+    await pending
+    expect(input.runtime.resumeInterruptedSession).toHaveBeenCalledOnce()
+    expect(hook.composer.current.view.doc).toEqual(textDoc('Keep this unsent draft'))
+  })
+
+  it.each(['cancelled', 'connection-lost', 'success', 'selection-change', 'unmount'] as const)(
+    'does not send a cold Resume follow-up after %s',
+    async (outcome) => {
+      const cold = session({
+        status: 'error',
+        resumeRecovery: {
+          kind: 'resume-required',
+          promptMessageId: 'message-user-a',
+          cause: 'app-restart'
+        }
+      })
+      const input = options({ activeSession: cold })
+      const hook = renderWithComposer(input)
+      let pending!: Promise<void>
+      await act(async () => {
+        pending = hook.result.current.actions.resume()
+        await Promise.resolve()
+      })
+      if (outcome === 'unmount') hook.unmount()
+      else {
+        mounted.push(hook)
+        const terminal = session({
+          ...(outcome === 'selection-change' ? { id: 'session-b' } : {}),
+          resumeRecovery:
+            outcome === 'cancelled' || outcome === 'connection-lost'
+              ? { ...cold.resumeRecovery!, cause: outcome }
+              : undefined
+        })
+        hook.rerender({ ...input, activeSession: terminal })
+      }
+      await pending
+      expect(input.runtime.sendMessage).not.toHaveBeenCalled()
+    }
+  )
+
   it.each(['direct', 'queued'] as const)(
     'consumes an existing Session body selection after %s admission and keeps the next message native',
     async (path) => {
@@ -393,6 +565,7 @@ describe('workspace conversation controller', () => {
       const input = options({ activeSession, getSession: () => activeSession })
       let rejected: (() => void) | undefined
       input.runtime.sendMessage = vi.fn(async (request) => {
+        request.onPreparationStarted?.()
         request.onMessageAppended?.({ sessionId: 'session-a', messageId: 'message-a' })
         rejected = () => request.onPreparationRejected?.('Preparation failed', 'session-a')
         if (timing === 'before-result') rejected()
@@ -455,7 +628,8 @@ describe('workspace conversation controller', () => {
     mounted.push(hook)
     await act(async () => hook.result.current.actions.submit.draft({ forcedSkillIds: [] }))
     expect(input.composer.lifecycle.consumePdfProseReading).not.toHaveBeenCalled()
-    expect(input.composer.lifecycle.restoreFailedSend).toHaveBeenCalledOnce()
+    expect(input.composer.lifecycle.restoreFailedSend).not.toHaveBeenCalled()
+    expect(input.composer.lifecycle.clearDraft).not.toHaveBeenCalled()
   })
 
   it('keeps the captured policy when the queue rejects a missing branch identity', () => {
@@ -486,6 +660,7 @@ describe('workspace conversation controller', () => {
       const failedSession = session({
         status: 'error',
         isPending: true,
+        pendingRetryable: true,
         agentFrameworkId,
         agentBackendId,
         error: 'Agent startup failed'
@@ -554,10 +729,10 @@ describe('workspace conversation controller', () => {
         pdfReadingPositionSource: { sourceKind: 'artifact-version', sourceVersionId: 'version-1' }
       })
     )
-    expect(hook.result.current.optimisticMessage).toMatchObject({
-      content: '',
-      annotations: [annotation]
-    })
+    const sent = vi.mocked(input.runtime.sendMessage).mock.calls[0][0]
+    expect(sent.composerSnapshot).toBe(
+      vi.mocked(input.composer.lifecycle.captureSend).mock.results[0].value
+    )
     expect(input.composer.lifecycle.clearDraft).not.toHaveBeenCalled()
 
     await act(async () =>
@@ -707,6 +882,7 @@ describe('workspace conversation controller', () => {
       | NonNullable<Parameters<typeof input.runtime.sendMessage>[0]['onPreparationRejected']>
       | undefined
     input.runtime.sendMessage = vi.fn(async (request) => {
+      request.onPreparationStarted?.()
       rejected = request.onPreparationRejected
       return { sessionId: 'session-a', messageId: 'prompt-a' }
     })
@@ -771,6 +947,82 @@ describe('workspace conversation controller', () => {
     }
   })
 
+  it.each([false, true])(
+    'restores a stopped draft without overwriting newer input (%s)',
+    async (newerDraft) => {
+      const input = options()
+      let rejected:
+        | NonNullable<Parameters<typeof input.runtime.sendMessage>[0]['onPreparationCancelled']>
+        | undefined
+      input.runtime.sendMessage = vi.fn(async (request) => {
+        rejected = request.onPreparationCancelled
+        return { sessionId: 'session-a', messageId: 'prompt-a' }
+      })
+      let composer!: ReturnType<typeof useWorkspaceComposerController>
+      let controller!: WorkspaceConversationController
+      const root = createRoot(document.createElement('div'))
+      const Harness = (): null => {
+        composer = useWorkspaceComposerController({
+          currentDraftKey: input.currentDraftKey,
+          newConversationDraftKey: input.currentDraftKey,
+          activeProjectId: input.projectId,
+          activeSession: undefined,
+          pendingCustomizePrefill: undefined,
+          onCustomizePrefillApplied: vi.fn(),
+          historyEntries: [],
+          historyPolicy: {
+            catalogSkillIds: new Set(),
+            allowedSkillIds: undefined,
+            skillCatalogReady: true,
+            refreshSkillCatalog: false,
+            specialistCatalogReady: true,
+            specialistId: undefined,
+            loadSkills: vi.fn(),
+            loadSpecialists: vi.fn()
+          },
+          canStageAttachments: true,
+          supportsImageInput: true,
+          uploads: {
+            stageLocalFile: vi.fn(),
+            beginTransfer: vi.fn(),
+            appendTransfer: vi.fn(),
+            getTransferStatus: vi.fn(),
+            finishTransfer: vi.fn(),
+            abortTransfer: vi.fn().mockResolvedValue(undefined),
+            deleteUpload: vi.fn(),
+            onTransferProgress: vi.fn(() => () => undefined)
+          }
+        })
+        controller = useWorkspaceConversationController({ ...input, composer })
+        return null
+      }
+      const render = (): void =>
+        act(() =>
+          root.render(createElement(WorkspaceComposerDraftsProvider, null, createElement(Harness)))
+        )
+      try {
+        render()
+        act(() => composer.actions.changeDoc(textDoc('Session A rejected draft')))
+        await act(async () => controller.actions.submit.draft({ forcedSkillIds: [] }))
+        if (newerDraft) act(() => composer.actions.changeDoc(textDoc('Newer draft')))
+        input.currentDraftKey = 'session-b'
+        input.activeSession = session({ id: 'session-b' })
+        render()
+        act(() => rejected?.('session-a'))
+        expect(composer.view.error).toBeNull()
+        expect(composer.view.doc).toEqual({ nodes: [] })
+        input.currentDraftKey = 'session-a'
+        input.activeSession = session()
+        render()
+        expect(composer.view.doc).toEqual(
+          textDoc(newerDraft ? 'Newer draft' : 'Session A rejected draft')
+        )
+      } finally {
+        act(() => root.unmount())
+      }
+    }
+  )
+
   it('retries a restored new-conversation snapshot only in its exact existing Session owner', async () => {
     const input = options({ activeSession: undefined, currentDraftKey: 'new:project-a' })
     const snapshot = input.composer.lifecycle.captureSend()
@@ -815,6 +1067,7 @@ describe('workspace conversation controller', () => {
   it('keeps the original operation error after receipt rejection restores the real composer', async () => {
     const input = options({ activeSession: undefined, currentDraftKey: 'new:project-a' })
     input.runtime.sendMessage = vi.fn(async (request) => {
+      request.onPreparationStarted?.()
       request.onPreparationRejected?.('Synthetic submission write failure')
       return undefined
     })
@@ -874,7 +1127,10 @@ describe('workspace conversation controller', () => {
     const input = options({ activeSession: undefined, currentDraftKey: 'new:project-a' })
     input.runtime.sendMessage = vi.fn<
       WorkspaceConversationControllerOptions['runtime']['sendMessage']
-    >(() => new Promise(() => undefined))
+    >((request) => {
+      request.onPreparationStarted?.()
+      return new Promise(() => undefined)
+    })
     let composer!: ReturnType<typeof useWorkspaceComposerController>
     let controller!: WorkspaceConversationController
     const root = createRoot(document.createElement('div'))
@@ -934,65 +1190,12 @@ describe('workspace conversation controller', () => {
     }
   })
 
-  it('exposes the submitted draft immediately while runtime admission is pending', async () => {
-    let resolveAdmission!: (value: { sessionId: string; messageId: string }) => void
-    const admission = new Promise<{ sessionId: string; messageId: string }>((resolve) => {
-      resolveAdmission = resolve
-    })
-    const input = options()
-    input.runtime.sendMessage = vi.fn(() => admission)
-    const hook = renderController(input)
-    mounted.push(hook)
-
-    act(() => hook.result.current.actions.submit.draft({ forcedSkillIds: [] }))
-
-    expect(hook.result.current.optimisticMessage).toMatchObject({
-      role: 'user',
-      content: 'hello',
-      parts: textDoc('hello').nodes,
-      uploads: []
-    })
-
-    await act(async () => resolveAdmission({ sessionId: 'session-a', messageId: 'message-a' }))
-    expect(hook.result.current.optimisticMessage).toBeUndefined()
-  })
-
-  it('removes only this send preview when its real message appears before admission settles', async () => {
-    let resolveAdmission!: (value: { sessionId: string; messageId: string }) => void
-    let onMessageAppended: ((message: { sessionId: string; messageId: string }) => void) | undefined
-    const input = options()
-    input.runtime.sendMessage = vi.fn((request) => {
-      onMessageAppended = request.onMessageAppended
-      return new Promise<{ sessionId: string; messageId: string }>((resolve) => {
-        resolveAdmission = resolve
-      })
-    })
-    const hook = renderController(input)
-    mounted.push(hook)
-    act(() => hook.result.current.actions.submit.draft({ forcedSkillIds: [] }))
-    expect(hook.result.current.optimisticMessage?.content).toBe('hello')
-
-    act(() => onMessageAppended?.({ sessionId: 'session-a', messageId: 'real-message-1' }))
-    expect(hook.result.current.optimisticMessage).toBeUndefined()
-    // Clearing the preview must not unlock a send that is still in flight.
-    act(() => hook.result.current.actions.submit.draft({ forcedSkillIds: [] }))
-    expect(input.runtime.sendMessage).toHaveBeenCalledOnce()
-    await act(async () => resolveAdmission({ sessionId: 'session-a', messageId: 'real-message-1' }))
-
-    const previousNotification = onMessageAppended
-    act(() => hook.result.current.actions.submit.draft({ forcedSkillIds: [] }))
-    expect(hook.result.current.optimisticMessage?.content).toBe('hello')
-    // Identical text (even a reused draft version) is a different submission.
-    act(() => previousNotification?.({ sessionId: 'session-a', messageId: 'real-message-1' }))
-    expect(hook.result.current.optimisticMessage?.content).toBe('hello')
-    await act(async () => resolveAdmission({ sessionId: 'session-a', messageId: 'real-message-2' }))
-  })
-
   it('restores a failed draft even after its preview handed off to the real message', async () => {
     let rejectAdmission!: (error: Error) => void
     let onMessageAppended: (() => void) | undefined
     const input = options()
     input.runtime.sendMessage = vi.fn((request) => {
+      request.onPreparationStarted?.()
       onMessageAppended = () =>
         request.onMessageAppended?.({ sessionId: 'session-a', messageId: 'real-message' })
       return new Promise<{ sessionId: string; messageId: string }>((_resolve, reject) => {
@@ -1036,6 +1239,7 @@ describe('workspace conversation controller', () => {
     vi.mocked(input.composer.lifecycle.captureSend).mockReturnValue(snapshot)
     let rejected: ((message: string) => void) | undefined
     input.runtime.sendMessage = vi.fn(async (request) => {
+      request.onPreparationStarted?.()
       rejected = request.onPreparationRejected
       request.onMessageAppended?.({ sessionId: 'session-a', messageId: 'optimistic-prompt' })
       return { sessionId: 'session-a', messageId: 'optimistic-prompt' }
@@ -1066,6 +1270,7 @@ describe('workspace conversation controller', () => {
     const input = options()
     let rejected: ((message: string) => void) | undefined
     input.runtime.sendMessage = vi.fn(async (request) => {
+      request.onPreparationStarted?.()
       rejected = request.onPreparationRejected
       return { sessionId: 'session-a', messageId: 'optimistic-prompt' }
     })
@@ -1083,6 +1288,72 @@ describe('workspace conversation controller', () => {
     expect(input.composer.actions.setError).not.toHaveBeenCalled()
     expect(latestComposer.lifecycle.restoreFailedSend).toHaveBeenCalledOnce()
     expect(latestComposer.actions.setError).toHaveBeenCalledWith('Provider admission failed')
+  })
+
+  it('uses the latest backend refusal when a new draft is submitted after renderer reload', async () => {
+    const activeSession = { ...runningSession(), status: 'idle' as const }
+    const input = options({ activeSession })
+    const activity = Promise.withResolvers<NotebookProjectActivity>()
+    let publish!: (refusal: NotebookExecutionRefusal) => void
+    vi.stubGlobal('api', {
+      notebook: {
+        getProjectActivity: vi.fn(() => activity.promise),
+        onExecutionRefused: (listener: typeof publish) => {
+          publish = listener
+          return vi.fn()
+        }
+      }
+    })
+    const hook = renderController(input)
+    mounted.push(hook)
+    publish(refusalAtOrder(2))
+    publish(refusalAtOrder(1))
+    activity.resolve({ kernels: [], backgroundRuns: [], executionRefusals: [refusalAtOrder(1)] })
+    await act(async () => hook.result.current.actions.submit.draft({ forcedSkillIds: [] }))
+    expect(input.runtime.sendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        notebookSubmission: {
+          refusalId: 'refusal-2',
+          sessionId: 'session-a',
+          messageBranchId: 'branch-a'
+        }
+      })
+    )
+  })
+
+  it('retries refusal hydration after a transient failure without waiting for a new event', async () => {
+    const input = options()
+    const getProjectActivity = vi
+      .fn<() => Promise<NotebookProjectActivity>>()
+      .mockRejectedValueOnce(new Error('Transport reconnecting'))
+      .mockResolvedValue({
+        kernels: [],
+        backgroundRuns: [],
+        executionRefusals: [refusalAtOrder(1)]
+      })
+    vi.stubGlobal('api', {
+      notebook: { getProjectActivity }
+    })
+    vi.useFakeTimers()
+    try {
+      const hook = renderController(input)
+      mounted.push(hook)
+      await act(async () => undefined)
+      expect(getProjectActivity).toHaveBeenCalledOnce()
+      await act(async () => vi.advanceTimersByTimeAsync(1_000))
+      expect(getProjectActivity).toHaveBeenCalledTimes(2)
+      await act(async () => hook.result.current.actions.submit.draft({ forcedSkillIds: [] }))
+      expect(input.runtime.sendMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          notebookSubmission: expect.objectContaining({
+            refusalId: 'refusal-1',
+            sessionId: 'session-a'
+          })
+        })
+      )
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('branches from a completed Agent Message without consuming the composer draft', async () => {
@@ -1628,19 +1899,43 @@ describe('workspace conversation controller', () => {
     expect(input.runtime.sendMessage).not.toHaveBeenCalled()
   })
 
-  it('captures the active Session Specialist when queueing', async () => {
+  it('freezes the active Session Specialist and refusal at the queue submit gesture', async () => {
     let currentSession = { ...runningSession(), specialistId: 'specialist-a' }
     const input = options({ activeSession: currentSession, getSession: () => currentSession })
+    let publish!: (refusal: NotebookExecutionRefusal) => void
+    vi.stubGlobal('api', {
+      notebook: {
+        onExecutionRefused: (listener: typeof publish) => {
+          publish = listener
+          return vi.fn()
+        }
+      }
+    })
     const hook = renderController(input)
     mounted.push(hook)
 
+    publish(refusalAtOrder(1))
+    const captureSend = vi.mocked(input.composer.lifecycle.captureSend)
+    const captureSnapshot = captureSend.getMockImplementation()!
+    captureSend.mockImplementationOnce(() => {
+      publish(refusalAtOrder(2))
+      return captureSnapshot()
+    })
     act(() => hook.result.current.actions.submit.draft({ forcedSkillIds: [] }))
+    publish(refusalAtOrder(3))
     currentSession = { ...currentSession, status: 'idle' }
     hook.rerender({ ...input, activeSession: currentSession, getSession: () => currentSession })
 
     await vi.waitFor(() => expect(input.runtime.sendMessage).toHaveBeenCalledOnce())
     expect(input.runtime.sendMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ specialistId: 'specialist-a' })
+      expect.objectContaining({
+        specialistId: 'specialist-a',
+        notebookSubmission: {
+          refusalId: 'refusal-1',
+          sessionId: currentSession.id,
+          messageBranchId: 'branch-a'
+        }
+      })
     )
   })
 
@@ -1933,8 +2228,9 @@ describe('workspace conversation controller', () => {
       order.push('clear')
       return true
     })
-    input.runtime.sendMessage = vi.fn(async () => {
+    input.runtime.sendMessage = vi.fn(async (request) => {
       order.push('send')
+      request.onPreparationStarted?.()
       return { sessionId: 'session-a', messageId: 'message-a' }
     })
     const hook = renderController(input)
@@ -1943,7 +2239,7 @@ describe('workspace conversation controller', () => {
     act(() => hook.result.current.actions.submit.draft({ forcedSkillIds: [] }))
     await vi.waitFor(() => expect(input.runtime.sendMessage).toHaveBeenCalledOnce())
 
-    expect(order).toEqual(['barrier', 'clear', 'send'])
+    expect(order).toEqual(['barrier', 'send', 'clear'])
     expect(input.session.lifecycle.prepareSpecialistSend).toHaveBeenCalledWith(
       'session-a',
       'specialist-b'
@@ -1971,14 +2267,17 @@ describe('workspace conversation controller', () => {
 
   it('restores the captured draft when runtime submit has no result', async () => {
     const input = options()
-    input.runtime.sendMessage = vi.fn(() => Promise.resolve(undefined))
+    input.runtime.sendMessage = vi.fn(async (request) => {
+      request.onPreparationStarted?.()
+      return undefined
+    })
     const hook = renderController(input)
     mounted.push(hook)
 
     act(() => hook.result.current.actions.submit.draft({ forcedSkillIds: ['skill-a'] }))
     await vi.waitFor(() => expect(input.composer.lifecycle.restoreFailedSend).toHaveBeenCalled())
 
-    expect(input.composer.lifecycle.clearDraft).toHaveBeenCalledWith('session-a')
+    expect(input.composer.lifecycle.clearDraft).toHaveBeenCalledWith('session-a', 1)
     expect(input.composer.lifecycle.restoreFailedSend).toHaveBeenCalledWith(
       expect.objectContaining({ draftKey: 'session-a', version: 1 })
     )
@@ -2024,9 +2323,8 @@ describe('workspace conversation controller', () => {
     mounted.push(hook)
 
     act(() => hook.result.current.actions.submit.draft({ forcedSkillIds: [] }))
-    await vi.waitFor(() =>
-      expect(input.composer.lifecycle.restoreFailedSend).toHaveBeenCalledWith(snapshot)
-    )
+    await vi.waitFor(() => expect(input.composer.actions.setError).toHaveBeenCalled())
+    expect(input.composer.lifecycle.restoreFailedSend).not.toHaveBeenCalled()
 
     expect(input.composer.actions.setError).toHaveBeenCalledWith(
       expect.stringContaining('fixed version')
@@ -2128,6 +2426,41 @@ describe('workspace conversation controller', () => {
       referencedArtifacts: []
     })
     expect(hook.result.current.actions.revise).toBe(revise)
+  })
+
+  it('retries an attachment-only prompt through the existing revision seam', async () => {
+    const activeSession = session()
+    activeSession.messages[0].content = ''
+    activeSession.messages[0].uploads = [
+      {
+        id: 'upload-a',
+        sessionId: 'session-a',
+        name: 'data.csv',
+        originalName: 'data.csv',
+        path: '/workspace/data.csv',
+        mimeType: 'text/csv',
+        size: 20
+      }
+    ]
+    const input = options({ activeSession })
+    const hook = renderController(input)
+    mounted.push(hook)
+    await act(async () => {
+      expect(await hook.result.current.actions.revise('message-user-a', { nodes: [] }, [])).toEqual(
+        {
+          ok: true,
+          disposition: 'sent'
+        }
+      )
+    })
+    expect(input.runtime.resendEditedMessage).toHaveBeenCalledWith('session-a', 'message-user-a', {
+      text: '',
+      annotations: [],
+      parts: [],
+      forcedSkillIds: [],
+      referencedArtifacts: []
+    })
+    expect(input.composer.lifecycle.clearDraft).not.toHaveBeenCalled()
   })
 
   it('resends an annotation-only edit through the existing message revision seam', async () => {
@@ -2260,6 +2593,19 @@ describe('workspace conversation controller', () => {
     expect(order).toEqual(['review', 'runtime'])
   })
 
+  it('waits for runtime cancellation and reports an incomplete Fix Loop stop', async () => {
+    const input = options({ activeSession: session({ fixLoopActive: true }) })
+    input.abortFixLoop = vi.fn().mockRejectedValue(new Error('Review still running'))
+    const cancellation = Promise.withResolvers<void>()
+    input.runtime.cancelRun = vi.fn(() => cancellation.promise)
+    const hook = renderController(input)
+    mounted.push(hook)
+    const outcome = hook.result.current.actions.cancel()
+    expect(input.runtime.cancelRun).toHaveBeenCalled()
+    cancellation.resolve()
+    await expect(outcome).rejects.toThrow('Review still running')
+  })
+
   it.each(['configuration', 'prompt', 'preparation', 'permission', 'graph', 'compaction'] as const)(
     'keeps interrupted recovery blocked by current %s ownership',
     async (blocker) => {
@@ -2282,9 +2628,30 @@ describe('workspace conversation controller', () => {
       mounted.push(hook)
       expect(hook.result.current.availability.resume).toBe(false)
       await act(async () => hook.result.current.actions.resume())
+      await expect(hook.result.current.actions.retry?.('message-user-a')).rejects.toThrow(
+        'Conversation is not ready for recovery.'
+      )
       expect(input.runtime.resumeInterruptedSession).not.toHaveBeenCalled()
+      expect(input.runtime.retryMessage).not.toHaveBeenCalled()
     }
   )
+
+  it('retries the recorded prompt without reading or clearing the draft', async () => {
+    const input = options({ activeSession: session({ status: 'error' }) })
+    const hook = renderController(input)
+    mounted.push(hook)
+
+    await act(async () => hook.result.current.actions.retry?.('message-user-a'))
+
+    expect(input.runtime.retryMessage).toHaveBeenCalledExactlyOnceWith(
+      'session-a',
+      'message-user-a'
+    )
+    expect(input.runtime.sendMessage).not.toHaveBeenCalled()
+    expect(input.runtime.resendEditedMessage).not.toHaveBeenCalled()
+    expect(input.composer.lifecycle.captureSend).not.toHaveBeenCalled()
+    expect(input.composer.lifecycle.clearDraft).not.toHaveBeenCalled()
+  })
 
   it('gates resume and delegates deletion to the Session transaction owner', async () => {
     const input = options({ isPersistenceReady: false })
@@ -2489,4 +2856,67 @@ it('blocks direct, queued, branch, resume and side-chat admission while credenti
   expect(input.runtime.resumeInterruptedSession).not.toHaveBeenCalled()
   expect(input.sideChat!.start).not.toHaveBeenCalled()
   expect(input.composer.lifecycle.captureSend).not.toHaveBeenCalled()
+})
+
+describe('draft acceptance notifications', () => {
+  it.each(['validation', 'preparation'] as const)(
+    'does not accept a draft rejected during %s',
+    async (phase) => {
+      const input = options()
+      if (phase === 'validation') input.agentConfigurationReady = false
+      else
+        input.runtime.sendMessage = vi.fn(async (request) => {
+          request.onPreparationStarted?.()
+          request.onMessageAppended?.({ sessionId: 'session-a', messageId: 'message-a' })
+          request.onPreparationRejected?.('Preparation failed', 'session-a')
+          return undefined
+        })
+      const hook = renderController(input)
+      mounted.push(hook)
+      const onAccepted = vi.fn()
+      await act(async () =>
+        hook.result.current.actions.submit.draft({ forcedSkillIds: [], onAccepted })
+      )
+      expect(onAccepted).not.toHaveBeenCalled()
+    }
+  )
+  it('notifies once at Main admission, not optimistic append or preparation completion', async () => {
+    const input = options()
+    let append!: () => void
+    let admit!: () => void
+    let finish!: (result: { sessionId: string; messageId: string }) => void
+    input.runtime.sendMessage = vi.fn<
+      WorkspaceConversationControllerOptions['runtime']['sendMessage']
+    >((request) => {
+      admit = () => request.onPromptAccepted?.()
+      append = () => request.onMessageAppended?.({ sessionId: 'session-a', messageId: 'message-a' })
+      return new Promise((resolve) => {
+        finish = resolve
+      })
+    })
+    const hook = renderController(input)
+    mounted.push(hook)
+    const onAccepted = vi.fn()
+    act(() => hook.result.current.actions.submit.draft({ forcedSkillIds: [], onAccepted }))
+    expect(onAccepted).not.toHaveBeenCalled()
+    act(() => append())
+    expect(onAccepted).not.toHaveBeenCalled()
+    await act(async () => finish({ sessionId: 'session-a', messageId: 'message-a' }))
+    expect(onAccepted).not.toHaveBeenCalled()
+    act(() => {
+      admit()
+      admit()
+    })
+    expect(onAccepted).toHaveBeenCalledOnce()
+  })
+  it('notifies only when the draft enters the queue', () => {
+    const activeSession = runningSession()
+    const input = options({ activeSession, promptInFlightSessionIds: [activeSession.id] })
+    const hook = renderController(input)
+    mounted.push(hook)
+    const onAccepted = vi.fn()
+    act(() => hook.result.current.actions.submit.draft({ forcedSkillIds: [], onAccepted }))
+    expect(hook.result.current.queue.items).toHaveLength(1)
+    expect(onAccepted).toHaveBeenCalledOnce()
+  })
 })

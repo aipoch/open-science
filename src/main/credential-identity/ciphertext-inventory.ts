@@ -1,3 +1,10 @@
+import { PROTECTED_STRING_PREFIX } from './protected-string-format'
+import {
+  decodeRayTokenDocument,
+  rayTokenFileName,
+  rayTokenDocumentMaxBytes
+} from './ray-token-document'
+import { computeAccountFileNames, decodeComputeAccountDocument } from './compute-account-document'
 import { decodeDeviceCredentialsDocument } from '../settings/device-credentials-codec'
 import { validateSettingsDocumentShape } from '../settings/document-shape'
 import { settingsDocumentReadError } from '../settings/document-read-error'
@@ -11,15 +18,11 @@ import {
   type InventoryDiagnostic
 } from './diagnostic'
 
-const PROTECTED_PREFIX = 'open-science:protected:v1:'
 const MAX_DOCUMENT_BYTES = 64 * 1024 * 1024
 
 // Read the original documents directly: the normal durable store may promote crash-recovery temps
 // or sanitize fields. Neither action is allowed before the selected key proves it can read them.
-export const readCredentialCiphertexts = (options: {
-  configRoot: string
-  profilePath: string
-}): Buffer[] => {
+const readCiphertexts = (options: { configRoot: string; profilePath?: string }): Buffer[] => {
   const values: Buffer[] = []
   let source: InventoryDiagnostic['source'] = 'configuration'
   let stage: InventoryDiagnostic['stage'] = 'read-files'
@@ -40,6 +43,16 @@ export const readCredentialCiphertexts = (options: {
     values.push(bytes)
   }
   const collectDocument = (contents: string, name: string): void => {
+    if (name === rayTokenFileName) {
+      for (const { sealed } of decodeRayTokenDocument(contents).entries)
+        collectRef(sealed, PROTECTED_STRING_PREFIX)
+      return
+    }
+    if (name !== 'settings.json' && name !== 'credentials.json') {
+      const account = decodeComputeAccountDocument(contents)
+      if (account.source === 'managed') collectRef(account.sealed, PROTECTED_STRING_PREFIX)
+      return
+    }
     const value: unknown =
       name === 'credentials.json' ? decodeDeviceCredentialsDocument(contents) : JSON.parse(contents)
     if (name === 'settings.json') validateSettingsDocumentShape(value)
@@ -60,9 +73,13 @@ export const readCredentialCiphertexts = (options: {
     for (const provider of list(document.providers)) collectRef(record(provider).keyRef)
     for (const service of list(record(document.classification).services))
       collectRef(record(service).keyRef)
+    for (const service of list(document.imageServices)) collectRef(record(service).keyRef)
     const connectors = record(document.connectors)
     collectRef(connectors.ncbiApiKeyRef)
     collectRef(connectors.openAlexApiKeyRef)
+    // Retain retired refs in the startup inventory until an explicit migration removes them from
+    // settings.json. They are no longer exposed or writable, but skipping them could select a new
+    // credential identity before the encrypted legacy value is safely discarded.
     collectRef(connectors.semanticScholarApiKeyRef)
     for (const item of list(connectors.customMcpServers)) {
       const server = record(item)
@@ -84,7 +101,7 @@ export const readCredentialCiphertexts = (options: {
       'lastPollError',
       'harvestError'
     ])
-      collectRef(row[field], PROTECTED_PREFIX)
+      collectRef(row[field], PROTECTED_STRING_PREFIX)
     for (const field of [
       'resourceRequest',
       'inputManifest',
@@ -98,18 +115,23 @@ export const readCredentialCiphertexts = (options: {
       const container: unknown = JSON.parse(value)
       if (Array.isArray(container)) {
         if (container.length === 2 && container[0] === 'open-science:protected-json:v1')
-          collectRef(container[1], PROTECTED_PREFIX)
+          collectRef(container[1], PROTECTED_STRING_PREFIX)
       } else {
         const object = record(container)
         if (Object.keys(object).length === 1)
-          collectRef(object['open-science:protected-json:v1'], PROTECTED_PREFIX)
+          collectRef(object['open-science:protected-json:v1'], PROTECTED_STRING_PREFIX)
       }
     }
   }
   try {
     if (existsSync(options.configRoot)) {
       const entries = readdirSync(options.configRoot)
-      for (const name of ['settings.json', 'credentials.json']) {
+      for (const name of [
+        'settings.json',
+        'credentials.json',
+        ...Object.values(computeAccountFileNames),
+        rayTokenFileName
+      ]) {
         source = name === 'settings.json' ? 'settings' : 'credentials'
         stage = 'read-files'
         if (entries.some((entry) => entry.startsWith(`${name}.`) && entry.endsWith('.tmp')))
@@ -117,7 +139,10 @@ export const readCredentialCiphertexts = (options: {
         const path = join(options.configRoot, name)
         if (!existsSync(path)) continue
         try {
-          if (statSync(path).size > MAX_DOCUMENT_BYTES)
+          if (
+            statSync(path).size >
+            (name === rayTokenFileName ? rayTokenDocumentMaxBytes : MAX_DOCUMENT_BYTES)
+          )
             fail('too-large', 'Credential document is too large')
           const contents = readFileSync(path, 'utf8')
           stage = 'parse-document'
@@ -176,6 +201,7 @@ export const readCredentialCiphertexts = (options: {
         }
       }
     })
+    if (options.profilePath === undefined) return values
     // Electron stores persistent partitions alongside its default profile. Opening either in
     // Chromium before this check can discard cookies which the newly selected key cannot decrypt.
     const profiles = [options.profilePath]
@@ -216,6 +242,17 @@ export const readCredentialCiphertexts = (options: {
     })
   }
 }
+
+// Shared application credentials determine which profile key an older CLI requires. Cookies in
+// an unselected browser profile keep their own key and must not be assigned to another profile.
+export const readConfigurationCredentialCiphertexts = (configRoot: string): Buffer[] =>
+  readCiphertexts({ configRoot })
+
+// Startup always validates the complete inventory of the profile it will actually open.
+export const readCredentialCiphertexts = (options: {
+  configRoot: string
+  profilePath: string
+}): Buffer[] => readCiphertexts(options)
 
 // This is a real secret-read phase, deliberately separate from metadata probing. The caller runs
 // it only after Electron has bound OSCrypt to the selected identity, before any app/profile writer.

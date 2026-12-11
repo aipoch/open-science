@@ -1,5 +1,12 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import {
+  codeBuddyProfileDir,
+  importCodeBuddyHistory,
+  removeCodeBuddyProfile
+} from '../settings/codebuddy-session-profile'
 import { describe, expect, it, vi } from 'vitest'
 
 import {
@@ -7,6 +14,8 @@ import {
   SKILL_RUNTIME_ALLOWED_NAMES_ENV,
   SKILL_RUNTIME_ROOT_ENV
 } from '../skills/runtime-mcp-server'
+import { writeAgentConfigFiles } from '../settings/agent-config-files'
+import * as profiles from '../settings/codebuddy-profile'
 import { createCodeBuddyFramework } from './codebuddy'
 
 const provider = {
@@ -21,6 +30,68 @@ const provider = {
 }
 
 describe('codebuddy framework', () => {
+  it('materializes subscription settings in the session profile while retaining the regional account home', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'codebuddy-subscription-'))
+    try {
+      const session = { projectId: 'project', sessionId: 'session' }
+      const config = createCodeBuddyFramework().prepareModelConfig(
+        {
+          type: 'codebuddy-subscription',
+          codeBuddySite: 'internal',
+          codeBuddyAuthMode: 'isolated',
+          model: 'model'
+        },
+        { storageRoot: root, executablePath: 'codebuddy', codeBuddySession: session }
+      )
+      const dest = join(codeBuddyProfileDir(root, session.projectId, session.sessionId), 'internal')
+      expect(config.env).toMatchObject({
+        CODEBUDDY_CONFIG_DIR: dest,
+        HOME: join(root, 'codebuddy-cn')
+      })
+      await writeAgentConfigFiles(config.configFiles)
+      expect(JSON.parse(await readFile(join(dest, 'settings.json'), 'utf8'))).toMatchObject({
+        permissions: { deny: ['WebFetch', 'WebSearch'] }
+      })
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('restores a legacy transcript with its tool results once and deletes only its owned profile', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'codebuddy-history-'))
+    try {
+      const legacy = join(root, 'codebuddy')
+      const project = join('projects', 'workspace')
+      const artifact = join(project, 'native-id', 'tool-results', 'result.txt')
+      const transcript = join(project, 'native-id.jsonl')
+      const sibling = join(project, 'other-id.jsonl')
+      const profile = { projectId: 'project', sessionId: 'app-id', providerSessionId: 'native-id' }
+      const config = createCodeBuddyFramework().prepareModelConfig(provider, {
+        storageRoot: root,
+        executablePath: 'codebuddy',
+        codeBuddySession: profile
+      })
+      const dest = config.env!.CODEBUDDY_CONFIG_DIR!
+      expect(dest).toBe(join(codeBuddyProfileDir(root, 'project', 'app-id'), 'api'))
+      await mkdir(join(legacy, project, 'native-id', 'tool-results'), { recursive: true })
+      await writeFile(join(legacy, artifact), 'tool result')
+      await writeFile(join(legacy, transcript), 'legacy turn')
+      await writeFile(join(legacy, sibling), 'unrelated')
+      await importCodeBuddyHistory(legacy, dest, profile.providerSessionId)
+      expect(await readFile(join(dest, artifact), 'utf8')).toBe('tool result')
+      expect(await readFile(join(dest, transcript), 'utf8')).toBe('legacy turn')
+      await expect(readFile(join(dest, sibling))).rejects.toMatchObject({ code: 'ENOENT' })
+      await writeFile(join(dest, transcript), 'next turn')
+      await importCodeBuddyHistory(legacy, dest, profile.providerSessionId)
+      expect(await readFile(join(dest, transcript), 'utf8')).toBe('next turn')
+      await removeCodeBuddyProfile(root, profile.projectId, profile.sessionId)
+      await expect(readFile(join(dest, transcript))).rejects.toMatchObject({ code: 'ENOENT' })
+      expect(await readFile(join(legacy, transcript), 'utf8')).toBe('legacy turn')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('starts ACP with isolated, login-free Chat Completions configuration', () => {
     const spawnProcess = vi.fn(() => ({}) as ChildProcessWithoutNullStreams)
     const framework = createCodeBuddyFramework({
@@ -237,6 +308,26 @@ describe('codebuddy framework', () => {
     )
   })
 
+  it('stops a shared conversation before resuming when the CLI changes site', async () => {
+    const site = vi.spyOn(profiles, 'sharedCodeBuddySiteMatches').mockReturnValue(false)
+    const request = vi.fn()
+    try {
+      await expect(
+        createCodeBuddyFramework().beforePromptDispatch?.({
+          connection: { agent: { request } } as never,
+          providerSessionId: 'prior-session',
+          cwd: '/workspace',
+          mcpServers: [],
+          codeBuddySharedSite: 'internal'
+        })
+      ).rejects.toThrow('Sign in to the selected site')
+      expect(site).toHaveBeenCalledWith('internal')
+      expect(request).not.toHaveBeenCalled()
+    } finally {
+      site.mockRestore()
+    }
+  })
+
   it('replays dynamic MCP servers when activating the target Session before a prompt', async () => {
     const request = vi.fn(async () => ({}))
     const mcpServers = [
@@ -272,6 +363,29 @@ describe('codebuddy framework', () => {
         },
         { name: 'notebook', command: '/app/electron', args: ['/app/notebook.js'], env: [] }
       ]
+    })
+  })
+
+  it('reapplies the selected model after resuming a history-bearing session', async () => {
+    const request = vi.fn(async () => ({}))
+
+    await createCodeBuddyFramework().beforePromptDispatch?.({
+      connection: { agent: { request } } as never,
+      providerSessionId: 'provider-session',
+      cwd: '/workspace',
+      mcpServers: [],
+      sessionModel: 'hy4flash-free'
+    })
+
+    expect(request).toHaveBeenNthCalledWith(1, 'session/resume', {
+      sessionId: 'provider-session',
+      cwd: '/workspace',
+      mcpServers: []
+    })
+    expect(request).toHaveBeenNthCalledWith(2, 'session/set_config_option', {
+      sessionId: 'provider-session',
+      configId: 'model',
+      value: 'hy4flash-free'
     })
   })
 

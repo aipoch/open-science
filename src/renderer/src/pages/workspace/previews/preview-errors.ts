@@ -44,3 +44,8 @@ export const isManagedFilePublicationPendingError = (error: unknown): boolean =>
 // missing (deleted/moved) or outside it. Used to badge tiles and to quiet expected read failures.
 export const isUnavailableFileError = (error: unknown): boolean =>
   isMissingFileError(error) || isOutsideStorageError(error)
+
+export const isPackageAttachmentChangedError = (error: unknown): boolean =>
+  /Package attachment changed\. Reopen the attachment/i.test(
+    error instanceof Error ? error.message : String(error)
+  )

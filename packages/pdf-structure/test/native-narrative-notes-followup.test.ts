@@ -3,25 +3,21 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const {
   splitRuledComparisonSections,
   groupRuledComparisonSections,
   recoverSharedScoreTimepointGrid,
   recoverStudyParagraphGrid,
   recoverParallelCountLists
-} = await import(pathToFileURL(resolve('resources/literature-pdf-ruled-narrative-grid.mjs')).href)
+} = await import(pathToFileURL(resolve('resources/table/grids/ruled-narrative-grid.mjs')).href)
 const {
   associateTableNotes,
   associateContinuedTableNotes,
   recoverRuledDoseNoteCrop,
   recoverRuledDefinitionNoteCrop
-} = await import(pathToFileURL(resolve('resources/literature-pdf-table-notes.mjs')).href)
-const { groupTableParts } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-group.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/table/notes/associate.mjs')).href)
+const { groupTableParts } = await import(pathToFileURL(resolve('resources/table/group.mjs')).href)
 const fixture = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures', name + '.jsonl'))
 
@@ -630,7 +626,7 @@ it.each(['unrelated-id', 'own-caption', 'same-columns', 'gap', 'overlap', 'first
 )
 
 const { associateTableCaptions } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 
 it('retains the original caption through a complete count-percent intermediate page', () => {

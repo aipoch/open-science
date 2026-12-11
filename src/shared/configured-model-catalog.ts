@@ -1,16 +1,27 @@
 import {
+  catalogModelApiEndpoints,
+  isCatalogModelAvailable,
+  resolveOfficialModelCatalog
+} from './provider-model-catalog'
+import type { CatalogModel } from '@aipoch/providers'
+import { providerValidationRoute } from './settings'
+import {
   type ModelProtocol,
   type OfficialVendorId,
   isVendorModelMultimodal,
-  resolveVendorModelApiEndpoints
+  resolveLocalModelCapabilities
 } from '@aipoch/providers'
+import { isModelStreamingCompatible } from './agent-framework-id'
 import { isModelBridgeSupported } from './provider-bridge-policy'
+import { TEAM_PROVIDER_TYPE, teamModelLabel, readTeamModelCapabilities } from './team'
+import { resolveReasoningEffortProfile } from './reasoning-effort'
 
 import {
   isClaudeSubscriptionProvider,
   isCodexSubscriptionProvider,
   isProviderUsableByFramework,
   isXaiSubscriptionProvider,
+  DEFAULT_ENDPOINT_ORDER,
   preferredEndpoint,
   providerEndpoints,
   providerValidationFailed,
@@ -28,11 +39,16 @@ export type ConfiguredModelCatalogEntry = Readonly<{
   providerName: string
   providerType: ProviderType
   vendorId?: OfficialVendorId
+  localPresetId?: ProviderView['localPresetId']
   model: string
   label: string
+  metadata?: CatalogModel
   selectable: boolean
   supportsImageInput: boolean
-  unavailableReason?: 'framework-incompatible' | 'model-bridge-unsupported'
+  // Only an explicit false rules out streaming.
+  streaming?: boolean
+  unavailableReason?:
+    'framework-incompatible' | 'model-bridge-unsupported' | 'streaming-unsupported'
 }>
 
 export type ConfiguredModelInventoryEntry = Readonly<
@@ -58,12 +74,11 @@ export const parseConfiguredModelKey = (
 }
 
 export const configuredModelApiEndpoints = (
-  provider: Pick<ProviderView, 'type' | 'vendorId' | 'apiEndpoints'>,
-  model: string
+  provider: Pick<ProviderView, 'type' | 'apiEndpoints' | 'modelProtocols'>,
+  metadata: CatalogModel | undefined,
+  model?: string
 ): readonly ModelProtocol[] =>
-  provider.type === 'official' && provider.vendorId
-    ? resolveVendorModelApiEndpoints(provider.vendorId, model)
-    : providerEndpoints(provider)
+  metadata?.routes ? catalogModelApiEndpoints(metadata) : providerEndpoints(provider, model)
 
 export const buildConfiguredModelInventory = (
   input: Readonly<{
@@ -79,13 +94,62 @@ export const buildConfiguredModelInventory = (
     input.claudeSubscriptionProviderId
   )
 
-  const supportsImageInput = (provider: ProviderView, model: string): boolean => {
+  const supportsImageInput = (
+    provider: ProviderView,
+    model: string,
+    metadata?: CatalogModel
+  ): boolean => {
     if (isClaudeSubscriptionProvider(provider.type) || isCodexSubscriptionProvider(provider.type)) {
       return true
     }
     if (isXaiSubscriptionProvider(provider.type)) return isVendorModelMultimodal('xai', model)
-    if (provider.type === 'custom') return provider.supportsImageInput === true
-    return provider.vendorId ? isVendorModelMultimodal(provider.vendorId, model) : false
+    if (provider.type === TEAM_PROVIDER_TYPE) {
+      return (
+        readTeamModelCapabilities(provider.modelCapabilities?.[model])?.inputModalities.includes(
+          'image'
+        ) ?? false
+      )
+    }
+    if (provider.type === 'custom') {
+      if (provider.localModels) return metadata?.supportsImageInput === true
+      return provider.supportsImageInput === true
+    }
+    return metadata?.supportsImageInput === true
+  }
+
+  const localModelMetadata = (provider: ProviderView, model: string): CatalogModel | undefined => {
+    if (provider.type !== 'custom' || !provider.localModels) return undefined
+    const localModel = provider.localModels.find(({ id }) => id === model)
+    const synced = provider.modelCatalog?.models.find(({ id }) => id === model)
+    const effective = resolveLocalModelCapabilities(localModel, synced)
+    const reasoningEffort =
+      effective.reasoningEffortPreset !== undefined
+        ? (() => {
+            const profile = resolveReasoningEffortProfile(effective.reasoningEffortPreset)
+            return profile.supported
+              ? { supported: true as const, values: [...new Set(profile.slots)] }
+              : { supported: false as const }
+          })()
+        : effective.reasoningEffort
+    return {
+      id: model,
+      ...(effective.displayName !== undefined ? { name: effective.displayName } : {}),
+      ...(effective.contextWindow !== undefined ? { contextWindow: effective.contextWindow } : {}),
+      ...(effective.maxInputTokens !== undefined
+        ? { maxInputTokens: effective.maxInputTokens }
+        : {}),
+      ...(effective.maxOutputTokens !== undefined
+        ? { maxOutputTokens: effective.maxOutputTokens }
+        : {}),
+      ...(effective.supportsImageInput !== undefined
+        ? { supportsImageInput: effective.supportsImageInput }
+        : {}),
+      ...(synced?.supportsTools !== undefined ? { supportsTools: synced.supportsTools } : {}),
+      ...(synced?.supportsReasoning !== undefined
+        ? { supportsReasoning: synced.supportsReasoning }
+        : {}),
+      ...(reasoningEffort !== undefined ? { reasoningEffort } : {})
+    }
   }
 
   return input.providers
@@ -97,21 +161,44 @@ export const buildConfiguredModelInventory = (
         (!providerValidationFailed(provider) ||
           provider.lastValidationFailure?.target !== undefined)
     )
-    .flatMap((provider) =>
-      (provider.models.length > 0 ? provider.models : provider.model ? [provider.model] : ['']).map(
-        (model) =>
-          Object.freeze({
-            key: configuredModelKey(provider.id, model),
-            providerId: provider.id,
-            providerName: provider.name,
-            providerType: provider.type,
-            ...(provider.vendorId ? { vendorId: provider.vendorId } : {}),
-            model,
-            label: model || provider.name,
-            supportsImageInput: supportsImageInput(provider, model)
-          })
-      )
-    )
+    .flatMap((provider) => {
+      const entry = (model: string, metadata?: CatalogModel): ConfiguredModelInventoryEntry =>
+        Object.freeze({
+          key: configuredModelKey(provider.id, model),
+          providerId: provider.id,
+          providerName: provider.name,
+          providerType: provider.type,
+          ...(provider.vendorId ? { vendorId: provider.vendorId } : {}),
+          ...(provider.localPresetId ? { localPresetId: provider.localPresetId } : {}),
+          model,
+          label:
+            provider.type === TEAM_PROVIDER_TYPE
+              ? teamModelLabel(model)
+              : (provider.manualModels?.find(({ id }) => id === model)?.displayName ??
+                provider.localModels?.find(({ id }) => id === model)?.displayName ??
+                (provider.localModels ? metadata?.name : undefined) ??
+                (provider.localPresetId && model
+                  ? `${provider.name} · ${model}`
+                  : model || provider.name)),
+          metadata,
+          supportsImageInput: supportsImageInput(provider, model, metadata),
+          ...(provider.modelStreaming?.[model] === false ? { streaming: false } : {})
+        })
+
+      if (provider.type === 'official' && provider.vendorId) {
+        return resolveOfficialModelCatalog(provider)
+          .filter(isCatalogModelAvailable)
+          .map((metadata) => entry(metadata.id, metadata))
+      }
+      // Team providers and saved local model lists with zero entries expose no selectable models.
+      const models =
+        provider.type === TEAM_PROVIDER_TYPE ||
+        provider.localModels !== undefined ||
+        provider.models.length > 0
+          ? provider.models
+          : [provider.model ?? '']
+      return models.map((model) => entry(model, localModelMetadata(provider, model)))
+    })
 }
 
 export const buildConfiguredModelCatalog = (
@@ -127,13 +214,13 @@ export const buildConfiguredModelCatalog = (
   return buildConfiguredModelInventory(input).flatMap((entry) => {
     const provider = input.providers.find((candidate) => candidate.id === entry.providerId)!
     const model = entry.model
-    const apiEndpoints = configuredModelApiEndpoints(provider, model)
+    const apiEndpoints = configuredModelApiEndpoints(provider, entry.metadata, model)
     const usesCompatibilityTransport = requiresChatCompletionsBridge(
       { apiEndpoints },
       { id: input.frameworkId, supportedApiTypes: input.frameworkEndpoints }
     )
     const frameworkCompatible = isProviderUsableByFramework(
-      { apiEndpoints, type: provider.type },
+      { apiEndpoints, type: provider.type, codexHarnessAvailable: provider.codexHarnessAvailable },
       { id: input.frameworkId, supportedApiTypes: input.frameworkEndpoints }
     )
     // The probe records its target against the provider's own best route when the framework cannot
@@ -143,25 +230,31 @@ export const buildConfiguredModelCatalog = (
       apiEndpoints,
       provider.type === 'xai-subscription'
         ? (['responses'] as const)
-        : input.frameworkId === 'codex'
-          ? (['messages', 'chat-completions', 'responses'] as const)
-          : usesCompatibilityTransport
-            ? apiEndpoints
-            : frameworkCompatible
-              ? input.frameworkEndpoints
-              : (['messages', 'chat-completions', 'responses'] as const)
+        : input.frameworkId === 'codex' || usesCompatibilityTransport || !frameworkCompatible
+          ? DEFAULT_ENDPOINT_ORDER
+          : input.frameworkEndpoints
     )
-    if (providerValidationFailed(provider, { model, endpoint: validationEndpoint })) return []
+    if (
+      providerValidationFailed(provider, {
+        model,
+        endpoint: validationEndpoint,
+        ...providerValidationRoute({ ...provider, apiEndpoints }, input.frameworkId)
+      })
+    )
+      return []
     const bridgeSupported = input.frameworkId !== 'codex' || isModelBridgeSupported(provider, model)
+    const streamingSupported = isModelStreamingCompatible(input.frameworkId, entry.streaming)
     return [
       Object.freeze({
         ...entry,
-        selectable: frameworkCompatible && bridgeSupported,
+        selectable: frameworkCompatible && bridgeSupported && streamingSupported,
         ...(!frameworkCompatible
           ? { unavailableReason: 'framework-incompatible' as const }
           : !bridgeSupported
             ? { unavailableReason: 'model-bridge-unsupported' as const }
-            : {})
+            : !streamingSupported
+              ? { unavailableReason: 'streaming-unsupported' as const }
+              : {})
       })
     ]
   })

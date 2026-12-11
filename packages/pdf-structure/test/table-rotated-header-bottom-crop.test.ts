@@ -8,8 +8,8 @@ const {
   recoverWideNumericRows,
   populateTableCellText,
   rotatedColumnHeaderAssignments
-} = await import(runtime('literature-pdf-table-cell-text'))
-const { recoverWideTableBottomCrop } = await import(runtime('literature-pdf-table-refine'))
+} = await import(runtime('table/cell-text'))
+const { recoverWideTableBottomCrop } = await import(runtime('table/refine'))
 
 const cell = (
   column: number,

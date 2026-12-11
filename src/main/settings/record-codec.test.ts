@@ -9,6 +9,27 @@ import {
 import { PROVIDER_RESOURCE_LIMITS } from './provider-resource-limits'
 
 describe('settings record codec', () => {
+  it('retains native validation scope and never widens invalid scoped evidence', () => {
+    const base = { id: 'p', type: 'custom', name: 'Gateway', lastValidatedAt: 10 }
+    const target = {
+      model: 'm',
+      endpoint: 'messages',
+      frameworkId: 'claude-code',
+      route: 'claude-anthropic'
+    }
+    expect(sanitizeProvider({ ...base, lastValidatedTarget: target })?.lastValidatedTarget).toEqual(
+      target
+    )
+    expect(
+      sanitizeProvider({ ...base, lastValidatedTarget: { ...target, route: 'future-route' } })
+        ?.lastValidatedAt
+    ).toBeUndefined()
+    expect(
+      sanitizeProvider({ ...base, lastValidatedTarget: { model: 'm', endpoint: 'messages' } })
+        ?.lastValidatedAt
+    ).toBe(10)
+  })
+
   it('keeps the private owner interface explicit', async () => {
     expect(Object.keys(await import('./record-codec')).sort()).toEqual([
       'encodeProviderProtocolsForStorage',
@@ -17,6 +38,7 @@ describe('settings record codec', () => {
       'sanitizeComputeGrant',
       'sanitizeConnectors',
       'sanitizeCustomMcpServer',
+      'sanitizeImageSettings',
       'sanitizePackageMirror',
       'sanitizeProvider'
     ])
@@ -108,6 +130,38 @@ describe('settings record codec', () => {
       keyRef: 'encrypted:key',
       keyMask: 'sk-…abcd'
     })
+  })
+
+  it('retains per-model Lab capability documents and drops malformed entries', () => {
+    const capabilities = {
+      reasoning_options: [{ type: 'effort', values: ['low', 'high', 'max'] }],
+      modalities: { input: ['text', 'image'] },
+      limit: { context: 1_000_000, output: 64_000 }
+    }
+    const provider = sanitizeProvider({
+      id: 'builtin-lab',
+      type: 'lab',
+      name: 'Lab',
+      modelCapabilities: {
+        'team:research-default': capabilities,
+        'team:malformed': 'not-an-object'
+      }
+    })
+    expect(provider?.modelCapabilities).toEqual({ 'team:research-default': capabilities })
+  })
+
+  it('retains per-model streaming flags and drops malformed entries', () => {
+    const provider = sanitizeProvider({
+      id: 'builtin-lab',
+      type: 'lab',
+      name: 'Lab',
+      modelStreaming: {
+        'team:stream': true,
+        'team:batch': false,
+        'team:invalid': 'no'
+      }
+    })
+    expect(provider?.modelStreaming).toEqual({ 'team:stream': true, 'team:batch': false })
   })
 
   it('rejects unusable provider identities and invalid compute grants', () => {

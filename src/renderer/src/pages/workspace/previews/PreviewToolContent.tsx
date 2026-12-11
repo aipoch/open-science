@@ -15,6 +15,7 @@ import {
   selectProjectSessionReviewSnapshot,
   useReviewStore
 } from '@/stores/review-store'
+import { workbenchPreviewGuardScope } from '@/stores/preview-leave-guard'
 import { useNavigationStore } from '@/stores/navigation-store'
 import type { PreviewToolItem } from '@/stores/preview-workbench-contract'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
@@ -24,6 +25,7 @@ import { type SessionStore, useSessionStore } from '@/stores/session-store'
 import { NotebookPreview } from '../NotebookPreview'
 import type { NotebookPreviewItem } from '../NotebookPreview'
 import { ProjectFilesView } from '../ProjectFilesView'
+import { SessionArtifactsPreview } from '../SessionArtifactsPreview'
 import { ProjectComputeInbox } from '../ProjectComputeInbox'
 import { SessionReviewerPanel } from '../SessionReviewerPanel'
 import { SubagentPreview } from '../SubagentReleaseSurfaces'
@@ -31,6 +33,11 @@ import { respondToSessionPlan } from '../session-plan/respond-to-session-plan'
 import { PlanPreviewSurface, type RestoredPlanResponder } from '../session-plan/SessionPlanSurfaces'
 
 const LibraryPreview = lazy(() => import('./LibraryPreview'))
+const MarketplacePreview = lazy(() =>
+  import('../../marketplace/SharingMarketplacePage').then((module) => ({
+    default: module.SharingMarketplacePage
+  }))
+)
 const SessionReplayPreview = lazy(() =>
   import('../SessionReplayPreview').then((module) => ({ default: module.SessionReplayPreview }))
 )
@@ -316,6 +323,32 @@ export const PreviewToolContent = ({
 }): React.JSX.Element | null => {
   const activeProjectId = useNavigationStore((state) => state.activeProjectId)
   const { t } = useTranslation()
+  useEffect(() => {
+    if (!isActive || item.toolKind !== 'schedule' || !activeProjectId) return
+    if (usePreviewWorkbenchStore.getState().removeItem(item.id))
+      useNavigationStore.getState().openSchedule(activeProjectId)
+  }, [activeProjectId, isActive, item.id, item.toolKind])
+
+  if (item.toolKind === 'package-resource' && item.packageResource) {
+    const { kind, id, name } = item.packageResource
+    const kinds = { skill: t('Skill'), connector: t('Connector'), specialist: t('Specialist') }
+    return (
+      <dl className="size-full space-y-3 overflow-auto p-4 text-sm">
+        <div>
+          <dt className="text-muted-foreground">{t('Name')}</dt>
+          <dd className="break-words">{name}</dd>
+        </div>
+        <div>
+          <dt className="text-muted-foreground">{t('Type')}</dt>
+          <dd>{kinds[kind]}</dd>
+        </div>
+        <div>
+          <dt className="text-muted-foreground">{t('Resource ID')}</dt>
+          <dd className="font-mono break-all">{id}</dd>
+        </div>
+      </dl>
+    )
+  }
 
   if (item.toolKind === 'replay')
     return (
@@ -340,6 +373,18 @@ export const PreviewToolContent = ({
     return <ProjectFilesView key={activeProjectId ?? 'no-active-project'} />
   }
 
+  // Session-scoped Artifacts tab: remount per session (and project) so its index cursor and
+  // transient download dialog cannot outlive the Session they were opened for.
+  if (item.toolKind === 'session-artifacts') {
+    return (
+      <SessionArtifactsPreview
+        key={`${item.projectId ?? 'no-project'}:${item.sessionId}`}
+        item={item}
+        isActive={isActive}
+      />
+    )
+  }
+
   if (item.toolKind === 'library') {
     return (
       <Suspense fallback={null}>
@@ -353,8 +398,31 @@ export const PreviewToolContent = ({
     )
   }
 
+  if (item.toolKind === 'marketplace') {
+    return (
+      <Suspense fallback={null}>
+        <div className="flex h-full min-h-0 flex-col overflow-hidden">
+          <MarketplacePreview
+            key={activeProjectId ?? 'no-active-project'}
+            embedded
+            resourceDetailRequest={item.resourceDetailRequest}
+            previewScope={workbenchPreviewGuardScope(activeProjectId, item.id)}
+          />
+        </div>
+      </Suspense>
+    )
+  }
+
+  if (item.toolKind === 'schedule') return null
   if (item.toolKind === 'compute') {
-    return <ProjectComputeInbox key={activeProjectId ?? 'no-active-project'} />
+    return (
+      <ProjectComputeInbox
+        key={activeProjectId ?? 'no-active-project'}
+        isActive={isActive}
+        resourceRequest={item.computeResourceRequest}
+        onResourceRequestHandled={usePreviewWorkbenchStore.getState().consumeComputeResourceRequest}
+      />
+    )
   }
 
   if (item.toolKind === 'reviewer') {
@@ -377,5 +445,5 @@ export const PreviewToolContent = ({
 
   if (!isNotebookPreviewItem(item)) return null
 
-  return <NotebookPreview item={item} />
+  return <NotebookPreview item={item} isActive={isActive} />
 }

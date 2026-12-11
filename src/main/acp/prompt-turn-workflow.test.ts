@@ -1,5 +1,5 @@
-import { AuthorizedDirectoryNotices } from '../local-fs/authorized-directories'
-import type { ActiveSession, PromptResponse } from '@agentclientprotocol/sdk'
+import { AuthorizedDirectoriesDelivery } from '../local-fs/authorized-directories'
+import type { ActiveSession, ClientConnection, PromptResponse } from '@agentclientprotocol/sdk'
 import { rmSync } from 'node:fs'
 import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -8,19 +8,29 @@ import { pathToFileURL } from 'node:url'
 import { describe, expect, it, vi, type Mock } from 'vitest'
 
 import type { AcpPromptRequest } from '../../shared/acp'
+import { CODEX_HISTORY_REPLAY_DESTINATION_CHANGED } from '../../shared/application-command-contract'
+import { assertCodexHistoryReplayDestination } from '../session-persistence/runtime-attachment-recovery'
+import type { PersistedChatSession } from '../../shared/session-persistence'
+import { NotebookExecutionIntent, withNotebookExecutionIntent } from '../notebook/execution-intent'
 import type { ActivePlanProjection } from '../../shared/session-plan/contract'
-import { opencodeFramework } from '../agent-framework'
+import { getAgentFramework, opencodeFramework } from '../agent-framework'
 import type { ArtifactTurnHandle } from './artifact-turn-owner'
 import type { AcpBackendGenerationView } from './backend-generation-owner'
 import type { ContextWindowTurnHandle } from './context-usage-tracker'
 import { AcpPromptOutcomeFinalizer } from './prompt-outcome-finalizer'
 import type { ReadyPreparedPromptHandle } from './prompt-preparation-owner'
-import { AcpPromptTurnWorkflow, type AcpPromptTurnWorkflowOptions } from './prompt-turn-workflow'
+import {
+  AcpPromptTurnWorkflow,
+  attachScheduleTurnContext,
+  type AcpPromptTurnWorkflowOptions
+} from './prompt-turn-workflow'
 import { AcpProviderPromptExecutor } from './provider-prompt-executor'
 import { AcpProviderPromptSerializationOwner } from './provider-prompt-serialization-owner'
 import { AcpSessionAggregate } from './session-aggregate'
 import { AcpSessionInteractionOwner } from './session-interaction-owner'
 import type { TurnSkillHandle } from './turn-skill-owner'
+
+import { taskRunTracing } from './task-run-tracing'
 
 type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void }
 type Harness = {
@@ -30,7 +40,7 @@ type Harness = {
     promptMessageIdFor: Mock<AcpPromptTurnWorkflowOptions['artifacts']['promptMessageIdFor']>
     publish: Mock<AcpPromptTurnWorkflowOptions['artifacts']['publish']>
     dispose: Mock<AcpPromptTurnWorkflowOptions['artifacts']['dispose']>
-    publicationCount: Mock<AcpPromptTurnWorkflowOptions['artifacts']['publicationCount']>
+    sealForPublication: Mock<AcpPromptTurnWorkflowOptions['artifacts']['sealForPublication']>
   }
   authorize: Mock<AcpPromptTurnWorkflowOptions['skills']['authorize']>
   context: ContextWindowTurnHandle
@@ -51,6 +61,7 @@ type Harness = {
   }
   finalizer: Mock<AcpPromptOutcomeFinalizer['finalize']>
   interactions: {
+    isCancellationAccepted: Mock<AcpSessionInteractionOwner['isCancellationAccepted']>
     current: Mock<AcpSessionInteractionOwner['current']>
     reservePrompt: Mock<AcpSessionInteractionOwner['reservePrompt']>
     activatePrompt: Mock<AcpSessionInteractionOwner['activatePrompt']>
@@ -99,9 +110,10 @@ const skillHandle = (kind: 'continue' | 'reload' = 'continue'): TurnSkillHandle 
 
 const backend: AcpBackendGenerationView = {
   framework: opencodeFramework,
-  session: { model: 'test-model', modelRequired: false },
+  providerName: 'Example Provider',
+  session: { model: 'transport/test-model', modelRequired: false },
   prompt: { systemPromptAppends: [] },
-  context: { supportsImageInput: false },
+  context: { model: 'test-model', supportsImageInput: false },
   adapter: { nativeMcpEnabled: true, bridgeMcpAliasesEnabled: false }
 }
 
@@ -136,12 +148,16 @@ const planProjection = (): ActivePlanProjection => ({
 
 const createHarness = (
   input: {
+    connection?: () => ClientConnection
+    resolveProjectTracing?: (projectId: string) => Promise<boolean>
     authorizedDirectories?: AcpPromptTurnWorkflowOptions['environment']['authorizedDirectories']
     serialization?: AcpPromptTurnWorkflowOptions['serialization']
     planPause?: Partial<AcpPromptTurnWorkflowOptions['plan']>
     admitPlan?: AcpPromptTurnWorkflowOptions['plan']['admit']
     authorize?: () => TurnSkillHandle | Promise<TurnSkillHandle>
+    notebookInterruptionCause?: AcpPromptTurnWorkflowOptions['environment']['notebookInterruptionCause']
     backend?: AcpBackendGenerationView
+    assertHistoryReplayDestination?: AcpPromptTurnWorkflowOptions['assertHistoryReplayDestination']
     beforePromptDispatch?: AcpPromptTurnWorkflowOptions['environment']['beforePromptDispatch']
     cancellationCheckpoint?: AcpPromptTurnWorkflowOptions['interactions']['cancellationCheckpoint']
     execute?: AcpPromptTurnWorkflowOptions['executor']['execute']
@@ -151,6 +167,8 @@ const createHarness = (
     preflightPlan?: AcpPromptTurnWorkflowOptions['plan']['preflight']
     preemptCompaction?: AcpPromptTurnWorkflowOptions['finalization']['preemptCompaction']
     prepare?: AcpPromptTurnWorkflowOptions['preparation']['prepare']
+    markPromptUploadsUnreadable?: AcpPromptTurnWorkflowOptions['markPromptUploadsUnreadable']
+    unreadableUploads?: ReadonlyArray<Readonly<{ id: string; versionId?: string }>>
     providerReconnectPending?: () => boolean
     resolveComputeExecutionTargetIds?: (sessionId: string) => readonly string[]
     skillRuntimeAllowlist?: readonly string[]
@@ -192,6 +210,7 @@ const createHarness = (
     }
   }))
   const interactions: Harness['interactions'] = {
+    isCancellationAccepted: vi.fn(owner.isCancellationAccepted.bind(owner)),
     current: vi.fn((sessionId: string) => owner.current(sessionId)),
     reservePrompt: vi.fn((request: Parameters<typeof owner.reservePrompt>[0]) => {
       journal.push('reserve')
@@ -243,6 +262,7 @@ const createHarness = (
     content: 'provider content',
     skillActivityInputs: [{ name: 'Research', path: '/skills/research/SKILL.md' }],
     ...(input.skillRuntimeAllowlist ? { skillRuntimeAllowlist: input.skillRuntimeAllowlist } : {}),
+    ...(input.unreadableUploads ? { unreadableUploads: input.unreadableUploads } : {}),
     transferContextTurn: vi.fn(() => context),
     close: vi.fn()
   } satisfies ReadyPreparedPromptHandle
@@ -269,7 +289,7 @@ const createHarness = (
     if (input.execute) return input.execute(request)
     request.onAccepted()
     const response: PromptResponse = { stopReason: 'end_turn' }
-    request.captureStop()
+    request.captureStop({ stopReason: 'end_turn' })
     return { kind: 'stopped' as const, response, facts: {} }
   })
   const finalizer: Harness['finalizer'] = vi.fn(async (handles, outcome) => {
@@ -293,7 +313,7 @@ const createHarness = (
     dispose: vi.fn(async () => {
       journal.push('artifact:dispose')
     }),
-    publicationCount: vi.fn(() => 1)
+    sealForPublication: vi.fn(async () => 'ready' as const)
   }
   const permission = { clearCorrelationsForSession: vi.fn() }
   const contextUsage = { reconcileUsed: vi.fn(() => true) }
@@ -334,7 +354,9 @@ const createHarness = (
     serialization: input.serialization ?? new AcpProviderPromptSerializationOwner(),
     contextUsage,
     providerReconnectPending: input.providerReconnectPending ?? (() => false),
+    assertHistoryReplayDestination: input.assertHistoryReplayDestination,
     environment: {
+      connection: input.connection,
       authorizedDirectories: input.authorizedDirectories,
       backend: () => runtimeBackend,
       tooling: () => ({ artifacts: true, notebook: true, skillImport: true }),
@@ -351,6 +373,7 @@ const createHarness = (
       routeNotification,
       diagnosticContext: () => ({}),
       pushUserMessage,
+      notebookInterruptionCause: input.notebookInterruptionCause,
       ...(input.beforePromptDispatch ? { beforePromptDispatch: input.beforePromptDispatch } : {})
     },
     artifacts,
@@ -359,6 +382,7 @@ const createHarness = (
     permission,
     finalization,
     currentCwd: () => '/default',
+    resolveProjectTracing: input.resolveProjectTracing,
     resolveProjectId: () => 'project-1',
     prepareContinuationReplay: vi.fn<AcpPromptTurnWorkflowOptions['prepareContinuationReplay']>(
       async () => ({ historyPreamble: 'durable history' })
@@ -367,6 +391,7 @@ const createHarness = (
     resumeAfterReload,
     recordAdmittedPrompt: vi.fn(() => journal.push('handoff')),
     beginRuntimeSessionTurn: input.beginRuntimeSessionTurn,
+    markPromptUploadsUnreadable: input.markPromptUploadsUnreadable,
     onPromptStarted: vi.fn(() => {
       journal.push('start')
       input.onPromptStarted?.()
@@ -409,6 +434,122 @@ const request = (sessionId = 's1'): AcpPromptRequest => ({
   text: 'analyze',
   forcedSkillIds: ['research'],
   provenanceContext: { promptMessageId: 'message-1' }
+})
+
+it('publishes both the automatic Skill selection and main prompt Team receipts', async () => {
+  const deployment = 'a'.repeat(64)
+  const selectorRef = `${deployment}:req_abcdefghijklmnop`
+  const mainRef = `${deployment}:req_qrstuvwxyzABCDEF`
+  const harness = createHarness({
+    prepare: ({ onTeamTurnBilling }) => {
+      onTeamTurnBilling?.({ recordRefs: [selectorRef] })
+      return Promise.resolve(harness.prepared)
+    },
+    execute: async ({ onTeamTurnBilling, captureStop }) => {
+      onTeamTurnBilling?.({ recordRefs: [mainRef] })
+      const response = { stopReason: 'end_turn' } as const
+      captureStop(response)
+      return { kind: 'stopped', response, facts: {} }
+    }
+  })
+
+  await harness.workflow.run(request(), { kind: 'user' })
+
+  expect(harness.finalizer).toHaveBeenCalledWith(
+    expect.objectContaining({ teamTurnBilling: { recordRefs: [selectorRef, mainRef] } }),
+    expect.objectContaining({ kind: 'stopped' })
+  )
+})
+
+it('records unreadable uploads without failing the turn when the marker write fails', async () => {
+  const markPromptUploadsUnreadable = vi.fn(async () => {
+    throw new Error('Session storage is unavailable.')
+  })
+  const harness = createHarness({
+    unreadableUploads: [{ id: 'upload-1', versionId: 'version-1' }, { id: 'upload-2' }],
+    markPromptUploadsUnreadable
+  })
+
+  await expect(harness.workflow.run(request(), { kind: 'user' })).resolves.toMatchObject({
+    stopReason: 'end_turn'
+  })
+
+  expect(markPromptUploadsUnreadable).toHaveBeenCalledWith({
+    projectId: 'project-1',
+    sessionId: 's1',
+    promptMessageId: 'message-1',
+    uploads: [{ id: 'upload-1', versionId: 'version-1' }, { id: 'upload-2' }]
+  })
+  expect(harness.executor).toHaveBeenCalledOnce()
+})
+
+describe('Task Run tracing authority', () => {
+  it('uses only the Task-owned turn marker and consults Project settings on the next turn', async () => {
+    const query = vi.fn(async () => ({ ready: true }))
+    const resolveProjectTracing = vi.fn(async () => false)
+    const harness = createHarness({
+      backend: { ...backend, framework: getAgentFramework('open-science-agent') },
+      connection: () => ({ agent: { request: query } }) as unknown as ClientConnection,
+      resolveProjectTracing,
+      finalize: (handles, outcome) => new AcpPromptOutcomeFinalizer().finalize(handles, outcome)
+    })
+    const traced = { ...request(), [taskRunTracing]: true }
+    const task = { kind: 'user', runtimeReviewOwner: 'task' } as const
+    await harness.workflow.run(traced, task)
+    expect(harness.executor.mock.calls[0][0].authorizeHarnessTracing).toBe(true)
+    await harness.workflow.run({ ...request(), ...{ otelTraces: true } }, task)
+    await harness.workflow.run(traced, { kind: 'user', runtimeReviewOwner: 'renderer' })
+    for (const [input] of harness.executor.mock.calls.slice(1)) {
+      const authorize = input.authorizeHarnessTracing
+      expect(typeof authorize === 'function' && (await authorize())).toBe(false)
+    }
+    expect(query).toHaveBeenCalledOnce()
+    expect(resolveProjectTracing).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['superseded', 'cancelled'])(
+    'rejects admission when tracing readiness is pending and the turn is %s',
+    async (ending) => {
+      const ready = deferred<{ ready: boolean }>()
+      const query = vi.fn(() => ready.promise)
+      const harness = createHarness({
+        backend: { ...backend, framework: getAgentFramework('open-science-agent') },
+        connection: () => ({ agent: { request: query } }) as unknown as ClientConnection,
+        cancellationCheckpoint: async () => (ending === 'cancelled' ? 'cancelled' : 'active')
+      })
+      const admit = vi.fn()
+      const traced = { ...request(), [taskRunTracing]: true }
+      const running = harness.workflow.run(
+        traced,
+        { kind: 'user', runtimeReviewOwner: 'task' },
+        admit
+      )
+      await vi.waitFor(() => expect(query).toHaveBeenCalledOnce())
+      if (ending === 'superseded') harness.setSession({ sessionId: 'replacement' } as ActiveSession)
+      ready.resolve({ ready: true })
+      if (ending === 'superseded') await expect(running).rejects.toThrow('no longer active')
+      else await expect(running).resolves.toEqual({ stopReason: 'cancelled' })
+      expect(admit).not.toHaveBeenCalled()
+      expect(harness.interactions.current(traced.sessionId)).toBeUndefined()
+    }
+  )
+
+  it('rejects a replaced helper with no exporter before admitting its prompt', async () => {
+    const harness = createHarness({
+      backend: { ...backend, framework: getAgentFramework('open-science-agent') },
+      connection: () =>
+        ({ agent: { request: async () => ({ ready: false }) } }) as unknown as ClientConnection,
+      authorize: () => skillHandle('reload')
+    })
+    const admit = vi.fn()
+    const traced = { ...request(), [taskRunTracing]: true }
+    await expect(
+      harness.workflow.run(traced, { kind: 'user', runtimeReviewOwner: 'task' }, admit)
+    ).rejects.toThrow('OTLP_TRACES_ENDPOINT')
+    expect(harness.resumeAfterReload).toHaveBeenCalledOnce()
+    expect(admit).not.toHaveBeenCalled()
+    expect(harness.executor).not.toHaveBeenCalled()
+  })
 })
 
 describe('Skill scope preparation', () => {
@@ -489,7 +630,7 @@ describe('Provider suspension for Session Plan review', () => {
             }
           })
         }
-        expect(input.captureStop()).toBe(true)
+        expect(input.captureStop({ stopReason: 'end_turn' })).toBe(true)
         return {
           kind: 'stopped',
           response: { stopReason: calls === 1 ? 'cancelled' : 'end_turn' },
@@ -538,6 +679,49 @@ describe('Provider suspension for Session Plan review', () => {
   })
 })
 
+describe('attachScheduleTurnContext', () => {
+  const meta = { 'open-science/schedule-turn': 'schedule-turn-1' }
+
+  it('folds the turn metadata into the trailing block instead of appending an empty text block', () => {
+    const blocks = [
+      { type: 'text' as const, text: 'Hello' },
+      { type: 'text' as const, text: 'Provider content' }
+    ]
+    expect(attachScheduleTurnContext(blocks, '', meta)).toEqual([
+      { type: 'text', text: 'Hello' },
+      { type: 'text', text: 'Provider content', _meta: meta }
+    ])
+  })
+
+  it('appends a text block when the schedule text is non-empty', () => {
+    expect(
+      attachScheduleTurnContext([{ type: 'text' as const, text: 'Hello' }], 'wake note', undefined)
+    ).toEqual([
+      { type: 'text', text: 'Hello' },
+      { type: 'text', text: 'wake note' }
+    ])
+    expect(attachScheduleTurnContext('Hello', 'wake note', meta)).toEqual([
+      { type: 'text', text: 'Hello' },
+      { type: 'text', _meta: meta, text: 'wake note' }
+    ])
+  })
+
+  it.each([
+    { label: 'an empty string', content: '' },
+    { label: 'a whitespace-only string', content: ' \n' },
+    { label: 'an empty block array', content: [] }
+  ])('uses a schedule reminder or rejects $label', ({ content }) => {
+    expect(attachScheduleTurnContext(content, 'wake note', meta)).toEqual([
+      { type: 'text', text: 'wake note', _meta: meta }
+    ])
+    expect(() => attachScheduleTurnContext(content, '', meta)).toThrow(/empty prompt/i)
+  })
+
+  it('leaves the content unchanged when there is neither text nor metadata', () => {
+    expect(attachScheduleTurnContext('Hello', '', undefined)).toBe('Hello')
+  })
+})
+
 describe('AcpPromptTurnWorkflow', () => {
   it('keeps a prepared resource snapshot through provider dispatch and removes it at terminal', async () => {
     const root = await mkdtemp(join(tmpdir(), 'acp-workflow-snapshot-'))
@@ -554,7 +738,7 @@ describe('AcpPromptTurnWorkflow', () => {
         expect(await input.beforeDispatch()).toBe('active')
         await input.session.prompt(input.content)
         await input.onAccepted()
-        input.captureStop()
+        input.captureStop({ stopReason: 'end_turn' })
         return {
           kind: 'stopped',
           response: { stopReason: 'end_turn' },
@@ -665,7 +849,8 @@ describe('AcpPromptTurnWorkflow', () => {
       context: harness.context,
       prepared: harness.prepared,
       skill: harness.skill,
-      model: 'test-model'
+      model: 'test-model',
+      providerName: 'Example Provider'
     })
     expect(outcome).toMatchObject({
       kind: 'stopped',
@@ -810,7 +995,7 @@ describe('AcpPromptTurnWorkflow', () => {
         await expect(input.beforeDispatch()).resolves.toBe('active')
         const response: PromptResponse = { stopReason: 'end_turn' }
         input.onAccepted()
-        input.captureStop()
+        input.captureStop({ stopReason: 'end_turn' })
         return { kind: 'stopped', response, facts: {} }
       }
     })
@@ -822,7 +1007,10 @@ describe('AcpPromptTurnWorkflow', () => {
       framework,
       providerSessionId: 'provider-1',
       cwd: '/session',
-      skillRuntimeAllowlist: ['mcp-pubmed']
+      skillRuntimeAllowlist: ['mcp-pubmed'],
+      request: expect.objectContaining({ sessionId: 's1' }),
+      signal: expect.any(AbortSignal),
+      assertCurrent: expect.any(Function)
     })
     expect(frameworkBeforePromptDispatch).toHaveBeenCalledWith({
       connection: {},
@@ -847,7 +1035,7 @@ describe('AcpPromptTurnWorkflow', () => {
         if (dispatchIndex === 1) await firstDispatch.promise
         const response: PromptResponse = { stopReason: 'end_turn' }
         input.onAccepted()
-        input.captureStop()
+        input.captureStop({ stopReason: 'end_turn' })
         return { kind: 'stopped', response, facts: {} }
       }
     })
@@ -903,7 +1091,8 @@ describe('AcpPromptTurnWorkflow', () => {
       undefined,
       undefined,
       { text: request().text, attribution },
-      false
+      false,
+      undefined
     )
     expect(begin.mock.invocationCallOrder[0]).toBeLessThan(
       harness.executor.mock.invocationCallOrder[0]
@@ -928,7 +1117,8 @@ describe('AcpPromptTurnWorkflow', () => {
       undefined,
       'message-1',
       undefined,
-      true
+      true,
+      { signal: expect.any(AbortSignal), assertCurrent: expect.any(Function) }
     )
     expect(harness.executor).not.toHaveBeenCalled()
     expect(harness.owner.current('s1')).toBeUndefined()
@@ -974,7 +1164,7 @@ describe('AcpPromptTurnWorkflow', () => {
           }
         })
         const response: PromptResponse = { stopReason: 'end_turn' }
-        input.captureStop()
+        input.captureStop({ stopReason: 'end_turn' })
         return { kind: 'stopped', response, facts: {} }
       }
     })
@@ -1044,17 +1234,41 @@ describe('AcpPromptTurnWorkflow', () => {
     await harness.workflow.run(turn, { kind: 'user' })
 
     expect(harness.interactions.reservePrompt).toHaveBeenCalledTimes(2)
-    expect(harness.resumeAfterReload).toHaveBeenCalledWith({
-      sessionId: 's1',
-      providerSessionId: 'provider-1',
-      cwd: '/session',
-      projectId: 'project-1',
-      permissionProfile: 'ask',
-      memoryEnabled: false
-    })
+    expect(harness.resumeAfterReload).toHaveBeenCalledWith(
+      {
+        sessionId: 's1',
+        providerSessionId: 'provider-1',
+        cwd: '/session',
+        projectId: 'project-1',
+        permissionProfile: 'ask',
+        memoryEnabled: false
+      },
+      expect.any(Function)
+    )
     expect(turn).toMatchObject({ contextReset: true, historyPreamble: 'restored transcript' })
     expect(harness.executor.mock.calls[0][0].session).toBe(reloaded)
   })
+
+  it.each([null, 'a'.repeat(64)])(
+    'blocks history replay with an unknown or changed destination before provider dispatch (%s)',
+    async (destination) => {
+      const saved = { codexHistoryReplayDestination: destination } as PersistedChatSession
+      const harness = createHarness({
+        authorize: () => skillHandle('reload'),
+        backend: { ...backend, codexHistoryReplayDestination: 'b'.repeat(64) },
+        assertHistoryReplayDestination: async (_sessionId, _projectId, destination) =>
+          assertCodexHistoryReplayDestination(saved, destination)
+      })
+      harness.resumeAfterReload.mockResolvedValueOnce({ contextReset: true })
+      const turn = { ...request(), resumeFallback: { historyPreamble: 'previous conversation' } }
+
+      await expect(harness.workflow.run(turn, { kind: 'user' })).rejects.toMatchObject({
+        code: CODEX_HISTORY_REPLAY_DESTINATION_CHANGED
+      })
+      expect(harness.executor).not.toHaveBeenCalled()
+      expect(harness.interactions.activatePrompt).not.toHaveBeenCalled()
+    }
+  )
 
   it.each(['cancelled', 'superseded'] as const)(
     'does not reconnect a continuation %s during history preparation',
@@ -1187,6 +1401,75 @@ describe('AcpPromptTurnWorkflow', () => {
     expect(harness.artifacts.dispose).toHaveBeenCalledWith(expect.any(Object))
   })
 
+  it.each([
+    { outcome: 'cancelled', interrupted: true },
+    { outcome: 'end_turn', interrupted: false },
+    { outcome: 'failed', interrupted: false }
+  ] as const)(
+    'marks only a cancelled cold Notebook Resume with lost Notebook authority ($outcome)',
+    async ({ outcome: terminalOutcome, interrupted }) => {
+      const intent = new NotebookExecutionIntent({ projectId: 'project-1', sessionId: 's1' })
+      intent.block('originating-execution-context-unavailable')
+      const failure = new Error('provider failed')
+      const harness = createHarness({
+        cancellationCheckpoint: async () =>
+          terminalOutcome === 'cancelled' ? 'cancelled' : 'active',
+        execute: async (request) => {
+          if (terminalOutcome === 'failed') throw failure
+          request.onAccepted()
+          request.captureStop({ stopReason: 'end_turn' })
+          return { kind: 'stopped', response: { stopReason: 'end_turn' }, facts: {} }
+        },
+        notebookInterruptionCause: (request, outcome) =>
+          request === turn &&
+          intent.refusalReason === 'originating-execution-context-unavailable' &&
+          (outcome.kind === 'not-dispatched' ||
+            (outcome.kind === 'stopped' && outcome.response.stopReason === 'cancelled'))
+            ? 'notebook-authority-lost'
+            : undefined
+      })
+      const turn = withNotebookExecutionIntent(request(), intent)
+
+      const run = harness.workflow.run(turn, { kind: 'app-continuation' })
+      if (terminalOutcome === 'failed') await expect(run).rejects.toThrow(failure)
+      else await expect(run).resolves.toEqual({ stopReason: terminalOutcome })
+
+      expect(harness.finalizer.mock.calls[0][0].interruptionCause).toBe(
+        interrupted ? 'notebook-authority-lost' : undefined
+      )
+    }
+  )
+
+  it.each(
+    (['admission-error', 'preparation-cancelled'] as const).flatMap((phase) =>
+      [true, false].map((freshUserIntent) => ({ phase, freshUserIntent }))
+    )
+  )(
+    'retains authority only for an inherited context after $phase (fresh: $freshUserIntent)',
+    async ({ phase, freshUserIntent }) => {
+      const intent = new NotebookExecutionIntent({ projectId: 'project-1', sessionId: 's1' })
+      if (freshUserIntent) intent.prepareUserExecution()
+      const harness = createHarness(
+        phase === 'admission-error'
+          ? {
+              beginRuntimeSessionTurn: async () => {
+                throw new Error('durable admission failed')
+              }
+            }
+          : { cancellationCheckpoint: async () => 'cancelled' }
+      )
+      const run = harness.workflow.run(withNotebookExecutionIntent(request(), intent), {
+        kind: 'user'
+      })
+      if (phase === 'admission-error') await expect(run).rejects.toThrow('durable admission failed')
+      else await expect(run).resolves.toEqual({ stopReason: 'cancelled' })
+      expect(harness.executor).not.toHaveBeenCalled()
+      if (freshUserIntent)
+        expect(() => intent.assertExecutable()).toThrow('Execution was not started')
+      else expect(() => intent.assertExecutable()).not.toThrow()
+    }
+  )
+
   it('turns execution failure into one finalization outcome with pending Skill state', async () => {
     const failure = new Error('provider failed')
     const harness = createHarness({
@@ -1199,7 +1482,7 @@ describe('AcpPromptTurnWorkflow', () => {
 
     expect(harness.finalizer).toHaveBeenCalledOnce()
     const [handles, outcome] = harness.finalizer.mock.calls[0]
-    expect(outcome).toEqual({ kind: 'failed', error: failure })
+    expect(outcome).toEqual({ kind: 'failed', error: failure, execution: 'not-started' })
     handles.emitUserMessage()
     handles.failPendingSkillActivities()
     handles.failPendingSkillActivities()
@@ -1556,22 +1839,48 @@ it('does not dispatch after cancellation is accepted during framework preparatio
   }
 })
 
-describe('authorization change notices at user prompt admission', () => {
-  it('retries failed sends, coalesces changes, and retains a change during acceptance', async () => {
+describe('local access block delivery', () => {
+  it('delivers once, then only after the grant set changes', async () => {
     let revision = 'a'
-    const discovery = new AuthorizedDirectoryNotices(async () => ({ revision, directories: [] }))
-    const session = {}
-    await discovery.initialize(session)
-    let failure = false
-    let changeDuringSend = false
+    const delivery = new AuthorizedDirectoriesDelivery(async () => ({ revision, directories: [] }))
     const harness = createHarness({
-      authorizedDirectories: { prepareNotice: () => discovery.prepareNotice(session) },
+      authorizedDirectories: delivery,
+      finalize: (handles, outcome) => new AcpPromptOutcomeFinalizer().finalize(handles, outcome)
+    })
+    const send = (): Promise<PromptResponse> => harness.workflow.run(request(), { kind: 'user' })
+    const reminders = (): readonly string[] | undefined =>
+      harness.preparation.mock.calls.at(-1)?.[0].turnPromptReminders
+    await send()
+    expect(reminders()).toHaveLength(1)
+    expect(reminders()![0]).toContain('<open_science_local_access>')
+    expect(reminders()![0]).toContain('Current working directory: "/session"')
+    expect(reminders()![0]).not.toContain('Local folder access has changed.')
+    // The revision is an internal diffing detail, never described to the agent.
+    expect(reminders()![0]).not.toContain('revision')
+    await send()
+    expect(reminders()).toEqual([])
+    revision = 'b'
+    await send()
+    expect(reminders()).toHaveLength(1)
+    expect(reminders()![0]).toContain('Local folder access has changed.')
+    await send()
+    expect(reminders()).toEqual([])
+  })
+
+  it('keeps the changed grant set pending when the send fails', async () => {
+    let revision = 'a'
+    const delivery = new AuthorizedDirectoriesDelivery(async () => ({
+      revision,
+      directories: [{ path: '/data/shared', name: 'shared', access: 'rw' as const, grantedAt: '' }]
+    }))
+    let failure = false
+    const harness = createHarness({
+      authorizedDirectories: delivery,
       finalize: (handles, outcome) => new AcpPromptOutcomeFinalizer().finalize(handles, outcome),
       execute: async (input) => {
         if (failure) throw new Error('send failed')
-        if (changeDuringSend) revision = 'd'
         await input.onAccepted()
-        input.captureStop()
+        input.captureStop({ stopReason: 'end_turn' })
         return { kind: 'stopped', response: { stopReason: 'end_turn' }, facts: {} }
       }
     })
@@ -1579,25 +1888,23 @@ describe('authorization change notices at user prompt admission', () => {
     const reminders = (): readonly string[] | undefined =>
       harness.preparation.mock.calls.at(-1)?.[0].turnPromptReminders
     await send()
+    expect(reminders()).toHaveLength(1)
+    await send()
     expect(reminders()).toEqual([])
     revision = 'b'
-    revision = 'c'
     failure = true
     await expect(send()).rejects.toThrow('send failed')
-    expect(reminders()).toEqual(['Local directory authorization has changed.'])
+    expect(reminders()![0]).toContain('Local folder access has changed.')
     failure = false
-    changeDuringSend = true
     await send()
-    changeDuringSend = false
-    await send()
-    expect(reminders()).toEqual(['Local directory authorization has changed.'])
+    expect(reminders()![0]).toContain('Local folder access has changed.')
     await send()
     expect(reminders()).toEqual([])
   })
 
   it.each([
     [
-      'continuation',
+      'specialist-handoff continuation',
       {
         continuation: {
           kind: 'specialist-handoff' as const,
@@ -1608,23 +1915,31 @@ describe('authorization change notices at user prompt admission', () => {
       },
       { kind: 'user' as const }
     ],
-    ['background', {}, { kind: 'app-continuation' as const }],
+    ['autonomous', {}, { kind: 'app-continuation' as const }],
     ['suppressed', { suppressUserMessage: true }, { kind: 'user' as const }]
-  ])('does not inspect or consume notices for %s turns', async (_name, fields, mode) => {
-    const prepareNotice = vi.fn(async () => ({
-      text: 'Local directory authorization has changed.',
-      commit: vi.fn(async () => {})
+  ])('delivers the block on a %s turn', async (_name, fields, mode) => {
+    const commit = vi.fn()
+    const prepare = vi.fn(async () => ({
+      text: '<open_science_local_access>\n</open_science_local_access>',
+      commit
     }))
-    const harness = createHarness({ authorizedDirectories: { prepareNotice } })
+    const harness = createHarness({ authorizedDirectories: { prepare } })
     await harness.workflow.run({ ...request(), ...fields }, mode)
-    expect(prepareNotice).not.toHaveBeenCalled()
+    expect(prepare).toHaveBeenCalledOnce()
+    expect(harness.preparation.mock.calls.at(-1)?.[0].turnPromptReminders).toEqual([
+      '<open_science_local_access>\n</open_science_local_access>'
+    ])
+    expect(commit).toHaveBeenCalledOnce()
   })
 
-  it('does not commit a notice cancelled before provider acceptance', async () => {
-    const commit = vi.fn(async () => {})
+  it('does not commit the block when the prompt is cancelled before acceptance', async () => {
+    const commit = vi.fn()
     const harness = createHarness({
       authorizedDirectories: {
-        prepareNotice: async () => ({ text: 'Local directory authorization has changed.', commit })
+        prepare: async () => ({
+          text: '<open_science_local_access>\n</open_science_local_access>',
+          commit
+        })
       },
       prepare: async () => ({ status: 'cancelled', close: () => {} })
     })
@@ -1632,3 +1947,40 @@ describe('authorization change notices at user prompt admission', () => {
     expect(commit).not.toHaveBeenCalled()
   })
 })
+
+it.each([false, true])(
+  'records definitive no-dispatch evidence only before the adapter boundary (adapter throws=%s)',
+  async (atAdapter) => {
+    const executor = new AcpProviderPromptExecutor({
+      backendGeneration: { current: backend, openCodeUsageApi: () => undefined }
+    })
+    const failure = new Error('request failure')
+    const providerPrompt = vi.fn(() => {
+      throw failure
+    })
+    const harness = createHarness({
+      ...(atAdapter
+        ? {}
+        : {
+            prepare: async () => {
+              throw failure
+            }
+          }),
+      execute: (input) => executor.execute(input)
+    })
+    harness.setSession({
+      sessionId: 'provider-1',
+      prompt: providerPrompt,
+      nextUpdate: async () => ({ kind: 'stop', response: { stopReason: 'end_turn' } })
+    } as unknown as ActiveSession)
+    await expect(harness.workflow.run(request(), { kind: 'user' })).rejects.toThrow(
+      'request failure'
+    )
+    const outcome = harness.finalizer.mock.calls[0][1]
+    expect(outcome).toMatchObject({ kind: 'failed' })
+    expect('execution' in outcome ? outcome.execution : undefined).toBe(
+      atAdapter ? undefined : 'not-started'
+    )
+    expect(providerPrompt).toHaveBeenCalledTimes(atAdapter ? 1 : 0)
+  }
+)

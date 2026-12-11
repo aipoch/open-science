@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Circle, CircleCheck, CircleX, Clock3, Loader2 } from 'lucide-react'
+import { isComputeJobCancelled, isComputeJobTrackingStopped } from '@aipoch/compute'
+import { Circle, CircleCheck, CircleX, Clock3, Loader2, TriangleAlert } from 'lucide-react'
 
 import type { JobSummary } from '../../../../shared/compute'
-import type { NotebookRunRecord, NotebookSessionReference } from '../../../../shared/notebook'
+import type { NotebookBackgroundTask, NotebookSessionReference } from '../../../../shared/notebook'
 import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
 import { backgroundActivityStatusLabel } from './background-activity-presentation'
@@ -14,7 +15,7 @@ type Props = {
   projectId: string
   /** Undefined until the session's Notebook exists; the Compute Jobs section renders without one. */
   notebook?: NotebookSessionReference
-  runs: NotebookRunRecord[]
+  runs: NotebookBackgroundTask[]
   jobs: JobSummary[]
   now: number
   onOpenNotebook: (notebook: NotebookSessionReference, runId?: string) => void
@@ -22,7 +23,7 @@ type Props = {
   onOpenJobList?: (sessionId: string) => void
 }
 
-const terminalStatuses = new Set<NotebookRunRecord['status']>([
+const terminalStatuses = new Set<NotebookBackgroundTask['status']>([
   'completed',
   'failed',
   'timeout',
@@ -30,21 +31,14 @@ const terminalStatuses = new Set<NotebookRunRecord['status']>([
   'cancelled'
 ])
 
-const elapsed = (run: NotebookRunRecord, now: number): string => {
+const elapsed = (run: NotebookBackgroundTask, now: number): string => {
   const seconds = Math.max(0, Math.floor(((run.endedAt ?? now) - run.startedAt) / 1_000))
   const minutes = Math.floor(seconds / 60)
   return `${minutes}m ${String(seconds % 60).padStart(2, '0')}s`
 }
 
-const taskName = (run: NotebookRunRecord): string =>
-  run.script
-    .split(/\r?\n/u)
-    .find((line) => line.trim())
-    ?.trim()
-    .slice(0, 80) || run.runId
-
 const shellLaneLabel = (
-  run: NotebookRunRecord,
+  run: NotebookBackgroundTask,
   t: (key: string, values?: Record<string, number>) => string
 ): string | undefined => {
   if (run.kernelKind !== 'bash') return undefined
@@ -92,22 +86,27 @@ const SessionBackgroundActivityLedger = ({
   const columnClass =
     'grid min-w-[680px] grid-cols-[minmax(180px,1.4fr)_110px_110px_90px_140px] items-center gap-2'
 
-  const runStatus = (run: NotebookRunRecord): string => {
+  const runStatus = (run: NotebookBackgroundTask): string => {
     const status = cancelling.has(run.runId) ? 'cancelling' : run.status
     return backgroundActivityStatusLabel(status, undefined, t)
   }
 
   const jobStatus = (job: JobSummary): string => {
-    const isCancelling = cancelling.has(job.job_id) || job.cancellation_status === 'cancelling'
+    const isCancelling =
+      job.cancellation_status === 'cancelling' ||
+      (cancelling.has(job.job_id) && job.cancellation_status !== 'failed')
     const effectiveStatus = isCancelling
       ? 'cancelling'
-      : job.cancellation_status === 'cancelled'
+      : isComputeJobCancelled(job)
         ? 'cancelled'
         : job.status
     return backgroundActivityStatusLabel(effectiveStatus, undefined, t)
   }
 
-  const runRow = (run: NotebookRunRecord, ref: NotebookSessionReference): React.JSX.Element => {
+  const runRow = (
+    run: NotebookBackgroundTask,
+    ref: NotebookSessionReference
+  ): React.JSX.Element => {
     const isActive = isRunActive(run)
     const isCancelling = cancelling.has(run.runId)
     const StatusIcon = isCancelling
@@ -124,8 +123,8 @@ const SessionBackgroundActivityLedger = ({
         key={run.runId}
         className={`${columnClass} min-h-10 border-t border-border-200 px-3 py-1.5 text-[11px]`}
       >
-        <span className="min-w-0 truncate font-medium" title={taskName(run)}>
-          {taskName(run)}
+        <span className="min-w-0 truncate font-medium" title={run.title}>
+          {run.title}
         </span>
         <span className="truncate text-text-100">
           {run.kernelKind === 'repl'
@@ -201,16 +200,21 @@ const SessionBackgroundActivityLedger = ({
 
   const jobRow = (job: JobSummary): React.JSX.Element => {
     const isActive = isJobActive(job)
-    const isCancelling = cancelling.has(job.job_id) || job.cancellation_status === 'cancelling'
-    const StatusIcon = isCancelling
-      ? Loader2
-      : job.status === 'success'
-        ? CircleCheck
-        : isActive
-          ? job.status === 'running'
-            ? Circle
-            : Clock3
-          : CircleX
+    const isCancelling =
+      job.cancellation_status === 'cancelling' ||
+      (cancelling.has(job.job_id) && job.cancellation_status !== 'failed')
+    const trackingStopped = isComputeJobTrackingStopped(job)
+    const StatusIcon = trackingStopped
+      ? TriangleAlert
+      : isCancelling
+        ? Loader2
+        : job.status === 'success'
+          ? CircleCheck
+          : isActive
+            ? job.status === 'running'
+              ? Circle
+              : Clock3
+            : CircleX
     const startedAt = job.started_at ?? job.created_at
     const endedAt = job.finished_at ?? (isActive ? now : startedAt)
     const seconds = Math.max(0, Math.floor((endedAt - startedAt) / 1_000))
@@ -226,16 +230,25 @@ const SessionBackgroundActivityLedger = ({
         <span className="truncate text-text-100">
           {t('Remote · {{host}}', { host: job.display_name })}
         </span>
-        <span className="flex items-center gap-1.5 text-text-100" aria-live="polite">
+        <span
+          className={`flex items-center gap-1.5 ${trackingStopped ? 'text-status-warning-foreground dark:text-status-warning-dark-foreground' : 'text-text-100'}`}
+          aria-live="polite"
+        >
           <StatusIcon
             className={
-              isCancelling ? 'size-3.5 animate-spin motion-reduce:animate-none' : 'size-3.5'
+              isCancelling
+                ? 'size-3.5 shrink-0 animate-spin motion-reduce:animate-none'
+                : 'size-3.5 shrink-0'
             }
             aria-hidden="true"
           />
-          {jobStatus(job)}
+          {trackingStopped ? t('Unable to confirm cancellation') : jobStatus(job)}
         </span>
-        <span className="tabular-nums text-text-100">{duration}</span>
+        <span className="tabular-nums text-text-100">
+          {trackingStopped || (isComputeJobCancelled(job) && job.started_at === undefined)
+            ? '—'
+            : duration}
+        </span>
         <span className="flex justify-end gap-1">
           <Button variant="outline" size="xs" onClick={() => onOpenComputeJob?.(job)}>
             {t('Open')}
@@ -278,14 +291,19 @@ const SessionBackgroundActivityLedger = ({
             </Button>
           ) : null}
         </span>
-        {isActive && cancellationErrors.has(job.job_id) ? (
+        {isActive &&
+        (cancellationErrors.has(job.job_id) || job.cancellation_status === 'failed') ? (
           <ErrorNotice
             inline
             className="col-span-full"
             role="alert"
             tone="amber"
-            title={t('Cancellation request failed')}
-            description={cancellationErrors.get(job.job_id)}
+            title={
+              job.cancellation_status === 'failed'
+                ? t('Cancellation failed')
+                : t('Cancellation request failed')
+            }
+            description={cancellationErrors.get(job.job_id) ?? job.cancellation_error?.message}
           />
         ) : null}
       </div>

@@ -5,7 +5,7 @@ import {
   type DesktopRuntimeRecoveryState
 } from '../desktop-runtime-recovery'
 // Ordered fragments keep the public registration order when capabilities interleave.
-import type { RendererFailureReport } from '../diagnostics'
+import type { RendererDiagnosticsReport } from '../diagnostics'
 
 import type { LogFileStatus, OpenLogFileResult, RevealLogFileResult } from '../logs'
 
@@ -120,7 +120,7 @@ export const databaseStartupGetStateContracts = {
     DATABASE_STARTUP_CHANNELS.retry,
     ELECTRON
   ]),
-  'diagnostics.reportRendererFailure': callable<(report: RendererFailureReport) => void>()(
+  'diagnostics.reportRendererFailure': callable<(report: RendererDiagnosticsReport) => void>()(
     'diagnostics',
     ['diagnostics:renderer-failure', SEND],
     { optionalRoot: true }
@@ -154,9 +154,38 @@ export const lifecycleClaimRuntimeWriterContracts = {
 } as const
 
 export const logsGetStatusContracts = {
+  'resourceRecording.getState': callable<
+    () => Promise<import('../resource-recording').ResourceRecordingState>
+  >()(
+    'resource-recording',
+    ['resource-recording:get-state', ELECTRON, undefined, undefined, RUNTIME_VALIDATED],
+    { optionalRoot: true }
+  ),
+  'resourceRecording.start': callable<
+    () => Promise<import('../resource-recording').ResourceRecordingState>
+  >()(
+    'resource-recording',
+    ['resource-recording:start', ELECTRON, undefined, undefined, RUNTIME_VALIDATED],
+    { optionalRoot: true }
+  ),
+  'resourceRecording.stop': callable<
+    () => Promise<import('../resource-recording').ResourceRecordingState>
+  >()(
+    'resource-recording',
+    ['resource-recording:stop', ELECTRON, undefined, undefined, RUNTIME_VALIDATED],
+    { optionalRoot: true }
+  ),
+  'resourceRecording.onChanged': callable<
+    (
+      listener: AcpListener<import('../resource-recording').ResourceRecordingState>
+    ) => RemoveListener
+  >()('resource-recording', ['resource-recording:changed', ELECTRON_EVENT], { optionalRoot: true }),
   'logs.getStatus': callable<() => Promise<LogFileStatus>>()('logs', ['logs:get-status', LOCAL]),
-  'logs.openFile': callable<() => Promise<OpenLogFileResult>>()('logs', ['logs:open-file', LOCAL]),
-  'logs.revealInFolder': callable<() => Promise<RevealLogFileResult>>()('logs', [
+  'logs.openFile': callable<(name?: string) => Promise<OpenLogFileResult>>()('logs', [
+    'logs:open-file',
+    LOCAL
+  ]),
+  'logs.revealInFolder': callable<(name?: string) => Promise<RevealLogFileResult>>()('logs', [
     'logs:reveal-in-folder',
     LOCAL
   ])

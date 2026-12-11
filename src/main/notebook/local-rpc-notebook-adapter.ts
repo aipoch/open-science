@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 import {
+  NOTEBOOK_STATE_HISTORY_PAGE_LIMIT,
   notebookLanguageSchema,
   type AbortNotebookCodeCellRequest,
   type AppendNotebookCodeCellRequest,
@@ -12,6 +13,7 @@ import {
   type NotebookBackgroundRunLookupRequest,
   type NotebookRestartRequest,
   type NotebookSessionRequest,
+  type NotebookSessionStateRequest,
   type RequestNotebookNetworkAccessRequest,
   type RunNotebookCellRequest
 } from '../../shared/notebook'
@@ -23,6 +25,11 @@ import type {
 } from '../../shared/notebook-env'
 import type { NotebookLanguage } from '../../shared/notebook-language-contract'
 import { shellRuntimeBindingSchema } from './shell-runtime'
+import type {
+  NotebookExecutionIntent,
+  NotebookExecutionOriginScope,
+  NotebookExecutionIntentScope
+} from './execution-intent'
 
 const provenanceContextSchema = z
   .object({
@@ -63,6 +70,7 @@ const notebookSessionRequestSchema = z
     executionInvocationId: z.string().optional(),
     rootExecutionId: z.string().optional(),
     registeredInputFiles: z.array(registeredInputFileSchema).optional(),
+    historicalInputCandidates: z.array(registeredInputFileSchema).optional(),
     registeredHelperSkillIds: z.array(z.string()).optional(),
     inputRunLeaseId: z.string().optional(),
     delegatedWorkAttemptId: z.string().optional()
@@ -139,13 +147,16 @@ const notebookLocalRpcRequestSchemas = {
     timeoutMs: positiveTimeoutSchema.optional(),
     shellRuntime: shellRuntimeBindingSchema.optional()
   }),
-  requestNetworkAccess: notebookSessionRequestSchema.extend({
-    hostname: z.string().trim().min(1).max(253),
-    reason: z.string().trim().min(1).max(1_000),
-    runtime: z.enum(['python', 'r', 'repl', 'bash']).optional(),
-    command: z.string().min(1).optional()
+  requestNetworkAccess: notebookSessionRequestSchema
+    .extend({
+      recordId: z.string().min(1).max(256),
+      reason: z.string().trim().min(1).max(1_000)
+    })
+    .transform((request) => ({ ...request, hostname: '' })),
+  state: notebookSessionRequestSchema.extend({
+    runIds: z.array(z.string().min(1).max(256)).length(1).optional(),
+    historyLimit: z.number().int().min(1).max(NOTEBOOK_STATE_HISTORY_PAGE_LIMIT).optional()
   }),
-  state: notebookSessionRequestSchema,
   restart: z.union([
     notebookSessionRequestSchema,
     notebookSessionRequestSchema.extend({ kernel: z.literal('repl') }),
@@ -208,7 +219,9 @@ const parseNotebookLocalRpcRequest = <Method extends keyof NotebookLocalRpcReque
       `Invalid notebook RPC params for ${method}: ${path}: ${issue?.message ?? 'invalid value'}`
     )
   }
-  // These schemas validate without coercion or defaults. Keep the established request identity so
+  if (method === 'requestNetworkAccess')
+    return parsed.data as z.output<NotebookLocalRpcRequestSchemas[Method]>
+  // The remaining schemas validate without coercion or defaults. Keep the established request identity so
   // runtime consumers and tests observe the same object the authenticated bridge enriched.
   return request as z.output<NotebookLocalRpcRequestSchemas[Method]>
 }
@@ -224,6 +237,23 @@ type NotebookRuntimeBindingRequest = NotebookSessionRequest & {
 }
 
 type NotebookLocalRpcCapability = {
+  createExecutionIntent?(scope: NotebookExecutionIntentScope): NotebookExecutionIntent
+  currentExecutionIntent?(scope: NotebookExecutionIntentScope): NotebookExecutionIntent | undefined
+  bindExecutionIntent?(scope: NotebookExecutionIntentScope, intent: NotebookExecutionIntent): void
+  adoptExecutionIntentScope?(scope: NotebookExecutionIntentScope, sessionId: string): void
+  rememberExecutionIntent?(
+    scope: NotebookExecutionOriginScope,
+    promptId: string,
+    intent: NotebookExecutionIntent
+  ): void
+  resolveExecutionIntent?(
+    scope: NotebookExecutionIntentScope,
+    promptId: string
+  ): NotebookExecutionIntent | undefined
+  manualKernelTerminations?: (
+    projectId: string,
+    sessionId: string
+  ) => import('../../shared/notebook-process-monitor').ManualKernelTermination[]
   beginCodeCell(request: BeginNotebookCodeCellRequest, signal?: AbortSignal): Promise<unknown>
   appendCodeCell(request: AppendNotebookCodeCellRequest): Promise<unknown>
   abortCodeCell(request: AbortNotebookCodeCellRequest): Promise<unknown>
@@ -255,7 +285,7 @@ type NotebookLocalRpcCapability = {
     request: RequestNotebookNetworkAccessRequest,
     signal?: AbortSignal
   ): Promise<unknown>
-  state(request: NotebookSessionRequest): Promise<unknown>
+  state(request: NotebookSessionStateRequest): Promise<unknown>
   restart(request: NotebookRestartRequest): Promise<unknown>
   shutdown(request: NotebookSessionRequest): Promise<unknown>
   inspectPackages(request: InspectPackagesRequest): Promise<unknown>

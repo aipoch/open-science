@@ -1,0 +1,32 @@
+{
+  "ownerPaths": [
+    "src/renderer/src/lib/package-attachments/package-attachment-actions.ts",
+    "src/renderer/src/lib/package-attachments/use-package-attachments.ts"
+  ],
+  "interfacePaths": [
+    "src/renderer/src/lib/package-attachments/package-attachment-actions.ts",
+    "src/renderer/src/lib/package-attachments/use-package-attachments.ts"
+  ],
+  "consumerModules": [
+    "project_files_view",
+    "renderer_session_actions",
+    "workspace_composer",
+    "workspace_conversation",
+    "workspace_previews"
+  ],
+  "testFiles": {
+    "owner": [],
+    "contract": ["src/main/host-layer-dependencies.architecture.test.ts"],
+    "consumer": [
+      "src/renderer/src/components/SessionPackageOperation.test.tsx",
+      "src/renderer/src/pages/workspace/ProjectFilesView.test.tsx",
+      "src/renderer/src/pages/workspace/composer/ArtifactMentionPopup.render.test.tsx",
+      "src/renderer/src/pages/workspace/previews/PreviewFileContent.test.tsx",
+      "src/renderer/src/pages/workspace/previews/renderers/PackageNotePreview.test.tsx",
+      "src/renderer/src/pages/workspace/use-project-files-index.test.tsx"
+    ]
+  },
+  "capabilityOverlays": ["renderer_state"],
+  "fallbackCapability": "renderer_view",
+  "fullTestReason": "Package attachment index and preview actions span independent renderer surfaces; retain full validation until their shared boundary and consumers are reviewed."
+}

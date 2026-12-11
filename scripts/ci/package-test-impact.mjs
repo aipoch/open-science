@@ -2,17 +2,21 @@
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 
 export const packageTestRegistryPath = 'scripts/ci/package-test-boundaries.json'
 const rootPattern = /^packages\/[a-z0-9][a-z0-9-]*$/
 // These inputs can change package compilation, discovery or the trusted package-test graph.
 // Keep this list explicit: unrelated scripts and regression data must not fan out every package.
+// Postinstall stages native components and the Node runtime from the listed build/ manifests.
 const packageGlobalInput =
-  /^(?:package(?:-lock)?\.json$|\.npmrc$|\.nvmrc$|(?:vitest|vite|electron|tsconfig)[^/]*|test\/config\/|patches\/|build\/|resources\/|scripts\/(?:build-dev-packages|check-packages|check-package-isolation|check-(?:connector|diagnostics|environment|notebook)-packages|package-verification-plan)(?:\.[^/]+)?$|scripts\/ci\/(?:npm-ci|package-test-|module-test-impact\.)|\.github\/actions\/select-package-tests\/|\.github\/workflows\/(?:package-test-policy-dry-run|pr-gate)\.yml$)/
+  /^(?:package(?:-lock)?\.json$|\.npmrc$|\.nvmrc$|(?:vitest|vite|electron\.vite|tsconfig)[^/]*|test\/config\/|patches\/|build\/(?:native-components(?:-lock)?|node-runtime)\.json$|resources\/|scripts\/(?:build-dev-packages|check-packages|check-package-isolation|check-(?:connector|diagnostics|environment|notebook)-packages|package-verification-plan)(?:\.[^/]+)?$|scripts\/ci\/(?:npm-ci|package-test-|module-test-impact\.)|\.github\/actions\/select-package-tests\/|\.github\/workflows\/(?:package-test-policy-dry-run|pr-gate)\.yml$)/
 
-// Fixture records and unrelated scripts are test evidence for another lane. They do not alter
-// the independently published package contracts, so changing them must not run every package.
-const packageExemptInput = /^(?:test\/fixtures\/|scripts\/)/
+// Fixture records, unrelated scripts, desktop packaging, Playwright and other workflows are
+// evidence for another lane. They do not alter the independently published package contracts,
+// so changing them must not run every package.
+const packageExemptInput =
+  /^(?:test\/fixtures\/|scripts\/|prisma\/schema\.prisma$|build\/|electron-builder\.yml$|e2e\/|\.github\/workflows\/)/
 
 // These packages run through module/host contracts and dedicated platform or CLI lanes.
 // They are downstream of independent libraries, never inputs to those libraries' suites.
@@ -26,6 +30,7 @@ export const dedicatedPackageTestRoots = [
 
 // These are consumer scenarios, not another dependency graph. Prerequisites come from the registry.
 export const verificationFamilies = [
+  { script: 'check:agent-harness-package', packages: ['agent-harness'] },
   { script: 'check:test-impact-package', packages: ['test-impact'] },
   { script: 'check:providers-package', packages: ['providers'] },
   { script: 'check:resilient-download-package', packages: ['resilient-download'] },
@@ -47,6 +52,8 @@ export const verificationFamilies = [
     packages: [
       'pdf-structure',
       'pdf-translation',
+      'research-film',
+      'research-sources',
       'literature-citations',
       'journal-catalog',
       'literature-discovery',
@@ -61,7 +68,7 @@ export const verificationFamilies = [
 const verificationSharedInput =
   /^(?:package(?:-lock)?\.json$|\.npmrc$|\.nvmrc$|vitest[^/]*|tsconfig[^/]*|patches\/|scripts\/(?:(?:check-packages|package-verification-plan|build-dev-packages|build-packages)\.mjs$|ci\/(?:package-test-boundaries\.json$|(?:package-test-impact|npm-ci)\.mjs$))|\.github\/actions\/(?:select-package-tests|verify-packages)\/)/
 const verificationUnrelatedInput =
-  /^(?:src\/|docs\/|e2e\/|\.github\/|test\/(?:config|fixtures)\/|scripts\/runtime-archives\.mjs$|scripts\/ci\/windows-test-sequencer\.ts$|scripts\/ci\/(?:module-|classify-pr-|evaluate-pr-|check-module-|audit-module-)|(?:electron|vite\.)[^/]*|[^/]+\.md$)|\.test\.[cm]?[jt]sx?$/
+  /^(?:src\/|docs\/|e2e\/|prisma\/schema\.prisma$|scripts\/database-migration-ledger-smoke\.mjs$|\.github\/|test\/(?:config|fixtures)\/|scripts\/runtime-archives\.mjs$|scripts\/ci\/windows-test-sequencer\.ts$|scripts\/ci\/(?:module-|classify-pr-|evaluate-pr-|check-module-|audit-module-)|(?:electron|vite\.)[^/]*|[^/]+\.md$)|\.test\.[cm]?[jt]sx?$/
 
 function verificationPaths(paths, roots) {
   return paths.flatMap((path) => {
@@ -182,7 +189,7 @@ export function createPackageTestPlan(paths, registry, { verification = false } 
     } else if (dedicatedPackageTestRoots.some((root) => path.startsWith(root + '/'))) {
       reasons.push(`${path} -> dedicated module/host lane -> independent package suites excluded`)
     } else if (!verification && packageExemptInput.test(path)) {
-      reasons.push(`${path} -> non-package test or script input -> package unit tests excluded`)
+      reasons.push(`${path} -> non-package input -> package unit tests excluded`)
     } else if (!/^(?:src\/|docs\/|[^/]+\.md$)/.test(path)) {
       return {
         selected: roots,
@@ -233,20 +240,82 @@ function packageRootsFromEnvironment(key, env, allowAll = false) {
 }
 
 export function packageTestExcludePatterns(env = process.env) {
-  return packageRootsFromEnvironment('OPEN_SCIENCE_CI_EXCLUDED_PACKAGE_ROOTS', env).map(
-    (root) => `${root}/**`
-  )
+  // Make declared fixture readers discoverable without adding the whole package
+  // to the affected plan's test filters.
+  const readers = new Set(packageRootsFromEnvironment('OPEN_SCIENCE_CI_FIXTURE_PACKAGES', env))
+  return packageRootsFromEnvironment('OPEN_SCIENCE_CI_EXCLUDED_PACKAGE_ROOTS', env)
+    .filter((root) => !readers.has(root))
+    .map((root) => `${root}/**`)
 }
 
 export function packageTestSelectedRoots(env = process.env) {
   return packageRootsFromEnvironment('OPEN_SCIENCE_CI_SELECTED_PACKAGE_ROOTS', env, true)
 }
 
+// Only the affected runner's positional filters use this narrower list. Explicit module
+// and fixture files must remain discoverable even when no whole package needs expansion.
+export function affectedPackageTestRoots(env = process.env) {
+  if (
+    env.OPEN_SCIENCE_CI_PORTABLE_SCOPE === 'packages' &&
+    env.OPEN_SCIENCE_CI_AFFECTED_PACKAGE_ROOTS
+  )
+    return packageRootsFromEnvironment('OPEN_SCIENCE_CI_AFFECTED_PACKAGE_ROOTS', env)
+  return packageTestSelectedRoots(env)
+}
+
+const e2eLists = new Set(['test:e2e:workspace', 'test:e2e:journey', 'test:e2e:regressions'])
+const specList = /^playwright test(?: e2e\/(?:[a-z0-9][a-z0-9-]*\/)*[a-z0-9][a-z0-9-]*\.spec\.ts)+$/
+
+function addsE2eSpecs(before, after) {
+  if (
+    typeof before !== 'string' ||
+    typeof after !== 'string' ||
+    !specList.test(before) ||
+    !specList.test(after)
+  )
+    return false
+  const previous = before.split(' ').slice(2)
+  const next = after.split(' ').slice(2)
+  if (next.length <= previous.length || new Set(next).size !== next.length) return false
+  let matched = 0
+  for (const path of next) if (path === previous[matched]) matched++
+  return matched === previous.length
+}
+
+function onlyAddsE2eSpecs(git, from, to) {
+  const diff = git('diff', '--raw', '--no-abbrev', '--no-renames', from, to, '--', 'package.json')
+  const blobs = /^:(100644|100755) \1 ([0-9a-f]+) ([0-9a-f]+) M\tpackage\.json\n$/.exec(diff)
+  if (!blobs) return false
+  const { scripts: before, ...oldManifest } = JSON.parse(git('cat-file', 'blob', blobs[2]))
+  const { scripts: after, ...newManifest } = JSON.parse(git('cat-file', 'blob', blobs[3]))
+  if (!before || !after || !isDeepStrictEqual(oldManifest, newManifest)) return false
+  const names = [...new Set([...Object.keys(before), ...Object.keys(after)])]
+  const changed = names.filter((name) => !isDeepStrictEqual(before[name], after[name]))
+  return (
+    changed.length > 0 &&
+    changed.every((name) => e2eLists.has(name) && addsE2eSpecs(before[name], after[name]))
+  )
+}
+
+// GitHub recreates refs/pull/N/merge on a newer target tip without updating base.sha, so the
+// synthetic merge's own first parent is the only baseline free of later main changes.
+function checkoutBaseline(git, head, trustedBase) {
+  const [, ...parents] = git('rev-list', '--parents', '-n', '1', 'HEAD').trim().split(' ')
+  const pullHead = git('rev-parse', '--verify', `${head}^{commit}`).trim()
+  if (parents.length === 2 && parents[1] === pullHead) return parents[0]
+  return git('merge-base', trustedBase, 'HEAD').trim()
+}
+
 export function packageTestPlanFromRevisions(
   base,
   head,
   trustedBase = base,
-  { cwd = process.cwd(), execute = execFileSync, verification = false } = {}
+  {
+    cwd = process.cwd(),
+    execute = execFileSync,
+    verification = false,
+    affectedFilters = false
+  } = {}
 ) {
   const git = (...args) =>
     execute('git', args, { cwd, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }).toString()
@@ -280,15 +349,35 @@ export function packageTestPlanFromRevisions(
     }
     // Compare merge-base through head, including both names of a rename/deletion.
     const mergeBase = git('merge-base', base, head).trim()
-    const paths = git('diff', '--name-only', '--no-renames', '-z', mergeBase, head)
-      .split('\0')
-      .filter(Boolean)
-    // A downstream source edit between the PR base and its merge checkout may affect an
-    // upstream package too. Include that delta when testing the synthetic merge checkout.
-    paths.push(
-      ...git('diff', '--name-only', '--no-renames', '-z', head, 'HEAD').split('\0').filter(Boolean)
-    )
-    return createPackageTestPlan([...new Set(paths)], registry, { verification })
+    // PR preflight's base is the fork point; trustedBase retains the target branch tip.
+    // Exclude main's intervening changes while retaining merge-resolution edits.
+    const checkoutBase = checkoutBaseline(git, head, trustedBase)
+    const ranges = [
+      [mergeBase, head],
+      [checkoutBase, 'HEAD']
+    ].map(([from, to]) => ({
+      from,
+      to,
+      paths: git('diff', '--name-only', '--no-renames', '-z', from, to).split('\0').filter(Boolean)
+    }))
+    const paths = [...new Set(ranges.flatMap((range) => range.paths))]
+    const plan = createPackageTestPlan(paths, registry, { verification })
+    if (affectedFilters && !verification && paths.includes('package.json')) {
+      const otherInputs = createPackageTestPlan(
+        paths.filter((path) => path !== 'package.json'),
+        registry
+      )
+      if (
+        otherInputs.excluded.length &&
+        ranges.every(
+          ({ from, to, paths }) =>
+            !paths.includes('package.json') || onlyAddsE2eSpecs(git, from, to)
+        )
+      ) {
+        plan.affectedRoots = otherInputs.selected
+      }
+    }
+    return plan
   } catch (error) {
     // Missing/invalid trusted policy or Git evidence may never skip tests.
     return {
@@ -309,7 +398,11 @@ export function runPackageTestCli(args = process.argv.slice(2), env = process.en
     value('--base'),
     value('--head'),
     args.includes('--trusted-base') ? value('--trusted-base') : value('--base'),
-    { verification: args.includes('--verification') }
+    {
+      verification: args.includes('--verification'),
+      affectedFilters:
+        env.VITEST_PORTABLE_CI === '1' && env.OPEN_SCIENCE_CI_PORTABLE_SCOPE === 'packages'
+    }
   )
   process.stdout.write(JSON.stringify(plan, null, 2) + '\n')
   if (args.includes('--verification') && env.GITHUB_STEP_SUMMARY)
@@ -322,7 +415,10 @@ export function runPackageTestCli(args = process.argv.slice(2), env = process.en
     appendFileSync(
       env.GITHUB_ENV,
       `OPEN_SCIENCE_CI_EXCLUDED_PACKAGE_ROOTS=${JSON.stringify(plan.excluded)}\n` +
-        `OPEN_SCIENCE_CI_SELECTED_PACKAGE_ROOTS=${JSON.stringify(plan.selected)}\n`
+        `OPEN_SCIENCE_CI_SELECTED_PACKAGE_ROOTS=${JSON.stringify(plan.selected)}\n` +
+        (plan.affectedRoots
+          ? `OPEN_SCIENCE_CI_AFFECTED_PACKAGE_ROOTS=${JSON.stringify(plan.affectedRoots)}\n`
+          : '')
     )
   }
   return plan

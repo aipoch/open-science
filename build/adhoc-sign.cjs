@@ -22,11 +22,13 @@ const { execFileSync } = require('node:child_process')
 const fs = require('node:fs')
 const path = require('node:path')
 const verifyPackagedNativeComponents = require('./verify-native-components.cjs')
+const verifyDictationPayload = require('../scripts/verify-dictation-payload.cjs')
 
 /** @param {import('electron-builder').AfterPackContext} context */
 exports.default = async function adhocSign(context) {
   const arch = require('builder-util').Arch[context.arch]
   if (context.electronPlatformName !== 'darwin') {
+    await verifyDictationPayload(context.appOutDir, `${context.electronPlatformName}-${arch}`)
     await verifyPackagedNativeComponents(
       path.join(context.appOutDir, 'resources'),
       `${context.electronPlatformName}-${arch}`
@@ -41,10 +43,78 @@ exports.default = async function adhocSign(context) {
     appPath = path.join(context.appOutDir, found)
   }
 
+  const sparkleKey = process.env.MAC_SPARKLE_PUBLIC_KEY
+  if (sparkleKey) {
+    if (!/^[A-Za-z0-9+/]{43}=$/.test(sparkleKey)) throw new Error('Invalid Sparkle public key')
+    const sdk = process.env.MAC_SPARKLE_SDK
+    if (!sdk) throw new Error('Missing verified Sparkle SDK')
+    const contents = path.join(appPath, 'Contents')
+    execFileSync('ditto', [
+      path.join(sdk, 'Sparkle.framework'),
+      path.join(contents, 'Frameworks/Sparkle.framework')
+    ])
+    fs.copyFileSync(path.join(sdk, 'bin/BinaryDelta'), path.join(contents, 'MacOS/BinaryDelta'))
+    fs.chmodSync(path.join(contents, 'MacOS/BinaryDelta'), 0o755)
+    fs.copyFileSync(path.join(sdk, 'LICENSE'), path.join(contents, 'Resources/Sparkle-LICENSE'))
+    const plist = path.join(contents, 'Info.plist')
+    for (const [key, type, value] of [
+      ['SUPublicEDKey', '-string', sparkleKey],
+      ['SUEnableAutomaticChecks', '-bool', 'NO'],
+      ['SUAutomaticallyUpdate', '-bool', 'NO']
+    ])
+      execFileSync('/usr/bin/plutil', ['-insert', key, type, value, plist])
+    execFileSync('/usr/bin/xcrun', [
+      'clang',
+      '-Os',
+      '-arch',
+      arch === 'x64' ? 'x86_64' : arch,
+      '-fobjc-arc',
+      '-mmacosx-version-min=12.0',
+      '-I' + path.resolve(path.dirname(process.execPath), '../include/node'),
+      '-bundle',
+      '-undefined',
+      'dynamic_lookup',
+      path.join(__dirname, 'mac-sparkle/driver.m'),
+      '-o',
+      path.join(contents, 'Resources/mac-sparkle.node')
+    ])
+    fs.writeFileSync(path.join(contents, 'Resources/mac-sparkle.pub'), sparkleKey)
+  }
+
+  await verifyDictationPayload(appPath, `darwin-${arch}`)
   const preserved = await verifyPackagedNativeComponents(
     path.join(appPath, 'Contents/Resources'),
     `darwin-${arch}`
   )
+
+  execFileSync('/usr/bin/xcrun', [
+    'clang',
+    '-Os',
+    '-fblocks',
+    '-arch',
+    arch === 'x64' ? 'x86_64' : arch,
+    '-mmacosx-version-min=12.0',
+    '-framework',
+    'Network',
+    path.join(__dirname, 'mac-update-network.c'),
+    '-o',
+    path.join(appPath, 'Contents/MacOS/mac-update-network')
+  ])
+
+  execFileSync('/usr/bin/xcrun', [
+    'clang',
+    '-Os',
+    '-fobjc-arc',
+    '-fblocks',
+    '-arch',
+    arch === 'x64' ? 'x86_64' : arch,
+    '-mmacosx-version-min=12.0',
+    '-framework',
+    'AppKit',
+    path.join(__dirname, 'mac-open-after-update.m'),
+    '-o',
+    path.join(appPath, 'Contents/MacOS/mac-open-after-update')
+  ])
 
   const entitlements = path.join(__dirname, 'entitlements.mac.plist')
 

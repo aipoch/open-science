@@ -6,14 +6,24 @@ import { createLogger, flushLogs, initLogger } from '@aipoch/diagnostics/node'
 
 import type { AcpPromptRequest } from '../../shared/acp'
 import type { FileReference } from '../../shared/artifacts'
+import type { UploadedAttachment } from '../../shared/uploads'
 import { claudeCodeFramework } from '../agent-framework/claude-code'
 import { codeBuddyFramework } from '../agent-framework/codebuddy'
 import { codexFramework } from '../agent-framework/codex'
+import { opencodeFramework } from '../agent-framework/opencode'
+import { harnessFramework } from '../agent-framework/harness'
+import { HARNESS_USER_TEXT_RANGE } from '../harness-acp/config'
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-server'
 import type { ContextWindowTurnHandle } from './context-usage-tracker'
 import type { ImageInputCompatibilityOwner } from './image-input-compatibility-owner'
-import { AcpPromptPreparationOwner, type PreparedPromptHandle } from './prompt-preparation-owner'
+import {
+  AcpPromptPreparationOwner,
+  appendUploadReferenceManifest,
+  type PreparedPromptHandle
+} from './prompt-preparation-owner'
 import { AcpSessionPresentationPolicy } from './session-presentation-policy'
+import { AcpTurnSkillOwner } from './turn-skill-owner'
+import * as sandbox from '@aipoch/notebook-network-sandbox'
 
 type Mock = ReturnType<typeof vi.fn>
 type TestContextTurn = ContextWindowTurnHandle & {
@@ -32,6 +42,7 @@ type Fixture = {
   authorizeReferencedUploads: Mock
   releaseGrant: Mock
   registerTurnInputs: Mock
+  isReplNamespaceUnavailable: Mock
   promptClose: Mock
 }
 
@@ -92,10 +103,13 @@ const setup = (
   const releaseGrant = vi.fn()
   const authorizeReferencedUploads = vi.fn(async () => releaseGrant)
   const registerTurnInputs = vi.fn(async () => undefined)
+  const isReplNamespaceUnavailable = vi.fn(() => false)
   const owner = new AcpPromptPreparationOwner({
     promptContent,
     classificationImages,
-    imageInputCompatibility,
+    imageInputCompatibility: imageInputCompatibility
+      ? { isAvailable: async () => true, ...imageInputCompatibility }
+      : undefined,
     presentation: new AcpSessionPresentationPolicy(),
     contextUsage,
     selectBridgeSkills: vi.fn(async () => []),
@@ -104,6 +118,7 @@ const setup = (
     memory,
     isMemoryEnabledForSession,
     notebook: {
+      isReplNamespaceUnavailable,
       peekHandoffContext: vi.fn(() => ({
         executionCount: 1,
         cells: [],
@@ -177,11 +192,313 @@ const setup = (
     authorizeReferencedUploads,
     releaseGrant,
     registerTurnInputs,
+    isReplNamespaceUnavailable,
     promptClose
   }
 }
 
 describe('AcpPromptPreparationOwner', () => {
+  it('restores historical bindings without recording them as current turn attachments', async () => {
+    const fixture = setup()
+    const historic = {
+      id: 'old',
+      versionId: 'old-version',
+      sessionId: 'session-1',
+      name: 'old.png',
+      originalName: 'old.png',
+      path: '',
+      size: 10
+    }
+    const current = {
+      ...historic,
+      id: 'new',
+      versionId: 'new-version',
+      name: 'new.txt',
+      originalName: 'new.txt'
+    }
+    fixture.promptContent.prepare.mockResolvedValueOnce({
+      content: 'provider-content',
+      historyImageCount: 0,
+      uploadReferences: [historic, current],
+      turnInputs: { uploads: [historic, current], references: [] },
+      close: fixture.promptClose
+    })
+    fixture.registerTurnInputs.mockImplementation(async (input) =>
+      input.uploads.map((upload: typeof historic) => ({
+        sourceKind: 'upload-version',
+        inputFileVersionId: upload.versionId,
+        filename: upload.name,
+        notebookPath: `inputs/${upload.versionId}`
+      }))
+    )
+    const handle = await fixture.prepare({
+      request: request({
+        historyAttachments: [historic],
+        historyAttachmentBindings: [historic],
+        attachments: [current]
+      }),
+      backend: {
+        framework: opencodeFramework,
+        session: { modelRequired: false },
+        prompt: { systemPromptAppends: [] },
+        context: { window: 100_000, supportsImageInput: true },
+        adapter: { nativeMcpEnabled: true, bridgeMcpAliasesEnabled: false }
+      }
+    })
+    expect(handle.status).toBe('ready')
+    expect(fixture.registerTurnInputs).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        uploads: [historic],
+        materializeOnly: true,
+        optionalHistoricalUploadVersionIds: ['old-version']
+      })
+    )
+    expect(fixture.registerTurnInputs).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ uploads: [current] })
+    )
+    if (handle.status !== 'ready') throw new Error('Expected a prepared prompt')
+    expect(handle.content).toBe(
+      'provider-content\n\nAttached files (in upload order)\n' +
+        '{"history":[{"name":"old.png","notebookPath":"inputs/old-version"}],' +
+        '"current":[{"name":"new.txt","notebookPath":"inputs/new-version"}]}'
+    )
+    handle.close()
+  })
+
+  it('lists history alone in upload order and omits paths for unregistered files', () => {
+    const uploads: UploadedAttachment[] = [
+      { id: 'a', versionId: 'v1', name: 'notes.html', originalName: 'Notes "one".html' },
+      { id: 'b', versionId: 'v2', name: 'plot.png', originalName: 'plot.png' },
+      { id: 'c', name: 'unknown.bin', originalName: '' }
+    ].map((upload) => ({ ...upload, path: 'file:///private/input', sessionId: 'session', size: 1 }))
+    const content = appendUploadReferenceManifest(
+      'continue',
+      uploads,
+      [
+        {
+          sourceKind: 'upload-version',
+          inputFileVersionId: 'v1',
+          filename: 'notes.html',
+          notebookPath: 'inputs/one'
+        },
+        {
+          sourceKind: 'upload-version',
+          inputFileVersionId: 'v2',
+          filename: 'plot.png',
+          notebookPath: 'inputs/two'
+        }
+      ],
+      uploads.length
+    )
+    expect(content).toBe(
+      `continue\n\nAttached files (in upload order)\n${JSON.stringify([
+        { name: 'Notes "one".html', notebookPath: 'inputs/one' },
+        { name: 'plot.png', notebookPath: 'inputs/two' },
+        { name: 'unknown.bin' }
+      ])}`
+    )
+  })
+
+  it('maps only admitted current uploads to their positions among pasted and referenced images', () => {
+    const uploads: UploadedAttachment[] = ['version-a', 'version-a', 'version-a', 'version-b'].map(
+      (versionId) => ({
+        id: versionId,
+        versionId,
+        name: 'plot.png',
+        originalName: 'plot.png',
+        path: '',
+        sessionId: 'session',
+        size: 1
+      })
+    )
+    const image = { type: 'image' as const, mimeType: 'image/png', data: 'aA==' }
+    const delivered = {
+      ...image,
+      _meta: { 'open-science/upload-image-index': 1, 'other-key': true }
+    }
+    const content = appendUploadReferenceManifest(
+      [
+        { type: 'text', text: 'Compare these.' },
+        image,
+        delivered,
+        { ...image, _meta: { 'open-science/upload-image-index': 3 } },
+        image
+      ],
+      uploads,
+      [
+        {
+          sourceKind: 'upload-version',
+          inputFileVersionId: 'version-a',
+          filename: 'plot.png',
+          notebookPath: 'inputs/plot-a.png'
+        },
+        {
+          sourceKind: 'upload-version',
+          inputFileVersionId: 'version-b',
+          filename: 'plot.png',
+          notebookPath: 'inputs/plot-b.png'
+        }
+      ],
+      1
+    )
+    expect(content).toEqual([
+      {
+        type: 'text',
+        text:
+          'Compare these.\n\nAttached files (in upload order)\n' +
+          JSON.stringify({
+            history: [{ name: 'plot.png', notebookPath: 'inputs/plot-a.png' }],
+            current: [
+              { name: 'plot.png', imageNumber: 2, notebookPath: 'inputs/plot-a.png' },
+              { name: 'plot.png', notebookPath: 'inputs/plot-a.png' },
+              { name: 'plot.png', imageNumber: 3, notebookPath: 'inputs/plot-b.png' }
+            ]
+          })
+      },
+      image,
+      { ...image, _meta: { 'other-key': true } },
+      image,
+      image
+    ])
+  })
+
+  it('marks only the original user text in a prepared built-in Agent prompt', async () => {
+    const userText = 'Analyze the result.'
+    const fixture = setup(undefined, { recallForPrompt: async () => 'recalled memory' })
+    fixture.turnSkill.prepareProvider.mockResolvedValueOnce({
+      text: 'Skill guidance\n\n' + userText,
+      codexSkillInputs: []
+    })
+    const preview = { type: 'text' as const, text: 'Attachment preview file:///example/data.csv' }
+    fixture.promptContent.prepare.mockImplementationOnce(async (input) => ({
+      content: [{ type: 'text', text: (input as { text: string }).text }, preview],
+      historyImageCount: 0,
+      uploadReferences: [
+        {
+          id: 'file-1',
+          sessionId: 'session-1',
+          name: 'data.csv',
+          originalName: 'data.csv',
+          path: '',
+          size: 10
+        }
+      ],
+      close: fixture.promptClose
+    }))
+    const handle = await fixture.prepare({
+      request: request({ text: userText, historyPreamble: 'replayed history' }),
+      markUserPromptText: true,
+      backend: {
+        framework: harnessFramework,
+        session: { modelRequired: false },
+        prompt: { systemPromptAppends: [], persistentSystemPrompt: 'system instructions' },
+        context: { window: 100_000, supportsImageInput: true },
+        adapter: {}
+      }
+    })
+    try {
+      if (handle.status !== 'ready' || !Array.isArray(handle.content))
+        throw new Error('Expected a prepared prompt')
+      const [first, attachment] = handle.content
+      if (first.type !== 'text') throw new Error('Expected a prepared text block')
+      expect(first.text).toContain('replayed history')
+      expect(first.text).toContain('recalled memory')
+      expect(first.text).toContain('Skill guidance')
+      const range = first._meta?.[HARNESS_USER_TEXT_RANGE] as [number, number]
+      expect(first.text.slice(...range)).toBe(userText)
+      expect(first.text.slice(range[1])).toBe(
+        '\n\nAttached files (in upload order)\n[{"name":"data.csv"}]'
+      )
+      expect(attachment).toEqual(preview)
+    } finally {
+      handle.close()
+    }
+  })
+
+  it.each([
+    { framework: harnessFramework, bridge: false },
+    { framework: claudeCodeFramework, bridge: false },
+    { framework: opencodeFramework, bridge: false },
+    { framework: codexFramework, bridge: false },
+    { framework: codexFramework, bridge: true }
+  ])(
+    'projects missing REPL state into the current turn for $framework.id / bridge=$bridge',
+    async ({ framework, bridge }) => {
+      const fixture = setup()
+      fixture.isReplNamespaceUnavailable.mockReturnValue(true)
+      const backend = {
+        framework,
+        session: { modelRequired: false },
+        prompt: { systemPromptAppends: [], persistentSystemPrompt: 'stable system' },
+        context: { window: 100_000, supportsImageInput: true },
+        adapter: { nativeMcpEnabled: !bridge, bridgeMcpAliasesEnabled: bridge }
+      }
+      const handle = await fixture.prepare({ backend, request: request() })
+      const text = fixture.promptContent.prepare.mock.calls[0][0].text
+      expect(text).toContain('<open_science_repl_state>')
+      expect(text).toContain('Previous JavaScript variables are unavailable')
+      expect(text).toContain('does not invalidate prior results or saved files')
+      expect(text.indexOf('<open_science_repl_state>')).toBeLessThan(text.indexOf('prepared task'))
+      expect(backend.prompt.persistentSystemPrompt).toBe('stable system')
+      expect(fixture.isReplNamespaceUnavailable).toHaveBeenCalledWith(
+        'project-1',
+        'session-1',
+        undefined
+      )
+      handle.close()
+
+      fixture.isReplNamespaceUnavailable.mockReturnValue(false)
+      const next = await fixture.prepare({ backend, request: request({ contextReset: true }) })
+      expect(fixture.promptContent.prepare.mock.calls[1][0].text).not.toContain(
+        '<open_science_repl_state>'
+      )
+      next.close()
+    }
+  )
+
+  it('reads continuity for the requested root Frame', async () => {
+    const fixture = setup()
+    const handle = await fixture.prepare({
+      request: request({
+        provenanceContext: {
+          rootFrameId: 'root-2',
+          agentFrameId: 'root-2',
+          messageBranchId: 'branch-2',
+          runtimeSegmentId: 'segment-2',
+          promptMessageId: 'prompt-2'
+        }
+      })
+    })
+    expect(fixture.isReplNamespaceUnavailable).toHaveBeenCalledWith(
+      'project-1',
+      'session-1',
+      'root-2'
+    )
+    handle.close()
+  })
+
+  it.each(['reviewer', 'side-chat', 'delegate'])(
+    'does not read root REPL state for %s',
+    async (role) => {
+      const fixture = setup()
+      fixture.isReplNamespaceUnavailable.mockReturnValue(true)
+      const handle = await fixture.prepare({ role })
+      expect(fixture.isReplNamespaceUnavailable).not.toHaveBeenCalled()
+      handle.close()
+    }
+  )
+
+  it('does not query REPL state when tools are absent or preparation was cancelled', async () => {
+    const fixture = setup()
+    const handle = await fixture.prepare({
+      tooling: { artifacts: false, notebook: false, skillImport: false }
+    })
+    handle.close()
+    await fixture.prepare({ cancellationCheckpoint: async () => 'cancelled' })
+    expect(fixture.isReplNamespaceUnavailable).not.toHaveBeenCalled()
+  })
   it('uses the optional reading classifier only for an ambiguous active linked PDF request', async () => {
     const classifyReadingRoute = vi.fn(async ({ text }: { text: string }) => {
       expect(text).toBe('What are the main contributions?')
@@ -645,8 +962,6 @@ describe('AcpPromptPreparationOwner', () => {
         text: expect.stringContaining('"notebookPath":"inputs/samples-123456789abc.csv"')
       }
     ])
-    expect(JSON.stringify(handle.content)).toContain('Do not copy inputs to /tmp')
-    expect(JSON.stringify(handle.content)).toContain('including its inputs/ prefix')
     handle.close()
   })
 
@@ -823,9 +1138,67 @@ describe('AcpPromptPreparationOwner', () => {
     expect(handle.promptPrefix).not.toContain('ssh:cedar-gpu')
   })
 
+  it('cancels preparation when WSL resource mapping is aborted', async () => {
+    const controller = new AbortController()
+    const started = Promise.withResolvers<void>()
+    const mapping = vi.spyOn(sandbox, 'mapWsl2Path').mockImplementation(
+      (_target, _path, signal) =>
+        new Promise((_resolve, reject) => {
+          signal!.addEventListener('abort', () => reject(signal!.reason), { once: true })
+          started.resolve()
+        })
+    )
+    const fixture = setup(undefined, undefined, undefined, {
+      shellRuntimeBindingFor: () => ({
+        kind: 'wsl2-bash',
+        profileId: 'profile',
+        distro: 'Ubuntu',
+        user: 'researcher'
+      })
+    })
+    const skills = new AcpTurnSkillOwner({
+      skills: { needForceLoad: async () => [], namesForIds: async () => ['paper-review'] },
+      requestSkillsReload: vi.fn()
+    })
+    try {
+      const preparing = fixture.prepare({
+        signal: controller.signal,
+        turnSkill: await skills.authorize({ selectedSkillIds: ['paper-review'] }),
+        backend: {
+          framework: codeBuddyFramework,
+          session: {
+            modelRequired: false,
+            options: { [OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION]: { root: 'C:\\skills' } }
+          },
+          prompt: { systemPromptAppends: [] },
+          context: { supportsImageInput: false },
+          adapter: { nativeMcpEnabled: true, bridgeMcpAliasesEnabled: false }
+        }
+      })
+      await started.promise
+      controller.abort(new DOMException('Stopped by user', 'AbortError'))
+      await expect(preparing).resolves.toMatchObject({ status: 'cancelled' })
+      expect(fixture.promptContent.prepare).not.toHaveBeenCalled()
+      expect(fixture.contextUsage.beginTurn).not.toHaveBeenCalled()
+    } finally {
+      controller.abort()
+      mapping.mockRestore()
+    }
+  })
+
   it('carries preloaded CodeBuddy Skill activity without attaching Codex-only metadata', async () => {
-    const fixture = setup()
+    const shellRuntime = {
+      kind: 'wsl2-bash' as const,
+      profileId: 'profile',
+      distro: 'Ubuntu',
+      user: 'researcher'
+    }
+    const shellRuntimeBindingFor = vi.fn(() => shellRuntime)
+    const fixture = setup(undefined, undefined, undefined, { shellRuntimeBindingFor })
+    const onTeamTurnBilling = vi.fn()
+    const teamBilling = { recordRefs: [`${'a'.repeat(64)}:req_abcdefghijklmnop`] }
     fixture.turnSkill.prepareProvider.mockImplementationOnce(async (input) => {
+      input.codebuddy?.observeUsage?.({ teamBilling })
       input.codebuddy?.observeUsage?.({
         sourceInvocationId: 'selector-call-1',
         usage: {
@@ -850,6 +1223,7 @@ describe('AcpPromptPreparationOwner', () => {
     })
 
     const handle = await fixture.prepare({
+      onTeamTurnBilling,
       backend: {
         framework: codeBuddyFramework,
         session: {
@@ -872,6 +1246,7 @@ describe('AcpPromptPreparationOwner', () => {
         frameworkId: 'codebuddy',
         codebuddy: {
           root: '/app-data/codebuddy/skill-runtime',
+          shellRuntime,
           selectorAvailable: true,
           selectSkills: expect.any(Function),
           signal: expect.any(AbortSignal),
@@ -879,6 +1254,8 @@ describe('AcpPromptPreparationOwner', () => {
         }
       })
     )
+    expect(shellRuntimeBindingFor).toHaveBeenCalledWith('session-1')
+    expect(onTeamTurnBilling).toHaveBeenCalledExactlyOnceWith(teamBilling)
     expect(handle).toMatchObject({
       status: 'ready',
       skillRuntimeAllowlist: [],
@@ -934,6 +1311,40 @@ describe('AcpPromptPreparationOwner', () => {
     expect(fixture.contextUsage.beginTurn).not.toHaveBeenCalled()
     expect(fixture.registerTurnInputs).not.toHaveBeenCalled()
   })
+
+  it.each([
+    [opencodeFramework, true, true, true],
+    [harnessFramework, true, true, true],
+    [opencodeFramework, false, true, false],
+    [harnessFramework, false, true, false],
+    [opencodeFramework, undefined, true, false],
+    [codexFramework, true, false, false]
+  ] as const)(
+    'selects native upload images only on an explicitly enabled reference framework (%s, %s)',
+    async (framework, supportsImageInput, referenceOnly, nativeUploadImages) => {
+      const fixture = setup()
+      const currentImages = [{ mimeType: 'image/png' as const, data: 'aA==', byteLength: 1 }]
+      const handle = await fixture.prepare({
+        request: request({ currentImages }),
+        backend: {
+          framework,
+          session: { modelRequired: false },
+          prompt: { systemPromptAppends: [] },
+          context: { window: 100_000, supportsImageInput },
+          adapter: { nativeMcpEnabled: true, bridgeMcpAliasesEnabled: false }
+        }
+      })
+
+      expect(handle.status).toBe('ready')
+      expect(fixture.promptContent.prepare).toHaveBeenCalledWith(
+        expect.objectContaining({ currentImages, uploadReferencesOnly: referenceOnly })
+      )
+      expect(
+        Boolean(fixture.promptContent.prepare.mock.calls[0]?.[0].nativeCurrentUploadImages)
+      ).toBe(nativeUploadImages)
+      handle.close()
+    }
+  )
 
   it('relays prepared image content only for a text-only active backend', async () => {
     const imageInputCompatibility = {

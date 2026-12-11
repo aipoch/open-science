@@ -1,4 +1,6 @@
 import { expect, it, vi } from 'vitest'
+import { ApplicationCommandError } from './application-command-contract'
+import { DesktopRuntimeDisconnectedError } from './desktop-runtime-recovery'
 import { createRuntimePayloadClient } from './runtime-payload-client'
 import {
   RUNTIME_PAYLOAD_INLINE_BYTES,
@@ -72,7 +74,10 @@ it('does not retry a save whose commit response was lost', async () => {
     client(invoke).invoke('sessions:save-session', [
       { text: 'x'.repeat(RUNTIME_PAYLOAD_INLINE_BYTES) }
     ])
-  ).rejects.toThrow('Response lost after commit')
+  ).rejects.toMatchObject({
+    code: 'payload-write-unconfirmed',
+    cause: { message: 'Response lost after commit' }
+  })
   expect(operations.filter((kind) => kind === 'commit')).toHaveLength(1)
   expect(operations.at(-1)).toBe('release')
 })
@@ -94,6 +99,61 @@ it('releases a snapshot on abort and never installs its late page', async () => 
   complete({ snapshotId, offset: 0, nextOffset: 2, data: 'e30=' })
   await outcome
   expect(invoke.mock.calls.at(-1)?.[2]?.transfer).toEqual({ kind: 'release', snapshotId })
+})
+
+it.each([
+  ['inline', 'desktop-runtime-disconnected'],
+  ['inline', 'payload-write-unconfirmed'],
+  ['upload', 'desktop-runtime-disconnected'],
+  ['upload', 'payload-write-unconfirmed']
+])('preserves %s write recovery after a result page is interrupted: %s', async (mode, code) => {
+  const controller = new AbortController()
+  const reason =
+    code === 'desktop-runtime-disconnected'
+      ? new DesktopRuntimeDisconnectedError()
+      : new ApplicationCommandError('payload-caller-released', 'Document released.')
+  const descriptor = { $payload: { snapshotId, byteLength: 2 } }
+  const invoke = vi.fn<Invoke>(async (_channel, _args, options) => {
+    const request = options?.transfer
+    if (!request || request.kind === 'commit') return descriptor
+    if (request.kind === 'upload')
+      return { $payload: { snapshotId, byteLength: request.byteLength } }
+    if (request.kind === 'append')
+      return { nextOffset: request.offset + Buffer.from(request.data, 'base64').byteLength }
+    if (request.kind === 'release') return null
+    queueMicrotask(() => queueMicrotask(() => controller.abort(reason)))
+    return { snapshotId, offset: 0, nextOffset: 1, data: 'ew==' }
+  })
+  await expect(
+    client(invoke, controller.signal).invoke('sessions:save-session', [
+      { size: mode === 'inline' ? '' : 'x'.repeat(RUNTIME_PAYLOAD_INLINE_BYTES) }
+    ])
+  ).rejects.toMatchObject({ code })
+  const phases = invoke.mock.calls.map(([, , options]) => options?.transfer?.kind)
+  expect(phases.filter((phase) => phase === 'read')).toHaveLength(1)
+  expect(phases.filter((phase) => phase === 'commit' || phase === undefined)).toHaveLength(1)
+})
+
+it('preserves a document release before upload commit without submitting the write', async () => {
+  const controller = new AbortController()
+  const error = new ApplicationCommandError('payload-caller-released', 'Document released.')
+  const invoke = vi.fn<Invoke>(async (_channel, _args, options) => {
+    const request = options?.transfer
+    if (request?.kind === 'upload')
+      return { $payload: { snapshotId, byteLength: request.byteLength } }
+    controller.abort(error)
+    throw error
+  })
+  await expect(
+    client(invoke, controller.signal).invoke('sessions:save-session', [
+      { size: 'x'.repeat(RUNTIME_PAYLOAD_INLINE_BYTES) }
+    ])
+  ).rejects.toBe(error)
+  expect(invoke.mock.calls.map(([, , options]) => options?.transfer?.kind)).toEqual([
+    'upload',
+    'append',
+    'release'
+  ])
 })
 
 it('keeps unrelated commands and simultaneous inline reads concurrent', async () => {

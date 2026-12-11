@@ -1,9 +1,7 @@
 import { expect, it } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const token = (text: string, column: number, line: number): object => ({
   text,
   rect: [column * 150 + 10, line * 16 + 3, column * 150 + 120, line * 16 + 15],

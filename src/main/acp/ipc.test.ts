@@ -5,8 +5,9 @@ import { configureTestElectronHost } from '../../../test/runtime-host'
 // reset the renderer calls before replaying a compacted conversation, distinct from resume-session.
 
 import { join } from 'node:path'
+import { EventEmitter } from 'node:events'
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import type {
   AcpCompactSessionRequest,
@@ -15,6 +16,9 @@ import type {
   AcpSteerFollowUpRequest
 } from '../../shared/acp'
 import type { AcpRuntimeOptions } from './runtime'
+import type { SessionPersistenceCoordinator } from '../session-persistence/coordinator'
+import { DelegateSessionRegistry } from './delegate-session-context'
+import { notebookUserOperation } from '../notebook/execution-intent'
 import { materializeSessionConversationGraph } from '../../shared/session-persistence'
 import { WEB_EVENT_CHANNELS, WEB_INVOKE_CHANNELS } from '../../shared/web-api-map.generated'
 import {
@@ -95,7 +99,10 @@ const {
         context: { window: 100_000, supportsImageInput: true }
       }),
       resetSessionContext,
+      captureSessionResumeCleanup: () => async () => undefined,
       requestProviderReconnect,
+      requestIdleRelease: vi.fn(),
+      withPromptAdmission: <T>(work: () => Promise<T>) => work(),
       hasPendingSessionWriterRelease: vi.fn(() => false),
       resumeSession,
       sendAppContinuation: (request: AcpPromptRequest, promptAttemptId?: string) => {
@@ -224,6 +231,7 @@ const registerWithFakes = (overrides?: {
   customMcpServers?: Array<{ id: string; name: string }>
   memory?: AcpTestOptions['memory']
   sessionPersistenceCoordinator?: AcpTestOptions['sessionPersistenceCoordinator']
+  delegateSessions?: DelegateSessionRegistry
   delegatedNotebookConnection?: AcpTestOptions['delegatedNotebookConnection']
   delegatedRuntimeHome?: AcpTestOptions['delegatedRuntimeHome']
   fixedBackend?: AcpTestOptions['fixedBackend']
@@ -258,8 +266,7 @@ const registerWithFakes = (overrides?: {
         .mockResolvedValue(overrides?.provisionedConnectorSkillNames ?? []),
       getConnectors: vi.fn().mockResolvedValue({
         customMcpServers: overrides?.customMcpServers ?? []
-      }),
-      rememberCodexAutoHttpsFallback: vi.fn().mockResolvedValue(true)
+      })
     } as never,
     taskNotifications: taskNotifications as never,
     onSessionCancellationRequested: overrides?.onSessionCancellationRequested,
@@ -270,6 +277,7 @@ const registerWithFakes = (overrides?: {
     specialistService: overrides?.specialistService as never,
     memory: overrides?.memory,
     sessionPersistenceCoordinator: overrides?.sessionPersistenceCoordinator,
+    delegateSessions: overrides?.delegateSessions,
     delegatedNotebookConnection: overrides?.delegatedNotebookConnection,
     delegatedRuntimeHome: overrides?.delegatedRuntimeHome,
     fixedBackend: overrides?.fixedBackend
@@ -316,6 +324,39 @@ afterEach(() => {
   fallbackBegin.mockClear()
   fallbackEnd.mockClear()
   AcpRuntimeMock.mockClear()
+})
+
+it('reserves Session Plans and root Artifact turns for the durable Session', async () => {
+  const sessionPersistenceCoordinator = {} as SessionPersistenceCoordinator
+  registerWithFakes({ sessionPersistenceCoordinator })
+  const [rootOptions, rootOwners] = AcpRuntimeMock.mock.calls.at(-1)!
+  expect(rootOptions.plan.sessions).toBe(sessionPersistenceCoordinator)
+  expect(rootOwners.artifactTurns).toBeDefined()
+
+  const frameworks = await import('../delegation/production-framework-runtime')
+  const { composeDelegation } = await import('../composition/delegation')
+  const createFrameworks = vi.spyOn(frameworks, 'createProductionDelegatedFrameworkRuntime')
+  onTestFinished(() => createFrameworks.mockRestore())
+  composeDelegation({
+    dataRoot: '/tmp/data',
+    sessionPersistenceCoordinator
+  } as unknown as Parameters<typeof composeDelegation>[0])
+  const childRuntime = createFrameworks.mock.calls[0][0].runtime
+  expect(childRuntime.sessionPersistenceCoordinator).toBeUndefined()
+  registerWithFakes({
+    sessionPersistenceCoordinator: childRuntime.sessionPersistenceCoordinator,
+    delegateSessions: new DelegateSessionRegistry()
+  })
+  const [childOptions, childOwners] = AcpRuntimeMock.mock.calls.at(-1)!
+  expect(childOptions.plan).toBeUndefined()
+  expect(childOwners.artifactTurns).toBeUndefined()
+  expect(childOptions.artifacts).toBeDefined()
+
+  registerWithFakes({
+    sessionPersistenceCoordinator: childRuntime.sessionPersistenceCoordinator,
+    delegatedNotebookConnection: { endpoint: 'unused', token: 'unused' }
+  })
+  expect(AcpRuntimeMock.mock.calls.at(-1)![0].plan).toBeUndefined()
 })
 
 it('protects each delegated attempt runtime home from native file reads', () => {
@@ -461,7 +502,7 @@ describe('ACP module transport seam', () => {
     completeTurn()
   })
 
-  it('pins the complete ACP call and event inventory shared by Electron and Web', () => {
+  it('keeps Notebook continuation exclusive to the Electron ACP call inventory', () => {
     registerWithFakes()
 
     const invokeChannels = Object.entries(WEB_INVOKE_CHANNELS)
@@ -484,6 +525,7 @@ describe('ACP module transport seam', () => {
       'acp:compact-session',
       'acp:connect',
       'acp:continue-interrupted-turn',
+      'acp:continue-notebook-execution',
       'acp:create-session',
       'acp:delete-session',
       'acp:disconnect',
@@ -497,7 +539,11 @@ describe('ACP module transport seam', () => {
       'acp:set-permission-profile',
       'acp:steer-follow-up'
     ])
-    expect(invokeChannels).toEqual([...handlers.keys(), ...runtimeValidatedChannels].sort())
+    expect(invokeChannels).toEqual(
+      [...handlers.keys(), ...runtimeValidatedChannels]
+        .filter((name) => name !== 'acp:continue-notebook-execution')
+        .sort()
+    )
     expect(eventChannels).toEqual([
       'acp:agent-runtime-update',
       'acp:event',
@@ -568,41 +614,28 @@ describe('ACP runtime composition — Session reading eligibility', () => {
   })
 })
 
-describe('ACP runtime composition — Codex transport memory', () => {
-  it('persists HTTPS when the completed prompt log contains a native Codex fallback', async () => {
+describe('ACP runtime composition — Codex transport diagnostics', () => {
+  it('logs both fallback signals without requesting a reconnect', () => {
     fallbackEnd.mockReturnValueOnce(true)
-    const options = registerWithFakes()
+    registerWithFakes()
     const callbacks = AcpRuntimeMock.mock.calls.at(-1)?.[0].callbacks
-    let finishRemembering: ((remembered: boolean) => void) | undefined
-    const remembering = new Promise<boolean>((resolve) => {
-      finishRemembering = resolve
+    callbacks.onCodexWebSocketFallback?.({
+      configuredTransport: 'auto',
+      codexAutoUseHttps: false
     })
-    vi.mocked(options.settingsService.rememberCodexAutoHttpsFallback).mockReturnValueOnce(
-      remembering
-    )
-
     callbacks.onPromptStarted?.('session-1', 'turn-1')
     callbacks.onPromptEnded?.('session-1', 'turn-1')
 
     expect(fallbackBegin).toHaveBeenCalledOnce()
-    expect(options.settingsService.rememberCodexAutoHttpsFallback).toHaveBeenCalledOnce()
-    expect(requestProviderReconnect).not.toHaveBeenCalled()
-
-    finishRemembering?.(true)
-    await vi.waitFor(() => expect(requestProviderReconnect).toHaveBeenCalledOnce())
-  })
-
-  it('does not reconnect when Auto fallback memory is no longer applicable', async () => {
-    fallbackEnd.mockReturnValueOnce(true)
-    const options = registerWithFakes()
-    vi.mocked(options.settingsService.rememberCodexAutoHttpsFallback).mockResolvedValueOnce(false)
-    const callbacks = AcpRuntimeMock.mock.calls.at(-1)?.[0].callbacks
-
-    callbacks.onPromptStarted?.('session-1', 'turn-1')
-    callbacks.onPromptEnded?.('session-1', 'turn-1')
-
-    await vi.waitFor(() =>
-      expect(options.settingsService.rememberCodexAutoHttpsFallback).toHaveBeenCalledOnce()
+    expect(infoLogSpy).toHaveBeenCalledWith('Observed a Codex WebSocket fallback', {
+      signalSource: 'stderr',
+      configuredTransport: 'auto',
+      codexAutoUseHttps: false,
+      fallbackCount: 1
+    })
+    expect(infoLogSpy).toHaveBeenCalledWith(
+      'Observed a Codex WebSocket fallback',
+      expect.objectContaining({ signalSource: 'sqlite-log', fallbackCount: 2 })
     )
     expect(requestProviderReconnect).not.toHaveBeenCalled()
   })
@@ -763,7 +796,7 @@ describe('installAcpIpcHandlers — Skill import cancellation lifecycle', () => 
     expect(onSessionUnavailable).toHaveBeenCalledOnce()
     expect(onSessionUnavailable).toHaveBeenCalledWith('session-2')
     expect(beforeSessionDelete).toHaveBeenCalledWith('session-2')
-    expect(cancelPrompt).toHaveBeenCalledWith({ sessionId: 'session-1' })
+    expect(cancelPrompt).toHaveBeenCalledWith({ sessionId: 'session-1', userInitiated: true })
     expect(deleteSession).toHaveBeenCalledWith({ sessionId: 'session-2' })
     expect(onSessionCancellationRequested.mock.invocationCallOrder[0]).toBeLessThan(
       cancelPrompt.mock.invocationCallOrder[0]
@@ -907,7 +940,7 @@ describe('installAcpIpcHandlers — managed session workspace', () => {
 
     await handlers.get('acp:create-session')?.({}, request)
 
-    expect(createSession).toHaveBeenCalledWith(request)
+    expect(createSession).toHaveBeenCalledWith(request, expect.any(Function))
     expect(mkdir).not.toHaveBeenCalled()
   })
 
@@ -923,11 +956,14 @@ describe('installAcpIpcHandlers — managed session workspace', () => {
       }
     )
 
-    expect(createSession).toHaveBeenCalledWith({
-      cwd: 'D:\\research\\chosen-workspace',
-      projectId: 'project-1',
-      permissionProfile: 'ask'
-    })
+    expect(createSession).toHaveBeenCalledWith(
+      {
+        cwd: 'D:\\research\\chosen-workspace',
+        projectId: 'project-1',
+        permissionProfile: 'ask'
+      },
+      expect.any(Function)
+    )
     expect(mkdir).not.toHaveBeenCalled()
   })
 
@@ -1032,7 +1068,10 @@ describe('installAcpIpcHandlers — managed session workspace', () => {
       {},
       { projectId: 'project-1', permissionProfile: 'ask' }
     )
+    const creationRejected = expect(createPromise).rejects.toBe(failure)
     await vi.waitFor(() => expect(rm).toHaveBeenCalledTimes(1))
+    // The caller receives the failure while cleanup still holds the writer.
+    await creationRejected
 
     beginMigration()
     let drained = false
@@ -1044,7 +1083,6 @@ describe('installAcpIpcHandlers — managed session workspace', () => {
     expect(drained).toBe(false)
 
     finishRollback()
-    await expect(createPromise).rejects.toBe(failure)
     await drainPromise
     expect(drained).toBe(true)
   })
@@ -1092,6 +1130,51 @@ describe('installAcpIpcHandlers — reset-session-context bridge', () => {
     expect(resumeSession).not.toHaveBeenCalled()
     expect(result).toEqual({ sessionId: 's-1', cwd: '/workspace', contextReset: true })
   })
+
+  it.each([true, false])(
+    'commits the replacement attachment only after an explicit reset succeeds (%s)',
+    async (succeeds) => {
+      const completeRuntimeAttachment = vi.fn(async () => undefined)
+      registerWithFakes({
+        interruptedTurnSessions: {
+          loadSession: vi.fn(async () => undefined),
+          completeRuntimeAttachment
+        }
+      })
+      const attached = {
+        sessionId: 's-1',
+        providerSessionId: 'replacement',
+        cwd: '/workspace',
+        contextReset: true
+      }
+      const failure = new Error('Replacement failed')
+      if (succeeds) resetSessionContext.mockResolvedValueOnce(attached)
+      else resetSessionContext.mockRejectedValueOnce(failure)
+
+      const { sessionId, cwd } = attached
+      const result = handlers.get('acp:reset-session-context')?.(
+        {},
+        { sessionId, cwd, persistAttachment: true }
+      )
+      if (succeeds) {
+        await expect(result).resolves.toEqual(attached)
+        expect(completeRuntimeAttachment).toHaveBeenCalledExactlyOnceWith(
+          'project-1',
+          sessionId,
+          attached,
+          { destination: undefined }
+        )
+      } else {
+        await expect(result).rejects.toBe(failure)
+        expect(completeRuntimeAttachment).not.toHaveBeenCalled()
+      }
+      expect(resetSessionContext).toHaveBeenCalledExactlyOnceWith({
+        sessionId,
+        cwd,
+        projectId: 'project-1'
+      })
+    }
+  )
 
   it('injects the persisted Project owner when the request omits projectId', async () => {
     registerWithFakes({ archiveAvailability: ownerResolvingArchiveAvailability })
@@ -1310,6 +1393,51 @@ describe('installAcpIpcHandlers — resume-session diagnostics', () => {
     const serialized = JSON.stringify(infoLogSpy.mock.calls)
     expect(serialized).not.toContain(request.cwd)
     expect(serialized).not.toContain('private-backend-id')
+  })
+
+  it('returns an actionable Codex resume failure without sending native error data over IPC', async () => {
+    registerWithFakes()
+    const { CodexSessionProviderMismatchError } = await import('./session-resume-policy')
+    const params = {
+      savedProvider: 'openai',
+      currentProvider: 'open-science-chatgpt-https',
+      recoverableTransport: 'auto' as const
+    }
+    resumeSession.mockRejectedValueOnce(
+      new CodexSessionProviderMismatchError(
+        params,
+        {
+          configuredTransport: 'auto',
+          codexAutoUseHttps: true,
+          codexCliVersion: '0.166.0',
+          codexAcpVersion: '2.6.0'
+        },
+        { code: -32603, data: { details: 'native details' } }
+      )
+    )
+
+    const response = await handlers.get('acp:resume-session')?.(
+      {},
+      { sessionId: 'old-thread', cwd: '/workspace' }
+    )
+    expect(response).toMatchObject({
+      ok: false,
+      error: { code: 'CODEX_SESSION_PROVIDER_MISMATCH', parameters: params }
+    })
+    expect(JSON.stringify(response)).not.toContain('native details')
+    expect(errorLogSpy).toHaveBeenCalledWith(
+      'acp:resume-session failed',
+      expect.objectContaining({
+        configuredTransport: 'auto',
+        codexAutoUseHttps: true,
+        savedProviderId: 'openai',
+        effectiveProviderId: 'open-science-chatgpt-https',
+        codexCliVersion: '0.166.0',
+        codexAcpVersion: '2.6.0',
+        policyDisposition: 'authoritative',
+        policyReason: 'codex-provider-mismatch'
+      })
+    )
   })
 
   it('classifies a failure and retains its evidence for the redacted diagnostic sink', async () => {
@@ -1544,17 +1672,61 @@ describe('installAcpIpcHandlers — create-session failure logging', () => {
 // by a rejected prompt's tracking. An earlier spec review flagged exactly this kind of seam as the
 // gap that let a connector-sessionId regression slip through green.
 describe('installAcpIpcHandlers — acp:send-prompt notification tracking', () => {
+  const callerEvent = { sender: { id: 7, isDestroyed: () => false } }
+  it('rejects the retired synthetic Notebook continuation command without sending a prompt', async () => {
+    registerWithFakes()
+    expect(() =>
+      handlers.get('acp:continue-notebook-execution')!(callerEvent, {
+        sessionId: 'session-1',
+        projectId: 'project-1',
+        refusalId: 'refusal',
+        text: 'Continue'
+      })
+    ).toThrow('Submit a new message')
+    expect(sendPrompt).not.toHaveBeenCalled()
+  })
+
+  it.each(['acp:send-prompt'])(
+    'expires prepared Notebook authority from %s when the native document navigates',
+    async (channel) => {
+      registerWithFakes()
+      let prepare!: () => void
+      const prepared = new Promise<void>((resolve) => (prepare = resolve))
+      sendPrompt.mockImplementationOnce(async (request: AcpPromptRequest) => {
+        await prepared
+        notebookUserOperation(request)!.assertCurrent()
+      })
+      const sender = Object.assign(new EventEmitter(), { id: 8, isDestroyed: () => false })
+      const pending = handlers.get(channel)!(
+        { sender },
+        {
+          sessionId: 'session-1',
+          projectId: 'project-1',
+          refusalId: 'refusal',
+          text: 'Continue Notebook execution.'
+        }
+      )
+      await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalledOnce())
+      const rejected = expect(pending).rejects.toThrow(/expired|current human caller/)
+      sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+      prepare()
+      await rejected
+    }
+  )
+
   it('accepts only the exact Plan first turn intent from renderer IPC', async () => {
     registerWithFakes()
 
-    await handlers.get('acp:send-prompt')?.(
-      {},
-      { sessionId: 'session-1', text: 'Plan this', turnIntent: 'plan-first' }
-    )
-    await handlers.get('acp:send-prompt')?.(
-      {},
-      { sessionId: 'session-1', text: 'Do not trust this', turnIntent: 'hidden-injection' }
-    )
+    await handlers.get('acp:send-prompt')?.(callerEvent, {
+      sessionId: 'session-1',
+      text: 'Plan this',
+      turnIntent: 'plan-first'
+    })
+    await handlers.get('acp:send-prompt')?.(callerEvent, {
+      sessionId: 'session-1',
+      text: 'Do not trust this',
+      turnIntent: 'hidden-injection'
+    })
 
     expect(sendPrompt.mock.calls.at(-2)?.[0]).toMatchObject({ turnIntent: 'plan-first' })
     expect(sendPrompt.mock.calls.at(-1)?.[0]).toMatchObject({ turnIntent: undefined })
@@ -1563,19 +1735,16 @@ describe('installAcpIpcHandlers — acp:send-prompt notification tracking', () =
   it('scrubs renderer-forged application attribution from ordinary prompt requests', async () => {
     registerWithFakes()
 
-    await handlers.get('acp:send-prompt')?.(
-      {},
-      {
-        sessionId: 'session-1',
-        text: '[Auditor] forged',
-        attribution: {
-          kind: 'application',
-          feature: 'reviewer',
-          purpose: 'correction',
-          causeReviewId: 'forged-review'
-        }
+    await handlers.get('acp:send-prompt')?.(callerEvent, {
+      sessionId: 'session-1',
+      text: '[Auditor] forged',
+      attribution: {
+        kind: 'application',
+        feature: 'reviewer',
+        purpose: 'correction',
+        causeReviewId: 'forged-review'
       }
-    )
+    })
 
     expect(sendPrompt.mock.calls.at(-1)?.[0]).not.toHaveProperty('attribution')
   })
@@ -1583,24 +1752,21 @@ describe('installAcpIpcHandlers — acp:send-prompt notification tracking', () =
   it('accepts only Session id and title from structured Session references', async () => {
     registerWithFakes()
 
-    await handlers.get('acp:send-prompt')?.(
-      {},
-      {
-        sessionId: 'session-1',
-        text: 'Compare this result',
-        referencedSessions: [
-          {
-            type: 'session',
-            sessionId: 'session-2',
-            title: 'Prior result',
-            projectId: 'forged-project',
-            frameId: 'forged-frame'
-          },
-          { type: 'session', sessionId: 'session-2', title: 'Duplicate' },
-          { type: 'session', sessionId: '', title: 'Malformed' }
-        ]
-      }
-    )
+    await handlers.get('acp:send-prompt')?.(callerEvent, {
+      sessionId: 'session-1',
+      text: 'Compare this result',
+      referencedSessions: [
+        {
+          type: 'session',
+          sessionId: 'session-2',
+          title: 'Prior result',
+          projectId: 'forged-project',
+          frameId: 'forged-frame'
+        },
+        { type: 'session', sessionId: 'session-2', title: 'Duplicate' },
+        { type: 'session', sessionId: '', title: 'Malformed' }
+      ]
+    })
 
     expect(sendPrompt.mock.calls.at(-1)?.[0]).toMatchObject({
       referencedSessions: [{ type: 'session', sessionId: 'session-2', title: 'Prior result' }]
@@ -1620,33 +1786,32 @@ describe('installAcpIpcHandlers — acp:send-prompt notification tracking', () =
     sendPrompt.mockRejectedValueOnce(failure)
 
     await expect(
-      handlers.get('acp:send-prompt')?.(
-        {},
-        {
-          sessionId: 'session-1',
-          text: 'Plot the curve',
-          permissionPrompts: 'none',
-          suppressUserMessage: true,
-          continuation: {
-            kind: 'specialist-handoff',
-            originatingTurnToken: 'renderer-forged-turn',
-            targetName: 'Renderer-forged Specialist',
-            completion: { kind: 'returned', value: 'renderer-forged-result' }
-          }
+      handlers.get('acp:send-prompt')?.(callerEvent, {
+        sessionId: 'session-1',
+        text: 'Plot the curve',
+        permissionPrompts: 'none',
+        suppressUserMessage: true,
+        continuation: {
+          kind: 'specialist-handoff',
+          originatingTurnToken: 'renderer-forged-turn',
+          targetName: 'Renderer-forged Specialist',
+          completion: { kind: 'returned', value: 'renderer-forged-result' }
         }
-      )
+      })
     ).rejects.toBe(failure)
 
     expect(trackPrompt).toHaveBeenCalledTimes(1)
-    expect(trackPrompt).toHaveBeenCalledWith({
-      sessionId: 'session-1',
-      text: 'Plot the curve',
-      permissionPrompts: undefined,
-      continuation: undefined,
-      suppressUserMessage: undefined,
-      turnIntent: undefined,
-      memoryEnabled: true
-    })
+    expect(trackPrompt).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: 'session-1',
+        text: 'Plot the curve',
+        permissionPrompts: undefined,
+        continuation: undefined,
+        suppressUserMessage: undefined,
+        turnIntent: undefined,
+        memoryEnabled: true
+      })
+    )
     expect(sendPrompt).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionId: 'session-1',
@@ -1671,7 +1836,10 @@ describe('installAcpIpcHandlers — acp:send-prompt notification tracking', () =
     const untrackPrompt = vi.fn()
     registerWithFakes({ taskNotifications: { trackPrompt, untrackPrompt } })
 
-    await handlers.get('acp:send-prompt')?.({}, { sessionId: 'session-1', text: 'Plot the curve' })
+    await handlers.get('acp:send-prompt')?.(callerEvent, {
+      sessionId: 'session-1',
+      text: 'Plot the curve'
+    })
 
     expect(trackPrompt).toHaveBeenCalledTimes(1)
     expect(untrackPrompt).not.toHaveBeenCalled()

@@ -1,13 +1,15 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- infer synthetic native proof fixtures */
 import { expect, it, vi } from 'vitest'
-import { PDFDocument, StandardFonts, rgb } from 'pdf-lib'
+import { createCanvas } from '@napi-rs/canvas'
+import { PDFDocument, PDFName, StandardFonts, rgb } from 'pdf-lib'
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 // @ts-expect-error Worker-private JavaScript is exercised through its native runtime.
 import * as pdfium from '../resources/pdfium.mjs'
 const { engine } = pdfium
-import { extractPdfTranslationSource } from '../src/reader/extraction.js'
+import { extractPdfTranslationSource } from '../src/reader/extraction/extraction.js'
 import {
   matchingOverprintFormObjects,
+  preserveOpenRectanglePaths,
   translateFormLabels
   // @ts-expect-error Worker-private JavaScript has no renderer/main public declarations.
 } from '../resources/form-labels.mjs'
@@ -142,6 +144,50 @@ it.each([
   if (kind === 'negative-scale') image.identity.matrix[0] = other.identity.matrix[0] = -50
   Object.assign(value, { before: [...value.before, image], after: [...value.after, other] })
   expect(matches(value)).toBe(false)
+})
+
+it('skips bitmap rendering for a graphic-only Form on a translated page', async () => {
+  const graphic = await PDFDocument.create(),
+    panel = graphic.addPage([80, 80]),
+    canvas = createCanvas(80, 80)
+  canvas.getContext('2d').fillRect(0, 0, 80, 80)
+  const image = await graphic.embedPng(canvas.toBuffer('image/png'))
+  panel.drawImage(image, { x: 0, y: 0, width: 80, height: 80 })
+  await graphic.flush()
+  const document = await PDFDocument.create(),
+    page = document.addPage([600, 800]),
+    embedded = await document.embedPage(panel)
+  page.drawPage(embedded, { x: 100, y: 400 })
+  page.drawText('Review results', { x: 100, y: 300 })
+  const data = await document.save(),
+    task = getDocument({ data: data.slice(), useSystemFonts: true }),
+    e = await engine(),
+    renderImage = vi.spyOn(e.p, 'FPDFImageObj_GetRenderedBitmap'),
+    engineSpy = vi.spyOn(pdfium, 'engine').mockResolvedValueOnce(e)
+  try {
+    const { source } = await extractPdfTranslationSource({
+      document: await task.promise,
+      resourceRequestKey: 'graphic-only-form',
+      signal: new AbortController().signal
+    })
+    const unit = source.units.find(({ source }) => source === 'Review results')!
+    expect(unit).toBeDefined()
+    const generate = vi.fn()
+    expect(
+      await translateFormLabels(
+        data,
+        [{ ...unit, translation: '审查结果' }],
+        source.pages,
+        generate
+      )
+    ).toBe(data)
+    expect(generate).not.toHaveBeenCalled()
+    expect(renderImage).not.toHaveBeenCalled()
+  } finally {
+    engineSpy.mockRestore()
+    renderImage.mockRestore()
+    await task.destroy()
+  }
 })
 
 it('retains a complete single native diagram tag instead of an expanded model label', async () => {
@@ -435,3 +481,105 @@ it.each([
     await task.destroy()
   }
 })
+
+it.each([
+  [1, 'plain'],
+  [2, 'plain'],
+  [3, 'plain'],
+  [2, 'dash'],
+  [2, 'clip'],
+  [2, 'fill-stroke'],
+  [2, 'fractional'],
+  [2, 'backtrack'],
+  [2, 'mirror']
+] as const)(
+  'preserves open native strokes when regenerating at scale %s with %s',
+  async (scale, style) => {
+    const document = await PDFDocument.create()
+    const page = document.addPage([220, 120])
+    const path =
+      style === 'backtrack'
+        ? '20 80 m 70 80 l 45 80 l 85 80 l'
+        : style === 'mirror'
+          ? '160 80 m 110 80 l 135 80 l 95 80 l'
+          : '20 80 m 20 30 l 180 30 l 180 80 l'
+    page.node.set(
+      PDFName.of('Contents'),
+      document.context.register(
+        document.context.flateStream(
+          `${style === 'dash' ? '[3 2] 1 d ' : ''}${style === 'clip' ? '10 25 160 70 re W n ' : ''}${style === 'fractional' ? '.6502679 0 0 -.6502679 -10 100 cm ' : ''}0.6 0.4 0 RG 0.8 0.7 0.6 rg 0.5 w ${path} ${style === 'fill-stroke' ? 'B' : 'S'}`
+        )
+      )
+    )
+    const data = await document.save()
+    const native = await engine(),
+      p = native.p
+    const source = native.open(data)
+    const render = (doc: typeof source): Buffer => {
+      const page = p.FPDF_LoadPage(doc.doc, 0)
+      const width = 220 * scale,
+        height = 120 * scale
+      const bitmap = p.FPDFBitmap_Create(width, height, 1)
+      try {
+        p.FPDFBitmap_FillRect(bitmap, 0, 0, width, height, 0xffffffff)
+        p.FPDF_RenderPageBitmap(bitmap, page, 0, 0, width, height, 0, 0)
+        const pointer = p.FPDFBitmap_GetBuffer(bitmap)
+        return Buffer.from(native.m.HEAPU8.slice(pointer, pointer + width * height * 4))
+      } finally {
+        p.FPDFBitmap_Destroy(bitmap)
+        p.FPDF_ClosePage(page)
+      }
+    }
+    try {
+      const before = render(source),
+        page = p.FPDF_LoadPage(source.doc, 0)
+      try {
+        preserveOpenRectanglePaths(native, page)
+        expect(p.FPDFPath_CountSegments(p.FPDFPage_GetObject(page, 0))).toBe(5)
+        preserveOpenRectanglePaths(native, page)
+        expect(p.FPDFPath_CountSegments(p.FPDFPage_GetObject(page, 0))).toBe(5)
+        expect(p.FPDFPage_GenerateContent(page)).toBeTruthy()
+      } finally {
+        p.FPDF_ClosePage(page)
+      }
+      const output = native.open(native.save(source.doc))
+      try {
+        expect(render(output)).toEqual(before)
+      } finally {
+        output.close()
+      }
+    } finally {
+      source.close()
+    }
+  }
+)
+
+it.each(['closed', 'round-cap', 'non-rectangle', 'straight'])(
+  'leaves other native paths unchanged: %s',
+  async (kind) => {
+    const document = await PDFDocument.create(),
+      page = document.addPage([220, 120])
+    const stream =
+      kind === 'closed'
+        ? '20 80 160 -50 re S'
+        : kind === 'straight'
+          ? '20 80 m 60 80 l 100 80 l 180 80 l S'
+          : `${kind === 'round-cap' ? '1 J ' : ''}20 80 m 20 30 l 180 30 l ${kind === 'non-rectangle' ? '170' : '180'} 80 l S`
+    page.node.set(
+      PDFName.of('Contents'),
+      document.context.register(document.context.flateStream(stream))
+    )
+    const native = await engine(),
+      source = native.open(await document.save())
+    const owned = native.p.FPDF_LoadPage(source.doc, 0)
+    try {
+      const object = native.p.FPDFPage_GetObject(owned, 0)
+      const count = native.p.FPDFPath_CountSegments(object)
+      preserveOpenRectanglePaths(native, owned)
+      expect(native.p.FPDFPath_CountSegments(object)).toBe(count)
+    } finally {
+      native.p.FPDF_ClosePage(owned)
+      source.close()
+    }
+  }
+)

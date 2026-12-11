@@ -13,24 +13,20 @@ describe('SettingsPage loading boundaries', () => {
     for (const panel of [
       'AgentPanel',
       'GeneralPanel',
+      'AppearancePanel',
+      'NotificationsPanel',
       'NetworkPanel',
       'StoragePanel',
       'RuntimesPanel',
       'RemoteControlPanel',
-      'SkillsPanel',
-      'ConnectorsPanel',
-      'SpecialistsPanel',
       'TagsPanel',
-      'ConnectorDetailView',
-      'ConnectorAddForm',
-      'ConnectorExportView',
-      'ConnectorImportView',
       'ComputePanel',
       'ComputeAddForm',
       'ComputeHostDetail',
       'PermissionsPanel',
       'ArchivedPanel',
-      'TokenUsagePanel'
+      'TokenUsagePanel',
+      'TeamPanel'
     ]) {
       expect(source).toContain(`const ${panel} = lazy(`)
       expect(source).not.toContain(`import { ${panel} } from`)
