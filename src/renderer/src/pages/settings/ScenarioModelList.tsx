@@ -21,6 +21,7 @@ import { selectFrameworkApiEndpoints, useSettingsStore } from '@/stores/settings
 import {
   buildConfiguredModelCatalog,
   configuredModelKey,
+  resolveEffectiveCatalogModel,
   type ConfiguredModelCatalogEntry
 } from '../../../../shared/configured-model-catalog'
 import { type ReasoningEffort } from '../../../../shared/model-preference-contract'
@@ -29,10 +30,7 @@ import {
   type ReasoningEffortOption,
   type ReasoningEffortProfile
 } from '../../../../shared/reasoning-effort'
-import {
-  resolveProviderEffectiveModel,
-  resolveProviderReasoningEffortProfile
-} from '../../../../shared/provider-reasoning-effort'
+import { resolveProviderReasoningEffortProfile } from '../../../../shared/provider-reasoning-effort'
 
 import type { ProviderView } from '../../../../shared/settings'
 import { SettingsSection } from './SettingsLayout'
@@ -342,9 +340,6 @@ const ScenarioModelList = ({
   // Accordion: at most one row open, and clicking the open row closes it. Never persisted.
   const [expanded, setExpanded] = useState<ScenarioId | null>(null)
 
-  const activeProvider = providers.find((provider) => provider.id === activeProviderId)
-  const effectiveActiveModel = resolveProviderEffectiveModel(activeProvider, activeModel)
-
   const catalog = buildConfiguredModelCatalog({
     providers,
     activeProviderId,
@@ -352,6 +347,8 @@ const ScenarioModelList = ({
     frameworkId,
     frameworkEndpoints
   })
+  const activeProvider = providers.find((provider) => provider.id === activeProviderId)
+  const effectiveActiveModel = resolveEffectiveCatalogModel(activeProvider, activeModel, catalog)
   // Vision offers only image-capable models, so its summary resolves against the same filter.
   const visionCatalog = catalog.filter((entry) => entry.supportsImageInput)
 

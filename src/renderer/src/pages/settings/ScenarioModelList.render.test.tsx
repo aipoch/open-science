@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createInitialSettingsState, useSettingsStore } from '@/stores/settings-store'
+import { TEAM_PROVIDER_TYPE } from '../../../../shared/team'
 import { ScenarioModelList } from './ScenarioModelList'
 
 if (!Element.prototype.hasPointerCapture) {
@@ -490,6 +491,91 @@ describe('ScenarioModelList', () => {
           models: ['gpt-5.6-sol'],
           supportsImageInput: true,
           hasKey: false,
+          needsKey: false
+        }
+      ]
+    })
+    const root = renderList()
+
+    const sessionDetailsRow = rowButton('Session details')
+    expect(sessionDetailsRow?.textContent).toContain('Same as main model')
+    expect(sessionDetailsRow?.querySelector('[data-slot="badge"]')).toBeNull()
+
+    act(() => sessionDetailsRow?.click())
+    const effort = document.body.querySelector<HTMLButtonElement>(
+      '[aria-label="Session details model Reasoning effort"]'
+    )
+    expect(effort?.disabled).toBe(true)
+    expect(effort?.textContent).toContain('Same as main model')
+
+    act(() => root.unmount())
+  })
+
+  it('resolves inherited Session details effort against the first framework-compatible Team model', () => {
+    useSettingsStore.setState({
+      activeProviderId: 'team-provider',
+      activeModel: undefined,
+      providers: [
+        {
+          id: 'team-provider',
+          type: TEAM_PROVIDER_TYPE,
+          name: 'Team',
+          models: ['team:responses-only', 'team:chat-compat'],
+          modelProtocols: {
+            'team:responses-only': ['responses'],
+            'team:chat-compat': ['chat-completions']
+          },
+          modelCapabilities: {
+            'team:responses-only': {
+              reasoning_options: [{ type: 'effort', values: ['high', 'max'] }]
+            },
+            'team:chat-compat': {
+              reasoning_options: [{ type: 'effort', values: ['none', 'high'] }]
+            }
+          },
+          supportsImageInput: false,
+          hasKey: true,
+          needsKey: false
+        }
+      ]
+    })
+    const root = renderList()
+
+    const sessionDetailsRow = rowButton('Session details')
+    expect(sessionDetailsRow?.textContent).toContain('Same as main model')
+    expect(sessionDetailsRow?.textContent).toContain('None')
+    expect(sessionDetailsRow?.textContent).not.toContain('High')
+
+    act(() => sessionDetailsRow?.click())
+    const effort = document.body.querySelector<HTMLButtonElement>(
+      '[aria-label="Session details model Reasoning effort"]'
+    )
+    expect(effort?.disabled).toBe(false)
+    expect(effort?.textContent).toContain('None')
+
+    act(() => root.unmount())
+  })
+
+  it('omits the effort badge and disables the effort select when no Team model is framework-compatible', () => {
+    useSettingsStore.setState({
+      activeProviderId: 'team-provider',
+      activeModel: undefined,
+      providers: [
+        {
+          id: 'team-provider',
+          type: TEAM_PROVIDER_TYPE,
+          name: 'Team',
+          models: ['team:responses-only'],
+          modelProtocols: {
+            'team:responses-only': ['responses']
+          },
+          modelCapabilities: {
+            'team:responses-only': {
+              reasoning_options: [{ type: 'effort', values: ['high', 'max'] }]
+            }
+          },
+          supportsImageInput: false,
+          hasKey: true,
           needsKey: false
         }
       ]

@@ -15,6 +15,7 @@ import {
   buildConfiguredModelCatalog,
   configuredModelKey,
   parseConfiguredModelKey,
+  resolveEffectiveCatalogModel,
   type ConfiguredModelCatalogEntry
 } from '../../../../shared/configured-model-catalog'
 import {
@@ -25,10 +26,7 @@ import {
   projectReasoningEffortIntent,
   resolveReasoningEffortControl
 } from '../../../../shared/reasoning-effort'
-import {
-  resolveProviderEffectiveModel,
-  resolveProviderReasoningEffortProfile
-} from '../../../../shared/provider-reasoning-effort'
+import { resolveProviderReasoningEffortProfile } from '../../../../shared/provider-reasoning-effort'
 
 import { isCodexSubscriptionProvider } from '../../../../shared/settings-runtime'
 import { providerKindKey } from './provider-form-value'
@@ -115,7 +113,7 @@ const ModelPolicySelect = (props: ModelPolicySelectProps): React.JSX.Element => 
     : undefined
   const activeProvider = providers.find((provider) => provider.id === activeProviderId)
   const activeModel = useSettingsStore((state) => state.activeModel)
-  const effectiveActiveModel = resolveProviderEffectiveModel(activeProvider, activeModel)
+  const effectiveActiveModel = resolveEffectiveCatalogModel(activeProvider, activeModel, catalog)
   const effortProvider = configuration.mode === 'inherit' ? activeProvider : selectedProvider
   const effortModel = configuration.mode === 'inherit' ? effectiveActiveModel : selectedEntry?.model
   const effortProfile = effortModel

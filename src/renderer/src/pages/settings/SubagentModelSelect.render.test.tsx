@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createInitialSettingsState, useSettingsStore } from '@/stores/settings-store'
+import { TEAM_PROVIDER_TYPE } from '../../../../shared/team'
 import {
   ReviewerModelSelect,
   SessionDetailsModelSelect,
@@ -423,6 +424,45 @@ describe('SessionDetailsModelSelect', () => {
     )
     expect(effort?.disabled).toBe(false)
     expect(effort?.textContent).toContain('Default')
+    act(() => root.unmount())
+  })
+
+  it('resolves inherited effort against the first framework-compatible Team model', () => {
+    useSettingsStore.setState({
+      activeProviderId: 'team-provider',
+      activeModel: undefined,
+      providers: [
+        {
+          id: 'team-provider',
+          type: TEAM_PROVIDER_TYPE,
+          name: 'Team',
+          models: ['team:responses-only', 'team:chat-compat'],
+          modelProtocols: {
+            'team:responses-only': ['responses'],
+            'team:chat-compat': ['chat-completions']
+          },
+          modelCapabilities: {
+            'team:responses-only': {
+              reasoning_options: [{ type: 'effort', values: ['high', 'max'] }]
+            },
+            'team:chat-compat': {
+              reasoning_options: [{ type: 'effort', values: ['none', 'high'] }]
+            }
+          },
+          supportsImageInput: false,
+          hasKey: true,
+          needsKey: false
+        }
+      ]
+    })
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    act(() => root.render(<SessionDetailsModelSelect />))
+
+    const effort = document.body.querySelector<HTMLButtonElement>(
+      '[aria-label="Session details model Reasoning effort"]'
+    )
+    expect(effort?.disabled).toBe(false)
+    expect(effort?.textContent).toContain('None')
     act(() => root.unmount())
   })
 })
