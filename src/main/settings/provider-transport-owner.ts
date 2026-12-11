@@ -1169,7 +1169,6 @@ class ProviderTransportOwner {
           : this.createMessagesBridge(
               transport.targets.map(({ runtimeTarget, ...target }) => ({
                 ...target,
-                claudeCodeAuthNotice: true,
                 ...(runtimeTarget
                   ? {
                       ...this.healthObservation(runtimeTarget),

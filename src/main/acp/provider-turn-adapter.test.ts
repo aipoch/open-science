@@ -25,7 +25,9 @@ type WritableKeys<Value> = {
 describe('ACP provider turn adapter interface', () => {
   it('exposes turn observation and optional terminal error detection', () => {
     expectTypeOf<keyof AcpProviderTurnAdapter>().toEqualTypeOf<'begin' | 'getPromptError'>()
-    expectTypeOf<keyof AcpProviderTurnProbe>().toEqualTypeOf<'observe' | 'finalize' | 'cancel'>()
+    expectTypeOf<keyof AcpProviderTurnProbe>().toEqualTypeOf<
+      'observe' | 'getPromptError' | 'finalize' | 'cancel'
+    >()
   })
 
   it('keeps inputs and normalized results immutable', () => {

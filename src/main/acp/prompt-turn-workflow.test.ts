@@ -1,5 +1,10 @@
 import { AuthorizedDirectoryNotices } from '../local-fs/authorized-directories'
-import type { ActiveSession, ClientConnection, PromptResponse } from '@agentclientprotocol/sdk'
+import type {
+  ActiveSession,
+  ClientConnection,
+  PromptResponse,
+  SessionNotification
+} from '@agentclientprotocol/sdk'
 import { rmSync } from 'node:fs'
 import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -435,6 +440,56 @@ const request = (sessionId = 's1'): AcpPromptRequest => ({
   forcedSkillIds: ['research'],
   provenanceContext: { promptMessageId: 'message-1' }
 })
+
+it.each([
+  ['pi', undefined, false, true],
+  ['pi', { pi: { notice: 'auto_retry' } }, false, false],
+  ['pi', { pi: { notify: { level: 'warning', message: 'Retrying' } } }, false, false],
+  ['claude-code', undefined, false, true],
+  ['claude-code', { claudeCode: { parentToolUseId: 'child-tool' } }, false, false],
+  ['claude-code', { claudeCode: { isContextCompaction: true } }, false, false],
+  [
+    'claude-code',
+    { 'open-science/provider-notice': { version: 1, level: 'warning' } },
+    false,
+    false
+  ],
+  ['pi', undefined, true, false],
+  ['claude-code', undefined, true, false]
+] as const)(
+  'tracks current top-level %s response output (%j, tool=%s)',
+  async (frameworkId, meta, tool, responseStarted) => {
+    const error = new Error('terminal failure')
+    const harness = createHarness({
+      backend: { ...backend, framework: getAgentFramework(frameworkId) },
+      execute: async ({ onDispatchAttempt, routeNotification }) => {
+        onDispatchAttempt?.()
+        routeNotification({
+          sessionId: 'provider-1',
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'Partial answer' },
+            ...(meta ? { _meta: meta } : {})
+          }
+        })
+        if (tool)
+          routeNotification({
+            sessionId: 'provider-1',
+            update: {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'tool-1',
+              title: 'Read',
+              kind: 'read',
+              status: 'pending'
+            }
+          } as SessionNotification)
+        throw error
+      }
+    })
+    await expect(harness.workflow.run(request(), { kind: 'user' })).rejects.toBe(error)
+    expect(harness.finalizer.mock.calls[0][0]).toMatchObject({ frameworkId, responseStarted })
+  }
+)
 
 it('publishes both the automatic Skill selection and main prompt Team receipts', async () => {
   const deployment = 'a'.repeat(64)

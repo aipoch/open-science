@@ -16,6 +16,7 @@ import {
   providerRequestIdHeaders
 } from '@aipoch/providers/errors'
 import { redactSensitiveText } from '@aipoch/diagnostics'
+import type { AgentFrameworkId } from '../../shared/settings'
 
 import { classifyFailure } from '../../shared/failure/classify'
 import {
@@ -40,6 +41,9 @@ export type PromptErrorContext = {
   // so the user knows exactly which value to fix.
   model?: string
   providerName?: string
+  frameworkId?: AgentFrameworkId
+  // Model output in the current provider response, cleared on a new dispatch or tool call.
+  responseStarted?: boolean
 }
 
 export class LocalContextBudgetError extends RequestError {
@@ -597,6 +601,59 @@ export const collectPromptFailureFacts = (
   const providerService = top.code === -32603 && data.service === 'provider'
   const taggedProvider =
     providerService || isApiError(error) || isProviderErrorKind(error) || codexProvider
+  const internalRequest =
+    error instanceof Error && error.name === 'RequestError' && top.code === -32603
+  // These are adapter-owned fields, not model prose. Pi retains this provenance even when
+  // its own coarse failure classifier returns `unknown` for a provider stream error.
+  const pi = record(data.pi)
+  const piAssistantFailure =
+    internalRequest &&
+    pi.assistantError === true &&
+    [
+      'auth_required',
+      'rate_limited',
+      'context_overflow',
+      'network',
+      'provider_error',
+      'unknown'
+    ].includes(String(pi.failure))
+  const claudeRateLimit = internalRequest && data.errorKind === 'rate_limit'
+  // Codex's native `other` means that its runtime could not classify the failure. Require
+  // its retained provider envelope as well; `other` alone also covers local adapter defects.
+  const codexProviderRejection =
+    internalRequest &&
+    codexKind === 'other' &&
+    typeof data.message === 'string' &&
+    /^\s*\{/.test(data.message) &&
+    stripWrapperPrefixes(text) === data.message.trim() &&
+    upstream?.type === 'invalid_request_error' &&
+    upstream.text !== CALL_STACK_LIMIT_MESSAGE
+  // Managed CLIs can exhaust transport retries and flatten the last socket error into
+  // an internal RPC exception. Require the adapter's envelope before using its text.
+  const transportFailure =
+    internalRequest &&
+    ((context.frameworkId === 'claude-code' &&
+      data.errorKind === 'server_error' &&
+      /^Internal error:\s*API Error:\s*(?:5\d{2}\s+Connection (?:terminated|interrupted|closed|reset)\b|Connection lost mid-response\.|Connection to the API was lost \(ECONNRESET\))/i.test(
+        text
+      )) ||
+      (context.frameworkId === 'pi' &&
+        piAssistantFailure &&
+        /^Internal error:\s*(?:terminated\.?$|Connection (?:terminated|interrupted|closed|reset)\b)/i.test(
+          text
+        )) ||
+      (context.frameworkId === 'opencode' &&
+        isApiError(error) &&
+        /^Internal error:\s*Connection reset by server\.?$/i.test(text)) ||
+      (context.frameworkId === 'codex' &&
+        ((codexKind === 'responseStreamDisconnected' &&
+          (transportStatus === undefined || transportStatus < 400)) ||
+          (codexKind === 'other' &&
+            data.message === stripWrapperPrefixes(text) &&
+            /^stream disconnected before completion: Transport error: network error:/i.test(
+              data.message
+            )))))
+  const nativeProvider = claudeRateLimit || piAssistantFailure || codexProviderRejection
   // Only consult known adapter wrappers when the wire metadata leaves ownership unspecified.
   const untaggedRequest =
     error instanceof Error &&
@@ -628,7 +685,11 @@ export const collectPromptFailureFacts = (
   const authenticationFailure = isAgentAuthenticationFailure(error)
   const origin = isOpenCodeSessionServiceFailure(error)
     ? 'session'
-    : taggedProvider || providerWrapper || authenticationFailure
+    : taggedProvider ||
+        providerWrapper ||
+        authenticationFailure ||
+        nativeProvider ||
+        transportFailure
       ? 'provider'
       : 'agent-runtime'
   // A compatibility bridge can transport an upstream failure as HTTP 400. Restore the original
@@ -641,19 +702,35 @@ export const collectPromptFailureFacts = (
   const status =
     origin === 'provider' &&
     (transportStatus === 400 ||
-      (transportStatus === undefined && (summarizedUpstream || typedUpstreamStatus))) &&
+      (transportStatus === undefined &&
+        (summarizedUpstream || typedUpstreamStatus || nativeProvider))) &&
     upstream?.status !== undefined
       ? upstream.status
       : (transportStatus ?? namedStatus)
   const providerResponse =
     origin === 'provider' &&
-    (taggedProvider || providerWrapper) &&
+    (taggedProvider || providerWrapper || nativeProvider || transportFailure) &&
     (upstream !== undefined ||
-      (!authenticationFailure && (taggedProvider || transportStatus !== undefined)))
+      (!authenticationFailure &&
+        (taggedProvider || nativeProvider || transportFailure || transportStatus !== undefined)))
   const responseText =
     upstream?.text ??
     ((typeof data.message === 'string' && data.message.trim()) || stripWrapperPrefixes(text))
   const requestId = origin === 'provider' ? providerRequestId : directRequestId
+  if (transportFailure)
+    return {
+      origin,
+      model: context.model,
+      provider: context.providerName,
+      ...(status === undefined ? {} : { status }),
+      ...(typeof data.errorKind === 'string' ? { code: data.errorKind } : {}),
+      ...(requestId ? { requestId } : {}),
+      adapterCode: 'network',
+      phase: context.responseStarted ? 'stream' : 'response',
+      responseMessage: safeProviderErrorDetail(responseText),
+      text: redactSensitiveText(text)
+    }
+  let billingFailure = false
   if (origin === 'provider') {
     const reason = normalizeProviderError(
       {
@@ -671,6 +748,7 @@ export const collectPromptFailureFacts = (
       status
     ).reason
     const identity = { model: context.model, provider: context.providerName, status, requestId }
+    billingFailure = piAssistantFailure && reason === 'insufficient_quota'
     if (
       reason === 'permission_denied' ||
       reason === 'request_timeout' ||
@@ -712,18 +790,20 @@ export const collectPromptFailureFacts = (
         ? 'ContextOverflowError'
         : authenticationFailure
           ? 'authentication_error'
-          : codexKind === 'usageLimitExceeded'
-            ? 'quota_exceeded'
-            : data.codexErrorInfo === 'serverOverloaded'
-              ? 'overloaded_error'
-              : ((upstream?.type === 'upstream_error'
-                  ? readProviderErrorCode(upstream.code)
-                  : upstream?.type) ??
-                (!isProviderErrorKind(error) && data.errorKind !== 'unknown'
-                  ? data.errorKind
-                  : undefined) ??
-                (typedUpstreamStatus && codexKind === 'other' ? undefined : codexKind) ??
-                (origin === 'provider' ? undefined : top.code))
+          : billingFailure
+            ? 'insufficient_quota'
+            : codexKind === 'usageLimitExceeded'
+              ? 'quota_exceeded'
+              : data.codexErrorInfo === 'serverOverloaded'
+                ? 'overloaded_error'
+                : ((upstream?.type === 'upstream_error'
+                    ? readProviderErrorCode(upstream.code)
+                    : upstream?.type) ??
+                  (!isProviderErrorKind(error) && data.errorKind !== 'unknown'
+                    ? data.errorKind
+                    : undefined) ??
+                  (typedUpstreamStatus && codexKind === 'other' ? undefined : codexKind) ??
+                  (origin === 'provider' ? undefined : top.code))
   const provider =
     (responseMessage && context.providerName) ||
     (typeof data.provider === 'string' ? data.provider : undefined)

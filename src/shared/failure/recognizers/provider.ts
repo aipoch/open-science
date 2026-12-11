@@ -117,6 +117,21 @@ export const recognizeProvider: Recognizer = ({
       : { category: 'service', reason: 'service/rate-limited', diagnostics: {} }
   if (structuredCode === 'invalid_upstream_response' && (status === undefined || status === 502))
     return { category: 'service', reason: 'service/response-invalid', diagnostics: {} }
+  // A verified adapter stream failure can carry the HTTP status of its terminal fallback.
+  // Preserve that diagnostic without letting a generic 5xx hide the interrupted response.
+  if (
+    ((status === undefined && structuredCode === 'server_error') ||
+      (status !== undefined && status >= 500 && status <= 599 && phase === 'stream')) &&
+    adapterCode === 'network' &&
+    (phase === 'stream' || phase === 'response') &&
+    !AUTH.test(structuredCode) &&
+    !billingCode
+  )
+    return {
+      category: 'service',
+      reason: phase === 'stream' ? 'service/response-interrupted' : 'service/connection-failed',
+      diagnostics: {}
+    }
   if (status !== undefined && status >= 500 && status <= 599)
     return { category: 'service', reason: 'service/unavailable', diagnostics: {} }
 

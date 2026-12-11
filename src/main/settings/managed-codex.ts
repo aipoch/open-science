@@ -867,29 +867,29 @@ const patchCodexAcpReviewerMcpSource = (source: string): string => {
 
 const CODEX_ACP_PROMPT_FAILURE_SOURCE =
   '    return createAgentTextMessageChunk(`${params.error.message}\n\n`);'
-const CODEX_ACP_PROMPT_FAILURE_REPLACEMENT = [
+const CODEX_ACP_PROMPT_FAILURE_GUARD = [
   '    if (!this.failure) {',
   '      this.failure = RequestError.internalError(',
   '        this.createTurnErrorData(params.error), params.error.message',
   '      );',
-  '    }',
-  CODEX_ACP_PROMPT_FAILURE_SOURCE
+  '    }'
 ].join('\n')
 
-// 1.6.2 records only auth/quota failures for clients without the AIR extension. Other terminal
-// errors become assistant prose followed by end_turn. Preserve the existing RequestError boundary
-// after the upstream current-turn/retry guards, without interpreting assistant text in the app.
+// Keep the failure on the rejected prompt. Retry and unrelated-turn notifications
+// have already been routed before this point in the pinned 1.6.2 handler.
 export const patchCodexAcpPromptFailureSource = (source: string): string => {
-  if (source.includes(CODEX_ACP_PROMPT_FAILURE_REPLACEMENT)) return source
-  const matches = source.split(CODEX_ACP_PROMPT_FAILURE_SOURCE).length - 1
-  if (matches === 1) {
-    return source.replace(CODEX_ACP_PROMPT_FAILURE_SOURCE, CODEX_ACP_PROMPT_FAILURE_REPLACEMENT)
-  }
-  if (matches > 1 || source.includes('createErrorEvent(params)')) {
+  if (!source.includes('createErrorEvent(params)')) return source
+  const replacement = CODEX_ACP_PROMPT_FAILURE_GUARD + '\n    return null;'
+  const previous = CODEX_ACP_PROMPT_FAILURE_GUARD + '\n' + CODEX_ACP_PROMPT_FAILURE_SOURCE
+  try {
+    return replaceAdapterFragment(
+      source,
+      source.includes(previous) ? previous : CODEX_ACP_PROMPT_FAILURE_SOURCE,
+      replacement
+    )
+  } catch {
     throw new Error('Pinned Codex ACP prompt-failure patch no longer matches the adapter bundle')
   }
-  // Small installation fixtures omit the error handler, like the usage-patch fixtures above.
-  return source
 }
 
 // The pinned adapter waits only for a successful compaction item. Capture the native turn as
@@ -1039,6 +1039,29 @@ ${spawnEnd}`
     return { ...error, message: "Authentication required", additionalDetails: null,
       codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } } };
   }`
+  // The active non-AIR error path used to echo its diagnostic, including in
+  // previously normalized installations. Match the complete pinned tail for each revision.
+  const quotaFailure = `    if (error62 === "usageLimitExceeded") {
+      this.failure = RequestError.internalError(
+        this.createTurnErrorData(params.error)
+      );
+    }`
+  const previous401 = `    if (this.getHttpStatusCode(error62) === 401) {
+      this.failure = this.openScienceTurnFailure(params.error);
+      return null;
+    }
+`
+  const recordFailure = '    this.failure ??= this.openScienceTurnFailure(params.error);'
+  const previousMark =
+    '    if (this.failure !== null) {\n      failuresShownAsMessages.add(this.failure);\n    }'
+  const previousEcho =
+    '    return createAgentTextMessageChunk(`${readableServiceErrorMessage(params.error.message)}\n\n`);'
+  const oldTail = [
+    (source.includes(previous401) ? previous401 : '') + quotaFailure,
+    ...(source.includes(recordFailure + '\n' + previousMark) ? [recordFailure] : []),
+    previousMark,
+    source.includes(previousMark + '\n    return null;') ? '    return null;' : previousEcho
+  ].join('\n')
   const fragments = [
     [
       '  async createErrorEvent(params) {',
@@ -1049,15 +1072,6 @@ ${spawnEnd}`
     [
       '  async handleFailedTurn(turn) {',
       '  async handleFailedTurn(turn) {\n    if (turn.error) turn = { ...turn, error: this.openScienceProvider401(turn.error) };'
-    ],
-    [
-      '    if (error62 === "usageLimitExceeded") {\n      this.failure = RequestError.internalError(',
-      `    if (this.getHttpStatusCode(error62) === 401) {
-      this.failure = this.openScienceTurnFailure(params.error);
-      return null;
-    }
-    if (error62 === "usageLimitExceeded") {
-      this.failure = RequestError.internalError(`
     ],
     [
       startup,
@@ -1161,9 +1175,12 @@ ${quota}`
       }
     }`
     ],
+    [oldTail, [quotaFailure, recordFailure, '    return null;'].join('\n')],
+    // All native turn failures leave this handler here, including completion-only
+    // and AIR authentication failures. v2 already reports them in its idle state.
     [
-      '    if (this.failure !== null) {\n      failuresShownAsMessages.add(this.failure);',
-      '    this.failure ??= this.openScienceTurnFailure(params.error);\n    if (this.failure !== null) {\n      failuresShownAsMessages.add(this.failure);'
+      '  getFailure() {\n    return this.failure;',
+      '  getFailure() {\n    if (this.failure) failuresShownAsMessages.add(this.failure);\n    return this.failure;'
     ],
     ['  createTurnErrorData(error62) {', `${errorFactory}\n  createTurnErrorData(error62) {`]
   ] as const

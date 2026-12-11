@@ -264,9 +264,12 @@ class AcpSessionUpdateProjector {
       }
     }
     const projection = this.codexSkillActivity.projectWithContext(
-      this.options.separateProviderNotices === true
-        ? normalizeProviderSessionNotice(routed, routing.framework, runtimeEvent)
-        : runtimeEvent
+      normalizeProviderSessionNotice(
+        routed,
+        routing.framework,
+        runtimeEvent,
+        this.options.separateProviderNotices === true
+      )
     )
     const originalEvent = projection.event
     const outputPrefix =

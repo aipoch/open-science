@@ -16,7 +16,7 @@ const log = createLogger('agent')
 
 const packageName = '@agentclientprotocol/claude-agent-acp'
 // Bump the revision when the managed dependency lock or patch changes.
-export const claudeAcpAdapterRevision = '0.70.0-2'
+export const claudeAcpAdapterRevision = '0.70.0-5'
 export const claudeAcpInstallationReceipt = '.open-science-claude-acp'
 export const claudeAcpAdapterPath = 'node_modules/' + packageName + '/dist'
 

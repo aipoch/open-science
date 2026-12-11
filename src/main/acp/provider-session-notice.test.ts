@@ -78,6 +78,36 @@ const ui = {
 };`
 
 describe('provider session notice provenance', () => {
+  it('limits the default Pi bridge to the strict unscoped retry producer', () => {
+    const retry = notification('Retry detail', { pi: { notice: 'auto_retry' } })
+    const retryEvent = toAcpRuntimeEvent(retry, 'retry', 42)
+    expect(normalizeProviderSessionNotice(retry, 'pi', retryEvent, false)).toMatchObject({
+      kind: 'system',
+      status: 'provider-notice',
+      level: 'warning'
+    })
+    expect(normalizeProviderSessionNotice(retry, 'codex', retryEvent, false)).toBe(retryEvent)
+    for (const source of [
+      notification('Retry detail', { pi: { notice: 'auto_retry' } }, 'model-message'),
+      notification('Retry detail', { pi: { notice: 'auto_retry', failure: 'fatal' } }),
+      notification('Retry detail', { pi: { notice: 'auto_retry' }, failure: true }),
+      notification('Retry detail', {
+        pi: { notify: { level: 'warning', message: 'Retry detail' } }
+      }),
+      notification('Retry detail', {
+        'open-science/provider-notice': { version: 1, level: 'warning' }
+      }),
+      notification('Retrying (attempt 1/3) is model prose'),
+      {
+        sessionId: 'session-notice',
+        update: { sessionUpdate: 'session_info_update', _meta: { pi: { notice: 'auto_retry' } } }
+      } as SessionNotification
+    ]) {
+      const event = toAcpRuntimeEvent(source, 'ordinary-chat', 42)
+      expect(normalizeProviderSessionNotice(source, 'pi', event, false)).toBe(event)
+    }
+  })
+
   it.each([undefined, 'info', 'warning', 'error'] as const)(
     'bridges the original Pi retry and notify producers without rewriting the adapter: %s',
     (level) => {

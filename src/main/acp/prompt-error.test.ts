@@ -20,6 +20,156 @@ const agentError = (
   code = -32603
 ): Error => Object.assign(new Error(message), { code, data, name: 'RequestError' })
 
+describe('native adapter terminal failure contracts', () => {
+  it.each(['Rate limit reached', '稍后再试'])(
+    'recognizes Claude errorKind independent of prose: %s',
+    (message) => {
+      const error = RequestError.internalError({ errorKind: 'rate_limit' }, `API Error: ${message}`)
+      expect(classifyFailure(collectPromptFailureFacts(error))).toMatchObject({
+        category: 'service',
+        reason: 'service/rate-limited',
+        responseMessage: `API Error: ${message}`,
+        diagnostics: { code: 'rate_limit' }
+      })
+    }
+  )
+
+  it.each([
+    ['rate_limit_error', 'rate_limit_exceeded', 'service/rate-limited'],
+    ['rate_limit_error', 'insufficient_quota', 'configuration/billing'],
+    ['insufficient_quota', 'insufficient_quota', 'configuration/billing'],
+    ['authentication_error', 'invalid_api_key', 'configuration/auth-failed']
+  ] as const)(
+    'retains Pi assistant-error provenance and provider code %s',
+    (type, code, reason) => {
+      const status = type === 'authentication_error' ? 401 : 429
+      const body = JSON.stringify({ type, code, message: 'Provider declined this turn' })
+      const data = {
+        pi: {
+          assistantError: true,
+          failure: type === 'authentication_error' ? 'auth_required' : 'rate_limited'
+        }
+      }
+      const error = RequestError.internalError(data, `${status}: ${body}`)
+      expect(error.data).toEqual(data)
+      expect(classifyFailure(collectPromptFailureFacts(error))).toMatchObject({
+        reason,
+        responseMessage: 'Provider declined this turn',
+        diagnostics: {
+          status,
+          code: reason === 'configuration/billing' ? 'insufficient_quota' : type
+        }
+      })
+    }
+  )
+
+  it('recognizes Codex native other plus provider envelope without inventing a configuration cause', () => {
+    const body = JSON.stringify({
+      error: {
+        type: 'invalid_request_error',
+        code: 'invalid_request_error',
+        message: 'Provider declined this turn'
+      }
+    })
+    const error = RequestError.internalError({ message: body, codexErrorInfo: 'other' }, body)
+    expect(classifyFailure(collectPromptFailureFacts(error))).toMatchObject({
+      category: 'service',
+      reason: 'service/provider-error',
+      responseMessage: 'Provider declined this turn'
+    })
+  })
+
+  it('does not attribute an unrelated Codex error using a different retained message', () => {
+    const body = JSON.stringify({
+      error: { type: 'invalid_request_error', message: 'Provider declined this turn' }
+    })
+    const error = RequestError.internalError(
+      { message: 'Local adapter failure', codexErrorInfo: 'other' },
+      body
+    )
+    expect(classifyFailure(collectPromptFailureFacts(error)).category).toBe('internal')
+  })
+
+  it.each([
+    ['claude-code', { errorKind: 'server_error' }, 'API Error: 500 Connection terminated.'],
+    [
+      'claude-code',
+      { errorKind: 'server_error' },
+      'API Error: Connection to the API was lost (ECONNRESET). This is usually temporary — try again.'
+    ],
+    [
+      'claude-code',
+      { errorKind: 'server_error' },
+      'API Error: Connection lost mid-response. The response above may be incomplete.'
+    ],
+    ['opencode', { service: 'session', errorName: 'APIError' }, 'Connection reset by server'],
+    [
+      'codex',
+      {
+        codexErrorInfo: 'other',
+        message:
+          'stream disconnected before completion: Transport error: network error: error decoding response body'
+      },
+      'stream disconnected before completion: Transport error: network error: error decoding response body'
+    ],
+    ['pi', { pi: { assistantError: true, failure: 'unknown' } }, 'Connection interrupted.'],
+    ['pi', { pi: { assistantError: true, failure: 'unknown' } }, 'terminated']
+  ] as const)(
+    'recognizes an interrupted %s response only after its model output',
+    (frameworkId, data, message) => {
+      const error = RequestError.internalError(data, message)
+      const context = { frameworkId, responseStarted: true }
+      expect(classifyFailure(collectPromptFailureFacts(error, context))).toMatchObject({
+        category: 'service',
+        reason: 'service/response-interrupted',
+        diagnostics: { adapterCode: 'network', phase: 'stream' }
+      })
+      expect(classifyFailure(collectPromptFailureFacts(error, { frameworkId })).reason).not.toBe(
+        'service/response-interrupted'
+      )
+      expect(classifyFailure(collectPromptFailureFacts(error, context)).responseMessage).toBe(
+        message
+      )
+    }
+  )
+
+  it('uses the native Codex disconnect tag even without its legacy error text', () => {
+    const error = RequestError.internalError(
+      { codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } } },
+      'The stream ended unexpectedly'
+    )
+    for (const responseStarted of [false, true]) {
+      const facts = collectPromptFailureFacts(error, { frameworkId: 'codex', responseStarted })
+      expect(classifyFailure(facts).reason).toBe(
+        responseStarted ? 'service/response-interrupted' : 'service/connection-failed'
+      )
+    }
+  })
+
+  it('retains a reported HTTP rejection on a native Codex disconnect', () => {
+    const error = RequestError.internalError(
+      { codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } } },
+      'The stream ended unexpectedly'
+    )
+    const facts = collectPromptFailureFacts(error, { frameworkId: 'codex', responseStarted: true })
+    expect(classifyFailure(facts).reason).toBe('service/rate-limited')
+  })
+
+  it.each([
+    [{}, '500 Internal server error'],
+    [{ errorKind: 'server_error' }, 'API Error: 500 Internal server error'],
+    [{ codexErrorInfo: 'other', message: 'Adapter failed' }, 'Adapter failed'],
+    [{}, '{"error":{"type":"invalid_request_error","message":"Unattributed error"}}']
+  ])('preserves unattributed internal failures: %j', (data, message) => {
+    const error = RequestError.internalError(data, message)
+    expect(
+      classifyFailure(
+        collectPromptFailureFacts(error, { frameworkId: 'claude-code', responseStarted: true })
+      ).category
+    ).toBe('internal')
+  })
+})
+
 describe('describePromptError', () => {
   it('rewords a provider JSON resource_not_found into an actionable message with the model name', () => {
     const error = agentError(

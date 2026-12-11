@@ -10780,55 +10780,58 @@ describe('ConversationPanel unified failure notices', () => {
     expect(slot()?.dataset.noticeCategory).toBe('session')
   })
 
-  it('preserves provider interruption details while resuming the existing session', async () => {
-    const resume = vi.fn().mockResolvedValue(undefined)
-    const revise = vi.fn()
-    const failure = {
-      category: 'service' as const,
-      reason: 'service/response-interrupted' as const,
-      diagnostics: {
-        protocol: 'chat-completions' as const,
-        phase: 'stream',
-        requestId: 'cut-stream',
-        provider: 'Example Provider',
-        model: 'example-model'
-      }
-    }
-    renderPanel({
-      view: {
-        activeSession: {
-          ...errorSession,
-          status: 'idle',
-          failure,
-          resumeRecovery: { kind: 'resume-required', cause: 'connection-lost' },
-          messages: [
-            {
-              ...planOriginMessages()[0],
-              turnOutcome: {
-                kind: 'interrupted',
-                settledAt: 2,
-                cause: 'connection-lost',
-                recovery: 'resume',
-                failure
-              }
-            }
-          ]
+  it.each(['chat-completions', undefined] as const)(
+    'preserves provider interruption details while resuming the existing session (%s)',
+    async (protocol) => {
+      const resume = vi.fn().mockResolvedValue(undefined)
+      const revise = vi.fn()
+      const failure = {
+        category: 'service' as const,
+        reason: 'service/response-interrupted' as const,
+        diagnostics: {
+          protocol,
+          phase: 'stream',
+          requestId: 'cut-stream',
+          provider: 'Example Provider',
+          model: 'example-model'
         }
-      },
-      conversation: { actions: { resume, revise } }
-    })
-    expect(slot()?.textContent).toContain('The model response was interrupted')
-    expect(slot()?.textContent).toContain('This turn was interrupted. Resume to continue.')
-    const summary = slot()?.querySelector('details > summary')
-    expect(summary?.textContent).toContain('provider: Example Provider')
-    expect(summary?.textContent).toContain('model: example-model')
-    expect(slot()?.querySelector('pre')?.textContent).toContain('cut-stream')
-    expect(slot()?.querySelector('[aria-label="Dismiss error"]')).toBeNull()
-    expect(action('retry')).toBeNull()
-    await act(async () => action('resume')?.click())
-    expect(resume).toHaveBeenCalledOnce()
-    expect(revise).not.toHaveBeenCalled()
-  })
+      }
+      renderPanel({
+        view: {
+          activeSession: {
+            ...errorSession,
+            status: 'idle',
+            failure,
+            resumeRecovery: { kind: 'resume-required', cause: 'connection-lost' },
+            messages: [
+              {
+                ...planOriginMessages()[0],
+                turnOutcome: {
+                  kind: 'interrupted',
+                  settledAt: 2,
+                  cause: 'connection-lost',
+                  recovery: 'resume',
+                  failure
+                }
+              }
+            ]
+          }
+        },
+        conversation: { actions: { resume, revise } }
+      })
+      expect(slot()?.textContent).toContain('The model response was interrupted')
+      expect(slot()?.textContent).toContain('This turn was interrupted. Resume to continue.')
+      const summary = slot()?.querySelector('details > summary')
+      expect(summary?.textContent).toContain('provider: Example Provider')
+      expect(summary?.textContent).toContain('model: example-model')
+      expect(slot()?.querySelector('pre')?.textContent).toContain('cut-stream')
+      expect(slot()?.querySelector('[aria-label="Dismiss error"]')).toBeNull()
+      expect(action('retry')).toBeNull()
+      await act(async () => action('resume')?.click())
+      expect(resume).toHaveBeenCalledOnce()
+      expect(revise).not.toHaveBeenCalled()
+    }
+  )
 
   it('checks the exact send receipt without resending and only offers send after its rollback', async () => {
     const activeSession = { ...errorSession, status: 'idle' as const, error: undefined }

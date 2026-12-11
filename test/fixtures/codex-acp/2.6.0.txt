@@ -183,6 +183,9 @@ var PromptTokenUsage = class {
   }
 };
 class Adapter {
+  getFailure() {
+    return this.failure;
+  }
   async handleFailedTurn(turn) {
     if (turn.status === "failed" && this.isAuthenticationRequiredError(turn.error?.codexErrorInfo ?? null)) {
       this.failure = RequestError.authRequired();

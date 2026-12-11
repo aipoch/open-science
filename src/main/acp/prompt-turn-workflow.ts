@@ -1,4 +1,5 @@
 import { currentSendAttempt, writeSendAttempt } from '../send-attempt-diagnostics'
+import { isRecord } from '../value-guards'
 import { assertTaskRunTracingReady, requiresTaskRunTracing } from './task-run-tracing'
 import { SCHEDULE_TURN_META, scheduleTurnPromptText } from '../../shared/session-schedules'
 import { taskPromptOwnerOf } from '../../shared/task-continuation'
@@ -737,6 +738,7 @@ class AcpPromptTurnWorkflow {
     let userMessageEmitted = false
     let notebookProviderDispatched = false
     let everDispatched = false
+    let responseStarted = false
     let sideChatRelay: ReturnType<NonNullable<typeof env.sideChatRelays>['claim']>
     let sideChatRelaySettled = false
     const notebookWorkingFiles = new NotebookWorkingFileObserver()
@@ -1027,6 +1029,7 @@ class AcpPromptTurnWorkflow {
             return this.checkpoint(interaction)
           },
           onDispatchAttempt: () => {
+            responseStarted = false
             releaseNotebookBranch = env.observeNotebookExecutionLoop?.({
               appSessionId: sessionId,
               providerSessionId: session.sessionId,
@@ -1112,6 +1115,29 @@ class AcpPromptTurnWorkflow {
           // notifications left Reviewer Corrections with only the [Auditor] prompt persisted, so the
           // fix loop could never observe the completed correction and refused its scoped re-review.
           routeNotification: (notification) => {
+            if (notification.update.sessionUpdate === 'tool_call') responseStarted = false
+            const update = notification.update
+            if (
+              !responseStarted &&
+              (frameworkId === 'pi' ||
+                frameworkId === 'claude-code' ||
+                frameworkId === 'opencode' ||
+                frameworkId === 'codex') &&
+              update.sessionUpdate === 'agent_message_chunk' &&
+              update.content.type === 'text' &&
+              update.content.text.trim()
+            ) {
+              const meta = update._meta
+              const claudeMeta = isRecord(meta?.claudeCode) ? meta.claudeCode : undefined
+              // Pi model chunks have no metadata; retry/notify chunks do. Claude marks
+              // subagent and compaction output independently of top-level model text.
+              responseStarted =
+                frameworkId === 'pi'
+                  ? meta === undefined || meta === null || Object.keys(meta).length === 0
+                  : !claudeMeta?.parentToolUseId &&
+                    claudeMeta?.isContextCompaction !== true &&
+                    !meta?.['open-science/provider-notice']
+            }
             if (planToolWait.failed(notification)) plan.toolWaitFailed?.(interaction)
             this.safeCallback('Notebook working-file observation failed', () =>
               notebookWorkingFiles.observe(notification)
@@ -1224,6 +1250,8 @@ class AcpPromptTurnWorkflow {
         ...(model ? { model } : {}),
         ...(teamTurnBilling ? { teamTurnBilling } : {}),
         providerName: promptBackend?.providerName,
+        frameworkId: promptBackend?.framework.id,
+        responseStarted,
         emitUserMessage,
         emitArtifact: (onPublished) => artifacts.publish(sessionId, artifact, onPublished),
         disposeArtifact: () => artifacts.dispose(artifact),

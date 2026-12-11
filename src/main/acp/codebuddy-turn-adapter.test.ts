@@ -1,6 +1,8 @@
 import type { PromptResponse, SessionNotification } from '@agentclientprotocol/sdk'
 import { describe, expect, it } from 'vitest'
 
+import { classifyFailure } from '../../shared/failure/classify'
+import { collectPromptFailureFacts } from './prompt-error'
 import { codeBuddyTurnAdapter } from './codebuddy-turn-adapter'
 
 const usageUpdate = (
@@ -21,6 +23,130 @@ const usageUpdate = (
 })
 
 describe('CodeBuddy turn adapter', () => {
+  it.each([
+    [429, 'rate_limit_error', 'Rate limit reached', 'service/rate-limited'],
+    [429, 'insufficient_quota', 'You exceeded your current quota', 'configuration/billing'],
+    [
+      400,
+      'invalid_request_error',
+      'Unsupported parameter: invalid_test',
+      'configuration/request-invalid'
+    ]
+  ] as const)(
+    'normalizes the native nested HTTP %s envelope without leaking vendor details',
+    (status, type, message, reason) => {
+      const error = codeBuddyTurnAdapter.getPromptError?.({
+        stopReason: 'refusal',
+        _meta: {
+          'codebuddy.ai/errorMessage': JSON.stringify({
+            code: status === 429 ? -32003 : -32603,
+            message: status === 429 ? 'Quota exceeded: 429 vendor wrapper' : 'Internal error',
+            data: {
+              code: 0,
+              type,
+              message,
+              statusCode: status,
+              category: 'quota',
+              details: 'https://private.example/account?key=secret'
+            }
+          })
+        }
+      })
+      expect(classifyFailure(collectPromptFailureFacts(error))).toMatchObject({
+        reason,
+        diagnostics: { status, protocol: 'chat-completions' }
+      })
+      expect(JSON.stringify(error)).not.toMatch(/private|secret|vendor wrapper/)
+    }
+  )
+
+  it('keeps unverified refusals separate from provider transport failures', () => {
+    expect(
+      codeBuddyTurnAdapter.getPromptError?.({
+        stopReason: 'end_turn',
+        _meta: { 'codebuddy.ai/errorMessage': 'HTTP 429' }
+      })
+    ).toBeUndefined()
+    expect(codeBuddyTurnAdapter.getPromptError?.({ stopReason: 'refusal' })).toBeUndefined()
+    const error = codeBuddyTurnAdapter.getPromptError?.({
+      stopReason: 'refusal',
+      _meta: { 'codebuddy.ai/errorMessage': '{malformed secret' }
+    })
+    expect(classifyFailure(collectPromptFailureFacts(error)).category).toBe('internal')
+  })
+
+  it('recovers exhausted native network retries after partial output and releases turn state', async () => {
+    const probe = await codeBuddyTurnAdapter.begin({
+      providerSessionId: 'provider-session-1',
+      cwd: '/workspace'
+    })
+    const observe = (update: Record<string, unknown>, sessionId = 'provider-session-1'): void =>
+      probe.observe?.({ sessionId, update })
+    const retry = {
+      sessionUpdate: 'session_info_update',
+      _meta: { 'codebuddy.ai/agentPhase': { phase: 'retrying', retry: { reason: 'network' } } }
+    }
+    observe(retry, 'another-session')
+    expect(probe.getPromptError?.({ stopReason: 'cancelled' })).toBeUndefined()
+    observe({
+      sessionUpdate: 'agent_message_chunk',
+      messageId: 'hook-message',
+      content: { type: 'text', text: 'Hook diagnostic' },
+      _meta: {
+        'codebuddy.ai/messageId': 'hook-message',
+        'codebuddy.ai/hook': { event: 'UserPromptSubmit', status: 'success', exitCode: 0 }
+      }
+    })
+    observe(retry)
+    expect(
+      classifyFailure(
+        collectPromptFailureFacts(probe.getPromptError?.({ stopReason: 'cancelled' }))
+      )
+    ).toMatchObject({ reason: 'service/connection-failed', diagnostics: { phase: 'response' } })
+    observe({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'partial model output' }
+    })
+    observe(retry)
+    const error = probe.getPromptError?.({ stopReason: 'cancelled' })
+    expect(classifyFailure(collectPromptFailureFacts(error))).toMatchObject({
+      reason: 'service/response-interrupted',
+      diagnostics: { adapterCode: 'network', phase: 'stream' }
+    })
+    expect(probe.getPromptError?.({ stopReason: 'end_turn' })).toBeUndefined()
+    await probe.cancel()
+    expect(probe.getPromptError?.({ stopReason: 'cancelled' })).toBeUndefined()
+    const next = await codeBuddyTurnAdapter.begin({
+      providerSessionId: 'provider-session-1',
+      cwd: '/workspace'
+    })
+    expect(next.getPromptError?.({ stopReason: 'cancelled' })).toBeUndefined()
+  })
+
+  it('clears recovered retry evidence when the model moves on to a tool', async () => {
+    const probe = await codeBuddyTurnAdapter.begin({
+      providerSessionId: 'provider-session-1',
+      cwd: '/workspace'
+    })
+    probe.observe?.({
+      sessionId: 'provider-session-1',
+      update: {
+        sessionUpdate: 'session_info_update',
+        _meta: { 'codebuddy.ai/agentPhase': { phase: 'retrying', retry: { reason: 'network' } } }
+      }
+    })
+    expect(
+      classifyFailure(
+        collectPromptFailureFacts(probe.getPromptError?.({ stopReason: 'cancelled' }))
+      )
+    ).toMatchObject({ reason: 'service/connection-failed' })
+    probe.observe?.({
+      sessionId: 'provider-session-1',
+      update: { sessionUpdate: 'tool_call', toolCallId: 'tool-1' }
+    })
+    expect(probe.getPromptError?.({ stopReason: 'cancelled' })).toBeUndefined()
+  })
+
   it('sums every model call into turn usage and keeps the last call as context usage', async () => {
     const probe = await codeBuddyTurnAdapter.begin({
       providerSessionId: 'provider-session-1',

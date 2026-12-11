@@ -50,18 +50,61 @@ for (const statement of contract.statements) {
 
 const modelContext = { provider: 'Example Provider', model: 'example-model' }
 
-it('directs a rejected provider credential to Settings for HTTP 401', () => {
+it('offers credential and account recovery for HTTP 401 auth failures', () => {
   const failure: ClassifiedFailure = {
     category: 'configuration',
     reason: 'configuration/auth-failed',
     diagnostics: { status: 401 }
   }
   expect(noticePresentation(failure)).toMatchObject({
-    descriptionKey:
-      'The provider rejected the API credentials. Check the API key in Settings before retrying.',
-    primaryAction: 'open-provider-settings'
+    titleKey: 'Model provider credentials need attention',
+    descriptionKey: 'Check your credentials, model and account settings, then retry.',
+    primaryAction: 'open-provider-settings',
+    secondaryActions: ['retry'],
+    feedback: 'link'
   })
 })
+
+it.each([
+  ['Invalid credentials', undefined, 'Model provider error'],
+  ['Your account session expired', undefined, 'Model provider error'],
+  ['Invalid credentials', 'responses', 'Model provider credentials need attention']
+] as const)(
+  'preserves reported HTTP 401 presentation for %s (%s)',
+  (responseMessage, protocol, titleKey) => {
+    expect(
+      noticePresentation({
+        category: 'configuration',
+        reason: 'configuration/auth-failed',
+        responseMessage,
+        diagnostics: { status: 401, ...(protocol ? { protocol } : {}) }
+      })
+    ).toMatchObject({
+      titleKey,
+      descriptionKey: 'Check your credentials, model and account settings, then retry.',
+      primaryAction: 'open-provider-settings',
+      secondaryActions: ['retry'],
+      feedback: 'none'
+    })
+  }
+)
+
+it.each([
+  ['service/rate-limited', 'Request limited'],
+  ['service/response-interrupted', 'The model response was interrupted']
+] as const)(
+  'keeps the recovery title for %s when the provider includes a diagnostic',
+  (reason, titleKey) => {
+    expect(
+      noticePresentation({
+        category: 'service',
+        reason,
+        responseMessage: 'Private provider diagnostic',
+        diagnostics: {}
+      })
+    ).toMatchObject({ titleKey, primaryAction: 'retry', feedback: 'none' })
+  }
+)
 
 it.each<ClassifiedFailure>([
   { category: 'internal', reason: 'internal/payload-expired', diagnostics: modelContext },

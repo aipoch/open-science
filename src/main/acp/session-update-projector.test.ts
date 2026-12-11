@@ -247,7 +247,117 @@ describe('AcpSessionUpdateProjector', () => {
     }
   )
 
-  it.each(['codex', 'claude-code'] as const)(
+  it.each([undefined, false])(
+    'separates only unscoped Pi retries in normal chat and retains other notices (opt-in: %s)',
+    (separateProviderNotices) => {
+      const projector = createProjector(undefined, true, undefined, separateProviderNotices)
+      const routing: TestRouting = {
+        framework: 'pi',
+        eventId: 'pi-runtime',
+        visible: true,
+        reconnectPending: false,
+        mcpServerNames: []
+      }
+      const chunk = (
+        text: string,
+        meta?: Record<string, unknown>,
+        messageId?: string
+      ): SessionNotification => ({
+        sessionId: 'pi-session',
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text },
+          ...(meta ? { _meta: meta } : {}),
+          ...(messageId ? { messageId } : {})
+        }
+      })
+      {
+        const effects = projector.route(
+          chunk('HTTP 503: runtime diagnostic', { pi: { notice: 'auto_retry' } }),
+          routing
+        )
+        expect(effects.some((effect) => effect.kind === 'context-observation')).toBe(false)
+        expect(effects.filter((effect) => effect.kind === 'visible-event')).toMatchObject([
+          {
+            event: {
+              kind: 'system',
+              level: 'warning',
+              status: 'provider-notice',
+              text: 'HTTP 503: runtime diagnostic'
+            }
+          }
+        ])
+      }
+      for (const notification of [
+        ...['info', 'warning', 'error'].flatMap((level) => [
+          chunk(`Extension notification ${level}`, {
+            pi: { notify: { level, message: `Extension notification ${level}` } }
+          }),
+          chunk(`Canonical runtime notification ${level}`, {
+            'open-science/provider-notice': { version: 1, level }
+          })
+        ]),
+        chunk('Extension notification default', {
+          pi: { notify: { level: 'info', message: 'Extension notification default' } }
+        }),
+        chunk('Partial model answer.'),
+        chunk('Retrying the request is appropriate.'),
+        chunk('Scoped model text.', { pi: { notice: 'auto_retry' } }, 'model-message'),
+        chunk('Unknown producer.', { pi: { notice: 'auto_retry', failure: 'fatal' } }),
+        chunk('Unscoped failure.', { pi: { notice: 'auto_retry' }, failure: true })
+      ]) {
+        const effects = projector.route(notification, routing)
+        expect(effects.some((effect) => effect.kind === 'context-observation')).toBe(true)
+        expect(effects.filter((effect) => effect.kind === 'visible-event')).toMatchObject([
+          {
+            event: {
+              kind: 'message',
+              role: 'assistant',
+              text:
+                notification.update.sessionUpdate === 'agent_message_chunk'
+                  ? notification.update.content.type === 'text'
+                    ? notification.update.content.text
+                    : ''
+                  : ''
+            }
+          }
+        ])
+      }
+      expect(projector.finishAssistantOutput('pi-session')).toEqual([])
+      projector.dispose()
+    }
+  )
+
+  it.each(['info', 'warning', 'error'] as const)(
+    'continues separating Pi %s notifications when opted in',
+    (level) => {
+      const projector = createProjector(undefined, true, undefined, true)
+      const effects = projector.route(
+        {
+          sessionId: 'pi-opt-in',
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'Extension notification' },
+            _meta: { pi: { notify: { level, message: 'Extension notification' } } }
+          }
+        },
+        {
+          framework: 'pi',
+          eventId: 'pi-notify',
+          visible: true,
+          reconnectPending: false,
+          mcpServerNames: []
+        }
+      )
+      expect(effects.some((effect) => effect.kind === 'context-observation')).toBe(false)
+      expect(effects.filter((effect) => effect.kind === 'visible-event')).toMatchObject([
+        { event: { kind: 'system', status: 'provider-notice', level } }
+      ])
+      projector.dispose()
+    }
+  )
+
+  it.each(['codex', 'claude-code', 'pi'] as const)(
     'publishes %s provider notices without observing them as assistant context when opted in',
     (framework) => {
       const projector = createProjector(undefined, true, undefined, true)
@@ -269,7 +379,7 @@ describe('AcpSessionUpdateProjector', () => {
                 ? 'Warning: Falling back from WebSockets to HTTPS transport. request timed out\n\n'
                 : 'Adapter information'
           },
-          ...(framework === 'claude-code'
+          ...(framework !== 'codex'
             ? { _meta: { 'open-science/provider-notice': { version: 1, level: 'warning' } } }
             : {})
         }

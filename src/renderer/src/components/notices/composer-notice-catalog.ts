@@ -381,13 +381,12 @@ export const noticePresentation = (
       titleKey: 'Request failed',
       descriptionKey: 'The action could not be completed. See details and try again.'
     }
-  const presentation =
+  let presentation =
     (failure.reason && reasonCatalog[failure.reason]) || noticeCatalog[failure.category]
   if (failure.reason === 'configuration/auth-failed' && failure.diagnostics.status === 401)
-    return {
+    presentation = {
       ...presentation,
-      descriptionKey:
-        'The provider rejected the API credentials. Check the API key in Settings before retrying.'
+      descriptionKey: noticeCatalog.configuration.descriptionKey
     }
   if (
     agentFrameworkId &&
@@ -408,6 +407,8 @@ export const noticePresentation = (
     ...presentation,
     titleKey:
       failure.diagnostics.protocol ||
+      failure.reason === 'service/rate-limited' ||
+      failure.reason === 'service/response-interrupted' ||
       (failure.reason === 'configuration/billing' && failure.diagnostics.status === 402) ||
       providerErrorExcerpt(failure.responseMessage)
         ? presentation.titleKey

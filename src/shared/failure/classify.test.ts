@@ -122,6 +122,42 @@ describe('classifyFailure', () => {
       'service/response-interrupted'
     ],
     [
+      {
+        origin: 'provider',
+        status: 500,
+        code: 'server_error',
+        adapterCode: 'network',
+        phase: 'stream'
+      },
+      'service/response-interrupted'
+    ],
+    [
+      { origin: 'provider', status: 401, adapterCode: 'network', phase: 'stream' },
+      'configuration/auth-failed'
+    ],
+    [
+      {
+        origin: 'provider',
+        status: 429,
+        code: 'insufficient_quota',
+        adapterCode: 'network',
+        phase: 'stream'
+      },
+      'configuration/billing'
+    ],
+    [
+      { origin: 'provider', status: 429, adapterCode: 'network', phase: 'stream' },
+      'service/rate-limited'
+    ],
+    [
+      { origin: 'provider', status: 400, adapterCode: 'network', phase: 'stream' },
+      'configuration/request-invalid'
+    ],
+    [
+      { origin: 'provider', status: 404, adapterCode: 'network', phase: 'stream' },
+      'service/provider-error'
+    ],
+    [
       { origin: 'provider', adapterCode: 'protocol', phase: 'missing-done' },
       'service/response-invalid'
     ],

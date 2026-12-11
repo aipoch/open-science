@@ -139,6 +139,28 @@ const setup = (
 }
 
 describe('AcpProviderPromptExecutor', () => {
+  it('checks prompt-scoped terminal failure before accepting a native cancellation', async () => {
+    const fixture = setup([stop({ stopReason: 'cancelled' })])
+    const failure = new Error('exhausted transport retries')
+    const getPromptError = vi.fn(() => failure)
+    fixture.adapter.begin.mockResolvedValue({ ...fixture.probe, getPromptError })
+    await expect(fixture.executor.execute(fixture.input)).rejects.toBe(failure)
+    expect(getPromptError).toHaveBeenCalledWith({ stopReason: 'cancelled' })
+    expect(fixture.captureStop).not.toHaveBeenCalled()
+    expect(fixture.probe.cancel).toHaveBeenCalledOnce()
+  })
+
+  it('keeps an accepted user Stop cancelled even when native transport retries failed', async () => {
+    const fixture = setup([stop({ stopReason: 'cancelled' })])
+    const getPromptError = vi.fn(() => new Error('exhausted transport retries'))
+    fixture.adapter.begin.mockResolvedValue({ ...fixture.probe, getPromptError })
+    await expect(
+      fixture.executor.execute({ ...fixture.input, isUserStopped: () => true })
+    ).resolves.toMatchObject({ kind: 'stopped', response: { stopReason: 'cancelled' } })
+    expect(getPromptError).not.toHaveBeenCalled()
+    expect(fixture.probe.finalize).toHaveBeenCalledOnce()
+  })
+
   it('reads tracing permission after preflight so a saved opt-out applies to the pending prompt', async () => {
     const fixture = setup([stop({ stopReason: 'end_turn' })])
     const preflight = deferred<'active'>()
@@ -247,8 +269,8 @@ describe('AcpProviderPromptExecutor', () => {
         isUserStopped: () => userStopped
       }
       await expect(fixture.executor.execute(input)).rejects.toMatchObject({
-        message: 'CodeBuddy request failed (HTTP 502).',
-        status: 502
+        message: 'CodeBuddy request failed.',
+        data: { status: 502, errorKind: 'provider-error', protocol: 'chat-completions' }
       })
       expect(fixture.captureStop).not.toHaveBeenCalled()
       await expect(fixture.executor.execute(input)).resolves.toMatchObject({

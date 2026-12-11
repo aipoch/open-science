@@ -44,7 +44,9 @@ export const useComposerNotices = (input: {
       failure:
         !cancelled &&
         turn?.outcome.kind === 'interrupted' &&
-        turn.outcome.failure?.diagnostics.protocol
+        (turn.outcome.failure?.diagnostics.protocol ||
+          (recovery.cause === 'connection-lost' &&
+            turn.outcome.failure?.reason === 'service/response-interrupted'))
           ? turn.outcome.failure
           : classifyFailure({ origin: 'session', text: cancelled ? undefined : recovery.error })
     })

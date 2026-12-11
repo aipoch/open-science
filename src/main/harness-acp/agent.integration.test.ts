@@ -4168,3 +4168,67 @@ it.each(['own', 'unrelated'] as const)(
     expect(model.requests).toHaveLength(0)
   }
 )
+
+it.each(['chat-completions', 'responses', 'messages'] as const)(
+  '%s preserves live partial prose when a later provider event fails without replaying diagnostics',
+  async (protocol) => {
+    let providerResponse: ServerResponse | undefined
+    const partial = 'The model made partial progress.'
+    const diagnostic = 'PRIVATE_RUNTIME_DIAGNOSTIC'
+    const model = await modelServer((_body, response) => {
+      providerResponse = response
+      const event =
+        protocol === 'chat-completions'
+          ? { choices: [{ index: 0, delta: { content: partial }, finish_reason: null }] }
+          : protocol === 'responses'
+            ? { type: 'response.output_text.delta', delta: partial }
+            : { type: 'content_block_delta', delta: { type: 'text_delta', text: partial } }
+      response.write(`data: ${JSON.stringify(event)}\n\n`)
+    })
+    const endpoint =
+      protocol === 'chat-completions'
+        ? model.endpoint
+        : model.endpoint.replace('/chat/completions', `/${protocol}`)
+    const f = await fixture(endpoint)
+    const { sessionId } = await f.connection.agent.request(acp.methods.agent.session.new, {
+      cwd: f.directory,
+      mcpServers: []
+    })
+    const prose = (): string =>
+      f.updates
+        .flatMap(({ update }) =>
+          update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text'
+            ? [update.content.text]
+            : []
+        )
+        .join('')
+    const pending = prompt(f.connection, sessionId).catch((error: unknown) => error)
+    // Observe the real ACP notification while the provider connection is still open.
+    await vi.waitFor(() => expect(prose()).toBe(partial))
+    const error = { code: 'server_error', type: 'server_error', message: diagnostic }
+    providerResponse!.end(
+      `data: ${JSON.stringify(protocol === 'chat-completions' ? { error } : { type: 'error', error })}\n\n`
+    )
+    const failure = await pending
+    expect(failure).toMatchObject({ data: { errorKind: 'provider-error', protocol } })
+    expect(prose()).toBe(partial)
+    expect(JSON.stringify(f.updates)).not.toContain(diagnostic)
+    const checkpoint = await createJournalAgentStore({
+      directory: join(f.directory, 'checkpoints')
+    }).load(sessionId)
+    expect(checkpoint?.requests.at(-1)?.status).toBe('failed')
+    // Failed partial output remains a desktop display concern, not committed model context.
+    expect(checkpoint?.messages.filter((message) => message.role === 'assistant')).toEqual([])
+    await f.connection.agent.request(acp.methods.agent.session.close, { sessionId })
+    const resumed = await fixture(endpoint, f.directory)
+    await resumed.connection.agent.request(acp.methods.agent.session.resume, {
+      sessionId,
+      cwd: f.directory,
+      mcpServers: []
+    })
+    expect(JSON.stringify(resumed.updates)).not.toContain(diagnostic)
+    expect(
+      resumed.updates.filter(({ update }) => update.sessionUpdate === 'agent_message_chunk')
+    ).toEqual([])
+  }
+)

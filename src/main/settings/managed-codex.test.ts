@@ -310,6 +310,52 @@ it('reports a provider 401 through the prompt failure instead of sending its tex
   }
 })
 
+it('keeps terminal provider diagnostics on the failed prompt for standard ACP clients', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codex-acp-terminal-'))
+  const adapter = join(root, 'adapter.js')
+  try {
+    await copyFile(new URL('../../../test/fixtures/codex-acp/2.6.0.txt', import.meta.url), adapter)
+    await ensureManagedCodexContextUsage(adapter)
+    const methods = (await readFile(adapter, 'utf8')).split(
+      '// Executable usage and failure methods\n'
+    )[1]
+    const result = await runInNewContext(
+      `${methods}
+      (async () => {
+        const outcomes = [];
+        for (const source of ['event', 'completed']) {
+          for (const code of ['usageLimitExceeded', 'serverOverloaded', 'other', { httpConnectionFailed: { httpStatusCode: 401 } }]) {
+            const adapter = new Adapter();
+            adapter.sessionState = { currentTurnId: 'turn', authConfigured: true };
+            const error = { message: 'Provider failure', codexErrorInfo: code, additionalDetails: null };
+            const update = source === 'event'
+              ? await adapter.createErrorEvent({ turnId: 'turn', willRetry: false, error })
+              : await adapter.handleFailedTurn({ id: 'turn', status: 'failed', error });
+            const failure = adapter.getFailure();
+            outcomes.push({ update: update ?? null, code: failure.data.codexErrorInfo, marked: failuresShownAsMessages.has(failure) });
+          }
+        }
+        return outcomes;
+      })()`,
+      {
+        failuresShownAsMessages: new WeakSet(),
+        RequestError: { internalError: (data: unknown) => ({ data }) }
+      }
+    )
+    const codes = [
+      'usageLimitExceeded',
+      'serverOverloaded',
+      'other',
+      { httpConnectionFailed: { httpStatusCode: 401 } }
+    ]
+    expect(result).toEqual(
+      [...codes, ...codes].map((code) => ({ update: null, code, marked: true }))
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 it('runs Windows Codex command shims through the shell during version verification', async () => {
   const spawnVersion = vi.fn(async () => ({ status: 0, stdout: 'codex-cli 0.166.0' }))
 
@@ -1845,7 +1891,7 @@ describe('Codex terminal error normalization', () => {
       try {
         const handler = await loadManagedCodexErrorHandler(root)
         handler.sessionState.authConfigured = auth
-        await handler.createErrorEvent({
+        const update = await handler.createErrorEvent({
           turnId: 'turn-1',
           willRetry: false,
           error: {
@@ -1854,6 +1900,7 @@ describe('Codex terminal error normalization', () => {
             additionalDetails: null
           }
         })
+        expect(update).toBeNull()
         expect(handler.getFailure()).toMatchObject({
           code: rpcCode,
           data: { codexErrorInfo: code, message: 'Provider could not finish.' }

@@ -11,21 +11,75 @@ index 243386d..f0a16da 100644
      inputTokens: number;
      outputTokens: number;
 diff --git a/node_modules/@agentclientprotocol/claude-agent-acp/dist/acp-agent.js b/node_modules/@agentclientprotocol/claude-agent-acp/dist/acp-agent.js
-index f11169b..32b933c 100644
 --- a/node_modules/@agentclientprotocol/claude-agent-acp/dist/acp-agent.js
 +++ b/node_modules/@agentclientprotocol/claude-agent-acp/dist/acp-agent.js
-@@ -2,6 +2,7 @@
- import { deleteSession, getSessionInfo, getSessionMessages, listSessions, query, } from "@anthropic-ai/claude-agent-sdk";
+@@ -1,7 +1,8 @@
+ import { agent as acpAgent, methods, ndJsonStream, RequestError, } from "@agentclientprotocol/sdk";
+-import { deleteSession, getSessionInfo, getSessionMessages, listSessions, query, } from "@anthropic-ai/claude-agent-sdk";
++import { deleteSession, getSessionInfo, getSessionMessages, importSessionToStore, listSessions, query, } from "@anthropic-ai/claude-agent-sdk";
  import { GOAL_ACTIONS, GOAL_CONTROL_METHOD, GOAL_EXTENSION_VERSION, goalUpdateFromPrompt, parseGoalRequest, toGoalSnapshot, } from "./goal-extension.js";
  import { execFile } from "node:child_process";
 +import { needsFileConfiguration, spawnWithFileConfiguration } from "./open-science-launch.js";
  import { randomUUID } from "node:crypto";
  import { existsSync } from "node:fs";
  import * as fs from "node:fs/promises";
-@@ -569,6 +570,70 @@
+@@ -361,6 +362,51 @@
+ }
+ export function isLocalCommandMetadata(content) {
+     return stripLocalCommandMetadata(content) === null;
++}
++// SDK errors are protocol outcomes, even for clients without AIR failure support.
++// Never classify model prose from its wording alone.
++function isRuntimeErrorMessage(message) {
++    return (typeof message.error === "string" && message.error.length > 0) ||
++        message.isApiErrorMessage === true;
++}
++// Keep the SDK's disk-backed ordering, filtering and compaction optimizations.
++// Its public projection drops runtime-error flags, so recover only UUIDs and classification
++// from the supported streaming importer; never retain a second copy of history.
++async function readSessionHistory(sessionId, retryChanged = true) {
++    const messages = await getSessionMessages(sessionId);
++    if (!messages.some((message) => message.type === "assistant")) {
++        return messages;
++    }
++    const errors = new Map();
++    try {
++        await importSessionToStore(sessionId, {
++            append: async (_key, entries) => {
++                for (const entry of entries) {
++                    if (entry.type === "assistant" && typeof entry.uuid === "string") {
++                        errors.set(entry.uuid, isRuntimeErrorMessage(entry));
++                    }
++                }
++            },
++            load: async () => null,
++        }, { includeSubagents: false });
++    }
++    catch (error) {
++        // Match the SDK's empty-history behavior when deletion wins between reads.
++        // Never fall back to projected messages whose error markers were stripped.
++        if (error instanceof Error &&
++            (error.message === `Session ${sessionId} not found` ||
++                (error.code === "ENOENT" && typeof error.path === "string" &&
++                    path.basename(error.path) === `${sessionId}.jsonl`))) {
++            return retryChanged ? readSessionHistory(sessionId, false) : [];
++        }
++        throw error;
++    }
++    // A replaced file can still import successfully. Retry once, then discard
++    // the inconsistent snapshot so old questions cannot replay without their answers.
++    if (messages.some((message) => message.type === "assistant" && !errors.has(message.uuid))) {
++        return retryChanged ? readSessionHistory(sessionId, false) : [];
++    }
++    return messages.map((message) => errors.get(message.uuid) === true ? { ...message, isApiErrorMessage: true } : message);
+ }
+ /**
+  * True for the synthetic assistant message the CLI injects into the transcript
+@@ -568,8 +614,72 @@
+     }
      extNotification(method, params) {
          return this.ctx.notify(method, params);
-     }
++    }
 +}
 +// Claude snapshots the available tool set when a model request starts. Wait for every MCP server
 +// supplied by the ACP client before returning session/new so the first prompt cannot race startup.
@@ -45,7 +99,7 @@ index f11169b..32b933c 100644
 +export async function waitForMcpServers(query, serverNames, timeoutMs = MCP_STARTUP_TIMEOUT_MS, logger = console) {
 +    if (serverNames.length === 0) {
 +        return;
-+    }
+     }
 +    const pending = new Set(serverNames);
 +    const deadline = Date.now() + timeoutMs;
 +    while (pending.size > 0) {
@@ -82,7 +136,7 @@ index f11169b..32b933c 100644
 +            await delay(Math.min(MCP_STATUS_POLL_INTERVAL_MS, Math.max(0, deadline - Date.now())));
 +        }
 +    }
-+}
+ }
 +// Optional Open-Science host denial feedback; unsupported or absent metadata retains ACP defaults.
 +function permissionDenialMessage(response, fallback) {
 +    const denial = response._meta?.["open-science/permission-denial"];
@@ -90,10 +144,11 @@ index f11169b..32b933c 100644
 +        return denial.reason.trim().slice(0, 2048);
 +    }
 +    return fallback;
- }
++}
  export class ClaudeAcpAgent {
      sessions;
-@@ -1972,6 +2037,7 @@
+     client;
+@@ -1972,6 +2082,7 @@
                                          update: {
                                              sessionUpdate: "agent_message_chunk",
                                              content: { type: "text", text: "Compacting..." },
@@ -101,7 +156,7 @@ index f11169b..32b933c 100644
                                          },
                                      });
                                  }
-@@ -1985,6 +2051,7 @@
+@@ -1985,6 +2096,7 @@
                                          update: {
                                              sessionUpdate: "agent_message_chunk",
                                              content: { type: "text", text: "\n\nCompacting completed." },
@@ -109,7 +164,7 @@ index f11169b..32b933c 100644
                                          },
                                      });
                                  }
-@@ -1996,6 +2063,7 @@
+@@ -1996,6 +2108,7 @@
                                          update: {
                                              sessionUpdate: "agent_message_chunk",
                                              content: { type: "text", text: `\n\nCompacting failed${reason}` },
@@ -117,7 +172,7 @@ index f11169b..32b933c 100644
                                          },
                                      });
                                  }
-@@ -2295,6 +2363,15 @@
+@@ -2295,6 +2408,15 @@
                                      sessionId: message.session_id,
                                      update: {
                                          sessionUpdate: "agent_message_chunk",
@@ -133,7 +188,7 @@ index f11169b..32b933c 100644
                                          content: { type: "text", text },
                                      },
                                  });
-@@ -2446,6 +2523,11 @@
+@@ -2446,6 +2568,11 @@
                                          sessionId: message.session_id,
                                          update: {
                                              sessionUpdate: "agent_message_chunk",
@@ -145,7 +200,16 @@ index f11169b..32b933c 100644
                                              content: {
                                                  type: "text",
                                                  text: `**Model fallback:** ${fallbackNotice}`,
-@@ -2972,7 +3054,7 @@
+@@ -2770,7 +2897,7 @@
+                             }
+                             switch (message.subtype) {
+                                 case "success": {
+-                                    if (message.result.includes("Please run /login")) {
++                                    if (message.is_error && message.result.includes("Please run /login")) {
+                                         await failActiveWithSessionFailure("auth_required", RequestError.authRequired(), message.result);
+                                         break;
+                                     }
+@@ -2972,7 +3099,7 @@
                                      cache_creation_input_tokens: usage.cache_creation_input_tokens ?? prev.cache_creation_input_tokens,
                                  };
                              }
@@ -154,16 +218,44 @@ index f11169b..32b933c 100644
                              if (nextUsage !== lastAssistantTotalUsage) {
                                  lastAssistantTotalUsage = nextUsage;
                                  await sendUpdate({
-@@ -3110,7 +3192,7 @@
+@@ -3110,11 +3237,15 @@
                          // aligned with what the user's current selection is producing.
                          if (message.type === "assistant" && message.parent_tool_use_id === null) {
                              lastAssistantUsage = snapshotFromUsage(message.message.usage);
 -                            lastAssistantTotalUsage = totalTokens(lastAssistantUsage);
 +                            lastAssistantTotalUsage = contextTokens(lastAssistantUsage);
                              lastAssistantWasUsageLimit = isSyntheticUsageLimitMessage(message.message);
-                             if (message.error || lastAssistantWasUsageLimit) {
+-                            if (message.error || lastAssistantWasUsageLimit) {
++                            if (isRuntimeErrorMessage(message) || lastAssistantWasUsageLimit) {
                                  lastAssistantFailureTitle = assistantMessageText(message.message);
-@@ -3718,7 +3800,16 @@
+                             }
++                            else {
++                                lastAssistantFailureTitle = undefined;
++                                lastAssistantError = undefined;
++                            }
+                             if (message.message.model && message.message.model !== "<synthetic>") {
+                                 lastAssistantModel = message.message.model;
+                             }
+@@ -3176,15 +3307,11 @@
+                             await failActiveWithSessionFailure("auth_required", RequestError.authRequired(), assistantMessageText(message.message));
+                             break;
+                         }
+-                        // AIR receives this provider condition on the terminal prompt
+-                        // response as a typed failure whose title is the exact assistant
+-                        // error text captured above. Do not duplicate that text as an
+-                        // ordinary assistant message; legacy clients retain the historical
+-                        // transcript behavior.
++                        // Runtime errors belong to the terminal prompt failure for both
++                        // AIR and standard ACP clients, never to assistant prose.
+                         if (message.type === "assistant" &&
+                             message.parent_tool_use_id === null &&
+-                            (message.error || isSyntheticUsageLimitMessage(message.message)) &&
+-                            supportsAirSessionFailures(this.clientCapabilities)) {
++                            (isRuntimeErrorMessage(message) || isSyntheticUsageLimitMessage(message.message))) {
+                             break;
+                         }
+                         let content;
+@@ -3718,7 +3845,16 @@
          if (this.sessions[params.sessionId]) {
              await this.teardownSession(params.sessionId);
          }
@@ -181,7 +273,29 @@ index f11169b..32b933c 100644
          return {};
      }
      async setSessionMode(params) {
-@@ -4190,7 +4281,7 @@
+@@ -3860,7 +3996,7 @@
+     }
+     async replaySessionHistory(sessionId) {
+         const toolUseCache = {};
+-        const messages = await getSessionMessages(sessionId);
++        const messages = await readSessionHistory(sessionId);
+         const session = this.sessions[sessionId];
+         const forwardSubagentText = session?.forwardSubagentText ?? supportsSubagentTranscript(this.clientCapabilities);
+         const supportsTypedFailures = supportsAirSessionFailures(this.clientCapabilities);
+@@ -3918,6 +4054,12 @@
+                 if (title) {
+                     await sessionFailures.restore(replayTurnId ? `${replayTurnId}:error` : `${sessionId}:history-error:${message.uuid}`, "quota_exhausted", title, message.uuid === activeUsageLimit?.uuid);
+                 }
++                continue;
++            }
++            if (message.type === "assistant" &&
++                message.parent_tool_use_id === null &&
++                (isRuntimeErrorMessage(message) ||
++                    (!supportsTypedFailures && isSyntheticUsageLimitMessage(message.message)))) {
+                 continue;
+             }
+             // @ts-expect-error - untyped in SDK but we handle all of these
+@@ -4190,7 +4332,7 @@
                  else {
                      return {
                          behavior: "deny",
@@ -190,7 +304,7 @@ index f11169b..32b933c 100644
                      };
                  }
              }
-@@ -4263,7 +4354,7 @@
+@@ -4263,7 +4405,7 @@
              else {
                  return {
                      behavior: "deny",
@@ -199,7 +313,7 @@ index f11169b..32b933c 100644
                  };
              }
          };
-@@ -4627,6 +4718,11 @@
+@@ -4627,6 +4769,11 @@
                  sessionId,
                  update: {
                      sessionUpdate: "agent_message_chunk",
@@ -211,7 +325,7 @@ index f11169b..32b933c 100644
                      content: {
                          type: "text",
                          text: `**Fast mode turned off:** ${FAST_MODE_UNAVAILABLE_EXPLANATIONS[nextReason]}.`,
-@@ -4715,6 +4811,7 @@
+@@ -4715,6 +4862,7 @@
          const input = new Pushable();
          const settingsManager = new SettingsManager(params.cwd, {
              logger: this.logger,
@@ -219,7 +333,7 @@ index f11169b..32b933c 100644
          });
          await settingsManager.initialize();
          const mcpServers = {};
-@@ -4761,7 +4858,7 @@
+@@ -4761,7 +4909,7 @@
                  };
              }
          }
@@ -228,19 +342,19 @@ index f11169b..32b933c 100644
          // Extract options from _meta if provided
          const sessionMeta = params._meta;
          const userProvidedOptions = sessionMeta?.claudeCode?.options;
-@@ -4988,6 +5085,11 @@
+@@ -4987,6 +5135,11 @@
+         // Handle abort controller from meta options
          if (abortController?.signal.aborted) {
              throw new Error("Cancelled");
-         }
++        }
 +        if (needsFileConfiguration(options)) {
 +            const stderr = options.stderr ?? (process.env.DEBUG_CLAUDE_AGENT_SDK === "1"
 +                ? (chunk) => process.stderr.write(chunk) : undefined);
 +            options.spawnClaudeCodeProcess = (spawnOptions) => spawnWithFileConfiguration(spawnOptions, stderr);
-+        }
+         }
          const q = query({
              prompt: input,
-             options,
-@@ -4995,8 +5097,11 @@
+@@ -4995,8 +5148,11 @@
          let initializationResult;
          try {
              initializationResult = await q.initializationResult();
@@ -252,7 +366,7 @@ index f11169b..32b933c 100644
              if (creationOpts.resume &&
                  error instanceof Error &&
                  (error.message === "Query closed before response received" ||
-@@ -5259,15 +5364,10 @@
+@@ -5259,15 +5415,10 @@
              session.accumulatedUsage.cachedWriteTokens,
      };
  }
@@ -272,7 +386,7 @@ index f11169b..32b933c 100644
  }
  /**
   * Build the `data` payload attached to a `RequestError.internalError` when we
-@@ -5284,7 +5384,7 @@
+@@ -5284,7 +5435,7 @@
  }
  /** Project a nullable API usage object into our non-null snapshot shape.
   *  Both SDK message_start and assistant message `usage` have `number | null`
