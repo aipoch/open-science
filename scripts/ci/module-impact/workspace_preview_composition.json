@@ -22,7 +22,8 @@
     "src/renderer/src/pages/workspace/previews/PreviewToolContent.test.tsx",
     "src/renderer/src/pages/workspace/previews/PreviewToolContent.tsx",
     "src/renderer/src/pages/workspace/PackageResourceImportDialog.tsx",
-    "src/renderer/src/pages/workspace/PackageResourceImportStatus.tsx"
+    "src/renderer/src/pages/workspace/PackageResourceImportStatus.tsx",
+    "src/renderer/src/pages/workspace/package-resource-import-status.css"
   ],
   "interfacePaths": [
     "src/renderer/src/pages/workspace/FilePreviewDialog.tsx",
