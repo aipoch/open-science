@@ -26,6 +26,8 @@ export const RENDERER_FAILURE_CONTEXTS = [
   'session-apply-durable',
   'session-manifest-save',
   'artifact-reconcile',
+  'reviewer-auto-save',
+  'reviewer-auto-start',
   'session-persistence-unknown'
 ] as const
 export type RendererFailureContext = (typeof RENDERER_FAILURE_CONTEXTS)[number]

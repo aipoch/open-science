@@ -91,6 +91,7 @@ export type ReviewerSessionResult = {
   cwd: string
   promptPrefix?: string
   role: ReviewerSessionRole
+  initialOutputTruncated?: () => Promise<boolean>
 }
 
 export type ReviewerSessionDisposition = {
@@ -98,6 +99,17 @@ export type ReviewerSessionDisposition = {
   // Undefined for frameworks/providers that do not traverse the Responses bridge.
   reviewerBridgeScoped: boolean | undefined
   providerClosed?: Promise<void>
+}
+
+// An ordinary cleanup failure can occur after this session's scope was checked.
+export class ReviewerSessionDisposalError extends Error {
+  constructor(
+    cause: unknown,
+    readonly disposition: ReviewerSessionDisposition
+  ) {
+    super(errorMessage(cause), { cause })
+    void disposition.providerClosed?.catch(() => undefined)
+  }
 }
 
 export type ReviewerSessionSnapshot = {
@@ -186,6 +198,7 @@ const applyOpencodeReviewerMode = async (
 export class ReviewerSessionOwner {
   private readonly activeById = new Map<string, ActiveReviewerSessionOwner>()
   private readonly activeBySession = new WeakMap<ActiveSession, ActiveReviewerSessionOwner>()
+  private readonly clearedBySession = new WeakMap<ActiveSession, ReviewerSessionDisposition>()
   private readonly pendingIds = new Map<string, symbol>()
   private readonly rejectedToolCalls = new Map<string, number>()
 
@@ -471,17 +484,21 @@ export class ReviewerSessionOwner {
 
     const owner = this.activeBySession.get(session)
     this.activeBySession.delete(session)
+    const cleared = this.clearedBySession.get(session)
+    this.clearedBySession.delete(session)
     const ownsActiveIdentity =
       owner !== undefined && this.activeById.get(owner.sessionId)?.token === owner.token
     const rejectedToolCalls = ownsActiveIdentity
       ? (this.rejectedToolCalls.get(owner.sessionId) ?? 0)
-      : 0
-    let reviewerBridgeScoped: boolean | undefined
+      : (cleared?.rejectedToolCalls ?? 0)
+    let reviewerBridgeScoped = cleared?.reviewerBridgeScoped
     if (ownsActiveIdentity && owner) {
       this.activeById.delete(owner.sessionId)
+      const previousFailureCount = cleanupFailures.length
       reviewerBridgeScoped = runCleanup('bridge', () =>
         this.unregisterBridgeSession(owner.sessionId)
       )
+      if (cleanupFailures.length > previousFailureCount) reviewerBridgeScoped = false
       runCleanup('permission-correlations', () =>
         this.dependencies.clearPermissionCorrelations(owner.sessionId)
       )
@@ -497,19 +514,26 @@ export class ReviewerSessionOwner {
       disposeFailure = error
     }
 
-    const providerClosed = ownsActiveIdentity ? owner?.closeProvider?.() : undefined
+    const providerClosed = ownsActiveIdentity
+      ? runCleanup('provider', () => owner?.closeProvider?.())
+      : undefined
     if (owner) this.removeDirectory(owner.cwd)
     if (ownsActiveIdentity) {
       runCleanup('reconnect-retirement', () => this.dependencies.onActiveSessionReleased())
     }
 
-    if (disposeFailed) throw disposeFailure
-    if (cleanupFailures.length > 0) throw cleanupFailures[0]
-    return {
+    const disposition = {
       rejectedToolCalls,
       reviewerBridgeScoped,
       ...(providerClosed ? { providerClosed } : {})
     }
+    if (disposeFailed || cleanupFailures.length > 0) {
+      throw new ReviewerSessionDisposalError(
+        disposeFailed ? disposeFailure : cleanupFailures[0],
+        disposition
+      )
+    }
+    return disposition
   }
 
   invalidatePending(): void {
@@ -520,14 +544,22 @@ export class ReviewerSessionOwner {
   clear(): void {
     this.invalidatePending()
     for (const [sessionId, owner] of this.activeById) {
+      let reviewerBridgeScoped: boolean | undefined
       try {
-        this.unregisterBridgeSession(sessionId)
+        reviewerBridgeScoped = this.unregisterBridgeSession(sessionId)
       } catch (error) {
+        reviewerBridgeScoped = false
         safeLogError('reviewer bridge cleanup after connection close failed', {
           ...diagnosticErrorFields(error),
           sessionId
         })
       }
+      // A completed submission may still be awaiting this session's cleanup. Keep the lease's
+      // scope decision until the caller disposes that exact ActiveSession.
+      this.clearedBySession.set(owner.session, {
+        reviewerBridgeScoped,
+        rejectedToolCalls: this.rejectedToolCalls.get(sessionId) ?? 0
+      })
       this.removeDirectory(owner.cwd)
       try {
         this.dependencies.clearPermissionCorrelations(sessionId)

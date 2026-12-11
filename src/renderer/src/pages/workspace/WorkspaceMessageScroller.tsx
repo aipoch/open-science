@@ -614,7 +614,7 @@ type WorkspaceMessageReviewProps = {
   turnMessageId: string
   activeBranchMessageIds: ReadonlySet<string>
   onGoToTranscript: (intent: GoToTranscriptIntent) => void
-  onRerun: (review: ReviewWithChecks) => Promise<boolean>
+  onRerun?: (review: ReviewWithChecks) => Promise<boolean>
 }
 
 // Keep reviewer updates local to their card. Subscribing the transcript parent to the whole Session
@@ -628,15 +628,30 @@ const WorkspaceMessageReview = ({
   onRerun
 }: WorkspaceMessageReviewProps): React.JSX.Element | null => {
   const reviewIds = useReviewStore(
-    useShallow((state) =>
-      selectReviewRunsForMessage(
+    useShallow((state) => {
+      const reviews = selectReviewRunsForMessage(
         state.reviewsBySession,
         projectId,
         sessionId,
         turnMessageId,
         activeBranchMessageIds
-      ).map((review) => review.id)
-    )
+      )
+      const seenScopes = new Set<string>()
+      const visibleIds: string[] = []
+      // The newest attempt owns progress or an incomplete warning for this scope.
+      // Keep earlier results in the transcript and all attempts in history.
+      for (let index = reviews.length - 1; index >= 0; index--) {
+        const review = reviews[index]
+        const { turnMessageId, agentFrameId, messageBranchId } = review.scope
+        const scopeKey = JSON.stringify([turnMessageId, agentFrameId, messageBranchId])
+        const hasResult =
+          review.outcome !== null || review.checks.length > 0 || !!review.submittedChecks?.length
+        if (seenScopes.has(scopeKey) && !hasResult) continue
+        seenScopes.add(scopeKey)
+        visibleIds.push(review.id)
+      }
+      return visibleIds.reverse()
+    })
   )
 
   if (reviewIds.length === 0) return null
@@ -2822,7 +2837,7 @@ const WorkspaceMessageScrollerImpl = ({
                             turnMessageId={item.message.id}
                             activeBranchMessageIds={activeBranchMessageIds}
                             onGoToTranscript={handleGoToTranscript}
-                            onRerun={handleRerunReview}
+                            onRerun={activeSession?.packageOrigin ? undefined : handleRerunReview}
                           />
                         ) : null}
                         {forkDivider(item.id)}
@@ -2888,7 +2903,7 @@ const WorkspaceMessageScrollerImpl = ({
                             turnMessageId={item.message.id}
                             activeBranchMessageIds={activeBranchMessageIds}
                             onGoToTranscript={handleGoToTranscript}
-                            onRerun={handleRerunReview}
+                            onRerun={activeSession?.packageOrigin ? undefined : handleRerunReview}
                           />
                         ) : null}
                         {forkDivider(item.id)}

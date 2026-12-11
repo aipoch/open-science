@@ -87,6 +87,7 @@ export type ReplayStageProps = {
   followNotebook?: boolean
   // Explicit play/seek restores the current conversation without persisting reader state.
   conversationFocusRequest?: number
+  onBackToConversation?: () => void
   materialsOpen?: boolean
   materialsId?: string
   filesOpen?: boolean
@@ -382,8 +383,10 @@ const StepConversation = memo(function StepConversation({
   resources,
   visibleResourceIds,
   onSelectResource,
-  onAskHistorical
+  onAskHistorical,
+  onBackToConversation
 }: {
+  onBackToConversation?: () => void
   onAskHistorical?: ReplayStageProps['onAskHistorical']
   resources: ReplayResourceMap
   visibleResourceIds: readonly string[]
@@ -449,7 +452,13 @@ const StepConversation = memo(function StepConversation({
           <span>{archivedTime(step.recordedAt) ?? t('Time not recorded')}</span>
         </div>
       ) : null}
-      {step.review ? <ReplayReviewRecord review={step.review} showResults={showResults} /> : null}
+      {step.review ? (
+        <ReplayReviewRecord
+          review={step.review}
+          showResults={showResults}
+          onBackToConversation={onBackToConversation}
+        />
+      ) : null}
       {message && isReviewerCorrectionAttribution(message.attribution) ? (
         <p className="mb-1 text-xs font-medium text-text-300">
           {t('Reviewer requested corrections')}
@@ -628,6 +637,7 @@ const ReplayStageContent = ({
   wide = false,
   followNotebook = false,
   conversationFocusRequest = 0,
+  onBackToConversation,
   materialsOpen = false,
   materialsId,
   filesOpen = false,
@@ -1117,6 +1127,7 @@ const ReplayStageContent = ({
               <StepConversation
                 interactive={fitContainer}
                 onAskHistorical={onAskHistorical}
+                onBackToConversation={onBackToConversation}
                 artifactResources={replayDocument.resources}
                 resources={resources}
                 visibleResourceIds={scene.visibleResourceIds}

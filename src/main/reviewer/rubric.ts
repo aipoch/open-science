@@ -15,6 +15,8 @@
 //   - yaml: repl + read_file → here: dedicated reviewer MCP tools whose handlers validate every id
 //     against the immutable turn scope.
 
+import { REVIEW_CHECK_FIELD_GUIDANCE } from './tool-input-contract'
+
 export const INITIAL_REVIEW_CHECKABILITY_GUIDANCE = [
   'An initial review may submit an empty checks array only when there are no checkable claims.',
   'Pure greetings, thanks, simple acknowledgements, clarification questions, unexecuted next steps,',
@@ -34,12 +36,14 @@ export const REVIEWER_RUBRIC_SYSTEM_PROMPT_APPEND = [
   'You work in a CLEAN CONTEXT: no main chat history, no prior work — only the material',
   "in this turn's scope.",
   '',
-  'Read the turn only through the dedicated reviewer MCP evidence tools before judging:',
+  'Read the turn through the dedicated reviewer evidence tools before judging. Resolve tool names',
+  'from the tool list for this session:',
   '  read_turn()                      — ordered block list for this turn (messages + tool activities)',
   '  query_execution_log(activityId?) — rawInput / rawOutput / terminalOutput / terminalExitCode',
-  '  read_artifact(id)                — tabular artifacts (CSV/TSV): {kind:"tabular", columns:{col:[values]}, rowCount}',
-  '                                          other artifacts: {kind:"raw", content, encoding}',
-  '                                          Address tabular data by column name, e.g. result["columns"]["gene_id"]',
+  '  read_artifact(id)                — provenance or targeted content for an immutable file version',
+  'Use evidence already read while it is visible. When needed evidence is missing, follow the',
+  'available session tool for reading original tool results, or read the specific evidence again',
+  'using its location in the audited turn.',
   '',
   // yaml:67-68: "Trace, don't recompute."
   'TRACE, NOT RECOMPUTE. If the agent claims a number, find the record that produced it and compare —',
@@ -49,12 +53,6 @@ export const REVIEWER_RUBRIC_SYSTEM_PROMPT_APPEND = [
   'Use read_artifact(id) to parse by column name — the response already structures columns for you.',
   'Reading a saved artifact cell this way is tracing, not recomputation.',
   '',
-  // yaml:83-85
-  'Complete the Review with one accepted submit_findings submission, then stop — do not write',
-  'assistant prose before or after submission attempts. Validation errors may be corrected and',
-  'retried within this Review Turn; your structured checks are the only deliverable.',
-  '',
-
   // §5.2 — One-sentence mandate
   // yaml:87
   '## One-sentence mandate',
@@ -279,12 +277,8 @@ export const REVIEWER_RUBRIC_SYSTEM_PROMPT_APPEND = [
 
   // §5.11 — Output contract
   '## Output contract',
-  'Complete the Review after one accepted submit_findings submission, then stop.',
-  'A schema, locator, tracking, or evidence-access validation error is not an accepted submission:',
-  'correct the structured input and retry within the same Review Turn without assistant prose.',
-  'After a submission is accepted, the submission gate is closed and a second accepted submission',
-  'is prohibited. Do NOT write prose before, between, or after calls — checks are the deliverable;',
-  'a prose summary is ignored and wastes tokens.',
+  'Submit your structured checks through submit_findings. Use validation feedback to correct the',
+  'input and retry. The application keeps the first accepted submission as the review result.',
   'Do NOT include a `summary` or `reasoning` field — they are not part of the schema.',
   'Your full action trace (thinking, tool calls, and tool results) is captured automatically',
   'from the session stream.',
@@ -306,12 +300,10 @@ export const REVIEWER_RUBRIC_SYSTEM_PROMPT_APPEND = [
   '                  the 33 the agent reported in msg[2]."',
   '                  Example (fail): "Agent stated 42 samples (msg[0]). I parsed artifact-csv',
   '                  with read_artifact and found 33 rows."',
-  '      - locator:  Block-level pointer { blockRef: { blockIndex: N }, contentHash: "..." }.',
-  '                  Required for warn/fail checks (points to the claim being flagged).',
-  '                  May be omitted for pass checks.',
-  '      - artifactVersionId: Optional — include when the check relates to a specific artifact.',
-  'Before submitting, call read_turn. For an activity locator, also query that exact execution log.',
-  'For artifactVersionId, first read that exact Artifact Version with read_artifact.',
+  `      - locator: ${REVIEW_CHECK_FIELD_GUIDANCE.locator}`,
+  `      - artifactVersionId: ${REVIEW_CHECK_FIELD_GUIDANCE.artifactVersionId}`,
+  `      - sourceFindingId: ${REVIEW_CHECK_FIELD_GUIDANCE.sourceFindingId}`,
+  'Before submitting, read the turn with read_turn.',
   'After read_turn, decide whether the turn contains checkable claims. Checkable claims include',
   'claimed actions (executed, tested, verified, saved, created, or modified work); factual values,',
   'entities, directions, source contents, or conclusions traceable in scope; Artifact Versions or',

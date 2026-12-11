@@ -40,7 +40,7 @@ type ReviewerCardProps = {
   defaultExpanded?: boolean
   // Called when the user clicks "Go to transcript" on any item card.
   onGoToTranscript?: (intent: GoToTranscriptIntent) => void
-  // Called when the user asks to re-run a stale review or a terminal review with unresolved findings.
+  // Called when the user asks to re-run an incomplete, stale, or unresolved review.
   // Resolves to whether a review actually started; a false result (e.g. session load failed) releases
   // the button latch so the turn stays retriable.
   onRerun?: (review: ReviewWithChecks) => Promise<boolean>
@@ -266,7 +266,24 @@ export const ReviewerCard = ({
     )
   }
 
-  const isError = review.lifecycle === 'error'
+  const rerun = (): void => {
+    if (!onRerun) return
+    setRerunRequested(true)
+    setRerunFailed(false)
+    // Main returns success after creating the replacement run, which takes over progress.
+    void onRerun(review)
+      .then((started) => {
+        setRerunRequested(false)
+        if (started) setRerunStarted(true)
+        else setRerunFailed(true)
+      })
+      .catch(() => {
+        setRerunRequested(false)
+        setRerunFailed(true)
+      })
+  }
+
+  const isIncomplete = review.lifecycle === 'error'
   const isTerminal = review.lifecycle === 'complete'
   const isComplete = isTerminal || isFixLoopActive
 
@@ -298,16 +315,13 @@ export const ReviewerCard = ({
     hasWarnOrFail &&
     submittedChecks.some((item) => item.isUnaddressed && item.unaddressedTrigger === 'aborted')
 
-  // A complete review is expandable if it has any checks; an error review is expandable if it carries
-  // a message (kept out of the status bar so a verbose Prisma-style error doesn't overflow the line).
-  const hasErrorDetail = isError && Boolean(review.errorMessage)
-  const canExpand = (isComplete && totalCheckCount > 0) || hasErrorDetail
+  const canExpand = isComplete && totalCheckCount > 0
 
   // The turn changed after this review ran (e.g. an artifact was edited) — the verdict may not
   // describe the current turn. Computed at load time (see flagStaleReviews); only meaningful for a
   // completed review, since running/error reviews have no verdict to go stale.
   const isStale = isTerminal && review.stale === true
-  const isUnverified = review.verificationUnavailable === true
+  const isUnverified = !isIncomplete && review.verificationUnavailable === true
   const isEmptyAssessment =
     isTerminal && review.outcome === 'pass' && review.submittedChecks?.length === 0
   const contextChanged =
@@ -339,11 +353,12 @@ export const ReviewerCard = ({
           )
         })
   const canRerunUnresolved = isTerminal && hasUnresolvedFindings
-  const showRerunNotice = (isError || isStale || canRerunUnresolved) && !rerunStarted
+  const showRerunNotice = isIncomplete || ((isStale || canRerunUnresolved) && !rerunStarted)
+  const rerunFailureMessage = rerunFailed ? t('Review did not start. Please try again.') : undefined
 
   // Compact summary line.
   const summaryText = (): string => {
-    if (isError) return t('Review error')
+    if (isIncomplete) return t('Review incomplete')
     if (isUnverified) return t('Current evidence could not be verified')
     if (isEmptyAssessment) return t('No checkable claims')
     if (isFlagged) {
@@ -364,8 +379,7 @@ export const ReviewerCard = ({
   // Status icon. A stale complete review always shows the warning icon (amber), even a stale pass —
   // the point is "this verdict may not reflect the turn anymore", not the original outcome.
   const statusIcon = ((): React.JSX.Element => {
-    if (isError) return <AlertTriangle className="h-3 w-3 text-yellow-500" />
-    if (isUnverified)
+    if (isIncomplete || isUnverified)
       return (
         <AlertTriangle className="h-3 w-3 text-status-warning-foreground dark:text-status-warning-dark-foreground" />
       )
@@ -408,7 +422,9 @@ export const ReviewerCard = ({
         <span
           className={cn(
             'text-text-300',
-            isFlagged && 'text-status-failure-foreground dark:text-status-failure-dark-foreground'
+            isFlagged && 'text-status-failure-foreground dark:text-status-failure-dark-foreground',
+            isIncomplete &&
+              'text-status-warning-foreground dark:text-status-warning-dark-foreground'
           )}
         >
           {summaryText()}
@@ -499,65 +515,45 @@ export const ReviewerCard = ({
         </div>
       )}
 
-      {/* Stale notice + explicit re-run: the verdict above may no longer describe the turn (an artifact
-          was edited after the review ran). This is the actionable refresh path for THIS review's turn —
-          including earlier turns that the composer's "Request review" (last-turn only) cannot reach. */}
       {showRerunNotice && (
         <div
           className="mt-2 flex items-center justify-between gap-2 rounded-md bg-bg-300 px-2 py-1"
-          data-testid={isStale ? 'reviewer-stale-notice' : 'reviewer-unresolved-notice'}
+          data-testid={
+            isIncomplete
+              ? undefined
+              : isStale
+                ? 'reviewer-stale-notice'
+                : 'reviewer-unresolved-notice'
+          }
         >
-          <span className="text-[11px] text-status-warning-foreground dark:text-status-warning-dark-foreground">
-            {rerunFailed
-              ? t('Review did not start. Please try again.')
-              : isError
-                ? t('Review failed. You can try again.')
-                : isStale
-                  ? t('Turn changed after this review ran.')
-                  : t('Issues found')}
-          </span>
-          {onRerun && (
+          {isIncomplete ? (
+            <div className="min-w-0 text-[11px] text-text-300" role="status">
+              <p>{t('This reply has no review result yet.')}</p>
+              {rerunFailureMessage && (
+                <p className="text-status-warning-foreground dark:text-status-warning-dark-foreground">
+                  {rerunFailureMessage}
+                </p>
+              )}
+            </div>
+          ) : (
+            <span className="text-[11px] text-status-warning-foreground dark:text-status-warning-dark-foreground">
+              {rerunFailureMessage ??
+                (isStale ? t('Turn changed after this review ran.') : t('Issues found'))}
+            </span>
+          )}
+          {onRerun && !rerunStarted && (
             <button
               type="button"
               // Disable immediately on click so a double-click (or an impatient second click before the
               // review flips to 'running') can't launch two reviews; main also dedups concurrent runs.
               disabled={rerunRequested}
+              aria-busy={rerunRequested}
               className="shrink-0 rounded bg-bg-000 px-2 py-0.5 text-[11px] text-status-warning-foreground dark:text-status-warning-dark-foreground transition-colors hover:bg-bg-300 disabled:cursor-default disabled:opacity-50"
-              onClick={() => {
-                setRerunRequested(true)
-                setRerunFailed(false)
-                // Release the latch if no review actually started (e.g. the session couldn't load).
-                // A true result is emitted only after the replacement running Review row was pushed,
-                // so its new card can take over while this superseded notice disappears.
-                void onRerun(review)
-                  .then((started) => {
-                    setRerunRequested(false)
-                    if (started) setRerunStarted(true)
-                    else setRerunFailed(true)
-                  })
-                  .catch(() => {
-                    setRerunRequested(false)
-                    setRerunFailed(true)
-                  })
-              }}
+              onClick={rerun}
             >
               {rerunRequested ? t('Re-running…') : t('Re-run review')}
             </button>
           )}
-        </div>
-      )}
-
-      {/* Expanded error detail: full message in a scrollable monospace block (kept out of the status bar). */}
-      {hasErrorDetail && expanded && (
-        <div className="mt-2">
-          <div
-            className="max-h-48 overflow-auto rounded-lg bg-bg-000 p-3"
-            data-testid="reviewer-error-detail"
-          >
-            <pre className="whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-text-300">
-              {review.errorMessage}
-            </pre>
-          </div>
         </div>
       )}
 
