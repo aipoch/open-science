@@ -1853,7 +1853,7 @@ describe('local access block delivery', () => {
     await send()
     expect(reminders()).toHaveLength(1)
     expect(reminders()![0]).toContain('<open_science_local_access>')
-    expect(reminders()![0]).toContain('Current working directory: /session')
+    expect(reminders()![0]).toContain('Current working directory: "/session"')
     expect(reminders()![0]).not.toContain('Local folder access has changed.')
     // The revision is an internal diffing detail, never described to the agent.
     expect(reminders()![0]).not.toContain('revision')
@@ -1911,7 +1911,7 @@ describe('local access block delivery', () => {
     await send()
     expect(reminders()).toHaveLength(1)
     expect(reminders()![0]).not.toContain('Local folder access has changed.')
-    expect(reminders()![0]).toContain('- /data/shared (read and write)')
+    expect(reminders()![0]).toContain('- "/data/shared" (read and write)')
   })
 
   it.each([

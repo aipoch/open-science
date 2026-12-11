@@ -14651,7 +14651,7 @@ describe('ACP runtime session management', () => {
     await runtime.sendPrompt({ sessionId: 'directory-session', text: 'find the data' })
     const first = agent.prompts.at(-1)?.text ?? ''
     expect(first).toContain('<open_science_local_access>')
-    expect(first).toContain('Current working directory: /workspace')
+    expect(first).toContain('Current working directory: "/workspace"')
     expect(first).not.toContain('Local folder access has changed.')
     // An unchanged grant set is not re-delivered on the next turn.
     await runtime.sendPrompt({ sessionId: 'directory-session', text: 'summarize' })
@@ -14668,7 +14668,7 @@ describe('ACP runtime session management', () => {
     await runtime.sendPrompt({ sessionId: 'restored-session', text: 'find more data' })
     const changed = agent.prompts.at(-1)?.text ?? ''
     expect(changed).toContain('Local folder access has changed.')
-    expect(changed).toContain('- /data/shared (read and write)')
+    expect(changed).toContain('- "/data/shared" (read and write)')
   })
 
   it('re-delivers the local access block after a context reset replaces the provider context', async () => {
