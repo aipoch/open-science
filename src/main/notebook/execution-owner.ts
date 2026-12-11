@@ -1996,10 +1996,13 @@ class NotebookExecutionOwner {
                 shellResult.errorCode !== 'shell-cleanup-incomplete'
               if (!ownedTreeReaped) {
                 shellStop = {
-                  stage: shellResult.stopFailure?.stage ?? 'unknown',
+                  ...(shellResult.stopFailure ?? { stage: 'unknown' }),
                   processId: shellResult.stopIdentity
                     ? this.options.shellStopProcessId?.(shellResult.stopIdentity)
-                    : undefined
+                    : undefined,
+                  ...(shellResult.temporaryCleanupId
+                    ? { temporaryCleanupId: shellResult.temporaryCleanupId }
+                    : {})
                 }
               }
               const status: NotebookRunStatus = !ownedTreeReaped

@@ -15,16 +15,21 @@ export function NotebookStopNotice({
   sessionId,
   projectId,
   failure,
-  onRecovered
-}: StopScope & { onRecovered: () => void }): React.JSX.Element {
+  onRecovered,
+  onNewConversation
+}: StopScope & { onRecovered: () => void; onNewConversation?: () => void }): React.JSX.Element {
   const { t } = useTranslation()
   const [resource, setResource] = useState<NotebookProcessObservation>()
   const [pending, setPending] = useState(false)
   const [retryFailed, setRetryFailed] = useState(false)
+  const [monitorRead, setMonitorRead] = useState(false)
   const retrying = useRef(false)
   const processId = failure.diagnostics.requestId
+  const notebookCleanupId = failure.diagnostics.notebookCleanupId
   const canRetry = Boolean(
-    processId && !isRemoteWebSurface() && window.api?.notebook?.terminateMonitoredProcess
+    (processId || notebookCleanupId) &&
+    !isRemoteWebSurface() &&
+    window.api?.notebook?.terminateMonitoredProcess
   )
   const recover = useEffectEvent(onRecovered)
 
@@ -47,6 +52,7 @@ export function NotebookStopNotice({
               item.id === processId && item.sessionId === sessionId && item.projectId === projectId
           )
           setResource(target)
+          setMonitorRead(true)
         })
         .catch(() => undefined)
     }
@@ -62,18 +68,26 @@ export function NotebookStopNotice({
   }, [canRetry, processId, projectId, sessionId])
 
   const retry = async (): Promise<void> => {
-    if (!processId || retrying.current) return
+    const id = processId ?? notebookCleanupId
+    if (!id || retrying.current) return
     retrying.current = true
     setPending(true)
     setRetryFailed(false)
     try {
-      await window.api.notebook.terminateMonitoredProcess({ id: processId, projectId, sessionId })
+      await window.api.notebook.terminateMonitoredProcess({
+        id,
+        projectId,
+        sessionId,
+        ...(notebookCleanupId ? { notebookCleanupId } : {})
+      })
       onRecovered()
     } catch {
       setRetryFailed(true)
-      const snapshot = await window.api.notebook
-        .getProcessMonitor({ sourceIds: [processId] })
-        .catch(() => undefined)
+      const snapshot = processId
+        ? await window.api.notebook
+            .getProcessMonitor({ sourceIds: [processId] })
+            .catch(() => undefined)
+        : undefined
       if (snapshot)
         setResource(
           snapshot.instances.find(
@@ -104,7 +118,10 @@ export function NotebookStopNotice({
         : stage === 'files'
           ? t('Could not delete Notebook temporary files.')
           : t('Could not confirm that the run stopped.')
-  const path = stage === 'files' ? resource?.stopFailure?.path : undefined
+  const path =
+    stage === 'files'
+      ? (resource?.stopFailure?.path ?? failure.diagnostics.notebookCleanupPath)
+      : undefined
   return (
     <ErrorNotice
       role="alert"
@@ -113,6 +130,11 @@ export function NotebookStopNotice({
       description={retryFailed ? t('Notebook cleanup is still incomplete.') : undefined}
       content={path ? <code className="select-text break-all">{path}</code> : undefined}
       primaryButton={canRetry ? { label: t('Retry stop'), onClick: () => void retry() } : undefined}
+      secondaryButton={
+        !resource && (retryFailed || (monitorRead && !notebookCleanupId)) && onNewConversation
+          ? { label: t('New conversation'), onClick: onNewConversation }
+          : undefined
+      }
     />
   )
 }

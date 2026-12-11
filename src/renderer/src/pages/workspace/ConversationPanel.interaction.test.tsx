@@ -10541,6 +10541,7 @@ describe('ConversationPanel unified failure notices', () => {
 
   it('keeps sending blocked until Notebook stop is confirmed after an empty monitor read', async () => {
     const processId = 'original-shell'
+    const notebookCleanupId = 'original-file-cleanup'
     const getProcessMonitor = vi.fn().mockResolvedValue({ instances: [] })
     const terminateMonitoredProcess = vi.fn().mockRejectedValue(new Error('Target unavailable'))
     window.api.notebook.getProcessMonitor = getProcessMonitor
@@ -10557,7 +10558,7 @@ describe('ConversationPanel unified failure notices', () => {
             failure: {
               category: 'environment',
               reason: 'environment/notebook-stop',
-              diagnostics: { code: 'notebook-stop-files', requestId: processId }
+              diagnostics: { code: 'notebook-stop-files', requestId: processId, notebookCleanupId }
             }
           }
         }
@@ -10581,6 +10582,7 @@ describe('ConversationPanel unified failure notices', () => {
     await act(async () => retryStop().click())
     expect(terminateMonitoredProcess).toHaveBeenCalledWith({
       id: processId,
+      notebookCleanupId,
       projectId: activeSession.projectId,
       sessionId: activeSession.id
     })

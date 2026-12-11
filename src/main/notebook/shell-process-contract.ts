@@ -21,6 +21,7 @@ export type NotebookShellResult = {
   ownedTreeReaped?: boolean
   stopFailure?: NotebookStopFailure
   stopIdentity?: object
+  temporaryCleanupId?: string
   runtimeStatus?: 'unavailable'
   recovery?: NotebookExecutionRecovery
   errorCode?:

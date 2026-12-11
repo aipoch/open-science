@@ -295,6 +295,10 @@ export class NotebookProcessMonitor {
     if (results.some((result) => result.status === 'rejected'))
       throw new Error('Some kernel cleanup could not be confirmed. Refresh and retry.')
   }
+
+  hasResource(id: string): boolean {
+    return this.resources().some((item) => this.id(item) === id)
+  }
   private sampleInFlight?: Promise<NotebookProcessMonitorSnapshot>
   private latest?: NotebookProcessMonitorSnapshot
 

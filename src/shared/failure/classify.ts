@@ -16,7 +16,12 @@ export const classifyFailure = (facts: FailureFacts): ClassifiedFailure => {
     return {
       category: 'environment',
       reason: 'environment/notebook-stop',
-      diagnostics: { code: facts.code, requestId: facts.requestId }
+      diagnostics: {
+        code: facts.code,
+        requestId: facts.requestId,
+        ...(facts.notebookCleanupId ? { notebookCleanupId: facts.notebookCleanupId } : {}),
+        ...(facts.notebookCleanupPath ? { notebookCleanupPath: facts.notebookCleanupPath } : {})
+      }
     }
   if (facts.origin === 'operation' && facts.code === MODEL_HTTP_DESTINATION_NOT_ALLOWED)
     return {

@@ -1910,6 +1910,21 @@ class NotebookRuntimeService {
     if (!request) throw new Error('Invalid Notebook process selection.')
     const release = this.sessionLifecycle.holdSessionResources(request, 'stop-process')
     try {
+      if (
+        'id' in request &&
+        typeof request.id === 'string' &&
+        typeof request.notebookCleanupId === 'string' &&
+        request.force === undefined &&
+        request.comment === undefined &&
+        this.processMonitor.stoppedSourceIds(new Set([request.id])).length === 0 &&
+        !this.processMonitor.hasResource(request.id) &&
+        (await this.options.processSandbox?.retryConfirmedShellFileCleanup?.({
+          id: request.notebookCleanupId,
+          projectId: request.projectId,
+          sessionId: request.sessionId
+        }))
+      )
+        return
       await this.processMonitor.terminateRequest(request)
     } finally {
       release()

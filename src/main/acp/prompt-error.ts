@@ -487,6 +487,12 @@ export const collectPromptFailureFacts = (
       origin: 'operation',
       code: `notebook-stop-${error.stop.stage}`,
       requestId: error.stop.processId,
+      ...(error.stop.temporaryCleanupId
+        ? { notebookCleanupId: error.stop.temporaryCleanupId }
+        : {}),
+      ...(error.stop.stage === 'files' && error.stop.path
+        ? { notebookCleanupPath: error.stop.path }
+        : {}),
       text: error.message
     }
   if (error instanceof LocalContextBudgetError)

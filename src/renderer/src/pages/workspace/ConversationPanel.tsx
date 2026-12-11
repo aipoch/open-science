@@ -1125,6 +1125,7 @@ const ConversationPanel = ({
           activeSession.id,
           currentTurnOutcome?.promptMessageId,
           notebookStopFailure.diagnostics.requestId,
+          notebookStopFailure.diagnostics.notebookCleanupId,
           notebookStopFailure.diagnostics.code
         ])
       : undefined
@@ -1132,7 +1133,10 @@ const ConversationPanel = ({
   const notebookStopVisible = Boolean(notebookStopKey && notebookStopKey !== recoveredNotebookStop)
   const notebookStopBlocked =
     notebookStopVisible &&
-    Boolean(notebookStopFailure?.diagnostics.requestId) &&
+    Boolean(
+      notebookStopFailure?.diagnostics.requestId ||
+      notebookStopFailure?.diagnostics.notebookCleanupId
+    ) &&
     !isRemoteWebSurface()
   const unconfirmedSendStorage = useWorkspaceOperationErrors((state) =>
     activeSession ? state.unconfirmedSendStorage[activeSession.id] === true : false
@@ -2325,6 +2329,7 @@ const ConversationPanel = ({
                     projectId={resolveProjectId(activeSession)}
                     failure={notebookStopFailure}
                     onRecovered={() => setRecoveredNotebookStop(notebookStopKey)}
+                    onNewConversation={sessionTools.newConversation}
                   />
                 )}
                 {recoveredNotebookStop && recoveredNotebookStop === notebookStopKey && (

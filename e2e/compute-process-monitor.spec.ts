@@ -183,7 +183,9 @@ test.describe('Notebook Shell stop recovery', () => {
     test.skip(process.platform !== 'win32', 'Uses a Windows file handle that denies deletion.')
     test.setTimeout(manual ? 0 : 180_000)
     await app.completeOnboarding()
-    const page = liveKey ? app.page : await app.configureFakeAgent()
+    let page = liveKey ? app.page : await app.configureFakeAgent()
+    if (!liveKey && !process.env.OPEN_SCIENCE_E2E_EXECUTABLE)
+      await app.setNotebookMemorySample('healthy')
     if (liveKey) {
       await page.evaluate(async (key) => {
         const model = 'deepseek-v4-flash'
@@ -282,10 +284,39 @@ test.describe('Notebook Shell stop recovery', () => {
         timeout: manual ? 1_700_000 : 10_000
       })
       await page.screenshot({ path: testInfo.outputPath('stopping.png') })
-      const failed = page.getByText('Could not delete Notebook temporary files.', { exact: true })
+      const failureTitle = 'Could not delete Notebook temporary files.'
+      let failed = page.getByText(failureTitle, { exact: true })
       await expect(failed).toBeVisible({ timeout: 35_000 })
       await expect(page.getByText(path, { exact: true })).toBeVisible()
       await page.screenshot({ path: testInfo.outputPath('cleanup-failure.png') })
+      if (!liveKey && !manual) {
+        await expect
+          .poll(() =>
+            page.evaluate(async () => {
+              const { sessions } = await window.api.sessions.loadAll()
+              return sessions.some((session) =>
+                session.messages.some(
+                  (message) =>
+                    message.turnOutcome?.kind === 'failed' &&
+                    message.turnOutcome.failure?.diagnostics.code === 'notebook-stop-files'
+                )
+              )
+            })
+          )
+          .toBe(true)
+        page = await app.restartAfterCrash({ force: true })
+        await page
+          .getByRole('region', { name: 'Recent sessions', exact: true })
+          .getByRole('button', { name: /^Hold the Notebook Shell stop fixture/ })
+          .click()
+        failed = page.getByText(failureTitle, { exact: true })
+        await expect(failed).toBeVisible()
+        await expect(page.getByText(path, { exact: true })).toBeVisible()
+        expect(
+          (await page.evaluate(() => window.api.notebook.getProcessMonitor())).instances
+        ).toEqual([])
+        expect((await stat(path)).isFile()).toBe(true)
+      }
       holder.stdin.end('\n')
       await released
       const retry = page.getByRole('button', { name: 'Retry stop', exact: true })

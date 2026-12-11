@@ -32,6 +32,10 @@ temporary files. When available, the file error shows the path reported by the l
 The conversation retries the original resource through the same local process-monitor command as
 Compute. A retry completes cleanup without replaying the Notebook command. Compute remains the
 surface for force-closing a verified original process.
+If sandbox cleanup confirmed process exit and network closure before a file deletion failed,
+the host records the original temporary-directory and receipt identities. The same retry action
+can finish that file cleanup after restart. If the original owner and durable evidence are both
+unavailable, the notice keeps the affected conversation blocked and offers a new conversation.
 
 | Situation                                                         | Presentation                                                                                            | Lifetime and recovery                                                                               |
 | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |

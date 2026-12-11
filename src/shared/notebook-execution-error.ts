@@ -7,17 +7,22 @@ export type NotebookStopFailure = Readonly<{
   path?: string
 }>
 
+type NotebookExecutionStop = NotebookStopFailure & {
+  processId?: string
+  temporaryCleanupId?: string
+}
+
 // A failed stop is an execution-integrity failure, not an ordinary user-code error or cancellation.
 // Keep its identity across in-process Notebook, ACP, and Task boundaries; never persist the instance.
 export class NotebookExecutionStopError extends Error {
   readonly recovery?: NotebookExecutionRecovery
-  readonly stop?: NotebookStopFailure & { processId?: string }
+  readonly stop?: NotebookExecutionStop
 
   constructor(
     message = 'Notebook process tree could not be stopped.',
     options?: ErrorOptions & {
       recovery?: NotebookExecutionRecovery
-      stop?: NotebookStopFailure & { processId?: string }
+      stop?: NotebookExecutionStop
     }
   ) {
     super(message, options)

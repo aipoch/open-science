@@ -76,7 +76,9 @@ export type ManualKernelTermination = {
 
 export type NotebookProcessMonitorRequest = { sourceIds?: string[] }
 
-export type TerminateNotebookProcessRequest = ({ id: string } | { ids: string[] }) & {
+export type TerminateNotebookProcessRequest = (
+  { id: string; notebookCleanupId?: string } | { ids: string[] }
+) & {
   projectId: string
   sessionId: string
   comment?: string

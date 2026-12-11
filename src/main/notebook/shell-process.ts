@@ -732,6 +732,9 @@ const runShellCommand = (
       exitCode: null,
       errorCode: 'shell-cleanup-incomplete',
       ...(cleanupEvidence ? { stopFailure: shellStopFailureFor(cleanupEvidence) } : {}),
+      ...(cleanupEvidence?.temporaryCleanupId
+        ? { temporaryCleanupId: cleanupEvidence.temporaryCleanupId }
+        : {}),
       recovery: { execution, retryAfter: 'cleanup-verified' }
     })
 
