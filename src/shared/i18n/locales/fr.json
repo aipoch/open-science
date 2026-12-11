@@ -8462,6 +8462,7 @@
     "Verifying video…": "Vérification de la vidéo…",
     "Research video cancelled": "Vidéo de recherche annulée",
     "Research video failed": "Échec de la vidéo de recherche",
+    "Research films currently support English captions and narration only. The generated draft still contains Chinese text. Try again.": "Pour le moment, les films de recherche prennent uniquement en charge les sous-titres et la narration en anglais. Le brouillon généré contient encore du texte chinois. Réessayez.",
     "Elapsed: {{seconds}} s": "Temps écoulé : {{seconds}} s",
     "Video export component installation failed. Retry to continue.": "Échec de l’installation des composants d’export vidéo. Réessayez pour continuer.",
     "Video export components required: {{size}} MiB": "Composants d’export vidéo requis : {{size}} MiB",

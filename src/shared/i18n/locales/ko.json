@@ -8116,6 +8116,7 @@
     "Verifying video…": "동영상 검증 중…",
     "Research video cancelled": "연구 해설 취소됨",
     "Research video failed": "연구 해설 실패",
+    "Research films currently support English captions and narration only. The generated draft still contains Chinese text. Try again.": "현재 연구 영상은 영어 자막과 내레이션만 지원합니다. 생성된 초안에 중국어 텍스트가 아직 포함되어 있습니다. 다시 시도해 주세요.",
     "Elapsed: {{seconds}} s": "경과 시간: {{seconds}}초",
     "Video export component installation failed. Retry to continue.": "동영상 내보내기 구성 요소를 설치하지 못했습니다. 계속하려면 다시 시도하세요.",
     "Video export components required: {{size}} MiB": "동영상 내보내기 구성 요소 필요: {{size}} MiB",

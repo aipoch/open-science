@@ -1,10 +1,30 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { encodeVideoWav, mixFilmNarration, prepareVideoNarration } from './narration.js'
+import { RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED } from './narration-language.js'
 
 describe('research video narration', () => {
+  it('rejects Chinese captions before calling the speech synthesizer or creating audio files', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'research-video-english-only-'))
+    const synthesize = vi.fn(async () => ({ samples: new Float32Array(2400), sampleRate: 24000 }))
+    try {
+      await expect(
+        prepareVideoNarration({
+          spec: { scenes: [{ id: 's', msg: 0, lines: [{ caption: '中文旁白' }], panels: [] }] },
+          synthesizer: { identity: 'fixture', synthesize },
+          outputDirectory: join(root, 'voice'),
+          signal: new AbortController().signal
+        })
+      ).rejects.toThrow(RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED)
+      expect(synthesize).not.toHaveBeenCalled()
+      expect(await readdir(root)).toEqual([])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('speaks original skill say text while aligning expanded numbers and units to caption words', async () => {
     const root = await mkdtemp(join(tmpdir(), 'research-video-say-'))
     try {

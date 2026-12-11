@@ -43,6 +43,7 @@ import {
   type FilmAuthoringCheckpoint,
   type ResearchFilmCorrection as Correction
 } from './authoring-correction.js'
+import { assertEnglishVideoSpec } from './narration-language.js'
 
 // Offer the schematic for explicit, affirmative English descriptions of this mechanism.
 function describesRaisedGateReflection(text: string): boolean {
@@ -502,6 +503,7 @@ export async function authorResearchFilmSource(options: {
           applyExplanationStyle(parsed)
           checkFilmScript(parsed)
         }
+        assertEnglishVideoSpec(parsed)
         researchVideoAnimationPlan(parsed)
         const libs = parsed.libs
         if (

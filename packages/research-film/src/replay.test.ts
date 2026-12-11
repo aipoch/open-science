@@ -72,6 +72,12 @@ it('rejects invented, duplicated or reversed evidence and executable case fields
     ).toThrow(message)
   expect(() => parseReplayCase(JSON.stringify({ ...spec, script: 'alert(1)' }), source)).toThrow()
   expect(() => parseReplayCase(JSON.stringify(spec), { ...source, replay: undefined })).toThrow()
+  expect(() =>
+    parseReplayCase(
+      JSON.stringify({ ...spec, scenes: [{ ...spec.scenes[0], narration: '中文旁白' }] }),
+      source
+    )
+  ).toThrow('Research films currently support English captions and narration only.')
 })
 it('provides ordered source positions and identifies the repeated reference when requesting correction', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'replay-authoring-'))

@@ -8286,6 +8286,7 @@
     "Verifying video…": "Video wird geprüft…",
     "Research video cancelled": "Forschungsvideo abgebrochen",
     "Research video failed": "Forschungsvideo fehlgeschlagen",
+    "Research films currently support English captions and narration only. The generated draft still contains Chinese text. Try again.": "Forschungsfilme unterstützen derzeit nur englische Untertitel und englische Sprechertexte. Der erzeugte Entwurf enthält weiterhin chinesischen Text. Versuchen Sie es erneut.",
     "Elapsed: {{seconds}} s": "Verstrichen: {{seconds}} s",
     "Video export component installation failed. Retry to continue.": "Installation der Videoexport-Komponenten fehlgeschlagen. Zum Fortfahren erneut versuchen.",
     "Video export components required: {{size}} MiB": "Videoexport-Komponenten erforderlich: {{size}} MiB",

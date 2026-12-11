@@ -27,6 +27,7 @@ export * from './runtime.js'
 export * from './freeze-source.js'
 export * from './build-player.js'
 export * from './timeline.js'
+export * from './narration-language.js'
 export * from './scene-video.js'
 export { inspectSceneAdapter } from './scene-adapter.js'
 

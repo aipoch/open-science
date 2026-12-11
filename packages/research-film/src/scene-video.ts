@@ -10,9 +10,10 @@ import { decodeWav } from './remote-speech.js'
 import { researchFilmResources } from './resources.js'
 import type { ResearchVideoStep } from './progress.js'
 import { assertResearchVideoPlayerSize } from './source.js'
+import { assertEnglishNarrationText } from './narration-language.js'
 
 export const SCENE_VIDEO_ALIGNMENT_ENGINE = 'kokoro-token-frames-v1'
-export const SCENE_VIDEO_AUTHORING_PROMPT = `Author a branded Open-Science 3D scene video as strict JSON. Return title, titleLines (one or two lines), series, duration in seconds, shots, layerDefaults, and narration. Omit unused theme and cameraTracks. Do not return markdown fences or commentary.
+export const SCENE_VIDEO_AUTHORING_PROMPT = `Author a branded Open-Science 3D scene video as strict JSON. Return title, titleLines (one or two lines), series, duration in seconds, shots, layerDefaults, and narration. Narration text and captionLines must contain English text only; do not output Chinese characters. Translate viewer-facing narration into English while preserving the recorded evidence and meaning. Omit unused theme and cameraTracks. Do not return markdown fences or commentary.
 
 Choose shots from the requested views, scientific observations and actions supported by the selected Session. Keep requested sequences in order, including views reached with the camera alone. If the scene defines fixed times for an action, use that window in authored seconds. Narration can extend playback independently.
 
@@ -133,6 +134,11 @@ export function parseSceneVideoTour(
       if (!text) throw new Error('Scene narration text is missing.')
       return { ...cue, text }
     })
+  }
+  for (const [index, cue] of tour.narration.entries()) {
+    assertEnglishNarrationText(cue.text, `narration cue ${index + 1}`)
+    for (const [lineIndex, line] of (cue.captionLines ?? []).entries())
+      assertEnglishNarrationText(line, `narration cue ${index + 1} caption line ${lineIndex + 1}`)
   }
   if (tour.shots[0]?.at !== 0) throw new Error('Scene video shots must start at zero.')
   if (
@@ -298,6 +304,13 @@ export async function prepareSceneVideoNarration(options: {
   signal: AbortSignal
   onProgress?: (progress: ResearchVideoStep) => void
 }): Promise<{ mix: Buffer; captions: SceneVideoWord[][]; clock: SceneClock }> {
+  for (const [index, cue] of options.tour.narration.entries()) {
+    const text = cue.text ?? (cue.role === 'signoff' ? 'Science, Open to All' : undefined)
+    if (!text) throw new Error('Scene narration text is missing.')
+    assertEnglishNarrationText(text, `narration cue ${index + 1}`)
+    for (const [lineIndex, line] of (cue.captionLines ?? []).entries())
+      assertEnglishNarrationText(line, `narration cue ${index + 1} caption line ${lineIndex + 1}`)
+  }
   await mkdir(options.outputDirectory, { recursive: false })
   const sampleRate = 24_000
   const clock: SceneClock = []

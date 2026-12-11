@@ -11,6 +11,7 @@ import { buildVideoTimeline, type VideoPanel } from './timeline.js'
 import { parseResearchVideoScreenplay } from './screenplay.js'
 import { FILM_CLOSING_LINE } from './script-review.js'
 import { ResearchFilmOutputLimitError } from './authoring-correction.js'
+import { RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED } from './narration-language.js'
 
 const source = {
   sessionTitle: 'Evidence',
@@ -66,6 +67,56 @@ const spec = {
     }
   ]
 }
+
+it('requests one English replacement when the screenplay contains Chinese narration', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'film-english-only-'))
+  try {
+    const invalid = structuredClone(spec)
+    invalid.scenes[0].lines[0].caption = '中文字幕'
+    const writeScreenplay = vi
+      .fn()
+      .mockResolvedValueOnce(JSON.stringify(invalid))
+      .mockResolvedValueOnce(JSON.stringify(spec))
+    const result = await authorResearchFilmSource({
+      source,
+      directory,
+      author: { writeScreenplay, writeAnimation: async () => '// animation' },
+      signal: new AbortController().signal
+    })
+    expect(writeScreenplay).toHaveBeenCalledTimes(2)
+    expect(writeScreenplay.mock.calls[1][2]).toMatchObject({
+      draft: JSON.stringify(invalid),
+      error: RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED
+    })
+    const written = JSON.parse(await readFile(result.specPath, 'utf8'))
+    expect(written.scenes.map((scene: { lines: unknown }) => scene.lines)).toEqual(
+      spec.scenes.map((scene) => scene.lines)
+    )
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+it('stops after one unsuccessful English replacement', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'film-english-only-failed-'))
+  try {
+    const invalid = structuredClone(spec)
+    invalid.scenes[0].lines[0].caption = '中文字幕'
+    const writeScreenplay = vi.fn().mockResolvedValue(JSON.stringify(invalid))
+    await expect(
+      authorResearchFilmSource({
+        source,
+        directory,
+        author: { writeScreenplay, writeAnimation: async () => '// animation' },
+        signal: new AbortController().signal
+      })
+    ).rejects.toThrow(RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED)
+    expect(writeScreenplay).toHaveBeenCalledTimes(2)
+    await expect(readFile(join(directory, 'video.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
 
 it('repairs the faulty drawing, reuses good units, and checks the rebuilt HTML before returning', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'film-html-review-'))
