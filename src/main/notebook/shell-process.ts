@@ -641,7 +641,9 @@ const runShellCommand = (
       child: ChildProcessWithoutNullStreams,
       windowsProcessControl?: WindowsShellProcessControl
     ) => void
-    onCleanupRetry?: (retry: () => Promise<NotebookSandboxCleanupResult>) => void
+    onCleanupRetry?: (
+      retry: (requestTermination?: boolean) => Promise<NotebookSandboxCleanupResult>
+    ) => void
     configRoot?: string
   }
 ): Promise<NotebookShellResult> => {
@@ -1019,8 +1021,7 @@ const runShellCommand = (
                     confirmTermination: async () => {
                       if (
                         !nativeTreeReaped &&
-                        ((await confirmNativeTermination().catch(() => false)) ||
-                          (await requestNativeTermination?.().catch(() => false)))
+                        (await confirmNativeTermination().catch(() => false))
                       )
                         nativeTreeReaped = true
                       if (nativeTreeReaped) releaseProcessOwnership?.()
@@ -1052,7 +1053,13 @@ const runShellCommand = (
                     : 'termination-unknown'
               : 'termination-unknown'
           )
-          const retryCleanup = async (): Promise<NotebookSandboxCleanupResult> => {
+          const retryCleanup = async (
+            requestTermination = false
+          ): Promise<NotebookSandboxCleanupResult> => {
+            // Admission can verify the original proof. Only an explicit stop can request it again.
+            if (requestTermination && !nativeTreeReaped && requestNativeTermination) {
+              nativeTreeReaped = await requestNativeTermination().catch(() => false)
+            }
             const outcome =
               nativeTreeReaped && !processesTerminated
                 ? withNotebookSandboxProcessState(
@@ -1392,7 +1399,9 @@ class NotebookShellProcessAdapter implements NotebookShellProcess {
             session.monitoredProcess.identity !== processIdentity
           )
             return { reaped: false, error: new Error(SHELL_CLEANUP_INCOMPLETE_MESSAGE) }
-          const result = await session.shutdown(force ? processIdentity : undefined)
+          const result = await session.shutdown({
+            forceIdentity: force ? processIdentity : undefined
+          })
           if (result.reaped && this.sessions.get(key) === session) this.sessions.delete(key)
           return result
         }
@@ -1421,7 +1430,10 @@ class NotebookShellProcessAdapter implements NotebookShellProcess {
               session.monitoredProcess?.identity !== observed.identity
             )
               throw new Error('Shell process changed. Refresh the list.')
-            const result = await session.shutdown(force ? observed.identity : undefined)
+            const result = await session.shutdown({
+              forceIdentity: force ? observed.identity : undefined,
+              requestTermination: true
+            })
             if (!result.reaped) throw new Error(SHELL_CLEANUP_INCOMPLETE_MESSAGE)
             if (this.sessions.get(key) === session) this.sessions.delete(key)
           }
@@ -1558,7 +1570,8 @@ class NotebookShellProcessAdapter implements NotebookShellProcess {
               beginExecution: () => () => undefined
             }
           }
-          let retryCleanup: (() => Promise<NotebookSandboxCleanupResult>) | undefined
+          let retryCleanup:
+            ((requestTermination?: boolean) => Promise<NotebookSandboxCleanupResult>) | undefined
           return {
             memoryProbe: preparedLaunch.sandboxed?.memoryProbe,
             completion: runShellCommand({
@@ -1588,8 +1601,8 @@ class NotebookShellProcessAdapter implements NotebookShellProcess {
             },
             annotateStderr: (stderr, stdout) =>
               preparedLaunch.sandboxed?.annotateStderr(stderr, stdout) ?? stderr,
-            retryCleanup: async () => {
-              const result = await retryCleanup?.()
+            retryCleanup: async (requestTermination) => {
+              const result = await retryCleanup?.(requestTermination)
               if (!result) return { complete: false }
               const complete =
                 result.processesTerminated &&

@@ -46,7 +46,10 @@ type Launch = (
     request: NotebookShellProcessRequest,
     onNetworkWaitChange: (waiting: boolean) => void
   ) => () => void | Promise<boolean | void>
-  retryCleanup?: () => Promise<{ complete: boolean; failure?: NotebookShellResult['stopFailure'] }>
+  retryCleanup?: (requestTermination?: boolean) => Promise<{
+    complete: boolean
+    failure?: NotebookShellResult['stopFailure']
+  }>
   annotateStderr?: (stderr: string, stdout?: string) => string
 }>
 
@@ -210,7 +213,13 @@ export class ShellCellSession {
     )
   }
 
-  async shutdown(forceIdentity?: object): Promise<{ reaped: boolean; processesTerminated?: true }> {
+  async shutdown({
+    forceIdentity,
+    requestTermination
+  }: { forceIdentity?: object; requestTermination?: boolean } = {}): Promise<{
+    reaped: boolean
+    processesTerminated?: true
+  }> {
     this.closed = true
     this.lifetime.abort()
     this.executionPolicy?.policy.dispose?.()
@@ -223,7 +232,7 @@ export class ShellCellSession {
         if (this.windowsProcessControl) await this.windowsProcessControl.forceClose()
         else await terminateProcessTree(this.lastProcessIdentity, 'SIGKILL')
       }
-      const reaped = await this.verifyCleanup()
+      const reaped = await this.verifyCleanup(requestTermination)
       this.cleanupAttemptFailed = !reaped
       return {
         reaped,
@@ -239,14 +248,14 @@ export class ShellCellSession {
     }
   }
 
-  private async verifyCleanup(): Promise<boolean> {
+  private async verifyCleanup(requestTermination = false): Promise<boolean> {
     if (
       this.cleanupVerified ||
       (this.processResult?.ownedTreeReaped !== false &&
         this.processResult?.errorCode !== 'shell-cleanup-incomplete')
     )
       return true
-    const retry = await this.retryCleanup?.().catch(() => undefined)
+    const retry = await this.retryCleanup?.(requestTermination).catch(() => undefined)
     this.cleanupVerified = retry?.complete === true
     if (this.processResult && retry?.failure) this.processResult.stopFailure = retry.failure
     return this.cleanupVerified
