@@ -15,7 +15,7 @@ import { WebEvidenceLifecycle } from '../web/evidence-lifecycle'
 import { WebRuntimeEvidence } from '../web/runtime-evidence'
 import type { PdfAnnotationAgentTools } from '../pdf-annotations/agent-tools'
 import type { SandboxNetworkApprovalOwner } from './sandbox-network-approval-owner'
-import { AuthorizedDirectoryNotices } from '../local-fs/authorized-directories'
+import { AuthorizedDirectoriesDelivery } from '../local-fs/authorized-directories'
 import { createLogger, diagnosticErrorFields, errorLogFields } from '@aipoch/diagnostics/node'
 import { LiteratureCitationFormatter } from '@aipoch/literature-citations'
 import { LiteratureLatexBundle } from '@aipoch/literature-citations/documents'
@@ -1057,7 +1057,7 @@ const createAcpRuntime = ({
           : {}),
         ...(delegateMode ? {} : { uploads: { repository: uploadRepository } }),
         authorizedDirectories: grantedRootsRepository?.authorizedSnapshot
-          ? new AuthorizedDirectoryNotices(() => grantedRootsRepository.authorizedSnapshot!())
+          ? new AuthorizedDirectoriesDelivery(() => grantedRootsRepository.authorizedSnapshot!())
           : undefined,
         grantedRoots: grantedRootsRepository
           ? {

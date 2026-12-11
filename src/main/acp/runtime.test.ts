@@ -1,4 +1,4 @@
-import { AuthorizedDirectoryNotices } from '../local-fs/authorized-directories'
+import { AuthorizedDirectoriesDelivery } from '../local-fs/authorized-directories'
 import { ResourceRecorder, installResourceRecorder } from '../resource-diagnostics/recorder'
 import { ResourceLogStore } from '../resource-diagnostics/store'
 import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
@@ -8323,14 +8323,7 @@ describe('ACP runtime session management', () => {
     resolveSessionUpload.mockClear()
     await runtime.sendPrompt({ sessionId: session.sessionId, text: 'summarize without context' })
 
-    expect(receivedPrompts).toEqual([
-      [
-        {
-          type: 'text',
-          text: 'Before the first local file operation after session creation or resume, call mcp__open-science-notebook__list_authorized_directories again; lists from restored history are not current. After that, follow its reuse rules. Pure in-memory computation needs no directory query.\n\nsummarize without context'
-        }
-      ]
-    ])
+    expect(receivedPrompts).toEqual([[{ type: 'text', text: 'summarize without context' }]])
     expect(JSON.stringify(receivedPrompts)).not.toContain(ambientSecret)
     expect(finalizeUploads).not.toHaveBeenCalled()
     expect(resolveManagedUpload).not.toHaveBeenCalled()
@@ -14633,15 +14626,21 @@ describe('ACP runtime session management', () => {
     }
   })
 
-  it('initializes directory notice baselines on create and resume before the first user send', async () => {
+  it('delivers the local access block on create, and again after resume or a grant change', async () => {
     const process = new FakeAgentProcess()
     const agent = startFakeAgent(process, ['directory-session'], { supportsResume: true })
     let revision = 'a'
-    const read = vi.fn(async () => ({ revision, directories: [] }))
+    const read = vi.fn(async () => ({
+      revision,
+      directories:
+        revision === 'c'
+          ? [{ path: '/data/shared', name: 'shared', access: 'rw' as const, grantedAt: '' }]
+          : []
+    }))
     const runtime = new AcpRuntime({
       appVersion: '0.1.0',
       defaultCwd: '/workspace',
-      authorizedDirectories: new AuthorizedDirectoryNotices(read),
+      authorizedDirectories: new AuthorizedDirectoriesDelivery(read),
       resolveBackend: () => ({
         framework: { ...claudeCodeFramework, spawn: () => asAgentProcess(process) },
         executablePath: '/bin/agent',
@@ -14649,18 +14648,118 @@ describe('ACP runtime session management', () => {
       })
     })
     await runtime.createSession({ cwd: '/workspace' })
-    expect(read).toHaveBeenCalledOnce()
-    revision = 'b'
     await runtime.sendPrompt({ sessionId: 'directory-session', text: 'find the data' })
-    expect(agent.prompts.at(-1)?.text).toContain('Local directory authorization has changed.')
+    const first = agent.prompts.at(-1)?.text ?? ''
+    expect(first).toContain('<open_science_local_access>')
+    expect(first).toContain('Current working directory: "/workspace"')
+    expect(first).not.toContain('Local folder access has changed.')
+    // An unchanged grant set is not re-delivered on the next turn.
+    await runtime.sendPrompt({ sessionId: 'directory-session', text: 'summarize' })
+    expect(agent.prompts.at(-1)?.text ?? '').not.toContain('<open_science_local_access>')
+    revision = 'b'
+    await runtime.sendPrompt({ sessionId: 'directory-session', text: 'find more data' })
+    expect(agent.prompts.at(-1)?.text ?? '').toContain('Local folder access has changed.')
     await runtime.resumeSession({ sessionId: 'restored-session', cwd: '/workspace' })
-    expect(read).toHaveBeenCalledTimes(3)
     await runtime.sendPrompt({ sessionId: 'restored-session', text: 'continue' })
-    expect(agent.prompts.at(-1)?.text).not.toContain('Local directory authorization has changed.')
+    const restored = agent.prompts.at(-1)?.text ?? ''
+    expect(restored).toContain('<open_science_local_access>')
+    expect(restored).not.toContain('Local folder access has changed.')
     revision = 'c'
-    await runtime.resumeSession({ sessionId: 'restored-session', cwd: '/workspace' })
     await runtime.sendPrompt({ sessionId: 'restored-session', text: 'find more data' })
-    expect(agent.prompts.at(-1)?.text).toContain('Local directory authorization has changed.')
+    const changed = agent.prompts.at(-1)?.text ?? ''
+    expect(changed).toContain('Local folder access has changed.')
+    expect(changed).toContain('- "/data/shared" (read and write)')
+  })
+
+  it('re-delivers the local access block after a reset even if the provider reuses the session ID', async () => {
+    const process = new FakeAgentProcess()
+    const agent = startFakeAgent(process, ['reset-session', 'reset-session'])
+    const delivery = new AuthorizedDirectoriesDelivery(async () => ({
+      revision: 'a',
+      directories: []
+    }))
+    const runtime = new AcpRuntime({
+      appVersion: '0.1.0',
+      defaultCwd: '/workspace',
+      authorizedDirectories: delivery,
+      spawnAgent: () => asAgentProcess(process)
+    })
+
+    const session = await runtime.createSession({ cwd: '/workspace' })
+    await runtime.sendPrompt({ sessionId: session.sessionId, text: 'first' })
+    expect(agent.prompts.at(-1)?.text ?? '').toContain('<open_science_local_access>')
+    await runtime.sendPrompt({ sessionId: session.sessionId, text: 'second' })
+    expect(agent.prompts.at(-1)?.text ?? '').not.toContain('<open_science_local_access>')
+
+    await expect(
+      runtime.resetSessionContext({ sessionId: session.sessionId, cwd: '/workspace' })
+    ).resolves.toMatchObject({ providerSessionId: session.providerSessionId, contextReset: true })
+    expect(agent.newSessions).toHaveLength(2)
+    await runtime.sendPrompt({ sessionId: session.sessionId, text: 'after reset' })
+    const reset = agent.prompts.at(-1)?.text ?? ''
+    expect(reset).toContain('<open_science_local_access>')
+    expect(reset).not.toContain('Local folder access has changed.')
+  })
+
+  it('does not re-deliver the local access block when a resume keeps the provider context', async () => {
+    const process = new FakeAgentProcess()
+    const agent = startFakeAgent(process, ['kept-session'], { supportsResume: true })
+    const runtime = new AcpRuntime({
+      appVersion: '0.1.0',
+      defaultCwd: '/workspace',
+      authorizedDirectories: new AuthorizedDirectoriesDelivery(async () => ({
+        revision: 'a',
+        directories: []
+      })),
+      spawnAgent: () => asAgentProcess(process)
+    })
+
+    const session = await runtime.createSession({ cwd: '/workspace' })
+    await runtime.sendPrompt({ sessionId: session.sessionId, text: 'first' })
+    expect(agent.prompts.at(-1)?.text ?? '').toContain('<open_science_local_access>')
+    // Run-based flows resume the same session before every turn.
+    await runtime.resumeSession({ sessionId: session.sessionId, cwd: '/workspace' })
+    await runtime.sendPrompt({ sessionId: session.sessionId, text: 'second' })
+    expect(agent.prompts.at(-1)?.text ?? '').not.toContain('<open_science_local_access>')
+  })
+
+  it('keeps the delivered grant set when a detached provider context is resumed', async () => {
+    const process = new FakeAgentProcess()
+    const agent = startFakeAgent(process, ['reattached-session'], { supportsResume: true })
+    let revision = 'initial'
+    const runtime = new AcpRuntime({
+      appVersion: '0.1.0',
+      defaultCwd: '/workspace',
+      authorizedDirectories: new AuthorizedDirectoriesDelivery(async () => ({
+        revision,
+        directories:
+          revision === 'updated'
+            ? [{ path: '/data/shared', name: 'shared', access: 'ro', grantedAt: '' }]
+            : []
+      })),
+      spawnAgent: () => asAgentProcess(process)
+    })
+    const { sessionId, providerSessionId } = await runtime.createSession({ cwd: '/workspace' })
+    const send = async (text: string): Promise<string> => {
+      await runtime.sendPrompt({ sessionId, text })
+      return agent.prompts.at(-1)?.text ?? ''
+    }
+
+    expect(await send('first')).toContain('<open_science_local_access>')
+    expect(await runtime.releaseSessionForTransfer(sessionId)).toBe(providerSessionId)
+    expect(agent.closedSessions).toEqual([providerSessionId])
+    await runtime.resumeSession({ sessionId, providerSessionId, cwd: '/workspace' })
+    expect(agent.resumedSessions).toEqual([
+      expect.objectContaining({ sessionId: providerSessionId })
+    ])
+    expect(agent.newSessions).toHaveLength(1)
+    expect(await send('after resume')).not.toContain('<open_science_local_access>')
+
+    revision = 'updated'
+    const changed = await send('after grant change')
+    expect(changed).toContain('Local folder access has changed.')
+    expect(changed).toContain('- "/data/shared" (read-only)')
+    expect(await send('after delivery')).not.toContain('<open_science_local_access>')
   })
 
   it('keeps current granted roots in the sandbox context without exposing them in prompts', async () => {

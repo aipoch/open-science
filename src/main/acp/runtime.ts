@@ -1081,10 +1081,7 @@ class AcpRuntime {
         onSessionReady
       )
       const session = this.activeSessionFor(request.sessionId)
-      if (session) {
-        this.openCodeNotebook.invalidate(session)
-        await this.options.authorizedDirectories?.initialize(session)
-      }
+      if (session) this.openCodeNotebook.invalidate(session)
       if (resumed.contextReset) {
         this.durableContinuationContext.markContextReset(request.sessionId)
       }
