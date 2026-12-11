@@ -4005,7 +4005,14 @@ describe('application database migrations', () => {
       expect(onCompleted).toHaveBeenCalledWith(
         expect.objectContaining({ applied: [], adoptedLegacy: false })
       )
-      expect(reopenQueries.length).toBeLessThanOrEqual(10)
+      const connectionTuningPragma =
+        /^PRAGMA (?:journal_mode|synchronous|cache_size|temp_store|mmap_size)\s*=/i
+      const tuningQueries = reopenQueries.filter((sql) => connectionTuningPragma.test(sql))
+      const verificationAndMaintenanceQueries = reopenQueries.filter(
+        (sql) => !connectionTuningPragma.test(sql)
+      )
+      expect(tuningQueries).toHaveLength(5)
+      expect(verificationAndMaintenanceQueries.length).toBeLessThanOrEqual(10)
       expect(reopenQueries).not.toContain('PRAGMA integrity_check')
       expect(reopenQueries).not.toContain('PRAGMA foreign_key_check')
       expect(reopenQueries.some((sql) => sql.includes('FROM "ArtifactLineage"'))).toBe(false)

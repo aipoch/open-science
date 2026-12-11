@@ -12,7 +12,11 @@ import {
   ProjectDeletionCoordinator,
   ProjectDeletionRecoveryLoop
 } from '../projects/deletion-coordinator'
-import { createProjectDbClient, migrateApplicationDatabase } from '../projects/prisma-client'
+import {
+  configureProjectDbClient,
+  createProjectDbClient,
+  migrateApplicationDatabase
+} from '../projects/prisma-client'
 import { ProjectRepository } from '../projects/repository'
 import { ContentRepository } from '../storage/content-repository'
 
@@ -200,5 +204,69 @@ it('automatically retries a durable deletion after transient failure before meta
   } finally {
     await loop.stop()
     vi.useRealTimers()
+  }
+})
+
+it('zeroes deleted project memory plaintext in WAL mode and restores PRAGMA secure_delete = OFF', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'lifecycle-audit-secure-delete-'))
+  const client = createProjectDbClient(root)
+  try {
+    await configureProjectDbClient(client)
+    await migrateApplicationDatabase(client)
+    const projects = new ProjectRepository(async () => client)
+    const project = await projects.create({ name: 'Secret Project' })
+    const secretMemory = 'PROJECT_DELETE_SECRET_TOKEN_884422'
+    await client.memoryEntry.create({
+      data: {
+        projectId: project.id,
+        content: secretMemory,
+        contentKey: secretMemory.toLowerCase(),
+        origin: 'user'
+      }
+    })
+    await client.$queryRawUnsafe('PRAGMA wal_checkpoint(TRUNCATE)')
+
+    const dbPath = join(root, 'open-science.db')
+    expect((await readFile(dbPath)).includes(secretMemory)).toBe(true)
+
+    await expect(projects.delete(project.id)).resolves.toEqual({ memoryRevision: 1 })
+    await expect(
+      client.$queryRawUnsafe<Array<{ secure_delete: bigint }>>('PRAGMA secure_delete')
+    ).resolves.toEqual([{ secure_delete: 0n }])
+
+    await client.$queryRawUnsafe('PRAGMA wal_checkpoint(TRUNCATE)')
+    const dbBytes = await readFile(dbPath)
+    const walBytes = await readFile(`${dbPath}-wal`).catch(() => Buffer.alloc(0))
+    expect(dbBytes.includes(secretMemory)).toBe(false)
+    expect(dbBytes.includes(secretMemory.toLowerCase())).toBe(false)
+    expect(walBytes.includes(secretMemory)).toBe(false)
+    expect(walBytes.includes(secretMemory.toLowerCase())).toBe(false)
+
+    // Simulated transaction failure inside delete() also restores secure_delete = OFF.
+    const secondProject = await projects.create({ name: 'Rollback Project' })
+    await client.$executeRawUnsafe(`
+      CREATE TRIGGER fail_project_memory_delete
+      BEFORE DELETE ON "MemoryEntry"
+      WHEN OLD."projectId" = '${secondProject.id}'
+      BEGIN
+        SELECT RAISE(ABORT, 'forced delete rollback');
+      END
+    `)
+    await client.memoryEntry.create({
+      data: {
+        projectId: secondProject.id,
+        content: 'Retained on rollback',
+        contentKey: 'retained on rollback',
+        origin: 'user'
+      }
+    })
+    await expect(projects.delete(secondProject.id)).rejects.toThrow()
+    expect(await client.memoryEntry.count({ where: { projectId: secondProject.id } })).toBe(1)
+    await expect(
+      client.$queryRawUnsafe<Array<{ secure_delete: bigint }>>('PRAGMA secure_delete')
+    ).resolves.toEqual([{ secure_delete: 0n }])
+  } finally {
+    await client.$disconnect()
+    await rm(root, { recursive: true, force: true })
   }
 })

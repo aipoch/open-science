@@ -100,9 +100,9 @@ const sameDevice = async (left: string, right: string): Promise<boolean> => {
   }
 }
 
-// `VACUUM` in rollback-journal mode writes a full temporary copy (temp directory) and journals
-// original pages beside the database. Budget live pages for the compact copy and the full
-// original file for the rollback journal.
+// `VACUUM` writes a compact temporary copy (temp directory) and records original/rebuilt pages in
+// the rollback journal or WAL beside the database. Budget live pages for the temporary copy and
+// the full original file beside the database.
 const checkConversionSpace = async (
   databaseBytes: number,
   liveBytes: number,
@@ -146,6 +146,16 @@ const checkConversionSpace = async (
   return undefined
 }
 
+const truncateWalIfActive = async (client: PrismaClient): Promise<void> => {
+  const [journalRow] = await migrationSqlExecutor.query<Array<{ journal_mode?: string }>>(
+    client,
+    'PRAGMA journal_mode'
+  )
+  if (journalRow?.journal_mode?.toLowerCase() === 'wal') {
+    await migrationSqlExecutor.query(client, 'PRAGMA wal_checkpoint(TRUNCATE)')
+  }
+}
+
 // Returns free pages to the filesystem when an incremental database has accumulated enough of them.
 // Bounded in pages so a caller can run it opportunistically without stalling other queries.
 const reclaimApplicationDatabaseFreePages = async (
@@ -162,9 +172,13 @@ const reclaimApplicationDatabaseFreePages = async (
   const maxPages = Math.max(1, Math.floor(MAX_INCREMENTAL_VACUUM_BYTES / current.pageSize))
   await migrationSqlExecutor.query(client, `PRAGMA incremental_vacuum(${maxPages})`)
   const after = await readStoragePages(client)
+  const reclaimedPages = Math.max(0, current.freePages - after.freePages)
+  if (reclaimedPages > 0) {
+    await truncateWalIfActive(client)
+  }
   return {
     freePagesBefore: current.freePages,
-    reclaimedPages: Math.max(0, current.freePages - after.freePages)
+    reclaimedPages
   }
 }
 
@@ -210,6 +224,9 @@ const maintainApplicationDatabaseStorage = async (
     client,
     storage
   )
+  if (conversion.status === 'converted' && reclaimedPages === 0) {
+    await truncateWalIfActive(client)
+  }
   return {
     databaseBytes,
     conversion,

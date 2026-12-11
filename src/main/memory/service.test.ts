@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -13,7 +13,8 @@ import {
   type MemoryAgentRememberRequest
 } from '../../shared/memory'
 import { migrateApplicationDatabase } from '../database/migration-service'
-import { createProjectDbClient } from '../projects/prisma-client'
+import { migrationSqlExecutor } from '../database/migration-sql-executor'
+import { configureProjectDbClient, createProjectDbClient } from '../projects/prisma-client'
 import { MemoryRepository } from './repository'
 import { MemoryService } from './service'
 
@@ -218,7 +219,7 @@ describe('MemoryService', () => {
     expect(await client.memoryEntry.count()).toBe(0)
     await expect(
       client.$queryRawUnsafe<Array<{ secure_delete: bigint }>>('PRAGMA secure_delete')
-    ).resolves.toEqual([{ secure_delete: 1n }])
+    ).resolves.toEqual([{ secure_delete: 0n }])
   })
 
   it('orders entries within each category by most recently updated first', async () => {
@@ -1013,5 +1014,203 @@ describe('MemoryService', () => {
       )
     ).resolves.toEqual({ status: 'rejected', retryable: false, code, reason: rejection })
     await expect(client.memoryEntry.count()).resolves.toBe(0)
+  })
+
+  it('keeps PRAGMA secure_delete OFF across reads and inserts without leaking onto the shared connection', async () => {
+    const service = createService()
+    const querySpy = vi.spyOn(migrationSqlExecutor, 'query')
+    try {
+      await service.snapshot()
+      await service.isEnabled()
+      await service.setEnabled({ enabled: true })
+      await service.createCategory({ name: 'Protocols', guidance: 'Lab notes', autoRecall: true })
+      await service.createEntry({
+        categoryId: ABOUT_YOU_MEMORY_CATEGORY_ID,
+        content: 'Prefer 20mM Tris buffer.'
+      })
+      await service.rememberForAgent(rememberRequest('Use PBS wash twice.'), agentContext)
+      await service.listCategoriesForAgent(agentContext)
+      await service.searchForAgent({ query: 'Tris', limit: 5 }, agentContext)
+      await service.recallForPrompt('Tris buffer', agentContext)
+
+      const secureDeleteQueries = querySpy.mock.calls.filter(
+        ([, sql]) => typeof sql === 'string' && /secure_delete/i.test(sql)
+      )
+      expect(secureDeleteQueries).toEqual([])
+      await expect(
+        client.$queryRawUnsafe<Array<{ secure_delete: bigint }>>('PRAGMA secure_delete')
+      ).resolves.toEqual([{ secure_delete: 0n }])
+    } finally {
+      querySpy.mockRestore()
+    }
+  })
+
+  it('scopes PRAGMA secure_delete = ON to memory deletions/overwrites and restores OFF even on errors', async () => {
+    const service = createService()
+    const createdCategory = await service.createCategory({
+      name: 'Sensitive Category',
+      guidance: 'Initial guidance secret',
+      autoRecall: true
+    })
+    const category = createdCategory.categories.find((item) => 'name' in item)!
+    const withEntry = await service.createEntry({
+      categoryId: category.id,
+      content: 'Entry to update and delete'
+    })
+    const entry = withEntry.categories.find((item) => item.id === category.id)!.entries[0]!
+
+    const observedStatesDuringOps: bigint[] = []
+    const originalQuery = migrationSqlExecutor.query
+    const querySpy = vi
+      .spyOn(migrationSqlExecutor, 'query')
+      .mockImplementation(async (db, sql, ...values) => {
+        if (sql === 'PRAGMA secure_delete = ON') {
+          const result = await originalQuery(db, sql, ...values)
+          const state = await originalQuery<Array<{ secure_delete: bigint }>>(
+            db,
+            'PRAGMA secure_delete'
+          )
+          observedStatesDuringOps.push(state[0]!.secure_delete)
+          return result
+        }
+        return originalQuery(db, sql, ...values)
+      })
+
+    try {
+      await service.updateEntry({
+        id: entry.id,
+        expectedRevision: entry.revision,
+        content: 'Replacement entry content'
+      })
+      await expect(
+        client.$queryRawUnsafe<Array<{ secure_delete: bigint }>>('PRAGMA secure_delete')
+      ).resolves.toEqual([{ secure_delete: 0n }])
+
+      await service.updateCategory({
+        id: category.id,
+        expectedRevision: category.revision,
+        name: 'Sensitive Category',
+        guidance: 'Updated guidance',
+        autoRecall: false
+      })
+      await expect(
+        client.$queryRawUnsafe<Array<{ secure_delete: bigint }>>('PRAGMA secure_delete')
+      ).resolves.toEqual([{ secure_delete: 0n }])
+
+      // Failed stale-revision delete still restores secure_delete = OFF.
+      await expect(
+        service.deleteEntry({ id: entry.id, expectedRevision: entry.revision })
+      ).rejects.toThrow('Memory note changed or no longer exists.')
+      await expect(
+        client.$queryRawUnsafe<Array<{ secure_delete: bigint }>>('PRAGMA secure_delete')
+      ).resolves.toEqual([{ secure_delete: 0n }])
+
+      await service.deleteEntry({ id: entry.id, expectedRevision: entry.revision + 1 })
+      await expect(
+        client.$queryRawUnsafe<Array<{ secure_delete: bigint }>>('PRAGMA secure_delete')
+      ).resolves.toEqual([{ secure_delete: 0n }])
+
+      await service.clearAll()
+      await expect(
+        client.$queryRawUnsafe<Array<{ secure_delete: bigint }>>('PRAGMA secure_delete')
+      ).resolves.toEqual([{ secure_delete: 0n }])
+
+      expect(observedStatesDuringOps).toEqual([1n, 1n, 1n, 1n, 1n])
+      const offCalls = querySpy.mock.calls.filter(([, sql]) => sql === 'PRAGMA secure_delete = OFF')
+      expect(offCalls).toHaveLength(5)
+    } finally {
+      querySpy.mockRestore()
+    }
+  })
+
+  it('zeroes deleted and overwritten memory plaintext on disk in WAL mode without leaking secure_delete', async () => {
+    await configureProjectDbClient(client)
+    const service = createService()
+
+    const updatedHead = 'MEMORY_OVERWRITE_HEAD_445566'
+    const updatedTail = 'MEMORY_OVERWRITE_OVERFLOW_TAIL_778899'
+    const updatedSecret = `${updatedHead}_${'x'.repeat(2_400)}_${updatedTail}`
+    const deletedSecret = 'MEMORY_DELETE_ENTRY_SECRET_991122'
+    const categorySecret = 'MEMORY_DELETE_CATEGORY_SECRET_774455'
+    const clearedSecret = 'MEMORY_CLEAR_ALL_SECRET_336699'
+
+    const categorySnapshot = await service.createCategory({
+      name: 'Disposable',
+      guidance: 'Disposable category guidance',
+      autoRecall: false
+    })
+    const category = categorySnapshot.categories.find((item) => 'name' in item)!
+
+    const s1 = await service.createEntry({
+      categoryId: ABOUT_YOU_MEMORY_CATEGORY_ID,
+      content: updatedSecret
+    })
+    const updatedEntry = s1.categories[0]!.entries.find((item) => item.content === updatedSecret)!
+
+    const s2 = await service.createEntry({
+      categoryId: ABOUT_YOU_MEMORY_CATEGORY_ID,
+      content: deletedSecret
+    })
+    const deletedEntry = s2.categories[0]!.entries.find((item) => item.content === deletedSecret)!
+
+    const s3 = await service.createEntry({
+      categoryId: category.id,
+      content: categorySecret
+    })
+    const categoryEntry = s3.categories
+      .find((item) => item.id === category.id)!
+      .entries.find((item) => item.content === categorySecret)!
+
+    await service.createEntry({
+      categoryId: ABOUT_YOU_MEMORY_CATEGORY_ID,
+      content: clearedSecret
+    })
+
+    // Flush the inserted rows into the main DB file so the test verifies page overwrite/zeroing.
+    await client.$queryRawUnsafe('PRAGMA wal_checkpoint(TRUNCATE)')
+    const dbPath = join(root, 'open-science.db')
+    const initialDiskBytes = await readFile(dbPath)
+    for (const marker of [updatedHead, updatedTail, deletedSecret, categorySecret, clearedSecret]) {
+      expect(initialDiskBytes.includes(marker)).toBe(true)
+    }
+
+    await service.updateEntry({
+      id: updatedEntry.id,
+      expectedRevision: updatedEntry.revision,
+      content: 'Redacted replacement note'
+    })
+    await service.deleteEntry({
+      id: deletedEntry.id,
+      expectedRevision: deletedEntry.revision
+    })
+    await service.deleteCategory({
+      id: category.id,
+      expectedRevision: category.revision,
+      expectedEntryIds: [categoryEntry.id]
+    })
+    await service.clearAll()
+
+    await expect(
+      client.$queryRawUnsafe<Array<{ secure_delete: bigint }>>('PRAGMA secure_delete')
+    ).resolves.toEqual([{ secure_delete: 0n }])
+
+    await client.$queryRawUnsafe('PRAGMA wal_checkpoint(TRUNCATE)')
+    const dbBytesAfterCheckpoint = await readFile(dbPath)
+    const walBytesAfterCheckpoint = await readFile(`${dbPath}-wal`).catch(() => Buffer.alloc(0))
+    for (const marker of [
+      updatedHead,
+      updatedHead.toLowerCase(),
+      updatedTail,
+      updatedTail.toLowerCase(),
+      deletedSecret,
+      deletedSecret.toLowerCase(),
+      categorySecret,
+      categorySecret.toLowerCase(),
+      clearedSecret,
+      clearedSecret.toLowerCase()
+    ]) {
+      expect(dbBytesAfterCheckpoint.includes(marker)).toBe(false)
+      expect(walBytesAfterCheckpoint.includes(marker)).toBe(false)
+    }
   })
 })

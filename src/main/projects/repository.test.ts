@@ -665,4 +665,47 @@ describe('project repository', () => {
     expect(projects[1]).toMatchObject({ id: 'without-context' })
     expect('agentContext' in projects[1]!).toBe(false)
   })
+
+  it('scopes PRAGMA secure_delete = ON to project deletion and restores OFF on success and failure', async () => {
+    const { client, memoryEntry, project } = createMockClient({
+      findMany: () => Promise.resolve([createRow()]),
+      findUnique: () => Promise.resolve(createRow()),
+      create: () => Promise.resolve(createRow()),
+      updateMany: () => Promise.resolve({ count: 1 })
+    })
+    const queryRawUnsafe = client.$queryRawUnsafe as ReturnType<typeof vi.fn>
+    const repository = new ProjectRepository(() => Promise.resolve(client))
+
+    await repository.list()
+    await repository.get('project-1')
+    await repository.exists('project-1')
+    await repository.create({ name: 'Non-delete' })
+    await repository.update({ id: 'project-1', name: 'Updated', expectedUpdatedAt: 1710000000100 })
+    await repository.updateArchive(
+      { id: 'project-1', archived: true, expectedArchiveRevision: 0 },
+      1710000000200
+    )
+    expect(queryRawUnsafe).not.toHaveBeenCalled()
+
+    await repository.delete('project-1')
+
+    expect(queryRawUnsafe.mock.calls.map(([sql]) => sql)).toEqual([
+      'PRAGMA secure_delete = ON',
+      'PRAGMA secure_delete = OFF'
+    ])
+    expect(queryRawUnsafe.mock.invocationCallOrder[0]).toBeLessThan(
+      memoryEntry.deleteMany.mock.invocationCallOrder[0]!
+    )
+    expect(project.updateMany.mock.invocationCallOrder.at(-1)!).toBeLessThan(
+      queryRawUnsafe.mock.invocationCallOrder[1]!
+    )
+
+    queryRawUnsafe.mockClear()
+    memoryEntry.deleteMany.mockRejectedValueOnce(new Error('forced delete failure'))
+    await expect(repository.delete('project-1')).rejects.toThrow('forced delete failure')
+    expect(queryRawUnsafe.mock.calls.map(([sql]) => sql)).toEqual([
+      'PRAGMA secure_delete = ON',
+      'PRAGMA secure_delete = OFF'
+    ])
+  })
 })

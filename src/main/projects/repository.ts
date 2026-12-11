@@ -1,4 +1,4 @@
-import type { Prisma, PrismaClient, Project as PrismaProject } from '@prisma/client'
+import type { PrismaClient, Project as PrismaProject } from '@prisma/client'
 
 import type {
   CreateProjectRequest,
@@ -11,7 +11,7 @@ import { PROJECT_NAME_MAX_LENGTH } from '../../shared/projects'
 import { projectSessionDefaultsSchema } from '../../shared/session-configuration'
 import { MEMORY_SETTINGS_ID } from '../../shared/memory'
 import { deletePdfAnnotations } from '../pdf-annotations/repository'
-import { migrationSqlExecutor } from '../database/migration-sql-executor'
+import { withSecureDelete } from '../database/migration-sql-executor'
 import { isSessionPackagePending } from '../storage/session-package-state'
 
 // Only the project delegate is needed; typing to this subset keeps the repository unit-testable with a
@@ -305,11 +305,7 @@ class ProjectRepository {
   // derived children that previously relied on a hard-delete cascade.
   async delete(id: string): Promise<ProjectDeletionResult | undefined> {
     const client = await this.getClient()
-    return client.$transaction(async (transaction) => {
-      await migrationSqlExecutor.query(
-        transaction as unknown as Prisma.TransactionClient,
-        'PRAGMA secure_delete = ON'
-      )
+    return withSecureDelete(client, async (transaction) => {
       await transaction.projectLiterature.deleteMany({ where: { projectId: id } })
       await transaction.projectPreviewState.deleteMany({ where: { projectId: id } })
       await transaction.sessionReplayProgress.deleteMany({ where: { projectId: id } })
