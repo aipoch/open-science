@@ -161,19 +161,16 @@ export class AcpSessionConfigurator {
   }
 
   async applyModel(
-    input: Pick<StartupConfiguration, 'backend' | 'session' | 'connection'> & {
-      requireConfirmation?: boolean
-    }
+    input: Pick<StartupConfiguration, 'backend' | 'session' | 'connection'>
   ): Promise<ModelApplication> {
     const model = input.backend.session.model
     if (!model) return { appliedModel: undefined, configOptions: undefined }
-    const modelRequired = input.backend.session.modelRequired || input.requireConfirmation
     const configOptions = configOptionsOf(input.session)
     const selection = matchSessionModelOption(configOptions, model)
 
     if (!selection) {
       log.info('no matching session model option', this.deps.diagnosticContext(input.backend))
-      if (modelRequired) {
+      if (input.backend.session.modelRequired) {
         throw new Error(`The selected model "${model}" is not available for this account.`)
       }
       return { appliedModel: undefined, configOptions: undefined }
@@ -190,17 +187,6 @@ export class AcpSessionConfigurator {
         { sessionId: input.session.sessionId, configId: selection.configId, value: selection.value }
       )) as { configOptions?: SessionConfigOption[] | null }
       if (
-        input.requireConfirmation &&
-        !response.configOptions?.some(
-          (option) =>
-            option.type === 'select' &&
-            option.id === selection.configId &&
-            option.currentValue === selection.value
-        )
-      ) {
-        throw new Error('The agent did not confirm the requested model.')
-      }
-      if (
         input.backend.modelRoute === 'codebuddy-subscription' &&
         input.backend.session.modelRequired &&
         !matchSessionModelOption(response?.configOptions, model)?.alreadyCurrent
@@ -216,7 +202,7 @@ export class AcpSessionConfigurator {
         ...diagnosticErrorFields(error),
         ...this.deps.diagnosticContext(input.backend)
       })
-      if (modelRequired) {
+      if (input.backend.session.modelRequired) {
         const message = error instanceof Error ? error.message : String(error)
         throw new Error(`The selected model "${model}" could not be applied: ${message}`)
       }

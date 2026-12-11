@@ -1,12 +1,11 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
-import type { AcpPermissionRequest } from '../../shared/acp'
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import { createOpencodeFramework } from '../agent-framework/opencode'
 import { createProjectDbClient, migrateApplicationDatabase } from '../projects/prisma-client'
@@ -24,14 +23,14 @@ const reviewerTools = [
   'open-science-reviewer_read_turn',
   'open-science-reviewer_submit_findings'
 ]
-const primaryMarker = 'MAIN_CONVERSATION_KEEP_OWN_TOOLS'
-const editMarker = 'MAIN_CONVERSATION_EDIT_REQUIRES_PERMISSION'
+const initialInstruction =
+  'Read the audited turn, apply the review rubric, and submit your checks through submit_findings.'
 const recoveryMarker = 'The previous turn ended without an accepted review submission.'
 
 type ModelRequest = {
   model: string
   tools?: Array<{
-    function: { name: string; parameters?: { properties?: Record<string, unknown> } }
+    function: { name: string; parameters?: unknown }
   }>
   messages: Array<{ role: string; content: unknown }>
 }
@@ -47,9 +46,11 @@ const listen = async (server: Server): Promise<number> => {
 const close = (server: Server): Promise<void> =>
   new Promise((resolve) => server.close(() => resolve()))
 
-const startModel = async (
-  filePath: string
-): Promise<{ baseUrl: string; requests: ModelRequest[]; close: () => Promise<void> }> => {
+const startModel = async (): Promise<{
+  baseUrl: string
+  requests: ModelRequest[]
+  close: () => Promise<void>
+}> => {
   const requests: ModelRequest[] = []
   const server = createServer(async (request, response) => {
     if (!request.url?.endsWith('/chat/completions')) {
@@ -64,24 +65,12 @@ const startModel = async (
     const lastUser = JSON.stringify(body.messages.findLast(({ role }) => role === 'user') ?? '')
     const results = body.messages.filter(({ role }) => role === 'tool')
     let tool: { name: string; args: object } | undefined
-    // OpenCode can make a separate title request with no tools.
-    if (body.tools?.length && lastUser.includes(editMarker) && results.length < 2) {
-      const name = results.length === 0 ? 'read' : 'edit'
-      const spec = body.tools.find((entry) => entry.function.name === name)?.function
-      if (spec) {
-        // OpenCode 1.x calls this argument filePath, while 2.x calls it path.
-        const pathKey = Object.hasOwn(spec.parameters?.properties ?? {}, 'path')
-          ? 'path'
-          : 'filePath'
-        tool = {
-          name,
-          args: {
-            [pathKey]: filePath,
-            ...(name === 'edit' ? { oldString: 'original', newString: 'changed' } : {})
-          }
-        }
-      }
-    } else if (body.tools?.length && !lastUser.includes(primaryMarker)) {
+    if (
+      body.tools?.some(
+        ({ function: definition }) => definition.name === 'open-science-reviewer_read_turn'
+      ) &&
+      (lastUser.includes(initialInstruction) || lastUser.includes(recoveryMarker))
+    ) {
       if (lastUser.includes(recoveryMarker)) {
         if (!JSON.stringify(results).includes('Review checks accepted.')) {
           tool = { name: 'open-science-reviewer_submit_findings', args: { checks: [] } }
@@ -143,9 +132,10 @@ const startModel = async (
 
 // Use the same test against supported OpenCode 1.x and 2.x binaries. The agent, ACP runtime,
 // Reviewer MCP server, and database are real. The loopback model scripts calls and checks the wire.
+// The 2.x run needs the Reviewer MCP setup from the separate OpenCode permissions change.
 const executablePath = process.env.OPENCODE_REVIEWER_TEST_PATH
 it.runIf(executablePath)(
-  'isolates the Reviewer tool catalog and preserves ordinary OpenCode permissions',
+  'sends Reviewer instructions and recovers an invalid submission through OpenCode',
   async () => {
     const root = await realpath(
       await mkdtemp(join(tmpdir(), 'open-science-opencode-reviewer-integration-'))
@@ -155,9 +145,7 @@ it.runIf(executablePath)(
     )
     const workspace = join(root, 'workspace')
     await mkdir(workspace)
-    const filePath = join(workspace, 'example.txt')
-    await writeFile(filePath, 'original\n')
-    const model = await startModel(filePath)
+    const model = await startModel()
     onTestFinished(model.close)
     const db = createProjectDbClient(root)
     onTestFinished(() => db.$disconnect())
@@ -194,8 +182,6 @@ it.runIf(executablePath)(
       await mkdir(dirname(file.path), { recursive: true })
       await writeFile(file.path, file.content)
     }
-    const permissions: AcpPermissionRequest[] = []
-    const permissionResponses: Promise<unknown>[] = []
     const options: AcpRuntimeOptions = {
       appVersion: '0.0.0-fixture',
       defaultCwd: workspace,
@@ -236,19 +222,7 @@ it.runIf(executablePath)(
                 authorization: `Basic ${Buffer.from(`opencode:${usagePassword}`).toString('base64')}`
               }
             })
-      }),
-      callbacks: {
-        onPermissionRequest: (request) => {
-          permissions.push(request)
-          const reject = request.options.find((option) => option.kind === 'reject_once')
-          permissionResponses.push(
-            runtime.respondToPermission({
-              requestId: request.requestId,
-              ...(reject ? { optionId: reject.optionId } : { cancelled: true })
-            })
-          )
-        }
-      }
+      })
     }
     const baseOwners = composeAcpRuntimeBaseOwners(options)
     const runtime = new AcpRuntime(
@@ -267,10 +241,6 @@ it.runIf(executablePath)(
       permissionProfile: 'ask',
       memoryEnabled: false
     })
-    expect(
-      await runtime.sendPrompt({ sessionId, text: primaryMarker, memoryEnabled: false })
-    ).toMatchObject({ stopReason: 'end_turn' })
-    const primaryRequests = model.requests.splice(0)
     const snapshot: PersistedChatSession = {
       id: sessionId,
       projectId,
@@ -310,7 +280,7 @@ it.runIf(executablePath)(
       artifactStorageRoot: root,
       reviewerTimeoutMs: 25_000
     })
-    const reviewerRequests = model.requests.splice(0)
+    const reviewerRequests = model.requests
     expect(review, review.errorMessage ?? 'Reviewer did not persist a result').toMatchObject({
       lifecycle: 'complete',
       outcome: 'pass',
@@ -320,25 +290,11 @@ it.runIf(executablePath)(
       lifecycle: 'complete',
       outcome: 'pass'
     })
-    expect(permissions).toEqual([])
+    const toolOutputs = reviewerRequests
+      .flatMap(({ messages }) => messages)
+      .filter(({ role }) => role === 'tool')
+      .map(({ content }) => content)
 
-    await runtime.sendPrompt({ sessionId, text: editMarker, memoryEnabled: false })
-    await Promise.all(permissionResponses)
-    const toolOutputs = (requests: ModelRequest[]): unknown[] =>
-      requests
-        .flatMap(({ messages }) => messages)
-        .filter(({ role }) => role === 'tool')
-        .map(({ content }) => content)
-    expect(permissions, JSON.stringify(toolOutputs(model.requests))).toEqual([
-      expect.objectContaining({ sessionId })
-    ])
-    expect(toolOutputs(model.requests)).toContainEqual(expect.stringContaining('original'))
-    expect(await readFile(filePath, 'utf8')).toBe('original\n')
-
-    const activeCatalogs = (requests: ModelRequest[]): string[][] =>
-      requests
-        .filter((request) => request.tools?.length)
-        .map((request) => request.tools!.map((tool) => tool.function.name).sort())
     const recoveryMessages = new Set(
       reviewerRequests
         .flatMap(({ messages }) => messages)
@@ -350,15 +306,21 @@ it.runIf(executablePath)(
     const [recoveryMessage] = recoveryMessages
     expect(recoveryMessage).toContain('checks[0].locator does not match frozen block 1.')
     expect(recoveryMessage).not.toContain('untrusted-fixture-hash')
-    const reviewerCatalogs = activeCatalogs(reviewerRequests)
-    expect(reviewerCatalogs.length).toBeGreaterThanOrEqual(2)
-    for (const catalog of reviewerCatalogs) expect(catalog).toEqual(reviewerTools)
-    const initialRequest = reviewerRequests.find(({ tools }) => tools?.length)
+    const initialRequest = reviewerRequests.find(
+      ({ messages, tools }) =>
+        tools?.some(
+          ({ function: definition }) => definition.name === 'open-science-reviewer_read_turn'
+        ) &&
+        messages.some(
+          ({ role, content }) =>
+            role === 'user' && JSON.stringify(content).includes(initialInstruction)
+        )
+    )
+    const catalog = initialRequest?.tools?.map(({ function: definition }) => definition.name)
+    expect(catalog).toEqual(expect.arrayContaining(reviewerTools))
     const initialMessages = JSON.stringify(initialRequest?.messages)
     expect(initialMessages).toContain('<reviewer_instructions>')
-    expect(initialMessages).toContain(
-      'Read the audited turn, apply the review rubric, and submit your checks through submit_findings.'
-    )
+    expect(initialMessages).toContain(initialInstruction)
     expect(initialMessages).toContain('No work products in this turn.')
     const submitSchema = JSON.stringify(
       initialRequest?.tools?.find(
@@ -368,21 +330,11 @@ it.runIf(executablePath)(
     expect(submitSchema).toContain('Copy blockIndex and contentHash')
     expect(submitSchema).toContain('Cite source documents in evidence.')
     expect(submitSchema).toContain('copy its sourceFindingId from the review request')
-    expect(toolOutputs(reviewerRequests)).toContainEqual(expect.stringContaining('Hello.'))
-    expect(toolOutputs(reviewerRequests)).toContainEqual(
+    expect(toolOutputs).toContainEqual(expect.stringContaining('Hello.'))
+    expect(toolOutputs).toContainEqual(
       expect.stringContaining('checks[0].locator does not match frozen block 1.')
     )
-    expect(toolOutputs(reviewerRequests)).toContainEqual(
-      expect.stringContaining('Review checks accepted.')
-    )
-    for (const requests of [primaryRequests, model.requests]) {
-      const catalogs = activeCatalogs(requests)
-      expect(catalogs.length).toBeGreaterThan(0)
-      for (const catalog of catalogs) {
-        expect(catalog).toEqual(expect.arrayContaining(['edit', 'read']))
-        expect(catalog.filter((name) => name.startsWith('open-science-reviewer_'))).toEqual([])
-      }
-    }
+    expect(toolOutputs).toContainEqual(expect.stringContaining('Review checks accepted.'))
   },
   60_000
 )

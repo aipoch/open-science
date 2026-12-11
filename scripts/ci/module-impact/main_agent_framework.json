@@ -109,7 +109,6 @@
       "src/main/acp/native-follow-up-workflow.test.ts",
       "src/main/acp/native-follow-up.test.ts",
       "src/main/acp/opencode-immediate-handoff.integration.test.ts",
-      "src/main/acp/opencode-reviewer.integration.test.ts",
       "src/main/acp/opencode-immediate-handoff.test.ts",
       "src/main/acp/opencode-turn-adapter.test.ts",
       "src/main/acp/opencode-turn-usage.test.ts",

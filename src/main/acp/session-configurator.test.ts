@@ -241,34 +241,6 @@ describe('AcpSessionConfigurator', () => {
     )
   })
 
-  it('rejects an unconfirmed OpenCode Reviewer model switch', async () => {
-    const model = selectOption('model', 'model', 'fixture/model-a', [
-      'fixture/model-a',
-      'fixture/model-b'
-    ])
-    const request = vi.fn(async () => ({ configOptions: [model] }))
-    const configurator = new AcpSessionConfigurator({
-      assertCurrentConnection: vi.fn(),
-      diagnosticContext: () => ({})
-    })
-    await expect(
-      configurator.applyModel({
-        backend: backendView({ model: 'fixture/model-b', modelRequired: false }, opencodeFramework),
-        connection: { agent: { request } } as unknown as ClientConnection,
-        session: {
-          sessionId: 'reviewer-session',
-          newSessionResponse: { configOptions: [model] }
-        } as unknown as ActiveSession,
-        requireConfirmation: true
-      })
-    ).rejects.toThrow('The agent did not confirm the requested model.')
-    expect(request).toHaveBeenCalledWith(acp.methods.agent.session.setConfigOption, {
-      sessionId: 'reviewer-session',
-      configId: 'model',
-      value: 'fixture/model-b'
-    })
-  })
-
   it.each([
     {
       failure: 'the required model is unavailable',
