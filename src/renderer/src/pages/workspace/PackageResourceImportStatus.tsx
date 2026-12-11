@@ -14,6 +14,8 @@ import { cn } from '@/lib/utils'
 import { usePackageAttachments } from '@/lib/package-attachments/use-package-attachments'
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
 
+import './package-resource-import-status.css'
+
 const ImportResourceDialog = lazy(() => import('./PackageResourceImportDialog'))
 
 function statusTitle(t: TFunction, result: PackageAttachmentResourceStatus): string {
@@ -117,7 +119,8 @@ function ResourceStatusIsland({
         <PopoverAnchor asChild>
           <div
             className={cn(
-              'flex h-10 w-full min-w-0 items-center gap-2 rounded-md px-3 py-2 text-xs',
+              'package-resource-status-header flex h-10 w-full min-w-0 items-center gap-2 rounded-md px-3 py-2 text-xs',
+              open && 'rounded-b-none',
               tone
             )}
           >
@@ -153,7 +156,13 @@ function ResourceStatusIsland({
                 <span id={actionId} className="sr-only">
                   {t('Import details')}
                 </span>
-                <ChevronDown className={cn('size-3.5', open && 'rotate-180')} aria-hidden="true" />
+                <ChevronDown
+                  className={cn(
+                    'size-3.5 transition-transform duration-100 motion-reduce:transition-none',
+                    open && 'rotate-180'
+                  )}
+                  aria-hidden="true"
+                />
               </button>
             </PopoverTrigger>
           </div>
@@ -162,50 +171,54 @@ function ResourceStatusIsland({
           layout="custom"
           aria-label={t('Import details')}
           align="start"
-          sideOffset={2}
+          sideOffset={0}
           collisionPadding={0}
           avoidCollisions={false}
           className={cn(
-            'w-(--radix-popover-trigger-width) max-w-none max-h-[min(16rem,var(--radix-popover-content-available-height))] overflow-y-auto overscroll-contain rounded-md border-0 px-3 py-3 shadow-none dark:shadow-none',
+            'package-resource-status-details relative grid w-(--radix-popover-trigger-width) max-w-none rounded-t-none rounded-b-md border-0 p-0 shadow-none dark:shadow-none',
             tone
           )}
         >
-          {confirmed ? (
-            <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-1 text-xs">
-              <dt>{t('Resource name')}</dt>
-              <dd className="wrap-anywhere">{result.name}</dd>
-              <dt>{t('Source session')}</dt>
-              <dd className="wrap-anywhere">{result.sessionTitle}</dd>
-              <dt>{t('Local match')}</dt>
-              <dd>
-                <ul>
-                  {result.items.map((item, index) => (
-                    <li key={index} className="wrap-anywhere">
-                      {item.name} ·{' '}
-                      {item.status === 'imported'
-                        ? t('Imported')
-                        : item.status === 'different'
-                          ? t('Different version installed')
-                          : t('Not imported')}
-                    </li>
-                  ))}
-                </ul>
-              </dd>
-            </dl>
-          ) : (
-            <div className="flex items-center justify-between gap-2">
-              <span>{title}</span>
-              {failed && (
-                <Button
-                  variant="secondary"
-                  size="xs"
-                  onClick={() => setRetry((value) => value + 1)}
-                >
-                  {t('Retry')}
-                </Button>
+          <div className="min-h-0 overflow-hidden rounded-b-[inherit]">
+            <div className="max-h-[min(16rem,var(--radix-popover-content-available-height))] overflow-y-auto overscroll-contain px-3 pt-1 pb-3">
+              {confirmed ? (
+                <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-1 text-xs">
+                  <dt>{t('Resource name')}</dt>
+                  <dd className="wrap-anywhere">{result.name}</dd>
+                  <dt>{t('Source session')}</dt>
+                  <dd className="wrap-anywhere">{result.sessionTitle}</dd>
+                  <dt>{t('Local match')}</dt>
+                  <dd>
+                    <ul>
+                      {result.items.map((item, index) => (
+                        <li key={index} className="wrap-anywhere">
+                          {item.name} ·{' '}
+                          {item.status === 'imported'
+                            ? t('Imported')
+                            : item.status === 'different'
+                              ? t('Different version installed')
+                              : t('Not imported')}
+                        </li>
+                      ))}
+                    </ul>
+                  </dd>
+                </dl>
+              ) : (
+                <div className="flex items-center justify-between gap-2">
+                  <span>{title}</span>
+                  {failed && (
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      onClick={() => setRetry((value) => value + 1)}
+                    >
+                      {t('Retry')}
+                    </Button>
+                  )}
+                </div>
               )}
             </div>
-          )}
+          </div>
         </PopoverPanel>
       </Popover>
       {importOpen && (

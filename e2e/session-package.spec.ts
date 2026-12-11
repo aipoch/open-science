@@ -3349,9 +3349,11 @@ test('validates local resources and exports selected session resources flat', as
   await expect(status).toHaveAttribute('aria-expanded', 'false')
   const fileCard = rightPanel.getByTestId('preview-card')
   const before = await fileCard.boundingBox()
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
   await status.click()
   const importDetails = page.getByRole('dialog', { name: 'Import details', exact: true })
   await expect(importDetails.getByText('Not imported', { exact: false })).toBeVisible()
+  await expect(importDetails).toHaveCSS('animation-duration', '0.12s')
   const islandBox = await status.locator('..').boundingBox()
   expect(islandBox!.x).toBeCloseTo(before!.x)
   expect(islandBox!.width).toBeCloseTo(before!.width)
@@ -3362,9 +3364,43 @@ test('validates local resources and exports selected session resources flat', as
       return box && [box.x, box.width]
     })
     .toEqual([islandBox!.x, islandBox!.width])
+  // Radix rounds its portal position to a device pixel.
+  const detailsBox = (await importDetails.boundingBox())!
+  expect(Math.abs(detailsBox.y - islandBox!.y - islandBox!.height)).toBeLessThanOrEqual(0.5)
+  await expect
+    .poll(() =>
+      importDetails.evaluate((element) => getComputedStyle(element, '::before').boxShadow)
+    )
+    .not.toBe('none')
   expect(await fileCard.boundingBox()).toEqual(before)
+  await importDetails.evaluate((element) => {
+    element.addEventListener('animationend', (event) => {
+      if (
+        event instanceof AnimationEvent &&
+        event.animationName === 'package-resource-details-close'
+      )
+        performance.mark('resource-details-closed', { detail: event.elapsedTime })
+    })
+  })
   await page.keyboard.press('Escape')
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        performance
+          .getEntriesByName('resource-details-closed')
+          .map((entry) => (entry as PerformanceMark).detail)
+      )
+    )
+    .toEqual([0.1])
   await expect(importDetails).toBeHidden()
+  await expect(status.locator('..')).toHaveCSS('box-shadow', 'none')
+  expect(await fileCard.boundingBox()).toEqual(before)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await status.click()
+  await expect(importDetails).toHaveCSS('animation-name', 'none')
+  await status.click()
+  await expect(importDetails).toHaveCount(0)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
   const island = rightPanel.getByTestId('package-resource-import-status')
   const importButton = island.getByRole('button', { name: 'Import', exact: true })
   await expect(importButton).toBeVisible()
@@ -3374,8 +3410,28 @@ test('validates local resources and exports selected session resources flat', as
     await page.evaluate(() => window.api.locale.setPreference({ preference: 'zh-Hans' }))
     try {
       await expect(island.getByRole('status')).toHaveText(title)
-      await fileCard.click({ position: { x: 12, y: 12 } })
+      const trigger = island.locator('button[aria-expanded]')
+      await trigger.click()
+      const details = page.getByRole('dialog', { name: '导入详情', exact: true })
+      await expect(details).toBeVisible()
       const panel = (await rightPanel.boundingBox())!
+      await details.evaluate(async (element) => {
+        await Promise.all(
+          element.getAnimations({ subtree: true }).map((animation) => animation.finished)
+        )
+      })
+      const expanded = (await details.boundingBox())!
+      await page.screenshot({
+        path: testInfo.outputPath(name.replace('.png', '-expanded.png')),
+        clip: {
+          x: panel.x,
+          y: panel.y,
+          width: panel.width,
+          height: expanded.y + expanded.height - panel.y + 48
+        }
+      })
+      await trigger.click()
+      await expect(details).toHaveCount(0)
       const bar = (await island.boundingBox())!
       await page.screenshot({
         path: testInfo.outputPath(name),
