@@ -1,3 +1,4 @@
+import { parseSkillDocumentWithStatus } from '@aipoch/skills/document'
 import { useTranslation } from 'react-i18next'
 import remarkParse from 'remark-parse'
 import { unified } from 'unified'
@@ -186,6 +187,17 @@ export const MarkdownPreviewRenderer = (props: PreviewFileRendererProps): React.
     )
   }
 
+  const isArchiveMember = item.source === 'packageAttachment' && item.path.includes('/')
+  const source = state.preview.content
+  const skill =
+    isArchiveMember && item.name === 'SKILL.md' ? parseSkillDocumentWithStatus(source) : undefined
+  const normalized =
+    skill?.hasFrontmatter && skill.frontmatterValid ? source.replace(/\r\n?/g, '\n') : undefined
+  const metadata =
+    normalized && skill
+      ? normalized.slice(0, normalized.length - skill.body.length).trimEnd()
+      : undefined
+
   return (
     <PreviewTextAnnotationSurface {...props}>
       <div
@@ -198,7 +210,20 @@ export const MarkdownPreviewRenderer = (props: PreviewFileRendererProps): React.
         {isPackageNote ? (
           <PackageNoteMarkdown onOpenLink={openNoteLink} content={state.preview.content} />
         ) : (
-          <AgentMarkdown content={state.preview.content} />
+          <>
+            {metadata && (
+              <details className="mb-3 text-xs text-muted-foreground">
+                <summary className="w-fit cursor-pointer rounded focus-visible:keyboard-focus">
+                  {t('Metadata')}
+                </summary>
+                <pre className="mt-2 overflow-auto rounded-md bg-muted p-2">{metadata}</pre>
+              </details>
+            )}
+            <AgentMarkdown
+              content={metadata && skill ? skill.body : source}
+              allowMedia={!isArchiveMember}
+            />
+          </>
         )}
       </div>
     </PreviewTextAnnotationSurface>

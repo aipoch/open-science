@@ -9316,6 +9316,12 @@
     "If access is already enabled, quit and reopen the app.": "若已允許存取，請結束並重新打開應用程式。",
     "Open System Settings → Privacy & Security → Microphone.": "請打開「系統設定 → 隱私權與安全性 → 麥克風」。",
     "Start dictation": "開始聽寫",
-    "Insert dictation": "插入聽寫文字"
+    "Insert dictation": "插入聽寫文字",
+    "Session package attachment": "工作階段套件附件",
+    "Extracting attachment…": "正在解壓縮…",
+    "Extracted": "已解壓縮",
+    "Reused extracted files": "已重用解壓縮的檔案",
+    "Files in archive": "壓縮檔內的檔案",
+    "Could not prepare attachment preview": "無法準備附件預覽"
   }
 }

@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, writeFile, readFile, rm, symlink } from 'node:fs/promises'
+import { mkdir, mkdtemp, writeFile, readFile, readdir, rm, symlink } from 'node:fs/promises'
+import { buildDeterministicSpecialistZip } from '@aipoch/specialists/node'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
@@ -533,4 +534,142 @@ it('streams edited Markdown pages while retaining untouched bytes and the origin
   expect(await readFile(join(dir, note.name), 'utf8')).toBe(
     original.slice(0, 65536) + '修改' + original.slice(131072)
   )
+})
+
+it('opens and reuses scoped ZIP members without including derived files in the attachment snapshot', async () => {
+  const { root, dir, store } = await fixture()
+  const { commands } = createCommands(root, store)
+  const zip = (entries: Record<string, string>): Uint8Array =>
+    buildDeterministicSpecialistZip(
+      Object.fromEntries(
+        Object.entries(entries).map(([name, content]) => [name, Buffer.from(content)])
+      )
+    )
+  const skill = '---\nname: demo-skill\ndescription: A test skill\n---\n# Demo'
+  const connector = JSON.stringify({ mcpServers: { demo: { command: 'node', args: ['demo.js'] } } })
+  await store.commit(identity, 'preview', { baseRevision: 0, categories: [], files: [] }, false, [
+    {
+      id: 'skill',
+      kind: 'skill',
+      name: 'Skill',
+      archive: {
+        fileName: 'skill.zip',
+        bytes: zip({ 'SKILL.md': skill, 'references/details.txt': 'Details' })
+      }
+    },
+    {
+      id: 'bad',
+      kind: 'skill',
+      name: 'Bad',
+      archive: { fileName: 'bad.zip', bytes: Buffer.from('broken') }
+    },
+    {
+      id: 'json',
+      kind: 'connector',
+      name: 'Connector',
+      archive: { fileName: 'direct.json', bytes: Buffer.from(connector) }
+    }
+  ])
+  const index = (await store.read(identity))!
+  // Older packages may carry connector ZIPs and ordinary ZIPs without resource metadata.
+  const untyped = [
+    { name: 'connector.zip', bytes: zip({ 'connector/config.json': connector }) },
+    { name: 'ordinary.zip', bytes: zip({ 'readme.txt': 'Ordinary file' }) },
+    { name: 'ambiguous.zip', bytes: zip({ 'SKILL.md': skill, 'connector.json': connector }) },
+    {
+      name: 'specialist.zip',
+      bytes: zip({
+        'manifest.json': JSON.stringify({
+          schema_version: 1,
+          id: 'demo-specialist',
+          version: '1.0.0',
+          exported_with_app_version: '1.0.0'
+        }),
+        'specialist.json': JSON.stringify({
+          name: 'demo-specialist',
+          description: 'Test package',
+          system_prompt: 'Review the evidence.',
+          skill_ids: ['demo-skill'],
+          connector_ids: []
+        }),
+        'skills/demo-skill/SKILL.md': skill
+      })
+    }
+  ]
+  for (const [i, { name, bytes }] of untyped.entries()) {
+    await writeFile(join(dir, name), bytes)
+    index.files.push({
+      id: `att_legacy-${i}`,
+      name,
+      originalName: name,
+      categoryId: null,
+      size: bytes.length,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      mimeType: 'application/zip',
+      addedAt: new Date().toISOString()
+    })
+  }
+  await writeFile(join(dir, 'attachment.json'), JSON.stringify(index))
+  const ref = (name: string): Parameters<typeof commands.preparePreview>[0] => {
+    const file = index.files.find((entry) => entry.name === name)!
+    return { ...identity, attachmentId: file.id, expectedSha256: file.sha256 }
+  }
+  const request = ref('skill.zip')
+  const [first, second] = await Promise.all([
+    commands.preparePreview(request),
+    commands.preparePreview(request)
+  ])
+  expect(first).toMatchObject({
+    status: 'archive',
+    kind: 'skill',
+    reused: false,
+    entry: 'SKILL.md'
+  })
+  expect(second).toMatchObject({ status: 'archive', kind: 'skill', reused: true })
+  await expect(
+    commands.read({ ...request, memberPath: 'references/details.txt' })
+  ).resolves.toMatchObject({ content: 'Details' })
+  await expect(commands.read({ ...request, memberPath: '../attachment.json' })).rejects.toThrow()
+  await expect(
+    commands.read({ ...request, expectedSha256: '0'.repeat(64), memberPath: 'SKILL.md' })
+  ).rejects.toThrow(/changed/)
+  await expect(commands.preparePreview(ref('bad.zip'))).resolves.toEqual({
+    status: 'invalid',
+    kind: 'skill'
+  })
+  await expect(commands.preparePreview(ref('direct.json'))).resolves.toEqual({
+    status: 'file',
+    kind: 'connector'
+  })
+  await expect(commands.preparePreview(ref('connector.zip'))).resolves.toMatchObject({
+    status: 'archive',
+    kind: 'connector',
+    entry: 'connector/config.json'
+  })
+  await expect(commands.preparePreview(ref('specialist.zip'))).resolves.toMatchObject({
+    status: 'archive',
+    kind: 'specialist',
+    entry: 'specialist.json'
+  })
+  for (const name of ['ordinary.zip', 'ambiguous.zip'])
+    await expect(commands.preparePreview(ref(name))).resolves.toEqual({ status: 'file' })
+
+  const cache = (await readdir(dir)).find((name) => name.includes(request.attachmentId))!
+  await writeFile(join(dir, cache, 'references/details.txt'), 'Changed')
+  await expect(commands.read({ ...request, memberPath: 'references/details.txt' })).rejects.toThrow(
+    /changed/i
+  )
+  await expect(commands.preparePreview(request)).resolves.toMatchObject({ reused: false })
+  await expect(
+    commands.read({ ...request, memberPath: 'references/details.txt' })
+  ).resolves.toMatchObject({ content: 'Details' })
+
+  const snapshot = join(root, 'snapshot')
+  await snapshotPackageAttachments(root, identity, snapshot)
+  expect((await readdir(join(snapshot, 'attachment'))).sort()).toEqual(
+    ['attachment.json', ...index.files.map(({ name }) => name)].sort()
+  )
+  expect(await store.read(identity)).toEqual(index)
+  await store.closePreviews()
+  expect((await readdir(dir)).filter((name) => name.startsWith('.attachment-preview-'))).toEqual([])
 })

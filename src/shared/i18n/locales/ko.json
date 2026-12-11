@@ -9314,6 +9314,12 @@
     "If access is already enabled, quit and reopen the app.": "이미 접근을 허용했다면 앱을 종료한 후 다시 여세요.",
     "Open System Settings → Privacy & Security → Microphone.": "시스템 설정 → 개인정보 보호 및 보안 → 마이크를 여세요.",
     "Start dictation": "받아쓰기 시작",
-    "Insert dictation": "받아쓰기 내용 삽입"
+    "Insert dictation": "받아쓰기 내용 삽입",
+    "Session package attachment": "세션 패키지 첨부 파일",
+    "Extracting attachment…": "첨부 파일 압축 해제 중…",
+    "Extracted": "압축 해제됨",
+    "Reused extracted files": "압축 해제된 파일 재사용",
+    "Files in archive": "압축 파일 내 파일",
+    "Could not prepare attachment preview": "첨부 파일 미리보기를 준비하지 못했습니다"
   }
 }

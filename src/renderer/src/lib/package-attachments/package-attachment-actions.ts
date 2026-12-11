@@ -28,7 +28,8 @@ export function openPackageAttachment(
       mimeType: file.mimeType,
       size: file.size
     }),
-    isPackageNote
+    isPackageNote,
+    ...(file.resource ? { packageAttachmentKind: file.resource.kind } : {})
   })
   workbench.openPanel()
 }

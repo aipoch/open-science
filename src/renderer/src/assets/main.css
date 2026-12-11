@@ -482,6 +482,22 @@ html[data-windows-titlebar] .windows-app-content :is(.min-h-svh, .min-h-screen) 
   --color-danger-900: var(--danger-900);
   --color-warning-100: var(--warning-100);
   --color-warning-900: var(--warning-900);
+  /* Category chips in the session-package attachment preview. */
+  --color-attachment-skill-surface: light-dark(var(--color-emerald-50), var(--color-emerald-950));
+  --color-attachment-skill-foreground: light-dark(
+    var(--color-emerald-800),
+    var(--color-emerald-300)
+  );
+  --color-attachment-connector-surface: light-dark(var(--color-violet-50), var(--color-violet-950));
+  --color-attachment-connector-foreground: light-dark(
+    var(--color-violet-800),
+    var(--color-violet-300)
+  );
+  --color-attachment-specialist-surface: light-dark(var(--color-blue-50), var(--color-blue-950));
+  --color-attachment-specialist-foreground: light-dark(
+    var(--color-blue-800),
+    var(--color-blue-300)
+  );
   /* Settings-only categorical and status roles. These aliases preserve the established palette
      while keeping feature components independent from raw Tailwind color names. */
   --color-storage-artifacts: var(--color-sky-500);

@@ -188,6 +188,10 @@ export const projectFilesGetOverviewContracts = {
   'packageAttachments.list': callable<PackageAttachmentApi['list']>()('project-files', [
     'packageAttachments:list'
   ]),
+  'packageAttachments.preparePreview': callable<PackageAttachmentApi['preparePreview']>()(
+    'project-files',
+    ['packageAttachments:prepare-preview']
+  ),
   'packageAttachments.read': callable<PackageAttachmentApi['read']>()('project-files', [
     'packageAttachments:read'
   ]),

@@ -1,7 +1,7 @@
 import type { ManagedPreviewSource } from '../../../shared/preview-resources'
 import type { NotebookSessionReference } from '../../../shared/notebook'
 import type { ProjectFileOriginSession } from '../../../shared/project-files'
-import type { PackageResource } from '../../../shared/package-attachment'
+import type { PackageResource, PackageResourceKind } from '../../../shared/package-attachment'
 import type { FindingLocator } from '../../../shared/reviewer'
 import type { SessionPdfSourceKind } from '../../../shared/session-persistence'
 import type { ResourceCenterIntent } from '@/lib/settings-navigation'
@@ -40,6 +40,7 @@ type PreviewItemBase = {
 }
 
 export type PreviewFileItem = PreviewItemBase & {
+  packageAttachmentKind?: PackageResourceKind
   type: 'file'
   source?: PreviewFileSource
   fromNotebookDataLink?: boolean

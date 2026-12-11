@@ -23,6 +23,7 @@ import {
   safePackageAttachmentName,
   type PackageAttachmentDraft,
   type PackageAttachmentIndex,
+  type PackageAttachmentPreview,
   type PackageResource
 } from '../../shared/package-attachment'
 import {
@@ -34,6 +35,7 @@ import { assertPathInsideRoot } from '../uploads/storage-helpers'
 import { pendingPackageAttachment } from '../uploads/package-attachment-pending'
 import { fileChecksum, PACKAGE_MAX_JSON_BYTES } from './archive'
 import { MAX_UPLOAD_FILE_BYTES } from '../../shared/uploads'
+import { PackageAttachmentPreviewCache } from './package-attachment-preview'
 import { fileIdentity } from './materialize'
 import {
   caseAttachmentPreviewMimeType,
@@ -87,6 +89,8 @@ async function writeEditedNote(
   }
 }
 export class PackageAttachmentStore {
+  private readonly previewCache = new PackageAttachmentPreviewCache()
+  private previewClosing = false
   private readonly exports = new Set<string>()
   async lockExport(identity: SessionPackageRequest): Promise<void> {
     const dir = this.directory(identity)
@@ -149,12 +153,14 @@ export class PackageAttachmentStore {
     const keep = new Set([
       'attachment.json',
       '.session-package-owner',
+      ...this.previewCache.keep(dir, index?.files ?? []),
       ...(index?.files.map((f) => packageAttachmentKey(f.name)) ?? [])
     ])
     try {
       for (const name of await readdir(dir))
         if (!keep.has(packageAttachmentKey(name)))
           await rm(join(dir, name), { recursive: true, force: true })
+      this.previewCache.forgetPruned(dir, keep)
       await defaultFileDurability.syncDirectory(dir)
       this.recovered.add(dir)
     } catch (error) {
@@ -177,6 +183,7 @@ export class PackageAttachmentStore {
       if (await optional(assertRegularStoragePath(this.root, key).then(() => true))) {
         await rm(dir, { recursive: true, force: true })
       }
+      this.previewCache.forgetPruned(dir, new Set())
       this.recovered.delete(dir)
       this.exports.delete(dir)
     })
@@ -237,12 +244,36 @@ export class PackageAttachmentStore {
     })
   }
 
-  openPreview(
+  preparePreview(
     identity: SessionPackageRequest,
     id: string,
     expectedSha256: string
+  ): Promise<PackageAttachmentPreview> {
+    return this.withFile(identity, id, expectedSha256, (file, path) => {
+      if (this.previewClosing) throw new Error('Package attachment preview is closed.')
+      return this.previewCache.prepare(file, path)
+    })
+  }
+
+  async closePreviews(): Promise<void> {
+    this.previewClosing = true
+    await Promise.allSettled(this.writes.values())
+    await this.previewCache.close()
+  }
+
+  openPreview(
+    identity: SessionPackageRequest,
+    id: string,
+    expectedSha256: string,
+    memberPath?: string
   ): Promise<ManagedPreviewTrustedLease> {
-    return this.withFile(identity, id, expectedSha256, async (file, path) => {
+    return this.withFile(identity, id, expectedSha256, async (attachment, attachmentPath) => {
+      const member =
+        memberPath === undefined
+          ? undefined
+          : await this.previewCache.member(attachment, this.directory(identity), memberPath)
+      const file = member ?? attachment
+      const path = member?.diskPath ?? attachmentPath
       const input = await open(
         path,
         constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
@@ -275,7 +306,7 @@ export class PackageAttachmentStore {
           snapshot,
           versionToken: Number(snapshot.mtimeNs / 1_000_000n),
           checksum: file.sha256,
-          mimeType: caseAttachmentPreviewMimeType(file.mimeType),
+          mimeType: member ? undefined : caseAttachmentPreviewMimeType(attachment.mimeType),
           read,
           readRange: async (begin, end) => {
             const buffer = Buffer.alloc(end - begin)

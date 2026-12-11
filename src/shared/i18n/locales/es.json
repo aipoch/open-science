@@ -9688,6 +9688,12 @@
     "If access is already enabled, quit and reopen the app.": "Si ya ha permitido el acceso, cierre la aplicación y vuelva a abrirla.",
     "Open System Settings → Privacy & Security → Microphone.": "Abra Ajustes del Sistema → Privacidad y seguridad → Micrófono.",
     "Start dictation": "Iniciar dictado",
-    "Insert dictation": "Insertar dictado"
+    "Insert dictation": "Insertar dictado",
+    "Session package attachment": "Adjunto del paquete de sesión",
+    "Extracting attachment…": "Extrayendo el adjunto…",
+    "Extracted": "Extraído",
+    "Reused extracted files": "Se reutilizaron los archivos extraídos",
+    "Files in archive": "Archivos del paquete",
+    "Could not prepare attachment preview": "No se pudo preparar la vista previa del adjunto"
   }
 }

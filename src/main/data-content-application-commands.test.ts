@@ -424,6 +424,7 @@ const WRAPPED_COMMAND_KEYS = [
   'packageAttachmentExpand',
   'packageAttachmentCancelDrop',
   'packageAttachmentList',
+  'packageAttachmentPreparePreview',
   'packageAttachmentRead',
   'packageAttachmentDelete',
   'packageAttachmentStageForChat',
@@ -598,6 +599,7 @@ describe('Data and content application commands', () => {
     const deps = createDependencies()
     const owner = {
       list: vi.fn().mockResolvedValue([]),
+      preparePreview: vi.fn().mockResolvedValue({ status: 'file' }),
       read: vi
         .fn()
         .mockResolvedValue({ content: 'attachment', encoding: 'utf8', size: 10, truncated: false }),
@@ -624,6 +626,10 @@ describe('Data and content application commands', () => {
       return Promise.allSettled([
         dispatcher.invoke(dataContentApplicationCommands.packageAttachmentList, input(project)),
         dispatcher.invoke(dataContentApplicationCommands.packageAttachmentRead, input(file)),
+        dispatcher.invoke(
+          dataContentApplicationCommands.packageAttachmentPreparePreview,
+          input(removal)
+        ),
         dispatcher.invoke(dataContentApplicationCommands.packageAttachmentDelete, input(removal)),
         dispatcher.invoke(
           dataContentApplicationCommands.packageAttachmentStageForChat,
@@ -641,7 +647,7 @@ describe('Data and content application commands', () => {
       [callerContext, () => false]
     ] as const) {
       expect((await invokeAll(caller, isCurrent)).map((result) => result.status)).toEqual(
-        Array(4).fill('rejected')
+        Array(5).fill('rejected')
       )
     }
     expect(deps.withDataRootWrite).not.toHaveBeenCalled()
@@ -652,20 +658,21 @@ describe('Data and content application commands', () => {
       (await invokeAll(callerContext, () => true, unavailable.dispatcher)).map(
         ({ status }) => status
       )
-    ).toEqual(Array(4).fill('rejected'))
+    ).toEqual(Array(5).fill('rejected'))
     expect(deps.withDataRootWrite).not.toHaveBeenCalled()
     Object.keys(owner).forEach(() =>
       deps.withDataRootWrite.mockRejectedValueOnce(new Error('Storage migration in progress'))
     )
     const guarded = await invokeAll(remoteCaller)
-    expect(guarded.map((result) => result.status)).toEqual(Array(4).fill('rejected'))
+    expect(guarded.map((result) => result.status)).toEqual(Array(5).fill('rejected'))
     Object.values(owner).forEach((operation) => expect(operation).not.toHaveBeenCalled())
     expect((await invokeAll(electronCaller)).map((result) => result.status)).toEqual(
-      Array(4).fill('fulfilled')
+      Array(5).fill('fulfilled')
     )
-    expect(deps.withDataRootWrite).toHaveBeenCalledTimes(8)
+    expect(deps.withDataRootWrite).toHaveBeenCalledTimes(10)
     expect(owner.list).toHaveBeenCalledWith(project)
     expect(owner.read).toHaveBeenCalledWith(file)
+    expect(owner.preparePreview).toHaveBeenCalledWith(removal)
     expect(owner.delete).toHaveBeenCalledWith(removal)
     expect(owner.stageForChat).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -966,6 +973,7 @@ describe('Data and content application commands', () => {
         'packageAttachments:expand-dropped-paths',
         'packageAttachments:cancel-dropped-paths',
         'packageAttachments:list',
+        'packageAttachments:prepare-preview',
         'packageAttachments:read',
         'packageAttachments:delete',
         'packageAttachments:stage-for-chat',
