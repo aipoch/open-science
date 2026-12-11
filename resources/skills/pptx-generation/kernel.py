@@ -1,5 +1,4 @@
 import math
-import os
 import re
 
 _EMU_PER_IN = 914400
@@ -204,6 +203,7 @@ def place_picture(slide, image_path, left, top, width, height, *, align="center"
 
 
 def _find_soffice(explicit):
+    import os
     import shutil
     for candidate in (explicit, shutil.which("soffice"), shutil.which("libreoffice"),
                       "/Applications/LibreOffice.app/Contents/MacOS/soffice",
@@ -222,6 +222,7 @@ def render_pptx_pages(pptx_path, out_dir="pptx-pages", *, soffice=None, max_long
     "pages"} with slide-001.png ... in out_dir. LibreOffice substitutes missing
     fonts, so treat text fit in the images as approximate for non-safe fonts.
     """
+    import os
     import pathlib
     import shutil
     import subprocess
