@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useDraftSetting } from './workspace-draft-settings'
+import { useCallback, useEffect, useMemo } from 'react'
 
 import { buildConfiguredModelCatalog } from '../../../../shared/configured-model-catalog'
 import { resolveProviderEffectiveModel } from '../../../../shared/provider-reasoning-effort'
@@ -39,7 +40,7 @@ const useWorkspaceSessionAgentConfiguration = (
   const visionRelayAvailable = useSettingsStore(selectVisionRelayAvailable)
   const setAgentConfiguration = useSessionStore((state) => state.setAgentConfiguration)
   const [newConversationAgentConfiguration, setNewConversationAgentConfiguration] =
-    useState<SessionAgentConfiguration>()
+    useDraftSetting('model')
   const includeAllClaudeSubscriptions = activeSession !== undefined
   const configuredModelCatalog = useMemo(
     () =>
@@ -149,11 +150,11 @@ const useWorkspaceSessionAgentConfiguration = (
       }
       setNewConversationAgentConfiguration(configuration)
     },
-    [activeSession, setAgentConfiguration]
+    [activeSession, setAgentConfiguration, setNewConversationAgentConfiguration]
   )
   const resetNewConversationConfiguration = useCallback((): void => {
     setNewConversationAgentConfiguration(undefined)
-  }, [])
+  }, [setNewConversationAgentConfiguration])
 
   return {
     activeAgentConfiguration,

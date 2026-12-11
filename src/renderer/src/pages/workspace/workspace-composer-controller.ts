@@ -1,3 +1,4 @@
+import { pdfDraftScope } from '@/stores/workspace-tabs-store'
 import type { ProviderValidationSnapshot } from '@/lib/provider-validation-snapshot'
 import {
   useCallback,
@@ -32,6 +33,7 @@ import type { CustomizePrefillIntent, WslSupportPrefillIntent } from '@/stores/n
 import {
   pendingPdfContextBindingId,
   pendingPdfContextSelections,
+  pdfReadingPositionKey,
   usePreviewWorkbenchStore
 } from '@/stores/preview-workbench-store'
 import type { Annotation } from '../../../../shared/annotation-contract'
@@ -243,6 +245,7 @@ const samePdfContextSources = (
   left.every((source, index) => pdfContextSourceKey(source) === pdfContextSourceKey(right[index]))
 
 type WorkspaceComposerControllerInput = {
+  drivesPreview?: boolean
   currentDraftKey: string
   newConversationDraftKey: string
   activeProjectId: string | undefined
@@ -316,6 +319,7 @@ type WorkspaceComposerController = {
     undo: (caret?: ComposerCaretPosition) => boolean
     redo: (caret?: ComposerCaretPosition) => boolean
     setError: (error: string | null) => void
+    setPreviewError: (error: string | null) => void
     linkReadingContext: (source: SessionPdfContextSource) => Promise<void>
     openReadingContext: (bindingId: string) => void
     unlinkReadingContext: (bindingId: string) => void
@@ -376,6 +380,7 @@ const blank = (): ComposerDraft => ({
 })
 
 const useWorkspaceComposerController = ({
+  drivesPreview = true,
   currentDraftKey,
   newConversationDraftKey,
   activeProjectId,
@@ -393,6 +398,7 @@ const useWorkspaceComposerController = ({
   onSessionSizeLimit
 }: WorkspaceComposerControllerInput): WorkspaceComposerController => {
   const { t } = useTranslation()
+  const pendingScope = pdfDraftScope(activeProjectId ?? '', currentDraftKey)
   const graph = activeSession?.conversationGraph
   const activeFrame = graph?.frames.find((frame) => frame.id === graph.activeFrameId)
   const pdfProseRegionsScope = JSON.stringify([
@@ -484,7 +490,8 @@ const useWorkspaceComposerController = ({
       restored.scope !== pdfProseRegionsScope
     )
       restoredPdfProseReadingRef.current = undefined
-    usePreviewWorkbenchStore.getState().setPdfProseRegionsScope(pdfProseRegionsScope)
+    if (drivesPreview)
+      usePreviewWorkbenchStore.getState().setPdfProseRegionsScope(pdfProseRegionsScope)
     return () => {
       const preview = usePreviewWorkbenchStore.getState()
       if (
@@ -501,7 +508,7 @@ const useWorkspaceComposerController = ({
         )
       }
     }
-  }, [currentDraftKey, pdfProseRegionsScope])
+  }, [currentDraftKey, drivesPreview, pdfProseRegionsScope])
   const docRef = useRef(doc)
   const annotationsRef = useRef(annotations)
   const [automaticReadingEnabled, setAutomaticReadingEnabled] = useState(
@@ -625,6 +632,7 @@ const useWorkspaceComposerController = ({
     undo,
     redo,
     setError,
+    setPreviewError,
     clearPastedTextUndo,
     clearUndo,
     captureUndo,
@@ -633,6 +641,7 @@ const useWorkspaceComposerController = ({
   const {
     captureDraftAttachments,
     activateDraftAttachments,
+    clearPreviewError,
     clearActiveAttachments,
     setActiveAttachments,
     releaseHistoryResources,
@@ -709,9 +718,7 @@ const useWorkspaceComposerController = ({
   }, [persistDrafts])
 
   const pendingPdfContextSelection = usePreviewWorkbenchStore((state) =>
-    !activeSession && activeProjectId
-      ? state.pendingPdfContextByProject[activeProjectId]
-      : undefined
+    !activeSession && activeProjectId ? state.pendingPdfContextByProject[pendingScope] : undefined
   )
   const pendingReadingSelections = useMemo(
     () => pendingPdfContextSelections(pendingPdfContextSelection),
@@ -828,17 +835,29 @@ const useWorkspaceComposerController = ({
     (activePendingReading ? pendingPdfContextBindingId(activePendingReading) : undefined)
   const pdfReadingPosition = usePreviewWorkbenchStore((state) =>
     readingPositionBindingId
-      ? state.pdfReadingPositionByBindingId[readingPositionBindingId]
+      ? state.pdfReadingPositionByBindingId[
+          pdfReadingPositionKey(
+            readingPositionBindingId,
+            !activeReadingBinding && activePendingReading && pendingScope !== activeProjectId
+              ? pendingScope
+              : undefined
+          )
+        ]
       : undefined
   )
 
   // Mirror the active new-conversation draft's attachment ids so preview surfaces can tell
   // linkable staged uploads apart from stale ones (a preview tab can outlive its attachment).
   useEffect(() => {
+    if (!drivesPreview) return
+    usePreviewWorkbenchStore.setState({
+      previewDraftScope: pendingScope,
+      previewComposerKey: currentDraftKey
+    })
     usePreviewWorkbenchStore
       .getState()
       .setDraftStagedUploadIds(activeSession ? [] : attachments.map((attachment) => attachment.id))
-  }, [activeSession, attachments])
+  }, [activeSession, attachments, drivesPreview, pendingScope, currentDraftKey])
 
   // A staged-upload draft selection only holds while its attachment is in the active draft: the
   // first send finalizes the binding through that attachment. If the attachment is gone (removed
@@ -851,10 +870,10 @@ const useWorkspaceComposerController = ({
         selection.kind === 'staged-upload' &&
         !attachments.some(({ id }) => id === selection.attachmentId)
       ) {
-        usePreviewWorkbenchStore.getState().clearPendingPdfContext(activeProjectId, selection)
+        usePreviewWorkbenchStore.getState().clearPendingPdfContext(pendingScope, selection)
       }
     }
-  }, [activeProjectId, attachments, pendingReadingSelections])
+  }, [activeProjectId, pendingScope, attachments, pendingReadingSelections])
   const [pdfContextPendingBindingId, setPdfContextPendingBindingId] = useState<string>()
   const [isPdfContextPending, setIsPdfContextPending] = useState(false)
   const readingMutationRuntimeRef = useRef<
@@ -973,7 +992,7 @@ const useWorkspaceComposerController = ({
               sourceVersionId
             })
           )
-          setError(error instanceof Error ? error.message : String(error))
+          setPreviewError(error instanceof Error ? error.message : String(error))
           if (isSessionSizeLimitError(error)) onSessionSizeLimit?.(operationSessionId)
           throw error
         }
@@ -989,7 +1008,7 @@ const useWorkspaceComposerController = ({
       readingMutationPromiseRuntimeRef.current = operationRuntime
       return tracked
     },
-    [activeSession, onSessionSizeLimit, setError]
+    [activeSession, onSessionSizeLimit, setError, setPreviewError]
   )
   useLayoutEffect(() => {
     restoreReadingContextSourcesRef.current = reconcileReadingContextSources
@@ -1071,8 +1090,15 @@ const useWorkspaceComposerController = ({
       )
       if (pending && activeProjectId && !activeSession) {
         markChanged()
-        usePreviewWorkbenchStore.getState().clearPdfReadingPosition(bindingId)
-        usePreviewWorkbenchStore.getState().clearPendingPdfContext(activeProjectId, pending)
+        usePreviewWorkbenchStore
+          .getState()
+          .clearPdfReadingPosition(
+            pdfReadingPositionKey(
+              bindingId,
+              pendingScope !== activeProjectId ? pendingScope : undefined
+            )
+          )
+        usePreviewWorkbenchStore.getState().clearPendingPdfContext(pendingScope, pending)
         return
       }
       const durableBinding = durableReadingBindings.find(
@@ -1097,6 +1123,7 @@ const useWorkspaceComposerController = ({
       activeProjectId,
       activeSession,
       beginReadingContextUndo,
+      pendingScope,
       durableReadingBindings,
       pendingReadingSelections,
       reconcileReadingContextSources,
@@ -1125,11 +1152,11 @@ const useWorkspaceComposerController = ({
           selection.kind === 'staged-upload' && selection.attachmentId === attachment.id
       )
       if (pending && activeProjectId) {
-        usePreviewWorkbenchStore.getState().clearPendingPdfContext(activeProjectId, pending)
+        usePreviewWorkbenchStore.getState().clearPendingPdfContext(pendingScope, pending)
       }
       removeAttachment(attachment)
     },
-    [activeProjectId, pendingReadingSelections, removeAttachment]
+    [activeProjectId, pendingScope, pendingReadingSelections, removeAttachment]
   )
 
   useLayoutEffect(() => {
@@ -1183,6 +1210,7 @@ const useWorkspaceComposerController = ({
     setHistoryBrowsingKey(undefined)
     setHistoryStatus('')
     setCaretRequest(undefined)
+    clearPreviewError()
 
     const nextDraft =
       draftsRef.current[currentDraftKey] ??
@@ -1218,6 +1246,7 @@ const useWorkspaceComposerController = ({
     activateDraftAttachments,
     setActiveAnnotations,
     setActiveDoc,
+    clearPreviewError,
     transfers,
     retryMessage
   ])
@@ -1995,16 +2024,19 @@ const useWorkspaceComposerController = ({
         admissionProjection.messageId === undefined &&
         admissionProjection.draftKey === currentDraftKey &&
         admissionProjection.projectId === (activeProjectId ?? 'default-project')))
-  const visibleAnnotations =
-    admissionProjectionActive &&
-    (activeSession?.runtimeContext?.sessionContext?.bindings.length ?? 0) === 0
-      ? [
-          ...annotations,
-          ...admissionProjection.annotations.filter(
-            (annotation) => !annotations.some((current) => current.id === annotation.id)
-          )
-        ]
-      : annotations
+  const visibleAnnotations = useMemo(
+    () =>
+      admissionProjectionActive &&
+      (activeSession?.runtimeContext?.sessionContext?.bindings.length ?? 0) === 0
+        ? [
+            ...annotations,
+            ...admissionProjection.annotations.filter(
+              (annotation) => !annotations.some((current) => current.id === annotation.id)
+            )
+          ]
+        : annotations,
+    [activeSession, admissionProjection, admissionProjectionActive, annotations]
+  )
   const visibleReadingContexts =
     admissionProjectionActive && durableReadingBindings.length === 0
       ? admissionHasNoLinkedPdfs(admissionProjection, activeSession)
@@ -2086,6 +2118,7 @@ const useWorkspaceComposerController = ({
       undo,
       redo,
       setError,
+      setPreviewError,
       linkReadingContext,
       openReadingContext,
       unlinkReadingContext,

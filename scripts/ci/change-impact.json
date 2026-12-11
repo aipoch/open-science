@@ -527,6 +527,7 @@
         "e2e/message-tool-collapse-scroll.spec.ts",
         "e2e/workspace-project-switcher.spec.ts",
         "e2e/workspace-conversation.spec.ts",
+        "e2e/workspace-pane-regressions.spec.ts",
         "e2e/composed-analysis.spec.ts",
         "e2e/conversation-pdf-preview.spec.ts",
         "e2e/workspace-files.spec.ts",

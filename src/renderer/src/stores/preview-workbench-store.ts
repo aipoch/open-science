@@ -1,3 +1,11 @@
+import {
+  openWorkspaceTab,
+  previewTab,
+  panePreviewId,
+  tabPane,
+  useWorkspaceTabs,
+  type WorkspacePane
+} from './workspace-tabs-store'
 import type {
   PreviewPanelState,
   PreviewFileItem,
@@ -57,6 +65,9 @@ export const pendingPdfContextBindingId = (selection: PendingPdfContextSelection
     ? `staged:${selection.attachmentId}`
     : `version:${selection.sourceKind}:${selection.sourceVersionId}`
 
+export const pdfReadingPositionKey = (bindingId: string, draftScope?: string): string =>
+  draftScope ? JSON.stringify([draftScope, bindingId]) : bindingId
+
 export const pendingPdfContextSelections = (
   context: PendingPdfContext | undefined
 ): readonly PendingPdfContextSelection[] =>
@@ -94,6 +105,8 @@ type PreviewWorkbenchStoreData = PreviewSlice & {
   byProject: Record<string, PreviewSlice>
   // A not-yet-created Session has no durable runtime context. Keep only the staged Upload identity
   // here until first-send finalization turns it into an immutable Session PDF binding.
+  previewComposerKey?: string
+  previewDraftScope?: string
   pendingPdfContextByProject: Record<string, PendingPdfContext>
   // Upload ids currently attached to the active new-conversation draft, mirrored from the composer
   // controller. A staged-upload pending selection can only finalize through one of these, so
@@ -140,9 +153,13 @@ type PreviewWorkbenchStore = PreviewWorkbenchStoreData & {
     itemId: string,
     patch: PreviewFileViewState
   ) => void
-  upsertAndActivateItem: (item: PreviewItem, onActivated?: () => void) => void
+  upsertAndActivateItem: (
+    item: PreviewItem,
+    onActivated?: () => void,
+    targetPane?: WorkspacePane
+  ) => void
   consumeComputeResourceRequest: (request: ComputeResourceTarget) => void
-  activateItem: (itemId: string) => void
+  activateItem: (itemId: string, targetPane?: WorkspacePane, afterActivate?: () => void) => void
   removeItem: (itemId: string) => boolean
   removeOtherItems: (keepItemId: string) => boolean
   removeSessionItems: (sessionId: string) => void
@@ -163,6 +180,8 @@ export const createInitialPreviewWorkbenchState = (): PreviewWorkbenchStoreData 
   openRequestVersion: 0,
   activeProjectId: undefined,
   byProject: {},
+  previewDraftScope: undefined,
+  previewComposerKey: undefined,
   pendingPdfContextByProject: {},
   draftStagedUploadIds: [],
   publishingUploadIds: [],
@@ -218,7 +237,7 @@ const changesActiveFileSelection = (
   state: PreviewWorkbenchStoreData,
   item: PreviewItem
 ): boolean => {
-  if (item.type !== 'file' || item.id !== state.activeItemId) return false
+  if (item.type !== 'file') return false
   const current = state.items.find(
     (candidate): candidate is StoredPreviewItem & PreviewFileItem =>
       candidate.id === item.id && candidate.type === 'file'
@@ -490,6 +509,11 @@ const reconcileUploadPreviewItems = (
   return changed ? reconciledItems : items
 }
 
+const canOpenPreviewPanel = (state: PreviewWorkbenchStoreData): boolean => {
+  const layout = useWorkspaceTabs.getState().projects[state.activeProjectId ?? '']
+  return !!(state.items.length || layout?.preview.tabs.length || layout?.previewEmptiedByMove)
+}
+
 export const usePreviewWorkbenchStore = create<PreviewWorkbenchStore>((set, get) => ({
   ...createInitialPreviewWorkbenchState(),
 
@@ -527,18 +551,20 @@ export const usePreviewWorkbenchStore = create<PreviewWorkbenchStore>((set, get)
     const initial = get()
     // Deferred restore callbacks must not overwrite a later tab action or another restore.
     let expected = initial
-    const activate = (): boolean => {
+    const restoreIsCurrent = (): boolean => {
       const current = get()
-      if (
-        restored &&
-        (current.activeProjectId !== expected.activeProjectId ||
-          current.items !== expected.items ||
-          current.activeItemId !== expected.activeItemId ||
-          current.panelState !== expected.panelState ||
-          current.openRequestVersion !== expected.openRequestVersion ||
-          current.byProject[projectId] !== expected.byProject[projectId])
+      return (
+        !restored ||
+        (current.activeProjectId === expected.activeProjectId &&
+          current.items === expected.items &&
+          current.activeItemId === expected.activeItemId &&
+          current.panelState === expected.panelState &&
+          current.openRequestVersion === expected.openRequestVersion &&
+          current.byProject[projectId] === expected.byProject[projectId])
       )
-        return false
+    }
+    const activate = (): boolean => {
+      if (!restoreIsCurrent()) return false
       return applyRestore(() => {
         set((state) => {
           if (state.activeProjectId === projectId) {
@@ -592,6 +618,8 @@ export const usePreviewWorkbenchStore = create<PreviewWorkbenchStore>((set, get)
             ...targetSlice,
             panelState: targetSlice.items.length > 0 ? targetSlice.panelState : 'collapsed',
             activeProjectId: projectId,
+            previewDraftScope: undefined,
+            previewComposerKey: undefined,
             byProject,
             expandedToolItemId: null,
             fileDialogItem:
@@ -608,38 +636,67 @@ export const usePreviewWorkbenchStore = create<PreviewWorkbenchStore>((set, get)
         projectId,
         initial.pendingPdfContextByProject[projectId]
       )
-      const currentFile = initial.items.find(
-        (item) => item.id === initial.activeItemId && item.type === 'file'
-      )
-      const nextFile = target.items.find((item) => item.id === initial.activeItemId)
-      const leavesFile =
-        currentFile?.type === 'file' &&
-        (target.activeItemId !== initial.activeItemId ||
-          target.panelState !== initial.panelState ||
-          nextFile?.type !== 'file' ||
-          nextFile.source !== currentFile.source ||
-          nextFile.managedFileId !== currentFile.managedFileId ||
-          nextFile.artifactId !== currentFile.artifactId ||
-          nextFile.selectedVersionId !== currentFile.selectedVersionId ||
-          (!currentFile.managedFileId && nextFile.path !== currentFile.path))
-      if (leavesFile && !previewLeaveGuards.request(activeWorkbenchGuardScope(initial), activate)) {
-        // Merge remote changes outside the dirty file without replacing its editor or selection.
-        applyRestore(() => {
-          set({
-            ...target,
-            items: [...target.items.filter((item) => item.id !== currentFile.id), currentFile],
-            activeItemId: initial.activeItemId,
-            panelState: initial.panelState
+      const protectedFiles = initial.items.filter((file) => {
+        if (file.type !== 'file') return false
+        const layout = useWorkspaceTabs.getState().projects[projectId]
+        const pane = layout && tabPane(layout, previewTab(file.id))
+        const visible = pane && layout[pane].active === previewTab(file.id)
+        const selected = file.id === initial.activeItemId
+        if (!visible && !selected) return false
+        const next = target.items.find((item) => item.id === file.id)
+        return (
+          (selected && target.activeItemId !== initial.activeItemId) ||
+          (pane !== 'conversation' && target.panelState !== initial.panelState) ||
+          next?.type !== 'file' ||
+          next.source !== file.source ||
+          next.managedFileId !== file.managedFileId ||
+          next.artifactId !== file.artifactId ||
+          next.selectedVersionId !== file.selectedVersionId ||
+          (!file.managedFileId && next.path !== file.path)
+        )
+      })
+      if (protectedFiles.length) {
+        const requestFile = (index: number): boolean => {
+          if (!restoreIsCurrent()) return false
+          const file = protectedFiles[index]
+          if (!file) return activate()
+          let advanced = false
+          let deferred = false
+          const allowed = previewLeaveGuards.request(
+            workbenchPreviewGuardScope(projectId, file.id),
+            () => {
+              if (!restoreIsCurrent()) return false
+              advanced = true
+              const allApproved = requestFile(index + 1)
+              // This editor can discard its changes even if its peer still needs confirmation.
+              return allApproved || deferred
+            }
+          )
+          if (advanced) return allowed
+          deferred = true
+          // This file is awaiting a decision. Files already approved can adopt the remote state.
+          const pending = protectedFiles.slice(index)
+          const pendingIds = new Set(pending.map((item) => item.id))
+          applyRestore(() => {
+            set({
+              ...target,
+              items: [...target.items.filter((item) => !pendingIds.has(item.id)), ...pending],
+              activeItemId:
+                initial.activeItemId && pendingIds.has(initial.activeItemId)
+                  ? initial.activeItemId
+                  : (target.activeItemId ?? file.id),
+              panelState: initial.panelState
+            })
+            return true
           })
-          return true
-        })
-        expected = get()
-        return false
+          expected = get()
+          return false
+        }
+        return requestFile(0)
       }
-      if (leavesFile) return true
     }
     return initial.activeProjectId !== projectId && !skipGuard
-      ? previewLeaveGuards.request(activeWorkbenchGuardScope(initial), activate)
+      ? previewLeaveGuards.requestAll(activate)
       : activate()
   },
 
@@ -819,31 +876,54 @@ export const usePreviewWorkbenchStore = create<PreviewWorkbenchStore>((set, get)
       return true
     }
     return changesActiveFileSelection(get(), item) && !skipGuard
-      ? previewLeaveGuards.request(activeWorkbenchGuardScope(get()), upsert)
+      ? previewLeaveGuards.request(
+          workbenchPreviewGuardScope(get().activeProjectId, item.id),
+          upsert
+        )
       : upsert()
   },
 
   // Opens the panel and activates the item for first-time preview requests.
-  upsertAndActivateItem: (item, onActivated) => {
+  upsertAndActivateItem: (item, onActivated, targetPane) => {
     const activeItem = redirectPlanArtifactFileItem(item)
     const current = get()
+    if (
+      activeItem.projectId &&
+      current.activeProjectId &&
+      activeItem.projectId !== current.activeProjectId
+    )
+      return
+    const project = current.activeProjectId ?? activeItem.projectId
+    const target =
+      targetPane ??
+      (project && useWorkspaceTabs.getState().projects[project]
+        ? tabPane(useWorkspaceTabs.getState().projects[project], previewTab(activeItem.id))
+        : undefined) ??
+      'preview'
     const upsertAndActivate = (): void => {
+      if (project) openWorkspaceTab(project, previewTab(activeItem.id), target)
       set((state) => ({
         ...upsertPreviewItem(state, activeItem),
         activeItemId: activeItem.id,
-        panelState: 'open',
-        openRequestVersion: state.openRequestVersion + 1
+        panelState: target === 'preview' ? 'open' : state.panelState,
+        openRequestVersion: state.openRequestVersion + (target === 'preview' ? 1 : 0)
       }))
       onActivated?.()
     }
-    if (
-      changesActiveFileSelection(current, activeItem) ||
-      (current.activeItemId !== undefined && current.activeItemId !== activeItem.id)
-    ) {
-      previewLeaveGuards.request(activeWorkbenchGuardScope(current), upsertAndActivate)
-      return
-    }
-    upsertAndActivate()
+    const outgoing = panePreviewId(
+      project,
+      target,
+      target === 'preview' ? current.activeItemId : undefined
+    )
+    previewLeaveGuards.requestScopes(
+      [
+        changesActiveFileSelection(current, activeItem)
+          ? workbenchPreviewGuardScope(project, activeItem.id)
+          : undefined,
+        outgoing !== activeItem.id ? workbenchPreviewGuardScope(project, outgoing) : undefined
+      ],
+      upsertAndActivate
+    )
   },
 
   consumeComputeResourceRequest: (request) => {
@@ -864,16 +944,31 @@ export const usePreviewWorkbenchStore = create<PreviewWorkbenchStore>((set, get)
   },
 
   // Moves focus only to an item that is still present in the preview list.
-  activateItem: (itemId) => {
-    if (!get().items.some((item) => item.id === itemId)) return
-    if (get().activeItemId === itemId) return
-    previewLeaveGuards.request(activeWorkbenchGuardScope(get()), () =>
-      set((state) => ({
-        activeItemId: itemId,
-        items: state.items.map((item) =>
-          item.id === itemId ? { ...item, updatedAt: Date.now() } : item
-        )
-      }))
+  activateItem: (itemId, targetPane, afterActivate) => {
+    const state = get()
+    const item = state.items.find((item) => item.id === itemId)
+    if (!item) return
+    const project = state.activeProjectId
+    const layout = project ? useWorkspaceTabs.getState().projects[project] : undefined
+    const pane = targetPane ?? (layout && tabPane(layout, previewTab(itemId))) ?? 'preview'
+    const outgoing = panePreviewId(
+      project,
+      pane,
+      pane === 'preview' ? state.activeItemId : undefined
+    )
+    previewLeaveGuards.request(
+      workbenchPreviewGuardScope(project, outgoing !== itemId ? outgoing : undefined),
+      () => {
+        if (project) openWorkspaceTab(project, previewTab(itemId), pane)
+        if (get().activeItemId !== itemId)
+          set((state) => ({
+            activeItemId: itemId,
+            items: state.items.map((entry) =>
+              entry.id === itemId ? { ...entry, updatedAt: Date.now() } : entry
+            )
+          }))
+        afterActivate?.()
+      }
     )
   },
 
@@ -897,16 +992,25 @@ export const usePreviewWorkbenchStore = create<PreviewWorkbenchStore>((set, get)
         return {
           items,
           activeItemId,
-          panelState: items.length > 0 ? state.panelState : 'collapsed',
+          panelState:
+            items.length ||
+            useWorkspaceTabs
+              .getState()
+              .projects[state.activeProjectId ?? '']?.preview.tabs.some(
+                (key) => !key.startsWith('preview:')
+              )
+              ? state.panelState
+              : 'collapsed',
           expandedToolItemId: state.expandedToolItemId === itemId ? null : state.expandedToolItemId,
           fileDialogItem: itemId === PROJECT_FILES_PREVIEW_ID ? undefined : state.fileDialogItem
         }
       })
       return removed
     }
-    return get().activeItemId === itemId
-      ? previewLeaveGuards.request(activeWorkbenchGuardScope(get()), remove)
-      : remove()
+    return previewLeaveGuards.request(
+      workbenchPreviewGuardScope(get().activeProjectId, itemId),
+      remove
+    )
   },
 
   // Closes every preview tab except the kept one, which becomes the active tab. Owned here (not
@@ -925,8 +1029,9 @@ export const usePreviewWorkbenchStore = create<PreviewWorkbenchStore>((set, get)
     const state = get()
     if (!state.items.some((item) => item.id === keepItemId)) return false
 
-    const workbenchScope =
-      state.activeItemId !== keepItemId ? activeWorkbenchGuardScope(state) : undefined
+    const scopes = state.items
+      .filter((item) => item.id !== keepItemId)
+      .map((item) => workbenchPreviewGuardScope(state.activeProjectId, item.id))
     const removesProjectFilesTab =
       keepItemId !== PROJECT_FILES_PREVIEW_ID &&
       state.items.some((item) => item.id === PROJECT_FILES_PREVIEW_ID)
@@ -952,23 +1057,21 @@ export const usePreviewWorkbenchStore = create<PreviewWorkbenchStore>((set, get)
       })
       return true
     }
-    return previewLeaveGuards.request(dialogScope, () =>
-      previewLeaveGuards.request(workbenchScope, remove)
-    )
+    return previewLeaveGuards.requestScopes([dialogScope, ...scopes], remove)
   },
 
   // Drops all preview tabs owned by a deleted session and keeps focus on a valid tab.
   removeSessionItems: (sessionId) => {
     const state = get()
-    const activeItem = state.items.find((item) => item.id === state.activeItemId)
-    const workbenchScope =
-      activeItem?.sessionId === sessionId ? activeWorkbenchGuardScope(state) : undefined
+    const scopes = state.items
+      .filter((item) => item.sessionId === sessionId)
+      .map((item) => workbenchPreviewGuardScope(state.activeProjectId, item.id))
     const dialogScope =
       state.fileDialogItem?.sessionId === sessionId
         ? dialogPreviewGuardScope(state.fileDialogItem.projectId, state.fileDialogItem.id)
         : undefined
     previewLeaveGuards.request(dialogScope, () =>
-      previewLeaveGuards.request(workbenchScope, () =>
+      previewLeaveGuards.requestScopes(scopes, () =>
         set((currentState) => {
           const firstRemovedIndex = currentState.items.findIndex(
             (item) => item.sessionId === sessionId
@@ -1023,7 +1126,7 @@ export const usePreviewWorkbenchStore = create<PreviewWorkbenchStore>((set, get)
 
   // Records an explicit open request so the resizable panel can expand even if it is already open.
   openPanel: () => {
-    if (get().items.length === 0) return
+    if (!canOpenPreviewPanel(get())) return
 
     set((state) => ({
       panelState: 'open',
@@ -1033,8 +1136,12 @@ export const usePreviewWorkbenchStore = create<PreviewWorkbenchStore>((set, get)
 
   // Stores the manual collapsed state without changing preview item data.
   collapsePanel: () => {
-    previewLeaveGuards.request(activeWorkbenchGuardScope(get()), () =>
-      set({ panelState: 'collapsed' })
+    previewLeaveGuards.request(
+      workbenchPreviewGuardScope(
+        get().activeProjectId,
+        panePreviewId(get().activeProjectId, 'preview', get().activeItemId)
+      ),
+      () => set({ panelState: 'collapsed' })
     )
   },
 
@@ -1052,12 +1159,18 @@ export const usePreviewWorkbenchStore = create<PreviewWorkbenchStore>((set, get)
   syncPanelState: (panelState) => {
     const sync = (): true => {
       set((state) => ({
-        panelState: panelState === 'open' && state.items.length === 0 ? 'collapsed' : panelState
+        panelState: panelState === 'open' && !canOpenPreviewPanel(state) ? 'collapsed' : panelState
       }))
       return true
     }
     return panelState === 'collapsed'
-      ? previewLeaveGuards.request(activeWorkbenchGuardScope(get()), sync)
+      ? previewLeaveGuards.request(
+          workbenchPreviewGuardScope(
+            get().activeProjectId,
+            panePreviewId(get().activeProjectId, 'preview', get().activeItemId)
+          ),
+          sync
+        )
       : sync()
   }
 }))

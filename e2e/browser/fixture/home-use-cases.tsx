@@ -1,5 +1,5 @@
 import { WorkspacePanelLayout } from '@/pages/workspace/workspace-panel-layout'
-import { ResizablePanel } from '@/components/ui/resizable'
+import { useProjectTabLayout } from '@/pages/workspace/workspace-tab-presentation'
 import { LiteratureRendererProvider } from '@/pages/literature/public/host'
 import { literatureRendererHost } from '@/lib/literature-renderer-host'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -191,6 +191,8 @@ if (query.has('panel')) {
 
 // Sidebar and workbench are real; the conversation draft is a lightweight sibling for layout checks.
 const WorkspaceMarketFixture = (): React.JSX.Element => {
+  const project = useNavigationStore((state) => state.activeProjectId) ?? 'fixture'
+  const { layout } = useProjectTabLayout(project, true)
   const activeItem = usePreviewWorkbenchStore((state) => state.activeItemId)
   const panelState = usePreviewWorkbenchStore((state) => state.panelState)
   const openRequestVersion = usePreviewWorkbenchStore((state) => state.openRequestVersion)
@@ -234,6 +236,9 @@ const WorkspaceMarketFixture = (): React.JSX.Element => {
           <main className="grid h-[100dvh] grid-rows-[auto_minmax(0,1fr)] overflow-hidden md:p-[10px]">
             <div />
             <WorkspacePanelLayout
+              projectId={project}
+              tabs={layout}
+              primaryPane="conversation"
               hasPreviewItems={activeItem !== null}
               preview={{
                 state: panelState,
@@ -244,7 +249,7 @@ const WorkspaceMarketFixture = (): React.JSX.Element => {
               renderDesktopSidebar={() => sidebar}
               renderMobileSidebar={() => null}
               renderConversation={() => (
-                <ResizablePanel id="main-content" defaultSize="60%" minSize="30%">
+                <>
                   <div className="h-full min-w-0 overflow-auto">
                     <pre>{'long_result_identifier_'.repeat(100)}</pre>
                     {query.has('iframe') && (
@@ -260,7 +265,7 @@ const WorkspaceMarketFixture = (): React.JSX.Element => {
                       className="w-full"
                     />
                   </div>
-                </ResizablePanel>
+                </>
               )}
             />
           </main>

@@ -33,11 +33,17 @@ const reference = {
   metadataRevision: 1,
   item: literatureItemInputSchema.parse({ itemType: 'journalArticle', title: 'Paper' })
 }
-const setup = (): Mock => {
+const setup = (addToCurrent?: Mock): Mock => {
   const add = vi.fn()
   render(
     <LibraryReferenceActionsContext.Provider
-      value={{ projectId: 'project', currentSessionId: 'session-0', canAddToCurrent: true, add }}
+      value={{
+        projectId: 'project',
+        currentSessionId: 'session-0',
+        canAddToCurrent: true,
+        addToCurrent,
+        add
+      }}
     >
       <LibraryChatButton references={[reference]} />
     </LibraryReferenceActionsContext.Provider>,
@@ -64,6 +70,18 @@ it('adds to the current draft directly and bounds the searchable destination lis
   fireEvent.keyDown(search, { key: 'Enter' })
   expect(add).toHaveBeenLastCalledWith([reference], 'session-39')
   expect(screen.queryByRole('combobox')).toBeNull()
+})
+
+it('uses the owner draft for the primary action and the explicit target for the picker', () => {
+  const addToCurrent = vi.fn()
+  const add = setup(addToCurrent)
+  fireEvent.click(screen.getByRole('button', { name: 'Add to chat' }))
+  expect(addToCurrent).toHaveBeenCalledExactlyOnceWith([reference])
+  expect(add).not.toHaveBeenCalled()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Choose another conversation' }))
+  fireEvent.click(screen.getByRole('button', { name: 'New conversation' }))
+  expect(add).toHaveBeenCalledExactlyOnceWith([reference], null)
 })
 
 it('shows an empty search state and offers the new-conversation draft', () => {

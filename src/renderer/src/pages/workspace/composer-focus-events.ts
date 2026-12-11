@@ -3,6 +3,6 @@
 // type immediately; ConversationPanel listens and bumps its ComposerEditor focus request.
 export const FOCUS_COMPOSER_EVENT = 'open-science:focus-composer'
 
-export const requestComposerFocus = (): void => {
-  window.dispatchEvent(new CustomEvent(FOCUS_COMPOSER_EVENT))
+export const requestComposerFocus = (draftKey?: string): void => {
+  window.dispatchEvent(new CustomEvent(FOCUS_COMPOSER_EVENT, { detail: draftKey }))
 }

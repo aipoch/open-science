@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { literatureItemInputSchema } from '@aipoch/literature-library/item'
 import type * as React from 'react'
-import { act, useContext, useState } from 'react'
+import { act, useContext, useEffect, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -18,6 +18,12 @@ import {
 } from '@/stores/preview-workbench-store'
 import { useProjectStore } from '@/stores/project-store'
 import {
+  draftTab,
+  openWorkspaceTab,
+  sessionTab,
+  useWorkspaceTabs
+} from '@/stores/workspace-tabs-store'
+import {
   createInitialSessionState,
   toPersistedSession,
   useSessionStore,
@@ -26,7 +32,7 @@ import {
 } from '@/stores/session-store'
 import { useSettingsStore } from '@/stores/settings-store'
 import { useSpecialistStore } from '@/stores/specialist-store'
-import type { TextAnnotation } from '../../../../shared/annotations'
+import type { PdfAnnotation, TextAnnotation } from '../../../../shared/annotations'
 import type {
   LiteratureReference,
   PersistedChatSession
@@ -42,7 +48,11 @@ import {
 // Capture the props passed to the heavy child components so the test can drive selection and drafts.
 let openLibraryPreview: React.ContextType<typeof LibraryPreviewNavigationContext>
 let libraryActions: ReturnType<typeof useLibraryReferenceActions>
+let previewLibraryActions: ReturnType<typeof useLibraryReferenceActions>
 let conversationProps: Parameters<(typeof import('./ConversationPanel'))['ConversationPanel']>[0]
+const conversations = new Map<string, typeof conversationProps>()
+let renderRealPreview = false
+let pdfSurface: React.ComponentProps<(typeof import('./PreviewFileSurface'))['PreviewFileSurface']>
 let sidebarProps: {
   canDeleteConversations: boolean
   onOpenSession: (id: string) => void
@@ -110,6 +120,7 @@ vi.mock('./WorkspaceSidebar', () => ({
 vi.mock('./ConversationPanel', () => ({
   ConversationPanel: (props: typeof conversationProps): React.JSX.Element => {
     conversationProps = props
+    conversations.set(props.view.composerFocusKey!, props)
     openLibraryPreview = useContext(LibraryPreviewNavigationContext)
     const [localDetailOpen, setLocalDetailOpen] = useState(false)
     return (
@@ -125,10 +136,50 @@ vi.mock('./ConversationPanel', () => ({
   }
 }))
 
-vi.mock('./PreviewPanel', () => ({
-  PreviewPanel: (): React.JSX.Element => {
-    libraryActions = useLibraryReferenceActions()
-    return <div data-testid="preview-panel" />
+vi.mock('./PreviewPanel', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./PreviewPanel')>()
+  return {
+    ...actual,
+    PreviewPanel: (props: Parameters<typeof actual.PreviewPanel>[0]): React.JSX.Element => {
+      libraryActions = useLibraryReferenceActions()
+      return renderRealPreview ? (
+        <actual.PreviewPanel {...props} />
+      ) : (
+        <div data-testid="preview-panel" />
+      )
+    }
+  }
+})
+
+vi.mock('./PreviewFileSurface', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./PreviewFileSurface')>()
+  return {
+    ...actual,
+    PreviewFileSurface: (props: typeof pdfSurface): React.JSX.Element => {
+      pdfSurface = props
+      return <actual.PreviewFileSurface {...props} />
+    }
+  }
+})
+
+// The real Surface renders its header and actions using the page count reported by the PDF viewer.
+vi.mock('./previews/PreviewFileContent', () => ({
+  PreviewFileContent: ({
+    onPdfReadingPositionChange
+  }: React.ComponentProps<
+    (typeof import('./previews/PreviewFileContent'))['PreviewFileContent']
+  >) => {
+    useEffect(() => {
+      onPdfReadingPositionChange?.({ pageNumber: 1, pageCount: 2 })
+    }, [onPdfReadingPositionChange])
+    return null
+  }
+}))
+
+vi.mock('./previews/LibraryPreview', () => ({
+  default: function TestLibraryPreview(): React.JSX.Element {
+    previewLibraryActions = useLibraryReferenceActions()
+    return <div data-testid="library-preview" />
   }
 }))
 
@@ -210,6 +261,57 @@ const createTextAnnotation = (): TextAnnotation => ({
   }
 })
 
+const pdfPath = 'artifact-version:proj-1/sess-b/pdf-file/pdf-version'
+const pdfSource = {
+  sourceKind: 'artifact-version' as const,
+  sourceFileId: 'pdf-file',
+  sourceVersionId: 'pdf-version'
+}
+const readWithAgentButton = (): HTMLButtonElement | undefined =>
+  Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(
+    (button) => button.textContent?.trim() === 'Read with agent'
+  )
+const clickReadWithAgent = async (): Promise<void> => {
+  const button = readWithAgentButton()
+  expect(button).toBeDefined()
+  await act(async () => button!.click())
+}
+const removePdfContext = async (): Promise<void> => {
+  const status = document.querySelector('[data-testid="pdf-context-status"]')
+  expect(status).not.toBeNull()
+  await act(async () => {
+    status!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  })
+  const remove = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+    (item) => item.textContent?.trim() === 'Remove PDF from context'
+  )
+  expect(remove).toBeDefined()
+  await act(async () => remove!.click())
+}
+
+const createPdfAnnotation = (): PdfAnnotation => ({
+  id: 'pdf-annotation',
+  kind: 'pdf',
+  target: 'agent',
+  source: {
+    kind: 'artifact-version',
+    projectId: 'proj-1',
+    sessionId: 'sess-b',
+    versionId: 'pdf-version',
+    name: 'paper.pdf',
+    path: pdfPath,
+    checksum: 'a'.repeat(64)
+  },
+  selector: {
+    kind: 'text',
+    pageNumber: 1,
+    exact: 'PDF evidence',
+    position: { start: 0, end: 12 },
+    quads: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.1 }],
+    extractorVersion: '1'
+  }
+})
+
 const createDeferred = <Value,>(): {
   promise: Promise<Value>
   resolve: (value: Value) => void
@@ -232,6 +334,11 @@ describe('WorkspacePage draft preservation', () => {
   let originalFileReader: typeof FileReader
 
   beforeEach(() => {
+    renderRealPreview = false
+    previewLibraryActions = undefined
+    conversations.clear()
+    localStorage.removeItem('open-science:workspace-tabs:v1:proj-1')
+    useWorkspaceTabs.setState({ projects: {} })
     setDefaultWorkspaceAgentSettings()
     usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
     useProjectStore.setState({
@@ -294,6 +401,7 @@ describe('WorkspacePage draft preservation', () => {
         onAvailable: vi.fn(() => vi.fn()),
         getReference: vi.fn(() => Promise.resolve(null))
       },
+      artifacts: { getLineage: vi.fn().mockResolvedValue(undefined) },
       preview: {
         load: vi.fn(() => Promise.resolve(undefined)),
         save: vi.fn(() => Promise.resolve())
@@ -363,6 +471,205 @@ describe('WorkspacePage draft preservation', () => {
     })
   }
 
+  it('routes right PDF annotation, undo, and reading context to its covered draft', async () => {
+    renderRealPreview = true
+    vi.mocked(window.api.preview.save).mockResolvedValue({ status: 'saved', revision: 1 })
+    useSessionStore.setState({ selectedSessionId: undefined })
+    openWorkspaceTab('proj-1', draftTab('proj-1'), 'conversation')
+    openWorkspaceTab('proj-1', draftTab('proj-1:right'), 'preview')
+    await renderPage()
+    const left = (): typeof conversationProps.composer => conversations.get('new:proj-1')!.composer
+    const right = (): typeof conversationProps.composer =>
+      conversations.get('new:proj-1:right')!.composer
+    await act(async () => {
+      left().actions.changeDoc(textDoc('Left draft'))
+      right().actions.changeDoc(textDoc('Right draft'))
+      usePreviewWorkbenchStore.getState().upsertAndActivateItem({
+        type: 'file',
+        id: 'right-pdf',
+        title: 'Right PDF',
+        name: 'right.pdf',
+        projectId: 'proj-1',
+        sessionId: '',
+        path: pdfPath,
+        format: 'pdf',
+        artifactId: 'pdf-file',
+        selectedVersionId: 'pdf-version'
+      })
+    })
+    expect(container.querySelector('[data-testid="preview-card-header"]')).not.toBeNull()
+    const annotation = createPdfAnnotation()
+    await act(async () => {
+      expect(pdfSurface.onAddAnnotation?.(annotation)).toBeUndefined()
+    })
+    await clickReadWithAgent()
+    expect(pdfSurface.activeAnnotations).toEqual([annotation])
+    expect(right().view.annotations).toEqual([annotation])
+    expect(left().view.annotations).toEqual([])
+    expect(right().view.readingContext.bindings).toHaveLength(1)
+    expect(left().view.readingContext.bindings).toEqual([])
+    await act(async () => {
+      pdfSurface.onUpdateAnnotationNote?.(annotation.id, 'Right note')
+      pdfSurface.onPdfContextError?.('Right PDF error')
+    })
+    expect(right().view.annotations[0]).toMatchObject({ note: 'Right note' })
+    expect(right().view.error).toBe('Right PDF error')
+    expect(left().view.error).toBeNull()
+    await act(async () => {
+      expect(pdfSurface.onUndoAnnotation?.()).toBe(true)
+    })
+    await removePdfContext()
+    expect(right().view.annotations).toEqual([annotation])
+    expect(right().view.readingContext.bindings).toEqual([])
+    expect(readWithAgentButton()).toBeDefined()
+    await act(async () => expect(pdfSurface.onRedoAnnotation?.()).toBe(true))
+    expect(right().view.annotations[0]).toMatchObject({ note: 'Right note' })
+    await act(async () => pdfSurface.onRemoveAnnotation?.(annotation.id))
+    expect(right().view.annotations).toEqual([])
+    expect(left().view.doc).toEqual(textDoc('Left draft'))
+    expect(left().view.readingContext.bindings).toEqual([])
+
+    const stale = pdfSurface
+    expect(stale.onLinkReadingContext).toBeTypeOf('function')
+    await act(async () => openWorkspaceTab('proj-1', sessionTab('sess-b'), 'preview'))
+    await act(async () => {
+      expect(stale.onAddAnnotation?.(annotation)).toBe('invalid')
+      expect(stale.onUndoAnnotation?.()).toBe(false)
+      stale.onPdfContextError?.('Stale PDF error')
+      await stale.onLinkReadingContext?.(pdfSource)
+    })
+    expect(conversations.get('sess-b')!.composer.view.annotations).toEqual([])
+    expect(conversations.get('sess-b')!.composer.view.error).toBeNull()
+    expect(usePreviewWorkbenchStore.getState().pendingPdfContextByProject).toEqual({})
+  })
+
+  it('uses the right conversation for a PDF moved into the peer pane', async () => {
+    renderRealPreview = true
+    vi.mocked(window.api.preview.save).mockResolvedValue({ status: 'saved', revision: 1 })
+    openWorkspaceTab('proj-1', sessionTab('sess-a'), 'conversation')
+    openWorkspaceTab('proj-1', sessionTab('sess-b'), 'preview')
+    await renderPage()
+    const binding = {
+      version: 1 as const,
+      bindingId: 'binding-right',
+      sourceKind: 'artifact-version' as const,
+      sourceFileId: 'pdf-file',
+      sourceVersionId: 'pdf-version',
+      sourceSessionId: 'sess-b',
+      name: 'peer.pdf',
+      mimeType: 'application/pdf' as const,
+      sizeBytes: 12,
+      checksum: 'a'.repeat(64),
+      linkedAt: 1
+    }
+    const linkedRuntime = {
+      version: 1 as const,
+      revision: 1,
+      pdfContext: { version: 1 as const, bindings: [binding] }
+    }
+    const linkPdfContext = vi.fn().mockResolvedValue(linkedRuntime)
+    const unlinkPdfContext = vi.fn().mockResolvedValue({ version: 1, revision: 2 })
+    window.api.sessions.linkPdfContext = linkPdfContext
+    window.api.sessions.unlinkPdfContext = unlinkPdfContext
+    await act(async () => {
+      usePreviewWorkbenchStore.getState().upsertAndActivateItem({
+        type: 'file',
+        id: 'peer-pdf',
+        title: 'Peer PDF',
+        name: 'peer.pdf',
+        projectId: 'proj-1',
+        sessionId: 'sess-b',
+        path: pdfPath,
+        format: 'pdf',
+        artifactId: 'pdf-file',
+        selectedVersionId: 'pdf-version'
+      })
+    })
+    const beforeMove = pdfSurface
+    await act(async () =>
+      usePreviewWorkbenchStore.getState().activateItem('peer-pdf', 'conversation')
+    )
+    const annotation = createPdfAnnotation()
+    expect(beforeMove.onLinkReadingContext).toBeTypeOf('function')
+    await act(async () => {
+      expect(beforeMove.onAddAnnotation?.(annotation)).toBe('invalid')
+      await beforeMove.onLinkReadingContext?.(pdfSource)
+      expect(pdfSurface.onAddAnnotation?.(annotation)).toBeUndefined()
+    })
+    expect(linkPdfContext).not.toHaveBeenCalled()
+    await clickReadWithAgent()
+    expect(linkPdfContext).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        projectId: 'proj-1',
+        sessionId: 'sess-b',
+        sources: [expect.objectContaining({ sourceVersionId: 'pdf-version' })]
+      })
+    )
+    expect(conversations.get('sess-b')!.composer.view.annotations).toEqual([annotation])
+    expect(conversations.get('sess-a')!.composer.view.annotations).toEqual([])
+    await act(async () => {
+      useSessionStore.setState(({ sessions }) => ({
+        sessions: sessions.map((session) =>
+          session.id === 'sess-b' ? { ...session, runtimeContext: linkedRuntime } : session
+        )
+      }))
+    })
+    await removePdfContext()
+    expect(unlinkPdfContext).toHaveBeenCalledExactlyOnceWith({
+      projectId: 'proj-1',
+      sessionId: 'sess-b',
+      expectedRevision: 1,
+      bindingId: binding.bindingId
+    })
+
+    await act(async () => openWorkspaceTab('proj-1', draftTab('proj-1:another'), 'preview'))
+    expect(pdfSurface.onAddAnnotation).toBeUndefined()
+    expect(readWithAgentButton()).toBeUndefined()
+  })
+
+  it('routes a right-session PDF opened in the file dialog to its conversation', async () => {
+    renderRealPreview = true
+    const linkPdfContext = vi.fn().mockRejectedValue(new Error('Dialog link failed'))
+    window.api.sessions.linkPdfContext = linkPdfContext
+    openWorkspaceTab('proj-1', sessionTab('sess-a'), 'conversation')
+    openWorkspaceTab('proj-1', sessionTab('sess-b'), 'preview')
+    await renderPage()
+
+    await act(async () => {
+      usePreviewWorkbenchStore.getState().openFileDialog({
+        type: 'file',
+        id: 'dialog-pdf',
+        title: 'Dialog PDF',
+        name: 'dialog.pdf',
+        projectId: 'proj-1',
+        sessionId: 'sess-b',
+        path: pdfPath,
+        format: 'pdf',
+        artifactId: 'pdf-file',
+        selectedVersionId: 'pdf-version'
+      })
+    })
+    const dialogPreview = pdfSurface
+    const annotation = createPdfAnnotation()
+    await act(async () => {
+      expect(dialogPreview.onAddAnnotation?.(annotation)).toBeUndefined()
+    })
+    expect(conversations.get('sess-b')!.composer.view.annotations).toEqual([annotation])
+    expect(conversations.get('sess-a')!.composer.view.annotations).toEqual([])
+    await clickReadWithAgent()
+    expect(linkPdfContext).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ projectId: 'proj-1', sessionId: 'sess-b' })
+    )
+    expect(conversations.get('sess-b')!.composer.view.error).toBe('Dialog link failed')
+    expect(conversations.get('sess-a')!.composer.view.error).toBeNull()
+
+    await act(async () => usePreviewWorkbenchStore.getState().closeFileDialog(true))
+    expect(dialogPreview.onAddAnnotation?.(annotation)).toBe('invalid')
+    expect(dialogPreview.onLinkReadingContext).toBeTypeOf('function')
+    await dialogPreview.onLinkReadingContext?.(pdfSource)
+    expect(linkPdfContext).toHaveBeenCalledTimes(1)
+  })
+
   it('starts desktop drafts with application settings despite automation Project defaults', async () => {
     useProjectStore.setState({
       projects: useProjectStore.getState().projects.map((project) => ({
@@ -429,6 +736,30 @@ describe('WorkspacePage draft preservation', () => {
     metadataRevision: 1,
     item: literatureItemInputSchema.parse({ itemType: 'journalArticle', title: itemId })
   })
+
+  it('adds from the right Library preview to its covered conversation', async () => {
+    renderRealPreview = true
+    vi.mocked(window.api.preview.save).mockResolvedValue({ status: 'saved', revision: 1 })
+    openWorkspaceTab('proj-1', sessionTab('sess-a'), 'conversation')
+    openWorkspaceTab('proj-1', sessionTab('sess-b'), 'preview')
+    await renderPage()
+    await act(async () => sidebarProps.onOpenLiterature!())
+    await vi.waitFor(() => expect(previewLibraryActions?.currentSessionId).toBe('sess-b'))
+
+    const actions = previewLibraryActions!
+    const reference = libraryReference()
+    await act(async () => actions.addToCurrent?.([reference]))
+    expect(conversations.get('sess-b')!.composer.view.doc.nodes).toEqual([reference])
+    expect(conversations.get('sess-a')!.composer.view.doc).toEqual(emptyDoc)
+
+    await act(async () =>
+      usePreviewWorkbenchStore.getState().activateItem(PROJECT_LIBRARY_PREVIEW_ID, 'conversation')
+    )
+    await act(async () => actions.addToCurrent?.([libraryReference('stale')]))
+    expect(conversations.get('sess-b')!.composer.view.doc.nodes).toEqual([reference])
+    expect(conversations.get('sess-a')!.composer.view.doc).toEqual(emptyDoc)
+  })
+
   const prepareSummaryLoad = (
     sessionId = 'sess-b'
   ): {

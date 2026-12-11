@@ -103,6 +103,7 @@ type WorkspaceComposerUploadController = {
     undo: (caret?: ComposerCaretPosition) => boolean
     redo: (caret?: ComposerCaretPosition) => boolean
     setError: (error: string | null, detail?: string) => void
+    setPreviewError: (error: string | null) => void
     clearPastedTextUndo: (draftKey?: string) => void
     clearUndo: (draftKey?: string) => void
     captureUndo: (
@@ -118,6 +119,7 @@ type WorkspaceComposerUploadController = {
   lifecycle: {
     captureDraftAttachments: () => ComposerDeletionCleanup
     activateDraftAttachments: (draft: ComposerDraft) => void
+    clearPreviewError: () => void
     clearActiveAttachments: () => void
     setActiveAttachments: (attachments: UploadedAttachment[]) => void
     releaseHistoryResources: (snapshots: readonly ComposerDeletionCleanup[]) => void
@@ -186,8 +188,11 @@ export const useWorkspaceComposerUploadController = ({
   const [errorDetail, setErrorDetail] = useState<string>()
   const [errorProviderValidations, setErrorProviderValidations] =
     useState<ProviderValidationSnapshot>()
+  // Preview notices expire with the draft. Provider recovery keeps its existing validation baseline.
+  const hasPreviewError = useRef(false)
   const setError = useCallback(
     (message: string | null, detail?: string, notice?: typeof attachmentNotice): void => {
+      hasPreviewError.current = false
       setAttachmentNotice(notice)
       setErrorText(message)
       setErrorDetail(detail)
@@ -197,6 +202,16 @@ export const useWorkspaceComposerUploadController = ({
     },
     []
   )
+  const setPreviewError = useCallback(
+    (message: string | null): void => {
+      setError(message)
+      hasPreviewError.current = message !== null
+    },
+    [setError]
+  )
+  const clearPreviewError = useCallback((): void => {
+    if (hasPreviewError.current) setError(null)
+  }, [setError])
   const attachmentsRef = useRef(attachments)
   const transfersRef = useRef<ComposerUploadTransfer[]>(initialDraft.attachmentTransfers)
   const controllersRef = useRef<Record<string, AbortController>>({})
@@ -1541,6 +1556,7 @@ export const useWorkspaceComposerUploadController = ({
       undo,
       redo,
       setError,
+      setPreviewError,
       clearPastedTextUndo,
       clearUndo,
       captureUndo,
@@ -1549,6 +1565,7 @@ export const useWorkspaceComposerUploadController = ({
     lifecycle: {
       captureDraftAttachments,
       activateDraftAttachments,
+      clearPreviewError,
       clearActiveAttachments,
       setActiveAttachments,
       releaseHistoryResources,

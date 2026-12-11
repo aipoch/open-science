@@ -1,3 +1,12 @@
+import { useContext as useTabContext } from 'react'
+import { TabPresentationContext } from './workspace-tab-presentation'
+import {
+  sessionTab,
+  draftTab,
+  tabPane,
+  useWorkspaceTabs,
+  type WorkspacePane
+} from '@/stores/workspace-tabs-store'
 import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import { TEAM_PROVIDER_TYPE } from '../../../../shared/team'
 import { useImageComposerHost } from './image-edit/image-composer-bridge'
@@ -69,7 +78,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
-import { ResizablePanel } from '@/components/ui/resizable'
 import { Popover, PopoverAnchor, PopoverPanel } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { sessionPackageImportAvailable } from '@/lib/session-package-capabilities'
@@ -383,6 +391,7 @@ type ConversationPanelView = {
   sessionLoadError?: string
   onRetrySessionLoad?: () => void
   authenticationRecovery?: AgentAuthenticationRecovery
+  onComposerFocus?: () => void
   composerFocusKey?: string
   canEditDraft: boolean
   canEditLocalDraft?: boolean
@@ -493,7 +502,7 @@ type ConversationPanelWorkflows = {
 type ConversationPanelSessionTools = {
   menuBindings?: React.ComponentProps<typeof SessionHeaderMenu>['bindings']
   exportDiagnostics?: (session: ChatSession) => void
-  newConversation?: () => void
+  newConversation?: (targetPane?: WorkspacePane) => void
   reviewPersistence?: () => void
   togglePin?: (session: ChatSession) => void
   editSession?: (session: ChatSession) => void
@@ -543,6 +552,7 @@ const ConversationPanel = ({
   subagents,
   submissions
 }: ConversationPanelProps): React.JSX.Element => {
+  const tabPresentation = useTabContext(TabPresentationContext)
   const { t } = useTranslation()
   const { total: bookmarkCount, loadError: bookmarkLoadError } = useBookmarks()
   const {
@@ -864,7 +874,7 @@ const ConversationPanel = ({
   const insertResearchPrompt = (prompt: string): void => {
     setHoveredResearchPrompt(null)
     onValidatedDraftDocChange(docFromTemplate(prompt))
-    window.dispatchEvent(new CustomEvent(FOCUS_COMPOSER_EVENT))
+    setComposerRestoreFocusRequest((request) => (request ?? 0) + 1)
   }
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const sendButtonRef = useRef<HTMLButtonElement | null>(null)
@@ -902,11 +912,16 @@ const ConversationPanel = ({
   // Preview surfaces (PDF "Read with agent" entries) ask the composer to take focus through a
   // window event; route it into the editor's existing restore-focus counter.
   useEffect(() => {
-    const focusComposer = (): void =>
-      setComposerRestoreFocusRequest((request) => (request ?? 0) + 1)
+    const focusComposer = (event: Event): void => {
+      const key =
+        (event as CustomEvent<string | undefined>).detail ??
+        usePreviewWorkbenchStore.getState().previewComposerKey
+      if (!key || !composerFocusKey || key === composerFocusKey)
+        setComposerRestoreFocusRequest((request) => (request ?? 0) + 1)
+    }
     window.addEventListener(FOCUS_COMPOSER_EVENT, focusComposer)
     return () => window.removeEventListener(FOCUS_COMPOSER_EVENT, focusComposer)
-  }, [])
+  }, [composerFocusKey])
 
   const openReportDialog = (errorOverride?: string): void => {
     setReportSnapshot({
@@ -1158,12 +1173,17 @@ const ConversationPanel = ({
         (finishedCheck?.check !== sendCheck || finishedCheck.epoch !== runtimeEpoch)))
   const optimizationProjectId = useNavigationStore((state) => state.activeProjectId)
   const dictationSessionId = activeSession?.id
-  const dictationDraftKey = dictationSessionId ?? `new:${optimizationProjectId}`
+  const dictationDraftKey = composerFocusKey ?? dictationSessionId ?? `new:${optimizationProjectId}`
+  const dictationTab = dictationDraftKey.startsWith('new:')
+    ? draftTab(dictationDraftKey.slice('new:'.length))
+    : sessionTab(dictationDraftKey)
+  const dictationPane = tabPresentation && tabPane(tabPresentation.layout, dictationTab)
   const dictationBranch = activeSession?.conversationGraph?.frames.find(
     (frame) => frame.id === activeSession.conversationGraph?.rootFrameId
   )?.activeBranchId
   const dictationScope = JSON.stringify([
     optimizationProjectId,
+    dictationDraftKey,
     dictationSessionId,
     dictationBranch,
     composer.view.queuedEdit?.revisionMessageId,
@@ -1182,8 +1202,11 @@ const ConversationPanel = ({
         projectId: optimizationProjectId,
         draftKey: dictationDraftKey,
         hasLeft: () =>
-          useSessionStore.getState().selectedSessionId !== dictationSessionId ||
-          useNavigationStore.getState().activeProjectId !== optimizationProjectId,
+          useNavigationStore.getState().activeProjectId !== optimizationProjectId ||
+          (dictationPane
+            ? useWorkspaceTabs.getState().projects[optimizationProjectId]?.[dictationPane]
+                .active !== dictationTab
+            : useSessionStore.getState().selectedSessionId !== dictationSessionId),
         exists: () => !isComposerDraftDeleted(optimizationProjectId, dictationDraftKey),
         matchesParked: (draft) => {
           const session = findDictationSession()
@@ -2106,7 +2129,7 @@ const ConversationPanel = ({
   )
 
   return (
-    <ResizablePanel id="main-content" defaultSize="60%" minSize="30%">
+    <>
       <ProjectPackageDropZone
         projectId={sessionImport?.projectId ?? ''}
         projectName={sessionImport?.projectName ?? t('Project')}
@@ -2132,7 +2155,19 @@ const ConversationPanel = ({
           >
             <Menu className="size-5" strokeWidth={2} aria-hidden="true" />
           </button>
-          <h1 className="min-w-0 flex-1 text-[13px] font-semibold text-text-000">
+          <h1
+            draggable={!!tabPresentation}
+            onDragStart={(e) =>
+              tabPresentation?.start(
+                activeSession
+                  ? sessionTab(activeSession.id)
+                  : draftTab((view.composerFocusKey ?? '').replace(/^new:/, '')),
+                e
+              )
+            }
+            onDragEnd={tabPresentation?.end}
+            className="min-w-0 flex-1 text-[13px] font-semibold text-text-000"
+          >
             {activeSession ? (
               <SessionInfoPopover
                 key={activeSession.id}
@@ -2337,7 +2372,7 @@ const ConversationPanel = ({
                             persistenceSizeLimit && sessionTools.newConversation
                               ? {
                                   label: t('New conversation'),
-                                  onClick: sessionTools.newConversation
+                                  onClick: () => sessionTools.newConversation?.()
                                 }
                               : !persistenceChecking && sessionTools.reviewPersistence
                                 ? {
@@ -2743,6 +2778,7 @@ const ConversationPanel = ({
                       </section>
                     ) : (
                       <form
+                        onFocusCapture={view.onComposerFocus}
                         ref={composerFormRef}
                         aria-hidden={ordinaryComposerBlocked || undefined}
                         data-testid="ordinary-composer-form"
@@ -4166,7 +4202,7 @@ const ConversationPanel = ({
           onOpenChange={setIsContextWindowOpen}
         />
       </ProjectPackageDropZone>
-    </ResizablePanel>
+    </>
   )
 }
 

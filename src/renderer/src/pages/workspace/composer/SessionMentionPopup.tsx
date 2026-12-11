@@ -16,6 +16,7 @@ export type PickedSession = SessionReference
 
 type SessionMentionPopupProps = {
   query: string
+  currentSessionId?: string | null
   writableOnly?: boolean
   excludedSessionId?: string
   inline?: boolean
@@ -41,6 +42,7 @@ type SessionRow = PickedSession & {
 // rows sort first; picking a row snapshots only global Session identity plus its current title.
 export const SessionMentionPopup = ({
   query,
+  currentSessionId,
   writableOnly = false,
   excludedSessionId,
   inline = false,
@@ -54,7 +56,9 @@ export const SessionMentionPopup = ({
   const formatDate = useDateTimeFormat()
   const activeProjectId = useNavigationStore((state) => state.activeProjectId)
   const sessions = useSessionStore((state) => state.sessions)
-  const selectedSessionId = useSessionStore((state) => state.selectedSessionId)
+  const selectedSessionId = useSessionStore((state) =>
+    currentSessionId === undefined ? state.selectedSessionId : currentSessionId
+  )
   const projects = useProjectStore((state) => state.projects)
   const generatedListboxId = useId()
   const resolvedListboxId = listboxId ?? generatedListboxId
