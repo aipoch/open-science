@@ -72,7 +72,7 @@ export function PackageAttachmentPreviewStatus({
         : CircleAlert
 
   return (
-    <span className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5">
+    <span className="mt-1 flex min-w-0 items-center gap-1.5">
       <Badge variant="secondary" className="bg-muted text-[11px] text-muted-foreground">
         <Paperclip aria-hidden="true" />
         {t('Session package attachment')}
@@ -85,11 +85,13 @@ export function PackageAttachmentPreviewStatus({
       )}
       {status && (
         <span
-          className="inline-flex items-center gap-1 border-s border-border ps-2 text-[11px] font-normal text-muted-foreground"
+          className="inline-flex min-w-0 items-center gap-1 border-s border-border ps-2 text-[11px] font-normal text-muted-foreground"
           role={preview.status === 'archive' ? 'status' : undefined}
         >
-          {StatusIcon && <StatusIcon className="size-3" aria-hidden="true" />}
-          {status}
+          {StatusIcon && <StatusIcon className="size-3 shrink-0" aria-hidden="true" />}
+          <span className="truncate" title={status}>
+            {status}
+          </span>
         </span>
       )}
     </span>
