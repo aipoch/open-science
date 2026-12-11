@@ -118,18 +118,24 @@ async function render(
   return { ui, stageLocalFile, updates, packageOperation, flush: () => saveRef.current!.flush() }
 }
 
+async function chooseFormat(trigger: HTMLElement, value: 'md' | 'html'): Promise<void> {
+  Element.prototype.scrollIntoView ??= () => undefined
+  await act(async () => fireEvent.keyDown(trigger, { key: 'ArrowDown' }))
+  const option = within(document.body).getByRole('option', { name: value })
+  await act(async () => fireEvent.keyDown(option, { key: 'Enter' }))
+}
+
 it('only submits the selected introduction while restoring both drafts during format changes', async () => {
   const { ui, updates } = await render(savedIndex())
-  const markdown = ui.getByRole('radio', { name: 'Markdown' })
-  const html = ui.getByRole('radio', { name: 'HTML' })
+  const format = ui.getByRole('combobox', { name: 'Introduction format' })
   const source = (filename: string): HTMLTextAreaElement =>
     ui.getByRole('textbox', { name: filename }) as HTMLTextAreaElement
 
-  expect(markdown.getAttribute('aria-checked')).toBe('true')
+  expect(format.textContent).toBe('md')
   await act(async () =>
     fireEvent.change(source('introduction.md'), { target: { value: '# Notes' } })
   )
-  await act(async () => html.click())
+  await chooseFormat(format, 'html')
   expect(source('introduction.html').value).toBe('')
   expect(ui.getByRole('status').textContent).toContain('without an introduction')
   expect(updates.at(-1)).toMatchObject({ introductionFormat: 'html', introduction: '' })
@@ -142,10 +148,10 @@ it('only submits the selected introduction while restoring both drafts during fo
     introductionFormat: 'html',
     introduction: '<h1>HTML notes</h1>'
   })
-  await act(async () => markdown.click())
+  await chooseFormat(format, 'md')
   expect(source('introduction.md').value).toBe('# Notes')
   expect(updates.at(-1)).toMatchObject({ introductionFormat: 'md', introduction: '# Notes' })
-  await act(async () => html.click())
+  await chooseFormat(format, 'html')
   expect(source('introduction.html').value).toBe('<h1>HTML notes</h1>')
 })
 
@@ -155,7 +161,7 @@ it('opens the stored HTML introduction even when a historical Markdown file is p
   index.files[0].name = index.files[0].originalName = 'introduction.html'
   index.files[1].name = index.files[1].originalName = 'introduction.md'
   const { ui } = await render(index, undefined, undefined, '<h1>Saved</h1>')
-  expect(ui.getByRole('radio', { name: 'HTML' }).getAttribute('aria-checked')).toBe('true')
+  expect(ui.getByRole('combobox', { name: 'Introduction format' }).textContent).toBe('html')
   expect(
     (ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLTextAreaElement).value
   ).toBe('<h1>Saved</h1>')
@@ -187,9 +193,8 @@ it('preserves a staged large HTML replacement when switching to Markdown and bac
     }
     return operationResult
   })
-  const html = ui.getByRole('radio', { name: 'HTML' })
-  const markdown = ui.getByRole('radio', { name: 'Markdown' })
-  await act(async () => html.click())
+  const format = ui.getByRole('combobox', { name: 'Introduction format' })
+  await chooseFormat(format, 'html')
   const input = container.querySelector('input[accept=".html"]')!
   const file = new File(['a'.repeat(PACKAGE_NOTE_INLINE_BYTES + 1)], 'notes.HTML')
   await act(async () => fireEvent.change(input, { target: { files: [file] } }))
@@ -199,12 +204,12 @@ it('preserves a staged large HTML replacement when switching to Markdown and bac
     file,
     expect.objectContaining({ name: 'introduction.html' })
   )
-  await act(async () => markdown.click())
+  await chooseFormat(format, 'md')
   expect(updates.at(-1)?.files.at(-1)).toMatchObject({
     pendingId: staged?.pendingId,
     deleted: true
   })
-  await act(async () => html.click())
+  await chooseFormat(format, 'html')
   expect(updates.at(-1)?.files.at(-1)).toEqual(staged)
   expect(
     (ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLTextAreaElement).value

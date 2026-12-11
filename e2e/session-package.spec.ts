@@ -1224,17 +1224,25 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   }
   const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
   await start()
-  const markdown = dialog.getByRole('radio', { name: 'Markdown', exact: true })
-  const html = dialog.getByRole('radio', { name: 'HTML', exact: true })
+  const format = dialog.getByRole('combobox', { name: 'Introduction format' })
+  const chooseFormat = async (extension: 'md' | 'html'): Promise<void> => {
+    await format.click()
+    await page.getByRole('option', { name: extension, exact: true }).click()
+  }
   const mdEditor = dialog.getByRole('textbox', { name: 'introduction.md', exact: true })
   const htmlEditor = dialog.getByRole('textbox', { name: 'introduction.html', exact: true })
-  await expect(markdown).toBeChecked()
-  await markdown.focus()
-  await page.keyboard.press('ArrowRight')
-  await expect(html).toBeFocused()
-  await expect(page.getByRole('tooltip')).toContainText('introduction.html')
+  await expect(format).toHaveText('md')
+  await dialog.getByRole('button', { name: 'Help for introduction.md' }).focus()
+  await expect(page.getByRole('tooltip')).toContainText(
+    'Only the selected introduction file (introduction.md) is included in the exported package.'
+  )
   await mdEditor.fill('# Methods draft')
-  await html.click()
+  await format.press('Enter')
+  await expect(page.getByRole('option', { name: 'md', exact: true })).toBeFocused()
+  await page.keyboard.press('End')
+  await expect(page.getByRole('option', { name: 'html', exact: true })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(format).toHaveText('html')
   await expect(htmlEditor).toHaveValue('')
   await expect(dialog.getByText(/without an introduction/)).toBeVisible()
 
@@ -1283,9 +1291,9 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   await expect(inlineImage).toBeVisible()
   await expect(inlineImage).toHaveJSProperty('naturalWidth', 1)
   await dialog.getByRole('radio', { name: 'Source', exact: true }).click()
-  await markdown.click()
+  await chooseFormat('md')
   await expect(mdEditor).toHaveValue('# Methods draft')
-  await html.click()
+  await chooseFormat('html')
   await expect(htmlEditor).toHaveValue(withImage)
 
   await dialog.getByRole('button', { name: 'Choose save location…', exact: true }).click()
@@ -1301,7 +1309,7 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   expect(await readFile(join(root, 'introduction.html'), 'utf8')).toBe(withImage)
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   await start()
-  await expect(html).toBeChecked()
+  await expect(format).toHaveText('html')
   await expect(htmlEditor).toHaveValue(withImage)
 })
 

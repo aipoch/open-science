@@ -548,8 +548,12 @@ it('restores both format drafts when the same export returns to package selectio
   })
   usePackageOperationStore.getState().receive(operation)
   await act(async () => root.render(<SessionPackageOperation />))
-  const selectFormat = async (name: string): Promise<void> => {
-    await act(async () => getByRole(document.body, 'radio', { name }).click())
+  Element.prototype.scrollIntoView ??= () => undefined
+  const selectFormat = async (name: 'md' | 'html'): Promise<void> => {
+    const trigger = getByRole(document.body, 'combobox', { name: 'Introduction format' })
+    await act(async () => fireEvent.keyDown(trigger, { key: 'ArrowDown' }))
+    const option = getByRole(document.body, 'option', { name })
+    await act(async () => fireEvent.keyDown(option, { key: 'Enter' }))
   }
   const editor = (name: string): HTMLTextAreaElement =>
     getByRole(document.body, 'textbox', { name }) as HTMLTextAreaElement
@@ -557,7 +561,7 @@ it('restores both format drafts when the same export returns to package selectio
   await act(async () =>
     fireEvent.change(editor('introduction.md'), { target: { value: '# Markdown draft' } })
   )
-  await selectFormat('HTML')
+  await selectFormat('html')
   await act(async () =>
     fireEvent.change(editor('introduction.html'), { target: { value: '<p>HTML draft</p>' } })
   )
@@ -578,7 +582,7 @@ it('restores both format drafts when the same export returns to package selectio
   )
   await act(async () => button('Attachments').click())
   expect(editor('introduction.html').value).toBe('<p>HTML draft</p>')
-  await selectFormat('Markdown')
+  await selectFormat('md')
   expect(editor('introduction.md').value).toBe('# Markdown draft')
 })
 

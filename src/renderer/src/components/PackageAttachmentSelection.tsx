@@ -411,7 +411,6 @@ export function PackageAttachmentSelection({
   const panesId = useId()
   const noteId = useId()
   const noteErrorId = useId()
-  const noteTipId = useId()
   const categoryEditorId = useId()
   const [expanded, setExpanded] = useState(false)
   const [paneHeight, setPaneHeight] = useState(DEFAULT_PANE_HEIGHT)
@@ -1842,59 +1841,45 @@ export function PackageAttachmentSelection({
           className="grid min-w-0 gap-4 @2xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]"
         >
           <div className="flex min-w-0 flex-col gap-2" style={{ height: paneHeight }}>
-            <TooltipProvider>
-              <div className="flex shrink-0 flex-wrap items-center gap-2">
-                <span className="text-sm font-medium">{t('Introduction')}</span>
-                <ToggleGroup.Root
-                  type="single"
+            <div className="flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-x-2">
+              <div className="flex items-center gap-1">
+                <span id={noteId} className="sr-only">
+                  {noteFilename}
+                </span>
+                <span aria-hidden="true" className="font-mono text-xs font-medium">
+                  {noteFilename.slice(0, -format.length)}
+                </span>
+                <Select
                   value={format}
-                  aria-label={t('Introduction format')}
-                  aria-describedby={noteTipId}
                   disabled={editingDisabled}
-                  className="flex shrink-0 items-center rounded-lg bg-muted/30"
                   onValueChange={(value) => {
                     if (value === 'md' || value === 'html') switchFormat(value)
                   }}
                 >
-                  {(
-                    [
-                      ['md', t('Markdown')],
-                      ['html', t('HTML')]
-                    ] as const
-                  ).map(([value, label]) => (
-                    <Tooltip key={value}>
-                      <TooltipTrigger asChild>
-                        <ToggleGroup.Item
-                          value={value}
-                          className="h-7 px-2 text-xs text-muted-foreground outline-none first:rounded-s-lg last:rounded-e-lg hover:bg-muted hover:text-foreground focus-visible:keyboard-focus aria-checked:bg-bg-400 aria-checked:text-foreground aria-checked:hover:bg-bg-400 disabled:opacity-50"
-                        >
-                          {label}
-                        </ToggleGroup.Item>
-                      </TooltipTrigger>
-                      <TooltipContent>
-                        {t('Use {{filename}} as the package introduction.', {
-                          filename: packageIntroductionFilename(value)
-                        })}
-                      </TooltipContent>
-                    </Tooltip>
-                  ))}
-                </ToggleGroup.Root>
-              </div>
-            </TooltipProvider>
-            <p id={noteTipId} className="shrink-0 text-xs text-muted-foreground">
-              {t('Each package can include one introduction. The selected file is {{filename}}.', {
-                filename: noteFilename
-              })}
-            </p>
-            <div className="flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-x-2">
-              <div className="flex items-center gap-1">
-                <span id={noteId} className="font-mono text-xs font-medium">
-                  {noteFilename}
-                </span>
+                  <SelectTrigger
+                    aria-label={t('Introduction format')}
+                    className="h-7 w-auto gap-1 rounded-md px-1.5 font-mono text-xs"
+                  >
+                    {format}
+                  </SelectTrigger>
+                  <SelectContent align="start" className="min-w-16">
+                    {(['md', 'html'] as const).map((extension) => (
+                      <SelectItem key={extension} value={extension}>
+                        {extension}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
                 <FieldHelp
                   label={noteFilename}
                   content={
                     <div className="space-y-2">
+                      <p>
+                        {t(
+                          'Only the selected introduction file ({{filename}}) is included in the exported package.',
+                          { filename: noteFilename }
+                        )}
+                      </p>
                       <p>
                         {t(
                           'Use {{filename}} to explain what is included and how to use it. It opens automatically in the preview sidebar when readers open the imported conversation.',
@@ -2086,7 +2071,7 @@ export function PackageAttachmentSelection({
               <PackageNoteEditor
                 key={JSON.stringify([operationId, format, sourceKey, offset])}
                 aria-labelledby={noteId}
-                aria-describedby={noteCapacityError ? `${noteTipId} ${noteErrorId}` : noteTipId}
+                aria-describedby={noteCapacityError ? noteErrorId : undefined}
                 aria-invalid={noteCapacityError || undefined}
                 format={format}
                 value={noteContent}
