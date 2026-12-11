@@ -1,11 +1,16 @@
 import { defaultTreeAdapter, parse, type DefaultTreeAdapterTypes } from 'parse5'
 import { parsePackageNoteDestination } from '../../../../shared/package-attachment'
+import type {
+  PackageIntroductionImageSource,
+  ResolvePackageIntroductionImage
+} from '@/pages/workspace/previews/PackageIntroductionImage'
 
 // Preserve the author's original HTML, including its doctype and script text. Substitute only
 // package image src attributes, before the browser's preload scanner sees the document.
 export async function introductionDocumentParts(
   content: string,
-  readImage: (destination: string) => Promise<Blob | undefined>,
+  resolveImage: ResolvePackageIntroductionImage,
+  readImage: (image: PackageIntroductionImageSource) => Promise<Blob | undefined>,
   signal: AbortSignal
 ): Promise<(string | Blob)[]> {
   const nodes: DefaultTreeAdapterTypes.Node[] = [parse(content, { sourceCodeLocationInfo: true })]
@@ -28,16 +33,17 @@ export async function introductionDocumentParts(
   // The HTML parser may reorder nodes inside malformed tables; offsets refer to the source.
   sources.sort((a, b) => a.startOffset - b.startOffset)
   const parts: (string | Blob)[] = []
-  const cached = new Map<string, Blob | undefined>()
+  const cached = new Map<string | File, Blob | undefined>()
   let offset = 0
   for (const [i, source] of sources.entries()) {
     signal.throwIfAborted()
     parts.push(content.slice(offset, source.startOffset))
-    if (i < 32) {
-      if (!cached.has(source.destination))
-        cached.set(source.destination, await readImage(source.destination))
-      const image = cached.get(source.destination)
-      if (image) parts.push(image)
+    const image = i < 32 ? resolveImage(source.destination) : undefined
+    if (image) {
+      const key = 'file' in image ? image.file : image.path
+      if (!cached.has(key)) cached.set(key, await readImage(image))
+      const blob = cached.get(key)
+      if (blob) parts.push(blob)
     }
     offset = source.endOffset
   }

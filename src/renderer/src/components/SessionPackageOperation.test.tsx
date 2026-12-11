@@ -210,6 +210,8 @@ beforeEach(() => {
     excludedStorageKeys: null,
     selectionPreset: 'full',
     threshold: '256',
+    includePdfNotes: false,
+    includeResearchFilms: false,
     teamCaseDraft: null,
     retryTeamCaseUpload: false
   })
@@ -529,12 +531,14 @@ it('keeps export unavailable until the latest attachment note has been saved', a
   expect(packageOperation).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'select' }))
 })
 
-it('restores both format drafts when the same export returns to package selection', async () => {
+it('restores format drafts and export options when the same export returns to selection', async () => {
   const operation: PackageOperationSnapshot = {
     ...snapshot,
     summary: {
       metadataBytes: 0,
       retainedFiles: [],
+      pdfNotesAvailable: true,
+      researchFilms: { count: 2, sizeBytes: 4096 },
       packageAttachments: { index: null, readOnly: false }
     }
   }
@@ -557,6 +561,8 @@ it('restores both format drafts when the same export returns to package selectio
   }
   const editor = (name: string): HTMLTextAreaElement =>
     getByRole(document.body, 'textbox', { name }) as HTMLTextAreaElement
+  const pdfNotes = /Include shared PDF notes and annotations/
+  const researchFilms = /Include research films/
   await act(async () => button('Attachments').click())
   await act(async () =>
     fireEvent.change(editor('introduction.md'), { target: { value: '# Markdown draft' } })
@@ -565,6 +571,9 @@ it('restores both format drafts when the same export returns to package selectio
   await act(async () =>
     fireEvent.change(editor('introduction.html'), { target: { value: '<p>HTML draft</p>' } })
   )
+  await act(async () => getByRole(document.body, 'checkbox', { name: pdfNotes }).click())
+  await act(async () => getByRole(document.body, 'checkbox', { name: researchFilms }).click())
+  await act(async () => button('Choose save location…').click())
   await act(async () =>
     usePackageOperationStore.getState().receive({
       ...operation,
@@ -573,6 +582,7 @@ it('restores both format drafts when the same export returns to package selectio
     })
   )
   expect(queryByRole(document.body, 'textbox', { name: 'introduction.html' })).toBeNull()
+  expect(queryByRole(document.body, 'checkbox', { name: pdfNotes })).toBeNull()
   await act(async () =>
     usePackageOperationStore.getState().receive({
       ...operation,
@@ -584,6 +594,35 @@ it('restores both format drafts when the same export returns to package selectio
   expect(editor('introduction.html').value).toBe('<p>HTML draft</p>')
   await selectFormat('md')
   expect(editor('introduction.md').value).toBe('# Markdown draft')
+  expect(getByRole(document.body, 'checkbox', { name: pdfNotes, checked: true })).toBeDefined()
+  expect(getByRole(document.body, 'checkbox', { name: researchFilms, checked: true })).toBeDefined()
+
+  await act(async () => root.render(<SessionPackageOperation key="remounted" />))
+  await act(async () => button('Choose save location…').click())
+  expect(packageOperation).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      action: 'select',
+      operationId: operation.id,
+      includePdfNotes: true,
+      includeResearchFilms: true
+    })
+  )
+
+  const nextOperation = { ...operation, id: 'operation-2' }
+  await act(async () => usePackageOperationStore.getState().receive(nextOperation))
+  expect(getByRole(document.body, 'checkbox', { name: pdfNotes, checked: false })).toBeDefined()
+  expect(
+    getByRole(document.body, 'checkbox', { name: researchFilms, checked: false })
+  ).toBeDefined()
+  await act(async () => button('Choose save location…').click())
+  expect(packageOperation).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      action: 'select',
+      operationId: nextOperation.id,
+      includePdfNotes: false
+    })
+  )
+  expect(packageOperation.mock.lastCall?.[0]).not.toHaveProperty('includeResearchFilms')
 })
 
 it('keeps punctuation in clickable note mentions and honors an escaped @', async () => {

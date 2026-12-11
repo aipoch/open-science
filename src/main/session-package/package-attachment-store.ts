@@ -18,6 +18,7 @@ import { createLogger, errorLogFields } from '@aipoch/diagnostics/node'
 import {
   PACKAGE_ATTACHMENT_LIMIT,
   PACKAGE_HTML_INTRODUCTION_FILENAME,
+  PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
   PACKAGE_NOTE_INLINE_BYTES,
   PACKAGE_NOTE_FILENAME,
   filterInactivePackageIntroduction,
@@ -39,12 +40,17 @@ import {
   sessionPackageRequestSchema,
   type SessionPackageRequest
 } from '../../shared/session-package'
+import type { ArtifactPreviewResult, ReadArtifactPreviewRequest } from '../../shared/artifacts'
 import { assertRegularStoragePath } from '../artifacts/provenance-storage'
 import { assertPathInsideRoot } from '../uploads/storage-helpers'
 import { pendingPackageAttachment } from '../uploads/package-attachment-pending'
 import { fileChecksum, PACKAGE_MAX_JSON_BYTES } from './archive'
 import { MAX_UPLOAD_FILE_BYTES } from '../../shared/uploads'
 import { fileIdentity } from './materialize'
+import {
+  readBoundedManagedFilePreview,
+  readBoundedManagedFilePreviewLease
+} from '../managed-file-preview'
 import {
   caseAttachmentPreviewMimeType,
   readExactRange,
@@ -261,6 +267,30 @@ export class PackageAttachmentStore {
     })
   }
 
+  readPreview(
+    identity: SessionPackageRequest,
+    id: string,
+    expectedSha256: string | undefined,
+    options: Pick<ReadArtifactPreviewRequest, 'encoding' | 'offset' | 'maxBytes'>
+  ): Promise<ArtifactPreviewResult> {
+    return this.withFile(identity, id, expectedSha256, async (file, path) => {
+      const request = { path, ...options }
+      const invalidEncoding = 'Invalid preview encoding.'
+      if (file.name !== PACKAGE_HTML_INTRODUCTION_FILENAME)
+        return readBoundedManagedFilePreview(path, request, invalidEncoding)
+
+      if (file.size > PACKAGE_INTRODUCTION_HTML_MAX_BYTES)
+        throw new Error('This HTML introduction is too large to preview.')
+
+      const preview = await this.openIndexedPreview(file, path, true)
+      try {
+        return await readBoundedManagedFilePreviewLease(preview, request, invalidEncoding)
+      } finally {
+        await preview.close()
+      }
+    })
+  }
+
   openPreview(
     identity: SessionPackageRequest,
     id: string,
@@ -273,7 +303,8 @@ export class PackageAttachmentStore {
 
   private async openIndexedPreview(
     file: PackageAttachmentIndex['files'][number],
-    path: string
+    path: string,
+    retainContents = false
   ): Promise<ManagedPreviewTrustedLease> {
     const input = await open(
       path,
@@ -288,7 +319,10 @@ export class PackageAttachmentStore {
       }
       if (!snapshot.isFile() || snapshot.size !== BigInt(file.size)) throw changed()
       const hash = createHash('sha256')
-      const bytes = Buffer.alloc(Math.min(file.size, 64 * 1024))
+      // The bounded HTML preview serves the bytes it hashes, even if an in-place write goes
+      // undetected by the filesystem's timestamps.
+      const contents = retainContents ? Buffer.alloc(file.size) : undefined
+      const bytes = contents ?? Buffer.alloc(Math.min(file.size, 64 * 1024))
       for (let offset = 0; offset < file.size; offset += bytes.length) {
         const chunk = bytes.subarray(0, Math.min(bytes.length, file.size - offset))
         await readExactRange(input, chunk, offset)
@@ -296,8 +330,10 @@ export class PackageAttachmentStore {
       }
       if (hash.digest('hex') !== file.sha256) throw changed()
       await verifyUnchanged()
-      const read: ManagedPreviewTrustedLease['read'] = async (...args) => {
-        const result = await input.read(...args)
+      const read: ManagedPreviewTrustedLease['read'] = async (buffer, offset, length, position) => {
+        const result = contents
+          ? { bytesRead: contents.subarray(position, position + length).copy(buffer, offset) }
+          : await input.read(buffer, offset, length, position)
         await verifyUnchanged()
         return result
       }
@@ -434,8 +470,8 @@ export class PackageAttachmentStore {
       if ((old?.revision ?? 0) !== draft.baseRevision)
         throw new Error('Package attachments changed. Review the updated selection.')
       const introductionFormat = draft.introductionFormat ?? old?.introductionFormat
-      const defer =
-        deferFormatChange && (introductionFormat ?? 'md') !== getPackageIntroductionFormat(old)
+      const formatChanged = (introductionFormat ?? 'md') !== getPackageIntroductionFormat(old)
+      const defer = deferFormatChange && formatChanged
       const introductionName = packageIntroductionFilename(introductionFormat ?? 'md')
       const introductionMimeType = introductionFormat === 'html' ? 'text/html' : 'text/markdown'
       const introduction = draft.introduction ?? draft.markdown
@@ -651,6 +687,20 @@ export class PackageAttachmentStore {
           })
         }
         if (resourceReferences.length > PACKAGE_ATTACHMENT_LIMIT) throw capacityError()
+        // Drafts only include the selected introduction. Keep hidden legacy rows in the journal
+        // so recovery retains their bytes until a format switch is committed.
+        if (stored && !formatChanged) {
+          for (const [position, file] of stored.files.entries()) {
+            if (!isUnselectedIntroduction(file.name)) continue
+            files.splice(
+              position,
+              0,
+              file.categoryId && !categoryIds.has(file.categoryId)
+                ? { ...file, categoryId: null }
+                : file
+            )
+          }
+        }
         const index = packageAttachmentIndexSchema.parse({
           schemaVersion: 1,
           ...identity,

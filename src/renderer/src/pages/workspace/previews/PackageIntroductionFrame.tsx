@@ -2,7 +2,10 @@ import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HtmlPreviewFrame } from './HtmlPreviewFrame'
 import { PreviewLoadingContent } from './PreviewFallback'
-import type { ResolvePackageIntroductionImage } from './PackageIntroductionImage'
+import type {
+  PackageIntroductionImageSource,
+  ResolvePackageIntroductionImage
+} from './PackageIntroductionImage'
 import { createManagedPreviewRequest } from './preview-file-reader'
 import { readIntroductionRasterBlob } from '@/lib/package-attachments/package-introduction-content'
 import {
@@ -47,9 +50,7 @@ export function PackageIntroductionFrame({
 
     // Read only image sources already present in this introduction. The guest gets blobs, never
     // capability URLs, file paths, or an API for requesting more attachments.
-    const readImage = async (destination: string): Promise<Blob | undefined> => {
-      const image = resolve(destination)
-      if (!image) return undefined
+    const readImage = async (image: PackageIntroductionImageSource): Promise<Blob | undefined> => {
       if ('file' in image) return image.file.slice(0, image.file.size, image.mimeType)
       let stored: ManagedPreviewResource | undefined
       try {
@@ -73,7 +74,7 @@ export function PackageIntroductionFrame({
         if (typeof data === 'string' && parsePackageNoteDestination(data)) open(data)
       }
       const channel = port
-      void introductionDocumentParts(content, readImage, signal)
+      void introductionDocumentParts(content, resolve, readImage, signal)
         .then((parts) => {
           if (!signal.aborted) channel.postMessage({ parts })
         })

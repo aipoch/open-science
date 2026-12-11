@@ -9,13 +9,14 @@ import { useManagedPreviewResource } from './useManagedPreviewResource'
 
 type ImageRequest = Parameters<typeof useManagedPreviewResource>[0]
 type DraftImage = { file: File; mimeType: string }
+export type PackageIntroductionImageSource = ImageRequest | DraftImage
 export type ResolvePackageIntroductionImage = (
   destination: string
-) => ImageRequest | DraftImage | undefined
+) => PackageIntroductionImageSource | undefined
 
 type ImageProps = {
   alt: string
-  image?: ImageRequest | DraftImage
+  image?: PackageIntroductionImageSource
   attributes?: Omit<ComponentProps<'img'>, 'src' | 'alt'>
 }
 

@@ -1,360 +1,60 @@
 <!doctype html>
 <html lang="zh-CN">
   <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>温室手记 · 六日幼苗观测</title>
+    <meta charset="utf-8" />
+    <title>六日幼苗观测</title>
     <style>
-      :root {
-        color-scheme: light;
-        --paper: #f7f4eb;
-        --panel: #fffdf7;
-        --ink: #163f36;
-        --muted: #53655c;
-        --line: #cfd5c5;
-        --accent: #bd532c;
-        --green: #227262;
-        font:
-          16px/1.55 'Source Sans 3',
-          'PingFang SC',
-          'Microsoft YaHei',
-          sans-serif;
-      }
-      * {
-        box-sizing: border-box;
-      }
-      body {
-        margin: 0;
-        background: var(--paper);
-        color: var(--ink);
-      }
       main {
-        max-width: 820px;
+        max-width: 36rem;
         margin: auto;
-        padding: clamp(14px, 4vw, 38px);
-      }
-      header,
-      section,
-      details {
-        border: 1px solid var(--line);
-        border-radius: 15px;
-        margin: 0 0 14px;
-        padding: clamp(16px, 3vw, 28px);
-      }
-      header {
-        position: relative;
-        overflow: hidden;
-        background: radial-gradient(ellipse at 92% 5%, #356653, transparent 56%), #173f36;
-        color: #fffdf4;
-      }
-      header svg {
-        position: absolute;
-        right: -12px;
-        bottom: -30px;
-        width: 38%;
-        max-width: 215px;
-        opacity: 0.24;
-        pointer-events: none;
-      }
-      header p,
-      header h1 {
-        position: relative;
-        max-width: 85%;
-      }
-      h1 {
-        font:
-          600 clamp(26px, 6vw, 52px)/1.18 'Source Serif 4',
-          'Songti SC',
-          serif;
-        margin: 0.45em 0 0.3em;
-      }
-      h2 {
-        font-size: 1.1rem;
-        margin: 0 0 12px;
-      }
-      p {
-        margin: 0.4em 0;
-      }
-      .meta,
-      small,
-      figcaption {
-        font-size: 0.86rem;
-      }
-      .meta {
-        letter-spacing: 0.08em;
-        color: #e2e8c2;
-      }
-      section,
-      details {
-        background: var(--panel);
-      }
-      .controls,
-      .legend,
-      .access {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        flex-wrap: wrap;
-      }
-      .controls,
-      .access {
-        justify-content: space-between;
-      }
-      .controls h2 {
-        margin: 0;
-      }
-      button,
-      .file {
-        font: inherit;
-        border-radius: 8px;
-        padding: 7px 13px;
-        cursor: pointer;
-      }
-      button {
-        border: 1px solid var(--line);
-        background: var(--paper);
-        color: var(--ink);
-      }
-      button[aria-pressed='true'] {
-        background: var(--ink);
-        color: white;
-      }
-      a:focus-visible,
-      button:focus-visible,
-      summary:focus-visible {
-        outline: 3px solid #d98735;
-        outline-offset: 3px;
+        font-family: sans-serif;
       }
       figure {
-        margin: 18px 0 0;
+        display: grid;
+        gap: 0.5rem;
       }
-      figure svg {
+      svg {
         width: 100%;
-        height: auto;
-        display: block;
       }
-      .grid {
-        stroke: #cbd2c2;
-        stroke-dasharray: 3 5;
-      }
-      .series {
+      polyline {
         fill: none;
-        stroke-width: 4;
-        stroke-linecap: round;
-        stroke-linejoin: round;
+        stroke-width: 3;
       }
-      .a {
-        stroke: var(--green);
-      }
-      .b {
-        stroke: var(--accent);
-        stroke-dasharray: 8 5;
-      }
-      svg text {
-        font: 13px sans-serif;
-        fill: var(--muted);
-      }
-      .legend {
-        font-size: 0.86rem;
-        margin-top: 8px;
-      }
-      .legend b {
-        display: inline-block;
-        width: 22px;
-        vertical-align: middle;
-        margin-right: 6px;
-        border-top: 3px solid var(--green);
-      }
-      .legend .shade {
-        border-color: var(--accent);
-        border-top-style: dashed;
-      }
-      figcaption,
-      small {
-        color: var(--muted);
-      }
-      .file {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        background: var(--ink);
-        color: #fff;
-        text-decoration: none;
-      }
-      .file:hover {
-        background: var(--green);
-      }
-      details summary {
-        cursor: pointer;
-        font-weight: 650;
-      }
-      .table-wrap {
-        overflow-x: auto;
-        margin-top: 12px;
-      }
-      table {
-        border-collapse: collapse;
-        width: 100%;
-        font-variant-numeric: tabular-nums;
-      }
-      th,
-      td {
-        padding: 7px 10px;
-        text-align: right;
-        border-bottom: 1px solid var(--line);
-      }
-      th:first-child,
-      td:first-child {
-        text-align: left;
-      }
-      thead {
-        background: #eef1e3;
-      }
-      tbody tr:nth-child(even) {
-        background: #f6f6ed;
-      }
-      @media (max-width: 430px) {
-        main {
-          padding: 10px;
-        }
-        .controls,
-        .access {
-          align-items: flex-start;
-          flex-direction: column;
-        }
-        header p {
-          max-width: 100%;
-        }
-        button {
-          padding: 5px 10px;
-        }
+      button[aria-pressed='true'] {
+        font-weight: bold;
       }
     </style>
   </head>
   <body>
     <main>
-      <header>
-        <svg aria-hidden="true" viewBox="0 0 130 140" fill="none" stroke="#d9e9b5" stroke-width="2">
-          <path
-            d="M30 142Q64 96 83 8M57 94Q18 86 15 54Q44 53 64 79M70 62Q107 58 119 29Q86 31 74 49M78 40Q53 35 47 7Q71 14 80 27"
-          />
+      <h1>六日幼苗观测</h1>
+      <div role="group" aria-label="株高单位">
+        <button type="button" data-unit="cm" aria-pressed="true">厘米</button>
+        <button type="button" data-unit="mm" aria-pressed="false">毫米</button>
+      </div>
+      <figure>
+        <svg viewBox="0 0 440 160" role="img" aria-labelledby="chart-title">
+          <title id="chart-title">六日平均株高：自然光组与遮阴组</title>
+          <polyline stroke="seagreen" points="45,100 117,90 189,74 261,60 333,44 405,28" />
+          <polyline stroke="sienna" points="45,100 117,94 189,88 261,78 333,70 405,64" />
         </svg>
-        <p class="meta">温室手记 / 观测样例 01</p>
-        <h1>六日幼苗观测</h1>
-        <p>同一批幼苗分为自然光与遮阴两组，每天记录平均株高。图表和随附 CSV 使用同一组演示数据。</p>
-      </header>
-      <section>
-        <div class="controls">
-          <h2>平均株高</h2>
-          <div role="group" aria-label="株高单位">
-            <button type="button" data-unit="cm" aria-pressed="true">厘米</button>
-            <button type="button" data-unit="mm" aria-pressed="false">毫米</button>
-          </div>
-        </div>
-        <figure>
-          <svg viewBox="0 0 440 160" role="img" aria-labelledby="chart-title">
-            <title id="chart-title">两组幼苗六日平均株高变化，数值见下方观测表</title>
-            <g class="grid"><path d="M40 20H410M40 60H410M40 100H410M40 140H410" /></g>
-            <g text-anchor="end">
-              <text x="33" y="24" data-tick="6">6</text>
-              <text x="33" y="64" data-tick="4">4</text>
-              <text x="33" y="104" data-tick="2">2</text>
-              <text x="33" y="144">0</text>
-            </g>
-            <polyline class="series a" points="45,100 117,90 189,74 261,60 333,44 405,28" />
-            <polyline class="series b" points="45,100 117,94 189,88 261,78 333,70 405,64" />
-            <g text-anchor="middle">
-              <text x="45" y="157">D1</text>
-              <text x="117" y="157">D2</text>
-              <text x="189" y="157">D3</text>
-              <text x="261" y="157">D4</text>
-              <text x="333" y="157">D5</text>
-              <text x="405" y="157">D6</text>
-            </g>
-          </svg>
-          <div class="legend">
-            <span><b></b>自然光</span><span><b class="shade"></b>遮阴</span>
-          </div>
-          <figcaption aria-live="polite" id="reading">
-            第 6 天，两组平均株高相差 1.8 cm。
-          </figcaption>
-        </figure>
-      </section>
-      <section class="access">
-        <div>
-          <h2>观测数据文件</h2>
-          <small>6 条记录 · CSV · 原始单位为厘米</small>
-        </div>
-        <a class="file" href="./example_data.csv"
-          >打开 example_data.csv <span aria-hidden="true">↗</span></a
-        >
-      </section>
-      <details>
-        <summary>查看六天的观测表</summary>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">观测日</th>
-                <th scope="col">自然光 (<span data-label>cm</span>)</th>
-                <th scope="col">遮阴 (<span data-label>cm</span>)</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <th scope="row">D1</th>
-                <td>2.0</td>
-                <td>2.0</td>
-              </tr>
-              <tr>
-                <th scope="row">D2</th>
-                <td>2.5</td>
-                <td>2.3</td>
-              </tr>
-              <tr>
-                <th scope="row">D3</th>
-                <td>3.3</td>
-                <td>2.6</td>
-              </tr>
-              <tr>
-                <th scope="row">D4</th>
-                <td>4.0</td>
-                <td>3.1</td>
-              </tr>
-              <tr>
-                <th scope="row">D5</th>
-                <td>4.8</td>
-                <td>3.5</td>
-              </tr>
-              <tr>
-                <th scope="row">D6</th>
-                <td>5.6</td>
-                <td>3.8</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </details>
+        <figcaption aria-live="polite" id="reading">第 6 天，两组平均株高相差 1.8 cm。</figcaption>
+      </figure>
+      <a href="./example_data.csv">打开 example_data.csv</a>
     </main>
     <script>
-      const cells = [...document.querySelectorAll('tbody td')].map((cell) => [
-        cell,
-        Number(cell.textContent)
-      ])
       const buttons = document.querySelectorAll('[data-unit]')
       for (const button of buttons)
         button.addEventListener('click', () => {
-          const unit = button.dataset.unit
-          const factor = unit === 'mm' ? 10 : 1
           for (const option of buttons)
             option.setAttribute('aria-pressed', String(option === button))
-          for (const [cell, cm] of cells)
-            cell.textContent = (cm * factor).toFixed(unit === 'mm' ? 0 : 1)
-          for (const tick of document.querySelectorAll('[data-tick]'))
-            tick.textContent = Number(tick.dataset.tick) * factor
-          for (const label of document.querySelectorAll('[data-label]')) label.textContent = unit
+          const differenceCm = 5.6 - 3.8
+          const value =
+            button.dataset.unit === 'mm'
+              ? (differenceCm * 10).toFixed(0) + ' mm'
+              : differenceCm.toFixed(1) + ' cm'
           document.getElementById('reading').textContent =
-            '第 6 天，两组平均株高相差 ' + 1.8 * factor + ' ' + unit + '。'
+            '第 6 天，两组平均株高相差 ' + value + '。'
         })
     </script>
   </body>

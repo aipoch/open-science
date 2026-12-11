@@ -20,9 +20,13 @@ export const usePackageOperationStore = create<{
   excludedStorageKeys: string[] | null
   selectionPreset: 'full' | 'compact' | 'custom'
   threshold: string
+  includePdfNotes: boolean
+  includeResearchFilms: boolean
   teamCaseDraft: { name: string; description: string } | null
   retryTeamCaseUpload: boolean
   setThreshold: (threshold: string) => void
+  setIncludePdfNotes: (includePdfNotes: boolean) => void
+  setIncludeResearchFilms: (includeResearchFilms: boolean) => void
   setTeamCaseDraft: (draft: { name: string; description: string } | null) => void
   receive: (operation: PackageOperationSnapshot | null) => void
   setOpen: (open: boolean) => void
@@ -33,9 +37,13 @@ export const usePackageOperationStore = create<{
   excludedStorageKeys: null,
   selectionPreset: 'compact',
   threshold: '256',
+  includePdfNotes: false,
+  includeResearchFilms: false,
   teamCaseDraft: null,
   retryTeamCaseUpload: false,
   setThreshold: (threshold) => set({ threshold }),
+  setIncludePdfNotes: (includePdfNotes) => set({ includePdfNotes }),
+  setIncludeResearchFilms: (includeResearchFilms) => set({ includeResearchFilms }),
   setTeamCaseDraft: (teamCaseDraft) => set({ teamCaseDraft }),
   dismiss: () =>
     set((state) =>
@@ -109,6 +117,8 @@ export const usePackageOperationStore = create<{
               ? 'custom'
               : preset,
         threshold: same || retry ? state.threshold : '256',
+        includePdfNotes: same && state.includePdfNotes,
+        includeResearchFilms: same && state.includeResearchFilms,
         teamCaseDraft:
           operation?.state === 'succeeded' || operation?.state === 'cancelled'
             ? null

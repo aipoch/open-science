@@ -4,6 +4,7 @@ import { defineApplicationCommandContract } from './application-command-contract
 
 export const PACKAGE_NOTE_FILENAME = 'introduction.md'
 export const PACKAGE_HTML_INTRODUCTION_FILENAME = 'introduction.html'
+export const PACKAGE_INTRODUCTION_HTML_MAX_BYTES = 1024 * 1024
 export const packageIntroductionFormatSchema = z.enum(['md', 'html'])
 export type PackageIntroductionFormat = z.infer<typeof packageIntroductionFormatSchema>
 export const packageIntroductionFilename = (format: PackageIntroductionFormat): string =>

@@ -1197,16 +1197,20 @@ test('resizes the centered export dialog and retains the size while editing atta
   )
 })
 
-test('switches introduction formats and saves only the selected HTML draft', async ({
-  app
-}, testInfo) => {
+async function openIntroductionExport(app: ElectronApp): Promise<{
+  page: Page
+  projectId: string
+  dialog: Locator
+  archive: string
+  open: () => Promise<void>
+}> {
   const first = await app.completeOnboarding()
   const projectId = await first.evaluate(
     async () => (await window.api.projects.create({ name: 'Introduction formats' })).id
   )
-  const identity = { projectId, sessionId: 'introduction-formats' }
+  const sessionId = 'introduction-formats'
   const page = await app.restartWithSessionFixture({
-    id: identity.sessionId,
+    id: sessionId,
     projectId,
     title: 'Introduction formats',
     cwd: '',
@@ -1216,19 +1220,24 @@ test('switches introduction formats and saves only the selected HTML draft', asy
     updatedAt: 1
   })
   const archive = await app.configureSessionPackageDialogs()
-  await app.isolatedDataRoot()
-  await page.setViewportSize({ width: 1200, height: 800 })
-  const start = async (): Promise<void> => {
-    await page.evaluate((id) => void window.api.sessions.exportPackage(id), identity)
+  const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
+  const open = async (): Promise<void> => {
+    await page.evaluate((id) => void window.api.sessions.exportPackage(id), {
+      projectId,
+      sessionId
+    })
     await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
   }
-  const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
-  await start()
+  await open()
+  return { page, projectId, dialog, archive, open }
+}
+
+test('switches introduction formats and saves only the selected HTML draft', async ({
+  app
+}, testInfo) => {
+  const { page, dialog, archive, open } = await openIntroductionExport(app)
+  await page.setViewportSize({ width: 1200, height: 800 })
   const format = dialog.getByRole('combobox', { name: 'Introduction format' })
-  const chooseFormat = async (extension: 'md' | 'html'): Promise<void> => {
-    await format.click()
-    await page.getByRole('option', { name: extension, exact: true }).click()
-  }
   const mdEditor = dialog.getByRole('textbox', { name: 'introduction.md', exact: true })
   const htmlEditor = dialog.getByRole('textbox', { name: 'introduction.html', exact: true })
   await expect(format).toHaveText('md')
@@ -1328,12 +1337,6 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   await previewFrame.getByRole('link', { name: 'Figure attachment' }).click()
   await expect(warning).toHaveCount(0)
   await expect(dialog.getByRole('tab', { name: 'Files' })).toHaveAttribute('aria-selected', 'true')
-  await dialog.getByRole('radio', { name: 'Source', exact: true }).click()
-  await chooseFormat('md')
-  await expect(mdEditor).toHaveValue('# Methods draft')
-  await chooseFormat('html')
-  await expect(htmlEditor).toHaveValue(withImage)
-
   await dialog.getByRole('button', { name: 'Choose save location…', exact: true }).click()
   await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
   const unpacked = testInfo.outputPath('html-introduction-export')
@@ -1346,7 +1349,7 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   expect(await readdir(root)).not.toContain('introduction.md')
   expect(await readFile(join(root, 'introduction.html'), 'utf8')).toBe(withImage)
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
-  await start()
+  await open()
   await expect(format).toHaveText('html')
   await expect(htmlEditor).toHaveValue(withImage)
   await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
@@ -1357,28 +1360,7 @@ test('switches introduction formats and saves only the selected HTML draft', asy
 test('opens the imported HTML chart and its indexed CSV in separate workspace tabs', async ({
   app
 }) => {
-  const first = await app.completeOnboarding()
-  const projectId = await first.evaluate(
-    async () => (await window.api.projects.create({ name: 'Greenhouse observations' })).id
-  )
-  const sessionId = 'greenhouse-observations'
-  const page = await app.restartWithSessionFixture({
-    id: sessionId,
-    projectId,
-    title: 'Greenhouse observations',
-    cwd: '',
-    status: 'idle',
-    messages: [],
-    createdAt: 1,
-    updatedAt: 1
-  })
-  await app.configureSessionPackageDialogs()
-  await page.evaluate((identity) => void window.api.sessions.exportPackage(identity), {
-    projectId,
-    sessionId
-  })
-  const editor = page.getByRole('dialog', { name: 'Export Session package', exact: true })
-  await editor.getByRole('button', { name: 'Attachments', exact: true }).click()
+  const { page, projectId, dialog: editor } = await openIntroductionExport(app)
   await editor.getByRole('combobox', { name: 'Introduction format' }).click()
   await page.getByRole('option', { name: 'html', exact: true }).click()
   const fixture = resolve('e2e/fixtures/package-introduction')

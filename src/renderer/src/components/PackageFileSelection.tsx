@@ -187,11 +187,17 @@ export const PackageFileSelection = ({
   const [caseDescription, setCaseDescription] = useState(initialTeamCase?.description ?? '')
   const [uploadValidationError, setUploadValidationError] = useState<string>()
   const [showRetainedFiles, setShowRetainedFiles] = useState(false)
-  const { excludedStorageKeys, selectionPreset, threshold, setThreshold } =
-    usePackageOperationStore()
+  const {
+    excludedStorageKeys,
+    selectionPreset,
+    threshold,
+    setThreshold,
+    includePdfNotes,
+    setIncludePdfNotes,
+    includeResearchFilms,
+    setIncludeResearchFilms
+  } = usePackageOperationStore()
   const [query, setQuery] = useState('')
-  const [includePdfNotes, setIncludePdfNotes] = useState(false)
-  const [includeResearchFilms, setIncludeResearchFilms] = useState(false)
   const [customizing, setCustomizing] = useState(false)
   const [showFileFilters, setShowFileFilters] = useState(false)
   const [page, setPage] = useState(0)
@@ -391,8 +397,8 @@ export const PackageFileSelection = ({
       if (operationId && current.operation?.id !== operationId) return
       await onSelect(
         [...(current.excludedStorageKeys ?? [])],
-        includePdfNotes,
-        includeResearchFilms,
+        current.includePdfNotes,
+        current.includeResearchFilms,
         metadata
       )
     } finally {

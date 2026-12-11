@@ -72,15 +72,14 @@ export async function snapshotPackageAttachments(
     }
   }
   const source = join(root, key)
-  const stored =
+  const stored = filterInactivePackageIntroduction(
     prepared?.index ??
-    filterInactivePackageIntroduction(
       packageAttachmentIndexSchema.parse(
         JSON.parse(
           await readFileWithinLimit(join(source, 'attachment.json'), PACKAGE_MAX_JSON_BYTES)
         )
       )
-    )
+  )
   if (stored.projectId !== session.projectId || stored.sessionId !== session.sessionId)
     throw new Error('Session package attachment ownership mismatch.')
   const excluded = new Set(excludedResourceKeys)
