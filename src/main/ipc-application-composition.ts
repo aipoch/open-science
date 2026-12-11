@@ -177,6 +177,8 @@ export type ApplicationRuntimeInterfaces = {
     'localWeb' | 'remoteWeb' | 'task' | 'desktop' | 'beginStopping' | 'holdUpdateAdmission'
   >
   applicationEvents: ApplicationEventSource
+  // Independent of whether the compatible engine and model have been downloaded.
+  dictationAvailable: boolean
   permissionApprovalPresence: PermissionApprovalPresence
   bindRemoteAccess: ApplicationCommandComposition['bindRemoteAccess']
   taskNotifications: Pick<
@@ -1127,6 +1129,7 @@ export const createApplicationModules = async (
       desktop: applicationCommandComposition.desktop
     },
     applicationEvents,
+    dictationAvailable: Boolean(dictation),
     permissionApprovalPresence,
     bindRemoteAccess: applicationCommandComposition.bindRemoteAccess,
     taskNotifications: notifications.taskNotifications,

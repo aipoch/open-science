@@ -9847,6 +9847,7 @@
     "Another dictation is in progress.": "Другой сеанс диктовки уже идёт.",
     "Transcription timed out. Try a shorter recording.": "Время распознавания истекло. Попробуйте записать более короткий фрагмент.",
     "Microphone access was denied.": "В доступе к микрофону отказано.",
+    "Allow microphone access in your browser’s site settings, then try again.": "Разрешите доступ к микрофону в настройках сайта в браузере и повторите попытку.",
     "Stop dictation": "Остановить диктовку",
     "Voice input failed. Try again.": "Не удалось распознать речь. Повторите попытку.",
     "Allow microphone access in System Settings.": "Разрешите доступ к микрофону в системных настройках.",

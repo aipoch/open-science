@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { addRepairRequired, DEFAULT_R_ENV } from '@aipoch/environment'
 import { terminateProcessTree } from '../process-tree'
 import {
   controlKernelTreeReaping,
@@ -14,7 +15,7 @@ import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
 import { NotebookKernelExecutor } from './kernel-executor'
 import { KernelProcessLifecycleOwner } from './kernel-process-lifecycle.windows-posix'
 import { healthyNotebookMemoryPolicy } from './memory-policy.test-support'
-import { NotebookRunRepository } from './repository'
+import { NotebookRunRepository, getRuntimeRoot } from './repository'
 import {
   NotebookRuntimeService,
   type NotebookExecutionRequest,
@@ -250,6 +251,113 @@ describe('kernel degraded recovery', () => {
         expect.objectContaining({ environment: 'default-r', operation: 'uninstall' }),
         expect.any(Object)
       )
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  it('settles a now-reapable previous-owner receipt before refusing managePackages, environment removal, and runtime repair', async () => {
+    const root = await createStorageRoot('kernel-degraded-targeted-recheck-')
+    const previous = new KernelProcessLifecycleOwner({ storageRoot: root, platform: 'win32' })
+    const pyReceipt = previous.recordSpawned(
+      previous.beginSpawn({
+        laneKey: 'old-py-session',
+        processKey: 'python:default-python',
+        kernelEpochId: 'old-py-epoch'
+      }),
+      { pid: 4242 }
+    )
+    const namedReceipt = previous.recordSpawned(
+      previous.beginSpawn({
+        laneKey: 'old-named-session',
+        processKey: 'r:reapable-env',
+        kernelEpochId: 'old-named-epoch'
+      }),
+      { pid: 4343 }
+    )
+    const rDefaultReceipt = previous.recordSpawned(
+      previous.beginSpawn({
+        laneKey: 'old-r-session',
+        processKey: 'r:default-r',
+        kernelEpochId: 'old-r-epoch'
+      }),
+      { pid: 4444 }
+    )
+
+    let settleable = false
+    const installPackagesImpl = vi.fn(async () => ({ ok: true, needsRestart: false, log: '' }))
+    const removeEnvironment = vi.fn()
+    const service = new NotebookRuntimeService({
+      platform: 'win32',
+      memoryPolicy: healthyNotebookMemoryPolicy(),
+      configRoot: root,
+      dataRoot: root,
+      projectId: 'default-project',
+      repository: new NotebookRunRepository(root),
+      environmentManager: {
+        createNamedEnvironment: vi.fn(),
+        listEnvironments: () => [],
+        removeEnvironment
+      },
+      environmentStateTracker: {
+        prepareRun: vi.fn(),
+        captureCompletedRun: vi.fn(),
+        inspectPackages: vi.fn(),
+        markPackageMutationDirty: vi.fn(async () => undefined),
+        refreshAfterPackageMutation: vi.fn().mockResolvedValue({ result: 'success' })
+      },
+      installPackagesImpl
+    })
+    const lifecycle = (
+      service as unknown as { kernelProcessLifecycle: KernelProcessLifecycleOwner }
+    ).kernelProcessLifecycle
+    const recoverSpy = vi.spyOn(lifecycle, 'recover').mockImplementation(async (options) => {
+      if (options?.targetEnvironment && settleable) {
+        if (options.targetEnvironment === 'default-python') {
+          await rm(pyReceipt.path, { force: true })
+        } else if (options.targetEnvironment === 'reapable-env') {
+          await rm(namedReceipt.path, { force: true })
+        } else if (options.targetEnvironment === 'default-r') {
+          await rm(rDefaultReceipt.path, { force: true })
+        }
+      }
+    })
+
+    try {
+      await service.recoverInterruptedOperations()
+      // Startup deferred recovery ran once; now receipts become reapable without restarting.
+      settleable = true
+
+      await expect(
+        service.managePackages({ language: 'python', packages: ['imageio'], operation: 'install' })
+      ).resolves.toMatchObject({ ok: true })
+      expect(recoverSpy).toHaveBeenCalledWith({
+        allowUnverifiedReceipts: true,
+        targetEnvironment: 'default-python'
+      })
+      expect(installPackagesImpl).toHaveBeenCalledOnce()
+
+      await expect(
+        service.manageEnvironments({ action: 'remove', name: 'reapable-env' })
+      ).resolves.toEqual({ removed: { name: 'reapable-env' } })
+      expect(recoverSpy).toHaveBeenCalledWith({
+        allowUnverifiedReceipts: true,
+        targetEnvironment: 'reapable-env'
+      })
+      expect(removeEnvironment).toHaveBeenCalledExactlyOnceWith('reapable-env')
+
+      addRepairRequired(getRuntimeRoot(root), DEFAULT_R_ENV, 'protected-identity-change')
+      await expect(
+        service.prepareRuntimeRepair('r', {
+          kind: 'default-environment',
+          environmentName: 'default-r'
+        })
+      ).resolves.toBeUndefined()
+      expect(recoverSpy).toHaveBeenCalledWith({
+        allowUnverifiedReceipts: true,
+        targetEnvironment: 'default-r'
+      })
+      expect(existsSync(rDefaultReceipt.path)).toBe(false)
     } finally {
       await service.dispose()
     }

@@ -9,6 +9,8 @@ import { useTranslation } from 'react-i18next'
 import { Loader2, Mic, Square, X } from 'lucide-react'
 import { localModelErrorDescription } from '@/lib/local-model-error'
 import { errorDetail } from '@/lib/error-detail'
+import { isDesktopRenderer } from '@/lib/interface-scale'
+import { useSettingsStore } from '@/stores/settings-store'
 import {
   observeDictationInstall,
   pendingDictationInstallId,
@@ -27,6 +29,10 @@ import {
 import type { DictationInsertion } from '../composer/ComposerEditor'
 import { insertDictationText, type ComposerDoc } from '../composer/composer-doc'
 import type { MicrophoneAccess } from '../../../../../shared/window-controls'
+import {
+  WEB_EVENT_CONNECTION_STATE_EVENT,
+  type WebEventConnectionState
+} from '../../../../../shared/web-event-connection'
 import { captureDictation, MicrophoneDisconnected } from './capture'
 
 const capability = 'speech-recognition'
@@ -76,6 +82,7 @@ export function ComposerDictation({
   const leave = useRef<(() => boolean) | undefined>(undefined)
   const mic = useRef<HTMLButtonElement>(null)
   const api = window.api.localModels
+  const desktop = isDesktopRenderer()
   useEffect(() => {
     let mounted = true
     const refresh = (): void => {
@@ -94,7 +101,7 @@ export function ComposerDictation({
     }
   }, [api])
   const nativeWindow = window.api.window
-  const mac = window.api.platform === 'darwin'
+  const mac = desktop && window.api.platform === 'darwin'
   const permissionIssue = useCallback(
     (status: MicrophoneAccess): Feedback | undefined => {
       if (status === 'granted') return
@@ -189,9 +196,9 @@ export function ComposerDictation({
       event.preventDefault()
       cancel()
     }
-    window.addEventListener('keydown', escape)
-    return () => window.removeEventListener('keydown', escape)
-  }, [working, cancel])
+    window.addEventListener('keydown', escape, !desktop)
+    return () => window.removeEventListener('keydown', escape, !desktop)
+  }, [working, cancel, desktop])
 
   async function openSettings(): Promise<void> {
     let message: string
@@ -217,6 +224,26 @@ export function ComposerDictation({
     }
     let prepared = false
     let capturing = false
+    let startTimer: ReturnType<typeof setTimeout> | undefined
+    // Leave time for a full 60-second recording before the server reclaims an idle Web job.
+    const startDeadline = Date.now() + 60_000
+    const expireStart = (): void => {
+      if (active.current !== controller || signal.aborted) return
+      cancel()
+      setFeedback({ message: t('Request timed out'), action: 'retry' })
+    }
+    const connectionChanged = (event: Event): void => {
+      const { phase } = (event as CustomEvent<WebEventConnectionState>).detail
+      if (
+        (detached || active.current === controller) &&
+        (phase === 'reconnecting' ||
+          phase === 'reload-required' ||
+          phase === 'authorization-required')
+      ) {
+        if (detached) controller.abort()
+        else cancel()
+      }
+    }
     let rolling: ReturnType<typeof createRollingPreview> | undefined
     let detached = false
     let finalizing = false
@@ -273,7 +300,18 @@ export function ComposerDictation({
       if (!signal.aborted) setShowStartCancel(true)
     }, startCancelDelayMs)
     try {
-      let selected = requestedDictationLanguage()
+      if (!desktop) {
+        window.addEventListener(WEB_EVENT_CONNECTION_STATE_EVENT, connectionChanged)
+        startTimer = setTimeout(expireStart, Math.max(0, startDeadline - Date.now()))
+        const base = await api.getSnapshot(capability)
+        signal.throwIfAborted()
+        if (!isReady(base)) {
+          setSnapshot(base)
+          setPhase('install')
+          return
+        }
+      }
+      let selected = desktop ? requestedDictationLanguage() : ('auto' as const)
       if (selected !== 'auto') {
         const observedId = pendingDictationInstallId()
         const pack = await api.getSnapshot('speech-recognition-whisper')
@@ -334,8 +372,8 @@ export function ComposerDictation({
       setToolbar(mic.current?.closest<HTMLElement>('[data-composer-toolbar]') ?? null)
       const levels: number[] = []
       const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')
-      setMaskHost(selected === 'auto' ? null : form)
-      if (selected === 'auto')
+      setMaskHost(desktop && selected === 'auto' ? null : form)
+      if (desktop && selected === 'auto')
         rolling = createRollingPreview(
           (chunk) =>
             api.transcribe!(
@@ -357,6 +395,11 @@ export function ComposerDictation({
       const pcm = await captureDictation(signal, {
         onReady: (finish) => {
           clearTimeout(cancelHintTimer)
+          clearTimeout(startTimer)
+          if (!desktop && Date.now() >= startDeadline) {
+            expireStart()
+            return
+          }
           stop.current = () => {
             if (finalizing) return
             finalizing = true
@@ -422,7 +465,13 @@ export function ComposerDictation({
               message: t('Could not start recording.'),
               action: 'retry'
             }
-          } else issue = { message: t('Microphone access was denied.'), action: 'retry' }
+          } else
+            issue = {
+              message: desktop
+                ? t('Microphone access was denied.')
+                : t('Allow microphone access in your browser’s site settings, then try again.'),
+              action: 'retry'
+            }
         } else if (error instanceof MicrophoneDisconnected)
           issue = { message: t('Microphone disconnected.'), action: 'retry' }
         else if (error instanceof DOMException && error.name === 'NotFoundError')
@@ -450,6 +499,8 @@ export function ComposerDictation({
       }
     } finally {
       clearTimeout(cancelHintTimer)
+      clearTimeout(startTimer)
+      if (!desktop) window.removeEventListener(WEB_EVENT_CONNECTION_STATE_EVENT, connectionChanged)
       rolling?.stop()
       insert.clear()
       signal.removeEventListener('abort', interrupt)
@@ -474,7 +525,10 @@ export function ComposerDictation({
         if (!live) return
         setSnapshot(next)
         if (isReady(next)) return
-        timer = setTimeout(() => void poll(), 650)
+        timer = setTimeout(
+          () => void poll(),
+          !desktop && next.availability !== 'installing' ? 2500 : 650
+        )
       } catch {
         if (live) {
           setPhase('idle')
@@ -487,7 +541,7 @@ export function ComposerDictation({
       live = false
       clearTimeout(timer)
     }
-  }, [phase, api, t])
+  }, [phase, api, desktop, t])
 
   const installing = snapshot?.availability === 'installing'
   const ready = isReady(snapshot)
@@ -680,7 +734,11 @@ export function ComposerDictation({
                 {!ready && (
                   <div className="space-y-1">
                     <h3 className="text-sm font-semibold">
-                      {installing ? t('Downloading…') : t('Enable offline dictation')}
+                      {installing
+                        ? t('Downloading…')
+                        : !desktop && snapshot.updateAvailable
+                          ? t('Update available')
+                          : t('Enable offline dictation')}
                     </h3>
                     {installing ? (
                       <DownloadProgressLine
@@ -707,36 +765,52 @@ export function ComposerDictation({
                       {t('Later')}
                     </Button>
                   )}
-                  <Button
-                    size="sm"
-                    variant={installing ? 'ghost' : 'default'}
-                    disabled={snapshot.error === 'incompatible' || snapshot.inUse}
-                    onClick={() => {
-                      if (ready) {
-                        void activate()
-                        return
-                      }
-                      void (installing ? api.cancel(capability) : api.install(capability)).catch(
-                        () => {
-                          setSnapshot((current) => current && { ...current, error: 'download' })
+                  {!desktop && !ready ? (
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        setPhase('idle')
+                        mic.current?.focus()
+                        useSettingsStore.getState().resumeSettingsRoute({
+                          panel: 'model',
+                          view: { kind: 'local-models' }
+                        })
+                      }}
+                    >
+                      {t('Open Settings')}
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant={installing ? 'ghost' : 'default'}
+                      disabled={snapshot.error === 'incompatible' || snapshot.inUse}
+                      onClick={() => {
+                        if (ready) {
+                          void activate()
+                          return
                         }
-                      )
-                    }}
-                  >
-                    {ready
-                      ? t('Start dictation')
-                      : installing
-                        ? t('Cancel download')
-                        : snapshot.error
-                          ? t('Retry')
-                          : snapshot.updateAvailable
-                            ? t('Update')
-                            : snapshot.hasFiles
-                              ? t('Retry')
-                              : t('Download {{size}} MiB', {
-                                  size: Math.ceil(snapshot.downloadBytes / 1048576)
-                                })}
-                  </Button>
+                        void (installing ? api.cancel(capability) : api.install(capability)).catch(
+                          () => {
+                            setSnapshot((current) => current && { ...current, error: 'download' })
+                          }
+                        )
+                      }}
+                    >
+                      {ready
+                        ? t('Start dictation')
+                        : installing
+                          ? t('Cancel download')
+                          : snapshot.error
+                            ? t('Retry')
+                            : snapshot.updateAvailable
+                              ? t('Update')
+                              : snapshot.hasFiles
+                                ? t('Retry')
+                                : t('Download {{size}} MiB', {
+                                    size: Math.ceil(snapshot.downloadBytes / 1048576)
+                                  })}
+                    </Button>
+                  )}
                 </div>
               </>
             ) : null}

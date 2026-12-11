@@ -468,6 +468,7 @@ describe('production application command wiring', () => {
     expect(returnedViews).toContain('task: applicationCommandComposition.task')
     expect(returnedViews).toContain('desktop: applicationCommandComposition.desktop')
     expect(occurrences(returnedViews, 'applicationCommandComposition.')).toBe(6)
+    expect(compact(ipcSource)).toContain('dictationAvailable: Boolean(dictation)')
   })
 
   it('shares one Electron page preview resolver with the production Reviewer owner', () => {

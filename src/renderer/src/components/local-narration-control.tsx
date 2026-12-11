@@ -1,4 +1,5 @@
 import { localModelErrorDescription } from '@/lib/local-model-error'
+import { isDesktopRenderer } from '@/lib/interface-scale'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AudioLines, Download, Trash2 } from 'lucide-react'
@@ -31,6 +32,7 @@ export function LocalNarrationControl({
 } = {}): React.JSX.Element | null {
   const { t } = useTranslation()
   const extension = capability === 'speech-recognition-whisper'
+  const showDictationExtension = capability === 'speech-recognition' && isDesktopRenderer()
   const [selected, setSelected] = useState<DictationLanguage>(() => {
     if (!extension) return 'fr'
     return readDictationLanguage() === 'es' ? 'es' : 'fr'
@@ -127,7 +129,7 @@ export function LocalNarrationControl({
             description={localModelErrorDescription(t, failed ? undefined : snapshot.error)}
           />
         )}
-        {capability === 'speech-recognition' && (
+        {showDictationExtension && (
           <LocalNarrationControl capability="speech-recognition-whisper" />
         )}
       </>
@@ -250,10 +252,12 @@ export function LocalNarrationControl({
           <p className="text-xs text-muted-foreground">
             {t('Mandarin, English, Cantonese, Japanese and Korean')}
           </p>
-          <LocalNarrationControl
-            capability="speech-recognition-whisper"
-            baseReady={installed && !snapshot?.updateAvailable && !snapshot?.error}
-          />
+          {showDictationExtension && (
+            <LocalNarrationControl
+              capability="speech-recognition-whisper"
+              baseReady={installed && !snapshot?.updateAvailable && !snapshot?.error}
+            />
+          )}
         </>
       )}
       {capability === 'research-narration' && (

@@ -2380,6 +2380,7 @@ test('waits for native folder enumeration and preserves four logical attachment 
   await expect
     .poll(async () => (await childInput.boundingBox())?.width ?? 0)
     .toBeGreaterThanOrEqual(96)
+  await dialog.screenshot({ path: testInfo.outputPath('fourth-level-category-input.png') })
   await filesPanel.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(childInput).toHaveCount(0)
   await expect(createFourthLevel).toBeFocused()

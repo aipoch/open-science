@@ -59,7 +59,7 @@ type NotebookPackageOperationsOptions = {
   mirrorProbe?: ProbeDeps
   resolvePackageMirror?: () => PackageMirror | undefined | Promise<PackageMirror | undefined>
   ensureRecovered: (laneKey?: string) => Promise<void>
-  hasUnsettledKernelCleanup: (environment: string) => boolean
+  hasUnsettledKernelCleanup: (environment: string) => boolean | Promise<boolean>
   loadSession: (request: NotebookSessionRequest) => Promise<PackageSession>
   findSession: (sessionId: string) => PackageSession | undefined
   sessions: () => Iterable<PackageSession>
@@ -160,8 +160,8 @@ class NotebookPackageOperations {
           target.environmentName,
           target.binding
         ).required,
-      recheckProcessOwnership: (target) =>
-        options.hasUnsettledKernelCleanup(target.environmentName)
+      recheckProcessOwnership: async (target) =>
+        (await options.hasUnsettledKernelCleanup(target.environmentName))
           ? packageOperationFailure(
               new Error('Notebook processes using this environment could not be stopped.'),
               target.receipt
