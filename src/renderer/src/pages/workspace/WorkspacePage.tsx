@@ -1504,6 +1504,21 @@ const WorkspaceConversationOwner = ({
     references: readonly LiteratureReference[]
   }>()
   const consumedLibraryReferences = useRef<typeof pendingLibraryReferences>(undefined)
+  const queueLibraryReferences = useCallback(
+    (projectId: string, draftKey: string, references: readonly LiteratureReference[]): void => {
+      setPendingLibraryReferences((pending) => ({
+        projectId,
+        draftKey,
+        references:
+          pending?.projectId === projectId &&
+          pending.draftKey === draftKey &&
+          consumedLibraryReferences.current !== pending
+            ? [...pending.references, ...references]
+            : references
+      }))
+    },
+    []
+  )
   const libraryLoadIntent = useRef<
     | {
         projectId: string
@@ -1575,17 +1590,7 @@ const WorkspaceConversationOwner = ({
       }
       libraryLoadIntent.current = undefined
       const draftKey = sessionId ?? newConversationDraftKey
-      const enqueue = (): void =>
-        setPendingLibraryReferences((pending) => ({
-          projectId,
-          draftKey,
-          references:
-            pending?.projectId === projectId &&
-            pending.draftKey === draftKey &&
-            consumedLibraryReferences.current !== pending
-              ? [...pending.references, ...intent.references]
-              : intent.references
-        }))
+      const enqueue = (): void => queueLibraryReferences(projectId, draftKey, intent.references)
       if (sessionId && sessionId !== sourceSessionId) {
         useNavigationStore.getState().openSession(projectId, sessionId, 'user', enqueue)
       } else {
@@ -1630,11 +1635,11 @@ const WorkspaceConversationOwner = ({
           'Could not add references. Check that the conversation is editable and the reference limit is not exceeded.'
         )
       )
-      requestComposerFocus()
+      requestComposerFocus(pending.draftKey)
       return
     }
     setAttachmentError(null)
-    requestComposerFocus()
+    requestComposerFocus(pending.draftKey)
   }, [
     pendingLibraryReferences,
     activeProjectId,
@@ -1960,6 +1965,8 @@ const WorkspaceConversationOwner = ({
     }
   })
   const planEnabled = restoredPlanResponder.enabled
+  const canAddLibraryReferences =
+    isSessionPersistenceReady && canEditDraft && activeSession?.contentLoaded !== false
   const annotationsSessionId = bookmarkSession?.id
   const annotationsWritable = bookmarkSession === undefined || bookmarksWritable
   const previewOwner = useMemo<PreviewOwner>(
@@ -2011,6 +2018,18 @@ const WorkspaceConversationOwner = ({
             },
             canRespondToSession: (id) => readOwner()?.plan.canRespondToSession?.(id) === true,
             onSessionSizeLimit: (id) => readOwner()?.plan.onSessionSizeLimit?.(id)
+          },
+          libraryReferenceTarget: {
+            currentSessionId: previewIdentity.sessionId,
+            canAddToCurrent: canAddLibraryReferences,
+            addToCurrent: (references) => {
+              if (canAddLibraryReferences && readOwner())
+                queueLibraryReferences(
+                  previewIdentity.projectId,
+                  previewIdentity.draftKey,
+                  references
+                )
+            }
           }
         }
       }
@@ -2019,9 +2038,11 @@ const WorkspaceConversationOwner = ({
       activeAnnotations,
       annotationsSessionId,
       annotationsWritable,
+      canAddLibraryReferences,
       draftAttachments,
       planEnabled,
-      previewIdentity
+      previewIdentity,
+      queueLibraryReferences
     ]
   )
   useLayoutEffect(() => registerPreviewOwner?.(previewOwner), [previewOwner, registerPreviewOwner])

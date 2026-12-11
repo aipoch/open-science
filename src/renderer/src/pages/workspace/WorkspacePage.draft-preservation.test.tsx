@@ -49,6 +49,7 @@ import {
 // Capture the props passed to the heavy child components so the test can drive selection and drafts.
 let openLibraryPreview: React.ContextType<typeof LibraryPreviewNavigationContext>
 let libraryActions: ReturnType<typeof useLibraryReferenceActions>
+let previewLibraryActions: ReturnType<typeof useLibraryReferenceActions>
 let conversationProps: Parameters<(typeof import('./ConversationPanel'))['ConversationPanel']>[0]
 const conversations = new Map<string, typeof conversationProps>()
 let renderRealPreview = false
@@ -162,6 +163,13 @@ vi.mock('./PreviewFileSurface', () => ({
     })
     pdfSurface = { props, context }
     return <div data-testid="pdf-surface" />
+  }
+}))
+
+vi.mock('./previews/LibraryPreview', () => ({
+  default: function TestLibraryPreview(): React.JSX.Element {
+    previewLibraryActions = useLibraryReferenceActions()
+    return <div data-testid="library-preview" />
   }
 }))
 
@@ -290,6 +298,7 @@ describe('WorkspacePage draft preservation', () => {
 
   beforeEach(() => {
     renderRealPreview = false
+    previewLibraryActions = undefined
     conversations.clear()
     localStorage.removeItem('open-science:workspace-tabs:v1:proj-1')
     useWorkspaceTabs.setState({ projects: {} })
@@ -686,6 +695,30 @@ describe('WorkspacePage draft preservation', () => {
     metadataRevision: 1,
     item: literatureItemInputSchema.parse({ itemType: 'journalArticle', title: itemId })
   })
+
+  it('adds from the right Library preview to its covered conversation', async () => {
+    renderRealPreview = true
+    vi.mocked(window.api.preview.save).mockResolvedValue({ status: 'saved', revision: 1 })
+    openWorkspaceTab('proj-1', sessionTab('sess-a'), 'conversation')
+    openWorkspaceTab('proj-1', sessionTab('sess-b'), 'preview')
+    await renderPage()
+    await act(async () => sidebarProps.onOpenLiterature!())
+    await vi.waitFor(() => expect(previewLibraryActions?.currentSessionId).toBe('sess-b'))
+
+    const actions = previewLibraryActions!
+    const reference = libraryReference()
+    await act(async () => actions.addToCurrent?.([reference]))
+    expect(conversations.get('sess-b')!.composer.view.doc.nodes).toEqual([reference])
+    expect(conversations.get('sess-a')!.composer.view.doc).toEqual(emptyDoc)
+
+    await act(async () =>
+      usePreviewWorkbenchStore.getState().activateItem(PROJECT_LIBRARY_PREVIEW_ID, 'conversation')
+    )
+    await act(async () => actions.addToCurrent?.([libraryReference('stale')]))
+    expect(conversations.get('sess-b')!.composer.view.doc.nodes).toEqual([reference])
+    expect(conversations.get('sess-a')!.composer.view.doc).toEqual(emptyDoc)
+  })
+
   const prepareSummaryLoad = (
     sessionId = 'sess-b'
   ): {

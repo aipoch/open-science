@@ -76,12 +76,13 @@ export function LibraryChatButton({
     if (openedByHover.current) hoverTimer.current = setTimeout(() => setOpen(false), 180)
   }
   useEffect(() => () => clearTimeout(hoverTimer.current), [])
-  const add = (sessionId: string | null): void => {
+  const add = (sessionId: string | null, current = false): void => {
     if (!actions || !references.length) return
     cancelHover()
     selected.current = true
     setOpen(false)
-    actions.add(references, sessionId)
+    if (current && actions.addToCurrent) actions.addToCurrent(references)
+    else actions.add(references, sessionId)
   }
   return (
     <SplitButton
@@ -101,7 +102,7 @@ export function LibraryChatButton({
               size="xs"
               className="border-0"
               disabled={!actions?.canAddToCurrent || !references.length}
-              onClick={() => add(actions?.currentSessionId ?? null)}
+              onClick={() => add(actions?.currentSessionId ?? null, true)}
             >
               {t('Add to chat')}
             </SplitButtonPrimary>

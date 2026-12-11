@@ -5,6 +5,7 @@ import { useNavigationStore } from '@/stores/navigation-store'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import type { PreviewItem } from '@/stores/preview-workbench-contract'
 import type { PreviewInteractionPort } from './previews/preview-types'
+import type { LibraryReferenceActions } from './previews/library-reference-actions'
 import type { RestoredPlanResponder } from './session-plan/SessionPlanSurfaces'
 import type { PreviewPdfOwner } from './use-pdf-context-action'
 import { previewLeaveGuards, workbenchPreviewGuardScope } from '@/stores/preview-leave-guard'
@@ -126,6 +127,10 @@ export type PreviewOwnerPorts = {
   interactions: PreviewInteractionPort & { onPdfContextError?: (message: string | null) => void }
   pdfOwner: PreviewPdfOwner
   restoredPlanResponder: RestoredPlanResponder
+  libraryReferenceTarget: Pick<
+    LibraryReferenceActions,
+    'currentSessionId' | 'canAddToCurrent' | 'addToCurrent'
+  >
 }
 
 export type ResolvePreviewOwner = (

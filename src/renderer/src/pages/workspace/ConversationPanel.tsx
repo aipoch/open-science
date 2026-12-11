@@ -1,6 +1,12 @@
 import { useContext as useTabContext } from 'react'
 import { TabPresentationContext } from './workspace-tab-presentation'
-import { sessionTab, draftTab, type WorkspacePane } from '@/stores/workspace-tabs-store'
+import {
+  sessionTab,
+  draftTab,
+  tabPane,
+  useWorkspaceTabs,
+  type WorkspacePane
+} from '@/stores/workspace-tabs-store'
 import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import { TEAM_PROVIDER_TYPE } from '../../../../shared/team'
 import { useImageComposerHost } from './image-edit/image-composer-bridge'
@@ -1166,12 +1172,17 @@ const ConversationPanel = ({
         (finishedCheck?.check !== sendCheck || finishedCheck.epoch !== runtimeEpoch)))
   const optimizationProjectId = useNavigationStore((state) => state.activeProjectId)
   const dictationSessionId = activeSession?.id
-  const dictationDraftKey = dictationSessionId ?? `new:${optimizationProjectId}`
+  const dictationDraftKey = composerFocusKey ?? dictationSessionId ?? `new:${optimizationProjectId}`
+  const dictationTab = dictationDraftKey.startsWith('new:')
+    ? draftTab(dictationDraftKey.slice('new:'.length))
+    : sessionTab(dictationDraftKey)
+  const dictationPane = tabPresentation && tabPane(tabPresentation.layout, dictationTab)
   const dictationBranch = activeSession?.conversationGraph?.frames.find(
     (frame) => frame.id === activeSession.conversationGraph?.rootFrameId
   )?.activeBranchId
   const dictationScope = JSON.stringify([
     optimizationProjectId,
+    dictationDraftKey,
     dictationSessionId,
     dictationBranch,
     composer.view.queuedEdit?.revisionMessageId,
@@ -1190,8 +1201,11 @@ const ConversationPanel = ({
         projectId: optimizationProjectId,
         draftKey: dictationDraftKey,
         hasLeft: () =>
-          useSessionStore.getState().selectedSessionId !== dictationSessionId ||
-          useNavigationStore.getState().activeProjectId !== optimizationProjectId,
+          useNavigationStore.getState().activeProjectId !== optimizationProjectId ||
+          (dictationPane
+            ? useWorkspaceTabs.getState().projects[optimizationProjectId]?.[dictationPane]
+                .active !== dictationTab
+            : useSessionStore.getState().selectedSessionId !== dictationSessionId),
         exists: () => !isComposerDraftDeleted(optimizationProjectId, dictationDraftKey),
         matchesParked: (draft) => {
           const session = findDictationSession()

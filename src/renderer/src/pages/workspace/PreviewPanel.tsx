@@ -61,6 +61,10 @@ import { SourceWebPreview } from './previews/SourceWebPreview'
 import { VideoPreviewPresentation } from './previews/video-preview-presentation'
 import type { PreviewAnnotationPort, PreviewInteractionPort } from './previews/preview-types'
 import { PreviewToolContent } from './previews/PreviewToolContent'
+import {
+  LibraryReferenceActionsContext,
+  useLibraryReferenceActions
+} from './previews/library-reference-actions'
 import type { RestoredPlanResponder } from './session-plan/SessionPlanSurfaces'
 import { useHorizontalScrollFade } from './use-horizontal-scroll-fade'
 import {
@@ -920,6 +924,7 @@ const PreviewPanelSurface = ({
 }: PreviewPanelSurfaceProps): React.JSX.Element => {
   const presentation = useContext(TabPresentationContext)
   const resolveOwner = presentation?.resolvePreviewOwner
+  const libraryActions = useLibraryReferenceActions()
   const [localBody, setLocalBody] = useState<HTMLDivElement | null>(null)
   const { t } = useTranslation()
   const activeProjectId = useNavigationStore((state) => state.activeProjectId)
@@ -1013,6 +1018,7 @@ const PreviewPanelSurface = ({
     interactions: PreviewOwnerPorts['interactions']
     pdfOwner?: PreviewPdfOwner | null
     restoredPlanResponder?: RestoredPlanResponder
+    libraryReferenceTarget?: PreviewOwnerPorts['libraryReferenceTarget']
   } => {
     if (!resolveOwner || !presentation)
       return {
@@ -1188,13 +1194,22 @@ const PreviewPanelSurface = ({
               // subtree mounted across tab switches. File panels re-create on activation anyway
               // (contentKey encodes path+mtime), so an inactive one collapses to an empty region.
               if (item.type === 'tool') {
-                return (
+                const panel = (
                   <PreviewToolPanel
                     key={item.id}
                     item={item}
                     isActive={isActivePanel}
                     restoredPlanResponder={ports.restoredPlanResponder}
                   />
+                )
+                if (item.toolKind !== 'library' || !resolveOwner) return panel
+                const target = ports.libraryReferenceTarget
+                return (
+                  <LibraryReferenceActionsContext.Provider
+                    value={libraryActions && target ? { ...libraryActions, ...target } : undefined}
+                  >
+                    {panel}
+                  </LibraryReferenceActionsContext.Provider>
                 )
               }
 

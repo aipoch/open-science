@@ -40,6 +40,15 @@ vi.mock('@/lib/session-fork', () => ({
 }))
 
 import { ConversationPanel } from './ConversationPanel'
+import { TabPresentationContext } from './workspace-tab-presentation'
+import type { DictationTarget } from './dictation/draft-delivery'
+import { useNavigationStore } from '@/stores/navigation-store'
+import {
+  draftTab,
+  openWorkspaceTab,
+  sessionTab,
+  useWorkspaceTabs
+} from '@/stores/workspace-tabs-store'
 import { createSessionDiscussionAnnotation } from './session-discussion-annotation'
 import { SessionPromptPreparationOwner } from '../../../../main/session-persistence/prompt-preparation-owner'
 import { AcpDurableContinuationContextOwner } from '../../../../main/acp/durable-continuation-context-owner'
@@ -92,6 +101,14 @@ import { createInitialSkillImportState, useSkillImportStore } from '@/stores/ski
 
 // React's act() refuses to run unless the environment opts in to act-aware scheduling.
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+let dictationTarget: DictationTarget | undefined
+vi.mock('./dictation/ComposerDictation', () => ({
+  ComposerDictation: ({ target }: { target?: DictationTarget }): null => {
+    dictationTarget = target
+    return null
+  }
+}))
 
 // Child regions pull in stores/UI unrelated to composer intake, so stub them to plain markers.
 vi.mock('@/components/ui/resizable', () => ({
@@ -918,6 +935,65 @@ const renderPanel = (props: DeepPartial<PanelProps> = {}): void => {
     root.render(<PanelHarness {...panelProps} />)
   })
 }
+
+it('keeps a right-hand dictation target current while the left session is selected', () => {
+  const projectId = 'dictation-project'
+  const rightSession: ChatSession = {
+    id: 'dictation-right',
+    projectId,
+    title: 'Right session',
+    cwd: '/workspace',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1
+  }
+  const navigation = useNavigationStore.getState()
+  const sessions = useSessionStore.getState()
+  const layouts = useWorkspaceTabs.getState().projects
+  try {
+    useNavigationStore.setState({ activeProjectId: projectId })
+    useSessionStore.setState({ sessions: [rightSession], selectedSessionId: 'dictation-left' })
+    openWorkspaceTab(projectId, sessionTab('dictation-left'), 'conversation')
+    openWorkspaceTab(projectId, sessionTab(rightSession.id), 'preview')
+    window.api.localModels = { transcribe: vi.fn() } as unknown as Window['api']['localModels']
+    const panelProps = mergePanelProps(createPanelDefaults(), {
+      view: { activeSession: rightSession, composerFocusKey: rightSession.id }
+    })
+    act(() => {
+      root.render(
+        <TabPresentationContext.Provider
+          value={{
+            project: projectId,
+            layout: useWorkspaceTabs.getState().projects[projectId],
+            slots: {
+              conversation: { strip: null, body: null },
+              preview: { strip: null, body: null }
+            },
+            start: vi.fn(),
+            end: vi.fn(),
+            select: vi.fn(),
+            close: vi.fn()
+          }}
+        >
+          <PanelHarness {...panelProps} />
+        </TabPresentationContext.Provider>
+      )
+    })
+
+    expect(dictationTarget?.draftKey).toBe(rightSession.id)
+    expect(dictationTarget?.hasLeft()).toBe(false)
+    openWorkspaceTab(projectId, draftTab(projectId), 'preview')
+    expect(dictationTarget?.hasLeft()).toBe(true)
+  } finally {
+    act(() => root.render(null))
+    useNavigationStore.setState(navigation)
+    useSessionStore.setState(sessions)
+    useWorkspaceTabs.setState({ projects: layouts })
+    localStorage.removeItem(`open-science:workspace-tabs:v1:${projectId}`)
+    dictationTarget = undefined
+  }
+})
 
 // Transcript presentation tests mount the independent panel directly.
 const renderSidePanel = (props: DeepPartial<PanelProps> = {}): void => {
