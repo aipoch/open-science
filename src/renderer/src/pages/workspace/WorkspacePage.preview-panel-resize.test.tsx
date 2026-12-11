@@ -127,11 +127,7 @@ vi.mock('@/components/ui/resizable', () => ({
   ResizablePanelGroup: ({
     children,
     ...props
-  }: React.HTMLAttributes<HTMLDivElement>): React.JSX.Element => (
-    <div data-testid="workspace-panel-group" {...props}>
-      {children}
-    </div>
-  ),
+  }: React.HTMLAttributes<HTMLDivElement>): React.JSX.Element => <div {...props}>{children}</div>,
   ResizableHandle: ({
     elementRef,
     className,
@@ -572,16 +568,6 @@ describe('WorkspacePage preview panel resize sync', () => {
     window.dispatchEvent(new Event('pointercancel'))
     expect(output.style.getPropertyValue('--notebook-output-drag-width')).toBe('')
   })
-
-  it.each([false, true])(
-    'lets the workspace group fill the available width (mobile: %s)',
-    async (isMobile) => {
-      workspacePageHarness.isMobile = isMobile
-      await renderPage()
-      const group = container.querySelector('[data-testid="workspace-panel-group"]')
-      expect(Array.from(group!.classList)).toEqual(expect.arrayContaining(['min-w-0', 'flex-1']))
-    }
-  )
 
   it('keeps the always-on border divider on the right preview resize handle', async () => {
     await renderPage()

@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page, type TestInfo } from '@playwright/test'
 import { test } from './fixtures/electron-app'
 import { createProjectViaUi } from './fixtures/project'
-import { submitPromptViaUi } from './fixtures/conversation'
+import { dragIntoTemporaryTabStrip, submitPromptViaUi } from './fixtures/conversation'
 
 const reply = 'Deterministic reply: Summarize the deterministic fixture.'
 const first = 'Review the initial findings'
@@ -53,16 +53,11 @@ async function openCsvPair(
   for (const name of files)
     await left.getByRole('button', { name: `Preview uploaded attachment ${name}` }).click()
   for (const name of files) {
-    const source = await right.getByRole('tab', { name, exact: true }).boundingBox()
-    if (!source) throw new Error('Expected a visible file tab')
-    await page.mouse.move(source.x + 8, source.y + 8)
-    await page.mouse.down()
-    await page.mouse.move(source.x - 12, source.y + 8, { steps: 4 })
-    await page.mouse.move(source.x - 20, source.y + 8)
-    const target = left.getByRole('tablist')
-    await target.hover({ position: { x: 20, y: 12 } })
-    await target.hover({ position: { x: 22, y: 12 } })
-    await page.mouse.up()
+    await dragIntoTemporaryTabStrip(
+      page,
+      right.getByRole('tab', { name, exact: true }),
+      left.getByRole('tablist')
+    )
     await expect(left.getByRole('tab', { name, selected: true })).toBeVisible()
   }
   await right.getByRole('tab', { name: second, exact: true }).click()
@@ -96,6 +91,23 @@ test('keeps the sidebar collapsed beside a CSV preview and a conversation', asyn
   // Cross the responsive breakpoint while the desktop sidebar is closing.
   await app.setMainWindowZoomFactor(2)
   await expect(sidebar).toHaveCount(0)
+  const mobilePreview = page.getByRole('dialog', { name: 'Preview' })
+  const csv = mobilePreview.getByRole('tabpanel', { name: activeCsv })
+  await expect(csv.getByRole('cell', { name: '42', exact: true })).toBeInViewport()
+  await expect
+    .poll(() =>
+      left.evaluate((panel) => {
+        const { left, right } = panel.getBoundingClientRect()
+        return Math.max(Math.abs(left), Math.abs(innerWidth - right))
+      })
+    )
+    .toBeLessThanOrEqual(1)
+  expect(
+    await csv.evaluate((element) => {
+      const { left, right } = element.getBoundingClientRect()
+      return left >= -1 && right <= innerWidth + 1
+    })
+  ).toBe(true)
   await app.setMainWindowZoomFactor(1)
   await expect(sidebar).toHaveJSProperty('clientWidth', 0, { timeout: 5000 })
   await expect(restoreSidebar).toBeInViewport()
@@ -206,8 +218,22 @@ test('collapses the sidebar independently and restores conversation before sideb
   const viewportWidth = await page.evaluate(() => window.innerWidth)
   const widths = (): Promise<number[]> =>
     Promise.all([sidebar, left, right].map((panel) => panel.evaluate((node) => node.clientWidth)))
+  const restorePanels = page.getByRole('button', { name: /^Expand (sidebar|conversation) panel$/ })
+  const strip = left.getByTestId('conversation-tab-strip')
+  const collapseConversation = left.getByRole('button', { name: 'Collapse conversation panel' })
+  const stripInset = (): Promise<number> =>
+    strip.evaluate(
+      (strip) =>
+        strip.getBoundingClientRect().left -
+        strip.closest('#main-content')!.getBoundingClientRect().left
+    )
 
-  await left.getByRole('button', { name: 'Collapse conversation panel' }).click()
+  await sidebar.getByRole('button', { name: 'New', exact: true }).click()
+  await expect(strip).toBeInViewport()
+  const expandedInset = await stripInset()
+  const [openedSidebar, openedConversation, openedPreview] = await widths()
+  const contentWidth = openedConversation + openedPreview
+  await collapseConversation.click()
   await expect(left).toHaveJSProperty('clientWidth', 0)
   await expect(collapseSidebar).toBeInViewport()
   await expect(previewDivider).toHaveCSS('opacity', '0', { timeout: 3000 })
@@ -216,31 +242,78 @@ test('collapses the sidebar independently and restores conversation before sideb
   await capture(page, info, 'sidebar-with-preview-session')
   await collapseSidebar.click()
   await expect.poll(widths).toEqual([0, 0, viewportWidth])
+  await expect(previewDivider).toBeHidden()
   await expect(right.getByRole('tab', { name: second, selected: true })).toBeVisible()
   await capture(page, info, 'preview-session-only')
 
-  await restoreConversation.click()
+  await expect(restorePanels).toHaveCount(1)
+  await expect(restorePanels).toHaveAccessibleName('Expand conversation panel')
+  const restoreBox = (await restoreConversation.boundingBox())!
+  const x = restoreBox.x + restoreBox.width / 2
+  const y = restoreBox.y + restoreBox.height / 2
+  await page.mouse.click(x, y)
   await expect(editor(left)).toBeInViewport()
   await expect(sidebar).toHaveJSProperty('clientWidth', 0)
-  await restoreSidebar.click()
+  await expect(previewDivider).toBeVisible()
+  await expect(restorePanels).toHaveCount(1)
+  await expect(restorePanels).toHaveAccessibleName('Expand sidebar panel')
+  const expandBox = (await restoreSidebar.boundingBox())!
+  const stripBox = (await strip.boundingBox())!
+  const collapseBox = (await collapseConversation.boundingBox())!
+  const leftBox = (await left.boundingBox())!
+  expect(expandBox.x + expandBox.width).toBeLessThanOrEqual(stripBox.x)
+  expect(stripBox.x + stripBox.width).toBeLessThanOrEqual(collapseBox.x)
+  expect(expandBox.y).toBeCloseTo(collapseBox.y, 0)
+  expect(expandBox.x - leftBox.x).toBeCloseTo(
+    leftBox.x + leftBox.width - collapseBox.x - collapseBox.width,
+    0
+  )
+  await capture(page, info, 'sidebar-collapsed-in-tab-row')
+  await page.mouse.click(x, y)
   await expect(collapseSidebar).toBeInViewport()
-  await left.getByRole('button', { name: 'Collapse conversation panel' }).click()
+  await expect(restorePanels).toHaveCount(0)
+  await expect.poll(stripInset).toBeCloseTo(expandedInset, 0)
+  await collapseConversation.click()
   await expect(left).toHaveJSProperty('clientWidth', 0)
+  await expect
+    .poll(async () => {
+      const [sidebarWidth, , previewWidth] = await widths()
+      return Math.max(Math.abs(sidebarWidth - openedSidebar), Math.abs(previewWidth - contentWidth))
+    })
+    .toBeLessThanOrEqual(2)
   await restoreConversation.click()
   await expect(collapseSidebar).toBeInViewport()
   await expect(editor(left)).toBeInViewport()
   await expect(previewDivider).toHaveCSS('opacity', '1')
   await expect(previewDivider).not.toHaveAttribute('aria-disabled', 'true')
 
-  await sidebar.getByRole('button', { name: 'New', exact: true }).click()
-  await expect(left.getByRole('tablist')).toBeVisible()
   await page.getByRole('button', { name: 'Collapse preview panel' }).click()
   await expect(right).toHaveJSProperty('clientWidth', 0)
+  await expect
+    .poll(async () => {
+      const [sidebarWidth, conversationWidth] = await widths()
+      return Math.max(
+        Math.abs(sidebarWidth - openedSidebar),
+        Math.abs(conversationWidth - contentWidth)
+      )
+    })
+    .toBeLessThanOrEqual(2)
   await collapseSidebar.click()
   await expect(sidebar).toHaveJSProperty('clientWidth', 0)
   await left.getByRole('button', { name: 'Expand sidebar panel' }).click()
   await expect(collapseSidebar).toBeInViewport()
   await expect(right).toHaveJSProperty('clientWidth', 0)
+  await page.getByRole('button', { name: 'Expand preview panel' }).click()
+  await expect
+    .poll(async () => {
+      const [, conversation, preview] = await widths()
+      return Math.max(
+        Math.abs(conversation - openedConversation),
+        Math.abs(preview - openedPreview)
+      )
+    })
+    .toBeLessThanOrEqual(2)
+  await expect(right.getByRole('tab', { name: second, selected: true })).toBeVisible()
 })
 
 test('collapses an emptied pane and accepts tabs in its empty state after reopening', async ({
@@ -302,22 +375,10 @@ test('collapses an emptied pane and accepts tabs in its empty state after reopen
       element.evaluate((el) => parseFloat(getComputedStyle(el).fontSize))
     expect(await fontSize(heading)).toBeGreaterThan(await fontSize(description))
   }
-  await page.evaluate(() => {
-    const setDragImage = DataTransfer.prototype.setDragImage
-    DataTransfer.prototype.setDragImage = function (image, x, y) {
-      const { borderTopLeftRadius, clipPath } = getComputedStyle(image)
-      document.body.dataset.roundedTabDragImage = String(
-        parseFloat(borderTopLeftRadius) > 0 && clipPath.includes('round')
-      )
-      setDragImage.call(this, image, x, y)
-    }
-  })
-
   await title(left).dragTo(right.getByRole('tablist'))
   await expect(left).toHaveJSProperty('clientWidth', 0)
   await right.getByRole('button', { name: 'Expand conversation panel' }).click()
   await expectEmptyPane(left, leftEmpty)
-  await expect(page.locator('body')).toHaveAttribute('data-rounded-tab-drag-image', 'true')
   await capture(page, info, 'empty-conversation')
 
   const sidebar = page.locator('#left-panel')
@@ -497,20 +558,29 @@ test('keeps an in-progress message edit when the opposite pane switches tabs', a
   }
   await switchPeer(left, right, second)
   await left.getByRole('button', { name: 'Cancel', exact: true }).click()
-  const source = await right.getByRole('tab', { name: 'Files' }).boundingBox()
-  if (!source) throw new Error('Expected a visible Files tab')
-  await page.mouse.move(source.x + 8, source.y + 8)
-  await page.mouse.down()
-  await page.mouse.move(source.x - 12, source.y + 8, { steps: 4 })
-  await page.mouse.move(source.x - 20, source.y + 8)
-  const target = left.getByRole('tablist')
-  await target.hover({ position: { x: 20, y: 12 } })
-  await target.hover({ position: { x: 22, y: 12 } })
-  await page.mouse.up()
+  await dragIntoTemporaryTabStrip(
+    page,
+    right.getByRole('tab', { name: 'Files' }),
+    left.getByRole('tablist')
+  )
   await left.getByRole('tab', { name: first, exact: true }).click()
   await switchPeer(right, left, first)
   await capture(page, info, '09-peer-message-edit')
 })
+
+async function mentionUploadViaSearch(
+  page: Page,
+  composer: Locator,
+  filename: string
+): Promise<void> {
+  await composer.click()
+  await page.keyboard.press('ControlOrMeta+k')
+  const search = page.getByRole('dialog', { name: 'Global search' })
+  await search.getByRole('combobox').fill(filename)
+  await search.locator('[data-category="uploads"]').click()
+  await search.getByRole('option').hover()
+  await search.getByRole('button', { name: `Mention ${filename}` }).click()
+}
 
 test('routes session and file mentions to the editing pane and preserves its peer on close', async ({
   app
@@ -535,13 +605,7 @@ test('routes session and file mentions to the editing pane and preserves its pee
   await page.keyboard.press('Escape')
   await left.getByRole('button', { name: 'Cancel', exact: true }).click()
   await editor(left).fill('Left draft remains here')
-  await editor(right).click()
-  await page.keyboard.press('ControlOrMeta+k')
-  const search = page.getByRole('dialog', { name: 'Global search' })
-  await search.getByRole('combobox').fill(evidenceFile)
-  await search.locator('[data-category="uploads"]').click()
-  await search.getByRole('option').hover()
-  await search.getByRole('button', { name: `Mention ${evidenceFile}` }).click()
+  await mentionUploadViaSearch(page, editor(right), evidenceFile)
   await expect(editor(right)).toContainText(evidenceFile)
   await expect(editor(left)).toHaveText('Left draft remains here')
   await capture(page, info, '05-search-mention')
@@ -561,13 +625,7 @@ test('mentions a file in a focused session while its peer is an unsent draft', a
   const { left, right } = await openPair(page)
   await page.getByRole('button', { name: 'New', exact: true }).click()
   await editor(left).fill('Unsent peer draft')
-  await editor(right).click()
-  await page.keyboard.press('ControlOrMeta+k')
-  const search = page.getByRole('dialog', { name: 'Global search' })
-  await search.getByRole('combobox').fill(evidenceFile)
-  await search.locator('[data-category="uploads"]').click()
-  await search.getByRole('option').hover()
-  await search.getByRole('button', { name: `Mention ${evidenceFile}` }).click()
+  await mentionUploadViaSearch(page, editor(right), evidenceFile)
   await expect(editor(right)).toContainText(evidenceFile)
   await expect(editor(left)).toHaveText('Unsent peer draft')
   await capture(page, info, '08-search-with-unsent-peer')
@@ -643,17 +701,11 @@ test('protects a dirty file in the other pane during a preview revision conflict
     right = page.locator('#right-panel-resizable')
   for (const name of [evidenceFile, peer])
     await left.getByRole('button', { name: `Preview uploaded attachment ${name}` }).click()
-  const source = right.getByRole('tab', { name: evidenceFile })
-  const pos = await source.boundingBox()
-  if (!pos) throw new Error('Expected a visible file tab')
-  await page.mouse.move(pos.x + 10, pos.y + 10)
-  await page.mouse.down()
-  await page.mouse.move(pos.x - 16, pos.y + 10, { steps: 5 })
-  await page.mouse.move(pos.x - 24, pos.y + 10)
-  const target = left.getByRole('tablist')
-  await target.hover({ position: { x: 18, y: 12 } })
-  await target.hover({ position: { x: 20, y: 12 } })
-  await page.mouse.up()
+  await dragIntoTemporaryTabStrip(
+    page,
+    right.getByRole('tab', { name: evidenceFile }),
+    left.getByRole('tablist')
+  )
   await left.getByRole('button', { name: `Edit ${evidenceFile}`, exact: true }).click()
   const text = left.getByRole('textbox', { name: `Edit ${evidenceFile} source` })
   const draft = '# Unpublished findings\n\nKeep these edits.'

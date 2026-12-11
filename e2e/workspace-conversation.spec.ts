@@ -12,7 +12,11 @@ import type { PersistedChatSession } from '../src/shared/session-persistence'
 import type { NotebookRunRecord } from '../src/shared/notebook'
 import { test } from './fixtures/electron-app'
 import { createProjectViaUi, homeNewProjectButton } from './fixtures/project'
-import { activatePermissionDecisionViaDom, submitPromptViaUi } from './fixtures/conversation'
+import {
+  activatePermissionDecisionViaDom,
+  dragIntoTemporaryTabStrip,
+  submitPromptViaUi
+} from './fixtures/conversation'
 
 const PROJECT_NAME = 'Agent journey project'
 const USER_MESSAGE = 'Summarize the deterministic fixture.'
@@ -1696,7 +1700,9 @@ test('moves session and preview tabs through the opposite tab strip and keeps th
     right = page.locator('#right-panel-resizable')
   const editor = (pane: typeof main): typeof main =>
     pane.getByRole('textbox', { name: 'Ask anything' })
-  await editor(main).fill('First conversation for paired tabs')
+  const firstPrompt = 'First conversation for paired tabs'
+  const secondPrompt = 'Second conversation for paired tabs'
+  await editor(main).fill(firstPrompt)
   await main.getByRole('button', { name: 'Send message', exact: true }).click()
   await expect(main.getByText(AGENT_REPLY, { exact: true })).toBeVisible()
   await expect(main.getByTestId('conversation-tab-strip')).toHaveCount(0)
@@ -1704,7 +1710,7 @@ test('moves session and preview tabs through the opposite tab strip and keeps th
   await page.getByRole('button', { name: 'New', exact: true }).click()
   await expect(main.getByTestId('conversation-tab-strip').getByRole('tab')).toHaveCount(2)
   await capture('02-new-conversation')
-  await editor(main).fill('Second conversation for paired tabs')
+  await editor(main).fill(secondPrompt)
   await main.getByRole('button', { name: 'Send message', exact: true }).click()
   await expect(main.getByText(AGENT_REPLY, { exact: true })).toBeVisible()
   await editor(main).fill('Second session draft')
@@ -1713,78 +1719,9 @@ test('moves session and preview tabs through the opposite tab strip and keeps th
     rightStrip = right.getByTestId('preview-tab-strip')
   await expect(leftStrip.getByRole('tab')).toHaveCount(2)
   await expect(rightStrip.getByRole('tab', { name: 'Files', selected: true })).toBeVisible()
-  const stripInset = (): Promise<number> =>
-    leftStrip.evaluate(
-      (strip) =>
-        strip.getBoundingClientRect().left -
-        strip.closest('#main-content')!.getBoundingClientRect().left
-    )
-  const expandedInset = await stripInset()
-  await page.getByRole('button', { name: 'Collapse sidebar panel' }).click()
-  const expandSidebar = main.getByRole('button', { name: 'Expand sidebar panel' })
-  await expect(expandSidebar).toBeVisible()
-  await expect
-    .poll(() => page.locator('#left-panel').evaluate((panel) => panel.clientWidth))
-    .toBe(0)
-  const expandBox = await expandSidebar.boundingBox()
-  const stripBox = await leftStrip.boundingBox()
-  const collapseBox = await main
-    .getByRole('button', { name: 'Collapse conversation panel' })
-    .boundingBox()
-  const mainBox = await main.boundingBox()
-  if (!expandBox || !stripBox || !collapseBox || !mainBox)
-    throw new Error('Expected visible tab row controls')
-  expect(expandBox.x + expandBox.width).toBeLessThanOrEqual(stripBox.x)
-  expect(stripBox.x + stripBox.width).toBeLessThanOrEqual(collapseBox.x)
-  expect(expandBox.y).toBeCloseTo(collapseBox.y, 0)
-  expect(expandBox.x - mainBox.x).toBeCloseTo(
-    mainBox.x + mainBox.width - collapseBox.x - collapseBox.width,
-    0
-  )
-  await capture('16-sidebar-collapsed-in-tab-row')
-  const restoreBoth = async (draft: string, screenshot: string): Promise<void> => {
-    await main.getByRole('button', { name: 'Collapse conversation panel' }).click()
-    await expect.poll(() => main.evaluate((panel) => panel.clientWidth)).toBe(0)
-    await expect
-      .poll(() =>
-        right.evaluate((panel) => {
-          const { left, right } = panel.getBoundingClientRect()
-          return [left, window.innerWidth - right]
-        })
-      )
-      .toEqual([0, 0])
-    await expect(page.getByRole('separator', { name: 'Resize right panel' })).toHaveCount(0)
-    const expandPanels = page.getByRole('button', { name: /^Expand (sidebar|conversation) panel$/ })
-    await expect(expandPanels).toHaveCount(1)
-    await expect(expandPanels).toHaveAccessibleName('Expand conversation panel')
-    const restoreBox = await expandPanels.boundingBox()
-    if (!restoreBox) throw new Error('Expected a visible conversation restore button')
-    const clickPoint = {
-      x: restoreBox.x + restoreBox.width / 2,
-      y: restoreBox.y + restoreBox.height / 2
-    }
-    await capture(screenshot)
-    await page.mouse.click(clickPoint.x, clickPoint.y)
-    await expect.poll(() => main.evaluate((panel) => panel.clientWidth)).toBeGreaterThan(300)
-    await expect(page.locator('#left-panel')).toHaveJSProperty('clientWidth', 0)
-    await expect(page.getByRole('separator', { name: 'Resize right panel' })).toBeVisible()
-    await expect(expandPanels).toHaveCount(1)
-    await expect(expandPanels).toHaveAccessibleName('Expand sidebar panel')
-    await expect(editor(main)).toHaveText(draft)
-    await page.mouse.click(clickPoint.x, clickPoint.y)
-    await expect
-      .poll(() => page.locator('#left-panel').evaluate((panel) => panel.clientWidth))
-      .toBeGreaterThan(100)
-    await expect(expandPanels).toHaveCount(0)
-  }
-  await restoreBoth('Second session draft', '17-sidebar-and-conversation-collapsed')
-  await expect(expandSidebar).toHaveCount(0)
-  await expect.poll(stripInset).toBeCloseTo(expandedInset, 0)
   await capture('03-open-preview')
   await leftStrip.getByRole('tab').first().click()
-  await expect(
-    main.getByText('First conversation for paired tabs', { exact: true }).last()
-  ).toBeVisible()
+  await expect(main.getByText(firstPrompt, { exact: true }).last()).toBeVisible()
   await capture('04-switch-session')
   await leftStrip.getByRole('tab').last().click()
   await expect(editor(main)).toHaveText('Second session draft')
@@ -1792,32 +1729,39 @@ test('moves session and preview tabs through the opposite tab strip and keeps th
   await expect(leftStrip).toHaveCount(0)
   await expect(editor(right)).toHaveText('Second session draft')
   await editor(main).fill('First session draft')
-  await page.getByRole('button', { name: 'Collapse sidebar panel' }).click()
-  await expect
-    .poll(() => page.locator('#left-panel').evaluate((panel) => panel.clientWidth))
-    .toBe(0)
-  await restoreBoth('First session draft', '18-full-width-session')
   await capture('05-session-in-preview')
-  await editor(right).fill('Follow-up in the right session')
+  const followUp = 'Follow-up in the right session'
+  const transcript = right.getByRole('region', { name: 'Conversation' })
+  const replies = transcript.getByText(AGENT_REPLY, { exact: true })
+  await expect(replies).toHaveCount(1)
+  const readSessions = async (): Promise<PersistedChatSession[]> =>
+    page.evaluate(async () => (await window.api.sessions.loadAll()).sessions)
+  const sessions = await readSessions()
+  const leftSession = sessions.find(({ messages }) => messages[0]?.content === firstPrompt)
+  const rightSession = sessions.find(({ messages }) => messages[0]?.content === secondPrompt)
+  expect(leftSession?.id).toBeTruthy()
+  expect(rightSession?.id).toBeTruthy()
+
+  await editor(right).fill(followUp)
   await right.getByRole('button', { name: 'Send message', exact: true }).click()
-  await expect(right.getByText('Follow-up in the right session', { exact: true })).toBeVisible()
+  await expect(transcript.getByText(followUp, { exact: true })).toBeVisible()
+  await expect(replies).toHaveCount(2)
+  await expect(replies.last()).toBeVisible()
+  await expect
+    .poll(async () =>
+      (await readSessions()).find(({ id }) => id === rightSession!.id)?.messages.slice(-2)
+    )
+    .toEqual([
+      expect.objectContaining({ role: 'user', content: followUp }),
+      expect.objectContaining({ role: 'agent', content: AGENT_REPLY, status: 'complete' })
+    ])
+  expect((await readSessions()).find(({ id }) => id === leftSession!.id)?.messages).toEqual(
+    leftSession!.messages
+  )
   await expect(editor(main)).toHaveText('First session draft')
   await capture('06-send-from-right')
   await editor(right).fill('Newer draft edited in the right pane')
-  const moveIntoTemporaryStrip = async (tab: typeof main): Promise<void> => {
-    const source = await tab.boundingBox()
-    if (!source) throw new Error('Missing drag source')
-    await page.mouse.move(source.x + 8, source.y + 8)
-    await page.mouse.down()
-    await page.mouse.move(source.x - 12, source.y + 8, { steps: 4 })
-    await page.mouse.move(source.x - 20, source.y + 8)
-    const dest = await leftStrip.boundingBox()
-    if (!dest) throw new Error('Missing temporary tab strip')
-    await page.mouse.move(dest.x + 24, dest.y + 10, { steps: 5 })
-    await page.mouse.move(dest.x + 26, dest.y + 10)
-    await page.mouse.up()
-  }
-  await moveIntoTemporaryStrip(rightStrip.getByRole('tab', { selected: true }))
+  await dragIntoTemporaryTabStrip(page, rightStrip.getByRole('tab', { selected: true }), leftStrip)
   await expect(editor(main)).toHaveText('Newer draft edited in the right pane')
   await capture('07-draft-moved-back')
   await leftStrip.getByRole('tab', { selected: true }).dragTo(rightStrip)
@@ -1842,31 +1786,8 @@ test('moves session and preview tabs through the opposite tab strip and keeps th
   await expect(file).toBeVisible()
   await expect(leftStrip).toHaveCount(0)
   await capture('10-outside-cancelled')
-  await moveIntoTemporaryStrip(file)
+  await dragIntoTemporaryTabStrip(page, file, leftStrip)
   await expect(leftStrip.getByRole('tab', { name: 'Files', selected: true })).toBeVisible()
   await capture('11-preview-in-conversation')
-  const width = async (pane: typeof main): Promise<number> => (await pane.boundingBox())?.width ?? 0
-  const sidebar = page.locator('#left-panel')
-  const sidebarWidth = await width(sidebar)
-  const contentWidth = (await width(main)) + (await width(right))
-  await page.getByRole('button', { name: 'Collapse conversation panel' }).click()
-  await expect.poll(async () => (await main.boundingBox())?.width ?? 0).toBeLessThan(2)
-  await expect.poll(() => width(right)).toBeGreaterThan(contentWidth - 4)
-  expect(Math.abs((await width(sidebar)) - sidebarWidth)).toBeLessThan(4)
-  await capture('12-conversation-collapsed')
-  await page.getByRole('button', { name: 'Expand conversation panel' }).click()
-  await expect(leftStrip).toBeVisible()
-  await expect
-    .poll(async () => Math.abs((await width(main)) + (await width(right)) - contentWidth))
-    .toBeLessThan(4)
-  await capture('13-conversation-restored')
-  const previewToggle = page.getByTestId('workspace-preview-toggle')
-  await previewToggle.click()
-  await expect.poll(() => width(right)).toBeLessThan(2)
-  await expect.poll(() => width(main)).toBeGreaterThan(contentWidth - 4)
-  await capture('14-preview-collapsed')
-  await previewToggle.click()
   await expect(editor(right)).toHaveText('Newer draft edited in the right pane')
-  await expect.poll(() => width(right)).toBeGreaterThan(300)
-  await capture('15-preview-restored')
 })

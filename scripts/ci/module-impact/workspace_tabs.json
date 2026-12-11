@@ -3,6 +3,7 @@
   "ownerPaths": [
     "src/renderer/src/pages/workspace/workspace-draft-settings.ts",
     "src/renderer/src/pages/workspace/workspace-tab-layout.tsx",
+    "src/renderer/src/pages/workspace/workspace-tab-presentation.test.tsx",
     "src/renderer/src/pages/workspace/workspace-tab-presentation.ts"
   ],
   "interfacePaths": [
@@ -17,7 +18,10 @@
     "workspace_session_controls"
   ],
   "testFiles": {
-    "owner": ["src/renderer/src/pages/workspace/preview-draft-lifecycle.test.tsx"],
+    "owner": [
+      "src/renderer/src/pages/workspace/preview-draft-lifecycle.test.tsx",
+      "src/renderer/src/pages/workspace/workspace-tab-presentation.test.tsx"
+    ],
     "contract": [],
     "consumer": [
       "src/renderer/src/pages/workspace/WorkspacePage.draft-preservation.test.tsx",
