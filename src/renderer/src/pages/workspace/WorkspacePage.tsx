@@ -632,7 +632,8 @@ const WorkspacePage = ({
     uploads: window.api.uploads,
     onSessionSizeLimit
   })
-  const { doc: draftDoc, error: composerError } = composer.view
+  const composerError = composer.view.error
+  const getComposerDoc = composer.view.getDoc
   const attachmentError = composerError === DISCUSSION_DRAFT_CONFLICT ? null : composerError
   const { changeDoc: changeComposerDraftDoc, setError: setAttachmentError } = composer.actions
   const savingDiscussion = useWorkspaceSessionDiscussion({
@@ -897,7 +898,8 @@ const WorkspacePage = ({
   })
   const handleReviewUpdate = useReviewStore((state) => state.handleReviewUpdate)
   const canMentionArtifact =
-    canEditDraft && docArtifactCount(draftDoc) < MAX_COMPOSER_ARTIFACT_MENTIONS
+    canEditDraft &&
+    docArtifactCount(getComposerDoc?.() ?? composer.view.doc) < MAX_COMPOSER_ARTIFACT_MENTIONS
   // Make the composer-owned mention capability available to Global Search without exposing its draft.
   // The value is transient and Project-scoped; cleanup prevents a stale Project from accepting an
   // Artifact after navigation.
@@ -920,8 +922,10 @@ const WorkspacePage = ({
     const file = consumeArtifactMention()
     if (!file || file.projectId !== activeProjectId || !canEditDraft) return
 
+    const currentDoc = getComposerDoc?.()
+    if (!currentDoc) return
     changeComposerDraftDoc(
-      appendArtifactMention(draftDoc, {
+      appendArtifactMention(currentDoc, {
         id: file.id,
         sourceFileId: file.sourceFileId,
         name: file.name,
@@ -936,7 +940,7 @@ const WorkspacePage = ({
     canEditDraft,
     changeComposerDraftDoc,
     consumeArtifactMention,
-    draftDoc,
+    getComposerDoc,
     pendingArtifactMention
   ])
 

@@ -16,6 +16,7 @@ import { replayAnnotationTarget } from '../../../../shared/replay-reference'
 import type { ComposerSendSnapshot, ComposerSessionContext } from './composer-contract'
 import {
   availableDraftAnnotations,
+  batchComposerDraftWrites,
   composerDraftStorageFailed,
   readComposerDraft,
   registerComposerDraftWriter,
@@ -62,6 +63,7 @@ import {
   docToPdfContextSources,
   docToText,
   emptyDoc,
+  MAX_COMPOSER_ARTIFACT_MENTIONS,
   type ComposerCaretPosition,
   type ComposerDoc,
   type ComposerPastedTextStage
@@ -273,6 +275,8 @@ type WorkspaceComposerController = {
   view: {
     queuedEdit?: ComposerDraft['queuedEdit']
     doc: ComposerDoc
+    subscribeDoc?: (listener: () => void) => () => void
+    getDoc?: () => ComposerDoc
     annotations: Annotation[]
     attachments: UploadedAttachment[]
     transfers: ComposerUploadTransfer[]
@@ -367,6 +371,66 @@ class SetupSessionTokenStore {
   }
 }
 
+class ComposerDocStore {
+  private value: ComposerDoc
+  private readonly listeners = new Set<() => void>()
+
+  constructor(initialValue: ComposerDoc) {
+    this.value = initialValue
+  }
+
+  readonly getSnapshot = (): ComposerDoc => this.value
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  set(doc: ComposerDoc): void {
+    if (this.value === doc) return
+    this.value = doc
+    this.listeners.forEach((listener) => listener())
+  }
+}
+
+const docCoarseSnapshot = (doc: ComposerDoc): string => {
+  let hasContent = false
+  let hasTrimmedText = false
+  let artifactCount = 0
+  for (const node of doc.nodes) {
+    if (node.type === 'text') {
+      if (/\S/.test(node.text)) {
+        hasContent = true
+        hasTrimmedText = true
+      }
+      continue
+    }
+    hasContent = true
+    if (node.type === 'slot') {
+      if (/\S/.test(node.value || node.placeholder)) hasTrimmedText = true
+      continue
+    }
+    if (node.type === 'pasted-text') continue
+    hasTrimmedText = true
+    if (
+      node.type === 'artifact' ||
+      node.type === 'literature' ||
+      node.type === 'literature-scope'
+    ) {
+      artifactCount += 1
+    }
+  }
+  const flags =
+    (hasContent ? 1 : 0) |
+    (hasTrimmedText ? 2 : 0) |
+    (artifactCount < MAX_COMPOSER_ARTIFACT_MENTIONS ? 4 : 0)
+  if (artifactCount === 0) return String(flags)
+  const pdfSources = docToPdfContextSources(doc).map(pdfContextSourceKey).join('|')
+  return pdfSources ? `${flags}:${pdfSources}` : String(flags)
+}
+
+const COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS = 350
+
 const blank = (): ComposerDraft => ({
   doc: emptyDoc,
   annotations: [],
@@ -451,12 +515,23 @@ const useWorkspaceComposerController = ({
     queuedEditRef.current = intent
     setQueuedEdit(intent)
   }, [])
-  const [doc, setDoc] = useState<ComposerDoc>(initialDraft.doc)
+  const [docStore] = useState(() => new ComposerDocStore(initialDraft.doc))
+  const coarseDocSnapshot = useSyncExternalStore(
+    docStore.subscribe,
+    () => docCoarseSnapshot(docStore.getSnapshot()),
+    () => docCoarseSnapshot(docStore.getSnapshot())
+  )
   const [annotations, setAnnotations] = useState<Annotation[]>(() =>
     availableDraftAnnotations(initialDraft.annotations)
   )
   const [historyBrowsingKey, setHistoryBrowsingKey] = useState<string>()
   const [historyStatus, setHistoryStatus] = useState('')
+  const historyBrowsingKeyRef = useRef<string | undefined>(undefined)
+  const historyStatusRef = useRef('')
+  useLayoutEffect(() => {
+    historyBrowsingKeyRef.current = historyBrowsingKey
+    historyStatusRef.current = historyStatus
+  }, [historyBrowsingKey, historyStatus])
   const [skillCatalogReady, setSkillCatalogReady] = useState(historyPolicy.skillCatalogReady)
   const appliedConversationPrefillRef = useRef<{
     kind: 'customize' | 'wsl-support'
@@ -502,7 +577,7 @@ const useWorkspaceComposerController = ({
       }
     }
   }, [currentDraftKey, pdfProseRegionsScope])
-  const docRef = useRef(doc)
+  const docRef = useRef(initialDraft.doc)
   const annotationsRef = useRef(annotations)
   const [automaticReadingEnabled, setAutomaticReadingEnabled] = useState(
     initialDraft.automaticReadingEnabled
@@ -547,10 +622,13 @@ const useWorkspaceComposerController = ({
     void restoreReadingContextSourcesRef.current(sources).catch(() => undefined)
   }, [])
 
-  const setActiveDoc = useCallback((next: ComposerDoc): void => {
-    docRef.current = next
-    setDoc(next)
-  }, [])
+  const setActiveDoc = useCallback(
+    (next: ComposerDoc): void => {
+      docRef.current = next
+      docStore.set(next)
+    },
+    [docStore]
+  )
 
   const setActiveAnnotations = useCallback((next: Annotation[]): void => {
     const retained = availableDraftAnnotations(next)
@@ -576,19 +654,41 @@ const useWorkspaceComposerController = ({
     setCaretRequest({ key: caretRequestKeyRef.current, position })
   }, [])
 
-  const persistDraftsRef = useRef((): void => undefined)
+  const persistDraftsRef = useRef<(options?: { onlyDirty?: boolean }) => void>(() => undefined)
+  const persistTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const dirtyDraftKeysRef = useRef(new Set<string>())
+  const cancelScheduledPersist = useCallback((): void => {
+    if (persistTimerRef.current !== undefined) {
+      clearTimeout(persistTimerRef.current)
+      persistTimerRef.current = undefined
+    }
+  }, [])
+  const schedulePersistDraft = useCallback((draftKey = activeDraftKeyRef.current): void => {
+    dirtyDraftKeysRef.current.add(draftKey)
+    if (persistTimerRef.current !== undefined) clearTimeout(persistTimerRef.current)
+    persistTimerRef.current = setTimeout(() => {
+      persistTimerRef.current = undefined
+      persistDraftsRef.current({ onlyDirty: true })
+    }, COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS)
+  }, [])
   const markChanged = useCallback(
     (draftKey = activeDraftKeyRef.current): void => {
       versionsRef.current[draftKey] = (versionsRef.current[draftKey] ?? 0) + 1
-      queueMicrotask(() => persistDraftsRef.current())
+      schedulePersistDraft(draftKey)
     },
-    [versionsRef]
+    [schedulePersistDraft, versionsRef]
   )
 
   const clearHistory = useCallback((draftKey: string): void => {
     delete historyRef.current[draftKey]
-    setHistoryBrowsingKey((current) => (current === draftKey ? undefined : current))
-    if (activeDraftKeyRef.current === draftKey) setHistoryStatus('')
+    if (historyBrowsingKeyRef.current === draftKey) {
+      historyBrowsingKeyRef.current = undefined
+      setHistoryBrowsingKey(undefined)
+    }
+    if (activeDraftKeyRef.current === draftKey && historyStatusRef.current !== '') {
+      historyStatusRef.current = ''
+      setHistoryStatus('')
+    }
   }, [])
 
   const uploadController = useWorkspaceComposerUploadController({
@@ -602,6 +702,7 @@ const useWorkspaceComposerController = ({
     setActiveAnnotations,
     clearHistory,
     markChanged,
+    schedulePersistDraft,
     requestCaret,
     canStageAttachments,
     supportsImageInput,
@@ -644,56 +745,84 @@ const useWorkspaceComposerController = ({
     const drafts = draftsRef.current
     const deletedDraftKeys = deletedDraftKeysRef.current
     const history = historyRef.current
+    const dirtyDraftKeys = dirtyDraftKeysRef.current
+    const draftProjects = draftProjectsRef.current
     // Remove the parked copy: active attachments must have only their live owner.
     delete draftsRef.current[activeDraftKeyRef.current]
     return () => {
+      cancelScheduledPersist()
       const draftKey = activeDraftKeyRef.current
-      if (!deletedDraftKeys.has(draftKey)) {
-        drafts[draftKey] = {
-          retrySessionOwner: retrySessionOwnerRef.current,
-          restoredPdfProseReading: restoredPdfProseReadingRef.current,
-          doc: history[draftKey]?.scratch ?? docRef.current,
-          annotations: annotationsRef.current,
-          ...captureDraftAttachments(),
-          queuedEdit: queuedEditRef.current,
-          automaticReadingEnabled: automaticReadingEnabledRef.current
+      batchComposerDraftWrites(() => {
+        if (!deletedDraftKeys.has(draftKey)) {
+          drafts[draftKey] = {
+            retrySessionOwner: retrySessionOwnerRef.current,
+            restoredPdfProseReading: restoredPdfProseReadingRef.current,
+            doc: history[draftKey]?.scratch ?? docRef.current,
+            annotations: annotationsRef.current,
+            ...captureDraftAttachments(),
+            queuedEdit: queuedEditRef.current,
+            automaticReadingEnabled: automaticReadingEnabledRef.current
+          }
+          writeComposerDraft(projectIdRef.current, draftKey, drafts[draftKey])
         }
-        writeComposerDraft(projectIdRef.current, draftKey, drafts[draftKey])
-      }
-    }
-  }, [draftsRef, deletedDraftKeysRef, captureDraftAttachments])
-
-  const persistDrafts = useCallback((): void => {
-    const projectId = projectIdRef.current
-    const key = activeDraftKeyRef.current
-    if (!deletedDraftKeysRef.current.has(key))
-      writeComposerDraft(projectId, key, {
-        doc: historyRef.current[key]?.scratch ?? docRef.current,
-        annotations: annotationsRef.current,
-        ...captureDraftAttachments(),
-        automaticReadingEnabled: automaticReadingEnabledRef.current
+        for (const dirtyKey of dirtyDraftKeys) {
+          if (dirtyKey === draftKey || deletedDraftKeys.has(dirtyKey)) continue
+          const dirtyDraft = drafts[dirtyKey]
+          const dirtyProject = draftProjects[dirtyKey]
+          if (dirtyDraft && dirtyProject) writeComposerDraft(dirtyProject, dirtyKey, dirtyDraft)
+        }
       })
-    // Parked drafts are saved at the route boundary; asynchronous upload completions need a flush too.
-    for (const [draftKey, draft] of Object.entries(draftsRef.current)) {
-      const draftProject = draftProjectsRef.current[draftKey]
-      if (draftProject && !deletedDraftKeysRef.current.has(draftKey))
-        writeComposerDraft(draftProject, draftKey, draft)
+      dirtyDraftKeys.clear()
     }
-    if (composerDraftStorageFailed()) {
-      const message = t('Draft storage is unavailable. Copy your draft before leaving this page.')
-      if (error !== message) setError(message)
-    }
-  }, [captureDraftAttachments, deletedDraftKeysRef, draftsRef, error, setError, t])
+  }, [cancelScheduledPersist, captureDraftAttachments, deletedDraftKeysRef, draftsRef])
+
+  const errorRef = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    errorRef.current = error
+  }, [error])
+
+  const persistDrafts = useCallback(
+    (options?: { onlyDirty?: boolean }): void => {
+      cancelScheduledPersist()
+      const projectId = projectIdRef.current
+      const key = activeDraftKeyRef.current
+      const onlyDirty = options?.onlyDirty === true
+      const dirty = dirtyDraftKeysRef.current
+      batchComposerDraftWrites(() => {
+        if ((!onlyDirty || dirty.has(key)) && !deletedDraftKeysRef.current.has(key)) {
+          writeComposerDraft(projectId, key, {
+            doc: historyRef.current[key]?.scratch ?? docRef.current,
+            annotations: annotationsRef.current,
+            ...captureDraftAttachments(),
+            automaticReadingEnabled: automaticReadingEnabledRef.current
+          })
+        }
+        // Parked drafts are saved at the route boundary; asynchronous upload completions need a flush too.
+        for (const [draftKey, draft] of Object.entries(draftsRef.current)) {
+          if (onlyDirty && !dirty.has(draftKey)) continue
+          const draftProject = draftProjectsRef.current[draftKey]
+          if (draftProject && !deletedDraftKeysRef.current.has(draftKey))
+            writeComposerDraft(draftProject, draftKey, draft)
+        }
+      })
+      dirty.clear()
+      if (composerDraftStorageFailed()) {
+        const message = t('Draft storage is unavailable. Copy your draft before leaving this page.')
+        if (errorRef.current !== message) setError(message)
+      }
+    },
+    [cancelScheduledPersist, captureDraftAttachments, deletedDraftKeysRef, draftsRef, setError, t]
+  )
   useLayoutEffect(() => {
     persistDraftsRef.current = persistDrafts
-    persistDrafts()
-  })
+  }, [persistDrafts])
   useEffect(() => {
     persistDraftsRef.current = persistDrafts
-    const unregister = registerComposerDraftWriter(persistDrafts)
-    window.addEventListener('pagehide', persistDrafts)
+    const flushAll = (): void => persistDrafts()
+    const unregister = registerComposerDraftWriter(flushAll)
+    window.addEventListener('pagehide', flushAll)
     const beforeUnload = (event: BeforeUnloadEvent): void => {
-      persistDrafts()
+      flushAll()
       if (composerDraftStorageFailed()) {
         event.preventDefault()
         event.returnValue = ''
@@ -701,12 +830,13 @@ const useWorkspaceComposerController = ({
     }
     window.addEventListener('beforeunload', beforeUnload)
     return () => {
+      cancelScheduledPersist()
       persistDraftsRef.current = (): void => undefined
       unregister()
-      window.removeEventListener('pagehide', persistDrafts)
+      window.removeEventListener('pagehide', flushAll)
       window.removeEventListener('beforeunload', beforeUnload)
     }
-  }, [persistDrafts])
+  }, [cancelScheduledPersist, persistDrafts])
 
   const pendingPdfContextSelection = usePreviewWorkbenchStore((state) =>
     !activeSession && activeProjectId
@@ -809,9 +939,9 @@ const useWorkspaceComposerController = ({
             ]
           : []
       ),
-      ...draftPdfProseReadingSources({ doc, attachments })
+      ...draftPdfProseReadingSources({ doc: docStore.getSnapshot(), attachments })
     ]
-  }, [attachments, doc, durableReadingBindings, pendingReadingSelections])
+  }, [attachments, coarseDocSnapshot, docStore, durableReadingBindings, pendingReadingSelections])
   useLayoutEffect(() => {
     if (
       activeDraftKeyRef.current === currentDraftKey &&
@@ -1133,10 +1263,6 @@ const useWorkspaceComposerController = ({
   )
 
   useLayoutEffect(() => {
-    docRef.current = doc
-  }, [doc])
-
-  useLayoutEffect(() => {
     annotationsRef.current = annotations
   }, [annotations])
 
@@ -1167,7 +1293,7 @@ const useWorkspaceComposerController = ({
         retrySessionOwner: retrySessionOwnerRef.current,
         restoredPdfProseReading: restoredPdfProseReadingRef.current,
         setupSessionToken: setupSessionTokenRef.current,
-        doc: outgoingHistory?.scratch ?? doc,
+        doc: outgoingHistory?.scratch ?? docRef.current,
         annotations,
         attachments,
         attachmentTransfers: transfers,
@@ -1176,7 +1302,17 @@ const useWorkspaceComposerController = ({
       }
     }
     const outgoingDraft = draftsRef.current[previousDraftKey]
-    if (outgoingDraft) writeComposerDraft(projectIdRef.current, previousDraftKey, outgoingDraft)
+    cancelScheduledPersist()
+    batchComposerDraftWrites(() => {
+      if (outgoingDraft) writeComposerDraft(projectIdRef.current, previousDraftKey, outgoingDraft)
+      for (const dirtyKey of dirtyDraftKeysRef.current) {
+        if (dirtyKey === previousDraftKey || deletedDraftKeysRef.current.has(dirtyKey)) continue
+        const dirtyDraft = draftsRef.current[dirtyKey]
+        const dirtyProject = draftProjectsRef.current[dirtyKey]
+        if (dirtyDraft && dirtyProject) writeComposerDraft(dirtyProject, dirtyKey, dirtyDraft)
+      }
+    })
+    dirtyDraftKeysRef.current.clear()
     projectIdRef.current = activeProjectId ?? 'default-project'
     draftProjectsRef.current[currentDraftKey] = projectIdRef.current
     delete historyRef.current[previousDraftKey]
@@ -1207,9 +1343,9 @@ const useWorkspaceComposerController = ({
     activeProjectId,
     annotations,
     attachments,
+    cancelScheduledPersist,
     currentDraftKey,
     pdfProseRegionsScope,
-    doc,
     deletedDraftKeysRef,
     draftsRef,
     setActiveAutomaticReadingEnabled,
@@ -1297,7 +1433,7 @@ const useWorkspaceComposerController = ({
         navigation = {
           entries: historyEntries,
           cursorId: historyEntries[0].id,
-          scratch: doc
+          scratch: docRef.current
         }
         historyRef.current[currentDraftKey] = navigation
       } else {
@@ -1363,7 +1499,6 @@ const useWorkspaceComposerController = ({
     [
       attachments.length,
       currentDraftKey,
-      doc,
       historyEntries,
       historyPolicy,
       markChanged,
@@ -1392,7 +1527,7 @@ const useWorkspaceComposerController = ({
       historyPolicy.catalogSkillIds,
       historyPolicy.allowedSkillIds
     )
-    if (JSON.stringify(normalized.doc) !== JSON.stringify(doc)) {
+    if (JSON.stringify(normalized.doc) !== JSON.stringify(docRef.current)) {
       markChanged(currentDraftKey)
       clearPastedTextUndo(currentDraftKey)
       clearUndo(currentDraftKey)
@@ -1409,7 +1544,6 @@ const useWorkspaceComposerController = ({
     clearPastedTextUndo,
     clearUndo,
     currentDraftKey,
-    doc,
     historyBrowsingKey,
     historyPolicy,
     markChanged,
@@ -1672,13 +1806,18 @@ const useWorkspaceComposerController = ({
     [setAdmissionProjectionState]
   )
   useLayoutEffect(() => {
-    if (activeDraftKeyRef.current !== currentDraftKey || docRef.current !== doc) return
-    const undo = dictation.parkedUndo.get(doc)
-    if (!undo) return
-    dictation.parkedUndo.delete(doc)
-    captureUndo(currentDraftKey, undo.caret, undo.before)
-    clearPastedTextUndo(currentDraftKey)
-  }, [doc, currentDraftKey, dictation, captureUndo, clearPastedTextUndo])
+    const consumeParkedUndo = (): void => {
+      if (activeDraftKeyRef.current !== currentDraftKey) return
+      const activeDoc = docRef.current
+      const undo = dictation.parkedUndo.get(activeDoc)
+      if (!undo) return
+      dictation.parkedUndo.delete(activeDoc)
+      captureUndo(currentDraftKey, undo.caret, undo.before)
+      clearPastedTextUndo(currentDraftKey)
+    }
+    consumeParkedUndo()
+    return docStore.subscribe(consumeParkedUndo)
+  }, [currentDraftKey, docStore, dictation, captureUndo, clearPastedTextUndo])
 
   const clearDraftHere = useCallback(
     (draftKey: string, expectedVersion?: number): boolean => {
@@ -1694,6 +1833,8 @@ const useWorkspaceComposerController = ({
         draftKey,
         blank()
       )
+      dirtyDraftKeysRef.current.delete(draftKey)
+      if (dirtyDraftKeysRef.current.size === 0) cancelScheduledPersist()
       if (activeDraftKeyRef.current !== draftKey) return true
       retrySessionOwnerRef.current = undefined
       restoredPdfProseReadingRef.current = undefined
@@ -1707,6 +1848,7 @@ const useWorkspaceComposerController = ({
       return true
     },
     [
+      cancelScheduledPersist,
       draftsRef,
       versionsRef,
       dictation,
@@ -1836,6 +1978,7 @@ const useWorkspaceComposerController = ({
         return false
       }
       if (preserveOnConflict) markChanged(draftKey)
+      else schedulePersistDraft(draftKey)
       clearUndo(draftKey)
       clearPastedTextUndo(draftKey)
       clearHistory(draftKey)
@@ -1878,6 +2021,7 @@ const useWorkspaceComposerController = ({
       clearPastedTextUndo,
       clearHistory,
       markChanged,
+      schedulePersistDraft,
       restoreFailedSendRef,
       setActiveQueuedEdit,
       setActiveSetupSessionToken,
@@ -2028,7 +2172,11 @@ const useWorkspaceComposerController = ({
   return {
     view: {
       queuedEdit,
-      doc,
+      get doc(): ComposerDoc {
+        return docStore.getSnapshot()
+      },
+      subscribeDoc: docStore.subscribe,
+      getDoc: docStore.getSnapshot,
       annotations: visibleAnnotations,
       attachments,
       transfers,
@@ -2125,6 +2273,8 @@ const useWorkspaceComposerController = ({
         if (!deleted) return
         dictation.reset(draftKey, true)
         removeComposerDrafts(draftProjectsRef.current[draftKey] ?? projectIdRef.current, draftKey)
+        dirtyDraftKeysRef.current.delete(draftKey)
+        if (dirtyDraftKeysRef.current.size === 0) cancelScheduledPersist()
         delete draftsRef.current[draftKey]
         delete versionsRef.current[draftKey]
         deletedDraftKeysRef.current.add(draftKey)

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  batchComposerDraftWrites,
   configureComposerDraftStorage,
   readComposerDraft,
   writeComposerDraft,
@@ -191,5 +192,40 @@ describe('composer refresh storage', () => {
     sessionStorage.setItem('open-science-composer-drafts-v1', '{bad')
     expect(() => configureComposerDraftStorage('scope')).not.toThrow()
     expect(readComposerDraft('p', 's', 'retry')).toBeUndefined()
+  })
+
+  it('coalesces batched draft writes into a single storage write and skips identical saves', () => {
+    configureComposerDraftStorage('scope')
+    const setItem = vi.spyOn(Object.getPrototypeOf(sessionStorage), 'setItem')
+
+    batchComposerDraftWrites(() => {
+      writeComposerDraft('p', 's1', draft('first'))
+      writeComposerDraft('p', 's2', draft('second'))
+      writeComposerDraft('p', 's1', draft('first updated'))
+    })
+
+    expect(setItem).toHaveBeenCalledTimes(1)
+    expect(readComposerDraft('p', 's1', 'retry')?.doc.nodes).toEqual([
+      { type: 'text', text: 'first updated' }
+    ])
+    expect(readComposerDraft('p', 's2', 'retry')?.doc.nodes).toEqual([
+      { type: 'text', text: 'second' }
+    ])
+
+    // Writing an identical payload skips redundant storage writes.
+    setItem.mockClear()
+    writeComposerDraft('p', 's1', draft('first updated'))
+    expect(setItem).not.toHaveBeenCalled()
+
+    // After a storage failure, retrying a changed payload writes again once storage recovers.
+    setItem.mockImplementationOnce(() => {
+      throw new Error('quota')
+    })
+    writeComposerDraft('p', 's1', draft('failed save'))
+    expect(setItem).toHaveBeenCalledTimes(1)
+    expect(flushComposerDrafts().failed).toBe(true)
+    writeComposerDraft('p', 's1', draft('failed save'))
+    expect(setItem).toHaveBeenCalledTimes(2)
+    expect(flushComposerDrafts().failed).toBe(false)
   })
 })
