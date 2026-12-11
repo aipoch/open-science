@@ -1161,6 +1161,86 @@ describe('Specialist Marketplace settings', () => {
     })
   })
 
+  it('restores the exact capability selection of a retained candidate after reopening', async () => {
+    const selectedRelease = {
+      ...release,
+      defaultSkillIds: ['analysis-skill'],
+      skills: [{ id: 'analysis-skill', displayName: 'Analysis Skill', description: '' }],
+      defaultConnectorIds: ['optional-connector'],
+      connectors: [{ id: 'optional-connector', required: false }]
+    }
+    window.api.specialist.getMarketplaceRelease = vi.fn().mockResolvedValue(selectedRelease)
+    window.api.specialist.prepareMarketplaceInstall = vi.fn().mockResolvedValue({
+      release: selectedRelease,
+      package: {
+        candidateToken: 'retained-selection',
+        diagnostics: [],
+        installable: true,
+        overwrite: {
+          id: 'example-specialist',
+          target: 'custom',
+          currentVersion: '1.0.0',
+          incomingVersion: '2.0.0',
+          modifiedSinceImport: true,
+          hasImportBaseline: true
+        }
+      }
+    })
+    window.api.specialist.installMarketplace = vi.fn().mockResolvedValue({
+      status: 'installed',
+      specialist: { id: 'example-specialist' }
+    })
+    const detail = {
+      kind: 'marketplace-release' as const,
+      sourceId: 'github-example',
+      id: 'example-specialist',
+      version: '2.0.0'
+    }
+    const render = async (key: string): Promise<void> => {
+      await act(async () =>
+        root.render(<SpecialistMarketplace key={key} view={detail} onNavigate={vi.fn()} />)
+      )
+    }
+    const click = async (label: string): Promise<void> => {
+      await act(async () =>
+        fireEvent.click(
+          [...container.querySelectorAll('button')].find((button) =>
+            button.textContent?.startsWith(label)
+          )!
+        )
+      )
+    }
+    await render('first')
+    await click('Skills')
+    await click('Connectors')
+    await act(async () => {
+      for (const checkbox of container.querySelectorAll<HTMLInputElement>(
+        'input[type="checkbox"]'
+      )) {
+        fireEvent.click(checkbox)
+      }
+    })
+    await click('Install Specialist')
+    expect(window.api.specialist.prepareMarketplaceInstall).toHaveBeenCalledWith(
+      expect.objectContaining({ selectedSkillIds: [], selectedConnectorIds: [] })
+    )
+    await render('reopened')
+    await click('Skills')
+    await click('Connectors')
+    expect(
+      [...container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].map(
+        (input) => input.checked
+      )
+    ).toEqual([false, false])
+    await click('Replace local changes')
+    expect(window.api.specialist.prepareMarketplaceInstall).toHaveBeenCalledOnce()
+    expect(window.api.specialist.installMarketplace).toHaveBeenCalledWith({
+      candidateToken: 'retained-selection',
+      confirmOverwrite: true,
+      skillConflictResolutions: []
+    })
+  })
+
   it('does not present a provenance-pending installation as fully complete', async () => {
     const onNavigate = vi.fn()
     window.api.specialist.getMarketplaceRelease = vi.fn().mockResolvedValue(release)

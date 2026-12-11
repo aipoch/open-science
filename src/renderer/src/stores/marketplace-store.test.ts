@@ -47,6 +47,41 @@ beforeEach(() => {
 })
 
 describe('marketplace store', () => {
+  it.each([
+    ['1.0.0', '2.0.0', false],
+    ['2.0.0-beta.1', '2.0.0', false],
+    ['2.0.0+catalog', '2.0.0+installed', false],
+    ['2.0.0', '2.0.0-beta.1', true]
+  ])(
+    'compares catalog %s against installed %s for direct and in-flight receipts',
+    async (version, installedVersion, updateAvailable) => {
+      const value: MarketplaceSnapshot = {
+        ...snapshot('github-example'),
+        specialists: [
+          {
+            sourceId: 'github-example',
+            sourceName: 'Example Marketplace',
+            sourceTrust: 'user-approved',
+            id: 'example',
+            displayName: 'Example',
+            summary: '',
+            publisher: { id: 'example', name: 'Example' },
+            version
+          }
+        ]
+      }
+      useMarketplaceStore.setState({ snapshot: value })
+      const pending = deferred<MarketplaceSnapshot>()
+      setListMarketplaceApi(vi.fn().mockReturnValue(pending.promise))
+      const refresh = state().refresh()
+      state().recordInstallation('github-example', 'example', installedVersion)
+      expect(state().snapshot?.specialists[0]).toMatchObject({ installedVersion, updateAvailable })
+      pending.resolve(value)
+      await refresh
+      expect(state().snapshot?.specialists[0]).toMatchObject({ installedVersion, updateAvailable })
+    }
+  )
+
   it('treats a missing list API as an unavailable Marketplace', async () => {
     setListMarketplaceApi(undefined)
 

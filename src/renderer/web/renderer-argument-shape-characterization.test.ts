@@ -190,11 +190,15 @@ beforeEach(async () => {
       if (!match) throw new Error(`Unexpected fetch: ${String(input)}`)
       const payload = JSON.parse(String(init?.body)) as { args: unknown[] }
       webInvocations.push({ channel: decodeURIComponent(match[1]), args: payload.args })
+      const result =
+        decodeURIComponent(match[1]) === 'specialist:marketplace-list'
+          ? { sources: [], specialists: [], failures: [] }
+          : null
       return new Response(
         JSON.stringify({
           protocolVersion: WEB_RPC_PROTOCOL_VERSION,
           ok: true,
-          result: null
+          result
         }),
         { status: 200, headers: { 'content-type': 'application/json' } }
       )

@@ -570,6 +570,7 @@ const SpecialistMarketplace = ({
 
   const invalidateInstallPreview = (): void => {
     cancelCandidate(installCandidateToken)
+    updateOperation(viewKey, { selection: undefined })
     setInstallCandidateToken(undefined)
     setInstallPreview(undefined)
     setDownloadProgress(undefined)
@@ -624,9 +625,13 @@ const SpecialistMarketplace = ({
     setInstallError(undefined)
     setInstallErrorCode(undefined)
     const currentPreview = selection ? undefined : installPreview
+    const requestedSelection = selection ?? {
+      skillIds: [...selectedSkillIds],
+      connectorIds: [...selectedConnectorIds]
+    }
     if (!currentPreview) {
       const nextProgressId = globalThis.crypto.randomUUID()
-      setInstallOperation(startedViewKey, nextProgressId)
+      setInstallOperation(startedViewKey, nextProgressId, requestedSelection)
       setDownloadProgress(undefined)
     }
     try {
@@ -638,8 +643,8 @@ const SpecialistMarketplace = ({
           version: view.version,
           progressId:
             useSpecialistMarketplaceInstallStore.getState().operations[startedViewKey]?.progressId,
-          selectedSkillIds: selection?.skillIds ?? [...selectedSkillIds],
-          selectedConnectorIds: selection?.connectorIds ?? [...selectedConnectorIds]
+          selectedSkillIds: requestedSelection.skillIds,
+          selectedConnectorIds: requestedSelection.connectorIds
         }))
       const preparedNow = !currentPreview
       if (preparedNow) {
@@ -763,8 +768,10 @@ const SpecialistMarketplace = ({
               .map((connector) => connector.id)
           ])
         ]
-        setSelectedSkillIds(new Set(skillIds))
-        setSelectedConnectorIds(new Set(connectorIds))
+        const retainedSelection =
+          useSpecialistMarketplaceInstallStore.getState().operations[viewKey]?.selection
+        setSelectedSkillIds(new Set(retainedSelection?.skillIds ?? skillIds))
+        setSelectedConnectorIds(new Set(retainedSelection?.connectorIds ?? connectorIds))
         if (view.installRequested && (!view.installedVersion || view.updateAvailable)) {
           beginCardInstall({ skillIds, connectorIds })
         }

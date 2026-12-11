@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { compareSemver } from '@aipoch/specialists'
 import {
   MARKETPLACE_DOCUMENT_INTEGRITY_CODE,
   type MarketplaceSnapshot
@@ -45,7 +46,11 @@ export const useMarketplaceStore = create<MarketplaceStore>((set) => ({
             ...state.snapshot,
             specialists: state.snapshot.specialists.map((item) =>
               item.sourceId === sourceId && item.id === specialistId
-                ? { ...item, installedVersion: version, updateAvailable: item.version !== version }
+                ? {
+                    ...item,
+                    installedVersion: version,
+                    updateAvailable: compareSemver(item.version, version) === 1
+                  }
                 : item
             )
           }
@@ -76,7 +81,11 @@ export const useMarketplaceStore = create<MarketplaceStore>((set) => ({
           specialists: snapshot.specialists.map((item) => {
             const version = receipts.get(receiptKey(item.sourceId, item.id))
             return version
-              ? { ...item, installedVersion: version, updateAvailable: item.version !== version }
+              ? {
+                  ...item,
+                  installedVersion: version,
+                  updateAvailable: compareSemver(item.version, version) === 1
+                }
               : item
           })
         },

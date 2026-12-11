@@ -355,6 +355,7 @@ export { useSpecialistStore }
 
 type SpecialistMarketplaceInstallOperation = {
   progressId?: string
+  selection?: { skillIds: string[]; connectorIds: string[] }
   error?: string
   errorCode?: Extract<SpecialistPackageInstallResult, { status: 'failed' }>['code']
   recoveryPending?: boolean
@@ -366,7 +367,11 @@ type SpecialistMarketplaceInstallOperation = {
 
 type SpecialistMarketplaceInstallState = {
   operations: Record<string, SpecialistMarketplaceInstallOperation>
-  setOperation: (key: string, progressId: string) => void
+  setOperation: (
+    key: string,
+    progressId: string,
+    selection?: SpecialistMarketplaceInstallOperation['selection']
+  ) => void
   updateOperation: (key: string, patch: Partial<SpecialistMarketplaceInstallOperation>) => void
   reportProgress: (progress: MarketplaceDownloadProgress) => void
   reset: () => void
@@ -375,9 +380,9 @@ type SpecialistMarketplaceInstallState = {
 export const useSpecialistMarketplaceInstallStore = create<SpecialistMarketplaceInstallState>(
   (set) => ({
     operations: {},
-    setOperation: (key, progressId) =>
+    setOperation: (key, progressId, selection) =>
       set((state) => ({
-        operations: { ...state.operations, [key]: { progressId, busy: true } }
+        operations: { ...state.operations, [key]: { progressId, selection, busy: true } }
       })),
     updateOperation: (key, patch) =>
       set((state) => ({
