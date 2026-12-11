@@ -56,6 +56,18 @@ describe('GDC tool input contracts', () => {
   })
 })
 
+it.each(['gdc_list_projects', 'gdc_list_cases', 'gdc_search_files'])(
+  '%s sends the UTF-8 byte length of its JSON query',
+  async (id) => {
+    const { call, fetchImpl } = setup(paged([]))
+    await call(id, { project_ids: ['研究'] })
+    const init = fetchImpl.mock.calls[0][1]!
+    expect(new Headers(init.headers).get('content-length')).toBe(
+      String(new TextEncoder().encode(String(init.body)).length)
+    )
+  }
+)
+
 describe.each(['gdc_list_projects', 'gdc_list_cases', 'gdc_search_files'])(
   '%s pagination boundary',
   (id) => {

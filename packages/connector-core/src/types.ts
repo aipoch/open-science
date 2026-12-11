@@ -24,7 +24,7 @@ export type ToolContext = {
   postJson(
     url: string,
     body: unknown,
-    options?: { retry?: false; allowNoContent?: true }
+    options?: { retry?: false; allowNoContent?: true; includeContentLength?: true }
   ): Promise<unknown>
   // Submit multipart data once and parse JSON; never retry a potentially created job.
   postForm(url: string, body: FormData): Promise<unknown>
