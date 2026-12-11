@@ -9,6 +9,7 @@ import type { ResolvedReasoningEffort } from '@aipoch/providers'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import type { AcpBackendGenerationView } from './backend-generation-owner'
 import {
+  matchLegacyOpenCodeModel,
   matchSessionModelOption,
   resolveSessionEffortOption,
   type SessionModelSelection
@@ -172,6 +173,13 @@ export class AcpSessionConfigurator {
     const selection = matchSessionModelOption(configOptions, model)
 
     if (!selection) {
+      if (input.requireConfirmation && input.backend.framework.id === 'opencode') {
+        const legacyModel = matchLegacyOpenCodeModel(input.session.newSessionResponse, model)
+        if (legacyModel) {
+          log.info('session model already current', this.deps.diagnosticContext(input.backend))
+          return { appliedModel: legacyModel, configOptions: configOptions ?? null }
+        }
+      }
       log.info('no matching session model option', this.deps.diagnosticContext(input.backend))
       if (modelRequired) {
         throw new Error(`The selected model "${model}" is not available for this account.`)

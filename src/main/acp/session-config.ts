@@ -1,5 +1,5 @@
 import { collectSelectValues } from '../../shared/acp-select-options'
-import type { SessionConfigOption } from '@agentclientprotocol/sdk'
+import type { NewSessionResponse, SessionConfigOption } from '@agentclientprotocol/sdk'
 import type { ResolvedReasoningEffort } from '@aipoch/providers'
 
 // The config option id + value to apply via session/set_config_option. `alreadyCurrent` flags the
@@ -18,6 +18,37 @@ export type SessionModelSelection = {
 // so a strict `===` check would miss the no-op case across the two namespaces.
 const sameModel = (a: string, b: string): boolean =>
   a === b || a.split('/').pop() === b || a === b.split('/').pop()
+
+const findSessionModelOption = (
+  configOptions: readonly SessionConfigOption[] | null | undefined
+): SessionConfigOption | undefined =>
+  configOptions?.find(
+    (candidate) =>
+      candidate.type === 'select' && (candidate.category === 'model' || candidate.id === 'model')
+  )
+
+type LegacyOpenCodeSessionResponse = NewSessionResponse & {
+  models?: { currentModelId?: unknown }
+}
+
+export const matchLegacyOpenCodeModel = (
+  response: LegacyOpenCodeSessionResponse | undefined,
+  desiredModel: string
+): string | undefined => {
+  if (findSessionModelOption(response?.configOptions)) return undefined
+  const currentModelId = response?.models?.currentModelId
+  if (typeof currentModelId !== 'string' || !currentModelId) return undefined
+
+  // Older OpenCode appends the effort variant to the model ID and reports its base ID in _meta.
+  const metadata = response?._meta?.opencode as { modelId?: unknown; variant?: unknown } | undefined
+  const modelId =
+    typeof metadata?.modelId === 'string' &&
+    typeof metadata.variant === 'string' &&
+    currentModelId === `${metadata.modelId}/${metadata.variant}`
+      ? metadata.modelId
+      : currentModelId
+  return sameModel(modelId, desiredModel) ? modelId : undefined
+}
 
 // Finds the session's model select option and the value id matching the desired model, so the app can
 // drive an agent's per-session model (opencode surfaces model as a `model` configOption). Matches the
@@ -41,10 +72,7 @@ export const matchSessionModelOption = (
 ): SessionModelSelection | undefined => {
   if (!desiredModel) return undefined
 
-  const option = (configOptions ?? []).find(
-    (candidate) =>
-      candidate.type === 'select' && (candidate.category === 'model' || candidate.id === 'model')
-  )
+  const option = findSessionModelOption(configOptions)
 
   if (!option || option.type !== 'select') return undefined
 
