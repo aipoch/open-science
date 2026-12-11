@@ -1,4 +1,5 @@
 export const PACKAGE_INTRODUCTION_HTML_MAX_BYTES = 1024 * 1024
+export const INTRODUCTION_IMAGE_MAX_BYTES = 8 * 1024 * 1024
 const rasterMimeTypes = new Set([
   'image/png',
   'image/jpeg',
@@ -39,7 +40,7 @@ export async function readIntroductionRasterBlob(
   { id, size, mimeType }: { id: string; size: number; mimeType: string },
   signal: AbortSignal
 ): Promise<Blob> {
-  if (!isPackageIntroductionRasterMime(mimeType) || !size || size > 8 * 1024 * 1024)
+  if (!isPackageIntroductionRasterMime(mimeType) || !size || size > INTRODUCTION_IMAGE_MAX_BYTES)
     throw new Error('Invalid introduction image.')
   const PREVIEW_READ_CHUNK_BYTES = 1024 * 1024
   const bytes = new Uint8Array(size)

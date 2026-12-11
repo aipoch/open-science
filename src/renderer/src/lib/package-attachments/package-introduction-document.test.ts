@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { introductionDraftParts } from './package-introduction-draft-document'
+import { introductionDocumentParts } from './package-introduction-document'
 
 it('keeps author markup literal and substitutes only indexed image attributes', async () => {
   const prefix =
@@ -9,7 +9,7 @@ it('keeps author markup literal and substitutes only indexed image attributes', 
   const content =
     prefix +
     '<IMG SRC="./a%20b.png"><img alt="again" src="./a%20b.png"><img src="data:image/png;base64,AAAA">'
-  const parts = await introductionDraftParts(content, read, new AbortController().signal)
+  const parts = await introductionDocumentParts(content, read, new AbortController().signal)
   expect(parts).toEqual([
     prefix + '<IMG ',
     blob,
@@ -20,9 +20,9 @@ it('keeps author markup literal and substitutes only indexed image attributes', 
   expect(read.mock.calls).toEqual([['./a%20b.png']])
 })
 
-it('retains alt text for unavailable attachments and stops at the editor image limit', async () => {
+it('retains alt text for unavailable attachments and stops at the introduction image limit', async () => {
   const read = vi.fn(async () => undefined)
-  const parts = await introductionDraftParts(
+  const parts = await introductionDocumentParts(
     Array.from({ length: 33 }, (_, i) => '<img alt="figure" src="./' + i + '.png">').join(''),
     read,
     new AbortController().signal

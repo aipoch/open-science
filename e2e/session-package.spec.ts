@@ -1354,6 +1354,77 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   await expect(previewFrame.getByRole('button', { name: 'Calculate' })).toBeVisible()
 })
 
+test('opens the imported HTML chart and its indexed CSV in separate workspace tabs', async ({
+  app
+}) => {
+  const first = await app.completeOnboarding()
+  const projectId = await first.evaluate(
+    async () => (await window.api.projects.create({ name: 'Greenhouse observations' })).id
+  )
+  const sessionId = 'greenhouse-observations'
+  const page = await app.restartWithSessionFixture({
+    id: sessionId,
+    projectId,
+    title: 'Greenhouse observations',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1
+  })
+  await app.configureSessionPackageDialogs()
+  await page.evaluate((identity) => void window.api.sessions.exportPackage(identity), {
+    projectId,
+    sessionId
+  })
+  const editor = page.getByRole('dialog', { name: 'Export Session package', exact: true })
+  await editor.getByRole('button', { name: 'Attachments', exact: true }).click()
+  await editor.getByRole('combobox', { name: 'Introduction format' }).click()
+  await page.getByRole('option', { name: 'html', exact: true }).click()
+  const fixture = resolve('e2e/fixtures/package-introduction')
+  for (const [button, filename] of [
+    ['Choose a local .html file to replace the contents of introduction.html', 'introduction.html'],
+    ['Upload files', 'example_data.csv']
+  ]) {
+    const chooser = page.waitForEvent('filechooser')
+    await editor.getByRole('button', { name: button, exact: true }).click()
+    await (await chooser).setFiles(join(fixture, filename))
+  }
+  await expect(editor.getByText('example_data.csv', { exact: true })).toBeVisible()
+  await editor.getByRole('button', { name: 'Choose save location…' }).click()
+  await expect(editor.getByText('Session package exported', { exact: true })).toBeVisible()
+  await editor.getByRole('button', { name: 'Close', exact: true }).click()
+  await page.evaluate(
+    (projectId) => void window.api.sessions.importPackage({ projectId }),
+    projectId
+  )
+  const importing = page.getByRole('dialog', { name: 'Import Session package', exact: true })
+  await importing.getByRole('button', { name: 'Import', exact: true }).click()
+  await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
+
+  const panel = page.locator('#right-panel')
+  const note = panel.getByRole('tab', { name: 'introduction.html', exact: true })
+  await expect(note).toHaveAttribute('aria-selected', 'true')
+  const frame = panel.frameLocator('iframe[title="Preview of introduction.html"]')
+  await expect(frame.locator('svg polyline')).toHaveCount(2)
+  await expect(frame.locator('svg polyline').first()).toBeVisible()
+  await frame.getByRole('button', { name: '毫米', exact: true }).click()
+  await expect(frame.locator('#reading')).toContainText('18 mm')
+  await frame.getByRole('link', { name: '打开 example_data.csv' }).click()
+  await expect(panel.getByRole('tab', { name: 'example_data.csv', exact: true })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+  const table = panel.getByRole('tabpanel')
+  await expect(table.getByText('natural_light_cm', { exact: true })).toBeVisible()
+  await expect(table.getByText('5.6', { exact: true })).toBeVisible()
+  await expect(table.getByText('3.8', { exact: true })).toBeVisible()
+  await note.click()
+  await expect(note).toHaveAttribute('aria-selected', 'true')
+  await expect(frame.getByRole('heading', { name: '六日幼苗观测' })).toBeVisible()
+  await expect(frame.getByRole('button', { name: '毫米' })).toBeVisible()
+})
+
 test('commits supplemental files and Markdown only after confirming the package selection', async ({
   app
 }, testInfo) => {

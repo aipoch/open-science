@@ -8,7 +8,10 @@ import {
 import { caseAttachmentPreviewPath } from '../../../../shared/case-attachments'
 import { imageAttachmentMimeType } from '../../../../shared/uploads'
 import type { ResolvePackageIntroductionImage } from '@/pages/workspace/previews/PackageIntroductionImage'
-import { isPackageIntroductionRasterMime } from './package-introduction-content'
+import {
+  INTRODUCTION_IMAGE_MAX_BYTES,
+  isPackageIntroductionRasterMime
+} from './package-introduction-content'
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
 import { usePackageAttachments } from './use-package-attachments'
 import { openPackageAttachment, openPackageResourceReference } from './package-attachment-actions'
@@ -24,8 +27,14 @@ export function resolveIntroductionImage(
     if (!target || !('file' in target) || target.file.resource) return undefined
     const { file } = target
     const mimeType = imageAttachmentMimeType(file.name, file.mimeType)
-    if (!mimeType || !isPackageIntroductionRasterMime(mimeType)) return undefined
-    const image = { mimeType, size: file.size }
+    if (
+      !file.size ||
+      file.size > INTRODUCTION_IMAGE_MAX_BYTES ||
+      !mimeType ||
+      !isPackageIntroductionRasterMime(mimeType)
+    )
+      return undefined
+    const image = { mimeType, size: file.size, maxBytes: INTRODUCTION_IMAGE_MAX_BYTES }
     return 'requestId' in scope
       ? {
           ...image,
@@ -43,6 +52,7 @@ export function resolveIntroductionImage(
 }
 
 export type PackageIntroductionReader = {
+  importedRevision?: number
   onOpenLink: (destination: string) => boolean
   resolveImage?: ResolvePackageIntroductionImage
 }
@@ -78,6 +88,7 @@ export function usePackageIntroduction(
   if (file !== getPackageIntroduction(group.index)) return 'unavailable'
 
   return {
+    ...(group.readOnly && { importedRevision: group.index.revision }),
     onOpenLink(destination) {
       const target = resolvePackageNoteLink(group.index, destination)
       if (!target) return false

@@ -1,9 +1,9 @@
 import { defaultTreeAdapter, parse, type DefaultTreeAdapterTypes } from 'parse5'
-import { parsePackageNoteDestination } from '../../../shared/package-attachment'
+import { parsePackageNoteDestination } from '../../../../shared/package-attachment'
 
 // Preserve the author's original HTML, including its doctype and script text. Substitute only
 // package image src attributes, before the browser's preload scanner sees the document.
-export async function introductionDraftParts(
+export async function introductionDocumentParts(
   content: string,
   readImage: (destination: string) => Promise<Blob | undefined>,
   signal: AbortSignal

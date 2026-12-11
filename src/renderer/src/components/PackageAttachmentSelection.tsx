@@ -52,8 +52,11 @@ import {
   PackageAttachmentRowText
 } from './PackageAttachmentRow'
 import { PackageNoteEditor } from './PackageNoteEditor'
-import { PACKAGE_INTRODUCTION_HTML_MAX_BYTES } from '@/lib/package-attachments/package-introduction-content'
-import { PackageIntroductionDraftPreview } from './PackageIntroductionDraftPreview'
+import {
+  INTRODUCTION_IMAGE_MAX_BYTES,
+  PACKAGE_INTRODUCTION_HTML_MAX_BYTES
+} from '@/lib/package-attachments/package-introduction-content'
+import { PackageIntroductionFrame } from '@/pages/workspace/previews/PackageIntroductionFrame'
 import type { ResolvePackageIntroductionImage } from '@/pages/workspace/previews/PackageIntroductionImage'
 import {
   createPackageAttachmentDraftSave,
@@ -135,7 +138,6 @@ const ATTACHMENT_TOP_INSET = 8
 const UNCATEGORIZED_VALUE = 'uncategorized'
 const ATTACHMENT_DRAG_TYPE = 'application/x-package-attachment'
 const DROP_OUTLINE = 'outline-2 outline-dashed -outline-offset-2 outline-primary'
-const INTRODUCTION_IMAGE_MAX_BYTES = 8 * 1024 * 1024
 const sourceBytes = new TextEncoder()
 const categoryInputClassName =
   'h-7 flex-1 text-xs focus-visible:ring-2 focus-visible:ring-inset md:text-xs forced-colors:focus-visible:keyboard-focus forced-colors:focus-visible:-outline-offset-2'
@@ -2074,8 +2076,8 @@ export function PackageAttachmentSelection({
                       )}
                     />
                   ) : (
-                    <PackageIntroductionDraftPreview
-                      files={draft.files}
+                    <PackageIntroductionFrame
+                      attachmentsKey={draft.files}
                       content={noteContent}
                       onOpenLink={(destination) => setMissingHtmlLink(!openNoteLink(destination))}
                       resolveImage={resolveNoteImage}

@@ -1,41 +1,41 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { HtmlPreviewFrame } from '@/pages/workspace/previews/HtmlPreviewFrame'
-import { PreviewLoadingContent } from '@/pages/workspace/previews/PreviewFallback'
-import type { ResolvePackageIntroductionImage } from '@/pages/workspace/previews/PackageIntroductionImage'
-import { createManagedPreviewRequest } from '@/pages/workspace/previews/preview-file-reader'
+import { HtmlPreviewFrame } from './HtmlPreviewFrame'
+import { PreviewLoadingContent } from './PreviewFallback'
+import type { ResolvePackageIntroductionImage } from './PackageIntroductionImage'
+import { createManagedPreviewRequest } from './preview-file-reader'
 import { readIntroductionRasterBlob } from '@/lib/package-attachments/package-introduction-content'
 import {
   type PackageAttachmentDraft,
   parsePackageNoteDestination
-} from '../../../shared/package-attachment'
+} from '../../../../../shared/package-attachment'
 import {
   MANAGED_PREVIEW_LOAD_ERROR,
   type ManagedPreviewResource
-} from '../../../shared/preview-resources'
-import { introductionDraftParts } from './package-introduction-draft-document'
-import { ErrorNotice } from './error-notice'
+} from '../../../../../shared/preview-resources'
+import { introductionDocumentParts } from '@/lib/package-attachments/package-introduction-document'
+import { ErrorNotice } from '@/components/error-notice'
 
-export function PackageIntroductionDraftPreview({
+export function PackageIntroductionFrame({
   content,
-  files,
+  attachmentsKey,
   onOpenLink,
   resolveImage
 }: {
   content: string
-  files: PackageAttachmentDraft['files']
+  attachmentsKey: number | PackageAttachmentDraft['files']
   onOpenLink: (destination: string) => void
-  resolveImage: ResolvePackageIntroductionImage
+  resolveImage?: ResolvePackageIntroductionImage
 }): React.JSX.Element {
   const { t } = useTranslation()
   const frame = useRef<HTMLIFrameElement>(null)
   const [result, setResult] = useState<{
     content: string
-    files: PackageAttachmentDraft['files']
+    attachmentsKey: number | PackageAttachmentDraft['files']
     src?: string
   }>()
   const open = useEffectEvent(onOpenLink)
-  const resolve = useEffectEvent(resolveImage)
+  const resolve = useEffectEvent((destination: string) => resolveImage?.(destination))
 
   useEffect(() => {
     const api = window.api.previewResources
@@ -45,7 +45,7 @@ export function PackageIntroductionDraftPreview({
     let resource: ManagedPreviewResource | undefined
     let port: MessagePort | undefined
 
-    // Read only image sources already present in this draft. The guest gets blobs, never
+    // Read only image sources already present in this introduction. The guest gets blobs, never
     // capability URLs, file paths, or an API for requesting more attachments.
     const readImage = async (destination: string): Promise<Blob | undefined> => {
       const image = resolve(destination)
@@ -64,7 +64,7 @@ export function PackageIntroductionDraftPreview({
     const receive = (event: MessageEvent): void => {
       if (event.source !== frame.current?.contentWindow || event.origin !== 'null') return
       if (!port && event.data === MANAGED_PREVIEW_LOAD_ERROR) {
-        setResult({ content, files })
+        setResult({ content, attachmentsKey })
         return
       }
       if (port || event.data?.htmlDraftFrame !== nonce || event.ports.length !== 1) return
@@ -73,12 +73,12 @@ export function PackageIntroductionDraftPreview({
         if (typeof data === 'string' && parsePackageNoteDestination(data)) open(data)
       }
       const channel = port
-      void introductionDraftParts(content, readImage, signal)
+      void introductionDocumentParts(content, readImage, signal)
         .then((parts) => {
           if (!signal.aborted) channel.postMessage({ parts })
         })
         .catch(() => {
-          if (!signal.aborted) setResult({ content, files })
+          if (!signal.aborted) setResult({ content, attachmentsKey })
         })
     }
     window.addEventListener('message', receive)
@@ -90,10 +90,10 @@ export function PackageIntroductionDraftPreview({
           return
         }
         resource = acquired
-        setResult({ content, files, src: acquired.url + '#' + nonce })
+        setResult({ content, attachmentsKey, src: acquired.url + '#' + nonce })
       })
       .catch(() => {
-        if (!signal.aborted) setResult({ content, files })
+        if (!signal.aborted) setResult({ content, attachmentsKey })
       })
 
     return () => {
@@ -102,9 +102,10 @@ export function PackageIntroductionDraftPreview({
       port?.close()
       if (resource) void api.release({ resourceId: resource.id }).catch(() => undefined)
     }
-  }, [content, files])
+  }, [content, attachmentsKey])
 
-  if (result?.content !== content || result.files !== files) return <PreviewLoadingContent />
+  if (result?.content !== content || result.attachmentsKey !== attachmentsKey)
+    return <PreviewLoadingContent />
   if (!result.src)
     return <ErrorNotice inline description={t("HTML couldn't be read for preview")} />
   return (

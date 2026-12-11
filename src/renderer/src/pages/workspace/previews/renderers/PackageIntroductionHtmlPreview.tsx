@@ -1,3 +1,6 @@
+import { useState } from 'react'
+import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
+import { PackageIntroductionFrame } from '../PackageIntroductionFrame'
 import { useTranslation } from 'react-i18next'
 import {
   PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
@@ -14,7 +17,7 @@ import { usePreviewFileContent } from '../usePreviewFileContent'
 import { HtmlPreviewRenderer } from './HtmlPreview'
 import type { PreviewFileRendererProps } from '../preview-types'
 
-function StaticHtmlFile({
+function IntroductionFile({
   item,
   introduction
 }: {
@@ -22,6 +25,7 @@ function StaticHtmlFile({
   introduction: PackageIntroductionReader
 }): React.JSX.Element {
   const { t } = useTranslation()
+  const [missingLink, setMissingLink] = useState(false)
   const state = usePreviewFileContent({
     ...item,
     isPackageNote: false,
@@ -36,9 +40,35 @@ function StaticHtmlFile({
         fallbackMessage={t("HTML couldn't be read for preview")}
       />
     )
-  return state.preview.truncated || state.preview.size > PACKAGE_INTRODUCTION_HTML_MAX_BYTES ? (
-    <ErrorNotice inline description={t('This HTML introduction is too large to preview.')} />
-  ) : (
+  if (state.preview.truncated || state.preview.size > PACKAGE_INTRODUCTION_HTML_MAX_BYTES)
+    return <ErrorNotice inline description={t('This HTML introduction is too large to preview.')} />
+  if (
+    item.source === 'packageAttachment' &&
+    introduction.importedRevision !== undefined &&
+    !isRemoteWebSurface()
+  ) {
+    return (
+      <div className="flex size-full min-h-0 flex-col">
+        {missingLink && (
+          <ErrorNotice
+            role="alert"
+            level="warning"
+            description={t('The linked attachment could not be found in this package.')}
+            dismissButton={{ label: t('Dismiss'), onClick: () => setMissingLink(false) }}
+          />
+        )}
+        <div className="min-h-0 flex-1">
+          <PackageIntroductionFrame
+            content={state.preview.content}
+            attachmentsKey={introduction.importedRevision}
+            resolveImage={introduction.resolveImage}
+            onOpenLink={(destination) => setMissingLink(!introduction.onOpenLink(destination))}
+          />
+        </div>
+      </div>
+    )
+  }
+  return (
     <div className="relative size-full overflow-auto bg-bg-10 p-4">
       <PackageIntroductionHtml key={item.path} content={state.preview.content} {...introduction} />
     </div>
@@ -54,5 +84,5 @@ export function PackageIntroductionHtmlPreview(props: PreviewFileRendererProps):
   if (!introduction) return <HtmlPreviewRenderer {...props} />
   if ((props.item.size ?? 0) > PACKAGE_INTRODUCTION_HTML_MAX_BYTES)
     return <ErrorNotice inline description={t('This HTML introduction is too large to preview.')} />
-  return <StaticHtmlFile item={props.item} introduction={introduction} />
+  return <IntroductionFile key={props.item.id} item={props.item} introduction={introduction} />
 }

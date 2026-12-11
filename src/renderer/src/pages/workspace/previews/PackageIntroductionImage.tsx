@@ -1,6 +1,7 @@
 import { useEffect, useState, type ComponentProps } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
+  INTRODUCTION_IMAGE_MAX_BYTES,
   isPackageIntroductionRasterMime,
   readIntroductionRasterBlob
 } from '@/lib/package-attachments/package-introduction-content'
@@ -8,7 +9,6 @@ import { useManagedPreviewResource } from './useManagedPreviewResource'
 
 type ImageRequest = Parameters<typeof useManagedPreviewResource>[0]
 type DraftImage = { file: File; mimeType: string }
-const MAX_INLINE_IMAGE_BYTES = 8 * 1024 * 1024
 export type ResolvePackageIntroductionImage = (
   destination: string
 ) => ImageRequest | DraftImage | undefined
@@ -35,7 +35,7 @@ function VerifiedImage({
     if (
       !id ||
       !size ||
-      size > MAX_INLINE_IMAGE_BYTES ||
+      size > INTRODUCTION_IMAGE_MAX_BYTES ||
       !mimeType ||
       !isPackageIntroductionRasterMime(mimeType)
     )
@@ -75,7 +75,7 @@ function DraftPreviewImage({
   useEffect(() => {
     if (
       !file.size ||
-      file.size > MAX_INLINE_IMAGE_BYTES ||
+      file.size > INTRODUCTION_IMAGE_MAX_BYTES ||
       !isPackageIntroductionRasterMime(mimeType)
     )
       return
@@ -112,7 +112,7 @@ export function PackageIntroductionImage({
   const { t } = useTranslation()
   if (image && 'file' in image)
     return <DraftPreviewImage image={image} alt={alt} attributes={attributes} />
-  return image && (image.size ?? 0) <= MAX_INLINE_IMAGE_BYTES ? (
+  return image && (image.size ?? 0) <= INTRODUCTION_IMAGE_MAX_BYTES ? (
     <VerifiedImage key={image.path} image={image} alt={alt} attributes={attributes} />
   ) : (
     <span>{alt || t('Image unavailable')}</span>
