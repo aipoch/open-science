@@ -88,7 +88,6 @@ const composeAcpRuntimeProviderSessionOwners = (
     resolveSpecialistIdentity: options.resolveSpecialistIdentity,
     resolveSpecialistSkills: options.resolveSpecialistSkills,
     resolveProjectAgentContext: options.resolveProjectAgentContext,
-    authorizedDirectories: options.authorizedDirectories,
     registerSessionSpecialist: options.notebook?.registerSessionSpecialist,
     updateCwd,
     pushEvent: (event) => session.publication.pushEvent(event),
@@ -107,7 +106,6 @@ const composeAcpRuntimeProviderSessionOwners = (
     resolveProjectAgentContext: options.resolveProjectAgentContext,
     registerSessionSpecialist: options.notebook?.registerSessionSpecialist,
     peekClaudeReplay: (sessionId) => base.handoffContinuity.peekClaudeReplay(sessionId),
-    authorizedDirectories: options.authorizedDirectories,
     updateCwd,
     emitState,
     diagnosticContext

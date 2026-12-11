@@ -58,43 +58,41 @@ export function formatAuthorizedDirectoriesBlock(input: {
   ].join('\n')
 }
 
-type DeliveryState = { revision: string | undefined; issued: number; accepted: number }
+type DeliveryState = {
+  issued: number
+  accepted?: { sequence: number; revision: string; cwd: string }
+}
 
-// A live provider attachment owns its delivery state; no query result or durable record is kept.
+// Delivery follows the provider conversation through compatible reattachments in this runtime.
 // The revision only decides whether a prompt needs the block, so it never reaches the Agent.
 export class AuthorizedDirectoriesDelivery {
-  private readonly sessions = new WeakMap<object, DeliveryState>()
+  private readonly contexts = new WeakMap<object, DeliveryState>()
 
   constructor(private readonly read: () => Promise<AuthorizedDirectoriesSnapshot>) {}
 
-  // A fresh provider context has not been told anything yet, so its next prompt re-delivers.
-  initialize(session: object): void {
-    this.sessions.delete(session)
-  }
-
   async prepare(
-    session: object,
+    providerContext: object,
     cwd: string
   ): Promise<{ text: string; commit: () => void } | undefined> {
     const { revision, directories } = await this.read()
-    let state = this.sessions.get(session)
+    let state = this.contexts.get(providerContext)
     if (!state) {
-      state = { revision: undefined, issued: 0, accepted: 0 }
-      this.sessions.set(session, state)
+      state = { issued: 0 }
+      this.contexts.set(providerContext, state)
     }
-    if (state.revision === revision) return undefined
+    const previous = state.accepted
+    if (previous?.revision === revision && previous.cwd === cwd) return undefined
     const sequence = ++state.issued
     return {
       text: formatAuthorizedDirectoriesBlock({
         cwd,
         directories,
-        changed: state.revision !== undefined
+        changed: previous !== undefined && previous.revision !== revision
       }),
-      // Only a prompt the provider actually accepted acknowledges the revision it carried.
+      // Only a prompt the provider accepted acknowledges the working directory and revision.
       commit: () => {
-        if (this.sessions.get(session) !== state || sequence <= state.accepted) return
-        state.accepted = sequence
-        state.revision = revision
+        if (state.accepted && sequence <= state.accepted.sequence) return
+        state.accepted = { sequence, cwd, revision }
       }
     }
   }

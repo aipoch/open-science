@@ -1081,12 +1081,7 @@ class AcpRuntime {
         onSessionReady
       )
       const session = this.activeSessionFor(request.sessionId)
-      if (session) {
-        this.openCodeNotebook.invalidate(session)
-        // A resume that keeps the provider conversation still carries the earlier folder list, so
-        // only a replaced context needs it delivered again. A run-based resume happens on every turn.
-        if (resumed.contextReset) this.options.authorizedDirectories?.initialize(session)
-      }
+      if (session) this.openCodeNotebook.invalidate(session)
       if (resumed.contextReset) {
         this.durableContinuationContext.markContextReset(request.sessionId)
       }

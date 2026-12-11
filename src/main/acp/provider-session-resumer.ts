@@ -504,6 +504,7 @@ export class AcpProviderSessionResumer {
           try {
             this.deps.registry.publish(restored.reservation, request.sessionId, {
               session: attachment.session,
+              preservesProviderContext: true,
               cwd: snapshot.cwd,
               projectId: snapshot.projectId,
               frameworkId: snapshot.frameworkId,
@@ -1182,14 +1183,17 @@ export class AcpProviderSessionResumer {
           specialistProjection = await resolveSpecialistProjection(specialistId, backend)
           continue
         }
-        const resumesFreshMainContext =
+        const resumesSameProviderSession =
           resumedProviderSessionId === providerSessionId &&
-          backend.framework.id === resumedFrameworkId &&
+          backend.framework.id === resumedFrameworkId
+        const resumesFreshMainContext =
+          resumesSameProviderSession &&
           this.deps.registry
             .lookup(request.sessionId)
             ?.aggregate.canResumeFreshMainContext(providerSessionId, resumedFrameworkId)
         const { aggregate } = this.deps.registry.publish(identity, request.sessionId, {
           session: provisionalSession,
+          preservesProviderContext: resumesSameProviderSession,
           cwd,
           projectId,
           frameworkId: backend.framework.id,

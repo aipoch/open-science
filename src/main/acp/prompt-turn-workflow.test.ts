@@ -1844,7 +1844,7 @@ describe('local access block delivery', () => {
     let revision = 'a'
     const delivery = new AuthorizedDirectoriesDelivery(async () => ({ revision, directories: [] }))
     const harness = createHarness({
-      authorizedDirectories: { prepare: (session, cwd) => delivery.prepare(session, cwd) },
+      authorizedDirectories: delivery,
       finalize: (handles, outcome) => new AcpPromptOutcomeFinalizer().finalize(handles, outcome)
     })
     const send = (): Promise<PromptResponse> => harness.workflow.run(request(), { kind: 'user' })
@@ -1867,21 +1867,15 @@ describe('local access block delivery', () => {
     expect(reminders()).toEqual([])
   })
 
-  it('keeps the block pending when the send fails, and re-delivers after a reset', async () => {
+  it('keeps the changed grant set pending when the send fails', async () => {
     let revision = 'a'
     const delivery = new AuthorizedDirectoriesDelivery(async () => ({
       revision,
       directories: [{ path: '/data/shared', name: 'shared', access: 'rw' as const, grantedAt: '' }]
     }))
-    let session: object | undefined
     let failure = false
     const harness = createHarness({
-      authorizedDirectories: {
-        prepare: (active, cwd) => {
-          session = active
-          return delivery.prepare(active, cwd)
-        }
-      },
+      authorizedDirectories: delivery,
       finalize: (handles, outcome) => new AcpPromptOutcomeFinalizer().finalize(handles, outcome),
       execute: async (input) => {
         if (failure) throw new Error('send failed')
@@ -1906,12 +1900,6 @@ describe('local access block delivery', () => {
     expect(reminders()![0]).toContain('Local folder access has changed.')
     await send()
     expect(reminders()).toEqual([])
-    // A new provider context receives the current grants again, without the change framing.
-    delivery.initialize(session!)
-    await send()
-    expect(reminders()).toHaveLength(1)
-    expect(reminders()![0]).not.toContain('Local folder access has changed.')
-    expect(reminders()![0]).toContain('- "/data/shared" (read and write)')
   })
 
   it.each([

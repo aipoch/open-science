@@ -797,10 +797,13 @@ class AcpPromptTurnWorkflow {
         turn.plan.active ?? turn.plan.protectedPending ?? turn.plan.protectedRejected
       // Every dispatched prompt carries the block until this provider context has been told the
       // current grant set. A cancelled or failed send leaves it pending for the next prompt.
-      const localAccessBlock = await env.authorizedDirectories?.prepare(
-        session,
-        snapshot?.cwd ?? this.options.currentCwd()
-      )
+      const providerContext = aggregate?.providerContextKey(session)
+      const localAccessBlock = providerContext
+        ? await env.authorizedDirectories?.prepare(
+            providerContext,
+            snapshot?.cwd ?? this.options.currentCwd()
+          )
+        : undefined
       prepared = await preparation.prepare({
         request: preparationRequest,
         classificationEnabled: visibleUserPrompt,

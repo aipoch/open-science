@@ -105,14 +105,31 @@ describe('authorized directory delivery', () => {
     expect(await delivery.prepare(session, '/workspace')).toBeUndefined()
   })
 
-  it('re-delivers with the original framing after the provider context is reset', async () => {
-    const revision = 'a'
-    const delivery = new AuthorizedDirectoriesDelivery(async () => ({ revision, directories: [] }))
-    const session = {}
-    const first = await delivery.prepare(session, '/workspace')
-    first!.commit()
-    delivery.initialize(session)
-    const redelivered = await delivery.prepare(session, '/workspace')
+  it('delivers a changed working directory without marking unchanged grants as changed', async () => {
+    const delivery = new AuthorizedDirectoriesDelivery(async () => ({
+      revision: 'a',
+      directories: []
+    }))
+    const context = {}
+    ;(await delivery.prepare(context, '/workspace'))!.commit()
+
+    const updated = await delivery.prepare(context, '/other-workspace')
+    expect(updated?.text).toContain('Current working directory: "/other-workspace"')
+    expect(updated?.text).not.toContain('Local folder access has changed.')
+    updated!.commit()
+    expect(await delivery.prepare(context, '/other-workspace')).toBeUndefined()
+  })
+
+  it('keeps a new context pending after a late acknowledgement from the previous context', async () => {
+    const delivery = new AuthorizedDirectoriesDelivery(async () => ({
+      revision: 'a',
+      directories: []
+    }))
+    const previous = await delivery.prepare({}, '/workspace')
+    const replacementContext = {}
+    expect(await delivery.prepare(replacementContext, '/workspace')).toBeDefined()
+    previous!.commit()
+    const redelivered = await delivery.prepare(replacementContext, '/workspace')
     expect(redelivered).toBeDefined()
     expect(redelivered!.text).not.toContain('Local folder access has changed.')
   })

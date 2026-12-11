@@ -12,7 +12,6 @@ import type { EffectiveSpecialistSkills } from '@aipoch/specialists'
 import { startDiagnosticOperation } from '@aipoch/diagnostics/node'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import type { AcpBackendGenerationView } from './backend-generation-owner'
-import type { AuthorizedDirectoriesDelivery } from '../local-fs/authorized-directories'
 import {
   type AcpSessionCapabilityOwner,
   type SessionCapabilityPolicy,
@@ -66,8 +65,6 @@ type AcpProviderSessionAdopterDependencies = Readonly<{
   // session adoption.
   resolveProjectAgentContext?: (projectId: string) => Promise<string | undefined>
   peekClaudeReplay: (sessionId: string) => string | undefined
-  // The adopted provider context has not been told the current folder grants yet.
-  authorizedDirectories?: Pick<AuthorizedDirectoriesDelivery, 'initialize'>
   updateCwd: (cwd: string) => void
   emitState: () => void
   diagnosticContext: () => Readonly<Record<string, unknown>>
@@ -242,9 +239,6 @@ export class AcpProviderSessionAdopter {
         if (hasAuthoritativeSpecialistBinding) aggregate.setSpecialistId(specialistId)
         capability.commit(stableAppSessionId)
         capability.registerBridgeMcpSession?.(stableAppSessionId, provisionalSession.sessionId)
-        // Adoption always installs a fresh provider context, so the next prompt re-delivers the
-        // current folder grants instead of relying on a previous attachment's delivery state.
-        this.deps.authorizedDirectories?.initialize(provisionalSession)
         provisionalSession = undefined
         capability = undefined
         identity.release()

@@ -126,10 +126,8 @@ export type AcpRuntimeOptions = {
   artifacts?: AcpRuntimeArtifactOptions
   runtimeSessions?: RuntimeSessionOwner
   uploads?: AcpRuntimeUploadOptions
-  // Resolves a granted local root and its current access level (backed by the GrantedLocalRoot
-  // table), enabling the linked-folder file-reference adapter. Absent ⇒ linked-folder references
-  // stay unavailable.
-  authorizedDirectories?: Pick<AuthorizedDirectoriesDelivery, 'initialize' | 'prepare'>
+  authorizedDirectories?: Pick<AuthorizedDirectoriesDelivery, 'prepare'>
+  // Resolves a granted local root and its current access level for linked-folder file references.
   grantedRoots?: {
     list?: () => Promise<readonly Pick<GrantedLocalRoot, 'path' | 'access'>[]>
     resolveRoot: (rootId: string) => Promise<Pick<GrantedLocalRoot, 'path' | 'access'> | undefined>
