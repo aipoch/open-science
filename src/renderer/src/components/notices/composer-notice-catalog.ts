@@ -383,6 +383,12 @@ export const noticePresentation = (
     }
   const presentation =
     (failure.reason && reasonCatalog[failure.reason]) || noticeCatalog[failure.category]
+  if (failure.reason === 'configuration/auth-failed' && failure.diagnostics.status === 401)
+    return {
+      ...presentation,
+      descriptionKey:
+        'The provider rejected the API credentials. Check the API key in Settings before retrying.'
+    }
   if (
     agentFrameworkId &&
     agentFrameworkId !== 'codex' &&

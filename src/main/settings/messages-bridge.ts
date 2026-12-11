@@ -50,6 +50,7 @@ const upstreamOrigin = (baseUrl: string): string | undefined => {
 }
 
 export type MessagesBridgeTarget = Readonly<{
+  claudeCodeAuthNotice?: boolean
   id: string
   onProviderFailure?: ProviderFailureObserver
   allowInsecureHttp?: boolean
@@ -251,17 +252,23 @@ export class MessagesBridge {
         upstreamBody.complete ? upstreamBody.body.toString('utf8') : undefined
       )
       delete headers['content-encoding']
-      if (!upstreamBody.complete) headers['content-type'] = 'application/json'
-      const bodyToReplay = upstreamBody.complete
-        ? upstreamBody.body
-        : Buffer.from(
-            JSON.stringify({
-              error: {
-                type: 'invalid_request_error',
-                message: `Provider request failed with status ${upstream.status}`
-              }
-            })
-          )
+      // Claude ACP recognizes this native synthetic login message in live turns and history.
+      // Keep the terminal HTTP status so the CLI does not retry the rejected credential.
+      const claudeLogin = target.claudeCodeAuthNotice && upstream.status === 401
+      const bodyToReplay =
+        claudeLogin || !upstreamBody.complete
+          ? Buffer.from(
+              JSON.stringify({
+                error: claudeLogin
+                  ? { type: 'authentication_error', message: 'Not logged in · Please run /login' }
+                  : {
+                      type: 'invalid_request_error',
+                      message: `Provider request failed with status ${upstream.status}`
+                    }
+              })
+            )
+          : upstreamBody.body
+      if (claudeLogin || !upstreamBody.complete) headers['content-type'] = 'application/json'
       const snapshot = {
         body: bodyToReplay,
         headers: {

@@ -115,9 +115,18 @@ describe.runIf(externalAcpAvailable('claude'))('Claude ACP provider configuratio
       expect(second.status).toBe(400)
       expect(first.headers.get('x-open-science-upstream-status')).toBe('401')
       expect(second.headers.get('x-open-science-upstream-status')).toBe('401')
-      await expect(first.json()).resolves.toEqual({
-        error: { type: 'authentication_error', message: 'Synthetic credential rejected' }
-      })
+      const { error } = await first.json()
+      expect(error.type).toBe('authentication_error')
+      expect(error.message).not.toContain('Synthetic credential rejected')
+      const adapter = readFileSync(externalAcpFile('claude', 'acp-agent.js'), 'utf8')
+      const loginPredicate = adapter.slice(
+        adapter.indexOf('function isSyntheticLoginMessage('),
+        adapter.indexOf('const PERMISSION_MODE_ALIASES')
+      )
+      const recognizesLogin = runInNewContext(loginPredicate + '\nisSyntheticLoginMessage')
+      const content = [{ type: 'text', text: 'API Error: 400 ' + error.message }]
+      expect(recognizesLogin({ model: '<synthetic>', content })).toBe(true)
+      expect(recognizesLogin({ model: 'model-a', content })).toBe(false)
       expect(upstreamFetch).toHaveBeenCalledOnce()
     } finally {
       await generation.release()

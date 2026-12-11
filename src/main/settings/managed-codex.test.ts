@@ -7,6 +7,7 @@ import { constants } from 'node:fs'
 import {
   access,
   chmod,
+  copyFile,
   mkdir,
   mkdtemp,
   readFile,
@@ -267,6 +268,43 @@ it('normalizes the managed ACP 2.6 bundle idempotently and preserves usage and t
       { code: -32000, data: { codexErrorInfo: 'unauthorized' } },
       { code: -32000, data: { codexErrorInfo: 'unauthorized' } }
     ])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('reports a provider 401 through the prompt failure instead of sending its text to chat', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'codex-acp-401-'))
+  const adapter = join(root, 'adapter.js')
+  try {
+    await copyFile(new URL('../../../test/fixtures/codex-acp/2.6.0.txt', import.meta.url), adapter)
+    await ensureManagedCodexContextUsage(adapter)
+    const methods = (await readFile(adapter, 'utf8')).split(
+      '// Executable usage and failure methods\n'
+    )[1]
+    const raw =
+      'unexpected status 401 Unauthorized: Incorrect API key provided: test-secret, auth error code: invalid_api_key'
+    const result = await runInNewContext(
+      `${methods}
+      (async () => {
+        const adapter = new Adapter();
+        adapter.sessionState = { currentTurnId: "turn", authConfigured: true };
+        const error = { message: raw, codexErrorInfo: "other" };
+        const event = await adapter.createErrorEvent({ turnId: "turn", willRetry: false, error });
+        const eventFailure = adapter.failure;
+        adapter.failure = null;
+        const json = JSON.stringify({ status: 401, error: { code: "invalid_api_key", message: "test-secret" } });
+        await adapter.handleFailedTurn({ id: "turn", status: "failed", error: { ...error, message: json } });
+        const forbidden = { ...error, codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 403 } } };
+        return [event, eventFailure, adapter.failure, adapter.openScienceProvider401(forbidden) === forbidden];
+      })()`,
+      { raw, RequestError: { internalError: (data: unknown) => data } }
+    )
+    const expected = {
+      message: 'Authentication required',
+      codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } }
+    }
+    expect(result).toEqual([null, expected, expected, true])
   } finally {
     await rm(root, { recursive: true, force: true })
   }
