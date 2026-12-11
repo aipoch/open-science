@@ -2,7 +2,7 @@ import { InlineNotice } from '@/components/ui/inline-notice'
 import { ErrorNotice } from '@/components/error-notice'
 import type { SkillReplacementPreview } from '@aipoch/skills/document'
 import { Upload } from 'lucide-react'
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { FileDropOverlay } from '@/components/FileDropOverlay'
@@ -55,10 +55,8 @@ const SkippedNote = ({ items }: { items: SkippedEntry[] }): React.JSX.Element =>
 }
 
 type SkillUploadViewProps = {
-  onImportBusyChange?: (busy: boolean) => void
-  attachmentFile?: File
   onUploaded: () => void
-  onWriteInstead?: () => void
+  onWriteInstead: () => void
 }
 
 // One import candidate awaiting confirmation. A bundle candidate maps one skill root inside a .zip /
@@ -137,8 +135,6 @@ const fileToBase64 = (file: File): Promise<string> =>
 // bundles, each of which may contain several skills. Everything is parsed into a checklist first;
 // nothing is written until the user picks rows and confirms.
 const SkillUploadView = ({
-  attachmentFile,
-  onImportBusyChange,
   onUploaded,
   onWriteInstead
 }: SkillUploadViewProps): React.JSX.Element => {
@@ -152,13 +148,7 @@ const SkillUploadView = ({
   const [skipped, setSkipped] = useState<SkippedEntry[]>([])
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [summary, setSummary] = useState<Notice | null>(null)
-  const [operation, setOperation] = useState<'reading' | 'importing' | null>(null)
-  const busy = operation !== null
-  const importing = operation === 'importing'
-  useLayoutEffect(() => {
-    onImportBusyChange?.(importing)
-    return () => onImportBusyChange?.(false)
-  }, [importing, onImportBusyChange])
+  const [busy, setBusy] = useState(false)
   const candidatePreview = useSkillImportCandidatePreview()
 
   // Parses one picked file into its candidates, capturing a per-file error instead of throwing.
@@ -280,7 +270,7 @@ const SkillUploadView = ({
   // Parses every picked file into one flat, unchecked-by-default candidate list.
   const handleFiles = async (files: File[]): Promise<void> => {
     if (busy || files.length === 0) return
-    setOperation('reading')
+    setBusy(true)
     setSummary(null)
     try {
       // Cap the whole selection before reading anything, so a batch drop can't allocate an unbounded
@@ -308,27 +298,16 @@ const SkillUploadView = ({
       // Default selection is empty — the user opts in per row (or via Select all).
       setSelected(new Set())
     } finally {
-      setOperation(null)
+      setBusy(false)
     }
   }
-
-  const loadedAttachment = useRef<File | undefined>(undefined)
-  const prepareAttachment = useEffectEvent((file: File) => {
-    void handleFiles([file])
-  })
-  useEffect(() => {
-    if (attachmentFile && loadedAttachment.current !== attachmentFile) {
-      loadedAttachment.current = attachmentFile
-      prepareAttachment(attachmentFile)
-    }
-  }, [attachmentFile])
 
   // Imports every checked candidate, tallying successes / skips (no-op re-imports) / failures. Bundle
   // candidates are grouped by their source file so a bundle holding many skills is decoded and unpacked
   // ONCE (one batch call) instead of re-sent per skill.
   const importSelected = async (): Promise<void> => {
     if (busy || !candidates || selected.size === 0) return
-    setOperation('importing')
+    setBusy(true)
     setSummary(null)
     let imported = 0
     let skipped = 0
@@ -388,8 +367,8 @@ const SkillUploadView = ({
         failed: String(failed)
       }
     })
-    setOperation(null)
-    if (imported > 0 && (!attachmentFile || failed === 0)) onUploaded()
+    setBusy(false)
+    if (imported > 0) onUploaded()
   }
 
   const toggle = (key: string): void =>
@@ -570,40 +549,27 @@ const SkillUploadView = ({
           <p className="mt-3 text-xs text-muted-foreground">{t(summary.key, summary.params)}</p>
         ) : null}
 
-        {!attachmentFile && (
-          <div className="mt-4">
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={() => {
-                setCandidates(null)
-                setErrors([])
-                setSkipped([])
-                setSelected(new Set())
-                setSummary(null)
-              }}
-              disabled={busy}
-              className="text-muted-foreground"
-            >
-              {t('Choose different files')}
-            </Button>
-          </div>
-        )}
+        <div className="mt-4">
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={() => {
+              setCandidates(null)
+              setErrors([])
+              setSkipped([])
+              setSelected(new Set())
+              setSummary(null)
+            }}
+            disabled={busy}
+            className="text-muted-foreground"
+          >
+            {t('Choose different files')}
+          </Button>
+        </div>
         <SkillImportCandidatePreview {...candidatePreview.previewProps} />
       </div>
     )
   }
-
-  if (attachmentFile)
-    return (
-      <div className="p-4">
-        {busy || candidates === null ? <p role="status">{t('Reading…')}</p> : null}
-        {errors.map((error) => (
-          <ErrorBanner key={error.key} notice={error} />
-        ))}
-        {skipped.length ? <SkippedNote items={skipped} /> : null}
-      </div>
-    )
 
   return (
     <div className="p-5">

@@ -4442,6 +4442,7 @@
     "Back to Marketplace": "Retour à la place de marché",
     "Inspect source": "Inspecter la source",
     "Signing key fingerprint: {{fingerprint}}": "Empreinte digitale de la clé de signature : {{fingerprint}}",
+    "Trust and import": "Faire confiance et importer",
     "Trust and add source": "Faites confiance et ajoutez la source",
     "Configured sources": "Sources configurées",
     "User-added source": "Source ajoutée par l'utilisateur",

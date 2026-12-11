@@ -4165,6 +4165,7 @@
     "Back to Marketplace": "마켓플레이스로 돌아가기",
     "Inspect source": "소스 검사",
     "Signing key fingerprint: {{fingerprint}}": "서명 키 지문: {{fingerprint}}",
+    "Trust and import": "신뢰하고 가져오기",
     "Trust and add source": "소스 신뢰 및 추가",
     "Configured sources": "구성된 소스",
     "User-added source": "사용자가 추가한 소스",

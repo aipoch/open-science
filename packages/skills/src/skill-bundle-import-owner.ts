@@ -3,11 +3,12 @@ import { lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
 
 import type {
+  SkillBundleImportItem,
   SkillReplacementPreview,
   SkillBundlePreview,
-  SkillBundlePreviewResult,
-  SkippedSkill
+  SkillBundlePreviewResult
 } from './types'
+import { SKILL_NAME_CONFLICT_MESSAGE } from './types'
 import { SKILL_IMPORT_LIMITS, isAppOwnedSkillRootFile } from './skill-import-limits'
 import {
   fetchSkillFiles,
@@ -29,9 +30,15 @@ import {
 import type { BundledSkill } from './registry'
 import { canonicalSkillDocument } from './skill-document-name'
 import { normalizeImportedSkillName } from './skill-name'
-import { assertOrdinarySkillPaths, selectSkillManifestRoots } from './skill-bundle-paths'
+import {
+  assertOrdinarySkillFiles,
+  discoverSkillRoots,
+  formatMegabytes,
+  reasonFromError,
+  skillContentSignature,
+  type SkillRoot
+} from './skill-bundle-content'
 import { inspectSkillPackage } from './skill-package-inspection'
-import { extractZip, extractZipLenient } from './zip-extract'
 import type { SkillPackageTransactionOwner } from './skill-package-transaction-owner'
 import type { ImportOutcome, ParsedSkillPreview } from './user-skill-import-contracts'
 import type {
@@ -48,30 +55,12 @@ import {
 } from './skill-release'
 import { UserSkillStore, isUsableSkillName, parseUserSkillId } from './user-skill-store'
 
-type SkillRoot = { subPath: string; files: FetchedSkillFile[] }
-type SkillDiscovery = { roots: SkillRoot[]; skipped: SkippedSkill[] }
-
 // Installation identity excludes the pinned revision; package paths remain case-sensitive.
 const githubSourceKey = (url: string): string | undefined => {
   const location = parseGitHubSkillUrl(url)
   return location
     ? JSON.stringify([location.owner.toLowerCase(), location.repo.toLowerCase(), location.path])
     : undefined
-}
-
-const assertOrdinarySkillFiles = (files: readonly FetchedSkillFile[]): void => {
-  assertOrdinarySkillPaths(files.map(({ relativePath }) => relativePath))
-}
-
-const signatureOf = (files: FetchedSkillFile[]): string => {
-  const hash = createHash('sha256')
-  for (const file of [...files].sort((a, b) => a.relativePath.localeCompare(b.relativePath))) {
-    hash.update(file.relativePath)
-    hash.update('\0')
-    hash.update(file.content)
-    hash.update('\0')
-  }
-  return hash.digest('hex')
 }
 
 const parsedSkillPreview = (
@@ -113,152 +102,6 @@ type ReleaseTarget = {
   usageRevision: string
 }
 
-const findSkillRoots = (entries: { path: string; content: Buffer }[]): SkillRoot[] => {
-  const roots = selectSkillManifestRoots(entries.map((entry) => entry.path))
-  return roots.map((subPath) => {
-    const prefix = subPath === '' ? '' : `${subPath}/`
-    const files = entries
-      .filter((entry) => entry.path.startsWith(prefix))
-      .map((entry) => ({ relativePath: entry.path.slice(prefix.length), content: entry.content }))
-    return { subPath, files }
-  })
-}
-
-const isNestedArchive = (path: string): boolean => /\.(zip|skill)$/i.test(path)
-
-const reasonFromError = (error: unknown): string => {
-  const message = error instanceof Error ? error.message : String(error)
-  return message.replace(/^(Error invoking remote method '[^']*': )?(Error: )?/, '') || 'unreadable'
-}
-
-const mb = (bytes: number): string => `${Math.round(bytes / (1024 * 1024))} MB`
-
-const perSkillCapReason = (files: FetchedSkillFile[]): string | null => {
-  if (files.length > SKILL_IMPORT_LIMITS.maxFiles) {
-    return `skill has more than ${SKILL_IMPORT_LIMITS.maxFiles} files`
-  }
-  if (files.some((file) => file.content.length > SKILL_IMPORT_LIMITS.maxFileBytes)) {
-    return `contains a file over ${mb(SKILL_IMPORT_LIMITS.maxFileBytes)}`
-  }
-  const total = files.reduce((sum, file) => sum + file.content.length, 0)
-  if (total > SKILL_IMPORT_LIMITS.maxTotalBytes) {
-    return `skill exceeds ${mb(SKILL_IMPORT_LIMITS.maxTotalBytes)}`
-  }
-  return null
-}
-
-const discoverSkillRoots = (zip: Buffer): SkillDiscovery => {
-  const skipped: SkippedSkill[] = []
-  const { files, skipped: outerSkips } = extractZipLenient(zip, {
-    maxFiles: SKILL_IMPORT_LIMITS.maxBundleEntries,
-    maxFileBytes: SKILL_IMPORT_LIMITS.maxSkillArchiveBytes,
-    maxTotalBytes: SKILL_IMPORT_LIMITS.maxBundleBytes,
-    maxDepth: SKILL_IMPORT_LIMITS.maxDepth
-  })
-  for (const entry of outerSkips) skipped.push({ source: entry.path, reason: entry.reason })
-
-  const roots: SkillRoot[] = []
-  const used = new Set<string>()
-  const addRoot = (subPath: string, rootFiles: FetchedSkillFile[]): void => {
-    let unique = subPath
-    for (let n = 2; used.has(unique); n += 1) unique = `${subPath}#${n}`
-    used.add(unique)
-    roots.push({ subPath: unique, files: rootFiles })
-  }
-
-  const looseRoots = findSkillRoots(files.filter((file) => !isNestedArchive(file.path)))
-  const rootPrefixes = looseRoots.map((root) => ({
-    root,
-    prefix: root.subPath === '' ? '' : `${root.subPath}/`
-  }))
-
-  const standaloneArchives: typeof files = []
-  for (const archive of files.filter((file) => isNestedArchive(file.path))) {
-    const owner = rootPrefixes.find(({ prefix }) => archive.path.startsWith(prefix))
-    if (owner) {
-      owner.root.files.push({
-        relativePath: archive.path.slice(owner.prefix.length),
-        content: archive.content
-      })
-    } else {
-      standaloneArchives.push(archive)
-    }
-  }
-
-  for (const { root, prefix } of rootPrefixes) {
-    const droppedFile = outerSkips.find(
-      (entry) => entry.path === root.subPath || entry.path.startsWith(prefix)
-    )
-    if (droppedFile) {
-      skipped.push({
-        source: root.subPath || 'skill',
-        reason: `contains a file that couldn't be imported (${droppedFile.reason})`
-      })
-      continue
-    }
-    const violation = perSkillCapReason(root.files)
-    if (violation) {
-      skipped.push({ source: root.subPath || 'skill', reason: violation })
-      continue
-    }
-    addRoot(root.subPath, root.files)
-  }
-
-  const budget = {
-    remaining:
-      SKILL_IMPORT_LIMITS.maxBundleBytes - files.reduce((sum, file) => sum + file.content.length, 0)
-  }
-  for (const archive of standaloneArchives) {
-    let innerRoots: SkillRoot[]
-    try {
-      innerRoots = findSkillRoots(extractZip(archive.content, budget))
-    } catch (error) {
-      skipped.push({ source: archive.path, reason: reasonFromError(error) })
-      continue
-    }
-    if (innerRoots.length === 0) {
-      skipped.push({ source: archive.path, reason: 'no SKILL.md found' })
-      continue
-    }
-    for (const root of innerRoots) {
-      addRoot(root.subPath === '' ? archive.path : `${archive.path}/${root.subPath}`, root.files)
-    }
-  }
-
-  if (roots.length > SKILL_IMPORT_LIMITS.maxSkillsPerBundle) {
-    for (const dropped of roots.splice(SKILL_IMPORT_LIMITS.maxSkillsPerBundle)) {
-      skipped.push({
-        source: dropped.subPath || 'skill',
-        reason: `bundle has more than ${SKILL_IMPORT_LIMITS.maxSkillsPerBundle} skills`
-      })
-    }
-  }
-
-  return { roots: roots.sort((left, right) => left.subPath.localeCompare(right.subPath)), skipped }
-}
-
-// Compare portable Skill contents across archives, including locally authored Skills without an import receipt.
-export function skillArchiveFingerprints(zip: Buffer): { name: string; sha256: string }[] {
-  const { roots, skipped } = discoverSkillRoots(zip)
-  if (!roots.length || skipped.length) throw new Error('Incomplete Skill archive.')
-  return roots.map(({ files }) => {
-    assertOrdinarySkillFiles(files)
-    const document = files.find((file) => file.relativePath.toLowerCase() === 'skill.md')!
-    const raw = document.content.toString('utf8')
-    const name = parseSkillDocument(raw).name?.trim()
-    if (!name) throw new Error('Skill name unavailable.')
-    const portable = Buffer.from(canonicalSkillDocument(raw, name, { omitDisplayName: true }))
-    return {
-      name,
-      sha256: signatureOf(
-        files.map((file) =>
-          file === document ? { ...file, relativePath: 'SKILL.md', content: portable } : file
-        )
-      )
-    }
-  })
-}
-
 // Owns GitHub and ZIP discovery, preview, deduplication and import. Remote/archive work stays outside
 // the shared filesystem lock; recovery through promotion remains one transaction per operation.
 export class SkillBundleImportOwner {
@@ -293,7 +136,7 @@ export class SkillBundleImportOwner {
 
     const files = await fetchSkillFiles(location, fetcher, options)
     assertOrdinarySkillFiles(files)
-    const signature = signatureOf(files)
+    const signature = skillContentSignature(files)
     const preview = parsedSkillPreview(
       files
         .find((file) => file.relativePath.toLowerCase() === 'skill.md')!
@@ -376,7 +219,7 @@ export class SkillBundleImportOwner {
           }
 
           assertOrdinarySkillFiles(root.files)
-          const signature = signatureOf(root.files)
+          const signature = skillContentSignature(root.files)
           const existing = await this.findImportedDirectoryNameBySignature(signature)
           const alreadyImported =
             existing !== undefined && (await this.installedMatches(existing, root.files))
@@ -393,7 +236,7 @@ export class SkillBundleImportOwner {
             metadata: previewContentUnavailable ? {} : parsed.metadata,
             body: previewContentUnavailable ? '' : parsed.body,
             previewError: previewContentUnavailable
-              ? `SKILL.md preview content exceeds the ${mb(SKILL_IMPORT_LIMITS.maxPreviewContentBytes)} cumulative limit. You can still import it.`
+              ? `SKILL.md preview content exceeds the ${formatMegabytes(SKILL_IMPORT_LIMITS.maxPreviewContentBytes)} cumulative limit. You can still import it.`
               : undefined,
             files: root.files.map((file) => file.relativePath).sort(),
             alreadyImported,
@@ -434,7 +277,7 @@ export class SkillBundleImportOwner {
     if (roots.length === 0) throw new Error('The bundle must contain a SKILL.md.')
     const root = this.selectRoot(roots, options.subPath)
     return this.transactions.runMutationRecovered(() =>
-      this.writeRootLocked(root, options.replaceId, options.reservedNames)
+      this.writeRootLocked(root, options, options.reservedNames)
     )
   }
 
@@ -741,7 +584,7 @@ export class SkillBundleImportOwner {
             target.skill.name,
             pkg.files,
             '',
-            signatureOf(pkg.files),
+            skillContentSignature(pkg.files),
             { policy, receipt: pkg.receipt },
             { source: target.skill.source, metadata: target.metadata, guard }
           )
@@ -798,7 +641,10 @@ export class SkillBundleImportOwner {
         conflict(expectedVersion !== null ? 'version-changed' : 'name-taken')
       if (policy.contentDigest(pkg.files) !== receipt.contentSha256)
         throw new Error('Release content changed before installation')
-      await this.writeImported(id, pkg.files, '', signatureOf(pkg.files), { policy, receipt })
+      await this.writeImported(id, pkg.files, '', skillContentSignature(pkg.files), {
+        policy,
+        receipt
+      })
       return { status: existing ? 'updated' : 'imported', id: `imported-${id}` }
     })
   }
@@ -828,7 +674,7 @@ export class SkillBundleImportOwner {
 
   async importFromZipBatch(
     zip: Buffer,
-    items: { subPath: string; replaceId?: string }[],
+    items: SkillBundleImportItem[],
     reservedNames: readonly string[] = []
   ): Promise<{ subPath: string; outcome?: ImportOutcome; error?: string }[]> {
     const { roots } = discoverSkillRoots(zip)
@@ -848,7 +694,7 @@ export class SkillBundleImportOwner {
         try {
           results.push({
             subPath: item.subPath,
-            outcome: await this.writeRootLocked(root, item.replaceId, reservedNames)
+            outcome: await this.writeRootLocked(root, item, reservedNames)
           })
         } catch (error) {
           results.push({ subPath: item.subPath, error: reasonFromError(error) })
@@ -920,15 +766,16 @@ export class SkillBundleImportOwner {
 
   private async writeRootLocked(
     root: SkillRoot,
-    replaceId?: string,
+    { replaceId, preserveExisting }: Pick<SkillBundleImportItem, 'replaceId' | 'preserveExisting'>,
     reservedNames: readonly string[] = []
   ): Promise<ImportOutcome> {
     const files = root.files
     assertOrdinarySkillFiles(files)
     const skillMd = files.find((file) => file.relativePath.toLowerCase() === 'skill.md')!
-    const signature = signatureOf(files)
+    const signature = skillContentSignature(files)
 
     if (replaceId !== undefined) {
+      if (preserveExisting) throw new Error(SKILL_NAME_CONFLICT_MESSAGE)
       const parsed = parseUserSkillId(replaceId)
       if (
         !parsed ||
@@ -946,6 +793,9 @@ export class SkillBundleImportOwner {
       if (await this.installedMatches(existingDirectoryName, files)) {
         return { status: 'unchanged', id: `imported-${existingDirectoryName}` }
       }
+      // A matching source receipt can outlive local edits. Automatic imports may acknowledge
+      // exact bytes, but only the ordinary upload flow may repair such an installation.
+      if (preserveExisting) throw new Error(SKILL_NAME_CONFLICT_MESSAGE)
       const existing = await this.transactions.readImportedSource(existingDirectoryName)
       await this.writeImported(existingDirectoryName, files, existing?.url ?? '', signature)
       return { status: 'updated', id: `imported-${existingDirectoryName}` }
@@ -954,6 +804,7 @@ export class SkillBundleImportOwner {
     const name = parseSkillDocument(skillMd.content.toString('utf8')).name?.trim()
     const baseName = normalizeImportedSkillName(name ?? 'skill') || 'skill'
     const assignedName = await this.store.uniqueImportedName(baseName, reservedNames)
+    if (preserveExisting && assignedName !== baseName) throw new Error(SKILL_NAME_CONFLICT_MESSAGE)
     await this.writeImported(assignedName, files, '', signature)
     return { status: 'imported', id: `imported-${assignedName}` }
   }

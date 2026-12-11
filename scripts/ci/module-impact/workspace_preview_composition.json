@@ -21,7 +21,14 @@
     "src/renderer/src/pages/workspace/previews/PreviewToolContent.reviewer.integration.test.tsx",
     "src/renderer/src/pages/workspace/previews/PreviewToolContent.test.tsx",
     "src/renderer/src/pages/workspace/previews/PreviewToolContent.tsx",
-    "src/renderer/src/pages/workspace/PackageResourceImportDialog.tsx",
+    "src/renderer/src/pages/workspace/attachment-import-conflict.ts",
+    "src/renderer/src/pages/workspace/import-attached-connectors.ts",
+    "src/renderer/src/pages/workspace/import-attached-skills.ts",
+    "src/renderer/src/pages/workspace/import-attached-specialist.ts",
+    "src/renderer/src/pages/workspace/import-package-attachment.ts",
+    "src/renderer/src/pages/workspace/import-attached-connectors.test.ts",
+    "src/renderer/src/pages/workspace/import-attached-resources.test.ts",
+    "src/renderer/src/pages/workspace/import-package-attachment.test.ts",
     "src/renderer/src/pages/workspace/PackageResourceImportStatus.tsx",
     "src/renderer/src/pages/workspace/package-resource-import-status.css"
   ],
@@ -35,6 +42,9 @@
   ],
   "testFiles": {
     "owner": [
+      "src/renderer/src/pages/workspace/import-attached-connectors.test.ts",
+      "src/renderer/src/pages/workspace/import-attached-resources.test.ts",
+      "src/renderer/src/pages/workspace/import-package-attachment.test.ts",
       "src/renderer/src/pages/workspace/FilePreviewDialog.escape.test.tsx",
       "src/renderer/src/pages/workspace/FilePreviewDialog.focus.test.tsx",
       "src/renderer/src/pages/workspace/FilePreviewDialog.lifecycle.test.tsx",

@@ -4248,6 +4248,7 @@
     "Back to Marketplace": "返回市场",
     "Inspect source": "检查源",
     "Signing key fingerprint: {{fingerprint}}": "签名密钥指纹：{{fingerprint}}",
+    "Trust and import": "信任并导入",
     "Trust and add source": "信任并添加源",
     "Configured sources": "已配置的源",
     "User-added source": "用户添加的源",

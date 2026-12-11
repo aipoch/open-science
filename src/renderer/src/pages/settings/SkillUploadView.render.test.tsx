@@ -119,17 +119,13 @@ describe('SkillUploadView (batch upload)', () => {
 
   it('expands a bundle into one unchecked row per skill root; Select all + Import forwards each subPath', async () => {
     const onUploaded = vi.fn()
-    const onImportBusyChange = vi.fn()
     act(() => {
-      root.render(
-        <SkillUploadView onUploaded={onUploaded} onImportBusyChange={onImportBusyChange} />
-      )
+      root.render(<SkillUploadView onUploaded={onUploaded} onWriteInstead={vi.fn()} />)
     })
 
     const bundle = new File([new Uint8Array([1, 2, 3])], 'pack.zip', { type: 'application/zip' })
     await dropFiles([bundle])
 
-    expect(onImportBusyChange).not.toHaveBeenCalledWith(true)
     // Both skill roots inside the bundle become checklist rows, unchecked by default.
     expect(useSettingsStore.getState().previewSkillZip).toHaveBeenCalledTimes(1)
     expect(document.body.textContent).toContain('Found 2 skills')
@@ -157,8 +153,6 @@ describe('SkillUploadView (batch upload)', () => {
       { subPath: 'skills/one', replaceId: undefined },
       { subPath: 'skills/two', replaceId: undefined }
     ])
-    expect(onImportBusyChange).toHaveBeenCalledWith(true)
-    expect(onImportBusyChange).toHaveBeenLastCalledWith(false)
     expect(onUploaded).toHaveBeenCalled()
   })
 

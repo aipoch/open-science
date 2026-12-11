@@ -2,7 +2,7 @@ import { expect, type Locator, type Page } from '@playwright/test'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { createHash } from 'node:crypto'
-import { stat, writeFile, readFile, readdir, mkdir } from 'node:fs/promises'
+import { stat, writeFile, readFile, readdir, mkdir, rename } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { buildDeterministicSpecialistZip } from '@aipoch/specialists/node'
@@ -3372,6 +3372,20 @@ test('validates local resources and exports selected session resources flat', as
   const importButton = island.getByRole('button', { name: 'Import', exact: true })
   await expect(importButton).toBeVisible()
   await expect(importButton).toHaveAttribute('data-variant', 'default')
+  const captureIsland = async (name: string): Promise<void> => {
+    if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS !== '1') return
+    const panel = (await rightPanel.boundingBox())!
+    const bar = (await island.boundingBox())!
+    await page.screenshot({
+      path: testInfo.outputPath(name),
+      clip: {
+        x: panel.x,
+        y: panel.y,
+        width: panel.width,
+        height: bar.y + bar.height - panel.y + 48
+      }
+    })
+  }
   const captureImportStatus = async (name: string, title: string): Promise<void> => {
     if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS !== '1') return
     await page.evaluate(() => window.api.locale.setPreference({ preference: 'zh-Hans' }))
@@ -3399,60 +3413,96 @@ test('validates local resources and exports selected session resources flat', as
       })
       await titleText.click()
       await expect(details).toHaveCount(0)
-      const bar = (await island.boundingBox())!
-      await page.screenshot({
-        path: testInfo.outputPath(name),
-        clip: {
-          x: panel.x,
-          y: panel.y,
-          width: panel.width,
-          height: bar.y + bar.height - panel.y + 48
-        }
-      })
+      await captureIsland(name)
     } finally {
       await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
     }
   }
   await captureImportStatus('resource-before-import.png', '该技能未导入')
-  await importButton.click()
-  const review = page.getByRole('dialog', { name: 'Import', exact: true })
-  await expect(review).toBeVisible()
-  await expect(importDetails).toHaveCount(0)
-  await page.keyboard.press('Escape')
-  await expect(review).toBeHidden()
-  await expect(status).toHaveAttribute('aria-expanded', 'false')
-  await title.click()
-  await expect(importDetails).toBeVisible()
-  await importButton.click()
-  await review.getByRole('checkbox', { name: 'Select package-methods', exact: true }).check()
-  if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1')
-    await review.screenshot({ path: testInfo.outputPath('resource-import-dialog.png') })
-  await expect(importDetails).toBeHidden()
-  await review.getByRole('button', { name: 'Import selected (1)' }).click()
-  await expect(review).toBeHidden()
-  await expect(
-    rightPanel.getByRole('button', { name: /This Skill has been imported/ })
-  ).toBeVisible()
-  await expect(importButton).toBeHidden()
+  // Make the indexed attachment genuinely unreadable for one attempt in this disposable profile.
+  const skillPath = join(
+    await app.isolatedDataRoot(),
+    'uploads/attachment',
+    imported!.projectId,
+    imported!.sessionId,
+    'package-methods.zip'
+  )
+  const unavailable = skillPath + '.unavailable'
+  const disclosure = island.getByRole('button', { expanded: false })
+  const attachmentDialog = page.getByRole('dialog', { name: /^(Import|导入)$/ })
+  await page.evaluate(() => window.api.locale.setPreference({ preference: 'zh-Hans' }))
+  await expect(title).toHaveText('该技能未导入')
+  const restingHeight = (await island.boundingBox())!.height
+  const retry = island.getByRole('button', { name: '重试', exact: true })
+  await rename(skillPath, unavailable)
+  try {
+    await island.getByRole('button', { name: '导入', exact: true }).click()
+    const error = island.getByRole('alert')
+    await expect(error).toBeVisible()
+    await expect(error).toContainText('此文件已不可用')
+    await expect(retry).toBeEnabled()
+    await expect(disclosure).toBeVisible()
+    await expect(attachmentDialog).toHaveCount(0)
+    const buttonBox = (await retry.boundingBox())!
+    expect((await error.boundingBox())!.y).toBeGreaterThanOrEqual(buttonBox.y + buttonBox.height)
+    expect((await island.boundingBox())!.height).toBeGreaterThan(restingHeight)
+    await captureIsland('resource-import-error.png')
+    await island.getByRole('button', { name: '关闭错误提示', exact: true }).click()
+    await expect(error).toHaveCount(0)
+    await expect(retry).toBeEnabled()
+    await expect(disclosure).toBeVisible()
+    expect((await island.boundingBox())!.height).toEqual(restingHeight)
+    await captureIsland('resource-import-error-dismissed.png')
+  } finally {
+    await rename(unavailable, skillPath)
+  }
+
+  // Hold the real file read to observe the in-flight button, then let the normal import finish.
+  await page.evaluate(() => {
+    const read = File.prototype.arrayBuffer
+    const released = new Promise<void>((resolve) => {
+      document.addEventListener('release-skill-attachment-read', () => resolve(), { once: true })
+    })
+    File.prototype.arrayBuffer = async function () {
+      if (this.name === 'package-methods.zip') {
+        File.prototype.arrayBuffer = read
+        await released
+      }
+      return read.call(this)
+    }
+  })
+  try {
+    await retry.click()
+    await expect(island.getByRole('button', { name: '导入中…', exact: true })).toBeDisabled()
+    await expect(disclosure).toBeVisible()
+    await expect(attachmentDialog).toHaveCount(0)
+    await captureIsland('resource-importing.png')
+  } finally {
+    await page.evaluate(() => document.dispatchEvent(new Event('release-skill-attachment-read')))
+  }
+  await expect(title).toHaveText('该技能已导入')
+  await expect(island.getByRole('button', { name: '已导入', exact: true })).toBeDisabled()
+  await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
   await captureImportStatus('resource-after-import.png', '该技能已导入')
+  await page.evaluate(async () => {
+    const installed = (await window.api.settings.listSkills()).find(
+      (skill) => skill.name === 'package-methods' && skill.source === 'imported'
+    )
+    if (!installed) throw new Error('Imported fixture skill missing from the catalog.')
+    await window.api.settings.deleteSkill({ id: installed.id, source: 'imported' })
+  })
+  await expect(title).toHaveText('This Skill has not been imported')
+  await expect(importButton).toBeEnabled()
   await banner.getByRole('button', { name: uploadedConnectorName, exact: true }).click()
-  await importButton.click()
-  await review.getByRole('button', { name: 'Use configuration' }).click()
-  await review.getByRole('checkbox', { name: 'I trust this connector' }).check()
-  await review.getByRole('button', { name: 'Add connector', exact: true }).click()
-  await expect(review).toBeHidden()
-  await expect(island.getByRole('status')).toHaveText('This Connector has been imported')
-  await expect(importButton).toBeHidden()
+  await island.getByRole('button', { name: 'Trust and import', exact: true }).click()
+  await expect(title).toHaveText('This Connector has been imported')
+  await expect(attachmentDialog).toHaveCount(0)
   await captureImportStatus('connector-after-import.png', '该连接器已导入')
   await banner.getByRole('button', { name: 'Package UI fixture', exact: true }).click()
   await importButton.click()
-  const installSpecialist = review.getByRole('button', { name: 'Import and configure' })
-  await installSpecialist.click()
-  await expect(installSpecialist).toBeHidden()
-  await review.getByRole('button', { name: 'Close', exact: true }).first().click()
-  await expect(review).toBeHidden()
-  await expect(island.getByRole('status')).toHaveText('This Specialist has been imported')
-  await expect(importButton).toBeHidden()
+  await expect(title).toHaveText('This Specialist has been imported')
+  await expect(attachmentDialog).toHaveCount(0)
+  await captureImportStatus('specialist-after-import.png', '该专家已导入')
   await noteTab.click()
   await expect(rightPanel.getByTestId('package-resource-import-status')).toHaveCount(0)
   await rightPanel.getByRole('link', { name: /^PubMed$/i }).click()

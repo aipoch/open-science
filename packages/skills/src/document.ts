@@ -12,7 +12,7 @@ export {
 } from './skill-import-limits'
 export { isSafeSkillReferenceName } from './skill-reference-name'
 export { SAFE_SKILL_NAME, isUsableSkillName } from './skill-name'
-export { GITHUB_REPOSITORY_SEARCH_TOO_LONG_MESSAGE } from './types'
+export { GITHUB_REPOSITORY_SEARCH_TOO_LONG_MESSAGE, SKILL_NAME_CONFLICT_MESSAGE } from './types'
 export type {
   SkillActivationPolicy,
   SkillSource,
@@ -20,6 +20,7 @@ export type {
   AgentHomeSkillSource,
   SkillReplacementPreview,
   GitHubRepositorySearchView,
+  SkillBundleImportItem,
   SkillBundlePreview,
   SkillBundlePreviewResult,
   SkippedSkill,

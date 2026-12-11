@@ -4016,6 +4016,7 @@
     "Back to Marketplace": "Zurück zum Marktplatz",
     "Inspect source": "Quelle prüfen",
     "Signing key fingerprint: {{fingerprint}}": "Fingerabdruck des Signaturschlüssels: {{fingerprint}}",
+    "Trust and import": "Vertrauen und importieren",
     "Trust and add source": "Vertrauen und Quelle hinzufügen",
     "Configured sources": "Konfigurierte Quellen",
     "User-added source": "Vom Benutzer hinzugefügte Quelle",

@@ -4555,6 +4555,7 @@
     "Back to Marketplace": "Вернуться к маркетплейсу",
     "Inspect source": "Проверить источник",
     "Signing key fingerprint: {{fingerprint}}": "Отпечаток ключа подписи: {{fingerprint}}",
+    "Trust and import": "Доверять и импортировать",
     "Trust and add source": "Доверять и добавить источник",
     "Configured sources": "Настроенные источники",
     "User-added source": "Источник, добавленный пользователем",

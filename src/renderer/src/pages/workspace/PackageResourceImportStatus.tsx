@@ -1,5 +1,5 @@
-import { lazy, Suspense, useEffect, useId, useRef, useState } from 'react'
-import { CheckCircle2, ChevronDown, CircleHelp, Clock } from 'lucide-react'
+import { useEffect, useId, useRef, useState } from 'react'
+import { CheckCircle2, ChevronDown, CircleHelp, Clock, LoaderCircle } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import {
@@ -14,9 +14,14 @@ import { cn } from '@/lib/utils'
 import { usePackageAttachments } from '@/lib/package-attachments/use-package-attachments'
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
 
+import { unwrapIpcErrorDetail } from '../../../../shared/failure/messages'
+import { ErrorNotice } from '@/components/error-notice'
+import { useNavigationStore } from '@/stores/navigation-store'
+import { AttachmentImportConflict } from './attachment-import-conflict'
+
 import './package-resource-import-status.css'
 
-const ImportResourceDialog = lazy(() => import('./PackageResourceImportDialog'))
+type ImportState = 'idle' | 'running' | 'succeeded' | { error: Error; dismissed: boolean }
 
 function statusTitle(t: TFunction, result: PackageAttachmentResourceStatus): string {
   const total = result.items.length
@@ -61,7 +66,37 @@ function ResourceStatusIsland({
   const [failed, setFailed] = useState(false)
   const refreshStatus = useRef<() => void>(null)
   const [open, setOpen] = useState(false)
-  const [importOpen, setImportOpen] = useState(false)
+  const [action, setAction] = useState<ImportState>('idle')
+  const importRequest = useRef<AbortController | null>(null)
+  useEffect(() => () => importRequest.current?.abort(), [])
+
+  async function startImport(): Promise<void> {
+    if (importRequest.current) return
+    const request = new AbortController()
+    importRequest.current = request
+    setOpen(false)
+    setAction('running')
+    try {
+      const { importPackageAttachment } = await import('./import-package-attachment')
+      await importPackageAttachment({ projectId, sessionId, path, fileName, kind }, request.signal)
+      if (!request.signal.aborted) {
+        setAction('succeeded')
+        refreshStatus.current?.()
+      }
+    } catch (error) {
+      if (!request.signal.aborted) {
+        setAction({
+          error:
+            error instanceof Error
+              ? error
+              : new Error(t('Unable to read the selected content file.')),
+          dismissed: false
+        })
+      }
+    } finally {
+      importRequest.current = null
+    }
+  }
 
   useEffect(() => {
     const query = window.api.packageAttachments?.resourceStatus
@@ -86,6 +121,11 @@ function ResourceStatusIsland({
           if (active && !pending) {
             setResult(status)
             setFailed(false)
+            if (status?.items.every((item) => item.status === 'imported')) {
+              setAction((previous) => (typeof previous === 'object' ? 'succeeded' : previous))
+            } else {
+              setAction((previous) => (previous === 'succeeded' ? 'idle' : previous))
+            }
           }
         } catch {
           if (active && !pending) setFailed(true)
@@ -123,6 +163,20 @@ function ResourceStatusIsland({
     : complete
       ? 'bg-status-success-surface text-status-success-foreground dark:bg-status-success-dark-surface dark:text-status-success-dark-foreground'
       : 'bg-status-warning-surface text-status-warning-foreground dark:bg-status-warning-dark-surface dark:text-status-warning-dark-foreground'
+  const importError = typeof action === 'object' ? action : null
+  const recovery =
+    importError?.error instanceof AttachmentImportConflict ? importError.error.intent : null
+  const busy = action === 'running'
+  const done = action === 'succeeded'
+  const actionLabel = busy
+    ? t('Importing…')
+    : done
+      ? t('Imported')
+      : importError
+        ? t('Retry')
+        : kind === 'connector'
+          ? t('Trust and import')
+          : t('Import')
   const Icon = confirmed ? (complete ? CheckCircle2 : Clock) : CircleHelp
   return (
     <div className="shrink-0 px-2 pt-1 pb-2" data-testid="package-resource-import-status">
@@ -130,7 +184,7 @@ function ResourceStatusIsland({
         <PopoverAnchor asChild>
           <div
             className={cn(
-              'package-resource-status-header grid h-10 w-full min-w-0 grid-cols-[minmax(0,max-content)_auto_minmax(1.75rem,1fr)] rounded-md text-xs',
+              'package-resource-status-header grid w-full min-w-0 grid-cols-[minmax(0,max-content)_auto_minmax(1.75rem,1fr)] grid-rows-[2.5rem] rounded-md text-xs',
               open && 'rounded-b-none',
               tone
             )}
@@ -159,22 +213,55 @@ function ResourceStatusIsland({
                 />
               </button>
             </PopoverTrigger>
-            {confirmed && !complete && (
+            {((confirmed && !complete) || busy || done || importError) && (
               <div className="pointer-events-none col-start-2 row-start-1 flex items-center gap-2 ps-2">
                 <span aria-hidden="true" className="h-4 w-px shrink-0 bg-current opacity-30" />
                 <Button
                   type="button"
                   size="xs"
                   variant="default"
-                  className="pointer-events-auto"
-                  onClick={() => {
-                    setOpen(false)
-                    setImportOpen(true)
-                  }}
+                  className="pointer-events-auto disabled:pointer-events-auto disabled:opacity-100"
+                  disabled={busy || done}
+                  aria-busy={busy || undefined}
+                  onClick={() => void startImport()}
                 >
-                  {t('Import')}
+                  {busy && (
+                    <LoaderCircle
+                      aria-hidden="true"
+                      className="animate-spin motion-reduce:animate-none"
+                    />
+                  )}
+                  {actionLabel}
                 </Button>
               </div>
+            )}
+            {importError && !importError.dismissed && (
+              <ErrorNotice
+                inline
+                tone="red"
+                role="alert"
+                className="col-span-full mx-3 mb-2 max-h-40 overflow-y-auto"
+                description={
+                  unwrapIpcErrorDetail(importError.error.message) ||
+                  t('Unable to read the selected content file.')
+                }
+                dismissButton={{
+                  label: t('Dismiss error'),
+                  onClick: () => setAction({ ...importError, dismissed: true })
+                }}
+                secondaryButton={
+                  recovery
+                    ? {
+                        label:
+                          recovery.resource === 'connectors' && recovery.view?.kind === 'add'
+                            ? t('Use configuration')
+                            : t('View details'),
+                        onClick: () =>
+                          useNavigationStore.getState().openResourceCenter('user', recovery)
+                      }
+                    : undefined
+                }
+              />
             )}
           </div>
         </PopoverAnchor>
@@ -228,21 +315,6 @@ function ResourceStatusIsland({
           </div>
         </PopoverPanel>
       </Popover>
-      {importOpen && (
-        <Suspense fallback={null}>
-          <ImportResourceDialog
-            projectId={projectId}
-            sessionId={sessionId}
-            path={path}
-            fileName={fileName}
-            kind={kind}
-            onClose={() => {
-              setImportOpen(false)
-              refreshStatus.current?.()
-            }}
-          />
-        </Suspense>
-      )}
     </div>
   )
 }

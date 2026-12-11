@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ConnectorExportView } from './ConnectorExportView'
 import { ConnectorImportView } from './ConnectorImportView'
-import { parseConnectorTemplate } from '../../../../shared/connector-template'
 
 let container: HTMLDivElement
 let root: Root
@@ -113,42 +112,6 @@ describe('Connector configuration transfer views', () => {
     act(() => buttonNamed('Use configuration')?.click())
     expect(onUse).toHaveBeenCalledWith(definition)
   })
-
-  it.each([false, true])(
-    'links the installed connector alongside any addable candidates (mixed: %s)',
-    (mixed) => {
-      const servers = {
-        'local-id': { command: 'new-command' },
-        ...(mixed ? { another: { command: 'other-command' } } : {})
-      }
-      const preview = parseConnectorTemplate(JSON.stringify({ mcpServers: servers }), {
-        existingNames: ['local-id']
-      })
-      const onViewExisting = vi.fn()
-      const onUse = vi.fn()
-      act(() =>
-        root.render(
-          <ConnectorImportView
-            initialSelection={{ cancelled: false, fileName: 'research.json', preview }}
-            onViewExisting={onViewExisting}
-            onUse={onUse}
-            onCancel={vi.fn()}
-          />
-        )
-      )
-      act(() => buttonNamed('View details')!.click())
-      expect(onViewExisting).toHaveBeenCalledWith('local-id')
-      expect(onUse).not.toHaveBeenCalled()
-      const use = buttonNamed('Use configuration')!
-      expect(use.disabled).toBe(!mixed)
-      if (mixed) {
-        act(() => use.click())
-        expect(onUse).toHaveBeenCalledWith(
-          expect.objectContaining({ name: 'another', command: 'other-command' })
-        )
-      }
-    }
-  )
 
   it('shows import diagnostics and keeps invalid configurations unusable', async () => {
     window.api = {

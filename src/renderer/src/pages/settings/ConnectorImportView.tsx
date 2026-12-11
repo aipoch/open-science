@@ -19,8 +19,6 @@ import { useFileDropZone } from '@/hooks/useFileDropZone'
 import { localizeConnectorError } from './connector-error-message'
 
 type ConnectorImportViewProps = {
-  onViewExisting?: (name: string) => void
-  initialSelection?: ConnectorTemplateSelectionResult
   onUse: (definition: ConnectorTemplateDefinition) => void
   onCancel: () => void
 }
@@ -43,17 +41,13 @@ const transportLabel = (
       : t('SSE')
 
 export function ConnectorImportView({
-  initialSelection,
-  onViewExisting,
   onUse,
   onCancel
 }: ConnectorImportViewProps): React.JSX.Element {
   const { t } = useTranslation()
 
   const fileInput = useRef<HTMLInputElement>(null)
-  const [selection, setSelection] = useState<ConnectorTemplateSelectionResult | undefined>(
-    initialSelection
-  )
+  const [selection, setSelection] = useState<ConnectorTemplateSelectionResult>()
   const [selectedDefinitionIndex, setSelectedDefinitionIndex] = useState(0)
   const [selecting, setSelecting] = useState(false)
   const [error, setError] = useState<string>()
@@ -150,33 +144,29 @@ export function ConnectorImportView({
             }}
           />
         )}
-        {!initialSelection && (
-          <button
-            type="button"
-            {...dropZoneProps}
-            disabled={selecting}
-            onClick={() =>
-              isDesktopRenderer() ? void applySelection() : fileInput.current?.click()
-            }
-            className="relative flex w-full cursor-pointer flex-col items-center gap-3 rounded-lg border border-dashed border-border bg-muted/20 px-6 py-10 text-center transition-colors motion-reduce:transition-none hover:bg-muted/40 disabled:cursor-default disabled:opacity-60"
-          >
-            {isDragging ? (
-              <FileDropOverlay label={t('Drop to validate')} className="rounded-lg" />
-            ) : null}
-            <span className="inline-flex size-12 items-center justify-center rounded-full bg-muted text-muted-foreground">
-              <Upload className="size-5" aria-hidden="true" />
-            </span>
-            <span className="text-sm font-medium text-foreground">
-              {selecting ? t('Validating…') : t('Drag and drop or click to choose')}
-            </span>
-            <span className="max-w-sm text-xs text-muted-foreground">
-              {t(
-                'Choose one .json file up to {{size}}. Credential values are never imported from the file.',
-                { size: kb(CONNECTOR_TEMPLATE_MAX_BYTES) }
-              )}
-            </span>
-          </button>
-        )}
+        <button
+          type="button"
+          {...dropZoneProps}
+          disabled={selecting}
+          onClick={() => (isDesktopRenderer() ? void applySelection() : fileInput.current?.click())}
+          className="relative flex w-full cursor-pointer flex-col items-center gap-3 rounded-lg border border-dashed border-border bg-muted/20 px-6 py-10 text-center transition-colors motion-reduce:transition-none hover:bg-muted/40 disabled:cursor-default disabled:opacity-60"
+        >
+          {isDragging ? (
+            <FileDropOverlay label={t('Drop to validate')} className="rounded-lg" />
+          ) : null}
+          <span className="inline-flex size-12 items-center justify-center rounded-full bg-muted text-muted-foreground">
+            <Upload className="size-5" aria-hidden="true" />
+          </span>
+          <span className="text-sm font-medium text-foreground">
+            {selecting ? t('Validating…') : t('Drag and drop or click to choose')}
+          </span>
+          <span className="max-w-sm text-xs text-muted-foreground">
+            {t(
+              'Choose one .json file up to {{size}}. Credential values are never imported from the file.',
+              { size: kb(CONNECTOR_TEMPLATE_MAX_BYTES) }
+            )}
+          </span>
+        </button>
 
         {selection && !selection.cancelled ? (
           <p className="-mt-3 truncate text-center text-xs text-muted-foreground">
@@ -254,19 +244,6 @@ export function ConnectorImportView({
               >
                 <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
                 <span>{localizeConnectorError(item.message, t)}</span>
-                {onViewExisting && item.existingConnectorName && (
-                  <Button
-                    type="button"
-                    variant="link"
-                    size="xs"
-                    aria-label={t('View details for {{name}}', {
-                      name: item.existingConnectorName
-                    })}
-                    onClick={() => onViewExisting(item.existingConnectorName!)}
-                  >
-                    {t('View details')}
-                  </Button>
-                )}
               </div>
             ))}
           </div>

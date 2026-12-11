@@ -4155,6 +4155,7 @@
     "Back to Marketplace": "マーケットプレイスに戻る",
     "Inspect source": "ソースを検査",
     "Signing key fingerprint: {{fingerprint}}": "署名キーのフィンガープリント：{{fingerprint}}",
+    "Trust and import": "信頼してインポート",
     "Trust and add source": "信頼してソースを追加",
     "Configured sources": "設定済みのソース",
     "User-added source": "ユーザーが追加したソース",
