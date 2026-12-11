@@ -1,3 +1,4 @@
+import type { TeamLiteratureCommand } from '../team-literature'
 import type { OverviewBatchRequest, OverviewBatch } from '../literature-overview-batch'
 import type {
   LiteratureSourceSearchRequest,
@@ -80,6 +81,7 @@ import {
   callable,
   ELECTRON,
   EVENT,
+  LOCAL,
   RUNTIME_VALIDATED,
   WEB,
   type AcpListener,
@@ -239,6 +241,13 @@ export const contracts = {
   'literature.search': callable<
     (request: LiteratureCatalogSearchRequest) => Promise<LiteratureCatalogSearchPage>
   >()('literature', ['literature:search', WEB, undefined, undefined, RUNTIME_VALIDATED]),
+  'literature.team': callable<TeamLiteratureCommand>()('literature', [
+    'literature:team',
+    LOCAL,
+    undefined,
+    undefined,
+    RUNTIME_VALIDATED
+  ]),
   'literature.transact': callable<
     (command: LiteratureCatalogCommand) => Promise<LiteratureCatalogReceipt>
   >()('literature', ['literature:transact', WEB, undefined, undefined, RUNTIME_VALIDATED])

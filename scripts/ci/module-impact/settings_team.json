@@ -25,7 +25,7 @@
     "src/main/settings/team-credential-store.ts",
     "src/main/settings/team-provider.ts"
   ],
-  "consumerModules": ["settings_service_facade"],
+  "consumerModules": ["settings_service_facade", "main_literature"],
   "testFiles": {
     "owner": [
       "src/main/settings/team-account-owner.test.ts",
@@ -45,7 +45,7 @@
       "src/preload/index.test.ts",
       "src/shared/renderer-contract-catalog.test.ts"
     ],
-    "consumer": ["src/main/settings/ipc.test.ts"]
+    "consumer": ["src/main/settings/ipc.test.ts", "src/main/literature/team-service.test.ts"]
   },
   "capabilityOverlays": [],
   "fallbackCapability": "main_runtime"

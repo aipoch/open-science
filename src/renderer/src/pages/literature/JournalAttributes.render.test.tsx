@@ -597,6 +597,42 @@ it('keeps only the most recently opened journal attribute popover', async () => 
   await waitFor(() => expect(document.activeElement).toBe(triggers[2]))
 })
 
+it('uses displaySource instead of internal team prefixes in labels and tooltips', async () => {
+  const journals = vi.fn(async (request: JournalRequest) =>
+    request.action === 'resolve'
+      ? {
+          matches: request.identities.map(() => ({
+            status: 'matched' as const,
+            identity: { name: 'Imaginary Review', aliases: [], issns: [], externalIds: [] },
+            attributes: [
+              {
+                key: 'team:signal',
+                label: 'Signal',
+                kind: 'number' as const,
+                value: '9.4',
+                source: 'team:a1b2c3d4:Team JCR',
+                displaySource: 'Team JCR',
+                year: 2026,
+                colors: {}
+              }
+            ]
+          }))
+        }
+      : { datasets: [] }
+  )
+  Object.defineProperty(window, 'api', {
+    configurable: true,
+    value: { literature: { journals, onChanged: () => () => {} } }
+  })
+  render(<JournalAttributes item={item} detail />)
+  const button = await screen.findByRole('button', { name: 'Signal · Team JCR 2026' })
+  expect(screen.queryByText(/team:a1b2c3d4:/)).toBeNull()
+  fireEvent.focus(button)
+  const tooltip = await screen.findByRole('tooltip')
+  expect(tooltip.textContent).toContain('Team JCR')
+  expect(tooltip.textContent).not.toContain('team:a1b2c3d4:')
+})
+
 let testJournalStore: ReturnType<typeof useJournalStore>
 function Capture({ children }: { children: React.ReactNode }): React.ReactNode {
   const store = useJournalStore()

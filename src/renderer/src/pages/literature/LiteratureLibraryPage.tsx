@@ -30,6 +30,7 @@ import { LiteratureDetailOverview } from './detail/LiteratureDetailOverview'
 import { LiteratureMergeDialog } from './duplicates/LiteratureMergeDialog'
 import { useLiteratureMerge } from './duplicates/useLiteratureMerge'
 import { LiteratureLinkImportDialog } from './imports/LiteratureLinkImportDialog'
+import { LiteratureShareToTeamDialog } from './imports/LiteratureShareToTeamDialog'
 import {
   LiteratureSourceSearchDialog,
   type SourceSearchDestination
@@ -48,7 +49,8 @@ import { useLiteraturePdfStaging } from './imports/useLiteraturePdfStaging'
 import {
   useDisplayedJournalDatasets,
   useJournalDatasets,
-  useJournalSourceYears
+  useJournalSourceYears,
+  useJournalStore
 } from './journals/journal-attribute-store'
 import { LiteratureCandidateDialog } from './list/LiteratureCandidateDialog'
 import { LiteratureInboxList } from './list/LiteratureInboxList'
@@ -163,6 +165,9 @@ import { LiteratureAddMenu } from './list/LiteratureLibraryMenus'
 import { itemDescription } from './literature-item-display'
 
 import { LiteratureRowActions } from './list/LiteratureItemRow'
+import { TeamLiteratureView } from './team/TeamLiteratureView'
+import type { TeamLiteratureTarget } from './team/TeamSidebarSection'
+import { useTeamLiterature } from './team/useTeamLiterature'
 
 const JournalManager = lazy(() =>
   import('./JournalManager').then((module) => ({ default: module.JournalManager }))
@@ -200,6 +205,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
   const journalDatasets = useJournalDatasets()
   const displayedJournalDatasets = useDisplayedJournalDatasets()
   const journalSourceYears = useJournalSourceYears()
+  const { refreshJournalAttributes } = useJournalStore()
   const { i18n, t } = useTranslation()
 
   const activeProjectId = useNavigationStore((state) => state.activeProjectId)
@@ -355,6 +361,12 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
   const [citationStylesOpen, setCitationStylesOpen] = useState(false)
   const [journalsOpen, setJournalsOpen] = useState(false)
   const [journalsVisited, setJournalsVisited] = useState(false)
+  const [teamOpen, setTeamOpen] = useState(false)
+  const [teamTarget, setTeamTarget] = useState<TeamLiteratureTarget>({ kind: 'all' })
+  const [sharePending, setSharePending] = useState<{
+    connectionKey: string
+    itemIds: string[]
+  }>()
   const closeJournals = useCallback(() => setJournalsOpen(false), [])
   const pdfInputRef = useRef<HTMLInputElement>(null)
   const importPdfInputRef = useRef<HTMLInputElement>(null)
@@ -410,6 +422,60 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     setCitationStyles(next)
     if (!next.some(({ id }) => id === citationStyleRef.current)) citationStyleRef.current = 'apa'
   }, [])
+
+  const team = useTeamLiterature({
+    onResourcesSynced: () => {
+      refreshJournalAttributes()
+      void hostApi.literature.citationStyles({ kind: 'list' }).then(
+        ({ styles }) => updateCitationStyles(styles),
+        () => undefined
+      )
+    }
+  })
+
+  // 团队登录状态或组织切换时，立即关闭未确认的共享弹窗并刷新引文样式（移除旧团队样式）。
+  const previousTeamConnectionRef = useRef(team.connectionKey)
+  useEffect(() => {
+    if (previousTeamConnectionRef.current === team.connectionKey) return
+    previousTeamConnectionRef.current = team.connectionKey
+    setSharePending(undefined)
+    setCitationStyles((current) => {
+      if (!current) return current
+      const next = current.filter(({ source }) => source !== 'team')
+      if (!next.some(({ id }) => id === citationStyleRef.current)) citationStyleRef.current = 'apa'
+      return next.length === current.length ? current : next
+    })
+    let active = true
+    void hostApi.literature.citationStyles({ kind: 'list' }).then(
+      ({ styles }) => {
+        if (active) updateCitationStyles(styles)
+      },
+      () => undefined
+    )
+    return () => {
+      active = false
+    }
+  }, [hostApi.literature, team.connectionKey, updateCitationStyles])
+
+  const openTeamLibrary = useCallback(
+    (target: TeamLiteratureTarget): void => {
+      setCitationStylesOpen(false)
+      setJournalsOpen(false)
+      setDuplicatesOpen(false)
+      setTeamOpen(true)
+      setTeamTarget(target)
+      clearSelection()
+    },
+    [clearSelection]
+  )
+
+  const openShareToTeam = useCallback(
+    (itemIds: string[]): void => {
+      if (!team.isAuthenticated || itemIds.length === 0) return
+      setSharePending({ connectionKey: team.connectionKey, itemIds })
+    },
+    [team.connectionKey, team.isAuthenticated]
+  )
 
   const [removedDetailItemId, setRemovedDetailItemId] = useState<string>()
   const detailInteractionRef = useRef(0)
@@ -471,6 +537,9 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     queueMicrotask(() => {
       if (!active) return
       setDuplicatesOpen(false)
+      setTeamOpen(false)
+      setCitationStylesOpen(false)
+      setJournalsOpen(false)
       setSection('library')
       setCollectionId(undefined)
       setProjectId(undefined)
@@ -548,7 +617,11 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
   useEffect(() => {
     if (pendingLiteratureLibrarySection !== 'library') return
     queueMicrotask(() => {
+      setTeamOpen(false)
       setDuplicatesOpen(false)
+      setTeamOpen(false)
+      setCitationStylesOpen(false)
+      setJournalsOpen(false)
       setSection('library')
       setCollectionId(undefined)
       setProjectId(undefined)
@@ -561,7 +634,11 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     if (!pendingLiteratureProjectId) return
     const nextProjectId = pendingLiteratureProjectId
     queueMicrotask(() => {
+      setTeamOpen(false)
       setDuplicatesOpen(false)
+      setTeamOpen(false)
+      setCitationStylesOpen(false)
+      setJournalsOpen(false)
       setSection('library')
       setCollectionId(undefined)
       setProjectId(nextProjectId)
@@ -574,7 +651,11 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     if (!pendingLiteratureCollectionId) return
     const nextCollectionId = pendingLiteratureCollectionId
     queueMicrotask(() => {
+      setTeamOpen(false)
       setDuplicatesOpen(false)
+      setTeamOpen(false)
+      setCitationStylesOpen(false)
+      setJournalsOpen(false)
       setSection('library')
       setSmartFilter('match')
       setSmartDecisionSource('all')
@@ -731,6 +812,15 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     const page = await hostApi.literature.search({ ...buildEntriesRequest(0), allItemIds: true })
     if (!page.itemIds) throw new Error('Literature membership is unavailable.')
     return page.itemIds.filter((id) => !excludedMatchingIds.has(id))
+  }
+  const shareSelectionToTeam = (): void => {
+    void resolveSelectedItemIds()
+      .then((ids) => {
+        if (ids.length > 0) openShareToTeam(ids)
+      })
+      .catch(() => {
+        /* 无法解析选中条目时保持当前界面。 */
+      })
   }
 
   const { setReadingStatus, readingStatusError, readingStatusPending } = useLiteratureReadingStatus(
@@ -894,6 +984,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
   const selectionBlocked = smartTableBlocked || readingStatusPending
 
   const selectLibrary = (nextCollectionId?: string): void => {
+    setTeamOpen(false)
     setCitationStylesOpen(false)
     setJournalsOpen(false)
     setDuplicatesOpen(false)
@@ -1174,6 +1265,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
   })
 
   const selectProject = (nextProjectId: string): void => {
+    setTeamOpen(false)
     setCitationStylesOpen(false)
     setJournalsOpen(false)
     setDuplicatesOpen(false)
@@ -1184,6 +1276,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
   }
 
   const selectSection = (nextSection: Exclude<LibrarySection, 'library'>): void => {
+    setTeamOpen(false)
     setCitationStylesOpen(false)
     setJournalsOpen(false)
     setDuplicatesOpen(false)
@@ -1673,7 +1766,8 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     setReadingStatus,
     previewFirstAttachment,
     setItemsLifecycle,
-    requestPermanentDeletion
+    requestPermanentDeletion,
+    ...(team.isAuthenticated ? { shareToTeam: openShareToTeam } : {})
   })
   useLayoutEffect(() => {
     rowActions.current = {
@@ -1682,7 +1776,8 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
       setReadingStatus,
       previewFirstAttachment,
       setItemsLifecycle,
-      requestPermanentDeletion
+      requestPermanentDeletion,
+      ...(team.isAuthenticated ? { shareToTeam: openShareToTeam } : {})
     }
   })
 
@@ -1733,12 +1828,14 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
             selectLibrary,
             selectProject,
             openDuplicates: () => {
+              setTeamOpen(false)
               setCitationStylesOpen(false)
               setJournalsOpen(false)
               setDuplicatesOpen(true)
               clearSelection()
             },
             openJournals: () => {
+              setTeamOpen(false)
               setCitationStylesOpen(false)
               setJournalsVisited(true)
               setJournalsOpen(true)
@@ -1746,6 +1843,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
               clearSelection()
             },
             openCitationStyles: () => {
+              setTeamOpen(false)
               setJournalsOpen(false)
               setCitationStylesOpen(true)
               setDuplicatesOpen(false)
@@ -1757,6 +1855,10 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
           libraryEntryRef={libraryEntryRef}
           returnLabel={returnLabel}
           openCreateCollection={openCreateCollection}
+          team={team}
+          teamOpen={teamOpen}
+          teamTarget={teamTarget}
+          onSelectTeamTarget={openTeamLibrary}
         />
 
         <section className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
@@ -1790,6 +1892,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                 <JournalManager
                   embedded
                   active={journalsOpen}
+                  team={team}
                   onClose={closeJournals}
                   onOpenItem={openJournalReference}
                 />
@@ -1799,9 +1902,19 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
           {citationStylesOpen ? (
             <CitationStylesView
               embedded
+              team={team}
               styles={citationStyles}
               onBack={() => setCitationStylesOpen(false)}
               onStylesChange={updateCitationStyles}
+            />
+          ) : null}
+          {teamOpen ? (
+            <TeamLiteratureView
+              controller={team}
+              target={teamTarget}
+              onSelectTarget={openTeamLibrary}
+              onBack={() => setTeamOpen(false)}
+              onPreview={setPreviewItem}
             />
           ) : null}
           <FileDropZone
@@ -1812,6 +1925,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
               section !== 'library' ||
               Boolean(
                 selectedCollection?.smart ||
+                teamOpen ||
                 citationStylesOpen ||
                 journalsOpen ||
                 duplicatesOpen ||
@@ -1825,7 +1939,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
             }
             className={cn(
               'flex h-full min-h-0 w-full max-w-none flex-col px-4 py-6 lg:px-6 lg:py-8',
-              (citationStylesOpen || journalsOpen || duplicatesOpen) && 'hidden'
+              (teamOpen || citationStylesOpen || journalsOpen || duplicatesOpen) && 'hidden'
             )}
           >
             <LiteratureLibraryHeader
@@ -2252,6 +2366,9 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                                         setMergeOpen={setMergeOpen}
                                         runLifecycleAction={runLifecycleAction}
                                         requestPermanentDeletion={requestPermanentDeletion}
+                                        shareToTeam={
+                                          team.isAuthenticated ? shareSelectionToTeam : undefined
+                                        }
                                       />
                                     )}
                                   </>
@@ -3076,6 +3193,22 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
           />
         ) : null}
         {batchProjectFormDialog.dialog}
+        <LiteratureShareToTeamDialog
+          open={
+            sharePending !== undefined &&
+            sharePending.connectionKey === team.connectionKey &&
+            team.isAuthenticated
+          }
+          controller={team}
+          localItemIds={sharePending?.itemIds ?? []}
+          collections={team.summary?.collections ?? []}
+          describeItem={(itemId) => items.find((item) => item.id === itemId)?.item.title}
+          onClose={() => setSharePending(undefined)}
+          onShared={() => {
+            void team.refreshSummary()
+            setLibraryCountRevision((value) => value + 1)
+          }}
+        />
         <LiteratureFilePreviewDialog
           onFocusFallback={focusPreviewFallback}
           item={previewItem}

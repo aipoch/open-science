@@ -7,14 +7,17 @@ import { describe, expect, it } from 'vitest'
 // change from reintroducing a blocking dialog, a second HTTP client, or a renderer-side credential.
 
 const SETTINGS_DIR = join(process.cwd(), 'src/main/settings')
+const LITERATURE_DIR = join(process.cwd(), 'src/main/literature')
 const RENDERER_DIR = join(process.cwd(), 'src/renderer/src')
 
 const teamSources = (): Array<{ file: string; source: string }> =>
-  readdirSync(SETTINGS_DIR)
-    .filter(
-      (file) => file.startsWith('team-') && file.endsWith('.ts') && !file.endsWith('.test.ts')
-    )
-    .map((file) => ({ file, source: readFileSync(join(SETTINGS_DIR, file), 'utf8') }))
+  [SETTINGS_DIR, LITERATURE_DIR].flatMap((directory) =>
+    readdirSync(directory)
+      .filter(
+        (file) => file.startsWith('team-') && file.endsWith('.ts') && !file.endsWith('.test.ts')
+      )
+      .map((file) => ({ file, source: readFileSync(join(directory, file), 'utf8') }))
+  )
 
 const rendererSources = (): string[] => {
   const files: string[] = []

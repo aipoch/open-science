@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createLogger } from '@aipoch/diagnostics/node'
 import { readDurableJsonFile, writeDurableJsonFile } from '@aipoch/durable-files'
@@ -10,6 +11,7 @@ import {
   literatureOverviewReadySchema,
   literatureOverviewSectionsSchema,
   literatureOverviewSource,
+  sharedLiteratureOverviewSchema,
   type LiteratureOverview,
   type LiteratureOverviewIssue,
   type LiteratureOverviewMindMap,
@@ -116,7 +118,19 @@ function groundedMindMap(
   return count ? mindMap : undefined
 }
 
-// One latest result per reference/language. Source identity prevents reuse after edits.
+const sharedOverviewFileSchema = z.array(
+  z.strictObject({
+    updatedAt: z.iso.datetime({ offset: true }),
+    overview: sharedLiteratureOverviewSchema
+  })
+)
+export type SharedOverviewEntry = z.infer<typeof sharedOverviewFileSchema>[number]
+const legacySharedOverviewFileSchema = z.array(sharedLiteratureOverviewSchema)
+// Match the team API response cap.
+const sharedOverviewFileLimit = 16 * 1024 * 1024
+
+// Keep local generations per language and team copies separately so syncing cannot replace a
+// local result. Both use the same source identity to prevent reuse after edits.
 export class LiteratureOverviewStore {
   constructor(private readonly root: () => string) {}
   private path(request: LiteratureOverviewRequest): string {
@@ -125,28 +139,98 @@ export class LiteratureOverviewStore {
       .digest('hex')
     return join(this.root(), key + '.json')
   }
+  private sharedDirectory(itemId: string): string {
+    return join(this.root(), 'team', createHash('sha256').update(itemId).digest('hex'))
+  }
+
+  private async sharedCopies(request: LiteratureOverviewRequest): Promise<LiteratureOverview[]> {
+    const directory = this.sharedDirectory(request.itemId)
+    const files = await readdir(directory, { withFileTypes: true }).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return []
+        throw error
+      }
+    )
+    const sources = await Promise.all(
+      files
+        .filter((file) => file.isFile() && /^[a-f0-9]{64}\.json$/u.test(file.name))
+        .map((file) =>
+          readDurableJsonFile(
+            join(directory, file.name),
+            (text) => sharedOverviewFileSchema.parse(JSON.parse(text)),
+            {},
+            { maxBytes: sharedOverviewFileLimit }
+          )
+        )
+    )
+    return sources
+      .flatMap((source) => (source.status === 'found' ? source.value : []))
+      .filter(({ overview }) => overview.sourceKey === request.expectedSourceKey)
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+      .map(({ overview }) => overview)
+  }
+
   read(request: LiteratureOverviewRequest): Promise<LiteratureOverview | undefined> {
     return withDataRootWrite(async () => {
-      const result = await readDurableJsonFile(
+      const local = await readDurableJsonFile(
         this.path(request),
         (text) => {
           const envelope = JSON.parse(text)
           if (envelope.version !== 1) throw new Error('Unsupported overview version.')
-          // Keep the released version-1 envelope key so saved overviews remain readable.
-          return literatureOverviewReadySchema.parse(envelope.snapshot)
+          const snapshot = literatureOverviewReadySchema.parse(envelope.snapshot)
+          // Recognize files written by the earlier team sync implementation.
+          return typeof envelope.sharedAt === 'string'
+            ? { ...snapshot, sharedLanguage: request.language }
+            : snapshot
         },
         {},
         { maxBytes: 100_000 }
       )
-      return result.status === 'found' && result.value.sourceKey === request.expectedSourceKey
-        ? result.value
-        : undefined
+      const saved =
+        local.status === 'found' && local.value.sourceKey === request.expectedSourceKey
+          ? local.value
+          : undefined
+      if (saved && !('sharedLanguage' in saved)) return saved
+      if (!request.includeShared) return undefined
+
+      const language = request.language.toLowerCase()
+      const sameLanguage = (overview: LiteratureOverview): boolean =>
+        'sharedLanguage' in overview && overview.sharedLanguage.toLowerCase() === language
+      const shared = await this.sharedCopies(request)
+      const matching = shared.find(sameLanguage)
+      if (matching) return matching
+      if (saved) return saved
+
+      // Earlier builds stored a single team file per local reference, without source identity.
+      const legacyKey = createHash('sha256').update(request.itemId).digest('hex')
+      const legacy = await readDurableJsonFile(
+        join(this.root(), 'team-' + legacyKey + '.json'),
+        (text) => legacySharedOverviewFileSchema.parse(JSON.parse(text)),
+        {},
+        { maxBytes: sharedOverviewFileLimit }
+      )
+      const current =
+        legacy.status === 'found'
+          ? legacy.value.filter(({ sourceKey }) => sourceKey === request.expectedSourceKey)
+          : []
+      return current.find(sameLanguage) ?? shared[0] ?? current[0]
     })
   }
+
   write(request: LiteratureOverviewRequest, overview: LiteratureOverview): Promise<void> {
     return withDataRootWrite(() =>
       writeDurableJsonFile(this.path(request), JSON.stringify({ version: 1, snapshot: overview }))
     )
+  }
+
+  replaceShared(itemId: string, sourceId: string, overviews: SharedOverviewEntry[]): Promise<void> {
+    return withDataRootWrite(async () => {
+      const key = createHash('sha256').update(sourceId).digest('hex')
+      const contents = JSON.stringify(overviews)
+      if (Buffer.byteLength(contents) > sharedOverviewFileLimit)
+        throw new Error('Team overview file exceeds the storage limit.')
+      await writeDurableJsonFile(join(this.sharedDirectory(itemId), key + '.json'), contents)
+    })
   }
 }
 

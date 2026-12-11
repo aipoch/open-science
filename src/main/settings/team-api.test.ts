@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -651,5 +652,266 @@ describe('Team Skill endpoints', () => {
       new AbortController().signal
     )
     expect(onProgress).toHaveBeenLastCalledWith(archive.length, archive.length)
+  })
+})
+
+describe('Team literature API', () => {
+  const timestamp = '2026-12-08T01:02:03.123456Z'
+  const download = {
+    url: 'https://objects.example.test/literature?signature=temporary',
+    expires_at: timestamp,
+    filename: 'data.json.gz',
+    size_bytes: 3,
+    sha256: 'a'.repeat(64)
+  }
+  const attachment = {
+    id: 'attachment_001',
+    kind: 'fullText',
+    title: '',
+    filename: 'paper.pdf',
+    content_type: 'application/pdf',
+    size_bytes: 3,
+    sha256: createHash('sha256').update('PDF').digest('hex'),
+    page_count: null,
+    created_at: timestamp
+  }
+  const fields = {
+    item_id: 'item_001',
+    attachment_kind: 'fullText' as const,
+    filename: attachment.filename,
+    content_type: attachment.content_type,
+    sha256: attachment.sha256
+  }
+
+  it('authenticates reads, maps list filters including false, and encodes lookups as JSON', async () => {
+    const network = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(200, { items: [], page: 2, page_size: 100, total: 4 }))
+      .mockResolvedValueOnce(jsonResponse(200, { matches: [] }))
+      .mockResolvedValueOnce(jsonResponse(200, download))
+    const api = new TeamApi({ fetch: network })
+    const signal = new AbortController().signal
+    await expect(
+      api.teamLiterature(
+        SERVER,
+        'test-token',
+        {
+          action: 'list',
+          query: { collectionId: 'collection_1', q: 'a + b', hasPdf: false, page: 2, pageSize: 100 }
+        },
+        signal
+      )
+    ).resolves.toMatchObject({ total: 4 })
+    const [url, init] = network.mock.calls[0]
+    expect(new URL(String(url)).pathname).toBe('/api/literature/items')
+    expect(Object.fromEntries(new URL(String(url)).searchParams)).toEqual({
+      q: 'a + b',
+      collection_id: 'collection_1',
+      has_pdf: 'false',
+      page: '2',
+      page_size: '100'
+    })
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test-token')
+    expect(init).toMatchObject({ credentials: 'omit', redirect: 'error' })
+
+    const identifiers = [{ scheme: 'doi', value: '10.1234/example' }]
+    await api.teamLiterature(SERVER, 'test-token', { action: 'lookup', identifiers }, signal)
+    expect(network.mock.calls[1][0]).toBe(SERVER + '/api/literature/items/lookup')
+    expect(JSON.parse(String(network.mock.calls[1][1]?.body))).toEqual({ identifiers })
+    await expect(
+      api.teamLiterature(
+        SERVER,
+        'test-token',
+        {
+          action: 'downloadBlob',
+          kind: 'journal',
+          id: 'journal_001'
+        },
+        signal
+      )
+    ).resolves.toEqual(download)
+    expect(network.mock.calls[2][0]).toBe(
+      SERVER + '/api/literature/downloads?kind=journal&id=journal_001'
+    )
+  })
+
+  it('parses summary storage breakdown fields and tolerates additive server response fields', async () => {
+    const network = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      jsonResponse(200, {
+        role: 'org_admin',
+        org_name: 'QA Team',
+        quota_bytes: 10_000,
+        used_bytes: 3_500,
+        literature_used_bytes: 2_000,
+        cases_used_bytes: 1_500,
+        max_attachment_bytes: 1_000,
+        active_item_count: 2,
+        trash_item_count: 1,
+        collections: [],
+        journal_datasets: [],
+        citation_styles: [],
+        future_server_field: 'ignored'
+      })
+    )
+    const api = new TeamApi({ fetch: network })
+    const summary = await api.teamLiterature(
+      SERVER,
+      'test-token',
+      { action: 'summary' },
+      new AbortController().signal
+    )
+    expect(summary).toEqual({
+      role: 'org_admin',
+      org_name: 'QA Team',
+      quota_bytes: 10_000,
+      used_bytes: 3_500,
+      literature_used_bytes: 2_000,
+      cases_used_bytes: 1_500,
+      max_attachment_bytes: 1_000,
+      active_item_count: 2,
+      trash_item_count: 1,
+      collections: [],
+      journal_datasets: [],
+      citation_styles: []
+    })
+  })
+
+  it('sends JSON seconds uploads and streams attachment files with the server multipart fields', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'team-literature-api-'))
+    try {
+      const path = join(root, attachment.filename)
+      writeFileSync(path, 'PDF')
+      const network = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(jsonResponse(201, { attachment, instant: true }))
+        .mockImplementationOnce(async (url, init) => {
+          expect(String(url)).toBe(SERVER + '/api/literature/assets')
+          expect(init?.body).toBeInstanceOf(ReadableStream)
+          const body = await new Response(init?.body, { headers: init?.headers }).formData()
+          expect(body.get('kind')).toBe('attachment')
+          expect(body.get('item_id')).toBe(fields.item_id)
+          expect(body.get('attachment_kind')).toBe(fields.attachment_kind)
+          expect(body.get('filename')).toBe(fields.filename)
+          expect(body.get('sha256')).toBeNull()
+          const upload = body.get('file') as File
+          expect(upload.name).toBe(fields.filename)
+          expect(await upload.text()).toBe('PDF')
+          return jsonResponse(201, { attachment, instant: false })
+        })
+      const api = new TeamApi({ fetch: network })
+      const signal = new AbortController().signal
+      await expect(
+        api.teamLiterature(
+          SERVER,
+          'test-token',
+          {
+            action: 'uploadAttachment',
+            fields
+          },
+          signal
+        )
+      ).resolves.toMatchObject({ instant: true })
+      expect(JSON.parse(String(network.mock.calls[0][1]?.body))).toEqual({
+        kind: 'attachment',
+        ...fields
+      })
+      await expect(
+        api.teamLiterature(
+          SERVER,
+          'test-token',
+          {
+            action: 'uploadAttachment',
+            fields,
+            file: { path }
+          },
+          signal
+        )
+      ).resolves.toMatchObject({ instant: false })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('maps patch mutations and accepts a 204 for deletion', async () => {
+    const network = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse(409, {
+          error: { code: 'REVISION_CONFLICT', details: { current_revision: 7 } }
+        })
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    const api = new TeamApi({ fetch: network })
+    const signal = new AbortController().signal
+    await expect(
+      api.teamLiterature(
+        SERVER,
+        'test-token',
+        {
+          action: 'patchCollection',
+          collectionId: 'collection_1',
+          expectedRevision: 5,
+          parentId: null,
+          addItemIds: ['item_001']
+        },
+        signal
+      )
+    ).rejects.toMatchObject({
+      status: 409,
+      reason: 'REVISION_CONFLICT',
+      details: { current_revision: 7 }
+    })
+    expect(JSON.parse(String(network.mock.calls[0][1]?.body))).toEqual({
+      expected_revision: 5,
+      parent_id: null,
+      add_item_ids: ['item_001']
+    })
+    await expect(
+      api.teamLiterature(
+        SERVER,
+        'test-token',
+        {
+          action: 'delete',
+          itemId: 'item_001',
+          permanent: true
+        },
+        signal
+      )
+    ).resolves.toEqual({})
+    expect(network.mock.calls[1][0]).toBe(SERVER + '/api/literature/items/item_001?permanent=true')
+  })
+
+  it.each([
+    [409, 'BLOB_NOT_FOUND'],
+    [409, 'STYLE_ID_CONFLICT'],
+    [409, 'COLLECTION_NAME_CONFLICT'],
+    [413, 'STORAGE_QUOTA_EXCEEDED'],
+    [413, 'ASSET_TOO_LARGE'],
+    [429, 'UPLOAD_BUSY'],
+    [403, 'LITERATURE_FORBIDDEN'],
+    [503, 'STORAGE_NOT_CONFIGURED']
+  ])('preserves %d %s without retrying', async (status, code) => {
+    const network = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(jsonResponse(status, { error: { code, message: 'Server failure' } }))
+    const api = new TeamApi({ fetch: network })
+    await expect(
+      api.teamLiterature(
+        SERVER,
+        'test-token',
+        {
+          action: 'publishCitationStyle',
+          content: '<style />',
+          replace: true
+        },
+        new AbortController().signal
+      )
+    ).rejects.toMatchObject({ status, reason: code })
+    expect(network).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(String(network.mock.calls[0][1]?.body))).toEqual({
+      kind: 'style',
+      content: '<style />',
+      replace: true
+    })
   })
 })

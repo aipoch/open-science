@@ -197,6 +197,7 @@ const REMOTE_LOCAL_ONLY_CHANNELS: GroupedInventory = {
   caseAttachments: ['close', 'open', 'progress', 'read'],
   'local-models': ['prepare-transcription', 'transcribe', 'cancel-transcription'],
   connectors: ['credential-replay-pending', 'credential-respond'],
+  literature: ['team'],
   specialist: [
     'cancel-handoff',
     'create',

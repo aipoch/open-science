@@ -1,11 +1,15 @@
 import { useLiteratureHost } from './renderer-host'
 import { FileDropOverlay } from '@/components/FileDropOverlay'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import { Input } from '@/components/ui/input'
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectSeparator,
   SelectTrigger,
   SelectValue
@@ -20,7 +24,9 @@ import {
   Download,
   LoaderCircle,
   Plus,
+  RefreshCw,
   Settings2,
+  Trash2,
   Upload
 } from 'lucide-react'
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
@@ -40,6 +46,7 @@ import { JournalDatasetActions } from './journals/JournalDatasetActions'
 import { JournalEntriesTable } from './journals/JournalEntriesTable'
 import { JournalImportMapping } from './journals/JournalImportMapping'
 import { JournalImportReview } from './journals/JournalImportReview'
+import { ErrorNotice } from '@/components/error-notice'
 import { LiteratureErrorNotice } from './LiteratureErrorNotice'
 import { LiteratureImportDialogFrame } from './imports/LiteratureImportDialogFrame'
 import { useJournalSourceYears, useJournalStore } from './journals/journal-attribute-store'
@@ -48,20 +55,42 @@ import { useJournalDatasetActions } from './journals/useJournalDatasetActions'
 import { useJournalEditing } from './journals/useJournalEditing'
 import { useJournalEntries } from './journals/useJournalEntries'
 import { useJournalImport } from './journals/useJournalImport'
+import { useTeamLiterature, type TeamLiteratureController } from './team/useTeamLiterature'
+import type { TeamLiteratureJournalDataset } from '../../../../shared/team-literature'
 
 const REVIEW_PAGE_SIZE = 25
 
-export const JournalManager = memo(function JournalManager({
-  onClose,
-  onOpenItem,
-  embedded = false,
-  active: isActive = true
-}: {
+type JournalManagerProps = {
   onClose: () => void
   onOpenItem: (id: string, initiator?: HTMLElement) => void | Promise<void>
   embedded?: boolean
   active?: boolean
-}): React.JSX.Element {
+  team?: TeamLiteratureController
+}
+
+export const JournalManager = memo(function JournalManager(
+  props: JournalManagerProps
+): React.JSX.Element {
+  const { api } = useLiteratureHost()
+  return props.team || typeof api.literature.team !== 'function' ? (
+    <JournalManagerContent {...props} />
+  ) : (
+    <ConnectedJournalManager {...props} />
+  )
+})
+
+function ConnectedJournalManager(props: JournalManagerProps): React.JSX.Element {
+  const team = useTeamLiterature()
+  return <JournalManagerContent {...props} team={team} />
+}
+
+function JournalManagerContent({
+  onClose,
+  onOpenItem,
+  embedded = false,
+  active: isActive = true,
+  team
+}: JournalManagerProps): React.JSX.Element {
   const { setJournalSourceYear, refreshJournalAttributes } = useJournalStore()
 
   const host = useLiteratureHost()
@@ -86,8 +115,19 @@ export const JournalManager = memo(function JournalManager({
     }
   }, [isActive])
   const [remoteDatasets, setRemoteDatasets] = useState<JournalDataset[]>()
+  const [publishing, setPublishing] = useState(false)
+  const [importingTeamDataset, setImportingTeamDataset] = useState(false)
+  const [teamActionError, setTeamActionError] = useState<string>()
+  const [teamDatasetPendingDelete, setTeamDatasetPendingDelete] = useState<JournalDataset>()
+  const [deletingTeamDataset, setDeletingTeamDataset] = useState(false)
   const [selected, setSelected] = useState('')
   const dataset = useMemo(() => datasets.find(({ id }) => id === selected), [datasets, selected])
+  const teamDatasets = useMemo(() => datasets.filter((entry) => entry.scope === 'team'), [datasets])
+  const localDatasets = useMemo(
+    () => datasets.filter((entry) => entry.scope !== 'team'),
+    [datasets]
+  )
+  const teamManaged = dataset?.scope === 'team'
   const [query, setQuery] = useState('')
   const [offset, setOffset] = useState(0)
   const [pageSize, setPageSize] = useState<25 | 50 | 100>(25)
@@ -461,8 +501,106 @@ export const JournalManager = memo(function JournalManager({
       busy
     })
 
+  const publishToTeam = async (): Promise<void> => {
+    if (!dataset || teamManaged || publishing) return
+    if (!team?.isAuthenticated) {
+      setTeamActionError(t('Sign in to a team to publish journal data.'))
+      return
+    }
+    setPublishing(true)
+    setTeamActionError('')
+    const result = await team.execute({ action: 'publishJournalDataset', datasetId: dataset.id })
+    setPublishing(false)
+    if (!result.ok) {
+      setTeamActionError(team.errorMessage(result.error))
+      return
+    }
+    setMessage(t('Published to team.'))
+    void team.refreshSummary()
+  }
+
+  const remoteDatasetFor = (entry: JournalDataset): TeamLiteratureJournalDataset | undefined =>
+    team?.summary?.journal_datasets.find(
+      (remote) =>
+        remote.year === entry.year &&
+        (entry.displaySource ?? entry.source).trim() === remote.source.trim()
+    )
+
+  const importTeamDataset = async (): Promise<void> => {
+    if (!dataset || !team?.isAuthenticated || importingTeamDataset) return
+    const remote = remoteDatasetFor(dataset)
+    if (!remote) return
+    setTeamActionError(undefined)
+    setImportingTeamDataset(true)
+    try {
+      const result = await team.execute({
+        action: 'importJournalDatasetToLocal',
+        remoteDatasetId: remote.id
+      })
+      if (!mounted.current) return
+      if (!result.ok) {
+        if (result.error !== 'cancelled') setTeamActionError(team.errorMessage(result.error))
+        return
+      }
+      const { datasets: next } = await api({ action: 'list' })
+      if (!mounted.current) return
+      catalogGeneration.current++
+      setDatasets(next ?? [])
+      setSelected(result.data.datasetId)
+      setOffset(0)
+      setQuery('')
+      setSortField(undefined)
+      setMessage(
+        result.data.created
+          ? t('Saved locally')
+          : t('A dataset with this source and year already exists.')
+      )
+      refreshJournalAttributes()
+    } catch (error) {
+      if (mounted.current) fail(error)
+    } finally {
+      if (mounted.current) setImportingTeamDataset(false)
+    }
+  }
+
+  const deleteTeamDataset = async (): Promise<void> => {
+    if (!dataset || !teamDatasetPendingDelete || deletingTeamDataset) return
+    if (!team?.isAuthenticated) return
+    const remote = remoteDatasetFor(teamDatasetPendingDelete)
+    if (!remote) {
+      setTeamActionError(t('This team library item is no longer available. Refresh and try again.'))
+      setTeamDatasetPendingDelete(undefined)
+      return
+    }
+    setDeletingTeamDataset(true)
+    setTeamActionError('')
+    const result = await team.execute({
+      action: 'deleteJournalDataset',
+      remoteDatasetId: remote.id
+    })
+    setDeletingTeamDataset(false)
+    if (!result.ok) {
+      setTeamActionError(team.errorMessage(result.error))
+      setTeamDatasetPendingDelete(undefined)
+      return
+    }
+    setDatasets((current) => current.filter((entry) => entry.id !== teamDatasetPendingDelete.id))
+    setSelected('')
+    setTeamDatasetPendingDelete(undefined)
+    refreshJournalAttributes()
+    void team.refreshSummary()
+  }
+
   const { isDragging, dropZoneProps } = useFileDropZone({
-    enabled: isActive && !busy && !sheet && !review && !editing && !entryEditing && !remoteDatasets,
+    enabled:
+      isActive &&
+      !busy &&
+      !teamManaged &&
+      !sheet &&
+      !review &&
+      !editing &&
+      !entryEditing &&
+      !remoteDatasets,
     onFiles: (files) => {
       if (files.length !== 1) {
         setError(t('Choose one journal file at a time.'))
@@ -727,7 +865,7 @@ export const JournalManager = memo(function JournalManager({
   const datasetSelector = datasets.length ? (
     <Select
       value={selected || 'new'}
-      disabled={busy || editing || Boolean(entryDraft)}
+      disabled={busy || importingTeamDataset || editing || Boolean(entryDraft)}
       onValueChange={(value) => {
         setSelected(value === 'new' ? '' : value)
         setOffset(0)
@@ -744,15 +882,34 @@ export const JournalManager = memo(function JournalManager({
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        {datasets.map((entry) => (
-          <SelectItem
-            key={entry.id}
-            value={entry.id}
-            icon={<Database className="size-4 text-muted-foreground" aria-hidden="true" />}
-          >
-            {journalDatasetLabel(entry)}
-          </SelectItem>
-        ))}
+        {teamDatasets.length > 0 ? (
+          <SelectGroup>
+            <SelectLabel>{t('Team')}</SelectLabel>
+            {teamDatasets.map((entry) => (
+              <SelectItem
+                key={entry.id}
+                value={entry.id}
+                icon={<Database className="size-4 text-muted-foreground" aria-hidden="true" />}
+              >
+                {journalDatasetLabel(entry)}
+              </SelectItem>
+            ))}
+          </SelectGroup>
+        ) : null}
+        {localDatasets.length > 0 ? (
+          <SelectGroup>
+            <SelectLabel>{t('Local')}</SelectLabel>
+            {localDatasets.map((entry) => (
+              <SelectItem
+                key={entry.id}
+                value={entry.id}
+                icon={<Database className="size-4 text-muted-foreground" aria-hidden="true" />}
+              >
+                {journalDatasetLabel(entry)}
+              </SelectItem>
+            ))}
+          </SelectGroup>
+        ) : null}
         <SelectSeparator />
         <SelectItem value="new" icon={<Plus className="size-4" aria-hidden="true" />}>
           {t('New dataset')}
@@ -760,6 +917,24 @@ export const JournalManager = memo(function JournalManager({
       </SelectContent>
     </Select>
   ) : null
+  const refreshingTeam = team?.summaryLoading || team?.status === 'syncing'
+  const refreshTeamButton = team?.isAuthenticated ? (
+    <Button
+      variant="outline"
+      disabled={busy || importingTeamDataset || refreshingTeam}
+      aria-busy={refreshingTeam}
+      onClick={() => void team.refreshSummary()}
+    >
+      <span key={String(refreshingTeam)} className="button-feedback">
+        <RefreshCw
+          className={refreshingTeam ? 'size-4 animate-spin motion-reduce:animate-none' : 'size-4'}
+          aria-hidden="true"
+        />
+        {refreshingTeam ? t('Refreshing…') : t('Refresh team resources')}
+      </span>
+    </Button>
+  ) : null
+  const teamRefreshError = team?.summaryError ?? team?.resourceError
   const datasetVisibility = dataset ? (
     <div className="flex items-center gap-2 text-sm">
       <Switch
@@ -814,7 +989,8 @@ export const JournalManager = memo(function JournalManager({
           </div>
           {!sheet ? (
             <div className="flex flex-wrap items-center gap-2">
-              {datasets.length > 0 ? (
+              {refreshTeamButton}
+              {datasets.length > 0 && !teamManaged ? (
                 <Button
                   disabled={busy || editing || Boolean(entryDraft)}
                   onClick={() => fileInput.current?.click()}
@@ -834,6 +1010,9 @@ export const JournalManager = memo(function JournalManager({
             </div>
           ) : null}
         </div>
+      ) : null}
+      {team && teamRefreshError && teamRefreshError !== 'cancelled' ? (
+        <LiteratureErrorNotice tone="amber" title={team.errorMessage(teamRefreshError)} />
       ) : null}
       {remoteDatasets ? (
         <LiteratureErrorNotice
@@ -931,13 +1110,16 @@ export const JournalManager = memo(function JournalManager({
               <>
                 {datasetSelector}
                 {datasetVisibility}
-                <Button
-                  disabled={busy || editing || Boolean(entryDraft)}
-                  onClick={() => fileInput.current?.click()}
-                >
-                  <Upload className="size-4" aria-hidden="true" />
-                  {dataset ? t('Update dataset') : t('Import attributes')}
-                </Button>
+                {refreshTeamButton}
+                {!teamManaged ? (
+                  <Button
+                    disabled={busy || editing || Boolean(entryDraft)}
+                    onClick={() => fileInput.current?.click()}
+                  >
+                    <Upload className="size-4" aria-hidden="true" />
+                    {dataset ? t('Update dataset') : t('Import attributes')}
+                  </Button>
+                ) : null}
                 <Button
                   variant="outline"
                   disabled={busy || Boolean(entryDraft)}
@@ -1020,9 +1202,28 @@ export const JournalManager = memo(function JournalManager({
                     setOffset(0)
                   }}
                 />
+                {teamManaged ? (
+                  <Badge variant="outline">
+                    <span>{t('Team')}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{t('Read-only')}</span>
+                  </Badge>
+                ) : null}
+                {teamManaged && team?.isAuthenticated && remoteDatasetFor(dataset) ? (
+                  <Button
+                    variant="outline"
+                    disabled={busy || importingTeamDataset || deletingTeamDataset}
+                    aria-busy={importingTeamDataset}
+                    onClick={() => void importTeamDataset()}
+                  >
+                    <span key={String(importingTeamDataset)} className="button-feedback">
+                      {importingTeamDataset ? t('Importing…') : t('Import to local')}
+                    </span>
+                  </Button>
+                ) : null}
                 <Button
                   variant="outline"
-                  disabled={busy || Boolean(entryDraft)}
+                  disabled={busy || Boolean(entryDraft) || teamManaged}
                   onClick={() => {
                     setIdentityDraft(identityColumns)
                     setFieldDraft(editing ? undefined : dataset.fields)
@@ -1037,7 +1238,7 @@ export const JournalManager = memo(function JournalManager({
                   key={dataset.id}
                   dataset={dataset}
                   loading={busy}
-                  disabled={busy || editing || Boolean(entryDraft)}
+                  disabled={busy || editing || Boolean(entryDraft) || teamManaged}
                   onRenamed={(next) => {
                     catalogGeneration.current++
                     setDatasets(next)
@@ -1048,7 +1249,45 @@ export const JournalManager = memo(function JournalManager({
                   onDelete={() => void reviewRemoval()}
                   onOpenItem={onOpenItem}
                 />
+                {!teamManaged && team?.isTeamAdmin ? (
+                  <Button
+                    variant="outline"
+                    disabled={busy || publishing || teamManaged}
+                    aria-busy={publishing}
+                    onClick={() => void publishToTeam()}
+                  >
+                    {publishing ? (
+                      <LoaderCircle
+                        className="size-4 animate-spin motion-reduce:animate-none"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <Upload className="size-4" aria-hidden="true" />
+                    )}
+                    {publishing ? t('Publishing…') : t('Publish to team')}
+                  </Button>
+                ) : null}
+                {teamManaged && team?.isTeamAdmin ? (
+                  <Button
+                    variant="outline"
+                    className="text-danger-000"
+                    disabled={busy || importingTeamDataset || deletingTeamDataset}
+                    onClick={() => setTeamDatasetPendingDelete(dataset)}
+                  >
+                    <Trash2 className="size-4" aria-hidden="true" />
+                    {t('Delete from team')}
+                  </Button>
+                ) : null}
               </div>
+              {teamActionError ? (
+                <ErrorNotice
+                  inline
+                  role="alert"
+                  tone="amber"
+                  description={teamActionError}
+                  className="mb-2"
+                />
+              ) : null}
               {confirmRemove ? (
                 <div className="space-y-2 rounded border border-border p-3">
                   <p className="text-sm">
@@ -1170,24 +1409,49 @@ export const JournalManager = memo(function JournalManager({
     </div>
   )
 
+  const teamDialogs = (
+    <ConfirmActionDialog
+      open={teamDatasetPendingDelete !== undefined}
+      title={t('Delete team journal dataset?')}
+      description={t(
+        'This journal dataset and its attributes are removed from the team library for everyone.'
+      )}
+      cancelLabel={t('Cancel')}
+      confirmLabel={t('Delete from team')}
+      loadingLabel={t('Deleting…')}
+      destructive
+      loading={deletingTeamDataset}
+      onCancel={() => {
+        if (!deletingTeamDataset) setTeamDatasetPendingDelete(undefined)
+      }}
+      onConfirm={() => void deleteTeamDataset()}
+    />
+  )
+
   if (embedded) {
     return (
-      <div className="flex h-full min-h-0 w-full min-w-0 flex-col">
-        {body}
-        {sheet || review ? footer : null}
-      </div>
+      <>
+        <div className="flex h-full min-h-0 w-full min-w-0 flex-col">
+          {body}
+          {sheet || review ? footer : null}
+        </div>
+        {teamDialogs}
+      </>
     )
   }
 
   return (
-    <LiteratureImportDialogFrame
-      title={t('Journals')}
-      description={t('Import your own journal attributes and choose where they appear.')}
-      busy={busy}
-      onClose={onClose}
-      footer={sheet || review ? footer : null}
-    >
-      {body}
-    </LiteratureImportDialogFrame>
+    <>
+      <LiteratureImportDialogFrame
+        title={t('Journals')}
+        description={t('Import your own journal attributes and choose where they appear.')}
+        busy={busy}
+        onClose={onClose}
+        footer={sheet || review ? footer : null}
+      >
+        {body}
+      </LiteratureImportDialogFrame>
+      {teamDialogs}
+    </>
   )
-})
+}

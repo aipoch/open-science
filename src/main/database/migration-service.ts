@@ -1,3 +1,4 @@
+import { teamLiteratureLinksMigration } from './migrations/0061-team-literature-links'
 import { sessionSchedulesMigration } from './migrations/0058-session-schedules'
 import {
   imageModelsMigration,
@@ -1085,6 +1086,16 @@ const MIGRATION_MANIFEST = [
       imageModelsMigration.statements,
       imageModelsMigration.verifiers,
       imageModelsMigration.operations
+    ),
+    backupOnApply: 'required',
+    backupRetention: 'retain'
+  },
+  {
+    ...teamLiteratureLinksMigration,
+    checksum: checksumMigrationPayload(
+      teamLiteratureLinksMigration.id,
+      teamLiteratureLinksMigration.statements,
+      teamLiteratureLinksMigration.verifiers
     ),
     backupOnApply: 'required',
     backupRetention: 'retain'

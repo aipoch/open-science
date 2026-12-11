@@ -1,4 +1,8 @@
-import { type JournalImportRow, type JournalRequest } from '@aipoch/journal-catalog/contracts'
+import {
+  type JournalDataset,
+  type JournalImportRow,
+  type JournalRequest
+} from '@aipoch/journal-catalog/contracts'
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -31,7 +35,7 @@ afterEach(async () => {
   await Promise.all(clients.splice(0).map((client) => client.$disconnect()))
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
 })
-async function setup(): Promise<{
+async function setup(getScope?: () => string | null): Promise<{
   root: string
   service: JournalAttributes
   client: PrismaClient
@@ -43,7 +47,7 @@ async function setup(): Promise<{
   clients.push(client)
   await migrateApplicationDatabase(client)
   const changed = vi.fn()
-  const service = new JournalAttributes(async () => client, changed)
+  const service = new JournalAttributes(async () => client, changed, getScope)
   services.push(service)
   return { root, service, client, changed }
 }
@@ -698,4 +702,136 @@ it('preserves parameterized values, upserts, sparse paging and journals shared b
     status: 'matched',
     attributes: [expect.objectContaining({ value: '0', year: 2032 })]
   })
+})
+
+it('shows local and current Team datasets and isolates cached rows and journal identities', async () => {
+  let scope: string | null = 'a'.repeat(64)
+  const firstScope = scope
+  const secondScope = 'b'.repeat(64)
+  const { service, client } = await setup(() => scope)
+  const staged = await preview(service)
+  await service.run({ action: 'commit', ...staged, skipProblems: false })
+  const dataset = {
+    format: 'open-science-journals' as const,
+    version: 1 as const,
+    dataset: definition,
+    rows: [row({ name: 'Imaginary Team Journal', aliases: [], issns: [] })]
+  }
+  const first = {
+    teamScopeKey: firstScope,
+    remoteId: 'first',
+    remoteRevision: 1,
+    remoteSha256: '1'.repeat(64),
+    displaySource: definition.source
+  }
+  const signal = new AbortController().signal
+  await service.importTeamDataset(dataset, first, signal)
+  await service.importTeamDataset(
+    {
+      ...dataset,
+      rows: [row({ name: 'Other Team Journal', aliases: [], issns: [] })]
+    },
+    { ...first, remoteId: 'second', teamScopeKey: secondScope },
+    signal
+  )
+  const active = async (): Promise<JournalDataset[]> =>
+    (await service.run({ action: 'list' })).datasets!
+  const teamDataset = (await active()).find(({ scope }) => scope === 'team')!
+  expect(teamDataset).toMatchObject({
+    source: 'team:aaaaaaaa:' + definition.source,
+    displaySource: definition.source,
+    count: 1
+  })
+  const resolved = await service.run({
+    action: 'resolve',
+    identities: [{ name: 'Imaginary Team Journal', aliases: [], issns: [], externalIds: [] }]
+  })
+  expect(resolved.matches?.[0]?.attributes[0]).toMatchObject({
+    source: 'team:aaaaaaaa:' + definition.source,
+    displaySource: definition.source,
+    year: definition.year
+  })
+  expect((await active()).map(({ scope }) => scope).sort()).toEqual(['local', 'team'])
+  await expect(
+    service.run({
+      action: 'remove',
+      datasetId: teamDataset.id,
+      expectedRevision: teamDataset.revision
+    })
+  ).rejects.toThrow('read-only')
+
+  scope = secondScope
+  expect((await active()).find(({ scope }) => scope === 'team')?.id).not.toBe(teamDataset.id)
+  await expect(
+    service.run({
+      action: 'entries',
+      datasetId: teamDataset.id,
+      query: '',
+      offset: 0,
+      descending: false
+    })
+  ).resolves.toMatchObject({ entries: [], total: 0 })
+  await expect(
+    service.run({
+      action: 'candidates',
+      query: 'Imaginary Team'
+    })
+  ).resolves.toMatchObject({ candidates: [] })
+
+  scope = firstScope
+  const retainedBefore = await client.journal.findFirstOrThrow({
+    where: { name: 'Imaginary Team Journal' },
+    select: { id: true }
+  })
+  await service.importTeamDataset(
+    {
+      ...dataset,
+      rows: [
+        row({ name: 'Imaginary Team Journal', aliases: [], issns: [], values: { signal: '9' } })
+      ]
+    },
+    { ...first, remoteRevision: 2 },
+    signal
+  )
+  const retainedAfter = await client.journal.findFirstOrThrow({
+    where: { name: 'Imaginary Team Journal' },
+    select: { id: true }
+  })
+  expect(retainedAfter.id).toBe(retainedBefore.id)
+  await service.importTeamDataset(
+    {
+      ...dataset,
+      dataset: { ...dataset.dataset, source: 'Renamed Team Source', year: definition.year + 1 },
+      rows: [row({ name: 'Replacement Journal', aliases: [], issns: [], values: { signal: '8' } })]
+    },
+    {
+      ...first,
+      remoteRevision: 3,
+      displaySource: 'Renamed Team Source'
+    },
+    signal
+  )
+  expect((await active()).find(({ scope }) => scope === 'team')).toMatchObject({
+    id: teamDataset.id,
+    source: 'team:aaaaaaaa:Renamed Team Source',
+    displaySource: 'Renamed Team Source',
+    year: definition.year + 1,
+    revision: 3,
+    count: 1
+  })
+  expect(
+    await client.teamJournalDatasetLink.findUnique({
+      where: { datasetId: teamDataset.id }
+    })
+  ).toMatchObject({
+    remoteId: first.remoteId,
+    remoteRevision: 3,
+    displaySource: 'Renamed Team Source'
+  })
+  expect(await client.journal.count({ where: { name: 'Imaginary Team Journal' } })).toBe(0)
+
+  scope = null
+  expect((await active()).map(({ scope }) => scope)).toEqual(['local'])
+  expect(await service.removeTeamDatasets(firstScope, [first.remoteId], signal)).toBe(1)
+  expect(await client.teamJournalDatasetLink.count()).toBe(1)
 })

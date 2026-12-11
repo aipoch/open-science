@@ -3,17 +3,30 @@ import { createLiteratureTestRenderer } from '../../../../../test/renderer/liter
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
+import { create } from 'zustand'
 import type { LiteratureCitationStyleView } from '@aipoch/literature-citations/contracts'
 import { CitationStylesView } from './CitationStylesView'
+import type {
+  TeamLiteratureRequest,
+  TeamLiteratureSummary
+} from '../../../../shared/team-literature'
+import type { TeamView } from '../../../../shared/team'
+import { resetTeamLiteratureSyncMemory, useTeamLiterature } from './team/useTeamLiterature'
 
+const useSettingsStore = create<{ team?: TeamView }>(() => ({}))
 const { render } = createLiteratureTestRenderer({
   get api() {
     return window.api
   },
+  useSettingsStore: useSettingsStore as never,
   onRecovered: () => () => {}
 })
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  resetTeamLiteratureSyncMemory()
+  useSettingsStore.setState({ team: undefined })
+})
 
 it('animates only cold hover openings while preserving the shared warm window', async () => {
   vi.useFakeTimers()
@@ -337,6 +350,154 @@ it('CS-04 prevents an import snapshot from restoring a deleted style', async () 
     expect(citationStyles).toHaveBeenCalledWith({ kind: 'delete', styleId: styleA.id })
     expect(screen.queryByRole('button', { name: 'Preview: Style A' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Preview: Style B' })).not.toBeNull()
+  } finally {
+    window.api = previousApi
+  }
+})
+
+const teamStyleId = `team:${'a'.repeat(64)}`
+const teamSummary: TeamLiteratureSummary = {
+  quota_bytes: 1024,
+  used_bytes: 0,
+  max_attachment_bytes: 1024,
+  active_item_count: 0,
+  trash_item_count: 0,
+  collections: [],
+  journal_datasets: [],
+  citation_styles: [
+    {
+      id: 'remote-style-1',
+      style_id: 'team-apa',
+      title: 'Team APA',
+      summary: '',
+      rights: '',
+      sha256: 'a'.repeat(64),
+      size_bytes: 1,
+      created_at: '2024-01-01T00:00:00.000Z',
+      updated_at: '2024-01-01T00:00:00.000Z'
+    }
+  ]
+}
+
+it.each([false, true])(
+  'gates team citation style actions using the summary (embedded: %s)',
+  async (embedded) => {
+    const previousApi = window.api
+    const citationStyles = vi.fn(async () => ({ styles: [] }))
+    const execute = vi.fn(async (request: TeamLiteratureRequest) => {
+      if (request.action === 'summary') {
+        const role =
+          useSettingsStore.getState().team?.accountId === 'admin-user' ? 'org_admin' : 'member'
+        return { ok: true, data: { ...teamSummary, role } }
+      }
+      return { ok: true, data: {} }
+    })
+    const member: TeamView = { state: 'authenticated', orgId: 'org-1', accountId: 'member-user' }
+    useSettingsStore.setState({ team: member })
+    window.api = { literature: { citationStyles, team: execute } } as unknown as Window['api']
+    const props = {
+      styles: [
+        { id: 'apa', title: 'APA', source: 'built-in' },
+        { id: teamStyleId, title: 'Team APA', source: 'team' },
+        { id: 'custom:one', title: 'Custom APA', source: 'custom' }
+      ] satisfies LiteratureCitationStyleView[],
+      onBack: vi.fn(),
+      onStylesChange: vi.fn()
+    }
+    function EmbeddedCitationStyles(): React.JSX.Element {
+      const team = useTeamLiterature()
+      return <CitationStylesView {...props} embedded team={team} />
+    }
+    try {
+      await act(async () => {
+        render(embedded ? <EmbeddedCitationStyles /> : <CitationStylesView {...props} />)
+      })
+      expect(await screen.findByText('Team styles')).not.toBeNull()
+      expect(screen.getByText('Shared by your team')).not.toBeNull()
+      expect(screen.queryByRole('button', { name: 'Import team style' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Delete Team APA' })).toBeNull()
+
+      act(() => useSettingsStore.setState({ team: { ...member, accountId: 'admin-user' } }))
+      expect(await screen.findByRole('button', { name: 'Import team style' })).not.toBeNull()
+      fireEvent.click(await screen.findByRole('button', { name: 'Delete Team APA' }))
+      const confirm = await screen.findByRole('alertdialog', {
+        name: 'Delete team citation style?'
+      })
+      fireEvent.click(within(confirm).getByRole('button', { name: 'Delete' }))
+      await waitFor(() =>
+        expect(execute).toHaveBeenCalledWith(
+          expect.objectContaining({
+            action: 'deleteCitationStyle',
+            remoteStyleId: 'remote-style-1'
+          })
+        )
+      )
+    } finally {
+      window.api = previousApi
+    }
+  }
+)
+
+it('warns when synced team citation styles cannot be loaded by Open-Science', async () => {
+  const previousApi = window.api
+  const unsupportedRemote = {
+    id: 'remote-style-dependent',
+    style_id: 'http://www.zotero.org/styles/interfaces-dependent',
+    title: 'Interfaces Dependent Style',
+    summary: '',
+    rights: '',
+    sha256: 'b'.repeat(64),
+    size_bytes: 931,
+    created_at: '2024-01-01T00:00:00.000Z',
+    updated_at: '2024-01-01T00:00:00.000Z'
+  }
+  const citationStyles = vi.fn(async () => ({ styles: [] }))
+  const execute = vi.fn(async (request: TeamLiteratureRequest) => {
+    if (request.action === 'summary') {
+      return {
+        ok: true,
+        data: {
+          ...teamSummary,
+          role: 'member',
+          citation_styles: [...teamSummary.citation_styles, unsupportedRemote]
+        }
+      }
+    }
+    return { ok: true, data: {} }
+  })
+  useSettingsStore.setState({
+    team: { state: 'authenticated', orgId: 'org-1', accountId: 'member-user' }
+  })
+  window.api = { literature: { citationStyles, team: execute } } as unknown as Window['api']
+  try {
+    const view = render(
+      <CitationStylesView
+        styles={[
+          { id: 'apa', title: 'APA', source: 'built-in' },
+          { id: teamStyleId, title: 'Team APA', source: 'team' }
+        ]}
+        onBack={vi.fn()}
+        onStylesChange={vi.fn()}
+      />
+    )
+    expect(
+      await screen.findByText('1 synced team style cannot be used in Open-Science')
+    ).not.toBeNull()
+    expect(screen.getByText(/Interfaces Dependent Style/)).not.toBeNull()
+    expect(screen.getByText('Team APA')).not.toBeNull()
+
+    // When no synced team styles could be loaded, show the warning instead of the empty-state copy.
+    view.rerender(
+      <CitationStylesView
+        styles={[{ id: 'apa', title: 'APA', source: 'built-in' }]}
+        onBack={vi.fn()}
+        onStylesChange={vi.fn()}
+      />
+    )
+    expect(
+      await screen.findByText('2 synced team styles cannot be used in Open-Science')
+    ).not.toBeNull()
+    expect(screen.queryByText('No team citation styles')).toBeNull()
   } finally {
     window.api = previousApi
   }

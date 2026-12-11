@@ -18,6 +18,8 @@ import { LiteratureErrorNotice } from '../LiteratureErrorNotice'
 import { recordImportWarningLabel } from '../literature-item-display'
 import { LiteratureDuplicatePolicyField } from './LiteratureDuplicatePolicyField'
 import { LiteratureImportDialogFrame } from './LiteratureImportDialogFrame'
+import { TeamLibraryBadge } from '../team/TeamLibraryBadge'
+import { teamMatchForIdentifiers, useTeamIdentifierLookup } from '../team/useTeamIdentifierLookup'
 
 export type RecordImportDraft = Readonly<{
   reading?: boolean
@@ -135,6 +137,8 @@ export const LiteratureRecordImportDialog = ({
   const allConflictCount =
     recordImport.preview?.entries.filter((entry) => entry.status === 'conflict').length ?? 0
   const selectionLocked = isImportingRecords || Boolean(recordImport.preview?.imported)
+  const teamIdentifierCandidates = entries.flatMap((entry) => entry.item?.identifiers ?? [])
+  const teamMatches = useTeamIdentifierLookup(teamIdentifierCandidates)
   const invalidImportCount =
     recordImport.preview?.entries.filter((entry) => entry.status === 'invalid').length ?? 0
   const truncatedImportCount = recordImport.preview
@@ -232,6 +236,12 @@ export const LiteratureRecordImportDialog = ({
               {excludedIndexes.has(entry.index) ? (
                 <span className="text-xs text-muted-foreground">{t('Excluded')}</span>
               ) : null}
+              {entry.item
+                ? (() => {
+                    const match = teamMatchForIdentifiers(teamMatches, entry.item.identifiers)
+                    return match ? <TeamLibraryBadge match={match} /> : null
+                  })()
+                : null}
               {entry.status !== 'ready' &&
               (entry.status !== 'warning' || entry.warnings.length === 0) ? (
                 <span className="shrink-0 rounded bg-bg-200 px-2 py-0.5 text-[11px] text-muted-foreground">

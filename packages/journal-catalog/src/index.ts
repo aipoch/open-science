@@ -270,6 +270,10 @@ export class JournalAttributes {
     this.entryPage = undefined
     for (const stage of this.stages.values()) stage.preview = undefined
   }
+
+  datasetsChanged(): void {
+    this.invalidate()
+  }
   constructor(
     private readonly getClient: () => Promise<JournalDatabase>,
     private readonly changed: () => void,
@@ -1497,6 +1501,9 @@ export class JournalAttributes {
                 value: values[field.id],
                 colors: field.colors,
                 source: dataset.source,
+                ...(dataset.displaySource !== undefined
+                  ? { displaySource: dataset.displaySource }
+                  : {}),
                 year: dataset.year
               }))
           })

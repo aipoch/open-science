@@ -1,11 +1,16 @@
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beginMigration, endMigration } from '../storage/migration-state'
 import { describe, expect, it, vi, type Mock } from 'vitest'
 import { literatureItemInputSchema } from '@aipoch/literature-library/item'
 import type { LiteratureItemView } from '@aipoch/literature-library/contracts'
-import { LiteratureOverviewService, LiteratureOverviewStore } from './overview'
+import {
+  LiteratureOverviewService,
+  LiteratureOverviewStore,
+  type SharedOverviewEntry
+} from './overview'
 import {
   literatureOverviewMindMapSchema,
   literatureOverviewMindMapNodeSchema,
@@ -907,6 +912,87 @@ describe('saved study overviews', () => {
       }
     }
   )
+  it('keeps shared copies separate from local generations and checks source freshness', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'study-overviews-'))
+    const overview = (results: string): LiteratureOverview => ({
+      sourceKey: request.expectedSourceKey,
+      coverage: 'abstract' as const,
+      model: 'test',
+      sections: { ...sections, results }
+    })
+    const shared = (
+      results: string,
+      sharedLanguage: string,
+      updatedAt: string
+    ): SharedOverviewEntry => ({
+      updatedAt,
+      overview: { ...overview(results), sharedLanguage }
+    })
+    try {
+      const store = new LiteratureOverviewStore(() => root)
+      const english = { ...request, language: 'en', includeShared: true }
+      const chinese = { ...request, language: 'zh-Hans', includeShared: true }
+      await Promise.all([
+        store.replaceShared(request.itemId, 'team-one:paper', [
+          shared('Chinese copy', 'zh-Hans', '2026-12-10T10:00:01Z')
+        ]),
+        store.replaceShared(request.itemId, 'team-two:paper', [
+          shared('English copy', 'en', '2026-12-10T10:00:00Z')
+        ])
+      ])
+      expect(await store.read(english)).toMatchObject({ sections: { results: 'English copy' } })
+      expect(await store.read({ ...english, language: 'fr' })).toMatchObject({
+        sharedLanguage: 'zh-Hans',
+        sections: { results: 'Chinese copy' }
+      })
+      expect(await store.read({ ...english, includeShared: false })).toBeUndefined()
+
+      await store.write(english, overview('Generated here'))
+      await store.replaceShared(request.itemId, 'team-two:paper', [
+        shared('Updated English copy', 'en', '2026-12-10T10:00:02Z')
+      ])
+      const reopened = new LiteratureOverviewStore(() => root)
+      expect(await reopened.read(english)).toEqual(overview('Generated here'))
+      expect(await reopened.read(chinese)).toMatchObject({
+        sections: { results: 'Chinese copy' }
+      })
+      expect(
+        await reopened.read({ ...chinese, expectedSourceKey: 'another-source-key' })
+      ).toBeUndefined()
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+  it('opens previously synced team files only when the caller asks for team copies', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'study-overviews-'))
+    const snapshot = {
+      sourceKey: request.expectedSourceKey,
+      coverage: 'abstract',
+      model: 'test',
+      sections
+    }
+    const fileKey = (value: string): string => createHash('sha256').update(value).digest('hex')
+    try {
+      await writeFile(
+        join(root, fileKey(JSON.stringify([request.itemId, request.language])) + '.json'),
+        JSON.stringify({ version: 1, snapshot, sharedAt: '2026-12-10T10:00:00Z' })
+      )
+      await writeFile(
+        join(root, 'team-' + fileKey(request.itemId) + '.json'),
+        JSON.stringify([{ ...snapshot, sharedLanguage: 'en' }])
+      )
+      const store = new LiteratureOverviewStore(() => root)
+      expect(await store.read(request)).toBeUndefined()
+      expect(await store.read({ ...request, includeShared: true })).toMatchObject({
+        sharedLanguage: request.language
+      })
+      expect(await store.read({ ...request, language: 'en', includeShared: true })).toMatchObject({
+        sharedLanguage: 'en'
+      })
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
   it('does not overwrite a newer saved overview when the source changes during inference', async () => {
     const f = fixture()
     let saved: LiteratureOverview | undefined
@@ -1135,6 +1221,20 @@ describe('saved study overviews', () => {
       await expect(store.read(request)).rejects.toThrow(/moving your data/i)
       await expect(
         store.write(request, { sourceKey: 'source', coverage: 'abstract', model: 'test', sections })
+      ).rejects.toThrow(/moving your data/i)
+      await expect(
+        store.replaceShared(request.itemId, 'team:paper', [
+          {
+            updatedAt: '2026-12-10T10:00:00Z',
+            overview: {
+              sourceKey: 'source',
+              coverage: 'abstract',
+              model: 'test',
+              sections,
+              sharedLanguage: 'en'
+            }
+          }
+        ])
       ).rejects.toThrow(/moving your data/i)
     } finally {
       endMigration()

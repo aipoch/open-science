@@ -27,6 +27,8 @@ import {
 import { ErrorNotice } from '@/components/error-notice'
 import { ExternalTextLink } from '@/components/ExternalTextLink'
 import { useLiteratureHost } from '../renderer-host'
+import { TeamLibraryBadge } from '../team/TeamLibraryBadge'
+import { teamMatchForIdentifiers, useTeamIdentifierLookup } from '../team/useTeamIdentifierLookup'
 import { LiteratureCitationGraph } from './LiteratureCitationGraph'
 import {
   useCitationSource,
@@ -433,6 +435,9 @@ function LiteratureRelatedList({
       (node) => node.relation === direction || node.relation === 'both'
     )
   }, [result, direction, other, otherDirection])
+  const teamMatches = useTeamIdentifierLookup(
+    listNodes.flatMap((node) => node.record.item.identifiers ?? [])
+  )
   const selectedNodes = listNodes.filter(
     (node) => !node.conflicting && node.paperIds.some((id) => selected.has(id))
   )
@@ -621,6 +626,17 @@ function LiteratureRelatedList({
                     />
                     <div className="min-w-0 flex-1">
                       <p className="text-sm font-medium">{entry.item.title}</p>
+                      {(() => {
+                        const match = teamMatchForIdentifiers(
+                          teamMatches,
+                          entry.item.identifiers ?? []
+                        )
+                        return match ? (
+                          <div className="mt-1">
+                            <TeamLibraryBadge match={match} />
+                          </div>
+                        ) : null
+                      })()}
                       <p className="mt-1 text-xs text-muted-foreground">
                         {[fullCreatorLabel(entry.item), publicationSummary(entry.item)]
                           .filter(Boolean)

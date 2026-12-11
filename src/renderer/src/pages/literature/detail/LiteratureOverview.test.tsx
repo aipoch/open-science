@@ -146,6 +146,22 @@ const clickGenerate = (): void => {
   fireEvent.click(screen.getByRole('button', { name: 'Generate overview' }))
 }
 
+it('requests team copies for display and preserves unstructured team overview text', async () => {
+  readOverview.mockResolvedValueOnce({
+    sourceKey: result.sourceKey,
+    sharedLanguage: 'zh-Hans',
+    sections: { question: null, population: null, methods: null, results: null, limitations: null },
+    sharedSections: [{ text: 'The team overview paragraph.' }]
+  })
+  render(<LiteratureOverview item={item} />)
+  expect(await screen.findByText('The team overview paragraph.')).toBeTruthy()
+  expect(screen.getByText('Shared AI overview')).toBeTruthy()
+  expect(readOverview).toHaveBeenCalledWith(
+    expect.objectContaining({ mode: 'read', includeShared: true })
+  )
+  expect(studySnapshot).not.toHaveBeenCalled()
+})
+
 const mockExportCanvas = (): void => {
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
     clearRect: vi.fn(),
