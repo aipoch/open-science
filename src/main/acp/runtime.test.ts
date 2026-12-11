@@ -18387,10 +18387,12 @@ describe('ACP runtime session management', () => {
   it('auto-approves an exact opencode reviewer tool title when provider metadata is absent', async () => {
     const process = new FakeAgentProcess()
     let permissionResponse: unknown
+    const setMode = vi.fn()
     startPermissionProbeAgent(process, {
       newSessionId: 'reviewer-session-1',
       toolCallId: 'reviewer-opencode-identity',
       toolTitle: 'open-science-reviewer_read_turn',
+      onSetMode: setMode,
       permissionOptions: [
         { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
         { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' }
@@ -18417,6 +18419,9 @@ describe('ACP runtime session management', () => {
         }
       ]
     })
+    expect(setMode).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: session.sessionId, modeId: 'open-science-reviewer' })
+    )
     await session.prompt([{ type: 'text', text: 'read the audited turn' }])
 
     expect(permissionResponse).toEqual({
@@ -18424,6 +18429,63 @@ describe('ACP runtime session management', () => {
     })
     runtime.disposeReviewerSession(session)
   })
+
+  it.each([true, false])(
+    'requires OpenCode to confirm the Reviewer mode (%s)',
+    async (confirmed) => {
+      const process = new FakeAgentProcess()
+      const mode: SessionConfigOption = {
+        type: 'select',
+        id: 'agent-mode',
+        name: 'Agent',
+        category: 'mode',
+        currentValue: 'build',
+        options: [
+          { value: 'build', name: 'Build' },
+          { value: 'open-science-reviewer', name: 'Reviewer' }
+        ]
+      }
+      const fakeAgent = startFakeAgent(process, ['reviewer-session'], {
+        configOptions: [mode],
+        updatedConfigOptions: [
+          { ...mode, currentValue: confirmed ? 'open-science-reviewer' : 'build' }
+        ]
+      })
+      const runtime = new AcpRuntime({
+        appVersion: '0.1.0',
+        defaultCwd: '/workspace',
+        spawnAgent: () => asAgentProcess(process),
+        framework: opencodeFramework
+      })
+      const startup = runtime.buildReviewerSession({
+        cwd: '/workspace',
+        mcpServers: [
+          {
+            type: 'http',
+            name: 'open-science-reviewer',
+            url: 'http://127.0.0.1:1/mcp',
+            headers: []
+          }
+        ]
+      })
+
+      if (confirmed) {
+        const { session } = await startup
+        expect(reviewerSessionIds(runtime)).toEqual(new Set([session.sessionId]))
+        runtime.disposeReviewerSession(session)
+      } else {
+        await expect(startup).rejects.toThrow('OpenCode did not confirm the Reviewer mode.')
+        expect(reviewerSessionIds(runtime).size).toBe(0)
+        expect(pendingReviewerSessionIds(runtime).size).toBe(0)
+        await expect(stat(fakeAgent.newSessions[0]!.cwd)).rejects.toMatchObject({ code: 'ENOENT' })
+      }
+      expect(fakeAgent.configChanges).toEqual([
+        { sessionId: 'reviewer-session', configId: 'agent-mode', value: 'open-science-reviewer' }
+      ])
+      expect(fakeAgent.modeChanges).toEqual([])
+      expect(fakeAgent.prompts).toEqual([])
+    }
+  )
 
   // Regression: claude-code (and OpenAI-compatible providers routed through it) emit reviewer MCP calls
   // with the sanitized mcp__<server>__<tool> identity in the title and no provider _meta tool name. The
