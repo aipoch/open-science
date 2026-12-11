@@ -18,7 +18,6 @@ import {
   researchVideoAnimationPlan,
   type ResearchVideoAnimationInput
 } from './animation-authoring.js'
-import { sceneExcerptRows } from './scene-session.js'
 import type { ResearchVideoSessionSource } from './source.js'
 import type { FilmVisualIssue } from './visual-review.js'
 import type { VideoSpec } from './timeline.js'
@@ -334,10 +333,10 @@ export async function authorResearchFilmSource(options: {
         const tour = parseSceneVideoTour(
           exhibits?.length
             ? buildExhibitTour(raw, exhibits, source.scene?.interaction, source)
-            : raw,
+            : { ...raw, excerpt: undefined },
           source.scene
         )
-        if (!exhibits?.length && tour.excerpt) sceneExcerptRows(source, tour.excerpt)
+        tour.workspaceChat = 'session'
         const closingShot = tour.shots.at(-1)
         const signoff = tour.narration.at(-1)
         if (
@@ -369,7 +368,7 @@ export async function authorResearchFilmSource(options: {
       },
       signal,
       options.checkpoint,
-      'scene-video-tour-v4',
+      'scene-video-tour-v6',
       options.sceneTimingFeedback
     )
     if (!source.scene) {
