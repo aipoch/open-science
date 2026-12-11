@@ -15,21 +15,18 @@ export function NotebookStopNotice({
   sessionId,
   projectId,
   failure,
-  onRecovered,
-  onTargetUnavailable
-}: StopScope & { onRecovered: () => void; onTargetUnavailable?: () => void }): React.JSX.Element {
+  onRecovered
+}: StopScope & { onRecovered: () => void }): React.JSX.Element {
   const { t } = useTranslation()
   const [resource, setResource] = useState<NotebookProcessObservation>()
   const [pending, setPending] = useState(false)
   const [retryFailed, setRetryFailed] = useState(false)
-  const [targetUnavailable, setTargetUnavailable] = useState(false)
   const retrying = useRef(false)
   const processId = failure.diagnostics.requestId
   const canRetry = Boolean(
     processId && !isRemoteWebSurface() && window.api?.notebook?.terminateMonitoredProcess
   )
   const recover = useEffectEvent(onRecovered)
-  const targetMissing = useEffectEvent(() => onTargetUnavailable?.())
 
   useEffect(() => {
     if (!canRetry || !window.api.notebook.getProcessMonitor) return
@@ -50,8 +47,6 @@ export function NotebookStopNotice({
               item.id === processId && item.sessionId === sessionId && item.projectId === projectId
           )
           setResource(target)
-          setTargetUnavailable(!target)
-          if (!target) targetMissing()
         })
         .catch(() => undefined)
     }
@@ -117,11 +112,7 @@ export function NotebookStopNotice({
       title={title}
       description={retryFailed ? t('Notebook cleanup is still incomplete.') : undefined}
       content={path ? <code className="select-text break-all">{path}</code> : undefined}
-      primaryButton={
-        canRetry && !targetUnavailable
-          ? { label: t('Retry stop'), onClick: () => void retry() }
-          : undefined
-      }
+      primaryButton={canRetry ? { label: t('Retry stop'), onClick: () => void retry() } : undefined}
     />
   )
 }

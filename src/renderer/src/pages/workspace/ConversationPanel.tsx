@@ -1129,11 +1129,9 @@ const ConversationPanel = ({
         ])
       : undefined
   const [recoveredNotebookStop, setRecoveredNotebookStop] = useState<string>()
-  const [unavailableNotebookStop, setUnavailableNotebookStop] = useState<string>()
   const notebookStopVisible = Boolean(notebookStopKey && notebookStopKey !== recoveredNotebookStop)
   const notebookStopBlocked =
     notebookStopVisible &&
-    notebookStopKey !== unavailableNotebookStop &&
     Boolean(notebookStopFailure?.diagnostics.requestId) &&
     !isRemoteWebSurface()
   const unconfirmedSendStorage = useWorkspaceOperationErrors((state) =>
@@ -2327,7 +2325,6 @@ const ConversationPanel = ({
                     projectId={resolveProjectId(activeSession)}
                     failure={notebookStopFailure}
                     onRecovered={() => setRecoveredNotebookStop(notebookStopKey)}
-                    onTargetUnavailable={() => setUnavailableNotebookStop(notebookStopKey)}
                   />
                 )}
                 {recoveredNotebookStop && recoveredNotebookStop === notebookStopKey && (
