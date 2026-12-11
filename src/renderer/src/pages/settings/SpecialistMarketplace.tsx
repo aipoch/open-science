@@ -168,10 +168,10 @@ const MarketplaceCardAction = ({
           !canInstallSpecialist &&
           !activeInstall)
       }
-      onPointerEnter={() => setUninstallPreview(true)}
+      onPointerEnter={() => setUninstallPreview(canUninstall)}
       onPointerLeave={() => setUninstallPreview(false)}
       onFocus={(event) => {
-        if (event.currentTarget.matches(':focus-visible')) setUninstallPreview(true)
+        if (canUninstall && event.currentTarget.matches(':focus-visible')) setUninstallPreview(true)
       }}
       onBlur={() => setUninstallPreview(false)}
       onKeyDown={(event) => {

@@ -685,6 +685,13 @@ describe('Specialist Marketplace settings', () => {
     expect(installedAction?.querySelector('.resource-installed-action-label')).toMatchObject({
       dataset: { installedLabel: 'Installed', uninstallLabel: 'Uninstall' }
     })
+    await act(async () => fireEvent.pointerEnter(installedAction!))
+    expect(installedAction?.getAttribute('data-installed')).toBe('true')
+    await act(async () => fireEvent.pointerLeave(installedAction!))
+    const focusMatch = vi.spyOn(installedAction!, 'matches').mockReturnValue(true)
+    await act(async () => fireEvent.focusIn(installedAction!))
+    expect(installedAction?.getAttribute('data-installed')).toBe('true')
+    focusMatch.mockRestore()
     fireEvent.click(
       Array.from(container.querySelectorAll('button')).find(
         (button) => button.textContent?.trim() === 'View details'
