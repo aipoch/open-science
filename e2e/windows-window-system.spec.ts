@@ -199,6 +199,47 @@ test.describe('Windows window system', () => {
     await expect(page.getByRole('region', { name: 'Projects' })).toBeVisible()
   })
 
+  test('cancels the close prompt and remembers a confirmed tray action', async ({ app }) => {
+    const page = await app.completeOnboarding()
+    const projects = page.getByRole('region', { name: 'Projects' })
+    const prompt = page.getByRole('alertdialog', { name: 'Minimize or quit?' })
+    const openPrompt = async (): Promise<void> => {
+      await app.requestMainWindowClose()
+      await expect(prompt.getByRole('checkbox', { name: "Don't ask again" })).toBeChecked()
+    }
+    await expect(projects).toBeVisible()
+
+    await openPrompt()
+    const cancel = prompt.getByRole('button', { name: 'Cancel' })
+    await expect(cancel).toBeFocused()
+    await cancel.click()
+    await expect(prompt).toBeHidden()
+
+    await openPrompt()
+    // Click the backdrop below the native titlebar and left of the centered dialog.
+    await page.mouse.click(24, 100)
+    await expect(prompt).toBeHidden()
+
+    await openPrompt()
+    await page.keyboard.press('Escape')
+    await expect(prompt).toBeHidden()
+    await expect(projects).toBeVisible()
+    expect(
+      (await page.evaluate(() => window.api.settings.getSettings())).closePreference
+    ).toBeUndefined()
+
+    await openPrompt()
+    await prompt.getByRole('button', { name: 'Minimize to tray' }).click()
+    await expect.poll(() => app.mainWindowState()).toEqual({ minimized: false, visible: false })
+
+    const reopened = await app.restart()
+    expect((await reopened.evaluate(() => window.api.settings.getSettings())).closePreference).toBe(
+      'minimize'
+    )
+    await app.requestMainWindowClose()
+    await expect.poll(() => app.mainWindowState()).toEqual({ minimized: false, visible: false })
+  })
+
   test('opens the whole-window find overlay with Ctrl+F in a workspace', async ({ app }) => {
     const page = await app.completeOnboarding()
     await createProjectViaUi(page, 'Windows find project')

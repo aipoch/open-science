@@ -62,7 +62,7 @@ import { pathToFileURL } from 'node:url'
 import type { InterfaceScaleShortcut } from '../shared/interface-scale'
 import type { DatabaseStartupState } from '../shared/database-startup'
 import { DATABASE_STARTUP_CHANNELS } from '../shared/database-startup'
-import type { SettingsSnapshot } from '../shared/settings'
+import type { SetClosePreferenceRequest, SettingsSnapshot } from '../shared/settings'
 import type { LocalePreferenceSnapshot } from '../shared/locale'
 import {
   acquireCredentialBootstrapLease,
@@ -2225,7 +2225,9 @@ async function startDesktop(): Promise<void> {
               ? (await settings()).closePreference
               : undefined,
           set: async (preference) => {
-            await client!.invokeHost('settings:set-close-preference', [preference])
+            await client!.invokeHost('settings:set-close-preference', [
+              { preference } satisfies SetClosePreferenceRequest
+            ])
           }
         },
         translate
