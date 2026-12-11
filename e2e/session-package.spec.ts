@@ -9,7 +9,7 @@ import { buildDeterministicSpecialistZip } from '@aipoch/specialists/node'
 import type { PackageAttachmentIndex } from '../src/shared/package-attachment'
 import { formatPackageBytes } from '../src/shared/session-package'
 import { test, type ElectronApp } from './fixtures/electron-app'
-import { readPackageArchive } from '../src/main/session-package/archive'
+import { readPackageArchive, writePackageArchive } from '../src/main/session-package/archive'
 import { findBrowserImportPort } from '../src/main/session-package/test-helpers/browser-import-port'
 import type { Project } from '../src/shared/projects'
 import { createProjectViaUi } from './fixtures/project'
@@ -771,6 +771,144 @@ test('exports a Session package and opens the imported Session with replay', asy
   })
   expect(JSON.parse(retainedIntent).retentionReason).toContain('External references')
   expect((await stat(archive)).size).toBeGreaterThan(0)
+})
+
+test('previews resource ZIPs in the imported attachment File Tab', async ({ app }, testInfo) => {
+  const page = await app.completeOnboarding()
+  await createProjectViaUi(page, 'Archive previews')
+  const findProject = () =>
+    page.evaluate(async () =>
+      (await window.api.projects.list()).find(({ name }) => name === 'Archive previews')
+    )
+  await expect.poll(findProject).toBeDefined()
+  const project = (await findProject())!
+  const archive = await app.configureSessionPackageDialogs()
+  const directory = testInfo.outputPath('source-package')
+  const manifest = await readPackageArchive(
+    'src/main/session-package/fixtures/session-package-v0.31.1-minimal.science',
+    directory
+  )
+  const attachment = join(directory, 'attachment')
+  await mkdir(attachment)
+  const zip = (entries: Record<string, string>) =>
+    buildDeterministicSpecialistZip(
+      Object.fromEntries(Object.entries(entries).map(([path, value]) => [path, Buffer.from(value)]))
+    )
+  const skill =
+    '---\nname: example-method\ndescription: Example method\n---\n# Evidence extraction\n\nRecord page numbers for each finding.'
+  const files: PackageAttachmentIndex['files'] = []
+  for (const [name, bytes, mimeType] of [
+    ['introduction.md', Buffer.from('[Open extraction skill](./method.zip)'), 'text/markdown'],
+    [
+      'method.zip',
+      zip({ 'SKILL.md': skill, 'references/notes.txt': 'Supplemental method.' }),
+      'application/zip'
+    ],
+    [
+      'connector.zip',
+      zip({ 'connector.json': JSON.stringify({ mcpServers: { index: { command: 'node' } } }) }),
+      'application/zip'
+    ],
+    [
+      'specialist.zip',
+      zip({
+        'manifest.json': JSON.stringify({
+          schema_version: 1,
+          id: 'example-reviewer',
+          version: '1.0.0',
+          exported_with_app_version: '1.0.0'
+        }),
+        'specialist.json': JSON.stringify({
+          name: 'example-reviewer',
+          description: 'Example reviewer',
+          system_prompt: 'Review all sources.',
+          skill_ids: ['example-method'],
+          connector_ids: []
+        }),
+        'skills/example-method/SKILL.md': skill
+      }),
+      'application/zip'
+    ]
+  ] as const) {
+    await writeFile(join(attachment, name), bytes)
+    files.push({
+      id: 'att_' + files.length,
+      name,
+      originalName: name,
+      categoryId: null,
+      size: bytes.length,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      mimeType,
+      addedAt: '2026-01-01T00:00:00Z'
+    })
+  }
+  await writeFile(
+    join(attachment, 'attachment.json'),
+    JSON.stringify({
+      projectId: manifest.source.projectId,
+      sessionId: manifest.source.sessionId,
+      schemaVersion: 1,
+      revision: 1,
+      categories: [],
+      files
+    })
+  )
+  await writeFile(
+    join(directory, 'manifest.json'),
+    JSON.stringify({ ...manifest, requiredFeatures: ['attachment'] })
+  )
+  await writePackageArchive(directory, archive)
+  await page.evaluate((projectId) => {
+    void window.api.sessions.importPackage({ projectId })
+  }, project.id)
+  const importing = page.getByRole('dialog', { name: 'Import Session package', exact: true })
+  await importing.getByRole('button', { name: 'Import', exact: true }).click()
+  await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
+
+  const panel = page.locator('#right-panel')
+  const banner = page.getByRole('region', { name: 'Science package attachments', exact: true })
+  await banner.getByRole('button', { name: 'introduction.md', exact: true }).click()
+  const note = panel.getByRole('tab', { name: 'introduction.md', exact: true })
+  const link = panel.getByRole('link', { name: 'Open extraction skill' })
+  await link.click()
+  const tab = panel.getByRole('tab', { name: 'method.zip', exact: true })
+  await expect(tab).toHaveAttribute('aria-selected', 'true')
+  const preview = panel.getByTestId('preview-file-root')
+  const header = preview.getByTestId('preview-card-header')
+  await expect(header.getByText('Session package attachment', { exact: true })).toBeVisible()
+  await expect(header.getByText('Skill', { exact: true })).toBeVisible()
+  await expect(header.getByRole('status')).toHaveText('Extracted')
+  await expect(preview.getByRole('heading', { name: 'Evidence extraction' })).toBeVisible()
+  const toggle = preview.getByRole('button', { name: 'Files in archive' })
+  if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click()
+  await preview.getByText('references', { exact: true }).click()
+  await preview.getByRole('button', { name: 'notes.txt', exact: true }).click()
+  await expect(preview.getByText('Supplemental method.', { exact: true })).toBeVisible()
+  await expect(tab).toHaveAttribute('aria-selected', 'true')
+  await header.getByRole('button', { name: 'Close preview of method.zip' }).click()
+  await note.click()
+  await link.click()
+  await expect(header.getByRole('status')).toHaveText('Reused extracted files')
+  await expect(preview.getByRole('heading', { name: 'Evidence extraction' })).toBeVisible()
+  await panel.screenshot({ path: testInfo.outputPath('attachment-skill-zip.png') })
+
+  const filesGroup = banner.getByRole('button', { name: 'Files', exact: true })
+  if ((await filesGroup.getAttribute('aria-expanded')) === 'false') await filesGroup.click()
+  for (const [name, kind, entry] of [
+    ['connector.zip', 'Connector', /mcpServers/],
+    ['specialist.zip', 'Specialist', /Review all sources/]
+  ] as const) {
+    await banner.getByRole('button', { name, exact: true }).click()
+    await expect(panel.getByRole('tab', { name, exact: true })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
+    await expect(header.getByText(kind, { exact: true })).toBeVisible()
+    await expect(preview.getByText(entry).first()).toBeVisible()
+    await panel.screenshot({
+      path: testInfo.outputPath(`attachment-${kind.toLowerCase()}-zip.png`)
+    })
+  }
 })
 
 test('receives a package from cold launch arguments and a subsequent file-open event', async ({

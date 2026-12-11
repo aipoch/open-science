@@ -9498,6 +9498,12 @@
     "If access is already enabled, quit and reopen the app.": "Wenn der Zugriff bereits erlaubt ist, beende die App und öffne sie erneut.",
     "Open System Settings → Privacy & Security → Microphone.": "Öffne Systemeinstellungen → Datenschutz & Sicherheit → Mikrofon.",
     "Start dictation": "Diktat starten",
-    "Insert dictation": "Diktat einfügen"
+    "Insert dictation": "Diktat einfügen",
+    "Session package attachment": "Sitzungspaket-Anhang",
+    "Extracting attachment…": "Anhang wird entpackt…",
+    "Extracted": "Entpackt",
+    "Reused extracted files": "Entpackte Dateien wiederverwendet",
+    "Files in archive": "Dateien im Archiv",
+    "Could not prepare attachment preview": "Vorschau des Anhangs konnte nicht vorbereitet werden"
   }
 }

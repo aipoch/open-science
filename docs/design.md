@@ -890,6 +890,10 @@ The upper-right pin toggles the current Session through the shared Session contr
 - Viewer header: `h-9 px-3 flex items-center gap-2`.
 - Viewer toolbar buttons: `Button variant="ghost" size="icon"`, `size-7 rounded-md`.
 - Image / document preview area: `flex-1 min-h-0 overflow-auto bg-card`.
+- Session-package attachments show a muted source Badge below the original filename. Resource
+  badges pair `attachment-skill-*` (green), `attachment-connector-*` (violet), or
+  `attachment-specialist-*` (blue) surfaces with their foregrounds in both themes. Show extraction
+  progress using `PreviewLoadingContent` in the file body. Open extracted members inside the ZIP tab.
 - Empty preview panel shell and scroll body use `bg-bg-10`.
 - CSV/TSV previews use the first record as column headers and explicitly disclose that convention,
   including for files without headers. Byte-limited reads and parser row limits independently make

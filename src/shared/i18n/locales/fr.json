@@ -9688,6 +9688,12 @@
     "If access is already enabled, quit and reopen the app.": "Si l’accès est déjà autorisé, quittez puis rouvrez l’application.",
     "Open System Settings → Privacy & Security → Microphone.": "Ouvrez Réglages Système → Confidentialité et sécurité → Microphone.",
     "Start dictation": "Commencer la dictée",
-    "Insert dictation": "Insérer la dictée"
+    "Insert dictation": "Insérer la dictée",
+    "Session package attachment": "Pièce jointe du paquet de session",
+    "Extracting attachment…": "Extraction de la pièce jointe…",
+    "Extracted": "Extraction terminée",
+    "Reused extracted files": "Fichiers extraits réutilisés",
+    "Files in archive": "Fichiers de l’archive",
+    "Could not prepare attachment preview": "Impossible de préparer l’aperçu de la pièce jointe"
   }
 }

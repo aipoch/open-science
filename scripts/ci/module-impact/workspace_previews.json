@@ -1,5 +1,6 @@
 {
   "ownerPaths": [
+    "src/renderer/src/pages/workspace/previews/PackageAttachmentArchivePreview.tsx",
     "src/renderer/src/pages/workspace/previews/PreviewFallback.test.tsx",
     "src/renderer/src/pages/workspace/previews/PreviewFallback.tsx",
     "src/renderer/src/pages/workspace/previews/PreviewFileContent.test.tsx",

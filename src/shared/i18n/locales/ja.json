@@ -9316,6 +9316,12 @@
     "If access is already enabled, quit and reopen the app.": "すでに許可している場合は、アプリを終了して開き直してください。",
     "Open System Settings → Privacy & Security → Microphone.": "「システム設定」→「プライバシーとセキュリティ」→「マイク」を開いてください。",
     "Start dictation": "音声入力を開始",
-    "Insert dictation": "音声入力のテキストを挿入"
+    "Insert dictation": "音声入力のテキストを挿入",
+    "Session package attachment": "セッションパッケージの添付ファイル",
+    "Extracting attachment…": "添付ファイルを展開中…",
+    "Extracted": "展開済み",
+    "Reused extracted files": "展開済みファイルを再利用しました",
+    "Files in archive": "アーカイブ内のファイル",
+    "Could not prepare attachment preview": "添付ファイルのプレビューを準備できませんでした"
   }
 }
