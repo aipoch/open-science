@@ -1,3 +1,4 @@
+import { htmlDraftFrameDocument } from './managed-preview-policy'
 import { randomUUID } from 'node:crypto'
 import type { BigIntStats } from 'node:fs'
 import { open, stat, realpath } from 'node:fs/promises'
@@ -171,7 +172,8 @@ export type LocalPreviewFile = { projectId: string; sessionId: string; path: str
 type ResourceEntry = ManagedPreviewResource & {
   localFile?: LocalPreviewFile
   ownerId: number
-  filePath: string
+  filePath?: string
+  draftFrame?: true
   trustedLease?: ManagedPreviewTrustedLease
   detachRevocation?: () => void
   localOnly?: boolean
@@ -191,7 +193,7 @@ type PreviewProtocolFileHandle = RangeReader & { close: () => Promise<void> }
 
 type PreviewProtocolResource = Pick<ManagedPreviewResource, 'sceneFilmPlayer'> &
   (
-    | Pick<ResourceEntry, 'filePath' | 'mimeType'>
+    | { filePath: string; mimeType: string }
     | {
         fileHandle: PreviewProtocolFileHandle
         mimeType: string
@@ -322,6 +324,27 @@ class ManagedPreviewResources {
     request: AcquireManagedPreviewRequest,
     options?: AcquireManagedPreviewOptions
   ): Promise<ManagedPreviewResource> {
+    // Only the fixed frame bootstrap goes through the host. Draft text stays in the editor.
+    if (request.source === 'html-draft-frame') {
+      if (request.path !== 'draft.html' || request.purpose || request.imagePreview)
+        throw new Error('Invalid HTML draft frame request.')
+      const id = this.createId()
+      const resource = {
+        id,
+        url: `${PREVIEW_SCHEME}://${id}/draft.html`,
+        size: htmlDraftFrameDocument.byteLength,
+        mimeType: 'text/html; charset=utf-8',
+        version: 1
+      }
+      this.resources.set(id, {
+        ...resource,
+        ownerId,
+        sandboxedAttachment: true,
+        localOnly: true,
+        draftFrame: true
+      })
+      return resource
+    }
     const trustedLease = await this.openTrustedLease(request, ownerId)
     let imagePreview: ResizedImagePreview | undefined
     let admitted = false
@@ -680,8 +703,9 @@ class ManagedPreviewResources {
       signal: resource.trustedLease?.signal
     }
 
-    if (resource.imagePreview) {
-      let data: Buffer | undefined = resource.imagePreview.data
+    const memory = resource.draftFrame ? htmlDraftFrameDocument : resource.imagePreview?.data
+    if (memory) {
+      let data: Buffer | undefined = memory
       const size = data.byteLength
       const releaseRead = this.retainResourceRead(resource)
       return {
@@ -720,6 +744,7 @@ class ManagedPreviewResources {
       }
     }
 
+    if (!resource.filePath) throw new Error('Managed preview file is unavailable.')
     if (!resource.strictSnapshot && !resource.strictObservation) {
       return { filePath: resource.filePath, mimeType: resource.mimeType }
     }

@@ -52,7 +52,8 @@ import {
   PackageAttachmentRowText
 } from './PackageAttachmentRow'
 import { PackageNoteEditor } from './PackageNoteEditor'
-import { PackageIntroductionHtml } from '@/pages/workspace/previews/PackageIntroductionHtml'
+import { PACKAGE_INTRODUCTION_HTML_MAX_BYTES } from '@/lib/package-attachments/package-introduction-content'
+import { PackageIntroductionDraftPreview } from './PackageIntroductionDraftPreview'
 import type { ResolvePackageIntroductionImage } from '@/pages/workspace/previews/PackageIntroductionImage'
 import {
   createPackageAttachmentDraftSave,
@@ -2039,7 +2040,7 @@ export function PackageAttachmentSelection({
                 role="region"
               >
                 {format === 'html' ? (
-                  large ? (
+                  large || new Blob([noteContent]).size > PACKAGE_INTRODUCTION_HTML_MAX_BYTES ? (
                     <ErrorNotice
                       inline
                       level="warning"
@@ -2048,7 +2049,8 @@ export function PackageAttachmentSelection({
                       )}
                     />
                   ) : (
-                    <PackageIntroductionHtml
+                    <PackageIntroductionDraftPreview
+                      files={draft.files}
                       content={noteContent}
                       onOpenLink={openNoteLink}
                       resolveImage={resolveNoteImage}

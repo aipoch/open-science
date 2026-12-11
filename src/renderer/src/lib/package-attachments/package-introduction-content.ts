@@ -1,3 +1,4 @@
+export const PACKAGE_INTRODUCTION_HTML_MAX_BYTES = 1024 * 1024
 const rasterMimeTypes = new Set([
   'image/png',
   'image/jpeg',
@@ -32,4 +33,27 @@ export function openPackageIntroductionAnchor(link: HTMLElement, destination: st
     target.tabIndex = -1
     target.focus({ preventScroll: true })
   }
+}
+
+export async function readIntroductionRasterBlob(
+  { id, size, mimeType }: { id: string; size: number; mimeType: string },
+  signal: AbortSignal
+): Promise<Blob> {
+  if (!isPackageIntroductionRasterMime(mimeType) || !size || size > 8 * 1024 * 1024)
+    throw new Error('Invalid introduction image.')
+  const PREVIEW_READ_CHUNK_BYTES = 1024 * 1024
+  const bytes = new Uint8Array(size)
+  for (let begin = 0; begin < size; begin += PREVIEW_READ_CHUNK_BYTES) {
+    signal.throwIfAborted()
+    const end = Math.min(begin + PREVIEW_READ_CHUNK_BYTES, size)
+    const range = await window.api.previewResources.readRange({ resourceId: id, begin, end })
+    if (range.begin !== begin || range.end !== end || range.total !== size)
+      throw new Error('Inline image preview returned an unexpected range.')
+    // Local Web serializes the typed array as indexed JSON values.
+    const count =
+      range.data instanceof Uint8Array ? range.data.length : Object.keys(range.data).length
+    if (count !== end - begin) throw new Error('Inline image preview returned an incomplete range.')
+    for (let index = 0; index < count; index++) bytes[begin + index] = range.data[index]
+  }
+  return new Blob([bytes], { type: mimeType })
 }

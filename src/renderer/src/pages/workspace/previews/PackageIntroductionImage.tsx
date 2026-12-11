@@ -1,12 +1,14 @@
 import { useEffect, useState, type ComponentProps } from 'react'
 import { useTranslation } from 'react-i18next'
-import { isPackageIntroductionRasterMime } from '@/lib/package-attachments/package-introduction-content'
+import {
+  isPackageIntroductionRasterMime,
+  readIntroductionRasterBlob
+} from '@/lib/package-attachments/package-introduction-content'
 import { useManagedPreviewResource } from './useManagedPreviewResource'
 
 type ImageRequest = Parameters<typeof useManagedPreviewResource>[0]
 type DraftImage = { file: File; mimeType: string }
 const MAX_INLINE_IMAGE_BYTES = 8 * 1024 * 1024
-const PREVIEW_READ_CHUNK_BYTES = 1024 * 1024
 export type ResolvePackageIntroductionImage = (
   destination: string
 ) => ImageRequest | DraftImage | undefined
@@ -40,28 +42,17 @@ function VerifiedImage({
       return
     let active = true
     let url: string | undefined
+    const controller = new AbortController()
     const read = async (): Promise<void> => {
-      const bytes = new Uint8Array(size)
-      for (let begin = 0; begin < size && active; begin += PREVIEW_READ_CHUNK_BYTES) {
-        const end = Math.min(begin + PREVIEW_READ_CHUNK_BYTES, size)
-        const range = await window.api.previewResources.readRange({ resourceId: id, begin, end })
-        if (range.begin !== begin || range.end !== end || range.total !== size)
-          throw new Error('Inline image preview returned an unexpected range.')
-        // Local Web serializes the typed array as indexed JSON values.
-        const count =
-          range.data instanceof Uint8Array ? range.data.length : Object.keys(range.data).length
-        if (count !== end - begin)
-          throw new Error('Inline image preview returned an incomplete range.')
-        for (let index = 0; index < count; index++) bytes[begin + index] = range.data[index]
-      }
+      const blob = await readIntroductionRasterBlob({ id, size, mimeType }, controller.signal)
       if (!active) return
-      // The image element cannot make a new request against a capability after the dialog closes.
-      url = URL.createObjectURL(new Blob([bytes], { type: mimeType }))
+      url = URL.createObjectURL(blob)
       setLoaded({ resourceId: id, url })
     }
     void read().catch(() => undefined)
     return () => {
       active = false
+      controller.abort()
       if (url) URL.revokeObjectURL(url)
     }
   }, [id, mimeType, size])

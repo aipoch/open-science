@@ -10,6 +10,9 @@
     "src/renderer/src/components/package-resource-upload-error.ts",
     "src/renderer/src/components/package-resource-upload-error.test.ts",
     "src/renderer/src/components/PackageAttachmentRow.tsx",
+    "src/renderer/src/components/PackageIntroductionDraftPreview.tsx",
+    "src/renderer/src/components/package-introduction-draft-document.ts",
+    "src/renderer/src/components/package-introduction-draft-document.test.ts",
     "src/renderer/src/components/PackageAttachmentSelection.tsx",
     "src/renderer/src/components/PackageNoteEditor.tsx",
     "src/renderer/src/components/PackageFileSelection.tsx",
@@ -39,6 +42,7 @@
   "consumerModules": ["workspace_conversation"],
   "testFiles": {
     "owner": [
+      "src/renderer/src/components/package-introduction-draft-document.test.ts",
       "src/renderer/src/components/PackageAttachmentResizeHandle.test.tsx",
       "src/renderer/src/components/PackageAttachmentSelection.test.tsx",
       "src/renderer/src/components/package-attachment-draft-save.test.ts",

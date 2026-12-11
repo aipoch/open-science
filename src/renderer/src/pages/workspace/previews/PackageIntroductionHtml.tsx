@@ -1,7 +1,10 @@
 import { createElement, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
-import { openPackageIntroductionAnchor } from '@/lib/package-attachments/package-introduction-content'
+import {
+  openPackageIntroductionAnchor,
+  PACKAGE_INTRODUCTION_HTML_MAX_BYTES
+} from '@/lib/package-attachments/package-introduction-content'
 import { defaultTreeAdapter, parse, type DefaultTreeAdapterTypes } from 'parse5'
 import { ErrorNotice } from '@/components/error-notice'
 import {
@@ -9,7 +12,7 @@ import {
   type ResolvePackageIntroductionImage
 } from './PackageIntroductionImage'
 
-export const PACKAGE_INTRODUCTION_HTML_MAX_BYTES = 1024 * 1024
+export { PACKAGE_INTRODUCTION_HTML_MAX_BYTES } from '@/lib/package-attachments/package-introduction-content'
 const MAX_NODES = 10_000
 const MAX_DEPTH = 80
 const MAX_IMAGES = 32

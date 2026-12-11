@@ -321,6 +321,7 @@
     "src/renderer/src/pages/workspace/previews/renderers/PackageIntroductionHtmlPreview.tsx",
     "src/renderer/src/pages/workspace/previews/PackageNoteMarkdown.tsx",
     "src/renderer/src/pages/workspace/previews/PackageIntroductionHtml.tsx",
+    "src/renderer/src/pages/workspace/previews/HtmlPreviewFrame.tsx",
     "src/renderer/src/pages/workspace/previews/PackageIntroductionImage.tsx"
   ],
   "interfacePaths": [
@@ -358,6 +359,7 @@
     "src/renderer/src/pages/workspace/image-edit/image-composer-bridge.tsx",
     "src/renderer/src/pages/workspace/previews/PackageNoteMarkdown.tsx",
     "src/renderer/src/pages/workspace/previews/PackageIntroductionHtml.tsx",
+    "src/renderer/src/pages/workspace/previews/HtmlPreviewFrame.tsx",
     "src/renderer/src/pages/workspace/previews/PackageIntroductionImage.tsx"
   ],
   "consumerModules": [],

@@ -1268,7 +1268,12 @@ test('switches introduction formats and saves only the selected HTML draft', asy
     .click()
   const picker = await chooseHtml
   expect(await picker.element().getAttribute('accept')).toBe('.html')
-  const htmlDraft = '<h1>Methods for readers</h1>'
+  const htmlDraft = [
+    '<h1>Methods for readers</h1>',
+    '<svg aria-label="Figure" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>',
+    '<button onclick="this.textContent=1+2">Calculate</button>',
+    '<a href="attachment/figure%20%26%20chart.png">Figure attachment</a>'
+  ].join('')
   await picker.setFiles({
     name: 'methods.html',
     mimeType: 'text/html',
@@ -1286,10 +1291,17 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   const withImage = `${htmlDraft} <img src="./figure%20%26%20chart.png" alt="figure &amp; chart.png">`
   await expect(htmlEditor).toHaveValue(withImage)
   await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
-  await expect(dialog.getByRole('heading', { name: 'Methods for readers' })).toBeVisible()
-  const inlineImage = dialog.getByRole('img', { name: 'figure & chart.png', exact: true })
+  const previewFrame = dialog.frameLocator('iframe[title="Preview of introduction.html"]')
+  await expect(previewFrame.getByRole('heading', { name: 'Methods for readers' })).toBeVisible()
+  await previewFrame.getByRole('button', { name: 'Calculate' }).click()
+  await expect(previewFrame.getByRole('button', { name: '3' })).toBeVisible()
+  await expect(previewFrame.locator('svg circle')).toBeVisible()
+  const inlineImage = previewFrame.getByRole('img', { name: 'figure & chart.png', exact: true })
   await expect(inlineImage).toBeVisible()
   await expect(inlineImage).toHaveJSProperty('naturalWidth', 1)
+  await dialog.getByRole('tab', { name: 'Skills' }).click()
+  await previewFrame.getByRole('link', { name: 'Figure attachment' }).click()
+  await expect(dialog.getByRole('tab', { name: 'Files' })).toHaveAttribute('aria-selected', 'true')
   await dialog.getByRole('radio', { name: 'Source', exact: true }).click()
   await chooseFormat('md')
   await expect(mdEditor).toHaveValue('# Methods draft')
@@ -1311,6 +1323,9 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   await start()
   await expect(format).toHaveText('html')
   await expect(htmlEditor).toHaveValue(withImage)
+  await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
+  await expect(inlineImage).toHaveJSProperty('naturalWidth', 1)
+  await expect(previewFrame.getByRole('button', { name: 'Calculate' })).toBeVisible()
 })
 
 test('commits supplemental files and Markdown only after confirming the package selection', async ({

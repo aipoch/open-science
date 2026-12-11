@@ -29,6 +29,7 @@ import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 import { MANAGED_PREVIEW_LOAD_ERROR } from '../../../../../../shared/preview-resources'
 
+import { HtmlPreviewFrame } from '../HtmlPreviewFrame'
 import { PreviewErrorCard, PreviewLoadingContent } from '../PreviewFallback'
 import { usePreviewResourceKey } from '../usePreviewResourceGeneration'
 import type { PreviewFileRendererProps } from '../preview-types'
@@ -515,14 +516,12 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
   return (
     <div className="flex size-full flex-col overflow-hidden bg-bg-10">
       {topContent}
-      <iframe
+      <HtmlPreviewFrame
         ref={iframeRef}
         title={t('Preview of {{name}}', { name: item.name })}
-        sandbox={isolatedDesktopFilm ? 'allow-scripts allow-same-origin' : 'allow-scripts'}
+        isolatedFilm={isolatedDesktopFilm}
         allowFullScreen={sceneFilm}
-        referrerPolicy="no-referrer"
         src={resourceState.resource.url}
-        className="min-h-0 flex-1 border-0 bg-bg-000"
       />
     </div>
   )
