@@ -1,8 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ErrorNotice } from '@/components/error-notice'
 import { WorkflowDialogFrame } from '@/components/ui/workflow-dialog-frame'
 import { Button } from '@/components/ui/button'
+import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
+import {
+  SettingsEditorActionsProvider,
+  type SettingsEditorLeaveState
+} from '@/pages/settings/SettingsLayout'
+import { useNavigationStore } from '@/stores/navigation-store'
 import { ConnectorImportView } from '@/pages/settings/ConnectorImportView'
 import { ConnectorResourcePanel } from '@/pages/settings/ConnectorResourcePanel'
 import { SkillUploadView } from '@/pages/settings/SkillUploadView'
@@ -92,10 +98,25 @@ export default function PackageResourceImportDialog({
 }: Attachment & { onClose: () => void }): React.JSX.Element {
   const { t } = useTranslation()
   const [prepared, setPrepared] = useState<Prepared>()
+  const [importBusy, setImportBusy] = useState(false)
+  const [editorBusy, setEditorBusy] = useState(false)
+  const [leaveState, setLeaveState] = useState<SettingsEditorLeaveState | null>(null)
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [failed, setFailed] = useState(false)
   const [retry, setRetry] = useState(0)
   const [connectorView, setConnectorView] = useState<ConnectorsView>()
   const [specialistView, setSpecialistView] = useState<SpecialistsView>({ kind: 'import' })
+
+  const leaveOpener = useRef<HTMLElement | null>(null)
+  const busy = importBusy || editorBusy || Boolean(leaveState?.busy)
+  const requestClose = (): void => {
+    if (busy) return
+    if (leaveState?.dirty) {
+      leaveOpener.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null
+      setConfirmDiscard(true)
+    } else onClose()
+  }
 
   useEffect(() => {
     const controller = new AbortController()
@@ -139,65 +160,100 @@ export default function PackageResourceImportDialog({
     }
   }, [projectId, sessionId, path, fileName, kind, retry])
 
+  function retryAttachment(): void {
+    setFailed(false)
+    setPrepared(undefined)
+    setRetry((value) => value + 1)
+  }
+
   return (
-    <WorkflowDialogFrame
-      title={t('Import')}
-      description={fileName}
-      busy={false}
-      onClose={onClose}
-      footer={null}
-    >
-      <div className="min-h-0 overflow-y-auto">
-        {failed ? (
-          <div className="space-y-2 p-4">
-            <ErrorNotice
-              inline
-              tone="amber"
-              role="alert"
-              description={t('Unable to read the selected content file.')}
+    <SettingsEditorActionsProvider target={{ container: null, onBusyChange: setEditorBusy }}>
+      <WorkflowDialogFrame
+        title={t('Import')}
+        description={fileName}
+        busy={busy}
+        onClose={requestClose}
+        footer={null}
+      >
+        <div className="min-h-0 overflow-y-auto">
+          {failed ? (
+            <div className="space-y-2 p-4">
+              <ErrorNotice
+                inline
+                tone="amber"
+                role="alert"
+                description={t('Unable to read the selected content file.')}
+              />
+              <Button size="sm" variant="secondary" onClick={retryAttachment}>
+                {t('Retry')}
+              </Button>
+            </div>
+          ) : !prepared ? (
+            <p role="status" className="p-4 text-sm text-muted-foreground">
+              {t('Loading…')}
+            </p>
+          ) : prepared.kind === 'skill' ? (
+            <SkillUploadView
+              attachmentFile={prepared.file}
+              onImportBusyChange={setImportBusy}
+              onUploaded={onClose}
             />
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => {
-                setFailed(false)
-                setRetry((value) => value + 1)
+          ) : prepared.kind === 'specialist' ? (
+            <SpecialistsPanel
+              onImportBusyChange={setImportBusy}
+              view={specialistView}
+              onPreviewAttachmentAgain={retryAttachment}
+              onNavigate={(view) => (view.kind === 'list' ? onClose() : setSpecialistView(view))}
+            />
+          ) : connectorView ? (
+            <ConnectorResourcePanel
+              view={connectorView}
+              onCancel={requestClose}
+              onLeaveStateChange={setLeaveState}
+              onNavigate={(view) => (view.kind === 'list' ? onClose() : setConnectorView(view))}
+            />
+          ) : (
+            <ConnectorImportView
+              initialSelection={prepared.selection}
+              onViewExisting={(name) => {
+                useNavigationStore.getState().openResourceCenter(
+                  'user',
+                  {
+                    resource: 'connectors',
+                    view: { kind: 'detail', id: name }
+                  },
+                  onClose
+                )
               }}
-            >
-              {t('Retry')}
-            </Button>
-          </div>
-        ) : !prepared ? (
-          <p role="status" className="p-4 text-sm text-muted-foreground">
-            {t('Loading…')}
-          </p>
-        ) : prepared.kind === 'skill' ? (
-          <SkillUploadView attachmentFile={prepared.file} onUploaded={onClose} />
-        ) : prepared.kind === 'specialist' ? (
-          <SpecialistsPanel
-            view={specialistView}
-            onNavigate={(view) => (view.kind === 'list' ? onClose() : setSpecialistView(view))}
-          />
-        ) : connectorView ? (
-          <ConnectorResourcePanel
-            view={connectorView}
-            onCancel={onClose}
-            onNavigate={(view) => (view.kind === 'list' ? onClose() : setConnectorView(view))}
-          />
-        ) : (
-          <ConnectorImportView
-            initialSelection={prepared.selection}
-            onCancel={onClose}
-            onUse={(template) =>
-              setConnectorView({
-                kind: 'add',
-                transport: template.transport === 'stdio' ? 'local' : 'remote',
-                template
-              })
+              onCancel={onClose}
+              onUse={(template) =>
+                setConnectorView({
+                  kind: 'add',
+                  transport: template.transport === 'stdio' ? 'local' : 'remote',
+                  template
+                })
+              }
+            />
+          )}
+        </div>
+        <ConfirmActionDialog
+          open={confirmDiscard}
+          onCloseAutoFocus={(event) => {
+            const opener = leaveOpener.current
+            leaveOpener.current = null
+            if (opener?.isConnected) {
+              event.preventDefault()
+              opener.focus({ preventScroll: true })
             }
-          />
-        )}
-      </div>
-    </WorkflowDialogFrame>
+          }}
+          title={t('Discard unsaved changes?')}
+          description={t('Your changes have not been saved. Discard them and leave the editor?')}
+          confirmLabel={t('Discard changes')}
+          cancelLabel={t('Keep editing')}
+          onCancel={() => setConfirmDiscard(false)}
+          onConfirm={onClose}
+        />
+      </WorkflowDialogFrame>
+    </SettingsEditorActionsProvider>
   )
 }

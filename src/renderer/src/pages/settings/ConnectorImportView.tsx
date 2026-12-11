@@ -19,6 +19,7 @@ import { useFileDropZone } from '@/hooks/useFileDropZone'
 import { localizeConnectorError } from './connector-error-message'
 
 type ConnectorImportViewProps = {
+  onViewExisting?: (name: string) => void
   initialSelection?: ConnectorTemplateSelectionResult
   onUse: (definition: ConnectorTemplateDefinition) => void
   onCancel: () => void
@@ -43,6 +44,7 @@ const transportLabel = (
 
 export function ConnectorImportView({
   initialSelection,
+  onViewExisting,
   onUse,
   onCancel
 }: ConnectorImportViewProps): React.JSX.Element {
@@ -252,6 +254,19 @@ export function ConnectorImportView({
               >
                 <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
                 <span>{localizeConnectorError(item.message, t)}</span>
+                {onViewExisting && item.existingConnectorName && (
+                  <Button
+                    type="button"
+                    variant="link"
+                    size="xs"
+                    aria-label={t('View details for {{name}}', {
+                      name: item.existingConnectorName
+                    })}
+                    onClick={() => onViewExisting(item.existingConnectorName!)}
+                  >
+                    {t('View details')}
+                  </Button>
+                )}
               </div>
             ))}
           </div>

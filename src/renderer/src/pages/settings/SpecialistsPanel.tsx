@@ -8,7 +8,7 @@ import type { SpecialistsView } from '../../lib/settings-navigation'
 import { useRetainedDialogValue } from '@/components/ui/use-retained-dialog-value'
 import { InlineNotice } from '@/components/ui/inline-notice'
 import { ErrorNotice } from '@/components/error-notice'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { canImportSpecialistPackage } from '@/lib/specialist-package-upload'
 import { Trans, useTranslation } from 'react-i18next'
 import {
@@ -164,7 +164,9 @@ const SEVERITY_CLASSES = {
 } as const
 
 type SpecialistsPanelProps = {
+  onImportBusyChange?: (busy: boolean) => void
   detailPresentation?: 'drawer'
+  onPreviewAttachmentAgain?: () => void
   onOpenDetail?: (id: string) => void
   view: SpecialistsView
   onNavigate: (view: SpecialistsView) => void
@@ -280,7 +282,9 @@ const SpecialistAddMenu = ({
 }
 
 const SpecialistsPanel = ({
+  onImportBusyChange,
   detailPresentation,
+  onPreviewAttachmentAgain,
   onOpenDetail,
   view,
   onNavigate,
@@ -342,6 +346,10 @@ const SpecialistsPanel = ({
   const [templateSaved, setTemplateSaved] = useState(false)
   const [templateSaveError, setTemplateSaveError] = useState<string | undefined>()
   const [packageBusy, setPackageBusy] = useState(false)
+  useLayoutEffect(() => {
+    onImportBusyChange?.(packageBusy)
+    return () => onImportBusyChange?.(false)
+  }, [onImportBusyChange, packageBusy])
   const [packageErrorCode, setPackageErrorCode] = useState<
     SpecialistInstallFailureCode | undefined
   >()
@@ -1457,7 +1465,12 @@ const SpecialistsPanel = ({
                 : t('Choose one ZIP containing exactly one Specialist.')}
             </p>
           </div>
-          <Button type="button" variant="outline" onClick={() => onNavigate({ kind: 'list' })}>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={packageBusy}
+            onClick={() => onNavigate({ kind: 'list' })}
+          >
             {t('Back')}
           </Button>
         </div>
@@ -1491,6 +1504,10 @@ const SpecialistsPanel = ({
                 type="button"
                 disabled={packageBusy || !packageImportAvailable}
                 onClick={() => {
+                  if (onPreviewAttachmentAgain) {
+                    onPreviewAttachmentAgain()
+                    return
+                  }
                   setPackageErrorCode(undefined)
                   setTemplateSaveError(undefined)
                   setSkillConflictResolutions({})
@@ -1509,9 +1526,13 @@ const SpecialistsPanel = ({
                     .finally(() => setPackageBusy(false))
                 }}
               >
-                {packageUploadPercent === undefined
-                  ? t('Choose ZIP')
-                  : t('Uploading Specialist ZIP… {{percent}}%', { percent: packageUploadPercent })}
+                {onPreviewAttachmentAgain
+                  ? t('Preview again')
+                  : packageUploadPercent === undefined
+                    ? t('Choose ZIP')
+                    : t('Uploading Specialist ZIP… {{percent}}%', {
+                        percent: packageUploadPercent
+                      })}
               </Button>
             </div>
             {templateSaveError ? (
@@ -1776,6 +1797,10 @@ const SpecialistsPanel = ({
                       className="mt-3"
                       disabled={packageBusy}
                       onClick={() => {
+                        if (onPreviewAttachmentAgain) {
+                          onPreviewAttachmentAgain()
+                          return
+                        }
                         setPackageBusy(true)
                         void cancelPackage()
                           .then(() => {
@@ -1806,6 +1831,7 @@ const SpecialistsPanel = ({
               <Button
                 type="button"
                 variant="outline"
+                disabled={packageBusy}
                 onClick={() => void cancelPackage().then(() => onNavigate({ kind: 'list' }))}
               >
                 {t('Cancel')}

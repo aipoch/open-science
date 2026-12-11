@@ -1321,6 +1321,7 @@ export type ConnectorTemplateDefinition = {
 }
 
 export type ConnectorTemplateDiagnostic = {
+  existingConnectorName?: string
   severity: 'error' | 'warning'
   code: string
   message: string

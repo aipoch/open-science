@@ -4,9 +4,11 @@ import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../shared/web-caller-loc
 import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../../shared/web-event-connection'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { fireEvent } from '@testing-library/react'
+import { fireEvent, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SpecialistsPanel } from './SpecialistsPanel'
+import PackageResourceImportDialog from '../workspace/PackageResourceImportDialog'
+import * as specialistPackageUpload from '@/lib/specialist-package-upload'
 import { clickRadixMenuItem, openRadixMenu } from './test-utils'
 import { i18next } from '@/i18n'
 import { useProjectStore } from '@/stores/project-store'
@@ -1169,6 +1171,59 @@ describe('SpecialistsPanel', () => {
       }
     }
   )
+
+  it('retries an expired attachment from the same digest-pinned file and releases its new candidate on close', async () => {
+    const path = 'att_research:' + 'a'.repeat(64)
+    const acquire = vi.fn().mockResolvedValue({ resourceId: 'attachment-lease', size: 1 })
+    window.api.previewResources = {
+      acquire,
+      readRange: vi.fn().mockResolvedValue({ data: new Uint8Array([1]) }),
+      release: vi.fn().mockResolvedValue(undefined)
+    } as unknown as Window['api']['previewResources']
+    const cancelPackage = vi.fn().mockResolvedValue(undefined)
+    Object.assign(window.api.specialist, {
+      installPackage: vi.fn().mockResolvedValue({ status: 'failed', code: 'candidate-expired' }),
+      cancelPackage
+    })
+    const preview = { installable: true, diagnostics: [] }
+    const upload = vi
+      .spyOn(specialistPackageUpload, 'uploadSpecialistZip')
+      .mockResolvedValueOnce({ ...preview, candidateToken: 'expired' })
+      .mockResolvedValueOnce({ ...preview, candidateToken: 'renewed' })
+    try {
+      await act(async () =>
+        root.render(
+          <PackageResourceImportDialog
+            projectId="project"
+            sessionId="session"
+            path={path}
+            fileName="research.zip"
+            kind="specialist"
+            onClose={() => root.render(null)}
+          />
+        )
+      )
+      await act(async () => screen.getByRole('button', { name: 'Import and configure' }).click())
+      await act(async () => screen.getByRole('button', { name: 'Preview again' }).click())
+      const request = expect.objectContaining({
+        source: 'packageAttachment',
+        projectId: 'project',
+        sessionId: 'session',
+        path
+      })
+      expect(acquire.mock.calls).toEqual([[request], [request]])
+      expect(window.api.specialist.selectPackage).not.toHaveBeenCalled()
+      expect(useSpecialistStore.getState().packagePreview?.candidateToken).toBe('renewed')
+      await act(async () => screen.getByRole('button', { name: 'Close' }).click())
+      expect(cancelPackage.mock.calls).toEqual([
+        [{ candidateToken: 'expired' }],
+        [{ candidateToken: 'renewed' }]
+      ])
+      expect(useSpecialistStore.getState().packagePreview).toBeUndefined()
+    } finally {
+      upload.mockRestore()
+    }
+  })
 
   it('requires the approved destructive second confirmation for an overwrite', async () => {
     const preview = {

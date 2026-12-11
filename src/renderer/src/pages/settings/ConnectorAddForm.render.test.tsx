@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
+import { Blob as NodeBlob, File as NodeFile } from 'node:buffer'
+import PackageResourceImportDialog from '../workspace/PackageResourceImportDialog'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -150,6 +152,79 @@ const oauthCredential = {
   createdAt: 1,
   updatedAt: 1
 }
+
+it('protects the attachment draft during save and keeps a failed save actionable', async () => {
+  const previousApi = window.api
+  const save = Promise.withResolvers<never>()
+  const addCustomServer = vi.fn(() => save.promise)
+  const contents = JSON.stringify({ mcpServers: { research: { command: 'node' } } })
+  const bytes = new TextEncoder().encode(contents)
+  const onClose = vi.fn()
+  vi.stubGlobal('Blob', NodeBlob)
+  vi.stubGlobal('File', NodeFile)
+  window.api = {
+    previewResources: {
+      acquire: async () => ({ resourceId: 'attachment', size: bytes.length }),
+      readRange: async () => ({ data: bytes }),
+      release: async () => {}
+    },
+    settings: {
+      selectCustomServerTemplate: async (request: { fileName: string; contents: string }) => ({
+        cancelled: false,
+        fileName: request.fileName,
+        preview: parseConnectorTemplate(request.contents)
+      })
+    }
+  } as unknown as Window['api']
+  useSettingsStore.setState({ connectorsLoaded: true, addCustomServer })
+  const button = (label: string): HTMLButtonElement =>
+    Array.from(document.querySelectorAll('button')).find(
+      (element) => element.textContent === label
+    )!
+  const escape = (): void => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  }
+  try {
+    await act(async () =>
+      root.render(
+        <PackageResourceImportDialog
+          projectId="p"
+          sessionId="s"
+          path="att_research"
+          fileName="research.json"
+          kind="connector"
+          onClose={onClose}
+        />
+      )
+    )
+    await act(async () => button('Use configuration').click())
+    checkTrust()
+    const close = document.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!
+    await act(async () => addButton()!.click())
+    expect(addCustomServer).toHaveBeenCalledTimes(1)
+    expect(close.disabled).toBe(true)
+    await act(async () => {
+      escape()
+      close.click()
+    })
+    expect(onClose).not.toHaveBeenCalled()
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+    await act(async () => save.reject(new Error('Fixture write failed')))
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain('Fixture write failed')
+    expect(close.disabled).toBe(false)
+    await act(async () => escape())
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
+    await act(async () => button('Keep editing').click())
+    expect(addButton()?.disabled).toBe(false)
+    expect(onClose).not.toHaveBeenCalled()
+    await act(async () => close.click())
+    await act(async () => button('Discard changes').click())
+    expect(onClose).toHaveBeenCalledOnce()
+  } finally {
+    window.api = previousApi
+    vi.unstubAllGlobals()
+  }
+})
 
 describe('ConnectorAddForm (local command)', () => {
   it('uses one Connector type Tab stop and switches mode with ArrowRight', async () => {

@@ -2,7 +2,7 @@ import { InlineNotice } from '@/components/ui/inline-notice'
 import { ErrorNotice } from '@/components/error-notice'
 import type { SkillReplacementPreview } from '@aipoch/skills/document'
 import { Upload } from 'lucide-react'
-import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { FileDropOverlay } from '@/components/FileDropOverlay'
@@ -55,6 +55,7 @@ const SkippedNote = ({ items }: { items: SkippedEntry[] }): React.JSX.Element =>
 }
 
 type SkillUploadViewProps = {
+  onImportBusyChange?: (busy: boolean) => void
   attachmentFile?: File
   onUploaded: () => void
   onWriteInstead?: () => void
@@ -137,6 +138,7 @@ const fileToBase64 = (file: File): Promise<string> =>
 // nothing is written until the user picks rows and confirms.
 const SkillUploadView = ({
   attachmentFile,
+  onImportBusyChange,
   onUploaded,
   onWriteInstead
 }: SkillUploadViewProps): React.JSX.Element => {
@@ -151,6 +153,10 @@ const SkillUploadView = ({
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [summary, setSummary] = useState<Notice | null>(null)
   const [busy, setBusy] = useState(false)
+  useLayoutEffect(() => {
+    onImportBusyChange?.(busy)
+    return () => onImportBusyChange?.(false)
+  }, [busy, onImportBusyChange])
   const candidatePreview = useSkillImportCandidatePreview()
 
   // Parses one picked file into its candidates, capturing a per-file error instead of throwing.
