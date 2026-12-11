@@ -1272,6 +1272,7 @@ test('switches introduction formats and saves only the selected HTML draft', asy
     '<h1>Methods for readers</h1>',
     '<svg aria-label="Figure" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>',
     '<button onclick="this.textContent=1+2">Calculate</button>',
+    '<a href="attachment/missing.csv">Missing attachment</a>',
     '<a href="attachment/figure%20%26%20chart.png">Figure attachment</a>'
   ].join('')
   await picker.setFiles({
@@ -1299,8 +1300,33 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   const inlineImage = previewFrame.getByRole('img', { name: 'figure & chart.png', exact: true })
   await expect(inlineImage).toBeVisible()
   await expect(inlineImage).toHaveJSProperty('naturalWidth', 1)
+  const missing = previewFrame.getByRole('link', { name: 'Missing attachment' })
+  const message = 'The linked attachment could not be found in this package.'
+  const warning = dialog.locator('[data-notice-level="warning"]').filter({ hasText: message })
+  const preview = dialog.getByRole('region', { name: 'Preview' })
+  await missing.click()
+  await expect(warning.getByRole('alert')).toHaveText(message)
+  await expect(preview.getByText(message)).toHaveCount(0)
+  await expect
+    .poll(async () => {
+      const [alertBounds, previewBounds] = await Promise.all([
+        warning.boundingBox(),
+        preview.boundingBox()
+      ])
+      return Boolean(
+        alertBounds && previewBounds && alertBounds.y + alertBounds.height <= previewBounds.y
+      )
+    })
+    .toBe(true)
+  await warning.getByRole('button', { name: 'Dismiss' }).press('Enter')
+  await expect(warning).toHaveCount(0)
+  await expect(preview).toBeFocused()
+  await expect(previewFrame.getByRole('button', { name: '3' })).toBeVisible()
+  await missing.click()
+  await expect(warning).toBeVisible()
   await dialog.getByRole('tab', { name: 'Skills' }).click()
   await previewFrame.getByRole('link', { name: 'Figure attachment' }).click()
+  await expect(warning).toHaveCount(0)
   await expect(dialog.getByRole('tab', { name: 'Files' })).toHaveAttribute('aria-selected', 'true')
   await dialog.getByRole('radio', { name: 'Source', exact: true }).click()
   await chooseFormat('md')

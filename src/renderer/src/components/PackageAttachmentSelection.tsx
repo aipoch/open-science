@@ -467,6 +467,8 @@ export function PackageAttachmentSelection({
   const { inactiveSources, uploadedText, uploadedImages } = introductionMemory ?? localMemory
   const [category, setCategory] = useState('')
   const [preview, setPreview] = useState(false)
+  const [missingHtmlLink, setMissingHtmlLink] = useState(false)
+  const notePreviewRef = useRef<HTMLDivElement>(null)
   const [tab, setTab] = useState('files')
   const [reveal, setReveal] = useState<{ destination?: string; categoryId?: string | null }>()
   const tabListRef = useRef<HTMLDivElement>(null)
@@ -1079,6 +1081,7 @@ export function PackageAttachmentSelection({
       return
     }
     inactiveSources[format] = introductionSource(current, format)
+    setMissingHtmlLink(false)
     setPositions([0])
     setPage(undefined)
     setNoteError(undefined)
@@ -1909,7 +1912,9 @@ export function PackageAttachmentSelection({
                     aria-labelledby={noteId}
                     className="flex h-8 shrink-0 items-center rounded-lg bg-muted/30"
                     onValueChange={(value) => {
-                      if (value) setPreview(value === 'preview')
+                      if (!value) return
+                      setPreview(value === 'preview')
+                      if (value === 'source') setMissingHtmlLink(false)
                     }}
                   >
                     {[
@@ -1966,7 +1971,11 @@ export function PackageAttachmentSelection({
                 </div>
               </TooltipProvider>
             </div>
-            {(noteError || noteCapacityError || warnEmptyIntroduction || conflictingPages) && (
+            {(noteError ||
+              noteCapacityError ||
+              warnEmptyIntroduction ||
+              conflictingPages ||
+              missingHtmlLink) && (
               <div className="max-h-[45%] shrink-0 space-y-2 overflow-y-auto">
                 {noteError && (
                   <ErrorNotice
@@ -1989,6 +1998,21 @@ export function PackageAttachmentSelection({
                         : undefined
                     }
                     dismissButton={{ label: t('Dismiss'), onClick: () => setNoteError(undefined) }}
+                  />
+                )}
+                {missingHtmlLink && (
+                  <ErrorNotice
+                    role="alert"
+                    level="warning"
+                    className={cn('rounded-md px-3 py-2.5', noticeToneClassNames.warning)}
+                    description={t('The linked attachment could not be found in this package.')}
+                    dismissButton={{
+                      label: t('Dismiss'),
+                      onClick: () => {
+                        setMissingHtmlLink(false)
+                        notePreviewRef.current?.focus({ preventScroll: true })
+                      }
+                    }}
                   />
                 )}
                 {noteCapacityError && (
@@ -2034,6 +2058,7 @@ export function PackageAttachmentSelection({
             )}
             {preview ? (
               <div
+                ref={notePreviewRef}
                 className="min-h-0 flex-1 overflow-auto overscroll-contain rounded-lg bg-muted/30 p-3"
                 tabIndex={0}
                 aria-label={t('Preview')}
@@ -2052,7 +2077,7 @@ export function PackageAttachmentSelection({
                     <PackageIntroductionDraftPreview
                       files={draft.files}
                       content={noteContent}
-                      onOpenLink={openNoteLink}
+                      onOpenLink={(destination) => setMissingHtmlLink(!openNoteLink(destination))}
                       resolveImage={resolveNoteImage}
                     />
                   )

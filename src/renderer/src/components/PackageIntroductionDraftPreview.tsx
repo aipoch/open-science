@@ -24,7 +24,7 @@ export function PackageIntroductionDraftPreview({
 }: {
   content: string
   files: PackageAttachmentDraft['files']
-  onOpenLink: (destination: string) => boolean
+  onOpenLink: (destination: string) => void
   resolveImage: ResolvePackageIntroductionImage
 }): React.JSX.Element {
   const { t } = useTranslation()
@@ -34,7 +34,6 @@ export function PackageIntroductionDraftPreview({
     files: PackageAttachmentDraft['files']
     src?: string
   }>()
-  const [missingLink, setMissingLink] = useState(false)
   const open = useEffectEvent(onOpenLink)
   const resolve = useEffectEvent(resolveImage)
 
@@ -71,8 +70,7 @@ export function PackageIntroductionDraftPreview({
       if (port || event.data?.htmlDraftFrame !== nonce || event.ports.length !== 1) return
       port = event.ports[0]
       port.onmessage = ({ data }) => {
-        if (typeof data === 'string' && parsePackageNoteDestination(data))
-          setMissingLink(!open(data))
+        if (typeof data === 'string' && parsePackageNoteDestination(data)) open(data)
       }
       const channel = port
       void introductionDraftParts(content, readImage, signal)
@@ -92,7 +90,6 @@ export function PackageIntroductionDraftPreview({
           return
         }
         resource = acquired
-        setMissingLink(false)
         setResult({ content, files, src: acquired.url + '#' + nonce })
       })
       .catch(() => {
@@ -112,12 +109,6 @@ export function PackageIntroductionDraftPreview({
     return <ErrorNotice inline description={t("HTML couldn't be read for preview")} />
   return (
     <div className="flex size-full min-h-0 flex-col">
-      {missingLink && (
-        <ErrorNotice
-          inline
-          description={t('The linked attachment could not be found in this package.')}
-        />
-      )}
       <HtmlPreviewFrame
         ref={frame}
         src={result.src}
