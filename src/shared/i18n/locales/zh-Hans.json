@@ -8005,7 +8005,6 @@
     "Simplified Chinese": "简体中文",
     "Traditional Chinese": "繁体中文",
     "When identifiers match: {{policy}}": "标识符相同时：{{policy}}",
-    "Reference details could not be retrieved. Check the identifier and try again, or import a PDF or bibliography file.": "无法获取文献信息。请检查标识符并重试，或导入 PDF 或参考文献文件。",
     "Add from identifiers or links": "通过标识符或链接添加",
     "Review reference details": "核对文献信息",
     "Retrieved via {{source}}.": "已通过 {{source}} 获取文献信息。",
@@ -8042,7 +8041,6 @@
     "Lookup results": "查询结果",
     "Pasted references": "粘贴的参考文献",
     "References could not be prepared for import.": "无法准备要导入的参考文献。",
-    "Lookup failed": "查询失败",
     "Paper overview": "文献速览",
     "Generate overview": "生成速览",
     "Generating overview…": "正在生成速览…",
@@ -9309,6 +9307,18 @@
     "If access is already enabled, quit and reopen the app.": "如果已允许访问，请退出并重新打开应用。",
     "Open System Settings → Privacy & Security → Microphone.": "请打开“系统设置 → 隐私与安全性 → 麦克风”。",
     "Start dictation": "开始听写",
-    "Insert dictation": "插入听写文字"
+    "Insert dictation": "插入听写文字",
+    "{{source}} did not return a matching record.": "{{source}} 未返回匹配的记录。",
+    "{{source}} request timed out.": "{{source}} 请求超时。",
+    "Could not connect to {{source}}.": "无法连接到 {{source}}。",
+    "{{source}} is rate limiting requests. Try again later.": "{{source}} 正在限制请求频率。请稍后重试。",
+    "Access to {{source}} was denied.": "访问 {{source}} 被拒绝。",
+    "{{source}} returned an invalid response.": "{{source}} 返回了无效响应。",
+    "{{source}} returned metadata without a title.": "{{source}} 返回的元数据没有标题。",
+    "{{source}} lookup failed. Try again.": "{{source}} 查询失败。请重试。",
+    "Reference lookup failed. Try again.": "文献查询失败。请重试。",
+    "The returned metadata has no title.": "返回的元数据没有标题。",
+    "Metadata source": "元数据来源",
+    "{{source}} is temporarily unavailable. Try again later.": "{{source}} 暂时不可用。请稍后重试。"
   }
 }

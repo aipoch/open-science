@@ -162,6 +162,15 @@ const nbibCreators = (
   return { creators, uncertain }
 }
 
+const missingPubmedTitle = 'PubMed record is missing a title.'
+
+export function hasTitlelessPubmedRecord(records: ParsedCitationRecords, pmid: string): boolean {
+  return (
+    records.format === 'nbib' &&
+    records.errors.some(({ preview, error }) => preview === pmid && error === missingPubmedTitle)
+  )
+}
+
 const parseNbib = (input: string): ParsedCitationRecords | undefined => {
   const records = parseNbibRecords(input)
   if (!records) return undefined
@@ -173,7 +182,7 @@ const parseNbib = (input: string): ParsedCitationRecords | undefined => {
     const title = nbibText(record, 'TI')
     const pmid = nbibText(record, 'PMID')
     if (!title) {
-      errors.push({ preview: pmid || 'PubMed record', error: 'PubMed record is missing a title.' })
+      errors.push({ preview: pmid || 'PubMed record', error: missingPubmedTitle })
       continue
     }
     const issuedText = nbibText(record, 'DP')

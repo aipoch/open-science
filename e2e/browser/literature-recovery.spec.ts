@@ -73,7 +73,11 @@ for (const foreign of [false, true]) {
     ).toBeInViewport()
     const queue = page.getByRole('table', { name: 'Lookup results' })
     await expect(input).toBeHidden()
-    await expect(queue.getByRole('cell')).toHaveText(['Searching…', 'Lookup failed', 'Queued'])
+    await expect(queue.getByRole('cell')).toHaveText([
+      'Searching…',
+      'Use a DOI, arXiv ID, PMID, PMCID, or a supported article link.',
+      'Queued'
+    ])
     await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeInViewport()
     await page.evaluate(() => (window as unknown as LinkFixture).literatureLink.completeLookup(0))
     await expect
@@ -91,6 +95,8 @@ for (const foreign of [false, true]) {
     if (!foreign) {
       const row = queue.getByRole('row').filter({ hasText: '35486828' })
       await expect(page.getByRole('button', { name: 'Find references' })).toHaveCount(0)
+      await expect(row).toContainText('PubMed did not return a matching record.')
+      await expect(row).toContainText('Europe PMC is rate limiting requests. Try again later.')
       await row.getByRole('button', { name: 'Retry' }).click()
       await expect(row.getByText('Searching…', { exact: true })).toBeVisible()
       await expect(row).toBeFocused()

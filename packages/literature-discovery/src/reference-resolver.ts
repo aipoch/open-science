@@ -8,7 +8,7 @@ import {
 } from './contracts.js'
 import type { LiteratureFailure } from './failure.js'
 import { normalizeIdentifier } from './identifiers.js'
-import { LiteratureCitationFormatter } from '@aipoch/literature-citations'
+import { LiteratureCitationFormatter, hasTitlelessPubmedRecord } from '@aipoch/literature-citations'
 import {
   metadataProposalSchema,
   mergeMetadata,
@@ -16,7 +16,13 @@ import {
   parseCrossrefResponse,
   crossrefAbstract
 } from './metadata-merge.js'
-import { LiteratureProviderError, literatureFailure } from './provider-error.js'
+import {
+  LiteratureProviderError,
+  LiteratureMetadataResponseError,
+  literatureFailure,
+  literatureLookupFailure,
+  type LiteratureLookupFailure
+} from './provider-error.js'
 
 const CROSSREF_BASE = 'https://api.crossref.org/works/'
 const PUBMED_BASE = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi'
@@ -147,7 +153,7 @@ const europeRecordSchema = z
     source: z.string(),
     doi: z.string().optional(),
     pmcid: z.string().optional(),
-    title: z.string(),
+    title: z.string().default(''),
     abstractText: z.string().optional(),
     firstPublicationDate: z.string().optional(),
     pubYear: z.string().optional(),
@@ -174,7 +180,10 @@ const europeRecordSchema = z
     pageInfo: z.string().optional()
   })
   .passthrough()
-const europeSchema = z.object({ resultList: z.object({ result: z.array(europeRecordSchema) }) })
+const europeDoiSchema = europeRecordSchema.pick({ doi: true })
+const europePmcidSchema = europeRecordSchema.pick({ pmcid: true })
+const europePmidSchema = europeRecordSchema.pick({ source: true, id: true })
+const europeSchema = z.object({ resultList: z.object({ result: z.array(z.unknown()) }) })
 const dataciteSchema = z.object({
   data: z.object({
     attributes: z
@@ -259,7 +268,7 @@ class LiteratureReferenceResolver {
       await response.body?.cancel()
       throw new LiteratureProviderError(response.status)
     }
-    if (!response.body) throw new Error('Metadata response is empty.')
+    if (!response.body) throw new LiteratureMetadataResponseError('Metadata response is empty.')
     const reader = response.body.getReader()
     const chunks: Uint8Array[] = []
     let length = 0
@@ -268,7 +277,8 @@ class LiteratureReferenceResolver {
         const { done, value } = await reader.read()
         if (done) break
         length += value.byteLength
-        if (length > maxBytes) throw new Error('Metadata response is too large.')
+        if (length > maxBytes)
+          throw new LiteratureMetadataResponseError('Metadata response is too large.')
         chunks.push(value)
       }
     } finally {
@@ -290,15 +300,18 @@ class LiteratureReferenceResolver {
       retmode: 'text',
       tool: 'OpenScience'
     })
-    const parsed = await this.formatter.parseReferences(
-      await admittedRead(
-        pubmedAdmission,
-        () =>
-          this.read(`${PUBMED_BASE}?${params}`, 'text/plain', signal, PUBMED_MAX_RESPONSE_BYTES),
-        signal
-      )
+    const medline = await admittedRead(
+      pubmedAdmission,
+      () => this.read(`${PUBMED_BASE}?${params}`, 'text/plain', signal, PUBMED_MAX_RESPONSE_BYTES),
+      signal
     )
-    return parsed.items.flatMap((item) => {
+    // EFetch can return HTTP 200 with an empty body when no PMID matches.
+    const body = medline.trimStart()
+    if (!body) return []
+    if (!/^PMID[ \t]*-[ \t]*\d+[ \t]*(?:\r?\n|$)/u.test(body))
+      throw new LiteratureMetadataResponseError('PubMed returned an invalid MEDLINE response.')
+    const parsed = await this.formatter.parseReferences(body)
+    const matches = parsed.items.flatMap((item) => {
       const pmid = item.identifiers.find(({ scheme }) => scheme === 'pmid')?.value
       if (!pmid || !pmids.includes(pmid)) return []
       return [
@@ -313,6 +326,9 @@ class LiteratureReferenceResolver {
         }
       ]
     })
+    if (!matches.length && pmids.length === 1 && hasTitlelessPubmedRecord(parsed, pmids[0]!))
+      throw new LiteratureProviderError(404, 'no-title')
+    return matches
   }
 
   private async arxiv(id: string, signal?: AbortSignal): Promise<LiteratureReferenceDiscovery> {
@@ -330,7 +346,7 @@ class LiteratureReferenceResolver {
     const sourceUrl = `${CROSSREF_BASE}${encodeURIComponent(doi)}`
     const message = parseCrossrefResponse(await this.read(sourceUrl, 'application/json', signal))
     if (normalizeIdentifier('doi', message.DOI ?? '') !== doi)
-      throw new Error('Crossref returned metadata for a different DOI.')
+      throw new LiteratureMetadataResponseError('Crossref returned metadata for a different DOI.')
     const seed = metadataProposalSchema.parse({
       itemType: crossrefItemType(message.type),
       identifiers: [{ scheme: 'doi', value: doi, isPrimary: true }]
@@ -357,15 +373,19 @@ class LiteratureReferenceResolver {
     const records = europeSchema.parse(
       JSON.parse(await this.read(sourceUrl, 'application/json', signal))
     ).resultList.result
-    const matches = records.filter((record) =>
-      reference.scheme === 'doi'
-        ? normalizeIdentifier('doi', record.doi ?? '') === reference.value
-        : reference.scheme === 'pmcid'
-          ? record.pmcid === reference.value
-          : record.source === 'MED' && record.id === reference.value
-    )
-    if (matches.length !== 1) throw new LiteratureProviderError(404)
-    const record = matches[0]
+    const matches = records.filter((record) => {
+      if (reference.scheme === 'doi') {
+        const { doi } = europeDoiSchema.parse(record)
+        return normalizeIdentifier('doi', doi ?? '') === reference.value
+      }
+      if (reference.scheme === 'pmcid')
+        return europePmcidSchema.parse(record).pmcid === reference.value
+      const { source, id } = europePmidSchema.parse(record)
+      return source === 'MED' && id === reference.value
+    })
+    if (matches.length === 0) throw new LiteratureProviderError(404)
+    if (matches.length !== 1) throw new LiteratureProviderError(404, 'invalid-response')
+    const record = europeRecordSchema.parse(matches[0])
     const identifiers: DiscoveryRecord['identifiers'] = [
       { scheme: reference.scheme, value: reference.value, isPrimary: true }
     ]
@@ -432,7 +452,7 @@ class LiteratureReferenceResolver {
       JSON.parse(await this.read(sourceUrl, 'application/json', signal))
     ).data.attributes
     if (normalizeIdentifier('doi', record.doi) !== doi)
-      throw new Error('DataCite returned metadata for a different DOI.')
+      throw new LiteratureMetadataResponseError('DataCite returned metadata for a different DOI.')
     const type = record.types?.resourceTypeGeneral
     const item = metadataProposalSchema.parse({
       itemType:
@@ -479,16 +499,33 @@ class LiteratureReferenceResolver {
     }
   }
 
-  async lookup(input: string, signal?: AbortSignal): Promise<MetadataLookup> {
+  async lookup(
+    input: string,
+    signal?: AbortSignal,
+    onFailure?: (failure: LiteratureLookupFailure) => void
+  ): Promise<MetadataLookup> {
     const reference = parseReference(input)
     signal?.throwIfAborted()
     if (reference.scheme === 'arxiv') {
-      const result = await this.arxiv(reference.value, signal)
-      return { ...result, sources: [result.source], failures: [] }
+      try {
+        const result = await this.arxiv(reference.value, signal)
+        return { ...result, sources: [result.source], failures: [] }
+      } catch (error) {
+        signal?.throwIfAborted()
+        onFailure?.(literatureLookupFailure(error, 'arxiv'))
+        throw error
+      }
     }
     if (reference.scheme === 'pmcid') {
-      const result = await this.europe({ ...reference, scheme: 'pmcid' }, signal)
-      return { ...result, sources: [result.source], failures: [] }
+      try {
+        const result = await this.europe({ ...reference, scheme: 'pmcid' }, signal)
+        if (!result.item.title.trim()) onFailure?.({ source: 'europe-pmc', reason: 'no-title' })
+        return { ...result, sources: [result.source], failures: [] }
+      } catch (error) {
+        signal?.throwIfAborted()
+        onFailure?.(literatureLookupFailure(error, 'europe-pmc'))
+        throw error
+      }
     }
     let primary: LiteratureReferenceDiscovery | undefined
     let primaryError: unknown
@@ -496,7 +533,14 @@ class LiteratureReferenceResolver {
     const sources: LiteratureSourceInput[] = []
     const accept = (result: LiteratureReferenceDiscovery): void => {
       if (primary && !identitiesAgree(primary.item, result.item))
-        throw new Error('Metadata sources returned conflicting identifiers.')
+        throw new LiteratureMetadataResponseError(
+          'Metadata sources returned conflicting identifiers.'
+        )
+      if (!result.item.title.trim())
+        onFailure?.({
+          source: result.source.provider as LiteratureLookupFailure['source'],
+          reason: 'no-title'
+        })
       primary = primary
         ? { ...primary, item: mergeMetadata(primary.item, result.item).item }
         : result
@@ -512,6 +556,9 @@ class LiteratureReferenceResolver {
     } catch (error) {
       signal?.throwIfAborted()
       primaryError = error
+      onFailure?.(
+        literatureLookupFailure(error, reference.scheme === 'doi' ? 'crossref' : 'pubmed')
+      )
       failures.push(
         literatureFailure(error, 'search', reference.scheme === 'doi' ? 'crossref' : 'pubmed')
       )
@@ -527,6 +574,7 @@ class LiteratureReferenceResolver {
         accept(await this.datacite(reference.value, signal))
       } catch (error) {
         signal?.throwIfAborted()
+        onFailure?.(literatureLookupFailure(error, 'datacite'))
         failures.push(literatureFailure(error, 'search', 'datacite'))
         if (['network', 'timeout', 'rate-limit'].includes(literatureFailure(error, 'search').code))
           primaryError = error
@@ -537,6 +585,7 @@ class LiteratureReferenceResolver {
         accept(await this.europe({ ...reference, scheme: reference.scheme }, signal))
       } catch (error) {
         signal?.throwIfAborted()
+        onFailure?.(literatureLookupFailure(error, 'europe-pmc'))
         failures.push(literatureFailure(error, 'search', 'europe-pmc'))
         if (
           primaryError instanceof LiteratureProviderError &&

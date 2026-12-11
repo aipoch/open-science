@@ -1,5 +1,5 @@
 import { isResearchSourceError } from '@aipoch/research-sources/errors'
-import { literatureFailure } from '@aipoch/literature-discovery'
+import { literatureLookupFailure } from '@aipoch/literature-discovery'
 import type { LiteratureOverviewBatch } from './overview-batch'
 import type { LiteratureOverviewService } from './overview'
 import type { LiteratureSourceSearch } from './source-search'
@@ -33,7 +33,10 @@ import { withCitationStyleErrors } from './citation-errors'
 import type { JournalAttributes } from './journal-attributes'
 import type { LiteraturePdfImporter } from './pdf-importer'
 import { transactLiterature } from './transact'
-import { ApplicationCommandError } from '../../shared/application-command-contract'
+import {
+  ApplicationCommandError,
+  type LiteratureMetadataLookupFailure
+} from '../../shared/application-command-contract'
 import {
   ZOTERO_BATCH_POLICY_CONFLICT,
   ZOTERO_FILL_TYPE_CONFLICT,
@@ -89,6 +92,20 @@ type LiteratureCommandServices = Readonly<{
   literaturePdfImporter: Pick<LiteraturePdfImporter, 'import' | 'cancelImport' | 'addToLiterature'>
   contentRepository: Pick<ContentRepository, 'sweep'>
 }>
+
+const metadataLookupError = (
+  failures: LiteratureMetadataLookupFailure[],
+  message: string
+): ApplicationCommandError =>
+  new ApplicationCommandError(
+    failures.some(({ reason }) =>
+      ['network', 'timeout', 'rate-limit', 'service-unavailable'].includes(reason)
+    )
+      ? 'literature-metadata-temporarily-unavailable'
+      : 'literature-metadata-lookup-failed',
+    message,
+    { failures }
+  )
 
 export const createLiteratureCommandOwner = ({
   literatureSourceSearch,
@@ -176,17 +193,33 @@ export const createLiteratureCommandOwner = ({
       : input.startsWith('10.')
         ? `doi:${input}`
         : input
+    const failures: LiteratureMetadataLookupFailure[] = []
     try {
-      return (await literatureReferenceResolver.lookup(reference, signal)).item
-    } catch (error) {
+      const result = await literatureReferenceResolver.lookup(reference, signal, (failure) => {
+        failures.push(failure)
+      })
       signal?.throwIfAborted()
-      if (['network', 'timeout', 'rate-limit'].includes(literatureFailure(error, 'search').code)) {
-        throw new ApplicationCommandError(
-          'literature-metadata-temporarily-unavailable',
-          'The metadata provider is temporarily unavailable.'
+      if (!result.item.title.trim()) {
+        const sources = result.sources?.length ? result.sources : [result.source]
+        const missingTitles = sources.map((source): LiteratureMetadataLookupFailure => ({
+          source:
+            source &&
+            ['crossref', 'datacite', 'pubmed', 'europe-pmc', 'arxiv'].includes(source.provider)
+              ? (source.provider as LiteratureMetadataLookupFailure['source'])
+              : 'provider',
+          reason: 'no-title'
+        }))
+        throw metadataLookupError(
+          failures.length ? failures : missingTitles,
+          'The returned metadata has no title.'
         )
       }
-      throw error
+      return result.item
+    } catch (error) {
+      signal?.throwIfAborted()
+      if (error instanceof ApplicationCommandError) throw error
+      const diagnostics = failures.length ? failures : [literatureLookupFailure(error, 'provider')]
+      throw metadataLookupError(diagnostics, 'Reference metadata lookup failed.')
     }
   },
   completeMetadata: (request) => literatureMetadataEnricher.complete(request),

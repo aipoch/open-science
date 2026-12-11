@@ -1,6 +1,7 @@
 import { RENDERER_CONTRACT_CATALOG } from '../shared/renderer-contract-catalog'
 import {
   ApplicationCommandError,
+  isLiteratureMetadataLookupErrorCode,
   isSessionReadChannel,
   isAcpSessionAdmissionChannel,
   toApplicationCommandErrorEnvelope,
@@ -192,6 +193,8 @@ export const createElectronRendererContractAdapter = (
           publicPath === 'sessions.setPinned' ||
           (publicPath === 'sessions.importPackage' && error.code === 'session-package-busy') ||
           (publicPath.startsWith('schedules.') && error.code.startsWith('schedule-')) ||
+          (publicPath === 'literature.lookupMetadata' &&
+            isLiteratureMetadataLookupErrorCode(error.code)) ||
           (publicPath === 'literature.citationStyles' && error.code.startsWith('csl-')))
       ) {
         // contextBridge strips custom Error properties; plain rejections retain reviewed domain diagnostics.

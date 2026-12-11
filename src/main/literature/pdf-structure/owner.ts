@@ -301,6 +301,8 @@ export const createPdfStructureOwner = (dependencies: Dependencies): PdfStructur
         })
         stopped = false
         const started = worker
+        // Observe early failures during the journal write. The race below delivers the original rejection.
+        void started.result.catch(() => undefined)
         // An engine that cannot report its pid leaves the worker unprovable (kept on recovery).
         await owned!.recordWorker(started.pid === undefined ? 'starting' : { pid: started.pid })
         let abortListener!: () => void
@@ -310,7 +312,7 @@ export const createPdfStructureOwner = (dependencies: Dependencies): PdfStructur
           if (job.controller.signal.aborted) abortListener()
         })
         try {
-          return await Promise.race([worker.result, aborted])
+          return await Promise.race([started.result, aborted])
         } finally {
           job.controller.signal.removeEventListener('abort', abortListener)
         }

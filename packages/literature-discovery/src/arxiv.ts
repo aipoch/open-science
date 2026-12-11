@@ -1,7 +1,7 @@
 import { SaxesParser } from 'saxes'
 import { metadataProposalSchema } from './metadata-merge.js'
 import { normalizeIdentifier } from './identifiers.js'
-import { LiteratureProviderError } from './provider-error.js'
+import { LiteratureProviderError, LiteratureMetadataResponseError } from './provider-error.js'
 
 /** Decode one bounded Atom response, requiring an unambiguous match to the requested identity. */
 export function parseArxivRecord(
@@ -18,11 +18,14 @@ export function parseArxivRecord(
   let entry: Record<string, string[]> | undefined
   let field: string | undefined
   let text = ''
+  let atomFeed = false
   parser.on('doctype', () => {
-    throw new Error('arXiv metadata must not contain a DTD.')
+    throw new LiteratureMetadataResponseError('arXiv metadata must not contain a DTD.')
   })
   parser.on('opentag', (tag) => {
-    if (path.length >= 16) throw new Error('arXiv metadata is nested too deeply.')
+    if (path.length === 0) atomFeed = tag.uri === atom && tag.local === 'feed'
+    if (path.length >= 16)
+      throw new LiteratureMetadataResponseError('arXiv metadata is nested too deeply.')
     path.push(
       tag.uri === atom
         ? tag.local
@@ -57,7 +60,7 @@ export function parseArxivRecord(
       const key = path[path.length - 1]
       const values = (entry[key] ??= [])
       if (key !== 'name' && values.length)
-        throw new Error('arXiv metadata contains repeated fields.')
+        throw new LiteratureMetadataResponseError('arXiv metadata contains repeated fields.')
       values.push(text.replace(/\s+/gu, ' ').trim())
       field = undefined
     }
@@ -67,17 +70,24 @@ export function parseArxivRecord(
     }
     path.pop()
   })
-  parser.write(xml).close()
+  try {
+    parser.write(xml).close()
+  } catch (error) {
+    if (error instanceof LiteratureMetadataResponseError) throw error
+    throw new LiteratureMetadataResponseError('arXiv returned invalid metadata.')
+  }
+  if (!atomFeed) throw new LiteratureProviderError(404, 'invalid-response')
+  if (entries.length === 0) throw new LiteratureProviderError(404)
   const record = entries[0]
   const returnedId = record?.id?.[0]
   if (
     entries.length !== 1 ||
     !returnedId ||
     !/^https?:\/\/arxiv\.org\/abs\//u.test(returnedId) ||
-    normalizeIdentifier('arxiv', returnedId) !== id ||
-    !record.title?.[0]
+    normalizeIdentifier('arxiv', returnedId) !== id
   )
-    throw new LiteratureProviderError(404)
+    throw new LiteratureProviderError(404, 'invalid-response')
+  if (!record.title?.[0]) throw new LiteratureProviderError(404, 'no-title')
   const rawDoi = record['arxiv:doi']?.[0] ?? ''
   const doi = normalizeIdentifier('doi', rawDoi)
   const hasExactDoi = /^10\.\d{4,9}\/\S+$/u.test(rawDoi)
