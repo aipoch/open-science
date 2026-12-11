@@ -690,11 +690,11 @@ export const domToDocWithCaret = (
 // composer, and select-all keeps a chip atomic to text selection. Truncation is visual only, so
 // domToDoc still reads the full name back from textContent / the stored filename attribute.
 const CHIP_BASE_CLASS =
-  'inline-block max-w-[220px] truncate align-middle rounded px-1.5 py-0.5 mx-0.5 text-sm font-medium select-all'
+  'inline-block max-w-[220px] truncate align-middle rounded px-1.5 mx-0.5 text-sm font-medium select-all'
 // Artifact chips are click-to-preview, so they opt out of text selection entirely — a click must
 // not paint the select-all highlight.
 const ARTIFACT_CHIP_BASE_CLASS =
-  'inline-flex max-w-[220px] align-middle rounded px-1.5 py-0.5 mx-0.5 text-sm font-medium select-none'
+  'inline-flex max-w-[220px] align-middle rounded px-1.5 mx-0.5 text-sm font-medium select-none'
 
 // Render a skill chip span: an atomic, non-editable blue mention token. Exported so the mention hook
 // inserts the exact same markup it re-renders here, and the styling can never drift between the two.
@@ -850,7 +850,7 @@ export const createSlotSpan = (node: ComposerSlotNode): HTMLSpanElement => {
   span.setAttribute('data-composer-node-type', SLOT_NODE_TYPE)
   span.setAttribute('data-slot-placeholder', node.placeholder)
   span.className =
-    'mx-0.5 inline-block min-w-[2ch] rounded-md bg-primary/10 px-1.5 py-0.5 align-baseline text-text-000 outline-none transition-colors empty:before:pointer-events-none empty:before:text-primary/70 empty:before:content-[attr(data-slot-placeholder)]'
+    'mx-0.5 inline-block min-w-[2ch] rounded-md bg-primary/10 px-1.5 align-baseline text-text-000 outline-none transition-colors empty:before:pointer-events-none empty:before:text-primary/70 empty:before:content-[attr(data-slot-placeholder)]'
   if (node.value) span.textContent = node.value
   return span
 }

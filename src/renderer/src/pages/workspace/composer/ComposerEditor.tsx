@@ -1082,11 +1082,31 @@ export const ComposerEditor = ({
             skill.available !== false &&
             (allowedSkillIds ? allowedSkillIds.includes(skill.id) : skill.enabled)
         )
-      const fragment = constrainMessageClipboard(
-        messageFragment,
-        domToDoc(activeRoot),
-        new Set(skills.map((skill) => skill.id))
-      )
+      const availableIds = new Set(skills.map((skill) => skill.id))
+      const remaining = domToDoc(activeRoot)
+      const fragment = constrainMessageClipboard(messageFragment, remaining, availableIds)
+      const retainedSkill = remaining.nodes.find((node) => node.type === 'skill')
+      if (
+        messageFragment.nodes.some((node) => node.type === 'skill' && !availableIds.has(node.id))
+      ) {
+        setPasteStatus({ scope: pasteScope, message: t('This Skill is no longer available.') })
+      } else if (retainedSkill) {
+        const otherSkill = messageFragment.nodes.find(
+          (node) => node.type === 'skill' && node.id !== retainedSkill.id
+        )
+        if (otherSkill?.type === 'skill') {
+          setPasteStatus({
+            scope: pasteScope,
+            message: t(
+              '{{selected}} is still selected. {{pasted}} was pasted as text. To switch Skills, undo the paste, remove the selected Skill, and paste again.',
+              {
+                selected: retainedSkill.name,
+                pasted: otherSkill.name
+              }
+            )
+          })
+        }
+      }
       const staging = document.createElement('div')
       applyDocToDom(staging, fragment)
       const inserted = document.createDocumentFragment()
