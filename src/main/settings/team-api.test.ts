@@ -735,6 +735,47 @@ describe('Team literature API', () => {
     )
   })
 
+  it('parses summary storage breakdown fields and tolerates additive server response fields', async () => {
+    const network = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      jsonResponse(200, {
+        role: 'org_admin',
+        org_name: 'QA Team',
+        quota_bytes: 10_000,
+        used_bytes: 3_500,
+        literature_used_bytes: 2_000,
+        cases_used_bytes: 1_500,
+        max_attachment_bytes: 1_000,
+        active_item_count: 2,
+        trash_item_count: 1,
+        collections: [],
+        journal_datasets: [],
+        citation_styles: [],
+        future_server_field: 'ignored'
+      })
+    )
+    const api = new TeamApi({ fetch: network })
+    const summary = await api.teamLiterature(
+      SERVER,
+      'test-token',
+      { action: 'summary' },
+      new AbortController().signal
+    )
+    expect(summary).toEqual({
+      role: 'org_admin',
+      org_name: 'QA Team',
+      quota_bytes: 10_000,
+      used_bytes: 3_500,
+      literature_used_bytes: 2_000,
+      cases_used_bytes: 1_500,
+      max_attachment_bytes: 1_000,
+      active_item_count: 2,
+      trash_item_count: 1,
+      collections: [],
+      journal_datasets: [],
+      citation_styles: []
+    })
+  })
+
   it('sends JSON seconds uploads and streams attachment files with the server multipart fields', async () => {
     const root = mkdtempSync(join(tmpdir(), 'team-literature-api-'))
     try {

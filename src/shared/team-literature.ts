@@ -53,12 +53,13 @@ const itemType = z.enum([
   'dataset',
   'document'
 ])
-const person = z.strictObject({ id, display_name: z.string() })
+const person = z.object({ id, display_name: z.string() })
 const identifier = z.strictObject({
   scheme: boundedText(32).refine((value) => value.trim().length > 0),
   value: boundedText(2048).refine((value) => value.trim().length > 0),
   isPrimary: z.boolean().optional()
 })
+const wireIdentifier = z.object(identifier.shape)
 
 const bibliography = z.strictObject({
   itemType,
@@ -85,7 +86,9 @@ export const teamLiteratureItemInputSchema = bibliography.partial().required({
   title: true
 })
 
-const itemSchema = bibliography.extend({
+const itemSchema = z.object({
+  ...bibliography.shape,
+  identifiers: z.array(wireIdentifier).max(200),
   id,
   status,
   metadata_revision: revision,
@@ -94,7 +97,7 @@ const itemSchema = bibliography.extend({
   updated_at: time
 })
 
-export const teamLiteratureAttachmentSchema = z.strictObject({
+export const teamLiteratureAttachmentSchema = z.object({
   id,
   kind: attachmentKind,
   title: z.string(),
@@ -120,14 +123,14 @@ const overviewInput = z.strictObject({
   attachment_id: id.optional(),
   mind_map: z.union([object, z.array(z.json()), z.string()]).nullish()
 })
-const overviewView = overviewInput.extend({ author: person, updated_at: time })
+const overviewView = z.object({ ...overviewInput.shape, author: person, updated_at: time })
 
-export const teamLiteratureItemDetailSchema = z.strictObject({
+export const teamLiteratureItemDetailSchema = z.object({
   item: itemSchema,
   owner: person,
   updated_by: person,
   attachments: z.array(teamLiteratureAttachmentSchema),
-  user_state: z.strictObject({
+  user_state: z.object({
     reading_status: readingStatus,
     rating,
     personal_note: z.string(),
@@ -143,7 +146,7 @@ export const teamLiteratureItemDetailSchema = z.strictObject({
   overviews: z.record(z.string(), overviewView).nullish()
 })
 
-export const teamLiteratureCollectionSchema = z.strictObject({
+export const teamLiteratureCollectionSchema = z.object({
   id,
   parent_id: id.nullable(),
   name: z.string(),
@@ -155,7 +158,7 @@ export const teamLiteratureCollectionSchema = z.strictObject({
   updated_at: time
 })
 
-export const teamLiteratureJournalDatasetSchema = z.strictObject({
+export const teamLiteratureJournalDatasetSchema = z.object({
   id,
   name: z.string().nullable(),
   source: z.string().min(1).max(400),
@@ -169,7 +172,7 @@ export const teamLiteratureJournalDatasetSchema = z.strictObject({
   updated_at: time
 })
 
-export const teamLiteratureCitationStyleSchema = z.strictObject({
+export const teamLiteratureCitationStyleSchema = z.object({
   id,
   style_id: z.string(),
   title: z.string(),
@@ -181,7 +184,7 @@ export const teamLiteratureCitationStyleSchema = z.strictObject({
   updated_at: time
 })
 
-export const teamLiteratureLookupMatchSchema = z.strictObject({
+export const teamLiteratureLookupMatchSchema = z.object({
   scheme: z.string(),
   normalized_value: z.string(),
   item_id: id,
@@ -191,11 +194,13 @@ export const teamLiteratureLookupMatchSchema = z.strictObject({
   owner: person
 })
 
-export const teamLiteratureSummarySchema = z.strictObject({
+export const teamLiteratureSummarySchema = z.object({
   role: z.enum(['org_admin', 'member']).optional(),
   org_name: z.string().optional(),
   quota_bytes: count,
   used_bytes: count,
+  literature_used_bytes: count.optional(),
+  cases_used_bytes: count.optional(),
   max_attachment_bytes: count,
   active_item_count: count,
   trash_item_count: count,
@@ -204,7 +209,7 @@ export const teamLiteratureSummarySchema = z.strictObject({
   citation_styles: z.array(teamLiteratureCitationStyleSchema)
 })
 
-export const teamLiteratureConflictDetailSchema = z.strictObject({
+export const teamLiteratureConflictDetailSchema = z.object({
   current_item: teamLiteratureItemDetailSchema.optional(),
   current_collection: teamLiteratureCollectionSchema.optional(),
   current_revision: count.optional()
@@ -216,17 +221,19 @@ export const teamLiteratureLocalLinkStateSchema = z.strictObject({
   hasRemoteUpdate: z.boolean()
 })
 
-const itemWithLocalState = teamLiteratureItemDetailSchema.extend({
+// 保持 IPC 响应条目为严格对象，避免 teamLiteratureResponses 联合体中 get 吞掉 create 的 reused 字段。
+const itemWithLocalState = z.strictObject({
+  ...teamLiteratureItemDetailSchema.shape,
   localLink: teamLiteratureLocalLinkStateSchema.optional(),
   cachedAttachmentIds: z.array(id)
 })
 
-const collectionResponse = z.strictObject({ collection: teamLiteratureCollectionSchema })
-const attachmentResponse = z.strictObject({
+const collectionResponse = z.object({ collection: teamLiteratureCollectionSchema })
+const attachmentResponse = z.object({
   attachment: teamLiteratureAttachmentSchema,
   instant: z.boolean()
 })
-const page = z.strictObject({
+const page = z.object({
   total: count,
   page: revision,
   page_size: revision.max(100)
@@ -236,7 +243,7 @@ export const teamLiteratureWireResponses = {
   summary: teamLiteratureSummarySchema,
   list: page.extend({ items: z.array(teamLiteratureItemDetailSchema) }),
   get: teamLiteratureItemDetailSchema,
-  lookup: z.strictObject({ matches: z.array(teamLiteratureLookupMatchSchema) }),
+  lookup: z.object({ matches: z.array(teamLiteratureLookupMatchSchema) }),
   create: teamLiteratureItemDetailSchema.extend({
     reused: z.boolean(),
     metadata_updated: z.boolean().optional()
@@ -247,9 +254,9 @@ export const teamLiteratureWireResponses = {
   patchCollection: collectionResponse,
   deleteCollection: z.strictObject({}),
   uploadAttachment: attachmentResponse,
-  publishJournalDataset: z.strictObject({ dataset: teamLiteratureJournalDatasetSchema }),
-  publishCitationStyle: z.strictObject({ style: teamLiteratureCitationStyleSchema }),
-  downloadBlob: z.strictObject({
+  publishJournalDataset: z.object({ dataset: teamLiteratureJournalDatasetSchema }),
+  publishCitationStyle: z.object({ style: teamLiteratureCitationStyleSchema }),
+  downloadBlob: z.object({
     url: z.url(),
     expires_at: time,
     filename: z.string(),
