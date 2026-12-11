@@ -8118,6 +8118,7 @@
     "Verifying video…": "正在校验视频…",
     "Research video cancelled": "研究讲解已取消",
     "Research video failed": "研究讲解失败",
+    "Research films currently support English captions and narration only. The generated draft still contains Chinese text. Try again.": "当前研究短片仅支持英文字幕和英文配音。生成的草稿仍包含中文文本，请重试。",
     "Elapsed: {{seconds}} s": "已用时：{{seconds}} 秒",
     "Video export component installation failed. Retry to continue.": "视频导出组件安装失败。请重试以继续。",
     "Video export components required: {{size}} MiB": "需要视频导出组件：{{size}} MiB",

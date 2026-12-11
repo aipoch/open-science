@@ -8611,6 +8611,7 @@
     "Verifying video…": "Проверка видео…",
     "Research video cancelled": "Исследовательское видео отменено",
     "Research video failed": "Не удалось создать исследовательское видео",
+    "Research films currently support English captions and narration only. The generated draft still contains Chinese text. Try again.": "Сейчас исследовательские фильмы поддерживают только английские субтитры и озвучку. В созданном черновике по-прежнему есть китайский текст. Повторите попытку.",
     "Elapsed: {{seconds}} s": "Прошло: {{seconds}} с",
     "Video export component installation failed. Retry to continue.": "Не удалось установить компоненты экспорта видео. Повторите попытку, чтобы продолжить.",
     "Video export components required: {{size}} MiB": "Требуются компоненты экспорта видео: {{size}} MiB",

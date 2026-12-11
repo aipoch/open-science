@@ -95,6 +95,7 @@
     "packages/research-film/src/kokoro.test.ts",
     "packages/research-film/src/kokoro.ts",
     "packages/research-film/src/model-catalog.ts",
+    "packages/research-film/src/narration-language.ts",
     "packages/research-film/src/narration.test.ts",
     "packages/research-film/src/narration.ts",
     "packages/research-film/src/playback.test.ts",

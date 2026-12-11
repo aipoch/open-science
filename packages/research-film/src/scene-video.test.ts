@@ -181,6 +181,15 @@ it('validates scene tours and produces word timings without Python tooling', asy
       narration: [{ at: 0, text: 'Follow the wave.', role: 'signoff' }]
     })
   ).toThrow(/signoff/)
+  expect(() => parseSceneVideoTour({ ...tour, narration: [{ at: 3, text: '中文旁白' }] })).toThrow(
+    'Research films currently support English captions and narration only.'
+  )
+  expect(() =>
+    parseSceneVideoTour({
+      ...tour,
+      narration: [{ at: 3, text: 'Follow the wave.', captionLines: ['中文字幕'] }]
+    })
+  ).toThrow('Research films currently support English captions and narration only.')
   expect(() =>
     parseSceneVideoTour({ ...tour, shots: [{ ...tour.shots[0], productionCreditAt: 900 }] })
   ).toThrow(/credit/)

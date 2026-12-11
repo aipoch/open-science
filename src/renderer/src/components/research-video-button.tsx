@@ -39,6 +39,7 @@ import { ErrorNotice } from './error-notice'
 import { DownloadProgressLine } from './DownloadProgressLine'
 import { ResearchVideoProgressLine } from './research-video-progress'
 import { assertResearchVideoPlayerSize } from '@aipoch/research-film/contracts'
+import { RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED } from '@aipoch/research-film'
 import { localModelDownloadProgress, type LocalModelSnapshot } from '../../../shared/local-models'
 import type {
   FilmClientResult as ResearchVideoPresentation,
@@ -484,6 +485,9 @@ function ResearchVideoModeButton({
     )
   }
   const filmErrors: Record<string, string> = {
+    [RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED]: t(
+      'Research films currently support English captions and narration only. The generated draft still contains Chinese text. Try again.'
+    ),
     [RESEARCH_FILM_MODEL_TIMEOUT_MESSAGE]: t('Model request timed out. Try again.'),
     'Research film readiness check timed out. Try again.': t(
       'Generation preparation timed out. Try again.'
