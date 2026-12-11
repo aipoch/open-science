@@ -88,8 +88,37 @@ const errorText = (error: unknown): string =>
     ''
   )
 
+const EMPTY_VIEWS: readonly SideChatView[] = []
+
+type ParentSessionAvailability =
+  'none' | 'unavailable' | 'pending' | 'read-only' | 'no-history' | 'sync-blocked' | 'ready'
+
 const hasMainConversation = (session: ChatSession | undefined): boolean =>
   Boolean(session?.messages.some((message) => message.role === 'user' && !message.relayedFrom))
+
+const selectParentSessionAvailability = (
+  state: ReturnType<typeof useSessionStore.getState>,
+  parent: Readonly<{ sessionId: string; projectId: string }> | undefined
+): ParentSessionAvailability => {
+  if (!parent) return 'none'
+  const session = state.sessions.find((item) => item.id === parent.sessionId)
+  if (!session || session.projectId !== parent.projectId || session.archivedAt !== undefined)
+    return 'unavailable'
+  if (session.isPending) return 'pending'
+  if (session.packageOrigin) return 'read-only'
+  if (!hasMainConversation(session)) return 'no-history'
+  if (session.conversationGraphSyncBlocked) return 'sync-blocked'
+  return 'ready'
+}
+
+const selectParentProjectArchived = (
+  state: ReturnType<typeof useProjectStore.getState>,
+  projectId: string | undefined
+): boolean => {
+  if (projectId === undefined) return false
+  const project = state.projects.find((item) => item.id === projectId)
+  return project?.archivedAt !== undefined || (state.isLoaded && !project)
+}
 
 const getLastSideChatUserEntryId = (entries: readonly SideChatEntry[]): string | undefined =>
   entries.findLast((entry) => entry.kind === 'message' && entry.role === 'user')?.id
@@ -128,8 +157,12 @@ type SideChatPersistence = Readonly<{ ready: boolean; blockedSessionIds: readonl
 const readyPersistence: SideChatPersistence = { ready: true, blockedSessionIds: [] }
 const useOwnedSideChatRuntime = (persistence: SideChatPersistence): SideChatRuntimeController => {
   const { t } = useTranslation()
-  const persistenceRef = useRef(persistence)
-  persistenceRef.current = persistence
+  const stablePersistence = useMemo<SideChatPersistence>(
+    () => ({ ready: persistence.ready, blockedSessionIds: persistence.blockedSessionIds }),
+    [persistence.blockedSessionIds, persistence.ready]
+  )
+  const persistenceRef = useRef(stablePersistence)
+  persistenceRef.current = stablePersistence
   const [views, setViews] = useState<ReadonlyMap<string, SideChatView>>(() => new Map())
   const [hydrated, setHydrated] = useState(() => !window.api?.sideChat?.list)
   const [hydrationError, setHydrationError] = useState<string>()
@@ -744,10 +777,15 @@ const useOwnedSideChatRuntime = (persistence: SideChatPersistence): SideChatRunt
     }
   }, [close])
 
+  const getView = useCallback(
+    (id: string): SideChatView | undefined => viewsRef.current.get(id),
+    []
+  )
+
   return useMemo<SideChatRuntimeController>(
     () => ({
-      persistence,
-      getView: (id) => viewsRef.current.get(id),
+      persistence: stablePersistence,
+      getView,
       views,
       closingChatIds,
       hydrated,
@@ -772,7 +810,8 @@ const useOwnedSideChatRuntime = (persistence: SideChatPersistence): SideChatRunt
       hydrationError,
       retryHydration,
       blockReason,
-      persistence,
+      getView,
+      stablePersistence,
       refreshTargets,
       createDraft,
       send,
@@ -865,61 +904,157 @@ const useSideChatController = (
 ): SideChatController => {
   const { t } = useTranslation()
   const runtime = useContext(SideChatContext)
-  useSessionStore((state) => state.sessions)
-  useProjectStore((state) => state.projects)
-  const views = parent
-    ? [...(runtime?.views.values() ?? [])].filter(
-        (view) => view.parentSessionId === parent.sessionId && view.projectId === parent.projectId
-      )
-    : []
-  const candidate = sideChatId ? runtime?.views.get(sideChatId) : views.at(-1)
+  const hasParent = parent !== undefined
+  const parentSessionId = parent?.sessionId
+  const parentProjectId = parent?.projectId
+  const stableParent = useMemo(
+    () =>
+      hasParent && parentSessionId !== undefined && parentProjectId !== undefined
+        ? { sessionId: parentSessionId, projectId: parentProjectId }
+        : undefined,
+    [hasParent, parentProjectId, parentSessionId]
+  )
+  const parentSessionAvailability = useSessionStore(
+    useCallback((state) => selectParentSessionAvailability(state, stableParent), [stableParent])
+  )
+  const parentProjectArchived = useProjectStore(
+    useCallback(
+      (state) => selectParentProjectArchived(state, stableParent?.projectId),
+      [stableParent?.projectId]
+    )
+  )
+  void parentSessionAvailability
+  void parentProjectArchived
+
+  const runtimeViews = runtime?.views
+  const views = useMemo(() => {
+    if (!stableParent || !runtimeViews) return EMPTY_VIEWS
+    const matched: SideChatView[] = []
+    for (const view of runtimeViews.values()) {
+      if (
+        view.parentSessionId === stableParent.sessionId &&
+        view.projectId === stableParent.projectId
+      ) {
+        matched.push(view)
+      }
+    }
+    return matched.length > 0 ? matched : EMPTY_VIEWS
+  }, [runtimeViews, stableParent])
+  const candidate = sideChatId ? runtimeViews?.get(sideChatId) : views.at(-1)
   const selectedId = candidate?.id ?? sideChatId
   const owned =
-    candidate?.projectId === parent?.projectId && candidate?.parentSessionId === parent?.sessionId
+    candidate?.projectId === stableParent?.projectId &&
+    candidate?.parentSessionId === stableParent?.sessionId
       ? candidate
       : undefined
-  const view = owned
-    ? {
-        ...owned,
-        error:
-          owned.notice === 'interrupted'
-            ? t('Side chat was interrupted when the app closed. Send a Follow up to continue.')
-            : owned.notice === 'connection-ended'
-              ? t('Side chat connection ended. Send a Follow up to reconnect.')
-              : owned.error === 'Side chat prompt cancelled.'
-                ? t('Side chat prompt cancelled.')
-                : owned.error
-      }
+  const view = useMemo(
+    () =>
+      owned
+        ? {
+            ...owned,
+            error:
+              owned.notice === 'interrupted'
+                ? t('Side chat was interrupted when the app closed. Send a Follow up to continue.')
+                : owned.notice === 'connection-ended'
+                  ? t('Side chat connection ended. Send a Follow up to reconnect.')
+                  : owned.error === 'Side chat prompt cancelled.'
+                    ? t('Side chat prompt cancelled.')
+                    : owned.error
+          }
+        : undefined,
+    [owned, t]
+  )
+  const openDisabledReason = stableParent ? runtime?.blockReason(stableParent, 'open') : undefined
+  const unavailableReason = stableParent
+    ? runtime?.blockReason(stableParent, 'send', sideChatId)
     : undefined
-  const openDisabledReason = parent ? runtime?.blockReason(parent, 'open') : undefined
-  const unavailableReason = parent ? runtime?.blockReason(parent, 'send', sideChatId) : undefined
 
-  return {
-    views,
-    createDraft: () => (runtime && parent ? runtime.createDraft(parent) : undefined),
-    view,
-    unavailableReason,
-    openDisabledReason,
-    start: (text) => (runtime && parent ? runtime.start(parent, text) : Promise.resolve(false)),
-    send: (text) =>
-      runtime && selectedId ? runtime.send(selectedId, text) : Promise.resolve(false),
-    retryHydration: runtime?.hydrationError ? runtime.retryHydration : undefined,
-    setAnnotations: (value) => {
-      if (runtime && selectedId) runtime.setAnnotations(selectedId, value)
+  const runtimeCreateDraft = runtime?.createDraft
+  const runtimeStart = runtime?.start
+  const runtimeSend = runtime?.send
+  const runtimeSetAnnotations = runtime?.setAnnotations
+  const runtimeSetModelSelection = runtime?.setModelSelection
+  const runtimeSetDraft = runtime?.setDraft
+  const runtimeCancel = runtime?.cancel
+  const runtimeClose = runtime?.close
+  const runtimeHydrationError = runtime?.hydrationError
+  const runtimeRetryHydration = runtime?.retryHydration
+
+  const createDraft = useCallback(
+    () => (runtimeCreateDraft && stableParent ? runtimeCreateDraft(stableParent) : undefined),
+    [runtimeCreateDraft, stableParent]
+  )
+  const start = useCallback(
+    (text: string) =>
+      runtimeStart && stableParent ? runtimeStart(stableParent, text) : Promise.resolve(false),
+    [runtimeStart, stableParent]
+  )
+  const send = useCallback(
+    (text: string) =>
+      runtimeSend && selectedId ? runtimeSend(selectedId, text) : Promise.resolve(false),
+    [runtimeSend, selectedId]
+  )
+  const retryHydration = useMemo(
+    () => (runtimeHydrationError ? runtimeRetryHydration : undefined),
+    [runtimeHydrationError, runtimeRetryHydration]
+  )
+  const setAnnotations = useCallback(
+    (value: SetStateAction<readonly Annotation[]>) => {
+      if (runtimeSetAnnotations && selectedId) runtimeSetAnnotations(selectedId, value)
     },
-    setModelSelection: (selection) => {
-      if (runtime && selectedId) runtime.setModelSelection(selectedId, selection)
+    [runtimeSetAnnotations, selectedId]
+  )
+  const setModelSelection = useCallback(
+    (selection: SideChatModelSelection) => {
+      if (runtimeSetModelSelection && selectedId) runtimeSetModelSelection(selectedId, selection)
     },
-    setDraft: (text) => {
-      if (runtime && selectedId) runtime.setDraft(selectedId, text)
+    [runtimeSetModelSelection, selectedId]
+  )
+  const setDraft = useCallback(
+    (value: SetStateAction<string>) => {
+      if (runtimeSetDraft && selectedId) runtimeSetDraft(selectedId, value)
     },
-    cancel: () => {
-      if (runtime && selectedId) runtime.cancel(selectedId)
-    },
-    close: () => {
-      if (runtime && selectedId) runtime.close(selectedId)
-    }
-  }
+    [runtimeSetDraft, selectedId]
+  )
+  const cancel = useCallback(() => {
+    if (runtimeCancel && selectedId) runtimeCancel(selectedId)
+  }, [runtimeCancel, selectedId])
+  const close = useCallback(() => {
+    if (runtimeClose && selectedId) runtimeClose(selectedId)
+  }, [runtimeClose, selectedId])
+
+  return useMemo<SideChatController>(
+    () => ({
+      views,
+      createDraft,
+      view,
+      unavailableReason,
+      openDisabledReason,
+      start,
+      send,
+      retryHydration,
+      setAnnotations,
+      setModelSelection,
+      setDraft,
+      cancel,
+      close
+    }),
+    [
+      cancel,
+      close,
+      createDraft,
+      openDisabledReason,
+      retryHydration,
+      send,
+      setAnnotations,
+      setDraft,
+      setModelSelection,
+      start,
+      unavailableReason,
+      view,
+      views
+    ]
+  )
 }
 
 type SideChatTransfers = {
@@ -936,26 +1071,68 @@ type SideChatTransfers = {
   ) => boolean
   open: (id: string) => void
 }
-const useSideChatTransfers = (): SideChatTransfers => {
+const useSideChatTransfers = (
+  parent?: Readonly<{ sessionId: string; projectId: string }>
+): SideChatTransfers => {
   const runtime = useContext(SideChatContext)
-  useSessionStore((state) => state.sessions)
-  useProjectStore((state) => state.projects)
-  return {
-    views: [...(runtime?.views.values() ?? [])],
-    unavailableReason: (parent, chatId) =>
-      runtime?.blockReason(parent, chatId ? 'transfer' : 'open', chatId),
-    refresh: () => runtime?.refreshTargets(),
-    create: (parent: { sessionId: string; projectId: string }): string | undefined =>
-      runtime?.createDraft(parent),
-    receive: (
+  const hasParent = parent !== undefined
+  const parentSessionId = parent?.sessionId
+  const parentProjectId = parent?.projectId
+  const stableParent = useMemo(
+    () =>
+      hasParent && parentSessionId !== undefined && parentProjectId !== undefined
+        ? { sessionId: parentSessionId, projectId: parentProjectId }
+        : undefined,
+    [hasParent, parentProjectId, parentSessionId]
+  )
+  const parentSessionAvailability = useSessionStore(
+    useCallback((state) => selectParentSessionAvailability(state, stableParent), [stableParent])
+  )
+  const parentProjectArchived = useProjectStore(
+    useCallback(
+      (state) => selectParentProjectArchived(state, stableParent?.projectId),
+      [stableParent?.projectId]
+    )
+  )
+  void parentSessionAvailability
+  void parentProjectArchived
+
+  const runtimeViews = runtime?.views
+  const views = useMemo(
+    () => (runtimeViews && runtimeViews.size > 0 ? [...runtimeViews.values()] : EMPTY_VIEWS),
+    [runtimeViews]
+  )
+  const runtimeBlockReason = runtime?.blockReason
+  const runtimeRefreshTargets = runtime?.refreshTargets
+  const runtimeCreateDraft = runtime?.createDraft
+  const runtimeGetView = runtime?.getView
+  const runtimeClosingChatIds = runtime?.closingChatIds
+  const runtimeSetAnnotations = runtime?.setAnnotations
+
+  const unavailableReason = useCallback(
+    (targetParent: { sessionId: string; projectId: string }, chatId?: string) =>
+      runtimeBlockReason?.(targetParent, chatId ? 'transfer' : 'open', chatId),
+    [runtimeBlockReason]
+  )
+  const refresh = useCallback(() => runtimeRefreshTargets?.(), [runtimeRefreshTargets])
+  const create = useCallback(
+    (targetParent: { sessionId: string; projectId: string }): string | undefined =>
+      runtimeCreateDraft?.(targetParent),
+    [runtimeCreateDraft]
+  )
+  const receive = useCallback(
+    (
       id: string,
       transfer: { parentSessionId: string; projectId: string; annotation: Annotation }
     ): boolean => {
-      const view = runtime?.getView(id)
+      const view = runtimeGetView?.(id)
       if (
-        !runtime ||
+        !runtimeGetView ||
+        !runtimeClosingChatIds ||
+        !runtimeBlockReason ||
+        !runtimeSetAnnotations ||
         !view ||
-        runtime.closingChatIds.has(id) ||
+        runtimeClosingChatIds.has(id) ||
         view.parentSessionId !== transfer.parentSessionId ||
         view.projectId !== transfer.projectId
       )
@@ -964,7 +1141,7 @@ const useSideChatTransfers = (): SideChatTransfers => {
       if (annotations.some((item) => item.id === transfer.annotation.id)) return true
       const next = [...annotations, transfer.annotation]
       if (
-        runtime.blockReason(
+        runtimeBlockReason(
           { sessionId: view.parentSessionId, projectId: view.projectId },
           'transfer',
           id
@@ -972,11 +1149,14 @@ const useSideChatTransfers = (): SideChatTransfers => {
         validateAnnotations(next, view.draft)
       )
         return false
-      runtime.setAnnotations(id, next)
+      runtimeSetAnnotations(id, next)
       return true
     },
-    open: (id: string): void => {
-      const view = runtime?.getView(id)
+    [runtimeBlockReason, runtimeClosingChatIds, runtimeGetView, runtimeSetAnnotations]
+  )
+  const open = useCallback(
+    (id: string): void => {
+      const view = runtimeGetView?.(id)
       if (!view) return
       usePreviewWorkbenchStore.getState().upsertAndActivateItem({
         id: sideChatTabId(id),
@@ -987,14 +1167,31 @@ const useSideChatTransfers = (): SideChatTransfers => {
         projectId: view.projectId,
         title: 'Side chat'
       })
-    }
-  }
+    },
+    [runtimeGetView]
+  )
+
+  return useMemo<SideChatTransfers>(
+    () => ({
+      views,
+      unavailableReason,
+      refresh,
+      create,
+      receive,
+      open
+    }),
+    [create, open, receive, refresh, unavailableReason, views]
+  )
 }
 
-const useIsSideChatOpenForSession = (sessionId: string): boolean =>
-  [...(useContext(SideChatContext)?.views.values() ?? [])].some(
-    (view) => view.parentSessionId === sessionId
-  )
+const useIsSideChatOpenForSession = (sessionId: string): boolean => {
+  const views = useContext(SideChatContext)?.views
+  if (!views) return false
+  for (const view of views.values()) {
+    if (view.parentSessionId === sessionId) return true
+  }
+  return false
+}
 
 export {
   SideChatProvider,
