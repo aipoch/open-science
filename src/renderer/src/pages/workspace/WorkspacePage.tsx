@@ -143,6 +143,7 @@ import { DownloadProjectArtifactsDialog } from './DownloadProjectArtifactsDialog
 import { DownloadSessionArtifactsDialog } from './DownloadSessionArtifactsDialog'
 import { SessionReproducibilityDialog } from './SessionReproducibilityDialog'
 import { FilePreviewDialog } from './FilePreviewDialog'
+import { PreviewPdfOwnerContext } from './use-pdf-context-action'
 import { EditSessionDialog } from './EditSessionDialog'
 import { SessionNotebookDialog } from './SessionNotebookDialog'
 import { BookmarksProvider } from './bookmarks/BookmarksProvider'
@@ -2034,7 +2035,7 @@ const WorkspaceConversationOwner = ({
       secondaryTab &&
       sourceTab !== paneTab &&
       sourceTab !== secondaryTab &&
-      layoutTabs[pane].tabs.includes(sourceTab)
+      tabPane(layoutTabs, sourceTab)
     )
       return undefined
     const useSecondary =
@@ -2047,6 +2048,23 @@ const WorkspaceConversationOwner = ({
       : previewOwner
     return owner?.bind(isCurrent)
   }
+  const previewDialogItem =
+    isPreviewPresentationActive && fileDialogItem?.projectId === activeProjectId
+      ? fileDialogItem
+      : undefined
+  const dialogPreviewOwner =
+    previewDialogItem && secondaryTab
+      ? resolvePreviewOwner(
+          previewDialogItem,
+          tabPane(layoutTabs, sessionTab(previewDialogItem.sessionId)) ?? primaryPane,
+          () =>
+            useNavigationStore.getState().activeProjectId === scopedProjectId &&
+            usePreviewWorkbenchStore.getState().fileDialogItem === previewDialogItem
+        )
+      : undefined
+  const dialogInteractions = secondaryTab
+    ? dialogPreviewOwner?.interactions
+    : { ...previewAnnotations, onPdfContextError: setPreviewError }
 
   const canImportSessionPackage =
     isSessionPersistenceReady && Boolean(activeProject) && activeProject?.archivedAt === undefined
@@ -2639,18 +2657,17 @@ const WorkspaceConversationOwner = ({
           />
 
           {!secondary && (
-            <FilePreviewDialog
-              onFocusFallback={() => previewFocusFallbackRef.current?.focus()}
-              item={
-                isPreviewPresentationActive && fileDialogItem?.projectId === activeProjectId
-                  ? fileDialogItem
-                  : undefined
-              }
-              onClose={usePreviewWorkbenchStore.getState().closeFileDialog}
-              onItemChange={usePreviewWorkbenchStore.getState().openFileDialog}
-              {...previewAnnotations}
-              onPdfContextError={setPreviewError}
-            />
+            <PreviewPdfOwnerContext.Provider
+              value={secondaryTab ? (dialogPreviewOwner?.pdfOwner ?? null) : undefined}
+            >
+              <FilePreviewDialog
+                onFocusFallback={() => previewFocusFallbackRef.current?.focus()}
+                item={previewDialogItem}
+                onClose={usePreviewWorkbenchStore.getState().closeFileDialog}
+                onItemChange={usePreviewWorkbenchStore.getState().openFileDialog}
+                {...dialogInteractions}
+              />
+            </PreviewPdfOwnerContext.Provider>
           )}
 
           <SessionNotebookDialog

@@ -571,6 +571,53 @@ describe('WorkspacePage draft preservation', () => {
       expectedRevision: 1,
       bindingId: binding.bindingId
     })
+
+    await act(async () => openWorkspaceTab('proj-1', draftTab('proj-1:another'), 'preview'))
+    expect(pdfSurface.props.onAddAnnotation).toBeUndefined()
+    expect(pdfSurface.context.action).toBeUndefined()
+  })
+
+  it('routes a right-session PDF opened in the file dialog to its conversation', async () => {
+    renderRealPreview = true
+    const linkPdfContext = vi.fn().mockRejectedValue(new Error('Dialog link failed'))
+    window.api.sessions.linkPdfContext = linkPdfContext
+    openWorkspaceTab('proj-1', sessionTab('sess-a'), 'conversation')
+    openWorkspaceTab('proj-1', sessionTab('sess-b'), 'preview')
+    await renderPage()
+
+    await act(async () => {
+      usePreviewWorkbenchStore.getState().openFileDialog({
+        type: 'file',
+        id: 'dialog-pdf',
+        title: 'Dialog PDF',
+        name: 'dialog.pdf',
+        projectId: 'proj-1',
+        sessionId: 'sess-b',
+        path: pdfPath,
+        format: 'pdf',
+        artifactId: 'pdf-file',
+        selectedVersionId: 'pdf-version'
+      })
+    })
+    const dialogPreview = pdfSurface
+    const annotation = createPdfAnnotation()
+    await act(async () => {
+      expect(dialogPreview.props.onAddAnnotation?.(annotation)).toBeUndefined()
+    })
+    expect(conversations.get('sess-b')!.composer.view.annotations).toEqual([annotation])
+    expect(conversations.get('sess-a')!.composer.view.annotations).toEqual([])
+    expect(dialogPreview.context.action?.state).toBe('link')
+    await act(async () => dialogPreview.context.action?.run())
+    expect(linkPdfContext).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ projectId: 'proj-1', sessionId: 'sess-b' })
+    )
+    expect(conversations.get('sess-b')!.composer.view.error).toBe('Dialog link failed')
+    expect(conversations.get('sess-a')!.composer.view.error).toBeNull()
+
+    await act(async () => usePreviewWorkbenchStore.getState().closeFileDialog(true))
+    expect(dialogPreview.props.onAddAnnotation?.(annotation)).toBe('invalid')
+    dialogPreview.context.action?.run()
+    expect(linkPdfContext).toHaveBeenCalledTimes(1)
   })
 
   it('starts desktop drafts with application settings despite automation Project defaults', async () => {
