@@ -36,6 +36,7 @@ import type { AcpBackendGenerationView } from './backend-generation-owner'
 import type { AcpCreateSessionWorkflow } from './create-session-workflow'
 import { continueInterruptedTurn, SAVE_AS_SKILL_PROMPT } from './interrupted-turn-continuation'
 import { buildSaveAsSkillHistoryReplay } from './save-as-skill-history'
+import { freshSessionAttachment } from './session-agent-target'
 import { bindResumeRequestToProject } from './session-project-binding'
 
 const log = createLogger('acp')
@@ -432,15 +433,31 @@ const createAcpHandlerWorkflows = (
       try {
         const resume = async (projectId: string): Promise<AcpCreateSessionResponse> => {
           const bound = bindResumeRequestToProject(request, projectId)
-          if (
-            interruptedTurnSessions?.prepareRuntimeResume &&
-            !runtime.hasLiveSession(projectId, request.sessionId)
-          ) {
+          const detached = !runtime.hasLiveSession(projectId, request.sessionId)
+          if (detached && interruptedTurnSessions?.prepareRuntimeResume) {
             await traceMainSendWait('resume-cleanup', () =>
               interruptedTurnSessions.prepareRuntimeResume!(projectId, request.sessionId)
             )
           }
-          const attached = await runtime.resumeSession(bound)
+          const storedSession =
+            detached && bound.providerSessionId === undefined
+              ? await interruptedTurnSessions?.loadSession(projectId, request.sessionId)
+              : undefined
+          const pendingFork =
+            storedSession?.forkOrigin && storedSession.pendingHistoryReplay?.kind === 'all'
+              ? storedSession
+              : undefined
+          // Main can persist the first attachment before the renderer receives the binding.
+          const attached = await runtime.resumeSession({
+            ...bound,
+            ...(pendingFork && {
+              previousFrameworkId: pendingFork.agentFrameworkId,
+              previousBackendId: pendingFork.agentBackendId,
+              providerSessionId: pendingFork.providerSessionId,
+              providerContinuityToken: pendingFork.providerContinuityToken,
+              ...(pendingFork.providerSessionId === undefined && { [freshSessionAttachment]: true })
+            })
+          })
           await interruptedTurnSessions?.completeRuntimeAttachment?.(
             projectId,
             request.sessionId,
