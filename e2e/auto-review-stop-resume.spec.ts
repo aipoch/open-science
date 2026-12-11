@@ -88,13 +88,16 @@ test('an incomplete review can be rerun from the original conversation or an imp
         (await snapshot(page)).reviews.find((review) => review.id !== reviews[0].id)?.lifecycle
     )
     .toBe('complete')
-  const rerun = (await snapshot(page)).reviews.find((review) => review.id !== reviews[0].id)
+  const updatedReviews = (await snapshot(page)).reviews
+  const rerun = updatedReviews.find((review) => review.id !== reviews[0].id)
   expect(rerun).toMatchObject({
     turnMessageId: reviews[0].turnMessageId,
     scope: { turnMessageId: reviews[0].scope.turnMessageId },
     checks: []
   })
   await expect(page.getByText('No checkable claims', { exact: true })).toBeVisible()
+  await expect(page.locator(`[data-review-id="${reviews[0].id}"]`)).toHaveCount(0)
+  expect(updatedReviews.find((review) => review.id === reviews[0].id)?.lifecycle).toBe('error')
 
   await page.evaluate((projectId) => {
     void window.api.sessions.importPackage({ projectId })

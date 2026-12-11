@@ -1206,6 +1206,17 @@ describe('ReviewerMcpServer HTTP transport', () => {
     try {
       const { sessionId, headers } = await initialize(endpoint, token)
       await callTool(endpoint, sessionId, headers, 'read_turn', {})
+      const sourceCheck = {
+        status: 'pass',
+        claim: 'The source attribution is verified',
+        evidence: 'Source Version source-v1 page 4 states the reported dose is 5 mg.'
+      }
+      const sourceBinding = { checks: [{ ...sourceCheck, artifactVersionId: 'source-v1' }] }
+      const unread = await callTool(endpoint, sessionId, headers, 'submit_findings', sourceBinding)
+      expect(unread.result?.isError).toBe(true)
+      expect(server.submissionFeedback).toContain('Use read_artifact with source-v1')
+      expect(server.submissionFeedback).toContain('Cite it in checks[0].evidence')
+      expect(server.submissionFeedback).toContain('omit artifactVersionId')
       await callTool(endpoint, sessionId, headers, 'read_artifact', {
         id: 'source-v1',
         view: 'content',
@@ -1216,31 +1227,17 @@ describe('ReviewerMcpServer HTTP transport', () => {
         sessionId,
         headers,
         'submit_findings',
-        {
-          checks: [
-            {
-              status: 'pass',
-              claim: 'The source attribution is verified',
-              evidence: 'Source Version source-v1 page 4 states the reported dose is 5 mg.',
-              artifactVersionId: 'source-v1'
-            }
-          ]
-        },
+        sourceBinding,
         3
       )
       expect(rejectedSourceBinding.result?.isError).toBe(true)
       expect(rejectedSourceBinding.result?.content?.[0]?.text).toContain(
         'Cite it in checks[0].evidence'
       )
+      expect(server.submissionFeedback).not.toContain('Use read_artifact')
       expect(onSubmit).not.toHaveBeenCalled()
       const submitted = await callTool(endpoint, sessionId, headers, 'submit_findings', {
-        checks: [
-          {
-            status: 'pass',
-            claim: 'The source attribution is verified',
-            evidence: 'Source Version source-v1 page 4 states the reported dose is 5 mg.'
-          }
-        ]
+        checks: [sourceCheck]
       })
 
       expect(submitted.result?.isError).not.toBe(true)

@@ -2167,6 +2167,39 @@ describe('WorkspaceMessageScroller artifact click behavior', () => {
           origin: 'manual'
         })
       )
+      const store = useReviewStore.getState()
+      const [original] = store.getReviewsForSession('session-1', 'default')
+      const replacement: ReviewWithChecks = {
+        ...original,
+        id: 'replacement',
+        lifecycle: 'running',
+        errorMessage: undefined,
+        createdAt: 2_000,
+        updatedAt: 2_000
+      }
+      const oldCard = (): Element | null =>
+        container.querySelector('[data-review-id="historical-error"]')
+      await act(async () => {
+        store.handleReviewUpdate({
+          review: {
+            ...replacement,
+            id: 'another-branch-result',
+            scope: { ...original.scope, messageBranchId: 'another-branch' },
+            lifecycle: 'complete',
+            outcome: 'pass'
+          }
+        })
+        store.handleReviewUpdate({ review: replacement })
+      })
+      expect(oldCard()).not.toBeNull()
+
+      await act(async () => {
+        store.handleReviewUpdate({
+          review: { ...replacement, lifecycle: 'complete', outcome: 'pass', updatedAt: 3_000 }
+        })
+      })
+      expect(oldCard()).toBeNull()
+      expect(store.getReviewsForSession('session-1', 'default')).toContain(original)
     }
   )
 

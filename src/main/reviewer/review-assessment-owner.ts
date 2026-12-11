@@ -40,6 +40,7 @@ import { resolveReviewerTurnEvidence, type ReviewerFileEvidenceResolver } from '
 const log = createLogger('reviewer:orchestrator')
 
 type ReviewMutationRunner = <Result>(mutation: () => Promise<Result>) => Promise<Result>
+type ReviewerPromptResponse = Parameters<AcpProviderTurnProbe['finalize']>[0]['response']
 
 type CommonAssessmentOptions = {
   session: PersistedChatSession
@@ -424,18 +425,74 @@ export const runReviewAssessment = async (
     const reviewerPromptText = built.promptPrefix
       ? `${built.promptPrefix}\n\n${reviewerPrompt}`
       : reviewerPrompt
+    // OpenCode reports cumulative Session snapshots. Use one baseline for the assessment so a
+    // slow read cannot omit the first turn or count the recovery turn twice.
+    const combineOpenCodeUsage = backend?.framework.id === 'opencode'
+    let openCodeProbe: AcpProviderTurnProbe | undefined
+    let lastOpenCodeResponse: ReviewerPromptResponse | undefined
     let recoveryRequestDispatched = false
+    const captureUsage = (
+      probe: AcpProviderTurnProbe,
+      response: ReviewerPromptResponse,
+      eventId: string
+    ): void => {
+      const completedAtMs = Date.now()
+      // Provider reads and usage writes do not consume the time budget for Reviewer prompts.
+      void (async () => {
+        const facts = await probe.finalize({ response })
+        if (facts.turnUsage && recordUsage && backend) {
+          await recordUsage({
+            projectId,
+            sessionId,
+            eventId,
+            source: 'reviewer',
+            frameworkId: backend.framework.id,
+            ...(backend.providerId ? { providerId: backend.providerId } : {}),
+            model: runtimeModel ?? (review.model || undefined),
+            completedAtMs,
+            usage: {
+              ...facts.turnUsage,
+              ...(facts.modelTurnCount === undefined ? {} : { turnCount: facts.modelTurnCount })
+            }
+          })
+        }
+      })().catch((error) => {
+        log.warn('Reviewer usage capture failed', {
+          reviewId: review.id,
+          eventId,
+          ...errorLogFields(error)
+        })
+      })
+    }
+    const cancelUsageProbe = async (
+      probe: AcpProviderTurnProbe,
+      eventId: string
+    ): Promise<void> => {
+      try {
+        await probe.cancel()
+      } catch (error) {
+        log.warn('Reviewer usage cleanup failed', {
+          reviewId: review.id,
+          eventId,
+          ...errorLogFields(error)
+        })
+      }
+    }
     const runReviewerTurn = async (phase: 'initial' | 'recovery'): Promise<string | undefined> => {
       const eventId = `${review.id}:${phase}`
       let probe: AcpProviderTurnProbe | undefined
-      let response: Parameters<AcpProviderTurnProbe['finalize']>[0]['response'] | undefined
+      let response: ReviewerPromptResponse | undefined
       try {
         const now = Date.now()
         const remaining =
           assessmentDeadline === undefined ? reviewerTimeoutMs : assessmentDeadline - now
         // Reserve most of the remaining time for review work even if the usage baseline is slow.
         const probeBudget = Math.min(REVIEWER_USAGE_PROBE_TIMEOUT_MS, Math.floor(remaining / 4))
-        if (probeBudget > 0 && !abortSignal?.aborted) {
+        if (
+          probeBudget > 0 &&
+          !abortSignal?.aborted &&
+          (phase === 'initial' || !combineOpenCodeUsage)
+        ) {
           const beginning = acpRuntime.beginProviderTurnObservation?.({
             providerSessionId: built.session.sessionId,
             cwd: built.cwd
@@ -443,20 +500,16 @@ export const runReviewAssessment = async (
           if (beginning) {
             try {
               probe = await waitForAssessmentStep(beginning, now + probeBudget, abortSignal)
+              if (combineOpenCodeUsage) {
+                openCodeProbe = probe
+                probe = undefined
+              }
             } catch (error) {
               // Release a probe that opens after its cutoff without letting it observe a later turn.
-              void beginning
-                .then(
-                  (lateProbe) => lateProbe?.cancel(),
-                  () => undefined
-                )
-                .catch((cleanupError) =>
-                  log.warn('Reviewer usage cleanup failed', {
-                    reviewId: review.id,
-                    eventId,
-                    ...errorLogFields(cleanupError)
-                  })
-                )
+              void beginning.then(
+                (lateProbe) => lateProbe && cancelUsageProbe(lateProbe, eventId),
+                () => undefined
+              )
               if (!abortSignal?.aborted) {
                 log.warn('Reviewer usage baseline unavailable', {
                   reviewId: review.id,
@@ -503,7 +556,7 @@ export const runReviewAssessment = async (
           },
           {
             ...reviewerLogDriveCallbacks,
-            onNotification: (notification) => probe?.observe?.(notification),
+            onNotification: (notification) => (probe ?? openCodeProbe)?.observe?.(notification),
             onStop: (value) => {
               response = value
             }
@@ -513,47 +566,12 @@ export const runReviewAssessment = async (
           stopReason = turnStopReason
           throw new Error(REVIEWER_ABORTED)
         }
-        if (probe && response) {
-          const completedProbe = probe
-          const completedResponse = response
-          const completedAtMs = Date.now()
-          // Finalize immediately to detach observations from the stopped turn. Usage writes and
-          // provider reads are independent of the remaining budget for the actual review.
-          probe = undefined
-          void (async () => {
-            const facts = await completedProbe.finalize({ response: completedResponse })
-            // OpenCode measures usage by diffing Session snapshots. A snapshot collected after
-            // recovery starts can include recovery work and cannot be attributed to the first turn.
-            if (
-              backend?.framework.id === 'opencode' &&
-              phase === 'initial' &&
-              recoveryRequestDispatched
-            ) {
-              return
-            }
-            if (facts.turnUsage && recordUsage && backend) {
-              await recordUsage({
-                projectId,
-                sessionId,
-                eventId,
-                source: 'reviewer',
-                frameworkId: backend.framework.id,
-                ...(backend.providerId ? { providerId: backend.providerId } : {}),
-                model: runtimeModel ?? (review.model || undefined),
-                completedAtMs,
-                usage: {
-                  ...facts.turnUsage,
-                  ...(facts.modelTurnCount === undefined ? {} : { turnCount: facts.modelTurnCount })
-                }
-              })
-            }
-          })().catch((error) => {
-            log.warn('Reviewer usage capture failed', {
-              reviewId: review.id,
-              eventId,
-              ...errorLogFields(error)
-            })
-          })
+        if (response) {
+          if (openCodeProbe) lastOpenCodeResponse = response
+          if (probe) {
+            captureUsage(probe, response, eventId)
+            probe = undefined
+          }
         }
         await waitForPendingSubmission()
         log.info(
@@ -566,24 +584,24 @@ export const runReviewAssessment = async (
         )
         return turnStopReason
       } finally {
-        try {
-          await probe?.cancel()
-        } catch (error) {
-          log.warn('Reviewer usage cleanup failed', {
-            reviewId: review.id,
-            eventId,
-            ...errorLogFields(error)
-          })
-        }
+        if (probe) await cancelUsageProbe(probe, eventId)
       }
     }
-    reviewerStage = 'initial'
-    stopReason = await runReviewerTurn('initial')
-    if (stopReason === 'end_turn' && mcpServer.acceptedChecks === undefined) {
-      if (abortSignal?.aborted) throw new Error(REVIEWER_ABORTED)
-      if (Date.now() >= (assessmentDeadline ?? 0)) throw new Error(REVIEWER_TIMEOUT)
-      reviewerStage = 'recovery'
-      stopReason = await runReviewerTurn('recovery')
+    try {
+      reviewerStage = 'initial'
+      stopReason = await runReviewerTurn('initial')
+      if (stopReason === 'end_turn' && mcpServer.acceptedChecks === undefined) {
+        if (abortSignal?.aborted) throw new Error(REVIEWER_ABORTED)
+        if (Date.now() >= (assessmentDeadline ?? 0)) throw new Error(REVIEWER_TIMEOUT)
+        reviewerStage = 'recovery'
+        stopReason = await runReviewerTurn('recovery')
+      }
+    } finally {
+      if (openCodeProbe) {
+        const eventId = `${review.id}:${recoveryRequestDispatched ? 'assessment' : 'initial'}`
+        if (lastOpenCodeResponse) captureUsage(openCodeProbe, lastOpenCodeResponse, eventId)
+        else await cancelUsageProbe(openCodeProbe, eventId)
+      }
     }
   } catch (error) {
     reviewerSessionFailed = true

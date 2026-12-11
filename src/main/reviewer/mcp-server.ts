@@ -229,16 +229,21 @@ export const validateReviewerEvidenceAccess = (
         `${field} is outside the audited turn. Use read_turn and read_artifact to find the exact version ID of a work product, or omit the field.`
       )
     }
-    if (!access.artifactVersionIds?.has(versionId) && !access.artifactReads?.has(versionId)) {
+    const wasRead =
+      access.artifactVersionIds?.has(versionId) || access.artifactReads?.has(versionId)
+    if (isSourceDocument || access.artifactReads?.get(versionId)?.role === 'source_document') {
+      const readInstruction = wasRead
+        ? ''
+        : `Use read_artifact with ${versionId} to read it first. `
+      throw new SubmissionValidationError(
+        `Source Document Version ${versionId} must be cited in evidence, not persisted as artifactVersionId.`,
+        `${field} refers to Source Document Version ${versionId}. ${readInstruction}Cite it in checks[${index}].evidence and omit artifactVersionId for that source document.`
+      )
+    }
+    if (!wasRead) {
       throw new SubmissionValidationError(
         `Artifact Version ${versionId} was not read before submitting its check.`,
         `${field} refers to unread version ${versionId}. Use read_artifact with that version ID before submitting the check.`
-      )
-    }
-    if (isSourceDocument || access.artifactReads?.get(versionId)?.role === 'source_document') {
-      throw new SubmissionValidationError(
-        `Source Document Version ${versionId} must be cited in evidence, not persisted as artifactVersionId.`,
-        `${field} refers to Source Document Version ${versionId}. Cite it in checks[${index}].evidence and omit artifactVersionId for that source document.`
       )
     }
   }

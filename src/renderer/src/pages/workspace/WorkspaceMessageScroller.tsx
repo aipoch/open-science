@@ -628,15 +628,34 @@ const WorkspaceMessageReview = ({
   onRerun
 }: WorkspaceMessageReviewProps): React.JSX.Element | null => {
   const reviewIds = useReviewStore(
-    useShallow((state) =>
-      selectReviewRunsForMessage(
+    useShallow((state) => {
+      const reviews = selectReviewRunsForMessage(
         state.reviewsBySession,
         projectId,
         sessionId,
         turnMessageId,
         activeBranchMessageIds
-      ).map((review) => review.id)
-    )
+      )
+      const savedScopes = new Set<string>()
+      const visibleIds: string[] = []
+      // Keep the old run in history. Its live warning is obsolete once a newer result exists
+      // for the same audited turn, frame and branch.
+      for (let index = reviews.length - 1; index >= 0; index--) {
+        const review = reviews[index]
+        const { turnMessageId, agentFrameId, messageBranchId } = review.scope
+        const scopeKey = JSON.stringify([turnMessageId, agentFrameId, messageBranchId])
+        if (review.lifecycle === 'error' && savedScopes.has(scopeKey)) continue
+        if (
+          review.lifecycle !== 'error' &&
+          (review.outcome !== null ||
+            review.checks.some((check) => check.status === 'warn' || check.status === 'fail'))
+        ) {
+          savedScopes.add(scopeKey)
+        }
+        visibleIds.push(review.id)
+      }
+      return visibleIds.reverse()
+    })
   )
 
   if (reviewIds.length === 0) return null

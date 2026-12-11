@@ -9,6 +9,8 @@ import type { PrismaClient } from '@prisma/client'
 
 import type { AcpRuntime } from '../acp/runtime'
 import type { AcpBackendGenerationView } from '../acp/backend-generation-owner'
+import { AcpOpenCodeTurnAdapter } from '../acp/opencode-turn-adapter'
+import type { OpenCodeUsageSnapshot } from '../acp/opencode-turn-usage'
 import { ReviewerSessionDisposalError } from '../acp/reviewer-session-owner'
 import { getAgentFramework } from '../agent-framework'
 import type {
@@ -732,6 +734,64 @@ describe('review assessment owner', () => {
       } finally {
         releaseUsage.resolve()
         vi.useRealTimers()
+      }
+    }
+  )
+
+  it.each([false, true])(
+    'records OpenCode usage from one baseline even when the final read is slow (recovery: %s)',
+    async (recover) => {
+      harness.submission = undefined
+      harness.nextUpdate = async () => {
+        if (!recover || harness.prompts.length === 2) await harness.submit?.([])
+        return { kind: 'stop', stopReason: 'end_turn', response: { stopReason: 'end_turn' } }
+      }
+      const measurement = Promise.withResolvers<OpenCodeUsageSnapshot>()
+      const usageByMessageId = new Map([
+        ['first', { inputTokens: 10, cacheTokens: 0, outputTokens: 2 }]
+      ])
+      if (recover)
+        usageByMessageId.set('second', { inputTokens: 20, cacheTokens: 4, outputTokens: 3 })
+      const readSnapshot = vi
+        .fn()
+        .mockResolvedValueOnce({ assistantMessageIds: new Set(), usageByMessageId: new Map() })
+        .mockReturnValue(measurement.promise)
+      const adapter = new AcpOpenCodeTurnAdapter(readSnapshot)
+      const acpRuntime = runtime('reviewer-model')
+      const backend = acpRuntime.captureBackend()
+      acpRuntime.captureBackend = () => ({ ...backend, framework: getAgentFramework('opencode') })
+      acpRuntime.beginProviderTurnObservation = (input) => adapter.begin(input)
+      const recordUsage = vi.fn(async () => {})
+
+      try {
+        await expect(
+          runReviewAssessment({
+            ...commonOptions(makeRepository()),
+            mode: 'initial',
+            acpRuntime,
+            recordUsage
+          })
+        ).resolves.toMatchObject({ review: { lifecycle: 'complete' } })
+        expect(harness.prompts).toHaveLength(recover ? 2 : 1)
+        expect(readSnapshot).toHaveBeenCalledTimes(2)
+        expect(recordUsage).not.toHaveBeenCalled()
+
+        measurement.resolve({
+          assistantMessageIds: new Set(usageByMessageId.keys()),
+          usageByMessageId
+        })
+        await vi.waitFor(() => expect(recordUsage).toHaveBeenCalledOnce())
+        expect(recordUsage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            eventId: recover ? 'assessment-review:assessment' : 'assessment-review:initial',
+            frameworkId: 'opencode',
+            usage: recover
+              ? { inputTokens: 30, cacheTokens: 4, outputTokens: 5, turnCount: 2 }
+              : { inputTokens: 10, cacheTokens: 0, outputTokens: 2, turnCount: 1 }
+          })
+        )
+      } finally {
+        measurement.resolve({ assistantMessageIds: new Set(), usageByMessageId: new Map() })
       }
     }
   )
