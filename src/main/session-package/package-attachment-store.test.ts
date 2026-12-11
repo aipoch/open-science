@@ -539,7 +539,7 @@ it('streams edited Markdown pages while retaining untouched bytes and the origin
 it('opens and reuses scoped ZIP members without including derived files in the attachment snapshot', async () => {
   const { root, dir, store } = await fixture()
   const { commands } = createCommands(root, store)
-  const zip = (entries: Record<string, string>) =>
+  const zip = (entries: Record<string, string>): Uint8Array =>
     buildDeterministicSpecialistZip(
       Object.fromEntries(
         Object.entries(entries).map(([name, content]) => [name, Buffer.from(content)])
@@ -610,7 +610,7 @@ it('opens and reuses scoped ZIP members without including derived files in the a
     })
   }
   await writeFile(join(dir, 'attachment.json'), JSON.stringify(index))
-  const ref = (name: string) => {
+  const ref = (name: string): Parameters<typeof commands.preparePreview>[0] => {
     const file = index.files.find((entry) => entry.name === name)!
     return { ...identity, attachmentId: file.id, expectedSha256: file.sha256 }
   }

@@ -594,6 +594,7 @@ describe('ProjectFilesView', () => {
 
   it('counts only the package attachments shown by the file search', async () => {
     window.api.packageAttachments = {
+      preparePreview: vi.fn().mockResolvedValue({ status: 'file' }),
       list: vi.fn<Window['api']['packageAttachments']['list']>().mockResolvedValue([
         {
           title: 'Imported session',
@@ -681,6 +682,7 @@ describe('ProjectFilesView', () => {
     const remove = vi.fn(() => deferred.promise)
     const refresh = vi.fn()
     window.api.packageAttachments = {
+      preparePreview: vi.fn().mockResolvedValue({ status: 'file' }),
       list: vi.fn(),
       read: vi.fn(),
       delete: remove,

@@ -17,63 +17,16 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
 import {
   packageAttachmentMemberPreviewPath,
-  parsePackageAttachmentPreviewPath,
-  type PackageAttachmentPreview,
-  type PackageResourceKind
+  type PackageAttachmentPreview
 } from '../../../../../shared/package-attachment'
 import { FileTypeIcon } from '../file-type-icon'
 import { createPreviewFileItem } from '../preview-file-item'
-import { getFileExtension } from '../preview-support'
 import { PreviewFileContent } from './PreviewFileContent'
 import { PreviewErrorCard, PreviewLoadingContent } from './PreviewFallback'
 import { PreviewRuntimeBoundary } from './preview-runtime'
+import type { PackageAttachmentPreviewState } from './use-package-attachment-preview'
 
 type Archive = Extract<PackageAttachmentPreview, { status: 'archive' }>
-type Preview =
-  PackageAttachmentPreview | { status: 'loading' | 'error'; kind?: PackageResourceKind }
-
-export function usePackageAttachmentPreview(item: PreviewFileItem, enabled: boolean) {
-  const { projectId, sessionId, path, source, name, packageAttachmentKind } = item
-  const [attempt, setAttempt] = useState(0)
-  const [result, setResult] = useState<{ key: string; preview: Preview }>()
-  const key =
-    enabled && source === 'packageAttachment' && projectId
-      ? JSON.stringify([projectId, sessionId, path, attempt])
-      : undefined
-
-  useEffect(() => {
-    if (!key || !projectId) return
-    const api = window.api?.packageAttachments
-    if (!api?.preparePreview) return
-    let active = true
-    const prepare = async (): Promise<PackageAttachmentPreview> =>
-      api.preparePreview({ projectId, sessionId, ...parsePackageAttachmentPreviewPath(path) })
-    void prepare().then(
-      (preview) => {
-        if (active) setResult({ key, preview })
-      },
-      () => {
-        if (active) setResult({ key, preview: { status: 'error', kind: packageAttachmentKind } })
-      }
-    )
-    return () => {
-      active = false
-    }
-  }, [key, packageAttachmentKind, path, projectId, sessionId])
-
-  let preview: Preview | undefined
-  if (key && window.api?.packageAttachments?.preparePreview) {
-    preview =
-      result?.key === key
-        ? result.preview
-        : {
-            status: getFileExtension(name) === 'zip' ? 'loading' : 'file',
-            kind: packageAttachmentKind
-          }
-  }
-  return { preview, retry: () => setAttempt((value) => value + 1) }
-}
-
 const resourceBadge = {
   skill: {
     label: 'Skill',
@@ -95,7 +48,7 @@ const resourceBadge = {
 export function PackageAttachmentPreviewStatus({
   preview
 }: {
-  preview: Preview
+  preview: PackageAttachmentPreviewState
 }): React.JSX.Element {
   const { t } = useTranslation()
   const badge = preview.kind && resourceBadge[preview.kind]
@@ -168,22 +121,23 @@ function groupMembers(members: Member[]): Directory {
 function ArchiveMemberList({
   directory,
   selected,
+  entryPath,
   select,
   prefix = ''
 }: {
   directory: Directory
   selected: string
+  entryPath: string
   select: (member: Member) => void
   prefix?: string
 }): React.JSX.Element {
-  const initialPath = useRef(selected)
   return (
     <ul className="min-w-0 space-y-0.5">
       {[...directory.folders.entries()].map(([name, folder]) => {
         const path = prefix + name + '/'
         return (
           <li key={path}>
-            <details open={initialPath.current.startsWith(path) || undefined}>
+            <details open={entryPath.startsWith(path) || undefined}>
               <summary
                 className="cursor-pointer truncate rounded px-2 py-1.5 text-xs hover:bg-muted focus-visible:keyboard-focus"
                 title={name}
@@ -195,6 +149,7 @@ function ArchiveMemberList({
                 <ArchiveMemberList
                   directory={folder}
                   selected={selected}
+                  entryPath={entryPath}
                   select={select}
                   prefix={path}
                 />
@@ -245,7 +200,7 @@ function ArchiveContent({
   useEffect(() => {
     const element = container.current
     if (!element) return
-    const measure = () => setWide(element.clientWidth >= 540)
+    const measure = (): void => setWide(element.clientWidth >= 540)
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(element)
@@ -279,6 +234,7 @@ function ArchiveContent({
           <ArchiveMemberList
             directory={directory}
             selected={selected.path}
+            entryPath={archive.entry}
             select={(entry) => {
               setSelected(entry)
               if (!wide) {
@@ -328,7 +284,7 @@ export function PackageAttachmentArchivePreview({
   retry
 }: {
   item: PreviewFileItem
-  preview: Exclude<Preview, { status: 'file' }>
+  preview: Exclude<PackageAttachmentPreviewState, { status: 'file' }>
   retry: () => void
 }): React.JSX.Element {
   const { t } = useTranslation()

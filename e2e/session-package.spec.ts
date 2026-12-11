@@ -776,7 +776,7 @@ test('exports a Session package and opens the imported Session with replay', asy
 test('previews resource ZIPs in the imported attachment File Tab', async ({ app }, testInfo) => {
   const page = await app.completeOnboarding()
   await createProjectViaUi(page, 'Archive previews')
-  const findProject = () =>
+  const findProject = (): Promise<Project | undefined> =>
     page.evaluate(async () =>
       (await window.api.projects.list()).find(({ name }) => name === 'Archive previews')
     )
@@ -790,7 +790,7 @@ test('previews resource ZIPs in the imported attachment File Tab', async ({ app 
   )
   const attachment = join(directory, 'attachment')
   await mkdir(attachment)
-  const zip = (entries: Record<string, string>) =>
+  const zip = (entries: Record<string, string>): Uint8Array =>
     buildDeterministicSpecialistZip(
       Object.fromEntries(Object.entries(entries).map(([path, value]) => [path, Buffer.from(value)]))
     )

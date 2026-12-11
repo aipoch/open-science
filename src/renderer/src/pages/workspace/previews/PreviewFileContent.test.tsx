@@ -389,6 +389,7 @@ describe('PreviewFileContent', () => {
       resourceReferences: [resource]
     }
     window.api.packageAttachments = {
+      preparePreview: vi.fn().mockResolvedValue({ status: 'file' }),
       list: vi.fn().mockResolvedValue([
         { index: { ...index, sessionId: 'other', files: [note, otherFile] }, readOnly: true },
         { index, readOnly: true }
@@ -477,6 +478,7 @@ describe('PreviewFileContent', () => {
       }
     )
     window.api.packageAttachments = {
+      preparePreview: vi.fn().mockResolvedValue({ status: 'file' }),
       list: vi.fn().mockResolvedValue([]),
       read,
       delete: vi.fn(),

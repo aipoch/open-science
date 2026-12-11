@@ -225,6 +225,7 @@ describe('ArtifactMentionPopup', () => {
     'guards a pending package attachment selection when it is %s',
     async (result) => {
       window.api.packageAttachments = {
+        preparePreview: vi.fn().mockResolvedValue({ status: 'file' }),
         list: vi.fn().mockResolvedValue([
           {
             title: 'Prior research',

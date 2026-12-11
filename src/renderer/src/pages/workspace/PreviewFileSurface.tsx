@@ -99,12 +99,12 @@ import {
 } from './preview-file-item'
 import {
   PackageAttachmentArchivePreview,
-  PackageAttachmentPreviewStatus,
-  usePackageAttachmentPreview
+  PackageAttachmentPreviewStatus
 } from './previews/PackageAttachmentArchivePreview'
 import { PreviewFileContent } from './previews/PreviewFileContent'
 import { PreviewLoadingContent } from './previews/PreviewFallback'
 import { PreviewRuntimeBoundary } from './previews/preview-runtime'
+import { usePackageAttachmentPreview } from './previews/use-package-attachment-preview'
 import { getFileExtension } from './preview-support'
 import type { PreviewDownloadVersionContext } from './previews/preview-runtime-context'
 import type {
