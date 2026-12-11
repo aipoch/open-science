@@ -770,7 +770,7 @@ describe('ProviderStep', () => {
     expect(saveProvider).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'codex-shared', reimportCodexAuthentication: true })
     )
-    const warning = container.querySelector('[data-notice-level="warning"]')!
+    const warning = container.querySelector('[data-alert-level="warning"]')!
     const summary = warning.querySelector('[role="alert"]')!
     expect(summary.textContent).toContain('No Codex sign-in file was found')
     expect(summary.textContent).not.toContain(rawError)

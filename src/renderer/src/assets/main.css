@@ -494,6 +494,8 @@ html[data-windows-titlebar] .windows-app-content :is(.min-h-svh, .min-h-screen) 
   --color-storage-notebooks: var(--color-emerald-500);
   --color-storage-notebook-evidence: var(--color-indigo-500);
   --color-storage-workspaces: var(--color-rose-500);
+  --color-alert-info-foreground: var(--alert-info-foreground);
+  --color-alert-diagnostic: var(--alert-diagnostic);
   --color-status-success-surface: var(--color-emerald-100);
   --color-status-success-foreground: var(--color-emerald-700);
   --color-status-success-accent: var(--color-emerald-500);
@@ -570,6 +572,10 @@ html[data-windows-titlebar] .windows-app-content :is(.min-h-svh, .min-h-screen) 
   --shadow-card-value: 0 0 0 1px rgb(10 10 10 / 0.06), 0 4px 24px rgb(10 10 10 / 0.04);
   --shadow-card-opaque-value: 0 0 0 1px rgb(10 10 10 / 0.08), 0 8px 28px rgb(10 10 10 / 0.1);
   --shadow-menu-value: 0 2px 8px rgb(0 0 0 / 0.08);
+  --alert-fill-lightness: 94.5%;
+  --alert-fill-chroma: 0.023;
+  --alert-info-foreground: #2563a8;
+  --alert-diagnostic: #f0f0f0;
   --shadow-notice-value: 0 2px 4px rgb(10 10 10 / 0.08), 0 6px 12px rgb(10 10 10 / 0.08);
   --shadow-dialog-value: 0 8px 32px rgb(10 10 10 / 12%);
   /* Ringless variant of the card elevation for surfaces that must not read as bordered. */
@@ -690,6 +696,10 @@ html[data-windows-titlebar] .windows-app-content :is(.min-h-svh, .min-h-screen) 
   --shadow-card-value: 0 0 0 1px rgb(0 0 0 / 0.5), 0 4px 24px rgb(0 0 0 / 0.45);
   --shadow-card-opaque-value: 0 0 0 1px rgb(0 0 0 / 0.6), 0 8px 28px rgb(0 0 0 / 0.55);
   --shadow-menu-value: 0 2px 8px rgb(0 0 0 / 0.5);
+  --alert-fill-lightness: 30%;
+  --alert-fill-chroma: 0.036;
+  --alert-info-foreground: #93c5fd;
+  --alert-diagnostic: #393939;
   --shadow-notice-value: 0 2px 4px rgb(0 0 0 / 0.42), 0 6px 12px rgb(0 0 0 / 0.45);
   --shadow-dialog-value: 0 8px 32px rgb(0 0 0 / 0.6);
   --shadow-sheet-value: 0 4px 24px rgb(0 0 0 / 0.45);
@@ -1870,4 +1880,19 @@ html[data-windows-titlebar] .windows-app-content :is(.min-h-svh, .min-h-screen) 
       1px
     )
   );
+}
+
+/* Calibrate all four Alert surfaces on one lightness/chroma scale per theme. */
+[data-alert-level='info'] { --alert-hue: 248; }
+[data-alert-level='success'] { --alert-hue: 158; }
+[data-alert-level='warning'] { --alert-hue: 78; }
+[data-alert-level='error'] { --alert-hue: 15; }
+.alert-card, .alert-level-tile {
+  background-color: oklch(var(--alert-fill-lightness) var(--alert-fill-chroma) var(--alert-hue));
+}
+
+.alert-disclosure::details-content {
+  flex: 0 0 100%;
+  grid-column: 1 / -1;
+  min-width: 0;
 }

@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { ExternalTextLink } from '@/components/ExternalTextLink'
 import { Button } from '@/components/ui/button'
 import { formatDateTime } from '@/lib/format-datetime'
@@ -236,8 +236,9 @@ const WorkspaceWebSearchActivityRow = ({
       {builtin ? (
         <>
           {failed ? (
-            <ErrorNotice
-              inline
+            <Alert
+              level="warning"
+              variant="inline"
               title={t('The web search could not finish')}
               description={errorDescription}
             />

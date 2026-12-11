@@ -1,7 +1,7 @@
 import { UseCaseCarousel } from './UseCaseCarousel'
 import { useHomeGalleryNavigation } from './use-home-gallery-navigation'
 import { ProjectPackageDropZone } from '@/components/ProjectPackageDropZone'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   PackageExportProgressButton,
   PackageOperationIndicator
@@ -1053,13 +1053,16 @@ const HomePage = ({
                     ) : null}
                     <ProjectDeletionCleanupNotice className="mb-3 rounded-2xl px-4 py-3" />
                     {loadError ? (
-                      <ErrorNotice
+                      <Alert
+                        level="warning"
                         role="alert"
                         description={t('Open-Science could not load projects. Retry to continue.')}
-                        primaryButton={{
-                          label: isRetryingProjects ? t('Retrying...') : t('Retry'),
-                          loading: isRetryingProjects,
-                          onClick: retryProjectLoad
+                        actions={{
+                          primary: {
+                            label: isRetryingProjects ? t('Retrying...') : t('Retry'),
+                            loading: isRetryingProjects,
+                            onClick: retryProjectLoad
+                          }
                         }}
                       />
                     ) : !isProjectsLoaded && projectSummaries.length === 0 ? (

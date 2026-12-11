@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useSessionStore } from '@/stores/session-store'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import type { PreviewToolItem } from '@/stores/preview-workbench-contract'
@@ -214,10 +214,11 @@ const SessionReplayContent = ({ item, isActive = true }: Props): React.JSX.Eleme
 
   if (error || sourceUnavailable)
     return (
-      <ErrorNotice
+      <Alert
+        level="warning"
         title={t('Could not load research replay')}
         description={error ?? t('The source research is unavailable.')}
-        primaryButton={{ label: t('Retry'), onClick: retry }}
+        actions={{ primary: { label: t('Retry'), onClick: retry } }}
       />
     )
   if (!loaded || loaded.attempt !== attempt)
@@ -232,20 +233,22 @@ const SessionReplayContent = ({ item, isActive = true }: Props): React.JSX.Eleme
   return (
     <div ref={surface} className="flex h-full min-h-0 flex-col">
       {notebookUnavailable ? (
-        <ErrorNotice
-          inline
-          tone="amber"
+        <Alert
+          level="warning"
+          variant="inline"
           description={t('Recorded Notebook details are unavailable.')}
-          primaryButton={{ label: t('Retry'), onClick: retry }}
+          actions={{ primary: { label: t('Retry'), onClick: retry } }}
         />
       ) : null}
       {saveError ? (
-        <ErrorNotice
-          tone="amber"
+        <Alert
+          level="warning"
           description={saveError}
-          primaryButton={
-            checkpointFailed ? { label: t('Retry'), onClick: loaded.writer.retry } : undefined
-          }
+          actions={{
+            primary: checkpointFailed
+              ? { label: t('Retry'), onClick: loaded.writer.retry }
+              : undefined
+          }}
         />
       ) : null}
       <div className={evidenceStep ? 'hidden' : 'min-h-0 flex-1'}>

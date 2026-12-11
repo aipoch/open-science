@@ -25,7 +25,7 @@ import { CollectionOptionHelp } from './CollectionOptionHelp'
 import { formatSmartRule, parseSmartRule, type SmartRuleFields } from './smart-rule-fields'
 import { SmartCollectionDraftPreview } from './SmartCollectionDraftPreview'
 
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
   dialogBodyClassName,
@@ -639,10 +639,10 @@ export const CollectionEditorDialog = forwardRef<
               )}
               {error ? (
                 <div className="px-5 pb-4">
-                  <ErrorNotice
-                    inline
+                  <Alert
+                    level="warning"
+                    variant="inline"
                     role="alert"
-                    tone="amber"
                     description={
                       error === 'name-conflict'
                         ? t(
@@ -661,8 +661,8 @@ export const CollectionEditorDialog = forwardRef<
                                     'The latest collection could not be loaded. Your edits have been kept.'
                                   )
                     }
-                    secondaryButton={
-                      conflict
+                    actions={{
+                      secondary: conflict
                         ? latest
                           ? {
                               label: t('Load latest version'),
@@ -689,7 +689,7 @@ export const CollectionEditorDialog = forwardRef<
                               }
                             }
                         : undefined
-                    }
+                    }}
                   >
                     {latest ? (
                       <div className="min-w-0 space-y-1 text-sm break-words">
@@ -698,7 +698,7 @@ export const CollectionEditorDialog = forwardRef<
                         <p className="whitespace-pre-wrap">{latest.description}</p>
                       </div>
                     ) : null}
-                  </ErrorNotice>
+                  </Alert>
                 </div>
               ) : null}
             </div>

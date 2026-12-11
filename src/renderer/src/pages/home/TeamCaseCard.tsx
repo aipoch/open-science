@@ -7,13 +7,13 @@ import type {
   TeamCaseItem
 } from '../../../../shared/team-cases'
 import { formatPackageBytes } from '../../../../shared/session-package'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import {
   describeTeamCaseError,
   formatTeamCaseDownloadLabel,
-  teamCaseErrorNoticeActions
+  teamCaseAlertActions
 } from './team-case-errors'
 import type { UseCaseSourceKind } from '@/stores/team-cases-store'
 
@@ -194,13 +194,14 @@ export const TeamCaseCard = ({
         </div>
 
         {errorPresentation ? (
-          <ErrorNotice
-            inline
+          <Alert
             level={errorPresentation.level}
+            variant="inline"
             title={errorPresentation.title}
             description={errorPresentation.description}
-            dismissButton={{ label: t('Dismiss'), onClick: onDismissError }}
-            {...teamCaseErrorNoticeActions(errorPresentation, t, {
+            dismissLabel={t('Dismiss')}
+            onDismiss={onDismissError}
+            actions={teamCaseAlertActions(errorPresentation, t, {
               onOpenTeamSettings,
               onRetry: !importDisabled && !importBusy ? () => onImport(item.id) : undefined
             })}

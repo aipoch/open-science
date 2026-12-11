@@ -12,7 +12,7 @@ import { CloseConfirmModal } from '@/components/CloseConfirmModal'
 import { ActionToast, ActionToastStack, BottomNoticeStack } from '@/components/ActionToast'
 import { ConnectorAuthToast } from '@/components/ConnectorAuthToast'
 import { DataRootMissingDialog } from '@/components/DataRootMissingDialog'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert, AlertSupportLink } from '@/components/ui/alert'
 import { LegacyDataMoveDialog } from '@/components/LegacyDataMoveDialog'
 import { LifecycleToast } from '@/components/LifecycleToast'
 import { LanguageSaveToast } from '@/components/LanguageControls'
@@ -148,28 +148,32 @@ const ApplicationPresentationContent = ({
   ) {
     if (startup.settings.loadError) {
       return (
-        <main
-          role="alert"
-          className="flex min-h-svh items-center justify-center bg-background p-6 text-foreground"
-        >
-          <ErrorNotice
-            fullPage
+        <main className="flex min-h-svh items-center justify-center bg-background p-6 text-foreground">
+          <Alert
+            role="alert"
+            level="warning"
+            variant="page"
             title={t('Settings could not be loaded')}
             description={t('Open-Science could not load settings. Retry to continue.')}
-            errorCode={
-              startup.settings.loadFailure
+            diagnostics={{
+              mode: 'disclosure',
+              text: startup.settings.loadFailure
                 ? `SETTINGS_${startup.settings.loadFailure.toUpperCase().replaceAll('-', '_')}`
                 : undefined
-            }
-            issueLink={{
-              label: t('Report this error'),
-              tooltip: t('Report this error'),
-              onClick: () => setSettingsIssueOpen(true)
             }}
-            primaryButton={{
-              label: startup.settings.isLoading ? t('Retrying…') : t('Retry'),
-              onClick: () => void startup.settings.retry(),
-              loading: startup.settings.isLoading
+            footer={
+              <AlertSupportLink
+                label={t('Report this error')}
+                tooltip={t('Report this error')}
+                onClick={() => setSettingsIssueOpen(true)}
+              />
+            }
+            actions={{
+              primary: {
+                label: startup.settings.isLoading ? t('Retrying…') : t('Retry'),
+                onClick: () => void startup.settings.retry(),
+                loading: startup.settings.isLoading
+              }
             }}
           />
           {settingsIssueOpen ? (
@@ -547,10 +551,10 @@ const ApplicationPresentationContent = ({
         }}
       >
         {discardError ? (
-          <ErrorNotice
-            inline
+          <Alert
+            level="warning"
+            variant="inline"
             role="alert"
-            tone="amber"
             description={t(
               'Could not reload the saved conversation. Retained changes were kept. Please try again.'
             )}

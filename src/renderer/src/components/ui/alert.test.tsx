@@ -4,13 +4,13 @@ import { cleanup, render, screen } from '@testing-library/react'
 import { ShieldX } from 'lucide-react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { ErrorNotice } from './error-notice'
+import { Alert, AlertHelp, AlertSupportLink } from '@/components/ui/alert'
 
-describe.each([false, true])('ErrorNotice (fullPage: %s)', (fullPage) => {
+describe.each([false, true])('Alert (page layout: %s)', (fullPage) => {
   afterEach(cleanup)
 
   it('renders only the sections whose props are provided', () => {
-    render(<ErrorNotice fullPage={fullPage} title="Something broke" />)
+    render(<Alert level="warning" variant={fullPage ? 'page' : 'card'} title="Something broke" />)
 
     expect(
       screen.getByRole('heading', { name: 'Something broke', level: fullPage ? 1 : 2 })
@@ -24,23 +24,33 @@ describe.each([false, true])('ErrorNotice (fullPage: %s)', (fullPage) => {
     const onIssue = vi.fn()
 
     render(
-      <ErrorNotice
-        fullPage={fullPage}
+      <Alert
+        level="error"
+        variant={fullPage ? 'page' : 'card'}
         icon={ShieldX}
-        tone="red"
         title="Broken"
-        description="More detail"
-        errorCode="some_code · 0009_migration"
-        help={{
-          whyLabel: 'Why this happened',
-          why: 'Because reasons',
-          howLabel: 'How to fix',
-          how: 'Fix it this way'
+        description={'More detail'}
+        diagnostics={{ mode: 'disclosure', text: 'some_code · 0009_migration' }}
+
+        footer={
+          <AlertSupportLink
+            label={'Get help'}
+            tooltip={'Opens a pre-filled draft'}
+            onClick={onIssue}
+          />
+        }
+        actions={{
+          primary: { label: 'Retry', onClick: onRetry, disabled: true },
+          secondary: { label: 'Quit', onClick: onQuit }
         }}
-        issueLink={{ label: 'Get help', tooltip: 'Opens a pre-filled draft', onClick: onIssue }}
-        secondaryButton={{ label: 'Quit', onClick: onQuit }}
-        primaryButton={{ label: 'Retry', onClick: onRetry, disabled: true }}
-      />
+      >
+        <AlertHelp
+          whyLabel={'Why this happened'}
+          why={'Because reasons'}
+          howLabel={'How to fix'}
+          how={'Fix it this way'}
+        />
+      </Alert>
     )
 
     expect(screen.getByText('Broken')).toBeTruthy()
@@ -65,10 +75,11 @@ describe.each([false, true])('ErrorNotice (fullPage: %s)', (fullPage) => {
 
   it('renders either button on its own', () => {
     render(
-      <ErrorNotice
-        fullPage={fullPage}
+      <Alert
+        level="warning"
+        variant={fullPage ? 'page' : 'card'}
         title="t"
-        primaryButton={{ label: 'Retry', onClick: () => undefined }}
+        actions={{ primary: { label: 'Retry', onClick: () => undefined } }}
       />
     )
 
@@ -79,10 +90,11 @@ describe.each([false, true])('ErrorNotice (fullPage: %s)', (fullPage) => {
   it('shows a spinner and blocks clicks while a button is loading', () => {
     const onRetry = vi.fn()
     const { container } = render(
-      <ErrorNotice
-        fullPage={fullPage}
+      <Alert
+        level="warning"
+        variant={fullPage ? 'page' : 'card'}
         title="t"
-        primaryButton={{ label: 'Retrying…', onClick: onRetry, loading: true }}
+        actions={{ primary: { label: 'Retrying…', onClick: onRetry, loading: true } }}
       />
     )
 
@@ -98,28 +110,52 @@ describe.each([false, true])('ErrorNotice (fullPage: %s)', (fullPage) => {
 describe('contextual notice content', () => {
   afterEach(cleanup)
 
-  it('places ordinary secondary recovery before primary in keyboard order', () => {
+  it('defaults to an information card and keeps Close available during retry', () => {
+    const onDismiss = vi.fn()
+    const retry = vi.fn()
+    const { container } = render(
+      <Alert
+        title="Pending"
+        actions={{ primary: { label: 'Retry', loading: true, onClick: retry } }}
+        onDismiss={onDismiss}
+      />
+    )
+    expect(container.querySelector('section')?.dataset).toMatchObject({
+      alertVariant: 'card',
+      alertLevel: 'info'
+    })
+    screen.getByRole('button', { name: 'Retry' }).click()
+    screen.getByRole('button', { name: 'Close' }).click()
+    expect(retry).not.toHaveBeenCalled()
+    expect(onDismiss.mock.calls).toEqual([['user']])
+    expect(screen.getByRole('heading', { name: 'Pending' })).toBeTruthy()
+  })
+
+  it('places primary recovery before secondary in keyboard order', () => {
     render(
-      <ErrorNotice
+      <Alert
+        level="warning"
         title="Installation blocked"
-        primaryButton={{ label: 'Manage local skills', onClick: vi.fn() }}
-        secondaryButton={{ label: 'Refresh', onClick: vi.fn() }}
+        actions={{
+          primary: { label: 'Manage local skills', onClick: vi.fn() },
+          secondary: { label: 'Refresh', onClick: vi.fn() }
+        }}
       />
     )
     expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual([
-      'Refresh',
-      'Manage local skills'
+      'Manage local skills',
+      'Refresh'
     ])
   })
 
   it('keeps diagnostics collapsed and outside the alert while recovery stays available', () => {
     render(
-      <ErrorNotice
+      <Alert
+        level="warning"
         role="alert"
         title="Version check failed"
-        errorCode="version_mismatch"
-        diagnosticsLabel="Diagnostics"
-        primaryButton={{ label: 'Retry', onClick: vi.fn() }}
+        diagnostics={{ mode: 'disclosure', label: 'Diagnostics', text: 'version_mismatch' }}
+        actions={{ primary: { label: 'Retry', onClick: vi.fn() } }}
       />
     )
     const diagnostics = screen.getByText('Diagnostics').closest('details')!
@@ -132,21 +168,24 @@ describe('contextual notice content', () => {
 
   it('associates each recovery choice with its consequence and renders owner content', () => {
     render(
-      <ErrorNotice
+      <Alert
+        level="warning"
         title="Tag version updated"
-        primaryButton={{
-          label: 'Continue editing draft',
-          description: 'Save later to replace the latest version.',
-          onClick: vi.fn()
-        }}
-        secondaryButton={{
-          label: 'Load latest version',
-          description: 'Replace the current draft.',
-          onClick: vi.fn()
+        actions={{
+          primary: {
+            label: 'Continue editing draft',
+            description: 'Save later to replace the latest version.',
+            onClick: vi.fn()
+          },
+          secondary: {
+            label: 'Load latest version',
+            description: 'Replace the current draft.',
+            onClick: vi.fn()
+          }
         }}
       >
         <p>Latest saved version: Research</p>
-      </ErrorNotice>
+      </Alert>
     )
     expect(screen.getByText('Latest saved version: Research')).toBeTruthy()
     for (const [name, description] of [

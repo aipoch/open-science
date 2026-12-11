@@ -1,4 +1,4 @@
-import { Notice, type NoticeLevel } from '@/components/notice'
+import { Alert, type AlertLevel } from '@/components/ui/alert'
 import { LoaderCircle } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useNotebookNetworkStatus } from './use-notebook-network-status'
@@ -21,7 +21,7 @@ type NotebookNetworkProtectionBannerProps = {
 type BannerPresentation = Readonly<{
   title: string
   description: string
-  level: NoticeLevel
+  level: AlertLevel
 }>
 
 const previewStatus = (
@@ -112,11 +112,11 @@ const NotebookNetworkProtectionBanner = ({
       className={cn(previewState === 'disabled' && 'opacity-50')}
     >
       <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border p-4">
-        <Notice
-          inline
+        <Alert
+          level={presentation.level}
+          variant="inline"
           aria-live="polite"
           role={status.kind === 'error' ? 'alert' : 'status'}
-          level={presentation.level}
           icon={status.kind === 'checking' ? LoaderCircle : undefined}
           iconClassName={
             status.kind === 'checking' ? 'animate-spin motion-reduce:animate-none' : undefined

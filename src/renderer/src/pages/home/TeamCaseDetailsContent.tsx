@@ -2,9 +2,8 @@ import { useTranslation } from 'react-i18next'
 import { LoaderCircle } from 'lucide-react'
 import type { TeamCaseDetail, TeamCaseErrorCode, TeamCaseItem } from '../../../../shared/team-cases'
 import { formatPackageBytes } from '../../../../shared/session-package'
-import { ErrorNotice } from '@/components/error-notice'
-import { Notice } from '@/components/notice'
-import { describeTeamCaseError, teamCaseErrorNoticeActions } from './team-case-errors'
+import { Alert } from '@/components/ui/alert'
+import { describeTeamCaseError, teamCaseAlertActions } from './team-case-errors'
 
 function formatTeamCaseDate(iso: string): string {
   const timestamp = Date.parse(iso)
@@ -71,12 +70,12 @@ export const TeamCaseDetailsContent = ({
       ) : null}
 
       {detailErrorPresentation ? (
-        <ErrorNotice
-          inline
+        <Alert
           level={detailErrorPresentation.level}
+          variant="inline"
           title={detailErrorPresentation.title}
           description={detailErrorPresentation.description}
-          {...teamCaseErrorNoticeActions(detailErrorPresentation, t, {
+          actions={teamCaseAlertActions(detailErrorPresentation, t, {
             onOpenTeamSettings,
             onRetry: onRetryDetail
           })}
@@ -157,9 +156,9 @@ export const TeamCaseDetailsContent = ({
         ) : null}
       </div>
 
-      <Notice
-        inline
+      <Alert
         level="info"
+        variant="inline"
         description={t(
           'team cases may include prompts, files, and outputs shared by teammates. Review the package summary and destination project carefully before importing.'
         )}

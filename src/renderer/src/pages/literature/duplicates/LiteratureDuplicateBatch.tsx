@@ -15,7 +15,7 @@ import type {
 import { LoaderCircle } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { LiteratureErrorNotice } from '../LiteratureErrorNotice'
+import { LiteratureAlert } from '../LiteratureAlert'
 
 export function LiteratureDuplicateBatch({
   groups,
@@ -134,10 +134,10 @@ export function LiteratureDuplicateBatch({
         </>
       ) : null}
       {error ? (
-        <LiteratureErrorNotice
-          tone="amber"
+        <LiteratureAlert
+          level="warning"
           title={t('Duplicate processing failed. Refresh the list before trying again.')}
-          primaryButton={{ label: t('Refresh'), onClick: onRefresh }}
+          actions={{ primary: { label: t('Refresh'), onClick: onRefresh } }}
         />
       ) : null}
       {batch?.groups && !done ? (

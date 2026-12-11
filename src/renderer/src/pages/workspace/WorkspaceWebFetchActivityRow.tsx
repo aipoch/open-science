@@ -1,7 +1,7 @@
 import { useId } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { ToolActivity } from '@/stores/session-store-contract'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { ExternalTextLink } from '@/components/ExternalTextLink'
 import { formatDateTime } from '@/lib/format-datetime'
 import { resolveLocaleFromTags } from '../../../../shared/locale'
@@ -103,7 +103,12 @@ const WorkspaceWebFetchActivityRow = ({
       panelTestId="tool-web-fetch-details"
     >
       {failed ? (
-        <ErrorNotice inline title={t('The web page could not be read')} description={description} />
+        <Alert
+          level="warning"
+          variant="inline"
+          title={t('The web page could not be read')}
+          description={description}
+        />
       ) : stopped ? (
         <p role="status">{status}</p>
       ) : null}

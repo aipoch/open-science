@@ -1,5 +1,5 @@
 import { PermissionScopeButton } from '@/pages/workspace/PermissionScopeButton'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useState, type ReactNode } from 'react'
 import { ShieldAlert, ChevronDown, ChevronUp, X } from 'lucide-react'
 import * as Dialog from '@/components/ui/dialog'
@@ -372,10 +372,10 @@ export function ComputeApprovalDialog({
                 </table>
               </div>
               {dialogRequest.willPersistUnencrypted ? (
-                <ErrorNotice
-                  inline
+                <Alert
+                  level="warning"
+                  variant="inline"
                   role="alert"
-                  tone="amber"
                   className="mt-3"
                   description={t(
                     "Secure storage is unavailable. This job's command, paths, and output may be stored without encryption."
@@ -383,10 +383,10 @@ export function ComputeApprovalDialog({
                 />
               ) : null}
               {dialogRequest.responseFailed || responseErrorRequestId === dialogRequest.id ? (
-                <ErrorNotice
-                  inline
+                <Alert
+                  level="warning"
+                  variant="inline"
                   role="alert"
-                  tone="amber"
                   className="mt-3"
                   description={t('Could not submit this approval. Try again.')}
                 />

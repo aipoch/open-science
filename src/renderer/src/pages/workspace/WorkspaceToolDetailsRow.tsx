@@ -1,4 +1,4 @@
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { WorkspaceImageToolCard, WorkspaceImageToolOutput } from './WorkspaceImageToolCard'
 import type { ToolActivity } from '@/stores/session-store-contract'
 import { TriangleAlert } from 'lucide-react'
@@ -385,10 +385,11 @@ const WorkspaceToolDetailsRow = ({
           details.sections.map(renderSection)
         )}
         {retryNotebookRun && (
-          <ErrorNotice
-            inline
+          <Alert
+            level="warning"
+            variant="inline"
             description={t('Preview unavailable.')}
-            primaryButton={{ label: t('Retry'), onClick: retryNotebookRun }}
+            actions={{ primary: { label: t('Retry'), onClick: retryNotebookRun } }}
           />
         )}
       </WorkspaceToolActivityRowButton>

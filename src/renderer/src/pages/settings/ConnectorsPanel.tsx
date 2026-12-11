@@ -10,9 +10,8 @@ import {
 import type { ConnectorsView } from '../../lib/settings-navigation'
 import { useResourceSelection, useStickyResourceFilters } from './use-resource-selection'
 import { useRetainedDialogValue } from '@/components/ui/use-retained-dialog-value'
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import { connectorDescription } from './connector-copy'
-import { ErrorNotice } from '@/components/error-notice'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V3
  * component: Connector catalog · genre: modern-minimal · theme: project tokens
  * states: default · hover · focus · active · disabled · loading · error · success
@@ -584,24 +583,26 @@ export function ConnectorsPanel({
       (recoveryServer.availability === 'unauthenticated' ||
         recoveryServer.availability === 'credential_unavailable' ||
         (recoveryServer.oauth && !recoveryServer.oauth.hasTokens)) ? (
-        <ErrorNotice
+        <Alert
+          level="warning"
           className="mb-4"
-          tone="amber"
           title={recoveryServer.displayName}
           description={
             recoveryServer.oauth && recoveryServer.availability !== 'credential_unavailable'
               ? t('Sign in again to restore access to this account.')
               : t('Update the saved credential, then test the connection.')
           }
-          primaryButton={{
-            label:
-              recoveryServer.oauth && recoveryServer.availability !== 'credential_unavailable'
-                ? t('Sign in again')
-                : t('Update credential'),
-            onClick: () =>
-              recoveryServer.oauth && recoveryServer.availability !== 'credential_unavailable'
-                ? setOAuthSignInServer(recoveryServer)
-                : onNavigate({ kind: 'edit', id: recoveryServer.id })
+          actions={{
+            primary: {
+              label:
+                recoveryServer.oauth && recoveryServer.availability !== 'credential_unavailable'
+                  ? t('Sign in again')
+                  : t('Update credential'),
+              onClick: () =>
+                recoveryServer.oauth && recoveryServer.availability !== 'credential_unavailable'
+                  ? setOAuthSignInServer(recoveryServer)
+                  : onNavigate({ kind: 'edit', id: recoveryServer.id })
+            }
           }}
         />
       ) : null}
@@ -766,30 +767,34 @@ export function ConnectorsPanel({
 
       <div className="flex flex-col gap-6">
         {skillProjectionStatus === 'degraded' ? (
-          <ErrorNotice
+          <Alert
+            level="warning"
             role="alert"
             description={t(
               'Connector settings are saved, but their Agent Skill documents are out of date.'
             )}
-            primaryButton={{
-              label: retryingProjection ? t('Checking…') : t('Retry'),
-              loading: retryingProjection,
-              onClick: () => void retrySkillProjection()
+            actions={{
+              primary: {
+                label: retryingProjection ? t('Checking…') : t('Retry'),
+                loading: retryingProjection,
+                onClick: () => void retrySkillProjection()
+              }
             }}
           />
         ) : null}
         {accessError ? (
-          <ErrorNotice
-            inline
+          <Alert
+            level="warning"
+            variant="inline"
             role="alert"
-            tone="amber"
             className="mb-3"
             description={t('Could not update resource access. Refresh and try again.')}
           />
         ) : null}
         {operationError ? (
-          <ErrorNotice
-            inline
+          <Alert
+            level="warning"
+            variant="inline"
             role="alert"
             description={
               operationError === 'Could not reconnect this Connector.'
@@ -1095,48 +1100,55 @@ export function ConnectorsPanel({
                 )}
               </AlertDialog.Description>
               {dialogRemoval?.specialistNames?.length ? (
-                <InlineNotice className="mt-4">
-                  <p>
-                    {dialogRemoval.specialistNames.length === 1
-                      ? t(
-                          'This Connector is used by {{count}} Specialist. Its saved references will become unavailable.',
-                          { count: dialogRemoval.specialistNames.length }
-                        )
-                      : t(
-                          'This Connector is used by {{count}} Specialists. Their saved references will become unavailable.',
-                          { count: dialogRemoval.specialistNames.length }
-                        )}
-                  </p>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    {dialogRemoval.specialistNames.join(', ')}
-                  </p>
-                </InlineNotice>
+                <Alert
+                  level="warning"
+                  variant="inline"
+                  role="note"
+                  className="mt-4"
+                  description={
+                    <>
+                      <p>
+                        {dialogRemoval.specialistNames.length === 1
+                          ? t(
+                              'This Connector is used by {{count}} Specialist. Its saved references will become unavailable.',
+                              { count: dialogRemoval.specialistNames.length }
+                            )
+                          : t(
+                              'This Connector is used by {{count}} Specialists. Their saved references will become unavailable.',
+                              { count: dialogRemoval.specialistNames.length }
+                            )}
+                      </p>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {dialogRemoval.specialistNames.join(', ')}
+                      </p>
+                    </>
+                  }
+                />
               ) : dialogRemoval && dialogRemoval.specialistNames === undefined ? (
-                <InlineNotice className="mt-4">
-                  <p>
-                    {tCommon(
-                      'Specialist references could not be checked. Retry before removing this Connector.'
-                    )}
-                  </p>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="mt-2"
-                    disabled={removing || checkingRemoval}
-                    onClick={() => {
-                      if (removal) void requestRemoval(removal.server)
-                    }}
-                  >
-                    {checkingRemoval ? tCommon('Checking…') : tCommon('Retry')}
-                  </Button>
-                </InlineNotice>
+                <Alert
+                  level="warning"
+                  variant="inline"
+                  role="note"
+                  className="mt-4"
+                  description={tCommon(
+                    'Specialist references could not be checked. Retry before removing this Connector.'
+                  )}
+                  actions={{
+                    primary: {
+                      label: checkingRemoval ? tCommon('Checking…') : tCommon('Retry'),
+                      disabled: removing || checkingRemoval,
+                      onClick: () => {
+                        if (removal) void requestRemoval(removal.server)
+                      }
+                    }
+                  }}
+                />
               ) : null}
               {removalError ? (
-                <ErrorNotice
-                  inline
+                <Alert
+                  level="warning"
+                  variant="inline"
                   role="alert"
-                  tone="amber"
                   className="mt-4"
                   description={t('Could not remove this Connector.')}
                 />
@@ -1200,9 +1212,13 @@ export function ConnectorsPanel({
                     )}
               </AlertDialog.Description>
               {oauthConnectionError ? (
-                <InlineNotice level="error" className="mt-3" role="alert">
-                  {oauthConnectionError}
-                </InlineNotice>
+                <Alert
+                  level="error"
+                  variant="inline"
+                  className="mt-3"
+                  role="alert"
+                  description={oauthConnectionError}
+                />
               ) : null}
             </div>
             <div className={dialogFooterClassName}>

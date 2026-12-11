@@ -12,8 +12,7 @@ import { isSupportedClaudeCliVersion } from '../../../../shared/claude-runtime'
 import { describeInstallProgress } from '../settings/claude-install-progress'
 import { Button } from '@/components/ui/button'
 import { ProviderSilkBackground } from '@/components/react-bits/ProviderSilkBackground'
-import { InlineNotice } from '@/components/ui/inline-notice'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { CardContent, CardDescription, CardFooter, CardHeader } from '@/components/ui/card'
 import { Separator } from '@/components/ui/separator'
 import type {
@@ -71,7 +70,7 @@ import {
   type ProviderFormValue
 } from '../settings/provider-form-value'
 import { onboardingErrorMessage } from './onboarding-error'
-import { OnboardingErrorNotice, type OnboardingFailure } from './OnboardingErrorNotice'
+import { OnboardingAlert, type OnboardingFailure } from './OnboardingAlert'
 import {
   CATEGORY_KEYS,
   describeValidation,
@@ -1627,7 +1626,7 @@ const ProviderStep = ({
 
         <div className="onboarding-quick-feedback flex min-h-0 flex-col gap-2 overflow-y-auto overscroll-y-contain p-1 *:shrink-0">
           {installError && installCard && (
-            <OnboardingErrorNotice
+            <OnboardingAlert
               className={quickNoticeClass}
               failure={installError.failure}
               retry={
@@ -1656,7 +1655,7 @@ const ProviderStep = ({
                 {validationMessage}
               </p>
             ) : (
-              <OnboardingErrorNotice
+              <OnboardingAlert
                 className={quickNoticeClass}
                 failure={
                   typeof feedback === 'object'
@@ -1671,13 +1670,13 @@ const ProviderStep = ({
             ))}
 
           {skipError ? (
-            <OnboardingErrorNotice
+            <OnboardingAlert
               className={quickNoticeClass}
               failure={skipError}
               onDismiss={skipError.onDismiss}
             />
           ) : null}
-          <footer className="flex flex-none items-end justify-between gap-4 pt-2 [[data-notice-level=warning]+&]:pt-1">
+          <footer className="flex flex-none items-end justify-between gap-4 pt-2 [[data-alert-level=warning]+&]:pt-1">
             <Button
               className="min-h-[1.9rem] text-[0.75rem] leading-(--text-sm--line-height)"
               type="button"
@@ -1732,18 +1731,20 @@ const ProviderStep = ({
   }
 
   const configuredNotice = keepConfiguredProvider && existingProvider && (
-    <InlineNotice
+    <Alert
       level="success"
+      variant="card"
       role="status"
-      className="rounded-lg bg-status-success-surface px-3 py-2.5 dark:bg-status-success-dark-surface"
-    >
-      <span className="text-status-success-foreground dark:text-status-success-dark-foreground">
-        {t('Already configured: {{name}} ({{model}}). You can continue with this provider.', {
-          name: existingProvider.name,
-          model: activeModel ?? existingProvider.model ?? t('default model')
-        })}
-      </span>
-    </InlineNotice>
+
+      description={
+        <span className="text-status-success-foreground dark:text-status-success-dark-foreground">
+          {t('Already configured: {{name}} ({{model}}). You can continue with this provider.', {
+            name: existingProvider.name,
+            model: activeModel ?? existingProvider.model ?? t('default model')
+          })}
+        </span>
+      }
+    />
   )
 
   return (
@@ -1793,7 +1794,12 @@ const ProviderStep = ({
             <>
               {!picker && configuredNotice && <div className="mb-4">{configuredNotice}</div>}
               {keychainWarning ? (
-                <ErrorNotice inline className="mb-4" tone="amber" description={keychainWarning} />
+                <Alert
+                  level="warning"
+                  variant="inline"
+                  className="mb-4"
+                  description={keychainWarning}
+                />
               ) : null}
               <ProviderForm
                 key={savedProviderId ?? 'new-provider'}

@@ -2,7 +2,7 @@ import { readMatchingCandidateIds } from '../../../lib/literature-queries'
 /* Hallmark · component: inbox preview · genre: modern-minimal · theme: existing workspace
  * Pre-emit critique: P5 H4 E4 S5 R5 V4. Reuse semantic tokens and shared control states.
  */
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { ExternalTextLink } from '@/components/ExternalTextLink'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -388,13 +388,13 @@ export function LibraryInboxPreview({
       )}
       {uncertain && (
         <div className="p-4">
-          <ErrorNotice
-            inline
-            tone="amber"
+          <Alert
+            level="warning"
+            variant="inline"
             description={t(
               'The update could not be confirmed. Check the Inbox before trying again.'
             )}
-            primaryButton={{ label: t('Open in Literature'), onClick: openLiterature }}
+            actions={{ primary: { label: t('Open in Literature'), onClick: openLiterature } }}
           />
         </div>
       )}
@@ -425,10 +425,13 @@ export function LibraryInboxPreview({
       )}
       {failed ? (
         <div className="p-4">
-          <ErrorNotice
+          <Alert
+            level="warning"
             title={t('Could not load references.')}
-            primaryButton={{ label: t('Retry'), onClick: refresh }}
-            secondaryButton={{ label: t('Open in Literature'), onClick: openLiterature }}
+            actions={{
+              primary: { label: t('Retry'), onClick: refresh },
+              secondary: { label: t('Open in Literature'), onClick: openLiterature }
+            }}
           />
         </div>
       ) : !page ? (

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import * as AlertDialog from '@/components/ui/alert-dialog'
 import { useTranslation } from 'react-i18next'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
   dialogOverlayClassName,
@@ -88,7 +88,7 @@ export function SideChatCloseConfirmation({ sessionId }: { sessionId: string }):
             <span>{t("Don't ask again")}</span>
           </label>
           {saveError ? (
-            <ErrorNotice tone="red" inline role="alert" className="mb-4" title={saveError} />
+            <Alert level="error" variant="inline" role="alert" className="mb-4" title={saveError} />
           ) : null}
           <div className={dialogFooterClassName}>
             <AlertDialog.Cancel asChild>

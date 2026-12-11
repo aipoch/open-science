@@ -13,7 +13,7 @@ import {
   dialogTitleClassName
 } from '@/components/ui/dialog-chrome'
 import { LiteratureOverviewDetails } from './LiteratureOverview'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useLiteratureHost } from '../renderer-host'
 import {
   literatureOverviewSource,
@@ -392,9 +392,9 @@ export function LiteratureOverviewBatch({
           <div className="min-h-0 overflow-y-auto">
             {selectionError ? (
               <div className="p-5">
-                <ErrorNotice
-                  inline
-                  tone="amber"
+                <Alert
+                  level="warning"
+                  variant="inline"
                   description={t('Select up to {{limit}} references.', {
                     limit: OVERVIEW_BATCH_LIMIT
                   })}
@@ -403,26 +403,28 @@ export function LiteratureOverviewBatch({
             ) : null}
             {error ? (
               <div className="p-5">
-                <ErrorNotice
-                  inline
-                  tone="amber"
+                <Alert
+                  level="warning"
+                  variant="inline"
                   description={t(
                     'Could not generate batch overviews. Check the selection and try again.'
                   )}
-                  primaryButton={{
-                    label: t('Retry'),
-                    onClick: () => {
-                      const signal = lifetime.current.signal
-                      const currentGeneration = generation.current
-                      void api.literature
-                        .overviewBatch({ action: 'read' })
-                        .then((value) => {
-                          if (!signal.aborted && generation.current === currentGeneration) {
-                            setJob(value)
-                            setError(false)
-                          }
-                        })
-                        .catch(() => {})
+                  actions={{
+                    primary: {
+                      label: t('Retry'),
+                      onClick: () => {
+                        const signal = lifetime.current.signal
+                        const currentGeneration = generation.current
+                        void api.literature
+                          .overviewBatch({ action: 'read' })
+                          .then((value) => {
+                            if (!signal.aborted && generation.current === currentGeneration) {
+                              setJob(value)
+                              setError(false)
+                            }
+                          })
+                          .catch(() => {})
+                      }
                     }
                   }}
                 />
@@ -580,9 +582,9 @@ export function LiteratureOverviewBatch({
                       )}
                       {row.status === 'failed' && (
                         <div className="pl-7">
-                          <ErrorNotice
-                            inline
-                            tone="amber"
+                          <Alert
+                            level="warning"
+                            variant="inline"
                             description={failureDescription(row.issue)}
                           />
                         </div>
@@ -677,16 +679,18 @@ function SavedOverview({ request }: { request: LiteratureOverviewRequest }): Rea
   }, [api, itemId, expectedSourceKey, language, revision])
   if (failed)
     return (
-      <ErrorNotice
-        inline
-        tone="amber"
+      <Alert
+        level="warning"
+        variant="inline"
         description={t('Could not load the overview. Try again.')}
-        primaryButton={{
-          label: t('Retry'),
-          onClick: () => {
-            setFailed(false)
-            setOverview(undefined)
-            setRevision((value) => value + 1)
+        actions={{
+          primary: {
+            label: t('Retry'),
+            onClick: () => {
+              setFailed(false)
+              setOverview(undefined)
+              setRevision((value) => value + 1)
+            }
           }
         }}
       />

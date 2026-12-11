@@ -4,7 +4,7 @@ import {
 } from './PackageAttachmentSelection'
 import type { PackageAttachmentDraft } from '../../../shared/package-attachment'
 import { PackageWebOmissions } from './PackageWebOmissions'
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Checkbox } from 'radix-ui'
@@ -472,17 +472,22 @@ export const PackageFileSelection = ({
             </p>
           ) : null}
           {oversized ? (
-            <InlineNotice>
-              {requiredOversized
-                ? t(
-                    'Required evidence exceeds {{limit}} per file. This Session cannot be exported.',
-                    { limit: packageBytes(PACKAGE_MAX_FILE_BYTES) }
-                  )
-                : t(
-                    'Full export is unavailable because a file exceeds {{limit}}. Choose Essential export or customize the contents.',
-                    { limit: packageBytes(PACKAGE_MAX_FILE_BYTES) }
-                  )}
-            </InlineNotice>
+            <Alert
+              level="warning"
+              variant="inline"
+              role="note"
+              description={
+                requiredOversized
+                  ? t(
+                      'Required evidence exceeds {{limit}} per file. This Session cannot be exported.',
+                      { limit: packageBytes(PACKAGE_MAX_FILE_BYTES) }
+                    )
+                  : t(
+                      'Full export is unavailable because a file exceeds {{limit}}. Choose Essential export or customize the contents.',
+                      { limit: packageBytes(PACKAGE_MAX_FILE_BYTES) }
+                    )
+              }
+            />
           ) : null}
           <div className="space-y-3 rounded-lg bg-muted/50 p-4">
             {selectionPreset === 'custom' ? (

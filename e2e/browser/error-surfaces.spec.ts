@@ -18,7 +18,7 @@ for (const width of [320, 1000, 1600]) {
     }
     // The explanation owns the row after the icon, even when action labels are long.
     expect(summaryBounds.x + summaryBounds.width).toBeCloseTo(
-      cardBounds.x + cardBounds.width - 17,
+      cardBounds.x + cardBounds.width - 16,
       0
     )
     expect(await recovery.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
@@ -80,7 +80,9 @@ test('long destructive confirmation keeps safe focus and buttons inside the view
 test('simultaneous global notices stack without fixed-offset overlap', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 600 })
   await page.goto('/error-surfaces.html?toasts')
-  const notices = page.locator('[data-action-toast-stack] > [role="status"]')
+  const notices = page.locator(
+    '[data-action-toast-stack] > div:has([role="status"]), [data-action-toast-stack] > [role="status"]'
+  )
   await expect(notices).toHaveCount(2)
   const first = (await notices.nth(0).boundingBox())!
   const second = (await notices.nth(1).boundingBox())!

@@ -1,5 +1,4 @@
-import { InlineNotice } from '@/components/ui/inline-notice'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { QRCodeSVG } from '@rc-component/qrcode'
 import * as Dialog from '@/components/ui/dialog'
@@ -430,14 +429,17 @@ export const RemoteControlPanel: RemoteControlPanelComponent = () => {
       return (
         <TooltipProvider delayDuration={200}>
           <div className="p-5" data-testid="remote-control-load-error">
-            <ErrorNotice
+            <Alert
+              level="warning"
               role="alert"
               title={t("Remote access couldn't be loaded.")}
               description={actionError}
-              primaryButton={{
-                label: t('Try again'),
-                disabled: busy !== null,
-                onClick: retryInitialLoad
+              actions={{
+                primary: {
+                  label: t('Try again'),
+                  disabled: busy !== null,
+                  onClick: retryInitialLoad
+                }
               }}
             />
           </div>
@@ -645,16 +647,19 @@ export const RemoteControlPanel: RemoteControlPanelComponent = () => {
             })}
           </div>
 
-          {modeError ? <ErrorNotice inline role="alert" description={t(modeError)} /> : null}
+          {modeError ? (
+            <Alert level="warning" variant="inline" role="alert" description={t(modeError)} />
+          ) : null}
 
           {incompleteShutdown ? (
-            <ErrorNotice
+            <Alert
+              level="warning"
               role="alert"
               description={t(
                 'Remote access is off on this computer, but turning it off did not finish. The Off setting may not have been saved, and access may turn on again after restarting.'
               )}
-              primaryButton={
-                snapshot.canManage
+              actions={{
+                primary: snapshot.canManage
                   ? {
                       label: t('Retry turning off'),
                       disabled: busy !== null,
@@ -664,12 +669,13 @@ export const RemoteControlPanel: RemoteControlPanelComponent = () => {
                       }
                     }
                   : undefined
-              }
+              }}
             />
           ) : null}
 
           {providerError ? (
-            <ErrorNotice
+            <Alert
+              level="warning"
               role="alert"
               title={
                 snapshot.enabled
@@ -681,7 +687,7 @@ export const RemoteControlPanel: RemoteControlPanelComponent = () => {
               description={t(providerError)}
             >
               {snapshot.mode === 'off' ? detectButton : null}
-            </ErrorNotice>
+            </Alert>
           ) : null}
 
           {!snapshot.canManage ? (
@@ -822,14 +828,16 @@ export const RemoteControlPanel: RemoteControlPanelComponent = () => {
                           {snapshot.accessUrl}
                         </div>
                         {copyStatus === 'error' ? (
-                          <InlineNotice
+                          <Alert
                             level="error"
+                            variant="inline"
                             role="alert"
                             className="mt-2"
                             data-testid="remote-link-copy-error"
-                          >
-                            {t('Could not copy the browser link. Select it and copy it manually.')}
-                          </InlineNotice>
+                            description={t(
+                              'Could not copy the browser link. Select it and copy it manually.'
+                            )}
+                          />
                         ) : null}
                         <span
                           role="status"

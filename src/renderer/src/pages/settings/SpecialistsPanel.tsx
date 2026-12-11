@@ -6,8 +6,7 @@ import { ResourceCardBody, ResourceCardFooter } from '../marketplace/ResourceMar
 import { Users } from 'lucide-react'
 import type { SpecialistsView } from '../../lib/settings-navigation'
 import { useRetainedDialogValue } from '@/components/ui/use-retained-dialog-value'
-import { InlineNotice } from '@/components/ui/inline-notice'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { canImportSpecialistPackage } from '@/lib/specialist-package-upload'
 import { Trans, useTranslation } from 'react-i18next'
@@ -831,10 +830,10 @@ const SpecialistsPanel = ({
               </p>
             )}
             {deleteError ? (
-              <ErrorNotice
-                inline
+              <Alert
+                level="warning"
+                variant="inline"
                 role="alert"
-                tone="amber"
                 className="mt-3"
                 description={t(deleteError)}
               />
@@ -1071,7 +1070,7 @@ const SpecialistsPanel = ({
           </span>
         </div>
         {exportError ? (
-          <ErrorNotice inline role="alert" tone="amber" description={t(exportError)} />
+          <Alert level="warning" variant="inline" role="alert" description={t(exportError)} />
         ) : null}
         {exportPreview ? (
           <div className="flex flex-col gap-4">
@@ -1130,20 +1129,27 @@ const SpecialistsPanel = ({
                 )
               })}
             </div>
-            <InlineNotice role="status" level="info">
-              <strong>{t('What the package carries')}</strong>
-              <p className="text-muted-foreground">
-                {t(
-                  'Only checked Skills are bundled. Connector names are imported as selected references; full access can only be chosen later in the configuration page.'
-                )}
-              </p>
-              <p className="mt-2 text-xs text-muted-foreground">
-                {t('Connectors:')}{' '}
-                {exportPreview.connectorIds.length
-                  ? exportPreview.connectorIds.join(', ')
-                  : t('None selected')}
-              </p>
-            </InlineNotice>
+            <Alert
+              level="info"
+              variant="inline"
+              role="status"
+              description={
+                <>
+                  <strong>{t('What the package carries')}</strong>
+                  <p className="text-muted-foreground">
+                    {t(
+                      'Only checked Skills are bundled. Connector names are imported as selected references; full access can only be chosen later in the configuration page.'
+                    )}
+                  </p>
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    {t('Connectors:')}{' '}
+                    {exportPreview.connectorIds.length
+                      ? exportPreview.connectorIds.join(', ')
+                      : t('None selected')}
+                  </p>
+                </>
+              }
+            />
             <div className="flex justify-between gap-3">
               <Button
                 type="button"
@@ -1515,10 +1521,10 @@ const SpecialistsPanel = ({
               </Button>
             </div>
             {templateSaveError ? (
-              <ErrorNotice
-                inline
+              <Alert
+                level="warning"
+                variant="inline"
                 role="alert"
-                tone="amber"
                 className="mt-4"
                 description={t(templateSaveError)}
               />
@@ -1758,15 +1764,15 @@ const SpecialistsPanel = ({
             </section>
 
             {packagePreview.overwrite?.modifiedSinceImport ? (
-              <ErrorNotice
-                inline
+              <Alert
+                level="warning"
+                variant="inline"
                 role="alert"
-                tone="amber"
                 description={t('Local edits will be replaced by this import.')}
               />
             ) : null}
             {packageFailure ? (
-              <ErrorNotice role="alert" description={t(packageFailure.body)}>
+              <Alert level="warning" role="alert" description={t(packageFailure.body)}>
                 <div className="flex flex-wrap gap-2">
                   {packageFailure.previewAgain ? (
                     <Button
@@ -1800,7 +1806,7 @@ const SpecialistsPanel = ({
                     </Button>
                   ) : null}
                 </div>
-              </ErrorNotice>
+              </Alert>
             ) : null}
             <div className="flex justify-between gap-2">
               <Button
@@ -2089,25 +2095,28 @@ const SpecialistsPanel = ({
       {/* Toolbar */}
 
       {loadError ? (
-        <ErrorNotice
+        <Alert
+          level="warning"
           role="alert"
           className="mb-4"
           description={t('Open-Science could not load Specialists. Retry to continue.')}
-          primaryButton={{ label: t('Retry'), onClick: () => void load({ force: true }) }}
+          actions={{ primary: { label: t('Retry'), onClick: () => void load({ force: true }) } }}
         />
       ) : null}
 
       {catalogReadOnly ? (
-        <ErrorNotice
+        <Alert
+          level="error"
           role="alert"
-          tone="red"
           className="mb-4"
           title={t('Some Specialist data could not be read.')}
           description={t('No Specialist changes will be saved until the data is repaired.')}
-          primaryButton={{ label: t('Retry'), onClick: () => void load({ force: true }) }}
-          secondaryButton={{
-            label: t('Open data folder'),
-            onClick: () => void window.api.storage.revealAppStorage()
+          actions={{
+            primary: { label: t('Retry'), onClick: () => void load({ force: true }) },
+            secondary: {
+              label: t('Open data folder'),
+              onClick: () => void window.api.storage.revealAppStorage()
+            }
           }}
         />
       ) : null}

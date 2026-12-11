@@ -13,7 +13,7 @@ import {
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -149,8 +149,8 @@ function VideoPlayback({
       {loading || failed || (playing && waiting) ? (
         <div className="pointer-events-none absolute inset-0 grid place-items-center p-4 pb-20">
           {failed ? (
-            <ErrorNotice
-              tone="red"
+            <Alert
+              level="error"
               role="alert"
               title={
                 remote
@@ -158,7 +158,7 @@ function VideoPlayback({
                   : t('This video could not be played. Its format or codec may not be supported.')
               }
               className="pointer-events-auto max-w-md"
-              primaryButton={{ label: t('Retry'), onClick: onRetry }}
+              actions={{ primary: { label: t('Retry'), onClick: onRetry } }}
             />
           ) : loading ? (
             <PreviewLoadingContent compact />

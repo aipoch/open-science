@@ -19,7 +19,7 @@ import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../shared/web-caller-loc
 import type { NotebookProjectResources } from '../../../../shared/notebook-resources'
 import { ComputePanel } from './ComputePanel'
 import { ComputeProcessMonitor } from './ComputeProcessMonitor'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { useRelativeTimeFormat } from '@/hooks/useDateTimeFormat'
@@ -419,15 +419,15 @@ const ProjectComputeInbox = ({
           ) : null}
 
           {activity?.error !== undefined && (
-            <ErrorNotice
-              inline
+            <Alert
+              level="warning"
+              variant="inline"
               role="status"
               title={t('Could not refresh {{source}}', { source: t('Active kernels') })}
               description={
                 activity.value && t('The last successful sample is shown. Try refreshing again.')
               }
-              errorCode={activity.error}
-              diagnosticsLabel={t('Details')}
+              diagnostics={{ mode: 'disclosure', label: t('Details'), text: activity.error }}
             />
           )}
           {isRemote ? (

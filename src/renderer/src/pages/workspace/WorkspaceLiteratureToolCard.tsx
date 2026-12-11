@@ -13,7 +13,7 @@ import { LiteratureToolReferenceList } from './LiteratureToolReferenceList'
 import { LiteratureCandidateStatus } from './LiteratureCandidateStatus'
 import { useTranslation } from 'react-i18next'
 
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 
 import type { LiteratureToolSummary } from './literature-tool-presentation'
 import { ExtensionPreservingFileName } from './ExtensionPreservingFileName'
@@ -302,10 +302,10 @@ const WorkspaceLiteratureToolCard = ({
           ) : null}
           {summary.pdfElements.imageIncluded ? <p>{t('Image delivered')}</p> : null}
           {summary.pdfElements.incomplete ? (
-            <ErrorNotice
-              inline
+            <Alert
+              level="warning"
+              variant="inline"
               icon={TriangleAlert}
-              tone="amber"
               description={t(
                 'Some PDF content could not be extracted or delivered. Check the original PDF.'
               )}
@@ -367,20 +367,20 @@ const WorkspaceLiteratureToolCard = ({
             <p>{t('OCR was used. Verify recognized text against the PDF.')}</p>
           ) : null}
           {coverage.unverified?.length ? (
-            <ErrorNotice
-              inline
+            <Alert
+              level="warning"
+              variant="inline"
               icon={TriangleAlert}
-              tone="amber"
               description={t(
                 'Image content needs source verification. Pages with text do not establish complete evidence.'
               )}
             />
           ) : null}
           {coverage.missing.length > 0 ? (
-            <ErrorNotice
-              inline
+            <Alert
+              level="warning"
+              variant="inline"
               icon={TriangleAlert}
-              tone="amber"
               description={t(
                 'Text is incomplete. Unread pages: {{pages}}. Check the source PDF or retry reading.',
                 {
@@ -412,10 +412,10 @@ const WorkspaceLiteratureToolCard = ({
             </p>
           ) : null}
           {summary.failedInputIndex !== undefined || summary.cancelled ? (
-            <ErrorNotice
-              inline
+            <Alert
+              level="warning"
+              variant="inline"
               icon={TriangleAlert}
-              tone="amber"
               description={
                 summary.cancelled
                   ? t('Saving stopped. Completed results are kept.')

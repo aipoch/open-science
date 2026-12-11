@@ -19,9 +19,7 @@ import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 
 import { cn } from '@/lib/utils'
-import { ErrorNotice } from '@/components/error-notice'
-import { InlineNotice } from '@/components/ui/inline-notice'
-import { Button } from '@/components/ui/button'
+import { Alert } from '@/components/ui/alert'
 
 import type { MessageQueueError } from './composer-contract'
 import { MESSAGE_QUEUE_ANNOUNCEMENTS } from './workspace-message-queue-announcement'
@@ -123,11 +121,12 @@ const UnconfirmedDeliveryNotice = ({ text }: { text: string }): React.JSX.Elemen
     }
   }
   return (
-    <ErrorNotice
-      inline
+    <Alert
+      level="warning"
+      variant="inline"
       data-queue-error
       description={t('Could not confirm delivery. Check the conversation before sending again.')}
-      primaryButton={{ label: t('Copy message'), onClick: () => void copy() }}
+      actions={{ primary: { label: t('Copy message'), onClick: () => void copy() } }}
     >
       <p role="status">
         {copyStatus === 'copied'
@@ -136,7 +135,7 @@ const UnconfirmedDeliveryNotice = ({ text }: { text: string }): React.JSX.Elemen
             ? t('Could not copy details. Select the text and copy it manually.')
             : null}
       </p>
-    </ErrorNotice>
+    </Alert>
   )
 }
 
@@ -262,33 +261,28 @@ const ComposerMessageQueueContent = ({
   return (
     <>
       {removed.map((item) => (
-        <InlineNotice key={item.id} level={item.unavailable ? 'warning' : 'info'} role="status">
-          <span>{t('Queued message removed.')}</span>
-          <span className="block truncate" title={item.text}>
-            {item.text || t('Attachment message')}
-          </span>
-          {item.unavailable ? (
-            <span>
-              {t('The original conversation or branch changed. Return to it before undoing.')}
-            </span>
-          ) : null}
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => actions.undoRemove?.(item.id)}
-          >
-            {t('Undo')}
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => actions.dismissRemoved?.(item.id)}
-          >
-            {t('Dismiss')}
-          </Button>
-        </InlineNotice>
+        <Alert
+          level={item.unavailable ? 'warning' : 'info'}
+          variant="inline"
+          key={item.id}
+          role="status"
+          description={
+            <>
+              <span>{t('Queued message removed.')}</span>
+              <span className="block truncate" title={item.text}>
+                {item.text || t('Attachment message')}
+              </span>
+              {item.unavailable ? (
+                <span>
+                  {t('The original conversation or branch changed. Return to it before undoing.')}
+                </span>
+              ) : null}
+            </>
+          }
+          actions={{ primary: { label: t('Undo'), onClick: () => actions.undoRemove?.(item.id) } }}
+          dismissLabel={t('Dismiss')}
+          onDismiss={() => actions.dismissRemoved?.(item.id)}
+        />
       ))}
       {expanded ? (
         <section className="border-b border-border-200" aria-label={t('Message queue')}>

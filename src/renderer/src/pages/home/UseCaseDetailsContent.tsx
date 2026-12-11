@@ -6,7 +6,7 @@ import { ScrollArea } from 'radix-ui'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { ScrollBar } from '@/components/ui/scroll-area'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { cn } from '@/lib/utils'
 import type { UseCase } from '../../../../shared/use-cases'
 import type { UseCaseIntroductionLoader } from './use-case-introduction-loader'
@@ -103,15 +103,17 @@ const UseCaseIntroduction = ({
     )
   if (result.failed)
     return (
-      <ErrorNotice
-        inline
-        tone="amber"
+      <Alert
+        level="warning"
+        variant="inline"
         description={t('Could not load this introduction. Try again.')}
-        primaryButton={{
-          label: t('Try again'),
-          onClick: () => {
-            setResult(undefined)
-            setAttempt((value) => value + 1)
+        actions={{
+          primary: {
+            label: t('Try again'),
+            onClick: () => {
+              setResult(undefined)
+              setAttempt((value) => value + 1)
+            }
           }
         }}
       />

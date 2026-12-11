@@ -11,7 +11,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { TEAM_CASE_MAX_QUERY_LENGTH } from '../../../../shared/team-cases'
 import { UseCaseSourceToggle } from '../home/TeamCaseCard'
 import { TeamCaseSectionContent } from '../home/TeamCaseSectionContent'
@@ -404,12 +404,14 @@ export const UseCaseGalleryList = ({
               </div>
             ) : !items.length && catalogStatus === 'error' ? (
               <div className="py-12">
-                <ErrorNotice
-                  inline
+                <Alert
+                  level="warning"
+                  variant="inline"
                   role="alert"
-                  tone="amber"
                   description={t('Could not load examples. Try again.')}
-                  primaryButton={{ label: t('Try again'), onClick: onRefresh, loading: refreshing }}
+                  actions={{
+                    primary: { label: t('Try again'), onClick: onRefresh, loading: refreshing }
+                  }}
                 />
               </div>
             ) : !items.length ? (

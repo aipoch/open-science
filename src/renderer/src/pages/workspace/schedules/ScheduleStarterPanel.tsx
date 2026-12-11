@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Clock, Menu, Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { ResizablePanel } from '@/components/ui/resizable'
 import type { ScheduleDraft, ScheduleView } from '../../../../../shared/session-schedules'
 import { ScheduleExamples } from './ScheduleExamples'
@@ -44,7 +44,7 @@ export function ScheduleStarterPanel({
         )}
         <div className="mx-auto my-auto w-full max-w-xl py-8">
           {error ? (
-            <ErrorNotice inline title={t('Schedule')} description={error} />
+            <Alert level="warning" variant="inline" title={t('Schedule')} description={error} />
           ) : (
             <>
               <div className="flex flex-col items-center gap-3 text-center">

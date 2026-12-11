@@ -1,6 +1,6 @@
 import { PackageAttachmentList } from './PackageAttachmentList'
 import { FOCUS_COMPOSER_EVENT } from './composer-focus-events'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 // Hallmark · pre-emit critique: P5 H5 E4 S5 R5 V4
 import type { TFunction } from 'i18next'
 import { ChevronDown, LayoutGrid, List, Maximize2, Minimize2, Search, X } from 'lucide-react'
@@ -133,10 +133,11 @@ const PageLoadError = ({
   const { t } = useTranslation()
   return message ? (
     <div className="px-4 py-3">
-      <ErrorNotice
+      <Alert
+        level="warning"
         role="alert"
         description={message}
-        primaryButton={{ label: t('Retry'), onClick: onRetry }}
+        actions={{ primary: { label: t('Retry'), onClick: onRetry } }}
       />
     </div>
   ) : null
@@ -532,22 +533,23 @@ const ProjectFilesViewContent = ({
           className="m-2 shrink-0 max-h-[40%] overflow-y-auto"
           data-testid="granted-root-error-toast"
         >
-          <ErrorNotice
+          <Alert
+            level="warning"
             role="alert"
             title={grantedRootMutationErrorTitle!}
             description={grantedRootMutationError.detail}
-            primaryButton={{
-              label: t('Retry'),
-              onClick: () =>
-                void runGrantedRootMutation(
-                  grantedRootMutationError.kind,
-                  grantedRootMutationError.retry
-                )
+            actions={{
+              primary: {
+                label: t('Retry'),
+                onClick: () =>
+                  void runGrantedRootMutation(
+                    grantedRootMutationError.kind,
+                    grantedRootMutationError.retry
+                  )
+              }
             }}
-            dismissButton={{
-              label: t('Close'),
-              onClick: () => setGrantedRootMutationError(undefined)
-            }}
+            dismissLabel={t('Close')}
+            onDismiss={() => setGrantedRootMutationError(undefined)}
           />
         </div>
       ) : null}

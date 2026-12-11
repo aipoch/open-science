@@ -2,7 +2,7 @@ import { desktopRecoveryLayer } from '@/components/ui/overlay-layer'
 import { useEffect, useRef, useState } from 'react'
 import { Unplug, LoaderCircle } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   useDesktopRuntimeRecoveryStore,
   waitForDesktopSessionRecovery,
@@ -149,13 +149,15 @@ export function DesktopRuntimeRecovery({
                 ? t('Restoring local service connection…')
                 : t('Local service connection lost')
   const notice = (
-    <ErrorNotice
-      inline
+    <Alert
+      level={
+        state.reason === 'crash-limit' || state.reason === 'recovery-timeout' ? 'error' : 'warning'
+      }
+      variant="inline"
       icon={busy || state.shutdownProgress ? LoaderCircle : Unplug}
       iconClassName={
         busy || state.shutdownProgress ? 'animate-spin motion-reduce:animate-none' : undefined
       }
-      tone={state.reason === 'crash-limit' || state.reason === 'recovery-timeout' ? 'red' : 'amber'}
       role="status"
       title={title}
       description={
@@ -177,45 +179,43 @@ export function DesktopRuntimeRecovery({
                     'Your local drafts remain open. Submitted operations may have completed; they will not be retried.'
                   )
       }
-      dismissButton={
+      dismissLabel={t('Dismiss')}
+      onDismiss={
         connected && !state.shutdownProgress
-          ? {
-              label: t('Dismiss'),
-              onClick: () => {
-                setInterrupted([])
-                setDiagnosticResult(undefined)
-              }
+          ? () => {
+              setInterrupted([])
+              setDiagnosticResult(undefined)
             }
           : undefined
       }
-      secondaryButton={
-        !connected && !state.shutdownProgress
-          ? {
-              label: t('Quit', { context: 'verb', ns: 'common' }),
-              onClick: () => {
-                void window.api.desktopRuntime?.quit()
-              }
-            }
-          : undefined
-      }
-      primaryButton={
-        connected && interrupted.length && !state.shutdownProgress
-          ? {
-              label: t('View task'),
-              onClick: () => {
-                const session = interrupted[0]!
-                useNavigationStore.getState().openSession(session.projectId, session.id, 'user')
-              }
-            }
-          : !connected && !busy && !state.shutdownProgress
+      actions={{
+        primary:
+          connected && interrupted.length && !state.shutdownProgress
             ? {
-                label: t('Retry'),
+                label: t('View task'),
                 onClick: () => {
-                  void window.api.desktopRuntime?.reconnect()
+                  const session = interrupted[0]!
+                  useNavigationStore.getState().openSession(session.projectId, session.id, 'user')
+                }
+              }
+            : !connected && !busy && !state.shutdownProgress
+              ? {
+                  label: t('Retry'),
+                  onClick: () => {
+                    void window.api.desktopRuntime?.reconnect()
+                  }
+                }
+              : undefined,
+        secondary:
+          !connected && !state.shutdownProgress
+            ? {
+                label: t('Quit', { context: 'verb', ns: 'common' }),
+                onClick: () => {
+                  void window.api.desktopRuntime?.quit()
                 }
               }
             : undefined
-      }
+      }}
     >
       {!connected && !state.shutdownProgress ? (
         <details className="mt-3 text-sm">
@@ -250,7 +250,7 @@ export function DesktopRuntimeRecovery({
             : t('Could not save diagnostics.')}
         </p>
       ) : null}
-    </ErrorNotice>
+    </Alert>
   )
   // Quit owns its confirmation dialog while closing. Connected notifications stay non-modal.
   if (connected || state.closing) {

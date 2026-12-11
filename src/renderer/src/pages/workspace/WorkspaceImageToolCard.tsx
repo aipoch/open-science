@@ -1,4 +1,4 @@
-import { ImageErrorNotice } from '@/components/image-error-notice'
+import { ImageAlert } from '@/components/image-alert'
 import type { ImageErrorDetail } from '../../../../shared/image-model-error'
 import { ImageToolPreviewContext } from './image-tool-preview-context'
 import { ChevronDown, ImagePlus, LoaderCircle, X } from 'lucide-react'
@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import * as Dialog from '@/components/ui/dialog'
 import { dialogOverlayClassName, dialogPanelClassName } from '@/components/ui/dialog-chrome'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { cn } from '@/lib/utils'
 import { useCachedPreviewImage } from './previews/useCachedPreviewImage'
 import { useNearViewport } from './previews/useNearViewport'
@@ -101,7 +101,7 @@ export const WorkspaceImageToolCard = ({
         ) : null}
       </div>
       <div className={isProvenance ? 'space-y-2' : 'space-y-3 p-3'}>
-        {error ? <ImageErrorNotice error={error} /> : null}
+        {error ? <ImageAlert error={error} /> : null}
         {prompt ? (
           <div>
             <p
@@ -271,7 +271,7 @@ const ImageToolOutputContent = ({
           </Dialog.Portal>
         </Dialog.Root>
       ) : image.status === 'error' ? (
-        <ErrorNotice inline title={t('Preview unavailable')} />
+        <Alert level="warning" variant="inline" title={t('Preview unavailable')} />
       ) : (
         <div
           className="flex h-36 w-72 max-w-full items-center justify-center bg-muted"

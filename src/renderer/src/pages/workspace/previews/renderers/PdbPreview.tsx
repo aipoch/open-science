@@ -3,7 +3,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { GLViewer } from '3dmol'
 
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 
 import { cn } from '@/lib/utils'
 
@@ -340,11 +340,11 @@ const PdbPreviewViewer = ({
         </div>
       ) : null}
       {surfaceState === 'error' ? (
-        <ErrorNotice
+        <Alert
+          level="warning"
           role="alert"
-          tone="amber"
           title={t('Surface could not be generated. Showing sticks.')}
-          primaryButton={{ label: t('Retry'), onClick: () => setSelectedStyle('surface') }}
+          actions={{ primary: { label: t('Retry'), onClick: () => setSelectedStyle('surface') } }}
         />
       ) : null}
       <div className="relative min-h-0 flex-1 overflow-hidden bg-bg-000">

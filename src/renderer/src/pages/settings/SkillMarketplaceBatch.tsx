@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ChevronDown, Download, LoaderCircle, RefreshCw, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { SettingsSegmentedControl } from './SettingsSegmentedControl'
 import type {
   SkillMarketplaceBatch,
@@ -367,11 +367,11 @@ export function SkillMarketplaceBatchControls({
           data-slot="skill-marketplace-batch-feedback"
         >
           {expanded && error ? (
-            <ErrorNotice
+            <Alert
+              level="warning"
               role="alert"
-              tone="amber"
               title={error}
-              secondaryButton={{ label: t('Dismiss'), onClick: () => setError(undefined) }}
+              actions={{ secondary: { label: t('Dismiss'), onClick: () => setError(undefined) } }}
             />
           ) : null}
           {draft ? (
@@ -535,8 +535,8 @@ export function SkillMarketplaceBatchControls({
                 </div>
               ) : null}
               {batch.refreshFailed ? (
-                <ErrorNotice
-                  tone="amber"
+                <Alert
+                  level="warning"
                   title={t(
                     'Skills were installed, but runtime refresh failed. Restart the app to reload them.'
                   )}

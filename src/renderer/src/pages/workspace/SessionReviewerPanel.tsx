@@ -1,5 +1,4 @@
-import { ErrorNotice } from '@/components/error-notice'
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 // SessionReviewerPanel: the dedicated Session reviewer page rendered inside the PreviewPanel.
 // Opened by clicking "Go to transcript" on any check in the ReviewerCard. Shows:
 //   - A unified Checks list (pass/warn/fail) with status badges, claim, evidence, locator+link
@@ -383,15 +382,18 @@ const StoredReviewerLog = ({ review }: { review: ReviewWithChecks }): React.JSX.
     )
   if ('failed' in result)
     return (
-      <ErrorNotice
-        inline
+      <Alert
+        level="warning"
+        variant="inline"
         role="alert"
         description={t('Could not load Reviewer log.')}
-        primaryButton={{
-          label: t('Retry'),
-          onClick: () => {
-            setResult(undefined)
-            setAttempt((value) => value + 1)
+        actions={{
+          primary: {
+            label: t('Retry'),
+            onClick: () => {
+              setResult(undefined)
+              setAttempt((value) => value + 1)
+            }
           }
         }}
       />
@@ -426,11 +428,16 @@ const SessionReviewerPanel = ({
           </p>
         ) : null}
         {review.stale && !historical && (
-          <InlineNotice data-testid="reviewer-stale-notice" className="mt-2">
-            {t(
+          <Alert
+            level="warning"
+            variant="inline"
+            role="note"
+            data-testid="reviewer-stale-notice"
+            className="mt-2"
+            description={t(
               'This turn changed after the review ran (e.g. an artifact was edited). The result below may be out of date — re-run the review to refresh it.'
             )}
-          </InlineNotice>
+          />
         )}
       </div>
 

@@ -13,7 +13,7 @@ import {
   dialogPanelClassName,
   dialogTitleClassName
 } from '@/components/ui/dialog-chrome'
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 
 type Props = {
   scope: { jobId: string; providerId: string; projectId: string; sessionId: string }
@@ -112,9 +112,13 @@ export function StagedResourceCleanupButton({
               ))}
             </dl>
             {failed && (
-              <InlineNotice className="mt-4" level="error" role="alert">
-                {t('Could not update remote cleanup for this Compute Job.')}
-              </InlineNotice>
+              <Alert
+                level="error"
+                variant="inline"
+                className="mt-4"
+                role="alert"
+                description={t('Could not update remote cleanup for this Compute Job.')}
+              />
             )}
           </div>
           <div className={dialogFooterClassName}>

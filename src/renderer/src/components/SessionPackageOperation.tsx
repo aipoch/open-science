@@ -38,8 +38,7 @@ import {
   SelectTrigger,
   SelectValue
 } from '@/components/ui/select'
-import { ErrorNotice } from '@/components/error-notice'
-import { noticeToneClassNames } from '@/components/ui/notice-chrome'
+import { Alert } from '@/components/ui/alert'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import {
   dialogBodyClassName,
@@ -407,20 +406,20 @@ const BrowserTransferRow = ({
         ) : null}
       </div>
       {transfer.state === 'failed' ? (
-        <ErrorNotice
-          inline
+        <Alert
+          level="error"
+          variant="inline"
           role="alert"
-          tone="red"
           description={t(
             'Unable to prepare browser import. Resolve the startup error and try again.'
           )}
         />
       ) : null}
       {transfer.cleanupPending ? (
-        <ErrorNotice
-          inline
+        <Alert
+          level="warning"
+          variant="inline"
           role="alert"
-          tone="amber"
           description={t(
             'Some temporary files could not be removed. Retry cleanup without repeating the transfer.'
           )}
@@ -1095,11 +1094,11 @@ export const SessionPackageOperation = ({
     <>
       {operation.importQueueFull ? (
         <div className="flex items-start gap-3">
-          <ErrorNotice
-            inline
+          <Alert
+            level="warning"
+            variant="inline"
             className="min-w-0 flex-1"
             role="alert"
-            tone="amber"
             description={t('Waiting list is full. Open remaining packages later.')}
           />
           <Button
@@ -1130,10 +1129,10 @@ export const SessionPackageOperation = ({
             />
           ))}
           {operation.browserReceiptOnly && error ? (
-            <ErrorNotice
-              inline
+            <Alert
+              level="warning"
+              variant="inline"
               role="alert"
-              tone="amber"
               description={packageErrorText(error, t)}
             />
           ) : null}
@@ -1142,18 +1141,20 @@ export const SessionPackageOperation = ({
       {operation.browserReceiptOnly &&
       sourceOperation?.cleanupPending &&
       !packageOperationActive(sourceOperation) ? (
-        <ErrorNotice
-          inline
+        <Alert
+          level="warning"
+          variant="inline"
           role="status"
-          tone="amber"
           title={sourceOperation.importFilename}
           description={t(
             'Some temporary files could not be removed. Retry cleanup without repeating the transfer.'
           )}
-          primaryButton={{
-            label: t('Retry cleanup'),
-            onClick: () =>
-              void respond({ action: 'retry-cleanup', operationId: sourceOperation.id })
+          actions={{
+            primary: {
+              label: t('Retry cleanup'),
+              onClick: () =>
+                void respond({ action: 'retry-cleanup', operationId: sourceOperation.id })
+            }
           }}
         />
       ) : null}
@@ -1291,12 +1292,12 @@ export const SessionPackageOperation = ({
                       inert={!showAttachmentSizeWarning}
                       aria-hidden={!showAttachmentSizeWarning || undefined}
                     >
-                      <ErrorNotice
-                        inline
+                      <Alert
+                        level="warning"
+                        variant="card"
                         role="alert"
-                        tone="amber"
-                        className="mt-2 rounded-md bg-status-warning-surface px-3 py-1.5 dark:bg-status-warning-dark-surface [&>div]:items-center"
-                        content={
+                        className="mt-2"
+                        description={
                           <p className="text-status-warning-foreground dark:text-status-warning-dark-foreground">
                             {t(
                               'Attachments total {{size}}. Large packages may be harder to share.',
@@ -1304,12 +1305,10 @@ export const SessionPackageOperation = ({
                             )}
                           </p>
                         }
-                        dismissButton={{
-                          label: t('Dismiss attachment size warning'),
-                          onClick: () => {
-                            titleRef.current?.focus({ preventScroll: true })
-                            setAttachmentWarningDismissedFor(operation.id)
-                          }
+                        dismissLabel={t('Dismiss attachment size warning')}
+                        onDismiss={() => {
+                          titleRef.current?.focus({ preventScroll: true })
+                          setAttachmentWarningDismissedFor(operation.id)
                         }}
                       />
                     </div>
@@ -1425,11 +1424,11 @@ export const SessionPackageOperation = ({
                         {transferSettings}
                         {error || operation.error ? (
                           <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
-                            <ErrorNotice
-                              inline
+                            <Alert
+                              level="warning"
+                              variant="inline"
                               className="min-w-0 flex-1 basis-64"
                               role="alert"
-                              tone="amber"
                               description={packageErrorText(error ?? operation.error, t)}
                             />
                             {operation.state === 'failed' && !operation.exportBlocked ? (
@@ -1500,10 +1499,10 @@ export const SessionPackageOperation = ({
                           </div>
                         ) : null}
                         {operation.cleanupPending && !active ? (
-                          <ErrorNotice
-                            inline
+                          <Alert
+                            level="warning"
+                            variant="inline"
                             role="status"
-                            tone="amber"
                             description={t(
                               'Some temporary files could not be removed. Retry cleanup without repeating the transfer.'
                             )}
@@ -1550,11 +1549,11 @@ export const SessionPackageOperation = ({
                     <>
                       {notices}
                       {error || operation.error ? (
-                        <ErrorNotice
-                          inline
-                          role="alert"
+                        <Alert
                           level="warning"
-                          className={cn('rounded-md px-3 py-2.5', noticeToneClassNames.warning)}
+                          variant="card"
+                          role="alert"
+
                           description={packageErrorText(error ?? operation.error, t)}
                         />
                       ) : null}

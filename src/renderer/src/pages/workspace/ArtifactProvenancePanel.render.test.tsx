@@ -614,7 +614,7 @@ describe('ArtifactProvenancePanel', () => {
       root.render(<ArtifactProvenancePanel item={item} projectId="project-1" onClose={vi.fn()} />)
     )
     await flush()
-    const tip = container.querySelector<HTMLButtonElement>('button[data-notice-level="warning"]')
+    const tip = container.querySelector<HTMLButtonElement>('button[data-alert-level="warning"]')
     expect(tip).not.toBeNull()
     expect(tip?.textContent).toBe('')
     expect(tip?.getAttribute('aria-label')).toBe('Execution evidence is incomplete for v1')
@@ -662,7 +662,7 @@ describe('ArtifactProvenancePanel', () => {
         root.render(<ArtifactProvenancePanel item={item} projectId="project-1" onClose={vi.fn()} />)
       )
       await flush()
-      const tip = container.querySelector<HTMLButtonElement>(`button[data-notice-level="${level}"]`)
+      const tip = container.querySelector<HTMLButtonElement>(`button[data-alert-level="${level}"]`)
       expect(tip?.textContent).toBe('')
       expect(tip?.getAttribute('aria-label')).toBe(title)
       expect(container.querySelector(`[role="${liveRole}"]`)?.textContent).toContain(title)
@@ -717,7 +717,7 @@ describe('ArtifactProvenancePanel', () => {
         root.render(<ArtifactProvenancePanel item={item} projectId="project-1" onClose={vi.fn()} />)
       )
       await flush()
-      const tip = container.querySelector<HTMLButtonElement>('button[data-notice-level="warning"]')!
+      const tip = container.querySelector<HTMLButtonElement>('button[data-alert-level="warning"]')!
       expect(tip).not.toBeNull()
       await act(async () => {
         tip.focus()
@@ -936,7 +936,7 @@ describe('ArtifactProvenancePanel', () => {
       expect(container.textContent).not.toContain('Do not use its records')
       expect(
         container.querySelector(
-          `[data-notice-level="${reason === 'missing' ? 'warning' : 'error'}"]`
+          `[data-alert-level="${reason === 'missing' ? 'warning' : 'error'}"]`
         )
       ).not.toBeNull()
       const generate = [...container.querySelectorAll('button')].find(
@@ -1214,7 +1214,7 @@ describe('ArtifactProvenancePanel', () => {
     await flush()
 
     expect(container.textContent).toContain('Manually edited in Open-Science')
-    expect(container.querySelector('[data-notice-level="info"]')?.textContent).toContain(
+    expect(container.querySelector('[data-alert-level="info"]')?.textContent).toContain(
       'v2 contains manual edits'
     )
     expect(container.textContent).toContain('View source provenance · v1')

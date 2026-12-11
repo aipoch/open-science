@@ -1,4 +1,4 @@
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   createContext,
   useContext,
@@ -282,11 +282,12 @@ const SettingsLoadNotice = ({
   }
 
   return (
-    <ErrorNotice
+    <Alert
+      level="warning"
       role="alert"
       className={className}
       description={errorMessage}
-      primaryButton={{ label: t('Retry'), onClick: onRetry }}
+      actions={{ primary: { label: t('Retry'), onClick: onRetry } }}
     />
   )
 }

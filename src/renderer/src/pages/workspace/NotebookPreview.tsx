@@ -4,7 +4,7 @@ import {
   registerDesktopRecoveryReader,
   useDesktopRuntimeRecoveryStore
 } from '@/stores/desktop-runtime-recovery-store'
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import { RefreshCw, TriangleAlert, Variable, X } from 'lucide-react'
 import {
   memo,
@@ -21,7 +21,6 @@ import {
 import { createStore, useStore, type StoreApi } from 'zustand'
 import { useTranslation } from 'react-i18next'
 
-import { ErrorNotice } from '@/components/error-notice'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import {
@@ -1530,17 +1529,20 @@ const NotebookPreview = ({ item, isActive = true }: NotebookPreviewProps): React
             </button>
           ) : null}
           {history?.error ? (
-            <ErrorNotice
-              inline
+            <Alert
+              level="warning"
+              variant="inline"
               description={history.error}
-              primaryButton={{
-                label: t('Retry'),
-                onClick: () =>
-                  void loadHistory(
-                    requestedRunId
-                      ? { runId: requestedRunId }
-                      : { cursor: historyPage?.oldestCursor }
-                  )
+              actions={{
+                primary: {
+                  label: t('Retry'),
+                  onClick: () =>
+                    void loadHistory(
+                      requestedRunId
+                        ? { runId: requestedRunId }
+                        : { cursor: historyPage?.oldestCursor }
+                    )
+                }
               }}
             />
           ) : null}
@@ -1679,9 +1681,13 @@ const NotebookPreview = ({ item, isActive = true }: NotebookPreviewProps): React
         </div>
       ) : null}
       {activeNamespaceStatus === 'error' ? (
-        <InlineNotice tone="red" role="alert" className="m-2 shrink-0">
-          {namespaceError ?? t('Could not inspect variables.')}
-        </InlineNotice>
+        <Alert
+          level="error"
+          variant="inline"
+          role="alert"
+          className="m-2 shrink-0"
+          description={namespaceError ?? t('Could not inspect variables.')}
+        />
       ) : null}
       {activeNamespaceSnapshot?.variablesTruncated ? (
         <div className="shrink-0 border-b border-border-100 bg-bg-200 px-3 py-1.5 text-[11px] text-text-200">
@@ -2048,10 +2054,10 @@ const NotebookPreview = ({ item, isActive = true }: NotebookPreviewProps): React
         ) : null}
 
         {actionError && !initialStateError ? (
-          <ErrorNotice
-            inline
+          <Alert
+            level="error"
+            variant="inline"
             role="alert"
-            tone="red"
             className="max-h-32 shrink-0 overflow-auto px-3 py-2"
             description={actionError}
             data-testid="notebook-action-error"
@@ -2088,14 +2094,16 @@ const NotebookPreview = ({ item, isActive = true }: NotebookPreviewProps): React
             className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-6"
             data-testid="notebook-state-load-error"
           >
-            <ErrorNotice
+            <Alert
+              level="warning"
               icon={TriangleAlert}
-              tone="amber"
               description={initialStateError}
-              primaryButton={{
-                label: t('Retry'),
-                onClick: () => void loadNotebookState(),
-                loading: isLoading
+              actions={{
+                primary: {
+                  label: t('Retry'),
+                  onClick: () => void loadNotebookState(),
+                  loading: isLoading
+                }
               }}
             />
           </div>

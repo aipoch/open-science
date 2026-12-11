@@ -10,7 +10,7 @@ import {
   dialogFooterClassName
 } from '@/components/ui/dialog-chrome'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import type { ScheduleRun, ScheduleSummary } from '../../../../../shared/session-schedules'
 import { ScheduleRunStatus } from './ScheduleRunStatus'
 import { scheduleErrorText, scheduleReasonText } from './schedule-reason'
@@ -100,17 +100,18 @@ export function ScheduleRunResultDialog({
                   />
                 </div>
                 {run.reason && run.reason !== 'failed' && (
-                  <ErrorNotice
-                    inline
+                  <Alert
                     level="warning"
+                    variant="inline"
                     description={scheduleReasonText(run.reason, t)}
                   />
                 )}
               </>
             )}
             {(error || navigationError) && (
-              <ErrorNotice
-                inline
+              <Alert
+                level="warning"
+                variant="inline"
                 title={t('Schedule')}
                 description={scheduleErrorText(error || navigationError, t)}
               />

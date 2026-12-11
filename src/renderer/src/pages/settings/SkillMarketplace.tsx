@@ -20,7 +20,7 @@ import type {
   SkillMarketplaceUpdatePreview,
   SkillMarketplaceDetail
 } from '../../../../shared/skill-marketplace'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
@@ -278,16 +278,18 @@ function MarketplaceInstallControls({
       aria-busy={Boolean(pending)}
     >
       {refreshFailed && installed ? (
-        <ErrorNotice
-          tone="amber"
+        <Alert
+          level="warning"
           role="status"
           title={t(
             'Skills were installed, but runtime refresh failed. Restart the app to reload them.'
           )}
-          primaryButton={{
-            label: t('Retry'),
-            onClick: () => void (installed.requiresPreview ? reviewUpdate() : install()),
-            disabled: disabled || Boolean(pending)
+          actions={{
+            primary: {
+              label: t('Retry'),
+              onClick: () => void (installed.requiresPreview ? reviewUpdate() : install()),
+              disabled: disabled || Boolean(pending)
+            }
           }}
         />
       ) : null}
@@ -298,51 +300,57 @@ function MarketplaceInstallControls({
         </p>
       ) : null}
       {(conflict && !compact) || failure ? (
-        <ErrorNotice
-          tone={conflict ? 'amber' : 'red'}
+        <Alert
+          level={conflict ? 'warning' : 'error'}
           role={failure ? 'alert' : 'status'}
           title={failure ? t('Skill installation failed') : t('Skill installation blocked')}
           description={conflict ? conflictDescription : undefined}
-          errorCode={[failure?.error ?? 'conflict', conflictReason, conflictSkillId]
-            .filter(Boolean)
-            .join(' / ')}
-          diagnosticsLabel={t('Details')}
-          primaryButton={
-            conflict && onManageLocal
-              ? {
-                  label: conflictSkillId ? t('View installed Skill') : t('Manage local skills'),
-                  onClick: () => onManageLocal(conflictSkillId),
-                  disabled: disabled || Boolean(pending)
-                }
-              : {
-                  label:
-                    failure?.error === 'network' || failure?.error === 'installation-failed'
-                      ? t('Retry')
-                      : t('Refresh'),
-                  disabled: disabled || Boolean(pending),
-                  onClick: () => {
-                    if (failure?.error === 'network' || failure?.error === 'installation-failed') {
-                      if (installed) setConfirm(true)
-                      else void install()
-                    } else {
+          diagnostics={{
+            mode: 'disclosure',
+            label: t('Details'),
+            text: [failure?.error ?? 'conflict', conflictReason, conflictSkillId]
+              .filter(Boolean)
+              .join(' / ')
+          }}
+          actions={{
+            primary:
+              conflict && onManageLocal
+                ? {
+                    label: conflictSkillId ? t('View installed Skill') : t('Manage local skills'),
+                    onClick: () => onManageLocal(conflictSkillId),
+                    disabled: disabled || Boolean(pending)
+                  }
+                : {
+                    label:
+                      failure?.error === 'network' || failure?.error === 'installation-failed'
+                        ? t('Retry')
+                        : t('Refresh'),
+                    disabled: disabled || Boolean(pending),
+                    onClick: () => {
+                      if (
+                        failure?.error === 'network' ||
+                        failure?.error === 'installation-failed'
+                      ) {
+                        if (installed) setConfirm(true)
+                        else void install()
+                      } else {
+                        setFailure(undefined)
+                        onChanged()
+                      }
+                    }
+                  },
+            secondary:
+              conflict && onManageLocal
+                ? {
+                    label: t('Refresh'),
+                    disabled: disabled || Boolean(pending),
+                    onClick: () => {
                       setFailure(undefined)
                       onChanged()
                     }
                   }
-                }
-          }
-          secondaryButton={
-            conflict && onManageLocal
-              ? {
-                  label: t('Refresh'),
-                  disabled: disabled || Boolean(pending),
-                  onClick: () => {
-                    setFailure(undefined)
-                    onChanged()
-                  }
-                }
-              : undefined
-          }
+                : undefined
+          }}
         />
       ) : null}
       {conflict &&
@@ -367,12 +375,12 @@ function MarketplaceInstallControls({
         onConfirm={() => void install(updatePreview?.token)}
       />
       {managementFailure ? (
-        <ErrorNotice
+        <Alert
+          level="warning"
           role="alert"
-          tone="amber"
           title={t('Could not change this Skill.')}
           description={managementFailure}
-          primaryButton={{ label: t('Retry'), onClick: onChanged }}
+          actions={{ primary: { label: t('Retry'), onClick: onChanged } }}
         />
       ) : null}
       {compact && conflict ? (
@@ -1187,20 +1195,22 @@ function OfficialSkillMarketplace({
             !refreshing &&
             catalog?.ok &&
             catalog.value.revalidate ? (
-              <ErrorNotice
+              <Alert
+                level="warning"
                 role="status"
-                tone="amber"
                 title={t('Could not refresh Marketplace. Showing the last available data.')}
               />
             ) : null}
             {localSyncError ? (
-              <ErrorNotice
+              <Alert
+                level="warning"
                 role="alert"
-                tone="amber"
                 title={t('Unable to load Marketplace')}
-                primaryButton={{
-                  label: t('Retry'),
-                  onClick: () => setLocalRefresh((value) => value + 1)
+                actions={{
+                  primary: {
+                    label: t('Retry'),
+                    onClick: () => setLocalRefresh((value) => value + 1)
+                  }
                 }}
               />
             ) : null}
@@ -1233,9 +1243,9 @@ function OfficialSkillMarketplace({
                 </div>
               </div>
             ) : !result.ok ? (
-              <ErrorNotice
+              <Alert
+                level={result.error === 'integrity' ? 'error' : 'warning'}
                 role="alert"
-                tone={result.error === 'integrity' ? 'red' : 'amber'}
                 title={
                   result.error === 'integrity'
                     ? t('Marketplace verification failed')
@@ -1248,15 +1258,20 @@ function OfficialSkillMarketplace({
                     ? t('The catalog could not be verified. Unverified content is not displayed.')
                     : undefined
                 }
-                primaryButton={{
-                  label:
-                    result.error === 'snapshot-unavailable' ? t('Back to Marketplace') : t('Retry'),
-                  onClick: () => {
-                    if (result.error === 'snapshot-unavailable') {
-                      onNavigate({ kind: 'marketplace' })
-                      setRefresh((value) => value + 1)
-                    } else if (view.kind !== 'marketplace-detail') setRefresh((value) => value + 1)
-                    else setDetailRefresh((value) => value + 1)
+                actions={{
+                  primary: {
+                    label:
+                      result.error === 'snapshot-unavailable'
+                        ? t('Back to Marketplace')
+                        : t('Retry'),
+                    onClick: () => {
+                      if (result.error === 'snapshot-unavailable') {
+                        onNavigate({ kind: 'marketplace' })
+                        setRefresh((value) => value + 1)
+                      } else if (view.kind !== 'marketplace-detail')
+                        setRefresh((value) => value + 1)
+                      else setDetailRefresh((value) => value + 1)
+                    }
                   }
                 }}
               />

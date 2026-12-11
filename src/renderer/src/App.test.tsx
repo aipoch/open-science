@@ -1546,8 +1546,12 @@ describe('App startup routing', () => {
 
     await render()
 
-    const shell = container.querySelector('[role="alert"]')
-    expect(shell?.textContent).toContain('Open-Science could not load settings. Retry to continue.')
+    const summary = container.querySelector('[role="alert"]')
+    const shell = summary?.closest('main')
+    expect(summary?.textContent).toContain(
+      'Open-Science could not load settings. Retry to continue.'
+    )
+    expect(summary?.querySelector('button, details')).toBeNull()
     expect(shell?.textContent).not.toContain('settings IPC unavailable')
     expect(shell?.querySelector('section > svg[aria-hidden="true"]')).not.toBeNull()
     expect(shell?.classList.contains('min-h-svh')).toBe(true)
@@ -1640,7 +1644,7 @@ describe('App startup routing', () => {
     expect(alert).not.toBeNull()
     expect(alert?.closest('[data-action-toast-stack]')).toBeNull()
     expect(alert?.classList.contains('bottom-3')).toBe(true)
-    expect(alert?.querySelector('section')?.classList.contains('bg-card')).toBe(true)
+    expect(alert?.querySelector('section')?.classList.contains('alert-card')).toBe(true)
     expect(alert?.classList.contains('bg-bg-000')).toBe(false)
     expect(alert?.classList.contains('bg-bg-100')).toBe(false)
     expect(container.querySelector('[data-testid="home-page"]')).not.toBeNull()

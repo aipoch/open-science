@@ -49,8 +49,7 @@ import { formatRelativeTime } from '@/lib/format-datetime'
 import { searchSessionTitles } from './global-search-catalog'
 import { SearchDetails } from './SearchDetails'
 import { SearchResultFilters } from './SearchResultFilters'
-import { ErrorNotice } from '@/components/error-notice'
-import { Notice } from '@/components/notice'
+import { Alert } from '@/components/ui/alert'
 import { useSearchSummaryCounts } from './use-search-summary-counts'
 import { SearchHighlight } from './SearchHighlight'
 import {
@@ -1061,20 +1060,20 @@ export const GlobalSearchDialog = ({
                 onScroll={scrollMore}
               >
                 {!isSessionPersistenceReady && (
-                  <Notice
-                    inline
-                    role="status"
+                  <Alert
                     level={onOpenRecovery ? 'warning' : 'info'}
+                    variant="inline"
+                    role="status"
                     className="px-4 py-3"
                     title={t('Search is partially unavailable')}
                     description={t(
                       'Messages, files and Library search are unavailable until saved conversations are ready. Projects and session titles may still appear.'
                     )}
-                    secondaryButton={
-                      onOpenRecovery
+                    actions={{
+                      secondary: onOpenRecovery
                         ? { label: t('Review recovery options'), onClick: onOpenRecovery }
                         : undefined
-                    }
+                    }}
                   />
                 )}
                 <div id={listboxId} role="listbox" aria-label={t('Search results')}>
@@ -1126,13 +1125,16 @@ export const GlobalSearchDialog = ({
                         )}
                         {group.error && (
                           <div className="search-result-notice">
-                            <ErrorNotice
-                              tone="amber"
+                            <Alert
+                              level="warning"
                               title={t('Could not load search results.')}
-                              secondaryButton={{
-                                label: t('Retry'),
-                                onClick: () => {
-                                  if (isRemoteCategory(key)) void load(key, group.items.length > 0)
+                              actions={{
+                                secondary: {
+                                  label: t('Retry'),
+                                  onClick: () => {
+                                    if (isRemoteCategory(key))
+                                      void load(key, group.items.length > 0)
+                                  }
                                 }
                               }}
                             />

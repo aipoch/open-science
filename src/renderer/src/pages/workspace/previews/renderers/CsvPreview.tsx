@@ -1,7 +1,7 @@
 import { parse, type ParseError } from 'papaparse'
 import { useTranslation } from 'react-i18next'
 
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 
 import { getFileExtension } from '../../preview-support'
 import { PreviewErrorCard, PreviewLoadingContent } from '../PreviewFallback'
@@ -80,7 +80,8 @@ export const CsvPreviewRenderer = ({
   const utf16 = (bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff)
   if (utf16) {
     return (
-      <ErrorNotice
+      <Alert
+        level="warning"
         role="status"
         title={t('Preview unavailable')}
         description={t('UTF-16 CSV preview is not supported. Save a copy as UTF-8 to preview it.')}
@@ -96,7 +97,8 @@ export const CsvPreviewRenderer = ({
   )
   if (state.preview.truncated && rows.length === 0) {
     return (
-      <ErrorNotice
+      <Alert
+        level="warning"
         role="status"
         title={t('Preview unavailable')}
         description={t('The preview limit was reached before a complete header could be read.')}

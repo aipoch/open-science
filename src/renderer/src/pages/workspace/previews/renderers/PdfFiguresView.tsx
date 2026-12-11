@@ -15,7 +15,7 @@ import {
 } from '@/components/ui/select'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert, AlertHelp } from '@/components/ui/alert'
 import { DownloadProgressLine } from '@/components/DownloadProgressLine'
 import {
   ImageIcon,
@@ -1182,7 +1182,8 @@ export const PdfFiguresView = ({
         </header>
       ) : null}
       {error && !busy ? (
-        <ErrorNotice
+        <Alert
+          level="warning"
           role="alert"
           className="m-4 w-auto shrink-0"
           title={cleanupBlocked ? t('PDF analysis is blocked') : t('PDF extraction is unavailable')}
@@ -1195,17 +1196,17 @@ export const PdfFiguresView = ({
                   'PDF analysis could not continue. Check the local model installation and try again.'
                 )
           }
-          help={{
-            whyLabel: t('Extraction progress'),
-            why: t('Extracted {{completed}} / {{total}} pages', {
+        >
+          <AlertHelp
+            whyLabel={t('Extraction progress')}
+            why={t('Extracted {{completed}} / {{total}} pages', {
               completed: results.length,
               total: pageCount
-            }),
-            howLabel: t('Remaining pages'),
-            how: t('Pages not yet attempted: {{remaining}}', { remaining: pageCount - completed })
-          }}
-          tone="amber"
-        />
+            })}
+            howLabel={t('Remaining pages')}
+            how={t('Pages not yet attempted: {{remaining}}', { remaining: pageCount - completed })}
+          />
+        </Alert>
       ) : null}
       {failed.length ? (
         <p

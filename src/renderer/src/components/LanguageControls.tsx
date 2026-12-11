@@ -1,4 +1,4 @@
-import { Notice } from '@/components/notice'
+import { Alert } from '@/components/ui/alert'
 import { useTranslation } from 'react-i18next'
 
 import { ActionToast } from '@/components/ActionToast'
@@ -31,12 +31,12 @@ const LanguageSaveError = ({ className }: { className?: string }): React.JSX.Ele
   if (!saveFailed) return null
 
   return (
-    <Notice
-      inline
+    <Alert
       level="error"
+      variant="inline"
       role="alert"
       className={className}
-      content={
+      description={
         <>
           <span>{t('Could not save the language.')}</span>
           <span className="sr-only">
@@ -45,10 +45,8 @@ const LanguageSaveError = ({ className }: { className?: string }): React.JSX.Ele
           </span>
         </>
       }
-      dismissButton={{
-        label: t('Dismiss'),
-        onClick: () => useLocaleStore.setState({ saveFailed: false })
-      }}
+      dismissLabel={t('Dismiss')}
+      onDismiss={() => useLocaleStore.setState({ saveFailed: false })}
     />
   )
 }

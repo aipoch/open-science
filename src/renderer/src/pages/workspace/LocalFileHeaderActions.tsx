@@ -7,7 +7,7 @@ import { Check, ExternalLink, File, MoreHorizontal, RotateCw } from 'lucide-reac
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { ActionMenuItems } from '@/components/action-menu'
 import { Button } from '@/components/ui/button'
 import {
@@ -27,7 +27,7 @@ export type LocalFileActionFailure = Readonly<{
   retry: () => void
 }>
 
-export const LocalFileActionErrorNotice = ({
+export const LocalFileActionAlert = ({
   failure,
   onDismiss
 }: {
@@ -38,12 +38,14 @@ export const LocalFileActionErrorNotice = ({
 
   return (
     <div className="col-span-full min-w-0" data-testid="local-file-action-error-toast">
-      <ErrorNotice
+      <Alert
+        level="warning"
         role="alert"
         title={failure.title}
         description={failure.detail}
-        primaryButton={{ label: t('Retry'), onClick: failure.retry }}
-        dismissButton={{ label: t('Close'), onClick: onDismiss }}
+        actions={{ primary: { label: t('Retry'), onClick: failure.retry } }}
+        dismissLabel={t('Close')}
+        onDismiss={onDismiss}
       />
     </div>
   )
@@ -88,7 +90,7 @@ export const LocalFileFallbackAction = ({
         <span>{t('Open')}</span>
       </Button>
       {failure ? (
-        <LocalFileActionErrorNotice failure={failure} onDismiss={() => setFailure(undefined)} />
+        <LocalFileActionAlert failure={failure} onDismiss={() => setFailure(undefined)} />
       ) : null}
     </>
   )

@@ -1,7 +1,7 @@
 import { ScheduleMessageCards, SessionScheduleBanner } from './schedules/ScheduleMessageCard'
 import { ImageToolPreviewContext } from './image-tool-preview-context'
 import { LiteratureCandidateSessionContext } from './literature-candidate-session-context'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { cn } from '@/lib/utils'
 import { flushSync } from 'react-dom'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 */
@@ -2550,9 +2550,12 @@ const WorkspaceMessageScrollerImpl = ({
                     messageId={`history-error-${currentSessionId}`}
                     className="min-w-0"
                   >
-                    <ErrorNotice
+                    <Alert
+                      level="warning"
                       description={t('Could not load conversation history.')}
-                      primaryButton={{ label: t('Retry'), onClick: () => void ensureFullHistory() }}
+                      actions={{
+                        primary: { label: t('Retry'), onClick: () => void ensureFullHistory() }
+                      }}
                     />
                   </MessageScrollerItem>
                 ) : null}
@@ -2579,15 +2582,18 @@ const WorkspaceMessageScrollerImpl = ({
                     messageId={`review-load-error-${currentSessionId ?? 'unknown'}`}
                     className="min-w-0"
                   >
-                    <ErrorNotice
+                    <Alert
+                      level="warning"
                       role="alert"
                       className="mx-4 mb-2 w-auto md:mx-6"
                       description={t('Could not load review history.')}
-                      primaryButton={{
-                        label: t('Retry'),
-                        onClick: () => {
-                          if (currentSessionId)
-                            void loadReviewsForSession(currentSessionId, currentProjectId)
+                      actions={{
+                        primary: {
+                          label: t('Retry'),
+                          onClick: () => {
+                            if (currentSessionId)
+                              void loadReviewsForSession(currentSessionId, currentProjectId)
+                          }
                         }
                       }}
                     />
@@ -2598,11 +2604,12 @@ const WorkspaceMessageScrollerImpl = ({
                     messageId={`job-load-error-${currentSessionId ?? 'unknown'}`}
                     className="min-w-0"
                   >
-                    <ErrorNotice
+                    <Alert
+                      level="warning"
                       role="alert"
                       className="mx-4 mb-2 w-auto md:mx-6"
                       description={t('Unable to load remote jobs.')}
-                      primaryButton={{ label: t('Retry'), onClick: jobHydration.retry }}
+                      actions={{ primary: { label: t('Retry'), onClick: jobHydration.retry } }}
                     />
                   </MessageScrollerItem>
                 ) : null}

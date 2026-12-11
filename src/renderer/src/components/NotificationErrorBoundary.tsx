@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 
 import { cn } from '@/lib/utils'
 import { useNotificationInboxStore } from '@/stores/notification-inbox-store'
-import { ErrorNotice } from './error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Popover, PopoverPanel, PopoverTrigger } from './ui/popover'
 import {
   isVisibleNotificationBell,
@@ -54,7 +54,8 @@ const NotificationRecovery = ({
   }, [dismissedRevision, notificationRevision, reset, surface])
 
   const notice = (
-    <ErrorNotice
+    <Alert
+      level="warning"
       role="alert"
       title={
         surface === 'row'
@@ -62,32 +63,27 @@ const NotificationRecovery = ({
           : t('Messages could not be displayed.')
       }
       description={t('Retry reloads messages. It does not approve or reject requests.')}
-      primaryButton={{
-        label: t('Retry'),
-        loading: retrying,
-        onClick: () => {
-          if (retrying) return
-          setRetrying(true)
-          // Only reload presentation state. Never replay or settle a business action here.
-          void Promise.resolve()
-            .then(() => useNotificationInboxStore.getState().refresh())
-            .catch(() => undefined)
-            .finally(() => {
-              setRetrying(false)
-              reset()
-            })
+      actions={{
+        primary: {
+          label: t('Retry'),
+          loading: retrying,
+          onClick: () => {
+            if (retrying) return
+            setRetrying(true)
+            // Only reload presentation state. Never replay or settle a business action here.
+            void Promise.resolve()
+              .then(() => useNotificationInboxStore.getState().refresh())
+              .catch(() => undefined)
+              .finally(() => {
+                setRetrying(false)
+                reset()
+              })
+          }
         }
       }}
-      dismissButton={
-        surface === 'toast'
-          ? {
-              label: t('Close'),
-              onClick: () => setDismissedRevision(notificationRevision),
-              testId: 'notification-recovery-dismiss'
-            }
-          : undefined
-      }
-      className={surface === 'toast' ? 'shadow-notice' : undefined}
+      dismissLabel={t('Close')}
+      onDismiss={surface === 'toast' ? () => setDismissedRevision(notificationRevision) : undefined}
+      dismissTestId={'notification-recovery-dismiss'}
     />
   )
   if (surface === 'toast' && dismissedRevision === notificationRevision) return null

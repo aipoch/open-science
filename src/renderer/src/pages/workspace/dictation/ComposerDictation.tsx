@@ -19,7 +19,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverAnchor, PopoverPanel } from '@/components/ui/popover'
 import { DownloadProgressLine } from '@/components/DownloadProgressLine'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   DICTATION_BUSY,
   DICTATION_TIMEOUT,
@@ -624,7 +624,7 @@ export function ComposerDictation({
       {pending && !working && target && (
         <div className="flex max-w-full flex-wrap items-center gap-1">
           {pending.failed ? (
-            <ErrorNotice inline title={t('Voice input failed. Try again.')} />
+            <Alert level="warning" variant="inline" title={t('Voice input failed. Try again.')} />
           ) : (
             <>
               <span className="max-w-64 truncate" title={pending.text}>
@@ -709,21 +709,22 @@ export function ComposerDictation({
                 {t('Start dictation')}
               </Button>
             ) : feedback && !feedback.informational ? (
-              <ErrorNotice
-                inline
+              <Alert
+                level="warning"
+                variant="inline"
                 role="alert"
-                tone="amber"
                 description={feedback.message}
-                primaryButton={
-                  feedback.action === 'settings'
-                    ? {
-                        label: t('Open System Settings'),
-                        onClick: () => void openSettings()
-                      }
-                    : feedback.action === 'retry'
-                      ? { label: t('Retry'), onClick: () => void activate() }
-                      : undefined
-                }
+                actions={{
+                  primary:
+                    feedback.action === 'settings'
+                      ? {
+                          label: t('Open System Settings'),
+                          onClick: () => void openSettings()
+                        }
+                      : feedback.action === 'retry'
+                        ? { label: t('Retry'), onClick: () => void activate() }
+                        : undefined
+                }}
               />
             ) : feedback ? (
               <p role="status" className="text-sm">
@@ -753,9 +754,9 @@ export function ComposerDictation({
                   </div>
                 )}
                 {snapshot.error && (
-                  <ErrorNotice
-                    inline
-                    tone="amber"
+                  <Alert
+                    level="warning"
+                    variant="inline"
                     description={localModelErrorDescription(t, snapshot.error)}
                   />
                 )}

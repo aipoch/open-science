@@ -21,7 +21,7 @@ import {
 } from '@aipoch/literature-discovery/contracts'
 import type { LiteratureItemView } from '@aipoch/literature-library/contracts'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { noticeIconClassNames } from '@/components/ui/notice-chrome'
 import { useLiteratureHost } from '../renderer-host'
@@ -331,9 +331,9 @@ export function LiteratureSupplementLookup({
       </p>
       <section aria-label={t('Search results')} aria-busy={pending.size > 0} className="space-y-3">
         {allFailed ? (
-          <ErrorNotice
+          <Alert
+            level="warning"
             icon={AlertCircle}
-            tone="amber"
             title={t('Supplementary material search failed.')}
             description={t('Check the source status above and retry an unavailable source.')}
           />
@@ -416,10 +416,10 @@ export function LiteratureSupplementLookup({
                         ) : null}
                       </LiteratureDownloadFileRow>
                       {state === 'failed' ? (
-                        <ErrorNotice
-                          inline
-                          role="alert"
+                        <Alert
                           level="warning"
+                          variant="inline"
+                          role="alert"
                           className="mt-2 text-xs"
                           description={t('Could not add attachment. Try again or open the source.')}
                         />

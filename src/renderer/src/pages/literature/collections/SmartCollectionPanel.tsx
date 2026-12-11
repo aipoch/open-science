@@ -32,7 +32,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useLiteratureScreeningExport } from '../workflows/useLiteratureScreeningExport'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import { ActionMenuProvider, ActionMenuTarget, useActionMenu } from '@/components/action-menu'
@@ -406,9 +406,9 @@ export function SmartCollectionPanel({
                 </Button>
               }
             >
-              <ErrorNotice
-                inline
-                tone="amber"
+              <Alert
+                level="warning"
+                variant="inline"
                 description={
                   error
                     ? t('Classification failed. Your rule and saved results are preserved.')
@@ -560,16 +560,18 @@ export function SmartCollectionPanel({
   return (
     <section className="shrink-0" aria-label={t('Smart collection')}>
       {screeningExport.error && (
-        <ErrorNotice inline tone="amber" description={screeningExport.error} />
+        <Alert level="warning" variant="inline" description={screeningExport.error} />
       )}
       {refreshFailed && (
-        <ErrorNotice
-          inline
-          tone="amber"
+        <Alert
+          level="warning"
+          variant="inline"
           description={t(
             'Decision saved, but results could not be refreshed. Reload the collection to see the latest results.'
           )}
-          primaryButton={{ label: t('Retry'), onClick: () => setRevision((value) => value + 1) }}
+          actions={{
+            primary: { label: t('Retry'), onClick: () => setRevision((value) => value + 1) }
+          }}
         />
       )}
       <div className="flex flex-wrap items-end justify-between gap-4 text-xs text-muted-foreground">
@@ -680,23 +682,25 @@ export function SmartCollectionPanel({
         </ActionMenuProvider>
       </div>
       {resumeUnavailable && (
-        <ErrorNotice
-          inline
-          tone="amber"
+        <Alert
+          level="warning"
+          variant="inline"
           description={t(
             'This run cannot be resumed because its settings, papers, or saved progress have changed.'
           )}
-          primaryButton={{
-            label: t('Re-evaluate all'),
-            onClick: () => setConfirmRecompute(true),
-            disabled: busy || decisionPending || refreshFailed
+          actions={{
+            primary: {
+              label: t('Re-evaluate all'),
+              onClick: () => setConfirmRecompute(true),
+              disabled: busy || decisionPending || refreshFailed
+            }
           }}
         />
       )}
       {automaticPauseVisible && !active && (
-        <ErrorNotice
-          inline
-          tone="amber"
+        <Alert
+          level="warning"
+          variant="inline"
           title={t('Automatic updates paused')}
           description={
             view.automaticPauseReason === 'run-limit'
@@ -713,24 +717,30 @@ export function SmartCollectionPanel({
                     'The previous automatic run stopped or could not save its progress. Check storage before resuming. Saved results are preserved.'
                   )
           }
-          primaryButton={{
-            label:
-              view.automaticPauseReason === 'run-limit'
-                ? t('Continue in a new run')
-                : canResumeAutomaticRun
-                  ? t('Resume automatic updates')
-                  : t('Start a fresh automatic run'),
-            onClick: () => void run('resume-automatic'),
-            disabled:
-              busy || decisionPending || refreshFailed || !view.configured || !view.sourceAvailable
-          }}
-          secondaryButton={{
-            label: view.automaticPauseRunId ? t('Abandon run') : t('Clear automatic pause'),
-            onClick: () => {
-              if (view.automaticPauseRunId) setConfirmAbandon(view.automaticPauseRunId)
-              else setConfirmClearPause(true)
+          actions={{
+            primary: {
+              label:
+                view.automaticPauseReason === 'run-limit'
+                  ? t('Continue in a new run')
+                  : canResumeAutomaticRun
+                    ? t('Resume automatic updates')
+                    : t('Start a fresh automatic run'),
+              onClick: () => void run('resume-automatic'),
+              disabled:
+                busy ||
+                decisionPending ||
+                refreshFailed ||
+                !view.configured ||
+                !view.sourceAvailable
             },
-            disabled: busy || decisionPending || refreshFailed
+            secondary: {
+              label: view.automaticPauseRunId ? t('Abandon run') : t('Clear automatic pause'),
+              onClick: () => {
+                if (view.automaticPauseRunId) setConfirmAbandon(view.automaticPauseRunId)
+                else setConfirmClearPause(true)
+              },
+              disabled: busy || decisionPending || refreshFailed
+            }
           }}
         />
       )}
@@ -854,13 +864,15 @@ export function SmartCollectionPanel({
         </div>
       )}
       {error && (!view?.configured || active) && (
-        <ErrorNotice
-          inline
-          tone="amber"
+        <Alert
+          level="warning"
+          variant="inline"
           description={t('Classification failed. Your rule and saved results are preserved.')}
-          primaryButton={{
-            label: t('Retry'),
-            onClick: () => setRevision((value) => value + 1)
+          actions={{
+            primary: {
+              label: t('Retry'),
+              onClick: () => setRevision((value) => value + 1)
+            }
           }}
         />
       )}

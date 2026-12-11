@@ -1,4 +1,4 @@
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { JournalAttributes } from '@/pages/literature/public/components'
 import { useLiteratureChanges } from '@/pages/literature/public/events'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 */
@@ -189,9 +189,9 @@ const ArtifactLiteratureDetailDialog = ({
                     : t('Saved reference metadata. Attachments reflect the current Library entry.')}
               </p>
               {loadStatus === 'missing' || loadStatus === 'error' ? (
-                <ErrorNotice
+                <Alert
+                  level="warning"
                   role="alert"
-                  tone="amber"
                   className="my-4"
                   description={
                     loadStatus === 'missing'

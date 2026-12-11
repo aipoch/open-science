@@ -6,7 +6,7 @@ import { ImageEditFloatingTools } from './ImageEditFloatingTools'
 import { createPortal } from 'react-dom'
 import { useImageComposerTarget } from './image-composer-bridge'
 import type { ComposerNotice } from '@/components/notices/composer-notice-catalog'
-import { ImageComposerNotices, ImageErrorNotice } from '@/components/image-error-notice'
+import { ImageComposerNotices, ImageAlert } from '@/components/image-alert'
 import type { ImageErrorDetail } from '../../../../../shared/image-model-error'
 import {
   imageTaskIsActive,
@@ -45,7 +45,7 @@ import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import { PopoverPanelFooter, popoverPanelSurfaceClassName } from '@/components/ui/popover'
 import { Textarea } from '@/components/ui/textarea'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useSessionStore } from '@/stores/session-store'
 import type { ChatSession } from '@/stores/session-store'
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
@@ -948,12 +948,16 @@ function ActiveImageEditor({
         {(unavailableHistoryVersion !== undefined &&
           unavailableHistoryVersion === sourceVersionId) ||
         scopedTasks.some((entry) => entry.error?.code === 'SOURCE_UNAVAILABLE') ? (
-          <ErrorNotice inline level="warning" title={t('Some image results are unavailable.')} />
+          <Alert
+            level="warning"
+            variant="inline"
+            title={t('Some image results are unavailable.')}
+          />
         ) : null}
         {draft.submission && owner.observationErrors?.has(draft.submission.id) ? (
-          <ErrorNotice inline level="warning" title={t('Reconnecting to image task…')} />
+          <Alert level="warning" variant="inline" title={t('Reconnecting to image task…')} />
         ) : null}
-        {imageError?.code === 'CANCELLED' ? <ImageErrorNotice error={imageError} /> : null}
+        {imageError?.code === 'CANCELLED' ? <ImageAlert error={imageError} /> : null}
         <ImageComposerNotices
           error={imageError?.code === 'CANCELLED' || observationFailed ? undefined : imageError}
           task={
@@ -987,16 +991,18 @@ function ActiveImageEditor({
           }}
         />
         {draft.completedResult ? (
-          <ErrorNotice
-            inline
+          <Alert
             level={draft.completedResult.failed ? 'warning' : 'success'}
+            variant="inline"
             title={
               draft.completedResult.failed ? t('Image could not be loaded.') : t('New image ready')
             }
-            primaryButton={{
-              label: t('View image'),
-              onClick: () => {
-                selectImage(draft.completedResult!.item, draft.completedResult!.inputSource)
+            actions={{
+              primary: {
+                label: t('View image'),
+                onClick: () => {
+                  selectImage(draft.completedResult!.item, draft.completedResult!.inputSource)
+                }
               }
             }}
           />
@@ -1635,7 +1641,7 @@ function ActiveImageEditor({
               </ZoomablePreview>
             )
           ) : (
-            <ErrorNotice inline title={t('Image could not be loaded.')} />
+            <Alert level="warning" variant="inline" title={t('Image could not be loaded.')} />
           )}
         </div>
         {showPending ? (
@@ -1891,7 +1897,11 @@ export function ImageEditorBoundary({
     <div className="relative size-full">
       {entryError ? (
         <div className="absolute inset-x-3 top-12 z-30">
-          <ErrorNotice inline title={t('Saved conversations could not be loaded')} />
+          <Alert
+            level="warning"
+            variant="inline"
+            title={t('Saved conversations could not be loaded')}
+          />
         </div>
       ) : null}
       {typeof children === 'function'

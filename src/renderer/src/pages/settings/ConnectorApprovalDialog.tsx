@@ -1,5 +1,5 @@
 import { PermissionScopeButton } from '@/pages/workspace/PermissionScopeButton'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { ShieldAlert, X } from 'lucide-react'
 import * as Dialog from '@/components/ui/dialog'
 import { useState } from 'react'
@@ -220,10 +220,10 @@ export function ConnectorApprovalDialog({
               ) : null}
             </div>
             {request.responseFailed || responseErrorRequestId === request.id ? (
-              <ErrorNotice
-                inline
+              <Alert
+                level="warning"
+                variant="inline"
                 role="alert"
-                tone="amber"
                 className="mt-3"
                 description={t('Could not submit this approval. Try again.')}
               />

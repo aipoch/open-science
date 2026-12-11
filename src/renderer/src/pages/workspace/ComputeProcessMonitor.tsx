@@ -17,7 +17,7 @@ import type {
 } from '../../../../shared/notebook-process-monitor'
 import { Button } from '@/components/ui/button'
 import { PythonIcon, RIcon } from '@/components/language-icons'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import type {
   NotebookProjectResources,
   NotebookSessionResources
@@ -652,8 +652,9 @@ export function ComputeProcessMonitor({
       >
         <div className="px-3 @md/compute:px-4">
           {error && (
-            <ErrorNotice
-              inline
+            <Alert
+              level="warning"
+              variant="inline"
               title={t('Could not refresh process monitoring')}
               description={t('The last successful sample is shown. Try refreshing again.')}
             />
@@ -774,8 +775,9 @@ export function ComputeProcessMonitor({
               </div>
             </div>
             {actionError && (
-              <ErrorNotice
-                inline
+              <Alert
+                level="warning"
+                variant="inline"
                 title={t('Process cleanup could not be confirmed')}
                 description={t(
                   'The process remains listed if cleanup is incomplete. Refresh and retry.'
@@ -783,22 +785,27 @@ export function ComputeProcessMonitor({
               />
             )}
             {resourceReadFailed && sessionStopError?.diagnostics === undefined && (
-              <ErrorNotice inline role="status" title={t('Could not refresh Notebook resources')} />
+              <Alert
+                level="warning"
+                variant="inline"
+                role="status"
+                title={t('Could not refresh Notebook resources')}
+              />
             )}
             {sessionStopError && (
-              <ErrorNotice
-                inline
+              <Alert
+                level="warning"
+                variant="inline"
                 role="alert"
                 title={t('Notebook resources')}
                 description={sessionStopError.description}
-                errorCode={sessionStopError.diagnostics}
-                diagnosticsLabel={
-                  sessionStopError.diagnostics !== undefined ? t('Details') : undefined
-                }
-                dismissButton={{
-                  label: t('Dismiss'),
-                  onClick: () => setSessionStopError(undefined)
+                diagnostics={{
+                  mode: 'disclosure',
+                  label: sessionStopError.diagnostics !== undefined ? t('Details') : undefined,
+                  text: sessionStopError.diagnostics
                 }}
+                dismissLabel={t('Dismiss')}
+                onDismiss={() => setSessionStopError(undefined)}
               />
             )}
             {groups.size > 0 && (

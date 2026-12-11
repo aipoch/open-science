@@ -6,7 +6,7 @@ import { missingJournalValue, type JournalResult } from '@aipoch/journal-catalog
 
 import { CollectionOptionHelp } from '../collections/CollectionOptionHelp'
 import { JournalAttributeValue } from '../JournalAttributes'
-import { LiteratureErrorNotice } from '../LiteratureErrorNotice'
+import { LiteratureAlert } from '../LiteratureAlert'
 import { LiteratureTable, LiteratureTextTooltip } from '../LiteratureTable'
 import { journalFieldKindIcons } from './journal-field-icons'
 import { type JournalColumn } from '@aipoch/journal-catalog/files'
@@ -297,7 +297,12 @@ export function JournalImportReview({
         </label>
       ) : null}
       {commitDisabledReason ? (
-        <LiteratureErrorNotice inline role="status" tone="amber" title={commitDisabledReason} />
+        <LiteratureAlert
+          level="warning"
+          variant="inline"
+          role="status"
+          title={commitDisabledReason}
+        />
       ) : null}
       <div
         ref={reviewScroll}

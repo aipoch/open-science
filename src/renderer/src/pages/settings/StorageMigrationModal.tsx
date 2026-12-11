@@ -1,5 +1,5 @@
 import { storageErrorMessage } from '@/lib/storage-error'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import * as Dialog from '@/components/ui/dialog'
 import { Check, RefreshCw, TriangleAlert } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
@@ -416,10 +416,10 @@ const StorageMigrationModal = ({
               >
                 {t('Elapsed {{time}}', { time: formatElapsed(elapsedMs) })}
               </p>
-              <ErrorNotice
-                inline
+              <Alert
+                level="warning"
+                variant="inline"
                 role="alert"
-                tone="amber"
                 className="mt-3"
                 description={t(
                   "Don't quit Open-Science or turn off your computer until this finishes."
@@ -442,10 +442,10 @@ const StorageMigrationModal = ({
                 </Button>
               </div>
               {cancelError ? (
-                <ErrorNotice
-                  inline
+                <Alert
+                  level="warning"
+                  variant="inline"
                   role="alert"
-                  tone="amber"
                   description={t('Cancellation failed. The move is still running. Try again.')}
                 />
               ) : null}
@@ -501,10 +501,10 @@ const StorageMigrationModal = ({
                 </div>
               </div>
               {discardError ? (
-                <ErrorNotice
-                  inline
+                <Alert
+                  level="warning"
+                  variant="inline"
                   role="alert"
-                  tone="amber"
                   className="mt-3"
                   description={discardError}
                 />
@@ -549,10 +549,10 @@ const StorageMigrationModal = ({
                 </div>
               </div>
               {discardError ? (
-                <ErrorNotice
-                  inline
+                <Alert
+                  level="warning"
+                  variant="inline"
                   role="alert"
-                  tone="amber"
                   className="mt-3"
                   description={discardError}
                 />

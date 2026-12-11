@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { LoaderCircle, MessageSquare } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { loadSessionDiscussionContext, openDiscussionDraft } from './workspace-session-actions'
 
 export const SessionDiscussionButton = ({
@@ -62,11 +62,13 @@ export const SessionDiscussionButton = ({
         {t('Discuss')}
       </Button>
       {error ? (
-        <ErrorNotice
-          inline
-          tone="amber"
+        <Alert
+          level="warning"
+          variant="inline"
           description={error}
-          primaryButton={{ label: t('Retry'), onClick: () => void open(), disabled: pending }}
+          actions={{
+            primary: { label: t('Retry'), onClick: () => void open(), disabled: pending }
+          }}
         />
       ) : null}
     </>

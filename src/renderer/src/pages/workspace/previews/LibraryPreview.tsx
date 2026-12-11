@@ -2,7 +2,7 @@ import { JournalAttributes } from '@/pages/literature/public/components'
 /* Hallmark · component: library preview · genre: modern-minimal · theme: existing workspace
  * Pre-emit critique: P5 H4 E4 S5 R5 V4. Preserve project tokens and native control states.
  */
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { ExternalTextLink } from '@/components/ExternalTextLink'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -490,7 +490,8 @@ function LibraryResults({
   if (failure?.key === requestKey)
     return (
       <div className="p-4">
-        <ErrorNotice
+        <Alert
+          level="warning"
           title={t('Could not load references.')}
           description={
             failure.oversized
@@ -499,11 +500,11 @@ function LibraryResults({
                 )
               : undefined
           }
-          primaryButton={
-            failure.oversized
+          actions={{
+            primary: failure.oversized
               ? { label: t('Open in Literature'), onClick: openLiterature }
               : { label: t('Retry'), onClick: refresh }
-          }
+          }}
         />
       </div>
     )

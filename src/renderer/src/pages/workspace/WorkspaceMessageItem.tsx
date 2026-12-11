@@ -1,5 +1,5 @@
 import { providerDisplayName } from '@/lib/provider-display-name'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useSmoothStreamingContent } from '@/components/streamdown/use-smooth-streaming-content'
 import { MessageScrollerItem } from '@/components/ui/message-scroller'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -1831,7 +1831,7 @@ const WorkspaceMessageItemImpl = ({
                   />
                   {editError ? (
                     <div role="alert">
-                      <ErrorNotice inline tone="red" title={editError} />
+                      <Alert level="error" variant="inline" title={editError} />
                     </div>
                   ) : null}
                   <div className="flex items-center justify-end gap-1">

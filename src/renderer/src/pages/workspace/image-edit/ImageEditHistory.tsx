@@ -9,7 +9,7 @@ import type { ImageTask, ImageTaskList } from '../../../../../shared/image-task'
 import { unwrapProvenanceRead } from '../../../../../shared/provenance-read-result'
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useCachedPreviewImage } from '../previews/useCachedPreviewImage'
 import { ImageHistoryCanvas } from './ImageHistoryCanvas'
 import {
@@ -266,21 +266,24 @@ export function ImageEditHistory({
       className="flex min-h-0 flex-1 flex-col overflow-hidden bg-bg-100"
     >
       {error ? (
-        <ErrorNotice
-          inline
+        <Alert
+          level="warning"
+          variant="inline"
           title={t('Image results could not be verified.')}
-          primaryButton={{
-            label: t('Refresh'),
-            onClick: () => {
-              setLoading(true)
-              setError(false)
-              setRequest({ ...request })
+          actions={{
+            primary: {
+              label: t('Refresh'),
+              onClick: () => {
+                setLoading(true)
+                setError(false)
+                setRequest({ ...request })
+              }
             }
           }}
         />
       ) : null}
       {unavailable ? (
-        <ErrorNotice inline level="warning" title={t('Some image results are unavailable.')} />
+        <Alert level="warning" variant="inline" title={t('Some image results are unavailable.')} />
       ) : null}
       {initialLoading ? (
         <div role="status" className="flex flex-1 items-center justify-center p-4">

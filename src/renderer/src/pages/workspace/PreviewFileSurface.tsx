@@ -42,7 +42,7 @@ import {
 import { useTranslation } from 'react-i18next'
 
 import { ActionMenuItems, ActionMenuProvider, ActionMenuTarget } from '@/components/action-menu'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
@@ -71,7 +71,7 @@ import {
 import { ExtensionPreservingFileName } from './ExtensionPreservingFileName'
 import { FileTypeIcon } from './file-type-icon'
 import {
-  LocalFileActionErrorNotice,
+  LocalFileActionAlert,
   LocalFileHeaderActions,
   type LocalFileActionFailure,
   type SaveAsArtifactState
@@ -2131,13 +2131,19 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
               !managedWorkflow.inspectLoading &&
               managedWorkflow.inspectError ? (
                 <div className="max-h-64 shrink-0 overflow-y-auto border-b border-border-300/50 p-3">
-                  <ErrorNotice
+                  <Alert
+                    level="warning"
                     role="alert"
-                    diagnosticsLabel={t('Diagnostics')}
                     title={t('Version check failed.')}
                     description={managedWorkflow.inspectError.message}
-                    errorCode={managedWorkflow.inspectError.code}
-                    primaryButton={{ label: t('Retry'), onClick: managedWorkflow.refreshInspect }}
+                    diagnostics={{
+                      mode: 'disclosure',
+                      label: t('Diagnostics'),
+                      text: managedWorkflow.inspectError.code
+                    }}
+                    actions={{
+                      primary: { label: t('Retry'), onClick: managedWorkflow.refreshInspect }
+                    }}
                   />
                 </div>
               ) : null}
@@ -2206,21 +2212,20 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
               ) : null}
               {localActionFailure ? (
                 <div className="shrink-0 max-h-[40%] overflow-y-auto">
-                  <LocalFileActionErrorNotice
+                  <LocalFileActionAlert
                     failure={localActionFailure}
                     onDismiss={() => setLocalActionFailure(undefined)}
                   />
                 </div>
               ) : null}
               {attachmentActionFailed && (
-                <ErrorNotice
-                  inline
+                <Alert
+                  level="warning"
+                  variant="inline"
                   role="alert"
                   description={t('Could not attach the file. Try again.')}
-                  dismissButton={{
-                    label: t('Dismiss error'),
-                    onClick: () => setAttachmentActionFailed(false)
-                  }}
+                  dismissLabel={t('Dismiss error')}
+                  onDismiss={() => setAttachmentActionFailed(false)}
                 />
               )}
               <PreviewProvenanceSplit

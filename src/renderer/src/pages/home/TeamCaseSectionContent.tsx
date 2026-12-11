@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { LoaderCircle, RefreshCw, Search, X } from 'lucide-react'
 import { TEAM_CASE_MAX_QUERY_LENGTH } from '../../../../shared/team-cases'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
@@ -10,7 +10,7 @@ import { useSettingsStore } from '@/stores/settings-store'
 import { TeamCaseCard } from './TeamCaseCard'
 import {
   describeTeamCaseError,
-  teamCaseErrorNoticeActions,
+  teamCaseAlertActions,
   resolveTeamCaseAccessError
 } from './team-case-errors'
 import { useTeamCaseSearchActions, useTeamCaseStore } from '@/stores/team-cases-store'
@@ -61,7 +61,7 @@ export const TeamCaseSectionContent = ({
     refresh()
   }
   const errorNoticeActions = errorPresentation
-    ? teamCaseErrorNoticeActions(errorPresentation, t, {
+    ? teamCaseAlertActions(errorPresentation, t, {
         onOpenTeamSettings: showTeamSettingsAction ? () => openSettingsToPanel('team') : undefined,
         onRetry: handleRetry
       })
@@ -116,12 +116,12 @@ export const TeamCaseSectionContent = ({
       ) : null}
 
       {errorPresentation && items.length === 0 ? (
-        <ErrorNotice
-          inline={variant === 'home'}
+        <Alert
           level={errorPresentation.level}
+          variant={variant === 'home' ? 'inline' : 'card'}
           title={errorPresentation.title}
           description={errorPresentation.description}
-          {...errorNoticeActions}
+          actions={errorNoticeActions}
         />
       ) : loading && items.length === 0 ? (
         <div
@@ -152,12 +152,12 @@ export const TeamCaseSectionContent = ({
       ) : items.length > 0 ? (
         <div className="space-y-3">
           {errorPresentation ? (
-            <ErrorNotice
-              inline
+            <Alert
               level={errorPresentation.level}
+              variant="inline"
               title={errorPresentation.title}
               description={errorPresentation.description}
-              {...errorNoticeActions}
+              actions={errorNoticeActions}
             />
           ) : null}
 

@@ -7,7 +7,7 @@ import { ChevronRight, Clock3, Search, MoreHorizontal, Plus, X } from 'lucide-re
 import { useTranslation } from 'react-i18next'
 import type { ScheduleSummary } from '../../../../../shared/session-schedules'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { ScheduleRunStatus, ScheduleStatus } from './ScheduleRunStatus'
 import { useSessionStore } from '@/stores/session-store'
 import { useNavigationStore } from '@/stores/navigation-store'
@@ -200,8 +200,9 @@ export function SchedulePage({
           </Button>
         )}
         {Boolean(error || mutationError || selectionError) && (
-          <ErrorNotice
-            inline
+          <Alert
+            level="warning"
+            variant="inline"
             title={t('Schedule')}
             description={scheduleErrorText(error || mutationError || selectionError, t)}
           />
@@ -354,20 +355,23 @@ export function SchedulePage({
           }}
         >
           {Boolean(mutationError) && (
-            <ErrorNotice
-              inline
+            <Alert
+              level="warning"
+              variant="inline"
               title={t('Schedule')}
               description={scheduleErrorText(mutationError, t)}
             />
           )}
         </ConfirmActionDialog>
         {copySource && !copyDetail && (
-          <ErrorNotice
-            inline
+          <Alert
             level={copyError ? 'error' : 'info'}
+            variant="inline"
             description={copyError ? scheduleErrorText(copyError, t) : t('Loading…')}
-            primaryButton={copyError ? { label: t('Retry'), onClick: retryCopy } : undefined}
-            secondaryButton={{ label: t('Cancel'), onClick: () => setCopySource(null) }}
+            actions={{
+              primary: copyError ? { label: t('Retry'), onClick: retryCopy } : undefined,
+              secondary: { label: t('Cancel'), onClick: () => setCopySource(null) }
+            }}
           />
         )}
         {copySource && copyDetail && (

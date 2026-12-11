@@ -7,7 +7,7 @@ import { useNearViewport } from './previews/useNearViewport'
 import { ReplayFileRow } from './replay/ReplayFileRow'
 import { readReplayResource, type ReplayPreparedResource } from './replay/replay-resources'
 import { SessionReviewerPanel } from './SessionReviewerPanel'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   Select,
   SelectContent,
@@ -164,15 +164,17 @@ const RecordedNotebook = ({
   }, [source.projectId, source.sessionId, source.workspaceCwd, source.fingerprint, index, attempt])
   if (error)
     return (
-      <ErrorNotice
-        tone="amber"
+      <Alert
+        level="warning"
         description={t('The recorded evidence is unavailable.')}
-        primaryButton={{
-          label: t('Retry'),
-          onClick: () => {
-            setRun(undefined)
-            setError(false)
-            setAttempt((value) => value + 1)
+        actions={{
+          primary: {
+            label: t('Retry'),
+            onClick: () => {
+              setRun(undefined)
+              setError(false)
+              setAttempt((value) => value + 1)
+            }
           }
         }}
       />

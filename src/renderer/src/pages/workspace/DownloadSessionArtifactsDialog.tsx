@@ -4,7 +4,7 @@ import { Archive, Download, LoaderCircle, X } from 'lucide-react'
 import * as Dialog from '@/components/ui/dialog'
 
 import { useArtifactSaveProgress } from './use-artifact-save-progress'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
   dialogCancelButtonClassName,
@@ -370,8 +370,9 @@ const DownloadSessionArtifactsDialog = ({
                 {t('Cancellation takes effect at the next safe stopping point.')}
               </p>
               {transfer.progressUnavailable ? (
-                <ErrorNotice
-                  inline
+                <Alert
+                  level="warning"
+                  variant="inline"
                   role="alert"
                   description={t(
                     'Download progress is temporarily unavailable. The download is still running.'
@@ -379,8 +380,9 @@ const DownloadSessionArtifactsDialog = ({
                 />
               ) : null}
               {transfer.cancelError ? (
-                <ErrorNotice
-                  inline
+                <Alert
+                  level="warning"
+                  variant="inline"
                   role="alert"
                   description={t(
                     'Could not cancel the download. It is still running; try Cancel again.'

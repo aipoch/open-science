@@ -2,9 +2,8 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, LoaderCircle } from 'lucide-react'
 import { OpenScienceLogoLoader } from '@/components/OpenScienceLogoLoader'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { RuntimeDiagnostics } from './runtime-diagnostics'
 import { saveRuntimeDiagnostics } from './save-runtime-diagnostics'
 import type { RuntimeStartupState } from '../../../shared/runtime-startup'
 
@@ -73,20 +72,23 @@ export const RuntimeStartupGate = ({ children }: { children: ReactNode }): React
     return (
       <main className="flex min-h-svh items-center justify-center bg-background px-6">
         {failed ? (
-          <ErrorNotice
-            fullPage
+          <Alert
+            level="warning"
+            variant="page"
             title={t("Open-Science couldn't start")}
             description={t('The app could not be checked. Try again.')}
-            primaryButton={{
-              label: t('Retry'),
-              onClick: () => {
-                setFailed(false)
-                setAttempt((value) => value + 1)
+            actions={{
+              primary: {
+                label: t('Retry'),
+                onClick: () => {
+                  setFailed(false)
+                  setAttempt((value) => value + 1)
+                }
+              },
+              secondary: {
+                label: t('Quit', { context: 'verb', ns: 'common' }),
+                onClick: () => void api?.quit()
               }
-            }}
-            secondaryButton={{
-              label: t('Quit', { context: 'verb', ns: 'common' }),
-              onClick: () => void api?.quit()
             }}
           />
         ) : (
@@ -196,11 +198,11 @@ export const RuntimeStartupGate = ({ children }: { children: ReactNode }): React
         className="w-full max-w-lg"
         data-testid={confirmation ? 'runtime-startup-confirmation-S17' : undefined}
       >
-        <ErrorNotice
-          fullPage
+        <Alert
+          level="warning"
+          variant="page"
           icon={busy ? LoaderCircle : AlertTriangle}
           iconClassName={busy ? 'animate-spin motion-reduce:animate-none' : undefined}
-          tone="amber"
           title={confirmation ? t('Continue opening Open-Science?') : title}
           description={
             confirmation
@@ -209,15 +211,34 @@ export const RuntimeStartupGate = ({ children }: { children: ReactNode }): React
                 )
               : description
           }
-          secondaryButton={
-            confirmation
-              ? { label: t('Cancel'), variant: 'ghost', onClick: () => setConfirmation(false) }
-              : !actionable || (!canProceed && !fallback)
-                ? undefined
-                : { label: quit, variant: 'ghost', onClick: () => void api?.quit() }
-          }
-          primaryButton={
-            !actionable
+          diagnostics={{
+            mode: 'disclosure',
+            label: t('Diagnostics'),
+            text: diagnosticsText,
+            children: (
+              <>
+                <p className="my-2 text-xs text-muted-foreground">
+                  {t('Review local paths before sharing. Nothing is sent automatically.')}
+                </p>
+                <Button variant="outline" onClick={() => saveRuntimeDiagnostics(diagnosticsText)}>
+                  {t('Save diagnostics')}
+                </Button>
+              </>
+            )
+          }}
+          className="[&_pre]:max-h-52 [&_pre]:overflow-auto"
+          actions={{
+            extra:
+              (fallback || failure) && !confirmation ? (
+                <Button
+                  variant="outline"
+                  className="mt-3"
+                  onClick={() => saveRuntimeDiagnostics(diagnosticsText)}
+                >
+                  {t('Save diagnostics')}
+                </Button>
+              ) : null,
+            primary: !actionable
               ? undefined
               : fallback || failure
                 ? { label: t('Try again'), disabled: false, onClick: tryAgain }
@@ -239,8 +260,13 @@ export const RuntimeStartupGate = ({ children }: { children: ReactNode }): React
                       else if (retryOnly && api) void perform(api.recover)
                       else setConfirmation(true)
                     }
-                  }
-          }
+                  },
+            secondary: confirmation
+              ? { label: t('Cancel'), variant: 'ghost', onClick: () => setConfirmation(false) }
+              : !actionable || (!canProceed && !fallback)
+                ? undefined
+                : { label: quit, variant: 'ghost', onClick: () => void api?.quit() }
+          }}
         >
           {!confirmation &&
           !failure &&
@@ -249,17 +275,7 @@ export const RuntimeStartupGate = ({ children }: { children: ReactNode }): React
               {t('The app could not be checked. Try again.')}
             </p>
           ) : null}
-          {(fallback || failure) && !confirmation ? (
-            <Button
-              variant="outline"
-              className="mt-3"
-              onClick={() => saveRuntimeDiagnostics(diagnosticsText)}
-            >
-              {t('Save diagnostics')}
-            </Button>
-          ) : null}
-          <RuntimeDiagnostics text={diagnosticsText} />
-        </ErrorNotice>
+        </Alert>
       </div>
     </main>
   )

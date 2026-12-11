@@ -1,5 +1,4 @@
-import { InlineNotice } from '@/components/ui/inline-notice'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import type { SkillReplacementPreview } from '@aipoch/skills/document'
 import { Upload } from 'lucide-react'
 import { useState } from 'react'
@@ -21,10 +20,10 @@ const mb = (bytes: number): string => `${Math.round(bytes / (1024 * 1024))} MB`
 const ErrorBanner = ({ notice }: { notice: Notice }): React.JSX.Element => {
   const { t } = useTranslation()
   return (
-    <ErrorNotice
-      inline
+    <Alert
+      level="warning"
+      variant="inline"
       role="alert"
-      tone="amber"
       className="mt-3"
       description={t(notice.key, notice.params)}
     />
@@ -36,21 +35,29 @@ const ErrorBanner = ({ notice }: { notice: Notice }): React.JSX.Element => {
 const SkippedNote = ({ items }: { items: SkippedEntry[] }): React.JSX.Element => {
   const { t } = useTranslation()
   return (
-    <InlineNotice className="mt-3 text-xs">
-      <p className="font-medium text-foreground">
-        {t('Skipped {{count}} skills', {
-          defaultValue_one: 'Skipped {{count}} skill',
-          count: items.length
-        })}
-      </p>
-      <ul className="mt-1 flex flex-col gap-0.5">
-        {items.map((item) => (
-          <li key={`${item.fileName}:${item.source}`} className="truncate">
-            {item.source} — {item.reason}
-          </li>
-        ))}
-      </ul>
-    </InlineNotice>
+    <Alert
+      level="warning"
+      variant="inline"
+      role="note"
+      className="mt-3 text-xs"
+      description={
+        <>
+          <p className="font-medium text-foreground">
+            {t('Skipped {{count}} skills', {
+              defaultValue_one: 'Skipped {{count}} skill',
+              count: items.length
+            })}
+          </p>
+          <ul className="mt-1 flex flex-col gap-0.5">
+            {items.map((item) => (
+              <li key={`${item.fileName}:${item.source}`} className="truncate">
+                {item.source} — {item.reason}
+              </li>
+            ))}
+          </ul>
+        </>
+      }
+    />
   )
 }
 

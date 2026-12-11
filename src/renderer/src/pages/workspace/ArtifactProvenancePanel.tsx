@@ -1,6 +1,5 @@
 import { WorkspaceImageToolCard } from './WorkspaceImageToolCard'
-import { ErrorNotice } from '@/components/error-notice'
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import { useSessionStore } from '@/stores/session-store'
 import { usePackageOperationStore, sessionExportLocked } from '../../stores/package-operation-store'
 import { Tabs } from 'radix-ui'
@@ -43,7 +42,7 @@ import { Button } from '@/components/ui/button'
 import {
   noticeIconClassNames,
   noticeToneClassNames,
-  type NoticeLevel
+  type AlertLevel
 } from '@/components/ui/notice-chrome'
 import { cn } from '@/lib/utils'
 import { EnvironmentPackageSearch } from './EnvironmentPackageSearch'
@@ -447,7 +446,7 @@ const CodeReconstructionUnavailableTip = ({
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
 
-  const level: NoticeLevel =
+  const level: AlertLevel =
     reason === 'record-invalid' ? 'error' : reason === 'script-not-applicable' ? 'info' : 'warning'
 
   const title =
@@ -473,7 +472,7 @@ const CodeReconstructionUnavailableTip = ({
         <TooltipTrigger asChild>
           <button
             type="button"
-            data-notice-level={level}
+            data-alert-level={level}
             aria-label={title}
             className={cn(
               'inline-flex size-5 shrink-0 cursor-help items-center justify-center rounded-full transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
@@ -1842,13 +1841,13 @@ const ArtifactProvenancePanel = ({
     codeReconstructionState?.state === 'cached' ? codeReconstructionState.value : undefined
 
   const editSummary = isUserEdit ? (
-    <ErrorNotice
+    <Alert
       level="info"
       className="w-full min-w-0 whitespace-normal [overflow-wrap:anywhere]"
       title={t('v{{version}} contains manual edits', {
         version: selectedVersionDescriptor?.versionNumber
       })}
-      content={
+      description={
         <div className="space-y-1.5 text-xs">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span>{t('Manually edited in Open-Science')}</span>
@@ -2007,14 +2006,18 @@ const ArtifactProvenancePanel = ({
           <section className="px-4 py-3">{editSummary}</section>
         ) : null}
         {!error && isLegacyVersion ? (
-          <ErrorNotice
+          <Alert
             level="warning"
             className="w-full rounded-none"
             title={t('Execution evidence is incomplete for v{{version}}', {
               version: selectedVersionDescriptor?.versionNumber
             })}
-            description={t('Provenance is not available for this legacy version.')}
-            content={<ExecutionEvidenceDetails key={provenanceKey + ':legacy'} reason="legacy" />}
+            description={
+              <>
+                <div>{t('Provenance is not available for this legacy version.')}</div>
+                {<ExecutionEvidenceDetails key={provenanceKey + ':legacy'} reason="legacy" />}
+              </>
+            }
           />
         ) : null}
         {!error &&
@@ -2202,11 +2205,15 @@ const ArtifactProvenancePanel = ({
             {generatedCode?.sourceTruncated ||
             (codeReconstructionState?.state === 'ready' &&
               codeReconstructionState.sourceTruncated) ? (
-              <InlineNotice className="m-2">
-                {t(
+              <Alert
+                level="warning"
+                variant="inline"
+                role="note"
+                className="m-2"
+                description={t(
                   'The immutable Execution Log was bounded; the reconstruction may include a provenance-gap comment.'
                 )}
-              </InlineNotice>
+              />
             ) : null}
             {codeReconstructionResult?.status === 'generating' ? (
               <div
@@ -2329,8 +2336,12 @@ const ArtifactProvenancePanel = ({
           ) : !provenance ? null : executionRuns.length > 0 ? (
             <div>
               {executionTruncation ? (
-                <InlineNotice className="m-2">
-                  {t(
+                <Alert
+                  level="warning"
+                  variant="inline"
+                  role="note"
+                  className="m-2"
+                  description={t(
                     'Execution evidence was bounded for storage: omitted {{runs}} earlier runs, {{outputs}} outputs, and {{inputs}} inputs.',
                     {
                       runs: executionTruncation.omittedLeadingRunCount,
@@ -2338,7 +2349,7 @@ const ArtifactProvenancePanel = ({
                       inputs: executionTruncation.omittedInputCount
                     }
                   )}
-                </InlineNotice>
+                />
               ) : null}
               <div className={tabActionBarClassName}>
                 <Button
@@ -2644,14 +2655,22 @@ const ArtifactProvenancePanel = ({
               <>
                 <ExecutionContextDetails value={environment.execution_context} />
                 {captureProblems.length > 0 ? (
-                  <InlineNotice role="status" className="text-xs">
-                    <p className="font-medium">{t('Partial capture details')}</p>
-                    <ul className="mt-1 list-disc space-y-1 pl-4">
-                      {captureProblems.map((warning) => (
-                        <li key={warning}>{environmentWarningLabel(warning, t)}</li>
-                      ))}
-                    </ul>
-                  </InlineNotice>
+                  <Alert
+                    level="warning"
+                    variant="inline"
+                    role="status"
+                    className="text-xs"
+                    description={
+                      <>
+                        <p className="font-medium">{t('Partial capture details')}</p>
+                        <ul className="mt-1 list-disc space-y-1 pl-4">
+                          {captureProblems.map((warning) => (
+                            <li key={warning}>{environmentWarningLabel(warning, t)}</li>
+                          ))}
+                        </ul>
+                      </>
+                    }
+                  />
                 ) : null}
                 <details className="border-b border-border-300/60 pb-3 text-xs">
                   <summary className="w-fit cursor-pointer rounded-sm font-medium text-text-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">

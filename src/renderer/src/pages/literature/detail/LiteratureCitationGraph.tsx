@@ -5,7 +5,7 @@ import { Tabs } from 'radix-ui'
 import type { LiteratureItemView } from '@aipoch/literature-library/contracts'
 import type { LiteratureRelatedRecord } from '@aipoch/literature-discovery/contracts'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   citationGraphRecordsMatch,
   normalizeCitationPaperId,
@@ -236,9 +236,10 @@ function CitationGraphSession({
         ) : null}
       </div>
       {referenceChanged && !onReferenceChanged ? (
-        <ErrorNotice
+        <Alert
+          level="warning"
+          variant="inline"
           className="mx-5 mt-3"
-          inline
           role="alert"
           description={t('This reference changed. Reopen its details and try again.')}
         />
