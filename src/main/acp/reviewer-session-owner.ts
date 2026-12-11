@@ -89,6 +89,7 @@ export type ReviewerSessionResult = {
   cwd: string
   promptPrefix?: string
   role: ReviewerSessionRole
+  initialOutputTruncated?: () => Promise<boolean>
 }
 
 export type ReviewerSessionDisposition = {

@@ -636,22 +636,18 @@ const WorkspaceMessageReview = ({
         turnMessageId,
         activeBranchMessageIds
       )
-      const savedScopes = new Set<string>()
+      const seenScopes = new Set<string>()
       const visibleIds: string[] = []
-      // Keep the old run in history. Its live warning is obsolete once a newer result exists
-      // for the same audited turn, frame and branch.
+      // The newest attempt owns progress or an incomplete warning for this scope.
+      // Keep earlier results in the transcript and all attempts in history.
       for (let index = reviews.length - 1; index >= 0; index--) {
         const review = reviews[index]
         const { turnMessageId, agentFrameId, messageBranchId } = review.scope
         const scopeKey = JSON.stringify([turnMessageId, agentFrameId, messageBranchId])
-        if (review.lifecycle === 'error' && savedScopes.has(scopeKey)) continue
-        if (
-          review.lifecycle !== 'error' &&
-          (review.outcome !== null ||
-            review.checks.some((check) => check.status === 'warn' || check.status === 'fail'))
-        ) {
-          savedScopes.add(scopeKey)
-        }
+        const hasResult =
+          review.outcome !== null || review.checks.length > 0 || !!review.submittedChecks?.length
+        if (seenScopes.has(scopeKey) && !hasResult) continue
+        seenScopes.add(scopeKey)
         visibleIds.push(review.id)
       }
       return visibleIds.reverse()

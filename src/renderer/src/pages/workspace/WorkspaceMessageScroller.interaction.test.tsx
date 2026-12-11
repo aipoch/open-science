@@ -2177,9 +2177,31 @@ describe('WorkspaceMessageScroller artifact click behavior', () => {
         createdAt: 2_000,
         updatedAt: 2_000
       }
-      const oldCard = (): Element | null =>
-        container.querySelector('[data-review-id="historical-error"]')
+      const card = (id: string): HTMLElement | null =>
+        container.querySelector(`[data-review-id="${id}"]`)
+      const saved: ReviewWithChecks = {
+        ...original,
+        id: 'saved-review',
+        lifecycle: 'complete',
+        outcome: 'flagged',
+        errorMessage: undefined,
+        checks: [
+          {
+            id: 'saved-check',
+            reviewId: 'saved-review',
+            status: 'fail',
+            resolution: 'open',
+            claim: 'Previously reviewed claim',
+            evidence: 'Previously saved evidence',
+            sortIndex: 0,
+            reflagCount: 0
+          }
+        ],
+        createdAt: 500,
+        updatedAt: 500
+      }
       await act(async () => {
+        store.handleReviewUpdate({ review: saved })
         store.handleReviewUpdate({
           review: {
             ...replacement,
@@ -2189,17 +2211,64 @@ describe('WorkspaceMessageScroller artifact click behavior', () => {
             outcome: 'pass'
           }
         })
+      })
+      expect(card(original.id)).not.toBeNull()
+
+      await act(async () => {
         store.handleReviewUpdate({ review: replacement })
       })
-      expect(oldCard()).not.toBeNull()
+      expect(card(replacement.id)?.textContent).toContain('Reviewing...')
+      expect(card(original.id)).toBeNull()
+      expect(card(saved.id)?.textContent).toContain('1 finding')
+
+      const delayedOlderRun = {
+        ...replacement,
+        id: 'delayed-older-run',
+        createdAt: 1_500,
+        updatedAt: 3_500
+      }
+      await act(async () => {
+        store.handleReviewUpdate({
+          review: { ...replacement, lifecycle: 'error', updatedAt: 3_000 }
+        })
+        store.handleReviewUpdate({ review: delayedOlderRun })
+      })
+      expect(card(delayedOlderRun.id)).toBeNull()
+      await act(async () => {
+        store.handleReviewUpdate({
+          review: { ...delayedOlderRun, lifecycle: 'error', updatedAt: 3_600 }
+        })
+      })
+      expect(card(delayedOlderRun.id)).toBeNull()
+      expect(card(original.id)).toBeNull()
+      expect(card(replacement.id)?.textContent).toContain('Review incomplete')
+      const retryReplacement = Array.from(card(replacement.id)!.querySelectorAll('button')).find(
+        (button) => button.textContent === 'Re-run review'
+      )
+      expect(retryReplacement?.disabled).toBe(false)
+      await act(async () => {
+        retryReplacement!.click()
+      })
+      expect(run).toHaveBeenCalledTimes(2)
 
       await act(async () => {
         store.handleReviewUpdate({
-          review: { ...replacement, lifecycle: 'complete', outcome: 'pass', updatedAt: 3_000 }
+          review: {
+            ...replacement,
+            id: 'successful-retry',
+            lifecycle: 'complete',
+            outcome: 'pass',
+            createdAt: 4_000,
+            updatedAt: 4_000
+          }
         })
       })
-      expect(oldCard()).toBeNull()
-      expect(store.getReviewsForSession('session-1', 'default')).toContain(original)
+      expect(card(replacement.id)).toBeNull()
+      expect(card('another-branch-result')?.textContent).toContain('No issues found')
+      expect(card(saved.id)?.textContent).toContain('1 finding')
+      expect(store.getReviewsForSession('session-1', 'default').map((review) => review.id)).toEqual(
+        expect.arrayContaining([original.id, replacement.id, delayedOlderRun.id, saved.id])
+      )
     }
   )
 

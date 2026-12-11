@@ -46,7 +46,9 @@ const listen = async (server: Server): Promise<number> => {
 const close = (server: Server): Promise<void> =>
   new Promise((resolve) => server.close(() => resolve()))
 
-const startModel = async (): Promise<{
+const startModel = async (
+  initialFinish: 'stop' | 'length'
+): Promise<{
   baseUrl: string
   requests: ModelRequest[]
   close: () => Promise<void>
@@ -115,9 +117,14 @@ const startModel = async (): Promise<{
         model: body.model,
         choices: [{ index: 0, delta: value, finish_reason: reason }]
       })}\n\n`
+    const finishReason = tool
+      ? 'tool_calls'
+      : lastUser.includes(recoveryMarker)
+        ? 'stop'
+        : initialFinish
     response
       .writeHead(200, { 'content-type': 'text/event-stream' })
-      .end(event(delta, null) + event({}, tool ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n')
+      .end(event(delta, null) + event({}, finishReason) + 'data: [DONE]\n\n')
   })
   const port = await listen(server)
   return {
@@ -134,9 +141,17 @@ const startModel = async (): Promise<{
 // Reviewer MCP server, and database are real. The loopback model scripts calls and checks the wire.
 // The 2.x run needs the Reviewer MCP setup from the separate OpenCode permissions change.
 const executablePath = process.env.OPENCODE_REVIEWER_TEST_PATH
-it.runIf(executablePath)(
-  'sends Reviewer instructions and recovers an invalid submission through OpenCode',
-  async () => {
+it.runIf(executablePath).for(['stop', 'length'] as const)(
+  'handles an invalid Reviewer submission through OpenCode when the model finishes with %s',
+  { timeout: 60_000 },
+  async (initialFinish, context) => {
+    const nativeVersion = parseVersion(
+      execFileSync(executablePath!, ['--version'], { encoding: 'utf8', timeout: 5000 })
+    )
+    expect(nativeVersion).toMatch(/^[12]\./)
+    const major = nativeVersion!.startsWith('2.') ? 2 : 1
+    if (initialFinish === 'length' && major !== 1) return context.skip()
+
     const root = await realpath(
       await mkdtemp(join(tmpdir(), 'open-science-opencode-reviewer-integration-'))
     )
@@ -145,16 +160,11 @@ it.runIf(executablePath)(
     )
     const workspace = join(root, 'workspace')
     await mkdir(workspace)
-    const model = await startModel()
+    const model = await startModel(initialFinish)
     onTestFinished(model.close)
     const db = createProjectDbClient(root)
     onTestFinished(() => db.$disconnect())
 
-    const nativeVersion = parseVersion(
-      execFileSync(executablePath!, ['--version'], { encoding: 'utf8', timeout: 5000 })
-    )
-    expect(nativeVersion).toMatch(/^[12]\./)
-    const major = nativeVersion!.startsWith('2.') ? 2 : 1
     const framework = createOpencodeFramework({
       sourceEnv: { PATH: process.env.PATH, TMPDIR: root }
     })
@@ -281,14 +291,17 @@ it.runIf(executablePath)(
       reviewerTimeoutMs: 25_000
     })
     const reviewerRequests = model.requests
-    expect(review, review.errorMessage ?? 'Reviewer did not persist a result').toMatchObject({
-      lifecycle: 'complete',
-      outcome: 'pass',
-      checks: []
-    })
+    const expectedResult =
+      initialFinish === 'length'
+        ? {
+            lifecycle: 'error',
+            outcome: null,
+            errorMessage: expect.stringContaining('model output limit')
+          }
+        : { lifecycle: 'complete', outcome: 'pass' }
+    expect(review, review.errorMessage).toMatchObject({ ...expectedResult, checks: [] })
     expect(await db.review.findUnique({ where: { id: review.id } })).toMatchObject({
-      lifecycle: 'complete',
-      outcome: 'pass'
+      ...expectedResult
     })
     const toolOutputs = reviewerRequests
       .flatMap(({ messages }) => messages)
@@ -302,10 +315,14 @@ it.runIf(executablePath)(
         .map(({ content }) => JSON.stringify(content))
         .filter((content) => content.includes(recoveryMarker))
     )
-    expect(recoveryMessages.size).toBe(1)
-    const [recoveryMessage] = recoveryMessages
-    expect(recoveryMessage).toContain('checks[0].locator does not match frozen block 1.')
-    expect(recoveryMessage).not.toContain('untrusted-fixture-hash')
+    if (initialFinish === 'length') {
+      expect(recoveryMessages.size).toBe(0)
+    } else {
+      expect(recoveryMessages.size).toBe(1)
+      const [recoveryMessage] = recoveryMessages
+      expect(recoveryMessage).toContain('checks[0].locator does not match frozen block 1.')
+      expect(recoveryMessage).not.toContain('untrusted-fixture-hash')
+    }
     const initialRequest = reviewerRequests.find(
       ({ messages, tools }) =>
         tools?.some(
@@ -334,7 +351,8 @@ it.runIf(executablePath)(
     expect(toolOutputs).toContainEqual(
       expect.stringContaining('checks[0].locator does not match frozen block 1.')
     )
-    expect(toolOutputs).toContainEqual(expect.stringContaining('Review checks accepted.'))
-  },
-  60_000
+    if (initialFinish === 'stop') {
+      expect(toolOutputs).toContainEqual(expect.stringContaining('Review checks accepted.'))
+    }
+  }
 )

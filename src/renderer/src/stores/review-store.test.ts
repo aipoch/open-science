@@ -98,6 +98,84 @@ describe('review store', () => {
     }
   })
 
+  it.each(['push', 'history load'] as const)(
+    'updates resumed fix-loop findings from a %s without regressing the terminal lifecycle',
+    async (source) => {
+      const withCheck = (check: ReviewCheck): Partial<ReviewWithChecks> => ({
+        checks: [check],
+        submittedChecks: [{ kind: 'new', submissionIndex: 0, check }]
+      })
+      const open = makeCheck()
+      const stopped = makeCheck({ resolution: 'unaddressed', unaddressedTrigger: 'aborted' })
+      const resolved = makeCheck({ resolution: 'resolved' })
+      const running = makeReview({
+        lifecycle: 'running',
+        outcome: null,
+        updatedAt: 2_000,
+        ...withCheck(open)
+      })
+      const terminal = makeReview({ outcome: 'flagged', updatedAt: 2_000, ...withCheck(stopped) })
+      const resumed = { ...running, updatedAt: 3_000, ...withCheck(resolved) }
+      const getForSession = vi.fn().mockResolvedValue([running])
+      vi.stubGlobal('window', { api: { reviewer: { getForSession } } })
+      const store = useReviewStore.getState()
+      const current = (): ReviewWithChecks | undefined =>
+        store.getReviewForTurn('session-1', 'turn-1', 'project-1')
+
+      try {
+        store.handleReviewUpdate({ review: terminal })
+        await store.loadReviewsForSession('session-1', 'project-1')
+        expect(current()).toMatchObject({ lifecycle: 'complete', ...withCheck(stopped) })
+
+        if (source === 'push') {
+          store.handleReviewUpdate({ review: resumed })
+        } else {
+          getForSession.mockResolvedValueOnce([resumed])
+          await store.loadReviewsForSession('session-1', 'project-1')
+        }
+        expect(current()).toMatchObject({
+          lifecycle: 'complete',
+          outcome: 'flagged',
+          updatedAt: 3_000,
+          ...withCheck(resolved)
+        })
+
+        store.handleReviewUpdate({ review: running })
+        await store.loadReviewsForSession('session-1', 'project-1')
+        expect(current()).toMatchObject({ lifecycle: 'complete', ...withCheck(resolved) })
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    }
+  )
+
+  it('keeps newer resumed fix-loop findings when a terminal event arrives late', () => {
+    const store = useReviewStore.getState()
+    const resolved = makeCheck({ resolution: 'resolved' })
+    store.handleReviewUpdate({
+      review: makeReview({
+        lifecycle: 'running',
+        outcome: null,
+        updatedAt: 3_000,
+        checks: [resolved]
+      })
+    })
+    store.handleReviewUpdate({
+      review: makeReview({
+        outcome: 'flagged',
+        updatedAt: 2_000,
+        checks: [makeCheck({ resolution: 'unaddressed', unaddressedTrigger: 'aborted' })]
+      })
+    })
+
+    expect(store.getReviewForTurn('session-1', 'turn-1', 'project-1')).toMatchObject({
+      lifecycle: 'complete',
+      outcome: 'flagged',
+      updatedAt: 3_000,
+      checks: [resolved]
+    })
+  })
+
   it('reads a durable incomplete review on the first history load', async () => {
     const failed = makeReview({ lifecycle: 'error', outcome: null })
     const getForSession = vi.fn().mockResolvedValue([failed])

@@ -591,10 +591,24 @@ export const runReviewAssessment = async (
       reviewerStage = 'initial'
       stopReason = await runReviewerTurn('initial')
       if (stopReason === 'end_turn' && mcpServer.acceptedChecks === undefined) {
+        const deadline = assessmentDeadline ?? 0
         if (abortSignal?.aborted) throw new Error(REVIEWER_ABORTED)
-        if (Date.now() >= (assessmentDeadline ?? 0)) throw new Error(REVIEWER_TIMEOUT)
-        reviewerStage = 'recovery'
-        stopReason = await runReviewerTurn('recovery')
+        if (Date.now() >= deadline) throw new Error(REVIEWER_TIMEOUT)
+        let outputTruncated = false
+        if (built.initialOutputTruncated) {
+          outputTruncated = await waitForAssessmentStep(
+            built.initialOutputTruncated(),
+            deadline,
+            abortSignal
+          )
+          await waitForPendingSubmission()
+        }
+        if (outputTruncated) {
+          stopReason = 'max_tokens'
+        } else if (mcpServer.acceptedChecks === undefined) {
+          reviewerStage = 'recovery'
+          stopReason = await runReviewerTurn('recovery')
+        }
       }
     } finally {
       if (openCodeProbe) {
@@ -716,9 +730,13 @@ export const runReviewAssessment = async (
   }
 
   if (checksReceived === undefined) {
+    const incompleteMessage =
+      stopReason === 'max_tokens'
+        ? 'Reviewer reached the model output limit without an accepted submit_findings submission.'
+        : 'Reviewer stopped without an accepted submit_findings submission.'
     const errorMessage =
       sessionErrorMessage ??
-      'Reviewer stopped without an accepted submit_findings submission.' +
+      incompleteMessage +
         (rejectedToolCalls > 0
           ? ` ${rejectedToolCalls} tool call(s) were also rejected by the permission gate.`
           : '')

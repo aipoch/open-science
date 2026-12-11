@@ -629,6 +629,63 @@ describe('review assessment owner', () => {
     )
   })
 
+  it.each(['truncated', 'time exhausted', 'already accepted', 'late submission'] as const)(
+    'does not start recovery after the initial turn (%s)',
+    async (reason) => {
+      vi.useFakeTimers()
+      try {
+        if (reason !== 'already accepted') {
+          harness.submission = undefined
+          harness.submissionFeedback = 'Read the frozen turn with read_turn.'
+        }
+        const acpRuntime = runtime()
+        const buildReviewerSession = acpRuntime.buildReviewerSession
+        const initialOutputTruncated = vi.fn(() => {
+          if (reason === 'time exhausted') return new Promise<boolean>(() => {})
+          if (reason === 'late submission') {
+            harness.pendingSubmission = new Promise<void>((resolve) =>
+              setTimeout(resolve, 50)
+            ).then(() => harness.submit?.([]))
+          }
+          return Promise.resolve(true)
+        })
+        acpRuntime.buildReviewerSession = async (request) => ({
+          ...(await buildReviewerSession(request)),
+          initialOutputTruncated
+        })
+        const repository = makeRepository()
+        const assessment = runReviewAssessment({
+          ...commonOptions(repository),
+          mode: 'initial',
+          acpRuntime,
+          reviewerTimeoutMs: 100
+        })
+
+        await vi.advanceTimersByTimeAsync(100)
+        const accepted = reason === 'already accepted' || reason === 'late submission'
+        await expect(assessment).resolves.toMatchObject({
+          review: { lifecycle: accepted ? 'complete' : 'error' }
+        })
+        expect(harness.prompts).toHaveLength(1)
+        expect(initialOutputTruncated).toHaveBeenCalledTimes(reason === 'already accepted' ? 0 : 1)
+        expect(repository.commitScopedSubmission).toHaveBeenCalledTimes(accepted ? 1 : 0)
+        if (reason === 'truncated') {
+          expect(logSpies.error).toHaveBeenCalledWith(
+            'review protocol incomplete',
+            expect.objectContaining({ stopReason: 'max_tokens' })
+          )
+        } else if (reason === 'time exhausted') {
+          expect(repository.updateReview).toHaveBeenCalledWith(
+            expect.any(String),
+            expect.objectContaining({ errorMessage: 'reviewer session timed out before stopping' })
+          )
+        }
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+  )
+
   it('waits for a pending submission at the end of the turn before prompting again', async () => {
     harness.submission = undefined
     const submission = Promise.withResolvers<void>()

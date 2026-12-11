@@ -84,6 +84,7 @@ import type {
 } from './backend-generation-owner'
 import type { AcpConnectionCloseWorkflow } from './connection-close-workflow'
 import { AcpOpenCodeNotebook, type OpenCodeNotebookScope } from './opencode-session-tools'
+import { fetchOpenCodeUsageSnapshot } from './opencode-turn-usage'
 import type { AcpConnectionLifecycleWorkflow } from './connection-lifecycle-workflow'
 import type {
   AcpConnectionResourceAttempt,
@@ -2799,8 +2800,8 @@ class AcpRuntime {
   // appear in the snapshot, and callers are responsible for disposing it. This allows background
   // review to run in parallel with the main session without affecting the main state machine.
   async buildReviewerSession(request: ReviewerSessionRequest): Promise<ReviewerSessionResult> {
-    return this.withOperationLease(() =>
-      this.reviewerSessions.create(request, {
+    return this.withOperationLease(async () => {
+      const built = await this.reviewerSessions.create(request, {
         configureModel: async (connection, session) => {
           const backend = this.backendGeneration.current
           if (backend.modelRoute === 'codebuddy-subscription')
@@ -2808,7 +2809,23 @@ class AcpRuntime {
         },
         ensureConnected: (cwd) => this.ensureConnected(cwd)
       })
-    )
+      const usageApi = this.backendGeneration.openCodeUsageApi()
+      if (this.framework.id !== 'opencode' || !usageApi || usageApi.version === 2) return built
+      return {
+        ...built,
+        // OpenCode v1 can report end_turn at its output limit. This is a fresh Reviewer
+        // Session, so its first prompt needs no history baseline to identify a length stop.
+        initialOutputTruncated: async () => {
+          const snapshot = await fetchOpenCodeUsageSnapshot(
+            usageApi,
+            built.session.sessionId,
+            built.cwd,
+            this.options.opencodeUsageFetch
+          )
+          return snapshot?.lastTruncatedAssistantId !== undefined
+        }
+      }
+    })
   }
 
   private assertCurrentConnectedConnection(connection: ClientConnection): void {
