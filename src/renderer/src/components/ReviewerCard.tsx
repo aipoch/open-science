@@ -21,7 +21,6 @@ import {
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
-import { ErrorNotice } from '@/components/error-notice'
 import { OpenScienceThinkingIndicator } from '@/components/OpenScienceThinkingIndicator'
 import {
   presentReviewSubmission,
@@ -284,30 +283,7 @@ export const ReviewerCard = ({
       })
   }
 
-  if (review.lifecycle === 'error') {
-    return (
-      <ErrorNotice
-        className={cn('mt-2', className)}
-        data-testid="reviewer-card"
-        data-review-id={review.id}
-        role="status"
-        level="warning"
-        title={t('Review incomplete')}
-        description={t('This reply has no review result yet.')}
-        content={rerunFailed ? t('Review did not start. Please try again.') : undefined}
-        primaryButton={
-          onRerun && !rerunStarted
-            ? {
-                label: rerunRequested ? t('Re-running…') : t('Re-run review'),
-                onClick: rerun,
-                loading: rerunRequested
-              }
-            : undefined
-        }
-      />
-    )
-  }
-
+  const isIncomplete = review.lifecycle === 'error'
   const isTerminal = review.lifecycle === 'complete'
   const isComplete = isTerminal || isFixLoopActive
 
@@ -345,7 +321,7 @@ export const ReviewerCard = ({
   // describe the current turn. Computed at load time (see flagStaleReviews); only meaningful for a
   // completed review, since running/error reviews have no verdict to go stale.
   const isStale = isTerminal && review.stale === true
-  const isUnverified = review.verificationUnavailable === true
+  const isUnverified = !isIncomplete && review.verificationUnavailable === true
   const isEmptyAssessment =
     isTerminal && review.outcome === 'pass' && review.submittedChecks?.length === 0
   const contextChanged =
@@ -377,10 +353,12 @@ export const ReviewerCard = ({
           )
         })
   const canRerunUnresolved = isTerminal && hasUnresolvedFindings
-  const showRerunNotice = (isStale || canRerunUnresolved) && !rerunStarted
+  const showRerunNotice = isIncomplete || ((isStale || canRerunUnresolved) && !rerunStarted)
+  const rerunFailureMessage = rerunFailed ? t('Review did not start. Please try again.') : undefined
 
   // Compact summary line.
   const summaryText = (): string => {
+    if (isIncomplete) return t('Review incomplete')
     if (isUnverified) return t('Current evidence could not be verified')
     if (isEmptyAssessment) return t('No checkable claims')
     if (isFlagged) {
@@ -401,7 +379,7 @@ export const ReviewerCard = ({
   // Status icon. A stale complete review always shows the warning icon (amber), even a stale pass —
   // the point is "this verdict may not reflect the turn anymore", not the original outcome.
   const statusIcon = ((): React.JSX.Element => {
-    if (isUnverified)
+    if (isIncomplete || isUnverified)
       return (
         <AlertTriangle className="h-3 w-3 text-status-warning-foreground dark:text-status-warning-dark-foreground" />
       )
@@ -444,7 +422,9 @@ export const ReviewerCard = ({
         <span
           className={cn(
             'text-text-300',
-            isFlagged && 'text-status-failure-foreground dark:text-status-failure-dark-foreground'
+            isFlagged && 'text-status-failure-foreground dark:text-status-failure-dark-foreground',
+            isIncomplete &&
+              'text-status-warning-foreground dark:text-status-warning-dark-foreground'
           )}
         >
           {summaryText()}
@@ -535,27 +515,39 @@ export const ReviewerCard = ({
         </div>
       )}
 
-      {/* Stale notice + explicit re-run: the verdict above may no longer describe the turn (an artifact
-          was edited after the review ran). This is the actionable refresh path for THIS review's turn —
-          including earlier turns that the composer's "Request review" (last-turn only) cannot reach. */}
       {showRerunNotice && (
         <div
           className="mt-2 flex items-center justify-between gap-2 rounded-md bg-bg-300 px-2 py-1"
-          data-testid={isStale ? 'reviewer-stale-notice' : 'reviewer-unresolved-notice'}
-        >
-          <span className="text-[11px] text-status-warning-foreground dark:text-status-warning-dark-foreground">
-            {rerunFailed
-              ? t('Review did not start. Please try again.')
+          data-testid={
+            isIncomplete
+              ? undefined
               : isStale
-                ? t('Turn changed after this review ran.')
-                : t('Issues found')}
-          </span>
-          {onRerun && (
+                ? 'reviewer-stale-notice'
+                : 'reviewer-unresolved-notice'
+          }
+        >
+          {isIncomplete ? (
+            <div className="min-w-0 text-[11px] text-text-300" role="status">
+              <p>{t('This reply has no review result yet.')}</p>
+              {rerunFailureMessage && (
+                <p className="text-status-warning-foreground dark:text-status-warning-dark-foreground">
+                  {rerunFailureMessage}
+                </p>
+              )}
+            </div>
+          ) : (
+            <span className="text-[11px] text-status-warning-foreground dark:text-status-warning-dark-foreground">
+              {rerunFailureMessage ??
+                (isStale ? t('Turn changed after this review ran.') : t('Issues found'))}
+            </span>
+          )}
+          {onRerun && !rerunStarted && (
             <button
               type="button"
               // Disable immediately on click so a double-click (or an impatient second click before the
               // review flips to 'running') can't launch two reviews; main also dedups concurrent runs.
               disabled={rerunRequested}
+              aria-busy={rerunRequested}
               className="shrink-0 rounded bg-bg-000 px-2 py-0.5 text-[11px] text-status-warning-foreground dark:text-status-warning-dark-foreground transition-colors hover:bg-bg-300 disabled:cursor-default disabled:opacity-50"
               onClick={rerun}
             >

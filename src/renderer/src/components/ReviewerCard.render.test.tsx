@@ -1133,10 +1133,10 @@ describe('ReviewerCard — incomplete review', () => {
       root.render(<ReviewerCard review={errorReview} defaultExpanded />)
     })
 
-    const status = container.querySelector('[role="status"]')
-    expect(status?.textContent).toBe('Review incompleteThis reply has no review result yet.')
+    expect(container.textContent).toContain('Review incomplete')
+    expect(container.textContent).toContain('This reply has no review result yet.')
     expect(container.textContent).not.toContain(errorReview.errorMessage)
-    expect(container.querySelector('button')).toBeNull()
+    expect(container.textContent).not.toContain('Re-run review')
     expect(container.querySelector('pre, details')).toBeNull()
   })
 
@@ -1146,8 +1146,9 @@ describe('ReviewerCard — incomplete review', () => {
       root.render(<ReviewerCard review={errorReview} onRerun={onRerun} />)
     })
 
-    const retry = container.querySelector('button')!
-    expect(retry.textContent).toBe('Re-run review')
+    const retry = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Re-run review'
+    )!
     await act(async () => retry.click())
     expect(container.textContent).toContain('Review did not start. Please try again.')
     expect(container.textContent).toContain('This reply has no review result yet.')
@@ -1157,7 +1158,7 @@ describe('ReviewerCard — incomplete review', () => {
     expect(onRerun).toHaveBeenCalledTimes(2)
     expect(onRerun).toHaveBeenLastCalledWith(errorReview)
     expect(container.textContent).not.toContain('Review did not start.')
-    expect(container.querySelector('button')).toBeNull()
+    expect(container.textContent).not.toContain('Re-run review')
   })
 })
 
