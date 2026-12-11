@@ -433,7 +433,9 @@ const createAcpHandlerWorkflows = (
       try {
         const resume = async (projectId: string): Promise<AcpCreateSessionResponse> => {
           const bound = bindResumeRequestToProject(request, projectId)
-          const detached = !runtime.hasLiveSession(projectId, request.sessionId)
+          const detached =
+            interruptedTurnSessions !== undefined &&
+            !runtime.hasLiveSession(projectId, request.sessionId)
           if (detached && interruptedTurnSessions?.prepareRuntimeResume) {
             await traceMainSendWait('resume-cleanup', () =>
               interruptedTurnSessions.prepareRuntimeResume!(projectId, request.sessionId)
