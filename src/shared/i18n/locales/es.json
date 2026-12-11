@@ -1680,6 +1680,7 @@
     "Downloads a self-contained Claude — no Node.js or npm required.": "Descarga una versión autocontenida de Claude; no requiere Node.js ni npm.",
     "Downloads a self-contained Codex ACP runtime — no Node.js or npm required.": "Descarga un entorno de ejecución autocontenido de Codex ACP; no requiere Node.js ni npm.",
     "Downloads a self-contained OpenCode — no Node.js or npm required.": "Descarga una versión autocontenida de OpenCode; no requiere Node.js ni npm.",
+    "Drag a tab here": "Arrastre una pestaña aquí",
     "Drag and drop or click to choose": "Arrastre y suelte o haga clic para elegir",
     "Drag and drop or click to upload": "Arrastre y suelte o haga clic para cargar",
     "Drag to rotate · Scroll to zoom · Shift + drag to pan": "Arrastrar para rotar · Usar la rueda para acercar o alejar · Mayús + arrastrar para desplazar",

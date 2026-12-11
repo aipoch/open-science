@@ -506,6 +506,11 @@ const reconcileUploadPreviewItems = (
   return changed ? reconciledItems : items
 }
 
+const canOpenPreviewPanel = (state: PreviewWorkbenchStoreData): boolean => {
+  const layout = useWorkspaceTabs.getState().projects[state.activeProjectId ?? '']
+  return !!(state.items.length || layout?.preview.tabs.length || layout?.previewEmptiedByMove)
+}
+
 export const usePreviewWorkbenchStore = create<PreviewWorkbenchStore>((set, get) => ({
   ...createInitialPreviewWorkbenchState(),
 
@@ -1118,11 +1123,7 @@ export const usePreviewWorkbenchStore = create<PreviewWorkbenchStore>((set, get)
 
   // Records an explicit open request so the resizable panel can expand even if it is already open.
   openPanel: () => {
-    if (
-      get().items.length === 0 &&
-      !useWorkspaceTabs.getState().projects[get().activeProjectId ?? '']?.preview.tabs.length
-    )
-      return
+    if (!canOpenPreviewPanel(get())) return
 
     set((state) => ({
       panelState: 'open',
@@ -1155,12 +1156,7 @@ export const usePreviewWorkbenchStore = create<PreviewWorkbenchStore>((set, get)
   syncPanelState: (panelState) => {
     const sync = (): true => {
       set((state) => ({
-        panelState:
-          panelState === 'open' &&
-          state.items.length === 0 &&
-          !useWorkspaceTabs.getState().projects[state.activeProjectId ?? '']?.preview.tabs.length
-            ? 'collapsed'
-            : panelState
+        panelState: panelState === 'open' && !canOpenPreviewPanel(state) ? 'collapsed' : panelState
       }))
       return true
     }

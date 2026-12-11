@@ -1,4 +1,4 @@
-import { PaneContentHost } from './workspace-tab-layout'
+import { PaneContentHost, WorkspacePaneEmpty } from './workspace-tab-layout'
 import {
   hasWorkspaceStrip,
   TabPresentationContext,
@@ -8,6 +8,7 @@ import { previewLeaveGuards, workbenchPreviewGuardScope } from '@/stores/preview
 import {
   useWorkspaceTabs,
   panePreviewId,
+  otherPane,
   type WorkspaceTabs,
   type WorkspacePane
 } from '@/stores/workspace-tabs-store'
@@ -804,6 +805,8 @@ const WorkspacePanelLayout = ({
       <PanelLeft className="size-4" />
     </button>
   )
+  const isEmptyPane = (pane: WorkspacePane): boolean =>
+    tabs[pane].tabs.length === 0 && tabs[otherPane(pane)].tabs.length > 0
   const tabSlots = (pane: WorkspacePane): React.JSX.Element => {
     const isPreview = pane === 'preview'
     const leadingControl = isPreview
@@ -825,7 +828,11 @@ const WorkspacePanelLayout = ({
           {leadingControl}
           <div className="flex min-w-0 flex-1" ref={isPreview ? setRightStrip : setLeftStrip} />
         </div>
-        <div className="min-h-0 flex-1" ref={isPreview ? setRightBody : setLeftBody} />
+        <div className="min-h-0 flex-1" ref={isPreview ? setRightBody : setLeftBody}>
+          {isEmptyPane(pane) && (isPreview ? preview.state === 'open' : !collapsed) && (
+            <WorkspacePaneEmpty pane={pane} />
+          )}
+        </div>
       </div>
     )
   }
@@ -974,7 +981,7 @@ const WorkspacePanelLayout = ({
         {!isMobile && (
           <PaneContentHost
             target={slots[primaryPane].body}
-            active={!tabs[primaryPane].active?.startsWith('preview:')}
+            active={!isEmptyPane(primaryPane) && !tabs[primaryPane].active?.startsWith('preview:')}
           >
             {conversationNode}
           </PaneContentHost>
@@ -984,7 +991,9 @@ const WorkspacePanelLayout = ({
             {secondaryConversation}
           </PaneContentHost>
         )}
-        {!isMobile && !collapsed && hasPreviewItems ? preview.toggleButton : null}
+        {!isMobile && !collapsed && (hasPreviewItems || tabs.previewEmptiedByMove)
+          ? preview.toggleButton
+          : null}
         {!isMobile && !collapsed && sidebar.state === 'collapsed' && !sidebarToggleInStrip
           ? sidebar.renderToggle(false)
           : null}

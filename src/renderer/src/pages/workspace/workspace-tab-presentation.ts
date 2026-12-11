@@ -52,6 +52,7 @@ export function useProjectTabLayout(
             const group = next.preview
             next = {
               ...next,
+              previewEmptiedByMove: false,
               preview: {
                 tabs: [...group.tabs, key],
                 active:
@@ -109,7 +110,7 @@ export const hasWorkspaceStrip = (
   return (
     tabs.length > 1 ||
     !!tabs[0]?.startsWith('preview:') ||
-    (!!dragged && tabPane(layout, dragged) === otherPane(pane))
+    (tabs.length === 1 && !!dragged && tabPane(layout, dragged) === otherPane(pane))
   )
 }
 
@@ -128,6 +129,35 @@ type TabPresentation = {
   close: (key: WorkspaceTab) => boolean
 }
 export const TabPresentationContext = createContext<TabPresentation | null>(null)
+export const workspaceTabDragType = 'application/x-open-science-workspace-tab'
+
+const setRoundedTabDragImage = (event: DragEvent): void => {
+  const { currentTarget, dataTransfer, clientX, clientY } = event
+  const bounds = currentTarget.getBoundingClientRect()
+  const image = currentTarget.cloneNode(true) as HTMLElement
+  const width = Math.min(bounds.width, 180)
+  image.inert = true
+  image.removeAttribute('id')
+  for (const element of image.querySelectorAll('[id]')) element.removeAttribute('id')
+  image.classList.add('rounded-md', 'overflow-hidden', 'bg-bg-200')
+  // Chromium snapshots the element, including its clip, before the next frame.
+  Object.assign(image.style, {
+    position: 'fixed',
+    top: '-10000px',
+    left: '0',
+    width: `${width}px`,
+    height: `${bounds.height}px`,
+    clipPath: 'inset(0 round var(--radius-md))'
+  })
+  currentTarget.ownerDocument.body.append(image)
+  dataTransfer.setDragImage(
+    image,
+    Math.max(0, Math.min(clientX - bounds.left, width)),
+    Math.max(0, Math.min(clientY - bounds.top, bounds.height))
+  )
+  requestAnimationFrame(() => image.remove())
+}
+
 export function useTabPresentation(
   project: string,
   layout: WorkspaceTabs,
@@ -153,14 +183,15 @@ export function useTabPresentation(
   }, [dragged])
   const select = (key: WorkspaceTab, target?: WorkspacePane): void => {
     const before = useWorkspaceTabs.getState().projects[project] ?? emptyWorkspaceTabs
-    const pane = target ?? tabPane(before, key) ?? 'conversation'
+    const source = tabPane(before, key)
+    const pane = target ?? source ?? 'conversation'
     const outgoing = before[pane].active
     const commit = (): void => {
       const store = usePreviewWorkbenchStore.getState()
       const reveal = (): void => {
         const next = useWorkspaceTabs.getState().projects[project]
         if (pane === 'preview') store.openPanel()
-        else if (next && !next.preview.tabs.length) store.collapsePanel()
+        else if (source === 'preview' && next?.previewEmptiedByMove) store.collapsePanel()
       }
       if (key.startsWith('session:')) {
         useNavigationStore.getState().openSession(project, tabId(key), 'user', reveal, pane)
@@ -183,8 +214,9 @@ export function useTabPresentation(
     dragged,
     select,
     start: (key, e) => {
-      e.dataTransfer.setData('application/x-open-science-workspace-tab', key)
+      e.dataTransfer.setData(workspaceTabDragType, key)
       e.dataTransfer.effectAllowed = 'move'
+      setRoundedTabDragImage(e)
       setDragged(key)
     },
     end: () => setDragged(undefined),
@@ -194,6 +226,9 @@ export function useTabPresentation(
       const pane = tabPane(layout, key)
       useWorkspaceTabs.getState().update(project, (current) => removeWorkspaceTab(current, key))
       const next = useWorkspaceTabs.getState().projects[project]
+      const preview = usePreviewWorkbenchStore.getState()
+      if (pane === 'preview' && !next.preview.tabs.length && preview.panelState === 'open')
+        preview.collapsePanel()
       if (pane && layout[pane].active === key) {
         const fallback = next[pane].active ?? next[otherPane(pane)].active
         if (

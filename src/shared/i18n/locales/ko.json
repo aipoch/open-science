@@ -1636,6 +1636,7 @@
     "Downloads a self-contained Claude — no Node.js or npm required.": "Node.js나 npm 없이 사용할 수 있는 독립 실행형 Claude를 다운로드합니다.",
     "Downloads a self-contained Codex ACP runtime — no Node.js or npm required.": "Node.js나 npm 없이 사용할 수 있는 독립 실행형 Codex ACP 런타임을 다운로드합니다.",
     "Downloads a self-contained OpenCode — no Node.js or npm required.": "Node.js나 npm 없이 사용할 수 있는 독립 실행형 opencode를 다운로드합니다.",
+    "Drag a tab here": "탭을 여기로 끌어오세요",
     "Drag and drop or click to choose": "드래그 앤 드롭하거나 클릭하여 선택하세요.",
     "Drag and drop or click to upload": "드래그 앤 드롭하거나 클릭하여 업로드하세요.",
     "Drag to rotate · Scroll to zoom · Shift + drag to pan": "드래그하여 회전 · 스크롤하여 확대/축소 · Shift + 드래그하여 이동",

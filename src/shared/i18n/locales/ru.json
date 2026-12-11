@@ -1682,6 +1682,7 @@
     "Downloads a self-contained Claude — no Node.js or npm required.": "Скачивает автономный Claude — не требуется Node.js или npm.",
     "Downloads a self-contained Codex ACP runtime — no Node.js or npm required.": "Скачивает автономную среду выполнения Codex ACP — Node.js и npm не требуются.",
     "Downloads a self-contained OpenCode — no Node.js or npm required.": "Скачивает автономный OpenCode — не требуется Node.js или npm.",
+    "Drag a tab here": "Перетащите сюда вкладку",
     "Drag and drop or click to choose": "Перетащите или нажмите, чтобы выбрать",
     "Drag and drop or click to upload": "Перетащите или нажмите, чтобы загрузить",
     "Drag to rotate · Scroll to zoom · Shift + drag to pan": "Перетащите, чтобы повернуть · Прокрутите, чтобы увеличить масштаб · Нажмите Shift + перетащите, чтобы перемещать",

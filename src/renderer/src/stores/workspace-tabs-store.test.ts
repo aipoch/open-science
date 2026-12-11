@@ -6,6 +6,7 @@ import {
   sessionTab,
   draftTab,
   pdfDraftScope,
+  panePreviewId,
   openWorkspaceTab,
   replaceWorkspaceTab,
   useWorkspaceTabs,
@@ -50,5 +51,18 @@ describe('workspace tab placement', () => {
     expect(placeWorkspaceTab(layout, previewTab('x'), 'conversation').conversationCollapsed).toBe(
       false
     )
+  })
+
+  it('keeps an emptied preview reopenable without treating its moved file as the preview owner', () => {
+    const project = 'emptied-preview-project'
+    const file = previewTab('report')
+    openWorkspaceTab(project, file)
+    openWorkspaceTab(project, file, 'conversation')
+    const layout = useWorkspaceTabs.getState().projects[project]
+    expect(layout.preview.tabs).toEqual([])
+    expect(layout.previewEmptiedByMove).toBe(true)
+    expect(panePreviewId('', 'preview', 'report')).toBe('report')
+    expect(panePreviewId(project, 'preview', 'report')).toBeUndefined()
+    expect(placeWorkspaceTab(layout, file, 'preview').previewEmptiedByMove).toBeFalsy()
   })
 })

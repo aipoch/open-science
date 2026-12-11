@@ -1616,6 +1616,7 @@
     "Downloads a self-contained Claude — no Node.js or npm required.": "自己完結型の Claude をダウンロードします。Node.js や npm は必要ありません。",
     "Downloads a self-contained Codex ACP runtime — no Node.js or npm required.": "自己完結型の Codex ACP ランタイムをダウンロードします。Node.js や npm は必要ありません。",
     "Downloads a self-contained OpenCode — no Node.js or npm required.": "自己完結型の OpenCode をダウンロードします。Node.js や npm は必要ありません。",
+    "Drag a tab here": "ここにタブをドラッグ",
     "Drag and drop or click to choose": "ドラッグアンドドロップまたはクリックして選択します",
     "Drag and drop or click to upload": "ドラッグアンドドロップまたはクリックしてアップロードします",
     "Drag to rotate · Scroll to zoom · Shift + drag to pan": "ドラッグして回転 · スクロールしてズーム · Shift + ドラッグしてパン",

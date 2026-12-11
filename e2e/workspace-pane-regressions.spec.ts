@@ -243,6 +243,66 @@ test('collapses the sidebar independently and restores conversation before sideb
   await expect(right).toHaveJSProperty('clientWidth', 0)
 })
 
+test('collapses an emptied pane and accepts tabs in its empty state after reopening', async ({
+  app
+}, info) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await app.setMainWindowSize(1400, 900)
+  const { left, right } = await openPair(page)
+  const leftEmpty = left.getByTestId('workspace-pane-empty')
+  const rightEmpty = right.getByTestId('workspace-pane-empty')
+  const title = (pane: Locator): Locator => pane.getByTestId('conversation-header').locator('h1')
+  const expectEmptyPane = async (pane: Locator, empty: Locator): Promise<void> => {
+    await expect(empty).toHaveText('Drag a tab here')
+    await expect(empty).toBeInViewport()
+    await expect(empty).toHaveCSS('border-top-style', 'dashed')
+    await expect(editor(pane)).toBeHidden()
+    const panelBounds = (await pane.boundingBox())!
+    const emptyBounds = (await empty.boundingBox())!
+    const verticalCenter =
+      (emptyBounds.y + emptyBounds.height / 2 - panelBounds.y) / panelBounds.height
+    expect(verticalCenter).toBeGreaterThan(0.2)
+    expect(verticalCenter).toBeLessThan(0.5)
+  }
+  await page.evaluate(() => {
+    const setDragImage = DataTransfer.prototype.setDragImage
+    DataTransfer.prototype.setDragImage = function (image, x, y) {
+      const { borderTopLeftRadius, clipPath } = getComputedStyle(image)
+      document.body.dataset.roundedTabDragImage = String(
+        parseFloat(borderTopLeftRadius) > 0 && clipPath.includes('round')
+      )
+      setDragImage.call(this, image, x, y)
+    }
+  })
+
+  await title(left).dragTo(right.getByRole('tablist'))
+  await expect(left).toHaveJSProperty('clientWidth', 0)
+  await right.getByRole('button', { name: 'Expand conversation panel' }).click()
+  await expectEmptyPane(left, leftEmpty)
+  await expect(page.locator('body')).toHaveAttribute('data-rounded-tab-drag-image', 'true')
+  await capture(page, info, 'empty-conversation')
+
+  await right.getByRole('tab', { name: second, exact: true }).dragTo(leftEmpty)
+  await expect(left.getByText(second, { exact: true }).last()).toBeVisible()
+  await expect(leftEmpty).toHaveCount(0)
+  await page.getByRole('button', { name: 'New', exact: true }).click()
+  await right.getByRole('tab', { name: 'Files', exact: true }).dragTo(left.getByRole('tablist'))
+  await expect(right.getByRole('tablist')).toHaveCount(0)
+  await expect(right.getByText(first, { exact: true }).last()).toBeVisible()
+  // Keep only Session tabs so reopening the empty preview cannot rely on registered preview items.
+  await left.getByRole('tab', { name: 'Files', exact: true }).press('Delete')
+
+  await title(right).dragTo(left.getByRole('tablist'))
+  await expect(right).toHaveJSProperty('clientWidth', 0)
+  await page.getByRole('button', { name: 'Expand preview panel' }).click()
+  await expectEmptyPane(right, rightEmpty)
+  await capture(page, info, 'empty-preview')
+  await left.getByRole('tab', { name: first, exact: true }).dragTo(rightEmpty)
+  await expect(right.getByText(first, { exact: true }).last()).toBeVisible()
+  await expect(rightEmpty).toHaveCount(0)
+})
+
 test('keeps the preview tabs and file header fixed at Markdown scroll boundaries', async ({
   app
 }, info) => {

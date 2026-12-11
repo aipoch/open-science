@@ -1,4 +1,11 @@
-import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type DragEvent,
+  type ReactNode
+} from 'react'
 import { createPortal } from 'react-dom'
 import { MessageSquare, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -11,7 +18,67 @@ import {
   type WorkspacePane,
   type WorkspaceTab
 } from '@/stores/workspace-tabs-store'
-import { hasWorkspaceStrip, TabPresentationContext } from './workspace-tab-presentation'
+import {
+  hasWorkspaceStrip,
+  TabPresentationContext,
+  workspaceTabDragType
+} from './workspace-tab-presentation'
+
+type WorkspaceTabDrop = {
+  receiving: boolean
+  over: boolean
+  events: Pick<React.HTMLAttributes<HTMLDivElement>, 'onDragOver' | 'onDragLeave' | 'onDrop'> & {
+    'data-tab-drop-target'?: WorkspacePane
+  }
+}
+
+const useWorkspaceTabDrop = (pane: WorkspacePane): WorkspaceTabDrop => {
+  const { layout, dragged, select, end } = useContext(TabPresentationContext)!
+  const receiving = !!dragged && tabPane(layout, dragged) === otherPane(pane)
+  const [over, setOver] = useState(false)
+  if (!receiving && over) setOver(false)
+  return {
+    receiving,
+    over: receiving && over,
+    events: {
+      'data-tab-drop-target': receiving ? pane : undefined,
+      onDragOver: (event: DragEvent<HTMLDivElement>): void => {
+        if (!receiving || !event.dataTransfer.types.includes(workspaceTabDragType)) return
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'move'
+        setOver(true)
+      },
+      onDragLeave: (event: DragEvent<HTMLDivElement>): void => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node)) setOver(false)
+      },
+      onDrop: (event: DragEvent<HTMLDivElement>): void => {
+        if (!receiving || event.dataTransfer.getData(workspaceTabDragType) !== dragged) return
+        event.preventDefault()
+        event.stopPropagation()
+        end()
+        setOver(false)
+        select(dragged, pane)
+      }
+    }
+  }
+}
+
+export function WorkspacePaneEmpty({ pane }: { pane: WorkspacePane }): React.JSX.Element {
+  const { t } = useTranslation()
+  const { events, over } = useWorkspaceTabDrop(pane)
+  return (
+    <div className="grid h-full min-h-0 grid-rows-[minmax(1rem,1fr)_auto_minmax(1rem,2fr)] px-4">
+      <div
+        data-testid="workspace-pane-empty"
+        className={`row-start-2 mx-auto grid min-h-24 w-full max-w-xs place-items-center rounded-lg border border-dashed px-4 py-5 text-center text-xs text-text-300 ${over ? 'border-primary/60 bg-primary/10' : 'border-border bg-bg-200/50'}`}
+        {...events}
+      >
+        {t('Drag a tab here')}
+      </div>
+    </div>
+  )
+}
+
 export function WorkspaceStrip({
   pane,
   renderPreview
@@ -21,8 +88,7 @@ export function WorkspaceStrip({
 }): React.JSX.Element | null {
   const presentation = useContext(TabPresentationContext)!,
     { layout, dragged, slots, select, start, end, close } = presentation
-  const group = layout[pane],
-    receiving = !!dragged && tabPane(layout, dragged) === otherPane(pane)
+  const group = layout[pane]
   const names = useSessionStore(
     useShallow((s) =>
       group.tabs.map((key) =>
@@ -31,7 +97,7 @@ export function WorkspaceStrip({
     )
   )
   const { t } = useTranslation()
-  const [over, setOver] = useState(false)
+  const { receiving, over, events } = useWorkspaceTabDrop(pane)
   const listRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const list = listRef.current
@@ -54,31 +120,8 @@ export function WorkspaceStrip({
       role="tablist"
       aria-label={pane === 'preview' ? t('Open previews') : t('Sessions')}
       data-testid={pane === 'preview' ? 'preview-tab-strip' : 'conversation-tab-strip'}
-      data-tab-drop-target={receiving ? pane : undefined}
-      className={`scrollbar-auto-hide flex h-9 min-w-0 flex-1 items-center gap-1 overflow-x-auto rounded-md ${receiving ? 'border border-dashed border-primary/30 bg-primary/5' : ''} ${receiving && over ? 'border-solid bg-primary/10' : ''}`}
-      onDragOver={(e) => {
-        if (receiving) {
-          e.preventDefault()
-          e.dataTransfer.dropEffect = 'move'
-          setOver(true)
-        }
-      }}
-      onDragLeave={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node)) setOver(false)
-      }}
-      onDrop={(e) => {
-        if (
-          receiving &&
-          dragged &&
-          e.dataTransfer.getData('application/x-open-science-workspace-tab') === dragged
-        ) {
-          e.preventDefault()
-          e.stopPropagation()
-          end()
-          setOver(false)
-          select(dragged, pane)
-        }
-      }}
+      className={`scrollbar-auto-hide flex h-9 min-w-0 flex-1 items-center gap-1 overflow-x-auto rounded-md ${receiving ? 'border border-dashed border-primary/30 bg-primary/5' : ''} ${over ? 'border-solid bg-primary/10' : ''}`}
+      {...events}
       onKeyDown={(e) => {
         const tabs = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]'))
         const index = tabs.indexOf(e.target as HTMLElement)

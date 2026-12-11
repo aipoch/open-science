@@ -1708,6 +1708,7 @@
     "Downloads a self-contained Claude — no Node.js or npm required.": "下载自带运行环境的 Claude —— 无需 Node.js 或 npm。",
     "Downloads a self-contained Codex ACP runtime — no Node.js or npm required.": "下载自带运行环境的 Codex ACP 运行时 —— 无需 Node.js 或 npm。",
     "Downloads a self-contained OpenCode — no Node.js or npm required.": "下载自带运行环境的 OpenCode —— 无需 Node.js 或 npm。",
+    "Drag a tab here": "将标签页拖到这里",
     "Drag and drop or click to choose": "拖放文件或点击选择",
     "Drag and drop or click to upload": "拖放文件或点击上传",
     "Drag to rotate · Scroll to zoom · Shift + drag to pan": "拖动旋转 · 滚动缩放 · Shift + 拖动平移",

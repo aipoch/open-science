@@ -10,7 +10,11 @@ export const otherPane = (pane: WorkspacePane): WorkspacePane =>
   pane === 'preview' ? 'conversation' : 'preview'
 export const panes = ['conversation', 'preview'] as const
 export type TabGroup = { tabs: WorkspaceTab[]; active?: WorkspaceTab }
-export type WorkspaceTabs = Record<WorkspacePane, TabGroup> & { conversationCollapsed: boolean }
+export type WorkspaceTabs = Record<WorkspacePane, TabGroup> & {
+  conversationCollapsed: boolean
+  // A preview emptied by a move can be reopened as a drop target.
+  previewEmptiedByMove?: boolean
+}
 export const emptyWorkspaceTabs: WorkspaceTabs = {
   conversation: { tabs: [] },
   preview: { tabs: [] },
@@ -61,8 +65,12 @@ export function panePreviewId(
   pane: WorkspacePane,
   fallback?: string
 ): string | undefined {
-  const layout = project && useWorkspaceTabs.getState().projects[project]
-  if (!layout || !layout[pane].tabs.length) return fallback
+  const layout = project ? useWorkspaceTabs.getState().projects[project] : undefined
+  if (!layout || !layout[pane].tabs.length) {
+    return fallback && layout?.[otherPane(pane)].tabs.includes(previewTab(fallback))
+      ? undefined
+      : fallback
+  }
   const active = layout[pane].active
   return active?.startsWith('preview:') ? tabId(active) : undefined
 }
@@ -88,6 +96,9 @@ export function placeWorkspaceTab(
   return {
     ...next,
     [pane]: { tabs: source === pane ? group.tabs : [...group.tabs, key], active: key },
+    previewEmptiedByMove:
+      pane === 'conversation' &&
+      (next.previewEmptiedByMove === true || (source === 'preview' && !next.preview.tabs.length)),
     conversationCollapsed:
       pane === 'conversation'
         ? false
