@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { version as nativeCompilerVersion } from 'typescript-native'
 import { expect, it } from 'vitest'
 import { packageRegistry } from './package-verification-plan.mjs'
 import { buildDevPackages, packageBuildProjects } from './build-dev-packages.mjs'
@@ -66,8 +67,7 @@ it('skips unchanged output, propagates dependency edits, rejects errors and repa
       await json(`packages/${name}/tsconfig.json`, {
         compilerOptions: {
           target: 'ES2022',
-          module: 'CommonJS',
-          moduleResolution: 'Node',
+          module: 'Node20',
           strict: true,
           types: [],
           declaration: true,
@@ -122,6 +122,10 @@ it('skips unchanged output, propagates dependency edits, rejects errors and repa
       'import { value } from "fixture-core"; export const result: string = value'
     )
     await build()
+    const buildInfo = JSON.parse(
+      await readFile(join(root, 'packages/core/.cache/dev.tsbuildinfo'), 'utf8')
+    )
+    expect(buildInfo.version).toBe(nativeCompilerVersion)
     const output = join(root, 'packages/consumer/dist/index.js')
     const asset = join(root, 'packages/core/dist/asset.json')
     expect(JSON.parse(await readFile(asset, 'utf8'))).toBe('before')
