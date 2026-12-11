@@ -86,7 +86,12 @@ export async function matchPackageResource(
   }
 
   const parsed = parseConnectorTemplate(readPackageConnectorTemplate(fileName, bytes).contents)
-  if (!parsed.ready || !parsed.definition) throw new Error('Invalid Connector template.')
+  if (
+    !parsed.ready ||
+    !parsed.definition ||
+    parsed.diagnostics.some((entry) => entry.severity === 'error')
+  )
+    throw new Error('Invalid Connector template.')
   const catalog = await settings.listConnectors()
   const items: Items = []
   for (const definition of parsed.definitions ?? [parsed.definition]) {

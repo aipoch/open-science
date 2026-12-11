@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useId, useState } from 'react'
+import { lazy, Suspense, useEffect, useId, useRef, useState } from 'react'
 import { CheckCircle2, ChevronDown, CircleHelp, Clock } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
@@ -59,30 +59,41 @@ function ResourceStatusIsland({
   const actionId = useId()
   const [result, setResult] = useState<PackageAttachmentResourceStatus | null>()
   const [failed, setFailed] = useState(false)
-  const [retry, setRetry] = useState(0)
+  const refreshStatus = useRef<() => void>(null)
   const [open, setOpen] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
 
   useEffect(() => {
     const query = window.api.packageAttachments?.resourceStatus
-    let generation = 0
+    let active = true
+    let loading = false
+    let pending = false
     async function refresh(): Promise<void> {
-      if (!query) return
-      const request = ++generation
-      try {
-        const status = await query({
-          projectId,
-          sessionId,
-          ...parsePackageAttachmentPreviewPath(path)
-        })
-        if (generation !== request) return
-        setResult(status)
-        setFailed(false)
-      } catch {
-        if (generation !== request) return
-        setFailed(true)
+      if (!active || !query) return
+      if (loading) {
+        pending = true
+        return
       }
+      loading = true
+      do {
+        pending = false
+        try {
+          const status = await query({
+            projectId,
+            sessionId,
+            ...parsePackageAttachmentPreviewPath(path)
+          })
+          if (active && !pending) {
+            setResult(status)
+            setFailed(false)
+          }
+        } catch {
+          if (active && !pending) setFailed(true)
+        }
+      } while (active && pending)
+      loading = false
     }
+    refreshStatus.current = refresh
     void refresh()
     window.addEventListener('focus', refresh)
     const unsubscribe =
@@ -92,11 +103,12 @@ function ResourceStatusIsland({
           ? window.api.settings?.onConnectorRuntimeChanged?.(refresh)
           : window.api.specialist?.onCatalogChanged?.(refresh)
     return () => {
-      generation++
+      active = false
+      refreshStatus.current = null
       unsubscribe?.()
       window.removeEventListener('focus', refresh)
     }
-  }, [projectId, sessionId, path, kind, retry])
+  }, [projectId, sessionId, path, kind])
 
   if (result === null || (!importedSession && !result)) return null
   const confirmed = result && !failed
@@ -206,11 +218,7 @@ function ResourceStatusIsland({
                 <div className="flex items-center justify-between gap-2">
                   <span>{title}</span>
                   {failed && (
-                    <Button
-                      variant="secondary"
-                      size="xs"
-                      onClick={() => setRetry((value) => value + 1)}
-                    >
+                    <Button variant="secondary" size="xs" onClick={() => refreshStatus.current?.()}>
                       {t('Retry')}
                     </Button>
                   )}
@@ -230,7 +238,7 @@ function ResourceStatusIsland({
             kind={kind}
             onClose={() => {
               setImportOpen(false)
-              setRetry((value) => value + 1)
+              refreshStatus.current?.()
             }}
           />
         </Suspense>

@@ -148,6 +148,14 @@ describe('SpecialistPackageService', () => {
       description: 'Local edits.'
     })
     expect(await service.attachmentImportStatus(bytes)).toMatchObject({ status: 'different' })
+    const edited = await service.export({
+      specialistId: 'research-synth',
+      expectedRevision: 2,
+      includedSkillIds: []
+    })
+    expect(await service.attachmentImportStatus(edited.archiveBytes)).toMatchObject({
+      status: 'imported'
+    })
   })
 
   it('previews a custom export with owned portable Skills selected by default', async () => {

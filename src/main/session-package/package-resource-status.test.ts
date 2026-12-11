@@ -83,4 +83,15 @@ it('reads ZIP and JSON Connector templates and compares each definition to the r
       { name: 'gamma', status: 'missing' }
     ])
   }
+  const partial = Buffer.from(
+    JSON.stringify({
+      mcpServers: {
+        alpha: { command: 'alpha' },
+        invalid: { type: 'stdio', url: 'https://example.org' }
+      }
+    })
+  )
+  await expect(
+    matchPackageResource('connector', 'partial.json', partial, s, vi.fn())
+  ).rejects.toThrow('Invalid Connector template.')
 })

@@ -153,10 +153,11 @@ it('checks resource status only for digest-verified imported attachments and inh
     sourceProjectId: 'original',
     sourceSessionId: 'original'
   }
+  let archivedAt: number | undefined
   loadSession.mockImplementation(async (projectId, sessionId) => ({
     ...session({ projectId, sessionId }),
     ...(sessionId === 'session'
-      ? { packageOrigin: receipt }
+      ? { packageOrigin: receipt, archivedAt }
       : { forkOrigin: receipt, branchSource: { sessionId: 'session' } })
   }))
   expect(await commands.resourceStatus(request)).toEqual({
@@ -174,6 +175,11 @@ it('checks resource status only for digest-verified imported attachments and inh
   expect(await commands.resourceStatus({ ...request, ...fork })).toMatchObject({
     sessionTitle: 'session'
   })
+  archivedAt = 2
+  await expect(commands.resourceStatus(request)).rejects.toThrow('Session unavailable.')
+  expect(await commands.resourceStatus({ ...request, ...fork })).toMatchObject({
+    items: [{ name: 'Test', status: 'imported' }]
+  })
   await writeFile(
     join(forkDir, 'attachment.json'),
     JSON.stringify({ ...index, ...fork, files: [{ ...file, id: 'att_added' }] })
@@ -181,12 +187,13 @@ it('checks resource status only for digest-verified imported attachments and inh
   expect(
     await commands.resourceStatus({ ...request, ...fork, attachmentId: 'att_added' })
   ).toBeNull()
+  archivedAt = undefined
   await expect(
     commands.resourceStatus({ ...request, expectedSha256: '0'.repeat(64) })
   ).rejects.toThrow(/changed/)
   await writeFile(join(dir, file.name), Buffer.alloc(bytes.length))
   await expect(commands.resourceStatus(request)).rejects.toThrow(/changed/)
-  expect(matchAttachment).toHaveBeenCalledTimes(2)
+  expect(matchAttachment).toHaveBeenCalledTimes(3)
 })
 
 it('writes opted-in resource packages flat and retains built-in references without files', async () => {

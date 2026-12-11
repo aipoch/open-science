@@ -113,8 +113,8 @@ export function createPackageAttachmentCommands(
         if (!origin.forkOrigin || !parentId || visited.has(parentId)) return null
         visited.add(parentId)
         const parent = await surfaces.sessionRepository.loadSession(projectId, parentId)
-        if (!parent || parent.projectId !== projectId || parent.archivedAt !== undefined)
-          return null
+        // An archived ancestor can still attest to the active fork's inherited attachment.
+        if (!parent || parent.projectId !== projectId) return null
         origin = parent
       }
       if (origin !== source) {

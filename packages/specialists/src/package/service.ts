@@ -516,15 +516,17 @@ export class SpecialistPackageService {
       return { name, status: sameName ? 'different' : 'missing' }
     }
     const baseline = current.importBaseline
-    const matchesProfile = baseline?.packageContentDigest
-      ? baseline.packageContentDigest === plan.contentHash &&
-        !specialistContentModifiedSinceImport({ ...current, importBaseline: baseline })
-      : specialistPayloadContentHash({
-          ...current,
-          capabilityMode: undefined,
-          skillIds: [...effectiveSpecialistSkillIds(current, catalog)],
-          connectorIds: [...effectiveSpecialistConnectorIds(current, catalog)]
-        }) ===
+    const unchangedImport =
+      baseline?.packageContentDigest === plan.contentHash &&
+      !specialistContentModifiedSinceImport({ ...current, importBaseline: baseline })
+    const matchesProfile =
+      unchangedImport ||
+      specialistPayloadContentHash({
+        ...current,
+        capabilityMode: undefined,
+        skillIds: [...effectiveSpecialistSkillIds(current, catalog)],
+        connectorIds: [...effectiveSpecialistConnectorIds(current, catalog)]
+      }) ===
         specialistPayloadContentHash({
           ...plan.payload,
           skillIds: plan.skillIds,
