@@ -274,6 +274,7 @@ const startFakeAgent = (
     advertiseSteering?: boolean
     modes?: SessionModeState
     configOptions?: SessionConfigOption[]
+    legacyModel?: { currentModelId: string; _meta?: acp.NewSessionResponse['_meta'] }
     // Option set the set_config_option RESPONSE reports back. Agents rebuild their options when a
     // switch invalidates them (effort levels are model-dependent), so this can differ from the
     // session/new set; defaults to echoing configOptions.
@@ -414,7 +415,18 @@ const startFakeAgent = (
       return {
         sessionId,
         modes: options.modes,
-        ...(options.configOptions ? { configOptions: options.configOptions } : {})
+        ...(options.configOptions ? { configOptions: options.configOptions } : {}),
+        ...(options.legacyModel
+          ? {
+              models: {
+                currentModelId: options.legacyModel.currentModelId,
+                availableModels: [
+                  { modelId: options.legacyModel.currentModelId, name: 'Current model' }
+                ]
+              },
+              _meta: options.legacyModel._meta
+            }
+          : {})
       }
     })
     .onRequest(acp.methods.agent.session.resume, async (ctx) => {
@@ -18486,10 +18498,12 @@ describe('ACP runtime session management', () => {
   it('auto-approves an exact opencode reviewer tool title when provider metadata is absent', async () => {
     const process = new FakeAgentProcess()
     let permissionResponse: unknown
+    const setMode = vi.fn()
     startPermissionProbeAgent(process, {
       newSessionId: 'reviewer-session-1',
       toolCallId: 'reviewer-opencode-identity',
       toolTitle: 'open-science-reviewer_read_turn',
+      onSetMode: setMode,
       permissionOptions: [
         { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
         { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' }
@@ -18516,6 +18530,9 @@ describe('ACP runtime session management', () => {
         }
       ]
     })
+    expect(setMode).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: session.sessionId, modeId: 'open-science-reviewer' })
+    )
     await session.prompt([{ type: 'text', text: 'read the audited turn' }])
 
     expect(permissionResponse).toEqual({
@@ -18523,6 +18540,138 @@ describe('ACP runtime session management', () => {
     })
     runtime.disposeReviewerSession(session)
   })
+
+  it.each([true, false])(
+    'requires OpenCode to confirm the Reviewer mode (%s)',
+    async (confirmed) => {
+      const process = new FakeAgentProcess()
+      const mode: SessionConfigOption = {
+        type: 'select',
+        id: 'agent-mode',
+        name: 'Agent',
+        category: 'mode',
+        currentValue: 'build',
+        options: [
+          { value: 'build', name: 'Build' },
+          { value: 'open-science-reviewer', name: 'Reviewer' }
+        ]
+      }
+      const fakeAgent = startFakeAgent(process, ['reviewer-session'], {
+        configOptions: [mode],
+        updatedConfigOptions: [
+          { ...mode, currentValue: confirmed ? 'open-science-reviewer' : 'build' }
+        ]
+      })
+      const runtime = new AcpRuntime({
+        appVersion: '0.1.0',
+        defaultCwd: '/workspace',
+        spawnAgent: () => asAgentProcess(process),
+        framework: opencodeFramework
+      })
+      const startup = runtime.buildReviewerSession({
+        cwd: '/workspace',
+        mcpServers: [
+          {
+            type: 'http',
+            name: 'open-science-reviewer',
+            url: 'http://127.0.0.1:1/mcp',
+            headers: []
+          }
+        ]
+      })
+
+      if (confirmed) {
+        const { session } = await startup
+        expect(reviewerSessionIds(runtime)).toEqual(new Set([session.sessionId]))
+        runtime.disposeReviewerSession(session)
+      } else {
+        await expect(startup).rejects.toThrow('OpenCode did not confirm the Reviewer mode.')
+        expect(reviewerSessionIds(runtime).size).toBe(0)
+        expect(pendingReviewerSessionIds(runtime).size).toBe(0)
+        await expect(stat(fakeAgent.newSessions[0]!.cwd)).rejects.toMatchObject({ code: 'ENOENT' })
+      }
+      expect(fakeAgent.configChanges).toEqual([
+        { sessionId: 'reviewer-session', configId: 'agent-mode', value: 'open-science-reviewer' }
+      ])
+      expect(fakeAgent.modeChanges).toEqual([])
+      expect(fakeAgent.prompts).toEqual([])
+    }
+  )
+
+  it.each([
+    { name: 'a matching model', currentModelId: 'fixture/model', starts: true },
+    {
+      name: 'a matching model with an effort variant',
+      currentModelId: 'fixture/model/high',
+      _meta: { opencode: { modelId: 'fixture/model', variant: 'high' } },
+      starts: true
+    },
+    {
+      name: 'the same model name from a different provider',
+      currentModelId: 'other-provider/model',
+      starts: false
+    },
+    {
+      name: 'a matching legacy model contradicted by the current model option',
+      currentModelId: 'fixture/model',
+      configOptions: [
+        {
+          type: 'select',
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          currentValue: 'other-provider/model',
+          options: [{ value: 'other-provider/model', name: 'Other model' }]
+        }
+      ] satisfies SessionConfigOption[],
+      starts: false
+    }
+  ])(
+    'checks the legacy OpenCode Reviewer model with $name',
+    async ({ currentModelId, _meta, configOptions, starts }) => {
+      const process = new FakeAgentProcess()
+      const fakeAgent = startFakeAgent(process, ['reviewer-session'], {
+        legacyModel: { currentModelId, _meta },
+        configOptions
+      })
+      const runtime = new AcpRuntime({
+        appVersion: 'test',
+        defaultCwd: '/workspace',
+        framework: opencodeFramework,
+        resolveBackend: () => ({
+          framework: { ...opencodeFramework, spawn: () => asAgentProcess(process) },
+          executablePath: '/opencode',
+          env: {},
+          sessionModel: 'fixture/model'
+        })
+      })
+      const startup = runtime.buildReviewerSession({
+        cwd: '/workspace',
+        mcpServers: [
+          {
+            type: 'http',
+            name: 'open-science-reviewer',
+            url: 'http://127.0.0.1:1/mcp',
+            headers: []
+          }
+        ]
+      })
+
+      if (starts) {
+        const { session } = await startup
+        expect(fakeAgent.modeChanges).toEqual([
+          { sessionId: session.sessionId, modeId: 'open-science-reviewer' }
+        ])
+        runtime.disposeReviewerSession(session)
+      } else {
+        await expect(startup).rejects.toThrow('The selected model "fixture/model" is not available')
+        expect(fakeAgent.modeChanges).toEqual([])
+        expect(reviewerSessionIds(runtime).size).toBe(0)
+      }
+      expect(fakeAgent.configChanges).toEqual([])
+      expect(fakeAgent.prompts).toEqual([])
+    }
+  )
 
   // Regression: claude-code (and OpenAI-compatible providers routed through it) emit reviewer MCP calls
   // with the sanitized mcp__<server>__<tool> identity in the title and no provider _meta tool name. The

@@ -16,6 +16,10 @@ import type { AgentFrameworkId } from '../../shared/settings'
 import type { AgentFramework } from '../agent-framework'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import { canonicalAppMcpServerName } from '../agent-framework/app-mcp-names'
+import {
+  OPENCODE_REVIEWER_MODE_ID,
+  OPENCODE_REVIEWER_TOOL_NAMES
+} from '../agent-framework/opencode'
 import { HARNESS_EPHEMERAL_SESSION } from '../harness-acp/config'
 import { trustedMcpToolIdentity } from './permission-policy'
 import type { PiPermissionContext, PiPermissionState } from './pi-permission-correlation'
@@ -31,9 +35,7 @@ const log = createLogger('acp')
 const REVIEWER_SESSION_ROLE = 'reviewer' as const
 const REVIEWER_SESSION_CLOSE_TIMEOUT_MS = 5_000
 
-const REVIEWER_MCP_OPENCODE_TOOL_NAMES = new Set(
-  Object.values(REVIEWER_MCP_TOOLS).map((toolName) => `${REVIEWER_MCP_SERVER_NAME}_${toolName}`)
-)
+const REVIEWER_MCP_OPENCODE_TOOL_NAMES = new Set(OPENCODE_REVIEWER_TOOL_NAMES)
 const REVIEWER_MCP_LEAF_TOOL_NAMES = new Set<string>(Object.values(REVIEWER_MCP_TOOLS))
 const REVIEWER_MCP_SERVER_NAME_SANITIZED = REVIEWER_MCP_SERVER_NAME.replace(/[^a-zA-Z0-9]/g, '_')
 const REVIEWER_MCP_CLAUDE_TOOL_NAMES = new Set(
@@ -150,6 +152,35 @@ export type ReviewerSessionCreateCapability = Readonly<{
   ensureConnected: (cwd: string) => Promise<ClientConnection>
 }>
 
+const applyOpencodeReviewerMode = async (
+  connection: ClientConnection,
+  session: ActiveSession
+): Promise<void> => {
+  const mode = session.newSessionResponse.configOptions?.find(
+    (option) => option.type === 'select' && option.category === 'mode'
+  )
+  if (!mode) {
+    await connection.agent.request(acp.methods.agent.session.setMode, {
+      sessionId: session.sessionId,
+      modeId: OPENCODE_REVIEWER_MODE_ID
+    })
+    return
+  }
+
+  const response = await connection.agent.request(acp.methods.agent.session.setConfigOption, {
+    sessionId: session.sessionId,
+    configId: mode.id,
+    value: OPENCODE_REVIEWER_MODE_ID
+  })
+  const confirmed = response.configOptions.some(
+    (option) =>
+      option.type === 'select' &&
+      option.id === mode.id &&
+      option.currentValue === OPENCODE_REVIEWER_MODE_ID
+  )
+  if (!confirmed) throw new Error('OpenCode did not confirm the Reviewer mode.')
+}
+
 // Owns every ephemeral Reviewer startup, identity, and resource. Runtime supplies only current
 // connection/setup facts plus narrow collision, bridge, cleanup, and startup-blocker ports.
 export class ReviewerSessionOwner {
@@ -234,6 +265,7 @@ export class ReviewerSessionOwner {
         }
 
         await capability.configureModel?.(connection, session)
+        if (framework.id === 'opencode') await applyOpencodeReviewerMode(connection, session)
         this.activateIdentity(reservation, {
           session,
           cwd: reviewerCwd,
