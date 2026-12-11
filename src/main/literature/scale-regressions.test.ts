@@ -4,7 +4,7 @@ import type { LiteratureJobsResult } from '@aipoch/literature-discovery/jobs'
 import { findLiteratureDuplicateGroups } from '@aipoch/literature-library'
 import { literatureItemInputSchema } from '@aipoch/literature-library/item'
 import { type LiteratureItemView } from '@aipoch/literature-library/contracts'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -32,6 +32,7 @@ const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close()
   vi.clearAllMocks()
+  vi.restoreAllMocks()
 })
 async function directory(): Promise<string> {
   const path = await mkdtemp(join(tmpdir(), 'literature-scale-'))
@@ -247,6 +248,18 @@ it('offers a lossless bounded export for an individually oversized reference', a
       'Literature reference exceeds the display budget: ' + receipt.id
     )
   }
+  // Chunk requests must only slice the cached snapshot, not serialize and hash the record again.
+  const fullRecordCodeUnits = 1024 * 1024
+  const stringify = vi.spyOn(JSON, 'stringify')
+  const hashUpdate = vi.spyOn(Object.getPrototypeOf(createHash('sha256')), 'update')
+  const fullSerializations = (): number =>
+    stringify.mock.results.filter(
+      (result) => typeof result.value === 'string' && result.value.length > fullRecordCodeUnits
+    ).length
+  const fullHashes = (): number =>
+    hashUpdate.mock.calls.filter(
+      ([value]) => typeof value === 'string' && value.length > fullRecordCodeUnits
+    ).length
   const first = await catalog.exportRecord({ itemId: receipt.id })
   expect((await rpc('literature:export-record', async () => first)).status).toBe(200)
   const chunks = [first.chunk]
@@ -263,6 +276,17 @@ it('offers a lossless bounded export for an individually oversized reference', a
   }
   const item = (await catalog.get(receipt.id))!
   expect(JSON.parse(chunks.join(''))).toEqual(item)
+  expect(fullSerializations()).toBe(1)
+  expect(fullHashes()).toBe(1)
+  // The completed transfer released its snapshot: replaying a chunk rebuilds the record once.
+  const replay = await catalog.exportRecord({
+    itemId: receipt.id,
+    offset: 0,
+    digest: first.digest
+  })
+  expect(replay.chunk).toBe(first.chunk)
+  expect(fullSerializations()).toBe(2)
+  expect(fullHashes()).toBe(2)
   await catalog.transact({
     kind: 'update-item',
     itemId: item.id,
@@ -271,6 +295,35 @@ it('offers a lossless bounded export for an individually oversized reference', a
   })
   await expect(
     catalog.exportRecord({ itemId: item.id, offset: first.nextOffset, digest: first.digest })
+  ).rejects.toThrow('changed during export')
+}, 60_000)
+
+it('rejects a record changed between chunks by a writer outside the catalog', async () => {
+  const client = createProjectDbClient(await directory())
+  cleanup.push(() => client.$disconnect())
+  await migrateApplicationDatabase(client)
+  const catalog = new LiteratureCatalog(async () => client)
+  const created = await catalog.transact({
+    kind: 'create-item',
+    item: literatureItemInputSchema.parse({
+      itemType: 'journalArticle',
+      title: 'Chunked reference',
+      abstract: 'v'.repeat(300_000)
+    })
+  })
+  const first = await catalog.exportRecord({ itemId: created.id })
+  expect(first.nextOffset).toBeDefined()
+  // This writer bypasses the catalog's snapshot invalidation, so the version check must reject it.
+  await client.literatureItem.update({
+    where: { id: created.id },
+    data: { title: 'Changed by another writer', metadataRevision: { increment: 1 } }
+  })
+  await expect(
+    catalog.exportRecord({
+      itemId: created.id,
+      offset: first.nextOffset!,
+      digest: first.digest
+    })
   ).rejects.toThrow('changed during export')
 }, 60_000)
 

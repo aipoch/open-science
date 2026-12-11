@@ -33,6 +33,7 @@ import { bindLiteraturePdfVersion } from '../pdf-annotations/source-bindings'
 import { deletePdfAnnotations, readAnnotations } from '../pdf-annotations/repository'
 import type { ContentRepository } from '../storage/content-repository'
 import { withDataRootWrite } from '../storage/migration-state'
+import { LiteratureExportSnapshotCache } from './export-snapshot-cache'
 import type { JournalAttributes } from './journal-attributes'
 import { boundedLiteraturePage } from './response-page'
 import type { LiteratureScreening } from './screening-adapter'
@@ -306,6 +307,18 @@ const toItemView = (row: LiteratureItemRow): LiteratureItemView => ({
   deletedAt: row.deletedAt?.getTime(),
   mergedIntoItemId: row.mergedIntoItemId ?? undefined
 })
+
+const EXPORT_CHUNK_CODE_UNITS = 262_144
+
+type ExportRecordVersionRow = Pick<
+  LiteratureItemRow,
+  'metadataRevision' | 'updatedAt' | 'deletedAt' | 'mergedIntoItemId'
+>
+
+const exportRecordVersion = (row: ExportRecordVersionRow): string =>
+  `${row.metadataRevision}:${row.updatedAt.getTime()}:${row.deletedAt?.getTime() ?? 0}:${row.mergedIntoItemId ?? ''}`
+
+const exportSnapshotKey = (itemId: string, digest: string): string => `${itemId}\u0000${digest}`
 
 const toCandidateView = (row: {
   id: string
@@ -752,7 +765,12 @@ class LiteratureCatalog {
 
   private revision = 0
 
+  private readonly exportSnapshots = new LiteratureExportSnapshotCache()
+
   private publishChanged(change: Omit<LiteratureChangedEvent, 'revision'>): void {
+    // A committed write invalidates every in-flight export snapshot. Later chunks verify the
+    // record version again before reading from a snapshot, so a direct database write is also safe.
+    this.exportSnapshots.clear()
     try {
       this.onChanged?.({ ...change, revision: ++this.revision })
     } catch (error) {
@@ -774,7 +792,11 @@ class LiteratureCatalog {
     // A library search may hold the single SQLite connection for up to 30 seconds.
     // Acquisition must not fail at Prisma's 2s default while that valid read is still running.
     const transactionOptions = { maxWait: 30_000, ...options }
-    if (!this.onChanged && !this.smart) return client.$transaction(operation, transactionOptions)
+    if (!this.onChanged && !this.smart) {
+      const result = await client.$transaction(operation, transactionOptions)
+      this.exportSnapshots.clear()
+      return result
+    }
     const committed = await client.$transaction(async (transaction) => {
       const count = async (): Promise<bigint> =>
         (
@@ -784,6 +806,7 @@ class LiteratureCatalog {
       const result = await operation(transaction)
       return { result, changed: (await count()) !== before }
     }, transactionOptions)
+    this.exportSnapshots.clear()
     if (committed.changed) {
       duplicateGroups.delete(client)
       this.publishChanged(typeof changes === 'function' ? changes(committed.result) : changes)
@@ -1452,10 +1475,52 @@ class LiteratureCatalog {
     })
   }
 
+  private async currentExportRecordVersion(
+    client: LiteratureCatalogClient,
+    itemId: string
+  ): Promise<string | undefined> {
+    const row = await client.literatureItem.findUnique({
+      where: { id: itemId },
+      select: {
+        metadataRevision: true,
+        updatedAt: true,
+        deletedAt: true,
+        mergedIntoItemId: true
+      }
+    })
+    return row ? exportRecordVersion(row) : undefined
+  }
+
+  private exportSnapshotChunk(
+    key: string,
+    snapshot: { content: string; digest: string },
+    offset: number
+  ): LiteratureExportRecordResult {
+    if (offset >= snapshot.content.length) throw new Error('Invalid reference export offset.')
+    // Offsets are UTF-16 code units. Concatenate chunks before encoding the complete JSON so
+    // supplementary Unicode characters split at a chunk boundary remain lossless.
+    const end = Math.min(snapshot.content.length, offset + EXPORT_CHUNK_CODE_UNITS)
+    const nextOffset = end < snapshot.content.length ? end : undefined
+    if (nextOffset === undefined) this.exportSnapshots.delete(key)
+    return { chunk: snapshot.content.slice(offset, end), digest: snapshot.digest, nextOffset }
+  }
+
   async exportRecord(
     request: LiteratureExportRecordRequest
   ): Promise<LiteratureExportRecordResult> {
+    const offset = request.offset ?? 0
+    if (offset > 0 && !request.digest)
+      throw new Error('Reference changed during export. Try again.')
     const client = await this.getClient()
+    const key = request.digest ? exportSnapshotKey(request.itemId, request.digest) : undefined
+    if (key && this.exportSnapshots.get(key)) {
+      const version = await this.currentExportRecordVersion(client, request.itemId)
+      // A committed write may have cleared the cache while the version query was in flight.
+      const snapshot = this.exportSnapshots.get(key)
+      if (snapshot && snapshot.version === version)
+        return this.exportSnapshotChunk(key, snapshot, offset)
+      this.exportSnapshots.delete(key)
+    }
     // Export the retained record itself, including Trash metadata and merge provenance.
     // Normal get() deliberately hides deleted records and follows active aliases.
     const row = await client.literatureItem.findUnique({
@@ -1465,18 +1530,12 @@ class LiteratureCatalog {
     if (!row) throw new Error('Reference unavailable')
     const content = JSON.stringify((await this.itemViews([row]))[0])
     const digest = createHash('sha256').update(content).digest('hex')
-    const offset = request.offset ?? 0
-    if ((offset > 0 && !request.digest) || (request.digest && request.digest !== digest))
+    if (request.digest && request.digest !== digest)
       throw new Error('Reference changed during export. Try again.')
     if (offset >= content.length) throw new Error('Invalid reference export offset.')
-    // Offsets are UTF-16 code units. Concatenate chunks before encoding the complete JSON so
-    // supplementary Unicode characters split at a chunk boundary remain lossless.
-    const end = Math.min(content.length, offset + 262144)
-    return {
-      chunk: content.slice(offset, end),
-      digest,
-      nextOffset: end < content.length ? end : undefined
-    }
+    const snapshotKey = exportSnapshotKey(request.itemId, digest)
+    this.exportSnapshots.set(snapshotKey, { content, digest, version: exportRecordVersion(row) })
+    return this.exportSnapshotChunk(snapshotKey, { content, digest }, offset)
   }
 
   async getCandidateStates(
@@ -1844,11 +1903,20 @@ class LiteratureCatalog {
       command.kind === 'cancel-smart-preview'
     ) {
       if (!this.smart) throw new Error('Smart collections are unavailable.')
-      return this.smart.execute(command)
+      const mutatesMembership =
+        command.kind === 'create-smart-collection' ||
+        (command.kind === 'smart-collection' &&
+          !['read', 'preview', 'cancel'].includes(command.action))
+      try {
+        return await this.smart.execute(command)
+      } finally {
+        if (mutatesMembership) this.exportSnapshots.clear()
+      }
     }
     try {
       return await this.execute(command)
     } finally {
+      this.exportSnapshots.clear()
       if (
         [
           'create-item',
