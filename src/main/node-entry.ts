@@ -48,7 +48,10 @@ import {
   prepareCredentialValidation,
   selectStartupCredentialIdentity
 } from './credential-identity/bootstrap'
-import { readCredentialCiphertexts } from './credential-identity/ciphertext-inventory'
+import {
+  readCredentialCiphertextInventory,
+  readCredentialCiphertexts
+} from './credential-identity/ciphertext-inventory'
 import { consumeCredentialInventoryFromEnv } from './credential-identity/inventory-handoff'
 import { selectDefaultCliCredentialProfile } from './credential-identity/legacy-cli-profile'
 import {
@@ -501,18 +504,30 @@ async function main(): Promise<void> {
       abortStartupIfStopping()
       // Candidate selection releases its temporary leases. Re-read under final ownership and
       // retain the verified configuration/profile inventory so changed ciphertexts cannot hide.
+      const allowLockedWindowsCookies = identity.backend === 'windows-dpapi'
       const validationCiphertexts = profileSelection.validationCiphertexts
         ? [
             ...profileSelection.validationCiphertexts,
             ...(preloadedCiphertexts ?? []),
-            ...readCredentialCiphertexts({ configRoot, profilePath })
+            ...(allowLockedWindowsCookies
+              ? readCredentialCiphertextInventory({
+                  configRoot,
+                  profilePath,
+                  allowLockedWindowsCookies: true
+                }).ciphertexts
+              : readCredentialCiphertexts({ configRoot, profilePath }))
           ]
         : preloadedCiphertexts
-      const validateCredentials = prepareCredentialValidation(
-        identity,
-        { configRoot, profilePath },
-        validationCiphertexts
-      )
+      const validateCredentials =
+        allowLockedWindowsCookies && validationCiphertexts === undefined
+          ? prepareCredentialValidation(identity, { configRoot, profilePath }, undefined, {
+              allowLockedWindowsCookies: true
+            })
+          : prepareCredentialValidation(
+              identity,
+              { configRoot, profilePath },
+              validationCiphertexts
+            )
       if (identity.backend === 'windows-dpapi') {
         await initializeNodeWindowsProfileKey(profilePath)
         abortStartupIfStopping()

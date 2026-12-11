@@ -220,6 +220,21 @@ describe('desktop recovery notice', () => {
     expect(screen.getByText('Diagnostics download started.')).toBeTruthy()
   })
 
+  it('shows in-progress status instead of a stale timeout title while reconnecting', async () => {
+    render(<DesktopRuntimeRecovery saveDiagnostics={sessionMocks.save} />)
+    await act(async () =>
+      publish({
+        phase: 'reconnecting',
+        epoch: 19,
+        closing: false,
+        reason: 'recovery-timeout'
+      })
+    )
+    expect(screen.getByRole('dialog', { name: 'Restoring local service connection…' })).toBeTruthy()
+    expect(screen.queryByText('Unable to restore the local service connection')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  })
+
   it('uses generic stop wording when no command-line provenance is known', async () => {
     render(<DesktopRuntimeRecovery saveDiagnostics={sessionMocks.save} />)
     await act(async () =>

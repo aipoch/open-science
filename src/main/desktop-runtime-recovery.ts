@@ -174,7 +174,17 @@ export function createDesktopRuntimeRecovery(options: {
       cancellation = controller
       const timer = setTimeout(() => controller.abort(), Math.max(1, roundDeadline - Date.now()))
       timer.unref()
-      publish({ ...state, phase: 'reconnecting', epoch: state.epoch + 1, diagnostics: undefined })
+      publish({
+        ...state,
+        phase: 'reconnecting',
+        epoch: state.epoch + 1,
+        ...(!automatic
+          ? {
+              reason: childAlive() ? 'connection-lost' : 'process-exited',
+              diagnostics: undefined
+            }
+          : {})
+      })
       // Defer execution until attempt is assigned. A synchronous crash-limit/stop rejection must
       // not clear the slot before assignment leaves a settled Promise permanently occupying it.
       attempt = Promise.resolve().then(async () => {
@@ -237,7 +247,6 @@ export function createDesktopRuntimeRecovery(options: {
             candidate.runtimeInfo().generation !== generation ||
             !childAlive()
           ) {
-            publish({ ...state, phase: 'unavailable' })
             throw new Error('The original desktop backend is no longer available.')
           }
           // A new socket can authenticate while its predecessor still owns cleanup. Do not
@@ -312,15 +321,20 @@ export function createDesktopRuntimeRecovery(options: {
           // operating-system codes. Keep it in the recovery log so a later package export can
           // explain why the backend could not restart without including paths or secrets.
           log.warn('desktop runtime recovery failed', diagnostics)
-          if (error instanceof RuntimeRecoveryStoppedError) stopped = true
+          const nonTransientStartupFailure = Boolean(
+            startup &&
+            (!startup.canRetry ||
+              startup.credentialFailure !== undefined ||
+              startup.dataDirectoryUnavailable)
+          )
+          if (error instanceof RuntimeRecoveryStoppedError || nonTransientStartupFailure)
+            stopped = true
           if (candidate) options.discard?.(candidate)
           candidate?.close()
-          if (
+          const unavailable =
             !controller.signal.aborted &&
             error instanceof Error &&
             /(?:403|ENOENT|ECONNREFUSED|original desktop backend)/.test(error.message)
-          )
-            publish({ ...state, phase: 'unavailable' })
           publish({
             ...state,
             reason:
@@ -333,7 +347,7 @@ export function createDesktopRuntimeRecovery(options: {
             phase:
               options.automatic && !stopped && Date.now() < roundDeadline
                 ? 'reconnecting'
-                : state.phase === 'unavailable' || !childAlive()
+                : unavailable || state.phase === 'unavailable' || !childAlive()
                   ? 'unavailable'
                   : 'disconnected'
           })

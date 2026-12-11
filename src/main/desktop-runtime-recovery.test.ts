@@ -830,4 +830,106 @@ describe('automatic recovery rounds', () => {
     })
     recovery.setClosing(true)
   })
+
+  it('stops automatic retry immediately on credential startup failure and resets stale timeout reason on manual retry', async () => {
+    vi.useFakeTimers()
+    const original = client()
+    vi.mocked(isRuntimeProcessAlive).mockReturnValue(false)
+    const states: Array<ReturnType<ReturnType<typeof createDesktopRuntimeRecovery>['state']>> = []
+    const failure = new DesktopBackendStartupError(
+      'Node backend exited during startup (1).',
+      'credentials',
+      true,
+      '/logs',
+      {
+        protocolVersion: 1,
+        attemptId: '84467a64-32a4-40d9-88a7-c509b8bcc923',
+        stage: 'credentials',
+        kind: 'failed',
+        code: 'credential-unavailable',
+        reason: 'ciphertext-inventory-unavailable',
+        diagnostic: {
+          code: 'inventory-failed',
+          source: 'cookies',
+          stage: 'read-files',
+          reason: 'operation-failed',
+          systemCode: 'EBUSY'
+        }
+      }
+    )
+    const restart = vi.fn(async () => {
+      throw failure
+    })
+    const recovery = createDesktopRuntimeRecovery({
+      client: original,
+      automatic: true,
+      timeoutMs: 12_000,
+      restart,
+      connect: vi.fn(),
+      activate: vi.fn(),
+      onState: (next) => states.push(next)
+    })
+    recovery.disconnect(original)
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(restart).toHaveBeenCalledTimes(1)
+    expect(recovery.state()).toMatchObject({
+      phase: 'unavailable',
+      reason: 'process-exited'
+    })
+    expect(JSON.parse(recovery.state().diagnostics!)).toMatchObject({
+      startupStage: 'credentials',
+      credentialReason: 'ciphertext-inventory-unavailable',
+      credentialDiagnostic: { code: 'inventory-failed', source: 'cookies', systemCode: 'EBUSY' }
+    })
+
+    // A manual retry runs one fresh attempt instead of looping for 30s.
+    states.length = 0
+    await recovery.reconnect()
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(restart).toHaveBeenCalledTimes(2)
+    expect(states.map((entry) => entry.phase)).toEqual(['reconnecting', 'unavailable'])
+    recovery.setClosing(true)
+  })
+
+  it('preserves diagnostics without flickering during automatic retries and resets recovery-timeout on manual retry', async () => {
+    vi.useFakeTimers()
+    const original = client()
+    const states: Array<ReturnType<ReturnType<typeof createDesktopRuntimeRecovery>['state']>> = []
+    const connect = vi.fn<() => Promise<DesktopRuntimeClient>>(async () => {
+      throw new Error('ECONNREFUSED')
+    })
+    const recovery = createDesktopRuntimeRecovery({
+      client: original,
+      automatic: true,
+      timeoutMs: 1_000,
+      connect,
+      activate: async () => undefined,
+      onState: (next) => states.push(next)
+    })
+    recovery.disconnect(original)
+    await vi.advanceTimersByTimeAsync(1_200)
+    expect(recovery.state()).toMatchObject({ phase: 'disconnected', reason: 'recovery-timeout' })
+
+    // Never flash 'unavailable' mid-round before the deadline, and never wipe diagnostics back to
+    // undefined once a concrete failure has been recorded in the same round.
+    const beforeTimeout = states.slice(0, -1)
+    expect(beforeTimeout.every((entry) => entry.phase === 'reconnecting')).toBe(true)
+    const firstDiagnosticIndex = beforeTimeout.findIndex((entry) => entry.diagnostics !== undefined)
+    expect(firstDiagnosticIndex).toBeGreaterThan(-1)
+    expect(
+      beforeTimeout.slice(firstDiagnosticIndex).every((entry) => entry.diagnostics !== undefined)
+    ).toBe(true)
+
+    // Clicking Retry after recovery-timeout must clear the stale timeout reason while reconnecting.
+    states.length = 0
+    connect.mockImplementationOnce(async () => client())
+    await recovery.reconnect()
+    expect(states[0]).toMatchObject({
+      phase: 'reconnecting',
+      reason: 'connection-lost',
+      diagnostics: undefined
+    })
+    expect(recovery.state().phase).toBe('connected')
+    recovery.setClosing(true)
+  })
 })

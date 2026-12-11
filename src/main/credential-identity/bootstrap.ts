@@ -1,5 +1,9 @@
 import type { SecureStorageCipher } from './cipher-contract'
-import { readCredentialCiphertexts, verifyCredentialCiphertexts } from './ciphertext-inventory'
+import {
+  readCredentialCiphertextInventory,
+  readCredentialCiphertexts,
+  verifyCredentialCiphertexts
+} from './ciphertext-inventory'
 import { selectLinuxCredentialBackend } from './linux-backend'
 import { probeLinuxKWalletIdentity } from './linux-kwallet'
 import { probeLinuxCredentialIdentity } from './linux-secret-service'
@@ -37,20 +41,27 @@ export const selectStartupCredentialIdentity = (
 export const prepareCredentialValidation = (
   identity: CredentialIdentity,
   paths: { configRoot: string; profilePath: string },
-  preloadedCiphertexts?: readonly Buffer[]
+  preloadedCiphertexts?: readonly Buffer[],
+  options?: { allowLockedWindowsCookies?: boolean; platform?: NodeJS.Platform }
 ): ((cipher: SecureStorageCipher, recover: (error: CredentialIdentityError) => void) => void) => {
-  const ciphertexts =
+  const { ciphertexts, lockedCookies } =
     identity.backend === 'file'
-      ? []
+      ? { ciphertexts: [] as Buffer[], lockedCookies: false }
       : preloadedCiphertexts
-        ? [...preloadedCiphertexts]
-        : readCredentialCiphertexts(paths)
+        ? { ciphertexts: [...preloadedCiphertexts], lockedCookies: false }
+        : options?.allowLockedWindowsCookies
+          ? readCredentialCiphertextInventory({
+              ...paths,
+              allowLockedWindowsCookies: true,
+              platform: options.platform
+            })
+          : { ciphertexts: readCredentialCiphertexts(paths), lockedCookies: false }
   if (identity.backend === 'windows-dpapi')
     validateWindowsProfileKey({
       profilePath: paths.profilePath,
-      hasCiphertexts: ciphertexts.length > 0
+      hasCiphertexts: ciphertexts.length > 0 || lockedCookies
     })
-  if ('exists' in identity && !identity.exists && ciphertexts.length)
+  if ('exists' in identity && !identity.exists && (ciphertexts.length || lockedCookies))
     throw new CredentialIdentityError('key-missing-for-existing-ciphertext')
   if (identity.backend === 'mac-keychain' && !identity.exists) {
     // Electron's native network service can use OSCrypt without going through the JS cipher.

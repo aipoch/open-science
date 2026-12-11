@@ -7,6 +7,28 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 // Only the OS DPAPI boundary is synthetic. Inventory, profile validation, AES-GCM and directory
 // leases use their production implementations; fixture secrets never leave the test directory.
+const lockedCookiePaths = vi.hoisted(() => new Set<string>())
+vi.mock('./sqlite-snapshot', async (original) => {
+  const actual = await original<typeof import('./sqlite-snapshot')>()
+  const { CredentialInventoryFailure } = await import('./diagnostic')
+  return {
+    ...actual,
+    withReadOnlySqliteSnapshot: (
+      path: string,
+      read: Parameters<typeof actual.withReadOnlySqliteSnapshot>[1]
+    ) => {
+      if (lockedCookiePaths.has(path)) {
+        throw new CredentialInventoryFailure(
+          'read-files',
+          'operation-failed',
+          'SQLite snapshot inspection failed',
+          Object.assign(new Error('resource busy'), { code: 'EBUSY' })
+        )
+      }
+      return actual.withReadOnlySqliteSnapshot(path, read)
+    }
+  }
+})
 vi.mock('./windows-profile-key', async (original) => {
   const actual = await original<typeof import('./windows-profile-key')>()
   return {
@@ -80,6 +102,7 @@ beforeEach(() => {
   mkdirSync(options.configRoot, { recursive: true })
   tracked = new Map()
   leases = [acquireRuntimeDirectorySync(options.configRoot)]
+  lockedCookiePaths.clear()
   vi.clearAllMocks()
 })
 afterEach(() => {
@@ -371,4 +394,29 @@ it('uses the final credential mode instead of an argv os flag', () => {
   options = { ...options, credentialStore: 'file', argv: ['node', '--credential-store=os'] }
   expect(selected().profilePath).toBe(options.profilePath)
   expect(validateWindowsProfileKey).not.toHaveBeenCalled()
+})
+
+it('starts CLI against the desktop profile when Desktop holds EBUSY on Network/Cookies', () => {
+  keyAt(options.profilePath, desktopKey)
+  settings(desktopKey)
+  const locked = join(options.profilePath, 'Network', 'Cookies')
+  mkdirSync(join(options.profilePath, 'Network'), { recursive: true })
+  save(locked, 'locked-by-desktop')
+  lockedCookiePaths.add(locked)
+  expect(selected().profilePath).toBe(options.profilePath)
+  expect(validateWindowsProfileKey).toHaveBeenCalledWith({
+    profilePath: options.profilePath,
+    hasCiphertexts: true
+  })
+})
+
+it('still falls back to the legacy CLI profile when desktop Network/Cookies is EBUSY and desktop key cannot decrypt settings', () => {
+  keyAt(options.profilePath, desktopKey)
+  keyAt(legacy, legacyKey)
+  settings(legacyKey)
+  const locked = join(options.profilePath, 'Network', 'Cookies')
+  mkdirSync(join(options.profilePath, 'Network'), { recursive: true })
+  save(locked, 'locked-by-desktop')
+  lockedCookiePaths.add(locked)
+  expect(selected().profilePath).toBe(legacy)
 })
