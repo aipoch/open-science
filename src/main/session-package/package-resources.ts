@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
+import { zipSync } from 'fflate'
+import { readPackageConnectorTemplate } from './package-connector-template'
 import { redactSensitiveText } from '@aipoch/diagnostics'
 import { parseSkillDocument } from '@aipoch/skills/document'
 import { InvalidSkillZipError } from '@aipoch/skills/sources'
@@ -10,6 +12,7 @@ import {
   packageResourceKey,
   type PackageAttachmentDraft,
   type PackageAttachmentIndex,
+  type PackageAttachmentResourceStatus,
   type PackageResource,
   type PackageResourceCandidate,
   type PackageResourceKind,
@@ -18,12 +21,14 @@ import {
 } from '../../shared/package-attachment'
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import type { NotebookRunDocument } from '../../shared/notebook'
+import { CONNECTOR_TEMPLATE_MAX_BYTES } from '../../shared/settings-runtime'
 import { packageResourceInputLimit } from '../../shared/package-resource-input'
 import { customConnectorSkillName } from '../../shared/custom-connector'
 import type { SpecialistListItem } from '../../shared/specialist'
 import { resolveCanonicalMcpToolIdentity } from '../agent-framework/app-mcp-names'
 import { mcpClientJson, parseConnectorTemplate, templateJson } from '../settings/connector-template'
 import type { SettingsService } from '../settings/service'
+import { matchPackageResource } from './package-resource-status'
 import { pendingPackageAttachment } from '../uploads/package-attachment-pending'
 import type { PreparedPackageResource } from './package-attachment-store'
 
@@ -118,9 +123,17 @@ export class SessionPackageResources {
     private readonly specialists: () => Promise<SpecialistListItem[]>,
     private readonly specialistPackages: () => Pick<
       SpecialistPackageService,
-      'previewExport' | 'export' | 'validateAttachment'
+      'previewExport' | 'export' | 'validateAttachment' | 'attachmentImportStatus'
     >
   ) {}
+
+  matchAttachment(
+    kind: PackageResourceKind,
+    fileName: string,
+    bytes: Buffer
+  ): Promise<PackageAttachmentResourceStatus['items']> {
+    return matchPackageResource(kind, fileName, bytes, this.settings, this.specialistPackages)
+  }
 
   private async catalog(): Promise<CatalogResource[]> {
     const [skills, connectors, specialists] = await Promise.all([
@@ -303,7 +316,13 @@ export class SessionPackageResources {
       throw new Error('Pending package attachment changed.')
     const item = { kind, id: `local-${pendingId}`, fileName: upload.originalName, bytes }
     if (kind === 'connector') {
-      const preview = parseConnectorTemplate(bytes.toString('utf8'))
+      let template
+      try {
+        template = readPackageConnectorTemplate(item.fileName, bytes)
+      } catch (cause) {
+        throw new PackageResourceValidationError('RESOURCE_FORMAT_INVALID', String(cause))
+      }
+      const preview = parseConnectorTemplate(template.contents)
       const diagnostic = preview.diagnostics.find((entry) => entry.severity === 'error')
       if (!preview.ready || !preview.definition || diagnostic)
         throw new PackageResourceValidationError(
@@ -314,7 +333,7 @@ export class SessionPackageResources {
         )
       const definitions = preview.definitions ?? [preview.definition]
       // Re-encode the validated model so original environment and header values never travel.
-      const contents =
+      let contents =
         preview.sourceFormat === 'mcp-client'
           ? JSON.stringify(
               {
@@ -327,13 +346,30 @@ export class SessionPackageResources {
               2
             )
           : templateJson(preview.definition)
+      if (Buffer.byteLength(contents) > CONNECTOR_TEMPLATE_MAX_BYTES) {
+        contents = JSON.stringify(JSON.parse(contents))
+        if (Buffer.byteLength(contents) > CONNECTOR_TEMPLATE_MAX_BYTES)
+          throw new PackageResourceValidationError(
+            'RESOURCE_TOO_LARGE',
+            'The sanitized Connector template exceeds its size limit.'
+          )
+      }
       return {
         ...item,
         name: definitions
           .map((item) => item.displayName)
           .join(', ')
           .slice(0, 512),
-        bytes: Buffer.from(contents)
+        contentSha256: createHash('sha256').update(contents).digest('hex'),
+        bytes:
+          extension === 'zip'
+            ? Buffer.from(
+                zipSync(
+                  { [template.fileName]: Buffer.from(contents) },
+                  { level: 6, mtime: new Date(2000, 0, 1) }
+                )
+              )
+            : Buffer.from(contents)
       }
     }
     if (kind === 'specialist') {

@@ -38,6 +38,7 @@
     "packages/skills/src/skill-archive-sniffer.ts",
     "packages/skills/src/skill-authoring-service.test.ts",
     "packages/skills/src/skill-authoring-service.ts",
+    "packages/skills/src/skill-bundle-content.ts",
     "packages/skills/src/skill-bundle-import-owner.ts",
     "packages/skills/src/skill-bundle-paths.ts",
     "packages/skills/src/skill-document-name.ts",

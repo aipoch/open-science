@@ -555,6 +555,7 @@ describe('preload bridge — public surface inventory', () => {
       'packageAttachments.expandDroppedPaths',
       'packageAttachments.list',
       'packageAttachments.read',
+      'packageAttachments.resourceStatus',
       'packageAttachments.stageForChat',
       'packagePresentation.cancelTransfer',
       'packagePresentation.getState',

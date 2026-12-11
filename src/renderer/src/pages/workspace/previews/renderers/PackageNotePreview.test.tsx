@@ -130,6 +130,7 @@ describe('Package note preview', () => {
         const restored = toRestoredSlice(saved).items?.[0]
         if (restored?.type !== 'file') throw new Error('Expected a restored file preview')
         expect(restored.isPackageNote).toBe(false)
+        expect(restored.attachmentResource).toEqual({ kind: 'skill', importedSession: true })
         item = { ...restored, projectId: group.index.projectId }
       }
 

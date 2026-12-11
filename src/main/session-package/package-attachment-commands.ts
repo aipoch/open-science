@@ -4,12 +4,14 @@ import { join } from 'node:path'
 import { createLogger, errorLogFields } from '@aipoch/diagnostics/node'
 import {
   packageAttachmentDeleteSchema,
+  packageAttachmentVersionSchema,
   packageAttachmentProjectSchema,
   packageAttachmentReadSchema,
   packageAttachmentStageSchema,
   type PackageAttachmentApi,
   type PackageAttachmentGroup
 } from '../../shared/package-attachment'
+import { packageResourceInputLimit } from '../../shared/package-resource-input'
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import { assertRegularStoragePath } from '../artifacts/provenance-storage'
 import { readBoundedManagedFilePreview } from '../managed-file-preview'
@@ -26,7 +28,12 @@ export function createPackageAttachmentCommands(
     projectRepository: Pick<ProjectRepository, 'get'>
     sessionRepository: Pick<SessionRepository, 'loadSession' | 'loadSessionSummaries'>
     sessionPackageService: Pick<SessionPackageService, 'packageAttachments'> & {
-      options: Pick<SessionPackageService['options'], 'storageRoot'>
+      options: Pick<SessionPackageService['options'], 'storageRoot'> & {
+        resources?: Pick<
+          NonNullable<SessionPackageService['options']['resources']>,
+          'matchAttachment'
+        >
+      }
     }
   },
   uploads: Pick<UploadCommandOwner, 'stageVerifiedDraft'>,
@@ -86,6 +93,63 @@ export function createPackageAttachmentCommands(
         }
       }
       return groups
+    },
+    async resourceStatus(raw) {
+      const { projectId, sessionId, attachmentId, expectedSha256 } =
+        packageAttachmentVersionSchema.parse(raw)
+      const source = await session(projectId, sessionId)
+      if (!source.packageOrigin && !source.forkOrigin) return null
+      const identity = { projectId, sessionId }
+      const { packageAttachments: attachments, options } = surfaces.sessionPackageService
+      const { file } = await attachments.locate(identity, attachmentId, expectedSha256)
+      if (!file.resource) return null
+
+      // A writable Fork can acquire new attachments. Follow its local branch provenance to the
+      // read-only import and verify the exact entity before inspecting local resource inventory.
+      let origin = source
+      const visited = new Set([sessionId])
+      while (!origin.packageOrigin) {
+        const parentId = origin.branchSource?.sessionId
+        if (!origin.forkOrigin || !parentId || visited.has(parentId)) return null
+        visited.add(parentId)
+        const parent = await surfaces.sessionRepository.loadSession(projectId, parentId)
+        // An archived ancestor can still attest to the active fork's inherited attachment.
+        if (!parent || parent.projectId !== projectId) return null
+        origin = parent
+      }
+      if (origin !== source) {
+        const original = await attachments.read({ projectId, sessionId: origin.id })
+        if (
+          !original?.files.some(
+            (entry) =>
+              entry.id === file.id &&
+              entry.sha256 === file.sha256 &&
+              entry.resource?.kind === file.resource?.kind &&
+              entry.resource?.id === file.resource?.id
+          )
+        )
+          return null
+      }
+      const limit = packageResourceInputLimit(file.resource.kind, file.originalName)
+      if (!options.resources || limit === undefined || file.size > limit)
+        throw new Error('Cannot inspect this package resource.')
+      const lease = await attachments.openPreview(identity, attachmentId, expectedSha256)
+      try {
+        const bytes = await lease.readRange(0, lease.size)
+        const items = await options.resources.matchAttachment(
+          file.resource.kind,
+          file.originalName,
+          Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+        )
+        return {
+          kind: file.resource.kind,
+          name: file.resource.name,
+          sessionTitle: origin.title,
+          items
+        }
+      } finally {
+        await lease.close()
+      }
     },
     async read(raw) {
       const { projectId, sessionId, attachmentId, expectedSha256, ...options } =

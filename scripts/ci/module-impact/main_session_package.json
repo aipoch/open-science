@@ -99,7 +99,10 @@
     "src/main/session-package/lifecycle-export.integration.test.ts",
     "src/main/session-package/web-evidence.ts",
     "src/main/session-package/web-evidence.test.ts",
-    "src/main/session-package/web-evidence.integration.test.ts"
+    "src/main/session-package/web-evidence.integration.test.ts",
+    "src/main/session-package/package-connector-template.ts",
+    "src/main/session-package/package-resource-status.ts",
+    "src/main/session-package/package-resource-status.test.ts"
   ],
   "interfacePaths": [
     "src/main/session-package/desktop.ts",
@@ -171,7 +174,8 @@
       "src/main/session-package/research-films.test.ts",
       "src/main/session-package/lifecycle-export.integration.test.ts",
       "src/main/session-package/web-evidence.test.ts",
-      "src/main/session-package/web-evidence.integration.test.ts"
+      "src/main/session-package/web-evidence.integration.test.ts",
+      "src/main/session-package/package-resource-status.test.ts"
     ],
     "contract": [
       "src/preload/index.test.ts",

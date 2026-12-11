@@ -6,6 +6,7 @@ import type {
   AgentHomeSkillRef,
   GitHubRepositorySearchView,
   SkillActivationPolicy,
+  SkillBundleImportItem,
   SkillBundlePreviewResult,
   SkillPackageFileInfo,
   SkillReference,
@@ -1014,7 +1015,7 @@ export type PreviewGitHubSkillRequest = {
 // target an existing imported skill to replace).
 export type ImportSkillZipBatchRequest = {
   dataBase64: string
-  items: { subPath: string; replaceId?: string }[]
+  items: SkillBundleImportItem[]
 }
 
 // Per-item outcome of a batch import: the same status as a single import on success, or an error
@@ -1321,6 +1322,7 @@ export type ConnectorTemplateDefinition = {
 }
 
 export type ConnectorTemplateDiagnostic = {
+  existingConnectorName?: string
   severity: 'error' | 'warning'
   code: string
   message: string

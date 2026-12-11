@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -45,6 +45,7 @@ it('marks reference-only session resources without writing selection metadata in
     () => ({
       previewExport: vi.fn(),
       export: vi.fn(),
+      attachmentImportStatus: vi.fn(),
       validateAttachment: vi.fn()
     })
   )
@@ -163,6 +164,7 @@ it('exports all selectable Specialist skills independently and replaces legacy c
         ]
       }),
       export: exportPackage,
+      attachmentImportStatus: vi.fn(),
       validateAttachment: vi.fn()
     })
   )
@@ -244,7 +246,12 @@ it('uses the validated Specialist digest and rechecks pending bytes at export', 
       previewSkillArchive: vi.fn()
     },
     vi.fn(),
-    () => ({ validateAttachment, previewExport: vi.fn(), export: vi.fn() })
+    () => ({
+      attachmentImportStatus: vi.fn(),
+      validateAttachment,
+      previewExport: vi.fn(),
+      export: vi.fn()
+    })
   )
   beginPackageAttachmentTransfers(operationId)
   try {
@@ -276,6 +283,94 @@ it('uses the validated Specialist digest and rechecks pending bytes at export', 
     expect(validateAttachment).toHaveBeenCalledTimes(2)
   } finally {
     await discardPackageAttachmentTransfers(operationId)
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('stages a connector folder, exports only its sanitized template and preserves JSON compatibility', async () => {
+  const { zipSync } = await import('fflate')
+  const { readPackageConnectorTemplate } = await import('./package-connector-template')
+  const contents = JSON.stringify({
+    mcpServers: {
+      demo: { command: 'demo-mcp', env: { DEMO_KEY: 'private-test-value' } },
+      other: { command: 'other' }
+    }
+  })
+  const root = await mkdtemp(join(tmpdir(), 'connector-folder-'))
+  const op = randomUUID()
+  const resources = new SessionPackageResources(
+    {
+      listSkills: vi.fn(),
+      listConnectors: vi.fn(),
+      buildSkillExport: vi.fn(),
+      buildCustomServerTemplateExport: vi.fn(),
+      previewSkillArchive: vi.fn()
+    },
+    vi.fn(),
+    vi.fn()
+  )
+  beginPackageAttachmentTransfers(op)
+  try {
+    for (const name of ['demo.json', 'demo.zip']) {
+      const id = randomUUID()
+      const path = join(root, name)
+      const bytes = name.endsWith('.zip')
+        ? zipSync({ 'custom.json': Buffer.from(contents) })
+        : Buffer.from(contents)
+      await writeFile(path, bytes)
+      await recordPackageAttachmentTransfer(`pkg-${op}-${randomUUID()}`, {
+        id,
+        path,
+        name,
+        originalName: name,
+        size: bytes.byteLength,
+        sessionId: '.pending'
+      })
+      const item = await resources.inspect(op, 'connector', id)
+      expect(item).toMatchObject({ kind: 'connector', pendingId: id, fileName: name })
+      if (!('pendingId' in item)) throw Error('Expected a valid connector')
+      const draft = { baseRevision: 0, categories: [], files: [], resourceUploads: [item] }
+      const result = await resources
+        .prepare(op, [], null, draft, new AbortController().signal)
+        .next()
+      if (result.done || !result.value.archive) throw Error('Missing connector archive')
+      const archive = result.value.archive
+      expect(archive.fileName).toBe(name)
+      const { fileName, contents: json } = readPackageConnectorTemplate(
+        name,
+        Buffer.from(archive.bytes)
+      )
+      expect(fileName).toBe(name.endsWith('.zip') ? 'custom.json' : name)
+      expect(json).not.toContain('private-test-value')
+      expect(JSON.parse(json).mcpServers).toEqual({
+        demo: { command: 'demo-mcp', env: { DEMO_KEY: '${DEMO_KEY}' } },
+        other: { command: 'other' }
+      })
+      expect(createHash('sha256').update(archive.bytes).digest('hex')).toBe(item.sha256)
+    }
+    expect(() =>
+      readPackageConnectorTemplate(
+        'bad.zip',
+        Buffer.from(
+          zipSync({
+            'a.json': Buffer.from(contents),
+            'b.json': Buffer.from(contents)
+          })
+        )
+      )
+    ).toThrow()
+    expect(() =>
+      readPackageConnectorTemplate(
+        'bad.zip',
+        Buffer.from(
+          zipSync({
+            'child/config.json': Buffer.from(contents)
+          })
+        )
+      )
+    ).toThrow()
+  } finally {
+    await discardPackageAttachmentTransfers(op)
     await rm(root, { recursive: true, force: true })
   }
 })

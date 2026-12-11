@@ -207,6 +207,89 @@ describe('PreviewPanel', () => {
     })
   }
 
+  it('coalesces attachment refreshes, reflects Skill deletion and excludes a same-name artifact', async () => {
+    const partial = {
+      kind: 'skill',
+      name: 'Methods',
+      sessionTitle: 'Analysis',
+      items: [
+        { name: 'Methods', status: 'imported' },
+        { name: 'Review', status: 'missing' }
+      ]
+    } as const
+    const initial = Promise.withResolvers<typeof partial>()
+    const inFlight = Promise.withResolvers<typeof partial>()
+    const late = Promise.withResolvers<typeof partial>()
+    const query = vi
+      .fn()
+      .mockReturnValueOnce(initial.promise)
+      .mockReturnValueOnce(inFlight.promise)
+      .mockResolvedValueOnce({
+        ...partial,
+        items: partial.items.map((item) => ({ ...item, status: 'missing' }))
+      })
+      .mockReturnValueOnce(late.promise)
+    window.api.packageAttachments = {
+      resourceStatus: query
+    } as unknown as Window['api']['packageAttachments']
+    const catalog = new EventTarget()
+    window.api.settings = {
+      ...window.api.settings,
+      onSkillCatalogChanged: (listener) => {
+        const refresh = (): void => listener(undefined)
+        catalog.addEventListener('change', refresh)
+        return () => catalog.removeEventListener('change', refresh)
+      }
+    }
+    const workbench = usePreviewWorkbenchStore.getState()
+    const file = { title: 'SKILL.md', name: 'SKILL.md', format: 'markdown' } as const
+    workbench.upsertAndActivateItem(
+      createFileItem({
+        ...file,
+        source: 'packageAttachment',
+        path: 'att_methods:' + 'a'.repeat(64),
+        attachmentResource: { kind: 'skill', importedSession: true }
+      })
+    )
+    await renderPanel()
+    const island = (): Element | null =>
+      container.querySelector('[data-testid="package-resource-import-status"]')
+    expect(island()?.textContent).toContain('Checking import status')
+    await act(async () => initial.resolve(partial))
+    expect(island()?.textContent).toContain('Imported 1 of 2')
+    await act(async () => {
+      catalog.dispatchEvent(new Event('change'))
+    })
+    expect(query).toHaveBeenCalledTimes(2)
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+      window.dispatchEvent(new Event('focus'))
+    })
+    expect(query).toHaveBeenCalledTimes(2)
+    await act(async () => inFlight.resolve(partial))
+    expect(query).toHaveBeenCalledTimes(3)
+    expect(island()?.textContent).toContain('This Skill has not been imported')
+
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+      catalog.dispatchEvent(new Event('change'))
+    })
+    expect(query).toHaveBeenCalledTimes(4)
+    query.mockClear()
+    await act(async () => {
+      workbench.upsertAndActivateItem(
+        createFileItem({ ...file, id: 'ordinary', path: '/workspace/SKILL.md' })
+      )
+    })
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+      catalog.dispatchEvent(new Event('change'))
+      late.resolve(partial)
+    })
+    expect(query).not.toHaveBeenCalled()
+    expect(island()).toBeNull()
+  })
+
   it('labels artifact tabs by their source session and follows renames', async () => {
     const sessions: ChatSession[] = ['RNA analysis', 'Sample QC'].map((title, index) => ({
       id: 'session-' + index,

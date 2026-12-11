@@ -521,7 +521,7 @@ export class PackageAttachmentStore {
             size: bytes.byteLength,
             sha256: createHash('sha256').update(bytes).digest('hex'),
             mimeType:
-              resource.kind === 'connector'
+              resource.kind === 'connector' && !/\.zip$/i.test(originalName)
                 ? 'application/json'
                 : /\.(md|markdown)$/i.test(originalName)
                   ? 'text/markdown'

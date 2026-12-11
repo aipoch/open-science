@@ -44,6 +44,7 @@ import type {
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import { workbenchPreviewGuardScope } from '@/stores/preview-leave-guard'
 
+import { PackageResourceImportStatus } from './PackageResourceImportStatus'
 import { ExtensionPreservingFileName } from './ExtensionPreservingFileName'
 import { FileTypeIcon } from './file-type-icon'
 import { PreviewFileSurface, type PreviewFileSurfaceHandle } from './PreviewFileSurface'
@@ -780,40 +781,49 @@ const PreviewFilePanel = ({
 
   const video = item.format === 'video'
   return (
-    <ExpandablePreviewPanel item={item} expanded={isFullScreenOpen} onRestore={closeFullScreen}>
-      <VideoPreviewPresentation.Provider
-        value={
-          video
-            ? {
-                expanded: isFullScreenOpen,
-                toggle: isFullScreenOpen ? closeFullScreen : openFullScreen
-              }
-            : null
-        }
-      >
-        <PreviewFileSurface
-          ref={previewSurfaceRef}
-          item={item}
-          contentKey={contentKey}
-          imageEditPresentation={isFullScreenOpen ? 'expanded-panel' : 'panel'}
-          onPdfPageCountChange={reportPdfPageCount}
-          // Floating controls inherit the expanded surface layer through portals.
-          tooltipClassName={isFullScreenOpen ? 'z-[70]' : undefined}
-          actionMenuContentClassName={isFullScreenOpen ? 'z-[70]' : undefined}
-          onClose={isFullScreenOpen ? () => closeFullScreen(true) : () => onClose(item.id)}
-          onOpenFullScreen={isFullScreenOpen ? undefined : openFullScreen}
-          // The floating surface covers the conversation panel, so a View in context navigation
-          // must collapse it for the switched session to become visible. The inline panel keeps
-          // its place in the workbench and needs no exit.
-          onViewInContextNavigate={isFullScreenOpen ? closeFullScreen : undefined}
-          onPdfContextError={onPdfContextError}
-          provenanceEntry={isFullScreenOpen ? 'trailing' : 'menu'}
-          leaveGuardScope={workbenchPreviewGuardScope(item.projectId, item.id)}
-          workbenchConnected
-          {...annotationPort}
-        />
-      </VideoPreviewPresentation.Provider>
-    </ExpandablePreviewPanel>
+    <>
+      {item.source === 'packageAttachment' &&
+        item.projectId &&
+        !item.isPackageNote &&
+        item.attachmentResource !== null &&
+        typeof window.api?.packageAttachments?.resourceStatus === 'function' && (
+          <PackageResourceImportStatus key={contentKey} item={item} projectId={item.projectId} />
+        )}
+      <ExpandablePreviewPanel item={item} expanded={isFullScreenOpen} onRestore={closeFullScreen}>
+        <VideoPreviewPresentation.Provider
+          value={
+            video
+              ? {
+                  expanded: isFullScreenOpen,
+                  toggle: isFullScreenOpen ? closeFullScreen : openFullScreen
+                }
+              : null
+          }
+        >
+          <PreviewFileSurface
+            ref={previewSurfaceRef}
+            item={item}
+            contentKey={contentKey}
+            imageEditPresentation={isFullScreenOpen ? 'expanded-panel' : 'panel'}
+            onPdfPageCountChange={reportPdfPageCount}
+            // Floating controls inherit the expanded surface layer through portals.
+            tooltipClassName={isFullScreenOpen ? 'z-[70]' : undefined}
+            actionMenuContentClassName={isFullScreenOpen ? 'z-[70]' : undefined}
+            onClose={isFullScreenOpen ? () => closeFullScreen(true) : () => onClose(item.id)}
+            onOpenFullScreen={isFullScreenOpen ? undefined : openFullScreen}
+            // The floating surface covers the conversation panel, so a View in context navigation
+            // must collapse it for the switched session to become visible. The inline panel keeps
+            // its place in the workbench and needs no exit.
+            onViewInContextNavigate={isFullScreenOpen ? closeFullScreen : undefined}
+            onPdfContextError={onPdfContextError}
+            provenanceEntry={isFullScreenOpen ? 'trailing' : 'menu'}
+            leaveGuardScope={workbenchPreviewGuardScope(item.projectId, item.id)}
+            workbenchConnected
+            {...annotationPort}
+          />
+        </VideoPreviewPresentation.Provider>
+      </ExpandablePreviewPanel>
+    </>
   )
 }
 
@@ -1260,7 +1270,12 @@ const PreviewPanelSurface = ({
               <PaneContentHost
                 key={item.id}
                 active={isActivePanel}
-                className={item.type === 'file' || item.type === 'source' ? 'pl-2 pr-1' : undefined}
+                className={cn(
+                  (item.type === 'file' || item.type === 'source') && 'pl-2 pr-1',
+                  item.type === 'file' &&
+                    item.source === 'packageAttachment' &&
+                    'flex flex-col pr-2'
+                )}
                 target={presentation ? presentation.slots[pane || 'preview'].body : localBody}
               >
                 <PreviewPdfOwnerContext.Provider value={ports.pdfOwner}>
