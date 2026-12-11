@@ -1448,9 +1448,14 @@ const registerNotebookRpcTool = (
         )
         const rejected =
           definition.method === 'memoryRemember' && asRecord(raw)?.status === 'rejected'
+        // structuredContent mirrors the agent-facing projection so app-private fields removed by
+        // mapResult do not reach the model through a second channel.
+        const structured = definition.outputSchema
+          ? asRecord(definition.mapResult ? definition.mapResult(raw, input) : raw)
+          : undefined
         return {
           content: buildNotebookToolContent(raw, definition, input),
-          ...(definition.outputSchema && asRecord(raw) ? { structuredContent: asRecord(raw) } : {}),
+          ...(structured ? { structuredContent: structured } : {}),
           ...(rejected || notebookRunFailed(rpcMethod, input, raw) ? { isError: true } : {})
         }
       } finally {
@@ -1882,7 +1887,6 @@ const NOTEBOOK_RPC_TOOLS: NotebookRpcToolDefinition[] = [
     // These keywords also support MCP's default JSON Schema 2020-12 dialect.
     outputSchema: z
       .object({
-        revision: z.string(),
         directories: z.array(
           z.object({
             path: z.string(),
@@ -1893,7 +1897,11 @@ const NOTEBOOK_RPC_TOOLS: NotebookRpcToolDefinition[] = [
         )
       })
       .meta({ $schema: undefined }),
-    mapResult: (raw) => raw
+    // The record revision is internal bookkeeping; the agent only needs the current folder list.
+    mapResult: (raw) => {
+      const directories = asRecord(raw)?.directories
+      return Array.isArray(directories) ? { directories } : raw
+    }
   },
   {
     name: 'list_notebook_runtimes',

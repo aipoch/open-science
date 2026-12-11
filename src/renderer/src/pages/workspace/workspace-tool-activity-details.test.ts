@@ -139,6 +139,17 @@ describe('workspace tool activity details', () => {
     ).toBe(name)
   })
 
+  it('accepts a directory result without the internal record revision', () => {
+    const snapshot = { directories: directorySnapshot.directories }
+    const details = buildToolActivityDetails(
+      createActivity({
+        providerToolName: 'mcp__open-science-notebook__list_authorized_directories',
+        rawOutput: { structuredContent: snapshot }
+      })
+    )
+    expect(details?.sections).toEqual([{ kind: 'authorized-directories', snapshot }])
+  })
+
   it('derives a display name from the provider tool name first', () => {
     expect(
       getToolDisplayName(createActivity({ providerToolName: 'Bash', toolKind: 'execute' }))

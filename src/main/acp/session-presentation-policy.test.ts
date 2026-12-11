@@ -120,17 +120,14 @@ describe('ACP Session presentation policy', () => {
     opencodeFramework,
     codeBuddyFramework,
     harnessFramework
-  ])('requires fresh directory discovery when creating or restoring a $id session', (framework) => {
+  ])('leaves folder-access delivery out of $id session setup', (framework) => {
     const setup = new AcpSessionPresentationPolicy().buildSessionSetup({
       framework,
       tooling: { artifacts: true, notebook: true, skillImport: false },
       persistentSystemPrompt: 'Existing provider instructions.'
     })
-    expect(setup.promptPrefix).toContain(
-      'Before the first local file operation after session creation or resume'
-    )
-    expect(setup.promptPrefix).toContain('restored history')
-    expect(setup.promptPrefix).toContain('Pure in-memory computation needs no directory query')
+    expect(setup.promptPrefix ?? '').not.toContain('Before the first local file operation')
+    expect(setup.promptPrefix ?? '').not.toContain('<open_science_local_access>')
   })
 
   const policy = new AcpSessionPresentationPolicy()
@@ -529,8 +526,7 @@ describe('ACP Session presentation policy', () => {
       })
     ).toEqual({
       metaArg: {},
-      promptPrefix:
-        'One-off Session guidance.\n\nBefore the first local file operation after session creation or resume, call list_authorized_directories again; lists from restored history are not current. After that, follow its reuse rules. Pure in-memory computation needs no directory query.',
+      promptPrefix: 'One-off Session guidance.',
       persistentSystemPrompt: 'Baked Codex developer instructions.'
     })
   })

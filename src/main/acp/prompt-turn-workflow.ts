@@ -3,7 +3,7 @@ import { assertTaskRunTracingReady, requiresTaskRunTracing } from './task-run-tr
 import { SCHEDULE_TURN_META, scheduleTurnPromptText } from '../../shared/session-schedules'
 import { taskPromptOwnerOf } from '../../shared/task-continuation'
 import { SessionPromptAdmissionError } from './runtime-activity-port'
-import type { AuthorizedDirectoryNotices } from '../local-fs/authorized-directories'
+import type { AuthorizedDirectoriesDelivery } from '../local-fs/authorized-directories'
 import { mergeTeamTurnBilling, type TeamTurnBilling } from '../../shared/team'
 import type {
   ActiveSession,
@@ -111,7 +111,7 @@ type AcpActivatedPromptTurn = Readonly<{
 }>
 
 type AcpPromptTurnEnvironment = Readonly<{
-  authorizedDirectories?: Pick<AuthorizedDirectoryNotices, 'prepareNotice'>
+  authorizedDirectories?: Pick<AuthorizedDirectoriesDelivery, 'prepare'>
   connection?: () => ClientConnection | undefined
   connectionGeneration?: () => number
   backend: () => AcpBackendGenerationView
@@ -795,11 +795,15 @@ class AcpPromptTurnWorkflow {
         !request.suppressUserMessage
       const planContext =
         turn.plan.active ?? turn.plan.protectedPending ?? turn.plan.protectedRejected
-      // Only an explicit user send carries the notice; continuations never consume it.
-      const authorizationNotice =
-        turn.mode.kind === 'user' && !request.continuation && !request.suppressUserMessage
-          ? await env.authorizedDirectories?.prepareNotice(session)
-          : undefined
+      // Every dispatched prompt carries the block until this provider context has been told the
+      // current grant set. A cancelled or failed send leaves it pending for the next prompt.
+      const providerContext = aggregate?.providerContextKey(session)
+      const localAccessBlock = providerContext
+        ? await env.authorizedDirectories?.prepare(
+            providerContext,
+            snapshot?.cwd ?? this.options.currentCwd()
+          )
+        : undefined
       prepared = await preparation.prepare({
         request: preparationRequest,
         classificationEnabled: visibleUserPrompt,
@@ -824,7 +828,7 @@ class AcpPromptTurnWorkflow {
           : {}),
         turnPromptReminders: [
           ...(request.turnIntent === 'plan-first' ? [PLAN_FIRST_TURN_PROMPT_REMINDER] : []),
-          ...(authorizationNotice ? [authorizationNotice.text] : [])
+          ...(localAccessBlock ? [localAccessBlock.text] : [])
         ],
         signal: interaction.signal,
         isCurrent: () => this.isCurrent(turn),
@@ -1069,8 +1073,11 @@ class AcpPromptTurnWorkflow {
             return interactions.captureTerminal(interaction, 'stop')
           },
           onAccepted: async () => {
+            // The folder-access block travelled with the prompt this turn accepted. The synthetic
+            // artifact-publication follow-up is a second dispatch of the same turn, so it must not
+            // gate acknowledgement of a revision the provider already received.
+            localAccessBlock?.commit()
             if (publicationPrompt) return
-            authorizationNotice?.commit()
             if (resumeAccepted) {
               const accept = resumeAccepted
               resumeAccepted = undefined

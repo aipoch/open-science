@@ -5,6 +5,7 @@ import type { AgentFrameworkId } from '../../shared/settings'
 
 type AcpSessionAggregateAttachInput = {
   session: ActiveSession
+  preservesProviderContext?: boolean
   cwd: string
   projectId: string
   frameworkId: AgentFrameworkId
@@ -51,6 +52,7 @@ const deepFreeze = <Value>(value: Value): Value => {
 
 class AcpSessionAggregate {
   private session: ActiveSession | undefined
+  private providerContext: { sessionId: string } | undefined
   private freshMainProviderSessionId: string | undefined
   private cwd: string | undefined
   private projectId: string | undefined
@@ -73,6 +75,10 @@ class AcpSessionAggregate {
 
   activeSession(): ActiveSession | undefined {
     return this.session
+  }
+
+  providerContextKey(session: ActiveSession): object | undefined {
+    return this.session === session ? this.providerContext : undefined
   }
 
   snapshot(): AcpSessionAggregateSnapshot {
@@ -103,6 +109,17 @@ class AcpSessionAggregate {
 
   attach(input: AcpSessionAggregateAttachInput): ActiveSession | undefined {
     const previous = this.session
+    // Keep the context across a detach only when the attachment resumes the same conversation.
+    if (
+      !input.preservesProviderContext ||
+      this.providerContext?.sessionId !== input.session.sessionId ||
+      this.frameworkId !== input.frameworkId ||
+      (this.backendId !== undefined &&
+        input.backendId !== undefined &&
+        this.backendId !== input.backendId)
+    ) {
+      this.providerContext = { sessionId: input.session.sessionId }
+    }
     this.session = input.session
     this.clearFreshMainContext()
     this.cwd = input.cwd

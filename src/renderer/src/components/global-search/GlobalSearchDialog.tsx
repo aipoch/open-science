@@ -603,13 +603,9 @@ export const GlobalSearchDialog = ({
   )
   const canMention = useCallback((file: ProjectFileItem): boolean => {
     const nav = useNavigationStore.getState()
-    const session = useSessionStore
-      .getState()
-      .sessions.find((item) => item.id === useSessionStore.getState().selectedSessionId)
     return (
       nav.view === 'workspace' &&
       nav.activeProjectId === file.projectId &&
-      session?.projectId === file.projectId &&
       nav.artifactMentionAvailability?.projectId === file.projectId &&
       nav.artifactMentionAvailability.canMention
     )
@@ -664,6 +660,7 @@ export const GlobalSearchDialog = ({
   const mention = useCallback(
     async (file: ProjectFileItem): Promise<void> => {
       if (!canMention(file)) return
+      const target = useNavigationStore.getState().artifactMentionAvailability?.draftKey
       const version = ++actionVersion.current
       setActionError(undefined)
       try {
@@ -672,7 +669,12 @@ export const GlobalSearchDialog = ({
           projectId: file.projectId,
           fileId: file.sourceFileId
         })
-        if (actionVersion.current !== version || !canMention(file)) return
+        if (
+          actionVersion.current !== version ||
+          !canMention(file) ||
+          useNavigationStore.getState().artifactMentionAvailability?.draftKey !== target
+        )
+          return
         if (!response.ok) {
           setActionError(t('Could not resolve file version.'))
           return
@@ -684,16 +686,19 @@ export const GlobalSearchDialog = ({
           setActionError(t('The current file version is unavailable.'))
           return
         }
-        useNavigationStore.getState().requestArtifactMention({
-          ...file,
-          sourceVersionId: head.id,
-          checksum: head.checksum,
-          sessionId: response.value.sessionId,
-          name: response.value.displayName,
-          mimeType: head.contentType ?? file.mimeType,
-          size: head.sizeBytes,
-          sortAtMs: Date.parse(head.createdAt)
-        })
+        useNavigationStore.getState().requestArtifactMention(
+          {
+            ...file,
+            sourceVersionId: head.id,
+            checksum: head.checksum,
+            sessionId: response.value.sessionId,
+            name: response.value.displayName,
+            mimeType: head.contentType ?? file.mimeType,
+            size: head.sizeBytes,
+            sortAtMs: Date.parse(head.createdAt)
+          },
+          target
+        )
         close()
       } catch {
         if (actionVersion.current === version) setActionError(t('Could not resolve file version.'))

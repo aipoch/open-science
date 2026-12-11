@@ -13,7 +13,7 @@ import { readPackageArchive } from '../src/main/session-package/archive'
 import { findBrowserImportPort } from '../src/main/session-package/test-helpers/browser-import-port'
 import type { Project } from '../src/shared/projects'
 import { createProjectViaUi } from './fixtures/project'
-import { submitPromptViaUi } from './fixtures/conversation'
+import { dragIntoTemporaryTabStrip, submitPromptViaUi } from './fixtures/conversation'
 
 // Keep the macOS test window from taking focus while exercising visible controls on Windows.
 test.use({ windowMode: process.platform === 'darwin' ? 'hidden' : 'normal' })
@@ -2272,6 +2272,7 @@ test('waits for native folder enumeration and preserves four logical attachment 
   await expect
     .poll(async () => (await childInput.boundingBox())?.width ?? 0)
     .toBeGreaterThanOrEqual(96)
+  await dialog.screenshot({ path: testInfo.outputPath('fourth-level-category-input.png') })
   await filesPanel.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(childInput).toHaveCount(0)
   await expect(createFourthLevel).toBeFocused()
@@ -3326,6 +3327,26 @@ test('validates local resources and exports selected session resources flat', as
   ).toHaveAttribute('aria-selected', 'true')
   const status = rightPanel.getByRole('button', { name: /This Skill has not been imported/ })
   await expect(status).toHaveAttribute('aria-expanded', 'false')
+  const conversationPane = page.locator('#main-content')
+  const skillTab = { name: 'package-methods.zip', exact: true }
+  await dragIntoTemporaryTabStrip(
+    page,
+    rightPanel.getByRole('tab', skillTab),
+    conversationPane.getByTestId('conversation-tab-strip')
+  )
+  const movedIsland = conversationPane.getByTestId('package-resource-import-status')
+  await expect(movedIsland.getByRole('button', { name: 'Import', exact: true })).toBeVisible()
+  await expect(conversationPane.getByTestId('preview-card-header')).toContainText(skillTab.name)
+  await expect(
+    rightPanel.getByRole('button', { name: /This Skill has not been imported/ })
+  ).toHaveCount(0)
+  if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1') {
+    await page.screenshot({ path: testInfo.outputPath('moved-attachment-status.png') })
+  }
+  await conversationPane
+    .getByRole('tab', skillTab)
+    .dragTo(rightPanel.getByTestId('preview-tab-strip'))
+  await expect(status).toBeVisible()
   const fileCard = rightPanel.getByTestId('preview-card')
   const before = await fileCard.boundingBox()
   await page.emulateMedia({ reducedMotion: 'no-preference' })

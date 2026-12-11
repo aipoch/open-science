@@ -1,4 +1,4 @@
-import { AuthorizedDirectoryNotices } from '../local-fs/authorized-directories'
+import { AuthorizedDirectoriesDelivery } from '../local-fs/authorized-directories'
 import { ResourceRecorder, installResourceRecorder } from '../resource-diagnostics/recorder'
 import { ResourceLogStore } from '../resource-diagnostics/store'
 import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
@@ -274,6 +274,7 @@ const startFakeAgent = (
     advertiseSteering?: boolean
     modes?: SessionModeState
     configOptions?: SessionConfigOption[]
+    legacyModel?: { currentModelId: string; _meta?: acp.NewSessionResponse['_meta'] }
     // Option set the set_config_option RESPONSE reports back. Agents rebuild their options when a
     // switch invalidates them (effort levels are model-dependent), so this can differ from the
     // session/new set; defaults to echoing configOptions.
@@ -414,7 +415,18 @@ const startFakeAgent = (
       return {
         sessionId,
         modes: options.modes,
-        ...(options.configOptions ? { configOptions: options.configOptions } : {})
+        ...(options.configOptions ? { configOptions: options.configOptions } : {}),
+        ...(options.legacyModel
+          ? {
+              models: {
+                currentModelId: options.legacyModel.currentModelId,
+                availableModels: [
+                  { modelId: options.legacyModel.currentModelId, name: 'Current model' }
+                ]
+              },
+              _meta: options.legacyModel._meta
+            }
+          : {})
       }
     })
     .onRequest(acp.methods.agent.session.resume, async (ctx) => {
@@ -8323,14 +8335,7 @@ describe('ACP runtime session management', () => {
     resolveSessionUpload.mockClear()
     await runtime.sendPrompt({ sessionId: session.sessionId, text: 'summarize without context' })
 
-    expect(receivedPrompts).toEqual([
-      [
-        {
-          type: 'text',
-          text: 'Before the first local file operation after session creation or resume, call mcp__open-science-notebook__list_authorized_directories again; lists from restored history are not current. After that, follow its reuse rules. Pure in-memory computation needs no directory query.\n\nsummarize without context'
-        }
-      ]
-    ])
+    expect(receivedPrompts).toEqual([[{ type: 'text', text: 'summarize without context' }]])
     expect(JSON.stringify(receivedPrompts)).not.toContain(ambientSecret)
     expect(finalizeUploads).not.toHaveBeenCalled()
     expect(resolveManagedUpload).not.toHaveBeenCalled()
@@ -14633,15 +14638,21 @@ describe('ACP runtime session management', () => {
     }
   })
 
-  it('initializes directory notice baselines on create and resume before the first user send', async () => {
+  it('delivers the local access block on create, and again after resume or a grant change', async () => {
     const process = new FakeAgentProcess()
     const agent = startFakeAgent(process, ['directory-session'], { supportsResume: true })
     let revision = 'a'
-    const read = vi.fn(async () => ({ revision, directories: [] }))
+    const read = vi.fn(async () => ({
+      revision,
+      directories:
+        revision === 'c'
+          ? [{ path: '/data/shared', name: 'shared', access: 'rw' as const, grantedAt: '' }]
+          : []
+    }))
     const runtime = new AcpRuntime({
       appVersion: '0.1.0',
       defaultCwd: '/workspace',
-      authorizedDirectories: new AuthorizedDirectoryNotices(read),
+      authorizedDirectories: new AuthorizedDirectoriesDelivery(read),
       resolveBackend: () => ({
         framework: { ...claudeCodeFramework, spawn: () => asAgentProcess(process) },
         executablePath: '/bin/agent',
@@ -14649,18 +14660,118 @@ describe('ACP runtime session management', () => {
       })
     })
     await runtime.createSession({ cwd: '/workspace' })
-    expect(read).toHaveBeenCalledOnce()
-    revision = 'b'
     await runtime.sendPrompt({ sessionId: 'directory-session', text: 'find the data' })
-    expect(agent.prompts.at(-1)?.text).toContain('Local directory authorization has changed.')
+    const first = agent.prompts.at(-1)?.text ?? ''
+    expect(first).toContain('<open_science_local_access>')
+    expect(first).toContain('Current working directory: "/workspace"')
+    expect(first).not.toContain('Local folder access has changed.')
+    // An unchanged grant set is not re-delivered on the next turn.
+    await runtime.sendPrompt({ sessionId: 'directory-session', text: 'summarize' })
+    expect(agent.prompts.at(-1)?.text ?? '').not.toContain('<open_science_local_access>')
+    revision = 'b'
+    await runtime.sendPrompt({ sessionId: 'directory-session', text: 'find more data' })
+    expect(agent.prompts.at(-1)?.text ?? '').toContain('Local folder access has changed.')
     await runtime.resumeSession({ sessionId: 'restored-session', cwd: '/workspace' })
-    expect(read).toHaveBeenCalledTimes(3)
     await runtime.sendPrompt({ sessionId: 'restored-session', text: 'continue' })
-    expect(agent.prompts.at(-1)?.text).not.toContain('Local directory authorization has changed.')
+    const restored = agent.prompts.at(-1)?.text ?? ''
+    expect(restored).toContain('<open_science_local_access>')
+    expect(restored).not.toContain('Local folder access has changed.')
     revision = 'c'
-    await runtime.resumeSession({ sessionId: 'restored-session', cwd: '/workspace' })
     await runtime.sendPrompt({ sessionId: 'restored-session', text: 'find more data' })
-    expect(agent.prompts.at(-1)?.text).toContain('Local directory authorization has changed.')
+    const changed = agent.prompts.at(-1)?.text ?? ''
+    expect(changed).toContain('Local folder access has changed.')
+    expect(changed).toContain('- "/data/shared" (read and write)')
+  })
+
+  it('re-delivers the local access block after a reset even if the provider reuses the session ID', async () => {
+    const process = new FakeAgentProcess()
+    const agent = startFakeAgent(process, ['reset-session', 'reset-session'])
+    const delivery = new AuthorizedDirectoriesDelivery(async () => ({
+      revision: 'a',
+      directories: []
+    }))
+    const runtime = new AcpRuntime({
+      appVersion: '0.1.0',
+      defaultCwd: '/workspace',
+      authorizedDirectories: delivery,
+      spawnAgent: () => asAgentProcess(process)
+    })
+
+    const session = await runtime.createSession({ cwd: '/workspace' })
+    await runtime.sendPrompt({ sessionId: session.sessionId, text: 'first' })
+    expect(agent.prompts.at(-1)?.text ?? '').toContain('<open_science_local_access>')
+    await runtime.sendPrompt({ sessionId: session.sessionId, text: 'second' })
+    expect(agent.prompts.at(-1)?.text ?? '').not.toContain('<open_science_local_access>')
+
+    await expect(
+      runtime.resetSessionContext({ sessionId: session.sessionId, cwd: '/workspace' })
+    ).resolves.toMatchObject({ providerSessionId: session.providerSessionId, contextReset: true })
+    expect(agent.newSessions).toHaveLength(2)
+    await runtime.sendPrompt({ sessionId: session.sessionId, text: 'after reset' })
+    const reset = agent.prompts.at(-1)?.text ?? ''
+    expect(reset).toContain('<open_science_local_access>')
+    expect(reset).not.toContain('Local folder access has changed.')
+  })
+
+  it('does not re-deliver the local access block when a resume keeps the provider context', async () => {
+    const process = new FakeAgentProcess()
+    const agent = startFakeAgent(process, ['kept-session'], { supportsResume: true })
+    const runtime = new AcpRuntime({
+      appVersion: '0.1.0',
+      defaultCwd: '/workspace',
+      authorizedDirectories: new AuthorizedDirectoriesDelivery(async () => ({
+        revision: 'a',
+        directories: []
+      })),
+      spawnAgent: () => asAgentProcess(process)
+    })
+
+    const session = await runtime.createSession({ cwd: '/workspace' })
+    await runtime.sendPrompt({ sessionId: session.sessionId, text: 'first' })
+    expect(agent.prompts.at(-1)?.text ?? '').toContain('<open_science_local_access>')
+    // Run-based flows resume the same session before every turn.
+    await runtime.resumeSession({ sessionId: session.sessionId, cwd: '/workspace' })
+    await runtime.sendPrompt({ sessionId: session.sessionId, text: 'second' })
+    expect(agent.prompts.at(-1)?.text ?? '').not.toContain('<open_science_local_access>')
+  })
+
+  it('keeps the delivered grant set when a detached provider context is resumed', async () => {
+    const process = new FakeAgentProcess()
+    const agent = startFakeAgent(process, ['reattached-session'], { supportsResume: true })
+    let revision = 'initial'
+    const runtime = new AcpRuntime({
+      appVersion: '0.1.0',
+      defaultCwd: '/workspace',
+      authorizedDirectories: new AuthorizedDirectoriesDelivery(async () => ({
+        revision,
+        directories:
+          revision === 'updated'
+            ? [{ path: '/data/shared', name: 'shared', access: 'ro', grantedAt: '' }]
+            : []
+      })),
+      spawnAgent: () => asAgentProcess(process)
+    })
+    const { sessionId, providerSessionId } = await runtime.createSession({ cwd: '/workspace' })
+    const send = async (text: string): Promise<string> => {
+      await runtime.sendPrompt({ sessionId, text })
+      return agent.prompts.at(-1)?.text ?? ''
+    }
+
+    expect(await send('first')).toContain('<open_science_local_access>')
+    expect(await runtime.releaseSessionForTransfer(sessionId)).toBe(providerSessionId)
+    expect(agent.closedSessions).toEqual([providerSessionId])
+    await runtime.resumeSession({ sessionId, providerSessionId, cwd: '/workspace' })
+    expect(agent.resumedSessions).toEqual([
+      expect.objectContaining({ sessionId: providerSessionId })
+    ])
+    expect(agent.newSessions).toHaveLength(1)
+    expect(await send('after resume')).not.toContain('<open_science_local_access>')
+
+    revision = 'updated'
+    const changed = await send('after grant change')
+    expect(changed).toContain('Local folder access has changed.')
+    expect(changed).toContain('- "/data/shared" (read-only)')
+    expect(await send('after delivery')).not.toContain('<open_science_local_access>')
   })
 
   it('keeps current granted roots in the sandbox context without exposing them in prompts', async () => {
@@ -18387,10 +18498,12 @@ describe('ACP runtime session management', () => {
   it('auto-approves an exact opencode reviewer tool title when provider metadata is absent', async () => {
     const process = new FakeAgentProcess()
     let permissionResponse: unknown
+    const setMode = vi.fn()
     startPermissionProbeAgent(process, {
       newSessionId: 'reviewer-session-1',
       toolCallId: 'reviewer-opencode-identity',
       toolTitle: 'open-science-reviewer_read_turn',
+      onSetMode: setMode,
       permissionOptions: [
         { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
         { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' }
@@ -18417,6 +18530,9 @@ describe('ACP runtime session management', () => {
         }
       ]
     })
+    expect(setMode).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: session.sessionId, modeId: 'open-science-reviewer' })
+    )
     await session.prompt([{ type: 'text', text: 'read the audited turn' }])
 
     expect(permissionResponse).toEqual({
@@ -18424,6 +18540,138 @@ describe('ACP runtime session management', () => {
     })
     runtime.disposeReviewerSession(session)
   })
+
+  it.each([true, false])(
+    'requires OpenCode to confirm the Reviewer mode (%s)',
+    async (confirmed) => {
+      const process = new FakeAgentProcess()
+      const mode: SessionConfigOption = {
+        type: 'select',
+        id: 'agent-mode',
+        name: 'Agent',
+        category: 'mode',
+        currentValue: 'build',
+        options: [
+          { value: 'build', name: 'Build' },
+          { value: 'open-science-reviewer', name: 'Reviewer' }
+        ]
+      }
+      const fakeAgent = startFakeAgent(process, ['reviewer-session'], {
+        configOptions: [mode],
+        updatedConfigOptions: [
+          { ...mode, currentValue: confirmed ? 'open-science-reviewer' : 'build' }
+        ]
+      })
+      const runtime = new AcpRuntime({
+        appVersion: '0.1.0',
+        defaultCwd: '/workspace',
+        spawnAgent: () => asAgentProcess(process),
+        framework: opencodeFramework
+      })
+      const startup = runtime.buildReviewerSession({
+        cwd: '/workspace',
+        mcpServers: [
+          {
+            type: 'http',
+            name: 'open-science-reviewer',
+            url: 'http://127.0.0.1:1/mcp',
+            headers: []
+          }
+        ]
+      })
+
+      if (confirmed) {
+        const { session } = await startup
+        expect(reviewerSessionIds(runtime)).toEqual(new Set([session.sessionId]))
+        runtime.disposeReviewerSession(session)
+      } else {
+        await expect(startup).rejects.toThrow('OpenCode did not confirm the Reviewer mode.')
+        expect(reviewerSessionIds(runtime).size).toBe(0)
+        expect(pendingReviewerSessionIds(runtime).size).toBe(0)
+        await expect(stat(fakeAgent.newSessions[0]!.cwd)).rejects.toMatchObject({ code: 'ENOENT' })
+      }
+      expect(fakeAgent.configChanges).toEqual([
+        { sessionId: 'reviewer-session', configId: 'agent-mode', value: 'open-science-reviewer' }
+      ])
+      expect(fakeAgent.modeChanges).toEqual([])
+      expect(fakeAgent.prompts).toEqual([])
+    }
+  )
+
+  it.each([
+    { name: 'a matching model', currentModelId: 'fixture/model', starts: true },
+    {
+      name: 'a matching model with an effort variant',
+      currentModelId: 'fixture/model/high',
+      _meta: { opencode: { modelId: 'fixture/model', variant: 'high' } },
+      starts: true
+    },
+    {
+      name: 'the same model name from a different provider',
+      currentModelId: 'other-provider/model',
+      starts: false
+    },
+    {
+      name: 'a matching legacy model contradicted by the current model option',
+      currentModelId: 'fixture/model',
+      configOptions: [
+        {
+          type: 'select',
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          currentValue: 'other-provider/model',
+          options: [{ value: 'other-provider/model', name: 'Other model' }]
+        }
+      ] satisfies SessionConfigOption[],
+      starts: false
+    }
+  ])(
+    'checks the legacy OpenCode Reviewer model with $name',
+    async ({ currentModelId, _meta, configOptions, starts }) => {
+      const process = new FakeAgentProcess()
+      const fakeAgent = startFakeAgent(process, ['reviewer-session'], {
+        legacyModel: { currentModelId, _meta },
+        configOptions
+      })
+      const runtime = new AcpRuntime({
+        appVersion: 'test',
+        defaultCwd: '/workspace',
+        framework: opencodeFramework,
+        resolveBackend: () => ({
+          framework: { ...opencodeFramework, spawn: () => asAgentProcess(process) },
+          executablePath: '/opencode',
+          env: {},
+          sessionModel: 'fixture/model'
+        })
+      })
+      const startup = runtime.buildReviewerSession({
+        cwd: '/workspace',
+        mcpServers: [
+          {
+            type: 'http',
+            name: 'open-science-reviewer',
+            url: 'http://127.0.0.1:1/mcp',
+            headers: []
+          }
+        ]
+      })
+
+      if (starts) {
+        const { session } = await startup
+        expect(fakeAgent.modeChanges).toEqual([
+          { sessionId: session.sessionId, modeId: 'open-science-reviewer' }
+        ])
+        runtime.disposeReviewerSession(session)
+      } else {
+        await expect(startup).rejects.toThrow('The selected model "fixture/model" is not available')
+        expect(fakeAgent.modeChanges).toEqual([])
+        expect(reviewerSessionIds(runtime).size).toBe(0)
+      }
+      expect(fakeAgent.configChanges).toEqual([])
+      expect(fakeAgent.prompts).toEqual([])
+    }
+  )
 
   // Regression: claude-code (and OpenAI-compatible providers routed through it) emit reviewer MCP calls
   // with the sanitized mcp__<server>__<tool> identity in the title and no provider _meta tool name. The

@@ -179,7 +179,7 @@ function ResourceStatusIsland({
           : t('Import')
   const Icon = confirmed ? (complete ? CheckCircle2 : Clock) : CircleHelp
   return (
-    <div className="shrink-0 px-2 pt-1 pb-2" data-testid="package-resource-import-status">
+    <div className="shrink-0 pt-1 pb-2" data-testid="package-resource-import-status">
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverAnchor asChild>
           <div

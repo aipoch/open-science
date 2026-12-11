@@ -1365,6 +1365,7 @@ export const ComposerEditor = ({
       ) : null}
       {sessionMention.active ? (
         <SessionMentionPopup
+          currentSessionId={mentionPreviewContext?.sessionId ?? null}
           composingRef={composingRef}
           query={sessionMention.query}
           onSelect={handleSelectSession}

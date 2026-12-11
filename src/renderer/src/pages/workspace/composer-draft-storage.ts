@@ -4,6 +4,8 @@ import { replayAnnotationTarget } from '../../../../shared/replay-reference'
 import { sanitizeAnnotations } from '../../../../shared/annotations'
 import type { ComposerDraft } from './composer-contract'
 import { docToText } from './composer/composer-doc'
+import { sessionAgentConfigurationSchema } from '../../../../shared/session-configuration'
+import { PERMISSION_PROFILE_IDS } from '../../../../shared/permission-profiles'
 
 const STORAGE_KEY = 'open-science-composer-drafts-v1'
 const RECOVERY_STORAGE_KEY = 'open-science-composer-drafts-recovery-v1'
@@ -15,9 +17,22 @@ const storedDraftSchema = z.object({
   files: z.array(
     z.object({ name: z.string(), size: z.number().nonnegative(), receipt: z.string().optional() })
   ),
-  automaticReadingEnabled: z.boolean()
+  automaticReadingEnabled: z.boolean(),
+  settings: z
+    .object({
+      permission: z.enum(PERMISSION_PROFILE_IDS).optional(),
+      autoReview: z.boolean(),
+      memory: z.boolean().optional(),
+      enabledHosts: z.array(z.string()),
+      selectedHosts: z.array(z.string()),
+      model: sessionAgentConfigurationSchema.optional(),
+      delegation: z.enum(['allow', 'deny']).optional(),
+      specialist: z.string().optional()
+    })
+    .optional()
 })
 type StoredDraft = z.infer<typeof storedDraftSchema>
+export type DraftSettings = NonNullable<StoredDraft['settings']>
 const envelopeSchema = z.object({
   version: z.literal(1),
   scope: z.string(),
@@ -148,7 +163,7 @@ export const readComposerDraft = (
   retryMessage: string
 ): ComposerDraft | undefined => {
   const saved = drafts.find((draft) => draft.projectId === projectId && draft.key === key)
-  if (!saved) return undefined
+  if (!saved || (!saved.text && !saved.annotations.length && !saved.files.length)) return undefined
   return {
     doc: { nodes: saved.text ? [{ type: 'text', text: saved.text }] : [] },
     annotations: saved.annotations,
@@ -164,6 +179,42 @@ export const readComposerDraft = (
     })),
     automaticReadingEnabled: saved.automaticReadingEnabled
   }
+}
+
+export const readComposerDraftSettings = (
+  projectId: string,
+  key: string
+): DraftSettings | undefined =>
+  drafts.find((draft) => draft.projectId === projectId && draft.key === key)?.settings
+
+export const writeComposerDraftSettings = (
+  projectId: string,
+  key: string,
+  settings: DraftSettings
+): void => {
+  if (!enabled || isComposerDraftDeleted(projectId, key)) return
+  const saved = drafts.find((draft) => draft.projectId === projectId && draft.key === key)
+  if (saved) saved.settings = settings
+  else
+    drafts.push({
+      projectId,
+      key,
+      text: '',
+      annotations: [],
+      files: [],
+      automaticReadingEnabled: false,
+      settings
+    })
+  save()
+}
+
+export const removeComposerDraftSettings = (projectId: string, key: string): void => {
+  const saved = drafts.find((draft) => draft.projectId === projectId && draft.key === key)
+  if (!saved) return
+  delete saved.settings
+  if (!saved.text && !saved.annotations.length && !saved.files.length)
+    drafts = drafts.filter((draft) => draft !== saved)
+  save()
 }
 
 export const writeComposerDraft = (projectId: string, key: string, draft: ComposerDraft): void => {
@@ -193,15 +244,17 @@ export const writeComposerDraft = (projectId: string, key: string, draft: Compos
       .filter((file) => !file.pastedTextId)
       .map((file) => ({ name: file.name, size: file.totalBytes, receipt: file.recoveryReceipt }))
   ]
+  const settings = readComposerDraftSettings(projectId, key)
   drafts = drafts.filter((saved) => saved.projectId !== projectId || saved.key !== key)
-  if (text || annotations.length || files.length)
+  if (text || annotations.length || files.length || settings)
     drafts.push({
       projectId,
       key,
       text,
       annotations,
       files,
-      automaticReadingEnabled: draft.automaticReadingEnabled
+      automaticReadingEnabled: draft.automaticReadingEnabled,
+      settings
     })
   save()
 }
@@ -214,7 +267,7 @@ export const removeComposerDrafts = (projectId: string, key?: string): void => {
       if (draft.projectId === projectId && (!key || draft.key === key)) return []
       const annotations = availableDraftAnnotations(draft.annotations)
       if (annotations === draft.annotations) return [draft]
-      return draft.text || annotations.length || draft.files.length
+      return draft.text || annotations.length || draft.files.length || draft.settings
         ? [{ ...draft, annotations }]
         : []
     })

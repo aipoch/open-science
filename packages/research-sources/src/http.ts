@@ -42,7 +42,7 @@ export type HttpContext = {
   postJson(
     url: string,
     body: unknown,
-    options?: { retry?: false; allowNoContent?: true }
+    options?: { retry?: false; allowNoContent?: true; includeContentLength?: true }
   ): Promise<unknown>
   // Submit multipart data once and parse JSON; never retry a potentially created job.
   postForm(url: string, body: FormData): Promise<unknown>
@@ -379,13 +379,19 @@ export class ResearchHttpClient {
         return bodyText === undefined ? response.json() : JSON.parse(bodyText)
       },
       postJson: async (url, body, options) => {
+        const json = JSON.stringify(body)
         const { response, bodyText } = await doFetch(
           url,
           'application/json',
           {
             method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(body)
+            headers: {
+              'content-type': 'application/json',
+              ...(options?.includeContentLength
+                ? { 'content-length': String(Buffer.byteLength(json ?? '')) }
+                : {})
+            },
+            body: json
           },
           options?.retry === false ? 0 : this.retries
         )

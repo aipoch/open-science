@@ -221,11 +221,6 @@ class AcpSessionPresentationPolicy {
         ...this.systemPromptAppends(input),
         ...sessionSpecificSystemPromptAppends
       ],
-      turnPromptReminders: input.tooling.notebook
-        ? [
-            'Before the first local file operation after session creation or resume, call list_authorized_directories again; lists from restored history are not current. After that, follow its reuse rules. Pure in-memory computation needs no directory query.'
-          ]
-        : [],
       sessionOptions: input.sessionOptions,
       skillRuntimeScope,
       ...(skillWhitelist !== undefined ? { skillWhitelist } : {})
