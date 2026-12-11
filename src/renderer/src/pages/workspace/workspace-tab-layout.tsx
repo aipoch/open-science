@@ -65,12 +65,16 @@ const useWorkspaceTabDrop = (pane: WorkspacePane): WorkspaceTabDrop => {
 
 export function WorkspacePaneEmpty({ pane }: { pane: WorkspacePane }): React.JSX.Element {
   const { t } = useTranslation()
-  const { events, over } = useWorkspaceTabDrop(pane)
+  const { events, receiving, over } = useWorkspaceTabDrop(pane)
   return (
     <div className="h-full min-h-0 px-2 pt-9 pb-2">
       <div
         data-testid="workspace-pane-empty"
-        className={`grid size-full min-w-0 grid-rows-[minmax(0,1fr)_auto_minmax(0,2fr)] justify-items-center rounded-lg border border-dashed px-4 py-2 text-center ${over ? 'border-primary/60 bg-primary/5 dark:bg-primary/10' : 'border-border bg-bg-200/30 dark:border-text-300/25 dark:bg-bg-200/55'}`}
+        className={`grid size-full min-w-0 grid-rows-[minmax(0,1fr)_auto_minmax(0,2fr)] justify-items-center rounded-lg border border-dashed px-4 py-2 text-center ${
+          receiving
+            ? `${over ? 'border-primary/60' : 'border-primary/30'} bg-primary/5 dark:bg-primary/10`
+            : 'border-border bg-bg-200/30 dark:border-text-300/25 dark:bg-bg-200/55'
+        }`}
         {...events}
       >
         <div className="row-start-2 w-full max-w-sm">

@@ -310,9 +310,28 @@ test('collapses an emptied pane and accepts tabs in its empty state after reopen
   await page.getByRole('button', { name: 'Expand preview panel' }).click()
   await expectEmptyPane(right, rightEmpty)
   await capture(page, info, 'empty-preview')
-  await left.getByRole('tab', { name: first, exact: true }).dragTo(rightEmpty, {
-    targetPosition: { x: 8, y: 8 }
-  })
+
+  const source = left.getByRole('tab', { name: first, exact: true })
+  const idleBackground = await rightEmpty.evaluate((el) => getComputedStyle(el).backgroundColor)
+  const idleBorder = await rightEmpty.evaluate((el) => getComputedStyle(el).borderTopColor)
+  await source.hover({ position: { x: 8, y: 8 } })
+  const sourceBounds = (await source.boundingBox())!
+  await page.mouse.down()
+  await page.mouse.move(sourceBounds.x + 8, sourceBounds.y + 35, { steps: 5 })
+  await expect(rightEmpty).toHaveAttribute('data-tab-drop-target', 'preview')
+  await expect(rightEmpty).not.toHaveCSS('background-color', idleBackground)
+  await expect(rightEmpty).not.toHaveCSS('border-top-color', idleBorder)
+  const receivingBorder = await rightEmpty.evaluate((el) => getComputedStyle(el).borderTopColor)
+  await rightEmpty.hover({ position: { x: 8, y: 8 } })
+  await rightEmpty.hover({ position: { x: 12, y: 12 } })
+  await expect(rightEmpty).not.toHaveCSS('border-top-color', receivingBorder)
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await expect(rightEmpty).not.toHaveAttribute('data-tab-drop-target', 'preview')
+  await expect(rightEmpty).toHaveCSS('background-color', idleBackground)
+  await expect(rightEmpty).toHaveCSS('border-top-color', idleBorder)
+
+  await source.dragTo(rightEmpty, { targetPosition: { x: 8, y: 8 } })
   await expect(right.getByText(first, { exact: true }).last()).toBeVisible()
   await expect(rightEmpty).toHaveCount(0)
 })
