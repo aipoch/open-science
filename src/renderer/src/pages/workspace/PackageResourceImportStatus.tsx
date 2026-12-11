@@ -57,7 +57,6 @@ function ResourceStatusIsland({
   const { t } = useTranslation()
   const labelId = useId()
   const actionId = useId()
-  const triggerId = useId()
   const [result, setResult] = useState<PackageAttachmentResourceStatus | null>()
   const [failed, setFailed] = useState(false)
   const [retry, setRetry] = useState(0)
@@ -119,24 +118,43 @@ function ResourceStatusIsland({
         <PopoverAnchor asChild>
           <div
             className={cn(
-              'package-resource-status-header flex h-10 w-full min-w-0 items-center gap-2 rounded-md px-3 py-2 text-xs',
+              'package-resource-status-header grid h-10 w-full min-w-0 grid-cols-[minmax(0,max-content)_auto_minmax(1.75rem,1fr)] rounded-md text-xs',
               open && 'rounded-b-none',
               tone
             )}
           >
-            <label htmlFor={triggerId} className="flex min-w-0 cursor-pointer items-center gap-1.5">
-              <Icon className="size-4 shrink-0" aria-hidden="true" />
-              <span id={labelId} role="status" className="truncate font-medium">
-                {title}
-              </span>
-            </label>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                aria-labelledby={labelId + ' ' + actionId}
+                className="col-span-full row-start-1 grid cursor-pointer grid-cols-subgrid items-center rounded-[inherit] text-start focus-visible:keyboard-focus"
+              >
+                <span className="flex min-w-0 items-center gap-1.5 ps-3">
+                  <Icon className="size-4 shrink-0" aria-hidden="true" />
+                  <span id={labelId} role="status" className="truncate font-medium">
+                    {title}
+                  </span>
+                </span>
+                <span id={actionId} className="sr-only">
+                  {t('Import details')}
+                </span>
+                <ChevronDown
+                  className={cn(
+                    'col-start-3 me-3 size-3.5 justify-self-end transition-transform duration-100 motion-reduce:transition-none',
+                    open && 'rotate-180'
+                  )}
+                  aria-hidden="true"
+                />
+              </button>
+            </PopoverTrigger>
             {confirmed && !complete && (
-              <>
+              <div className="pointer-events-none col-start-2 row-start-1 flex items-center gap-2 ps-2">
                 <span aria-hidden="true" className="h-4 w-px shrink-0 bg-current opacity-30" />
                 <Button
                   type="button"
                   size="xs"
                   variant="default"
+                  className="pointer-events-auto"
                   onClick={() => {
                     setOpen(false)
                     setImportOpen(true)
@@ -144,27 +162,8 @@ function ResourceStatusIsland({
                 >
                   {t('Import')}
                 </Button>
-              </>
+              </div>
             )}
-            <PopoverTrigger asChild>
-              <button
-                id={triggerId}
-                type="button"
-                aria-labelledby={labelId + ' ' + actionId}
-                className="flex h-full min-w-6 flex-1 items-center justify-end rounded-md focus-visible:keyboard-focus"
-              >
-                <span id={actionId} className="sr-only">
-                  {t('Import details')}
-                </span>
-                <ChevronDown
-                  className={cn(
-                    'size-3.5 transition-transform duration-100 motion-reduce:transition-none',
-                    open && 'rotate-180'
-                  )}
-                  aria-hidden="true"
-                />
-              </button>
-            </PopoverTrigger>
           </div>
         </PopoverAnchor>
         <PopoverPanel
