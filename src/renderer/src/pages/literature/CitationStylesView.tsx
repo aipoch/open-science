@@ -1,5 +1,5 @@
 import { useLiteratureHost } from './renderer-host'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 */
 /* Hallmark · component: citation style manager · genre: modern-minimal · theme: existing Open-Science tokens · enrichment: none */
 import { ArrowLeft, BookOpenText, Eye, FileText, LoaderCircle, Trash2, Upload } from 'lucide-react'
@@ -523,10 +523,10 @@ const CitationStylesView = ({
         </div>
 
         {error ? (
-          <ErrorNotice
-            inline
+          <Alert
+            level="warning"
+            variant="inline"
             role="alert"
-            tone="amber"
             className="mt-5"
             description={errorMessage()}
           />

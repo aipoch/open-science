@@ -7,24 +7,24 @@ import {
 } from './ui/notice-chrome'
 /* Hallmark · component: action toast · genre: modern-minimal · theme: project app tokens */
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 · contrast: project tokens · slop: pass */
-import { useState, type ReactNode, type Ref } from 'react'
+import { useRef, useState, type ReactNode, type Ref } from 'react'
 import { X } from 'lucide-react'
 
 import { NoticeText } from './notice-text'
 import { useNoticeCountdown } from './use-notice-countdown'
 
-import { Notice, type NoticeLevel } from './notice'
+import { Alert, type AlertLevel, type AlertDismissReason } from '@/components/ui/alert'
 
 import { cn } from '@/lib/utils'
 
 type ActionToastProps = {
   title: string
   detail?: string
-  level?: NoticeLevel
+  level?: AlertLevel
   actionLabel?: string
   dismissLabel: string
   onAction?: () => void
-  onDismiss: () => void
+  onDismiss: (reason: AlertDismissReason) => void
   autoDismissMs?: number
   className?: string
   testId?: string
@@ -45,11 +45,17 @@ const ActionToast = ({
   const [hovered, setHovered] = useState(false)
   const [focusedWithin, setFocusedWithin] = useState(false)
   const paused = hovered || focusedWithin
-  useNoticeCountdown(autoDismissMs || undefined, paused, onDismiss)
+  const dismissed = useRef(false)
+  const dismiss = (reason: AlertDismissReason): void => {
+    if (dismissed.current) return
+    dismissed.current = true
+    onDismiss(reason)
+  }
+  useNoticeCountdown(autoDismissMs || undefined, paused, () => dismiss('timeout'))
 
   return (
     <div
-      role="status"
+      role={detail ? undefined : 'status'}
       data-testid={testId}
       data-action-toast-compact={!detail ? true : undefined}
       onPointerEnter={() => setHovered(true)}
@@ -59,21 +65,26 @@ const ActionToast = ({
         if (!event.currentTarget.contains(event.relatedTarget)) setFocusedWithin(false)
       }}
       className={cn(
-        'pointer-events-auto fixed inset-x-3 top-[calc(var(--windows-titlebar-height,0px)+0.75rem)] mx-auto z-toast flex w-[min(24rem,calc(100vw-1.5rem))] max-h-[calc(100svh-var(--windows-titlebar-height,0px)-1.5rem)] flex-wrap items-start gap-3 overflow-y-auto shadow-notice',
+        'pointer-events-auto fixed inset-x-3 top-[calc(var(--windows-titlebar-height,0px)+0.75rem)] mx-auto z-toast flex w-[min(24rem,calc(100vw-1.5rem))] max-h-[calc(100svh-var(--windows-titlebar-height,0px)-1.5rem)] flex-wrap items-start gap-3 overflow-y-auto',
         detail ? 'rounded-2xl' : noticeSurfaceClassName,
-        !detail && [noticeCapsuleClassName, 'w-fit max-w-[min(24rem,calc(100vw-1.5rem))]'],
+        !detail && [
+          noticeCapsuleClassName,
+          'shadow-notice w-fit max-w-[min(24rem,calc(100vw-1.5rem))]'
+        ],
         className
       )}
     >
       {detail ? (
-        <Notice
+        <Alert
+          role="status"
           level={level}
           title={title}
           description={detail}
-          primaryButton={
-            actionLabel && onAction ? { label: actionLabel, onClick: onAction } : undefined
-          }
-          dismissButton={{ label: dismissLabel, onClick: onDismiss }}
+          actions={{
+            primary: actionLabel && onAction ? { label: actionLabel, onClick: onAction } : undefined
+          }}
+          dismissLabel={dismissLabel}
+          onDismiss={dismiss}
         />
       ) : (
         <>
@@ -86,7 +97,7 @@ const ActionToast = ({
           <button
             type="button"
             aria-label={dismissLabel}
-            onClick={onDismiss}
+            onClick={() => dismiss('user')}
             className={noticeDismissClassName}
           >
             <X className="size-3.5" aria-hidden="true" />

@@ -5,7 +5,7 @@ import { Check, LoaderCircle, X } from 'lucide-react'
 import { Checkbox } from 'radix-ui'
 import * as Dialog from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { FieldHelp } from '@/components/FieldHelp'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { formatByteSize } from '@/lib/utils'
@@ -396,9 +396,9 @@ export const SessionDiagnosticsDialog = ({
               className="shrink-0 space-y-3 border-b border-border-300/90 px-5 py-3.5 [@media(max-height:480px)]:py-2"
             >
               {busy && (
-                <ErrorNotice
-                  inline
+                <Alert
                   level="info"
+                  variant="inline"
                   role="status"
                   icon={LoaderCircle}
                   iconClassName="animate-spin motion-reduce:animate-none"
@@ -406,8 +406,7 @@ export const SessionDiagnosticsDialog = ({
                 />
               )}
               {result && (
-                <ErrorNotice
-                  inline
+                <Alert
                   level={
                     result.status === 'exported'
                       ? 'success'
@@ -417,6 +416,7 @@ export const SessionDiagnosticsDialog = ({
                           ? 'error'
                           : 'info'
                   }
+                  variant="inline"
                   role="status"
                   title={
                     result.status === 'exported'
@@ -432,21 +432,20 @@ export const SessionDiagnosticsDialog = ({
                       ? t('Some selected material could not be included in full.')
                       : undefined
                   }
-                  primaryButton={
-                    revealPath && window.api.compute?.revealInFolder
-                      ? {
-                          label: t('Show in folder'),
-                          variant: 'outline',
-                          onClick: () => {
-                            void window.api.compute
-                              .revealInFolder(revealPath)
-                              .catch(() => setError(t('Could not show the exported file.')))
+                  actions={{
+                    primary:
+                      revealPath && window.api.compute?.revealInFolder
+                        ? {
+                            label: t('Show in folder'),
+                            variant: 'outline',
+                            onClick: () => {
+                              void window.api.compute
+                                .revealInFolder(revealPath)
+                                .catch(() => setError(t('Could not show the exported file.')))
+                            }
                           }
-                        }
-                      : undefined
-                  }
-                  secondaryButton={
-                    result.report
+                        : undefined,
+                    secondary: result.report
                       ? {
                           label: reportCopied ? t('Copied') : t('Copy report'),
                           variant: 'outline',
@@ -460,7 +459,7 @@ export const SessionDiagnosticsDialog = ({
                           }
                         }
                       : undefined
-                  }
+                  }}
                 >
                   {revealPath && (
                     <code
@@ -470,9 +469,17 @@ export const SessionDiagnosticsDialog = ({
                       {revealPath}
                     </code>
                   )}
-                </ErrorNotice>
+                </Alert>
               )}
-              {error && <ErrorNotice inline role="alert" title={t('Error')} description={error} />}
+              {error && (
+                <Alert
+                  level="warning"
+                  variant="inline"
+                  role="alert"
+                  title={t('Error')}
+                  description={error}
+                />
+              )}
             </div>
           )}
           <div

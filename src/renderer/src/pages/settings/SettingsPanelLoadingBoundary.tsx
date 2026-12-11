@@ -2,7 +2,7 @@ import { LoaderCircle } from 'lucide-react'
 import { Component, Suspense, type ErrorInfo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 
 type ErrorBoundaryProps = {
   children: ReactNode
@@ -64,15 +64,17 @@ const SettingsPanelLoadingBoundary = ({
       resetKey={resetKey}
       fallback={
         <div className={centeredClassName}>
-          <ErrorNotice
+          <Alert
+            level="warning"
             role="alert"
-            tone="amber"
             title={t("Settings panel couldn't be loaded.")}
             description={t('Reload Open-Science to try loading this panel again.')}
-            secondaryButton={{ label: t('Close'), onClick: onClose }}
-            primaryButton={{
-              label: t('Reload', { context: 'window', ns: 'common' }),
-              onClick: onReload
+            actions={{
+              primary: {
+                label: t('Reload', { context: 'window', ns: 'common' }),
+                onClick: onReload
+              },
+              secondary: { label: t('Close'), onClick: onClose }
             }}
           />
         </div>

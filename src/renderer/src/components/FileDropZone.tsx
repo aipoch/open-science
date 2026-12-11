@@ -3,7 +3,7 @@ import { useId, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useFileDropZone } from '@/hooks/useFileDropZone'
 import { cn } from '@/lib/utils'
-import { ErrorNotice } from './error-notice'
+import { Alert } from '@/components/ui/alert'
 import { FileDropOverlay } from './FileDropOverlay'
 import { Button } from './ui/button'
 
@@ -121,10 +121,10 @@ export function FileDropZone({
         </div>
       ) : null}
       {directoryError ? (
-        <ErrorNotice
-          inline
+        <Alert
+          level="warning"
+          variant="inline"
           role="alert"
-          tone="amber"
           description={t('Folders cannot be added. Choose files instead.')}
         />
       ) : null}

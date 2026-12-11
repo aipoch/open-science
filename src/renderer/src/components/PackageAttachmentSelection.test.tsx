@@ -333,9 +333,7 @@ it('shows the note replacement error above the editor while attachments are expa
   const alert = ui.getByRole('alert')
   expect(alert.textContent).toContain('Choose a local .md file')
   expect(alert.compareDocumentPosition(editor) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  expect(alert.closest('[data-notice-level="warning"]')?.classList).toContain(
-    'bg-status-warning-surface'
-  )
+  expect(alert.closest('[data-alert-level="warning"]')?.classList).toContain('alert-card')
 })
 
 it('uses the error surface when uploading a replacement note fails', async () => {
@@ -348,9 +346,7 @@ it('uses the error surface when uploading a replacement note fails', async () =>
   )
   const alert = ui.getByRole('alert')
   expect(alert.textContent).toContain('Check the selected files and try again.')
-  expect(alert.closest('[data-notice-level="error"]')?.classList).toContain(
-    'bg-status-failure-surface'
-  )
+  expect(alert.closest('[data-alert-level="error"]')?.classList).toContain('alert-card')
 })
 
 it('keeps the existing draft ready to export when a new introduction exceeds capacity', async () => {
@@ -417,7 +413,7 @@ it.each([
   const alert = within(panel).getByRole('alert')
   expect(alert.textContent).toContain('Too many attachments.')
   expect(stageLocalFile).not.toHaveBeenCalled()
-  expect(alert.closest('[data-notice-level]')?.getAttribute('data-notice-level')).toBe('error')
+  expect(alert.closest('[data-alert-level]')?.getAttribute('data-alert-level')).toBe('error')
   expect(updates).toEqual([])
 })
 

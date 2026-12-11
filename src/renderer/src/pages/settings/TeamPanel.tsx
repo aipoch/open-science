@@ -2,7 +2,7 @@ import { ExternalLink, LoaderCircle, LogOut, RefreshCw, UserRound } from 'lucide
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -221,9 +221,9 @@ export function TeamPanel(): React.JSX.Element {
     <div className="space-y-5 p-5">
       <SettingsSection data-settings-anchor="team.connection" title={t('Connection')}>
         {!teamSettingsAvailable() ? (
-          <ErrorNotice
-            inline
+          <Alert
             level="error"
+            variant="inline"
             role="alert"
             description={t('Open team settings on the computer running Open-Science.')}
           />
@@ -452,15 +452,20 @@ export function TeamPanel(): React.JSX.Element {
             ) : null}
 
             {viewErrorKey && !actionErrorKey ? (
-              <ErrorNotice inline level="error" role="alert" description={t(viewErrorKey)} />
+              <Alert level="error" variant="inline" role="alert" description={t(viewErrorKey)} />
             ) : null}
 
             {actionErrorKey ? (
-              <ErrorNotice inline level="error" role="alert" description={t(actionErrorKey)} />
+              <Alert level="error" variant="inline" role="alert" description={t(actionErrorKey)} />
             ) : null}
 
             {actionSuccessKey ? (
-              <ErrorNotice inline level="success" role="status" description={t(actionSuccessKey)} />
+              <Alert
+                level="success"
+                variant="inline"
+                role="status"
+                description={t(actionSuccessKey)}
+              />
             ) : null}
           </div>
         )}

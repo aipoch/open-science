@@ -36,25 +36,24 @@ for (const width of [320, 375, 414, 768])
       )
       const feedback = slot.getByRole('button', { name: 'Still need help? Report this error' })
       const primary = slot.getByRole('button', { name: 'Model settings', exact: true })
-      if (width === 768) {
-        const feedbackBox = (await feedback.boundingBox())!
-        const primaryBox = (await primary.boundingBox())!
-        expect(
-          Math.abs(feedbackBox.y + feedbackBox.height / 2 - primaryBox.y - primaryBox.height / 2)
-        ).toBeLessThan(2)
-        expect(feedbackBox.x + feedbackBox.width).toBeLessThan(primaryBox.x)
-      }
-      // Current-error details belong to diagnostics, before actions and the separate notice list.
+      const details = slot.locator('summary')
+      await expect(primary).toBeVisible()
+      await expect(feedback).toBeVisible()
       expect(
-        await slot
-          .locator('summary > span')
-          .last()
-          .evaluate((element) => getComputedStyle(element).textDecorationLine)
-      ).toContain('underline')
-      const detailsBox = (await slot.locator('summary').boundingBox())!
-      expect(detailsBox.y).toBeLessThan((await feedback.boundingBox())!.y)
+        await primary.evaluate((el) =>
+          Boolean(
+            el.compareDocumentPosition(el.closest('section')!.querySelector('summary')!) &
+            Node.DOCUMENT_POSITION_FOLLOWING
+          )
+        )
+      ).toBe(true)
       await expect(slot.locator('pre')).toBeHidden()
-      await slot.locator('summary').click()
+      await details.click()
+      const panel = slot.locator('.alert-diagnostic')
+      await expect(panel).toBeVisible()
+      const panelBox = (await panel.boundingBox())!
+      const toggleBox = (await details.boundingBox())!
+      expect(panelBox.y).toBeGreaterThanOrEqual(toggleBox.y + toggleBox.height - 1)
       expect(
         await slot.locator('pre').evaluate((element) => element.clientHeight)
       ).toBeLessThanOrEqual(160)

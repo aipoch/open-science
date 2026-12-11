@@ -2,7 +2,7 @@ import { localModelErrorDescription } from '@/lib/local-model-error'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { DownloadProgressLine } from '@/components/DownloadProgressLine'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { localModelDownloadProgress } from '../../../../../../shared/local-models'
 import type { useLocalPdfTranslationModel } from './use-pdf-translation-agent'
 import { PdfTranslationActionHint } from './PdfTranslationActionHint'
@@ -54,9 +54,9 @@ export function LocalPdfTranslationModel({
         </p>
       ) : null}
       {requestFailed || error ? (
-        <ErrorNotice
-          inline
-          tone="amber"
+        <Alert
+          level="warning"
+          variant="inline"
           title={t('Local models need attention')}
           description={errorDescription}
         />

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import * as AlertDialog from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useStorageInfoStore } from '@/stores/storage-info-store'
 import {
   dialogOverlayClassName,
@@ -115,7 +115,7 @@ export const NotebookCacheAction = ({
         {clearStatus}
       </p>
       {problem ? (
-        <ErrorNotice inline role="alert" title={problemTitle(problem)} tone="amber" />
+        <Alert level="warning" variant="inline" role="alert" title={problemTitle(problem)} />
       ) : null}
     </div>
   )

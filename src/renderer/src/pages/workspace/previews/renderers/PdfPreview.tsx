@@ -78,7 +78,7 @@ import { useTranslation } from 'react-i18next'
 import { PdfTranslationEditions } from './PdfTranslationEditions'
 import { DiagnosticDetails } from '@/components/diagnostic-details'
 
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
@@ -1248,10 +1248,10 @@ const PdfSearchControls = ({
           <TooltipContent className="z-[120]">{t('Close search')}</TooltipContent>
         </Tooltip>
         {incomplete ? (
-          <ErrorNotice
+          <Alert
+            level="warning"
             id={coverageNoticeId}
             role="status"
-            level="warning"
             className="absolute top-full left-0 mt-2"
             description={t('Search incomplete. Some pages could not be read.')}
           />
@@ -4516,13 +4516,23 @@ const PdfReaderContent = ({
       {languagePdfReason}
     </p>
   ) : translatedDocument.state.status === 'error' ? (
-    <ErrorNotice
-      inline
+    <Alert
+      level="warning"
+      variant="inline"
       role="alert"
       className="m-4"
       title={t('Could not prepare translated PDF')}
-      secondaryButton={
-        translatedDocument.state.failure.pageNumber
+      actions={{
+        primary: canRetryPdfGeneration
+          ? {
+              label: t('Retry PDF generation'),
+              onClick: () => {
+                translationCloseRef.current?.focus({ preventScroll: true })
+                translatedDocument.retry()
+              }
+            }
+          : undefined,
+        secondary: translatedDocument.state.failure.pageNumber
           ? {
               label: t('Locate issue'),
               onClick: () => {
@@ -4553,75 +4563,76 @@ const PdfReaderContent = ({
               }
             }
           : undefined
-      }
+      }}
       description={
-        {
-          'unsupported-layout': t(
-            'This layout could not be preserved safely. The text translation is still available.'
-          ),
-          annotations: t(
-            'This PDF contains links or annotations that cannot yet be preserved safely.'
-          ),
-          'multi-region': t(
-            'A paragraph spans multiple regions. PDF placement is not yet supported.'
-          ),
-          font: t('The translated text needs unsupported glyphs or text shaping.'),
-          overflow: t('The translated text does not fit its original region.'),
-          'source-mismatch': t('The source text could not be matched safely to PDF objects.'),
-          busy: t('PDF generation is busy. Retry after another document finishes.'),
-          timeout: t('PDF generation timed out. You can retry using the existing translations.'),
-          'invalid-input': t(
-            'This document exceeds PDF generation limits or has invalid source data.'
-          ),
-          'worker-failed': t(
-            'PDF generation stopped unexpectedly. You can retry using the existing translations.'
-          ),
-          'validation-failed': t(
-            'The generated PDF did not pass verification. The text translation is still available.'
-          )
-        }[translatedDocument.state.failure.code]
-      }
-      content={
-        <div className="space-y-2 text-xs text-muted-foreground">
-          {translatedDocument.state.failure.pageNumber ? (
-            <p>
-              {t('Page {{page}}', {
-                page: translatedDocument.state.failure.pageNumber
-              })}
-            </p>
-          ) : null}
-          <p>
-            {translatedDocument.state.retryUnchanged
-              ? t('Rebuilding encountered the same issue. Your translations are still available.')
-              : canRetryPdfGeneration
-                ? t('Text translations are kept. Retrying PDF generation does not call the model.')
-                : t('Text translations remain available.')}
-          </p>
-          <DiagnosticDetails
-            copyable
-            displayCode={`pdf-generation:${translatedDocument.state.failure.code}`}
-            detail={[
-              `pdf-generation:${translatedDocument.state.failure.code}`,
-              translatedDocument.state.details,
-              translatedDocument.state.unitId
-                ? `unit=${translatedDocument.state.unitId}`
-                : undefined
-            ]
-              .filter(Boolean)
-              .join('\n')}
-          />
-        </div>
-      }
-      primaryButton={
-        canRetryPdfGeneration
-          ? {
-              label: t('Retry PDF generation'),
-              onClick: () => {
-                translationCloseRef.current?.focus({ preventScroll: true })
-                translatedDocument.retry()
-              }
+        <>
+          <div>
+            {
+              {
+                'unsupported-layout': t(
+                  'This layout could not be preserved safely. The text translation is still available.'
+                ),
+                annotations: t(
+                  'This PDF contains links or annotations that cannot yet be preserved safely.'
+                ),
+                'multi-region': t(
+                  'A paragraph spans multiple regions. PDF placement is not yet supported.'
+                ),
+                font: t('The translated text needs unsupported glyphs or text shaping.'),
+                overflow: t('The translated text does not fit its original region.'),
+                'source-mismatch': t('The source text could not be matched safely to PDF objects.'),
+                busy: t('PDF generation is busy. Retry after another document finishes.'),
+                timeout: t(
+                  'PDF generation timed out. You can retry using the existing translations.'
+                ),
+                'invalid-input': t(
+                  'This document exceeds PDF generation limits or has invalid source data.'
+                ),
+                'worker-failed': t(
+                  'PDF generation stopped unexpectedly. You can retry using the existing translations.'
+                ),
+                'validation-failed': t(
+                  'The generated PDF did not pass verification. The text translation is still available.'
+                )
+              }[translatedDocument.state.failure.code]
             }
-          : undefined
+          </div>
+          {
+            <div className="space-y-2 text-xs text-muted-foreground">
+              {translatedDocument.state.failure.pageNumber ? (
+                <p>
+                  {t('Page {{page}}', {
+                    page: translatedDocument.state.failure.pageNumber
+                  })}
+                </p>
+              ) : null}
+              <p>
+                {translatedDocument.state.retryUnchanged
+                  ? t(
+                      'Rebuilding encountered the same issue. Your translations are still available.'
+                    )
+                  : canRetryPdfGeneration
+                    ? t(
+                        'Text translations are kept. Retrying PDF generation does not call the model.'
+                      )
+                    : t('Text translations remain available.')}
+              </p>
+              <DiagnosticDetails
+                copyable
+                displayCode={`pdf-generation:${translatedDocument.state.failure.code}`}
+                detail={[
+                  `pdf-generation:${translatedDocument.state.failure.code}`,
+                  translatedDocument.state.details,
+                  translatedDocument.state.unitId
+                    ? `unit=${translatedDocument.state.unitId}`
+                    : undefined
+                ]
+                  .filter(Boolean)
+                  .join('\n')}
+              />
+            </div>
+          }
+        </>
       }
     />
   ) : null
@@ -5714,22 +5725,23 @@ const PdfReaderContent = ({
                 aria-busy={recovery.selecting || switchingEdition}
               >
                 {recoveryError || recoveryMismatch ? (
-                  <ErrorNotice
-                    inline
+                  <Alert
+                    level="warning"
+                    variant="inline"
                     role="alert"
                     className="m-4"
                     title={t('Could not restore saved translation')}
                     description={t(
                       'Reopen this PDF to retry. Saved text must match the current source before it can be restored.'
                     )}
-                    primaryButton={
-                      recoveryError
+                    actions={{
+                      primary: recoveryError
                         ? {
                             label: t('Retry'),
                             onClick: recovery.retry
                           }
                         : undefined
-                    }
+                    }}
                   />
                 ) : null}
                 <Collapsible.Root

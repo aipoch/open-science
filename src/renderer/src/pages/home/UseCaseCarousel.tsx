@@ -8,7 +8,7 @@ import {
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { importSessionPackage } from '@/lib/session-package-import'
 import {
   teamSettingsAvailable,
@@ -351,24 +351,24 @@ export const UseCaseCarousel = ({
                 : `absolute inset-0 z-10 overflow-auto bg-background/95 p-3 sm:p-4 ${downloading ? 'pb-14' : ''}`
             }
           >
-            <ErrorNotice
-              inline
+            <Alert
+              level="warning"
+              variant="inline"
               role="alert"
-              tone="amber"
               description={
                 cancelFailed && downloading
                   ? t('Could not cancel download. Try again.')
                   : (downloadError ?? t('Could not download this example. Try again.'))
               }
-              primaryButton={
-                downloadFailed
+              actions={{
+                primary: downloadFailed
                   ? {
                       label: t('Try again'),
                       disabled: Boolean(pending) || operationActive,
                       onClick: () => void importExample(item)
                     }
                   : undefined
-              }
+              }}
             />
           </div>
         )}

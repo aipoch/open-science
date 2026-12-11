@@ -1,6 +1,6 @@
 import { externalComputeMode } from '../../../../shared/compute'
 import * as AlertDialog from '@/components/ui/alert-dialog'
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import { Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -198,9 +198,14 @@ export function ComputeHostRemovalDialog({
             </AlertDialog.Description>
             {deletionStatus?.blockedByJobs ? (
               <div className="mt-3 space-y-3">
-                <InlineNotice level="error" role="alert">
-                  {t('This Host cannot be removed while Compute Jobs still need remote cleanup.')}
-                </InlineNotice>
+                <Alert
+                  level="error"
+                  variant="inline"
+                  role="alert"
+                  description={t(
+                    'This Host cannot be removed while Compute Jobs still need remote cleanup.'
+                  )}
+                />
                 <Button
                   type="button"
                   variant="outline"
@@ -299,9 +304,13 @@ export function ComputeHostRemovalDialog({
               </div>
             ) : null}
             {error ? (
-              <InlineNotice level="error" role="alert" className="mt-3">
-                {error}
-              </InlineNotice>
+              <Alert
+                level="error"
+                variant="inline"
+                role="alert"
+                className="mt-3"
+                description={error}
+              />
             ) : null}
           </div>
           <div className={dialogFooterClassName}>

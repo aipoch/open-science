@@ -11,7 +11,7 @@ import {
   type LucideIcon
 } from 'lucide-react'
 
-import { ErrorNotice, type ErrorNoticeTone } from '@/components/error-notice'
+import { Alert, AlertHelp, AlertSupportLink, type AlertLevel } from '@/components/ui/alert'
 import { OpenScienceLogoLoader } from '@/components/OpenScienceLogoLoader'
 import { StartupIssueDialog } from '@/components/startup-issue-dialog'
 import type {
@@ -41,7 +41,7 @@ const restoreUnavailableUnlessReady = (current: DatabaseStartupState): DatabaseS
 // Per-error-code presentation: semantic tone, icon, and the self-help guidance block. Copy lives
 // here as English source text; the catalogs translate it by exact-match key (see docs/i18n-glossary.md).
 type BlockedGuidance = {
-  tone: ErrorNoticeTone
+  level: AlertLevel
   icon: LucideIcon
   why: string
   how: string
@@ -49,43 +49,43 @@ type BlockedGuidance = {
 
 const BLOCKED_GUIDANCE: Partial<Record<DatabaseStartupErrorCode, BlockedGuidance>> = {
   database_newer_than_app: {
-    tone: 'teal',
+    level: 'info',
     icon: CircleArrowUp,
     why: "This data folder was last written by a newer release. Older builds can't safely read its newer format.",
     how: 'Update Open-Science to the latest version, then relaunch. Your data is intact and will open in the newer version.'
   },
   database_history_invalid: {
-    tone: 'red',
+    level: 'error',
     icon: ShieldX,
     why: "The database's migration record doesn't match this app — the file may have been copied from another installation or modified outside the app.",
     how: "If you keep a backup of your data folder, restore it. Otherwise create an issue below with the error code — don't delete the database yourself."
   },
   database_validation_failed: {
-    tone: 'red',
+    level: 'error',
     icon: ShieldAlert,
     why: "Part of the stored data doesn't match the structure this version requires — usually left behind by an interrupted update.",
     how: "Make sure you're on the latest version and relaunch. If it persists, create an issue below with the error code."
   },
   database_runtime_unavailable: {
-    tone: 'red',
+    level: 'error',
     icon: Cpu,
     why: 'The database engine bundled with this app failed to load — the installation is usually incomplete or damaged.',
     how: "Reinstall Open-Science. Your data folder is stored separately and won't be touched."
   },
   database_open_failed: {
-    tone: 'amber',
+    level: 'warning',
     icon: Lock,
     why: "The database file couldn't be opened — it's often locked by another copy of the app, a full disk, or a read-only location.",
     how: 'Quit other copies of Open-Science, check free disk space and folder permissions, then retry.'
   },
   database_migration_failed: {
-    tone: 'amber',
+    level: 'warning',
     icon: RefreshCw,
     why: 'A database update was interrupted — usually by a full disk, a locked file, or a permissions issue. Your existing data was not reset.',
     how: 'Free up disk space and close other copies of the app, then retry — the update resumes safely from where it stopped.'
   },
   database_startup_unavailable: {
-    tone: 'amber',
+    level: 'warning',
     icon: Unplug,
     why: "The background service that owns the database didn't respond in time — this is usually transient.",
     how: 'Retry. If it keeps happening, fully quit Open-Science and start it again.'
@@ -188,46 +188,51 @@ const DatabaseStartupGate = ({ children }: DatabaseStartupGateProps): React.JSX.
   const guidance = BLOCKED_GUIDANCE[error.code]
 
   return (
-    <main
-      className="flex min-h-screen items-center justify-center bg-background px-6"
-      aria-live="polite"
-    >
-      <ErrorNotice
-        fullPage
+    <main className="flex min-h-screen items-center justify-center bg-background px-6">
+      <Alert
+        role="status"
+        level={guidance?.level ?? 'warning'}
+        variant="page"
         icon={guidance?.icon}
-        tone={guidance?.tone}
         title={t("Open-Science couldn't start")}
         description={t(error.message)}
-        errorCode={error.migrationId ? `${error.code} · ${error.migrationId}` : error.code}
-        help={
-          guidance
-            ? {
-                whyLabel: t('Why this happened'),
-                why: t(guidance.why),
-                howLabel: t('How to fix'),
-                how: t(guidance.how)
-              }
-            : undefined
+        diagnostics={{
+          mode: 'disclosure',
+          text: error.migrationId ? `${error.code} · ${error.migrationId}` : error.code
+        }}
+
+        footer={
+          <AlertSupportLink
+            label={t('Still stuck? Create an issue for help')}
+            tooltip={t(
+              'Review and edit the redacted report in Open-Science before opening GitHub.'
+            )}
+            onClick={openIssueDraft}
+          />
         }
-        issueLink={{
-          label: t('Still stuck? Create an issue for help'),
-          tooltip: t('Review and edit the redacted report in Open-Science before opening GitHub.'),
-          onClick: openIssueDraft
-        }}
-        secondaryButton={{
-          label: t('Quit', { context: 'verb', ns: 'common' }),
-          onClick: () => void databaseStartup?.quit()
-        }}
-        primaryButton={
-          error.retryable
+        actions={{
+          primary: error.retryable
             ? {
                 label: retrying ? t('Retrying…') : t('Retry'),
                 onClick: retry,
                 loading: retrying
               }
-            : undefined
-        }
-      />
+            : undefined,
+          secondary: {
+            label: t('Quit', { context: 'verb', ns: 'common' }),
+            onClick: () => void databaseStartup?.quit()
+          }
+        }}
+      >
+        {guidance && (
+          <AlertHelp
+            whyLabel={t('Why this happened')}
+            why={t(guidance.why)}
+            howLabel={t('How to fix')}
+            how={t(guidance.how)}
+          />
+        )}
+      </Alert>
       {issueDraftOpen ? (
         <StartupIssueDialog error={error} onClose={() => setIssueDraftOpen(false)} />
       ) : null}

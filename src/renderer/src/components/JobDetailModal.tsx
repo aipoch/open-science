@@ -18,7 +18,7 @@ import { cn, formatByteSize } from '@/lib/utils'
 import { JobStatusBadge } from './JobStatusBadge'
 import { ComputeJobOutputs } from '@/components/ComputeJobOutputs'
 import { JobTerminalOutput } from './JobTerminalOutput'
-import { ErrorNotice } from './error-notice'
+import { Alert } from '@/components/ui/alert'
 import { formatDuration, isJobElapsedLive, jobElapsedMs } from './remote-job-badge-utils'
 import { FileBrowserModal } from '../pages/settings/FileBrowserModal'
 import { useSettingsStore } from '@/stores/settings-store'
@@ -402,32 +402,37 @@ function JobDetailView({
           data-testid="job-integrity-diagnostic"
           className="flex justify-center border-b border-border p-5"
         >
-          <ErrorNotice
+          <Alert
+            level="error"
             icon={ShieldAlert}
-            tone="red"
             role="alert"
-            diagnosticsLabel={t('Diagnostics')}
             title={t('Saved remote job data needs attention')}
             description={t(
               'This job remains visible, but automatic result analysis is paused because its saved state is incompatible.'
             )}
-            errorCode={latestJob.integrity_issues
-              ?.map((issue) => `${issue.code}: ${issue.rawErrorCode ?? issue.rawStatus}`)
-              .join('\n')}
+            diagnostics={{
+              mode: 'disclosure',
+              label: t('Diagnostics'),
+              text: latestJob.integrity_issues
+                ?.map((issue) => `${issue.code}: ${issue.rawErrorCode ?? issue.rawStatus}`)
+                .join('\n')
+            }}
           />
         </div>
       ) : null}
 
       {runtimeErrorCode ? (
         <div role="alert" className="flex justify-center border-b border-border p-5">
-          <ErrorNotice
+          <Alert
+            level="error"
             icon={ShieldAlert}
-            tone="red"
             title={computeRuntimeRecoveryCopy(runtimeErrorCode, t)}
-            primaryButton={{
-              label: computeRuntimeRecoveryAction(runtimeErrorCode, t),
-              onClick: () =>
-                openSettingsToComputeAuthentication(latestJob.provider_id, runtimeErrorCode)
+            actions={{
+              primary: {
+                label: computeRuntimeRecoveryAction(runtimeErrorCode, t),
+                onClick: () =>
+                  openSettingsToComputeAuthentication(latestJob.provider_id, runtimeErrorCode)
+              }
             }}
           />
         </div>
@@ -435,14 +440,16 @@ function JobDetailView({
 
       {cancelError ? (
         <div role="alert" className="flex justify-center border-b border-border p-5">
-          <ErrorNotice
+          <Alert
+            level="warning"
             icon={TriangleAlert}
-            tone="amber"
             title={t('Unable to cancel remote job.')}
-            primaryButton={{
-              label: t('Retry'),
-              onClick: () => void cancelJob(),
-              loading: isCancellingRequest
+            actions={{
+              primary: {
+                label: t('Retry'),
+                onClick: () => void cancelJob(),
+                loading: isCancellingRequest
+              }
             }}
           />
         </div>
@@ -454,26 +461,30 @@ function JobDetailView({
           className="flex justify-center border-b border-border p-5"
           data-testid={isStatusUnavailable ? 'job-status-unavailable' : 'job-cancellation-failed'}
         >
-          <ErrorNotice
+          <Alert
+            level={isStatusUnavailable ? 'error' : 'warning'}
             icon={TriangleAlert}
-            tone={isStatusUnavailable ? 'red' : 'amber'}
             title={isStatusUnavailable ? t('Unable to get job status') : cancellationFailureTitle}
             description={
-              isStatusUnavailable
-                ? t(
-                    'The scheduler has no available result for this job. The remote process may still be running. Check the scheduler and remote files before deciding what to do next.'
-                  )
-                : trackingStopped
-                  ? t('The remote job may still be running.')
-                  : t('The cancellation attempt ended. The job is still being tracked.')
+              <>
+                <div>
+                  {isStatusUnavailable
+                    ? t(
+                        'The scheduler has no available result for this job. The remote process may still be running. Check the scheduler and remote files before deciding what to do next.'
+                      )
+                    : trackingStopped
+                      ? t('The remote job may still be running.')
+                      : t('The cancellation attempt ended. The job is still being tracked.')}
+                </div>
+                {isStatusUnavailable && hasCancellationFailure ? (
+                  <p>{cancellationFailureTitle}</p>
+                ) : undefined}
+              </>
             }
-            content={
-              isStatusUnavailable && hasCancellationFailure ? (
-                <p>{cancellationFailureTitle}</p>
-              ) : undefined
-            }
-            errorCode={
-              isStatusUnavailable
+            diagnostics={{
+              mode: 'disclosure',
+              label: t('Diagnostics'),
+              text: isStatusUnavailable
                 ? [
                     latestJob.error_message,
                     hasCancellationFailure ? latestJob.cancellation_error?.message : undefined
@@ -481,31 +492,32 @@ function JobDetailView({
                     .filter(Boolean)
                     .join('\n\n') || undefined
                 : latestJob.cancellation_error?.message
-            }
-            diagnosticsLabel={t('Diagnostics')}
-            primaryButton={
-              isActive
+            }}
+            actions={{
+              primary: isActive
                 ? {
                     label: t('Retry cancellation'),
                     onClick: () => void cancelJob(),
                     loading: isCancellingRequest
                   }
                 : undefined
-            }
+            }}
           />
         </div>
       ) : null}
 
       {loadError ? (
         <div role="alert" className="flex justify-center border-b border-border p-5">
-          <ErrorNotice
+          <Alert
+            level="warning"
             icon={TriangleAlert}
-            tone="amber"
             title={t('Unable to load remote jobs.')}
-            primaryButton={{
-              label: t('Retry'),
-              onClick: () => void refreshJob(),
-              loading: isRefreshing
+            actions={{
+              primary: {
+                label: t('Retry'),
+                onClick: () => void refreshJob(),
+                loading: isRefreshing
+              }
             }}
           />
         </div>
@@ -531,9 +543,9 @@ function JobDetailView({
 
       {latestJob.harvest_error || canRetryHarvest ? (
         <div role="alert" className="flex justify-center border-b border-border p-5">
-          <ErrorNotice
+          <Alert
+            level="warning"
             icon={TriangleAlert}
-            tone="amber"
             title={
               latestJob.harvested_at === undefined
                 ? t('Harvest pending. Open-Science will retry automatically.')
@@ -546,15 +558,15 @@ function JobDetailView({
                   )
                 : undefined
             }
-            primaryButton={
-              canRetryHarvest
+            actions={{
+              primary: canRetryHarvest
                 ? {
                     label: t('Retry collection'),
                     onClick: () => void retryHarvest(),
                     loading: isRetryingHarvest
                   }
                 : undefined
-            }
+            }}
           />
         </div>
       ) : null}

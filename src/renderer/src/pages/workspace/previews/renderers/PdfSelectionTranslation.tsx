@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Cpu, X } from 'lucide-react'
 import { PDF_TRANSLATION_LANGUAGES } from '@aipoch/pdf-translation/text'
 import { createPdfTranslationSource } from '@aipoch/pdf-translation/reader'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useSettingsStore } from '@/stores/settings-store'
 import { ProviderKindIcon } from '@/pages/settings/provider-icons'
 import { providerKindKey } from '@/pages/settings/provider-form-value'
@@ -84,11 +84,12 @@ function TranslationResult({
   }, [executor, language, model, selectionId, text])
   if (result && 'failed' in result)
     return (
-      <ErrorNotice
-        inline
+      <Alert
+        level="warning"
+        variant="inline"
         role="alert"
         title={t('Translation failed')}
-        primaryButton={{ label: t('Retry'), onClick: retry }}
+        actions={{ primary: { label: t('Retry'), onClick: retry } }}
       />
     )
   return (

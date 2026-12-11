@@ -1,5 +1,5 @@
 import { useLiteratureHost } from '../renderer-host'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { noticeIconClassNames } from '@/components/ui/notice-chrome'
@@ -474,39 +474,40 @@ export const LiteratureFullTextLookup = ({
               <p>{t('Searching for a matching full-text PDF…')}</p>
             </div>
           ) : failed ? (
-            <div role="alert" className="mb-3">
-              <ErrorNotice
-                icon={AlertCircle}
-                tone={error === 'runtime' ? 'teal' : 'amber'}
-                title={
-                  error === 'runtime'
-                    ? t('Full-text search is not ready')
-                    : error === 'attach' || error === 'rate-limited'
-                      ? t('PDF could not be added')
-                      : t('Full-text search failed. Try again.')
-                }
-                description={
-                  error === 'runtime'
-                    ? t('Restart Open-Science to enable full-text search.')
-                    : error === 'rate-limited'
+            <Alert
+              role="alert"
+              className="mb-3"
+              level={error === 'runtime' ? 'info' : 'warning'}
+              icon={AlertCircle}
+              title={
+                error === 'runtime'
+                  ? t('Full-text search is not ready')
+                  : error === 'attach' || error === 'rate-limited'
+                    ? t('PDF could not be added')
+                    : t('Full-text search failed. Try again.')
+              }
+              description={
+                error === 'runtime'
+                  ? t('Restart Open-Science to enable full-text search.')
+                  : error === 'rate-limited'
+                    ? t(
+                        'This source is limiting downloads (HTTP 429). Wait before trying again, choose another source, or upload a PDF.'
+                      )
+                    : error === 'attach'
                       ? t(
-                          'This source is limiting downloads (HTTP 429). Wait before trying again, choose another source, or upload a PDF.'
+                          'PDF could not be added. The link may have expired, require sign-in, or exceed 50 MB. Search again or upload a PDF.'
                         )
-                      : error === 'attach'
-                        ? t(
-                            'PDF could not be added. The link may have expired, require sign-in, or exceed 50 MB. Search again or upload a PDF.'
-                          )
-                        : t(
-                            'Check the source status above and your connection, then try again. You can also add a PDF from your device.'
-                          )
-                }
-                primaryButton={
+                      : t(
+                          'Check the source status above and your connection, then try again. You can also add a PDF from your device.'
+                        )
+              }
+              actions={{
+                primary:
                   error === 'runtime' || error === 'attach' || error === 'rate-limited'
                     ? undefined
                     : { label: t('Retry'), onClick: retry }
-                }
-              />
-            </div>
+              }}
+            />
           ) : missingIdentifiers ? (
             <div className="space-y-3 py-2">
               <p>

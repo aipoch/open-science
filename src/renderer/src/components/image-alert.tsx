@@ -5,7 +5,7 @@ import type {
   NoticeActionHandlers
 } from '@/components/notices/composer-notice-catalog'
 import { classifyFailure } from '../../../shared/failure/classify'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useSettingsStore } from '@/stores/settings-store'
 import type { ImageErrorDetail } from '../../../shared/image-model-error'
 
@@ -40,7 +40,7 @@ function useImageErrorTitles(error?: ImageErrorDetail): Record<ImageErrorDetail[
   }
 }
 
-export function ImageErrorNotice({ error }: { error: ImageErrorDetail }): React.JSX.Element {
+export function ImageAlert({ error }: { error: ImageErrorDetail }): React.JSX.Element {
   const { t } = useTranslation()
   const titles = useImageErrorTitles(error)
   const fields = [
@@ -50,8 +50,7 @@ export function ImageErrorNotice({ error }: { error: ImageErrorDetail }): React.
     error.requestId ? `requestId: ${error.requestId}` : undefined
   ].filter(Boolean)
   return (
-    <ErrorNotice
-      inline
+    <Alert
       level={
         error.code === 'CANCELLED'
           ? 'info'
@@ -61,9 +60,13 @@ export function ImageErrorNotice({ error }: { error: ImageErrorDetail }): React.
             ? 'warning'
             : 'error'
       }
+      variant="inline"
       title={titles[error.code]}
-      errorCode={fields.length ? [`code: ${error.code}`, ...fields].join('\n') : undefined}
-      diagnosticsLabel={t('Details')}
+      diagnostics={{
+        mode: 'disclosure',
+        label: t('Details'),
+        text: fields.length ? [`code: ${error.code}`, ...fields].join('\n') : undefined
+      }}
     />
   )
 }

@@ -1,6 +1,5 @@
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import { inlineNoticeClassName } from '@/components/ui/notice-chrome'
-import { ErrorNotice } from '@/components/error-notice'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { AlertTriangle, Shield, ShieldAlert, ShieldCheck, X } from 'lucide-react'
 import * as AlertDialog from '@/components/ui/alert-dialog'
@@ -440,14 +439,19 @@ const PermissionsPanel = ({
             )}
           </p>
           {window.api.platform === 'win32' ? (
-            <InlineNotice className="mt-3">
-              {t(
+            <Alert
+              level="warning"
+              variant="inline"
+              role="note"
+              className="mt-3"
+              description={t(
                 'Windows native runtimes can run in standard mode without folder restrictions. Protected mode enforces folder restrictions. This switch applies only to WSL2 Shell.'
               )}
-            </InlineNotice>
+            />
           ) : null}
           {folderPolicyError ? (
-            <ErrorNotice
+            <Alert
+              level="warning"
               description={t(
                 'Could not confirm the folder restriction change. Reload Settings and try again.'
               )}
@@ -531,29 +535,40 @@ const PermissionsPanel = ({
         </div>
 
         {incompleteStores.length > 0 ? (
-          <InlineNotice role="status" className="mb-4">
-            <p className="text-sm text-foreground">
-              {t('Some permission details are unavailable')}
-            </p>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              {t('The following permission details could not be loaded: {{stores}}', {
-                stores: incompleteStores
-                  .map((store) => t(INCOMPLETE_STORE_LABELS[store]))
-                  .join(', ')
-              })}{' '}
-              {t(
-                'Individual grants remain revocable; Revoke all is disabled until the complete set is known.'
-              )}
-            </p>
-          </InlineNotice>
+          <Alert
+            level="warning"
+            variant="inline"
+            role="status"
+            className="mb-4"
+            description={
+              <>
+                <p className="text-sm text-foreground">
+                  {t('Some permission details are unavailable')}
+                </p>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {t('The following permission details could not be loaded: {{stores}}', {
+                    stores: incompleteStores
+                      .map((store) => t(INCOMPLETE_STORE_LABELS[store]))
+                      .join(', ')
+                  })}{' '}
+                  {t(
+                    'Individual grants remain revocable; Revoke all is disabled until the complete set is known.'
+                  )}
+                </p>
+              </>
+            }
+          />
         ) : null}
 
         {error ? (
-          <ErrorNotice
+          <Alert
+            level="warning"
             role="alert"
             className="mb-4"
             description={t(error)}
-            primaryButton={{ label: t('Try again'), onClick: () => void load({ force: true }) }}
+            actions={{
+              primary: { label: t('Try again'), onClick: () => void load({ force: true }) }
+            }}
           />
         ) : null}
 

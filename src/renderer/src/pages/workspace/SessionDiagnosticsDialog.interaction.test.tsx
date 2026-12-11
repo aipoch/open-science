@@ -509,7 +509,7 @@ it.each([
     const feedback = document.querySelector('[data-testid="diagnostics-feedback"]')!
     const sources = document.querySelector('[data-testid="diagnostics-sources"]')!
     expect(feedback.querySelector('[role="status"]')?.textContent).toContain(title)
-    expect(feedback.querySelector('[data-notice-level]')?.getAttribute('data-notice-level')).toBe(
+    expect(feedback.querySelector('[data-alert-level]')?.getAttribute('data-alert-level')).toBe(
       level
     )
     expect(feedback.contains(button('Copy report'))).toBe(true)

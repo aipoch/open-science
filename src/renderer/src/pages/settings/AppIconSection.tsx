@@ -1,4 +1,4 @@
-import { Notice } from '@/components/notice'
+import { Alert } from '@/components/ui/alert'
 import { Check } from 'lucide-react'
 import { RadioGroup } from 'radix-ui'
 import { useEffect, useState } from 'react'
@@ -67,15 +67,17 @@ const AppIconSection = (): React.JSX.Element | null => {
         </p>
       ) : null}
       {loadState === 'error' ? (
-        <Notice
+        <Alert
           level="error"
           role="alert"
           description={t('Could not load app icons.')}
-          primaryButton={{
-            label: t('Retry'),
-            onClick: () => {
-              setLoadState('loading')
-              setAttempt((value) => value + 1)
+          actions={{
+            primary: {
+              label: t('Retry'),
+              onClick: () => {
+                setLoadState('loading')
+                setAttempt((value) => value + 1)
+              }
             }
           }}
         />

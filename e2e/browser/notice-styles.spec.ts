@@ -38,6 +38,41 @@ for (const width of [320, 375, 414, 768]) {
   }
 }
 
+for (const dark of [false, true]) {
+  test(`Alert recovery and details share a row and the open panel fills the next row (${dark ? 'dark' : 'light'})`, async ({
+    page
+  }) => {
+    await page.setViewportSize({ width: 375, height: 812 })
+    await page.goto(`/notice-styles.html?locale=zh-Hans${dark ? '&dark' : ''}`)
+    const card = page
+      .locator('[data-alert-variant="card"][data-alert-level="error"]')
+      .filter({ hasText: 'E_READ:' })
+    const primary = card.locator('button[data-variant="default"]')
+    const toggle = card.locator('summary')
+    await primary.focus()
+    await page.keyboard.press('Tab')
+    await expect(toggle).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    const panel = card.locator('.alert-diagnostic')
+    await expect(panel).toBeVisible()
+    await expect(panel).toHaveCSS(
+      'background-color',
+      dark ? 'rgb(57, 57, 57)' : 'rgb(240, 240, 240)'
+    )
+    const action = (await primary.boundingBox())!
+    const details = (await toggle.boundingBox())!
+    const expanded = (await panel.boundingBox())!
+    expect(details.y + details.height / 2).toBeCloseTo(action.y + action.height / 2, 0)
+    expect(details.x).toBeGreaterThanOrEqual(action.x + action.width)
+    expect(expanded.y).toBeGreaterThanOrEqual(details.y + details.height)
+    expect(expanded.x).toBeCloseTo(action.x, 0)
+    expect(expanded.width).toBeGreaterThan(details.x + details.width - action.x)
+    await page.keyboard.press('Space')
+    await expect(panel).toBeHidden()
+  })
+}
+
 test('external-link confirmation calls its owner once and dismisses', async ({ page }) => {
   await page.goto('/notice-styles.html')
   await page.getByRole('button', { name: 'External link', exact: true }).click()
@@ -108,10 +143,8 @@ for (const width of [320, 1000]) {
     const environment = page.getByTestId('env-status-banner')
     const storage = page.getByTestId('session-persistence-alert')
     const stack = page.locator('[data-bottom-notice-stack]')
-    expect(await environment.getAttribute('class')).toContain('shadow-notice')
-    expect(await storage.locator('[data-notice-level]').getAttribute('class')).toContain(
-      'shadow-notice'
-    )
+    await expect(environment).toHaveCSS('box-shadow', 'none')
+    await expect(storage.locator('[data-alert-variant="card"]')).toHaveCSS('box-shadow', 'none')
     expect(
       await stack.evaluate((el) => {
         const style = getComputedStyle(el)
@@ -153,13 +186,13 @@ for (const dark of [false, true]) {
     await network.getByRole('button').click()
     await expect(page.getByTestId('actions')).toHaveText('1')
     await page.getByRole('button', { name: 'Notebook environment error', exact: true }).click()
-    const surfaces = page.locator('[data-notice-level]:not([data-notice-inline])')
+    const surfaces = page.locator('[data-alert-variant="card"]')
     const styles = await surfaces.evaluateAll((nodes) =>
       nodes.map((node) => {
         const style = getComputedStyle(node)
         const icon = node.querySelector('svg')
         return {
-          level: node.getAttribute('data-notice-level'),
+          level: node.getAttribute('data-alert-level'),
           surface: [
             style.backgroundColor,
             style.borderRadius,
@@ -170,8 +203,22 @@ for (const dark of [false, true]) {
         }
       })
     )
-    expect(new Set(styles.map((style) => style.surface)).size).toBe(1)
-    for (const inline of await page.locator('[data-notice-inline]').all()) {
+    expect(new Set(styles.map((style) => style.surface)).size).toBe(
+      new Set(styles.map((style) => style.level)).size
+    )
+    const hues = { info: 248, success: 158, warning: 78, error: 15 }
+    for (const [level, hue] of Object.entries(hues)) {
+      const card = surfaces.and(page.locator(`[data-alert-level="${level}"]`)).first()
+      await expect(card).toHaveCSS(
+        'background-color',
+        `oklch(${dark ? '0.3 0.036' : '0.945 0.023'} ${hue})`
+      )
+    }
+    for (const card of await surfaces.all()) {
+      await expect(card).toHaveCSS('border-top-width', '0px')
+      await expect(card).toHaveCSS('box-shadow', 'none')
+    }
+    for (const inline of await page.locator('[data-alert-variant="inline"]').all()) {
       expect(
         await inline.evaluate((node) => {
           const style = getComputedStyle(node)
@@ -254,12 +301,12 @@ for (const width of [320, 1000]) {
       await page.setViewportSize({ width, height: 1100 })
       await page.goto(`/notice-styles.html?locale=zh-Hans&settingsInline${dark ? '&dark' : ''}`)
       await page.getByRole('button', { name: '保存', exact: true }).click()
-      const error = page.locator('[data-notice-level="error"]')
+      const error = page.locator('[data-alert-level="error"]')
       await expect(error).toContainText('无法保存代理配置。')
       await expect(error.getByRole('alert')).toBeVisible()
-      const warning = page.locator('[data-notice-level="warning"]')
+      const warning = page.locator('[data-alert-level="warning"]')
       await expect(warning).toContainText('Notebook 网络保护尚未设置。')
-      const styles = await page.locator('[data-notice-level]').evaluateAll((nodes) =>
+      const styles = await page.locator('[data-alert-level]').evaluateAll((nodes) =>
         nodes.map((node) => {
           const style = getComputedStyle(node)
           return [style.backgroundColor, style.borderRadius, style.padding].join('|')
@@ -276,7 +323,7 @@ for (const width of [320, 1000]) {
       const validation = page.locator('#network-proxy-server-help')
       await expect(validation).toHaveAttribute('role', 'alert')
       await expect(server).toHaveAttribute('aria-describedby', 'network-proxy-server-help')
-      expect(await validation.evaluate((node) => node.closest('[data-notice-level]'))).toBeNull()
+      expect(await validation.evaluate((node) => node.closest('[data-alert-level]'))).toBeNull()
       expect(await validation.evaluate((node) => getComputedStyle(node).fontSize)).toBe('12px')
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
         true

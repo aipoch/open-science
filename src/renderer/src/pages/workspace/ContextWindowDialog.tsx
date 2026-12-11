@@ -1,5 +1,5 @@
 import { providerDisplayName } from '@/lib/provider-display-name'
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 */
 /* Hallmark · component: context-window dialog · turns: composition (full-width ratio strip) + pinned run history; calls: 3-metric summary + stacked per-call chart with gray turn lanes and pinned call details · genre: modern-minimal · theme: product tokens (chart-1..5) · contrast: pass (40–41) · mobile: pass (34, 49, 50–57) · slop: pass (1–58) */
 import { Button } from '@/components/ui/button'
@@ -1224,12 +1224,16 @@ const ContextWindowDialogData = ({
         <>
           <ContextCallSummary summary={callSummary} />
           {reportedCallCount > callPoints.length ? (
-            <InlineNotice data-slot="context-call-coverage-notice">
-              {t(
+            <Alert
+              level="warning"
+              variant="inline"
+              role="note"
+              data-slot="context-call-coverage-notice"
+              description={t(
                 'Showing {{detailed}} of {{reported}} reported calls because some turns have no exact call details.',
                 { detailed: callPoints.length, reported: reportedCallCount }
               )}
-            </InlineNotice>
+            />
           ) : null}
           {callPoints.length ? (
             <ContextCallHistory points={callPoints} />

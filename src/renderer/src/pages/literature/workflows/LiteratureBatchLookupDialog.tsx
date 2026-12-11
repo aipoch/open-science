@@ -28,7 +28,7 @@ import { useTranslation } from 'react-i18next'
 import { formatBytes } from '../../../../../shared/update'
 import { LiteratureOversizedNotice } from '../list/LiteratureOversizedNotice'
 import { useLiteratureClient } from '../literature-read-pages'
-import { LiteratureErrorNotice } from '../LiteratureErrorNotice'
+import { LiteratureAlert } from '../LiteratureAlert'
 
 type BatchLookupMode = 'metadata' | 'full-text'
 const progressClassName =
@@ -416,20 +416,22 @@ export const LiteratureBatchLookupDialog = ({
             ) : null}
             {oversizedItemId ? <LiteratureOversizedNotice itemId={oversizedItemId} /> : null}
             {error && !oversizedItemId ? (
-              <LiteratureErrorNotice
+              <LiteratureAlert
                 title={t('Background task could not be updated. Try again.')}
-                primaryButton={{
-                  label: t('Retry'),
-                  disabled: sending,
-                  onClick: () => {
-                    if (failedCommand.current) {
-                      void sendCommand(failedCommand.current)
-                      return
+                actions={{
+                  primary: {
+                    label: t('Retry'),
+                    disabled: sending,
+                    onClick: () => {
+                      if (failedCommand.current) {
+                        void sendCommand(failedCommand.current)
+                        return
+                      }
+                      void saveDrafts().then(
+                        () => window.dispatchEvent(new Event('literature-job-refresh')),
+                        () => setError(true)
+                      )
                     }
-                    void saveDrafts().then(
-                      () => window.dispatchEvent(new Event('literature-job-refresh')),
-                      () => setError(true)
-                    )
                   }
                 }}
               />

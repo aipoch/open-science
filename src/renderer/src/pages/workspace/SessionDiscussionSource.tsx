@@ -2,7 +2,7 @@ import { useNavigationStore } from '@/stores/navigation-store'
 import { useSessionStore } from '@/stores/session-store'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { composerContextRowClassName, SessionDiscussionBar } from './SessionDiscussionBar'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import { createSessionReplayItem } from './workspace-session-actions'
@@ -107,9 +107,9 @@ export const SessionDiscussionSource = ({
       ) : null}
       {error ? (
         <div className="mt-2 border-b border-border-200 pb-2">
-          <ErrorNotice
-            inline
-            tone="amber"
+          <Alert
+            level="warning"
+            variant="inline"
             description={
               error.contextId
                 ? parentSessionId
@@ -117,10 +117,12 @@ export const SessionDiscussionSource = ({
                   : t('Could not open this source. Retry or unlink the Session.')
                 : t('Could not unlink the Session. Please retry.')
             }
-            primaryButton={{
-              label: t('Retry'),
-              disabled: Boolean(pending),
-              onClick: () => void act(error)
+            actions={{
+              primary: {
+                label: t('Retry'),
+                disabled: Boolean(pending),
+                onClick: () => void act(error)
+              }
             }}
           />
         </div>

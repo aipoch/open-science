@@ -1,4 +1,4 @@
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 */
 import {
   Component,
@@ -194,7 +194,8 @@ const MermaidErrorPanel = ({ chart, error, retry }: MermaidErrorPanelProps): Rea
       error
     )
   return (
-    <ErrorNotice
+    <Alert
+      level="warning"
       className="my-2"
       title={
         mediaBlocked
@@ -202,9 +203,9 @@ const MermaidErrorPanel = ({ chart, error, retry }: MermaidErrorPanelProps): Rea
           : t('Mermaid syntax could not be rendered')
       }
       description={mediaBlocked ? t('Use a separate Markdown image to load it explicitly.') : error}
-      primaryButton={
-        !mediaBlocked && !syntaxError ? { label: t('Retry'), onClick: retry } : undefined
-      }
+      actions={{
+        primary: !mediaBlocked && !syntaxError ? { label: t('Retry'), onClick: retry } : undefined
+      }}
     >
       {!mediaBlocked && (
         <p className="text-xs leading-5 text-muted-foreground">
@@ -227,7 +228,7 @@ const MermaidErrorPanel = ({ chart, error, retry }: MermaidErrorPanelProps): Rea
           {chart}
         </pre>
       </details>
-    </ErrorNotice>
+    </Alert>
   )
 }
 

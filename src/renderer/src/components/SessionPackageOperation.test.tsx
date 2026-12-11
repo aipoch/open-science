@@ -1765,8 +1765,8 @@ it('does not carry a previous operation action error into a new transfer', async
   await act(async () => button('Choose save location…').click())
   const alert = getByRole(document.body, 'alert')
   expect(alert.textContent).toContain('Selection submission failed')
-  const notice = alert.closest('[data-notice-level="warning"]')
-  expect(notice?.classList).toContain('bg-status-warning-surface')
+  const notice = alert.closest('[data-alert-level="warning"]')
+  expect(notice?.classList).toContain('alert-card')
   currentSnapshot = { ...snapshot, id: 'next-transfer' }
   await act(async () => publish(currentSnapshot))
   expect(document.body.textContent).not.toContain('Selection submission failed')

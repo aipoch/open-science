@@ -424,16 +424,11 @@ inside `SplitButton`. Labels arrive translated from the caller.
 
 ### Information notice chrome
 
-- `components/ui/notice-chrome.ts` owns the visual classes shared by ActionToast, NotificationLiveToast and compact ErrorNotice: 16px card radius, semantic border/card surface, 16px padding, 14px text, and consistent 32px-minimum actions and dismiss controls.
-- Titles use 14px semibold; explanatory copy uses 14px with 24px line height. Notification metadata, detail previews and auxiliary labels may remain 12px for density.
-- `components/notice.tsx` is the shared message renderer. Contextual guidance and operation feedback inside an existing row, form, dialog or panel use `inline`: no nested border, background or card padding; 14px text with 20px line height, an 8px icon gap and first-line icon alignment. `InlineNotice` selects this presentation automatically; `Notice` and `ErrorNotice` accept it explicitly when controls or diagnostics are needed. Complex forms composing `inlineNoticeClassName` use the same unboxed typography and own their layout. Keep related reasons in one notice.
-- Keep the 16px bordered card for floating recovery and region-level failures that replace content or need a distinct recovery group. Startup blockers retain the full-page layout. Do not choose a card solely because the semantic level is error. Input validation stays beside its input.
-- Inline notices stretch within their available content area without combining a forced full width with external horizontal margins. Flex text columns must grow where they own the remaining row width. Icons stay beside the first text line at narrow widths; long diagnostics wrap without hiding text. Actions may move below the summary. Cards with horizontal margins must use automatic width or a padded parent.
-- Semantic `level` values are `info`, `warning` and `error`: info uses an information icon with status-info color, warning a triangle with status-warning color, and error a circle alert with status-failure color. Keep body text neutral for readability; level does not create business state or choose a live-region role. Existing teal/amber/red caller props map to these presentation levels.
-- Titles, description/content, actions and diagnostics are optional sections of the same component. Notices with description or content place actions below the summary so explanations retain the full available text width; title-only notices may keep trailing actions on the same row when space permits. Compact errors and Notebook provisioning failures compose ErrorNotice; narrow cards place trailing actions below the summary. Technical errors remain scrollable and fully selectable, with existing recovery callbacks.
+- The shared Alert accepts `inline`, `card`, or `page`. Inline guidance sits inside its owning region. Cards use a 16px radius and padding, a semantic fill, and a neutral 14px text hierarchy. Embedded and floating Alert cards have zero border and shadow.
+- Keep related reasons in one summary and render recovery actions outside its live region. See the [Alert API](#alert-api) for ordering and technical details.
 - Warning text, badges and confirmation icons use the status-warning token family in both themes. Unrelated amber chart series and favorite stars retain their own palette.
 - Title-only ActionToast feedback and Undo snackbars share noticeCapsuleClassName and reuse the shared surface colors and controls with a compact 24px-radius capsule, 8px vertical padding and vertically centered content. Short ActionToast and Undo text stays on one line with an ellipsis when it overflows. Keep the full text in the DOM and native hover title. Existing business action buttons remain visible; messages without a business action do not gain one. Do not add an expand/collapse row to a capsule. Title-only ActionToast capsules fit their content up to 24rem or the viewport minus 24px; the shared stack centers them horizontally without stretching them. The viewport-wide stack reserves space below the cards for a natural shadow fade; nested Undo wrappers do not clip shadows.
-- Arrow anchoring, event icons, timers, unread state, receipt expiry, recovery and dismissal remain with each existing owner. Embedded cards have no floating shadow; floating notices use the lower `shadow-notice` elevation, while dialogs retain `shadow-dialog` and Undo capsules use `shadow-menu`. Undo enters with a 4px upward offset and 180ms fade, exits over 140ms, and skips motion under reduced-motion preferences. The notice stack does not own business state.
+- Arrow anchoring, event icons, timers, unread state, receipt expiry, recovery and dismissal remain with each existing owner. Short floating capsules may use `shadow-notice`. Dialogs retain `shadow-dialog` and Undo capsules use `shadow-menu`. Undo enters with a 4px upward offset and 180ms fade, exits over 140ms, and skips motion under reduced-motion preferences. The notice stack does not own business state.
 - Notebook background upgrade progress and environment errors use the bottom-right `BottomNoticeStack`, alongside catalog, remote-job and notification-render recovery errors. Quit recovery stays outside that background stacking context so its existing emergency controls remain above active modals. Its cards flow vertically with an 8px gap, a viewport-bounded scroll area, and 12px edge spacing; it owns no state. Error cards use shared notice chrome; progress stays a compact capsule. Keep Notebook pane recovery local, and preserve the desktop message-center panel, mobile notification sheet, full-page startup gate and native OS surfaces.
 - Background Notebook memory pressure uses a title-only `ActionToast` in that bottom stack. It can be closed and expires after six seconds, pausing while hovered or focused. Dismissal suppresses repeated samples in the same pressure episode until recovery; it never changes execution policy. Do not place this notice in the workspace grid or open a modal for background pressure. Actual execution refusals keep the retry dialog. Fresh macOS warning and normal-recovery samples permit new work; critical or unavailable samples still block it, without automatically retrying stopped work.
 
@@ -1189,13 +1184,13 @@ The upper-right pin toggles the current Session through the shared Session contr
 - Main Agent and per-Specialist access live in `ResourceAssignmentControls`, shared by list rows and `ResourceAvailability` on detail pages. Use its existing toggles and guarded mutation owner.
 - Skill detail page: header row pairs a `size-6` scroll icon (`ScrollText`, `text-primary`) + `text-base font-semibold` name + a rounded source badge (`bg-muted text-xs text-muted-foreground`, e.g. Featured), with a `text-xs text-muted-foreground` "Updated N days ago" line and a `[text-wrap:pretty]` description below. An **Availability** section owns the shared Manage access popover and linked actual-user stack. A **Files** section (`border-t border-border pt-4`) renders the `SKILL.md` body via `AgentMarkdown`; a **Details** section lists frontmatter Author / License / Third-party as stacked `text-xs` label + `text-sm` value rows, shown only when present.
 - Editor (create / edit) uses the shared stacked field rhythm for Name, Description, and Content. Content offers a Write / Upload toggle where pasting a `SKILL.md` auto-fills the frontmatter. The optional References dropzone, which writes into the skill's `references/`, lives under **Advanced settings** and opens initially when the Skill already has reference files.
-- Import from GitHub is scan-first. Its labeled input accepts either keywords or a direct `owner/repo`, `owner/repo@ref`, or `github.com` URL, with **Find skills** as the main action. Direct references scan immediately; keywords search public GitHub repositories and render at most ten compact rows (`owner/repo`, optional two-line description, star count, neutral **Scan for skills** action). A selected repository keeps the results visible while its row action shows a spinner and **Scanning…**, then collapses the repository results after a successful scan; a full-size **Show repositories** / **Hide repositories** control restores or collapses them. A divider separates repository matches from Skill candidates. Scanned candidates use per-row checkboxes with **Select all** and **Invert selection** in a dedicated selection toolbar; already-imported skills (matched by exact source URL or by the same folder name) show a muted `Imported` pill and are not pre-selected. The neutral batch action shows its own spinner and **Importing…** while importing instead of a page-level loading message, and otherwise reads "Import selected (N)" (`border border-border bg-card hover:bg-muted`), never primary green. Empty searches keep the input as the recovery path; GitHub failures use the shared inline `ErrorNotice`.
+- Import from GitHub is scan-first. Its labeled input accepts either keywords or a direct `owner/repo`, `owner/repo@ref`, or `github.com` URL, with **Find skills** as the main action. Direct references scan immediately; keywords search public GitHub repositories and render at most ten compact rows (`owner/repo`, optional two-line description, star count, neutral **Scan for skills** action). A selected repository keeps the results visible while its row action shows a spinner and **Scanning…**, then collapses the repository results after a successful scan; a full-size **Show repositories** / **Hide repositories** control restores or collapses them. A divider separates repository matches from Skill candidates. Scanned candidates use per-row checkboxes with **Select all** and **Invert selection** in a dedicated selection toolbar; already-imported skills (matched by exact source URL or by the same folder name) show a muted `Imported` pill and are not pre-selected. The neutral batch action shows its own spinner and **Importing…** while importing instead of a page-level loading message, and otherwise reads "Import selected (N)" (`border border-border bg-card hover:bg-muted`), never primary green. Empty searches keep the input as the recovery path; GitHub failures use the shared inline `Alert`.
 - The import header exposes a neutral **Manage GitHub credential** action that navigates to the centralized **Credentials > GitHub** detail page instead of duplicating secret input inside the import workflow. That detail page owns token inspection, verification, replacement, and explicit removal. Main verifies a candidate against GitHub before replacing the existing credential and stores a reference protected by the selected Settings credential backend plus a masked hint (OS encryption by default). Search, scan, lazy preview, Settings import, and conversation-requested import all reuse the same authenticated request seam; the token is attached only to exact trusted GitHub API/raw-content hosts. Missing or undecryptable credentials fall back to anonymous requests without exposing plaintext to the renderer, and rate-limit errors direct the user to the credential-management entry point.
 - A conversation-requested GitHub import uses the same preview-first semantics in an application modal: the app scans the resolved repo URL, pins candidates to the resolved commit so preview and import share one immutable snapshot, lists every discovered Skill, pre-selects candidates that are not already imported, loads a candidate's full preview only when requested, and writes only the user's confirmed selection. The agent never installs GitHub content directly into its own runtime Skill directory.
 - Upload is a full-page dropzone (`Drag and drop or click to upload`) accepting a `.md` file or a `.zip` / `.skill` bundle, with a centered "Write from scratch instead" fallback. A dropped file is **parsed first, not imported**: on success it advances to a "Confirm import" page (parsed name, description, and — for a bundle — the file list), with a neutral **Import** button and a **Choose a different file** escape. Nothing is written until Import is confirmed.
 - Duplicate detection on the confirm page uses two signals: an **exact re-upload** (the bundle's sha256 content signature already matches an import) and a **same-name skill** already in the catalog (any source; also covers `.md` uploads). Either one shows an "Already uploaded" pill on the name and an `Info`-icon reminder below the button row (`text-xs text-muted-foreground`) — "…already imported — re-importing is a no-op." for an exact match, or `A skill named "X" already exists.` for a name match. The reminder never blocks import.
-- When a file fails to parse into a valid Skill, show a shared inline `ErrorNotice` directly under the dropzone. Keep the selection and retry/reselect actions available; use the neutral surface and semantic warning icon.
-- Export is the first item in a non-built-in Skill's row action menu and immediately opens the native Save As dialog. Only one Skill export may run at a time; every row action menu stays disabled until that Save As operation settles. The portable ZIP contains the Skill's `SKILL.md` and ordinary supporting files, excludes Open-Science provenance/ownership metadata, and can be uploaded again through the standard Skill import flow. Cancellation is silent, a successful save shows a short status, and failures use the shared inline `ErrorNotice`.
+- When a file fails to parse into a valid Skill, show a shared inline `Alert` directly under the dropzone. Keep the selection and retry/reselect actions available; use the neutral surface and semantic warning icon.
+- Export is the first item in a non-built-in Skill's row action menu and immediately opens the native Save As dialog. Only one Skill export may run at a time; every row action menu stays disabled until that Save As operation settles. The portable ZIP contains the Skill's `SKILL.md` and ordinary supporting files, excludes Open-Science provenance/ownership metadata, and can be uploaded again through the standard Skill import flow. Cancellation is silent, a successful save shows a short status, and failures use the shared inline `Alert`.
 - Stray file drops are neutralized app-wide: the renderer entry prevents the default `dragover` / `drop` so a file released outside a dropzone can never navigate the window to `file://…`.
 
 #### Connectors panel
@@ -1232,7 +1227,7 @@ The upper-right pin toggles the current Session through the shared Session contr
 
 - Local MCP arguments use one multiline text field. Editing replaces the argument list with one element per line, preserving spaces and blank lines; an empty field clears the list. Until the field is edited, preserve the original array, including empty values and embedded line breaks. Explain the replacement semantics when saved arguments contain embedded line breaks. Omitted arguments retain the stored array while the transport stays on stdio, including redacted historical values; credential availability restrictions remain in force. Template import/export preserves literal arrays, and the command preview quotes each element to show its boundary.
 - Tool permission controls in a bundled Connector detail remain disabled until the current tool permission save settles. Failed saves restore interactivity and retain the existing inline error feedback.
-- Credentials distinguish a pending list read, a failed read, an empty result and a deleted entry. Failed reads retain saved rows and use the shared ErrorNotice with Retry. All credential reads, mutation snapshots and compensating refreshes use one renderer coordinator; overlapping mutations finish with a fresh authoritative list.
+- Credentials distinguish a pending list read, a failed read, an empty result and a deleted entry. Failed reads retain saved rows and use the shared Alert with Retry. All credential reads, mutation snapshots and compensating refreshes use one renderer coordinator; overlapping mutations finish with a fresh authoritative list.
 - Linux headless instances may explicitly select `--credential-store=file` at startup. Settings-managed secrets then use reversible `file:v1:` refs in the existing private, atomically written JSON documents; this is unencrypted storage. Default OS storage and Compute protection remain unchanged. Provider/credential forms and environment checks show the effective protection honestly. The choice is not persisted, existing encrypted refs are not automatically migrated, and file refs require explicit file mode on subsequent starts. See `packages/open-science/CLI.md` for scope and restart behavior.
 - Existing pre-registered OAuth credentials expose a write-only replacement client-secret field. Replacement preserves the credential ID, Connector bindings and valid login state, uses the selected Settings credential backend and retires affected clients before refreshing consumers. An unreadable client secret requires replacement before sign-in; unreadable login state requires sign-in. These recovery hints are derived, with no persisted status or schema change.
 - Credential creation acknowledges its saved ID even when the subsequent list projection fails. The editor remains on that saved identity and shows a retryable list error; Retry never creates another record. The creation result may omit its full list, which must not be treated as an empty or complete one-row snapshot.
@@ -1298,17 +1293,12 @@ Session-load failures in Settings / Archived, size limits beside the affected co
 and Notebook status/setup failures in Settings / Runtimes. Environment diagnostics start collapsed,
 outside the live summary; Retry shows pending feedback and never disables Close.
 
-Settings region warnings and operation failures, including preference saves, app-icon previews, logs, credentials, connection tests and storage scans, use the shared Notice surface. Keep retry, dismiss and diagnostics inside the owning notice when present, and keep the language rollback explanation available to screen readers. Input-linked validation stays beside its input using fieldErrorClassName (12px text, 20px line height, destructive text color and safe word wrapping), preserving ids and aria-describedby. Do not ellipsize embedded messages. Dense resource-row status labels, validation counters and destructive actions retain their existing compact presentation.
+Settings region warnings and operation failures, including preference saves, app-icon previews, logs, credentials, connection tests and storage scans, use the shared Alert surface. Keep retry, dismiss and diagnostics inside the owning notice when present, and keep the language rollback explanation available to screen readers. Input-linked validation stays beside its input using fieldErrorClassName (12px text, 20px line height, destructive text color and safe word wrapping), preserving ids and aria-describedby. Do not ellipsize embedded messages. Dense resource-row status labels, validation counters and destructive actions retain their existing compact presentation.
 
-Use the shared `ErrorNotice` for error summaries. The default is a compact inline surface across
-Settings, workspace previews, conversations, and Literature: a neutral `bg-card` surface with a
-`border-border` outline, a small semantically colored status icon, 16px padding, and 14px copy.
-Place a single recovery action at the trailing edge, wrapping below the copy in narrow containers.
-Place multiple ordinary recovery actions at the upper trailing edge beside the summary, secondary
-before primary in visual and keyboard order. Wrap below when space is limited. Keep described
-choices in their existing content grid.
-Keep inline actions low emphasis so they do not compete with the page's primary task. Omit the
-flask and avoid a second border or background in wrappers. All copy and identifiers wrap.
+Use the shared Alert for summaries in Settings, previews, conversations, and Literature.
+Place the primary action first, then secondary recovery, then the Details text control.
+A short title can share a row with actions. Descriptions get a full row, and long controls wrap.
+Reserve the flask mark for the startup page. Allow identifiers and long translations to wrap.
 
 Conflicts can include owner-provided content and two described choices below the summary. Tag
 editors show the latest saved name, icon, and color without replacing the draft. Continue editing
@@ -1317,10 +1307,10 @@ replaces the draft. Each action's consequence is connected with `aria-describedb
 
 Callers translate all copy. Inline technical codes use a native, initially closed diagnostic
 disclosure with a caller-provided label; recovery actions remain available outside it. When using
-`role`, ErrorNotice announces only its summary, leaving diagnostics outside the live region.
+`role`, Alert announces only its summary, leaving diagnostics outside the live region.
 Preserve semantic tones, loading/disabled behavior, and visible keyboard focus.
 
-Only app startup blockers (database startup and initial settings loading) opt into `fullPage`:
+Only app startup blockers (database startup and initial settings loading) use `variant="page"`:
 center the decorative flask (`size-18`) above a bounded `max-w-md` column, with larger status icons,
 16px headings, and trailing actions. This single presentation option replaces independent brand
 visibility and compactness switches; it does not introduce application state or persisted data.
@@ -1331,25 +1321,21 @@ and appears only while expanded. Keep diagnostics selectable, keyboard-scrollabl
 height. Report copy success inline and copy failures next to the diagnostic text. The error summary's
 alert region excludes the diagnostic payload so opening it does not announce the entire JSON blob.
 
-### ErrorNotice API
+### Alert API
 
-`src/renderer/src/components/error-notice.tsx` is the generic error facade over `Notice`. Optional
-presentation props are `fullPage`, `inline`, `role`, `level`, `content`, `children`,
-`diagnosticsLabel`, and `dismissButton`. Levels are `info`, `success`, `warning`, and `error`; an
-explicit level overrides the legacy tone. Other sections render only when provided:
+Use `components/ui/alert.tsx`. New alerts default to `variant="card"` and `level="info"`.
+Choose blue for info, green for success, amber for warning, and rose for error. Use
+the shared Alert surface tokens in `main.css`. The four card hues have equal OKLCH
+lightness and chroma within each theme (94.5% / 0.023 in light, 30% / 0.036 in dark).
 
-- `icon` + `tone` — `teal` (update the app), `amber` (transient / retryable), `red` (data or
-  installation integrity). Tones resolve to the `status-info` / `status-warning` /
-  `status-failure` token families registered in `main.css`; do not reintroduce inline
-  `oklch()`/hex values.
-- `title`, `description`, `errorCode`
-- `help` — `{ whyLabel, why, howLabel, how }`
-- `issueLink` — `{ label, tooltip, onClick }`
-- `secondaryButton` / `primaryButton` — `{ label, onClick, disabled?, loading? }`; `loading` shows
-  a spinner and disables the button.
-
-The component holds no user-visible copy of its own. Consumers include `DatabaseStartupGate`,
-Settings, previews, and conversation recovery.
+Supply translated `title` and/or `description`. Set `role` on the summary when an
+announcement is needed. Put custom content outside the summary in `children`.
+Pass `actions.primary` and `actions.secondary` with a label, callback, and optional
+pending state or consequence. The first action uses the solid primary style by default.
+Use `diagnostics={{ mode: 'disclosure', label, text }}` for a Details control alongside
+the actions and a neutral gray panel below. Use `mode: 'visible'` for always-visible diagnostics.
+Provide `onDismiss` to show Close. An explicit dismissal sends `'user'`, while timed
+Toast hosts send `'timeout'`. The owner retains control of visibility, recovery and timers.
 
 ### Startup issue drafts
 
@@ -1456,7 +1442,7 @@ sections is shown as source excerpts because the missing text may contain fences
 Complete files remain available through version previews and per-version downloads; this surface does
 not expand omitted ranges in place.
 
-Comparison failures use compact `ErrorNotice` with controlled translated explanations. Concurrency,
+Comparison failures use compact `Alert` with controlled translated explanations. Concurrency,
 timeout and temporarily unavailable storage offer a direct manual retry through fresh inspection;
 capacity failures explain the limit and return to version preview. Raw internal errors are not displayed.
 Visible CR/LF/CRLF labels and trailing-newline/BOM summaries clarify format changes without changing raw

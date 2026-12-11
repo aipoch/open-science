@@ -1,4 +1,4 @@
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 */
 
 import { AlertTriangle, CheckCircle2, Download, FileJson } from 'lucide-react'
@@ -141,7 +141,9 @@ export function ConnectorExportView({ id, onDone }: ConnectorExportViewProps): R
           <p className="text-xs text-muted-foreground">{t('Preparing preview…')}</p>
         ) : null}
 
-        {error ? <ErrorNotice inline role="alert" tone="amber" description={t(error)} /> : null}
+        {error ? (
+          <Alert level="warning" variant="inline" role="alert" description={t(error)} />
+        ) : null}
 
         {definition ? (
           <div>

@@ -32,7 +32,7 @@ import { ActionMenuProvider, ActionMenuTarget } from '@/components/action-menu'
 import { ResizablePanel } from '@/components/ui/resizable'
 import { cn } from '@/lib/utils'
 import { errorDetail } from '@/lib/error-detail'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useSessionStore } from '@/stores/session-store'
 import { useNavigationStore } from '@/stores/navigation-store'
 import type {
@@ -1079,9 +1079,9 @@ const PreviewPanelSurface = ({
         className="mx-2 my-2 max-h-[50%] shrink-0 overflow-y-auto"
         data-testid="preview-tab-action-error"
       >
-        <ErrorNotice
+        <Alert
+          level="warning"
           role="alert"
-          tone="amber"
           title={
             actionFailure.command === 'copy-path'
               ? t('Could not copy the file path.')
@@ -1090,13 +1090,15 @@ const PreviewPanelSurface = ({
                 : t('Could not save this file as an artifact.')
           }
           description={actionFailure.fileName}
-          errorCode={errorDetail(actionFailure.cause)}
-          primaryButton={{
-            label: t('Retry'),
-            onClick: () => void retryAction(),
-            loading: retryPendingKeys.has(actionFailure.retryKey)
+          diagnostics={{ mode: 'visible', text: errorDetail(actionFailure.cause) }}
+          actions={{
+            primary: {
+              label: t('Retry'),
+              onClick: () => void retryAction(),
+              loading: retryPendingKeys.has(actionFailure.retryKey)
+            },
+            secondary: { label: t('Close'), onClick: () => setActionFailure(undefined) }
           }}
-          secondaryButton={{ label: t('Close'), onClick: () => setActionFailure(undefined) }}
         />
       </div>
     ) : null

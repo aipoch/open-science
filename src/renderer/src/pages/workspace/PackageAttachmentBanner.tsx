@@ -3,7 +3,7 @@ import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDown, Files, Folder, Link2, Paperclip, Plug, ScrollText, Users } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { packageAttachmentDescription } from '@/lib/package-attachment-description'
 import { cn } from '@/lib/utils'
 import {
@@ -187,14 +187,13 @@ export function PackageAttachmentBanner({
       onOpenReference={(resource) => void openReference(resource)}
       listNotice={
         unavailableReference && (
-          <ErrorNotice
+          <Alert
+            level="warning"
             className="mb-2"
             title={t('Unavailable')}
             description={unavailableReference}
-            dismissButton={{
-              label: t('Dismiss error'),
-              onClick: () => setUnavailableReference(undefined)
-            }}
+            dismissLabel={t('Dismiss error')}
+            onDismiss={() => setUnavailableReference(undefined)}
           />
         )
       }

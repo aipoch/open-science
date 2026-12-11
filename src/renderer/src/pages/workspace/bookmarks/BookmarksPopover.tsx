@@ -2,7 +2,7 @@ import { Bookmark as BookmarkIcon, Loader2, ArrowUpRight, Pencil, Trash2 } from 
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
@@ -183,9 +183,9 @@ const BookmarksPopover = (): React.JSX.Element | null => {
           operationError || isEditing ? (
             <>
               {operationError ? (
-                <ErrorNotice
-                  inline
+                <Alert
                   level="error"
+                  variant="inline"
                   role="alert"
                   className="w-full text-xs"
                   description={operationError}

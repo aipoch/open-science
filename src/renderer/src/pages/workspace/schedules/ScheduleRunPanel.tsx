@@ -5,7 +5,7 @@ import { ArrowRight, Menu, Pencil, SlidersHorizontal } from 'lucide-react'
 import type { ScheduleSummary, ScheduleRun } from '../../../../../shared/session-schedules'
 import { AgentMarkdown } from '@/components/streamdown/AgentMarkdown'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useScheduleSelection } from './use-schedule-selection'
 import {
   subscribeScheduleHistory,
@@ -110,8 +110,9 @@ export function ScheduleRunPanel({
             )}
           <h2 className="border-t border-border pt-4 font-medium">{t('Results')}</h2>
           {(error || listError || detailError || navigationError) && (
-            <ErrorNotice
-              inline
+            <Alert
+              level="warning"
+              variant="inline"
               title={t('Schedule')}
               description={scheduleErrorText(
                 error || listError || detailError || navigationError,

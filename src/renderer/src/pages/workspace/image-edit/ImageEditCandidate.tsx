@@ -3,7 +3,7 @@ import { getImageModelPreset } from '../../../../../shared/image-model-presets'
 import type { ImageModelPresetId } from '../../../../../shared/image-model-settings'
 import { kernelKindLabel } from '../notebook-cell-utils'
 import { imageOptionLabels } from '../image-tool-presentation'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { ChevronDown, Info } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -289,7 +289,11 @@ export function ImageEditDetails({
                 </span>
               </div>
               {detailsError ? (
-                <ErrorNotice inline title={t('Image results could not be verified.')} />
+                <Alert
+                  level="warning"
+                  variant="inline"
+                  title={t('Image results could not be verified.')}
+                />
               ) : null}
               {showParameters ? (
                 <WorkspaceCollapsiblePanel isOpen={parametersOpen}>

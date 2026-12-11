@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { LoaderCircle } from 'lucide-react'
 import type { ComputePythonSelection } from '../../../../shared/compute-python-runtime'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import type { ComputePythonEnvironment } from './use-compute-python-environment'
 const MANAGED_OPTION = 'managed'
 function reasonLabel(
@@ -106,26 +106,28 @@ export function ComputePythonEnvironmentControl({
         </p>
       )}
       {error && (
-        <ErrorNotice
-          inline
+        <Alert
+          level="warning"
+          variant="inline"
           role="alert"
           description={reasonLabel(error, t)}
-          primaryButton={{ label: t('Retry'), onClick: onRetry }}
-          secondaryButton={
-            error === 'storage' || !snapshot
-              ? undefined
-              : {
-                  label: t('Use another environment'),
-                  onClick: () => {
-                    picker.current?.focus()
-                    try {
-                      picker.current?.showPicker()
-                    } catch {
-                      /* Focus remains available where showPicker is unsupported. */
+          actions={{
+            primary: { label: t('Retry'), onClick: onRetry },
+            secondary:
+              error === 'storage' || !snapshot
+                ? undefined
+                : {
+                    label: t('Use another environment'),
+                    onClick: () => {
+                      picker.current?.focus()
+                      try {
+                        picker.current?.showPicker()
+                      } catch {
+                        /* Focus remains available where showPicker is unsupported. */
+                      }
                     }
                   }
-                }
-          }
+          }}
         />
       )}
     </div>

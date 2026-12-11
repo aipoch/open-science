@@ -29,7 +29,7 @@ import {
   SelectValue
 } from '@/components/ui/select'
 import { Input } from '@/components/ui/input'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   removeNotebookNetworkRule,
   updateNotebookNetworkRule
@@ -493,9 +493,7 @@ export function NotebookNetworkAccessEditor({
           </label>
         ) : null}
       </fieldset>
-      {error ? (
-        <ErrorNotice className="mt-3" level="error" role="alert" description={error} />
-      ) : null}
+      {error ? <Alert level="error" className="mt-3" role="alert" description={error} /> : null}
       {editingExisting ? (
         <div className="mt-4 flex justify-end gap-2">
           <Button type="button" variant="ghost" disabled={busy} onClick={close}>
@@ -612,7 +610,7 @@ export function NotebookNetworkAccessEditor({
                   )}
             </p>
           </div>
-          {modeError ? <ErrorNotice level="error" role="alert" description={modeError} /> : null}
+          {modeError ? <Alert level="error" role="alert" description={modeError} /> : null}
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <p className="text-xs text-muted-foreground">
               {strict ? t('Strict mode is still active.') : t('Relaxed mode is still active.')}
@@ -890,7 +888,7 @@ export function NotebookNetworkAccessEditor({
           </p>
         ) : null}
       </section>
-      {error && !editor ? <ErrorNotice level="error" role="alert" description={error} /> : null}
+      {error && !editor ? <Alert level="error" role="alert" description={error} /> : null}
     </div>
   )
 }

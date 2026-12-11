@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
   SESSION_OPEN_PAGE_SIZE,
@@ -73,7 +73,7 @@ export const SessionHistoryLoadButton = ({
     <div className="flex flex-wrap justify-center gap-2 py-3">
       {failure && (
         <div className="w-full">
-          <ErrorNotice inline role="alert" description={t(failure.message)} />
+          <Alert level="warning" variant="inline" role="alert" description={t(failure.message)} />
         </div>
       )}
       {session.historyPage.hasMore ? (

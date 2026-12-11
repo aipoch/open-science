@@ -2380,10 +2380,8 @@ const ConversationPanel = ({
                           description: t(
                             'Send or clear your current draft before starting a discussion.'
                           ),
-                          dismissButton: {
-                            label: t('Dismiss'),
-                            onClick: () => onSetComposerError(null)
-                          }
+                          dismissLabel: t('Dismiss'),
+                          onDismiss: () => onSetComposerError(null)
                         }
                       : undefined
                   }
@@ -2419,18 +2417,20 @@ const ConversationPanel = ({
                                   : t(
                                       'Open-Science could not save the latest conversation changes. Retry before closing the app.'
                                     ),
-                          primaryButton:
-                            persistenceSizeLimit && sessionTools.newConversation
-                              ? {
-                                  label: t('New conversation'),
-                                  onClick: () => sessionTools.newConversation?.()
-                                }
-                              : !persistenceChecking && sessionTools.reviewPersistence
+                          actions: {
+                            primary:
+                              persistenceSizeLimit && sessionTools.newConversation
                                 ? {
-                                    label: t('Review recovery options'),
-                                    onClick: sessionTools.reviewPersistence
+                                    label: t('New conversation'),
+                                    onClick: () => sessionTools.newConversation?.()
                                   }
-                                : undefined
+                                : !persistenceChecking && sessionTools.reviewPersistence
+                                  ? {
+                                      label: t('Review recovery options'),
+                                      onClick: sessionTools.reviewPersistence
+                                    }
+                                  : undefined
+                          }
                         }
                       : undefined
                   }

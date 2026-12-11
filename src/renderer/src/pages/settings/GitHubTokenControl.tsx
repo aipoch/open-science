@@ -1,4 +1,4 @@
-import { Notice } from '@/components/notice'
+import { Alert } from '@/components/ui/alert'
 import { useFileCredentialNotice } from './use-file-credential-notice'
 /* Hallmark · component: credential disclosure · genre: modern-minimal · theme: existing Settings system */
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 */
@@ -197,15 +197,15 @@ const GitHubTokenControl = ({
         ) : null}
         {feedback ? (
           feedback.kind === 'error' ? (
-            <Notice
-              inline
-              id="github-token-feedback"
+            <Alert
               level="error"
+              variant="inline"
+              id="github-token-feedback"
               role="alert"
               description={feedbackCopy(feedback, t)}
             >
               <DiagnosticDetails detail={feedback.detail} />
-            </Notice>
+            </Alert>
           ) : (
             <div
               id="github-token-feedback"

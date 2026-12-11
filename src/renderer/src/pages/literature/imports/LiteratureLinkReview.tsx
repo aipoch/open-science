@@ -1,4 +1,4 @@
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import type { LiteratureDuplicatePolicy } from '@aipoch/literature-library/contracts'
 import type { LiteratureItemInput } from '@aipoch/literature-library/item'
@@ -132,7 +132,7 @@ export function LiteratureLinkReview({
         </dl>
       </div>
       <div className="shrink-0 space-y-4 border-t border-border-300/80 bg-background px-5 py-3">
-        {error ? <ErrorNotice inline role="alert" description={error} /> : null}
+        {error ? <Alert level="warning" variant="inline" role="alert" description={error} /> : null}
         <LiteratureDuplicatePolicyField
           value={duplicatePolicy}
           onChange={onDuplicatePolicyChange}

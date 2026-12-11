@@ -1,5 +1,5 @@
 import type { TagsView } from '../../lib/settings-navigation'
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useRetainedDialogValue } from '@/components/ui/use-retained-dialog-value'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 */
@@ -31,7 +31,6 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
 import {
   dialogBodyClassName,
@@ -216,32 +215,39 @@ const TagForm = ({
       </p>
       {conflicted ? (
         <div>
-          <ErrorNotice
+          <Alert
+            level="warning"
             role="alert"
             title={t('Tag version updated')}
             description={t(
               'Your draft is still below. Choose how to handle the latest version before saving.'
             )}
-            secondaryButton={{
-              label: t('Load latest version'),
-              description: t('Replace your draft with the latest values.'),
-              onClick: () => {
-                const latestDraft = { name: tag.name, iconKey: tag.iconKey, colorKey: tag.colorKey }
-                setDraft(latestDraft)
-                setBaselineDraft(latestDraft)
-                setBaseVersion(tag.updatedAt)
-                setFormError(undefined)
+            actions={{
+              primary: {
+                label: t('Continue editing draft'),
+                description: t('Not saved yet. Saving later will replace the latest version.'),
+                onClick: () => {
+                  setBaseVersion(tag.updatedAt)
+                  setFormError(undefined)
+                },
+                disabled: saving
               },
-              disabled: saving
-            }}
-            primaryButton={{
-              label: t('Continue editing draft'),
-              description: t('Not saved yet. Saving later will replace the latest version.'),
-              onClick: () => {
-                setBaseVersion(tag.updatedAt)
-                setFormError(undefined)
-              },
-              disabled: saving
+              secondary: {
+                label: t('Load latest version'),
+                description: t('Replace your draft with the latest values.'),
+                onClick: () => {
+                  const latestDraft = {
+                    name: tag.name,
+                    iconKey: tag.iconKey,
+                    colorKey: tag.colorKey
+                  }
+                  setDraft(latestDraft)
+                  setBaselineDraft(latestDraft)
+                  setBaseVersion(tag.updatedAt)
+                  setFormError(undefined)
+                },
+                disabled: saving
+              }
             }}
           >
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-border pt-3 text-sm">
@@ -260,7 +266,7 @@ const TagForm = ({
                 {colorLabel(t, tag.colorKey)}
               </span>
             </div>
-          </ErrorNotice>
+          </Alert>
         </div>
       ) : null}
       <fieldset disabled={saving} className="contents">
@@ -329,9 +335,7 @@ const TagForm = ({
         </fieldset>
       </fieldset>
       {formError ? (
-        <InlineNotice level="error" role="alert">
-          {formError}
-        </InlineNotice>
+        <Alert level="error" variant="inline" role="alert" description={formError} />
       ) : null}
       <div className="mt-auto flex justify-end gap-2 pt-2">
         <Button type="button" variant="ghost" onClick={onCancel}>
@@ -774,9 +778,13 @@ const TagsList = ({
           }
         />
         {error ? (
-          <InlineNotice level="error" role="alert" className="mb-3">
-            {t('Tags could not be loaded.')}
-          </InlineNotice>
+          <Alert
+            level="error"
+            variant="inline"
+            role="alert"
+            className="mb-3"
+            description={t('Tags could not be loaded.')}
+          />
         ) : null}
         <div
           data-slot="tag-master-detail"
@@ -787,9 +795,13 @@ const TagsList = ({
             aria-busy={reorderBusy || undefined}
           >
             {reorderError ? (
-              <InlineNotice level="error" role="alert" className="mb-2">
-                {reorderError}
-              </InlineNotice>
+              <Alert
+                level="error"
+                variant="inline"
+                role="alert"
+                className="mb-2"
+                description={reorderError}
+              />
             ) : null}
             <p className="sr-only" aria-live="polite" aria-atomic="true">
               {reorderAnnouncement}
@@ -982,21 +994,26 @@ const TagsList = ({
                   </Select>
                 </div>
                 {assignmentError ? (
-                  <InlineNotice level="error" role="alert" className="mb-3">
-                    {assignmentError}
-                  </InlineNotice>
+                  <Alert
+                    level="error"
+                    variant="inline"
+                    role="alert"
+                    className="mb-3"
+                    description={assignmentError}
+                  />
                 ) : null}
                 {visibleCatalogTypes.map((type) => {
                   const catalog = catalogLoads[type]
                   if (catalog.status === 'ready') return null
                   return catalog.status === 'error' ? (
                     <div key={type} role="alert" className="mb-4">
-                      <ErrorNotice
+                      <Alert
+                        level="warning"
                         title={t('Could not load {{type}}.', { type: resourceTypeLabel(t, type) })}
                         description={t(
                           'Tag assignments are loaded, but these resource details are unavailable.'
                         )}
-                        primaryButton={{ label: t('Retry'), onClick: catalog.retry }}
+                        actions={{ primary: { label: t('Retry'), onClick: catalog.retry } }}
                       />
                     </div>
                   ) : (
@@ -1007,7 +1024,8 @@ const TagsList = ({
                 })}
                 {unavailableAssignmentCount > 0 ? (
                   <div className="mb-4">
-                    <ErrorNotice
+                    <Alert
+                      level="warning"
                       role="status"
                       title={t('{{count}} tagged resources are currently unavailable.', {
                         count: unavailableAssignmentCount,
@@ -1153,9 +1171,13 @@ const TagsList = ({
                   })}
                 </p>
                 {deleteError ? (
-                  <InlineNotice level="error" role="alert" className="mt-3">
-                    {deleteError}
-                  </InlineNotice>
+                  <Alert
+                    level="error"
+                    variant="inline"
+                    role="alert"
+                    className="mt-3"
+                    description={deleteError}
+                  />
                 ) : null}
               </div>
               <div className={dialogFooterClassName}>

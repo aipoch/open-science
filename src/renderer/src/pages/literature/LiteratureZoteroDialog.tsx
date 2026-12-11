@@ -9,7 +9,7 @@ import { LiteratureMetadataEditor } from './detail/LiteratureMetadataEditor'
 import { LiteratureDuplicatePolicyField } from './imports/LiteratureDuplicatePolicyField'
 import type { LiteratureCreatorInput } from '@aipoch/literature-citations/contracts'
 import type { LiteratureItemInput } from '@aipoch/literature-library/item'
-import { LiteratureErrorNotice } from './LiteratureErrorNotice'
+import { LiteratureAlert } from './LiteratureAlert'
 import { useLiteratureHost } from './renderer-host'
 import {
   ZOTERO_COLLECTION_CONFLICT,
@@ -336,12 +336,14 @@ export function LiteratureZoteroDialog({ onClose }: { onClose: () => void }): Re
       >
         <div data-workflow-content className="space-y-4 p-5" aria-busy={busy}>
           {error ? (
-            <LiteratureErrorNotice
+            <LiteratureAlert
               title={explanation ?? error.message}
-              primaryButton={{
-                label: t('Retry'),
-                disabled: busy,
-                onClick: () => void run(error.request)
+              actions={{
+                primary: {
+                  label: t('Retry'),
+                  disabled: busy,
+                  onClick: () => void run(error.request)
+                }
               }}
             />
           ) : null}
@@ -684,7 +686,7 @@ export function LiteratureZoteroDialog({ onClose }: { onClose: () => void }): Re
                 </div>
               </div>
               {result.failures.length ? (
-                <LiteratureErrorNotice
+                <LiteratureAlert
                   title={t(
                     'References were saved. Some PDFs could not be copied; restore them in Zotero and retry.'
                   )}
@@ -696,7 +698,7 @@ export function LiteratureZoteroDialog({ onClose }: { onClose: () => void }): Re
                       </li>
                     ))}
                   </ul>
-                </LiteratureErrorNotice>
+                </LiteratureAlert>
               ) : null}
             </div>
           ) : null}

@@ -11,7 +11,7 @@ import {
   Check,
   LoaderCircle
 } from 'lucide-react'
-import { Notice, NoticeDiagnostics, type NoticeProps } from '@/components/notice'
+import { Alert, type AlertAction, type AlertProps } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
@@ -80,7 +80,7 @@ const ComposerFailureNoticeSlot = ({
   notices: readonly ComposerNotice[]
   handlers: NoticeActionHandlers
   onDismiss?: (notice: ComposerNotice) => void
-  primaryButton?: NoticeProps['primaryButton']
+  primaryButton?: AlertAction
 }): React.JSX.Element | null => {
   const { t } = useTranslation()
   const agentFrameworkId = useSettingsStore((state) =>
@@ -383,8 +383,13 @@ const ComposerFailureNoticeSlot = ({
     primary ||
     presentation.secondaryActions.some((action) => available(action)) ||
     (presentation.feedback === 'link' && handlers.report)
-  const footer = showFooter ? (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+  const extraActions = showFooter ? (
+    <>
+      {primary ? actionButton(primary, current, true) : null}
+      {presentation.secondaryActions
+        .filter((action) => action !== primary)
+        .map((action) => actionButton(action, current))}
+      {!deliveryNotice && actionButton('copy-error', current)}
       {presentation.feedback === 'link' && handlers.report ? (
         <button
           type="button"
@@ -395,19 +400,40 @@ const ComposerFailureNoticeSlot = ({
           {t('Still need help? Report this error')}
         </button>
       ) : null}
-      <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
-        {!deliveryNotice && actionButton('copy-error', current)}
-        {presentation.secondaryActions
-          .filter((action) => action !== primary)
-          .map((action) => actionButton(action, current))}
-        {primary ? actionButton(primary, current, true) : null}
-      </div>
-    </div>
-  ) : null
+    </>
+  ) : undefined
 
   return (
     <TooltipProvider delayDuration={800}>
-      <Notice
+      <Alert
+        key={current.id}
+        level={presentation.level}
+        diagnostics={
+          showDiagnostics && details
+            ? {
+                mode: 'disclosure',
+                label: t('Details'),
+                text: details,
+                summary:
+                  !presentation.diagnosticsInDetailsOnly && diagnosticFields.length > 0 ? (
+                    <span className="flex min-w-0 flex-1 flex-nowrap items-center gap-2 overflow-hidden tabular-nums border-r border-border pr-3">
+                      {diagnosticFields.map(([key, value], index) => (
+                        <Fragment key={key}>
+                          {index > 0 ? (
+                            <span aria-hidden="true" className="h-3 w-px shrink-0 bg-border" />
+                          ) : null}
+                          <TruncatedText
+                            text={`${key}: ${value}`}
+                            className={key === 'status' ? 'shrink-0' : 'flex-1'}
+                          />
+                        </Fragment>
+                      ))}
+                    </span>
+                  ) : undefined,
+                children: deliveryNotice && actionButton('copy-error', current)
+              }
+            : undefined
+        }
         data-testid="composer-notice-slot"
         data-slot={
           current.source === 'session'
@@ -419,10 +445,10 @@ const ComposerFailureNoticeSlot = ({
         data-notice-operation={current.operation}
         data-prompt-message-id={current.promptMessageId}
         data-notice-category={current.failure.category}
-        level={presentation.level}
-        primaryButton={primaryButton ? { variant: 'default', ...primaryButton } : undefined}
+        actions={{ primary: primaryButton, extra: extraActions }}
+        footer={moreNotices}
         className="mb-2 min-w-0 gap-2 [&_pre]:max-h-40 [&_pre]:overflow-auto"
-        content={
+        description={
           <>
             <div
               role={presentation.level === 'error' ? 'alert' : 'status'}
@@ -446,32 +472,6 @@ const ComposerFailureNoticeSlot = ({
                 )
               ) : null}
             </div>
-            {showDiagnostics && details ? (
-              <NoticeDiagnostics
-                key={current.id}
-                errorCode={details}
-                diagnosticsLabel={t('Details')}
-                summaryContent={
-                  !presentation.diagnosticsInDetailsOnly && diagnosticFields.length > 0 ? (
-                    <span className="flex min-w-0 flex-1 flex-nowrap items-center gap-2 overflow-hidden tabular-nums border-r border-border pr-3">
-                      {diagnosticFields.map(([key, value], index) => (
-                        <Fragment key={key}>
-                          {index > 0 ? (
-                            <span aria-hidden="true" className="h-3 w-px shrink-0 bg-border" />
-                          ) : null}
-                          <TruncatedText
-                            text={`${key}: ${value}`}
-                            className={key === 'status' ? 'shrink-0' : 'flex-1'}
-                          />
-                        </Fragment>
-                      ))}
-                    </span>
-                  ) : undefined
-                }
-              >
-                {deliveryNotice && actionButton('copy-error', current)}
-              </NoticeDiagnostics>
-            ) : null}
             {actionFailure?.id === current.id ? (
               <p role="alert" className="text-sm text-destructive">
                 {t('The action could not be completed. See details and try again.')}
@@ -479,25 +479,16 @@ const ComposerFailureNoticeSlot = ({
             ) : null}
           </>
         }
-        dismissButton={
+        dismissLabel={t('Dismiss error')}
+        onDismiss={
           onDismiss && current.source !== 'session'
-            ? {
-                label: t('Dismiss error'),
-                onClick: () => {
-                  onDismiss(current)
-                  setSelected(undefined)
-                }
+            ? () => {
+                onDismiss(current)
+                setSelected(undefined)
               }
             : undefined
         }
-      >
-        {footer || moreNotices ? (
-          <>
-            {footer}
-            {moreNotices}
-          </>
-        ) : null}
-      </Notice>
+      />
     </TooltipProvider>
   )
 }
@@ -507,11 +498,11 @@ export const ComposerNoticeSlot = ({
   persistence,
   ...props
 }: Parameters<typeof ComposerFailureNoticeSlot>[0] & {
-  draftConflict?: Pick<NoticeProps, 'description' | 'dismissButton'>
-  persistence?: Pick<NoticeProps, 'role' | 'level' | 'title' | 'description' | 'primaryButton'>
+  draftConflict?: Pick<AlertProps, 'description' | 'dismissLabel' | 'onDismiss'>
+  persistence?: Pick<AlertProps, 'role' | 'level' | 'title' | 'actions'> & { description?: string }
 }): React.JSX.Element => (
   <>
-    {draftConflict ? <Notice {...draftConflict} inline level="info" /> : null}
+    {draftConflict ? <Alert level="info" variant="inline" {...draftConflict} /> : null}
     {persistence?.level === 'error' && persistence.title ? (
       <ComposerFailureNoticeSlot
         notices={[
@@ -524,10 +515,10 @@ export const ComposerNoticeSlot = ({
           }
         ]}
         handlers={{}}
-        primaryButton={persistence.primaryButton}
+        primaryButton={persistence.actions?.primary}
       />
     ) : persistence ? (
-      <Notice {...persistence} inline className="mb-2" />
+      <Alert variant="inline" {...persistence} className="mb-2" />
     ) : null}
     <ComposerFailureNoticeSlot {...props} />
   </>

@@ -1,7 +1,6 @@
 import { HostPathButton } from '@/components/HostPathButton'
 import { isLocalWebSurface, isRemoteWebSurface } from '@/lib/session-package-capabilities'
-import { Notice } from '@/components/notice'
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 */
 /* Hallmark · macrostructure: Workbench · genre: modern-minimal · tone: technical/austere
  * theme: existing Open-Science Settings tokens · enrichment: none · motion: existing controls only
@@ -21,7 +20,6 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { ErrorNotice } from '@/components/error-notice'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -708,14 +706,14 @@ const RuntimesPanel = ({
               </div>
             ) : null}
             {!operationActive && operation?.error ? (
-              <InlineNotice
+              <Alert
                 level="error"
+                variant="inline"
                 role="alert"
                 className="mt-1"
                 data-testid={`runtime-operation-error-${language}`}
-              >
-                {recoveryBlocked ? blockedLabel(language) : operation.error}
-              </InlineNotice>
+                description={recoveryBlocked ? blockedLabel(language) : operation.error}
+              />
             ) : null}
             <code
               className="mt-1 block truncate text-xs text-muted-foreground"
@@ -1052,10 +1050,10 @@ const RuntimesPanel = ({
         }
       >
         {statusError ? (
-          <ErrorNotice
-            tone="amber"
+          <Alert
+            level="warning"
             title={t('Could not re-check runtimes.')}
-            errorCode={statusError}
+            diagnostics={{ mode: 'visible', text: statusError }}
           />
         ) : null}
         <NotebookRecoveryNotice recovery={recovery} />
@@ -1080,13 +1078,19 @@ const RuntimesPanel = ({
           </p>
         ) : null}
         {error !== null && (
-          <InlineNotice level="error" role="alert" data-testid="runtimes-error">
-            {error === 'Could not load runtimes.'
-              ? t('Could not load runtimes.')
-              : error === 'Could not re-check runtimes.'
-                ? t('Could not re-check runtimes.')
-                : error}
-          </InlineNotice>
+          <Alert
+            level="error"
+            variant="inline"
+            role="alert"
+            data-testid="runtimes-error"
+            description={
+              error === 'Could not load runtimes.'
+                ? t('Could not load runtimes.')
+                : error === 'Could not re-check runtimes.'
+                  ? t('Could not re-check runtimes.')
+                  : error
+            }
+          />
         )}
         {!loading && envs !== null ? (
           <SettingsRow
@@ -1221,16 +1225,18 @@ const RuntimesPanel = ({
                             </div>
                           ) : null}
                           {!settingUp && langError ? (
-                            <InlineNotice
+                            <Alert
                               level="error"
+                              variant="inline"
                               role="alert"
                               className="mt-1"
                               data-testid={`runtimes-provision-error-${id}`}
-                            >
-                              {langError.includes('RUNTIME_RECOVERY_BLOCKED')
-                                ? blockedLabel(id)
-                                : langError}
-                            </InlineNotice>
+                              description={
+                                langError.includes('RUNTIME_RECOVERY_BLOCKED')
+                                  ? blockedLabel(id)
+                                  : langError
+                              }
+                            />
                           ) : null}
                         </div>
                         {preparing ? (
@@ -1558,17 +1564,19 @@ const RuntimesPanel = ({
 
                   <div className="relative mt-2 max-h-[48vh] min-h-0 flex-1 overflow-y-auto rounded-md border border-border">
                     {packagesError !== null ? (
-                      <Notice
+                      <Alert
                         level="error"
                         role="alert"
                         className="m-3 w-auto"
                         description={packagesError}
-                        primaryButton={{
-                          label: t('Retry'),
-                          onClick: () => {
-                            setPackages(null)
-                            setPackagesError(null)
-                            setPackagesRetryNonce((nonce) => nonce + 1)
+                        actions={{
+                          primary: {
+                            label: t('Retry'),
+                            onClick: () => {
+                              setPackages(null)
+                              setPackagesError(null)
+                              setPackagesRetryNonce((nonce) => nonce + 1)
+                            }
                           }
                         }}
                       />

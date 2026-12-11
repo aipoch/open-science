@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 
 // This notice belongs to the Specialist picker's attempted-send popover, not the composer queue.
 export const SpecialistUnavailableNotice = ({
@@ -9,13 +9,15 @@ export const SpecialistUnavailableNotice = ({
 }): React.JSX.Element => {
   const { t } = useTranslation()
   return (
-    <ErrorNotice
-      inline
+    <Alert
+      level="warning"
+      variant="inline"
       role="status"
       data-testid="specialist-unavailable-notice"
       title={t('This Specialist is no longer available')}
       description={`${t('Choose another Specialist before sending a message.')} ${t('Your draft is preserved.')}`}
-      dismissButton={{ label: t('Close'), onClick: onDismiss }}
+      dismissLabel={t('Close')}
+      onDismiss={onDismiss}
     />
   )
 }

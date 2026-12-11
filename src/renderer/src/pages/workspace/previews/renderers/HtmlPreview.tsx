@@ -13,7 +13,7 @@ import {
 import { DownloadProgressLine } from '../../../../components/DownloadProgressLine'
 import { ResearchVideoProgressLine } from '../../../../components/research-video-progress'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -468,9 +468,9 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
       {exportStatus}
       {installPrompt}
       {exportError && (
-        <ErrorNotice
-          inline
-          tone="amber"
+        <Alert
+          level="warning"
+          variant="inline"
           description={
             exportError === RESEARCH_VIDEO_PLAYER_SIZE_ERROR
               ? t('The film exceeds 200 MiB. Shorten it or use smaller media.')
@@ -479,7 +479,7 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
         />
       )}
       {htmlDownload.status === 'error' && (
-        <ErrorNotice inline tone="amber" description={t('Download failed. Try again')} />
+        <Alert level="warning" variant="inline" description={t('Download failed. Try again')} />
       )}
       {exportedPath && (
         <ResearchVideoExportComplete

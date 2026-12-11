@@ -5,7 +5,7 @@ import { HostedTargets } from './HostedTargets'
 import { RayTargets } from './RayTargets'
 import { ModalTargets } from './ModalTargets'
 import type { ComputeView } from '../../lib/settings-navigation'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Folder, Server, Terminal } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -183,9 +183,9 @@ export function ComputePanel({ onNavigate }: ComputePanelProps): React.JSX.Eleme
 
         <div className="flex flex-col divide-y divide-border">
           {loadError ? (
-            <ErrorNotice role="alert" description={t("Couldn't load hosts.")}>
+            <Alert level="warning" role="alert" description={t("Couldn't load hosts.")}>
               <DiagnosticDetails detail={loadError} />
-            </ErrorNotice>
+            </Alert>
           ) : !isLoaded ? (
             <p className="py-1 text-sm text-muted-foreground">{t('Loading hosts…')}</p>
           ) : hosts.length === 0 ? (

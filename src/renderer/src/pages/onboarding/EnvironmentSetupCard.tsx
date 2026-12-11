@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next'
 
 import type { EnvironmentCheckId, EnvironmentCheckResult } from '../../../../shared/settings'
 import { EnvironmentCheckRow, PendingCheckRow } from '@/components/environment-check-row'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { localizeHostEnvironmentCheck } from './environment-check-presentation'
 
 type EnvironmentSetupCardProps = {
@@ -57,9 +57,9 @@ const EnvironmentSetupCard = ({
       ) : null}
 
       {error ? (
-        <ErrorNotice
+        <Alert
+          level="warning"
           role="alert"
-          tone="amber"
           title={t('Setup could not be completed')}
           description={error}
         />

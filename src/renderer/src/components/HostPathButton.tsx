@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { describeInvalidLocalPath, validateLocalPath } from '../../../shared/local-fs'
-import { ErrorNotice } from './error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from './ui/button'
 import * as Dialog from './ui/dialog'
 import {
@@ -76,7 +76,7 @@ export function HostPathButton({
                 setError('')
               }}
             />
-            {error && <ErrorNotice role="alert" title={error} />}
+            {error && <Alert level="warning" role="alert" title={error} />}
             <div className="flex justify-end gap-2">
               <Dialog.Close asChild>
                 <Button type="button" variant="outline">

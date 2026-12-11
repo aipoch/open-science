@@ -7,12 +7,12 @@ import type {
   TeamCaseErrorCode,
   TeamCaseItem
 } from '../../../../shared/team-cases'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
   describeTeamCaseError,
   formatTeamCaseDownloadLabel,
-  teamCaseErrorNoticeActions
+  teamCaseAlertActions
 } from '../home/team-case-errors'
 import { TeamCaseDetailsContent } from '../home/TeamCaseDetailsContent'
 
@@ -159,13 +159,14 @@ export const TeamCaseDetailsPage = ({
               ) : null}
 
               {downloadErrorPresentation ? (
-                <ErrorNotice
-                  inline
+                <Alert
                   level={downloadErrorPresentation.level}
+                  variant="inline"
                   title={downloadErrorPresentation.title}
                   description={downloadErrorPresentation.description}
-                  dismissButton={{ label: t('Dismiss'), onClick: onDismissDownloadError }}
-                  {...teamCaseErrorNoticeActions(downloadErrorPresentation, t, {
+                  dismissLabel={t('Dismiss')}
+                  onDismiss={onDismissDownloadError}
+                  actions={teamCaseAlertActions(downloadErrorPresentation, t, {
                     onOpenTeamSettings,
                     onRetry: !importDisabled && !importBusy ? () => onImport(caseId) : undefined
                   })}
@@ -182,11 +183,11 @@ export const TeamCaseDetailsPage = ({
               />
             </>
           ) : detailErrorPresentation ? (
-            <ErrorNotice
+            <Alert
               level={detailErrorPresentation.level}
               title={detailErrorPresentation.title}
               description={detailErrorPresentation.description}
-              {...teamCaseErrorNoticeActions(detailErrorPresentation, t, {
+              actions={teamCaseAlertActions(detailErrorPresentation, t, {
                 onOpenTeamSettings,
                 onRetry: () => onLoadDetail(caseId)
               })}

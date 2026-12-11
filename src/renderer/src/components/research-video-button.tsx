@@ -34,7 +34,7 @@ import {
 } from 'lucide-react'
 import { Trans, useTranslation } from 'react-i18next'
 import { Button } from './ui/button'
-import { ErrorNotice } from './error-notice'
+import { Alert } from '@/components/ui/alert'
 import { DownloadProgressLine } from './DownloadProgressLine'
 import { ResearchVideoProgressLine } from './research-video-progress'
 import { assertResearchVideoPlayerSize } from '@aipoch/research-film/contracts'
@@ -121,23 +121,24 @@ function FilmErrorNotice({
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
   return (
     <>
-      <ErrorNotice
-        inline
-        tone="amber"
+      <Alert
+        level="warning"
+        variant="inline"
         role="alert"
         title={summary}
-        diagnosticsLabel={t('Details')}
-        errorCode={detail}
+        diagnostics={{ mode: 'disclosure', label: t('Details'), text: detail }}
         className="[&_pre]:max-h-40 [&_pre]:overflow-auto [&_pre]:overscroll-contain [&_pre]:select-text"
-        secondaryButton={{
-          variant: 'ghost',
-          label: copyStatus === 'copied' ? t('Copied') : t('Copy error'),
-          onClick: async () => {
-            try {
-              await navigator.clipboard.writeText(detail)
-              setCopyStatus('copied')
-            } catch {
-              setCopyStatus('failed')
+        actions={{
+          secondary: {
+            variant: 'ghost',
+            label: copyStatus === 'copied' ? t('Copied') : t('Copy error'),
+            onClick: async () => {
+              try {
+                await navigator.clipboard.writeText(detail)
+                setCopyStatus('copied')
+              } catch {
+                setCopyStatus('failed')
+              }
             }
           }
         }}
@@ -283,7 +284,7 @@ function RemoteFilmPlayer({
       className="w-[min(1200px,95vw)]"
     >
       {failed ? (
-        <ErrorNotice title={t("HTML couldn't be read for preview")} />
+        <Alert level="warning" title={t("HTML couldn't be read for preview")} />
       ) : (
         <iframe
           ref={frame}
@@ -1023,11 +1024,11 @@ function ResearchVideoModeButton({
                 )}
               </p>
               {blocked && !busy && !diagnostic && (
-                <ErrorNotice
-                  inline
+                <Alert
                   level="warning"
-                  primaryButton={
-                    blockingSession && {
+                  variant="inline"
+                  actions={{
+                    primary: blockingSession && {
                       label: t('Go to conversation'),
                       onClick: () => {
                         useNavigationStore
@@ -1040,9 +1041,9 @@ function ResearchVideoModeButton({
                           )
                       }
                     }
-                  }
+                  }}
                   title={needsScene ? blocked : undefined}
-                  content={
+                  description={
                     needsScene ? (
                       <div className="space-y-2">
                         <p>
@@ -1137,17 +1138,19 @@ function ResearchVideoModeButton({
                 )
               )}
               {model && !narrationReady(model) && !installing && !busy && !blocked && (
-                <ErrorNotice
-                  inline
+                <Alert
                   level="info"
+                  variant="inline"
                   description={t(
                     'Install narration resources ({{size}} MiB) to generate. They will be reused for future explanations.',
                     { size: (model.downloadBytes / 1024 / 1024).toFixed(1) }
                   )}
-                  primaryButton={{
-                    label: t('Install and generate'),
-                    onClick: () => void install(),
-                    loading: pending
+                  actions={{
+                    primary: {
+                      label: t('Install and generate'),
+                      onClick: () => void install(),
+                      loading: pending
+                    }
                   }}
                 />
               )}

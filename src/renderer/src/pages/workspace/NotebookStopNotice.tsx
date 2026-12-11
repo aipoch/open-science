@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import type { ClassifiedFailure } from '../../../../shared/failure/contract'
 import type { NotebookProcessObservation } from '../../../../shared/notebook-process-monitor'
@@ -130,18 +130,20 @@ export function NotebookStopNotice({
       ? (resource?.stopFailure?.path ?? failure.diagnostics.notebookCleanupPath)
       : undefined
   return (
-    <ErrorNotice
+    <Alert
       role="alert"
       level="error"
       title={title}
       description={retryFailed ? t('Notebook cleanup is still incomplete.') : undefined}
-      content={path ? <code className="select-text break-all">{path}</code> : undefined}
-      primaryButton={canRetry ? { label: t('Retry stop'), onClick: () => void retry() } : undefined}
-      secondaryButton={
-        !resource && (retryFailed || (monitorRead && !notebookCleanupId)) && onNewConversation
-          ? { label: t('New conversation'), onClick: onNewConversation }
-          : undefined
-      }
-    />
+      actions={{
+        primary: canRetry ? { label: t('Retry stop'), onClick: () => void retry() } : undefined,
+        secondary:
+          !resource && (retryFailed || (monitorRead && !notebookCleanupId)) && onNewConversation
+            ? { label: t('New conversation'), onClick: onNewConversation }
+            : undefined
+      }}
+    >
+      {path ? <code className="select-text break-all">{path}</code> : null}
+    </Alert>
   )
 }

@@ -1,4 +1,4 @@
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import type { TFunction } from 'i18next'
 import { useState } from 'react'
@@ -103,8 +103,9 @@ const HandoffLifecycleStatus = ({
         </Button>
       ) : null}
       {action && failedAction === handoff.phase ? (
-        <ErrorNotice
-          inline
+        <Alert
+          level="warning"
+          variant="inline"
           role="alert"
           title={
             canRetry

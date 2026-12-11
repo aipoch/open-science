@@ -22,7 +22,7 @@ import {
   dialogHeaderClassName
 } from '@/components/ui/dialog-chrome'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { useSessionStore } from '@/stores/session-store'
@@ -270,10 +270,11 @@ export function ScheduleDialog(
             </header>
             <div className="p-5">
               {error ? (
-                <ErrorNotice
-                  inline
+                <Alert
+                  level="warning"
+                  variant="inline"
                   description={scheduleErrorText(error, t)}
-                  primaryButton={{ label: t('Retry'), onClick: refresh }}
+                  actions={{ primary: { label: t('Retry'), onClick: refresh } }}
                 />
               ) : (
                 <LoaderCircle className="size-5 animate-spin" aria-label={t('Loading…')} />
@@ -819,12 +820,16 @@ function ScheduleEditor({
             </header>
             <div className="min-h-0 space-y-4 overflow-y-auto p-5">
               {Boolean(loadError) && (
-                <ErrorNotice inline description={scheduleErrorText(loadError, t)} />
+                <Alert
+                  level="warning"
+                  variant="inline"
+                  description={scheduleErrorText(loadError, t)}
+                />
               )}
               {task?.finishedAt && (
-                <ErrorNotice
-                  inline
+                <Alert
                   level="info"
+                  variant="inline"
                   title={
                     task.finishReason === 'completed'
                       ? t('Completed')
@@ -836,48 +841,49 @@ function ScheduleEditor({
                 />
               )}
               {task && initialDraft && !conflict && (
-                <ErrorNotice
-                  inline
+                <Alert
                   level="info"
+                  variant="inline"
                   description={t('Review the merged settings, then save.')}
                 />
               )}
               {conflict && (
-                <ErrorNotice
-                  inline
+                <Alert
                   level="warning"
+                  variant="inline"
                   title={t('This task changed while you were editing.')}
                   description={t(
                     'Your draft is kept. Review your changes against the latest task before saving.'
                   )}
-                  primaryButton={
-                    conflict.finishedAt
+                  actions={{
+                    primary: conflict.finishedAt
                       ? undefined
                       : {
                           label: t('Review my changes'),
                           disabled: !parsed.success || invalid,
                           onClick: reviewChanges
-                        }
-                  }
-                  secondaryButton={{
-                    label: t('Discard changes'),
-                    onClick: () => onReview(conflict)
+                        },
+                    secondary: {
+                      label: t('Discard changes'),
+                      onClick: () => onReview(conflict)
+                    }
                   }}
                 />
               )}
               {pendingReason && (
-                <ErrorNotice
-                  inline
+                <Alert
                   level="info"
+                  variant="inline"
                   description={pendingReason}
-                  secondaryButton={
-                    pendingChanges && liveTask
-                      ? {
-                          label: t('Discard changes'),
-                          onClick: () => onReview(liveTask)
-                        }
-                      : undefined
-                  }
+                  actions={{
+                    secondary:
+                      pendingChanges && liveTask
+                        ? {
+                            label: t('Discard changes'),
+                            onClick: () => onReview(liveTask)
+                          }
+                        : undefined
+                  }}
                 />
               )}
               <fieldset disabled={disabled} className="min-w-0 space-y-4">
@@ -1344,9 +1350,9 @@ function ScheduleEditor({
                 </DisabledHint>
               </fieldset>
               {task?.pauseReason && (
-                <ErrorNotice
-                  inline
+                <Alert
                   level="warning"
+                  variant="inline"
                   title={t('Paused')}
                   description={scheduleReasonText(task.pauseReason, t)}
                 />
@@ -1354,8 +1360,9 @@ function ScheduleEditor({
             </div>
             {Boolean(error) && (
               <div className="shrink-0 px-5 py-3">
-                <ErrorNotice
-                  inline
+                <Alert
+                  level="warning"
+                  variant="inline"
                   title={t('Schedule')}
                   description={scheduleErrorText(error, t)}
                 />

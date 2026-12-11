@@ -5,7 +5,7 @@ import { ArrowLeft, FolderPlus, GalleryVerticalEnd, PackageOpen, Plus } from 'lu
 import { ProjectPicker } from '@/components/ProjectPicker'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   dialogBodyClassName,
   dialogFooterClassName,
@@ -245,10 +245,10 @@ export const PackageImportSelection = ({
             </>
           )}
           {error || localError || loadError ? (
-            <ErrorNotice
-              inline
+            <Alert
+              level="warning"
+              variant="inline"
               role="alert"
-              tone="amber"
               description={error ?? localError ?? loadError}
             />
           ) : null}

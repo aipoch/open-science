@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { splitReplayReferenceText } from './replay-reference-text'
@@ -152,7 +152,7 @@ const ScopedReplayReferenceText = ({
           </button>
         )
       )}
-      {error ? <ErrorNotice inline tone="amber" role="alert" description={error} /> : null}
+      {error ? <Alert level="warning" variant="inline" role="alert" description={error} /> : null}
     </>
   )
 }

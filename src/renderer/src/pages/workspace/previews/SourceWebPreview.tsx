@@ -18,7 +18,7 @@ import {
   type SourcePreviewLoadState
 } from '../../../../../shared/source-preview'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import type { PreviewSourceItem } from '@/stores/preview-workbench-contract'
@@ -345,19 +345,24 @@ const SourceWebPreviewContent = ({
                 data-source-preview-error-content=""
                 className="absolute left-1/2 top-[40%] flex w-full -translate-x-1/2 -translate-y-[40%] justify-center px-5"
               >
-                <ErrorNotice
+                <Alert
+                  level="warning"
                   icon={Globe2}
-                  tone="amber"
                   role="alert"
-                  diagnosticsLabel={t('Diagnostics')}
                   title={t('Could not load this source')}
                   description={getFailureDescription(loadState, t)}
-                  errorCode={getFailureCode(loadState)}
-                  secondaryButton={{
-                    label: t('Open source in browser'),
-                    onClick: () => window.open(displayedUrl, '_blank', 'noreferrer')
+                  diagnostics={{
+                    mode: 'disclosure',
+                    label: t('Diagnostics'),
+                    text: getFailureCode(loadState)
                   }}
-                  primaryButton={{ label: t('Try again'), onClick: retry }}
+                  actions={{
+                    primary: { label: t('Try again'), onClick: retry },
+                    secondary: {
+                      label: t('Open source in browser'),
+                      onClick: () => window.open(displayedUrl, '_blank', 'noreferrer')
+                    }
+                  }}
                 />
               </div>
             </div>

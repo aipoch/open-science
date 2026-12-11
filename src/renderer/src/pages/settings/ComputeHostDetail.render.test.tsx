@@ -169,7 +169,7 @@ describe('ComputeHostDetail', () => {
         'Passed',
         'Passed'
       ])
-      expect(checks.querySelector('[data-notice-level]')).toBeNull()
+      expect(checks.querySelector('[data-alert-level]')).toBeNull()
       expect(container.textContent).not.toContain('Slurm controller query')
       expect(container.textContent).not.toContain('Slurm accounting query')
       expect(container.textContent).not.toContain('History query unavailable')
@@ -1238,8 +1238,7 @@ describe('ComputeHostDetail', () => {
     })
 
     const failure = container.querySelector<HTMLElement>('[role="alert"]')
-    expect(failure?.closest('section')?.className).toContain('border-border')
-    expect(failure?.closest('section')?.className).toContain('bg-card')
+    expect(failure?.closest('section')?.dataset.alertVariant).toBe('card')
     expect(failure?.textContent).toContain(
       'The Compute Host connection failed. Check the Host and network, then try again.'
     )

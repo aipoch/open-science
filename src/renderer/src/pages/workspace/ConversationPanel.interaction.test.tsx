@@ -11000,7 +11000,7 @@ describe('ConversationPanel unified failure notices', () => {
     })
     expect(slot()).toBeNull()
     await act(async () => {})
-    expect(slot()?.dataset.noticeLevel).toBe('warning')
+    expect(slot()?.dataset.alertLevel).toBe('warning')
     expect(loadOne).toHaveBeenCalledExactlyOnceWith({
       projectId: check.projectId,
       sessionId: check.sessionId

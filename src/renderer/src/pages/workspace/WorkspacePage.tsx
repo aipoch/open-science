@@ -149,7 +149,7 @@ import { SessionNotebookDialog } from './SessionNotebookDialog'
 import { BookmarksProvider } from './bookmarks/BookmarksProvider'
 import { PdfAnnotationsProvider } from './pdf-annotations/PdfAnnotationsProvider'
 import { JobDetailModal } from '@/components/JobDetailModal'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useProjectFormDialog } from '@/hooks/useProjectFormDialog'
 import { startWslSetupConversation } from '@/lib/wsl-support-handoff'
 import { ProjectFormDialog } from '../home/ProjectFormDialog'
@@ -2333,7 +2333,8 @@ const WorkspaceConversationOwner = ({
             }}
           />
           {projectSessionCleanups.map((cleanup) => (
-            <ErrorNotice
+            <Alert
+              level="warning"
               key={cleanup.sessionId}
               title={t('Session cleanup needs attention')}
               description={
@@ -2343,17 +2344,22 @@ const WorkspaceConversationOwner = ({
                       'An unsent Session could not be cleaned up. Retry cleanup to finish removing it.'
                     )
               }
-              errorCode={[cleanup.sessionId, cleanup.error].filter(Boolean).join('\n')}
-              diagnosticsLabel={t('Details')}
-              primaryButton={{
-                label: t('Retry cleanup'),
-                onClick: () =>
-                  void runtime.retrySessionCleanup({
-                    projectId: cleanup.projectId,
-                    sessionId: cleanup.sessionId
-                  }),
-                disabled: !canDeleteConversations || !isSessionPersistenceReady,
-                loading: cleanup.retrying
+              diagnostics={{
+                mode: 'disclosure',
+                label: t('Details'),
+                text: [cleanup.sessionId, cleanup.error].filter(Boolean).join('\n')
+              }}
+              actions={{
+                primary: {
+                  label: t('Retry cleanup'),
+                  onClick: () =>
+                    void runtime.retrySessionCleanup({
+                      projectId: cleanup.projectId,
+                      sessionId: cleanup.sessionId
+                    }),
+                  disabled: !canDeleteConversations || !isSessionPersistenceReady,
+                  loading: cleanup.retrying
+                }
               }}
             />
           ))}

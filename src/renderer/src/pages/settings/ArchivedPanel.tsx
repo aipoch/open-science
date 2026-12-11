@@ -1,5 +1,5 @@
 import type { ArchivedView } from '../../lib/settings-navigation'
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import { Archive, LoaderCircle, RotateCcw, Trash2 } from 'lucide-react'
 import { useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -289,9 +289,7 @@ const ArchivedPanel = ({
         onDeleteRecoveryFile={window.api.sessions.deleteRecoveryFile}
       />
       {panelError ? (
-        <InlineNotice level="error" role="alert">
-          {panelError}
-        </InlineNotice>
+        <Alert level="error" variant="inline" role="alert" description={panelError} />
       ) : null}
       <ProjectDeletionCleanupNotice />
       {!canDeleteProjects ? (

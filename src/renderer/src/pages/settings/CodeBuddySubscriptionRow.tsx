@@ -2,7 +2,7 @@ import { CircleCheck, Loader2, LogIn, LogOut, RefreshCw, Trash2, X } from 'lucid
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { useSettingsStore } from '@/stores/settings-store'
 import {
@@ -86,10 +86,10 @@ function useCodeBuddyAccount(
     }
   }, [account, configured, run, site])
   const error = failed ? (
-    <ErrorNotice
-      inline
-      role="alert"
+    <Alert
       level="error"
+      variant="inline"
+      role="alert"
       title={
         failed === 'workbuddy-profile'
           ? t('WorkBuddy profile found. Sign in to the selected site in CodeBuddy CLI.')

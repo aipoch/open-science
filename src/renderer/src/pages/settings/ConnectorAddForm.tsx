@@ -1,6 +1,5 @@
 import { fieldErrorClassName } from '@/components/ui/notice-chrome'
-import { InlineNotice } from '@/components/ui/inline-notice'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { ChevronDown, Copy } from 'lucide-react'
 import { RadioGroup } from 'radix-ui'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -775,17 +774,20 @@ export function ConnectorAddForm({
     <div className="p-5">
       <div className="flex w-full flex-col gap-4">
         {initialTemplate ? (
-          <InlineNotice level="info">
-            {t(
+          <Alert
+            level="info"
+            variant="inline"
+            role="note"
+            description={t(
               'Imported configuration is prefilled below. Select or create required credentials on this device, review every field, then confirm that you trust the Connector.'
             )}
-          </InlineNotice>
+          />
         ) : null}
         {editTargetMissing ? (
-          <ErrorNotice
-            inline
+          <Alert
+            level="warning"
+            variant="inline"
             role="alert"
-            tone="amber"
             description={t('This Connector no longer exists. Your draft has not been saved.')}
           />
         ) : null}
@@ -1416,11 +1418,14 @@ export function ConnectorAddForm({
                                 }}
                               />
                               {!encryptionAvailable ? (
-                                <InlineNotice level="error" role="note">
-                                  {t(
+                                <Alert
+                                  level="error"
+                                  variant="inline"
+                                  role="note"
+                                  description={t(
                                     'Secure credential storage is unavailable. Unlock the system keychain and retry.'
                                   )}
-                                </InlineNotice>
+                                />
                               ) : null}
                               {isEdit && editServer?.oauth?.hasClientSecret ? (
                                 <div className="flex items-center justify-between gap-3">
@@ -1558,11 +1563,7 @@ export function ConnectorAddForm({
           </label>
         </div>
 
-        {error ? (
-          <InlineNotice level="error" role="alert">
-            {error}
-          </InlineNotice>
-        ) : null}
+        {error ? <Alert level="error" variant="inline" role="alert" description={error} /> : null}
 
         <SettingsEditorActions busy={submitting} className="flex justify-end">
           <Button type="button" variant="outline" onClick={onCancel} disabled={submitting}>

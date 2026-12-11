@@ -1282,7 +1282,7 @@ describe('SettingsPage layout', () => {
     expect(alert?.querySelector('[role="alert"]')).not.toBeNull()
     expect(alert?.textContent).toContain('Settings could not be saved')
     expect(alert?.textContent).toContain('Could not save notification preference. Try again.')
-    expect(alert?.querySelector('section')?.className).toContain('border-border')
+    expect(alert?.querySelector('section')?.dataset.alertVariant).toBe('card')
     expect(alert?.nextElementSibling).toBe(scroll)
 
     const dismiss = alert?.querySelector<HTMLButtonElement>('[aria-label="Dismiss settings error"]')

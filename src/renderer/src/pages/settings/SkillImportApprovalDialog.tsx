@@ -1,5 +1,4 @@
-import { ErrorNotice } from '@/components/error-notice'
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import { useState } from 'react'
 import { PackagePlus, X } from 'lucide-react'
 import * as Dialog from '@/components/ui/dialog'
@@ -244,24 +243,32 @@ const SkillImportApprovalRequestDialog = ({
               </ul>
 
               {request.skipped.length > 0 ? (
-                <InlineNotice className="mt-3">
-                  <div className="font-medium text-foreground">{t('Not importable')}</div>
-                  {/* item.source and item.reason are backend-supplied and pass through verbatim. */}
-                  <ul className="mt-1 list-disc space-y-1 pl-4">
-                    {request.skipped.map((item) => (
-                      <li key={`${item.source}:${item.reason}`}>
-                        {item.source}: {item.reason}
-                      </li>
-                    ))}
-                  </ul>
-                </InlineNotice>
+                <Alert
+                  level="warning"
+                  variant="inline"
+                  role="note"
+                  className="mt-3"
+                  description={
+                    <>
+                      <div className="font-medium text-foreground">{t('Not importable')}</div>
+                      {/* item.source and item.reason are backend-supplied and pass through verbatim. */}
+                      <ul className="mt-1 list-disc space-y-1 pl-4">
+                        {request.skipped.map((item) => (
+                          <li key={`${item.source}:${item.reason}`}>
+                            {item.source}: {item.reason}
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  }
+                />
               ) : null}
             </div>
 
             {responseFailed ? (
-              <ErrorNotice
-                inline
-                tone="red"
+              <Alert
+                level="error"
+                variant="inline"
                 className="px-5 pb-3"
                 role="alert"
                 title={t('Could not send your response.')}

@@ -1,4 +1,4 @@
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   isCatalogModelAvailable,
   resolveOfficialModelCatalog
@@ -1317,8 +1317,9 @@ const ProviderForm = ({
                 </p>
               ) : null}
               {catalogError ? (
-                <ErrorNotice
-                  inline
+                <Alert
+                  level="warning"
+                  variant="inline"
                   role="alert"
                   title={t('Model refresh failed. The previous list is kept.')}
                   description={catalogError}
@@ -1739,8 +1740,9 @@ const ProviderForm = ({
                   </p>
                 ) : null}
                 {catalogError || modelCatalogStatus?.ok === false ? (
-                  <ErrorNotice
-                    inline
+                  <Alert
+                    level="warning"
+                    variant="inline"
                     role="alert"
                     title={t('Model refresh failed. The previous list is kept.')}
                     description={

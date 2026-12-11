@@ -1,5 +1,5 @@
 import { useLiteratureHost } from '../renderer-host'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { createLiteratureAttachmentVersionReference } from '../../../../../shared/literature-attachment-reference'
 import { WEB_MANAGED_FILE_SIZE_LIMIT_ERROR_NAME } from '../../../../../shared/file-save'
 import { useRetainedDialogValue } from '@/components/ui/use-retained-dialog-value'
@@ -304,10 +304,10 @@ export const LiteratureAttachments = ({
                         </p>
                       ) : null}
                       {download.error ? (
-                        <ErrorNotice
-                          inline
+                        <Alert
+                          level="warning"
+                          variant="inline"
                           role="alert"
-                          tone="amber"
                           description={download.error}
                         />
                       ) : null}

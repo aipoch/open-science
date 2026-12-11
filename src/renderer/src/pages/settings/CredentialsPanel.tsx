@@ -6,7 +6,7 @@ import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../shared/web-caller-loc
 import { ComputeAccountRow, ComputeCredentialDetail } from './ComputeAccountControls'
 import { computeAccountActionsAvailable } from './use-compute-account'
 import { ExternalTextLink } from '@/components/ExternalTextLink'
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import { useFileCredentialNotice } from './use-file-credential-notice'
 import { BookOpen, Check, KeyRound, Server, Trash2, X } from 'lucide-react'
 import * as AlertDialog from '@/components/ui/alert-dialog'
@@ -419,9 +419,14 @@ export function CredentialsPanel({
           </p>
         </div>
         {!encryptionAvailable ? (
-          <InlineNotice level="error" role="note">
-            {t('Secure key storage is unavailable. Unlock the system keychain and try again.')}
-          </InlineNotice>
+          <Alert
+            level="error"
+            variant="inline"
+            role="note"
+            description={t(
+              'Secure key storage is unavailable. Unlock the system keychain and try again.'
+            )}
+          />
         ) : null}
         {message ? (
           <p role="status" className="text-xs text-muted-foreground">
@@ -701,9 +706,13 @@ export function CredentialsPanel({
             <p className="text-sm text-muted-foreground">{t('No Connector credentials yet.')}</p>
           ) : null}
           {credentialMessage ? (
-            <InlineNotice level="error" className="mt-3" role="alert">
-              {credentialMessage}
-            </InlineNotice>
+            <Alert
+              level="error"
+              variant="inline"
+              className="mt-3"
+              role="alert"
+              description={credentialMessage}
+            />
           ) : null}
         </SettingsSection>
       ) : null}
@@ -802,9 +811,13 @@ export function CredentialsPanel({
                 {t('This permanently removes the stored credential from this device.')}
               </AlertDialog.Description>
               {credentialMessage ? (
-                <InlineNotice level="error" className="mt-4" role="alert">
-                  {credentialMessage}
-                </InlineNotice>
+                <Alert
+                  level="error"
+                  variant="inline"
+                  className="mt-4"
+                  role="alert"
+                  description={credentialMessage}
+                />
               ) : null}
             </div>
             <div className={dialogFooterClassName}>

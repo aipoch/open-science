@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ActionToast } from '@/components/ActionToast'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useSettingsStore } from '@/stores/settings-store'
 import { useUpdateStore } from '@/stores/update-store'
 import type { UpdateStatus } from '../../../shared/update'
@@ -73,13 +73,14 @@ export const InterruptedUpdateOpenNotice = ({
   const message = t('The update did not finish. Reopen your file or link after updating.')
   if (platform === 'linux')
     return (
-      <div data-bottom-notice className="pointer-events-auto rounded-2xl shadow-notice">
-        <ErrorNotice
-          role="status"
+      <div data-bottom-notice className="pointer-events-auto">
+        <Alert
           level="info"
+          role="status"
           description={message}
-          secondaryButton={{ label: t('View updates'), onClick: viewUpdates }}
-          dismissButton={{ label: t('Dismiss'), onClick: dismiss }}
+          actions={{ secondary: { label: t('View updates'), onClick: viewUpdates } }}
+          dismissLabel={t('Dismiss')}
+          onDismiss={dismiss}
         />
       </div>
     )
