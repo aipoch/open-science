@@ -26,9 +26,13 @@ import {
 import { type ReasoningEffort } from '../../../../shared/model-preference-contract'
 import {
   resolveReasoningEffortControl,
+  type ReasoningEffortOption,
   type ReasoningEffortProfile
 } from '../../../../shared/reasoning-effort'
-import { resolveProviderReasoningEffortProfile } from '../../../../shared/provider-reasoning-effort'
+import {
+  resolveProviderEffectiveModel,
+  resolveProviderReasoningEffortProfile
+} from '../../../../shared/provider-reasoning-effort'
 
 import type { ProviderView } from '../../../../shared/settings'
 import { SettingsSection } from './SettingsLayout'
@@ -75,6 +79,29 @@ type ScenarioSummary =
 // stored intent onto the provider's effort ladder (an unsupported slot approximates to the nearest
 // level), so a raw intent→label map would drift from the control whenever the ladder lacks the
 // stored slot. Callers must pass a supported profile; 'default' mirrors the control's own label.
+const translateEffortLabel = (
+  value: ReasoningEffortOption['value'],
+  fallbackLabel: string,
+  t: TFunction
+): string => {
+  switch (value) {
+    case 'none':
+      return t('None')
+    case 'low':
+      return t('Low')
+    case 'medium':
+      return t('Medium')
+    case 'high':
+      return t('High')
+    case 'xhigh':
+      return t('XHigh')
+    case 'max':
+      return t('Max')
+    default:
+      return fallbackLabel
+  }
+}
+
 const resolveProjectedEffortLabel = (
   intent: ReasoningEffort,
   profile: Extract<ReasoningEffortProfile, { supported: true }>,
@@ -84,7 +111,7 @@ const resolveProjectedEffortLabel = (
   const control = resolveReasoningEffortControl(intent, profile)
   const selected = control.options.find((option) => option.value === control.selectedValue)
   // Defensive only: every slot value appears in control.options, so selected is always found.
-  return selected ? t(selected.label) : t('Default')
+  return selected ? translateEffortLabel(selected.value, selected.label, t) : t('Default')
 }
 
 const resolveFixedSummary = (
@@ -134,25 +161,8 @@ const resolveInheritedEffortLabel = (
   provider: ProviderView | undefined,
   model: string | undefined,
   t: TFunction
-): string => {
-  if (!model) {
-    switch (intent) {
-      case 'default':
-        return t('Default')
-      case 'low':
-        return t('Low')
-      case 'medium':
-        return t('Medium')
-      case 'high':
-        return t('High')
-      case 'xhigh':
-        return t('XHigh')
-      case 'max':
-        return t('Max')
-      default:
-        return t('Unavailable')
-    }
-  }
+): string | undefined => {
+  if (!model) return undefined
   const profile = resolveProviderReasoningEffortProfile(provider, model)
   return profile.supported ? resolveProjectedEffortLabel(intent, profile, t) : t('Not supported')
 }
@@ -332,6 +342,9 @@ const ScenarioModelList = ({
   // Accordion: at most one row open, and clicking the open row closes it. Never persisted.
   const [expanded, setExpanded] = useState<ScenarioId | null>(null)
 
+  const activeProvider = providers.find((provider) => provider.id === activeProviderId)
+  const effectiveActiveModel = resolveProviderEffectiveModel(activeProvider, activeModel)
+
   const catalog = buildConfiguredModelCatalog({
     providers,
     activeProviderId,
@@ -410,9 +423,8 @@ const ScenarioModelList = ({
                 label: t('Same as main model'),
                 effortLabel: resolveInheritedEffortLabel(
                   sessionDetailsModel.reasoningEffort,
-                  providers.find((provider) => provider.id === activeProviderId),
-                  activeModel ??
-                    providers.find((provider) => provider.id === activeProviderId)?.model,
+                  activeProvider,
+                  effectiveActiveModel,
                   t
                 )
               }

@@ -91,14 +91,8 @@ describe('ScenarioModelList', () => {
     ])
 
     expect(sessionDetailsRow?.textContent).toContain('Same as main model')
-    expect(sessionDetailsRow?.textContent).toContain('Low')
-    expect(sessionDetailsRow?.querySelector('[data-slot="badge"]')?.className).toContain('bg-muted')
-    expect(sessionDetailsRow?.querySelector('[data-slot="badge"]')?.className).toContain(
-      'text-muted-foreground'
-    )
-    expect(sessionDetailsRow?.querySelector('[data-slot="badge"]')?.className).not.toContain(
-      'status-info'
-    )
+    expect(sessionDetailsRow?.textContent).not.toContain('Low')
+    expect(sessionDetailsRow?.querySelector('[data-slot="badge"]')).toBeNull()
     expect(subagentRow?.textContent).toContain('Same as main model')
     expect(reviewerRow?.textContent).toContain('Follow main model')
     expect(visionRow?.textContent).toContain('Not configured')
@@ -383,6 +377,135 @@ describe('ScenarioModelList', () => {
     expect(subagentRow?.textContent).toContain('Unavailable')
     expect(subagentRow?.textContent).toContain('Provider B')
     expect(subagentRow?.textContent).not.toContain('provider-b')
+
+    act(() => root.unmount())
+  })
+
+  it('shows the muted effort badge on inherited Session details when an active main model supports effort', () => {
+    useSettingsStore.setState({
+      activeProviderId: 'provider-a',
+      activeModel: 'model-a',
+      providers: [
+        {
+          id: 'provider-a',
+          type: 'custom',
+          name: 'Provider A',
+          apiEndpoints: ['chat-completions'],
+          model: 'model-a',
+          models: ['model-a'],
+          supportsImageInput: false,
+          hasKey: true,
+          needsKey: false
+        }
+      ]
+    })
+    const root = renderList()
+
+    const sessionDetailsRow = rowButton('Session details')
+    expect(sessionDetailsRow?.textContent).toContain('Same as main model')
+    expect(sessionDetailsRow?.textContent).toContain('Low')
+    const badge = sessionDetailsRow?.querySelector('[data-slot="badge"]')
+    expect(badge?.className).toContain('bg-muted')
+    expect(badge?.className).toContain('text-muted-foreground')
+    expect(badge?.className).not.toContain('status-info')
+
+    act(() => root.unmount())
+  })
+
+  it('resolves effective model effort for an official provider without a saved provider.model', () => {
+    useSettingsStore.setState({
+      activeProviderId: 'deepseek',
+      activeModel: undefined,
+      providers: [
+        {
+          id: 'deepseek',
+          type: 'official',
+          vendorId: 'deepseek',
+          name: 'DeepSeek',
+          apiEndpoints: ['chat-completions'],
+          models: ['deepseek-flash'],
+          supportsImageInput: true,
+          hasKey: true,
+          needsKey: false
+        }
+      ]
+    })
+    const root = renderList()
+
+    const sessionDetailsRow = rowButton('Session details')
+    expect(sessionDetailsRow?.textContent).toContain('Same as main model')
+    expect(sessionDetailsRow?.textContent).toContain('None')
+    expect(sessionDetailsRow?.textContent).not.toContain('Low')
+
+    act(() => root.unmount())
+  })
+
+  it('shows Not supported badge on inherited Session details when the main model has no effort support', () => {
+    useSettingsStore.setState({
+      activeProviderId: 'provider-a',
+      activeModel: 'model-a',
+      providers: [
+        {
+          id: 'provider-a',
+          type: 'custom',
+          name: 'Provider A',
+          apiEndpoints: ['chat-completions'],
+          model: 'model-a',
+          models: ['model-a'],
+          reasoningEffortPreset: 'unsupported',
+          supportsImageInput: false,
+          hasKey: true,
+          needsKey: false
+        }
+      ]
+    })
+    const root = renderList()
+
+    const sessionDetailsRow = rowButton('Session details')
+    expect(sessionDetailsRow?.textContent).toContain('Same as main model')
+    expect(sessionDetailsRow?.textContent).toContain('Not supported')
+
+    act(() => root.unmount())
+  })
+
+  it('omits the effort badge and disables the effort select for unpinned Codex subscription inheritance', () => {
+    useSettingsStore.setState({
+      agentFrameworkId: 'codex',
+      agentFrameworks: [
+        {
+          id: 'codex',
+          displayName: 'Codex',
+          supportsSkills: true,
+          supportedApiTypes: ['responses']
+        }
+      ],
+      activeProviderId: 'builtin-codex-isolated',
+      activeModel: undefined,
+      providers: [
+        {
+          id: 'builtin-codex-isolated',
+          type: 'codex-isolated',
+          name: 'Codex subscription',
+          apiEndpoints: ['responses'],
+          models: ['gpt-5.6-sol'],
+          supportsImageInput: true,
+          hasKey: false,
+          needsKey: false
+        }
+      ]
+    })
+    const root = renderList()
+
+    const sessionDetailsRow = rowButton('Session details')
+    expect(sessionDetailsRow?.textContent).toContain('Same as main model')
+    expect(sessionDetailsRow?.querySelector('[data-slot="badge"]')).toBeNull()
+
+    act(() => sessionDetailsRow?.click())
+    const effort = document.body.querySelector<HTMLButtonElement>(
+      '[aria-label="Session details model Reasoning effort"]'
+    )
+    expect(effort?.disabled).toBe(true)
+    expect(effort?.textContent).toContain('Same as main model')
 
     act(() => root.unmount())
   })

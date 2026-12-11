@@ -364,6 +364,67 @@ describe('SessionDetailsModelSelect', () => {
     ).toBe(true)
     act(() => root.unmount())
   })
+
+  it('disables effort with Same as main model when no active main model is configured', () => {
+    useSettingsStore.setState({
+      activeProviderId: undefined,
+      activeModel: undefined,
+      providers: []
+    })
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    act(() => root.render(<SessionDetailsModelSelect />))
+
+    const effort = document.body.querySelector<HTMLButtonElement>(
+      '[aria-label="Session details model Reasoning effort"]'
+    )
+    expect(effort?.disabled).toBe(true)
+    expect(effort?.textContent).toContain('Same as main model')
+    act(() => root.unmount())
+  })
+
+  it('resolves effective model effort for an active official provider without provider.model', () => {
+    useSettingsStore.setState({
+      activeProviderId: 'deepseek',
+      activeModel: undefined,
+      providers: [
+        {
+          id: 'deepseek',
+          type: 'official',
+          vendorId: 'deepseek',
+          name: 'DeepSeek',
+          apiEndpoints: ['chat-completions'],
+          models: ['deepseek-flash'],
+          supportsImageInput: true,
+          hasKey: true,
+          needsKey: false
+        }
+      ]
+    })
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    act(() => root.render(<SessionDetailsModelSelect />))
+
+    const effort = document.body.querySelector<HTMLButtonElement>(
+      '[aria-label="Session details model Reasoning effort"]'
+    )
+    expect(effort?.disabled).toBe(false)
+    expect(effort?.textContent).toContain('None')
+    act(() => root.unmount())
+  })
+
+  it('displays Default when persisted Session details reasoningEffort is default', () => {
+    useSettingsStore.setState({
+      sessionDetailsModel: { mode: 'inherit', reasoningEffort: 'default' }
+    })
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    act(() => root.render(<SessionDetailsModelSelect />))
+
+    const effort = document.body.querySelector<HTMLButtonElement>(
+      '[aria-label="Session details model Reasoning effort"]'
+    )
+    expect(effort?.disabled).toBe(false)
+    expect(effort?.textContent).toContain('Default')
+    act(() => root.unmount())
+  })
 })
 
 describe('VisionModelSelect', () => {
