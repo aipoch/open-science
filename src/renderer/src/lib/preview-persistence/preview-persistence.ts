@@ -643,13 +643,14 @@ export const usePreviewPersistence = (
       if (cancelled || recoveryEpoch !== getDesktopRuntimeEpoch()) return
 
       if (!previewSaveScheduler.acceptLoadedSnapshot(activeProjectId, loadGeneration, snapshot)) {
-        const currentStore = usePreviewWorkbenchStore.getState()
-        if (currentStore.activeProjectId === activeProjectId) return
         if (previewSaveScheduler.hasFailure(activeProjectId)) {
-          currentStore.activateProject(activeProjectId)
+          const currentStore = usePreviewWorkbenchStore.getState()
+          if (currentStore.activeProjectId !== activeProjectId)
+            currentStore.activateProject(activeProjectId)
           return
         }
 
+        // An already-active slice can still have tab placements that need startup reconciliation.
         await previewSaveScheduler.waitForIdle(activeProjectId)
         if (!cancelled) await loadLatest()
         return

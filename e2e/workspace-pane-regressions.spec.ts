@@ -254,16 +254,26 @@ test('collapses an emptied pane and accepts tabs in its empty state after reopen
   const rightEmpty = right.getByTestId('workspace-pane-empty')
   const title = (pane: Locator): Locator => pane.getByTestId('conversation-header').locator('h1')
   const expectEmptyPane = async (pane: Locator, empty: Locator): Promise<void> => {
-    await expect(empty).toHaveText('Drag a tab here')
+    const heading = empty.getByRole('heading', { name: 'Empty pane' })
+    const description = empty.getByText('Drag a tab from the other pane to open it here.')
+    await expect(heading).toBeVisible()
+    await expect(description).toBeVisible()
     await expect(empty).toBeInViewport()
     await expect(empty).toHaveCSS('border-top-style', 'dashed')
     await expect(editor(pane)).toBeHidden()
+    await expect.poll(() => pane.evaluate((el) => el.clientWidth)).toBeGreaterThan(250)
     const panelBounds = (await pane.boundingBox())!
     const emptyBounds = (await empty.boundingBox())!
+    const headingBounds = (await heading.boundingBox())!
+    expect(panelBounds.width - emptyBounds.width).toBeLessThanOrEqual(20)
+    expect(panelBounds.height - emptyBounds.height).toBeLessThanOrEqual(48)
     const verticalCenter =
-      (emptyBounds.y + emptyBounds.height / 2 - panelBounds.y) / panelBounds.height
+      (headingBounds.y + headingBounds.height / 2 - panelBounds.y) / panelBounds.height
     expect(verticalCenter).toBeGreaterThan(0.2)
     expect(verticalCenter).toBeLessThan(0.5)
+    const fontSize = (element: Locator): Promise<number> =>
+      element.evaluate((el) => parseFloat(getComputedStyle(el).fontSize))
+    expect(await fontSize(heading)).toBeGreaterThan(await fontSize(description))
   }
   await page.evaluate(() => {
     const setDragImage = DataTransfer.prototype.setDragImage
@@ -283,7 +293,9 @@ test('collapses an emptied pane and accepts tabs in its empty state after reopen
   await expect(page.locator('body')).toHaveAttribute('data-rounded-tab-drag-image', 'true')
   await capture(page, info, 'empty-conversation')
 
-  await right.getByRole('tab', { name: second, exact: true }).dragTo(leftEmpty)
+  await right.getByRole('tab', { name: second, exact: true }).dragTo(leftEmpty, {
+    targetPosition: { x: 8, y: 8 }
+  })
   await expect(left.getByText(second, { exact: true }).last()).toBeVisible()
   await expect(leftEmpty).toHaveCount(0)
   await page.getByRole('button', { name: 'New', exact: true }).click()
@@ -298,9 +310,38 @@ test('collapses an emptied pane and accepts tabs in its empty state after reopen
   await page.getByRole('button', { name: 'Expand preview panel' }).click()
   await expectEmptyPane(right, rightEmpty)
   await capture(page, info, 'empty-preview')
-  await left.getByRole('tab', { name: first, exact: true }).dragTo(rightEmpty)
+  await left.getByRole('tab', { name: first, exact: true }).dragTo(rightEmpty, {
+    targetPosition: { x: 8, y: 8 }
+  })
   await expect(right.getByText(first, { exact: true }).last()).toBeVisible()
   await expect(rightEmpty).toHaveCount(0)
+})
+
+test('shows the empty preview after restarting with a temporary right tab', async ({ app }) => {
+  await app.completeOnboarding()
+  let page = await app.configureFakeAgent()
+  await app.setMainWindowSize(1400, 900)
+  const { left, right, activeCsv } = await openCsvPair(page)
+  await right.getByRole('tab', { name: second, exact: true }).dragTo(left.getByRole('tablist'))
+  await expect(right.getByRole('tab', { name: 'Files', exact: true })).toBeVisible()
+
+  page = await app.restart()
+  await page
+    .getByRole('region', { name: 'Recent sessions' })
+    .getByRole('button', { name: new RegExp(first) })
+    .click()
+  const restoredLeft = page.locator('#main-content')
+  const empty = page.locator('#right-panel-resizable').getByTestId('workspace-pane-empty')
+  await expect(restoredLeft.getByRole('tab', { name: activeCsv, exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Collapse preview panel' })).toBeVisible()
+  await expect(empty.getByRole('heading', { name: 'Empty pane' })).toBeVisible()
+  await restoredLeft
+    .getByRole('tab', { name: first, exact: true, selected: true })
+    .dragTo(empty, { sourcePosition: { x: 8, y: 8 }, targetPosition: { x: 8, y: 8 } })
+  await expect(
+    page.locator('#right-panel-resizable').getByText(first, { exact: true }).last()
+  ).toBeVisible()
+  await expect(restoredLeft.getByRole('tab', { name: activeCsv, exact: true })).toBeVisible()
 })
 
 test('keeps the preview tabs and file header fixed at Markdown scroll boundaries', async ({

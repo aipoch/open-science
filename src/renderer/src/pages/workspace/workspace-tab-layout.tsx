@@ -67,13 +67,20 @@ export function WorkspacePaneEmpty({ pane }: { pane: WorkspacePane }): React.JSX
   const { t } = useTranslation()
   const { events, over } = useWorkspaceTabDrop(pane)
   return (
-    <div className="grid h-full min-h-0 grid-rows-[minmax(1rem,1fr)_auto_minmax(1rem,2fr)] px-4">
+    <div className="h-full min-h-0 px-2 pt-9 pb-2">
       <div
         data-testid="workspace-pane-empty"
-        className={`row-start-2 mx-auto grid min-h-24 w-full max-w-xs place-items-center rounded-lg border border-dashed px-4 py-5 text-center text-xs text-text-300 ${over ? 'border-primary/60 bg-primary/10' : 'border-border bg-bg-200/50'}`}
+        className={`grid size-full min-w-0 grid-rows-[minmax(0,1fr)_auto_minmax(0,2fr)] justify-items-center rounded-lg border border-dashed px-4 py-2 text-center ${over ? 'border-primary/60 bg-primary/5 dark:bg-primary/10' : 'border-border bg-bg-200/30 dark:border-text-300/25 dark:bg-bg-200/55'}`}
         {...events}
       >
-        {t('Drag a tab here')}
+        <div className="row-start-2 w-full max-w-sm">
+          <h2 className="text-base leading-6 font-semibold text-text-000/[31.5%] contrast-more:text-text-000 dark:text-text-000/35 dark:contrast-more:text-text-000">
+            {t('Empty pane')}
+          </h2>
+          <p className="mt-1 text-[13px] leading-5 text-text-300/40 contrast-more:text-text-300 dark:text-text-300/[38.5%] dark:contrast-more:text-text-300">
+            {t('Drag a tab from the other pane to open it here.')}
+          </p>
+        </div>
       </div>
     </div>
   )
