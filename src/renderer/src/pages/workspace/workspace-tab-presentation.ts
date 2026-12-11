@@ -110,7 +110,7 @@ export const hasWorkspaceStrip = (
   return (
     tabs.length > 1 ||
     !!tabs[0]?.startsWith('preview:') ||
-    (tabs.length === 1 && !!dragged && tabPane(layout, dragged) === otherPane(pane))
+    (!!dragged && tabPane(layout, dragged) === otherPane(pane))
   )
 }
 

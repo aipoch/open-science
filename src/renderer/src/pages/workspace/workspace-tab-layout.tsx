@@ -32,7 +32,7 @@ type WorkspaceTabDrop = {
   }
 }
 
-const useWorkspaceTabDrop = (pane: WorkspacePane): WorkspaceTabDrop => {
+const useWorkspaceTabDrop = (pane: WorkspacePane, showFeedback = true): WorkspaceTabDrop => {
   const { layout, dragged, select, end } = useContext(TabPresentationContext)!
   const receiving = !!dragged && tabPane(layout, dragged) === otherPane(pane)
   const [over, setOver] = useState(false)
@@ -41,15 +41,16 @@ const useWorkspaceTabDrop = (pane: WorkspacePane): WorkspaceTabDrop => {
     receiving,
     over: receiving && over,
     events: {
-      'data-tab-drop-target': receiving ? pane : undefined,
+      'data-tab-drop-target': receiving && showFeedback ? pane : undefined,
       onDragOver: (event: DragEvent<HTMLDivElement>): void => {
         if (!receiving || !event.dataTransfer.types.includes(workspaceTabDragType)) return
         event.preventDefault()
         event.dataTransfer.dropEffect = 'move'
-        setOver(true)
+        if (showFeedback) setOver(true)
       },
       onDragLeave: (event: DragEvent<HTMLDivElement>): void => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node)) setOver(false)
+        if (showFeedback && !event.currentTarget.contains(event.relatedTarget as Node))
+          setOver(false)
       },
       onDrop: (event: DragEvent<HTMLDivElement>): void => {
         if (!receiving || event.dataTransfer.getData(workspaceTabDragType) !== dragged) return
@@ -65,16 +66,12 @@ const useWorkspaceTabDrop = (pane: WorkspacePane): WorkspaceTabDrop => {
 
 export function WorkspacePaneEmpty({ pane }: { pane: WorkspacePane }): React.JSX.Element {
   const { t } = useTranslation()
-  const { events, receiving, over } = useWorkspaceTabDrop(pane)
+  const { events } = useWorkspaceTabDrop(pane, false)
   return (
-    <div className="h-full min-h-0 px-2 pt-9 pb-2">
+    <div className="h-full min-h-0 px-2 pt-11 pb-2">
       <div
         data-testid="workspace-pane-empty"
-        className={`grid size-full min-w-0 grid-rows-[minmax(0,1fr)_auto_minmax(0,2fr)] justify-items-center rounded-lg border border-dashed px-4 py-2 text-center ${
-          receiving
-            ? `${over ? 'border-primary/60' : 'border-primary/30'} bg-primary/5 dark:bg-primary/10`
-            : 'border-border bg-bg-200/30 dark:border-text-300/25 dark:bg-bg-200/55'
-        }`}
+        className="grid size-full min-w-0 grid-rows-[minmax(0,1fr)_auto_minmax(0,2fr)] justify-items-center rounded-lg border border-dashed border-border bg-bg-200/30 px-4 py-2 text-center dark:border-text-300/25 dark:bg-bg-200/55"
         {...events}
       >
         <div className="row-start-2 w-full max-w-sm">

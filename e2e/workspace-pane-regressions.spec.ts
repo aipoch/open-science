@@ -266,7 +266,7 @@ test('collapses an emptied pane and accepts tabs in its empty state after reopen
     const emptyBounds = (await empty.boundingBox())!
     const headingBounds = (await heading.boundingBox())!
     expect(panelBounds.width - emptyBounds.width).toBeLessThanOrEqual(20)
-    expect(panelBounds.height - emptyBounds.height).toBeLessThanOrEqual(48)
+    expect(panelBounds.height - emptyBounds.height).toBeLessThanOrEqual(56)
     const verticalCenter =
       (headingBounds.y + headingBounds.height / 2 - panelBounds.y) / panelBounds.height
     expect(verticalCenter).toBeGreaterThan(0.2)
@@ -312,26 +312,37 @@ test('collapses an emptied pane and accepts tabs in its empty state after reopen
   await capture(page, info, 'empty-preview')
 
   const source = left.getByRole('tab', { name: first, exact: true })
+  const receivingStrip = right.getByTestId('preview-panel-top-bar').getByRole('tablist')
+  const idleBounds = (await rightEmpty.boundingBox())!
   const idleBackground = await rightEmpty.evaluate((el) => getComputedStyle(el).backgroundColor)
   const idleBorder = await rightEmpty.evaluate((el) => getComputedStyle(el).borderTopColor)
-  await source.hover({ position: { x: 8, y: 8 } })
-  const sourceBounds = (await source.boundingBox())!
-  await page.mouse.down()
-  await page.mouse.move(sourceBounds.x + 8, sourceBounds.y + 35, { steps: 5 })
-  await expect(rightEmpty).toHaveAttribute('data-tab-drop-target', 'preview')
-  await expect(rightEmpty).not.toHaveCSS('background-color', idleBackground)
-  await expect(rightEmpty).not.toHaveCSS('border-top-color', idleBorder)
-  const receivingBorder = await rightEmpty.evaluate((el) => getComputedStyle(el).borderTopColor)
+  const startDrag = async (): Promise<void> => {
+    await source.hover({ position: { x: 8, y: 8 } })
+    const sourceBounds = (await source.boundingBox())!
+    await page.mouse.down()
+    await page.mouse.move(sourceBounds.x + 8, sourceBounds.y + 35, { steps: 5 })
+    await expect(receivingStrip).toHaveAttribute('data-tab-drop-target', 'preview')
+  }
+  await expect(receivingStrip).toHaveCount(0)
+  await startDrag()
+  await expect(receivingStrip).toHaveCSS('border-top-style', 'dashed')
+  const stripBounds = (await receivingStrip.boundingBox())!
+  expect(idleBounds.y - stripBounds.y - stripBounds.height).toBeCloseTo(8, 0)
   await rightEmpty.hover({ position: { x: 8, y: 8 } })
   await rightEmpty.hover({ position: { x: 12, y: 12 } })
-  await expect(rightEmpty).not.toHaveCSS('border-top-color', receivingBorder)
-  await page.keyboard.press('Escape')
-  await page.mouse.up()
   await expect(rightEmpty).not.toHaveAttribute('data-tab-drop-target', 'preview')
   await expect(rightEmpty).toHaveCSS('background-color', idleBackground)
   await expect(rightEmpty).toHaveCSS('border-top-color', idleBorder)
+  expect(await rightEmpty.boundingBox()).toEqual(idleBounds)
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await expect(receivingStrip).toHaveCount(0)
 
-  await source.dragTo(rightEmpty, { targetPosition: { x: 8, y: 8 } })
+  await startDrag()
+  await receivingStrip.hover({ position: { x: 8, y: 8 } })
+  await receivingStrip.hover({ position: { x: 12, y: 12 } })
+  await expect(receivingStrip).toHaveCSS('border-top-style', 'solid')
+  await page.mouse.up()
   await expect(right.getByText(first, { exact: true }).last()).toBeVisible()
   await expect(rightEmpty).toHaveCount(0)
 })

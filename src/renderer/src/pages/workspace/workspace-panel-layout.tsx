@@ -809,13 +809,13 @@ const WorkspacePanelLayout = ({
     tabs[pane].tabs.length === 0 && tabs[otherPane(pane)].tabs.length > 0
   const tabSlots = (pane: WorkspacePane): React.JSX.Element => {
     const isPreview = pane === 'preview'
+    const empty = isEmptyPane(pane)
     const leadingControl = isPreview
       ? restoreConversation
       : sidebarToggleInStrip && sidebar.renderToggle(true)
     const overlay =
       !(isPreview && collapsed) &&
-      tabs[pane].tabs.length === 1 &&
-      !tabs[pane].active?.startsWith('preview:')
+      (empty || (tabs[pane].tabs.length === 1 && !tabs[pane].active?.startsWith('preview:')))
     return (
       <div
         id={isPreview ? 'right-panel' : undefined}
@@ -829,7 +829,7 @@ const WorkspacePanelLayout = ({
           <div className="flex min-w-0 flex-1" ref={isPreview ? setRightStrip : setLeftStrip} />
         </div>
         <div className="min-h-0 flex-1" ref={isPreview ? setRightBody : setLeftBody}>
-          {isEmptyPane(pane) && (isPreview ? preview.state === 'open' : !collapsed) && (
+          {empty && (isPreview ? preview.state === 'open' : !collapsed) && (
             <WorkspacePaneEmpty pane={pane} />
           )}
         </div>
