@@ -369,7 +369,7 @@ describe('reviewer orchestrator', () => {
 
     expect(review.lifecycle).toBe('error')
     expect(review.outcome).toBeNull()
-    expect(review.errorMessage).toContain('without calling submit_findings')
+    expect(review.errorMessage).toContain('without an accepted submit_findings submission')
     expect(review.checks).toHaveLength(0)
     expect(prompts).toHaveLength(2)
 
@@ -403,7 +403,7 @@ describe('reviewer orchestrator', () => {
     expect(review.lifecycle).toBe('error')
     // The message reports the rejection count as context without claiming it blocked submit_findings.
     expect(review.errorMessage).toContain('rejected by the permission gate')
-    expect(review.errorMessage).toContain('stopped without calling submit_findings')
+    expect(review.errorMessage).toContain('stopped without an accepted submit_findings submission')
     expect(review.checks).toHaveLength(0)
 
     await client.$disconnect()

@@ -1,12 +1,10 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { spawn } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 
-const require = createRequire(import.meta.url)
 const repositoryRoot = resolve(import.meta.dirname, '..')
 
 export function packageBuildProjects(root = repositoryRoot) {
@@ -93,7 +91,7 @@ export async function buildDevPackages({
     const child = spawn(
       process.execPath,
       [
-        require.resolve('typescript/bin/tsc'),
+        join(repositoryRoot, 'node_modules/typescript-native/bin/tsc'),
         '--build',
         ...projects.map((project) => project.configPath),
         '--stopBuildOnErrors',

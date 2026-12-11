@@ -2297,7 +2297,13 @@ class AcpRuntimeCoordinator {
       : Promise.resolve()
     this.invalidateSessionTurn(request.sessionId)
     const [rootCancellation, childCancellation] = await Promise.allSettled([
-      Promise.resolve().then(() => this.runtimeForSession(request.sessionId).cancelPrompt(request)),
+      Promise.resolve().then(async () => {
+        const runtime = this.runtimeForSession(request.sessionId)
+        const drainShell =
+          request.userInitiated && runtime.isNotebookShellDraining?.(request.sessionId)
+        await runtime.cancelPrompt(request)
+        if (drainShell) await this.waitForSessionDrain(runtime, request.sessionId)
+      }),
       delegatedCancellation
     ])
     cancelledAdmission?.release()

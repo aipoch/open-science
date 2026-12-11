@@ -58,6 +58,10 @@ export const readPersistedFailure = (value: Record<string, unknown>): Classified
     } else {
       for (const key of ['code', 'requestId', 'raw', 'adapterCode', 'phase'] as const)
         if (typeof source[key] === 'string') diagnostics[key] = source[key]
+      if (failure.reason === 'environment/notebook-stop') {
+        for (const key of ['notebookCleanupId', 'notebookCleanupPath'] as const)
+          if (typeof source[key] === 'string') diagnostics[key] = source[key]
+      }
     }
     const excerpt =
       !harness && (category === 'service' || category === 'configuration')

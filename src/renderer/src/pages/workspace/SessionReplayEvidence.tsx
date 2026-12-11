@@ -213,12 +213,14 @@ export const SessionReplayEvidence = ({
   step,
   resources,
   onBack,
+  onBackToConversation,
   onOpenResource
 }: {
   source: ReplaySourceIdentity
   step: ReplayStep
   resources: ReplayResource[]
   onBack: () => void
+  onBackToConversation?: () => void
   onOpenResource: (resource: ReplayResource) => void
 }): React.JSX.Element => {
   const { t } = useTranslation()
@@ -255,7 +257,12 @@ export const SessionReplayEvidence = ({
       </header>
       <div className="min-h-0 flex-1 space-y-5 overflow-auto p-4">
         {step.review ? (
-          <SessionReviewerPanel review={step.review} activeFindingId={undefined} historical />
+          <SessionReviewerPanel
+            review={step.review}
+            activeFindingId={undefined}
+            historical
+            onBackToConversation={onBackToConversation}
+          />
         ) : null}
         {step.message ? (
           <article className="space-y-2">

@@ -199,6 +199,7 @@ type AcpPromptTurnArtifacts = Readonly<{
     onPublished: () => void
   ) => Promise<void>
   dispose: (artifact: ArtifactTurnHandle | undefined) => Promise<void>
+  isShellDraining?: (artifact: ArtifactTurnHandle) => boolean
   sealForPublication: (artifact: ArtifactTurnHandle) => Promise<'empty' | 'ready'>
 }>
 
@@ -1070,7 +1071,9 @@ class AcpPromptTurnWorkflow {
                 publicationPrompt = env.artifactPublicationPrompt?.(sessionId, files)
               if (publicationPrompt) return true
             }
-            return interactions.captureTerminal(interaction, 'stop')
+            return interactions.captureTerminal(interaction, 'stop', {
+              drainingNotebook: Boolean(artifact && artifacts.isShellDraining?.(artifact))
+            })
           },
           onAccepted: async () => {
             // The folder-access block travelled with the prompt this turn accepted. The synthetic
@@ -1234,6 +1237,7 @@ class AcpPromptTurnWorkflow {
         emitUserMessage,
         emitArtifact: (onPublished) => artifacts.publish(sessionId, artifact, onPublished),
         disposeArtifact: () => artifacts.dispose(artifact),
+        drainNotebookOnStop: Boolean(artifact && artifacts.isShellDraining?.(artifact)),
         failPendingSkillActivities: () => {
           if (!skillStarted || skillFinalized) return
           env.emitSkillActivities(sessionId, promptTurn, skillInputs, 'failed')

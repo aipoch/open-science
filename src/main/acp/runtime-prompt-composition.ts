@@ -839,6 +839,14 @@ const composeAcpRuntimePromptOwners = (
         artifact ? base.artifactTurns?.snapshot(artifact).promptMessageId : undefined,
       publish: publishArtifact,
       dispose: disposeArtifact,
+      isShellDraining: (artifact) => {
+        const turn = base.artifactTurns?.snapshot(artifact)
+        return Boolean(
+          turn?.appSessionId &&
+          turn.executionId &&
+          options.notebook?.isShellDraining?.(turn.appSessionId, turn.executionId)
+        )
+      },
       sealForPublication: async (artifact) =>
         (await base.artifactTurns!.finalize(artifact)) ? 'ready' : 'empty'
     },

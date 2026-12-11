@@ -5,12 +5,19 @@ import { describe, expect, it, vi } from 'vitest'
 
 import {
   OPENCODE_NOTEBOOK_CHECK_COMMAND,
+  OPENCODE_REVIEWER_MODE_ID,
   buildOpencodeConfig,
   createOpencodeFramework,
   opencodeFramework
 } from './opencode'
 
 const fakeChild = {} as ChildProcessWithoutNullStreams
+const reviewerTools = [
+  'open-science-reviewer_read_turn',
+  'open-science-reviewer_query_execution_log',
+  'open-science-reviewer_read_artifact',
+  'open-science-reviewer_submit_findings'
+]
 
 it('generates a 2.x plugin that exposes app MCP identities without changing foreign servers', async () => {
   const config = opencodeFramework.prepareModelConfig(
@@ -32,29 +39,44 @@ it('generates a 2.x plugin that exposes app MCP identities without changing fore
   const servers = new Map([
     ['open_science_notebook', { codemode: true }],
     ['open_science_host_message', { codemode: true }],
+    ['open-science-reviewer', { codemode: true }],
     ['foreign', { codemode: true }]
   ])
-  const hooks = new Map<string, () => Promise<void>>()
+  type Context = { agent: string; tools: Record<string, object> }
+  const hooks = new Map<string, (event?: Context) => void | Promise<void>>()
   const addCommand = vi.fn()
   const list = vi
     .fn()
-    .mockResolvedValueOnce([])
-    .mockResolvedValue([{ options: { namespace: 'open_science_notebook', codemode: false } }])
+    .mockResolvedValueOnce([{ options: { namespace: 'open_science_notebook', codemode: false } }])
+    .mockResolvedValue([
+      { options: { namespace: 'open_science_notebook', codemode: false } },
+      { options: { namespace: 'open-science-reviewer', codemode: false } }
+    ])
   await definition.setup({
     mcp: {
       transform: async (apply: (editor: unknown) => void) => apply({ list: () => servers }),
-      list: async () => ({ data: [{ name: 'open_science_notebook' }, { name: 'foreign' }] })
+      list: async () => ({
+        data: ['open_science_notebook', 'open-science-reviewer', 'foreign'].map((name) => ({
+          name
+        }))
+      })
     },
     command: { transform: async (apply: (editor: unknown) => void) => apply({ add: addCommand }) },
     tool: { list },
     session: {
-      hook: async (name: string, callback: () => Promise<void>) => hooks.set(name, callback)
+      hook: async (name: string, callback: (event?: Context) => void | Promise<void>) =>
+        hooks.set(name, callback)
     }
   })
   expect(addCommand).toHaveBeenCalledWith(
     expect.objectContaining({ name: OPENCODE_NOTEBOOK_CHECK_COMMAND })
   )
-  expect([...servers.values()].map((server) => server.codemode)).toEqual([false, false, true])
+  expect([...servers.values()].map((server) => server.codemode)).toEqual([
+    false,
+    false,
+    false,
+    true
+  ])
   await hooks.get('prompt')!()
   expect(list).toHaveBeenCalledTimes(2)
   vi.useFakeTimers()
@@ -67,10 +89,41 @@ it('generates a 2.x plugin that exposes app MCP identities without changing fore
     vi.useRealTimers()
   }
 
+  const tools = Object.fromEntries(['skill', 'edit', ...reviewerTools].map((name) => [name, {}]))
+  const primaryContext = { agent: 'build', tools: { ...tools } }
+  const reviewerContext = { agent: OPENCODE_REVIEWER_MODE_ID, tools: { ...tools } }
+  await hooks.get('context')!(primaryContext)
+  await hooks.get('context')!(reviewerContext)
+  expect(primaryContext.tools).toEqual(tools)
+  expect(Object.keys(reviewerContext.tools)).toEqual(reviewerTools)
+
   const overlay = JSON.parse(config.env!.OPENCODE_CONFIG_CONTENT)
   expect(overlay.plugins).toContain(
     join('/data', 'opencode', 'config', 'opencode', 'open-science-v2')
   )
+  expect(overlay.agents[OPENCODE_REVIEWER_MODE_ID]).toMatchObject({
+    mode: 'primary',
+    permissions: [
+      { action: '*', resource: '*', effect: 'deny' },
+      ...reviewerTools.map((action) => ({ action, resource: '*', effect: 'ask' }))
+    ]
+  })
+  expect(overlay.default_agent).toBeUndefined()
+})
+
+it('restricts the OpenCode 1.x Reviewer mode without changing the primary permissions', () => {
+  const config = opencodeFramework.prepareModelConfig(
+    { type: 'custom', model: 'test' },
+    { storageRoot: '/data', executablePath: '/runtime/opencode', nativeVersion: '1.19.6' }
+  )
+  const overlay = JSON.parse(config.env!.OPENCODE_CONFIG_CONTENT)
+  expect(overlay.agent[OPENCODE_REVIEWER_MODE_ID]).toMatchObject({ mode: 'primary' })
+  expect(Object.entries(overlay.agent[OPENCODE_REVIEWER_MODE_ID].permission)).toEqual([
+    ['*', 'deny'],
+    ...reviewerTools.map((name) => [name, 'ask'])
+  ])
+  expect(overlay.permission).toMatchObject({ read: 'allow', edit: 'ask' })
+  expect(overlay.default_agent).toBeUndefined()
 })
 
 describe('opencodeFramework spawn seam', () => {
@@ -312,7 +365,7 @@ describe('opencodeFramework.prepareModelConfig', () => {
     )
     expect(writtenConfig.permission).toEqual({ ...rules, external_directory: 'deny' })
     expect(rules.task).toBe('deny')
-    expect(JSON.parse(config.env?.OPENCODE_CONFIG_CONTENT ?? '{}').agent).toEqual({
+    expect(JSON.parse(config.env?.OPENCODE_CONFIG_CONTENT ?? '{}').agent).toMatchObject({
       general: { disable: true },
       explore: { disable: true },
       scout: { disable: true }

@@ -1,3 +1,14 @@
+import { createPortal } from 'react-dom'
+import {
+  panes,
+  tabId,
+  tabPane,
+  previewTab,
+  useWorkspaceTabs,
+  type WorkspacePane
+} from '@/stores/workspace-tabs-store'
+import { PaneContentHost, WorkspaceStrip } from './workspace-tab-layout'
+import { TabPresentationContext, type PreviewOwnerPorts } from './workspace-tab-presentation'
 import { OverlayLayerProvider, useOverlayLayer } from '@/components/ui/overlay-layer'
 import { annotationTransfers, ANNOTATION_DRAG_TYPE } from './annotations/annotation-transfer'
 import { SideChatWorkbenchContent } from './SideChatWorkbench'
@@ -12,7 +23,7 @@ import {
   Store,
   X
 } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { PanelImperativeHandle, PanelSize } from 'react-resizable-panels'
 
@@ -50,9 +61,17 @@ import { SourceWebPreview } from './previews/SourceWebPreview'
 import { VideoPreviewPresentation } from './previews/video-preview-presentation'
 import type { PreviewAnnotationPort, PreviewInteractionPort } from './previews/preview-types'
 import { PreviewToolContent } from './previews/PreviewToolContent'
+import {
+  LibraryReferenceActionsContext,
+  useLibraryReferenceActions
+} from './previews/library-reference-actions'
 import type { RestoredPlanResponder } from './session-plan/SessionPlanSurfaces'
 import { useHorizontalScrollFade } from './use-horizontal-scroll-fade'
-import { usePdfContextAction } from './use-pdf-context-action'
+import {
+  PreviewPdfOwnerContext,
+  usePdfContextAction,
+  type PreviewPdfOwner
+} from './use-pdf-context-action'
 import { requestComposerFocus } from './composer-focus-events'
 
 type PreviewPanelProps = PreviewInteractionPort & {
@@ -174,8 +193,7 @@ const PreviewTabActionTarget = ({
       pdfAction && !pdfAction.disabled && item.type === 'file'
         ? () => {
             // Linking also enters reading view; the focus override below preserves that handoff.
-            activateItem(item.id)
-            pdfAction.run()
+            activateItem(item.id, undefined, pdfAction.run)
           }
         : undefined,
     activeProjectId
@@ -904,6 +922,10 @@ const PreviewPanelSurface = ({
   onUnlinkReadingContext,
   ...annotationPort
 }: PreviewPanelSurfaceProps): React.JSX.Element => {
+  const presentation = useContext(TabPresentationContext)
+  const resolveOwner = presentation?.resolvePreviewOwner
+  const libraryActions = useLibraryReferenceActions()
+  const [localBody, setLocalBody] = useState<HTMLDivElement | null>(null)
   const { t } = useTranslation()
   const activeProjectId = useNavigationStore((state) => state.activeProjectId)
   const [actionFailure, setActionFailure] = useState<PreviewTabActionError>()
@@ -988,6 +1010,53 @@ const PreviewPanelSurface = ({
   const activateItem = usePreviewWorkbenchStore((state) => state.activateItem)
   const removeItem = usePreviewWorkbenchStore((state) => state.removeItem)
   const activeItem = items.find((item) => item.id === activeItemId)
+  const portsFor = (
+    item: PreviewItem,
+    pane?: WorkspacePane,
+    activeOnly = false
+  ): {
+    interactions: PreviewOwnerPorts['interactions']
+    pdfOwner?: PreviewPdfOwner | null
+    restoredPlanResponder?: RestoredPlanResponder
+    libraryReferenceTarget?: PreviewOwnerPorts['libraryReferenceTarget']
+  } => {
+    if (!resolveOwner || !presentation)
+      return {
+        interactions: {
+          ...annotationPort,
+          onPdfContextError,
+          onLinkReadingContext,
+          onUnlinkReadingContext
+        },
+        pdfOwner: undefined,
+        restoredPlanResponder
+      }
+
+    const project = presentation.project
+    const key = previewTab(item.id)
+    const isCurrent = (): boolean => {
+      if (!pane || useNavigationStore.getState().activeProjectId !== project) return false
+      const layout = useWorkspaceTabs.getState().projects[project]
+      const preview = usePreviewWorkbenchStore.getState()
+      const open = preview.items.find(({ id }) => id === item.id)
+      return Boolean(
+        layout &&
+        tabPane(layout, key) === pane &&
+        (!activeOnly ||
+          (layout[pane].active === key &&
+            (pane === 'conversation'
+              ? !layout.conversationCollapsed
+              : preview.panelState === 'open'))) &&
+        open?.type === item.type &&
+        (item.type !== 'file' ||
+          (open.type === 'file' &&
+            open.path === item.path &&
+            open.selectedVersionId === item.selectedVersionId &&
+            open.mtimeMs === item.mtimeMs))
+      )
+    }
+    return (pane && resolveOwner(item, pane, isCurrent)) || { interactions: {}, pdfOwner: null }
+  }
   // Remount replaced file previews and release their renderer-owned resources while collapsed.
   const activeContentKey =
     activeItem?.type === 'file'
@@ -1001,6 +1070,38 @@ const PreviewPanelSurface = ({
         ])
       : (activeItem?.id ?? 'empty')
 
+  const noticePane =
+    actionFailure && presentation && tabPane(presentation.layout, previewTab(actionFailure.itemId))
+  const noticeTarget = noticePane && presentation?.slots[noticePane].body
+  const notice =
+    actionFailure && actionFailure.projectId === activeProjectId ? (
+      <div
+        className="mx-2 my-2 max-h-[50%] shrink-0 overflow-y-auto"
+        data-testid="preview-tab-action-error"
+      >
+        <Alert
+          level="warning"
+          role="alert"
+          title={
+            actionFailure.command === 'copy-path'
+              ? t('Could not copy the file path.')
+              : actionFailure.command === 'download'
+                ? t('Could not download this file.')
+                : t('Could not save this file as an artifact.')
+          }
+          description={actionFailure.fileName}
+          diagnostics={{ mode: 'visible', text: errorDetail(actionFailure.cause) }}
+          actions={{
+            primary: {
+              label: t('Retry'),
+              onClick: () => void retryAction(),
+              loading: retryPendingKeys.has(actionFailure.retryKey)
+            },
+            secondary: { label: t('Close'), onClick: () => setActionFailure(undefined) }
+          }}
+        />
+      </div>
+    ) : null
   return (
     <ActionMenuProvider
       testId="preview-tab-context-menu"
@@ -1013,13 +1114,45 @@ const PreviewPanelSurface = ({
       }}
     >
       <aside
-        id="right-panel"
+        id={presentation ? undefined : 'right-panel'}
         className={cn(
           'relative flex h-full min-w-0 w-full flex-col overflow-hidden bg-bg-10 py-[0.7px]',
           className
         )}
       >
-        {items.length > 0 ? (
+        {presentation ? (
+          panes.map((pane) => (
+            <WorkspaceStrip
+              key={pane}
+              pane={pane}
+              renderPreview={(key) => {
+                const item = items.find((item) => item.id === tabId(key))
+                if (!item) return null
+                const { interactions, pdfOwner } = portsFor(item, pane)
+                return (
+                  <PreviewPdfOwnerContext.Provider value={pdfOwner}>
+                    <PreviewTab
+                      tab={item}
+                      isActive={presentation.layout[pane].active === key}
+                      tabCount={items.length}
+                      containerRef={() => {}}
+                      tabRef={() => {}}
+                      pdfPageCount={item.type === 'file' ? pdfPageCounts.get(item) : undefined}
+                      retryPendingKeys={retryPendingKeys}
+                      onPdfContextError={interactions.onPdfContextError}
+                      onFileActionSuccess={clearActionFailure}
+                      onLinkReadingContext={interactions.onLinkReadingContext}
+                      onUnlinkReadingContext={interactions.onUnlinkReadingContext}
+                      onActivate={() => presentation.select(key)}
+                      onClose={() => presentation.close(key)}
+                      onKeyDown={() => {}}
+                    />
+                  </PreviewPdfOwnerContext.Provider>
+                )
+              }}
+            />
+          ))
+        ) : items.length > 0 ? (
           <div
             data-testid="preview-panel-top-bar"
             className="flex min-w-0 w-full shrink-0 items-start pl-2 pr-14"
@@ -1038,40 +1171,8 @@ const PreviewPanelSurface = ({
             />
           </div>
         ) : null}
-        {actionFailure && actionFailure.projectId === activeProjectId ? (
-          <div
-            className="mx-2 my-2 max-h-[50%] shrink-0 overflow-y-auto"
-            data-testid="preview-tab-action-error"
-          >
-            <Alert
-              level="warning"
-              role="alert"
-              title={
-                actionFailure.command === 'copy-path'
-                  ? t('Could not copy the file path.')
-                  : actionFailure.command === 'download'
-                    ? t('Could not download this file.')
-                    : t('Could not save this file as an artifact.')
-              }
-              description={actionFailure.fileName}
-              diagnostics={{ mode: 'visible', text: errorDetail(actionFailure.cause) }}
-              actions={{
-                primary: {
-                  label: t('Retry'),
-                  onClick: () => void retryAction(),
-                  loading: retryPendingKeys.has(actionFailure.retryKey)
-                },
-                secondary: { label: t('Close'), onClick: () => setActionFailure(undefined) }
-              }}
-            />
-          </div>
-        ) : null}
-        <div
-          className={cn(
-            'min-h-0 min-w-0 flex-1',
-            (activeItem?.type === 'file' || activeItem?.type === 'source') && 'pl-2 pr-1'
-          )}
-        >
+        {notice && noticeTarget ? createPortal(notice, noticeTarget) : notice}
+        <div ref={setLocalBody} className="min-h-0 min-w-0 flex-1">
           {!activeItem ? (
             <PreviewActiveContent
               key={activeContentKey}
@@ -1080,58 +1181,94 @@ const PreviewPanelSurface = ({
             />
           ) : null}
           {items.map((item) => {
-            const isActivePanel = item.id === activeItemId && panelState === 'open'
-            // Tool panels render at this map position whether active or not, so React keeps the
-            // subtree mounted across tab switches. File panels re-create on activation anyway
-            // (contentKey encodes path+mtime), so an inactive one collapses to an empty region.
-            if (item.type === 'tool') {
-              return (
-                <PreviewToolPanel
+            const key = previewTab(item.id)
+            const pane = presentation && tabPane(presentation.layout, key)
+            const ports = portsFor(item, pane || undefined, true)
+            const isActivePanel =
+              presentation && pane
+                ? presentation.layout[pane].active === key &&
+                  (pane === 'conversation'
+                    ? !presentation.layout.conversationCollapsed
+                    : panelState === 'open')
+                : item.id === activeItemId && panelState === 'open'
+            const renderContent = (): React.JSX.Element => {
+              // Tool panels render at this map position whether active or not, so React keeps the
+              // subtree mounted across tab switches. File panels re-create on activation anyway
+              // (contentKey encodes path+mtime), so an inactive one collapses to an empty region.
+              if (item.type === 'tool') {
+                const panel = (
+                  <PreviewToolPanel
+                    key={item.id}
+                    item={item}
+                    isActive={isActivePanel}
+                    restoredPlanResponder={ports.restoredPlanResponder}
+                  />
+                )
+                if (item.toolKind !== 'library' || !resolveOwner) return panel
+                const target = ports.libraryReferenceTarget
+                return (
+                  <LibraryReferenceActionsContext.Provider
+                    value={libraryActions && target ? { ...libraryActions, ...target } : undefined}
+                  >
+                    {panel}
+                  </LibraryReferenceActionsContext.Provider>
+                )
+              }
+
+              if (item.type === 'source') {
+                // Source frames stay mounted while their tabs exist so browser and failure state survive
+                // tab switches. Removing the item still unmounts the whole subtree and releases the page.
+                return (
+                  <PreviewSourcePanel
+                    key={item.id}
+                    item={item}
+                    isActive={isActivePanel}
+                    onClose={removeItem}
+                  />
+                )
+              }
+
+              return isActivePanel && item.type === 'file' ? (
+                <PreviewFilePanel
                   key={item.id}
                   item={item}
-                  isActive={isActivePanel}
-                  restoredPlanResponder={restoredPlanResponder}
+                  contentKey={JSON.stringify([
+                    item.id,
+                    item.source,
+                    item.path,
+                    item.mimeType,
+                    item.size,
+                    item.mtimeMs
+                  ])}
+                  onPdfPageCountChange={reportPdfPageCount}
+                  onClose={(itemId) => {
+                    const before = usePreviewWorkbenchStore.getState().items.length
+                    removeItem(itemId)
+                    return usePreviewWorkbenchStore.getState().items.length < before
+                  }}
+                  {...ports.interactions}
+                />
+              ) : (
+                <section
+                  key={item.id}
+                  role="tabpanel"
+                  id={getPreviewPanelId(item.id)}
+                  aria-labelledby={getPreviewTabId(item.id)}
+                  hidden
                 />
               )
             }
-
-            if (item.type === 'source') {
-              // Source frames stay mounted while their tabs exist so browser and failure state survive
-              // tab switches. Removing the item still unmounts the whole subtree and releases the page.
-              return (
-                <PreviewSourcePanel
-                  key={item.id}
-                  item={item}
-                  isActive={isActivePanel}
-                  onClose={removeItem}
-                />
-              )
-            }
-
-            return isActivePanel && item.type === 'file' ? (
-              <PreviewFilePanel
+            return (
+              <PaneContentHost
                 key={item.id}
-                item={item}
-                contentKey={activeContentKey}
-                onPdfPageCountChange={reportPdfPageCount}
-                onClose={(itemId) => {
-                  const before = usePreviewWorkbenchStore.getState().items.length
-                  removeItem(itemId)
-                  return usePreviewWorkbenchStore.getState().items.length < before
-                }}
-                {...annotationPort}
-                onLinkReadingContext={onLinkReadingContext}
-                onUnlinkReadingContext={onUnlinkReadingContext}
-                onPdfContextError={onPdfContextError}
-              />
-            ) : (
-              <section
-                key={item.id}
-                role="tabpanel"
-                id={getPreviewPanelId(item.id)}
-                aria-labelledby={getPreviewTabId(item.id)}
-                hidden
-              />
+                active={isActivePanel}
+                className={item.type === 'file' || item.type === 'source' ? 'pl-2 pr-1' : undefined}
+                target={presentation ? presentation.slots[pane || 'preview'].body : localBody}
+              >
+                <PreviewPdfOwnerContext.Provider value={ports.pdfOwner}>
+                  {renderContent()}
+                </PreviewPdfOwnerContext.Provider>
+              </PaneContentHost>
             )
           })}
         </div>

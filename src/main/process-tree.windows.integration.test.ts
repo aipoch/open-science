@@ -204,17 +204,21 @@ windows('delegated Windows Job ownership (real processes)', () => {
     const allowedProcessIds = async (): Promise<number[]> => inspectOwnedWindowsProcessIds()
     expect(await allowedProcessIds()).toEqual(expect.arrayContaining([child.pid, descendant]))
     expect(await allowedProcessIds()).not.toContain(unrelated.pid)
-    await expect(
-      inspectInstallationAvailability({ ...location, allowedProcessIds })
-    ).resolves.toBeUndefined()
+    // Windows host scanners can briefly hold the copied executable after process startup.
+    // Require the real availability check to succeed; no foreign PID is exempted.
+    await vi.waitFor(() => inspectInstallationAvailability({ ...location, allowedProcessIds }), {
+      timeout: 5_000,
+      interval: 100
+    })
     const exited = once(child, 'exit')
     child.stdin.write('exit')
     await exited
     expect(alive(descendant)).toBe(true)
     expect(await allowedProcessIds()).toContain(descendant)
-    await expect(
-      inspectInstallationAvailability({ ...location, allowedProcessIds })
-    ).resolves.toBeUndefined()
+    await vi.waitFor(() => inspectInstallationAvailability({ ...location, allowedProcessIds }), {
+      timeout: 5_000,
+      interval: 100
+    })
     // Handoff deliberately drops the admission exemption. A live owned descendant must still block
     // file replacement until the real Job owner confirms teardown.
     await expect(inspectInstallationAvailability(location)).rejects.toMatchObject({

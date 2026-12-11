@@ -1,5 +1,4 @@
 import { scheduleErrorText, scheduleReasonText } from './schedule-reason'
-import { ResizablePanel } from '@/components/ui/resizable'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ArrowRight, Menu, Pencil, SlidersHorizontal } from 'lucide-react'
@@ -79,7 +78,7 @@ export function ScheduleRunPanel({
     }
   }, [initial.id, projectId])
   return (
-    <ResizablePanel id="main-content" defaultSize="60%" minSize="30%">
+    <>
       <section className="flex h-full min-w-0 flex-col overflow-auto">
         <div className="mx-auto w-full max-w-3xl space-y-5 px-6 py-8">
           <header className="flex items-center gap-2">
@@ -176,6 +175,6 @@ export function ScheduleRunPanel({
           />
         )}
       </section>
-    </ResizablePanel>
+    </>
   )
 }

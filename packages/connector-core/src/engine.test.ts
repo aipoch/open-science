@@ -416,6 +416,7 @@ describe('ParserEngine declarative path', () => {
     const init = fetchImpl.mock.calls[0][1] as RequestInit & { headers: Record<string, string> }
     expect(init.method).toBe('POST')
     expect(init.headers['content-type']).toBe('application/json')
+    expect(init.headers).not.toHaveProperty('content-length')
     expect(JSON.parse(init.body as string)).toEqual({ query: 'q', variables: { a: 1 } })
     expect(out).toEqual({ data: { ok: true } })
   })

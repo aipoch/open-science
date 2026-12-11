@@ -21,6 +21,10 @@ import type {
 } from '@aipoch/specialists'
 import { saveBrowserExport } from '@/lib/save-browser-export'
 import type { SpecialistExportSaveResult } from '../../../shared/specialist'
+import type {
+  MarketplaceDownloadProgress,
+  MarketplaceInstallPreview
+} from '../../../shared/specialist-marketplace'
 
 // Draft key for the create-specialist form; edit drafts are keyed by specialist id.
 export const CREATE_SPECIALIST_DRAFT_KEY = '__create__'
@@ -348,3 +352,58 @@ const useSpecialistStore = create<SpecialistStore>((set) => ({
 }))
 
 export { useSpecialistStore }
+
+type SpecialistMarketplaceInstallOperation = {
+  progressId?: string
+  selection?: { skillIds: string[]; connectorIds: string[] }
+  error?: string
+  errorCode?: Extract<SpecialistPackageInstallResult, { status: 'failed' }>['code']
+  recoveryPending?: boolean
+  busy: boolean
+  progress?: MarketplaceDownloadProgress
+  preview?: MarketplaceInstallPreview
+  candidateToken?: string
+}
+
+type SpecialistMarketplaceInstallState = {
+  operations: Record<string, SpecialistMarketplaceInstallOperation>
+  setOperation: (
+    key: string,
+    progressId: string,
+    selection?: SpecialistMarketplaceInstallOperation['selection']
+  ) => void
+  updateOperation: (key: string, patch: Partial<SpecialistMarketplaceInstallOperation>) => void
+  reportProgress: (progress: MarketplaceDownloadProgress) => void
+  reset: () => void
+}
+
+export const useSpecialistMarketplaceInstallStore = create<SpecialistMarketplaceInstallState>(
+  (set) => ({
+    operations: {},
+    setOperation: (key, progressId, selection) =>
+      set((state) => ({
+        operations: { ...state.operations, [key]: { progressId, selection, busy: true } }
+      })),
+    updateOperation: (key, patch) =>
+      set((state) => ({
+        operations: {
+          ...state.operations,
+          [key]: { ...(state.operations[key] ?? { busy: false }), ...patch }
+        }
+      })),
+    reportProgress: (progress) =>
+      set((state) => {
+        const key = `marketplace-release:${progress.sourceId}:${progress.specialistId}:${progress.version}`
+        const operation = state.operations[key]
+        if (!operation?.busy || operation.progressId !== progress.progressId) return state
+        return {
+          operations: { ...state.operations, [key]: { ...operation, progress } }
+        }
+      }),
+    reset: () => set({ operations: {} })
+  })
+)
+
+export const resetSpecialistMarketplaceInstallStoreForTests = (): void => {
+  useSpecialistMarketplaceInstallStore.getState().reset()
+}

@@ -12,6 +12,7 @@ import {
   type PermissionProfileApplication
 } from '../acp/permission-profile-controller'
 import type { PermissionProfileId } from '../../shared/permission-profiles'
+import { REVIEWER_MCP_SERVER_NAME, REVIEWER_MCP_TOOLS } from '../../shared/reviewer'
 import { isTeamProvider, preferredEndpoint } from '../../shared/settings-runtime'
 import { TEAM_USAGE_SESSION_HEADER } from '../../shared/team'
 import type { ModelReasoningEffort } from '@aipoch/providers'
@@ -36,6 +37,7 @@ import { isProductionDelegatedWorkFramework } from '../delegation/production-rea
 import {
   appMcpServerNames,
   modelFacingAppMcpServerName,
+  modelFacingAppMcpToolName,
   renderAppMcpToolReferences
 } from './app-mcp-names'
 
@@ -318,6 +320,10 @@ const buildOpencodeSessionPlugin = (
 }
 
 export const OPENCODE_NOTEBOOK_CHECK_COMMAND = 'open-science-notebook-check'
+export const OPENCODE_REVIEWER_MODE_ID = 'open-science-reviewer'
+export const OPENCODE_REVIEWER_TOOL_NAMES = Object.values(REVIEWER_MCP_TOOLS).map((tool) =>
+  modelFacingAppMcpToolName('opencode', REVIEWER_MCP_SERVER_NAME, tool)
+)
 
 const buildOpencodeV2Plugin = (provider: ResolvedProvider, ctx: ModelConfigContext): string => {
   const models = opencodeModelCatalog(provider, ctx.reasoningEffort, ctx.providerModelCatalog)
@@ -329,7 +335,8 @@ const buildOpencodeV2Plugin = (provider: ResolvedProvider, ctx: ModelConfigConte
     .map((entry) => resolveOpencodeEndpoint(entry.provider).providerId)
   return [
     'import { Plugin } from "@opencode/plugin"',
-    `const servers = new Set(${JSON.stringify(appMcpServerNames('opencode'))})`,
+    `const servers = new Set(${JSON.stringify([...appMcpServerNames('opencode'), REVIEWER_MCP_SERVER_NAME])})`,
+    `const reviewerTools = new Set(${JSON.stringify(OPENCODE_REVIEWER_TOOL_NAMES)})`,
     `const providerIDs = new Set(${JSON.stringify(providerIds)})`,
     `const teamProviderIDs = new Set(${JSON.stringify(teamProviderIds)})`,
     'export default Plugin.define({',
@@ -376,6 +383,13 @@ const buildOpencodeV2Plugin = (provider: ResolvedProvider, ctx: ModelConfigConte
     '      } while (Date.now() < deadline)',
     '      throw new Error("OpenCode app tools did not become ready. Reconnect the session and try again.")',
     '    })',
+    // OpenCode 2.2.7 includes skill in the model tool catalog even when its permission is deny.
+    '    await ctx.session.hook("context", event => {',
+    `      if (event.agent !== ${JSON.stringify(OPENCODE_REVIEWER_MODE_ID)}) return`,
+    '      for (const name of Object.keys(event.tools)) {',
+    '        if (!reviewerTools.has(name)) delete event.tools[name]',
+    '      }',
+    '    })',
     '    await ctx.session.hook("model.request", event => {',
     '      if (providerIDs.has(event.model.providerID)) event.headers["x-opencode-session"] = event.sessionID',
     `      if (event.kind === "primary" && teamProviderIDs.has(event.model.providerID)) event.headers["${TEAM_USAGE_SESSION_HEADER}"] = event.sessionID`,
@@ -384,6 +398,39 @@ const buildOpencodeV2Plugin = (provider: ResolvedProvider, ctx: ModelConfigConte
     '})',
     ''
   ].join('\n')
+}
+
+const buildOpencodeReviewerConfig = (v2: boolean): Record<string, unknown> => {
+  const reviewer = { mode: 'primary', description: 'Review the audited turn.' }
+  if (v2) {
+    return {
+      agents: {
+        [OPENCODE_REVIEWER_MODE_ID]: {
+          ...reviewer,
+          permissions: [
+            { action: '*', resource: '*', effect: 'deny' },
+            ...OPENCODE_REVIEWER_TOOL_NAMES.map((action) => ({
+              action,
+              resource: '*',
+              effect: 'ask'
+            }))
+          ]
+        }
+      }
+    }
+  }
+  return {
+    agent: {
+      ...OPENCODE_DISABLED_NATIVE_AGENTS,
+      [OPENCODE_REVIEWER_MODE_ID]: {
+        ...reviewer,
+        permission: {
+          '*': 'deny',
+          ...Object.fromEntries(OPENCODE_REVIEWER_TOOL_NAMES.map((name) => [name, 'ask']))
+        }
+      }
+    }
+  }
 }
 
 const buildOpencodeModelConfig = (
@@ -743,6 +790,7 @@ export const createOpencodeFramework = ({
             ctx.providerModelCatalog,
             ctx.storageRoot
           ),
+          ...buildOpencodeReviewerConfig(v2PluginDir !== undefined),
           instructions: instructionPaths,
           ...(v2PluginDir ? { plugins: [v2PluginDir] } : {}),
           ...(ctx.skillDiscovery

@@ -8,6 +8,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import JSZip from 'jszip'
 import { utils as spreadsheetUtils, write as writeSpreadsheet } from 'styled-exceljs'
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import {
   appendFile,
   chmod,
@@ -334,6 +335,21 @@ const submitReviewerPass = async (sessionId, prompt = '') => {
     }
     const turn = await callTool('read_turn', {})
     const blocks = JSON.parse(turn.content?.[0]?.text ?? '[]')
+    const retryFixture = blocks.find(
+      (block) => block.role === 'user' && block.content?.startsWith('Reviewer retry fixture: ')
+    )
+    if (retryFixture) {
+      const marker = releaseGateFromPrompt(retryFixture.content, 'Reviewer retry fixture: ')
+      if (existsSync(`${marker}-submit`)) {
+        await callTool('submit_findings', { checks: [] })
+      } else if (
+        prompt.startsWith('The previous turn ended without an accepted review submission.')
+      ) {
+        await writeFile(`${marker}-recovery`, 'ready')
+        await waitForReleaseFile(`${marker}-release`)
+      }
+      return true
+    }
     const reproBlock = blocks.find(
       (block) => block.role === 'agent' && block.content?.startsWith('AUTO_REVIEW_REPRO_')
     )
@@ -863,13 +879,13 @@ const assertValidModelLimits = () => {
   }
 }
 
-const inlineThinkingModelOptions = () => {
+const inlineThinkingModelOptions = (reviewerSession = false) => {
   const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT ?? '{}')
   const route = Object.entries(config.provider ?? {}).find(
     ([, provider]) => provider?.models?.['MiniMax-M3']
   )
-  if (!route) return []
-  const value = `${route[0]}/MiniMax-M3`
+  const value = reviewerSession ? config.model : route && `${route[0]}/MiniMax-M3`
+  if (!value) return []
   return [
     {
       type: 'select',
@@ -877,7 +893,7 @@ const inlineThinkingModelOptions = () => {
       category: 'model',
       name: 'Model',
       currentValue: value,
-      options: [{ value, name: 'MiniMax-M3' }]
+      options: [{ value, name: value.slice(value.indexOf('/') + 1) }]
     }
   ]
 }
@@ -1747,11 +1763,24 @@ if (process.argv.includes('--version')) {
         createGateClosedFile,
         mcpServers
       })
-      return { sessionId, configOptions: inlineThinkingModelOptions() }
+      const reviewerSession = mcpServers.some(
+        (server) => server.name.replaceAll('_', '-') === 'open-science-reviewer'
+      )
+      return { sessionId, configOptions: inlineThinkingModelOptions(reviewerSession) }
     })
     .onRequest(acp.methods.agent.session.setConfigOption, () => ({
       configOptions: inlineThinkingModelOptions()
     }))
+    .onRequest(acp.methods.agent.session.setMode, ({ params: { sessionId, modeId } }) => {
+      const session = sessionRoutes.get(sessionId)
+      const hasReviewerServer = session?.mcpServers.some(
+        (server) => server.name.replaceAll('_', '-') === 'open-science-reviewer'
+      )
+      if (modeId !== 'open-science-reviewer' || !hasReviewerServer) {
+        throw acp.RequestError.invalidParams({}, 'Unknown session mode')
+      }
+      return {}
+    })
     .onRequest(acp.methods.agent.session.resume, async (context) => {
       await failResumeAttachmentWhenRequested(context.params.cwd)
       const mcpServers = context.params.mcpServers ?? []
@@ -3168,6 +3197,43 @@ if (process.argv.includes('--version')) {
         } else if (prompt.includes(kernelRecoveryRequest)) {
           reply = await withMcpClient(context.params.sessionId, 'open-science-notebook', (client) =>
             exerciseKernelRecovery(client, prompt, toolResult)
+          )
+        } else if (prompt.includes('Hold the Notebook Shell stop fixture.')) {
+          const sessionId = context.params.sessionId
+          const outcome = await Promise.race([
+            waitForSessionCancellation(sessionId).then(() => 'cancelled'),
+            withMcpClient(sessionId, 'open-science-notebook', async (client) => {
+              await client.callTool(
+                {
+                  name: 'bash_execute',
+                  arguments: {
+                    command:
+                      "Set-Content -LiteralPath (Join-Path $env:TEMP 'e2e-held-file.txt') -Value 'Notebook stop E2E'; Start-Sleep -Seconds 120"
+                  }
+                },
+                undefined,
+                { timeout: 130_000 }
+              )
+              return 'end_turn'
+            })
+          ])
+          return { stopReason: outcome }
+        } else if (prompt.includes('Check the Notebook Shell recovered.')) {
+          reply = await withMcpClient(
+            context.params.sessionId,
+            'open-science-notebook',
+            async (client) => {
+              const result = await client.callTool(
+                {
+                  name: 'bash_execute',
+                  arguments: { command: "Write-Output 'NOTEBOOK_SHELL_RECOVERED'" }
+                },
+                undefined,
+                { timeout: 120_000 }
+              )
+              if (result.isError) throw new Error(JSON.stringify(result.content))
+              return 'NOTEBOOK_SHELL_RECOVERED'
+            }
           )
         } else if (prompt.includes('Verify Windows REPL lifecycle.')) {
           reply = await verifyWindowsReplLifecycle(context.params.sessionId)

@@ -1109,13 +1109,17 @@ describe('notebook shell process behavior', () => {
     }
   )
 
-  it.each([false, true])(
-    'returns a stable failure instead of trusting an exit when sandbox cleanup is incomplete (processes terminated: %s)',
-    async (processesTerminated) => {
+  it.each([
+    { stage: 'process', processesTerminated: false, networkClosed: true },
+    { stage: 'network', processesTerminated: true, networkClosed: false },
+    { stage: 'files', processesTerminated: true, networkClosed: true }
+  ])(
+    'reports a stable Shell cleanup failure for $stage',
+    async ({ stage, processesTerminated, networkClosed }) => {
       const runtimeRoot = await mkdtemp(join(tmpdir(), 'os-shell-incomplete-cleanup-'))
       const cleanup = vi.fn(async () => ({
         processesTerminated,
-        networkClosed: true,
+        networkClosed,
         temporaryResourcesRemoved: false
       }))
       const processSandbox: NotebookProcessSandbox = {
@@ -1148,11 +1152,12 @@ describe('notebook shell process behavior', () => {
           stdout: 'finished',
           stderr:
             'SHELL_CLEANUP_INCOMPLETE: Shell execution cleanup did not complete; the result is not trusted.' +
-            (processesTerminated
+            (processesTerminated && networkClosed
               ? ' Managed processes stopped and the network closed. Temporary resources could not be removed.'
               : ''),
           exitCode: null,
           errorCode: 'shell-cleanup-incomplete',
+          stopFailure: { stage },
           recovery: { execution: 'may-have-run', retryAfter: 'cleanup-verified' }
         })
         expect(cleanup).toHaveBeenCalledOnce()

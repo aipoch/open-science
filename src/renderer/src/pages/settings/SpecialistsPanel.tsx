@@ -334,6 +334,7 @@ const SpecialistsPanel = ({
   const [deleteSkillsExpanded, setDeleteSkillsExpanded] = useState(false)
   const [deleteBusy, setDeleteBusy] = useState(false)
   const [deletePreviewBusy, setDeletePreviewBusy] = useState(false)
+  const [deletePreviewId, setDeletePreviewId] = useState<string>()
   const deletePreviewInFlight = useRef(false)
   const [deleteError, setDeleteError] = useState<string | undefined>()
   const isLocalWeb = isLocalWebSurface()
@@ -500,6 +501,7 @@ const SpecialistsPanel = ({
     if (deletePreviewInFlight.current || catalogReadOnly) return
     deletePreviewInFlight.current = true
     setDeletePreviewBusy(true)
+    setDeletePreviewId(item.id)
     setDeleteError(undefined)
     setDeleteSkillIds(new Set())
     setDeleteSkillsExpanded(false)
@@ -518,6 +520,7 @@ const SpecialistsPanel = ({
       .finally(() => {
         deletePreviewInFlight.current = false
         setDeletePreviewBusy(false)
+        setDeletePreviewId(undefined)
       })
   }
 
@@ -926,10 +929,16 @@ const SpecialistsPanel = ({
     return (
       <>
         <SpecialistMarketplace
+          key={
+            view.kind === 'marketplace-release'
+              ? `${view.kind}:${view.sourceId}:${view.id}:${view.version}`
+              : view.kind
+          }
           view={view}
           onNavigate={onNavigate}
           addAction={<SpecialistAddMenu onNavigate={onNavigate} />}
           uninstallBusy={deletePreviewBusy || deleteBusy}
+          uninstallBusyId={deletePreviewId ?? deletingItem?.id}
           uninstallError={deleteError && !deletingItem ? t(deleteError) : undefined}
           onUninstall={
             !catalogReadOnly &&
