@@ -890,11 +890,13 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
     const itemIdentityKey = `${sourceItem.projectId ?? ''}:${sourceItem.source ?? 'artifact'}:${sourceItem.id}:${sourceItem.managedFileId ?? ''}:${sourceItem.artifactId ?? ''}:${sourceItem.selectedVersionId ?? ''}:${sourceItem.managedFileId ? '' : sourceItem.path}`
     const previewItem = versionOverride?.key === itemIdentityKey ? versionOverride.item : sourceItem
     const projectId = previewItem.projectId ?? activeProjectId
+    const pdfOwner = useContext(PreviewPdfOwnerContext)
     const previewIdentityKey = `${previewItem.projectId ?? ''}:${previewItem.source ?? 'artifact'}:${previewItem.id}:${previewItem.managedFileId ?? ''}:${previewItem.artifactId ?? ''}:${previewItem.selectedVersionId ?? ''}:${previewItem.path}`
     const managedWorkflow = useManagedVersionWorkflow({
       item: previewItem,
       sourceItem,
       projectId,
+      stagedUploadIds: pdfOwner === null ? [] : pdfOwner?.stagedUploadIds,
       mode,
       setMode,
       t
@@ -1097,7 +1099,6 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
     const actionItem = imageEditorItem ?? resolvedPreviewItem
     const provenanceItem =
       mode === 'edit' && editBaseline ? editBaseline.item : (imageEditorItem ?? contentItem)
-    const pdfOwner = useContext(PreviewPdfOwnerContext)
     const {
       action: linkedPdfContextAction,
       readingContextBindingId,
