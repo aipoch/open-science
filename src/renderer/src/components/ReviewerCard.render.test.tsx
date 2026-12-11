@@ -959,14 +959,17 @@ describe('ReviewerCard — rubric module assertion', () => {
     expect(REVIEWER_RUBRIC_SYSTEM_PROMPT_APPEND).toContain('contradicts')
   })
 
-  it('rubric contains the once-accepted submit_findings contract', async () => {
+  it('rubric explains that the application keeps the first accepted submission', async () => {
     const { REVIEWER_RUBRIC_SYSTEM_PROMPT_APPEND } = await import('../../../main/reviewer/rubric')
-    expect(REVIEWER_RUBRIC_SYSTEM_PROMPT_APPEND).toContain('submit_findings')
-    expect(REVIEWER_RUBRIC_SYSTEM_PROMPT_APPEND).toContain('one accepted')
     expect(REVIEWER_RUBRIC_SYSTEM_PROMPT_APPEND).toContain(
-      'validation error is not an accepted submission'
+      'Submit your structured checks through submit_findings.'
     )
-    expect(REVIEWER_RUBRIC_SYSTEM_PROMPT_APPEND).toMatch(/one accepted submit_findings submission/i)
+    expect(REVIEWER_RUBRIC_SYSTEM_PROMPT_APPEND).toContain(
+      'The application keeps the first accepted submission as the review result.'
+    )
+    expect(REVIEWER_RUBRIC_SYSTEM_PROMPT_APPEND).toMatch(
+      /Use validation feedback to correct the\s+input and retry/
+    )
   })
 
   it('rubric scopes Phase-1 reference-checking to in-session sources only', async () => {
