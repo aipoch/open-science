@@ -15,6 +15,7 @@ import {
   buildConfiguredModelCatalog,
   configuredModelKey,
   parseConfiguredModelKey,
+  resolveEffectiveCatalogModel,
   type ConfiguredModelCatalogEntry
 } from '../../../../shared/configured-model-catalog'
 import {
@@ -111,9 +112,10 @@ const ModelPolicySelect = (props: ModelPolicySelectProps): React.JSX.Element => 
     ? providers.find((provider) => provider.id === selectedEntry.providerId)
     : undefined
   const activeProvider = providers.find((provider) => provider.id === activeProviderId)
-  const activeModel = useSettingsStore((state) => state.activeModel) ?? activeProvider?.model
+  const activeModel = useSettingsStore((state) => state.activeModel)
+  const effectiveActiveModel = resolveEffectiveCatalogModel(activeProvider, activeModel, catalog)
   const effortProvider = configuration.mode === 'inherit' ? activeProvider : selectedProvider
-  const effortModel = configuration.mode === 'inherit' ? activeModel : selectedEntry?.model
+  const effortModel = configuration.mode === 'inherit' ? effectiveActiveModel : selectedEntry?.model
   const effortProfile = effortModel
     ? resolveProviderReasoningEffortProfile(effortProvider, effortModel)
     : undefined
@@ -263,7 +265,7 @@ const ModelPolicySelect = (props: ModelPolicySelectProps): React.JSX.Element => 
               <SelectItem value={DISABLED_KEY}>{disabledLabel}</SelectItem>
             </SelectContent>
           </Select>
-        ) : configuration.mode === 'inherit' && !isSessionDetails ? (
+        ) : configuration.mode === 'inherit' && (!isSessionDetails || !effortModel) ? (
           <Select value={INHERIT_KEY} disabled>
             <SelectTrigger aria-label={reasoningEffortAriaLabel}>
               <SelectValue />
@@ -294,7 +296,9 @@ const ModelPolicySelect = (props: ModelPolicySelectProps): React.JSX.Element => 
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {!isSessionDetails ? <SelectItem value="default">{t('Default')}</SelectItem> : null}
+              {!isSessionDetails || selectedEffortIntent === 'default' ? (
+                <SelectItem value="default">{t('Default')}</SelectItem>
+              ) : null}
               {effortControl?.options.map((option) => (
                 <SelectItem key={option.intent} value={option.intent}>
                   {option.label}
