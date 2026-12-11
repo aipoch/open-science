@@ -28,6 +28,12 @@ type ReviewStore = ReviewStoreData & {
   ) => ReviewWithChecks | undefined
 }
 
+// A run ID is terminal once its assessment or fix loop ends. The backing row can still
+// say "running" when the terminal state could only be delivered by a push.
+const compareReviewVersions = (left: ReviewWithChecks, right: ReviewWithChecks): number =>
+  Number(left.lifecycle !== 'running') - Number(right.lifecycle !== 'running') ||
+  left.updatedAt - right.updatedAt
+
 // Inserts or replaces a review in the list by id, keeping the list in createdAt desc order. `stale` is
 // transient (never sent by a push and only computed on load), so a same-id update that doesn't carry an
 // explicit stale result inherits the current one — otherwise a plain reviewer:updated push would drop a
@@ -37,7 +43,7 @@ const upsertReview = (
   updated: ReviewWithChecks
 ): ReviewWithChecks[] => {
   const current = reviews.find((r) => r.id === updated.id)
-  if (current && updated.updatedAt < current.updatedAt) {
+  if (current && compareReviewVersions(updated, current) < 0) {
     // A delayed push may still be the only copy carrying the captured log after a newer list load
     // (which intentionally omits it). Keep the newer review data without discarding that log.
     if (current.reviewerLog.length === 0 && updated.reviewerLog.length > 0) {
@@ -63,8 +69,8 @@ const upsertReview = (
 // Merges a freshly-loaded snapshot into the existing list. A focus-triggered load reads a DB snapshot
 // and then does slow scope hashing; meanwhile a push (e.g. a fix-loop resolving a finding) can update
 // the store. A load carries two kinds of information that must be merged differently:
-//   - review/finding DATA: authoritative only when strictly newer than what's in the store. Fix-loop
-//     finding updates bump Review.updatedAt, so a stale load is strictly older and must NOT overwrite.
+//   - review/finding data: terminal state outranks running state. Within those states, a load
+//     replaces data only when its Review.updatedAt is strictly newer.
 //   - the `stale` flag: applied whenever the load actually COMPUTED it (an explicit boolean), even when
 //     the load isn't newer — that's how a focus reload surfaces an edit to an otherwise-unchanged
 //     review, and it only sets the flag on the retained review (never reverts finding data). A load that
@@ -86,7 +92,7 @@ const mergeLoadedReviews = (
     // clear a known outdated marker. This holds on BOTH branches, so even a newer payload with a failed
     // recompute keeps the existing stale rather than replacing it with undefined.
     const stale = review.stale ?? current.stale
-    const base = review.updatedAt > current.updatedAt ? review : current
+    const base = compareReviewVersions(review, current) > 0 ? review : current
     // The list projection omits the log. A newer summary must still inherit the log already held
     // for this Review (from a push or an earlier full load) instead of replacing it with [].
     const reviewerLog =

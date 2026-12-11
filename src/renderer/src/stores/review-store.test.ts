@@ -64,6 +64,54 @@ describe('review store', () => {
     )
   })
 
+  it('keeps a terminal push over a running snapshot even when storage has a newer timestamp', async () => {
+    const oldRunning = makeReview({ lifecycle: 'running', outcome: null, updatedAt: 3_000 })
+    const failed = makeReview({ lifecycle: 'error', outcome: null, updatedAt: 2_000 })
+    const otherSessionRunning = { ...oldRunning, sessionId: 'session-2' }
+    const otherProjectRunning = { ...oldRunning, projectId: 'project-2' }
+    const newRun = { ...oldRunning, id: 'review-2', createdAt: 3_000 }
+
+    const store = useReviewStore.getState()
+    store.handleReviewUpdate({ review: oldRunning })
+    store.handleReviewUpdate({ review: otherSessionRunning })
+    store.handleReviewUpdate({ review: otherProjectRunning })
+    const getForSession = vi.fn().mockResolvedValue([oldRunning])
+    vi.stubGlobal('window', { api: { reviewer: { getForSession } } })
+
+    try {
+      const loading = store.loadReviewsForSession('session-1', 'project-1')
+      store.handleReviewUpdate({ review: failed })
+      store.handleReviewUpdate({ review: newRun })
+
+      await loading
+      store.handleReviewUpdate({ review: oldRunning })
+      store.handleReviewUpdate({ review: { ...failed, updatedAt: 4_000 } })
+
+      expect(store.getReviewsForSession('session-1', 'project-1')).toEqual([
+        newRun,
+        { ...failed, updatedAt: 4_000 }
+      ])
+      expect(store.getReviewsForSession('session-2', 'project-1')).toEqual([otherSessionRunning])
+      expect(store.getReviewsForSession('session-1', 'project-2')).toEqual([otherProjectRunning])
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('reads a durable incomplete review on the first history load', async () => {
+    const failed = makeReview({ lifecycle: 'error', outcome: null })
+    const getForSession = vi.fn().mockResolvedValue([failed])
+    vi.stubGlobal('window', { api: { reviewer: { getForSession } } })
+
+    try {
+      const store = useReviewStore.getState()
+      await store.loadReviewsForSession('session-1', 'project-1')
+      expect(store.getReviewForTurn('session-1', 'turn-1', 'project-1')).toEqual(failed)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('retains an unverified history marker across pushes and clears it on successful retry', async () => {
     const unverified = makeReview({ verificationUnavailable: true })
     const getForSession = vi

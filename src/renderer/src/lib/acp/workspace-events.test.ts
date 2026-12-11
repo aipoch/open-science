@@ -16,6 +16,7 @@ import {
   type PersistedChatSession,
   type SaveSessionOptions
 } from '../../../../shared/session-persistence'
+import { isRendererFailureReport } from '../../../../shared/diagnostics'
 import { applyRuntimeSessionEvents } from '../../../../shared/runtime-session-projection'
 import type { ActivePlanProjection } from '../../../../shared/session-plan/contract'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -86,16 +87,19 @@ const acknowledgeConversationCommands = (
 const stubReviewerApi = (
   reviewerRun: ReturnType<typeof vi.fn>,
   saveSession: SessionSaveBoundary = async (session) => session
-): void => {
+): ReturnType<typeof vi.fn> => {
+  const reportRendererFailure = vi.fn()
   vi.stubGlobal('window', {
     api: {
       reviewer: { run: reviewerRun },
+      diagnostics: { reportRendererFailure },
       sessions: {
         saveSession: async (session: PersistedChatSession, options?: SaveSessionOptions) =>
           acknowledgeConversationCommands((await saveSession(session)) ?? session, options)
       }
     }
   })
+  return reportRendererFailure
 }
 
 // Creates a pending permission request tied to the default test session.
@@ -4096,6 +4100,47 @@ describe('workspace runtime events', () => {
       vi.unstubAllGlobals()
     })
 
+    it.each(['reviewer-auto-save', 'reviewer-auto-start'] as const)(
+      'reports thrown automatic start failures through the filtered diagnostics bridge (%s)',
+      async (context) => {
+        const failure = new Error('Raw error containing /private/session data')
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+        const reviewerRun = vi.fn().mockRejectedValue(failure)
+        const report = stubReviewerApi(reviewerRun)
+        const saveSession = vi.fn<SessionSaveBoundary>(async (session) => session)
+        const failedToSave = context === 'reviewer-auto-save'
+        if (failedToSave) saveSession.mockRejectedValue(failure)
+
+        try {
+          useSessionStore.getState().setAutoReviewEnabled('transport-session-1', true)
+          useSessionStore.getState().appendAgentMessageChunk({
+            sessionId: 'transport-session-1',
+            streamId: 'stream-1',
+            eventId: 'event-agent-1',
+            content: 'Analysis complete'
+          })
+
+          await applyWorkspaceRuntimeEvent(createEvent({ id: 'stop-1', kind: 'stop' }), {
+            saveSession
+          })
+          await vi.runAllTimersAsync()
+
+          expect(reviewerRun).toHaveBeenCalledTimes(failedToSave ? 0 : 1)
+          expect(warn).toHaveBeenCalledWith('Automatic review could not start', failure)
+          expect(report).toHaveBeenCalledOnce()
+          expect(report).toHaveBeenCalledWith(
+            expect.objectContaining({ source: 'handled-error', surface: 'workspace', context })
+          )
+          const payload = report.mock.calls[0][0]
+          expect(isRendererFailureReport(payload)).toBe(true)
+          expect(JSON.stringify(payload)).not.toContain('Raw error')
+        } finally {
+          warn.mockRestore()
+          vi.unstubAllGlobals()
+        }
+      }
+    )
+
     it('does not trigger a review when autoReviewEnabled is false', async () => {
       const reviewerRun = vi.fn().mockResolvedValue(undefined)
 
@@ -4202,7 +4247,7 @@ describe('workspace runtime events', () => {
         .fn()
         .mockResolvedValueOnce({ started: false, reason: 'not-found' }) // session not on disk yet
         .mockResolvedValueOnce({ started: true }) // flushed by the time the retry runs
-      stubReviewerApi(reviewerRun)
+      const report = stubReviewerApi(reviewerRun)
 
       useSessionStore.getState().setAutoReviewEnabled('transport-session-1', true)
       useSessionStore.getState().appendAgentMessageChunk({
@@ -4217,6 +4262,7 @@ describe('workspace runtime events', () => {
       await vi.runAllTimersAsync()
 
       expect(reviewerRun).toHaveBeenCalledTimes(2)
+      expect(report).not.toHaveBeenCalled()
 
       vi.useRealTimers()
       vi.unstubAllGlobals()
@@ -4231,7 +4277,7 @@ describe('workspace runtime events', () => {
         .fn()
         .mockResolvedValueOnce({ started: false, reason: 'already-in-flight' })
         .mockResolvedValueOnce({ started: true }) // would be a DUPLICATE if wrongly retried
-      stubReviewerApi(reviewerRun)
+      const report = stubReviewerApi(reviewerRun)
 
       useSessionStore.getState().setAutoReviewEnabled('transport-session-1', true)
       useSessionStore.getState().appendAgentMessageChunk({
@@ -4246,6 +4292,7 @@ describe('workspace runtime events', () => {
 
       // Exactly one call: already-in-flight is non-retryable, so no duplicate is launched.
       expect(reviewerRun).toHaveBeenCalledTimes(1)
+      expect(report).not.toHaveBeenCalled()
 
       vi.useRealTimers()
       vi.unstubAllGlobals()
@@ -4257,7 +4304,8 @@ describe('workspace runtime events', () => {
         .fn()
         .mockResolvedValueOnce({ started: false, reason: 'run-failed' })
         .mockResolvedValueOnce({ started: true })
-      stubReviewerApi(reviewerRun)
+      const report = stubReviewerApi(reviewerRun)
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
 
       useSessionStore.getState().setAutoReviewEnabled('transport-session-1', true)
       useSessionStore.getState().appendAgentMessageChunk({
@@ -4271,6 +4319,12 @@ describe('workspace runtime events', () => {
       await vi.runAllTimersAsync()
 
       expect(reviewerRun).toHaveBeenCalledTimes(1)
+      expect(report).toHaveBeenCalledOnce()
+      expect(report).toHaveBeenCalledWith(
+        expect.objectContaining({ context: 'reviewer-auto-start' })
+      )
+      expect(warn).toHaveBeenCalledWith('Automatic review did not start', new Error('run-failed'))
+      warn.mockRestore()
 
       vi.useRealTimers()
       vi.unstubAllGlobals()
@@ -4280,7 +4334,8 @@ describe('workspace runtime events', () => {
       // A retryable reason that never resolves (e.g. session genuinely gone): retries must be bounded.
       vi.useFakeTimers()
       const reviewerRun = vi.fn().mockResolvedValue({ started: false, reason: 'not-found' })
-      stubReviewerApi(reviewerRun)
+      const report = stubReviewerApi(reviewerRun)
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
 
       useSessionStore.getState().setAutoReviewEnabled('transport-session-1', true)
       useSessionStore.getState().appendAgentMessageChunk({
@@ -4295,6 +4350,12 @@ describe('workspace runtime events', () => {
 
       // AUTO_REVIEW_START_ATTEMPTS attempts, then it gives up.
       expect(reviewerRun).toHaveBeenCalledTimes(4)
+      expect(report).toHaveBeenCalledOnce()
+      expect(report).toHaveBeenCalledWith(
+        expect.objectContaining({ context: 'reviewer-auto-start' })
+      )
+      expect(warn).toHaveBeenCalledWith('Automatic review did not start', new Error('not-found'))
+      warn.mockRestore()
 
       vi.useRealTimers()
       vi.unstubAllGlobals()
@@ -4361,7 +4422,7 @@ describe('workspace runtime events', () => {
         .mockResolvedValueOnce({ started: false, reason: 'not-found' })
         .mockResolvedValueOnce({ started: false, reason: 'already-reviewed' })
         .mockResolvedValue({ started: true }) // would be a DUPLICATE if wrongly retried again
-      stubReviewerApi(reviewerRun)
+      const report = stubReviewerApi(reviewerRun)
 
       useSessionStore.getState().setAutoReviewEnabled('transport-session-1', true)
       useSessionStore.getState().appendAgentMessageChunk({
@@ -4376,6 +4437,7 @@ describe('workspace runtime events', () => {
 
       // Stopped at already-reviewed on attempt 1 — no third (duplicate) call.
       expect(reviewerRun).toHaveBeenCalledTimes(2)
+      expect(report).not.toHaveBeenCalled()
 
       vi.useRealTimers()
       vi.unstubAllGlobals()

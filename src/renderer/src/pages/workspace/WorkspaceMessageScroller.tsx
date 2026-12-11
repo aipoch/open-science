@@ -614,7 +614,7 @@ type WorkspaceMessageReviewProps = {
   turnMessageId: string
   activeBranchMessageIds: ReadonlySet<string>
   onGoToTranscript: (intent: GoToTranscriptIntent) => void
-  onRerun: (review: ReviewWithChecks) => Promise<boolean>
+  onRerun?: (review: ReviewWithChecks) => Promise<boolean>
 }
 
 // Keep reviewer updates local to their card. Subscribing the transcript parent to the whole Session
@@ -2822,7 +2822,7 @@ const WorkspaceMessageScrollerImpl = ({
                             turnMessageId={item.message.id}
                             activeBranchMessageIds={activeBranchMessageIds}
                             onGoToTranscript={handleGoToTranscript}
-                            onRerun={handleRerunReview}
+                            onRerun={activeSession?.packageOrigin ? undefined : handleRerunReview}
                           />
                         ) : null}
                         {forkDivider(item.id)}
@@ -2888,7 +2888,7 @@ const WorkspaceMessageScrollerImpl = ({
                             turnMessageId={item.message.id}
                             activeBranchMessageIds={activeBranchMessageIds}
                             onGoToTranscript={handleGoToTranscript}
-                            onRerun={handleRerunReview}
+                            onRerun={activeSession?.packageOrigin ? undefined : handleRerunReview}
                           />
                         ) : null}
                         {forkDivider(item.id)}

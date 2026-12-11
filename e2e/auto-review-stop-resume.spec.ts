@@ -1,4 +1,5 @@
-import { writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { expect, type Page } from '@playwright/test'
 import type { PersistedChatSession } from '../src/shared/session-persistence'
 import type { ReviewWithChecks } from '../src/shared/reviewer'
@@ -20,6 +21,114 @@ async function snapshot(
     return { session, reviews }
   })
 }
+
+test('an incomplete review can be rerun from the original conversation or an imported fork', async ({
+  app
+}, testInfo) => {
+  test.setTimeout(180_000)
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await createProjectViaUi(page, 'Review retry')
+  await mkdir(testInfo.outputDir, { recursive: true })
+  const marker = testInfo.outputPath('reviewer-retry')
+  await submitPromptViaUi(page, `Reviewer retry fixture: ${JSON.stringify(marker)}`)
+
+  const actions = page.getByTestId('composer-plus-trigger')
+  await expect(
+    page.getByText('Deterministic reply: Summarize the deterministic fixture.', { exact: true })
+  ).toBeVisible()
+  await actions.click()
+  await page.getByRole('menuitem', { name: 'Request review', exact: true }).click()
+  await expect.poll(() => existsSync(`${marker}-recovery`)).toBe(true)
+  await expect(page.getByTestId('reviewer-running-state')).toBeVisible()
+  await writeFile(`${marker}-release`, 'end recovery without a submission')
+
+  const incomplete = page.getByText('This reply has no review result yet.', { exact: true })
+  await expect(incomplete).toBeVisible()
+  await expect(page.getByTestId('reviewer-running-state')).toHaveCount(0)
+  const { session, reviews } = await snapshot(page)
+  expect(reviews).toHaveLength(1)
+  expect(reviews[0].lifecycle).toBe('error')
+
+  const replay = page.getByTestId('replay-panel').filter({ visible: true })
+  const returnFromIncompleteReplay = async (): Promise<void> => {
+    const progress = replay.getByRole('slider', { name: 'Replay progress' })
+    await progress.focus()
+    await progress.press('End')
+    await replay.locator('[data-replay-review]').getByTestId('tool-group-header').click()
+    await expect(
+      replay.getByText('This reply has no review result yet.', { exact: true })
+    ).toBeVisible()
+    await expect(replay.getByRole('button', { name: 'Re-run review', exact: true })).toHaveCount(0)
+    await replay.getByRole('button', { name: 'Back to conversation', exact: true }).click()
+    await expect(replay).toHaveCount(0)
+  }
+  const row = page.locator(`[data-session-preview][data-session-id="${session.id}"]`)
+  await row.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'View replay', exact: true }).click()
+  await returnFromIncompleteReplay()
+
+  await app.configureSessionPackageDialogs()
+  await page.evaluate(
+    ({ projectId, sessionId }) => {
+      void window.api.sessions.exportPackage({ projectId, sessionId })
+    },
+    { projectId: session.projectId, sessionId: session.id }
+  )
+  const exporting = page.getByRole('dialog', { name: 'Export Session package', exact: true })
+  await exporting.getByRole('button', { name: 'Choose save location…', exact: true }).click()
+  await expect(exporting.getByText('Session package exported', { exact: true })).toBeVisible()
+  await exporting.getByRole('button', { name: 'Close', exact: true }).click()
+
+  await writeFile(`${marker}-submit`, 'submit a valid empty review on the manual rerun')
+  await page.getByRole('button', { name: 'Re-run review', exact: true }).click()
+  await expect
+    .poll(
+      async () =>
+        (await snapshot(page)).reviews.find((review) => review.id !== reviews[0].id)?.lifecycle
+    )
+    .toBe('complete')
+  const rerun = (await snapshot(page)).reviews.find((review) => review.id !== reviews[0].id)
+  expect(rerun).toMatchObject({
+    turnMessageId: reviews[0].turnMessageId,
+    scope: { turnMessageId: reviews[0].scope.turnMessageId },
+    checks: []
+  })
+  await expect(page.getByText('No checkable claims', { exact: true })).toBeVisible()
+
+  await page.evaluate((projectId) => {
+    void window.api.sessions.importPackage({ projectId })
+  }, session.projectId)
+  const importing = page.getByRole('dialog', { name: 'Import Session package', exact: true })
+  await importing.getByRole('button', { name: 'Import', exact: true }).click()
+  await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
+  const importedHistory = page.getByRole('region', {
+    name: 'Imported research history',
+    exact: true
+  })
+  await importedHistory.getByRole('button', { name: 'View replay', exact: true }).click()
+  await returnFromIncompleteReplay()
+  await importedHistory.getByRole('button', { name: 'Fork to continue', exact: true }).click()
+  await expect(page.getByRole('textbox', { name: 'Ask anything', exact: true })).toBeVisible()
+  await expect(importedHistory).toHaveCount(0)
+  await page.getByRole('button', { name: 'Re-run review', exact: true }).click()
+  await expect
+    .poll(async () =>
+      page.evaluate(async (projectId) => {
+        const { sessions } = await window.api.sessions.loadAll()
+        const fork = sessions.find(
+          (candidate) => candidate.projectId === projectId && candidate.forkOrigin
+        )
+        if (!fork) return undefined
+        const results = await window.api.reviewer.getForSession({
+          projectId,
+          appSessionId: fork.id
+        })
+        return results.find((review) => review.lifecycle === 'complete')?.outcome
+      }, session.projectId)
+    )
+    .toBe('pass')
+})
 
 for (const scenario of [
   'ordinary stop',

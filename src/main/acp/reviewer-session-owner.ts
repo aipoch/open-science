@@ -16,6 +16,10 @@ import type { AgentFrameworkId } from '../../shared/settings'
 import type { AgentFramework } from '../agent-framework'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import { canonicalAppMcpServerName } from '../agent-framework/app-mcp-names'
+import {
+  OPENCODE_REVIEWER_MODE_ID,
+  OPENCODE_REVIEWER_TOOL_NAMES
+} from '../agent-framework/opencode'
 import { HARNESS_EPHEMERAL_SESSION } from '../harness-acp/config'
 import { trustedMcpToolIdentity } from './permission-policy'
 import type { PiPermissionContext, PiPermissionState } from './pi-permission-correlation'
@@ -31,9 +35,7 @@ const log = createLogger('acp')
 const REVIEWER_SESSION_ROLE = 'reviewer' as const
 const REVIEWER_SESSION_CLOSE_TIMEOUT_MS = 5_000
 
-const REVIEWER_MCP_OPENCODE_TOOL_NAMES = new Set(
-  Object.values(REVIEWER_MCP_TOOLS).map((toolName) => `${REVIEWER_MCP_SERVER_NAME}_${toolName}`)
-)
+const REVIEWER_MCP_OPENCODE_TOOL_NAMES = new Set(OPENCODE_REVIEWER_TOOL_NAMES)
 const REVIEWER_MCP_LEAF_TOOL_NAMES = new Set<string>(Object.values(REVIEWER_MCP_TOOLS))
 const REVIEWER_MCP_SERVER_NAME_SANITIZED = REVIEWER_MCP_SERVER_NAME.replace(/[^a-zA-Z0-9]/g, '_')
 const REVIEWER_MCP_CLAUDE_TOOL_NAMES = new Set(
@@ -98,6 +100,17 @@ export type ReviewerSessionDisposition = {
   providerClosed?: Promise<void>
 }
 
+// An ordinary cleanup failure can occur after this session's scope was checked.
+export class ReviewerSessionDisposalError extends Error {
+  constructor(
+    cause: unknown,
+    readonly disposition: ReviewerSessionDisposition
+  ) {
+    super(errorMessage(cause), { cause })
+    void disposition.providerClosed?.catch(() => undefined)
+  }
+}
+
 export type ReviewerSessionSnapshot = {
   lifecycle: 'pending' | 'active'
   role: ReviewerSessionRole
@@ -150,11 +163,42 @@ export type ReviewerSessionCreateCapability = Readonly<{
   ensureConnected: (cwd: string) => Promise<ClientConnection>
 }>
 
+const applyOpencodeReviewerMode = async (
+  connection: ClientConnection,
+  session: ActiveSession
+): Promise<void> => {
+  const mode = session.newSessionResponse.configOptions?.find(
+    (option) => option.type === 'select' && option.category === 'mode'
+  )
+  if (!mode) {
+    // Older ACP responses expose modes through the legacy endpoint.
+    await connection.agent.request(acp.methods.agent.session.setMode, {
+      sessionId: session.sessionId,
+      modeId: OPENCODE_REVIEWER_MODE_ID
+    })
+    return
+  }
+
+  const response = await connection.agent.request(acp.methods.agent.session.setConfigOption, {
+    sessionId: session.sessionId,
+    configId: mode.id,
+    value: OPENCODE_REVIEWER_MODE_ID
+  })
+  const confirmed = response?.configOptions?.some(
+    (option) =>
+      option.type === 'select' &&
+      option.id === mode.id &&
+      option.currentValue === OPENCODE_REVIEWER_MODE_ID
+  )
+  if (!confirmed) throw new Error('OpenCode did not confirm the Reviewer mode.')
+}
+
 // Owns every ephemeral Reviewer startup, identity, and resource. Runtime supplies only current
 // connection/setup facts plus narrow collision, bridge, cleanup, and startup-blocker ports.
 export class ReviewerSessionOwner {
   private readonly activeById = new Map<string, ActiveReviewerSessionOwner>()
   private readonly activeBySession = new WeakMap<ActiveSession, ActiveReviewerSessionOwner>()
+  private readonly clearedBySession = new WeakMap<ActiveSession, ReviewerSessionDisposition>()
   private readonly pendingIds = new Map<string, symbol>()
   private readonly rejectedToolCalls = new Map<string, number>()
 
@@ -234,6 +278,7 @@ export class ReviewerSessionOwner {
         }
 
         await capability.configureModel?.(connection, session)
+        if (framework.id === 'opencode') await applyOpencodeReviewerMode(connection, session)
         this.activateIdentity(reservation, {
           session,
           cwd: reviewerCwd,
@@ -439,17 +484,21 @@ export class ReviewerSessionOwner {
 
     const owner = this.activeBySession.get(session)
     this.activeBySession.delete(session)
+    const cleared = this.clearedBySession.get(session)
+    this.clearedBySession.delete(session)
     const ownsActiveIdentity =
       owner !== undefined && this.activeById.get(owner.sessionId)?.token === owner.token
     const rejectedToolCalls = ownsActiveIdentity
       ? (this.rejectedToolCalls.get(owner.sessionId) ?? 0)
-      : 0
-    let reviewerBridgeScoped: boolean | undefined
+      : (cleared?.rejectedToolCalls ?? 0)
+    let reviewerBridgeScoped = cleared?.reviewerBridgeScoped
     if (ownsActiveIdentity && owner) {
       this.activeById.delete(owner.sessionId)
+      const previousFailureCount = cleanupFailures.length
       reviewerBridgeScoped = runCleanup('bridge', () =>
         this.unregisterBridgeSession(owner.sessionId)
       )
+      if (cleanupFailures.length > previousFailureCount) reviewerBridgeScoped = false
       runCleanup('permission-correlations', () =>
         this.dependencies.clearPermissionCorrelations(owner.sessionId)
       )
@@ -465,19 +514,26 @@ export class ReviewerSessionOwner {
       disposeFailure = error
     }
 
-    const providerClosed = ownsActiveIdentity ? owner?.closeProvider?.() : undefined
+    const providerClosed = ownsActiveIdentity
+      ? runCleanup('provider', () => owner?.closeProvider?.())
+      : undefined
     if (owner) this.removeDirectory(owner.cwd)
     if (ownsActiveIdentity) {
       runCleanup('reconnect-retirement', () => this.dependencies.onActiveSessionReleased())
     }
 
-    if (disposeFailed) throw disposeFailure
-    if (cleanupFailures.length > 0) throw cleanupFailures[0]
-    return {
+    const disposition = {
       rejectedToolCalls,
       reviewerBridgeScoped,
       ...(providerClosed ? { providerClosed } : {})
     }
+    if (disposeFailed || cleanupFailures.length > 0) {
+      throw new ReviewerSessionDisposalError(
+        disposeFailed ? disposeFailure : cleanupFailures[0],
+        disposition
+      )
+    }
+    return disposition
   }
 
   invalidatePending(): void {
@@ -488,14 +544,22 @@ export class ReviewerSessionOwner {
   clear(): void {
     this.invalidatePending()
     for (const [sessionId, owner] of this.activeById) {
+      let reviewerBridgeScoped: boolean | undefined
       try {
-        this.unregisterBridgeSession(sessionId)
+        reviewerBridgeScoped = this.unregisterBridgeSession(sessionId)
       } catch (error) {
+        reviewerBridgeScoped = false
         safeLogError('reviewer bridge cleanup after connection close failed', {
           ...diagnosticErrorFields(error),
           sessionId
         })
       }
+      // A completed submission may still be awaiting this session's cleanup. Keep the lease's
+      // scope decision until the caller disposes that exact ActiveSession.
+      this.clearedBySession.set(owner.session, {
+        reviewerBridgeScoped,
+        rejectedToolCalls: this.rejectedToolCalls.get(sessionId) ?? 0
+      })
       this.removeDirectory(owner.cwd)
       try {
         this.dependencies.clearPermissionCorrelations(sessionId)

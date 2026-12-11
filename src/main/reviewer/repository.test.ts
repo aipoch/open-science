@@ -581,13 +581,27 @@ describe('review repository (integration)', { timeout: WINDOWS_SQLITE_TEST_TIMEO
       outcome: 'still_open',
       assessedArtifactVersionId: 'art-1'
     })
-    await repository.appendFindingDisposition({
-      eventId: 'disposition-2',
-      sourceFindingId: finding.id,
-      causeReviewId: review.id,
-      trigger: 'review_submission',
-      outcome: 'resolved'
-    })
+    await repository.commitFindingDispositions([
+      {
+        eventId: 'disposition-2',
+        reviewId: review.id,
+        sourceFindingId: finding.id,
+        causeReviewId: review.id,
+        trigger: 'review_submission',
+        outcome: 'resolved'
+      }
+    ])
+    await expect(
+      repository.commitFindingDispositions([
+        {
+          reviewId: review.id,
+          sourceFindingId: finding.id,
+          trigger: 'correction_failed',
+          outcome: 'unaddressed',
+          onlyIfOpen: true
+        }
+      ])
+    ).resolves.toEqual([])
     await repository.appendFindingDisposition({
       eventId: 'disposition-1',
       sourceFindingId: finding.id,

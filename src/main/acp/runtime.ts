@@ -2803,8 +2803,15 @@ class AcpRuntime {
       this.reviewerSessions.create(request, {
         configureModel: async (connection, session) => {
           const backend = this.backendGeneration.current
-          if (backend.modelRoute === 'codebuddy-subscription')
-            await this.sessionConfigurator.applyModel({ backend, connection, session })
+          const isOpencode = backend.framework.id === 'opencode'
+          if (isOpencode || backend.modelRoute === 'codebuddy-subscription') {
+            await this.sessionConfigurator.applyModel({
+              backend,
+              connection,
+              session,
+              requireConfirmation: isOpencode
+            })
+          }
         },
         ensureConnected: (cwd) => this.ensureConnected(cwd)
       })

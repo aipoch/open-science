@@ -427,6 +427,48 @@ it('reveals historical Reviewer findings only after the result boundary with no 
   expect(screen.getByText('SAVED_EVIDENCE')).toBeTruthy()
   expect(screen.queryByText('Reviewer log')).toBeNull()
   expect(screen.queryByText('Reviewer saved log')).toBeNull()
-  expect(screen.getByText('Recorded review. No new review is run during replay.')).toBeTruthy()
   expect(screen.queryByRole('button', { name: /Re-run/ })).toBeNull()
 })
+
+it.each(['error', 'running'] as const)(
+  'shows a historical %s review without a result after its playback boundary',
+  (lifecycle) => {
+    const review: ReviewWithChecks = {
+      id: 'review',
+      projectId: 'p',
+      sessionId: 's',
+      turnMessageId: 'q',
+      scope: { turnMessageId: 'q', blocks: [], artifactVersionIds: [] },
+      lifecycle,
+      outcome: null,
+      model: 'saved model',
+      createdAt: 1,
+      updatedAt: 2,
+      errorMessage: 'Raw Prisma exception',
+      reviewerLog: [],
+      checks: []
+    }
+    const onBackToConversation = vi.fn()
+    const { rerender } = render(
+      <ReplayReviewRecord
+        review={review}
+        showResults={false}
+        onBackToConversation={onBackToConversation}
+      />
+    )
+    fireEvent.click(screen.getByTestId('tool-group-header'))
+    expect(screen.queryByText('This reply has no review result yet.')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Back to conversation' })).toBeNull()
+
+    rerender(
+      <ReplayReviewRecord review={review} showResults onBackToConversation={onBackToConversation} />
+    )
+    expect(screen.getByRole('heading', { name: 'Review incomplete' })).toBeTruthy()
+    expect(screen.getByText('This reply has no review result yet.')).toBeTruthy()
+    expect(screen.queryByText('Raw Prisma exception')).toBeNull()
+    expect(screen.queryByRole('button', { name: /Re-run/ })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to conversation' }))
+    expect(onBackToConversation).toHaveBeenCalledOnce()
+  }
+)

@@ -2088,67 +2088,87 @@ describe('WorkspaceMessageScroller artifact click behavior', () => {
     )
   })
 
-  it('reruns a failed historical card with its original scope branch', async () => {
-    const { WorkspaceMessageScroller } = await import('./WorkspaceMessageScroller')
-    const run = vi.fn().mockResolvedValue({ started: true })
-    window.api.reviewer.run = run
-    const messages = [
-      createMessage({ id: 'original-user', sortIndex: 1 }),
-      createMessage({
-        id: 'original-answer',
-        role: 'agent',
-        responseToMessageId: 'original-user',
-        sortIndex: 2
-      }),
-      createMessage({ id: 'newer-user', sortIndex: 3 })
-    ]
-    useReviewStore.getState().handleReviewUpdate({
-      review: {
-        id: 'historical-error',
-        projectId: 'default',
-        sessionId: 'session-1',
-        turnMessageId: 'original-answer',
-        scope: {
+  it.each([false, true])(
+    'only offers a failed historical card rerun in an editable conversation (imported: %s)',
+    async (imported) => {
+      const { WorkspaceMessageScroller } = await import('./WorkspaceMessageScroller')
+      const run = vi.fn().mockResolvedValue({ started: true })
+      window.api.reviewer.run = run
+      const messages = [
+        createMessage({ id: 'original-user', sortIndex: 1 }),
+        createMessage({
+          id: 'original-answer',
+          role: 'agent',
+          responseToMessageId: 'original-user',
+          sortIndex: 2
+        }),
+        createMessage({ id: 'newer-user', sortIndex: 3 })
+      ]
+      useReviewStore.getState().handleReviewUpdate({
+        review: {
+          id: 'historical-error',
+          projectId: 'default',
+          sessionId: 'session-1',
           turnMessageId: 'original-answer',
-          messageBranchId: 'original-branch',
-          blocks: [],
-          artifactVersionIds: []
-        },
-        lifecycle: 'error',
-        outcome: null,
-        errorMessage: 'Temporary failure',
-        model: 'test',
-        reviewerLog: [],
-        checks: [],
-        createdAt: 1000,
-        updatedAt: 1000
-      }
-    })
-    root = createRoot(container)
-    await act(async () => {
-      root.render(
-        <WorkspaceMessageScroller
-          activeSession={createSession({ status: 'idle', messages })}
-          onSendEditedMessage={vi.fn()}
-        />
-      )
-    })
-    const retry = Array.from(container.querySelectorAll('button')).find(
-      (button) => button.textContent === 'Re-run review'
-    )
-    expect(retry).toBeDefined()
-    await act(async () => {
-      retry!.click()
-    })
-    expect(run).toHaveBeenCalledWith(
-      expect.objectContaining({
-        turnMessageId: 'original-answer',
-        scopeTurnMessageId: 'original-answer',
-        scopeMessageBranchId: 'original-branch',
-        origin: 'manual'
+          scope: {
+            turnMessageId: 'original-answer',
+            messageBranchId: 'original-branch',
+            blocks: [],
+            artifactVersionIds: []
+          },
+          lifecycle: 'error',
+          outcome: null,
+          errorMessage: 'Temporary failure',
+          model: 'test',
+          reviewerLog: [],
+          checks: [],
+          createdAt: 1000,
+          updatedAt: 1000
+        }
       })
-    )
-  })
+      const packageOrigin = imported
+        ? {
+            importId: 'import-1',
+            sourceProjectId: 'origin',
+            sourceSessionId: 'original',
+            importedAt: 1,
+            manifestChecksum: 'a'.repeat(64)
+          }
+        : undefined
+      root = createRoot(container)
+      await act(async () => {
+        root.render(
+          <WorkspaceMessageScroller
+            activeSession={createSession({ status: 'idle', messages, packageOrigin })}
+            onSendEditedMessage={vi.fn()}
+          />
+        )
+      })
+      const retry = Array.from(container.querySelectorAll('button')).find(
+        (button) => button.textContent === 'Re-run review'
+      )
+      expect(container.textContent).toContain('Review incomplete')
+      expect(container.textContent).toContain('This reply has no review result yet.')
+      expect(container.textContent).not.toContain('Temporary failure')
+      if (imported) {
+        expect(retry).toBeUndefined()
+        expect(run).not.toHaveBeenCalled()
+        return
+      }
+      expect(retry).toBeDefined()
+      await act(async () => {
+        retry!.click()
+      })
+      expect(run).toHaveBeenCalledWith(
+        expect.objectContaining({
+          turnMessageId: 'original-answer',
+          scopeTurnMessageId: 'original-answer',
+          scopeMessageBranchId: 'original-branch',
+          origin: 'manual'
+        })
+      )
+    }
+  )
 
   it('renders one initial and three fix-loop Review Runs at their four distinct scope anchors', async () => {
     const { WorkspaceMessageScroller } = await import('./WorkspaceMessageScroller')
