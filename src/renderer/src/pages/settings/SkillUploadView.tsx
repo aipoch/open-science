@@ -152,11 +152,13 @@ const SkillUploadView = ({
   const [skipped, setSkipped] = useState<SkippedEntry[]>([])
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [summary, setSummary] = useState<Notice | null>(null)
-  const [busy, setBusy] = useState(false)
+  const [operation, setOperation] = useState<'reading' | 'importing' | null>(null)
+  const busy = operation !== null
+  const importing = operation === 'importing'
   useLayoutEffect(() => {
-    onImportBusyChange?.(busy)
+    onImportBusyChange?.(importing)
     return () => onImportBusyChange?.(false)
-  }, [busy, onImportBusyChange])
+  }, [importing, onImportBusyChange])
   const candidatePreview = useSkillImportCandidatePreview()
 
   // Parses one picked file into its candidates, capturing a per-file error instead of throwing.
@@ -278,7 +280,7 @@ const SkillUploadView = ({
   // Parses every picked file into one flat, unchecked-by-default candidate list.
   const handleFiles = async (files: File[]): Promise<void> => {
     if (busy || files.length === 0) return
-    setBusy(true)
+    setOperation('reading')
     setSummary(null)
     try {
       // Cap the whole selection before reading anything, so a batch drop can't allocate an unbounded
@@ -306,7 +308,7 @@ const SkillUploadView = ({
       // Default selection is empty — the user opts in per row (or via Select all).
       setSelected(new Set())
     } finally {
-      setBusy(false)
+      setOperation(null)
     }
   }
 
@@ -326,7 +328,7 @@ const SkillUploadView = ({
   // ONCE (one batch call) instead of re-sent per skill.
   const importSelected = async (): Promise<void> => {
     if (busy || !candidates || selected.size === 0) return
-    setBusy(true)
+    setOperation('importing')
     setSummary(null)
     let imported = 0
     let skipped = 0
@@ -386,7 +388,7 @@ const SkillUploadView = ({
         failed: String(failed)
       }
     })
-    setBusy(false)
+    setOperation(null)
     if (imported > 0 && (!attachmentFile || failed === 0)) onUploaded()
   }
 
