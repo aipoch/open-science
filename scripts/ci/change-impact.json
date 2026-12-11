@@ -513,6 +513,8 @@
         "e2e/session-diagnostics.spec.ts",
         "e2e/specialist-marketplace-redirect.spec.ts",
         "e2e/fixtures/localized-settings.ts",
+        "e2e/fixtures/package-introduction/example_data.csv",
+        "e2e/fixtures/package-introduction/introduction.html",
         "e2e/fixtures/web-model.ts"
       ],
       "capabilities": ["desktop_e2e_source", "e2e_functional"]
