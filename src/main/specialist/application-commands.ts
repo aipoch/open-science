@@ -180,7 +180,8 @@ export type SpecialistApplicationOwner = {
   addSource: OwnedCommand<AddMarketplaceSourceRequest, MarketplaceSourceView>
   removeSource: OwnedCommand<RemoveMarketplaceSourceRequest, void>
   getMarketplaceDownloadProgress: (
-    lease: ApplicationCallerLease
+    lease: ApplicationCallerLease,
+    progressId?: string
   ) => MarketplaceDownloadProgress | null
   prepareMarketplaceInstall: OwnedCommand<
     PrepareMarketplaceInstallRequest,
@@ -205,7 +206,11 @@ export const createSpecialistApplicationOwner = ({
 }: Dependencies): SpecialistApplicationOwner => {
   type Caller = {
     ownerId: number
-    download?: { progress?: MarketplaceDownloadProgress }
+    download?: {
+      progress?: MarketplaceDownloadProgress
+      progressById: Map<string, MarketplaceDownloadProgress>
+      active: number
+    }
     transferId?: string
     candidateToken?: string
     busy: boolean
@@ -306,7 +311,10 @@ export const createSpecialistApplicationOwner = ({
       localOwned(invocation, (id) => marketplace.addSource(invocation.args[0], id)),
     removeSource: (invocation) =>
       localOwned(invocation, () => marketplace.removeSource(invocation.args[0])),
-    getMarketplaceDownloadProgress: (lease) => callers.get(lease)?.download?.progress ?? null,
+    getMarketplaceDownloadProgress: (lease, progressId) => {
+      const download = callers.get(lease)?.download
+      return (progressId ? download?.progressById.get(progressId) : download?.progress) ?? null
+    },
     prepareMarketplaceInstall: (invocation) =>
       owned(invocation, async (id, caller) => {
         const { callerContext, callerLease } = invocation
@@ -320,14 +328,24 @@ export const createSpecialistApplicationOwner = ({
               desktop.reportProgress(callerContext.clientId, progress)
           })
         }
-        const download: NonNullable<Caller['download']> = {}
+        const download: NonNullable<Caller['download']> = caller.download ?? {
+          progressById: new Map(),
+          active: 0
+        }
         caller.download = download
+        download.active += 1
         try {
           return await marketplace.prepareInstall(invocation.args[0], id, (progress) => {
             download.progress = progress
+            if (progress.progressId) download.progressById.set(progress.progressId, progress)
           })
         } finally {
-          if (caller.download === download) caller.download = undefined
+          if (caller.download === download) {
+            const progressId = invocation.args[0].progressId
+            if (progressId) download.progressById.delete(progressId)
+            download.active -= 1
+            if (download.active === 0) caller.download = undefined
+          }
         }
       }),
     installMarketplace: (invocation) =>
@@ -546,7 +564,7 @@ const command = <const Name extends string, Args extends readonly unknown[], Res
 const commands = [
   command<
     'specialist:marketplace-download-progress-get',
-    readonly [],
+    readonly [progressId?: string],
     MarketplaceDownloadProgress | null
   >('specialist:marketplace-download-progress-get'),
   command<
@@ -670,8 +688,8 @@ export const registerSpecialistApplicationCommands = (
       'specialist:marketplace-source-remove': (invocation) => owner.removeSource(invocation),
       'specialist:marketplace-download-progress-get': ({ callerContext, callerLease, args }) => {
         requireLocalHumanCaller(callerContext)
-        z.tuple([]).parse(args)
-        return owner.getMarketplaceDownloadProgress(callerLease)
+        const progressId = z.union([z.tuple([]), z.tuple([z.string().optional()])]).parse(args)[0]
+        return owner.getMarketplaceDownloadProgress(callerLease, progressId)
       },
       'specialist:marketplace-install-prepare': (invocation) =>
         owner.prepareMarketplaceInstall(invocation),

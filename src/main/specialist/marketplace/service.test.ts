@@ -326,12 +326,18 @@ describe('MarketplaceService', () => {
     ).rejects.toThrow('did not retain every selected Marketplace capability')
     expect(packages.candidateNewSkillIds).not.toHaveBeenCalled()
 
-    const downloadProgress: Array<{ transferred: number; total: number; percent: number }> = []
+    const downloadProgress: Array<{
+      progressId?: string
+      transferred: number
+      total: number
+      percent: number
+    }> = []
     const preview = await service.prepareInstall(
       {
         sourceId: listed.sources[0].id,
         specialistId: 'example-specialist',
         version: '1.0.0',
+        progressId: 'retry-attempt',
         selectedSkillIds: ['example-skill'],
         selectedConnectorIds: ['example-connector']
       },
@@ -347,6 +353,7 @@ describe('MarketplaceService', () => {
       { activateAfterInstall: true, origin: 'marketplace' }
     )
     expect(downloadProgress[0]).toMatchObject({
+      progressId: 'retry-attempt',
       transferred: 0,
       total: archive.byteLength,
       percent: 0

@@ -6,7 +6,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { zipSync, strToU8 } from 'fflate'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 import {
   createSpecialistApplicationOwner,
   registerSpecialistApplicationCommands,
@@ -813,33 +813,55 @@ describe('Specialist desktop document ownership', () => {
     expect(f.marketplace.prepareInstall).not.toHaveBeenCalled()
   })
 
-  it('returns in-flight Marketplace progress only to the local caller that started it', async () => {
+  it('returns concurrent Marketplace progress by ID only to the local caller that started it', async () => {
     const f = await fixture(undefined, false, 'local')
     const channel = 'specialist:marketplace-download-progress-get'
+    type ProgressCommand = Extract<
+      (typeof specialistApplicationCommandGroup.commands)[number],
+      { name: typeof channel }
+    >
+    type ProgressArgs =
+      ProgressCommand extends ApplicationCommand<string, infer Args, unknown> ? Args : never
+    expectTypeOf<ProgressArgs>().toEqualTypeOf<readonly [progressId?: string]>()
     const progress = {
       sourceId: 'source',
       specialistId: 'reviewer',
       version: '1',
+      progressId: 'download-a',
       transferred: 40,
       total: 100,
       percent: 40
     }
-    let finish!: () => void
-    const waiting = new Promise<void>((resolve) => {
-      finish = resolve
+    const finish: Array<() => void> = []
+    const reports: Array<() => void> = []
+    f.marketplace.prepareInstall.mockImplementation((request, _owner, report) => {
+      reports.push(() => report({ ...progress, progressId: request.progressId }))
+      if (request.progressId === 'download-a') reports.at(-1)!()
+      return new Promise<void>((resolve) => finish.push(resolve))
     })
-    f.marketplace.prepareInstall.mockImplementation((_request, _owner, report) => {
-      report(progress)
-      return waiting
+    const downloadA = f.first.invoke('specialist:marketplace-install-prepare', {
+      progressId: 'download-a'
     })
-    const download = f.first.invoke('specialist:marketplace-install-prepare', {})
-    await vi.waitFor(() => expect(f.marketplace.prepareInstall).toHaveBeenCalledOnce())
+    const downloadB = f.first.invoke('specialist:marketplace-install-prepare', {
+      progressId: 'download-b'
+    })
+    await vi.waitFor(() => expect(f.marketplace.prepareInstall).toHaveBeenCalledTimes(2))
     await expect(f.first.invoke(channel)).resolves.toEqual(progress)
-    await expect(f.second.invoke(channel)).resolves.toBeNull()
+    await expect(f.first.invoke(channel, undefined)).resolves.toEqual(progress)
+    await expect(f.first.invoke(channel, 'download-a')).resolves.toEqual(progress)
+    await expect(f.first.invoke(channel, 'download-b')).resolves.toBeNull()
+    await expect(f.second.invoke(channel, 'download-a')).resolves.toBeNull()
     const remote = await fixture()
     await expect(remote.first.invoke(channel)).rejects.toThrow('local human')
-    finish()
-    await download
+    finish[0]()
+    await downloadA
+    await expect(f.first.invoke(channel, 'download-a')).resolves.toBeNull()
+    reports[1]()
+    await expect(f.first.invoke(channel, 'download-b')).resolves.toMatchObject({
+      progressId: 'download-b'
+    })
+    finish[1]()
+    await downloadB
     await expect(f.first.invoke(channel)).resolves.toBeNull()
   })
 
