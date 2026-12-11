@@ -250,9 +250,63 @@ it('exposes filtered tools through each real stdio MCP group', async () => {
   expect(names[0]).toContain('open_session')
   expect(names[1]).not.toContain('open_session')
   expect(names[2]).not.toContain('open_session')
+  expect(names[0]).toContain('open_builtin_browser')
+  expect(names[1]).not.toContain('open_builtin_browser')
+  expect(names[2]).not.toContain('open_builtin_browser')
   expect(names[1]).toContain('upload_project_file')
   expect(names[0]).not.toContain('upload_project_file')
   expect(names[2]).not.toContain('upload_project_file')
+})
+
+it('prepares built-in browser targets through real Core stdio with local authentication', async () => {
+  const received: unknown[] = []
+  const ticket = 'a'.repeat(43)
+  const expiresAt = new Date().toISOString()
+  const agent = await resourceAgents(
+    async (request, response) => {
+      if (request.method !== 'POST' || request.url !== '/api/v1/builtin-browser') {
+        response.writeHead(404).end()
+        return
+      }
+      let body = ''
+      for await (const chunk of request) body += chunk.toString()
+      received.push(JSON.parse(body))
+      const url = `http://${request.headers.host}/browser-login?ticket=${ticket}`
+      response.end(JSON.stringify({ data: { url, expiresAt } }))
+    },
+    ['builtin-browser-login']
+  )
+  const core = await connectMcp(agent.profile, undefined, cli, 'core')
+  const targets = [
+    {},
+    { section: 'model' },
+    { section: 'notebook' },
+    { projectId: 'p', sessionId: 's' }
+  ]
+  for (const args of targets) {
+    const reply = await core.callTool({ name: 'open_builtin_browser', arguments: args })
+    expect(reply.structuredContent).toEqual({
+      result: {
+        status: 'host_open_required',
+        url: expect.stringContaining(`/browser-login?ticket=${ticket}`),
+        expiresAt
+      }
+    })
+    expect(JSON.stringify(reply)).not.toContain('resource-fixture-token')
+  }
+  expect(received).toEqual(targets)
+})
+
+it('keeps the Profile stopped when a built-in browser is requested before startup', async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'osci-builtin-browser-stopped-'))
+  cleanup.push(() => rm(profile, { recursive: true, force: true }))
+  const core = await connectMcp(profile, undefined, cli, 'core')
+  await core.listTools()
+  const reply = await core.callTool({ name: 'open_builtin_browser', arguments: {} })
+  expect(reply.structuredContent).toMatchObject({ error: { code: 'daemon_unavailable' } })
+  expect((await core.callTool({ name: 'get_service_status' })).structuredContent).toMatchObject({
+    result: { status: 'stopped', instance: null }
+  })
 })
 
 it('pins Film cancellation and verifies published bytes through CLI and stdio MCP', async () => {

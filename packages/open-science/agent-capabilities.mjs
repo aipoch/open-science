@@ -3,6 +3,7 @@ import { z } from 'zod'
 import {
   authenticatedSessionUrl,
   openBrowser,
+  prepareBuiltinBrowser,
   projectSubmissionReceipt
 } from './agent-setup-action.mjs'
 import { OpenScienceApiError } from './index.mjs'
@@ -140,7 +141,7 @@ const addCapability = (
   annotations,
   invoke,
   refine,
-  { serviceCapability, boundedWait = false } = {}
+  { serviceCapability, boundedWait = false, probeOnly = boundedWait } = {}
 ) => {
   const schema = shape instanceof z.ZodType ? shape : z.strictObject(shape)
   existingMcpCapabilities.push({
@@ -151,7 +152,7 @@ const addCapability = (
     annotations,
     exposure,
     serviceCapability,
-    probeOnly: boundedWait,
+    probeOnly,
     async handler(args, { getClient, signal }) {
       if (boundedWait) {
         const timeout = AbortSignal.timeout(args.timeoutMs)
@@ -403,15 +404,39 @@ registerResource(
 registerResource(
   'get_session_url',
   'discovery',
-  'Return a local browser URL for one Project Session after validating that the Session belongs to the Project. This URL has no authentication token and requires an existing local browser login cookie. If the user asks to open the page or reports Unauthorized, use open_session for authenticated local browser handoff.',
+  'Return a local URL for a validated Project Session. This address requires an existing browser login. To open in a built-in browser, discover a native opener and use open_builtin_browser. To open in the system browser, use open_session.',
   { projectId, sessionId },
   read,
   (client, args, options) => client.getSessionUrl(args, options)
 )
+addCapability(
+  { cli: false, mcp: true },
+  'open_builtin_browser',
+  'setup',
+  'Prepare a one-time local opening request after the user asks to open Open-Science and you have discovered a host tool that opens URLs in the built-in browser. Omit arguments for the home page, set section for Settings, or supply both projectId and sessionId for a Session. Pass the returned link directly to the opener, such as open_in_codex in Codex when available. Do not display or prefetch it. A host_open_required result means the page still needs to be opened. If the service is stopped, use start_service only after the user requests startup.',
+  {
+    section: z.enum(['model', 'notebook']).optional(),
+    projectId: historyScope.projectId.optional(),
+    sessionId: historyScope.sessionId.optional()
+  },
+  browserAction,
+  (client, args, options) => prepareBuiltinBrowser(client, args, options),
+  ({ section, projectId, sessionId }, context) => {
+    const hasProject = projectId !== undefined
+    const hasSession = sessionId !== undefined
+    if (hasProject !== hasSession || (section !== undefined && hasSession)) {
+      context.addIssue({
+        code: 'custom',
+        message: 'Choose a Settings section, both projectId and sessionId, or neither.'
+      })
+    }
+  },
+  { serviceCapability: 'builtin-browser-login', probeOnly: true }
+)
 registerResource(
   'open_session',
   'setup',
-  'Open a specific local Project Session in the host browser after validating its Project and Session relationship. This is an explicit user action. The authentication token is used only by the local browser launch and is never returned to the Agent.',
+  'Open a validated local Project Session in the system default browser. This is an explicit user action. For the host built-in browser, use open_builtin_browser and an available native opener. The authentication token is used only by the local browser launch and is never returned to the Agent.',
   { projectId, sessionId },
   browserAction,
   async (client, { projectId, sessionId }, options) => {

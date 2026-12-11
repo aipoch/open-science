@@ -9,7 +9,12 @@ import { RemoteAccessRepository } from '../remote-access/repository'
 import { requirePairingManager } from '../remote-access/ipc'
 import { remoteAccessApplicationCommandContracts } from '../../shared/remote-access'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { request as httpRequest, IncomingMessage, ServerResponse } from 'node:http'
+import {
+  request as httpRequest,
+  IncomingMessage,
+  ServerResponse,
+  type RequestOptions as HttpRequestOptions
+} from 'node:http'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -300,6 +305,245 @@ it('builds a Session URL from the local listener despite a different request aut
       requiresLogin: true
     }
   })
+})
+
+const startBuiltinBrowserLoginFixture = async (): Promise<{
+  base: string
+  port: number
+  listenExternal: NonNullable<RunningWebServer['listenExternal']>
+  allowBuiltinLogin: (target: unknown, headers?: Record<string, string>) => Promise<Response>
+  getSession: ReturnType<
+    typeof vi.fn<(sessionId: string, projectId: string) => Promise<{ id: string }>>
+  >
+  openLoginBrowser: ReturnType<typeof vi.fn<(url: string) => Promise<void>>>
+}> => {
+  const getSession = vi.fn(async (sessionId: string, projectId: string) => {
+    if (projectId !== 'project & one' || sessionId !== 'session ? one')
+      throw new TaskApiError('session_not_found', 'Session not found in the selected Project.')
+    return { id: sessionId }
+  })
+  const openLoginBrowser = vi.fn<(url: string) => Promise<void>>().mockResolvedValue(undefined)
+  const server = await startTestWebHttpServer({
+    host: '127.0.0.1',
+    port: 0,
+    token: 'test-token',
+    staticRoot: '/unused',
+    openLoginBrowser,
+    rpc: { channels: () => [], invoke: vi.fn() },
+    tasks: {
+      runWithCallerContext,
+      subscribeProgress: () => () => undefined,
+      getSession
+    } as never,
+    bootstrap: {
+      appName: 'Open-Science',
+      appVersion: 'test',
+      configRoot: '/fake/root',
+      platform: 'test',
+      versions: { node: 'test' }
+    }
+  })
+  servers.push(server)
+  const base = `http://127.0.0.1:${server.port}`
+  return {
+    base,
+    port: server.port,
+    listenExternal: server.listenExternal!,
+    getSession,
+    openLoginBrowser,
+    allowBuiltinLogin: (target, headers = { authorization: 'Bearer test-token' }) =>
+      fetch(`${base}/api/v1/builtin-browser`, {
+        method: 'POST',
+        headers: { ...headers, 'content-type': 'application/json' },
+        body: JSON.stringify(target)
+      })
+  }
+}
+
+const builtinBrowserHttpRequest = (
+  url: string | URL,
+  options: HttpRequestOptions = {},
+  requestBody?: string
+): Promise<{ status: number; headers: IncomingMessage['headers']; body: string }> =>
+  new Promise((resolve, reject) => {
+    const request = httpRequest(url, options, async (response) => {
+      let body = ''
+      for await (const chunk of response) body += chunk
+      resolve({ status: response.statusCode!, headers: response.headers, body })
+    })
+    request.on('error', reject)
+    request.end(requestBody)
+  })
+
+it('redeems a built-in browser ticket for a verified Session into ordinary HTTP and WebSocket access', async () => {
+  const { base, port, allowBuiltinLogin, getSession, openLoginBrowser } =
+    await startBuiltinBrowserLoginFixture()
+  const boot = `${base}/api/bootstrap`
+  expect(
+    await (await fetch(boot, { headers: { authorization: 'Bearer test-token' } })).json()
+  ).toMatchObject({ taskCapabilities: expect.arrayContaining(['builtin-browser-login']) })
+  const response = await allowBuiltinLogin({
+    projectId: 'project & one',
+    sessionId: 'session ? one'
+  })
+  expect(response.status).toBe(200)
+  expect(response.headers.get('cache-control')).toBe('no-store')
+  expect(getSession).toHaveBeenCalledWith('session ? one', 'project & one')
+  const { data } = await response.json()
+  const url = new URL(data.url)
+  expect(url.origin).toBe(base)
+  expect(url.pathname).toBe('/browser-login')
+  expect([...url.searchParams.keys()]).toEqual(['ticket'])
+  expect(openLoginBrowser).not.toHaveBeenCalled()
+  for (const headers of [
+    { purpose: 'prefetch' },
+    { 'sec-fetch-mode': 'cors' },
+    { 'sec-fetch-dest': 'iframe' },
+    { 'sec-fetch-site': 'cross-site' }
+  ]) {
+    expect((await builtinBrowserHttpRequest(url, { headers })).status).toBe(403)
+  }
+  const login = await builtinBrowserHttpRequest(url, {
+    headers: {
+      'sec-fetch-mode': 'navigate',
+      'sec-fetch-dest': 'document',
+      'sec-fetch-site': 'none'
+    }
+  })
+  expect(login.status).toBe(302)
+  expect(login.headers.location).toBe('/?project=project+%26+one&session=session+%3F+one')
+  expect(login.headers['referrer-policy']).toBe('no-referrer')
+  const cookies = login.headers['set-cookie']!
+  expect(cookies).toEqual([
+    expect.stringMatching(
+      new RegExp(`^open_science_builtin_browser_${port}=[^;]+; HttpOnly; SameSite=Strict; Path=/$`)
+    )
+  ])
+  expect(cookies[0]).not.toContain('test-token')
+  const cookie = cookies[0].split(';')[0]
+  const bootstrap = await fetch(boot, {
+    headers: { cookie: `open_science_web_token=other-instance-token; ${cookie}` }
+  })
+  expect(bootstrap.status).toBe(200)
+  expect((await bootstrap.json()).taskCapabilities).not.toContain('builtin-browser-login')
+  expect((await allowBuiltinLogin({}, { cookie })).status).toBe(403)
+  expect((await builtinBrowserHttpRequest(url)).status).toBe(403)
+
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/events`, {
+    headers: { cookie, origin: base }
+  })
+  await new Promise<void>((resolve, reject) => {
+    socket.once('open', () => socket.close())
+    socket.once('close', () => resolve())
+    socket.once('error', reject)
+  })
+  const other = await startBuiltinBrowserLoginFixture()
+  const forgedCookie = cookie.replace(
+    `open_science_builtin_browser_${port}=`,
+    `open_science_builtin_browser_${other.port}=`
+  )
+  expect(
+    (await fetch(`${other.base}/api/bootstrap`, { headers: { cookie: forgedCookie } })).status
+  ).toBe(401)
+})
+
+it('validates built-in browser targets and keeps concurrent home and settings tickets independent', async () => {
+  const { allowBuiltinLogin } = await startBuiltinBrowserLoginFixture()
+  for (const target of [
+    { url: 'https://example.test/' },
+    { section: 'unknown' },
+    { projectId: 'project & one' },
+    { projectId: 'project & one', sessionId: 'session ? one', section: 'model' }
+  ]) {
+    expect((await allowBuiltinLogin(target)).status).toBe(400)
+  }
+  expect(
+    (await allowBuiltinLogin({ projectId: 'other-project', sessionId: 'session ? one' })).status
+  ).toBe(404)
+  expect(
+    (await allowBuiltinLogin({}, { cookie: 'open_science_web_token=test-token' })).status
+  ).toBe(403)
+  expect((await allowBuiltinLogin({}, {})).status).toBe(401)
+  const targets = [
+    { body: {}, path: '/' },
+    { body: { section: 'model' }, path: '/?settings=model' },
+    { body: { section: 'notebook' }, path: '/?settings=runtimes' }
+  ]
+  const tickets = await Promise.all(
+    targets.map(async ({ body }) => (await (await allowBuiltinLogin(body)).json()).data.url)
+  )
+  for (const [index, url] of tickets.entries()) {
+    expect((await builtinBrowserHttpRequest(url)).headers.location).toBe(targets[index].path)
+  }
+})
+
+it('expires built-in browser tickets after 60 seconds', async () => {
+  const { allowBuiltinLogin } = await startBuiltinBrowserLoginFixture()
+  const start = Date.now()
+  const now = vi.spyOn(Date, 'now').mockReturnValue(start)
+  try {
+    const { data } = await (await allowBuiltinLogin({})).json()
+    expect(data.expiresAt).toBe(new Date(start + 60_000).toISOString())
+    now.mockReturnValue(start + 60_000)
+    const login = await builtinBrowserHttpRequest(data.url)
+    expect(login.status).toBe(403)
+    expect(login.headers['set-cookie']).toBeUndefined()
+  } finally {
+    now.mockRestore()
+  }
+})
+
+it('binds built-in browser tickets and authentication to the actual local listener', async () => {
+  const { base, listenExternal, allowBuiltinLogin } = await startBuiltinBrowserLoginFixture()
+  const externalPort = await listenExternal('127.0.0.1', 0)
+  const external = `http://127.0.0.1:${externalPort}`
+  const host = new URL(base).host
+  const credentials = { host, authorization: 'Bearer test-token' }
+  const discovery = await builtinBrowserHttpRequest(`${external}/api/bootstrap`, {
+    headers: credentials
+  })
+  expect(discovery.status).toBe(200)
+  expect(JSON.parse(discovery.body).taskCapabilities).not.toContain('builtin-browser-login')
+  const issue = await builtinBrowserHttpRequest(
+    `${external}/api/v1/builtin-browser`,
+    {
+      method: 'POST',
+      headers: { ...credentials, 'content-type': 'application/json', 'content-length': '2' }
+    },
+    '{}'
+  )
+  expect(issue.status).toBe(403)
+
+  const { data } = await (await allowBuiltinLogin({})).json()
+  const ticket = new URL(data.url)
+  const wrongListener = await builtinBrowserHttpRequest(
+    `${external}${ticket.pathname}${ticket.search}`,
+    { headers: { host } }
+  )
+  expect(wrongListener.status).toBe(403)
+  expect(wrongListener.headers['set-cookie']).toBeUndefined()
+  const login = await builtinBrowserHttpRequest(ticket)
+  expect(login.status).toBe(302)
+  const cookie = login.headers['set-cookie']![0].split(';')[0]
+  const remoteBootstrap = await builtinBrowserHttpRequest(`${external}/api/bootstrap`, {
+    headers: { host, cookie }
+  })
+  expect(remoteBootstrap.status).toBe(401)
+  const socket = new WebSocket(`ws://127.0.0.1:${externalPort}/events`, {
+    headers: { host, cookie, origin: base }
+  })
+  const status = await new Promise<number>((resolve, reject) => {
+    socket.once('unexpected-response', (_request, response) => {
+      response.resume()
+      resolve(response.statusCode!)
+    })
+    socket.once('open', () => {
+      socket.close()
+      reject(new Error('The external listener accepted a local browser cookie.'))
+    })
+    socket.once('error', reject)
+  })
+  expect(status).toBe(401)
 })
 
 it('preserves Project file exclusions through SDK and HTTP validation', async () => {
