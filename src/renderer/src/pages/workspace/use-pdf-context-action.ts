@@ -5,17 +5,19 @@
 // Linking also requests composer focus — "Read with agent" ends with the user
 // typing a question, per the literature-reading interaction design.
 
-import { useState } from 'react'
+import { createContext, useContext, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
   pendingPdfContextBindingId,
   pendingPdfContextSelections,
+  pdfReadingPositionKey,
   createPendingPdfContext,
   usePreviewWorkbenchStore
 } from '@/stores/preview-workbench-store'
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
 import { useSessionStore } from '@/stores/session-store'
+import { pdfDraftScope } from '@/stores/workspace-tabs-store'
 import { parseLiteratureAttachmentVersionReference } from '../../../../shared/literature-attachment-reference'
 import { parseNotebookInputPreviewKey } from '../../../../shared/notebook'
 import {
@@ -27,6 +29,20 @@ import { PENDING_UPLOAD_SESSION_ID, parseUploadVersionReference } from '../../..
 import { requestComposerFocus } from './composer-focus-events'
 
 export type PdfContextTarget = SessionPdfContextSource
+
+export type PreviewPdfOwner = {
+  projectId: string
+  draftKey: string
+  sessionId?: string
+  stagedUploadIds: readonly string[]
+  annotationsSessionId?: string
+  annotationsWritable: boolean
+  isCurrent: () => boolean
+}
+
+// Undefined keeps standalone previews on their existing scope. Null means a workbench preview
+// has no conversation owner and must not fall back to whichever composer is globally selected.
+export const PreviewPdfOwnerContext = createContext<PreviewPdfOwner | null | undefined>(undefined)
 
 // A managed PDF is linkable once it has immutable Version identity; local files never are.
 export const resolvePdfContextTarget = (item: PreviewFileItem): PdfContextTarget | undefined => {
@@ -90,22 +106,32 @@ export const usePdfContextAction = (
   item: PreviewFileItem | undefined,
   onError?: (message: string | null) => void,
   mutations: PdfContextMutationPort = {}
-): { action: PdfContextAction | undefined; readingContextBindingId: string | undefined } => {
+): {
+  action: PdfContextAction | undefined
+  readingContextBindingId: string | undefined
+  readingPositionKey?: string
+} => {
   const { t } = useTranslation()
-  const projectId = usePreviewWorkbenchStore((state) => state.activeProjectId)
+  const owner = useContext(PreviewPdfOwnerContext)
+  const previewProjectId = usePreviewWorkbenchStore((state) => state.activeProjectId)
+  const projectId = owner === undefined ? previewProjectId : owner?.projectId
   const composerKey = usePreviewWorkbenchStore((state) => state.previewComposerKey)
-  const pendingScope = usePreviewWorkbenchStore(
+  const defaultScope = usePreviewWorkbenchStore(
     (state) => state.previewDraftScope ?? state.activeProjectId
   )
+  const pendingScope = owner ? pdfDraftScope(owner.projectId, owner.draftKey) : defaultScope
   const pendingPdfContextSelection = usePreviewWorkbenchStore((state) =>
     pendingScope ? state.pendingPdfContextByProject[pendingScope] : undefined
   )
-  const draftStagedUploadIds = usePreviewWorkbenchStore((state) => state.draftStagedUploadIds)
+  const defaultStagedUploadIds = usePreviewWorkbenchStore((state) => state.draftStagedUploadIds)
+  const draftStagedUploadIds = owner?.stagedUploadIds ?? defaultStagedUploadIds
   // Match the conversation actually rendered by WorkspacePage. A stale selectedSessionId from
   // another/archived project must not make a full-screen preview claim that PDF is linked there.
   const activeSession = useSessionStore((state) => {
     const selected = state.sessions.find(
-      (session) => session.id === (composerKey ?? state.selectedSessionId)
+      (session) =>
+        session.id ===
+        (owner === undefined ? (composerKey ?? state.selectedSessionId) : owner?.sessionId)
     )
     if (!selected || selected.projectId !== projectId || selected.archivedAt !== undefined) {
       return undefined
@@ -163,6 +189,12 @@ export const usePdfContextAction = (
     : pendingSelection
       ? pendingPdfContextBindingId(pendingSelection)
       : undefined
+  const readingPositionKey = readingContextBindingId
+    ? pdfReadingPositionKey(
+        readingContextBindingId,
+        isPendingPdfContext && pendingScope !== projectId ? pendingScope : undefined
+      )
+    : undefined
 
   const updatePdfContext = async (): Promise<void> => {
     if (!activeSession || activeSession.packageOrigin || !pdfContextTarget || pdfContextPending)
@@ -208,19 +240,21 @@ export const usePdfContextAction = (
         mutations.unlink(pendingPdfContextBindingId(pendingSelection))
         return
       }
-      usePreviewWorkbenchStore
-        .getState()
-        .clearPdfReadingPosition(pendingPdfContextBindingId(pendingSelection))
+      usePreviewWorkbenchStore.getState().clearPdfReadingPosition(readingPositionKey!)
       usePreviewWorkbenchStore
         .getState()
         .clearPendingPdfContext(pendingScope ?? projectId, pendingSelection)
       return
     }
-    if (pendingSelections.length >= MAX_SESSION_PDF_CONTEXTS) return
+    const scope = pendingScope ?? projectId
+    const selections = pendingPdfContextSelections(
+      usePreviewWorkbenchStore.getState().pendingPdfContextByProject[scope]
+    )
+    if (selections.length >= MAX_SESSION_PDF_CONTEXTS) return
     usePreviewWorkbenchStore.getState().setPendingPdfContext(
-      pendingScope ?? projectId,
+      scope,
       createPendingPdfContext([
-        ...pendingSelections,
+        ...selections,
         stagedPdfAttachmentId
           ? {
               kind: 'staged-upload',
@@ -238,9 +272,10 @@ export const usePdfContextAction = (
     )
   }
 
-  if (!item) return { action: undefined, readingContextBindingId: undefined }
+  if (!item || owner === null) return { action: undefined, readingContextBindingId: undefined }
 
-  if (activeSession?.packageOrigin) return { action: undefined, readingContextBindingId }
+  if (activeSession?.packageOrigin)
+    return { action: undefined, readingContextBindingId, readingPositionKey }
 
   if (activeSession && pdfContextTarget) {
     return {
@@ -252,12 +287,14 @@ export const usePdfContextAction = (
         disabled:
           !isCurrentPdfContext && (pdfContext?.bindings.length ?? 0) >= MAX_SESSION_PDF_CONTEXTS,
         run: () => {
+          if (owner && !owner.isCurrent()) return
           void updatePdfContext()
           // Linking starts a reading session; removing one leaves the composer alone.
-          if (!isCurrentPdfContext) requestComposerFocus()
+          if (!isCurrentPdfContext) requestComposerFocus(owner?.draftKey)
         }
       },
-      readingContextBindingId
+      readingContextBindingId,
+      readingPositionKey
     }
   }
   if (!activeSession && (stagedAttachmentInDraft || pdfContextTarget)) {
@@ -269,11 +306,13 @@ export const usePdfContextAction = (
         pending: false,
         disabled: !isPendingPdfContext && pendingSelections.length >= MAX_SESSION_PDF_CONTEXTS,
         run: () => {
+          if (owner && !owner.isCurrent()) return
           updatePendingPdfContext()
-          if (!isPendingPdfContext) requestComposerFocus()
+          if (!isPendingPdfContext) requestComposerFocus(owner?.draftKey)
         }
       },
-      readingContextBindingId
+      readingContextBindingId,
+      readingPositionKey
     }
   }
   if (managedPdfContextUnavailable) {

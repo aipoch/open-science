@@ -33,6 +33,7 @@ import type { CustomizePrefillIntent, WslSupportPrefillIntent } from '@/stores/n
 import {
   pendingPdfContextBindingId,
   pendingPdfContextSelections,
+  pdfReadingPositionKey,
   usePreviewWorkbenchStore
 } from '@/stores/preview-workbench-store'
 import type { Annotation } from '../../../../shared/annotation-contract'
@@ -318,6 +319,7 @@ type WorkspaceComposerController = {
     undo: (caret?: ComposerCaretPosition) => boolean
     redo: (caret?: ComposerCaretPosition) => boolean
     setError: (error: string | null) => void
+    setPreviewError: (error: string | null) => void
     linkReadingContext: (source: SessionPdfContextSource) => Promise<void>
     openReadingContext: (bindingId: string) => void
     unlinkReadingContext: (bindingId: string) => void
@@ -630,6 +632,7 @@ const useWorkspaceComposerController = ({
     undo,
     redo,
     setError,
+    setPreviewError,
     clearPastedTextUndo,
     clearUndo,
     captureUndo,
@@ -638,6 +641,7 @@ const useWorkspaceComposerController = ({
   const {
     captureDraftAttachments,
     activateDraftAttachments,
+    clearPreviewError,
     clearActiveAttachments,
     setActiveAttachments,
     releaseHistoryResources,
@@ -831,7 +835,14 @@ const useWorkspaceComposerController = ({
     (activePendingReading ? pendingPdfContextBindingId(activePendingReading) : undefined)
   const pdfReadingPosition = usePreviewWorkbenchStore((state) =>
     readingPositionBindingId
-      ? state.pdfReadingPositionByBindingId[readingPositionBindingId]
+      ? state.pdfReadingPositionByBindingId[
+          pdfReadingPositionKey(
+            readingPositionBindingId,
+            !activeReadingBinding && activePendingReading && pendingScope !== activeProjectId
+              ? pendingScope
+              : undefined
+          )
+        ]
       : undefined
   )
 
@@ -981,7 +992,7 @@ const useWorkspaceComposerController = ({
               sourceVersionId
             })
           )
-          setError(error instanceof Error ? error.message : String(error))
+          setPreviewError(error instanceof Error ? error.message : String(error))
           if (isSessionSizeLimitError(error)) onSessionSizeLimit?.(operationSessionId)
           throw error
         }
@@ -997,7 +1008,7 @@ const useWorkspaceComposerController = ({
       readingMutationPromiseRuntimeRef.current = operationRuntime
       return tracked
     },
-    [activeSession, onSessionSizeLimit, setError]
+    [activeSession, onSessionSizeLimit, setError, setPreviewError]
   )
   useLayoutEffect(() => {
     restoreReadingContextSourcesRef.current = reconcileReadingContextSources
@@ -1079,7 +1090,14 @@ const useWorkspaceComposerController = ({
       )
       if (pending && activeProjectId && !activeSession) {
         markChanged()
-        usePreviewWorkbenchStore.getState().clearPdfReadingPosition(bindingId)
+        usePreviewWorkbenchStore
+          .getState()
+          .clearPdfReadingPosition(
+            pdfReadingPositionKey(
+              bindingId,
+              pendingScope !== activeProjectId ? pendingScope : undefined
+            )
+          )
         usePreviewWorkbenchStore.getState().clearPendingPdfContext(pendingScope, pending)
         return
       }
@@ -1192,6 +1210,7 @@ const useWorkspaceComposerController = ({
     setHistoryBrowsingKey(undefined)
     setHistoryStatus('')
     setCaretRequest(undefined)
+    clearPreviewError()
 
     const nextDraft =
       draftsRef.current[currentDraftKey] ??
@@ -1227,6 +1246,7 @@ const useWorkspaceComposerController = ({
     activateDraftAttachments,
     setActiveAnnotations,
     setActiveDoc,
+    clearPreviewError,
     transfers,
     retryMessage
   ])
@@ -2004,16 +2024,19 @@ const useWorkspaceComposerController = ({
         admissionProjection.messageId === undefined &&
         admissionProjection.draftKey === currentDraftKey &&
         admissionProjection.projectId === (activeProjectId ?? 'default-project')))
-  const visibleAnnotations =
-    admissionProjectionActive &&
-    (activeSession?.runtimeContext?.sessionContext?.bindings.length ?? 0) === 0
-      ? [
-          ...annotations,
-          ...admissionProjection.annotations.filter(
-            (annotation) => !annotations.some((current) => current.id === annotation.id)
-          )
-        ]
-      : annotations
+  const visibleAnnotations = useMemo(
+    () =>
+      admissionProjectionActive &&
+      (activeSession?.runtimeContext?.sessionContext?.bindings.length ?? 0) === 0
+        ? [
+            ...annotations,
+            ...admissionProjection.annotations.filter(
+              (annotation) => !annotations.some((current) => current.id === annotation.id)
+            )
+          ]
+        : annotations,
+    [activeSession, admissionProjection, admissionProjectionActive, annotations]
+  )
   const visibleReadingContexts =
     admissionProjectionActive && durableReadingBindings.length === 0
       ? admissionHasNoLinkedPdfs(admissionProjection, activeSession)
@@ -2095,6 +2118,7 @@ const useWorkspaceComposerController = ({
       undo,
       redo,
       setError,
+      setPreviewError,
       linkReadingContext,
       openReadingContext,
       unlinkReadingContext,

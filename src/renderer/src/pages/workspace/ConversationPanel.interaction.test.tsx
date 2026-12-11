@@ -737,6 +737,7 @@ const createPanelDefaults = (): PanelProps => ({
       undo: vi.fn(() => false),
       redo: vi.fn(() => false),
       setError: vi.fn(),
+      setPreviewError: vi.fn(),
       linkReadingContext: vi.fn().mockResolvedValue(undefined),
       openReadingContext: vi.fn(),
       unlinkReadingContext: vi.fn(),

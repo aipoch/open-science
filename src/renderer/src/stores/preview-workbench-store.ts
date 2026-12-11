@@ -65,6 +65,9 @@ export const pendingPdfContextBindingId = (selection: PendingPdfContextSelection
     ? `staged:${selection.attachmentId}`
     : `version:${selection.sourceKind}:${selection.sourceVersionId}`
 
+export const pdfReadingPositionKey = (bindingId: string, draftScope?: string): string =>
+  draftScope ? JSON.stringify([draftScope, bindingId]) : bindingId
+
 export const pendingPdfContextSelections = (
   context: PendingPdfContext | undefined
 ): readonly PendingPdfContextSelection[] =>

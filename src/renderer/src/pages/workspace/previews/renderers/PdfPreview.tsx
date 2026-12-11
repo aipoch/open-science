@@ -66,6 +66,7 @@ import { Collapsible, Tabs } from 'radix-ui'
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -139,7 +140,8 @@ import { PdfAnnotationMarker } from '../../pdf-annotations/PdfAnnotationMarker'
 import { handlePdfAnnotationHistoryKey } from '../../pdf-annotations/pdf-annotation-history-keyboard'
 import { usePdfAnnotations } from '../../pdf-annotations/pdf-annotations-context'
 import { subscribePdfReadingReveal } from '../../pdf-reading-reveal'
-import { resolvePdfContextTarget } from '../../use-pdf-context-action'
+import { PreviewPdfOwnerContext, resolvePdfContextTarget } from '../../use-pdf-context-action'
+import { pdfDraftScope } from '@/stores/workspace-tabs-store'
 import { PreviewErrorCard, PreviewLoadingContent } from '../PreviewFallback'
 import { PdfSelectionTranslation } from './PdfSelectionTranslation'
 import { PreviewTextAnnotationSurface } from '../PreviewTextAnnotationSurface'
@@ -6080,11 +6082,13 @@ const PdfPreviewRendererContent = (
   const libraryAnnotations = usePdfAnnotations()
   const isLibrary = target?.sourceKind === 'literature-attachment-version'
   const agentTranslationExecutor = usePdfTranslationAgent()
+  const owner = useContext(PreviewPdfOwnerContext)
   const composerKey = usePreviewWorkbenchStore((state) => state.previewComposerKey)
   const ownerSession = useSessionStore((state) => {
     const session = state.sessions.find(
       (candidate) =>
-        candidate.id === (composerKey ?? state.selectedSessionId) &&
+        candidate.id ===
+          (owner === undefined ? (composerKey ?? state.selectedSessionId) : owner?.sessionId) &&
         candidate.projectId === props.item.projectId &&
         candidate.archivedAt === undefined
     )
@@ -6099,7 +6103,11 @@ const PdfPreviewRendererContent = (
       props.item.projectId === state.activeProjectId &&
       target &&
       pendingPdfContextSelections(
-        state.pendingPdfContextByProject[state.previewDraftScope ?? props.item.projectId]
+        state.pendingPdfContextByProject[
+          owner
+            ? pdfDraftScope(owner.projectId, owner.draftKey)
+            : (state.previewDraftScope ?? props.item.projectId)
+        ]
       ).some(
         (selection) =>
           selection.kind === 'version' &&
@@ -6249,20 +6257,13 @@ const PdfPreviewRendererContent = (
       active = false
     }
   }, [managedSourceKey, draftSourceItem, sourceFileId, sourceVersionId, sourceKind])
-  const binding = useSessionStore((state) => {
-    const session = state.sessions.find(
-      (candidate) =>
-        candidate.id === (composerKey ?? state.selectedSessionId) &&
-        candidate.projectId === props.item.projectId
-    )
-    return target
-      ? session?.runtimeContext?.pdfContext?.bindings.find(
-          (candidate) =>
-            candidate.sourceKind === target.sourceKind &&
-            candidate.sourceVersionId === target.sourceVersionId
-        )
-      : undefined
-  })
+  const binding = target
+    ? ownerSession?.runtimeContext?.pdfContext?.bindings.find(
+        (candidate) =>
+          candidate.sourceKind === target.sourceKind &&
+          candidate.sourceVersionId === target.sourceVersionId
+      )
+    : undefined
   const draftEvidenceSource =
     draftSourceKey &&
     isLibrary &&
@@ -6521,6 +6522,7 @@ const PdfPreviewRendererContent = (
 
 export const PdfPreviewRenderer = (props: PreviewFileRendererProps): React.JSX.Element => {
   const parentAnnotations = usePdfAnnotations()
+  const owner = useContext(PreviewPdfOwnerContext)
   const target = resolvePdfContextTarget(props.item)
   const { projectId } = props.item
   const packageSessionId = useSessionStore(
@@ -6564,10 +6566,20 @@ export const PdfPreviewRenderer = (props: PreviewFileRendererProps): React.JSX.E
     <PdfAnnotationsProvider
       literatureVersionId={library ? target.sourceVersionId : undefined}
       projectId={library ? undefined : props.item.projectId}
-      sessionId={library ? undefined : (packageSessionId ?? parentAnnotations.sessionId)}
+      sessionId={
+        library
+          ? undefined
+          : (packageSessionId ??
+            (owner === undefined ? parentAnnotations.sessionId : owner?.annotationsSessionId))
+      }
       sourceFileId={target.sourceFileId}
       versionId={target.sourceVersionId}
-      writable={!packageSessionId && (!parentAnnotations.scoped || parentAnnotations.available)}
+      writable={
+        !packageSessionId &&
+        (owner === undefined
+          ? !parentAnnotations.scoped || parentAnnotations.available
+          : owner?.annotationsWritable === true)
+      }
     >
       <PdfPreviewRendererContent
         {...props}

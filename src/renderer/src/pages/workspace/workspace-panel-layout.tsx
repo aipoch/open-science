@@ -2,7 +2,8 @@ import { PaneContentHost, WorkspacePaneEmpty } from './workspace-tab-layout'
 import {
   hasWorkspaceStrip,
   TabPresentationContext,
-  useTabPresentation
+  useTabPresentation,
+  type ResolvePreviewOwner
 } from './workspace-tab-presentation'
 import { previewLeaveGuards, workbenchPreviewGuardScope } from '@/stores/preview-leave-guard'
 import {
@@ -684,6 +685,7 @@ type WorkspacePanelLayoutProps = {
   restoredPlanResponder?: RestoredPlanResponder
   previewAnnotations?: PreviewInteractionPort
   onPdfContextError?: (message: string | null) => void
+  resolvePreviewOwner?: ResolvePreviewOwner
   preview: PreviewPanelLayoutPort
   renderDesktopSidebar: (options: {
     sidebarToggle: {
@@ -715,6 +717,7 @@ const WorkspacePanelLayout = ({
   restoredPlanResponder,
   previewAnnotations,
   onPdfContextError,
+  resolvePreviewOwner,
   preview: previewPort,
   renderDesktopSidebar,
   renderMobileSidebar,
@@ -736,7 +739,7 @@ const WorkspacePanelLayout = ({
     conversation: { strip: leftStrip, body: leftBody },
     preview: { strip: rightStrip, body: rightBody }
   }
-  const presentation = useTabPresentation(projectId, tabs, slots)
+  const presentation = useTabPresentation(projectId, tabs, slots, resolvePreviewOwner)
   const collapsed = !isMobile && tabs.conversationCollapsed && preview.state === 'open'
   const bothCollapsed = collapsed && sidebar.state === 'collapsed'
   const previewDividerDisabled = collapsed || preview.state === 'collapsed'
@@ -987,7 +990,7 @@ const WorkspacePanelLayout = ({
           </PaneContentHost>
         )}
         {!isMobile && secondaryConversation && (
-          <PaneContentHost target={rightBody} active>
+          <PaneContentHost target={rightBody} active={!tabs.preview.active?.startsWith('preview:')}>
             {secondaryConversation}
           </PaneContentHost>
         )}

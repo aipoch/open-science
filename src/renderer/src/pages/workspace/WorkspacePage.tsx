@@ -19,7 +19,11 @@ import {
   type WorkspaceTab,
   type WorkspaceTabs
 } from '@/stores/workspace-tabs-store'
-import { useProjectTabLayout } from './workspace-tab-presentation'
+import {
+  useProjectTabLayout,
+  type PreviewOwnerPorts,
+  type ResolvePreviewOwner
+} from './workspace-tab-presentation'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import {
   useWorkspaceComposerDrafts,
@@ -44,7 +48,15 @@ import { SessionDiagnosticsDialog } from './SessionDiagnosticsDialog'
 import { sessionDiagnosticsAvailable } from '@/lib/session-diagnostics'
 import type { SessionDiagnosticIdentity } from '../../../../shared/session-diagnostics'
 import { sideChatBlock, sideChatBlockMessage } from './side-chat-availability'
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useTranslation } from 'react-i18next'
 import type { NotebookSessionReference } from '../../../../shared/notebook'
@@ -143,6 +155,7 @@ import { ProjectFormDialog } from '../home/ProjectFormDialog'
 import { getVisiblePermissionRequests } from './session-permissions'
 import { WorkspaceSidebarContainer } from './WorkspaceSidebarContainer'
 import { WorkspacePanelLayout } from './workspace-panel-layout'
+import type { RestoredPlanResponder } from './session-plan/SessionPlanSurfaces'
 import { useWorkspaceComposerController } from './workspace-composer-controller'
 import { useAgentAuthenticationRecovery } from './use-agent-authentication-recovery'
 import { useWorkspaceConversationController } from './workspace-conversation-controller'
@@ -227,28 +240,70 @@ type OwnerProps = WorkspacePageProps & {
   onComposerFocus: () => void
   secondary?: boolean
   secondaryConversation?: React.ReactNode
+  secondaryTab?: WorkspaceTab
+  secondaryPreviewOwner?: PreviewOwner
+  registerPreviewOwner?: (owner: PreviewOwner) => () => void
 }
+
+type PreviewOwner = {
+  tab?: WorkspaceTab
+  bind: (isCurrent: () => boolean) => PreviewOwnerPorts
+}
+
+const isConversationTab = (
+  tab: WorkspaceTab | undefined
+): tab is Exclude<WorkspaceTab, `preview:${string}`> =>
+  tab !== undefined && !tab.startsWith('preview:')
+
 const WorkspacePage = (props: WorkspacePageProps): React.JSX.Element => {
   const project = useNavigationStore((state) => state.activeProjectId) ?? ''
   const { layout, selected } = useProjectTabLayout(project, props.isSessionPersistenceHydrated)
   const mobile = useMediaQuery('(max-width: 767px)')
   usePreviewPersistence(project || undefined, props.isSessionPersistenceReady)
-  const left = layout.conversation.active,
-    right = layout.preview.active
-  const rightChat = right && !right.startsWith('preview:') ? right : undefined
-  const leftChat = left && !left.startsWith('preview:') ? left : undefined
+  const previewItems = usePreviewWorkbenchStore((state) => state.items)
+  const left = layout.conversation.active
+  const right = layout.preview.active
+  const rightChat = isConversationTab(right) ? right : undefined
+  const leftChat = isConversationTab(left) ? left : undefined
   const selectedTab = selected && sessionTab(selected)
-  // A preview hides the left conversation. Keep its owner on the left so switching tabs
-  // doesn't replace the right conversation and discard its in-progress message edits.
-  const ownedLeftChat =
-    leftChat ??
-    (!mobile && rightChat && left?.startsWith('preview:')
-      ? selectedTab && layout.conversation.tabs.includes(selectedTab)
-        ? selectedTab
-        : layout.conversation.tabs.find((tab) => !tab.startsWith('preview:'))
-      : undefined)
-  const primaryPane = !mobile && !ownedLeftChat && rightChat ? 'preview' : 'conversation'
-  const singleChat = ownedLeftChat ?? rightChat
+  const [lastVisibleChats, setLastVisibleChats] = useState({
+    project,
+    left: leftChat,
+    right: rightChat
+  })
+  const previousLeft = lastVisibleChats.project === project ? lastVisibleChats.left : undefined
+  const previousRight = lastVisibleChats.project === project ? lastVisibleChats.right : undefined
+  if (
+    lastVisibleChats.project !== project ||
+    (leftChat && leftChat !== previousLeft) ||
+    (rightChat && rightChat !== previousRight)
+  ) {
+    setLastVisibleChats({
+      project,
+      left: leftChat ?? previousLeft,
+      right: rightChat ?? previousRight
+    })
+  }
+  // A preview can hide a conversation in either pane. Keep its owner available for the
+  // preview and for local message edits when the conversation tab is shown again.
+  const hiddenConversation = (
+    pane: WorkspacePane,
+    active?: WorkspaceTab
+  ): WorkspaceTab | undefined => {
+    if (mobile || !active?.startsWith('preview:')) return undefined
+    const tabs = layout[pane].tabs
+    const item = previewItems.find(({ id }) => id === tabId(active))
+    const sourceTab = item?.sessionId && sessionTab(item.sessionId)
+    if (sourceTab && tabs.includes(sourceTab)) return sourceTab
+    const previous = pane === 'conversation' ? previousLeft : previousRight
+    if (previous && tabs.includes(previous)) return previous
+    if (selectedTab && tabs.includes(selectedTab)) return selectedTab
+    return tabs.find(isConversationTab)
+  }
+  const ownedLeftChat = leftChat ?? hiddenConversation('conversation', left)
+  const ownedRightChat = rightChat ?? hiddenConversation('preview', right)
+  const primaryPane = !mobile && !ownedLeftChat && ownedRightChat ? 'preview' : 'conversation'
+  const singleChat = ownedLeftChat ?? ownedRightChat
   // Runtime admission and recovery can replace the selected identity before layout reconciliation.
   // Use that identity immediately to keep the first-send panel and one-shot draft prefills alive.
   const bindingReplaced = useSessionStore(
@@ -257,7 +312,7 @@ const WorkspacePage = (props: WorkspacePageProps): React.JSX.Element => {
       !state.sessions.some((session) => session.id === tabId(singleChat))
   )
   const primary =
-    !mobile && ownedLeftChat && rightChat
+    !mobile && ownedLeftChat && ownedRightChat
       ? ownedLeftChat
       : selectedTab &&
           (!singleChat ||
@@ -265,7 +320,7 @@ const WorkspacePage = (props: WorkspacePageProps): React.JSX.Element => {
               !tabPane(layout, selectedTab)) ||
             mobile)
         ? selectedTab
-        : !selected && !singleChat?.startsWith('draft:')
+        : !selected && primaryPane === 'conversation' && !singleChat?.startsWith('draft:')
           ? draftTab(project)
           : (singleChat ?? draftTab(project))
   const { settingsByTab: draftSettings } = useWorkspaceComposerDrafts()
@@ -307,22 +362,28 @@ const WorkspacePage = (props: WorkspacePageProps): React.JSX.Element => {
   const focusComposer = (tab?: WorkspaceTab): void => {
     if (tab && focusedTab !== tab) setFocus({ tab, revision, selected })
   }
-  const secondaryConversation =
-    !mobile && ownedLeftChat && rightChat ? (
-      <DraftSettingsContext.Provider value={settingsFor(rightChat)}>
-        <WorkspaceComposerDraftsProvider>
-          <WorkspaceConversationOwner
-            {...props}
-            paneTab={rightChat}
-            ownsMentionTarget={mentionTarget === rightChat}
-            onComposerFocus={() => focusComposer(rightChat)}
-            primaryPane="preview"
-            layoutTabs={layout}
-            secondary
-          />
-        </WorkspaceComposerDraftsProvider>
-      </DraftSettingsContext.Provider>
-    ) : undefined
+  const [secondaryPreviewOwner, setSecondaryPreviewOwner] = useState<PreviewOwner>()
+  const registerPreviewOwner = useCallback((owner: PreviewOwner) => {
+    setSecondaryPreviewOwner(owner)
+    return () => setSecondaryPreviewOwner((current) => (current === owner ? undefined : current))
+  }, [])
+  const secondaryTab = !mobile && ownedLeftChat ? ownedRightChat : undefined
+  const secondaryConversation = secondaryTab ? (
+    <DraftSettingsContext.Provider value={settingsFor(secondaryTab)}>
+      <WorkspaceComposerDraftsProvider>
+        <WorkspaceConversationOwner
+          {...props}
+          paneTab={secondaryTab}
+          ownsMentionTarget={mentionTarget === secondaryTab}
+          onComposerFocus={() => focusComposer(secondaryTab)}
+          primaryPane="preview"
+          layoutTabs={layout}
+          registerPreviewOwner={registerPreviewOwner}
+          secondary
+        />
+      </WorkspaceComposerDraftsProvider>
+    </DraftSettingsContext.Provider>
+  ) : undefined
   return (
     <DraftSettingsContext.Provider value={settingsFor(primary || undefined)}>
       <WorkspaceConversationOwner
@@ -333,6 +394,8 @@ const WorkspacePage = (props: WorkspacePageProps): React.JSX.Element => {
         layoutTabs={layout}
         paneTab={primary ?? (selected ? sessionTab(selected) : undefined)}
         secondaryConversation={secondaryConversation}
+        secondaryTab={secondaryTab}
+        secondaryPreviewOwner={secondaryPreviewOwner}
       />
     </DraftSettingsContext.Provider>
   )
@@ -345,6 +408,9 @@ const WorkspaceConversationOwner = ({
   onComposerFocus,
   secondary = false,
   secondaryConversation,
+  secondaryTab,
+  secondaryPreviewOwner,
+  registerPreviewOwner,
   isSessionPersistenceHydrated,
   isSessionPersistenceReady,
   sessionLoadErrorsBySession = {},
@@ -813,7 +879,11 @@ const WorkspaceConversationOwner = ({
   })
   const { doc: draftDoc, error: composerError } = composer.view
   const attachmentError = composerError === DISCUSSION_DRAFT_CONFLICT ? null : composerError
-  const { changeDoc: changeComposerDraftDoc, setError: setAttachmentError } = composer.actions
+  const {
+    changeDoc: changeComposerDraftDoc,
+    setError: setAttachmentError,
+    setPreviewError
+  } = composer.actions
   const savingDiscussion = useWorkspaceSessionDiscussion({
     composer,
     draftKey: currentDraftKey,
@@ -831,11 +901,11 @@ const WorkspaceConversationOwner = ({
     activeAnnotations: composer.view.annotations,
     onAddAnnotation: (annotation: Parameters<typeof composer.actions.addAnnotation>[0]) => {
       if (annotationRequiresImageInput(annotation) && supportsImageInput !== true) {
-        composer.actions.setError(VISION_MODEL_NOT_CONFIGURED_MESSAGE)
+        setPreviewError(VISION_MODEL_NOT_CONFIGURED_MESSAGE)
         return 'visual-model-required' as const
       }
       const error = composer.actions.addAnnotation(annotation)
-      composer.actions.setError(error ? annotationValidationMessage(error, t) : null)
+      setPreviewError(error ? annotationValidationMessage(error, t) : null)
       return error
     },
     onUpdateAnnotationNote: composer.actions.updateAnnotationNote,
@@ -843,7 +913,7 @@ const WorkspaceConversationOwner = ({
     onUndoAnnotation: composer.actions.undo,
     onRedoAnnotation: composer.actions.redo,
     onAnnotationError: (error: Parameters<typeof annotationValidationMessage>[0]) =>
-      composer.actions.setError(
+      setPreviewError(
         error === 'visual-model-required'
           ? VISION_MODEL_NOT_CONFIGURED_MESSAGE
           : annotationValidationMessage(error, t)
@@ -1851,6 +1921,133 @@ const WorkspaceConversationOwner = ({
     activeProject?.archivedAt === undefined
   )
 
+  const restoredPlanResponder: RestoredPlanResponder = {
+    sessionId: activeSession?.id,
+    enabled: activeSession !== undefined && conversation.availability.planResponse,
+    respond: conversation.actions.submit.restoredPlan,
+    canRespondToSession: (sessionId) =>
+      isSessionPersistenceReady && !persistenceBlockedSessionIds.includes(sessionId),
+    onSessionSizeLimit: conversation.actions.reportSessionSizeLimit
+  }
+  const ownerSessionId = activeSession?.id
+  const { annotations: activeAnnotations, attachments: draftAttachments } = composer.view
+  const previewIdentity = useMemo(
+    () => ({
+      projectId: scopedProjectId,
+      tab: paneTab,
+      draftKey: currentDraftKey,
+      sessionId: ownerSessionId,
+      pane: primaryPane
+    }),
+    [scopedProjectId, paneTab, currentDraftKey, ownerSessionId, primaryPane]
+  )
+  const livePreview = useRef<{
+    identity: typeof previewIdentity
+    annotations: typeof previewAnnotations
+    onError: typeof setPreviewError
+    plan: RestoredPlanResponder
+  }>(undefined)
+  useLayoutEffect(() => {
+    livePreview.current = {
+      identity: previewIdentity,
+      annotations: previewAnnotations,
+      onError: setPreviewError,
+      plan: restoredPlanResponder
+    }
+    return () => {
+      livePreview.current = undefined
+    }
+  })
+  const planEnabled = restoredPlanResponder.enabled
+  const annotationsSessionId = bookmarkSession?.id
+  const annotationsWritable = bookmarkSession === undefined || bookmarksWritable
+  const previewOwner = useMemo<PreviewOwner>(
+    () => ({
+      tab: previewIdentity.tab,
+      bind: (isCurrent) => {
+        // Composer actions read live draft state, so old preview callbacks must expire when
+        // either the tab placement or the conversation behind this controller changes.
+        const readOwner = (): typeof livePreview.current => {
+          const live = livePreview.current
+          return live?.identity === previewIdentity && isCurrent() ? live : undefined
+        }
+        return {
+          pdfOwner: {
+            projectId: previewIdentity.projectId,
+            draftKey: previewIdentity.draftKey,
+            sessionId: previewIdentity.sessionId,
+            stagedUploadIds: previewIdentity.sessionId ? [] : draftAttachments.map(({ id }) => id),
+            annotationsSessionId,
+            annotationsWritable,
+            isCurrent: () => readOwner() !== undefined
+          },
+          interactions: {
+            activeAnnotations,
+            onAddAnnotation: (annotation) => {
+              const owner = readOwner()
+              return owner ? owner.annotations.onAddAnnotation(annotation) : 'invalid'
+            },
+            onUpdateAnnotationNote: (id, note) => {
+              const owner = readOwner()
+              return owner ? owner.annotations.onUpdateAnnotationNote(id, note) : 'invalid'
+            },
+            onRemoveAnnotation: (id) => readOwner()?.annotations.onRemoveAnnotation(id),
+            onUndoAnnotation: () => readOwner()?.annotations.onUndoAnnotation() ?? false,
+            onRedoAnnotation: () => readOwner()?.annotations.onRedoAnnotation() ?? false,
+            onAnnotationError: (error) => readOwner()?.annotations.onAnnotationError(error),
+            onPdfContextError: (error) => readOwner()?.onError(error),
+            onLinkReadingContext: async (source) =>
+              readOwner()?.annotations.onLinkReadingContext(source),
+            onUnlinkReadingContext: (bindingId) =>
+              readOwner()?.annotations.onUnlinkReadingContext(bindingId)
+          },
+          restoredPlanResponder: {
+            sessionId: previewIdentity.sessionId,
+            enabled: planEnabled,
+            respond: async (response) => {
+              const plan = readOwner()?.plan
+              if (plan?.enabled) await plan.respond(response)
+            },
+            canRespondToSession: (id) => readOwner()?.plan.canRespondToSession?.(id) === true,
+            onSessionSizeLimit: (id) => readOwner()?.plan.onSessionSizeLimit?.(id)
+          }
+        }
+      }
+    }),
+    [
+      activeAnnotations,
+      annotationsSessionId,
+      annotationsWritable,
+      draftAttachments,
+      planEnabled,
+      previewIdentity
+    ]
+  )
+  useLayoutEffect(() => registerPreviewOwner?.(previewOwner), [previewOwner, registerPreviewOwner])
+
+  const resolvePreviewOwner: ResolvePreviewOwner = (item, pane, isCurrent) => {
+    if (item.projectId && item.projectId !== scopedProjectId) return undefined
+    const sourceTab = sessionTab(item.sessionId)
+    // A Session-scoped preview follows its open conversation across panes. Project and draft
+    // previews use their own pane's conversation when available, or the remaining composer.
+    if (
+      secondaryTab &&
+      sourceTab !== paneTab &&
+      sourceTab !== secondaryTab &&
+      layoutTabs[pane].tabs.includes(sourceTab)
+    )
+      return undefined
+    const useSecondary =
+      secondaryTab &&
+      (sourceTab === secondaryTab || (sourceTab !== paneTab && pane !== primaryPane))
+    const owner = useSecondary
+      ? secondaryPreviewOwner?.tab === secondaryTab
+        ? secondaryPreviewOwner
+        : undefined
+      : previewOwner
+    return owner?.bind(isCurrent)
+  }
+
   const canImportSessionPackage =
     isSessionPersistenceReady && Boolean(activeProject) && activeProject?.archivedAt === undefined
 
@@ -2151,15 +2348,9 @@ const WorkspaceConversationOwner = ({
                 scheduleProject === scopedProjectId ? scheduleScope?.revision : undefined
               }
               isPreviewPresentationActive={isPreviewPresentationActive}
-              onPdfContextError={setAttachmentError}
-              restoredPlanResponder={{
-                sessionId: activeSession?.id,
-                enabled: activeSession !== undefined && conversation.availability.planResponse,
-                respond: conversation.actions.submit.restoredPlan,
-                canRespondToSession: (sessionId) =>
-                  isSessionPersistenceReady && !persistenceBlockedSessionIds.includes(sessionId),
-                onSessionSizeLimit: conversation.actions.reportSessionSizeLimit
-              }}
+              onPdfContextError={setPreviewError}
+              restoredPlanResponder={restoredPlanResponder}
+              resolvePreviewOwner={resolvePreviewOwner}
               preview={{
                 state: previewPanelState,
                 openRequestVersion: previewOpenRequestVersion,
@@ -2458,7 +2649,7 @@ const WorkspaceConversationOwner = ({
               onClose={usePreviewWorkbenchStore.getState().closeFileDialog}
               onItemChange={usePreviewWorkbenchStore.getState().openFileDialog}
               {...previewAnnotations}
-              onPdfContextError={setAttachmentError}
+              onPdfContextError={setPreviewError}
             />
           )}
 

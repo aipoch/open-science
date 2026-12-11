@@ -1,7 +1,14 @@
 import { createPortal } from 'react-dom'
-import { panes, tabId, tabPane, previewTab } from '@/stores/workspace-tabs-store'
+import {
+  panes,
+  tabId,
+  tabPane,
+  previewTab,
+  useWorkspaceTabs,
+  type WorkspacePane
+} from '@/stores/workspace-tabs-store'
 import { PaneContentHost, WorkspaceStrip } from './workspace-tab-layout'
-import { TabPresentationContext } from './workspace-tab-presentation'
+import { TabPresentationContext, type PreviewOwnerPorts } from './workspace-tab-presentation'
 import { OverlayLayerProvider, useOverlayLayer } from '@/components/ui/overlay-layer'
 import { annotationTransfers, ANNOTATION_DRAG_TYPE } from './annotations/annotation-transfer'
 import { SideChatWorkbenchContent } from './SideChatWorkbench'
@@ -56,7 +63,11 @@ import type { PreviewAnnotationPort, PreviewInteractionPort } from './previews/p
 import { PreviewToolContent } from './previews/PreviewToolContent'
 import type { RestoredPlanResponder } from './session-plan/SessionPlanSurfaces'
 import { useHorizontalScrollFade } from './use-horizontal-scroll-fade'
-import { usePdfContextAction } from './use-pdf-context-action'
+import {
+  PreviewPdfOwnerContext,
+  usePdfContextAction,
+  type PreviewPdfOwner
+} from './use-pdf-context-action'
 import { requestComposerFocus } from './composer-focus-events'
 
 type PreviewPanelProps = PreviewInteractionPort & {
@@ -178,8 +189,7 @@ const PreviewTabActionTarget = ({
       pdfAction && !pdfAction.disabled && item.type === 'file'
         ? () => {
             // Linking also enters reading view; the focus override below preserves that handoff.
-            activateItem(item.id)
-            pdfAction.run()
+            activateItem(item.id, undefined, pdfAction.run)
           }
         : undefined,
     activeProjectId
@@ -909,6 +919,7 @@ const PreviewPanelSurface = ({
   ...annotationPort
 }: PreviewPanelSurfaceProps): React.JSX.Element => {
   const presentation = useContext(TabPresentationContext)
+  const resolveOwner = presentation?.resolvePreviewOwner
   const [localBody, setLocalBody] = useState<HTMLDivElement | null>(null)
   const { t } = useTranslation()
   const activeProjectId = useNavigationStore((state) => state.activeProjectId)
@@ -994,6 +1005,52 @@ const PreviewPanelSurface = ({
   const activateItem = usePreviewWorkbenchStore((state) => state.activateItem)
   const removeItem = usePreviewWorkbenchStore((state) => state.removeItem)
   const activeItem = items.find((item) => item.id === activeItemId)
+  const portsFor = (
+    item: PreviewItem,
+    pane?: WorkspacePane,
+    activeOnly = false
+  ): {
+    interactions: PreviewOwnerPorts['interactions']
+    pdfOwner?: PreviewPdfOwner | null
+    restoredPlanResponder?: RestoredPlanResponder
+  } => {
+    if (!resolveOwner || !presentation)
+      return {
+        interactions: {
+          ...annotationPort,
+          onPdfContextError,
+          onLinkReadingContext,
+          onUnlinkReadingContext
+        },
+        pdfOwner: undefined,
+        restoredPlanResponder
+      }
+
+    const project = presentation.project
+    const key = previewTab(item.id)
+    const isCurrent = (): boolean => {
+      if (!pane || useNavigationStore.getState().activeProjectId !== project) return false
+      const layout = useWorkspaceTabs.getState().projects[project]
+      const preview = usePreviewWorkbenchStore.getState()
+      const open = preview.items.find(({ id }) => id === item.id)
+      return Boolean(
+        layout &&
+        tabPane(layout, key) === pane &&
+        (!activeOnly ||
+          (layout[pane].active === key &&
+            (pane === 'conversation'
+              ? !layout.conversationCollapsed
+              : preview.panelState === 'open'))) &&
+        open?.type === item.type &&
+        (item.type !== 'file' ||
+          (open.type === 'file' &&
+            open.path === item.path &&
+            open.selectedVersionId === item.selectedVersionId &&
+            open.mtimeMs === item.mtimeMs))
+      )
+    }
+    return (pane && resolveOwner(item, pane, isCurrent)) || { interactions: {}, pdfOwner: null }
+  }
   // Remount replaced file previews and release their renderer-owned resources while collapsed.
   const activeContentKey =
     activeItem?.type === 'file'
@@ -1063,23 +1120,26 @@ const PreviewPanelSurface = ({
               renderPreview={(key) => {
                 const item = items.find((item) => item.id === tabId(key))
                 if (!item) return null
+                const { interactions, pdfOwner } = portsFor(item, pane)
                 return (
-                  <PreviewTab
-                    tab={item}
-                    isActive={presentation.layout[pane].active === key}
-                    tabCount={items.length}
-                    containerRef={() => {}}
-                    tabRef={() => {}}
-                    pdfPageCount={item.type === 'file' ? pdfPageCounts.get(item) : undefined}
-                    retryPendingKeys={retryPendingKeys}
-                    onPdfContextError={onPdfContextError}
-                    onFileActionSuccess={clearActionFailure}
-                    onLinkReadingContext={onLinkReadingContext}
-                    onUnlinkReadingContext={onUnlinkReadingContext}
-                    onActivate={() => presentation.select(key)}
-                    onClose={() => presentation.close(key)}
-                    onKeyDown={() => {}}
-                  />
+                  <PreviewPdfOwnerContext.Provider value={pdfOwner}>
+                    <PreviewTab
+                      tab={item}
+                      isActive={presentation.layout[pane].active === key}
+                      tabCount={items.length}
+                      containerRef={() => {}}
+                      tabRef={() => {}}
+                      pdfPageCount={item.type === 'file' ? pdfPageCounts.get(item) : undefined}
+                      retryPendingKeys={retryPendingKeys}
+                      onPdfContextError={interactions.onPdfContextError}
+                      onFileActionSuccess={clearActionFailure}
+                      onLinkReadingContext={interactions.onLinkReadingContext}
+                      onUnlinkReadingContext={interactions.onUnlinkReadingContext}
+                      onActivate={() => presentation.select(key)}
+                      onClose={() => presentation.close(key)}
+                      onKeyDown={() => {}}
+                    />
+                  </PreviewPdfOwnerContext.Provider>
                 )
               }}
             />
@@ -1115,6 +1175,7 @@ const PreviewPanelSurface = ({
           {items.map((item) => {
             const key = previewTab(item.id)
             const pane = presentation && tabPane(presentation.layout, key)
+            const ports = portsFor(item, pane || undefined, true)
             const isActivePanel =
               presentation && pane
                 ? presentation.layout[pane].active === key &&
@@ -1132,7 +1193,7 @@ const PreviewPanelSurface = ({
                     key={item.id}
                     item={item}
                     isActive={isActivePanel}
-                    restoredPlanResponder={restoredPlanResponder}
+                    restoredPlanResponder={ports.restoredPlanResponder}
                   />
                 )
               }
@@ -1168,10 +1229,7 @@ const PreviewPanelSurface = ({
                     removeItem(itemId)
                     return usePreviewWorkbenchStore.getState().items.length < before
                   }}
-                  {...annotationPort}
-                  onLinkReadingContext={onLinkReadingContext}
-                  onUnlinkReadingContext={onUnlinkReadingContext}
-                  onPdfContextError={onPdfContextError}
+                  {...ports.interactions}
                 />
               ) : (
                 <section
@@ -1190,7 +1248,9 @@ const PreviewPanelSurface = ({
                 className={item.type === 'file' || item.type === 'source' ? 'pl-2 pr-1' : undefined}
                 target={presentation ? presentation.slots[pane || 'preview'].body : localBody}
               >
-                {renderContent()}
+                <PreviewPdfOwnerContext.Provider value={ports.pdfOwner}>
+                  {renderContent()}
+                </PreviewPdfOwnerContext.Provider>
               </PaneContentHost>
             )
           })}

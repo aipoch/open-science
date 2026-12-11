@@ -3,6 +3,10 @@ import { useShallow } from 'zustand/react/shallow'
 import { useSessionStore } from '@/stores/session-store'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
+import type { PreviewItem } from '@/stores/preview-workbench-contract'
+import type { PreviewInteractionPort } from './previews/preview-types'
+import type { RestoredPlanResponder } from './session-plan/SessionPlanSurfaces'
+import type { PreviewPdfOwner } from './use-pdf-context-action'
 import { previewLeaveGuards, workbenchPreviewGuardScope } from '@/stores/preview-leave-guard'
 import {
   draftTab,
@@ -118,10 +122,23 @@ type PaneSlots = Record<
   WorkspacePane,
   { strip: HTMLDivElement | null; body: HTMLDivElement | null }
 >
+export type PreviewOwnerPorts = {
+  interactions: PreviewInteractionPort & { onPdfContextError?: (message: string | null) => void }
+  pdfOwner: PreviewPdfOwner
+  restoredPlanResponder: RestoredPlanResponder
+}
+
+export type ResolvePreviewOwner = (
+  item: PreviewItem,
+  pane: WorkspacePane,
+  isCurrent: () => boolean
+) => PreviewOwnerPorts | undefined
+
 type TabPresentation = {
   project: string
   layout: WorkspaceTabs
   slots: PaneSlots
+  resolvePreviewOwner?: ResolvePreviewOwner
   dragged?: WorkspaceTab
   start: (key: WorkspaceTab, event: DragEvent) => void
   end: () => void
@@ -161,7 +178,8 @@ const setRoundedTabDragImage = (event: DragEvent): void => {
 export function useTabPresentation(
   project: string,
   layout: WorkspaceTabs,
-  slots: PaneSlots
+  slots: PaneSlots,
+  resolvePreviewOwner?: ResolvePreviewOwner
 ): TabPresentation {
   const [dragged, setDragged] = useState<WorkspaceTab>()
   useEffect(() => {
@@ -211,6 +229,7 @@ export function useTabPresentation(
     project,
     layout,
     slots,
+    resolvePreviewOwner,
     dragged,
     select,
     start: (key, e) => {

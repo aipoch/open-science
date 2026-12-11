@@ -905,8 +905,10 @@ const ConversationPanel = ({
   // Preview surfaces (PDF "Read with agent" entries) ask the composer to take focus through a
   // window event; route it into the editor's existing restore-focus counter.
   useEffect(() => {
-    const focusComposer = (): void => {
-      const key = usePreviewWorkbenchStore.getState().previewComposerKey
+    const focusComposer = (event: Event): void => {
+      const key =
+        (event as CustomEvent<string | undefined>).detail ??
+        usePreviewWorkbenchStore.getState().previewComposerKey
       if (!key || !composerFocusKey || key === composerFocusKey)
         setComposerRestoreFocusRequest((request) => (request ?? 0) + 1)
     }
