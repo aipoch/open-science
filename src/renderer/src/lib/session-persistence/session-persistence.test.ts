@@ -1,5 +1,5 @@
 import { useDesktopRuntimeRecoveryStore } from '../../stores/desktop-runtime-recovery-store'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { hydrateSession } from '../../stores/session-store-persistence-owner'
 import { usePackageOperationStore } from '../../stores/package-operation-store'
 
@@ -1318,6 +1318,43 @@ describe('renderer session persistence bridge', () => {
         await persistence.flush()
         vi.useRealTimers()
       }
+    }
+  )
+
+  it.each([true, false])(
+    'checks a skipped retry against fresh storage (committed: %s)',
+    async (committed) => {
+      const original = createPersistedSession({
+        revision: 1,
+        runtimeTranscriptOwner: 'main',
+        artifacts: [],
+        filesRevision: 0
+      })
+      vi.stubGlobal('window', { api: { lifecycle: { claimRuntimeWriter: vi.fn() } } })
+      onTestFinished(() => {
+        vi.unstubAllGlobals()
+      })
+      const desired = { ...original, title: 'Saved elsewhere', revision: 2 }
+      useSessionStore.getState().upsertPersistedSession(original)
+      const api = createApi({
+        saveSession: vi.fn().mockRejectedValueOnce(new Error('Save response missing')),
+        loadOne: vi.fn(async () => (committed ? desired : original))
+      })
+      const persistence = createOrderedSessionPersistence(api)
+      const save = createStoreSaver(api, useSessionStore.getState(), {}, persistence)
+      await expect(
+        persistence.saveSession(desired, { conflictRebaseFields: ['title'] })
+      ).rejects.toThrow()
+      useSessionStore.getState().upsertPersistedSession(desired)
+      const target = `session:${desired.id}`
+      // An incoming projection makes the reader skip echoing its cached snapshot on Retry.
+      const retry = save(useSessionStore.getState(), { forceTargets: new Set([target]) })
+      if (committed) await expect(retry).resolves.toBeUndefined()
+      else await expect(retry).rejects.toMatchObject({ code: 'session-save-unconfirmed' })
+      expect(api.loadOne).toHaveBeenCalledOnce()
+      expect(api.saveSession).toHaveBeenCalledOnce()
+      if (committed) await expect(persistence.flush(target)).resolves.toBeUndefined()
+      else await expect(persistence.flush(target)).rejects.toThrow()
     }
   )
 

@@ -278,13 +278,19 @@ for (const [phase, stop] of [
           { timeout: 30_000 }
         )
         .toBe(true)
+      const storageStatus = page
+        .getByRole('status')
+        .filter({ hasText: 'Checking conversation storage…' })
+      await expect(storageStatus).toHaveCount(0)
       await page.getByRole('button', { name: 'All projects', exact: true }).click()
       await openProjectSession(page, projectA, a)
+      await expect(storageStatus).toBeVisible()
       await expect(page.getByTestId('composer-running-control-slot')).toBeVisible()
       await expect(page.getByRole('heading', { name: 'Message not sent' })).toHaveCount(0)
       expect(requests.filter((marker) => marker === promptA)).toHaveLength(0)
       if (stop) {
         await page.getByRole('button', { name: 'Cancel run' }).click()
+        await expect(storageStatus).toHaveCount(0)
         await expect(page.getByRole('textbox', { name: 'Ask anything' })).toHaveText(promptA)
         await expect.poll(async () => (await probe()).cleanups).toBeGreaterThan(0)
         expect((await probe()).released).toBe(false)
@@ -304,6 +310,7 @@ for (const [phase, stop] of [
       }
       await releaseWrite()
       await expect(reply(page, promptA)).toBeVisible()
+      await expect(storageStatus).toHaveCount(0)
       const { messageId, appendIds, sendTrace, cleanups } = await probe()
       expect(cleanups).toBe(0)
       expect([...new Set(appendIds)]).toEqual([messageId])

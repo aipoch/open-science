@@ -4,6 +4,7 @@ export const RUNTIME_PAYLOAD_CAPABILITY = 'bounded-payload-v1' as const
 export const RUNTIME_PAYLOAD_PAGE_BYTES = 1024 * 1024
 export const RUNTIME_PAYLOAD_INLINE_BYTES = 8 * 1024 * 1024
 // Transport admission is independent of domain codecs; Session projection compatibility is tested.
+export const MAX_RUNTIME_PAYLOAD_TRANSFERS = 4
 export const MAX_RUNTIME_PAYLOAD_BYTES = 512 * 1024 * 1024
 export const RUNTIME_PAYLOAD_CHANNEL_MAX_BYTES = new Map<string, number>([
   ['artifacts:import-environment-lock', 23 * 1024 * 1024]

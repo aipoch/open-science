@@ -8092,6 +8092,7 @@
     "Open conversation: {{title}}": "会話を開く：{{title}}",
     "Conversation selection": "会話の選択履歴",
     "Some conversation changes could not be confirmed as saved. Review the affected conversations and retry before closing the app.": "会話の一部の変更が保存されたことを確認できませんでした。影響を受けた会話を確認し、アプリを閉じる前に再試行してください。",
+    "Changes to this conversation could not be saved. Check free disk space and write access to the data folder, then retry.": "この会話の変更を保存できませんでした。ディスクの空き容量とデータフォルダーへの書き込み権限を確認してから、再試行してください。",
     "Open-Science could not save the latest conversation changes. Retry before closing the app.": "Open-Science は会話の最新の変更を保存できませんでした。アプリを閉じる前に再試行してください。",
     "This conversation changed in another window. Local changes are retained. Review the conversation, then retry or discard the retained changes.": "この会話は別のウィンドウで変更されました。ローカルの変更は保持されています。会話を確認してから、再試行するか保持された変更を破棄してください。",
     "Discard retained changes for {{title}}": "{{title}} の保持された変更を破棄",

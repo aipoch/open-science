@@ -42,6 +42,7 @@ export const APPLICATION_COMMAND_ERROR_CODES = [
   'payload-caller-released',
   'payload-expired',
   'payload-write-unconfirmed',
+  'payload-capacity-busy',
   'payload-prompt-not-sent',
   'desktop-runtime-disconnected',
   'desktop-runtime-not-submitted',

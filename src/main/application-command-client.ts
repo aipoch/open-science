@@ -75,7 +75,8 @@ const createApplicationCommandClient = (): ApplicationCommandClient => {
         callerContext,
         caller.lease.lease,
         payloadOptions,
-        dispatch
+        dispatch,
+        invocationLease.signal
       )
     },
     releaseClient: (surface, clientId): void => {

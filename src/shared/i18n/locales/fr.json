@@ -8436,6 +8436,7 @@
     "Open conversation: {{title}}": "Ouvrir la conversation: {{title}}",
     "Conversation selection": "Sélection de conversation",
     "Some conversation changes could not be confirmed as saved. Review the affected conversations and retry before closing the app.": "L’enregistrement de certaines modifications de conversation n’a pas pu être confirmé. Vérifiez les conversations concernées et réessayez avant de fermer l’application.",
+    "Changes to this conversation could not be saved. Check free disk space and write access to the data folder, then retry.": "Les modifications de cette conversation n’ont pas pu être enregistrées. Vérifiez l’espace disque disponible et les droits d’écriture sur le dossier de données, puis réessayez.",
     "Open-Science could not save the latest conversation changes. Retry before closing the app.": "Open-Science n’a pas pu enregistrer les dernières modifications des conversations. Réessayez avant de fermer l’application.",
     "This conversation changed in another window. Local changes are retained. Review the conversation, then retry or discard the retained changes.": "Cette conversation a été modifiée dans une autre fenêtre. Les modifications locales sont conservées. Vérifiez la conversation, puis réessayez ou abandonnez les modifications conservées.",
     "Discard retained changes for {{title}}": "Abandonner les modifications conservées pour {{title}}",

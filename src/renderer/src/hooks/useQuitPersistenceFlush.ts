@@ -21,6 +21,14 @@ const flushDrafts = (): void => {
   if (flushComposerDrafts().failed) throw new Error('Draft storage is unavailable.')
 }
 
+const flushConversationWrites = async (): Promise<void> => {
+  await flushSessionPersistence()
+  // Main owns terminal commits. A drained renderer queue cannot confirm a failed Main write.
+  const failures = await window.api.sessions.listRuntimeTerminalFailures?.()
+  if (failures?.some(({ terminalCommitFailure }) => terminalCommitFailure === 'storage'))
+    throw new Error('A terminal conversation write has not been saved.')
+}
+
 type QuitPersistenceFlushDeps = {
   suppressAutoReviews: () => void
   drainRuntimeEvents: () => Promise<void>
@@ -64,7 +72,7 @@ export const useQuitPersistenceFlush = (): QuitPersistenceFlushProjection => {
   const dismissNotice = useCallback(() => setNotice(undefined), [])
   const retryPersistence = useCallback(async (): Promise<void> => {
     await drainWorkspaceRuntimeEventsForPersistence()
-    await flushSessionPersistence()
+    await flushConversationWrites()
     await flushPreviewPersistence()
     flushDrafts()
     setNotice(undefined)
@@ -90,7 +98,7 @@ export const useQuitPersistenceFlush = (): QuitPersistenceFlushProjection => {
         await completeQuitPersistenceFlush(request, {
           suppressAutoReviews: suppressAutoReviewsForQuit,
           drainRuntimeEvents: drainWorkspaceRuntimeEventsForPersistence,
-          flushPersistence: flushSessionPersistence,
+          flushPersistence: flushConversationWrites,
           flushPreviewPersistence,
           acknowledge: sendFlushResponse
         })

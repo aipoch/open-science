@@ -687,6 +687,36 @@ describe('unconfirmed Session writes', () => {
     expect(h.persistence.recovery.get('manifest')?.manifest).toEqual({ lastSessionId: 'latest' })
   })
 
+  it('does not release a later retained version on an earlier save receipt', async () => {
+    const h = harness()
+    const desired = { ...h.base, pinned: true }
+    h.saveSession.mockRejectedValueOnce(new DesktopRuntimeDisconnectedError())
+    await expect(
+      h.persistence.saveSession(desired, { conflictRebaseFields: ['pinned'] })
+    ).rejects.toThrow()
+    const acknowledgment = Promise.withResolvers<PersistedChatSession>()
+    h.saveSession.mockImplementationOnce(() => acknowledgment.promise)
+    const retry = h.persistence.saveSession(desired, { conflictRebaseFields: ['pinned'] })
+    await vi.waitFor(() => expect(h.saveSession).toHaveBeenCalledTimes(2))
+    // The user turns pin off and on again while this receipt is in flight.
+    for (const pinned of [false, true]) {
+      h.persistence.recovery.retainChanges('session:session-1', () => ({
+        base: h.base,
+        session: { ...h.base, pinned },
+        options: { conflictRebaseFields: ['pinned'] }
+      }))
+    }
+    acknowledgment.resolve(desired)
+    await retry
+    await expect(h.persistence.flush('session:session-1')).rejects.toThrow()
+    await h.persistence.recovery.reconcile(
+      async () => desired,
+      {},
+      () => true
+    )
+    await expect(h.persistence.flush('session:session-1')).resolves.toBeUndefined()
+  })
+
   it('keeps a newer edit when an older explicit retry rejects', async () => {
     const h = harness()
     h.saveSession.mockRejectedValueOnce(new DesktopRuntimeDisconnectedError())
