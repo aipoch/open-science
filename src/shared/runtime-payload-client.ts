@@ -26,6 +26,12 @@ type Invoke = (
   options?: RuntimePayloadOptions
 ) => Promise<unknown>
 
+// Bound pre-dispatch retries, including waits rejected by server admission. Once a result
+// page is being read, a rejected frame no longer proves the write was not submitted.
+const MAX_PENDING = 32
+const BACKOFF_MS = [100, 250, 500]
+const RETRY_WINDOW_MS = 30_000
+
 // Transfer admission belongs to the server; keep ordinary command concurrency unchanged.
 export function createRuntimePayloadClient(options: {
   invoke: Invoke
@@ -35,6 +41,7 @@ export function createRuntimePayloadClient(options: {
   signal: () => AbortSignal
 }): { invoke: Invoke } {
   let pending = 0
+  let waiting = 0
   const run = async (
     channel: string,
     args: readonly unknown[],
@@ -45,16 +52,36 @@ export function createRuntimePayloadClient(options: {
     let submitted = false
     let readingResult = false
     let snapshotId: string | undefined
+    let retries = 0
+    const retryUntil = Date.now() + RETRY_WINDOW_MS
     const call = async (
       args: readonly unknown[],
       transfer?: RuntimePayloadOptions['transfer']
     ): Promise<unknown> => {
-      signal.throwIfAborted()
-      const response = options.invoke(channel, args, { acceptPayload: 1, transfer })
-      if (isWrite && (!transfer || transfer.kind === 'commit')) submitted = true
-      const result = await response
-      signal.throwIfAborted()
-      return result
+      for (;;) {
+        signal.throwIfAborted()
+        try {
+          const response = options.invoke(channel, args, { acceptPayload: 1, transfer })
+          if (isWrite && (!transfer || transfer.kind === 'commit')) submitted = true
+          const result = await response
+          signal.throwIfAborted()
+          return result
+        } catch (error) {
+          const delay = BACKOFF_MS[retries]
+          if (
+            channel !== 'sessions:save-session' ||
+            readingResult ||
+            parseApplicationCommandError(error)?.code !== 'payload-capacity-busy'
+          )
+            throw error
+          // The exact frame was refused before dispatch. Retain the encoded upload, snapshot,
+          // command ID and offset; a lost acknowledgement never enters this path.
+          submitted = false
+          if (delay === undefined || Date.now() + delay > retryUntil) throw error
+          retries++
+          await new Promise((resolve) => setTimeout(resolve, delay))
+        }
+      }
     }
     try {
       let result: unknown
@@ -110,7 +137,7 @@ export function createRuntimePayloadClient(options: {
           )
             throw new Error('Invalid payload upload acknowledgment.')
         }
-        // Never retry a commit: a lost response can mean the mutation has already succeeded.
+        // An unacknowledged commit is never replayed.
         result = await call([], { kind: 'commit', snapshotId })
       } else result = await call(args)
       if (!result || typeof result !== 'object' || !('$payload' in result)) {
@@ -178,14 +205,33 @@ export function createRuntimePayloadClient(options: {
     }
   }
   return {
-    invoke(channel, args) {
+    async invoke(channel, args) {
       if (!RUNTIME_PAYLOAD_CHANNELS.has(channel)) return options.invoke(channel, args)
-      if (pending >= 32) return Promise.reject(new Error('Too many pending payload requests.'))
       const signal = options.signal()
+      if (pending >= MAX_PENDING) {
+        const busy = new ApplicationCommandError(
+          'payload-capacity-busy',
+          'Too many pending payload requests.'
+        )
+        if (channel !== 'sessions:save-session' || waiting >= MAX_PENDING) throw busy
+        waiting++
+        try {
+          for (const delay of BACKOFF_MS) {
+            await new Promise((resolve) => setTimeout(resolve, delay))
+            signal.throwIfAborted()
+            if (pending < MAX_PENDING) break
+          }
+          if (pending >= MAX_PENDING) throw busy
+        } finally {
+          waiting--
+        }
+      }
       pending++
-      return run(channel, args, signal).finally(() => {
+      try {
+        return await run(channel, args, signal)
+      } finally {
         pending--
-      })
+      }
     }
   }
 }

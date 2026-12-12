@@ -204,6 +204,46 @@ describe('completeQuitPersistenceFlush', () => {
     expect(result.current.notice).toBeUndefined()
   })
 
+  it('keeps quit blocked through Retry until Main confirms its terminal writes', async () => {
+    let notifyFlush!: (request: { requestId: string }) => void
+    let notifyAborted!: (event: { reason: 'renderer-failed' }) => void
+    const sendFlushResponse = vi.fn()
+    const listRuntimeTerminalFailures = vi
+      .fn()
+      .mockResolvedValue([{ terminalCommitFailure: 'storage' }])
+    vi.stubGlobal('window', {
+      api: {
+        sessions: {
+          onFlushRequest: (listener: typeof notifyFlush) => {
+            notifyFlush = listener
+            return vi.fn()
+          },
+          onFlushAborted: (listener: typeof notifyAborted) => {
+            notifyAborted = listener
+            return vi.fn()
+          },
+          sendFlushResponse,
+          listRuntimeTerminalFailures
+        }
+      }
+    })
+    const { result } = renderHook(() => useQuitPersistenceFlush())
+    notifyFlush({ requestId: 'quit' })
+    await vi.waitFor(() =>
+      expect(sendFlushResponse).toHaveBeenCalledWith({ requestId: 'quit', status: 'failed' })
+    )
+    act(() => notifyAborted({ reason: 'renderer-failed' }))
+    await expect(result.current.retryPersistence()).rejects.toThrow()
+    expect(result.current.notice).toEqual({ reason: 'renderer-failed' })
+    listRuntimeTerminalFailures.mockResolvedValue([{ terminalCommitFailure: 'missing-record' }])
+    await act(() => result.current.retryPersistence())
+    expect(result.current.notice).toBeUndefined()
+    notifyFlush({ requestId: 'retry' })
+    await vi.waitFor(() =>
+      expect(sendFlushResponse).toHaveBeenCalledWith({ requestId: 'retry', status: 'completed' })
+    )
+  })
+
   it('keeps the failed quit notice when a complete persistence retry still fails', async () => {
     let notifyAborted: (event: { reason: 'renderer-failed' }) => void = () => undefined
     flushPreviewPersistence.mockRejectedValueOnce(new Error('preview write failed'))

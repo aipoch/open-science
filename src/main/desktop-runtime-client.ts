@@ -24,7 +24,10 @@ import type { RuntimeDirectoryLease } from './runtime-ownership'
 const desktopInstanceId = randomUUID()
 import { createSessionEventHydrator } from '../shared/session-event-hydrator'
 import { createRuntimePayloadClient } from '../shared/runtime-payload-client'
-import { RUNTIME_PAYLOAD_CAPABILITY } from '../shared/runtime-payload-transfer'
+import {
+  MAX_RUNTIME_PAYLOAD_TRANSFERS,
+  RUNTIME_PAYLOAD_CAPABILITY
+} from '../shared/runtime-payload-transfer'
 import { desktopDatabaseStartupSchema, desktopStartupEventSchema } from './desktop-startup-contract'
 import type { DatabaseStartupState } from '../shared/database-startup'
 import type { DesktopLifecycleRequest } from './desktop-runtime-lifecycle'
@@ -61,6 +64,7 @@ const logger = createLogger('desktop-runtime-client')
 // Includes cancelled handlers from retired attachments until their real resources settle.
 const unsettledNativeHandlers = new Set<AbortController>()
 const MAX_UNSETTLED_NATIVE_HANDLERS = 64
+const MAX_SOCKET_BYTES = 16 * 1024 * 1024
 
 export type DesktopDeliveryFailure = {
   kind: 'event' | 'startup' | 'document' | 'upload'
@@ -189,6 +193,7 @@ export async function connectDesktopRuntime(options: {
       client: ReturnType<typeof createRuntimePayloadClient>
     }
   >()
+  let activeSessionSaves = 0
   let supportsPayload = false
   let supportsResourceActivity = false
   let supportsHostCancel = false
@@ -279,13 +284,19 @@ export async function connectDesktopRuntime(options: {
     5_000
   )
   timer.unref()
-  const send = (message: unknown, onSent?: () => void): void => {
+  const send = (message: unknown, onSent?: () => void, sessionSave = false): void => {
     if (closed || socket.readyState !== WebSocket.OPEN)
       throw new DesktopRuntimeWriteNotSubmittedError('Desktop runtime is disconnected.', {
         cause: disconnectCause
       })
     const serialized = stringifyRpcJson(message)
-    if (socket.bufferedAmount + Buffer.byteLength(serialized) > 16 * 1024 * 1024) {
+    const frameBytes = Buffer.byteLength(serialized)
+    if (socket.bufferedAmount + frameBytes > MAX_SOCKET_BYTES) {
+      if (sessionSave && frameBytes <= MAX_SOCKET_BYTES)
+        throw new ApplicationCommandError(
+          'payload-capacity-busy',
+          'Desktop runtime send buffer is full.'
+        )
       throw new Error('Desktop runtime request exceeds the transport byte budget.')
     }
     socket.send(serialized, (error) => {
@@ -293,16 +304,31 @@ export async function connectDesktopRuntime(options: {
       else onSent?.()
     })
   }
-  const request = (frame: Record<string, unknown>): { id: number; response: Promise<unknown> } => {
+  const request = (
+    frame: Record<string, unknown>,
+    saveContinuation = false
+  ): { id: number; response: Promise<unknown> } => {
     // The runtime counts an abandoned request until its handler settles and closes the connection
     // above 256, so abandoned requests keep their slot until their late response arrives.
-    if (pending.size + expiredRequests.size >= 256)
-      throw new Error('Too many pending desktop requests.')
+    // Only an admitted save can consume its continuation slot. A new RPC cannot strand a
+    // committed result or an upload waiting for its next page while the connection is full.
+    const reserved = saveContinuation
+      ? 0
+      : Math.min(activeSessionSaves, MAX_RUNTIME_PAYLOAD_TRANSFERS)
+    if (pending.size + expiredRequests.size >= 256 - reserved)
+      throw new ApplicationCommandError(
+        'payload-capacity-busy',
+        'Too many pending desktop requests.'
+      )
     const id = ++requestId
     const response = new Promise((resolve, reject) => {
       pending.set(id, { resolve, reject })
       try {
-        send({ ...frame, id })
+        send(
+          { ...frame, id },
+          undefined,
+          frame.kind === 'invoke' && frame.channel === 'sessions:save-session'
+        )
       } catch (error) {
         pending.delete(id)
         reject(error)
@@ -968,14 +994,19 @@ export async function connectDesktopRuntime(options: {
         args,
         payloadOptions
       ) =>
-        request({
-          kind: 'invoke',
-          protocolVersion: WEB_RPC_PROTOCOL_VERSION,
-          clientId,
-          channel,
-          args,
-          ...payloadOptions
-        }).response
+        request(
+          {
+            kind: 'invoke',
+            protocolVersion: WEB_RPC_PROTOCOL_VERSION,
+            clientId,
+            channel,
+            args,
+            ...payloadOptions
+          },
+          channel === 'sessions:save-session' &&
+            payloadOptions?.transfer !== undefined &&
+            payloadOptions.transfer.kind !== 'upload'
+        ).response
       if (!supportsPayload) return invoke(channel, args)
       let document = payloadClients.get(clientId)
       if (!document) {
@@ -995,7 +1026,13 @@ export async function connectDesktopRuntime(options: {
         }
         payloadClients.set(clientId, document)
       }
-      return document.client.invoke(channel, args)
+      if (channel !== 'sessions:save-session') return document.client.invoke(channel, args)
+      activeSessionSaves++
+      try {
+        return await document.client.invoke(channel, args)
+      } finally {
+        activeSessionSaves--
+      }
     },
     release: (clientId) => {
       payloadClients

@@ -149,7 +149,8 @@ const createAppTray = (opts: {
     let menu: ReturnType<typeof Menu.buildFromTemplate>
     let navigationSessions: readonly TrayNavigationSession[] = []
     let navigationLoaded = false
-    let navigationRefreshGeneration = 0
+    let navigationReadInFlight = false
+    let navigationRefreshQueued = false
 
     const sessionMenuItem = (session: TrayNavigationSession): MenuItemConstructorOptions => {
       const shorten = (value: string): string => {
@@ -219,15 +220,25 @@ const createAppTray = (opts: {
 
     const refreshNavigation = async (): Promise<void> => {
       if (!opts.getNavigationSessions || headlessWeb) return
-      const generation = ++navigationRefreshGeneration
+      if (navigationReadInFlight) {
+        navigationRefreshQueued = true
+        return
+      }
+      navigationReadInFlight = true
       try {
         const sessions = await opts.getNavigationSessions()
-        if (generation !== navigationRefreshGeneration || tray.isDestroyed()) return
+        if (navigationRefreshQueued || tray.isDestroyed()) return
         navigationSessions = sessions
         navigationLoaded = true
         rebuildMenu()
       } catch (error) {
         logger.warn('failed to load tray navigation sessions', error)
+      } finally {
+        navigationReadInFlight = false
+        if (navigationRefreshQueued && !tray.isDestroyed()) {
+          navigationRefreshQueued = false
+          void refreshNavigation()
+        }
       }
     }
 

@@ -21,7 +21,7 @@ const mainTitle = 'Visible conversation'
 const backgroundTitle = 'Background conversation'
 const warningTitle = 'Conversation storage needs attention'
 const warningMessage =
-  'Open-Science could not save the latest conversation changes. Retry before closing the app.'
+  'Changes to this conversation could not be saved. Check free disk space and write access to the data folder, then retry.'
 const liveOpenCodeConfig = process.env.OPEN_SCIENCE_E2E_LIVE_OPENCODE_CONFIG
 const recoveryStateDelayMs = Number(process.env.OPEN_SCIENCE_E2E_RECOVERY_STATE_DELAY_MS ?? 0)
 
@@ -410,34 +410,32 @@ test('identifies a failed background Session and clears only its confirmed succe
     })
   }, backgroundId)
   await togglePin(page, 'Pin')
-  const alert = page.getByTestId('session-persistence-alert')
+  const alert = page.getByTestId('composer-notice-slot').filter({ hasText: warningTitle })
+  await expect(sessionRow(page, mainTitle)).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByTestId('session-persistence-alert')).toHaveCount(0)
+  await expect(alert).toHaveCount(0)
+  await sessionRow(page, backgroundTitle).click()
   await expect(alert).toBeVisible()
-  await expect(alert).toContainText(warningTitle)
   await expect(alert).toContainText(warningMessage)
-  await expect(alert.getByTestId('session-persistence-retry')).toBeVisible()
-  await expect(alert).toContainText(backgroundTitle)
+  await expect(alert.getByRole('button', { name: 'Retry', exact: true })).toBeVisible()
   await expect
     .poll(() => alert.evaluate((element) => element.scrollWidth <= element.clientWidth))
     .toBe(true)
-  await expect(sessionRow(page, mainTitle)).toHaveAttribute('aria-current', 'page')
   await page.screenshot({ path: testInfo.outputPath('warning-visible.png') })
   const persistedBefore = await page.evaluate((request) => window.api.sessions.loadOne(request), {
     projectId,
     sessionId: backgroundId
   })
   expect(persistedBefore?.pinned).not.toBe(true)
-  await alert
-    .getByRole('button', { name: `Open conversation: ${backgroundTitle}`, exact: true })
-    .click()
-  await expect(sessionRow(page, backgroundTitle)).toHaveAttribute('aria-current', 'page')
   await sessionRow(page, mainTitle).click()
-  await expect(alert).toBeVisible()
+  await expect(alert).toHaveCount(0)
 
   await application.evaluate(() =>
     (Reflect.get(globalThis, 'restoreStorageWarningRepro') as () => void)()
   )
   // Ordinary UI activity triggers another automatic save; no Retry or Dismiss is clicked.
   await togglePin(page, 'Unpin')
+  await sessionRow(page, backgroundTitle).click()
   await expect(alert).toHaveCount(0)
   const persistedAfter = await page.evaluate((request) => window.api.sessions.loadOne(request), {
     projectId,
@@ -452,7 +450,7 @@ test('identifies a failed background Session and clears only its confirmed succe
     body: JSON.stringify({
       trigger: 'IPC save rejection for a background Session',
       sessionId: backgroundId,
-      activeSessionId: 'storage-warning-main',
+      activeSessionId: backgroundId,
       warningVisible: true,
       warningClearedWithoutRetryOrDismiss: true,
       durableRevisionBefore: persistedBefore?.revision,
@@ -540,14 +538,12 @@ test('verifies a saved Session after losing its acknowledgement on the real runt
     const capture = (): void => {
       const sample = {
         at: Date.now(),
-        storageWarning:
-          document
-            .querySelector('[data-testid="session-persistence-alert"]')
-            ?.textContent?.includes('Conversation storage needs attention') ?? false,
-        checkingStorage:
-          document
-            .querySelector('[data-testid="session-persistence-alert"]')
-            ?.textContent?.includes('Checking conversation storage') ?? false,
+        storageWarning: [
+          ...document.querySelectorAll('[role="alert"], [data-testid="composer-notice-slot"]')
+        ].some((element) => element.textContent?.includes('Conversation storage needs attention')),
+        checkingStorage: [...document.querySelectorAll('[role="status"]')].some((element) =>
+          element.textContent?.includes('Checking conversation storage')
+        ),
         runtimeRecovery: Boolean(document.querySelector('[data-testid="local-service-recovery"]'))
       }
       const previous = samples.at(-1)
@@ -618,11 +614,14 @@ test('verifies a saved Session after losing its acknowledgement on the real runt
   await expect
     .poll(() => application.evaluate(() => Reflect.get(globalThis, 'storageWarningPipeCut')))
     .toBe(true)
-  const alert = page.getByTestId('session-persistence-alert')
+  const checking = page.getByRole('status').filter({ hasText: 'Checking conversation storage' })
+  await expect(page.getByTestId('session-persistence-alert')).toHaveCount(0)
   if (recoveryStateDelayMs > 0) {
-    await expect(alert).toContainText('Checking conversation storage…')
-    await expect(alert.getByTestId('session-persistence-retry')).toHaveCount(0)
     await expect(sessionRow(page, mainTitle)).toHaveAttribute('aria-current', 'page')
+    await expect(checking).toHaveCount(0)
+    await sessionRow(page, backgroundTitle).click()
+    await expect(checking).toBeVisible()
+    await expect(checking.getByRole('button', { name: 'Retry' })).toHaveCount(0)
     await page.screenshot({ path: testInfo.outputPath('pipe-loss-storage-warning-visible.png') })
   }
   await expect
@@ -635,6 +634,9 @@ test('verifies a saved Session after losing its acknowledgement on the real runt
     )
     .toEqual({ phase: 'connected', epochChanged: true })
   await expect(page.getByTestId('local-service-recovery')).toHaveCount(0)
+  await sessionRow(page, backgroundTitle).click()
+  await expect(checking).toHaveCount(0)
+  const alert = page.getByTestId('composer-notice-slot').filter({ hasText: warningTitle })
   await expect(alert).toHaveCount(0)
   const warningVisibleAfterRuntimeRecovery = (await alert.count()) > 0
   const after = await page.evaluate(() => window.api.desktopRuntime!.getState())
@@ -715,7 +717,7 @@ test('verifies a saved Session after losing its acknowledgement on the real runt
     body: JSON.stringify({
       trigger: 'Real runtime pipe destroyed while its save acknowledgement was arriving',
       sessionId: backgroundId,
-      activeSessionId: 'storage-warning-main',
+      activeSessionId: backgroundId,
       recoveryStateDelayMs,
       ...observations,
       runtimeRecoveredWithoutRetryOrDismiss: true,
@@ -758,11 +760,15 @@ test('preserves size-limit classification across the real Electron preload bound
     )
   }, backgroundId)
   await togglePin(page, 'Pin')
-  const alert = page.getByTestId('session-persistence-alert')
-  await expect(alert).toContainText('Conversation storage limit reached')
+  await expect(page.getByTestId('session-persistence-alert')).toHaveCount(0)
+  await sessionRow(page, backgroundTitle).click()
+  const alert = page
+    .getByTestId('composer-notice-slot')
+    .filter({ hasText: 'Conversation storage limit reached' })
+  await expect(alert).toBeVisible()
   await expect(alert).toContainText('exceeded the 256 MiB storage limit')
-  await expect(alert.getByTestId('session-persistence-retry')).toHaveCount(0)
-  await expect(alert).toContainText(backgroundTitle)
+  await expect(alert.getByRole('button', { name: 'Retry' })).toHaveCount(0)
+  await expect(alert.getByRole('button', { name: 'New conversation' })).toBeVisible()
   await expect
     .poll(() => persistenceErrors)
     .toEqual(
@@ -859,14 +865,20 @@ for (const framework of [
       })
     }, backgroundId)
     await togglePin(page, 'Pin')
-    const alert = page.getByTestId('session-persistence-alert')
-    await expect(alert).toContainText('Some conversation changes could not be confirmed as saved.')
-    await expect(alert).toContainText(backgroundTitle)
+    const summary = page.getByTestId('session-persistence-alert')
+    const alert = page.getByTestId('composer-notice-slot').filter({ hasText: warningTitle })
     await expect(sessionRow(page, mainTitle)).toHaveAttribute('aria-current', 'page')
+    await expect(summary).toHaveCount(0)
+    await expect(alert).toHaveCount(0)
+    await sessionRow(page, backgroundTitle).click()
+    await expect(alert).toContainText('Some conversation changes could not be confirmed as saved.')
     if (framework === 'claude-code') {
       // Exercise Main's real normal-quit handshake while the edit is retained in this renderer.
       await application.evaluate(({ app }) => app.quit())
-      await expect(alert).toContainText('Quit was canceled')
+      await expect(summary).toContainText('Quit was canceled')
+      await expect(summary.getByTestId('session-persistence-targets')).toContainText(
+        backgroundTitle
+      )
       expect(application.process().exitCode).toBeNull()
       const confirmation = page.getByRole('alertdialog', { name: 'Saving is not finished' })
       await expect(confirmation).toBeVisible()
@@ -875,7 +887,7 @@ for (const framework of [
       await expect
         .poll(() => page.evaluate(() => window.api.desktopRuntime!.getState()))
         .toMatchObject({ closing: false })
-      await alert.getByTestId('session-persistence-dismiss').click()
+      await summary.getByTestId('session-persistence-dismiss').click()
       await expect(alert).toContainText(
         'Some conversation changes could not be confirmed as saved.'
       )
@@ -888,7 +900,7 @@ for (const framework of [
       sessionId: backgroundId
     })
     expect(Boolean(unconfirmed?.pinned)).toBe(false)
-    await alert.getByTestId('session-persistence-retry').click()
+    await alert.getByRole('button', { name: 'Retry', exact: true }).click()
     await expect(alert).toHaveCount(0)
     const saved = await page.evaluate((request) => window.api.sessions.loadOne(request), {
       projectId,

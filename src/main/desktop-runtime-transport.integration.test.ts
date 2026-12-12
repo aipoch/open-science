@@ -3,7 +3,7 @@ import { PermissionApprovalPresence } from './permission-approval-presence'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { WebSocket } from 'ws'
+import { WebSocket } from 'ws'
 import { ApplicationCommandError } from '../shared/application-command-contract'
 import { ApplicationEventHub } from './application-events'
 import type { ApplicationInvocation } from './application-command-router'
@@ -279,6 +279,82 @@ describe('desktop projection of application commands and events', () => {
     await vi.waitFor(() => expect(operationSignal?.aborted).toBe(true))
   })
 
+  it('retries a temporarily full socket before submitting a session save', async () => {
+    const save = vi.fn(async () => 'saved')
+    const server = await startDesktopRuntimeTransport({
+      version: 'test',
+      events: new ApplicationEventHub(),
+      commands: { commandNames: () => ['sessions:save-session'], invoke: save }
+    })
+    cleanups.push(server.close)
+    const client = await connectDesktopRuntime({
+      endpoint: server.endpoint,
+      onEvent: vi.fn(),
+      onDisconnect: vi.fn()
+    })
+    cleanups.push(async () => client.close())
+    const pressure = vi
+      .spyOn(WebSocket.prototype, 'bufferedAmount', 'get')
+      .mockReturnValueOnce(16 * 1024 * 1024)
+    try {
+      await expect(
+        client.invoke(randomUUID(), 'sessions:save-session', [{ id: 'session' }])
+      ).resolves.toBe('saved')
+      expect(save).toHaveBeenCalledOnce()
+    } finally {
+      pressure.mockRestore()
+    }
+  })
+
+  it('keeps room for result pages while a save and host reads share the connection', async () => {
+    const started = Promise.withResolvers<void>()
+    const finishSave = Promise.withResolvers<void>()
+    const finishReads = Promise.withResolvers<void>()
+    const result = 'r'.repeat(8 * 1024 * 1024)
+    const server = await startDesktopRuntimeTransport({
+      version: 'test',
+      events: new ApplicationEventHub(),
+      commands: {
+        commandNames: () => ['sessions:save-session'],
+        invoke: async () => {
+          started.resolve()
+          await finishSave.promise
+          return result
+        }
+      },
+      hostCommands: {
+        commandNames: () => ['projects:list'],
+        invoke: async (_name, invocation) => {
+          if (invocation.args[0] === 'hold') await finishReads.promise
+          return []
+        }
+      }
+    })
+    cleanups.push(server.close)
+    const client = await connectDesktopRuntime({
+      endpoint: server.endpoint,
+      onEvent: vi.fn(),
+      onDisconnect: vi.fn()
+    })
+    cleanups.push(async () => client.close())
+    const save = client.invoke(randomUUID(), 'sessions:save-session', [])
+    await started.promise
+    const reads = Promise.all(
+      Array.from({ length: 254 }, () => client.invokeHost('projects:list', ['hold']))
+    )
+    try {
+      await expect(client.invokeHost('projects:list')).rejects.toMatchObject({
+        code: 'payload-capacity-busy'
+      })
+      finishSave.resolve()
+      expect(((await save) as string).length).toBe(result.length)
+    } finally {
+      finishSave.resolve()
+      finishReads.resolve()
+      await Promise.all([reads, save])
+    }
+  })
+
   it('keeps an abandoned host command budgeted until the runtime settles it', async () => {
     let release!: () => void
     const released = new Promise<void>((resolve) => (release = resolve))
@@ -312,7 +388,10 @@ describe('desktop projection of application commands and events', () => {
     })
     await Promise.all(abandoned)
     // The runtime still counts these requests; the client must not exceed its admission limit.
-    await expect(client.invokeHost('projects:list')).rejects.toThrow('Too many pending')
+    await expect(client.invokeHost('projects:list')).rejects.toMatchObject({
+      code: 'payload-capacity-busy',
+      message: 'Too many pending desktop requests.'
+    })
     release()
     await vi.waitFor(async () => expect(await client.invokeHost('projects:list')).toEqual([]))
     expect(onDisconnect).not.toHaveBeenCalled()

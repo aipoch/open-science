@@ -8092,6 +8092,7 @@
     "Open conversation: {{title}}": "打开对话：{{title}}",
     "Conversation selection": "对话选择记录",
     "Some conversation changes could not be confirmed as saved. Review the affected conversations and retry before closing the app.": "部分对话改动尚无法确认已保存。请查看受影响的对话，并在关闭应用前重试。",
+    "Changes to this conversation could not be saved. Check free disk space and write access to the data folder, then retry.": "无法保存此对话的更改。请检查磁盘剩余空间，确认数据文件夹允许写入后重试。",
     "Open-Science could not save the latest conversation changes. Retry before closing the app.": "Open-Science 无法保存最新的对话改动。请在关闭应用前重试。",
     "This conversation changed in another window. Local changes are retained. Review the conversation, then retry or discard the retained changes.": "此对话已在另一窗口中更改。本地改动已保留。请查看对话，然后重试或放弃保留的改动。",
     "Discard retained changes for {{title}}": "放弃 {{title}} 的保留改动",

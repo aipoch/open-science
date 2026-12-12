@@ -1791,3 +1791,180 @@ test('moves session and preview tabs through the opposite tab strip and keeps th
   await capture('11-preview-in-conversation')
   await expect(editor(right)).toHaveText('Newer draft edited in the right pane')
 })
+
+test('persists two turns in each of ten concurrent Research MCP conversations', async ({
+  app
+}, testInfo) => {
+  test.setTimeout(300_000)
+  await app.completeOnboarding()
+  let page = await app.configureFakeAgent()
+  await createProject(page)
+  const projectId = await page.evaluate(async (name) => {
+    await window.api.settings.setSessionDetailsModel({ configuration: { mode: 'disabled' } })
+    return (await window.api.projects.list()).find((project) => project.name === name)!.id
+  }, PROJECT_NAME)
+  // Remember transient failures even when they disappear between Playwright assertions.
+  const storageFailure = await page.evaluateHandle(() => {
+    const state = { seen: false }
+    const observer = new MutationObserver(() => {
+      if (
+        document.querySelector('[data-testid="session-persistence-alert"] [role="alert"]') ||
+        [...document.querySelectorAll('[role="alert"]')].some((alert) =>
+          alert.textContent?.includes('Conversation storage needs attention')
+        )
+      ) {
+        state.seen = true
+        observer.disconnect()
+      }
+    })
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true })
+    return state
+  })
+  const profile = dirname(await app.isolatedDataRoot())
+  const core = new Client({ name: 'concurrent-session-core', version: '1' })
+  const client = new Client({ name: 'concurrent-session-storage', version: '1' })
+  const call = async (
+    name: string,
+    args: Record<string, unknown>
+  ): Promise<Record<string, unknown>> => {
+    const response = await client.callTool({ name, arguments: args }, undefined, {
+      timeout: 60_000
+    })
+    expect(response.isError, JSON.stringify(response.structuredContent)).not.toBe(true)
+    return (response.structuredContent as { result: Record<string, unknown> }).result
+  }
+  const turns = Array.from({ length: 10 }, (_, i) => ({
+    first: `Session ${i + 1}. Run the official science UI storage stream.`,
+    firstReply: `Official science UI stream complete. Session ${i + 1}.`,
+    followup: `Continue storage conversation ${i + 1}.`
+  }))
+  try {
+    for (const [group, connection] of [
+      ['core', core],
+      ['research', client]
+    ] as const) {
+      await connection.connect(
+        new StdioClientTransport({
+          command: process.execPath,
+          args: [
+            resolve('packages/open-science/cli.mjs'),
+            'mcp',
+            '--group',
+            group,
+            '--profile',
+            profile
+          ]
+        })
+      )
+      await connection.listTools()
+    }
+    const runs = await Promise.all(
+      turns.map(async ({ first }) => {
+        const requestId = randomUUID()
+        const start = await call('start_run', { projectId, requestId, prompt: first })
+        const receipt = start.runId
+          ? start
+          : ((await call('wait_submission', { requestId, timeoutMs: 30_000 })).receipt as Record<
+              string,
+              unknown
+            >)
+        expect(receipt.runId).toEqual(expect.any(String))
+        return receipt.runId
+      })
+    )
+    await expect
+      .poll(
+        async () =>
+          (await Promise.all(runs.map((runId) => call('get_run', { runId })))).map(
+            (run) => run.status
+          ),
+        { timeout: 100_000 }
+      )
+      .toEqual(runs.map(() => 'completed'))
+  } finally {
+    await Promise.allSettled([client.close(), core.close()])
+  }
+  expect(
+    await storageFailure.evaluate((state) => state.seen),
+    'storage fault during the first ten sends'
+  ).toBe(false)
+  const sessions = await page.evaluate(
+    async (id) =>
+      (await window.api.sessions.loadAll()).sessions
+        .filter((s) => s.projectId === id)
+        .map((s) => ({ id: s.id, first: s.messages.find((m) => m.role === 'user')?.content })),
+    projectId
+  )
+  const expected = turns.map((turn) => {
+    const session = sessions.find((s) => s.first === turn.first)
+    expect(session, turn.first).toBeDefined()
+    return { ...turn, id: session!.id }
+  })
+  expect(sessions).toHaveLength(10)
+  for (const { id, followup } of expected) {
+    const row = page
+      .getByRole('navigation', { name: 'Sessions' })
+      .locator(`[data-session-id="${id}"] [data-slot="session-open-button"]`)
+    await row.click()
+    const panel = page.getByRole('region', { name: 'Conversation' })
+    await expect(page.getByTestId('workspace-file-drop-zone')).toHaveAttribute(
+      'data-session-id',
+      id
+    )
+    await submitPromptViaUi(page, followup)
+    await expect(panel.getByText(`Saved reply: ${followup}`, { exact: true })).toBeVisible()
+  }
+  expect(
+    await storageFailure.evaluate((state) => state.seen),
+    'storage fault during desktop follow-ups'
+  ).toBe(false)
+  page = await app.restart({ retryPersistence: false })
+  await page.getByRole('button', { name: PROJECT_NAME, exact: true }).click()
+  const records = []
+  for (const { id, first, firstReply, followup } of expected) {
+    const messages = await page.evaluate(
+      async (identity) =>
+        (await window.api.sessions.loadOne(identity))?.messages
+          .filter((m) => m.role === 'user' || m.role === 'agent')
+          .map((m) => ({ role: m.role, content: m.content, status: m.status })),
+      { projectId, sessionId: id }
+    )
+    expect(messages).toEqual([
+      expect.objectContaining({ role: 'user', content: first }),
+      expect.objectContaining({
+        role: 'agent',
+        status: 'complete',
+        content: expect.stringContaining(firstReply)
+      }),
+      expect.objectContaining({ role: 'user', content: followup }),
+      expect.objectContaining({
+        role: 'agent',
+        status: 'complete',
+        content: `Saved reply: ${followup}`
+      })
+    ])
+    records.push({ first, followup, persistedMessages: messages!.length })
+  }
+  const invocations = await app.readFakeAgentPrompts()
+  expect(invocations).toHaveLength(20)
+  for (const { first, followup } of expected) {
+    // Context replay can include the first prompt before the latest user input.
+    const firstInvocations = invocations.filter(
+      ({ prompt }) => prompt.includes(first) && !prompt.includes('Continue storage conversation ')
+    )
+    expect(firstInvocations, first).toHaveLength(1)
+    expect(
+      invocations.filter(({ prompt }) => prompt.includes(followup)),
+      followup
+    ).toHaveLength(1)
+  }
+  await testInfo.attach('concurrent-storage-results', {
+    contentType: 'application/json',
+    body: JSON.stringify({
+      platform: process.platform,
+      arch: process.arch,
+      sessions: records,
+      modelInvocations: invocations.length
+    })
+  })
+})

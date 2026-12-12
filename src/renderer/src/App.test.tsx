@@ -186,7 +186,8 @@ const mocks = vi.hoisted(() => {
             isPreviewPresentationActive?: boolean
             persistenceBlockedSessionIds?: readonly string[]
             persistenceWriteIssues?: readonly SessionWriteIssue[]
-            onReviewPersistence?: () => void
+            onRetryPersistence?: (target: string) => void
+            onDiscardPersistence?: (issue: SessionWriteIssue) => void
             onSessionSizeLimit?: (sessionId: string) => void
           }
         | undefined
@@ -469,7 +470,8 @@ vi.mock('@/pages/workspace/WorkspacePage', () => ({
     isSessionPersistenceReady,
     persistenceBlockedSessionIds,
     persistenceWriteIssues,
-    onReviewPersistence,
+    onRetryPersistence,
+    onDiscardPersistence,
     onSessionSizeLimit,
     canDeleteConversations,
     isPreviewPresentationActive
@@ -477,7 +479,8 @@ vi.mock('@/pages/workspace/WorkspacePage', () => ({
     isSessionPersistenceReady: boolean
     persistenceBlockedSessionIds?: readonly string[]
     persistenceWriteIssues?: readonly SessionWriteIssue[]
-    onReviewPersistence?: () => void
+    onRetryPersistence?: (target: string) => void
+    onDiscardPersistence?: (issue: SessionWriteIssue) => void
     onSessionSizeLimit?: (sessionId: string) => void
     canDeleteConversations: boolean
     isPreviewPresentationActive?: boolean
@@ -488,7 +491,8 @@ vi.mock('@/pages/workspace/WorkspacePage', () => ({
           isPreviewPresentationActive,
           persistenceBlockedSessionIds,
           persistenceWriteIssues,
-          onReviewPersistence,
+          onRetryPersistence,
+          onDiscardPersistence,
           onSessionSizeLimit
         }
       }}
@@ -2066,7 +2070,7 @@ describe('App startup routing', () => {
     expect(mocks.sessionPersistence.retryWrites).toHaveBeenCalledOnce()
   })
 
-  it('shows a checking status without Retry and navigates only when the affected Session is clicked', async () => {
+  it('keeps a background Session storage check out of the global alert', async () => {
     mocks.settings.isLoaded = true
     mocks.sessionPersistence.isCheckingWrites = true
     mocks.sessionPersistence.writeIssues = [
@@ -2080,17 +2084,8 @@ describe('App startup routing', () => {
       }
     ]
     await render()
-    const alert = container.querySelector('[data-testid="session-persistence-alert"]')!
-    expect(alert.textContent).toContain('Checking conversation storage…')
-    expect(alert.querySelector('[role="status"]')).not.toBeNull()
-    expect(alert.querySelector('[data-testid="session-persistence-retry"]')).toBeNull()
+    expect(container.querySelector('[data-testid="session-persistence-alert"]')).toBeNull()
     expect(mocks.openSession).not.toHaveBeenCalled()
-    alert
-      .querySelector<HTMLButtonElement>(
-        'button[aria-label="Open conversation: Background research"]'
-      )!
-      .click()
-    expect(mocks.openSession).toHaveBeenCalledExactlyOnceWith('project-1', 'other', 'user')
   })
 
   it('requires an explicit confirmation to discard a particular Session’s retained changes', async () => {
@@ -2108,13 +2103,12 @@ describe('App startup routing', () => {
         canDiscard: true
       }
     ]
+    mocks.navigation.view = 'workspace'
     await render()
     await act(async () =>
-      container
-        .querySelector<HTMLButtonElement>(
-          'button[aria-label="Discard retained changes for Background research"]'
-        )!
-        .click()
+      mocks.presentationProps.workspace?.onDiscardPersistence?.(
+        mocks.sessionPersistence.writeIssues[0]
+      )
     )
     const dialog = document.querySelector('[data-testid="session-write-discard-dialog"]')!
     expect(dialog.textContent).toContain('Background research')
@@ -2142,13 +2136,12 @@ describe('App startup routing', () => {
         canDiscard: true
       }
     ]
+    mocks.navigation.view = 'workspace'
     await render()
     await act(async () =>
-      container
-        .querySelector<HTMLButtonElement>(
-          'button[aria-label="Discard retained changes for Other conversation"]'
-        )!
-        .click()
+      mocks.presentationProps.workspace?.onDiscardPersistence?.(
+        mocks.sessionPersistence.writeIssues[0]
+      )
     )
     expect(document.querySelector('[data-testid="session-write-discard-dialog"]')).not.toBeNull()
 
@@ -2192,9 +2185,10 @@ describe('App startup routing', () => {
     expect(mocks.presentationProps.workspace?.persistenceWriteIssues).toEqual(
       mocks.sessionPersistence.writeIssues
     )
-    mocks.presentationProps.workspace?.onReviewPersistence?.()
-    expect(mocks.sessionPersistence.reviewWriteIssues).toHaveBeenCalledOnce()
-    expect(mocks.sessionPersistence.retryWrites).not.toHaveBeenCalled()
+    mocks.presentationProps.workspace?.onRetryPersistence?.('session:session-1')
+    expect(mocks.sessionPersistence.retryWrites).toHaveBeenCalledExactlyOnceWith(
+      'session:session-1'
+    )
     expect(mocks.sessionPersistence.discardWrite).not.toHaveBeenCalled()
   })
 
@@ -2841,7 +2835,29 @@ describe('App startup routing', () => {
     mocks.settings.isLoaded = true
 
     await render()
+    mocks.sessionPersistence.writeIssues = [
+      {
+        target: 'session:one',
+        sessionId: 'one',
+        title: 'First notebook',
+        kind: 'storage',
+        state: 'failed'
+      },
+      {
+        target: 'session:two',
+        sessionId: 'two',
+        title: 'Second notebook',
+        kind: 'connection',
+        state: 'checking'
+      }
+    ]
     act(() => notifyFlushAborted({ reason: 'conflict' }))
+    expect(container.textContent).toContain('First notebook')
+    expect(container.textContent).toContain('Second notebook')
+    mocks.sessionPersistence.writeIssues = mocks.sessionPersistence.writeIssues.slice(1)
+    await act(async () => root.render(<App />))
+    expect(container.textContent).not.toContain('First notebook')
+    expect(container.textContent).toContain('Second notebook')
 
     expect(container.textContent).toContain('Quit was canceled')
     expect(container.textContent).toContain(
@@ -2851,9 +2867,10 @@ describe('App startup routing', () => {
     const retry = container.querySelector<HTMLButtonElement>(
       '[data-testid="session-persistence-retry"]'
     )
-    act(() => retry?.click())
+    await act(async () => retry?.click())
     expect(mocks.sessionPersistence.retryWrites).toHaveBeenCalledOnce()
-    expect(container.textContent).not.toContain('Quit was canceled')
+    expect(container.textContent).toContain('Quit was canceled')
+    expect(container.textContent).toContain('Second notebook')
   })
 
   it('keeps quit recovery controls interactive while Settings covers the base presentation', async () => {

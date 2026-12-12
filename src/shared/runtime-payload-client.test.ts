@@ -56,6 +56,73 @@ it.each([
   expect(invoke.mock.calls.at(-1)?.[2]?.transfer).toEqual({ kind: 'release', snapshotId })
 })
 
+it('automatically retries a rejected save with the original command and accepts it once', async () => {
+  const original = [{ id: 'session-a' }, { commandId: 'save-a' }]
+  const invoke = vi
+    .fn<Invoke>()
+    .mockRejectedValueOnce(new ApplicationCommandError('payload-capacity-busy', 'Busy'))
+    .mockResolvedValue({ saved: true })
+  await expect(client(invoke).invoke('sessions:save-session', original)).resolves.toEqual({
+    saved: true
+  })
+  expect(invoke.mock.calls.map(([, args]) => args)).toEqual([original, original])
+})
+
+it('lets a save retry local client capacity after pending reads finish', async () => {
+  const blocked = Promise.withResolvers<unknown>()
+  const invoke = vi.fn<Invoke>((channel) =>
+    channel === 'sessions:load-one' ? blocked.promise : Promise.resolve('saved')
+  )
+  const local = client(invoke)
+  const reads = Array.from({ length: 32 }, () => local.invoke('sessions:load-one', []))
+  const save = local.invoke('sessions:save-session', [{ id: 'session-id' }])
+  const saved = expect(save).resolves.toBe('saved')
+  expect(invoke).toHaveBeenCalledTimes(32)
+  blocked.resolve(null)
+  await Promise.all(reads)
+  await saved
+  expect(invoke).toHaveBeenCalledTimes(33)
+})
+
+it('resumes the admitted upload when the commit frame is explicitly refused before submission', async () => {
+  const phases: string[] = []
+  let commits = 0
+  const invoke: Invoke = async (_channel, _args, options) => {
+    const transfer = options!.transfer!
+    phases.push(transfer.kind)
+    if (transfer.kind === 'upload')
+      return { $payload: { snapshotId, byteLength: transfer.byteLength } }
+    if (transfer.kind === 'append')
+      return { nextOffset: transfer.offset + Buffer.from(transfer.data, 'base64').length }
+    if (transfer.kind === 'commit' && ++commits === 1)
+      throw new ApplicationCommandError('payload-capacity-busy', 'Busy')
+    return 'saved'
+  }
+  await expect(
+    client(invoke).invoke('sessions:save-session', [
+      { text: 'x'.repeat(RUNTIME_PAYLOAD_INLINE_BYTES) }
+    ])
+  ).resolves.toBe('saved')
+  expect(phases.filter((phase) => phase === 'upload')).toHaveLength(1)
+  expect(phases.slice(-2)).toEqual(['commit', 'commit'])
+})
+
+it('reports an unconfirmed write if transport capacity rejects the post-commit result read', async () => {
+  const invoke = vi.fn<Invoke>(async (_channel, _args, options) => {
+    if (!options?.transfer) return { $payload: { snapshotId, byteLength: 2 } }
+    if (options.transfer.kind === 'release') return null
+    throw new ApplicationCommandError('payload-capacity-busy', 'Busy')
+  })
+  await expect(client(invoke).invoke('sessions:save-session', [])).rejects.toMatchObject({
+    code: 'payload-write-unconfirmed'
+  })
+  expect(invoke.mock.calls.map(([, , options]) => options?.transfer?.kind)).toEqual([
+    undefined,
+    'read',
+    'release'
+  ])
+})
+
 it('does not retry a save whose commit response was lost', async () => {
   const operations: string[] = []
   const invoke = vi.fn<Invoke>(async (_channel, _args, options) => {
