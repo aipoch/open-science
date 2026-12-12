@@ -47,7 +47,7 @@ import {
 } from './host-message-mcp-server'
 import {
   canShareSideChat,
-  SideChatOpenCodePool,
+  SideChatRuntimePool,
   type SideChatRuntimePort
 } from './opencode-runtime-pool'
 
@@ -314,7 +314,7 @@ const boundedPersistedEntries = (entries: readonly SideChatEntry[]): SideChatEnt
 
 class SideChatRuntimeOwner {
   private readonly root: string
-  private readonly openCodePool: SideChatOpenCodePool
+  private readonly runtimePool: SideChatRuntimePool
   private readonly createRuntime: (options: AcpRuntimeOptions) => SideChatRuntimePort
   private readonly activeById = new Map<string, ActiveSideChat>()
   private readonly dormantById = new Map<string, DormantSideChat>()
@@ -351,7 +351,7 @@ class SideChatRuntimeOwner {
           composeAcpRuntimeSessionOwners(runtimeOptions, base)
         )
       })
-    this.openCodePool = new SideChatOpenCodePool(
+    this.runtimePool = new SideChatRuntimePool(
       this.root,
       options.appVersion,
       this.createRuntime,
@@ -403,7 +403,7 @@ class SideChatRuntimeOwner {
     const removals = entries.flatMap((entry) => {
       if (
         !entry.isDirectory() ||
-        this.openCodePool.owns(join(this.root, entry.name)) ||
+        this.runtimePool.owns(join(this.root, entry.name)) ||
         referencedIds.has(entry.name) ||
         this.startingById.has(entry.name) ||
         this.activeById.has(entry.name) ||
@@ -554,12 +554,18 @@ class SideChatRuntimeOwner {
 
     try {
       const shared = canShareSideChat(initialBackend)
-      const runtime = shared
-        ? await this.openCodePool.acquire(projectId, initialBackend, runtimeOptions)
-        : this.createRuntime({ ...runtimeOptions, mcpHttpHost: new AgentMcpHttpHost() })
+        ? await this.runtimePool.acquire(projectId, initialBackend, runtimeOptions)
+        : undefined
       if (shared) backend = undefined
+      const runtime =
+        shared?.runtime ??
+        this.createRuntime({ ...runtimeOptions, mcpHttpHost: new AgentMcpHttpHost() })
       runtimeRef.current = runtime
-      return { runtime, initialBackend, unclaimed: () => backend }
+      return {
+        runtime,
+        initialBackend: shared ? { ...initialBackend, ...shared.connection } : initialBackend,
+        unclaimed: () => backend
+      }
     } catch (error) {
       if (backend) await releaseUnattachedBackend(backend)
       throw error
@@ -1105,7 +1111,7 @@ class SideChatRuntimeOwner {
     // A data-root handoff must not leave an old owner's cleanup touching a replacement runtime.
     // Cleanup is best effort; a failed removal must not prevent provider process teardown.
     await this.profileSweep?.catch(() => undefined)
-    await settle(this.openCodePool.retryCleanup())
+    await settle(this.runtimePool.retryCleanup())
     const dispatches = [...this.dispatches]
     const starting = [...this.startingById.values()]
     const activating = [...this.dormantById.values()]

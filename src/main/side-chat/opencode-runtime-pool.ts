@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { CODEX_SUBSCRIPTION_PROVIDER_ID } from '../../shared/settings-runtime'
 import type { AcpCreateSessionResponse } from '../../shared/acp'
 import { AgentMcpHttpHost } from '../acp/mcp-http-host'
 import type { AcpRuntimeOptions } from '../acp/runtime-contract'
@@ -27,40 +28,94 @@ type Client = Pick<AcpRuntimeOptions, 'callbacks' | 'auxiliaryUsage' | 'sideChat
 type RuntimeFactory = (options: AcpRuntimeOptions) => SideChatRuntimePort
 type Prepare = (backend: ResolvedAgentBackend, root: string) => Promise<ResolvedAgentBackend>
 
-// The resolver advertises the desktop plugin only for the tested OpenCode 1.19.5.
-// Retain the restricted native MCP surface. Never install the primary Session plugins here.
-export const canShareSideChat = (backend: ResolvedAgentBackend): boolean =>
-  backend.framework.id === 'opencode' &&
-  backend.opencodeMajorVersion === 1 &&
-  Boolean(backend.opencodeDesktopPlugin && backend.opencodeUsageApi) &&
-  (!backend.providerTransportLease || Boolean(backend.opencodeRestrictedLaunchKey)) &&
-  !backend.responsesTransportLease &&
-  !backend.messagesBridgeLease
+export const canShareSideChat = (backend: ResolvedAgentBackend): boolean => {
+  if (backend.messagesBridgeLease) return false
+  const bridge = backend.responsesTransportLease
+  switch (backend.framework.id) {
+    case 'open-science-agent':
+    case 'pi':
+      return Boolean(backend.restrictedLaunchKey && backend.providerTransportLease && !bridge)
+    case 'codex':
+      if (!backend.restrictedLaunchKey) return false
+      if (
+        backend.codexSubscriptionTransport ||
+        backend.providerId === CODEX_SUBSCRIPTION_PROVIDER_ID
+      ) {
+        return Boolean(
+          backend.providerId === CODEX_SUBSCRIPTION_PROVIDER_ID &&
+          backend.codexSubscriptionTransport &&
+          backend.codexHistoryReplayDestination &&
+          backend.modelRoute === 'codex-responses' &&
+          !bridge &&
+          !backend.providerTransportLease &&
+          !backend.providerConfiguration &&
+          !backend.authentication
+        )
+      }
+      return Boolean(bridge?.registerHostMessageSession && bridge.unregisterHostMessageSession)
+    case 'opencode':
+      // Only the tested 1.19.5 advertises the desktop plugin. Keep native restricted MCP.
+      return (
+        backend.opencodeMajorVersion === 1 &&
+        Boolean(backend.opencodeDesktopPlugin && backend.opencodeUsageApi) &&
+        (!backend.providerTransportLease || Boolean(backend.restrictedLaunchKey)) &&
+        !bridge
+      )
+    default:
+      return false
+  }
+}
 
-// A managed bridge embeds its per-launch address and token into the environment
-// and generated config. Its launch key covers the inputs to both. For direct
-// providers retain the full configuration except the ephemeral usage listener.
 const keyFor = (projectId: string, backend: ResolvedAgentBackend): string => {
-  const args = backend.args ?? []
-  const bridged = Boolean(backend.opencodeRestrictedLaunchKey)
-  const port = new URL(backend.opencodeUsageApi!.baseUrl).port
+  // Compare the upstream launch digest instead of local tokens, per-generation Pi
+  // catalog directories, and the Codex bridge's random continuity token.
+  const id = backend.framework.id
+  const codexBridge = id === 'codex' && Boolean(backend.responsesTransportLease)
+  const bridged = Boolean(backend.restrictedLaunchKey)
+  const port = backend.opencodeUsageApi && new URL(backend.opencodeUsageApi.baseUrl).port
+  const args = backend.args?.map((arg, i, list) => {
+    if (id === 'opencode' && list[i - 1] === '--port' && arg === port) return '<port>'
+    if (id === 'pi' && list[i - 1] === '--agent-dir') return '<agent-dir>'
+    return arg
+  })
   return createHash('sha256')
     .update(
       JSON.stringify({
         projectId,
         ...backend,
-        framework: backend.framework.id,
+        framework: id,
         providerTransportLease: undefined,
+        responsesTransportLease: undefined,
+        providerConfiguration: codexBridge ? undefined : backend.providerConfiguration,
+        providerContinuityToken: codexBridge ? undefined : backend.providerContinuityToken,
+        authentication:
+          id === 'pi' || id === 'open-science-agent' ? undefined : backend.authentication,
         opencodeUsageApi: undefined,
-        args: args.map((arg, i) => (args[i - 1] === '--port' && arg === port ? '<port>' : arg)),
+        args,
         opencodeConfigFiles: bridged ? undefined : backend.opencodeConfigFiles,
-        env: bridged ? undefined : { ...backend.env, OPENCODE_SERVER_PASSWORD: undefined }
+        env:
+          id === 'pi'
+            ? { ...backend.env, HOME: undefined, PI_CODING_AGENT_DIR: undefined }
+            : codexBridge
+              ? { ...backend.env, CODEX_CONFIG: undefined }
+              : id === 'opencode'
+                ? bridged
+                  ? undefined
+                  : { ...backend.env, OPENCODE_SERVER_PASSWORD: undefined }
+                : backend.env
       })
     )
     .digest('hex')
 }
 
+type SharedConnection = Pick<
+  ResolvedAgentBackend,
+  'responsesTransportLease' | 'providerContinuityToken'
+>
+
 class SharedSideChatProcess {
+  // Borrow the running connection's bridge. A joining chat releases its unused transport.
+  readonly connection: SharedConnection
   private readonly sessions = new Map<string, Client>()
   private readonly runtime: SideChatRuntimePort
   private pendingBackend?: ResolvedAgentBackend
@@ -78,6 +133,10 @@ class SharedSideChatProcess {
     private readonly remove: () => void,
     private readonly disposed: () => void
   ) {
+    this.connection = {
+      responsesTransportLease: backend.responsesTransportLease,
+      providerContinuityToken: backend.providerContinuityToken
+    }
     this.pendingBackend = backend
     this.runtime = createRuntime({
       appVersion,
@@ -222,7 +281,7 @@ class SharedSideChatProcess {
   }
 }
 
-export class SideChatOpenCodePool {
+export class SideChatRuntimePool {
   private readonly current = new Map<string, SharedSideChatProcess>()
   // Retired processes still own their directories until reaping succeeds.
   private readonly owned = new Map<string, SharedSideChatProcess>()
@@ -246,13 +305,13 @@ export class SideChatOpenCodePool {
     projectId: string,
     backend: ResolvedAgentBackend,
     client: Client
-  ): Promise<SideChatRuntimePort> {
+  ): Promise<{ runtime: SideChatRuntimePort; connection: SharedConnection }> {
     const key = keyFor(projectId, backend)
     const existing = this.current.get(key)
     if (existing) {
       const lease = existing.acquire(client)
       await releaseResolvedAgentBackendLeases(backend)
-      return lease
+      return { runtime: lease, connection: existing.connection }
     }
     const root = join(this.root, 'chat-runtime-' + randomUUID())
     const entry = new SharedSideChatProcess(
@@ -268,6 +327,6 @@ export class SideChatOpenCodePool {
     )
     this.owned.set(root, entry)
     this.current.set(key, entry)
-    return entry.acquire(client)
+    return { runtime: entry.acquire(client), connection: entry.connection }
   }
 }

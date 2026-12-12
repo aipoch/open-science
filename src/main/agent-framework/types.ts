@@ -366,7 +366,7 @@ export type ResolvedAgentBackend = {
   opencodeMajorVersion?: 1 | 2
   opencodeDesktopPlugin?: string
   // Hash of the restricted launch inputs before a local provider bridge substitutes its URL and token.
-  opencodeRestrictedLaunchKey?: string
+  restrictedLaunchKey?: string
   proxyEnvironmentMode?: ProxyEnvironmentMode
   // Framework-native session options retained by the runtime and passed through buildSessionSetup.
   sessionOptions?: Record<string, unknown>
