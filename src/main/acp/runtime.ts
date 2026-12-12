@@ -739,6 +739,14 @@ class AcpRuntime {
     return this.permissionContext.pendingNotebookReviews(sessionId)
   }
 
+  sideChatSessionForRoute(routingId: string): string | undefined {
+    return this.sessionCapabilities.sideChatSessionForRoute(routingId)
+  }
+
+  supportsOpenCodeDesktopSharing(): boolean {
+    return Boolean(this.options.mcpHttpHost?.desktopTools)
+  }
+
   captureBackend(): AcpBackendGenerationView {
     return this.backend
   }
@@ -1070,17 +1078,32 @@ class AcpRuntime {
   async resumeSession(
     request: AcpResumeSessionRequest,
     writerTransfer?: AcpSessionWriterTransfer,
-    onSessionReady?: () => void
+    onSessionReady?: () => void,
+    literatureMigration?: { enabled: boolean }
   ): Promise<AcpCreateSessionResponse> {
     const resume = async (
       isCurrent: () => boolean = () => true
     ): Promise<AcpCreateSessionResponse> => {
-      const resumed = await this.providerSessionResumer.resume(
-        request,
-        writerTransfer,
-        isCurrent,
-        onSessionReady
-      )
+      // A catalog change must load the same OpenCode conversation, even if a normal
+      // interactive resume would be allowed to start fresh and replay a transcript.
+      if (literatureMigration) {
+        await this.ensureConnected(request.cwd ?? this.options.defaultCwd)
+        if (
+          this.framework.id !== 'opencode' ||
+          this.backend.backendId !== request.previousBackendId
+        )
+          throw new Error('The OpenCode backend changed before Literature reconfiguration.')
+        if (literatureMigration.enabled)
+          this.sessionCapabilities.enableLiterature(request.sessionId)
+      }
+      const resumed = literatureMigration
+        ? await this.providerSessionResumer.reconfigure(request)
+        : await this.providerSessionResumer.resume(
+            request,
+            writerTransfer,
+            isCurrent,
+            onSessionReady
+          )
       const session = this.activeSessionFor(request.sessionId)
       if (session) this.openCodeNotebook.invalidate(session)
       if (resumed.contextReset) {
@@ -1122,6 +1145,39 @@ class AcpRuntime {
       if (providerSessionId) this.sessionCapabilities.revokeSession(sessionId)
       return providerSessionId
     })
+  }
+
+  captureOpenCodeLiteratureMigration(
+    sessionId: string,
+    enabled: boolean
+  ): AcpResumeSessionRequest | undefined {
+    if (!this.options.literature || !this.supportsOpenCodeDesktopSharing()) return
+    const mounted = this.sessionCapabilities.mcpServerNamesFor(sessionId)
+    if (mounted.includes(LITERATURE_MCP_SERVER_NAME) === enabled) return
+    const entry = this.sessionRegistry.lookup(sessionId)
+    const snapshot = entry?.aggregate.snapshot()
+    if (!entry?.attachment || snapshot?.frameworkId !== 'opencode') return
+    return {
+      sessionId,
+      providerSessionId: entry.attachment.providerSessionId,
+      cwd: snapshot.cwd ?? this.options.defaultCwd,
+      projectId: snapshot.projectId,
+      memoryEnabled: snapshot.memoryEnabled,
+      specialistId: snapshot.specialistId,
+      permissionProfile: snapshot.permissionProfile?.selectedProfile,
+      previousFrameworkId: snapshot.frameworkId,
+      previousBackendId: snapshot.backendId
+    }
+  }
+
+  detachMigratedOpenCodeSession(sessionId: string, providerSessionId: string): void {
+    const attachment = this.sessionRegistry.lookup(sessionId)?.attachment
+    if (!attachment || attachment.providerSessionId !== providerSessionId) return
+    if (this.sessionRegistry.detach(attachment, 'connection')) {
+      attachment.session.dispose()
+      this.sessionCapabilities.revokeSession(sessionId)
+      this.emitState()
+    }
   }
 
   async enableLiteratureContext(sessionId: string): Promise<void> {
@@ -2445,6 +2501,7 @@ class AcpRuntime {
       session: entry.attachment.session,
       revision: entry.aggregate.specialistBindingRevision(),
       servers: this.sessionCapabilities.mcpServersFor(id),
+      managedTools: this.options.mcpHttpHost?.desktopTools,
       interaction: this.sessionInteractions.current(id)
     }
   }
