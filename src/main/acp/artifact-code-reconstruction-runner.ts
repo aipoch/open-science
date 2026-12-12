@@ -28,6 +28,7 @@ export type ArtifactCodeReconstructionRunResult = {
 }
 
 type ArtifactCodeReconstructionRunnerOptions = {
+  restrictedInferencePool?: import('./restricted-inference-pool').RestrictedInferencePool
   appVersion: string
   configRoot: string
   captureTarget: () => Promise<ExplicitAgentBackendTarget>
@@ -72,6 +73,7 @@ export class ArtifactCodeReconstructionRunner {
       appVersion: options.appVersion,
       configRoot: options.configRoot,
       profileNamespace: 'artifact-code-reconstruction',
+      restrictedInferencePool: options.restrictedInferencePool,
       resolveTarget: (target, context) =>
         options.resolveTarget(target, {
           ...context,

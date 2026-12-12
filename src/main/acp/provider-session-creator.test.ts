@@ -233,15 +233,24 @@ describe('AcpProviderSessionCreator', () => {
     'sets the built-in Agent session lifetime for %s',
     async (role) => {
       const harness = createHarness({ framework: getAgentFramework('open-science-agent'), role })
-      await harness.creator.create({ projectId: 'project-a' })
+      await harness.creator.create(
+        { projectId: 'project-a' },
+        undefined,
+        undefined,
+        'Only classify this input.'
+      )
       const metadata = vi.mocked(harness.buildSession).mock.lastCall?.[0]._meta
       if (role === 'restricted-inference') {
         expect(metadata).toMatchObject({
+          'open-science-agent/instructions': 'Only classify this input.',
           'open-science-agent/ephemeral-session': true,
           'open-science-agent/tool-less': true
         })
         expect(metadata).not.toHaveProperty('open-science-agent/owner')
       } else {
+        expect(metadata['open-science-agent/instructions']).not.toContain(
+          'Only classify this input.'
+        )
         expect(metadata).toHaveProperty('open-science-agent/owner', { projectId: 'project-a' })
         expect(metadata).not.toHaveProperty('open-science-agent/ephemeral-session')
       }

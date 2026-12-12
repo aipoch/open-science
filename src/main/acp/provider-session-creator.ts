@@ -73,7 +73,8 @@ export class AcpProviderSessionCreator {
   async create(
     request: AcpCreateSessionRequest = {},
     beforePublish?: () => void,
-    delegate?: DelegateSessionContext
+    delegate?: DelegateSessionContext,
+    restrictedInstructions?: string
   ): Promise<AcpCreateSessionResponse> {
     let capability: SessionCapabilityProvision | undefined
     let provisionalSession: ActiveSession | undefined
@@ -120,7 +121,11 @@ export class AcpProviderSessionCreator {
         },
         role: capability.descriptor.role,
         shellRuntimeAgentContract: capability.shellRuntimeAgentContract,
-        backendSystemPromptAppends: startupBackend.prompt.systemPromptAppends,
+        backendSystemPromptAppends:
+          capability.descriptor.role === 'restricted-inference' &&
+          restrictedInstructions !== undefined
+            ? [restrictedInstructions]
+            : startupBackend.prompt.systemPromptAppends,
         extraSystemPromptAppends: [projectContextAppend, specialist.append].filter(
           (append): append is string => Boolean(append)
         ),
