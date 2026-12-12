@@ -1,5 +1,7 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
-import { expect } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
+import { PDFDocument } from 'pdf-lib'
+import { literatureItemInputSchema } from '@aipoch/literature-library/contracts'
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
@@ -8,6 +10,30 @@ import { test } from './fixtures/electron-app'
 import { createProject } from './certification/helpers'
 import { capabilityHost, lastUser } from './fixtures/capability-host'
 import { submitPromptViaUi } from './fixtures/conversation'
+
+async function configureOpenCodeSkill(page: Page, secret: string) {
+  await page.evaluate(async (body) => {
+    // A fresh desktop profile intentionally grants skill loading globally. Remove only that
+    // fixture grant so a Session decision can actually be observed for each conversation.
+    const { grants } = await window.api.permissions.list()
+    const skillGrant = grants.find(
+      (g) => g.capabilityKind === 'skill_operation' && g.scopeKind === 'global'
+    )
+    if (!skillGrant) throw new Error('Expected the default skill grant in this fixture')
+    await window.api.permissions.revoke({
+      grants: [{ id: skillGrant.id, revision: skillGrant.revision }]
+    })
+    const skills = await window.api.settings.createSkill({
+      name: 'desktop-pair-skill',
+      description: 'Display the test procedure.',
+      body
+    })
+    const skill = skills.find((s) => s.name === 'desktop-pair-skill')!
+    if (!skill.enabled) await window.api.settings.setSkillEnabled({ id: skill.id, enabled: true })
+    await window.api.settings.detectOpencode()
+    await window.api.settings.setAgentFramework({ id: 'opencode' })
+  }, secret)
+}
 
 function sample(root: number) {
   const script = [
@@ -113,27 +139,7 @@ test('OpenCode desktop siblings isolate native skill and Notebook approvals duri
   })
   const { page } = host
   try {
-    await page.evaluate(async (body) => {
-      // A fresh desktop profile intentionally grants skill loading globally. Remove only that
-      // fixture grant so a Session decision can actually be observed for each conversation.
-      const { grants } = await window.api.permissions.list()
-      const skillGrant = grants.find(
-        (g) => g.capabilityKind === 'skill_operation' && g.scopeKind === 'global'
-      )
-      if (!skillGrant) throw new Error('Expected the default skill grant in this fixture')
-      await window.api.permissions.revoke({
-        grants: [{ id: skillGrant.id, revision: skillGrant.revision }]
-      })
-      const skills = await window.api.settings.createSkill({
-        name: 'desktop-pair-skill',
-        description: 'Display the test procedure.',
-        body
-      })
-      const skill = skills.find((s) => s.name === 'desktop-pair-skill')!
-      if (!skill.enabled) await window.api.settings.setSkillEnabled({ id: skill.id, enabled: true })
-      await window.api.settings.detectOpencode()
-      await window.api.settings.setAgentFramework({ id: 'opencode' })
-    }, secret)
+    await configureOpenCodeSkill(page, secret)
     const project = await createProject(page, 'OpenCode desktop approvals')
     await submitPromptViaUi(page, 'DESKTOP_PAIR_A')
     const pending = () =>
@@ -258,3 +264,271 @@ test('OpenCode desktop siblings isolate native skill and Notebook approvals duri
     await host.close()
   }
 })
+
+for (const change of ['enable upload', 'disable', 'enable library'] as const) {
+  const enable = change !== 'disable'
+  test(`OpenCode desktop Literature ${change} moves only the edited Session`, async ({ app }) => {
+    test.skip(
+      process.platform !== 'win32' || process.env.OPEN_SCIENCE_TEST_OPENCODE_DESKTOP !== '1'
+    )
+    test.setTimeout(180_000)
+    const secret = 'MIGRATION_SKILL_BODY_1392'
+    const history = 'ORIGINAL_ASSISTANT_HISTORY_7124'
+    const hold =
+      'var who="B";var fs=require("node:fs");fs.writeFileSync("entered.txt",who);while(!fs.existsSync("continue.txt")) await new Promise(r=>setTimeout(r,80));console.log("FINISH_"+who)'
+    const isolatedCell = 'eval(\'console.log("A_KERNEL_"+typeof who)\')'
+    const deniedCell = 'eval(\'console.log("B_KERNEL_"+who)\')'
+    const issued = new Map<string, number>()
+    const catalog = new Map<string, boolean>()
+    const sawSecret = new Map<string, boolean>()
+    let keptHistory = false
+    const host = await capabilityHost(app, (body) => {
+      if (!body.tools?.length) return 'Session title'
+      const turn = body.messages
+        .filter((m) => m.role === 'user')
+        .map(
+          (m) => JSON.stringify(m.content).match(/MIGRATE_(SEED|HOLD|FOLLOW|CHECK|NOTEBOOK)/)?.[1]
+        )
+        .findLast(Boolean)
+      if (!turn) return 'Done'
+      const step = issued.get(turn) ?? 0
+      issued.set(turn, step + 1)
+      catalog.set(
+        turn,
+        body.tools.some((t) => t.function.name.endsWith('_read_document'))
+      )
+      if (turn === 'SEED') return history
+      if (turn === 'NOTEBOOK')
+        return step === 0
+          ? { tool: 'open_science_notebook_repl_execute', args: { code: deniedCell } }
+          : 'NOTEBOOK_DENIED_B'
+      if (turn === 'HOLD')
+        return step === 0
+          ? { tool: 'open_science_notebook_repl_execute', args: { code: hold, timeoutMs: 120000 } }
+          : 'B_FINISHED_OLD_TURN'
+      if (turn === 'FOLLOW' && step === 0)
+        keptHistory = body.messages.some(
+          (m) => m.role === 'assistant' && JSON.stringify(m.content).includes(history)
+        )
+      if (step === 0) return { tool: 'skill', args: { name: 'desktop-pair-skill' } }
+      sawSecret.set(
+        turn,
+        body.messages.some((m) => m.role === 'tool' && JSON.stringify(m.content).includes(secret))
+      )
+      if (turn === 'FOLLOW' && step === 1)
+        return { tool: 'open_science_notebook_repl_execute', args: { code: isolatedCell } }
+      return turn === 'FOLLOW' ? 'A_FINISHED_NEW_TURN' : 'B_FINISHED_CHECK'
+    })
+    const { page } = host
+    try {
+      await configureOpenCodeSkill(page, secret)
+      const project = await createProject(page, 'OpenCode Literature migration')
+      const pdf = await PDFDocument.create()
+      for (const label of ['First page', 'Second page']) pdf.addPage().drawText(label)
+      const buffer = Buffer.from(await pdf.save())
+      const attach = async () => {
+        await page
+          .locator('input[type="file"][multiple]')
+          .setInputFiles({ name: 'paper.pdf', mimeType: 'application/pdf', buffer })
+        await expect(
+          page.getByTestId('automatic-reading-suggestion').getByRole('status')
+        ).toHaveText('Link on send')
+      }
+      const state = () => page.evaluate(() => window.api.acp.getState())
+      const decide = async (id: string, marker: string, allow: boolean, remember = false) => {
+        const get = async () =>
+          (await state()).pendingPermissions.find(
+            (p) => p.sessionId === id && JSON.stringify(p).includes(marker)
+          )
+        await expect.poll(async () => Boolean(await get()), { timeout: 30000 }).toBe(true)
+        const req = (await get())!
+        const option = req.options.find((o) =>
+          remember
+            ? o.scope === 'session' && o.kind.startsWith('allow')
+            : o.kind === (allow ? 'allow_once' : 'reject_once')
+        )!
+        await page.evaluate((input) => window.api.acp.respondToPermission(input), {
+          requestId: req.requestId,
+          optionId: option.optionId
+        })
+      }
+      const open = async (id: string) => {
+        await page.locator(`[data-session-id="${id}"] [data-slot="session-open-button"]`).click()
+      }
+      if (change !== 'enable library') await attach()
+      if (change === 'enable upload')
+        await page.getByRole('button', { name: 'Keep as attachments' }).click()
+      await submitPromptViaUi(page, 'MIGRATE_SEED')
+      await expect(page.getByText(history, { exact: true })).toBeVisible({ timeout: 30000 })
+      const [a] = (await state()).sessionIds
+      expect(catalog.get('SEED')).toBe(!enable)
+      await page
+        .getByRole('navigation', { name: 'Sessions' })
+        .getByRole('button', { name: 'New', exact: true })
+        .click()
+      if (!enable) await attach()
+      await submitPromptViaUi(page, 'MIGRATE_HOLD')
+      await expect.poll(async () => (await state()).sessionIds.length, { timeout: 30000 }).toBe(2)
+      const b = (await state()).sessionIds.find((id) => id !== a)!
+      const data = await page.evaluate(async () => (await window.api.storage.getInfo()).dataRoot)
+      const dir = (id: string) => join(data, 'notebooks', project, id, 'data')
+      await expect
+        .poll(
+          async () => {
+            if (
+              (await state()).pendingPermissions.some(
+                (p) => p.sessionId === b && JSON.stringify(p).includes('entered.txt')
+              )
+            )
+              await decide(b, 'entered.txt', true)
+            return existsSync(join(dir(b), 'entered.txt'))
+          },
+          { timeout: 30000 }
+        )
+        .toBe(true)
+      const root = (await app.captureProcessState()).pid
+      const before = sample(root)
+      expect(before).toHaveLength(1)
+      expect(catalog.get('HOLD')).toBe(!enable)
+
+      await open(a)
+      if (enable) {
+        const library =
+          change === 'enable library'
+            ? await test.step('Import a Library PDF', () =>
+                page.evaluate(
+                  async ({ bytes, item }) => {
+                    const created = await window.api.literature.transact({
+                      kind: 'create-item',
+                      item
+                    })
+                    const transferId = crypto.randomUUID()
+                    const chunk = new Uint8Array(bytes)
+                    await window.api.uploads.beginTransfer({
+                      transferId,
+                      name: 'paper.pdf',
+                      mimeType: 'application/pdf',
+                      size: chunk.length
+                    })
+                    await window.api.uploads.appendTransfer({ transferId, offset: 0, chunk })
+                    const attachment = await window.api.uploads.finishTransfer({ transferId })
+                    const imported = await window.api.literature.importPdf({
+                      itemId: created.id,
+                      attachment
+                    })
+                    const file = imported.item.attachments[0]
+                    return {
+                      sourceKind: 'literature-attachment-version' as const,
+                      sourceFileId: file.id,
+                      sourceVersionId: file.versions[0].id
+                    }
+                  },
+                  {
+                    bytes: [...buffer],
+                    item: literatureItemInputSchema.parse({
+                      itemType: 'journalArticle',
+                      title: 'Migration paper'
+                    })
+                  }
+                ))
+            : undefined
+        await page.evaluate(
+          async ({ projectId, sessionId, library }) => {
+            const session = await window.api.sessions.loadOne({ projectId, sessionId })
+            const file = session?.messages
+              .flatMap((m) => m.uploads ?? [])
+              .find((f) => f.originalName === 'paper.pdf')
+            const source =
+              library ??
+              (file?.versionId && {
+                sourceKind: 'upload-version' as const,
+                sourceFileId: file.id,
+                sourceVersionId: file.versionId
+              })
+            if (!source) throw new Error('The test requires a versioned PDF source.')
+            const context = await window.api.sessions.linkPdfContext({
+              projectId,
+              sessionId,
+              expectedRevision: session?.runtimeContext?.revision ?? 0,
+              sources: [source]
+            })
+            if (context.pdfContext?.bindings.length !== 1)
+              throw new Error('The PDF was not linked.')
+          },
+          { projectId: project, sessionId: a, library }
+        )
+      } else {
+        const remove = page.getByRole('button', {
+          name: 'Remove PDF context paper.pdf',
+          exact: true
+        })
+        await remove.click()
+        await expect(remove).toHaveCount(0)
+      }
+      await submitPromptViaUi(page, 'MIGRATE_FOLLOW')
+      await decide(a, 'skill', true, true)
+      await decide(a, 'A_KERNEL_', true)
+      await expect
+        .poll(async () =>
+          (await app.readNotebookFixtureRuns(project, a)).some((r) =>
+            r.text.stdout.includes('A_KERNEL_undefined')
+          )
+        )
+        .toBe(true)
+      await expect(page.getByText('A_FINISHED_NEW_TURN', { exact: true })).toBeVisible()
+      expect(keptHistory).toBe(true)
+      expect(catalog.get('FOLLOW')).toBe(enable)
+      expect(sawSecret.get('FOLLOW')).toBe(true)
+      const after = sample(root)
+      expect(after).toHaveLength(2)
+      expect(after.map((p) => p.Id)).toContain(before[0].Id)
+      expect((await state()).promptInFlightSessionIds).toContain(b)
+      await writeFile(join(dir(b), 'continue.txt'), 'go')
+      await open(b)
+      await expect(page.getByText('B_FINISHED_OLD_TURN', { exact: true })).toBeVisible({
+        timeout: 30000
+      })
+      expect(
+        (await app.readNotebookFixtureRuns(project, b)).some((r) =>
+          r.text.stdout.includes('FINISH_B')
+        )
+      ).toBe(true)
+      expect(existsSync(join(dir(a), 'entered.txt'))).toBe(false)
+      await submitPromptViaUi(page, 'MIGRATE_CHECK')
+      await decide(b, 'skill', false)
+      await expect
+        .poll(async () => (await state()).promptInFlightSessionIds.includes(b))
+        .toBe(false)
+      expect(catalog.get('CHECK')).toBe(!enable)
+      expect(sawSecret.get('CHECK') ?? false).toBe(false)
+      await submitPromptViaUi(page, 'MIGRATE_NOTEBOOK')
+      await decide(b, 'B_KERNEL_', false)
+      await expect
+        .poll(
+          async () =>
+            (await app.readNotebookFixtureRuns(project, b)).find((r) => r.script === deniedCell)
+              ?.kernelDispatched
+        )
+        .toBe(false)
+      const evidence = {
+        before,
+        after,
+        keptHistory,
+        catalog: Object.fromEntries(catalog),
+        a,
+        b,
+        skillBodyAvailableToA: sawSecret.get('FOLLOW'),
+        skillBodyAvailableToB: sawSecret.get('CHECK') ?? false,
+        notebookOutputA: 'A_KERNEL_undefined',
+        notebookOutputB: 'FINISH_B',
+        rejectedCellDispatched: false
+      }
+      await writeFile(
+        test.info().outputPath('literature-migration.json'),
+        JSON.stringify(evidence, null, 2)
+      )
+    } finally {
+      await host.close()
+    }
+  })
+}
