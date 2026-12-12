@@ -887,6 +887,28 @@ export class AgentBackendResolver {
               opencodeMajorVersion,
               ...(opencodeVersion === '1.19.5'
                 ? {
+                    ...(!includeSkillAndConnectorContext && transport.providerTransportLease
+                      ? {
+                          // Each local bridge generates a fresh loopback URL and token. Compare the
+                          // upstream targets (including credentials and policies) instead.
+                          opencodeRestrictedLaunchKey: createHash('sha256')
+                            .update(
+                              JSON.stringify({
+                                target,
+                                transport: plan.transport,
+                                sessionEffort,
+                                supportedReasoningEfforts,
+                                storageRoot: this.storageRoot,
+                                skillDiscovery,
+                                roots: context.grantedLocalRoots,
+                                connectorInstructions,
+                                persistentSystemPromptAppends,
+                                environment: transport.environment
+                              })
+                            )
+                            .digest('hex')
+                        }
+                      : {}),
                     opencodeDesktopPlugin: join(
                       opencodeConfigDir(this.storageRoot),
                       'open-science-managed',

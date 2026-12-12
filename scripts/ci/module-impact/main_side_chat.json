@@ -1,5 +1,6 @@
 {
   "ownerPaths": [
+    "src/main/side-chat/opencode-runtime-pool.ts",
     "src/main/side-chat/ipc.test.ts",
     "src/main/side-chat/ipc.ts",
     "src/main/side-chat/main-prompt-relay.test.ts",

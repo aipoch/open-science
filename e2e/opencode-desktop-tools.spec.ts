@@ -532,3 +532,158 @@ for (const change of ['enable upload', 'disable', 'enable library'] as const) {
     }
   })
 }
+
+test('OpenCode Side chats share a restricted process and recover their own transcripts', async ({
+  app
+}) => {
+  test.skip(process.platform !== 'win32' || process.env.OPEN_SCIENCE_TEST_OPENCODE_DESKTOP !== '1')
+  test.setTimeout(240_000)
+  const histories = new Map<string, string>()
+  const models = new Map<string, string | undefined>()
+  const catalogs = new Map<string, string[]>()
+  const host = await capabilityHost(app, (body) => {
+    if (!body.tools?.length) return 'Session title'
+    const tag = body.messages
+      .filter((m) => m.role === 'user')
+      .flatMap((m) => [
+        ...JSON.stringify(m.content).matchAll(
+          /PAIRCHAT_(MAIN|STARTA|STARTB|RESUMEA|RESUMEB|SWITCHA|NEXTB)/g
+        )
+      ])
+      .at(-1)?.[1]
+    if (!tag) return 'OK'
+    histories.set(tag, JSON.stringify(body.messages))
+    catalogs.set(
+      tag,
+      body.tools.map((t) => t.function.name)
+    )
+    models.set(tag, body.model)
+    return 'REPLY_' + tag
+  })
+  const { page } = host
+  try {
+    const second = await page.evaluate(async () => {
+      const api = window.api.settings
+      const s = await api.getSettings()
+      const first = s.providers.find((p) => p.id === s.activeProviderId)!
+      const updated = await api.upsertProvider({
+        type: 'custom',
+        name: 'Side chat alternate',
+        baseUrl: first.baseUrl!,
+        model: 'side-alternate',
+        key: 'fixture',
+        apiEndpoints: ['chat-completions'],
+        supportsImageInput: true,
+        contextWindow: 200000,
+        maxOutputTokens: 4096
+      })
+      await api.setActiveProvider({ id: first.id, model: first.model! })
+      await api.detectOpencode()
+      await api.setAgentFramework({ id: 'opencode' })
+      return updated.providers.find((p) => p.name === 'Side chat alternate')!.id
+    })
+    const projectId = await createProject(page, 'Side chat process lifecycle')
+    await submitPromptViaUi(page, 'PAIRCHAT_MAIN')
+    await expect(page.getByText('REPLY_MAIN', { exact: true })).toBeVisible({ timeout: 60000 })
+    const [parentSessionId] = await page.evaluate(
+      async () => (await window.api.acp.getState()).sessionIds
+    )
+    const root = (await app.captureProcessState()).pid
+    const primary = sample(root)
+    expect(primary).toHaveLength(1)
+    const [a, b] = await page.evaluate(
+      async ({ parentSessionId, projectId }) =>
+        Promise.all(
+          ['A', 'B'].map(async (suffix) => {
+            const result = await window.api.sideChat.start({
+              projectId,
+              parentSessionId,
+              text: 'PAIRCHAT_START' + suffix
+            })
+            return result.sideSessionId
+          })
+        ),
+      { parentSessionId, projectId }
+    )
+    const chats = () => page.evaluate(async () => (await window.api.sideChat.list()).chats)
+    const done = async (id: string, tag: string) => {
+      await expect
+        .poll(
+          async () => {
+            const chat = (await chats()).find((c) => c.sideSessionId === id)
+            return !chat?.running &&
+              chat?.entries.some((e) => e.kind === 'message' && e.text.includes('REPLY_' + tag))
+              ? 'ok'
+              : (chat?.error ?? (chat?.running ? 'waiting' : JSON.stringify(chat?.entries)))
+          },
+          { timeout: 45000 }
+        )
+        .toBe('ok')
+      expect(catalogs.get(tag)).toEqual(['open_science_host_message_send_message'])
+    }
+    await Promise.all([done(a, 'STARTA'), done(b, 'STARTB')])
+    const started = sample(root)
+    expect(started).toHaveLength(2)
+    expect(started.map((p) => p.Id)).toContain(primary[0].Id)
+    // Limit the crash to the new OpenCode child of this test's isolated Electron tree.
+    const side = started.find((p) => p.Id !== primary[0].Id)!
+    process.kill(side.Id)
+    await expect
+      .poll(async () => (await chats()).filter((c) => c.notice === 'connection-ended').length, {
+        timeout: 45000
+      })
+      .toBe(2)
+    const send = (sideSessionId: string, tag: string, providerId?: string) =>
+      page.evaluate(
+        ({ sideSessionId, tag, providerId }) =>
+          window.api.sideChat.send({
+            sideSessionId,
+            text: 'PAIRCHAT_' + tag,
+            ...(providerId ? { modelSelection: { providerId, model: 'side-alternate' } } : {})
+          }),
+        { sideSessionId, tag, providerId }
+      )
+    await Promise.all([send(a, 'RESUMEA'), send(b, 'RESUMEB')])
+    await Promise.all([done(a, 'RESUMEA'), done(b, 'RESUMEB')])
+    const recovered = sample(root)
+    expect(recovered).toHaveLength(2)
+    expect(recovered.map((p) => p.Id)).toContain(primary[0].Id)
+    expect(recovered.map((p) => p.Id)).not.toContain(side.Id)
+    for (const letter of ['A', 'B']) {
+      expect(histories.get('RESUME' + letter)).toContain('REPLY_START' + letter)
+      expect(histories.get('RESUME' + letter)).not.toContain(
+        'REPLY_START' + (letter === 'A' ? 'B' : 'A')
+      )
+    }
+    await send(a, 'SWITCHA', second)
+    await done(a, 'SWITCHA')
+    await send(b, 'NEXTB')
+    await done(b, 'NEXTB')
+    expect(models.get('SWITCHA')).toContain('side-alternate')
+    expect(models.get('NEXTB')).toBe(models.get('STARTB'))
+    expect(histories.get('SWITCHA')).toContain('REPLY_RESUMEA')
+    expect(histories.get('NEXTB')).toContain('REPLY_RESUMEB')
+    expect(histories.get('NEXTB')).not.toContain('REPLY_SWITCHA')
+    const switched = sample(root)
+    expect(switched).toHaveLength(3)
+    expect(switched.map((p) => p.Id)).toEqual(expect.arrayContaining(recovered.map((p) => p.Id)))
+    await page.evaluate(
+      async (ids) =>
+        Promise.all(ids.map((sideSessionId) => window.api.sideChat.close({ sideSessionId }))),
+      [a, b]
+    )
+    await expect
+      .poll(() => sample(root).map((p) => p.Id), { timeout: 30000 })
+      .toEqual([primary[0].Id])
+    await writeFile(
+      test.info().outputPath('side-chat-processes.json'),
+      JSON.stringify(
+        { primary, started, recovered, switched, models: Object.fromEntries(models) },
+        null,
+        2
+      )
+    )
+  } finally {
+    await host.close()
+  }
+})

@@ -739,6 +739,10 @@ class AcpRuntime {
     return this.permissionContext.pendingNotebookReviews(sessionId)
   }
 
+  sideChatSessionForRoute(routingId: string): string | undefined {
+    return this.sessionCapabilities.sideChatSessionForRoute(routingId)
+  }
+
   supportsOpenCodeDesktopSharing(): boolean {
     return Boolean(this.options.mcpHttpHost?.desktopTools)
   }

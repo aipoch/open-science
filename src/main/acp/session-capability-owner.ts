@@ -1597,6 +1597,13 @@ export class AcpSessionCapabilityOwner {
     return this.artifactRoutingIds.get(appSessionId)
   }
 
+  sideChatSessionForRoute(routingId: string): string | undefined {
+    for (const [sessionId, route] of this.sideChatRoutingIds) {
+      if (route === routingId) return sessionId
+    }
+    return undefined
+  }
+
   mcpServerNamesFor(appSessionId: string): readonly string[] {
     return this.descriptors.get(appSessionId)?.canonicalMcpServerNames ?? []
   }
