@@ -1,3 +1,4 @@
+import { OpenCodeCatalogMismatch } from '../agent-framework/opencode-desktop-plugin'
 import { taskRunTracing } from './task-run-tracing'
 import { SessionPromptAdmissionError } from './runtime-activity-port'
 import { readFileSync } from 'node:fs'
@@ -1557,6 +1558,102 @@ describe('AcpRuntimeCoordinator', () => {
       coordinator.steerFollowUp({ sessionId, agentTarget, text: 'Keep testing.' })
     ).resolves.toMatchObject({ injected: true })
     expect(owner.steerFollowUp).toHaveBeenCalledOnce()
+  })
+
+  it('shares certified OpenCode admissions only within a project, profile, and compatible catalog', async () => {
+    const created: Array<ReturnType<typeof createFakeRuntime>> = []
+    const coordinator = new AcpRuntimeCoordinator(
+      (callbacks, _grants, _target, _profile, dedicated) => {
+        const prefix = 'runtime-' + created.length + '-'
+        const fake = createFakeRuntime({
+          frameworkId: 'opencode',
+          sessionIds: [prefix + 'a', prefix + 'b'],
+          callbacks
+        })
+        fake.runtime.supportsOpenCodeDesktopSharing = () => !dedicated
+        fake.runtime.captureBackend = vi.fn(
+          () => ({ framework: { id: 'opencode' }, backendId: 'opencode:desktop' }) as never
+        )
+        created.push(fake)
+        return fake.runtime
+      },
+      {},
+      '/project',
+      undefined,
+      undefined,
+      undefined,
+      {},
+      undefined,
+      undefined,
+      async () => 'opencode',
+      false,
+      true
+    )
+    const request = { cwd: '/project', projectId: 'project', permissionProfile: 'ask' as const }
+    const [a, b] = await Promise.all([
+      coordinator.createSession(request),
+      coordinator.createSession(request)
+    ])
+    expect(a.sessionId).not.toBe(b.sessionId)
+    const owner = created.find((f) => f.createSession.mock.calls.length === 2)!
+    expect(owner).toBeDefined()
+    await coordinator.createSession({ ...request, permissionProfile: 'full' })
+    await coordinator.createSession({ ...request, projectId: 'other' })
+    expect(owner.createSession).toHaveBeenCalledTimes(2)
+    owner.createSession.mockRejectedValueOnce(new OpenCodeCatalogMismatch())
+    const isolated = await coordinator.createSession(request)
+    expect(isolated.sessionId).not.toMatch(a.sessionId.slice(0, -1))
+    expect(owner.requestRetirement).not.toHaveBeenCalled()
+  })
+
+  it('keeps the original OpenCode owner when Literature cannot restore its provider history', async () => {
+    const created: ReturnType<typeof createFakeRuntime>[] = []
+    const coordinator = new AcpRuntimeCoordinator(
+      (callbacks, _grants, _target, _profile, dedicated) => {
+        const fake = createFakeRuntime({
+          callbacks,
+          frameworkId: 'opencode',
+          sessionIds: ['a', 'b'],
+          resumeResult: { providerSessionId: 'different-context', contextReset: true }
+        })
+        fake.runtime.supportsOpenCodeDesktopSharing = () => !dedicated
+        fake.runtime.captureBackend = () =>
+          ({ framework: { id: 'opencode' }, backendId: 'opencode:desktop' }) as never
+        fake.runtime.captureOpenCodeLiteratureMigration = (sessionId) => ({
+          sessionId,
+          providerSessionId: 'original-context',
+          cwd: '/project',
+          projectId: 'project'
+        })
+        fake.runtime.detachMigratedOpenCodeSession = vi.fn()
+        created.push(fake)
+        return fake.runtime
+      },
+      {},
+      '/project',
+      undefined,
+      undefined,
+      undefined,
+      {},
+      undefined,
+      undefined,
+      async () => 'opencode',
+      false,
+      true
+    )
+    const request = { cwd: '/project', projectId: 'project' }
+    const a = await coordinator.createSession(request)
+    const b = await coordinator.createSession(request)
+    const shared = created.find((r) => r.createSession.mock.calls.length === 2)!
+    await expect(coordinator.enableLiteratureContext(a.sessionId)).rejects.toThrow(
+      'preserve the OpenCode Session'
+    )
+    expect(shared.runtime.detachMigratedOpenCodeSession).not.toHaveBeenCalled()
+    expect(shared.requestRetirement).not.toHaveBeenCalled()
+    expect(coordinator.getState().sessionIds.sort()).toEqual([a.sessionId, b.sessionId].sort())
+    expect(
+      created.find((r) => r.resumeSession.mock.calls.length)?.runtime.captureSessionResumeCleanup
+    ).toHaveBeenCalledOnce()
   })
 
   it.each([false, true])(

@@ -396,6 +396,7 @@ const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRun
         rawInput: authorization.executionInput
       })
       if (!executionInvocationId) return
+      options.mcpHttpHost?.openCodeNotebookRoute?.authorize(authorization, executionInvocationId)
       publication.pushEvent({
         kind: 'tool',
         level: 'info',

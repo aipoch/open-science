@@ -1,3 +1,4 @@
+import { canShareSideChat } from './opencode-runtime-pool'
 import { getAgentFramework } from '../agent-framework/registry'
 import { access, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -28,7 +29,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 import type { PersistedSideChat } from '../../shared/session-persistence'
 import { BackendShutdownCoordinator } from '../lifecycle-shutdown'
 import { SIDE_CHAT_MESSAGE_LIMIT, type SideChatModelSelection } from '../../shared/side-chat'
-import type { AcpCreateSessionResponse, AcpStateSnapshot } from '../../shared/acp'
+import type { AcpCreateSessionResponse, AcpStateSnapshot, AcpRuntimeEvent } from '../../shared/acp'
 import type { AcpRuntimeOptions } from '../acp/runtime'
 import { SideChatRelayOwner } from '../acp/side-chat-relay-owner'
 import type { AgentModelConfig, ResolvedAgentBackend } from '../agent-framework'
@@ -4022,5 +4023,473 @@ describe('Side chat profile cleanup barriers', () => {
     await shutdown
     expect(shutdownSettled).toBe(true)
     await expect(access(blockedProfile)).rejects.toThrow()
+  })
+})
+
+describe('shared restricted Side chats', () => {
+  const frameworks = [
+    'opencode',
+    'open-science-agent',
+    'pi',
+    'codex',
+    'codex-subscription'
+  ] as const
+  type Framework = (typeof frameworks)[number]
+  const bridge = (): NonNullable<ResolvedAgentBackend['responsesTransportLease']> => ({
+    selectSkills: vi.fn(async () => []),
+    registerReviewerSession: vi.fn(),
+    unregisterReviewerSession: vi.fn(() => false),
+    registerHostMessageSession: vi.fn(),
+    unregisterHostMessageSession: vi.fn(() => true),
+    release: vi.fn(async () => undefined)
+  })
+  class SharedChatFixture {
+    constructor(readonly variant: Framework) {}
+    get frameworkId(): Exclude<Framework, 'codex-subscription'> {
+      return this.variant === 'codex-subscription' ? 'codex' : this.variant
+    }
+    subscriptionTransport: 'https' | 'websocket' = 'https'
+    subscriptionConfig = '{}'
+    destination = 'account-a'
+    readonly bridges: ReturnType<typeof bridge>[] = []
+    private port = 4100
+    private secret = 'first'
+    managedBridge = false
+    supported = true
+    readonly release = vi.fn(async () => undefined)
+    readonly relay = createRelayOwner()
+
+    readonly recordUsage = vi.fn(async () => undefined)
+    private blocked: Promise<void> | undefined
+    readonly createRuntime = vi.fn((options: AcpRuntimeOptions) => {
+      const callbacks = options.callbacks!
+      const routes = new Map<string, string>()
+      const connected = Promise.resolve(
+        options.resolveBackend!({ forcedSkillIds: [], systemPromptAppends: [] })
+      )
+      const attach = async (request: {
+        cwd?: string
+        sessionId?: string
+      }): Promise<AcpCreateSessionResponse> => {
+        const initial = await connected
+        await this.blocked
+        const id = request.sessionId ?? request.cwd!.split(/[\\/]/).at(-2)!
+        routes.set('route-' + id, id)
+        return {
+          sessionId: id,
+          providerSessionId: 'provider-' + id,
+          frameworkId: initial.framework.id,
+          backendId: initial.backendId,
+          contextReset: !!request.sessionId
+        }
+      }
+      return {
+        connected,
+        options,
+        routes,
+        sideChatSessionForRoute: (route: string) => routes.get(route),
+        createSession: vi.fn(attach),
+        resumeSession: vi.fn(attach),
+        sendPrompt: vi.fn(
+          async (request: { sessionId: string; text: string; historyPreamble?: string }) => {
+            callbacks.onProviderPromptAccepted?.(request.sessionId)
+            callbacks.onEvent?.({
+              kind: 'message',
+              role: 'assistant',
+              sessionId: request.sessionId,
+              id: 'reply-' + request.text,
+              text: 'Answer ' + request.text
+            } as AcpRuntimeEvent)
+            return { stopReason: 'end_turn' as const }
+          }
+        ),
+        respondToPermission: vi.fn(async () => true),
+        cancelPrompt: vi.fn(async () => ({}) as AcpStateSnapshot),
+        deleteSession: vi.fn(async ({ sessionId }: { sessionId: string }) => {
+          routes.delete('route-' + sessionId)
+          return {} as AcpStateSnapshot
+        }),
+        requestProviderReconnect: vi.fn(async () => undefined),
+        shutdownForQuit: vi.fn(async () => ({ reaped: true }))
+      }
+    })
+    readonly owner = new SideChatRuntimeOwner({
+      configRoot: temporaryRoot!,
+      appVersion: '1',
+      relay: this.relay,
+      onEvent: vi.fn(),
+      recordUsage: this.recordUsage,
+      captureTarget: async (selection) => ({
+        ...target,
+        frameworkId: this.frameworkId,
+        ...(this.variant === 'codex-subscription'
+          ? { providerId: 'builtin-codex-subscription' }
+          : {}),
+        model: { kind: 'required', id: selection?.model ?? 'model-a' }
+      }),
+      resolveTarget: async (target): Promise<ResolvedAgentBackend> => {
+        const model = target.model.kind === 'required' ? target.model.id : 'model-a'
+        const n = ++this.port
+        if (this.frameworkId !== 'opencode') {
+          const base = {
+            ...backend(getAgentFramework(this.frameworkId)),
+            sessionModel: model,
+            contextUsageModel: model,
+            restrictedLaunchKey: this.secret
+          }
+          if (this.variant === 'codex-subscription') {
+            return {
+              ...base,
+              providerId: target.providerId,
+              modelRoute: 'codex-responses' as const,
+              codexSubscriptionTransport: this.subscriptionTransport,
+              codexHistoryReplayDestination: this.destination,
+              env: {
+                CODEX_HOME: join(temporaryRoot!, 'codex-subscription'),
+                CODEX_CONFIG: this.subscriptionConfig
+              }
+            }
+          }
+          if (this.frameworkId === 'codex') {
+            const responsesTransportLease = bridge()
+            this.bridges.push(responsesTransportLease)
+            return {
+              ...base,
+              responsesTransportLease,
+              providerContinuityToken: 'bridge-' + n,
+              providerConfiguration: {
+                providerId: 'openai' as const,
+                apiType: 'openai' as const,
+                baseUrl: 'http://127.0.0.1:' + n,
+                headers: { authorization: 'Bearer ' + n }
+              },
+              env: { CODEX_CONFIG: JSON.stringify({ port: n }) }
+            }
+          }
+          const providerTransportLease = { setTarget: () => false, release: this.release }
+          if (this.frameworkId === 'pi') {
+            const agent = join(temporaryRoot!, 'generation-' + n)
+            await mkdir(agent)
+            await writeFile(join(agent, 'models.json'), '{}')
+            return {
+              ...base,
+              providerTransportLease,
+              args: ['--agent-dir', agent, '--session-dir', 'sessions']
+            }
+          }
+          return {
+            ...base,
+            providerTransportLease,
+            authentication: { methodId: 'managed', _meta: { token: String(n) } }
+          }
+        }
+        return {
+          ...backend(opencodeFramework, {
+            OPENCODE_SERVER_PASSWORD: String(n),
+            API_KEY: this.secret
+          }),
+          ...(this.managedBridge
+            ? {
+                restrictedLaunchKey: this.secret,
+                opencodeConfigFiles: [{ path: 'managed', content: 'http://127.0.0.1:' + n }],
+                providerTransportLease: { setTarget: () => true, release: this.release }
+              }
+            : {}),
+          opencodeDesktopPlugin: this.supported ? 'supported' : undefined,
+          opencodeMajorVersion: 1,
+          sessionModel: model,
+          contextUsageModel: model,
+          args: ['acp', '--port', String(n), '--hostname', '127.0.0.1'],
+          opencodeUsageApi: { baseUrl: 'http://127.0.0.1:' + n, authorization: String(n) }
+        }
+      },
+      createRuntime: (options) => this.createRuntime(options) as unknown as SideChatRuntimePort
+    })
+    readonly start = (
+      id: string,
+      projectId = 'project'
+    ): ReturnType<SideChatRuntimeOwner['start']> =>
+      this.owner.start({
+        projectId,
+        parentSessionId: 'parent-' + id,
+        sideSessionId: 'side-chat-' + id,
+        text: 'question-' + id
+      })
+    readonly send = (id: string, model?: string): Promise<void> =>
+      this.owner.send({
+        sideSessionId: 'side-chat-' + id,
+        text: 'next-' + id,
+        ...(model ? { modelSelection: { providerId: 'provider-a', model } } : {})
+      })
+    readonly processAt = (index = 0): ReturnType<SharedChatFixture['createRuntime']> =>
+      this.createRuntime.mock.results[index].value as ReturnType<SharedChatFixture['createRuntime']>
+    readonly block = (gate: Promise<void>): void => {
+      this.blocked = gate
+    }
+    readonly rotate = (): void => {
+      this.secret = 'second'
+    }
+  }
+  async function fixture(frameworkId: Framework = 'opencode'): Promise<SharedChatFixture> {
+    temporaryRoot = await mkdtemp(join(tmpdir(), 'side-chat-shared-'))
+    return new SharedChatFixture(frameworkId)
+  }
+
+  it('releases the unused bridge and keeps a rotated upstream credential separate', async () => {
+    const f = await fixture()
+    f.managedBridge = true
+    await Promise.all([f.start('a'), f.start('b')])
+    expect(f.createRuntime).toHaveBeenCalledOnce()
+    expect(f.release).toHaveBeenCalledOnce()
+    f.rotate()
+    await f.start('c')
+    expect(f.createRuntime).toHaveBeenCalledTimes(2)
+    await f.owner.shutdown()
+  })
+
+  it('uses independent restricted profiles when the provider version is not certified', async () => {
+    const f = await fixture()
+    f.supported = false
+    await Promise.all([f.start('a'), f.start('b')])
+    expect(f.createRuntime).toHaveBeenCalledTimes(2)
+    const profiles = await Promise.all([f.processAt().connected, f.processAt(1).connected])
+    expect(profiles[0].env.XDG_DATA_HOME).not.toBe(profiles[1].env.XDG_DATA_HOME)
+    await f.owner.shutdown()
+  })
+
+  it('registers each Codex sender on the live bridge and only removes the closing sender', async () => {
+    const { start, owner, bridges, send } = await fixture('codex')
+    await start('a')
+    await start('b')
+    const [live, unused] = bridges
+    expect(unused.release).toHaveBeenCalledOnce()
+    expect(unused.registerHostMessageSession).not.toHaveBeenCalled()
+    for (const id of ['a', 'b']) {
+      expect(live.registerHostMessageSession).toHaveBeenCalledWith(
+        'provider-side-chat-' + id,
+        expect.any(Array),
+        { failClosedUnknownKeys: true }
+      )
+    }
+    await owner.closeForParent('parent-a')
+    await vi.waitFor(() =>
+      expect(live.unregisterHostMessageSession).toHaveBeenCalledExactlyOnceWith(
+        'provider-side-chat-a'
+      )
+    )
+    await send('b')
+    await owner.shutdown()
+    expect(live.unregisterHostMessageSession).toHaveBeenCalledWith('provider-side-chat-b')
+  })
+
+  it('separates native subscriptions by account, transport and native configuration', async () => {
+    const f = await fixture('codex-subscription')
+    await f.start('a')
+    await f.start('b')
+    expect(f.createRuntime).toHaveBeenCalledOnce()
+    expect(f.bridges).toHaveLength(0)
+    f.destination = 'account-b'
+    await f.start('c')
+    f.subscriptionTransport = 'websocket'
+    await f.start('d')
+    f.subscriptionConfig = JSON.stringify({ model_context_window: 32000 })
+    await f.start('e')
+    expect(f.createRuntime).toHaveBeenCalledTimes(4)
+    await f.send('a')
+    expect(f.processAt().sendPrompt.mock.lastCall?.[0].sessionId).toBe('side-chat-a')
+    await f.owner.shutdown()
+  })
+
+  it('never treats an unbound or mixed subscription as a native shared connection', () => {
+    const native: ResolvedAgentBackend = {
+      ...backend(codexFramework),
+      providerId: 'builtin-codex-subscription',
+      modelRoute: 'codex-responses',
+      codexSubscriptionTransport: 'auto',
+      codexHistoryReplayDestination: 'account-a',
+      restrictedLaunchKey: 'configuration'
+    }
+    expect(canShareSideChat(native)).toBe(true)
+    expect(canShareSideChat({ ...native, restrictedLaunchKey: undefined })).toBe(false)
+    expect(canShareSideChat({ ...native, codexHistoryReplayDestination: undefined })).toBe(false)
+    expect(canShareSideChat({ ...native, responsesTransportLease: bridge() })).toBe(false)
+    expect(canShareSideChat({ ...native, providerId: 'provider-a' })).toBe(false)
+  })
+
+  it('keeps unverified transports, Claude and CodeBuddy dedicated', () => {
+    for (const id of frameworks)
+      expect(
+        canShareSideChat(backend(getAgentFramework(id === 'codex-subscription' ? 'codex' : id)))
+      ).toBe(false)
+    for (const framework of [codeBuddyFramework, claudeCodeFramework]) {
+      expect(
+        canShareSideChat({
+          ...backend(framework),
+          restrictedLaunchKey: 'same',
+          providerTransportLease: { setTarget: () => true, release: vi.fn() }
+        })
+      ).toBe(false)
+    }
+    expect(
+      canShareSideChat({
+        ...backend(codexFramework),
+        restrictedLaunchKey: 'same',
+        responsesTransportLease: { ...bridge(), unregisterHostMessageSession: undefined }
+      })
+    ).toBe(false)
+  })
+
+  describe.each(frameworks)('%s', (frameworkId) => {
+    it('pins a single launch across concurrent starts, and routes messages and usage by the current binding', async () => {
+      const { owner, start, createRuntime, processAt, block, relay, recordUsage } =
+        await fixture(frameworkId)
+      const gate = deferred<void>()
+      block(gate.promise)
+      const starts = Promise.all([start('a'), start('b')])
+      await vi.waitFor(() => expect(processAt().createSession).toHaveBeenCalledTimes(2))
+      expect(createRuntime).toHaveBeenCalledOnce()
+      gate.resolve()
+      await starts
+      const p = processAt()
+      expect(p.createSession.mock.calls[0][0].cwd).not.toBe(p.createSession.mock.calls[1][0].cwd)
+      const send = p.options.sideChat!.sendMessage
+      await Promise.all(
+        ['a', 'b'].map((id) =>
+          send('route-side-chat-' + id, { target: 'main', text: 'note-' + id })
+        )
+      )
+      for (const id of ['a', 'b']) {
+        expect(relay.claim('parent-' + id)?.messages.map((m) => m.text)).toEqual(['note-' + id])
+        const chat = owner.list().chats.find((c) => c.sideSessionId === 'side-chat-' + id)
+        expect(JSON.stringify(chat?.entries)).toContain('Answer question-' + id)
+        expect(JSON.stringify(chat?.entries)).not.toContain(
+          'Answer question-' + (id === 'a' ? 'b' : 'a')
+        )
+      }
+      await p.options.auxiliaryUsage!.record({ sessionId: 'side-chat-b' } as never)
+      expect(recordUsage).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'parent-b' }))
+      await owner.closeForParent('parent-a')
+      expect(p.shutdownForQuit).not.toHaveBeenCalled()
+      await expect(send('route-side-chat-a', { target: 'main', text: 'late' })).rejects.toThrow()
+      await owner.shutdown()
+      expect(p.shutdownForQuit).toHaveBeenCalledOnce()
+      await expect(access(p.options.defaultCwd)).rejects.toThrow()
+    })
+
+    it('keeps an admitted sibling usable when another Session fails during startup', async () => {
+      const { owner, start, send, processAt } = await fixture(frameworkId)
+      await start('a')
+      const p = processAt()
+      p.createSession.mockRejectedValueOnce(new Error('creation failed'))
+      await expect(start('b')).rejects.toThrow('creation failed')
+      expect(p.shutdownForQuit).not.toHaveBeenCalled()
+      await send('a')
+      await owner.shutdown()
+      expect(p.shutdownForQuit).toHaveBeenCalledOnce()
+    })
+
+    it('waits for an outstanding Session release before reaping the last lease', async () => {
+      const { owner, start, processAt } = await fixture(frameworkId)
+      await Promise.all([start('a'), start('b')])
+      const p = processAt()
+      const barrier = deferred<void>()
+      p.deleteSession.mockImplementationOnce(async () => {
+        await barrier.promise
+        return {} as AcpStateSnapshot
+      })
+      const stop = owner.suspendAll()
+      await vi.waitFor(() => expect(p.deleteSession).toHaveBeenCalled())
+      expect(p.shutdownForQuit).not.toHaveBeenCalled()
+      barrier.resolve()
+      await stop
+      expect(p.shutdownForQuit).toHaveBeenCalledOnce()
+    })
+
+    it('separates projects and changed launch credentials even with identical models', async () => {
+      const { owner, start, createRuntime, rotate } = await fixture(frameworkId)
+      await start('a')
+      await start('b', 'other')
+      rotate()
+      await start('c')
+      expect(createRuntime).toHaveBeenCalledTimes(3)
+      await owner.shutdown()
+    })
+
+    it('moves only the edited chat to another model and replays only its own transcript', async () => {
+      const { owner, start, send, processAt, createRuntime } = await fixture(frameworkId)
+      await Promise.all([start('a'), start('b')])
+      await send('a', 'model-b')
+      await send('b')
+      expect(createRuntime).toHaveBeenCalledTimes(2)
+      expect(processAt().shutdownForQuit).not.toHaveBeenCalled()
+      expect(processAt().sendPrompt.mock.lastCall?.[0].sessionId).toBe('side-chat-b')
+      expect((await processAt(1).connected).sessionModel).toBe('model-b')
+      const history = processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble
+      expect(history).toContain('Answer question-a')
+      expect(history).not.toContain('question-b')
+      await owner.shutdown()
+      expect(processAt().shutdownForQuit).toHaveBeenCalledOnce()
+      expect(processAt(1).shutdownForQuit).toHaveBeenCalledOnce()
+    })
+
+    it.each(['suspend', 'crash', 'reconnect'])(
+      'reattaches siblings once after %s and rejects obsolete senders',
+      async (mode) => {
+        const { owner, start, send, processAt, createRuntime } = await fixture(frameworkId)
+        await Promise.all([start('a'), start('b')])
+        const old = processAt()
+        if (mode === 'crash') {
+          old.options.callbacks?.onStateChanged?.({ status: 'error' } as never)
+          old.options.callbacks?.onStateChanged?.({ status: 'closed' } as never)
+          await vi.waitFor(() =>
+            expect(owner.list().chats.filter((c) => c.notice === 'connection-ended')).toHaveLength(
+              2
+            )
+          )
+        } else if (mode === 'suspend') await owner.suspendAll()
+        else await owner.requestProviderReconnect()
+        await Promise.all([send('a'), send('b')])
+        expect(createRuntime).toHaveBeenCalledTimes(2)
+        expect(old.shutdownForQuit).toHaveBeenCalledOnce()
+        expect(processAt(1).resumeSession).toHaveBeenCalledTimes(2)
+        for (const [request] of processAt(1).sendPrompt.mock.calls) {
+          expect(request.historyPreamble).toContain('Answer question-' + request.sessionId.at(-1))
+        }
+        await expect(
+          old.options.sideChat!.sendMessage('route-side-chat-a', { target: 'main', text: 'late' })
+        ).rejects.toThrow()
+        await owner.shutdown()
+        expect(processAt(1).shutdownForQuit).toHaveBeenCalledOnce()
+      }
+    )
+
+    it('drains unfinished starts on exit before reaping the shared process', async () => {
+      const { owner, start, block, processAt } = await fixture(frameworkId)
+      const gate = deferred<void>()
+      block(gate.promise)
+      const starts = Promise.allSettled([start('a'), start('b')])
+      await vi.waitFor(() => expect(processAt().createSession).toHaveBeenCalledTimes(2))
+      const quitting = owner.shutdown()
+      await flushImmediate()
+      expect(processAt().shutdownForQuit).not.toHaveBeenCalled()
+      gate.resolve()
+      await quitting
+      expect((await starts).every((s) => s.status === 'rejected')).toBe(true)
+      expect(processAt().shutdownForQuit).toHaveBeenCalledOnce()
+      await expect(start('c')).rejects.toThrow('shutting down')
+    })
+    it('does not report a failed reap as success or remove its profile before retry', async () => {
+      const { owner, start, processAt } = await fixture(frameworkId)
+      await start('a')
+      const p = processAt()
+      // The mock does not spawn the harness that normally creates the session directory.
+      await mkdir(p.options.defaultCwd, { recursive: true })
+      p.shutdownForQuit.mockResolvedValueOnce({ reaped: false })
+      await expect(owner.shutdown()).rejects.toThrow()
+      await access(p.options.defaultCwd)
+      await owner.shutdown()
+      expect(p.shutdownForQuit).toHaveBeenCalledTimes(2)
+      await expect(access(p.options.defaultCwd)).rejects.toThrow()
+    })
   })
 })

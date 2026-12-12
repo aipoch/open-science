@@ -1,3 +1,5 @@
+import { normalizePermissionProfile } from '../../shared/permission-profiles'
+import { OpenCodeCatalogMismatch } from '../agent-framework/opencode-desktop-plugin'
 import { traceMainSendWait } from '../send-attempt-diagnostics'
 import type { CodeBuddySessionProfile } from '../settings/codebuddy-session-profile'
 import { DEFAULT_ARTIFACT_PROJECT_ID } from '../../shared/artifacts'
@@ -94,7 +96,8 @@ type RuntimeFactory = (
   callbacks: AcpRuntimeCallbacks,
   permissionGrantStore: ConversationPermissionGrantStore,
   target?: AcpSessionAgentTarget,
-  codeBuddySession?: CodeBuddySessionProfile
+  codeBuddySession?: CodeBuddySessionProfile,
+  dedicated?: boolean
 ) => AcpRuntime
 
 type AcpRuntimeCoordinatorTeardownCallbacks = {
@@ -312,7 +315,8 @@ class AcpRuntimeCoordinator {
     // A delegate pool owns one process for several Sessions. OpenCode's per-directory MCP registry
     // stays isolated because every Attempt has its own cwd and route, so the default one-process-
     // per-primary-Session rule is deliberately relaxed here.
-    private readonly sharedSessionRuntime = false
+    private readonly sharedSessionRuntime = false,
+    private readonly desktopOpenCode = false
   ) {
     this.activeRuntime = this.addRuntime()
     this.lastRuntime = this.activeRuntime
@@ -527,17 +531,59 @@ class AcpRuntimeCoordinator {
   }
 
   async enableLiteratureContext(sessionId: string): Promise<void> {
-    await this.waitForSessionInteractionRelease(sessionId)
-    const runtime = this.sessionRuntimes.get(sessionId)
-    if (!runtime) return
-    await runtime.enableLiteratureContext(sessionId)
+    return this.setLiteratureContext(sessionId, true)
   }
 
   async disableLiteratureContext(sessionId: string): Promise<void> {
+    return this.setLiteratureContext(sessionId, false)
+  }
+
+  private async setLiteratureContext(sessionId: string, enabled: boolean): Promise<void> {
     await this.waitForSessionInteractionRelease(sessionId)
-    const runtime = this.sessionRuntimes.get(sessionId)
-    if (!runtime) return
-    await runtime.disableLiteratureContext(sessionId)
+    const apply = async (cancellation?: RootAdmissionCancellation): Promise<void> => {
+      const runtime = this.sessionRuntimes.get(sessionId)
+      if (!runtime) return
+      if (await this.migrateOpenCodeLiterature(runtime, sessionId, enabled, cancellation)) return
+      if (enabled) await runtime.enableLiteratureContext(sessionId)
+      else await runtime.disableLiteratureContext(sessionId)
+    }
+    if (
+      this.desktopOpenCode &&
+      this.sessionRuntimes.get(sessionId)?.supportsOpenCodeDesktopSharing()
+    )
+      return this.linearizeRootAdmission(sessionId, apply)
+    return apply()
+  }
+
+  private async migrateOpenCodeLiterature(
+    owner: AcpRuntime,
+    sessionId: string,
+    enabled: boolean,
+    cancellation?: RootAdmissionCancellation
+  ): Promise<AcpRuntime | undefined> {
+    if (!this.desktopOpenCode || !owner.supportsOpenCodeDesktopSharing()) return
+    const request = owner.captureOpenCodeLiteratureMigration(sessionId, enabled)
+    if (!request?.providerSessionId) return
+    const target = this.runtimeTargets.get(owner)
+    const replacement = this.dedicatedOpenCodeRuntime(target)
+    await this.performSessionResume(
+      { ...request, agentTarget: target },
+      replacement,
+      () => !cancellation?.cancelled && this.sessionRuntimes.get(sessionId) === owner,
+      (response) => {
+        if (
+          response.contextReset ||
+          response.sessionId !== sessionId ||
+          response.frameworkId !== 'opencode' ||
+          response.backendId !== request.previousBackendId ||
+          response.providerSessionId !== request.providerSessionId
+        )
+          throw new Error('Literature reconfiguration could not preserve the OpenCode Session.')
+      },
+      0,
+      { enabled }
+    ).finally(() => this.retireUnusedTargetedRuntime(replacement))
+    return replacement
   }
 
   isSessionReferenceAllowed(sessionId: string, referencedSessionId: string): boolean {
@@ -733,7 +779,8 @@ class AcpRuntimeCoordinator {
   private async createSessionOnCurrentRuntime(
     request: AcpCreateSessionRequest,
     remainingSkillReloads: number,
-    delegate?: DelegateSessionContext
+    delegate?: DelegateSessionContext,
+    dedicated?: AcpRuntime
   ): Promise<AcpCreateSessionResponse> {
     this.assertPromptAdmissionOpen()
     await this.waitForInitialization()
@@ -741,12 +788,9 @@ class AcpRuntimeCoordinator {
     const initialization = this.initializationGeneration
     const configuration = this.configurationGeneration
     const skills = this.skillsReloadGeneration
-    const runtime = await this.runtimeForTarget(
-      request.agentTarget,
-      undefined,
-      request.cwd,
-      request
-    )
+    const runtime =
+      dedicated ??
+      (await this.runtimeForTarget(request.agentTarget, undefined, request.cwd, request))
     this.assertPromptAdmissionOpen()
     const pending = { runtime, projectId: request.projectId }
     this.pendingSessionCreations.add(pending)
@@ -784,6 +828,21 @@ class AcpRuntimeCoordinator {
             diagnosticErrorFields(cleanupError)
           )
         })
+      if (error instanceof OpenCodeCatalogMismatch && !dedicated) {
+        await cleanup
+        this.assertPromptAdmissionOpen()
+        if (
+          initialization !== this.initializationGeneration ||
+          configuration !== this.configurationGeneration
+        )
+          throw superseded
+        return this.createSessionOnCurrentRuntime(
+          request,
+          remainingSkillReloads,
+          delegate,
+          this.dedicatedOpenCodeRuntime(request.agentTarget)
+        )
+      }
       // Retry only an unpublished provider session, after its provisional capabilities settle.
       if (
         error === superseded &&
@@ -871,7 +930,8 @@ class AcpRuntimeCoordinator {
     pinnedRuntime?: AcpRuntime,
     admissionCurrent?: () => boolean,
     verifyAttachment?: VerifyAttachment,
-    remainingSkillReloads = 2
+    remainingSkillReloads = 2,
+    literatureMigration?: { enabled: boolean }
   ): Promise<AcpCreateSessionResponse> {
     const skillsGeneration = this.skillsReloadGeneration
     const configurationGeneration = this.configurationGeneration
@@ -1040,12 +1100,14 @@ class AcpRuntimeCoordinator {
         }
       }
       const writerTransfer = this.sessionWriterTransfers.get(request.sessionId)
-      response = writerTransfer
-        ? await runtime.resumeSession(
-            { ...request, providerSessionId: writerTransfer.providerSessionId },
-            writerTransfer
-          )
-        : await runtime.resumeSession(request)
+      response = literatureMigration
+        ? await runtime.resumeSession(request, undefined, undefined, literatureMigration)
+        : writerTransfer
+          ? await runtime.resumeSession(
+              { ...request, providerSessionId: writerTransfer.providerSessionId },
+              writerTransfer
+            )
+          : await runtime.resumeSession(request)
     } catch (error) {
       if (this.pendingSessionAdoptions.get(request.sessionId) === pendingAdoption) {
         this.pendingSessionAdoptions.delete(request.sessionId)
@@ -1053,6 +1115,21 @@ class AcpRuntimeCoordinator {
         if (owner) this.handleRuntimeState(owner, owner.getSnapshot())
       }
       await this.retireUnusedTargetedRuntime(runtime)
+      if (
+        error instanceof OpenCodeCatalogMismatch &&
+        !pinnedRuntime &&
+        resumeGeneration === this.initializationGeneration &&
+        configurationGeneration === this.configurationGeneration &&
+        (!admissionCurrent || admissionCurrent()) &&
+        !this.sessionResumeOperations.get(request.sessionId)?.invalidated
+      )
+        return this.performSessionResume(
+          request,
+          this.dedicatedOpenCodeRuntime(target),
+          admissionCurrent,
+          verifyAttachment,
+          remainingSkillReloads
+        )
       throw error
     }
 
@@ -1149,6 +1226,8 @@ class AcpRuntimeCoordinator {
     // Commit its current connection status together with ownership so a stale status from the
     // draining owner cannot classify later prompt failures as disconnects.
     this.sessionConnectionStatuses.set(response.sessionId, runtime.getSnapshot().status)
+    if (literatureMigration && request.providerSessionId)
+      owner?.detachMigratedOpenCodeSession(request.sessionId, request.providerSessionId)
     this.lastRuntime = runtime
     if (transfersOwnership) await this.retireUnusedTargetedRuntime(owner)
     if (pendingAdoption) this.emitState()
@@ -1983,8 +2062,22 @@ class AcpRuntimeCoordinator {
     beforeSessionWrite?: () => Promise<void>
   ): ReturnType<AcpRuntime['sendPrompt']> {
     let dispatchStarted = false
-    const send = (): ReturnType<AcpRuntime['sendPrompt']> => {
+    const send = async (): ReturnType<AcpRuntime['sendPrompt']> => {
       cancellation?.throwIfCancelled()
+      if (
+        operation === 'sendPrompt' &&
+        this.desktopOpenCode &&
+        request.referencedArtifacts?.some(
+          (ref) => 'pdfReadingPosition' in ref && ref.pdfReadingPosition
+        )
+      ) {
+        const owner = pinnedRuntime ?? this.findRuntimeForSession(request.sessionId)
+        if (owner)
+          pinnedRuntime =
+            (await this.migrateOpenCodeLiterature(owner, request.sessionId, true, cancellation)) ??
+            pinnedRuntime
+        cancellation?.throwIfCancelled()
+      }
       return this.dispatchAdmittedPrompt(
         request,
         acceptance,
@@ -2528,7 +2621,20 @@ class AcpRuntimeCoordinator {
   }
 
   async setPermissionProfile(request: AcpSetPermissionProfileRequest): Promise<AcpRuntimeState> {
-    await this.runtimeForSession(request.sessionId).setPermissionProfile(request)
+    const owner = this.runtimeForSession(request.sessionId)
+    const previous =
+      this.desktopOpenCode &&
+      owner.getState().permissionProfiles[request.sessionId]?.selectedProfile
+    await owner.setPermissionProfile(request)
+    if (
+      this.desktopOpenCode &&
+      owner.supportsOpenCodeDesktopSharing() &&
+      previous !== request.profile
+    ) {
+      // Let admitted turns drain with their own permission state. Later admissions must select
+      // a generation keyed by the newly selected profile.
+      await this.retireRuntimeGenerations([owner], 'permission-profile')
+    }
     await this.delegatedWork?.setPermissionProfile(request.sessionId, request.profile)
     return this.getState()
   }
@@ -3039,7 +3145,11 @@ class AcpRuntimeCoordinator {
     target: AcpSessionAgentTarget | undefined,
     sessionId?: string,
     cwd?: string,
-    session?: { projectId?: string; providerSessionId?: string }
+    session?: Pick<
+      AcpResumeSessionRequest,
+      'projectId' | 'providerSessionId' | 'permissionProfile' | 'memoryEnabled' | 'specialistId'
+    > &
+      Pick<AcpCreateSessionRequest, 'literatureContext' | 'setupSessionToken'>
   ): Promise<AcpRuntime> {
     if (!target && sessionId) {
       const owner = this.findRuntimeForSession(sessionId)
@@ -3047,6 +3157,11 @@ class AcpRuntimeCoordinator {
       const scoped = this.targetedRuntimes.get(this.targetRuntimeKey(undefined, sessionId))
       if (scoped && this.runtimes.has(scoped) && !this.retiredRuntimes.has(scoped))
         return this.claimRuntimeAdmission(scoped)
+    }
+    if (this.desktopOpenCode && target?.frameworkId === 'opencode' && sessionId) {
+      const dedicated = this.targetedRuntimes.get(this.targetRuntimeKey(target, sessionId))
+      if (dedicated && this.isolatedRuntimes.has(dedicated) && !this.retiredRuntimes.has(dedicated))
+        return this.claimRuntimeAdmission(dedicated)
     }
     // Select the default before spawning: CodeBuddy reads its configuration during startup.
     const defaultRuntime = target ? undefined : this.getActiveRuntime()
@@ -3058,6 +3173,40 @@ class AcpRuntimeCoordinator {
         : undefined
     if (defaultRuntime && defaultRuntime !== this.activeRuntime)
       return this.runtimeForTarget(target, sessionId, cwd, session)
+    if (this.desktopOpenCode && (target?.frameworkId ?? scopedDefault) === 'opencode' && session) {
+      const scope = JSON.stringify([
+        session.projectId ?? DEFAULT_ARTIFACT_PROJECT_ID,
+        normalizePermissionProfile(session.permissionProfile),
+        session.memoryEnabled ?? true,
+        session.specialistId ?? null,
+        session.literatureContext ?? false,
+        session.setupSessionToken ?? null
+      ])
+      const key = this.targetRuntimeKey(target, 'desktop:' + scope)
+      const cached = this.targetedRuntimes.get(key)
+      const reuse = cached && !this.retiredRuntimes.has(cached) && this.runtimes.has(cached)
+      const candidate = reuse ? cached : (defaultRuntime ?? this.addRuntime(target))
+      if (!reuse) {
+        if (candidate === this.activeRuntime) this.activeRuntime = undefined
+        this.runtimeTargetKeys.set(candidate, key)
+        this.targetedRuntimes.set(key, candidate)
+      }
+      this.claimRuntimeAdmission(candidate)
+      try {
+        if (candidate.getSnapshot().status !== 'connected') await candidate.connect({ cwd })
+      } catch (error) {
+        await this.retireUnusedTargetedRuntime(candidate)
+        throw error
+      }
+      if (this.retiredRuntimes.has(candidate) || !this.runtimes.has(candidate))
+        return this.runtimeForTarget(target, sessionId, cwd, session)
+      if (candidate.supportsOpenCodeDesktopSharing()) return candidate
+      if (!reuse) {
+        this.isolatedRuntimes.add(candidate)
+        return candidate
+      }
+      return this.dedicatedOpenCodeRuntime(target)
+    }
     const active = scopedDefault === 'codebuddy' ? undefined : defaultRuntime
     if (active) this.claimRuntimeAdmission(active)
     // Resolve the default framework before allocating a Session: the initial backend can still
@@ -3072,9 +3221,8 @@ class AcpRuntimeCoordinator {
     const isolate =
       (frameworkId === 'opencode' && !this.sharedSessionRuntime) || frameworkId === 'codebuddy'
     if (!target && !isolate) return active!
-    // OpenCode 1.18.14 registers ACP MCP servers by directory/name, not Session. Two Sessions
-    // sharing a process and cwd overwrite each other's tool credentials. A process must therefore
-    // belong to one primary Session, even when provider, model, and working directory are identical.
+    // Native OpenCode registrations belong to a directory. Only the certified desktop route
+    // above or the delegate pool can multiplex them across Sessions.
     const scopeId = isolate ? (sessionId ?? randomUUID()) : undefined
     const key = this.targetRuntimeKey(target, scopeId)
     if (defaultRuntime && scopedDefault === 'codebuddy') {
@@ -3106,9 +3254,16 @@ class AcpRuntimeCoordinator {
     return this.claimRuntimeAdmission(runtime)
   }
 
+  private dedicatedOpenCodeRuntime(target?: AcpSessionAgentTarget): AcpRuntime {
+    const runtime = this.addRuntime(target, undefined, true)
+    this.isolatedRuntimes.add(runtime)
+    return this.claimRuntimeAdmission(runtime)
+  }
+
   private addRuntime(
     target?: AcpSessionAgentTarget,
-    codeBuddySession?: CodeBuddySessionProfile
+    codeBuddySession?: CodeBuddySessionProfile,
+    dedicated?: boolean
   ): AcpRuntime {
     const runtime = this.createRuntime(
       {
@@ -3192,7 +3347,8 @@ class AcpRuntimeCoordinator {
       },
       this.permissionGrantStore,
       target,
-      codeBuddySession
+      codeBuddySession,
+      dedicated
     )
     this.runtimeSequence += 1
     this.runtimeIds.set(runtime, `runtime-${this.runtimeSequence}-${this.eventNamespace}`)
@@ -3204,7 +3360,9 @@ class AcpRuntimeCoordinator {
   private async retireUnusedTargetedRuntime(runtime: AcpRuntime | undefined): Promise<void> {
     if (
       !runtime ||
-      (!this.runtimeTargets.has(runtime) && !this.isolatedRuntimes.has(runtime)) ||
+      (!this.runtimeTargetKeys.has(runtime) &&
+        !this.runtimeTargets.has(runtime) &&
+        !this.isolatedRuntimes.has(runtime)) ||
       this.retiredRuntimes.has(runtime) ||
       (this.runtimeActivityCounts.get(runtime) ?? 0) > 0 ||
       Array.from(this.sessionRuntimes.values()).includes(runtime) ||

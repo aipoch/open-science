@@ -268,6 +268,7 @@ export type SessionCapabilityProvision = Readonly<{
   registerBridgeMcpSession?: (appSessionId: string, providerSessionId: string) => void
   wslSetup?: true
   includeFrameworkMcpServers: (servers: readonly McpServer[]) => SessionCapabilities
+  providerServers?: (servers: McpServer[]) => Promise<McpServer[]>
   prepareCommit?: (appSessionId: string) => Promise<void>
   commit: (appSessionId: string) => void
   release: (ownershipFacts: SessionCapabilityOwnershipFacts) => void | Promise<void>
@@ -629,6 +630,15 @@ export class AcpSessionCapabilityOwner {
           })
         })
         return Object.freeze({ mcpServers: built.mcpServers, descriptor: built.descriptor })
+      },
+      providerServers: async (servers: McpServer[]) => {
+        const route = this.options.mcpHttpHost?.desktopTools
+        if (!route) return servers
+        const desktopServers = servers.filter(
+          (server) => canonicalAppMcpServerName(server.name) !== NOTEBOOK_MCP_SERVER_NAME
+        )
+        await route.admit(request.sessionCwd, desktopServers)
+        return []
       },
       prepareCommit: async (appSessionId: string): Promise<void> => {
         if (terminal) throw new Error('ACP session capability provision is already finalized.')
@@ -1587,6 +1597,13 @@ export class AcpSessionCapabilityOwner {
     return this.artifactRoutingIds.get(appSessionId)
   }
 
+  sideChatSessionForRoute(routingId: string): string | undefined {
+    for (const [sessionId, route] of this.sideChatRoutingIds) {
+      if (route === routingId) return sessionId
+    }
+    return undefined
+  }
+
   mcpServerNamesFor(appSessionId: string): readonly string[] {
     return this.descriptors.get(appSessionId)?.canonicalMcpServerNames ?? []
   }
@@ -1663,6 +1680,22 @@ export class AcpSessionCapabilityOwner {
 
   shellRuntimeBindingFor(appSessionId: string): ShellRuntimeBinding | undefined {
     return this.shellRuntimeBindings.get(appSessionId)
+  }
+
+  bindOpenCodeNotebookTurn(
+    appSessionId: string,
+    providerSessionId: string,
+    promptMessageId: string
+  ): (() => void) | undefined {
+    const routingId = this.notebookRoutingIds.get(appSessionId)
+    return routingId
+      ? this.options.mcpHttpHost?.bindOpenCodeNotebookTurn(
+          routingId,
+          providerSessionId,
+          appSessionId,
+          promptMessageId
+        )
+      : undefined
   }
 
   mcpServersFor(appSessionId: string): readonly McpServer[] {
@@ -1774,7 +1807,7 @@ export class AcpSessionCapabilityOwner {
       let finalized = false
       return {
         mcpServers,
-        providerRefreshRequired: true,
+        providerRefreshRequired: !this.options.mcpHttpHost?.desktopTools,
         commit: (intent = executionIntent) => {
           if (finalized) throw new Error('Notebook capability refresh is already finalized.')
           if (this.mcpServers.get(appSessionId) !== previous)

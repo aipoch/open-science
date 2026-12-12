@@ -45,6 +45,11 @@ import {
   HOST_MESSAGE_NAMESPACED_TOOLS,
   HOST_SEND_MESSAGE_TOOL_NAME
 } from './host-message-mcp-server'
+import {
+  canShareSideChat,
+  SideChatRuntimePool,
+  type SideChatRuntimePort
+} from './opencode-runtime-pool'
 
 const SIDE_CHAT_AGENT_NAME = 'open-science-side-chat'
 const HOST_MESSAGE_IDENTITY = `${HOST_MESSAGE_MCP_SERVER_NAME}/${HOST_SEND_MESSAGE_TOOL_NAME}`
@@ -75,18 +80,6 @@ const SIDE_CHAT_SYSTEM_PROMPT = [
   HOST_MESSAGE_CONTENT_INSTRUCTION,
   'Do not claim the main Agent has received or acted on a relay beyond the structured result returned by that tool.'
 ].join(' ')
-
-type SideChatRuntimePort = Pick<
-  AcpRuntime,
-  | 'createSession'
-  | 'resumeSession'
-  | 'sendPrompt'
-  | 'cancelPrompt'
-  | 'deleteSession'
-  | 'respondToPermission'
-  | 'requestProviderReconnect'
-  | 'shutdownForQuit'
->
 
 type SideChatRuntimeStartRequest = SideChatStartRequest & Readonly<{ historyPreamble?: string }>
 
@@ -321,6 +314,7 @@ const boundedPersistedEntries = (entries: readonly SideChatEntry[]): SideChatEnt
 
 class SideChatRuntimeOwner {
   private readonly root: string
+  private readonly runtimePool: SideChatRuntimePool
   private readonly createRuntime: (options: AcpRuntimeOptions) => SideChatRuntimePort
   private readonly activeById = new Map<string, ActiveSideChat>()
   private readonly dormantById = new Map<string, DormantSideChat>()
@@ -357,6 +351,12 @@ class SideChatRuntimeOwner {
           composeAcpRuntimeSessionOwners(runtimeOptions, base)
         )
       })
+    this.runtimePool = new SideChatRuntimePool(
+      this.root,
+      options.appVersion,
+      this.createRuntime,
+      prepareSideChatBackend
+    )
   }
 
   hydrate(
@@ -403,6 +403,7 @@ class SideChatRuntimeOwner {
     const removals = entries.flatMap((entry) => {
       if (
         !entry.isDirectory() ||
+        this.runtimePool.owns(join(this.root, entry.name)) ||
         referencedIds.has(entry.name) ||
         this.startingById.has(entry.name) ||
         this.activeById.has(entry.name) ||
@@ -462,6 +463,115 @@ class SideChatRuntimeOwner {
     }
   }
 
+  private async openRuntime(
+    projectId: string,
+    cwd: string,
+    profileRoot: string,
+    selection: SideChatModelSelection | undefined,
+    current: () => ActiveSideChat | undefined
+  ): Promise<{
+    runtime: SideChatRuntimePort
+    initialBackend: ResolvedAgentBackend
+    unclaimed: () => ResolvedAgentBackend | undefined
+  }> {
+    const resolveBackend = async (initial = false): Promise<ResolvedAgentBackend> => {
+      const chat = current()
+      const target = await this.options.captureTarget(
+        chat ? (chat.modelSelection ?? savedModelSelection(chat)) : selection
+      )
+      let resolved = await this.options.resolveTarget(target, {
+        // Install Side chat instructions only after resolving the shared backend. OpenCode
+        // writes resolver appends into the Main Agent instruction file before profile isolation.
+        systemPromptAppends: [],
+        includeSkillAndConnectorContext: false,
+        // Subscription authentication uses native Codex; API-key routes still need the
+        // compatibility bridge to enforce their host-message-only tool surface.
+        forceCodexNativeResponsesCompatibility:
+          target.frameworkId !== 'codex' || !isCodexSubscriptionProviderId(target.providerId)
+      })
+      if (initial && canShareSideChat(resolved)) return resolved
+      resolved = await prepareSideChatBackend(resolved, profileRoot)
+      const bridge = resolved.responsesTransportLease
+      if (bridge && (!bridge.registerHostMessageSession || !bridge.unregisterHostMessageSession)) {
+        throw new Error('The selected Codex transport cannot enforce host-message-only Side chat.')
+      }
+      if (bridge && chat?.runtimeSessionId) {
+        this.registerBridgeScope(chat, bridge)
+      }
+      return resolved
+    }
+    let backend: ResolvedAgentBackend | undefined = await resolveBackend(true)
+    const initialBackend = backend
+
+    const runtimeRef: { current?: SideChatRuntimePort } = {}
+    const auxiliaryUsage = this.createRuntimeAuxiliaryUsage(current)
+    const runtimeOptions: AcpRuntimeOptions = {
+      appVersion: this.options.appVersion,
+      defaultCwd: cwd,
+      ...(auxiliaryUsage ? { auxiliaryUsage } : {}),
+      resolveBackend: () => {
+        if (backend) {
+          const initial = backend
+          backend = undefined
+          return Promise.resolve(initial)
+        }
+        return resolveBackend()
+      },
+
+      sessionCapabilityPolicy: SIDE_CHAT_SESSION_CAPABILITY_POLICY,
+      sideChat: {
+        sendMessage: (routingId, input) => {
+          const chat = current()
+          if (!chat) throw new Error('Side chat sender is not active yet.')
+          return Promise.resolve(this.sendToMain(chat, routingId, input))
+        }
+      },
+      callbacks: {
+        onEvent: (event) => {
+          const chat = current()
+          if (chat) this.handleRuntimeEvent(chat, event)
+        },
+        onStateChanged: (state) => {
+          const chat = current()
+          if (chat && (state.status === 'error' || state.status === 'closed')) {
+            this.handleRuntimeClosed(
+              chat,
+              state.status === 'error' ? 'connection-error' : 'connection-closed'
+            )
+            void this.suspendActive(chat, 'error').catch(() => undefined)
+          }
+        },
+        onPermissionRequest: (permission) => this.handlePermission(runtimeRef.current, permission),
+        onProviderPromptAccepted: (sideSessionId) => {
+          const chat = current()
+          if (chat?.runtimeSessionId === sideSessionId) {
+            chat.turnAdmitted = true
+            chat.turnAccepted?.resolve()
+          }
+        }
+      }
+    }
+
+    try {
+      const shared = canShareSideChat(initialBackend)
+        ? await this.runtimePool.acquire(projectId, initialBackend, runtimeOptions)
+        : undefined
+      if (shared) backend = undefined
+      const runtime =
+        shared?.runtime ??
+        this.createRuntime({ ...runtimeOptions, mcpHttpHost: new AgentMcpHttpHost() })
+      runtimeRef.current = runtime
+      return {
+        runtime,
+        initialBackend: shared ? { ...initialBackend, ...shared.connection } : initialBackend,
+        unclaimed: () => backend
+      }
+    } catch (error) {
+      if (backend) await releaseUnattachedBackend(backend)
+      throw error
+    }
+  }
+
   async start(request: SideChatRuntimeStartRequest): Promise<SideChatStartResponse> {
     if (this.isAdmissionSuspended()) throw new Error('Side chat is shutting down.')
     if (this.invalidatedParents.has(request.parentSessionId)) {
@@ -487,8 +597,7 @@ class SideChatRuntimeOwner {
     )
       throw new Error('A Side chat with this identity is already open.')
     let jobRoot: string | undefined
-    let backend: ResolvedAgentBackend | undefined
-    let backendTransferred = false
+    let unclaimed: (() => ResolvedAgentBackend | undefined) | undefined
     let runtime: SideChatRuntimePort | undefined
     let activeChat: ActiveSideChat | undefined
     const starting: StartingSideChat = {
@@ -509,87 +618,17 @@ class SideChatRuntimeOwner {
       const cwd = join(jobRoot, 'cwd')
       const profileRoot = join(jobRoot, 'profile')
       await Promise.all([mkdir(cwd, { recursive: true }), mkdir(profileRoot, { recursive: true })])
-      const resolveBackend = async (): Promise<ResolvedAgentBackend> => {
-        const target = await this.options.captureTarget(
-          activeChat ? (activeChat.modelSelection ?? savedModelSelection(activeChat)) : selection
-        )
-        let resolved = await this.options.resolveTarget(target, {
-          // Install Side chat instructions only after resolving the shared backend. OpenCode
-          // writes resolver appends into the Main Agent instruction file before profile isolation.
-          systemPromptAppends: [],
-          includeSkillAndConnectorContext: false,
-          // Subscription authentication uses native Codex; API-key routes still need the
-          // compatibility bridge to enforce their host-message-only tool surface.
-          forceCodexNativeResponsesCompatibility:
-            target.frameworkId !== 'codex' || !isCodexSubscriptionProviderId(target.providerId)
-        })
-        resolved = await prepareSideChatBackend(resolved, profileRoot)
-        const bridge = resolved.responsesTransportLease
-        if (
-          bridge &&
-          (!bridge.registerHostMessageSession || !bridge.unregisterHostMessageSession)
-        ) {
-          throw new Error(
-            'The selected Codex transport cannot enforce host-message-only Side chat.'
-          )
-        }
-        if (bridge && activeChat?.runtimeSessionId) {
-          this.registerBridgeScope(activeChat, bridge)
-        }
-        return resolved
-      }
-      backend = await resolveBackend()
-      const initialBackend = backend
+      const opened = await this.openRuntime(
+        request.projectId,
+        cwd,
+        profileRoot,
+        selection,
+        () => activeChat
+      )
+      runtime = opened.runtime
+      unclaimed = opened.unclaimed
+      const initialBackend = opened.initialBackend
       const bridge = initialBackend.responsesTransportLease
-
-      const runtimeRef: { current?: SideChatRuntimePort } = {}
-      const auxiliaryUsage = this.createRuntimeAuxiliaryUsage(() => activeChat)
-      const runtimeOptions: AcpRuntimeOptions = {
-        appVersion: this.options.appVersion,
-        defaultCwd: cwd,
-        ...(auxiliaryUsage ? { auxiliaryUsage } : {}),
-        resolveBackend: () => {
-          if (backend) {
-            backendTransferred = true
-            const initial = backend
-            backend = undefined
-            return Promise.resolve(initial)
-          }
-          return resolveBackend()
-        },
-        mcpHttpHost: new AgentMcpHttpHost(),
-        sessionCapabilityPolicy: SIDE_CHAT_SESSION_CAPABILITY_POLICY,
-        sideChat: {
-          sendMessage: (routingId, input) => {
-            if (!activeChat) throw new Error('Side chat sender is not active yet.')
-            return Promise.resolve(this.sendToMain(activeChat, routingId, input))
-          }
-        },
-        callbacks: {
-          onEvent: (event) => {
-            if (activeChat) this.handleRuntimeEvent(activeChat, event)
-          },
-          onStateChanged: (state) => {
-            if (activeChat && (state.status === 'error' || state.status === 'closed')) {
-              this.handleRuntimeClosed(
-                activeChat,
-                state.status === 'error' ? 'connection-error' : 'connection-closed'
-              )
-              void this.suspendActive(activeChat, 'error').catch(() => undefined)
-            }
-          },
-          onPermissionRequest: (permission) =>
-            this.handlePermission(runtimeRef.current, permission),
-          onProviderPromptAccepted: (sideSessionId) => {
-            if (activeChat?.runtimeSessionId === sideSessionId) {
-              activeChat.turnAdmitted = true
-              activeChat.turnAccepted?.resolve()
-            }
-          }
-        }
-      }
-      runtime = this.createRuntime(runtimeOptions)
-      runtimeRef.current = runtime
       const created = await runtime.createSession({ cwd, projectId: request.projectId })
       activeChat = {
         revision: 0,
@@ -652,12 +691,7 @@ class SideChatRuntimeOwner {
       if (activeChat && this.activeById.get(sideChatId) === activeChat) {
         await this.closeActive(activeChat).catch(() => undefined)
       } else if (!activeChat?.closing) {
-        await this.cleanupFailedStartup(
-          sideChatId,
-          runtime,
-          backendTransferred ? undefined : backend,
-          jobRoot
-        )
+        await this.cleanupFailedStartup(sideChatId, runtime, unclaimed?.(), jobRoot)
       }
       throw error
     } finally {
@@ -719,6 +753,10 @@ class SideChatRuntimeOwner {
   async requestProviderReconnect(): Promise<void> {
     await Promise.all(
       this.activeChats().map(async (active) => {
+        if (active.runtime.isRetired) {
+          await active.runtime.requestProviderReconnect()
+          return
+        }
         const previous = active.reconnect?.catch(() => undefined) ?? Promise.resolve()
         const reconnect = previous.then(() => active.runtime.requestProviderReconnect())
         active.reconnect = reconnect
@@ -1073,6 +1111,7 @@ class SideChatRuntimeOwner {
     // A data-root handoff must not leave an old owner's cleanup touching a replacement runtime.
     // Cleanup is best effort; a failed removal must not prevent provider process teardown.
     await this.profileSweep?.catch(() => undefined)
+    await settle(this.runtimePool.retryCleanup())
     const dispatches = [...this.dispatches]
     const starting = [...this.startingById.values()]
     const activating = [...this.dormantById.values()]
@@ -1123,14 +1162,15 @@ class SideChatRuntimeOwner {
       if (active.turn || active.running) throw new Error('A Side chat prompt is already running.')
       const currentSelection = active.modelSelection ?? savedModelSelection(active)
       if (
-        selection &&
-        (selection.providerId !== currentSelection?.providerId ||
-          selection.model !== currentSelection?.model ||
-          (selection.reasoningEffort ?? 'default') !==
-            (currentSelection?.reasoningEffort ?? 'default'))
+        active.runtime.isRetired?.() ||
+        (selection &&
+          (selection.providerId !== currentSelection?.providerId ||
+            selection.model !== currentSelection?.model ||
+            (selection.reasoningEffort ?? 'default') !==
+              (currentSelection?.reasoningEffort ?? 'default')))
       ) {
-        // Reuse durable suspension/resume for provider changes. Never delete the old provider
-        // Session or replace its identity before the new runtime has actually resumed.
+        // Suspend only this chat. Its transcript remains available if the new model fails
+        // to connect, and siblings drain on their own generation.
         await this.suspendActive(active)
         signal.throwIfAborted()
       }
@@ -1285,88 +1325,21 @@ class SideChatRuntimeOwner {
     const profileRoot = join(jobRoot, 'profile')
     await Promise.all([mkdir(cwd, { recursive: true }), mkdir(profileRoot, { recursive: true })])
 
-    let backend: ResolvedAgentBackend | undefined
-    let backendTransferred = false
+    let unclaimed: (() => ResolvedAgentBackend | undefined) | undefined
     let runtime: SideChatRuntimePort | undefined
     let activeChat: ActiveSideChat | undefined
     try {
-      const resolveBackend = async (): Promise<ResolvedAgentBackend> => {
-        const target = await this.options.captureTarget(selectedModel)
-        let resolved = await this.options.resolveTarget(target, {
-          // Install Side chat instructions only after resolving the shared backend. OpenCode
-          // writes resolver appends into the Main Agent instruction file before profile isolation.
-          systemPromptAppends: [],
-          includeSkillAndConnectorContext: false,
-          // Subscription authentication uses native Codex; API-key routes still need the
-          // compatibility bridge to enforce their host-message-only tool surface.
-          forceCodexNativeResponsesCompatibility:
-            target.frameworkId !== 'codex' || !isCodexSubscriptionProviderId(target.providerId)
-        })
-        resolved = await prepareSideChatBackend(resolved, profileRoot)
-        const bridge = resolved.responsesTransportLease
-        if (
-          bridge &&
-          (!bridge.registerHostMessageSession || !bridge.unregisterHostMessageSession)
-        ) {
-          throw new Error(
-            'The selected Codex transport cannot enforce host-message-only Side chat.'
-          )
-        }
-        if (bridge && activeChat?.runtimeSessionId) {
-          this.registerBridgeScope(activeChat, bridge)
-        }
-        return resolved
-      }
-
-      backend = await resolveBackend()
-      const initialBackend = backend
+      const opened = await this.openRuntime(
+        dormant.projectId,
+        cwd,
+        profileRoot,
+        selectedModel,
+        () => activeChat
+      )
+      runtime = opened.runtime
+      unclaimed = opened.unclaimed
+      const initialBackend = opened.initialBackend
       const bridge = initialBackend.responsesTransportLease
-      const runtimeRef: { current?: SideChatRuntimePort } = {}
-      const auxiliaryUsage = this.createRuntimeAuxiliaryUsage(() => activeChat)
-      const runtimeOptions: AcpRuntimeOptions = {
-        appVersion: this.options.appVersion,
-        defaultCwd: cwd,
-        ...(auxiliaryUsage ? { auxiliaryUsage } : {}),
-        resolveBackend: () => {
-          if (backend) {
-            backendTransferred = true
-            const initial = backend
-            backend = undefined
-            return Promise.resolve(initial)
-          }
-          return resolveBackend()
-        },
-        mcpHttpHost: new AgentMcpHttpHost(),
-        sessionCapabilityPolicy: SIDE_CHAT_SESSION_CAPABILITY_POLICY,
-        sideChat: {
-          sendMessage: (routingId, input) => {
-            if (!activeChat) throw new Error('Side chat sender is not active yet.')
-            return this.sendToMain(activeChat, routingId, input)
-          }
-        },
-        callbacks: {
-          onEvent: (event) => {
-            if (activeChat) this.handleRuntimeEvent(activeChat, event)
-          },
-          onStateChanged: (state) => {
-            if (activeChat && (state.status === 'error' || state.status === 'closed')) {
-              const reason = state.status === 'error' ? 'connection-error' : 'connection-closed'
-              this.handleRuntimeClosed(activeChat, reason)
-              void this.suspendActive(activeChat, 'error').catch(() => undefined)
-            }
-          },
-          onPermissionRequest: (permission) =>
-            this.handlePermission(runtimeRef.current, permission),
-          onProviderPromptAccepted: (runtimeSessionId) => {
-            if (activeChat?.runtimeSessionId === runtimeSessionId) {
-              activeChat.turnAdmitted = true
-              activeChat.turnAccepted?.resolve()
-            }
-          }
-        }
-      }
-      runtime = this.createRuntime(runtimeOptions)
-      runtimeRef.current = runtime
       activeChat = {
         revision: dormant.revision,
         parentSessionId: dormant.parentSessionId,
@@ -1437,7 +1410,7 @@ class SideChatRuntimeOwner {
       await this.cleanupFailedStartup(
         sideChat.id,
         runtime,
-        backendTransferred ? undefined : backend,
+        unclaimed?.(),
         // A recoverable resume keeps its provider history. Explicit close removes the profile
         // through closeDormant only after this retained runtime has been reaped.
         undefined

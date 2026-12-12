@@ -10,6 +10,10 @@ import {
   createOpencodeFramework,
   opencodeFramework
 } from './opencode'
+import { buildOpenCodeNotebookPlugin } from './opencode-notebook-plugin'
+import { desktopToolsPlugin } from './opencode-desktop-plugin'
+import { modelFacingAppMcpToolName } from './app-mcp-names'
+import { NOTEBOOK_RPC_TOOLS, WSL_SETUP_RPC_TOOLS } from '../notebook/mcp-server'
 
 const fakeChild = {} as ChildProcessWithoutNullStreams
 const reviewerTools = [
@@ -18,6 +22,17 @@ const reviewerTools = [
   'open-science-reviewer_read_artifact',
   'open-science-reviewer_submit_findings'
 ]
+
+it('generates the complete managed Notebook tool catalog without desktop interception', () => {
+  const notebook = buildOpenCodeNotebookPlugin('repl description')
+  for (const tool of [...NOTEBOOK_RPC_TOOLS, ...WSL_SETUP_RPC_TOOLS])
+    expect(notebook).toContain(
+      JSON.stringify(modelFacingAppMcpToolName('opencode', 'open-science-notebook', tool.name))
+    )
+  expect(notebook).toContain('tool:notebookTool')
+  expect(notebook).toContain('ask_user_question')
+  expect(desktopToolsPlugin()).not.toContain('open_science_notebook_')
+})
 
 it('generates a 2.x plugin that exposes app MCP identities without changing foreign servers', async () => {
   const config = opencodeFramework.prepareModelConfig(

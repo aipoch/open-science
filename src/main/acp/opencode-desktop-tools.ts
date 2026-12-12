@@ -1,0 +1,344 @@
+import { createHash, randomUUID } from 'node:crypto'
+import {
+  desktopTicketField as ticketField,
+  OpenCodeCatalogMismatch
+} from '../agent-framework/opencode-desktop-plugin'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { McpServer } from '@agentclientprotocol/sdk'
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import type { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
+import type { Tool } from '@modelcontextprotocol/sdk/types.js'
+import {
+  appMcpServerAliases,
+  appMcpServerNames,
+  canonicalAppMcpServerName,
+  modelFacingAppMcpToolName
+} from '../agent-framework/app-mcp-names'
+import type { ResolvedAgentBackend } from '../agent-framework'
+import { LOCAL_RESOURCE_BUDGETS, readBoundedJsonBody } from '../resource-budget'
+
+type Mount = Extract<McpServer, { type: 'http' }>
+type Api = NonNullable<ResolvedAgentBackend['opencodeUsageApi']>
+
+async function withClient<T>(
+  mount: Mount,
+  signal: AbortSignal,
+  run: (client: Client) => Promise<T>
+): Promise<T> {
+  const [{ Client }, { StreamableHTTPClientTransport }] = await Promise.all([
+    import('@modelcontextprotocol/sdk/client/index.js'),
+    import('@modelcontextprotocol/sdk/client/streamableHttp.js')
+  ])
+  const client = new Client({ name: 'open-science-desktop-tools', version: '1' })
+  try {
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(mount.url), {
+        requestInit: {
+          redirect: 'error',
+          headers: Object.fromEntries(mount.headers.map((h) => [h.name, h.value]))
+        }
+      }),
+      { signal }
+    )
+    signal.throwIfAborted()
+    return await run(client)
+  } finally {
+    await client.close()
+  }
+}
+
+type Turn = { lifetime: AbortController; mounts: ReadonlyMap<string, Mount>; calls: Set<string> }
+type Catalog = Map<string, Tool[]>
+
+// Directory-scoped OpenCode clients see immutable schemas only. Session credentials stay
+// in the desktop host and are selected again for each turn, including credential refreshes.
+export class OpenCodeDesktopTools {
+  readonly token = randomUUID()
+  private readonly lifetime = new AbortController()
+  private readonly turns = new Map<string, Turn>()
+  private readonly tickets = new Map<string, { turn: Turn; tool: string; digest: string }>()
+  private readonly transports = new Map<
+    string,
+    { name: string; transport: StreamableHTTPServerTransport }
+  >()
+  private catalog?: Catalog
+  private fingerprint?: string
+  private readonly registrations = new Map<string, Promise<void>>()
+
+  constructor(
+    readonly endpoint: string,
+    private readonly hostAuthorization: string,
+    private readonly api: Api
+  ) {}
+
+  async verifyNotebook(cwd: string, mount: McpServer, signal: AbortSignal): Promise<void> {
+    if (
+      !('type' in mount) ||
+      mount.type !== 'http' ||
+      !mount.url.startsWith(new URL(this.endpoint).origin + '/mcp/notebook/') ||
+      !mount.headers.some(
+        (header) =>
+          header.name.toLowerCase() === 'authorization' && header.value === this.hostAuthorization
+      )
+    )
+      throw new Error('Invalid managed Notebook mount.')
+
+    // OpenCode 1.19.5 reports plugin-defined tools here without installing an MCP client.
+    const url = new URL('/experimental/tool/ids', this.api.baseUrl)
+    url.searchParams.set('directory', cwd)
+    const response = await fetch(url, {
+      headers: { authorization: this.api.authorization },
+      redirect: 'error',
+      signal
+    })
+    if (!response.ok) throw new Error('OpenCode plugin catalog unavailable.')
+    const ids: unknown = await response.json()
+    if (!Array.isArray(ids)) throw new Error('Invalid OpenCode plugin catalog.')
+    const pluginTools = new Set(ids)
+    await withClient(mount, signal, async (client) => {
+      let cursor: string | undefined
+      let hasRepl = false
+      do {
+        const page = await client.listTools({ cursor }, { signal })
+        for (const { name } of page.tools) {
+          if (
+            !pluginTools.has(modelFacingAppMcpToolName('opencode', 'open-science-notebook', name))
+          )
+            throw new Error('OpenCode plugin is missing a mounted Notebook tool.')
+          if (name === 'repl_execute') hasRepl = true
+        }
+        cursor = page.nextCursor
+      } while (cursor)
+      if (!hasRepl) throw new Error('Managed Notebook route did not advertise repl_execute.')
+    })
+  }
+
+  private mounts(servers: readonly McpServer[]): Mount[] {
+    return servers.map((server) => {
+      const modelFacingName = appMcpServerNames('opencode').find((name) =>
+        appMcpServerAliases(name).includes(server.name)
+      )
+      if (
+        !('type' in server) ||
+        server.type !== 'http' ||
+        canonicalAppMcpServerName(server.name) === 'open-science-notebook' ||
+        !modelFacingName ||
+        !server.url.startsWith(new URL(this.endpoint).origin + '/mcp/') ||
+        !server.headers.some(
+          (h) => h.name.toLowerCase() === 'authorization' && h.value === this.hostAuthorization
+        )
+      )
+        throw new OpenCodeCatalogMismatch()
+      return { ...server, name: modelFacingName }
+    })
+  }
+
+  async admit(cwd: string, servers: readonly McpServer[]): Promise<void> {
+    const mounts = this.mounts(servers)
+    const signal = this.lifetime.signal
+    try {
+      await this.installCatalog(cwd, mounts, signal)
+    } catch (error) {
+      signal.throwIfAborted()
+      if (error instanceof OpenCodeCatalogMismatch) throw error
+      throw new OpenCodeCatalogMismatch(error)
+    }
+  }
+
+  private async installCatalog(cwd: string, mounts: Mount[], signal: AbortSignal): Promise<void> {
+    const entries = await Promise.all(
+      mounts.map(async (mount) => {
+        const tools = await withClient(mount, signal, async (client) => {
+          const tools: Tool[] = []
+          let cursor: string | undefined
+          do {
+            const page = await client.listTools({ cursor }, { signal })
+            if (page.tools.some((tool) => !/^[a-zA-Z0-9_-]+$/.test(tool.name)))
+              throw new OpenCodeCatalogMismatch()
+            tools.push(...page.tools)
+            cursor = page.nextCursor
+          } while (cursor)
+          return tools.sort((a, b) => a.name.localeCompare(b.name))
+        })
+        return [mount.name, tools] as const
+      })
+    )
+    entries.sort(([a], [b]) => a.localeCompare(b))
+    const fingerprint = JSON.stringify(entries)
+    if (this.fingerprint !== undefined && fingerprint !== this.fingerprint)
+      throw new OpenCodeCatalogMismatch()
+    this.fingerprint = fingerprint
+    this.catalog = new Map(entries)
+    // session/new with any MCP entries replaces OpenCode's existing clients, even if their
+    // URLs are unchanged. Install once via its authenticated, process-local management API.
+    const installed = this.registrations.get(cwd)
+    if (installed) return installed
+    const registration = Promise.all(
+      entries.map(async ([name]) => {
+        const url = new URL('/mcp', this.api.baseUrl)
+        url.searchParams.set('directory', cwd)
+        const response = await fetch(url, {
+          method: 'POST',
+          redirect: 'error',
+          signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+          headers: { authorization: this.api.authorization, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            name,
+            config: {
+              type: 'remote',
+              url: this.endpoint + '/' + name,
+              headers: { authorization: 'Bearer ' + this.token },
+              oauth: false
+            }
+          })
+        })
+        if (!response.ok) throw new Error('OpenCode desktop tool registration failed')
+        const status = (await response.json()) as Record<string, { status?: string }>
+        if (status[name]?.status !== 'connected')
+          throw new Error('OpenCode desktop tool registration unavailable')
+      })
+    ).then(() => undefined)
+    this.registrations.set(cwd, registration)
+    try {
+      await registration
+    } catch (error) {
+      this.registrations.delete(cwd)
+      throw error
+    }
+  }
+
+  bind(nativeId: string, servers: readonly McpServer[], signal: AbortSignal): () => void {
+    const desktopServers = servers.filter(
+      (server) => canonicalAppMcpServerName(server.name) !== 'open-science-notebook'
+    )
+    const turn: Turn = {
+      lifetime: new AbortController(),
+      mounts: new Map(this.mounts(desktopServers).map((s) => [s.name, s])),
+      calls: new Set()
+    }
+    this.turns.get(nativeId)?.lifetime.abort()
+    this.turns.set(nativeId, turn)
+    const release = (): void => turn.lifetime.abort()
+    turn.lifetime.signal.addEventListener(
+      'abort',
+      () => {
+        signal.removeEventListener('abort', release)
+        if (this.turns.get(nativeId) === turn) this.turns.delete(nativeId)
+        for (const [id, ticket] of this.tickets) if (ticket.turn === turn) this.tickets.delete(id)
+      },
+      { once: true }
+    )
+    signal.addEventListener('abort', release, { once: true })
+    if (signal.aborted || this.lifetime.signal.aborted) release()
+    return release
+  }
+
+  close(): void {
+    this.lifetime.abort()
+    for (const turn of this.turns.values()) turn.lifetime.abort()
+    for (const { transport } of this.transports.values())
+      void transport.close().catch(() => undefined)
+    this.transports.clear()
+  }
+
+  async handle(name: string, request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const reject = (status: number): void => {
+      response.writeHead(status).end()
+    }
+    if (request.headers.authorization !== 'Bearer ' + this.token) return reject(401)
+    const body =
+      request.method === 'POST'
+        ? await readBoundedJsonBody<Record<string, unknown>>(
+            request,
+            LOCAL_RESOURCE_BUDGETS.requestBytes
+          )
+        : undefined
+    if (name === 'prepare') {
+      if (!body) return reject(405)
+      const { sessionID, callID, tool, digest } = body
+      if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest)) return reject(400)
+      const turn = typeof sessionID === 'string' ? this.turns.get(sessionID) : undefined
+      if (
+        !turn ||
+        typeof callID !== 'string' ||
+        typeof tool !== 'string' ||
+        turn.calls.has(callID) ||
+        !Array.from(turn.mounts.keys()).some((n) =>
+          this.catalog?.get(n)?.some((t) => n + '_' + t.name === tool)
+        )
+      )
+        return reject(403)
+      turn.calls.add(callID)
+      const ticket = randomUUID()
+      this.tickets.set(ticket, { turn, tool, digest })
+      response
+        .writeHead(200, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ ticket }))
+      return
+    }
+    const tools = this.catalog?.get(name)
+    if (!tools) return reject(404)
+    const id = request.headers['mcp-session-id']
+    if (id !== undefined) {
+      const active = typeof id === 'string' ? this.transports.get(id) : undefined
+      if (!active || active.name !== name) return reject(404)
+      return active.transport.handleRequest(request, response, body)
+    }
+    if (body?.method !== 'initialize') return reject(400)
+    const [
+      { Server },
+      { StreamableHTTPServerTransport },
+      { ListToolsRequestSchema, CallToolRequestSchema }
+    ] = await Promise.all([
+      import('@modelcontextprotocol/sdk/server/index.js'),
+      import('@modelcontextprotocol/sdk/server/streamableHttp.js'),
+      import('@modelcontextprotocol/sdk/types.js')
+    ])
+    const server = new Server({ name, version: '1' }, { capabilities: { tools: {} } })
+    server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }))
+    server.setRequestHandler(CallToolRequestSchema, async ({ params }, extra) => {
+      const args = { ...params.arguments }
+      const id = args[ticketField]
+      const entry = typeof id === 'string' ? this.tickets.get(id) : undefined
+      if (!entry || entry.tool !== name + '_' + params.name)
+        throw new Error('Desktop invocation unavailable')
+      this.tickets.delete(id as string)
+      delete args[ticketField]
+      if (createHash('sha256').update(JSON.stringify(args)).digest('hex') !== entry.digest)
+        throw new Error('Desktop tool arguments changed after admission')
+      const mount = entry.turn.mounts.get(name)!
+      const signal = AbortSignal.any([extra.signal, entry.turn.lifetime.signal])
+      return withClient(mount, signal, (client) =>
+        client.callTool({ name: params.name, arguments: args }, undefined, {
+          signal,
+          resetTimeoutOnProgress: true,
+          onprogress: (progress) => {
+            const progressToken = params._meta?.progressToken
+            if (progressToken !== undefined)
+              void extra
+                .sendNotification({
+                  method: 'notifications/progress',
+                  params: { ...progress, progressToken }
+                })
+                .catch(() => undefined)
+          }
+        })
+      )
+    })
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: randomUUID,
+      onsessioninitialized: (id) => {
+        this.transports.set(id, { name, transport })
+      },
+      onsessionclosed: (id) => {
+        this.transports.delete(id)
+      }
+    })
+    await server.connect(transport)
+    try {
+      await transport.handleRequest(request, response, body)
+    } finally {
+      if (!transport.sessionId) await server.close()
+    }
+  }
+}

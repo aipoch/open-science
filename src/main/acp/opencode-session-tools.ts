@@ -16,6 +16,7 @@ import { NOTEBOOK_MCP_SERVER_NAME } from '../notebook/mcp-server'
 import { isRecord } from '../value-guards'
 import type { AcpOpenCodeUsageApi } from './backend-generation-owner'
 import type { AcpNotebookConnectionVerifier } from './provider-session-resumer'
+import type { OpenCodeDesktopTools } from './opencode-desktop-tools'
 import type { AcpSessionInteractionScope } from './session-interaction-owner'
 
 const log = createLogger('acp')
@@ -102,6 +103,7 @@ export type OpenCodeNotebookScope = {
   session: ActiveSession
   revision: number
   servers: readonly McpServer[]
+  managedTools?: Pick<OpenCodeDesktopTools, 'verifyNotebook'>
   interaction?: AcpSessionInteractionScope
 }
 
@@ -132,7 +134,13 @@ export class AcpOpenCodeNotebook {
     const scope = this.resolveScope(input.providerSessionId)
     if (!scope) return
     const cached = this.checks.get(scope.session)
-    if (!input.providerRefreshed && cached?.revision === scope.revision && cached.ready) return
+    if (
+      !scope.managedTools &&
+      !input.providerRefreshed &&
+      cached?.revision === scope.revision &&
+      cached.ready
+    )
+      return
     const notebook = (input.mcpServers ?? scope.servers).find(
       ({ name }) => canonicalAppMcpServerName(name) === NOTEBOOK_MCP_SERVER_NAME
     )
@@ -141,7 +149,26 @@ export class AcpOpenCodeNotebook {
     const signal = input.signal ?? scope.interaction?.signal
     try {
       if (!notebook) throw new Error('The OpenCode session configuration omits Notebook.')
-      if (scope.api.version === 2) {
+      if (scope.managedTools) {
+        const owned = scope.servers.find(
+          ({ name }) => canonicalAppMcpServerName(name) === NOTEBOOK_MCP_SERVER_NAME
+        )
+        // Refresh rotates the query credential before committing the new Session descriptor.
+        // Match the owner by route. MCP discovery below authenticates the proposed credential.
+        if (
+          !owned ||
+          !('url' in owned) ||
+          !('url' in notebook) ||
+          owned.url.split('?')[0] !== notebook.url.split('?')[0]
+        )
+          throw new Error('Notebook mount does not belong to this OpenCode Session.')
+        const timeout = AbortSignal.timeout(NOTEBOOK_PREPARATION_TIMEOUT_MS)
+        await scope.managedTools.verifyNotebook(
+          input.cwd,
+          notebook,
+          signal ? AbortSignal.any([signal, timeout]) : timeout
+        )
+      } else if (scope.api.version === 2) {
         // The usage API belongs to a separate server. Check the private ACP tool catalog
         // through its advertised plugin command, which never submits a model prompt.
         if (!this.checkCommands.get(scope.connection)?.has(input.providerSessionId))
@@ -180,7 +207,8 @@ export class AcpOpenCodeNotebook {
     signal?.throwIfAborted()
     if (this.checks.get(scope.session) !== check || !this.isCurrent(input.providerSessionId, scope))
       throw new Error('OpenCode session changed during tool discovery.')
-    check.ready = true
+    // Native discovery is reusable for this revision. A managed mount can refresh each turn.
+    check.ready = !scope.managedTools
   }
 
   private isCurrent(providerSessionId: string, scope: OpenCodeNotebookScope): boolean {
@@ -188,6 +216,7 @@ export class AcpOpenCodeNotebook {
     return (
       current?.session === scope.session &&
       current.api === scope.api &&
+      current.managedTools === scope.managedTools &&
       current.connection === scope.connection &&
       current.revision === scope.revision &&
       current.interaction === scope.interaction &&
