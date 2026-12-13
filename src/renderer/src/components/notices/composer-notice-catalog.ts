@@ -381,13 +381,8 @@ export const noticePresentation = (
       titleKey: 'Request failed',
       descriptionKey: 'The action could not be completed. See details and try again.'
     }
-  let presentation =
+  const presentation =
     (failure.reason && reasonCatalog[failure.reason]) || noticeCatalog[failure.category]
-  if (failure.reason === 'configuration/auth-failed' && failure.diagnostics.status === 401)
-    presentation = {
-      ...presentation,
-      descriptionKey: noticeCatalog.configuration.descriptionKey
-    }
   if (
     agentFrameworkId &&
     agentFrameworkId !== 'codex' &&
@@ -407,8 +402,6 @@ export const noticePresentation = (
     ...presentation,
     titleKey:
       failure.diagnostics.protocol ||
-      failure.reason === 'service/rate-limited' ||
-      failure.reason === 'service/response-interrupted' ||
       (failure.reason === 'configuration/billing' && failure.diagnostics.status === 402) ||
       providerErrorExcerpt(failure.responseMessage)
         ? presentation.titleKey

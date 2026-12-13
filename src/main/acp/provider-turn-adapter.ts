@@ -66,8 +66,6 @@ export type AcpProviderTurnResult = Readonly<{
  */
 export type AcpProviderTurnProbe = Readonly<{
   observe?: (message: unknown) => void
-  /** Recover terminal failures that depend on notifications from this prompt attempt. */
-  getPromptError?: (response: Readonly<PromptResponse>) => Error | undefined
   finalize: (
     input: AcpProviderTurnFinalizationInput
   ) => AcpProviderTurnResult | Promise<AcpProviderTurnResult>

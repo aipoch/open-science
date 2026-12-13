@@ -128,8 +128,7 @@ const ComposerFailureNoticeSlot = ({
       ? `${t(presentation.descriptionKey)} ${excerpt}`
       : !presentation.informationalOnly &&
           current.source === 'session' &&
-          (current.failure.diagnostics.protocol ||
-            current.failure.reason === 'service/response-interrupted')
+          current.failure.diagnostics.protocol
         ? t('This turn was interrupted. Resume to continue.')
         : presentation.primaryAction === 'restore-codex-transport' && isRemoteWebSurface()
           ? t(

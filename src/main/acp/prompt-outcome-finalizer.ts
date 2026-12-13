@@ -18,11 +18,7 @@ import { readHarnessErrorDiagnostics } from '../../shared/failure/contract'
 import { classifyFailure } from '../../shared/failure/classify'
 import type { ContextWindowTurnHandle } from './context-usage-tracker'
 import type { AcpPermissionContext } from './permission-context'
-import {
-  describePromptError,
-  collectPromptFailureFacts,
-  type PromptErrorContext
-} from './prompt-error'
+import { describePromptError, collectPromptFailureFacts } from './prompt-error'
 import type { PreparedPromptHandle } from './prompt-preparation-owner'
 import type { ProviderPromptOutcome } from './provider-prompt-executor'
 import type { AcpProviderModelCallUsage } from './provider-turn-adapter'
@@ -51,8 +47,6 @@ export type AcpPromptFinalizationHandles = Readonly<{
   skill: Pick<TurnSkillHandle, 'close' | 'reloadDecision'>
   model?: string
   providerName?: string
-  frameworkId?: PromptErrorContext['frameworkId']
-  responseStarted?: boolean
   teamTurnBilling?: TeamTurnBilling
   emitUserMessage: () => void
   emitArtifact: (onPublished: () => void) => Promise<void>
