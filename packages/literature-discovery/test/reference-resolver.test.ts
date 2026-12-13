@@ -264,7 +264,15 @@ it('falls back from a Crossref 404 to the matching DataCite DOI', async () => {
               descriptions: [
                 { descriptionType: 'Abstract', description: 'Observed values from the experiment.' }
               ],
-              creators: [{ name: 'Example Consortium', nameType: 'Organizational' }]
+              creators: [
+                {
+                  name: 'Example Consortium',
+                  nameType: 'Organizational',
+                  givenName: null,
+                  familyName: null
+                },
+                { name: 'Second Consortium', nameType: 'Organizational' }
+              ]
             }
           }
         })
@@ -273,6 +281,10 @@ it('falls back from a Crossref 404 to the matching DataCite DOI', async () => {
   expect(result.item).toMatchObject({
     itemType: 'dataset',
     title: 'Measured data',
+    creators: [
+      { nameMode: 'organization', literalName: 'Example Consortium' },
+      { nameMode: 'organization', literalName: 'Second Consortium' }
+    ],
     abstract: 'Observed values from the experiment.',
     typeFields: { publisher: 'Archive' }
   })
@@ -363,6 +375,19 @@ it('escapes DOI suffixes as a single Europe PMC query literal', async () => {
     'DOI:"10.1234/a\\"or*"'
   )
 })
+
+it.each([408, 429, 503, 504])(
+  'keeps a DataCite HTTP %i failure visible to Agent imports',
+  async (status) => {
+    const resolver = new LiteratureReferenceResolver(
+      async (url) =>
+        new Response(null, {
+          status: new URL(String(url)).host === 'api.datacite.org' ? status : 404
+        })
+    )
+    await expect(resolver.resolve(['doi:10.1234/dataset'])).rejects.toMatchObject({ status })
+  }
+)
 
 it('preserves a registration-agency rate limit when Crossref and Europe PMC have no record', async () => {
   const fetchFn = vi.fn<typeof fetch>(async (url) =>
@@ -1163,11 +1188,21 @@ it('reports ambiguous Europe PMC records as invalid metadata instead of missing 
       .fn<typeof fetch>()
       .mockResolvedValue(new Response(JSON.stringify({ resultList: { result: [record, record] } })))
   )
-  await expect(resolver.lookup('pmcid:PMC12345', undefined, diagnostics)).rejects.toThrow()
+  await expect(
+    resolver.lookup('pmcid:PMC12345', undefined, diagnostics)
+  ).rejects.not.toHaveProperty('status')
   expect(diagnostics).toHaveBeenCalledExactlyOnceWith({
     source: 'europe-pmc',
     reason: 'invalid-response'
   })
+})
+
+it('preserves the Europe PMC outage when the primary provider denies access', async () => {
+  const resolver = new LiteratureReferenceResolver(
+    async (url) =>
+      new Response(null, { status: new URL(String(url)).host === 'www.ebi.ac.uk' ? 503 : 403 })
+  )
+  await expect(resolver.resolve(['doi:10.1234/paper'])).rejects.toMatchObject({ status: 503 })
 })
 
 it('preserves the original provider error while reporting the actual failed sources', async () => {

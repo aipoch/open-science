@@ -19,7 +19,9 @@ import {
 import {
   LiteratureProviderError,
   LiteratureMetadataResponseError,
-  literatureFailure,
+  LiteratureRecordError,
+  preferredLookupFailure,
+  batchLookupFailure,
   literatureLookupFailure,
   type LiteratureLookupFailure
 } from './provider-error.js'
@@ -198,8 +200,8 @@ const dataciteSchema = z.object({
             z.object({
               name: z.string(),
               nameType: z.string().optional(),
-              givenName: z.string().optional(),
-              familyName: z.string().optional()
+              givenName: z.string().nullish(),
+              familyName: z.string().nullish()
             })
           )
           .optional(),
@@ -327,7 +329,7 @@ class LiteratureReferenceResolver {
       ]
     })
     if (!matches.length && pmids.length === 1 && hasTitlelessPubmedRecord(parsed, pmids[0]!))
-      throw new LiteratureProviderError(404, 'no-title')
+      throw new LiteratureRecordError('no-title')
     return matches
   }
 
@@ -383,8 +385,8 @@ class LiteratureReferenceResolver {
       const { source, id } = europePmidSchema.parse(record)
       return source === 'MED' && id === reference.value
     })
-    if (matches.length === 0) throw new LiteratureProviderError(404)
-    if (matches.length !== 1) throw new LiteratureProviderError(404, 'invalid-response')
+    if (matches.length === 0) throw new LiteratureRecordError('not-found')
+    if (matches.length !== 1) throw new LiteratureRecordError('invalid-response')
     const record = europeRecordSchema.parse(matches[0])
     const identifiers: DiscoveryRecord['identifiers'] = [
       { scheme: reference.scheme, value: reference.value, isPrimary: true }
@@ -528,8 +530,13 @@ class LiteratureReferenceResolver {
       }
     }
     let primary: LiteratureReferenceDiscovery | undefined
-    let primaryError: unknown
-    const failures: LiteratureFailure[] = []
+    const errors: (LiteratureLookupFailure & { error: unknown })[] = []
+    const report = (error: unknown, source: LiteratureLookupFailure['source']): void => {
+      signal?.throwIfAborted()
+      const failure = literatureLookupFailure(error, source)
+      errors.push({ ...failure, error })
+      onFailure?.(failure)
+    }
     const sources: LiteratureSourceInput[] = []
     const accept = (result: LiteratureReferenceDiscovery): void => {
       if (primary && !identitiesAgree(primary.item, result.item))
@@ -551,52 +558,33 @@ class LiteratureReferenceResolver {
         reference.scheme === 'doi'
           ? await this.crossref(reference.value, signal)
           : (await this.pubmed([reference.value], signal))[0]
-      if (!result) throw new LiteratureProviderError(404)
+      if (!result) throw new LiteratureRecordError('not-found')
       accept(result)
     } catch (error) {
-      signal?.throwIfAborted()
-      primaryError = error
-      onFailure?.(
-        literatureLookupFailure(error, reference.scheme === 'doi' ? 'crossref' : 'pubmed')
-      )
-      failures.push(
-        literatureFailure(error, 'search', reference.scheme === 'doi' ? 'crossref' : 'pubmed')
-      )
+      report(error, reference.scheme === 'doi' ? 'crossref' : 'pubmed')
     }
     // DataCite is a different registration agency, not a mirror for transient Crossref failures.
-    if (
-      !primary &&
-      reference.scheme === 'doi' &&
-      primaryError instanceof LiteratureProviderError &&
-      primaryError.status === 404
-    ) {
+    if (!primary && reference.scheme === 'doi' && errors[0]?.reason === 'not-found') {
       try {
         accept(await this.datacite(reference.value, signal))
       } catch (error) {
-        signal?.throwIfAborted()
-        onFailure?.(literatureLookupFailure(error, 'datacite'))
-        failures.push(literatureFailure(error, 'search', 'datacite'))
-        if (['network', 'timeout', 'rate-limit'].includes(literatureFailure(error, 'search').code))
-          primaryError = error
+        report(error, 'datacite')
       }
     }
     if (!primary?.item.abstract || !primary.item.title.trim()) {
       try {
         accept(await this.europe({ ...reference, scheme: reference.scheme }, signal))
       } catch (error) {
-        signal?.throwIfAborted()
-        onFailure?.(literatureLookupFailure(error, 'europe-pmc'))
-        failures.push(literatureFailure(error, 'search', 'europe-pmc'))
-        if (
-          primaryError instanceof LiteratureProviderError &&
-          primaryError.status === 404 &&
-          ['network', 'timeout', 'rate-limit'].includes(literatureFailure(error, 'search').code)
-        )
-          primaryError = error
+        report(error, 'europe-pmc')
       }
     }
     signal?.throwIfAborted()
-    if (!primary) throw primaryError ?? new LiteratureProviderError(404)
+    if (!primary) {
+      const selected = preferredLookupFailure(errors)
+      if (selected) throw selected.error
+      throw new LiteratureRecordError('not-found')
+    }
+    const failures = errors.map((failure) => batchLookupFailure(failure))
     return { ...primary, sources, failures: failures.filter(({ code }) => code !== 'no-result') }
   }
 
@@ -646,7 +634,10 @@ class LiteratureReferenceResolver {
         } catch (error) {
           signal?.throwIfAborted()
           if (!discoveries.has(ref.key)) {
-            if (error instanceof LiteratureProviderError && error.status === 404)
+            if (
+              error instanceof LiteratureRecordError ||
+              (error instanceof LiteratureProviderError && error.status === 404)
+            )
               throw new Error(`REFERENCE_NOT_FOUND: No metadata was found for ${ref.key}.`)
             throw error
           }

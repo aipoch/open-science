@@ -1,7 +1,7 @@
 import { SaxesParser } from 'saxes'
 import { metadataProposalSchema } from './metadata-merge.js'
 import { normalizeIdentifier } from './identifiers.js'
-import { LiteratureProviderError, LiteratureMetadataResponseError } from './provider-error.js'
+import { LiteratureRecordError, LiteratureMetadataResponseError } from './provider-error.js'
 
 /** Decode one bounded Atom response, requiring an unambiguous match to the requested identity. */
 export function parseArxivRecord(
@@ -76,8 +76,8 @@ export function parseArxivRecord(
     if (error instanceof LiteratureMetadataResponseError) throw error
     throw new LiteratureMetadataResponseError('arXiv returned invalid metadata.')
   }
-  if (!atomFeed) throw new LiteratureProviderError(404, 'invalid-response')
-  if (entries.length === 0) throw new LiteratureProviderError(404)
+  if (!atomFeed) throw new LiteratureRecordError('invalid-response')
+  if (entries.length === 0) throw new LiteratureRecordError('not-found')
   const record = entries[0]
   const returnedId = record?.id?.[0]
   if (
@@ -86,8 +86,8 @@ export function parseArxivRecord(
     !/^https?:\/\/arxiv\.org\/abs\//u.test(returnedId) ||
     normalizeIdentifier('arxiv', returnedId) !== id
   )
-    throw new LiteratureProviderError(404, 'invalid-response')
-  if (!record.title?.[0]) throw new LiteratureProviderError(404, 'no-title')
+    throw new LiteratureRecordError('invalid-response')
+  if (!record.title?.[0]) throw new LiteratureRecordError('no-title')
   const rawDoi = record['arxiv:doi']?.[0] ?? ''
   const doi = normalizeIdentifier('doi', rawDoi)
   const hasExactDoi = /^10\.\d{4,9}\/\S+$/u.test(rawDoi)

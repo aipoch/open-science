@@ -1,5 +1,5 @@
 import { isResearchSourceError } from '@aipoch/research-sources/errors'
-import { literatureLookupFailure } from '@aipoch/literature-discovery'
+import { literatureLookupFailure, isTemporaryLookupFailure } from '@aipoch/literature-discovery'
 import type { LiteratureOverviewBatch } from './overview-batch'
 import type { LiteratureOverviewService } from './overview'
 import type { LiteratureSourceSearch } from './source-search'
@@ -98,9 +98,7 @@ const metadataLookupError = (
   message: string
 ): ApplicationCommandError =>
   new ApplicationCommandError(
-    failures.some(({ reason }) =>
-      ['network', 'timeout', 'rate-limit', 'service-unavailable'].includes(reason)
-    )
+    failures.some(isTemporaryLookupFailure)
       ? 'literature-metadata-temporarily-unavailable'
       : 'literature-metadata-lookup-failed',
     message,

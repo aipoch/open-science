@@ -9,6 +9,7 @@ export {
   LiteratureProviderError,
   literatureFailure,
   literatureLookupFailure,
+  isTemporaryLookupFailure,
   type LiteratureLookupFailure
 } from './provider-error.js'
 export type {
