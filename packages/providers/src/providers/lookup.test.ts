@@ -91,7 +91,7 @@ describe('provider registry', () => {
     }
   )
 
-  it.each(['gpt-6.2-sol', 'gpt-6.2-astra'])(
+  it.each(['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.2-astra'])(
     'offers %s with its published capabilities',
     (model) => {
       expect(getOfficialVendor('openai')?.models).toContainEqual(
