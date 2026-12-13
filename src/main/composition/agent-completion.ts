@@ -111,6 +111,7 @@ export async function composeAgentCompletion({
 
 export async function composeAgentWorkflows({
   settingsService,
+  restrictedInferencePool,
   resolveSessionAgentTarget,
   resolveDefaultSessionAgentTarget,
   sessionRepository,
@@ -133,6 +134,7 @@ export async function composeAgentWorkflows({
   modules
 }: {
   settingsService: SettingsService
+  restrictedInferencePool?: import('../acp/restricted-inference-pool').RestrictedInferencePool
   resolveSessionAgentTarget: SessionAgentTargetResolver
   resolveDefaultSessionAgentTarget: () => Promise<AcpSessionAgentTarget>
   sessionRepository: ReturnType<typeof createDefaultSessionRepository>
@@ -187,6 +189,7 @@ export async function composeAgentWorkflows({
       appVersion: runtimeMetadata().version,
       configRoot,
       captureTarget: () => settingsService.captureActiveExplicitAgentBackendTarget(),
+      restrictedInferencePool,
       resolveTarget: (target, context) =>
         settingsService.resolveExplicitAgentBackend(target, context),
       recordUsage: recordAuxiliaryUsage

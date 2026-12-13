@@ -57,6 +57,7 @@ export async function composeDocumentReading({
   sessionPersistenceCoordinator,
   modules,
   settingsService,
+  restrictedInferencePool,
   defaultOcrLanguages
 }: {
   applicationEvents: ApplicationEvents
@@ -78,6 +79,7 @@ export async function composeDocumentReading({
     | 'runSessionMutation'
   >
   settingsService: SettingsService
+  restrictedInferencePool?: import('../acp/restricted-inference-pool').RestrictedInferencePool
   defaultOcrLanguages?: readonly OcrLanguage[] | (() => readonly OcrLanguage[])
   modules: ApplicationModuleBuilder
 }): Promise<{
@@ -281,6 +283,7 @@ export async function composeDocumentReading({
         appVersion: runtimeMetadata().version,
         configRoot: resolveConfigRoot(),
         profileNamespace: 'pdf-translation',
+        restrictedInferencePool,
         taskOnly: true,
         resolveTarget: (target, context) =>
           settingsService.resolveExplicitAgentBackend(target, context)

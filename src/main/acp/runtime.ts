@@ -307,6 +307,8 @@ class AcpRuntime {
   private readonly connectionLifecycle: AcpConnectionLifecycleWorkflow
   private readonly modelChanges: AcpModelChangeWorkflow
   private readonly providerSessionCreator: AcpProviderSessionCreator
+  private readonly contextUsageTracker: AcpRuntimeBaseOwners['contextUsageTracker']
+  private readonly contextUsagePolicy: AcpRuntimeSessionOwners['contextUsagePolicy']
   private readonly providerSessionResumer: AcpProviderSessionResumer
   private readonly sessionReplacement: AcpSessionReplacementWorkflow
   private readonly sessionDeletion: AcpSessionDeletionWorkflow
@@ -610,6 +612,8 @@ class AcpRuntime {
       }
     )
     this.providerSessionCreator = providerSessions.providerSessionCreator
+    this.contextUsageTracker = base.contextUsageTracker
+    this.contextUsagePolicy = session.contextUsagePolicy
     this.providerSessionResumer = providerSessions.providerSessionResumer
     this.sessionReplacement = providerSessions.sessionReplacement
     this.sessionDeletion = providerSessions.sessionDeletion
@@ -1015,10 +1019,22 @@ class AcpRuntime {
   async createSession(
     request: AcpCreateSessionRequest = {},
     beforePublish?: () => void,
-    delegate?: DelegateSessionContext
+    delegate?: DelegateSessionContext,
+    restrictedInstructions?: string
   ): Promise<AcpCreateSessionResponse> {
     return this.withOperationLease(() =>
-      this.providerSessionCreator.create(request, beforePublish, delegate)
+      this.providerSessionCreator.create(
+        request,
+        beforePublish,
+        delegate,
+        restrictedInstructions === undefined
+          ? undefined
+          : {
+              instructions: restrictedInstructions,
+              contextUsage: this.contextUsageTracker,
+              estimateInput: (id) => this.contextUsagePolicy.resolve(id).estimateInput
+            }
+      )
     )
   }
 
@@ -2094,6 +2110,10 @@ class AcpRuntime {
             }),
           onAccepted,
           onTimeout: () => {
+            if (this.options.onInferenceCancelTimeout) {
+              this.options.onInferenceCancelTimeout(request.sessionId)
+              return
+            }
             this.pushEvent({
               // This is a teardown diagnostic; disconnect owns the resumable turn terminal.
               kind: 'system',

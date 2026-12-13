@@ -38,6 +38,7 @@ export async function composeSessionSurfaces({
   applicationEvents,
   wslSetupSessions,
   settingsService,
+  restrictedInferencePool,
   messageAttributionAuthority,
   configRoot,
   artifactReproducibilityAttemptOwnerRef,
@@ -64,6 +65,7 @@ export async function composeSessionSurfaces({
   applicationEvents: ApplicationEvents
   wslSetupSessions: WslSetupSessionOwner
   settingsService: SettingsService
+  restrictedInferencePool?: import('../acp/restricted-inference-pool').RestrictedInferencePool
   messageAttributionAuthority: MainMessageAttributionAuthority
   configRoot: ReturnType<typeof resolveConfigRoot>
   artifactReproducibilityAttemptOwnerRef: {
@@ -139,6 +141,7 @@ export async function composeSessionSurfaces({
         appVersion: dependencies.appVersion,
         configRoot: dependencies.configRoot,
         profileNamespace: 'session-details',
+        restrictedInferencePool,
         allowNativeCodexSubscription: true,
         resolveTarget: (target, context) =>
           dependencies.settingsService.resolveExplicitAgentBackend(target, context)

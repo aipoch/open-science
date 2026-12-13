@@ -13,6 +13,7 @@ import { normalizePermissionProfile } from '../../shared/permission-profiles'
 import type { EffectiveSpecialistSkills } from '@aipoch/specialists'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import type { AcpBackendGenerationView } from './backend-generation-owner'
+import type { ContextUsageTracker, SessionEstimateInput } from './context-usage-tracker'
 import {
   type AcpSessionCapabilityOwner,
   type SessionCapabilityPolicy,
@@ -73,7 +74,12 @@ export class AcpProviderSessionCreator {
   async create(
     request: AcpCreateSessionRequest = {},
     beforePublish?: () => void,
-    delegate?: DelegateSessionContext
+    delegate?: DelegateSessionContext,
+    restricted?: {
+      instructions: string
+      contextUsage: Pick<ContextUsageTracker, 'beginSession'>
+      estimateInput: (sessionId: string) => SessionEstimateInput
+    }
   ): Promise<AcpCreateSessionResponse> {
     let capability: SessionCapabilityProvision | undefined
     let provisionalSession: ActiveSession | undefined
@@ -120,7 +126,10 @@ export class AcpProviderSessionCreator {
         },
         role: capability.descriptor.role,
         shellRuntimeAgentContract: capability.shellRuntimeAgentContract,
-        backendSystemPromptAppends: startupBackend.prompt.systemPromptAppends,
+        backendSystemPromptAppends:
+          capability.descriptor.role === 'restricted-inference' && restricted
+            ? [restricted.instructions]
+            : startupBackend.prompt.systemPromptAppends,
         extraSystemPromptAppends: [projectContextAppend, specialist.append].filter(
           (append): append is string => Boolean(append)
         ),
@@ -215,6 +224,14 @@ export class AcpProviderSessionCreator {
           configOptions: structuredClone(configuration.configOptions)
         })
         aggregate.setSessionSetupPromptPrefix(setup.promptPrefix)
+        // Seed the existing Session estimate with the exact metadata instructions before
+        // turn preflight. Prefix-based adapters account for their text during the turn.
+        if (role === 'restricted-inference' && restricted && setup.persistentSystemPrompt) {
+          restricted.contextUsage.beginSession(session.sessionId, {
+            ...restricted.estimateInput(session.sessionId),
+            persistentSystemPrompt: [setup.persistentSystemPrompt]
+          })
+        }
         aggregate.setSpecialistPrefix(specialist.prefix || undefined)
         aggregate.setSpecialistId(request.specialistId)
         provisionedCapability.commit(session.sessionId)
