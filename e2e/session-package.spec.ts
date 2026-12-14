@@ -890,6 +890,8 @@ test('previews resource ZIPs in the imported attachment File Tab', async ({ app 
     void window.api.sessions.importPackage({ projectId })
   }, project.id)
   const importing = page.getByRole('dialog', { name: 'Import Session package', exact: true })
+  await expect(importing.locator('code')).toHaveText('introduction.md')
+  await importing.screenshot({ path: testInfo.outputPath('md-import-preview.png') })
   await importing.getByRole('button', { name: 'Import', exact: true }).click()
   await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
 
@@ -1593,6 +1595,8 @@ test('opens the imported HTML chart and its indexed CSV in separate workspace ta
     projectId
   )
   const importing = page.getByRole('dialog', { name: 'Import Session package', exact: true })
+  await expect(importing.locator('code')).toHaveText('introduction.html')
+  await importing.screenshot({ path: testInfo.outputPath('html-import-preview.png') })
   await importing.getByRole('button', { name: 'Import', exact: true }).click()
   await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
 

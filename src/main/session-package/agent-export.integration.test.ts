@@ -1204,7 +1204,7 @@ it('preserves HTML introductions and attached resources through real CLI and Cor
       )
       expect(cli.result).toMatchObject({ completionStatus: 'completed' })
       await expect(service.inspect(destinationPath)).resolves.toMatchObject({
-        packageAttachments: { hasReadme: true, count: 3 }
+        packageAttachments: { hasReadme: true, introductionFormat: 'html', count: 3 }
       })
       const extracted = join(root, 'html-source')
       const { inventory } = await readPackageArchive(destinationPath, extracted)
@@ -1214,6 +1214,25 @@ it('preserves HTML introductions and attached resources through real CLI and Cor
       expect(note).toMatchObject({ name: 'introduction.html', mimeType: 'text/html' })
       const htmlPath = join(attachmentDir, note.name)
       expect(await readFile(htmlPath, 'utf8')).toBe(html)
+      const writeLegacyPackage = async (
+        file: string,
+        attachments: PackageAttachmentIndex
+      ): Promise<void> => {
+        await writeFile(join(attachmentDir, 'attachment.json'), JSON.stringify(attachments))
+        await createTar({ file, gzip: true, cwd: extracted }, [
+          'manifest.json',
+          ...inventory.map(({ path }) => path),
+          'attachment/attachment.json',
+          ...attachments.files.map(({ name }) => 'attachment/' + name)
+        ])
+      }
+      const unselected = join(root, 'legacy-html-only.science')
+      await writeLegacyPackage(unselected, {
+        ...index,
+        introductionFormat: undefined,
+        files: [note]
+      })
+      expect((await service.inspect(unselected)).packageAttachments).toBeUndefined()
       const oversizedHtml = Buffer.concat([
         Buffer.from(html),
         Buffer.alloc(PACKAGE_INTRODUCTION_HTML_MAX_BYTES + 1 - Buffer.byteLength(html), 32)
@@ -1235,16 +1254,8 @@ it('preserves HTML introductions and attached resources through real CLI and Cor
       const visibleLegacyFiles = index.files.map((file) =>
         file.id === note.id ? legacyHtml : file
       )
-      await writeFile(
-        join(attachmentDir, 'attachment.json'),
-        JSON.stringify({ ...index, files: [...visibleLegacyFiles, legacyMd] })
-      )
       const legacy = join(root, 'html-with-legacy-md.science')
-      await createTar({ file: legacy, gzip: true, cwd: extracted }, [
-        'manifest.json',
-        ...inventory.map(({ path }) => path),
-        ...(await readdir(attachmentDir)).map((name) => 'attachment/' + name)
-      ])
+      await writeLegacyPackage(legacy, { ...index, files: [...visibleLegacyFiles, legacyMd] })
       const original = await readFile(legacy)
       const forwarded = join(root, 'html-forwarded.science')
       const sessions = await roundTripAttachments(sdk, legacy, forwarded)

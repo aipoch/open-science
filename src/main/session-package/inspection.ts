@@ -1,7 +1,10 @@
 import { SessionExportBlockedError, type SessionExportBlocker } from '../archive/availability-error'
 import { validateResearchFilms } from './research-films'
 import { validatePackageLiteratureSession } from './literature'
-import { getPackageIntroduction } from '../../shared/package-attachment'
+import {
+  getPackageIntroduction,
+  getPackageIntroductionFormat
+} from '../../shared/package-attachment'
 import { join } from 'node:path'
 import { decodeSessionFile, type PersistedChatSession } from '../../shared/session-persistence'
 import { hasCurrentRunningDelegatedAttempt } from '../../shared/delegated-work-projection'
@@ -124,10 +127,14 @@ export const inspectSessionPackage = async (
     const index = await readArchivePackageAttachments(directory)
     signal.throwIfAborted()
     const { files, resourceReferences } = index
+    const count = files.length + (resourceReferences?.length ?? 0)
+    if (!count) return result
+    const hasReadme = Boolean(getPackageIntroduction(index))
     result.packageAttachments = {
-      count: files.length + (resourceReferences?.length ?? 0),
+      count,
       size: files.reduce((total, file) => total + file.size, 0),
-      hasReadme: Boolean(getPackageIntroduction(index))
+      hasReadme,
+      ...(hasReadme && { introductionFormat: getPackageIntroductionFormat(index) })
     }
   }
   return result

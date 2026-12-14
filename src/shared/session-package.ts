@@ -3,6 +3,7 @@ import {
   PACKAGE_ATTACHMENT_LIMIT,
   packageAttachmentDraftSchema,
   packageAttachmentReferenceSchema,
+  packageIntroductionFormatSchema,
   packageNotePageSchema,
   packageResourceKindSchema,
   packageResourceProblemSchema,
@@ -546,7 +547,8 @@ export const sessionPackagePreviewSchema = z
           .positive()
           .max(PACKAGE_ATTACHMENT_FILE_LIMIT + 2 * PACKAGE_ATTACHMENT_LIMIT),
         size: z.number().int().nonnegative(),
-        hasReadme: z.boolean()
+        hasReadme: z.boolean(),
+        introductionFormat: packageIntroductionFormatSchema.optional()
       })
       .optional(),
     omissions: sessionPackageManifestSchema.shape.omissions,
