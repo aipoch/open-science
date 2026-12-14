@@ -22,7 +22,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
-async function setup(): Promise<{
+async function setup(collection?: { channel: string; result: unknown }): Promise<{
   server: Awaited<ReturnType<typeof startWebHttpServer>>
   events: ApplicationEventHub
   session: PersistedChatSession
@@ -63,9 +63,9 @@ async function setup(): Promise<{
   const session = decoded.session
   const events = new ApplicationEventHub()
   const dispatcher = {
-    commandNames: () => ['sessions:load-one'],
+    commandNames: () => [collection?.channel ?? 'sessions:load-one'],
     rejectedCommandNames: () => [],
-    invoke: async () => session
+    invoke: async () => collection?.result ?? session
   }
   const server = await startWebHttpServer({
     host: '127.0.0.1',
@@ -202,6 +202,22 @@ it('retains a projected update for reconnect without encoding a legacy broadcast
   })
   expect(reads).toBe(1)
 })
+
+it.each(['sessions:list', 'sessions:load-all'])(
+  'loads %s when only the combined response exceeds the HTTP RPC budget',
+  async (channel) => {
+    const sessions =
+      channel === 'sessions:list'
+        ? Array.from({ length: 65_536 }, (_, id) => ({ id: String(id), title: '文'.repeat(80) }))
+        : ['0', '1'].map((id) => ({ id, messages: [{ content: '文'.repeat(3 * 1024 * 1024) }] }))
+    const result = { sessions, manifest: { version: 1, lastSessionId: '1' } }
+    const expected = JSON.stringify(result)
+    expect(Buffer.byteLength(expected)).toBeGreaterThan(16 * 1024 * 1024)
+    const { server } = await setup({ channel, result })
+    const load = await clientFor(server)
+    expect(JSON.stringify(await load(channel, [])) === expected).toBe(true)
+  }
+)
 
 it('loads a readable persisted session through the HTTP RPC boundary', async () => {
   const { server, session } = await setup()

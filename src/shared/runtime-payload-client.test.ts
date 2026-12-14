@@ -171,14 +171,14 @@ it('keeps unrelated commands and simultaneous inline reads concurrent', async ()
   const pending = [
     facade.invoke('notebook:state', [{}]),
     facade.invoke('sessions:load-one', [{}]),
-    facade.invoke('projects:list', [])
+    facade.invoke('projects:create', [{}])
   ]
   expect(calls.map((call) => call.channel)).toEqual([
     'notebook:state',
     'sessions:load-one',
-    'projects:list'
+    'projects:create'
   ])
-  expect(calls[2].options).toBeUndefined()
+  expect(calls[2].options).toMatchObject({ acceptPayload: 1 })
   calls.forEach((call, index) => call.resolve(index))
   await expect(Promise.all(pending)).resolves.toEqual([0, 1, 2])
 })
