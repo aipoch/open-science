@@ -322,7 +322,6 @@
     "src/renderer/src/pages/workspace/previews/renderers/PackageIntroductionHtmlPreview.tsx",
     "src/renderer/src/pages/workspace/previews/PackageNoteMarkdown.tsx",
     "src/renderer/src/pages/workspace/previews/HtmlPreviewFrame.tsx",
-    "src/renderer/src/pages/workspace/previews/PackageIntroductionImage.tsx",
     "src/renderer/src/pages/workspace/previews/PackageIntroductionDownloadNotice.tsx",
     "src/renderer/src/pages/workspace/previews/PackageIntroductionFrame.tsx",
     "src/renderer/src/lib/package-attachments/package-introduction-images.ts",
@@ -364,7 +363,6 @@
     "src/renderer/src/pages/workspace/image-edit/image-composer-bridge.tsx",
     "src/renderer/src/pages/workspace/previews/PackageNoteMarkdown.tsx",
     "src/renderer/src/pages/workspace/previews/HtmlPreviewFrame.tsx",
-    "src/renderer/src/pages/workspace/previews/PackageIntroductionImage.tsx",
     "src/renderer/src/pages/workspace/previews/PackageIntroductionDownloadNotice.tsx",
     "src/renderer/src/pages/workspace/previews/PackageIntroductionFrame.tsx"
   ],

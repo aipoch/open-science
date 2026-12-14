@@ -1,6 +1,5 @@
 import {
   getPackageIntroduction,
-  getPackageIntroductionFormat,
   isPackageIntroductionFilename,
   packageAttachmentPreviewPath,
   packageResourceKey,
@@ -34,10 +33,7 @@ export function openPackageAttachment(
     attachmentResource: file.resource
       ? { kind: file.resource.kind, importedSession: group.readOnly }
       : null,
-    isPackageNote,
-    ...(isPackageNote
-      ? { format: getPackageIntroductionFormat(group.index) === 'html' ? 'html' : 'markdown' }
-      : {})
+    isPackageNote
   })
   workbench.openPanel()
 }

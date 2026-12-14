@@ -563,7 +563,22 @@ it('refuses a stale folder confirmation and preserves the draft on a failed batc
   }
   const request = { action: 'delete-attachment-folder' as const, operationId, categoryId, expected }
   try {
-    owner.respond({ action: 'update-attachment-draft', operationId, draft })
+    const update = { action: 'update-attachment-draft' as const, operationId, draft }
+    const reuseHtmlDraftId = owner.respond(update)?.htmlDraftId
+    expect(reuseHtmlDraftId).toBeTruthy()
+    const reuse = { ...update, reuseHtmlDraftId, draft: { ...draft, introduction: undefined } }
+    const read = (): Buffer =>
+      Buffer.from(
+        owner.respond({
+          action: 'read-attachment-html-draft',
+          operationId,
+          htmlDraftId: reuseHtmlDraftId!
+        })!.htmlDraftBody!.content,
+        'base64'
+      )
+    owner.respond({ ...update, draft: reuse.draft })
+    expect(read().toString()).toBe(draft.introduction)
+    owner.respond(reuse)
     await expect(owner.deleteAttachment(request, async () => null)).rejects.toThrow(/changed/)
     expect(owner.attachmentDraft).toEqual(draft)
     const reviewed = { ...request, expected: { ...expected, files: draft.files } }
@@ -576,6 +591,14 @@ it('refuses a stale folder confirmation and preserves the draft on a failed batc
     await owner.deleteAttachment(reviewed, async () => null)
     expect(owner.attachmentDraft).toEqual({ ...draft, categories: [], files: [] })
     expect(owner.snapshot?.packageAttachmentDraft?.introduction).toBeUndefined()
+    const replace = (introduction: string): void => {
+      owner.respond({ ...update, draft: { ...reuse.draft, introduction } })
+      expect(() => owner.respond(reuse)).toThrow(/introduction changed/)
+      expect(read).toThrow(/unavailable/)
+      expect(owner.attachmentDraft?.introduction).toBe(introduction)
+    }
+    replace('new')
+    replace('')
   } finally {
     owner.cancel()
     await run.catch(() => undefined)

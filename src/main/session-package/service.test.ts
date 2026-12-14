@@ -7119,7 +7119,7 @@ it('exports reference-only connectors attempted inside a failed Notebook REPL ru
           identity,
           'connector-selection',
           draft,
-          false,
+          'save',
           resources.prepare('connector-selection', candidates, null, draft, signal)
         )
         return []
@@ -7265,7 +7265,7 @@ it('imports the replacement and both ordinary files at the destinations written 
     identity,
     operation,
     { baseRevision: 0, categories: [], files: [] },
-    false,
+    'save',
     [{ ...resource, archive: { fileName: 'Methods.md', bytes: Buffer.from('Skill content') } }]
   )
   const before = (await exporter.packageAttachments.read(identity))!
@@ -7435,7 +7435,7 @@ it('round trips Skill, Connector and Specialist folders through export, import a
       scope,
       op,
       draft,
-      false,
+      'save',
       resources.prepare(op, [], null, draft, signal)
     )
     const archive = join(source.storageRoot, 'export.science')

@@ -1316,7 +1316,7 @@ export class SessionPackageService {
         request,
         '',
         draft,
-        true,
+        'lock-for-export',
         resourceCatalog.prepare('', [], attachmentIndex, draft, this.signal)
       )
     }

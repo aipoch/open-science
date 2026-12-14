@@ -536,7 +536,15 @@ it('keeps export unavailable until the latest attachment note has been saved', a
   expect(packageOperation).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'select' }))
 })
 
-it('restores format drafts and export options when the same export returns to selection', async () => {
+async function setupIntroductionExport(resume?: string): Promise<{
+  operation: PackageOperationSnapshot
+  state: { saved: PackageOperationSnapshot['packageAttachmentDraft'] }
+  packageOperation: import('vitest').Mock<
+    (request: PackageOperationRequest) => Promise<PackageOperationSnapshot>
+  >
+  selectFormat: (name: 'html' | 'md') => Promise<void>
+  editor: (name: string) => HTMLTextAreaElement
+}> {
   const operation: PackageOperationSnapshot = {
     ...snapshot,
     summary: {
@@ -547,9 +555,24 @@ it('restores format drafts and export options when the same export returns to se
       packageAttachments: { index: null, readOnly: false }
     }
   }
-  let saved = operation.packageAttachmentDraft
+  if (resume) {
+    operation.htmlDraftId = crypto.randomUUID()
+    operation.packageAttachmentDraft = {
+      baseRevision: 0,
+      files: [],
+      categories: [],
+      introductionFormat: 'html'
+    }
+  }
+  const state = { saved: operation.packageAttachmentDraft }
   const packageOperation = vi.fn(async (request: PackageOperationRequest) => {
-    if (request.action === 'update-attachment-draft') saved = request.draft
+    if (
+      request.action === 'read-attachment-html-draft' &&
+      resume &&
+      request.htmlDraftId === operation.htmlDraftId
+    )
+      return { ...operation, htmlDraftBody: { size: resume.length, content: btoa(resume) } }
+    if (request.action === 'update-attachment-draft') state.saved = request.draft
     return operation
   })
   vi.stubGlobal('api', {
@@ -557,6 +580,7 @@ it('restores format drafts and export options when the same export returns to se
   })
   usePackageOperationStore.getState().receive(operation)
   await act(async () => root.render(<SessionPackageOperation />))
+  await act(async () => button('Attachments').click())
   Element.prototype.scrollIntoView ??= () => undefined
   const selectFormat = async (name: 'md' | 'html'): Promise<void> => {
     const trigger = getByRole(document.body, 'combobox', { name: 'Introduction format' })
@@ -566,10 +590,15 @@ it('restores format drafts and export options when the same export returns to se
   }
   const editor = (name: string): HTMLTextAreaElement =>
     getByRole(document.body, 'textbox', { name }) as HTMLTextAreaElement
+  return { operation, state, packageOperation, selectFormat, editor }
+}
+
+it('restores format drafts and export options when the same export returns to selection', async () => {
+  const { operation, state, packageOperation, selectFormat, editor } =
+    await setupIntroductionExport()
   const pdfNotes = /Include shared PDF notes and annotations/
   const researchFilms = /Include research films/
   const html = '<p>' + 'x'.repeat(PACKAGE_NOTE_INLINE_BYTES) + '</p>'
-  await act(async () => button('Attachments').click())
   await act(async () =>
     fireEvent.change(editor('introduction.md'), { target: { value: '# Markdown draft' } })
   )
@@ -578,6 +607,7 @@ it('restores format drafts and export options when the same export returns to se
   await act(async () => getByRole(document.body, 'checkbox', { name: pdfNotes }).click())
   await act(async () => getByRole(document.body, 'checkbox', { name: researchFilms }).click())
   await act(async () => button('Choose save location…').click())
+  const { saved } = state
   expect(saved?.introduction).toBe(html)
   await act(async () =>
     usePackageOperationStore.getState().receive({
@@ -634,55 +664,82 @@ it('restores format drafts and export options when the same export returns to se
   expect(editor('introduction.html').value).toBe('')
 })
 
-it('blocks an oversized HTML edit and submits the final shortened text', async () => {
-  const operation: PackageOperationSnapshot = {
-    ...snapshot,
-    summary: {
-      metadataBytes: 0,
-      retainedFiles: [],
-      packageAttachments: { index: null, readOnly: false }
-    }
+it('recovers an active HTML draft in a fresh renderer and reuses its version until a failed save', async () => {
+  const introduction = '<h1>New proposal</h1>'
+  const { operation, editor, packageOperation } = await setupIntroductionExport(introduction)
+  expect(editor('introduction.html').value).toBe(introduction)
+  const { queue } = usePackageOperationStore.getState().introductionEditor!
+  const draft = {
+    ...operation.packageAttachmentDraft!,
+    introduction,
+    categories: [{ id: 'cat_a', name: 'A' }]
   }
-  const packageOperation = vi
-    .fn<(request: PackageOperationRequest) => Promise<PackageOperationSnapshot>>()
-    .mockResolvedValue(operation)
-  vi.stubGlobal('api', {
-    sessions: { packageOperation, onPackageOperation: () => () => undefined }
+  const save = async (): Promise<boolean> => {
+    queue.enqueue(draft)
+    return queue.flush()
+  }
+  await act(async () => {
+    packageOperation.mockRejectedValueOnce(new Error('No receipt'))
+    expect(await save()).toBe(false)
+    expect(packageOperation.mock.lastCall?.[0]).toMatchObject({
+      reuseHtmlDraftId: operation.htmlDraftId,
+      draft: { introduction: undefined }
+    })
+    expect(await save()).toBe(true)
+    expect(packageOperation.mock.lastCall?.[0]).toMatchObject({ draft: { introduction } })
+    for (let i = 0; i < 99; i++) expect(await save()).toBe(true)
   })
-  usePackageOperationStore.getState().receive(operation)
-  await act(async () => root.render(<SessionPackageOperation />))
-  await act(async () => button('Attachments').click())
-  Element.prototype.scrollIntoView ??= () => undefined
-  const trigger = getByRole(document.body, 'combobox', { name: 'Introduction format' })
-  await act(async () => fireEvent.keyDown(trigger, { key: 'ArrowDown' }))
-  const option = getByRole(document.body, 'option', { name: 'html' })
-  await act(async () => fireEvent.keyDown(option, { key: 'Enter' }))
+  expect(
+    packageOperation.mock.calls.filter(
+      ([r]) => r.action === 'update-attachment-draft' && r.draft.introduction !== undefined
+    )
+  ).toHaveLength(1)
+})
 
-  const editor = getByRole(document.body, 'textbox', {
-    name: 'introduction.html'
-  }) as HTMLTextAreaElement
+it('blocks an oversized HTML edit and submits the final shortened text', async () => {
+  const { operation, packageOperation, selectFormat, editor } = await setupIntroductionExport()
+  await selectFormat('html')
+  const htmlEditor = (): HTMLTextAreaElement => editor('introduction.html')
   const oversized = 'é'.repeat(PACKAGE_INTRODUCTION_HTML_MAX_BYTES / 2) + 'x'
   const calls = packageOperation.mock.calls.length
-  await act(async () => fireEvent.change(editor, { target: { value: oversized } }))
-  expect(editor.value).toBe(oversized)
-  expect(editor.readOnly).toBe(false)
+  await act(async () => fireEvent.change(htmlEditor(), { target: { value: oversized } }))
+  expect(htmlEditor().value).toBe(oversized)
+  expect(htmlEditor().readOnly).toBe(false)
   expect(button('Choose save location…').disabled).toBe(true)
   expect(packageOperation.mock.calls).toHaveLength(calls)
 
-  await act(async () => fireEvent.change(editor, { target: { value: '<p>Shortened</p>' } }))
+  await act(async () =>
+    usePackageOperationStore.getState().receive({
+      ...operation,
+      packageAttachmentDraft: {
+        baseRevision: 0,
+        files: [],
+        categories: [],
+        introductionFormat: 'html',
+        introduction: ''
+      }
+    })
+  )
+  await act(async () => root.render(<SessionPackageOperation key="resume" />))
+  await act(async () => button('Attachments').click())
+  expect(htmlEditor().value === oversized).toBe(true)
+  expect(button('Choose save location…').disabled).toBe(true)
+  await act(async () => fireEvent.change(htmlEditor(), { target: { value: '<p>Shortened</p>' } }))
   const submit = button('Choose save location…')
-  await act(async () => fireEvent.focusOut(editor, { relatedTarget: submit }))
+  await act(async () => fireEvent.focusOut(htmlEditor(), { relatedTarget: submit }))
   expect(submit.disabled).toBe(false)
   await act(async () => submit.click())
-  expect(packageOperation.mock.calls.slice(calls)).toEqual([
+  expect(packageOperation.mock.calls.slice(calls).filter(([r]) => r.action !== 'snapshot')).toEqual(
     [
-      expect.objectContaining({
-        action: 'update-attachment-draft',
-        draft: expect.objectContaining({ introduction: '<p>Shortened</p>' })
-      })
-    ],
-    [expect.objectContaining({ action: 'select' })]
-  ])
+      [
+        expect.objectContaining({
+          action: 'update-attachment-draft',
+          draft: expect.objectContaining({ introduction: '<p>Shortened</p>' })
+        })
+      ],
+      [expect.objectContaining({ action: 'select' })]
+    ]
+  )
 })
 
 it('keeps punctuation in clickable note mentions and honors an escaped @', async () => {

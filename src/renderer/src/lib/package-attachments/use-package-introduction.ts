@@ -2,12 +2,15 @@ import {
   getPackageIntroduction,
   isPackageIntroductionFilename,
   packageAttachmentPreviewPath,
+  parsePackageNoteDestination,
   resolvePackageNoteLink,
   type PackageAttachmentIndex
 } from '../../../../shared/package-attachment'
-import { caseAttachmentPreviewPath } from '../../../../shared/case-attachments'
 import { imageAttachmentMimeType } from '../../../../shared/uploads'
-import type { ResolvePackageIntroductionImage } from './package-introduction-images'
+import {
+  introductionAttachment,
+  type ResolvePackageIntroductionImage
+} from './package-introduction-images'
 import {
   INTRODUCTION_IMAGE_MAX_BYTES,
   isPackageIntroductionRasterMime
@@ -16,38 +19,30 @@ import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
 import { usePackageAttachments } from './use-package-attachments'
 import { openPackageAttachment, openPackageResourceReference } from './package-attachment-actions'
 
-type ImageScope = { requestId: string } | Pick<PackageAttachmentIndex, 'projectId' | 'sessionId'>
-
 export function resolveIntroductionImage(
   index: PackageAttachmentIndex,
-  scope: ImageScope
+  scope?: { requestId: string }
 ): ResolvePackageIntroductionImage {
+  let images: Map<string, NonNullable<ReturnType<ResolvePackageIntroductionImage>>> | undefined
   return (destination) => {
-    const target = resolvePackageNoteLink(index, destination)
-    if (!target || !('file' in target) || target.file.resource) return undefined
-    const { file } = target
-    const mimeType = imageAttachmentMimeType(file.name, file.mimeType)
-    if (
-      !file.size ||
-      file.size > INTRODUCTION_IMAGE_MAX_BYTES ||
-      !mimeType ||
-      !isPackageIntroductionRasterMime(mimeType)
-    )
-      return undefined
-    const image = { mimeType, size: file.size, maxBytes: INTRODUCTION_IMAGE_MAX_BYTES }
-    return 'requestId' in scope
-      ? {
-          ...image,
-          source: 'caseAttachment',
-          path: caseAttachmentPreviewPath(scope.requestId, file.id, file.sha256)
-        }
-      : {
-          ...image,
-          source: 'packageAttachment',
-          projectId: scope.projectId,
-          sessionId: scope.sessionId,
-          path: packageAttachmentPreviewPath(file.id, file.sha256)
-        }
+    const target = parsePackageNoteDestination(destination)
+    if (!target || !('name' in target)) return undefined
+    // An introduction without package images never needs an image lookup table.
+    if (!images) {
+      images = new Map()
+      for (const file of index.files) {
+        const { name, size } = file
+        if (file.resource || !size || size > INTRODUCTION_IMAGE_MAX_BYTES) continue
+        const mimeType = imageAttachmentMimeType(name, file.mimeType)
+        if (!mimeType || !isPackageIntroductionRasterMime(mimeType)) continue
+        images.set(name.normalize('NFC'), {
+          ...introductionAttachment(index, file, scope),
+          mimeType,
+          size
+        })
+      }
+    }
+    return images.get(target.name)
   }
 }
 
@@ -98,6 +93,6 @@ export function usePackageIntroduction(
       else openPackageResourceReference(group, target.resource)
       return true
     },
-    resolveImage: resolveIntroductionImage(group.index, group.index)
+    resolveImage: resolveIntroductionImage(group.index)
   }
 }

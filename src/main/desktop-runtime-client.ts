@@ -25,14 +25,14 @@ const desktopInstanceId = randomUUID()
 import { createSessionEventHydrator } from '../shared/session-event-hydrator'
 import { createRuntimePayloadClient } from '../shared/runtime-payload-client'
 import { RUNTIME_PAYLOAD_CAPABILITY } from '../shared/runtime-payload-transfer'
+import { PACKAGE_INTRODUCTION_HTML_MAX_BYTES } from '../shared/package-attachment'
 import { desktopDatabaseStartupSchema, desktopStartupEventSchema } from './desktop-startup-contract'
 import type { DatabaseStartupState } from '../shared/database-startup'
 import type { DesktopLifecycleRequest } from './desktop-runtime-lifecycle'
 import type { UploadTransferProgress } from '../shared/uploads'
-import { PACKAGE_INTRODUCTION_HTML_MAX_BYTES } from '../shared/package-attachment'
-import type { PackageOperationRequest } from '../shared/session-package'
 import {
   DESKTOP_HTML_DRAFT_UTF8_CAPABILITY,
+  desktopHtmlDraftArgs,
   desktopNativeRequestSchema,
   desktopNotificationViewSchema,
   desktopDocumentEventSchema,
@@ -59,6 +59,14 @@ import {
 import { connectToDesktopEndpoint, type DesktopEndpoint } from './desktop-connection'
 import { parseRpcJson, stringifyRpcJson } from './rpc-json'
 import { createLogger } from '@aipoch/diagnostics/node'
+
+function encodeHtmlDraft(value: unknown): unknown {
+  // Escaped JSON for larger strings can exceed the 16 MiB frame budget.
+  if (typeof value !== 'string' || value.length <= 2 * 1024 * 1024) return value
+  if (!value.isWellFormed() || Buffer.byteLength(value) > PACKAGE_INTRODUCTION_HTML_MAX_BYTES)
+    throw new ApplicationCommandError('invalid-command-arguments', 'Invalid HTML introduction.')
+  return new TextEncoder().encode(value)
+}
 
 const logger = createLogger('desktop-runtime-client')
 // Includes cancelled handlers from retired attachments until their real resources settle.
@@ -983,33 +991,7 @@ export async function connectDesktopRuntime(options: {
     invoke: async (clientId, channel, args) => {
       if (!channels.includes(channel))
         throw new Error(`Desktop runtime command is unavailable: ${channel}`)
-      if (supportsHtmlDraftUtf8 && channel === 'sessions:package-operation') {
-        const [operation] = args as readonly PackageOperationRequest[]
-        if (
-          operation?.action === 'update-attachment-draft' &&
-          operation.draft?.introductionFormat === 'html'
-        ) {
-          const { introduction } = operation.draft
-          // Above this threshold, JSON escaping can push a legal HTML draft over the frame budget.
-          if (typeof introduction === 'string' && introduction.length > 2 * 1024 * 1024) {
-            if (
-              !introduction.isWellFormed() ||
-              Buffer.byteLength(introduction) > PACKAGE_INTRODUCTION_HTML_MAX_BYTES
-            )
-              throw new ApplicationCommandError(
-                'invalid-command-arguments',
-                'Invalid HTML introduction.'
-              )
-            args = [
-              {
-                ...operation,
-                draft: { ...operation.draft, introduction: Buffer.from(introduction) }
-              },
-              ...args.slice(1)
-            ]
-          }
-        }
-      }
+      if (supportsHtmlDraftUtf8) args = desktopHtmlDraftArgs(channel, args, encodeHtmlDraft)
       const invoke: Parameters<typeof createRuntimePayloadClient>[0]['invoke'] = (
         channel,
         args,

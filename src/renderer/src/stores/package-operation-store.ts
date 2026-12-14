@@ -4,21 +4,101 @@ import type {
   BrowserPackageTransfer,
   PackageOperationSnapshot
 } from '../../../shared/session-package'
-import type {
-  PackageAttachmentDraft,
-  PackageIntroductionFormat
+import { createPackageAttachmentDraftSave } from '../components/package-attachment-draft-save'
+import {
+  PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
+  type PackageAttachmentDraft,
+  type PackageIntroductionFormat
 } from '../../../shared/package-attachment'
 
 export type IntroductionSource = Pick<PackageAttachmentDraft, 'introduction' | 'introductionPages'>
-export type PackageIntroductionEditorMemory = {
-  sources: Partial<Record<PackageIntroductionFormat, IntroductionSource>>
-  oversizedHtml?: string
-  uploadedText: Map<string, string>
-  uploadedImages: Map<string, File>
-}
+export class PackageIntroductionEditor {
+  readonly sources: Partial<Record<PackageIntroductionFormat, IntroductionSource>> = {}
+  readonly uploadedText = new Map<string, string>()
+  readonly uploadedImages = new Map<string, File>()
+  private confirmed?: { id: string; text: string }
+  private measured?: { text: string; bytes: number }
+  current?: PackageAttachmentDraft
+  private failure?: { cause: unknown }
+  private listeners?: {
+    notify: (failure?: { cause: unknown }) => void
+    saved: (draft: PackageAttachmentDraft) => void
+  }
 
-export function createPackageIntroductionEditorMemory(): PackageIntroductionEditorMemory {
-  return { sources: {}, uploadedText: new Map(), uploadedImages: new Map() }
+  constructor(readonly operationId: string) {}
+
+  subscribe(listeners: NonNullable<PackageIntroductionEditor['listeners']>): () => void {
+    this.listeners = listeners
+    if (this.queue.hasUnsavedChanges()) listeners.notify(this.failure)
+    return () => {
+      if (this.listeners === listeners) this.listeners = undefined
+    }
+  }
+
+  remember(
+    draft: PackageAttachmentDraft,
+    format: PackageIntroductionFormat,
+    restoredId?: string
+  ): void {
+    const { introduction, introductionPages } = draft
+    this.sources[format] = { introduction, introductionPages }
+    this.current = draft
+    if (restoredId && introduction) this.confirmed = { id: restoredId, text: introduction }
+  }
+
+  restore(saved: PackageAttachmentDraft, id?: string): PackageAttachmentDraft {
+    if (saved.introductionFormat !== 'html') return saved
+    const introduction = this.sources.html?.introduction
+    if (
+      this.bytes(introduction) > PACKAGE_INTRODUCTION_HTML_MAX_BYTES ||
+      (saved.introduction === undefined && (!id || id === this.confirmed?.id))
+    )
+      return { ...saved, introduction }
+    return saved
+  }
+
+  bytes(text?: string): number {
+    if (!text) return 0
+    if (this.measured?.text !== text)
+      this.measured = { text, bytes: new TextEncoder().encode(text).length }
+    return this.measured.bytes
+  }
+
+  oversized(draft: PackageAttachmentDraft): boolean {
+    return (
+      draft.introductionFormat === 'html' &&
+      this.bytes(draft.introduction) > PACKAGE_INTRODUCTION_HTML_MAX_BYTES
+    )
+  }
+
+  readonly queue = createPackageAttachmentDraftSave<PackageAttachmentDraft>(
+    async (draft) => {
+      const html = draft.introductionFormat === 'html'
+      const oversized = this.oversized(draft)
+      const text = html && !oversized ? draft.introduction : undefined
+      const reuseHtmlDraftId = text && text === this.confirmed?.text ? this.confirmed.id : undefined
+      // A lost reply may mean the owner already replaced the previous version.
+      if (html) this.confirmed = undefined
+      const result = await window.api.sessions.packageOperation({
+        action: 'update-attachment-draft',
+        operationId: this.operationId,
+        ...(reuseHtmlDraftId && { reuseHtmlDraftId }),
+        draft: reuseHtmlDraftId || oversized ? { ...draft, introduction: undefined } : draft
+      })
+      if (
+        reuseHtmlDraftId &&
+        (result?.id !== this.operationId || result.htmlDraftId !== reuseHtmlDraftId)
+      )
+        throw new Error('The HTML introduction changed. Save the draft again.')
+      if (text && result?.id === this.operationId && result.htmlDraftId)
+        this.confirmed = { id: result.htmlDraftId, text }
+      this.listeners?.saved(draft)
+    },
+    (failure) => {
+      this.failure = failure
+      this.listeners?.notify(failure)
+    }
+  )
 }
 
 export const usePackageOperationStore = create<{
@@ -38,7 +118,7 @@ export const usePackageOperationStore = create<{
   threshold: string
   includePdfNotes: boolean
   includeResearchFilms: boolean
-  introductionEditor?: { operationId: string; memory: PackageIntroductionEditorMemory }
+  introductionEditor?: PackageIntroductionEditor
   teamCaseDraft: { name: string; description: string } | null
   retryTeamCaseUpload: boolean
   setThreshold: (threshold: string) => void
@@ -75,7 +155,7 @@ export const usePackageOperationStore = create<{
         operation?.kind === 'export' && packageOperationActive(operation)
           ? state.introductionEditor?.operationId === operation.id
             ? state.introductionEditor
-            : { operationId: operation.id, memory: createPackageIntroductionEditorMemory() }
+            : new PackageIntroductionEditor(operation.id)
           : undefined
       const newReceipt = operation?.browserTransfers?.findLast(
         (transfer) =>

@@ -1,3 +1,7 @@
+import type {
+  AcquireManagedPreviewRequest,
+  ManagedPreviewResource
+} from '../../../../shared/preview-resources'
 import type { ArtifactPreviewResult } from '../../../../shared/artifacts'
 import { PACKAGE_INTRODUCTION_HTML_MAX_BYTES } from '../../../../shared/package-attachment'
 
@@ -14,6 +18,22 @@ const rasterMimeTypes = new Set([
   'image/avif'
 ])
 export const isPackageIntroductionRasterMime = (mime: string): boolean => rasterMimeTypes.has(mime)
+
+// Keep the frame or download capability alive for its consumer, including late acquisitions.
+export async function acquireIntroductionResource(
+  request: AcquireManagedPreviewRequest,
+  signal: AbortSignal
+): Promise<ManagedPreviewResource> {
+  const api = window.api.previewResources
+  const resource = await api.acquire(request)
+  const release = (): void => {
+    void api.release({ resourceId: resource.id }).catch(() => undefined)
+  }
+  if (signal.aborted) release()
+  else signal.addEventListener('abort', release, { once: true })
+  signal.throwIfAborted()
+  return resource
+}
 
 export function decodeIntroduction(preview?: ArtifactPreviewResult): string | undefined {
   if (

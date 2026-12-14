@@ -1,6 +1,8 @@
 import {
   createContext,
   useContext,
+  useEffect,
+  useEffectEvent,
   useMemo,
   useState,
   type ComponentProps,
@@ -12,9 +14,9 @@ import type { ElementContent, Root } from 'hast'
 import { AgentMarkdown, type AgentMarkdownExtension } from '@/components/streamdown/AgentMarkdown'
 import {
   PackageIntroductionImages,
+  introductionImageIdentity,
   type ResolvePackageIntroductionImage
 } from '@/lib/package-attachments/package-introduction-images'
-import { PackageIntroductionImage } from './PackageIntroductionImage'
 
 const PackageNoteLinks = createContext<{
   content: string
@@ -120,21 +122,44 @@ function PackageNoteImage({
   const label = typeof alt === 'string' ? alt : ''
   const source =
     isRelativePackageLink(destination) && !destination.startsWith('#') ? destination : undefined
-  return (
-    <PackageIntroductionImage
+  const image = source ? resolveImage?.(source) : undefined
+  const { t } = useTranslation()
+  const identity = image && introductionImageIdentity(image)
+  const [loaded, setLoaded] = useState<{
+    images: PackageIntroductionImages
+    identity: typeof identity
+    url: string
+  }>()
+  const [failed, setFailed] = useState<string>()
+  const retain = useEffectEvent(() => image && images.retain(image))
+  useEffect(() => {
+    const lease = retain()
+    if (!lease) return
+    void lease.blob
+      .then((blob) => {
+        const url = blob && lease.objectUrl(blob)
+        if (url) setLoaded({ images, identity, url })
+      })
+      .catch(() => undefined)
+    return lease.release
+  }, [identity, images])
+
+  const url = loaded?.images === images && loaded.identity === identity ? loaded.url : undefined
+  if (!url || url === failed) return <span>{label || t('Image unavailable')}</span>
+  const node = (
+    <img
+      src={url}
       alt={label}
-      image={source ? resolveImage?.(source) : undefined}
-      images={images}
-      wrapImage={
-        source && !inAuthorLink && !inFallbackLink
-          ? (image) => (
-              <PackageNoteLink destination={source} imageLabel={label || source}>
-                {image}
-              </PackageNoteLink>
-            )
-          : undefined
-      }
+      decoding="async"
+      loading={image && 'file' in image ? 'lazy' : undefined}
+      onError={() => setFailed(url)}
     />
+  )
+  if (!source || inAuthorLink || inFallbackLink) return node
+  return (
+    <PackageNoteLink destination={source} imageLabel={label || source}>
+      {node}
+    </PackageNoteLink>
   )
 }
 

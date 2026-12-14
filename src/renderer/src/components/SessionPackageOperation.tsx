@@ -636,7 +636,6 @@ export const SessionPackageOperation = ({
     open,
     teamCaseDraft,
     retryTeamCaseUpload,
-    introductionEditor,
     setTeamCaseDraft,
     receive,
     setOpen,
@@ -1546,11 +1545,6 @@ export const SessionPackageOperation = ({
                   key={operation.id}
                   operationId={operation.id}
                   attachmentDraft={operation.packageAttachmentDraft}
-                  introductionMemory={
-                    introductionEditor?.operationId === operation.id
-                      ? introductionEditor.memory
-                      : undefined
-                  }
                   files={operation.files ?? []}
                   summary={operation.summary}
                   defaultTitle={operation.sessionTitle ?? fallbackSessionTitle}

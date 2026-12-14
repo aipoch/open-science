@@ -9,6 +9,28 @@ import { z } from 'zod'
 
 export const DESKTOP_HTML_DRAFT_UTF8_CAPABILITY = 'package-html-draft-utf8-v1'
 
+// Only the negotiated draft field may use the binary wire format. Ordinary arguments still
+// go through the command schema, including unrecognized fields and extra arguments.
+export function desktopHtmlDraftArgs(
+  channel: string,
+  args: readonly unknown[],
+  transform: (value: unknown) => unknown
+): readonly unknown[] {
+  if (channel !== 'sessions:package-operation') return args
+  const operation = args[0] as {
+    action?: unknown
+    draft?: { introduction?: unknown; introductionFormat?: unknown }
+  }
+  if (
+    operation?.action !== 'update-attachment-draft' ||
+    operation.draft?.introductionFormat !== 'html'
+  )
+    return args
+  const introduction = transform(operation.draft.introduction)
+  if (introduction === operation.draft.introduction) return args
+  return [{ ...operation, draft: { ...operation.draft, introduction } }, ...args.slice(1)]
+}
+
 const text = z.string().max(32_768)
 const path = text.refine(isAbsolute, 'Expected an absolute local path.')
 const fileExtension = text.regex(/^(?:\*|[\p{L}\p{N}][\p{L}\p{N}._+-]*)$/u)

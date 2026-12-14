@@ -1,4 +1,11 @@
-import { defaultTreeAdapter, parse, type DefaultTreeAdapterTypes } from 'parse5'
+import {
+  defaultTreeAdapter,
+  Parser,
+  Tokenizer,
+  type DefaultTreeAdapterMap,
+  type DefaultTreeAdapterTypes,
+  type Token
+} from 'parse5'
 import { parsePackageNoteDestination } from '../../../../shared/package-attachment'
 import {
   introductionImageIdentity,
@@ -8,6 +15,19 @@ import {
 
 type ImagePart = { blob: Blob; destination: string }
 const INITIAL_NODE_LIMIT = 10_000
+
+class IntroductionTokenizer extends Tokenizer {
+  protected override _appendCharToCurrentCharacterToken(
+    type: Token.CharacterToken['type'],
+    chars: string
+  ): void {
+    // parse5 7.3 appends to the same token here without advancing its parser state. Keep
+    // the first two characters for the tree builder's single leading newline check.
+    const token = this.currentCharacterToken
+    if (token?.type === type && token.chars.length >= 2) return
+    super._appendCharToCurrentCharacterToken(type, chars)
+  }
+}
 
 // Preserve the author's original HTML, including its doctype and script text. Substitute only
 // package image src attributes, before the browser's preload scanner sees the document.
@@ -24,7 +44,7 @@ export async function introductionDocumentParts(
   const countAllocation = (): void => {
     if (++allocated > INITIAL_NODE_LIMIT) throw new Error('Introduction document is too complex.')
   }
-  const document = parse(content, {
+  const parser = new Parser<DefaultTreeAdapterMap>({
     sourceCodeLocationInfo: true,
     treeAdapter: {
       ...defaultTreeAdapter,
@@ -35,10 +55,19 @@ export async function introductionDocumentParts(
       createCommentNode(data) {
         countAllocation()
         return defaultTreeAdapter.createCommentNode(data)
+      },
+      // Keep text nodes and their merge rules for the traversal limit. Output uses source slices.
+      insertText(parent) {
+        defaultTreeAdapter.insertText(parent, '')
+      },
+      insertTextBefore(parent, _text, reference) {
+        defaultTreeAdapter.insertTextBefore(parent, '', reference)
       }
     }
   })
-  const nodes: DefaultTreeAdapterTypes.Node[] = [document]
+  parser.tokenizer = new IntroductionTokenizer(parser.options, parser)
+  parser.tokenizer.write(content, true)
+  const nodes: DefaultTreeAdapterTypes.Node[] = [parser.document]
   const sources: { startOffset: number; endOffset: number; destination?: string }[] = []
   let visited = 0
   while (nodes.length) {
@@ -59,7 +88,6 @@ export async function introductionDocumentParts(
   // The HTML parser may reorder nodes inside malformed tables; offsets refer to the source.
   sources.sort((a, b) => a.startOffset - b.startOffset)
   const parts: (string | ImagePart)[] = []
-  const byDestination = new Map<string, ImagePart | undefined>()
   const byIdentity = new Map<ReturnType<typeof introductionImageIdentity>, ImagePart | undefined>()
   const releases: Array<() => void> = []
   const releaseImages = (): void => {
@@ -73,26 +101,17 @@ export async function introductionDocumentParts(
       parts.push(content.slice(offset, startOffset))
       offset = endOffset
       if (!destination) continue
-      if (!byDestination.has(destination)) {
-        const image = resolveImage(destination)
-        let part: ImagePart | undefined
-        if (image) {
-          const identity = introductionImageIdentity(image)
-          if (!byIdentity.has(identity)) {
-            const lease = images.retain(image)
-            if (lease) {
-              releases.push(lease.release)
-              const blob = await lease.blob
-              signal.throwIfAborted()
-              if (blob) part = { blob, destination }
-            }
-            byIdentity.set(identity, part)
-          }
-          part = byIdentity.get(identity)
-        }
-        byDestination.set(destination, part)
+      const image = resolveImage(destination)
+      if (!image) continue
+      const identity = introductionImageIdentity(image)
+      if (!byIdentity.has(identity)) {
+        const lease = images.retain(image)
+        if (lease) releases.push(lease.release)
+        const blob = await lease?.blob
+        signal.throwIfAborted()
+        byIdentity.set(identity, blob ? { blob, destination } : undefined)
       }
-      const part = byDestination.get(destination)
+      const part = byIdentity.get(identity)
       if (part) parts.push(part)
     }
     parts.push(content.slice(offset))

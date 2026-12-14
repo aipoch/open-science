@@ -5,7 +5,7 @@ import {
 import type { PackageAttachmentDraft } from '../../../shared/package-attachment'
 import { PackageWebOmissions } from './PackageWebOmissions'
 import { InlineNotice } from '@/components/ui/inline-notice'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Checkbox } from 'radix-ui'
 import {
@@ -33,10 +33,7 @@ import {
   dialogSectionTriggerClassName
 } from '@/components/ui/dialog-chrome'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import {
-  usePackageOperationStore,
-  type PackageIntroductionEditorMemory
-} from '@/stores/package-operation-store'
+import { usePackageOperationStore } from '@/stores/package-operation-store'
 import {
   TEAM_CASE_DESCRIPTION_MAX_LENGTH,
   TEAM_CASE_NAME_MAX_LENGTH,
@@ -133,7 +130,6 @@ export const PackageFileSelection = ({
   files,
   operationId,
   attachmentDraft,
-  introductionMemory,
   summary,
   defaultTitle,
   canUploadToTeam = false,
@@ -148,7 +144,6 @@ export const PackageFileSelection = ({
 }: {
   operationId?: string
   attachmentDraft?: PackageAttachmentDraft
-  introductionMemory?: PackageIntroductionEditorMemory
   files: PackageSelectableFile[]
   summary?: PackageSelectionSummary
   defaultTitle?: string
@@ -169,6 +164,13 @@ export const PackageFileSelection = ({
 }): React.JSX.Element => {
   const { t } = useTranslation()
   const [attachmentBusy, setAttachmentBusy] = useState(false)
+  const handleBusy = useCallback(
+    (busy: boolean, unsaved: boolean) => {
+      setAttachmentBusy(busy)
+      onAttachmentBusyChange?.(busy || unsaved)
+    },
+    [onAttachmentBusyChange]
+  )
   const [attachmentBlocked, setAttachmentBlocked] = useState(false)
   const submitting = useRef(false)
   const attachmentSave = useRef<{ flush: () => Promise<boolean> }>(null)
@@ -967,11 +969,7 @@ export const PackageFileSelection = ({
               key={operationId}
               onSize={onAttachmentSizeChange}
               saved={attachmentDraft}
-              introductionMemory={introductionMemory}
-              onBusy={(busy, unsaved) => {
-                setAttachmentBusy(busy)
-                onAttachmentBusyChange?.(busy || unsaved)
-              }}
+              onBusy={handleBusy}
               onBlocked={setAttachmentBlocked}
               saveRef={attachmentSave}
             />

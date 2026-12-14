@@ -267,6 +267,8 @@ export type PackageOperationSnapshot = {
   packageResourceInvalidFormat?: true
   packageResourceProblem?: PackageResourceProblem
   packageAttachmentDuplicate?: string
+  htmlDraftId?: string
+  htmlDraftBody?: { size: number; content: string }
   packageAttachmentDraft?: PackageAttachmentDraft
   session?: SessionPackageRequest
   sessionTitle?: string
@@ -328,8 +330,14 @@ export const packageOperationRequestSchema = z
       pendingId: z.uuid().optional()
     }),
     z.strictObject({
+      action: z.literal('read-attachment-html-draft'),
+      operationId: identity,
+      htmlDraftId: z.uuid()
+    }),
+    z.strictObject({
       action: z.literal('update-attachment-draft'),
       operationId: identity,
+      reuseHtmlDraftId: z.uuid().optional(),
       draft: packageAttachmentDraftSchema
     }),
     z.strictObject({
@@ -598,6 +606,10 @@ const packageOperationSnapshotSchema: z.ZodType<PackageOperationSnapshot> = z
     packageResourceInvalidFormat: z.literal(true).optional(),
     packageResourceProblem: packageResourceProblemSchema.optional(),
     packageAttachmentDuplicate: z.string().min(1).max(512).optional(),
+    htmlDraftId: z.uuid().optional(),
+    htmlDraftBody: z
+      .strictObject({ size: z.number().int().positive(), content: z.string() })
+      .optional(),
     packageAttachmentDraft: packageAttachmentDraftSchema.optional(),
     session: sessionPackageRequestSchema.optional(),
     sessionTitle: z.string().max(1000).optional(),

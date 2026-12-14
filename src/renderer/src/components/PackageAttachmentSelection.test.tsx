@@ -136,6 +136,21 @@ async function chooseFormat(trigger: HTMLElement, value: 'md' | 'html'): Promise
   await act(async () => fireEvent.keyDown(option, { key: 'Enter' }))
 }
 
+const introIndex = (format: 'html' | 'md', size = 1, count = 1): PackageAttachmentIndex => {
+  const index = savedIndex(count)
+  if (format === 'html') index.introductionFormat = format
+  const name = 'introduction.' + format
+  Object.assign(index.files[0], { name, originalName: name, size })
+  return index
+}
+
+async function pick(selector: string, ...files: File[]): Promise<void> {
+  await act(async () => fireEvent.change(container.querySelector(selector)!, { target: { files } }))
+}
+
+const pickFile = (): Promise<void> =>
+  pick('[role="tabpanel"] input[multiple]', new File(['x'], 'new.txt'))
+
 it('only submits the selected introduction while restoring both drafts during format changes', async () => {
   const { ui, updates } = await render(savedIndex())
   const format = ui.getByRole('combobox', { name: 'Introduction format' })
@@ -167,9 +182,7 @@ it('only submits the selected introduction while restoring both drafts during fo
 })
 
 it('opens the stored HTML introduction even when a historical Markdown file is present', async () => {
-  const index = savedIndex(2)
-  index.introductionFormat = 'html'
-  index.files[0].name = index.files[0].originalName = 'introduction.html'
+  const index = introIndex('html', 1, 2)
   index.files[1].name = index.files[1].originalName = 'introduction.md'
   const { ui } = await render(index, undefined, undefined, '<h1>Saved</h1>')
   expect(ui.getByRole('combobox', { name: 'Introduction format' }).textContent).toBe('html')
@@ -238,15 +251,9 @@ it('reads an exact-limit HTML replacement as UTF-8 and keeps it through rejected
 }, 30_000)
 
 it('loads an existing large HTML introduction once when opening the editor', async () => {
-  const index = savedIndex(1)
-  const [file] = index.files
-  index.introductionFormat = 'html'
   const text = 'a'.repeat(PACKAGE_NOTE_INLINE_BYTES + 1)
-  Object.assign(file, {
-    name: 'introduction.html',
-    originalName: 'introduction.html',
-    size: text.length
-  })
+  const index = introIndex('html', text.length)
+  const [file] = index.files
   const read = vi.fn(async () => ({
     encoding: 'base64',
     size: file.size,
@@ -279,13 +286,7 @@ it('loads an existing large HTML introduction once when opening the editor', asy
 })
 
 it('offers a download for an oversized historical HTML introduction without reading its text', async () => {
-  const index = savedIndex(1)
-  index.introductionFormat = 'html'
-  Object.assign(index.files[0], {
-    name: 'introduction.html',
-    originalName: 'introduction.html',
-    size: PACKAGE_INTRODUCTION_HTML_MAX_BYTES + 1
-  })
+  const index = introIndex('html', PACKAGE_INTRODUCTION_HTML_MAX_BYTES + 1)
   const { ui, packageOperation, flush } = await render(index)
   expect(ui.queryByRole('textbox', { name: 'introduction.html' })).toBeNull()
   expect(ui.getByRole('button', { name: /download/i })).toBeDefined()
@@ -295,15 +296,9 @@ it('offers a download for an oversized historical HTML introduction without read
 })
 
 it('keeps the saved introduction identity when an empty replacement removes its text', async () => {
-  const index = savedIndex(1)
-  index.introductionFormat = 'html'
-  index.files[0].name = index.files[0].originalName = 'introduction.html'
+  const index = introIndex('html')
   const { ui, updates } = await render(index, undefined, undefined, '<p>Original</p>')
-  await act(async () =>
-    fireEvent.change(container.querySelector('input[accept=".html"]')!, {
-      target: { files: [new File([], 'empty.html')] }
-    })
-  )
+  await pick('input[accept=".html"]', new File([], 'empty.html'))
   expect(
     (ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLTextAreaElement).value
   ).toBe('')
@@ -315,59 +310,35 @@ it('keeps the saved introduction identity when an empty replacement removes its 
   })
 })
 
-it('counts a stored zero-byte introduction until the editor removes it', async () => {
-  const index = savedIndex(100)
-  index.files[0].name = index.files[0].originalName = 'introduction.md'
-  index.files[0].size = 0
-  const { ui, updates } = await render(index)
-  const input = ui.getByRole('tabpanel', { name: 'Files' }).querySelector('input[multiple]')!
-  const uploadFile = async (): Promise<void> => {
-    await act(async () =>
-      fireEvent.change(input, { target: { files: [new File(['x'], 'new.txt')] } })
+it.each([0, 1])(
+  'counts a stored note with %i hidden slots and frees capacity on clear or switch',
+  async (reservedFileCount) => {
+    const index = introIndex('md', reservedFileCount, 100 - reservedFileCount)
+    const { ui, updates, stageLocalFile } = await render(
+      index,
+      undefined,
+      undefined,
+      reservedFileCount ? 'M' : '',
+      { reservedFileCount }
     )
+    await pickFile()
+    expect(ui.getByRole('alert').textContent).toContain('Too many attachments')
+    expect(stageLocalFile).not.toHaveBeenCalled()
+    expect(updates).toHaveLength(0)
+    if (reservedFileCount) {
+      await chooseFormat(ui.getByRole('combobox', { name: 'Introduction format' }), 'html')
+      await pick('input[accept=".html"]', new File(['<p>H</p>'], 'note.html'))
+    } else await pick('input[accept=".md"]', new File([], 'empty.md'))
+    await pickFile()
+    expect(updates.at(-1)?.files.at(-1)?.originalName).toBe('new.txt')
+    expect(updates.at(-1)?.introduction).toBe(reservedFileCount ? '<p>H</p>' : '')
+    if (reservedFileCount) {
+      await chooseFormat(ui.getByRole('combobox', { name: 'Introduction format' }), 'md')
+      expect(ui.getByRole('alert').textContent).toContain('Too many attachments')
+      expect(updates.at(-1)?.introductionFormat).toBe('html')
+    }
   }
-  await uploadFile()
-  expect(updates).toHaveLength(0)
-  await act(async () =>
-    fireEvent.change(container.querySelector('input[accept=".md"]')!, {
-      target: { files: [new File([], 'empty.md')] }
-    })
-  )
-  await uploadFile()
-  expect(updates.at(-1)?.files.at(-1)?.originalName).toBe('new.txt')
-})
-
-it('reserves the hidden legacy file slot and allows replacing the format at capacity', async () => {
-  const index = savedIndex(99)
-  Object.assign(index.files[0], { name: 'introduction.md', originalName: 'introduction.md' })
-  const { ui, updates, stageLocalFile } = await render(index, undefined, undefined, 'M', {
-    reservedFileCount: 1
-  })
-  const input = ui.getByRole('tabpanel', { name: 'Files' }).querySelector('input[multiple]')!
-  const uploadFile = async (): Promise<void> => {
-    await act(async () =>
-      fireEvent.change(input, { target: { files: [new File(['x'], 'new.txt')] } })
-    )
-  }
-  await uploadFile()
-  expect(ui.getByRole('alert').textContent).toContain('Too many attachments')
-  expect(stageLocalFile).not.toHaveBeenCalled()
-  const format = ui.getByRole('combobox', { name: 'Introduction format' })
-  await chooseFormat(format, 'html')
-  await act(async () =>
-    fireEvent.change(container.querySelector('input[accept=".html"]')!, {
-      target: { files: [new File(['<p>H</p>'], 'note.html')] }
-    })
-  )
-  await uploadFile()
-  expect(updates.at(-1)).toMatchObject({
-    introductionFormat: 'html',
-    introduction: '<p>H</p>',
-    files: expect.arrayContaining([expect.objectContaining({ originalName: 'new.txt' })])
-  })
-  await chooseFormat(format, 'md')
-  expect(format.textContent).toBe('html')
-})
+)
 
 it('offers to reload saved Markdown when its edited pages refer to older bytes', async () => {
   const index = savedIndex(1)

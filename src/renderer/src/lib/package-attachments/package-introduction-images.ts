@@ -1,4 +1,6 @@
-import type { AcquireManagedPreviewRequest } from '../../../../shared/preview-resources'
+import type { PackageAttachmentIndex } from '../../../../shared/package-attachment'
+import { packageAttachmentPreviewPath } from '../../../../shared/package-attachment'
+import { caseAttachmentPreviewPath } from '../../../../shared/case-attachments'
 import {
   INTRODUCTION_IMAGE_COUNT_LIMIT,
   INTRODUCTION_IMAGE_MAX_BYTES,
@@ -11,10 +13,28 @@ export type PackageIntroductionAttachment =
   | { source: 'packageAttachment'; path: string; projectId: string; sessionId: string }
   | { source: 'caseAttachment'; path: string }
 
+export function introductionAttachment(
+  index: PackageAttachmentIndex,
+  file: PackageAttachmentIndex['files'][number],
+  scope?: { requestId: string }
+): PackageIntroductionAttachment {
+  const { id, sha256 } = file
+  if (scope)
+    return {
+      source: 'caseAttachment',
+      path: caseAttachmentPreviewPath(scope.requestId, id, sha256)
+    }
+  return {
+    source: 'packageAttachment',
+    projectId: index.projectId,
+    sessionId: index.sessionId,
+    path: packageAttachmentPreviewPath(id, sha256)
+  }
+}
+
 type IndexedImage = PackageIntroductionAttachment & {
   size: number
   mimeType: string
-  maxBytes?: number
 }
 type DraftImage = { file: File; mimeType: string }
 type IntroductionImage = IndexedImage | DraftImage
@@ -37,14 +57,9 @@ async function readImage(image: IntroductionImage, signal: AbortSignal): Promise
   signal.throwIfAborted()
   if ('file' in image) return image.file.slice(0, image.file.size, image.mimeType)
 
-  const { size, mimeType, maxBytes, ...attachment } = image
+  const { size, mimeType, ...attachment } = image
   const api = window.api.previewResources
-  const request: AcquireManagedPreviewRequest = {
-    ...attachment,
-    mimeType,
-    maxBytes: Math.min(size, maxBytes ?? size)
-  }
-  const resource = await api.acquire(request)
+  const resource = await api.acquire({ ...attachment, mimeType, maxBytes: size })
   try {
     signal.throwIfAborted()
     if (resource.size !== size) throw new Error('Introduction image changed while reading.')
@@ -76,12 +91,12 @@ export class PackageIntroductionImages {
   constructor(private readonly read: ReadImage = readImage) {}
 
   retain(image: IntroductionImage): ImageUse | undefined {
-    const key = introductionImageIdentity(image)
     const size = 'file' in image ? image.file.size : image.size
     if (!Number.isSafeInteger(size) || size <= 0 || size > INTRODUCTION_IMAGE_MAX_BYTES)
       return undefined
     if (!isPackageIntroductionRasterMime(image.mimeType)) return undefined
 
+    const key = introductionImageIdentity(image)
     let entry = this.entries.get(key)
     if (!entry) {
       if (
@@ -93,14 +108,10 @@ export class PackageIntroductionImages {
       const controller = new AbortController()
       const { signal } = controller
       const blob = Promise.resolve()
-        .then(() => {
-          signal.throwIfAborted()
-          return this.read(image, signal)
-        })
-        .then((blob) => {
-          if (!signal.aborted && blob && blob.size > 0 && blob.size <= size) return blob
-          return undefined
-        })
+        .then(() => (signal.aborted ? undefined : this.read(image, signal)))
+        .then((blob) =>
+          !signal.aborted && blob && blob.size > 0 && blob.size <= size ? blob : undefined
+        )
         .catch(() => undefined)
       entry = { blob, size, references: 0, controller }
       this.entries.set(key, entry)

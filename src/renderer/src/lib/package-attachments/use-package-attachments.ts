@@ -1,5 +1,8 @@
 import { useCallback, useSyncExternalStore } from 'react'
-import type { PackageAttachmentGroup } from '../../../../shared/package-attachment'
+import {
+  filterInactivePackageIntroduction,
+  type PackageAttachmentGroup
+} from '../../../../shared/package-attachment'
 
 type Result = { groups: PackageAttachmentGroup[]; error?: string }
 type ProjectQuery = {
@@ -27,7 +30,12 @@ function createProjectQuery(projectId: string): ProjectQuery {
     void api
       .list({ projectId })
       .then(
-        (groups) => ({ groups }),
+        (groups) => ({
+          groups: groups.map((group) => ({
+            ...group,
+            index: filterInactivePackageIntroduction(group.index)
+          }))
+        }),
         (error) => ({ groups: result.groups, error: String(error) })
       )
       .then((next) => {

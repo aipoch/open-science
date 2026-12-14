@@ -1,10 +1,9 @@
 // @vitest-environment jsdom
-import { getByRole, queryByRole } from '@testing-library/dom'
-import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, type RenderResult } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { useDesktopRuntimeRecoveryStore } from '@/stores/desktop-runtime-recovery-store'
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
+import type { ArtifactPreviewResult } from '../../../../../../shared/artifacts'
 import { caseAttachmentPreviewPath } from '../../../../../../shared/case-attachments'
 import {
   PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
@@ -16,7 +15,14 @@ import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../../../../shared/web-event-
 import { PackageIntroductionHtmlPreview } from './PackageIntroductionHtmlPreview'
 
 const html = '\ufeff<!doctype html><h1>实验</h1><script>document.title = "Loaded"</script>'
-const bytes = Buffer.from(html)
+const encoded = (content: string): ArtifactPreviewResult => ({
+  content: Buffer.from(content).toString('base64'),
+  encoding: 'base64',
+  size: Buffer.byteLength(content),
+  truncated: false
+})
+const draftFrame = { source: 'html-draft-frame', path: 'draft.html' }
+const frameResource = { id: 'frame', url: 'about:blank' }
 const file = {
   id: 'att_intro',
   name: 'introduction.html',
@@ -25,7 +31,7 @@ const file = {
   categoryId: null,
   addedAt: '2026-12-01T00:00:00Z',
   sha256: 'a'.repeat(64),
-  size: bytes.byteLength
+  size: Buffer.byteLength(html)
 }
 const group: PackageAttachmentGroup = {
   title: 'Package',
@@ -40,57 +46,89 @@ const group: PackageAttachmentGroup = {
     files: [file]
   }
 }
-const item: PreviewFileItem = {
-  id: 'intro',
-  type: 'file',
+const workspaceAttachment = {
   source: 'packageAttachment',
-  format: 'html',
   projectId: group.index.projectId,
   sessionId: group.index.sessionId,
-  title: file.name,
-  name: file.name,
-  path: packageAttachmentPreviewPath(file.id, file.sha256),
-  isPackageNote: true
-}
-const caseItem: PreviewFileItem = {
-  ...item,
+  path: packageAttachmentPreviewPath(file.id, file.sha256)
+} as const
+const caseAttachment = {
   source: 'caseAttachment',
   path: caseAttachmentPreviewPath('3ffb2d10-6582-41cb-9ba2-8f13de3bd50c', file.id, file.sha256)
+} as const
+
+function renderIntroduction(surface = 'workspace', size?: number): RenderResult {
+  const isCase = surface === 'case'
+  if (surface.endsWith('web'))
+    document.documentElement.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
+  if (surface === 'local web')
+    document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'local')
+  const item: PreviewFileItem = {
+    id: 'intro',
+    type: 'file',
+    format: 'html',
+    title: file.name,
+    name: file.name,
+    isPackageNote: true,
+    ...(isCase ? { ...caseAttachment, sessionId: '', size } : workspaceAttachment)
+  }
+  return render(
+    <PackageIntroductionHtmlPreview
+      item={item}
+      caseIntroduction={isCase ? { revision: 2, onOpenLink: () => false } : undefined}
+    />
+  )
+}
+
+type FramePort = {
+  postMessage: Mock<(message: { parts: (string | { blob: Blob })[] }) => void>
+  close: Mock<() => void>
+  onmessage: (event: { data: string }) => void
+}
+
+async function connectFrame(): Promise<{ frame: HTMLIFrameElement; port: FramePort }> {
+  const frame = (await screen.findByTitle('Preview of introduction.html')) as HTMLIFrameElement
+  const port: FramePort = {
+    postMessage: vi.fn(),
+    close: vi.fn(),
+    onmessage: vi.fn<(event: { data: string }) => void>()
+  }
+  await act(async () => {
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: frame.contentWindow,
+        origin: 'null',
+        data: { htmlDraftFrame: frame.src.split('#')[1] },
+        ports: [port as unknown as MessagePort]
+      })
+    )
+  })
+  return { frame, port }
 }
 
 describe('HTML package introduction preview', () => {
-  let container: HTMLDivElement
-  let root: Root
   const read = vi.fn()
   const list = vi.fn()
   const acquire = vi.fn()
+  const readRange = vi.fn()
   const release = vi.fn()
 
   beforeEach(() => {
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     useDesktopRuntimeRecoveryStore.setState({ phase: 'connected', epoch: 0, closing: false })
-    read.mockReset().mockResolvedValue({
-      content: bytes.toString('base64'),
-      encoding: 'base64',
-      size: bytes.byteLength,
-      truncated: false
-    })
-    list.mockReset().mockResolvedValue([group])
-    acquire.mockReset().mockResolvedValue({ id: 'frame', url: 'about:blank' })
-    release.mockReset().mockResolvedValue(undefined)
-    window.api = {
+    vi.resetAllMocks()
+    read.mockResolvedValue(encoded(html))
+    list.mockResolvedValue([group])
+    acquire.mockResolvedValue(frameResource)
+    release.mockResolvedValue(undefined)
+    vi.stubGlobal('api', {
       packageAttachments: { list, read },
       caseAttachments: { read },
-      previewResources: { acquire, release }
-    } as unknown as Window['api']
-    container = document.createElement('div')
-    document.body.appendChild(container)
-    root = createRoot(container)
+      previewResources: { acquire, readRange, release }
+    })
   })
 
-  afterEach(async () => {
-    await act(async () => root.unmount())
-    container.remove()
+  afterEach(() => {
+    cleanup()
     document.documentElement.removeAttribute(WEB_EVENT_SURFACE_ATTRIBUTE)
     document.documentElement.removeAttribute(WEB_CALLER_LOCATION_ATTRIBUTE)
     vi.restoreAllMocks()
@@ -100,19 +138,8 @@ describe('HTML package introduction preview', () => {
   it.each(['workspace', 'case', 'local web', 'remote web'])(
     'opens the %s introduction in the ordinary HTML sandbox',
     async (surface) => {
-      if (surface.endsWith('web'))
-        document.documentElement.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
-      if (surface === 'local web')
-        document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'local')
-      const onOpenLink = vi.fn(() => false)
-      await act(async () =>
-        root.render(
-          <PackageIntroductionHtmlPreview
-            item={surface === 'case' ? caseItem : item}
-            caseIntroduction={surface === 'case' ? { revision: 2, onOpenLink } : undefined}
-          />
-        )
-      )
+      const { unmount } = renderIntroduction(surface)
+      const { frame, port } = await connectFrame()
       expect(read).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           attachmentId: file.id,
@@ -122,43 +149,17 @@ describe('HTML package introduction preview', () => {
         })
       )
       expect(acquire).toHaveBeenCalledExactlyOnceWith(
-        surface === 'remote web'
-          ? {
-              source: 'packageAttachment',
-              projectId: item.projectId,
-              sessionId: item.sessionId,
-              path: item.path,
-              introductionFrame: true
-            }
-          : { source: 'html-draft-frame', path: 'draft.html' }
+        surface === 'remote web' ? { ...workspaceAttachment, introductionFrame: true } : draftFrame
       )
-      const frame = container.querySelector('iframe')!
       expect(frame.getAttribute('sandbox')).toBe('allow-scripts')
       expect(frame.getAttribute('referrerpolicy')).toBe('no-referrer')
-      const channel = {
-        postMessage: vi.fn(),
-        close: vi.fn(),
-        onmessage: undefined as ((event: { data: string }) => void) | undefined
-      }
-      await act(async () => {
-        window.dispatchEvent(
-          new MessageEvent('message', {
-            source: frame.contentWindow,
-            origin: 'null',
-            data: { htmlDraftFrame: frame.src.split('#')[1] },
-            ports: [channel as unknown as MessagePort]
-          })
-        )
-      })
-      expect(channel.postMessage).toHaveBeenCalledExactlyOnceWith({ parts: [html] })
-      await act(async () => channel.onmessage?.({ data: './missing.png' }))
-      expect(getByRole(container, 'alert').textContent).toContain(
-        'could not be found in this package'
-      )
-      await act(async () => getByRole(container, 'button', { name: 'Dismiss' }).click())
-      expect(queryByRole(container, 'alert')).toBeNull()
-      await act(async () => root.render(null))
-      expect(channel.close).toHaveBeenCalledOnce()
+      expect(port.postMessage).toHaveBeenCalledExactlyOnceWith({ parts: [html] })
+      act(() => port.onmessage({ data: './missing.png' }))
+      expect(screen.getByRole('alert').textContent).toContain('could not be found in this package')
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+      expect(screen.queryByRole('alert')).toBeNull()
+      unmount()
+      expect(port.close).toHaveBeenCalledOnce()
       expect(release).toHaveBeenCalledExactlyOnceWith({ resourceId: 'frame' })
     }
   )
@@ -174,43 +175,62 @@ describe('HTML package introduction preview', () => {
         mimeType: 'application/octet-stream'
       })
       const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
-      await act(async () =>
-        root.render(
-          <PackageIntroductionHtmlPreview
-            item={surface === 'case' ? { ...caseItem, size } : item}
-            caseIntroduction={
-              surface === 'case' ? { revision: 2, onOpenLink: () => false } : undefined
-            }
-          />
-        )
-      )
+      const { container, unmount } = renderIntroduction(surface, size)
+      const download = await screen.findByRole('button', { name: 'Download' })
       expect(container.querySelector('iframe')).toBeNull()
       expect(read).not.toHaveBeenCalled()
       expect(acquire).not.toHaveBeenCalled()
-      await act(async () => getByRole(container, 'button', { name: 'Download' }).click())
-      expect(acquire).toHaveBeenCalledExactlyOnceWith(
-        surface === 'case'
-          ? { source: 'caseAttachment', path: caseItem.path, purpose: 'download' }
-          : {
-              source: 'packageAttachment',
-              projectId: item.projectId,
-              sessionId: item.sessionId,
-              path: item.path,
-              purpose: 'download'
-            }
-      )
+      await act(async () => fireEvent.click(download))
+      const attachment = surface === 'case' ? caseAttachment : workspaceAttachment
+      expect(acquire).toHaveBeenCalledExactlyOnceWith({ ...attachment, purpose: 'download' })
       expect(click).toHaveBeenCalledOnce()
       expect(click.mock.contexts[0]).toMatchObject({ download: 'introduction.html' })
       expect(release).not.toHaveBeenCalled()
-      await act(async () => root.render(null))
+      unmount()
       expect(release).toHaveBeenCalledExactlyOnceWith({ resourceId: 'download' })
     }
   )
 
+  it('sends one verified image Blob for 33 package path aliases', async () => {
+    const image = { ...file, id: 'att_plot', name: 'plot.png', mimeType: 'image/png', size: 4 }
+    const path = packageAttachmentPreviewPath(image.id, image.sha256)
+    const aliases = ['plot.png', './plot.png', 'attachment/plot.png', './attachment/plot.png']
+    read.mockResolvedValue(
+      encoded(
+        Array.from(
+          { length: 33 },
+          (_, i) => '<img src="' + aliases[i % aliases.length] + '">'
+        ).join('')
+      )
+    )
+    list.mockResolvedValue([{ ...group, index: { ...group.index, files: [file, image] } }])
+    acquire.mockResolvedValueOnce(frameResource).mockResolvedValueOnce({
+      id: 'image',
+      size: image.size,
+      mimeType: image.mimeType
+    })
+    readRange.mockResolvedValue({ begin: 0, end: 4, total: 4, data: new Uint8Array(4) })
+
+    renderIntroduction()
+    const { port } = await connectFrame()
+    expect(acquire.mock.calls).toEqual([
+      [draftFrame],
+      [{ ...workspaceAttachment, path, maxBytes: image.size, mimeType: image.mimeType }]
+    ])
+    expect(readRange).toHaveBeenCalledExactlyOnceWith({ resourceId: 'image', begin: 0, end: 4 })
+    expect(release).toHaveBeenCalledExactlyOnceWith({ resourceId: 'image' })
+    expect(port.postMessage).toHaveBeenCalledOnce()
+    const { parts } = port.postMessage.mock.calls[0][0]
+    const images = parts.filter((part) => typeof part !== 'string')
+    expect(images).toHaveLength(33)
+    expect(new Set(images).size).toBe(1)
+    expect(images[0].blob).toMatchObject({ size: image.size, type: image.mimeType })
+  })
+
   it('rejects invalid UTF-8 before it reaches the sandbox', async () => {
     read.mockResolvedValue({ content: '/w==', encoding: 'base64', size: 1, truncated: false })
-    await act(async () => root.render(<PackageIntroductionHtmlPreview item={item} />))
-    expect(container.textContent).toContain("HTML couldn't be read for preview")
+    renderIntroduction()
+    await screen.findByText("HTML couldn't be read for preview")
     expect(acquire).not.toHaveBeenCalled()
   })
 })

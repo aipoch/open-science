@@ -1750,10 +1750,11 @@ export class SessionPackageDesktop {
                                   budgetSignal
                                 )
                                 preparedAttachments =
-                                  await this.options.service.packageAttachments.saveForExport(
+                                  await this.options.service.packageAttachments.commit(
                                     request,
                                     attachmentOperationId,
                                     draft,
+                                    'stage-format-change',
                                     prepared,
                                     AbortSignal.any([signal, budgetSignal])
                                   )

@@ -508,13 +508,10 @@ export class PackageAttachmentStore {
     return this.serial(dir, async () => {
       const stored = await this.readCurrentIndex(identity, dir, true)
       const index = stored && filterInactivePackageIntroduction(stored)
-      const selectedName = packageIntroductionFilename(getPackageIntroductionFormat(stored))
-      const reservedFileCount =
-        stored?.files.filter(
-          ({ name, resource }) =>
-            !resource && isPackageIntroductionFilename(name) && name !== selectedName
-        ).length ?? 0
       const note = getPackageIntroduction(index)
+      const reservedFileCount = stored?.files.filter(
+        (file) => !file.resource && file !== note && isPackageIntroductionFilename(file.name)
+      ).length
       let introduction: string | undefined
       if (note && note.size <= PACKAGE_NOTE_INLINE_BYTES) {
         await assertRegularStoragePath(dir, note.name)
@@ -523,9 +520,7 @@ export class PackageAttachmentStore {
         try {
           const bytes = await preview.readRange(0, note.size)
           if (!html || isUtf8(bytes))
-            introduction = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString(
-              'utf8'
-            )
+            introduction = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes)
         } finally {
           await preview.close()
         }
@@ -542,57 +537,21 @@ export class PackageAttachmentStore {
     identity: SessionPackageRequest,
     operationId: string,
     draft: PackageAttachmentDraft,
-    lockForExport = false,
+    mode: 'save' | 'lock-for-export' | 'stage-format-change' = 'save',
     prepared?: AsyncIterable<PreparedPackageResource> | Iterable<PreparedPackageResource>,
     signal?: AbortSignal
-  ): Promise<void> {
-    await this.commitDraft(identity, operationId, draft, { lockForExport, prepared, signal })
-  }
-
-  saveForExport(
-    identity: SessionPackageRequest,
-    operationId: string,
-    draft: PackageAttachmentDraft,
-    prepared?: AsyncIterable<PreparedPackageResource> | Iterable<PreparedPackageResource>,
-    signal?: AbortSignal
-  ): Promise<PreparedAttachmentExport | undefined> {
-    return this.commitDraft(identity, operationId, draft, {
-      lockForExport: true,
-      deferFormatChange: true,
-      prepared,
-      signal
-    })
-  }
-
-  private commitDraft(
-    identity: SessionPackageRequest,
-    operationId: string,
-    draft: PackageAttachmentDraft,
-    {
-      lockForExport,
-      deferFormatChange,
-      prepared,
-      signal
-    }: {
-      lockForExport: boolean
-      deferFormatChange?: boolean
-      prepared?: AsyncIterable<PreparedPackageResource> | Iterable<PreparedPackageResource>
-      signal?: AbortSignal
-    }
   ): Promise<PreparedAttachmentExport | undefined> {
     const dir = this.directory(identity)
     return this.serial(dir, async () => {
       signal?.throwIfAborted()
       if (this.preparedExports.has(dir))
         throw new Error('This session is being exported. Try again when it finishes.')
-      await this.recover(identity, dir)
-      const stored = await optional(readIndex(dir, 'attachment.json'))
+      const stored = (await this.readCurrentIndex(identity, dir, true)) ?? undefined
       const old = stored && filterInactivePackageIntroduction(stored)
       if ((old?.revision ?? 0) !== draft.baseRevision)
         throw new Error('Package attachments changed. Review the updated selection.')
       const introductionFormat = draft.introductionFormat ?? old?.introductionFormat
       const formatChanged = (introductionFormat ?? 'md') !== getPackageIntroductionFormat(old)
-      const defer = deferFormatChange && formatChanged
       const introductionName = packageIntroductionFilename(introductionFormat ?? 'md')
       const introductionMimeType = introductionFormat === 'html' ? 'text/html' : 'text/markdown'
       const { introduction, introductionPages: pages } = draft
@@ -837,7 +796,7 @@ export class PackageAttachmentStore {
         ) {
           await defaultFileDurability.syncDirectory(incoming)
           signal?.throwIfAborted()
-          if (defer) {
+          if (mode === 'stage-format-change' && formatChanged) {
             await writeDurableJsonFile(join(incoming, 'index.json'), JSON.stringify(index))
             signal?.throwIfAborted()
             this.preparedExports.add(dir)
@@ -872,7 +831,7 @@ export class PackageAttachmentStore {
           await this.recover(identity, dir)
         }
       }
-      if (lockForExport) this.exports.add(dir)
+      if (mode !== 'save') this.exports.add(dir)
       return undefined
     })
   }

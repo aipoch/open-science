@@ -13,9 +13,9 @@ import {
 } from '../../../../../shared/package-attachment'
 import {
   MANAGED_PREVIEW_LOAD_ERROR,
-  type AcquireManagedPreviewRequest,
-  type ManagedPreviewResource
+  type AcquireManagedPreviewRequest
 } from '../../../../../shared/preview-resources'
+import { acquireIntroductionResource } from '@/lib/package-attachments/package-introduction-content'
 import { introductionDocumentParts } from '@/lib/package-attachments/package-introduction-document'
 import { ErrorNotice } from '@/components/error-notice'
 
@@ -42,28 +42,25 @@ export function PackageIntroductionFrame({
       return { source: 'packageAttachment', introductionFrame: true, projectId, sessionId, path }
     return { source: 'html-draft-frame', path: 'draft.html' }
   }, [path, projectId, sessionId])
-  const [result, setResult] = useState<{
-    content: string
-    attachmentsKey: number | PackageAttachmentDraft['files']
-    request: AcquireManagedPreviewRequest
-    src?: string
-  }>()
+  const frameInput = useMemo(
+    () => ({ content, attachmentsKey, request }),
+    [content, attachmentsKey, request]
+  )
+  const [result, setResult] = useState<{ frameInput: typeof frameInput; src?: string }>()
   const open = useEffectEvent(onOpenLink)
   const resolve = useEffectEvent((destination: string) => resolveImage?.(destination))
 
   useEffect(() => {
-    const api = window.api.previewResources
     const controller = new AbortController()
     const { signal } = controller
     const nonce = crypto.randomUUID()
-    let resource: ManagedPreviewResource | undefined
     let port: MessagePort | undefined
-    const current = { content, attachmentsKey, request }
+    const { content, request } = frameInput
 
     const receive = (event: MessageEvent): void => {
       if (event.source !== frame.current?.contentWindow || event.origin !== 'null') return
       if (!port && event.data === MANAGED_PREVIEW_LOAD_ERROR) {
-        setResult(current)
+        setResult({ frameInput })
         return
       }
       if (port || event.data?.htmlDraftFrame !== nonce || event.ports.length !== 1) return
@@ -78,38 +75,26 @@ export function PackageIntroductionFrame({
           if (!signal.aborted) channel.postMessage({ parts })
         })
         .catch(() => {
-          if (!signal.aborted) setResult(current)
+          if (!signal.aborted) setResult({ frameInput })
         })
     }
     window.addEventListener('message', receive)
-    void api
-      .acquire(request)
-      .then((acquired) => {
-        if (signal.aborted) {
-          void api.release({ resourceId: acquired.id }).catch(() => undefined)
-          return
-        }
-        resource = acquired
-        setResult({ ...current, src: acquired.url + '#' + nonce })
+    void acquireIntroductionResource(request, signal)
+      .then(({ url }) => {
+        if (!signal.aborted) setResult({ frameInput, src: url + '#' + nonce })
       })
       .catch(() => {
-        if (!signal.aborted) setResult(current)
+        if (!signal.aborted) setResult({ frameInput })
       })
 
     return () => {
       controller.abort()
       window.removeEventListener('message', receive)
       port?.close()
-      if (resource) void api.release({ resourceId: resource.id }).catch(() => undefined)
     }
-  }, [content, attachmentsKey, request])
+  }, [frameInput])
 
-  if (
-    result?.content !== content ||
-    result.attachmentsKey !== attachmentsKey ||
-    result.request !== request
-  )
-    return <PreviewLoadingContent />
+  if (result?.frameInput !== frameInput) return <PreviewLoadingContent />
   if (!result.src)
     return <ErrorNotice inline description={t("HTML couldn't be read for preview")} />
   return (

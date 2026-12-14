@@ -11,7 +11,6 @@ import {
   usePreviewWorkbenchStore
 } from '@/stores/preview-workbench-store'
 import {
-  filterInactivePackageIntroduction,
   getPackageIntroduction,
   getPackageIntroductionFormat,
   packageResourceKey,
@@ -156,7 +155,7 @@ export function PackageAttachmentBanner({
   const { groups } = usePackageAttachments(projectId)
   const group = groups.find((candidate) => candidate.index.sessionId === sessionId)
   if (!group) return null
-  const index = filterInactivePackageIntroduction(group.index)
+  const index = group.index
   if (!index.files.length && !index.resourceReferences?.length) return null
 
   const openReference = async (resource: PackageResource): Promise<void> => {
@@ -357,9 +356,8 @@ export function PackageAttachmentBannerView({
             Math.max(MIN_LIST_HEIGHT, listSize.contentHeight - sizing.clippedHeight)
           )
         : sizing?.height
-  const visibleIndex = index && filterInactivePackageIntroduction(index)
-  const files = visibleIndex?.files.filter((file) => !file.resource) ?? []
-  const note = getPackageIntroduction(visibleIndex)
+  const files = index?.files.filter((file) => !file.resource) ?? []
+  const note = getPackageIntroduction(index)
   const resourceFiles = index?.files.filter((file) => file.resource) ?? []
   const references = index?.resourceReferences ?? []
   const resourceCount = resourceFiles.length + references.length

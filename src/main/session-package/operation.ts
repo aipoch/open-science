@@ -1,7 +1,6 @@
 import type { TeamCaseUploadMetadata } from '../../shared/team-cases'
 import {
   PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
-  PACKAGE_NOTE_INLINE_BYTES,
   getPackageIntroductionFormat,
   isPackageIntroductionFilename,
   packageAttachmentDraftFromIndex,
@@ -62,7 +61,7 @@ export class SessionPackageOperation {
     'state' | 'progress' | 'cleanupPending'
   >
   private current?: PackageOperationSnapshot
-  private largeHtmlIntroduction?: string
+  private htmlDraft?: { id: string; text: string }
   private controller?: AbortController
   private importResponse?: (target?: SessionPackageImportRequest) => void
   private pendingImports: NonNullable<PackageOperationSnapshot['pendingImports']> = []
@@ -330,34 +329,45 @@ export class SessionPackageOperation {
     const draft = this.current?.packageAttachmentDraft
     if (!draft) return undefined
     const copy = structuredClone(draft)
-    if (this.largeHtmlIntroduction !== undefined) copy.introduction = this.largeHtmlIntroduction
+    if (this.current?.htmlDraftId) copy.introduction = this.htmlDraft!.text
     return copy
   }
 
   private setAttachmentDraft(
     draft: PackageAttachmentDraft,
-    format: PackageIntroductionFormat
+    format: PackageIntroductionFormat,
+    reuseHtmlDraftId?: string
   ): void {
     if (!this.current) return
     const { introduction, introductionPages } = draft
+    let htmlDraftId = format === 'html' ? this.current.htmlDraftId : undefined
     if (format === 'html' && introductionPages !== undefined)
       throw new Error('Package description pages require Markdown.')
-    const htmlBytes =
-      format === 'html' && introduction !== undefined ? Buffer.byteLength(introduction) : 0
-    if (htmlBytes > PACKAGE_INTRODUCTION_HTML_MAX_BYTES)
-      throw new Error('Package description is too large.')
-    // Retain the edit's format when a concurrent save causes the draft to be rebased.
-    const selected =
-      introduction !== undefined || introductionPages !== undefined
-        ? { ...draft, introductionFormat: format }
-        : draft
-    this.largeHtmlIntroduction = htmlBytes > PACKAGE_NOTE_INLINE_BYTES ? introduction : undefined
+    if (reuseHtmlDraftId !== undefined) {
+      if (
+        format !== 'html' ||
+        introduction !== undefined ||
+        reuseHtmlDraftId !== this.htmlDraft?.id
+      )
+        throw new Error('The HTML introduction changed. Save the draft again.')
+      htmlDraftId = reuseHtmlDraftId
+    } else if (format === 'html' && introduction !== undefined) {
+      if (introduction && Buffer.byteLength(introduction) > PACKAGE_INTRODUCTION_HTML_MAX_BYTES)
+        throw new Error('Package description is too large.')
+      if (introduction !== this.htmlDraft?.text)
+        this.htmlDraft = introduction ? { id: randomUUID(), text: introduction } : undefined
+      htmlDraftId = this.htmlDraft?.id
+    }
     this.current = {
       ...this.current,
-      packageAttachmentDraft:
-        this.largeHtmlIntroduction === undefined
-          ? selected
-          : { ...selected, introduction: undefined }
+      htmlDraftId,
+      packageAttachmentDraft: {
+        ...draft,
+        introductionFormat:
+          draft.introductionFormat ??
+          (introduction !== undefined || introductionPages ? format : undefined),
+        introduction: htmlDraftId ? undefined : introduction
+      }
     }
   }
 
@@ -525,18 +535,31 @@ export class SessionPackageOperation {
       (request.action === 'update-attachment-draft' || request.action === 'select')
     )
       throw new Error('Wait for the attachment to be deleted.')
-    if (request.action === 'update-attachment-draft') {
-      const selection = this.current.summary?.packageAttachments
-      if (
-        this.current.kind !== 'export' ||
-        this.current.state !== 'awaiting-selection' ||
-        !selection ||
-        selection.readOnly
-      )
+    if (
+      request.action === 'update-attachment-draft' ||
+      request.action === 'read-attachment-html-draft'
+    ) {
+      const { id, kind, state, progress, htmlDraftId, summary } = this.current
+      const selection = summary?.packageAttachments
+      if (kind !== 'export' || state !== 'awaiting-selection' || !selection || selection.readOnly)
         throw new Error('Package attachment selection is unavailable.')
+      if (request.action === 'read-attachment-html-draft') {
+        if (request.htmlDraftId !== htmlDraftId || !this.htmlDraft)
+          throw new Error('Package attachment selection is unavailable.')
+        // Recover a fresh renderer without broadcasting the body in progress events.
+        const bytes = Buffer.from(this.htmlDraft.text)
+        return {
+          id,
+          kind,
+          state,
+          progress,
+          htmlDraftId,
+          htmlDraftBody: { size: bytes.length, content: bytes.toString('base64') }
+        }
+      }
       const { draft } = request
       const format = draft.introductionFormat ?? getPackageIntroductionFormat(selection.index)
-      this.setAttachmentDraft(draft, format)
+      this.setAttachmentDraft(draft, format, request.reuseHtmlDraftId)
       this.publish()
     } else if (request.action === 'set-speed') {
       if (
@@ -770,6 +793,7 @@ export class SessionPackageOperation {
       const completed: PackageOperationSnapshot = {
         ...this.current!,
         state: 'succeeded',
+        htmlDraftId: undefined,
         packageAttachmentDraft: undefined,
         files: undefined,
         summary: undefined,
@@ -787,6 +811,7 @@ export class SessionPackageOperation {
       const failed: PackageOperationSnapshot = {
         ...this.current!,
         state: controller.signal.aborted && !recoveryRequired ? 'cancelled' : 'failed',
+        htmlDraftId: undefined,
         packageAttachmentDraft: undefined,
         files: undefined,
         summary: undefined,
@@ -815,7 +840,7 @@ export class SessionPackageOperation {
       this.diagnosticSnapshot = undefined
       this.selection = undefined
       this.selectedUploadTarget = undefined
-      this.largeHtmlIntroduction = undefined
+      this.htmlDraft = undefined
       this.importResponse = undefined
       this.controller = undefined
       this.publish()

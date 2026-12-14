@@ -28,7 +28,6 @@ import {
 import {
   filterInactivePackageIntroduction,
   getPackageIntroduction,
-  getPackageIntroductionFormat,
   packageResourceKey,
   resolvePackageNoteLink,
   type PackageAttachmentIndex,
@@ -238,11 +237,7 @@ export function CaseAttachmentDialogContent({
         size: file.size,
         source: 'caseAttachment'
       }),
-      format: isPackageNote
-        ? getPackageIntroductionFormat(index) === 'html'
-          ? ('html' as const)
-          : ('markdown' as const)
-        : getPreviewFormatForFile(file),
+      format: getPreviewFormatForFile(file),
       isPackageNote
     }
     return (

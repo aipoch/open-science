@@ -108,13 +108,55 @@ it.each([
   expect(read).toHaveBeenCalledTimes(count)
 })
 
-it.each(['', '<template>'])(
-  'rejects overly complex sandbox documents before opening any image (%s)',
-  async (prefix) => {
+it('preserves image offsets after a large script, including with malformed table markup', async () => {
+  const prefix =
+    '<!DOCTYPE html>\r\n<script><!--<script>' +
+    'const series = "' +
+    '数📈'.repeat(50_000) +
+    '";</script><img src="script.png">--></script>' +
+    '<template><template><img src="template.png"></template></template>' +
+    '<table>chart<img '
+  const file = new File(['png'], 'plot.png', { type: 'image/png' })
+  const resolve = vi.fn(() => ({ file, mimeType: file.type }))
+  const parts = await introductionDocumentParts(
+    prefix + 'src="plot&#46;png" srcset="alternate.png 2x"><tr><td>end',
+    resolve,
+    new AbortController().signal
+  )
+
+  expect(resolve.mock.calls).toEqual([['plot.png']])
+  expect(parts).toEqual([
+    prefix,
+    { blob: expect.any(Blob), destination: 'plot.png' },
+    ' ',
+    '><tr><td>end'
+  ])
+})
+
+it('counts text nodes at the document complexity boundary without images', async () => {
+  // The first pre loses its only newline. The second retains a whitespace text node.
+  const content = '<pre>\n</pre><pre>\r\n  \t </pre>' + '<br>'.repeat(9_993)
+  const signal = new AbortController().signal
+  const resolve = vi.fn(() => undefined)
+
+  await expect(introductionDocumentParts(content, resolve, signal)).resolves.toEqual([content])
+  await expect(introductionDocumentParts(content + 'x', resolve, signal)).rejects.toThrow(
+    'too complex'
+  )
+  expect(resolve).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['', '<br>'],
+  ['<template>', '<br>'],
+  ['<template>', '<!-- node -->']
+])(
+  'rejects overly complex sandbox documents before opening any image (%s %s)',
+  async (prefix, node) => {
     const resolve = vi.fn(() => undefined)
     await expect(
       introductionDocumentParts(
-        '<img src="plot.png">' + prefix + '<br>'.repeat(10_000),
+        '<img src="plot.png">' + prefix + node.repeat(10_000),
         resolve,
         new AbortController().signal
       )

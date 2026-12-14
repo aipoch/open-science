@@ -68,6 +68,7 @@ type ExportTo = (
   archive: string,
   options: ExportToOptions
 ) => Promise<SessionPackagePreview>
+type DeliverArchive = (archive: string, options: ExportToOptions) => Promise<SessionPackagePreview>
 
 const request = { projectId: 'project-1', sessionId: 'session-1' }
 const stagingDirectory = tmpdir()
@@ -79,9 +80,14 @@ const createTemporaryDirectory = async (): Promise<string> => {
   return directory
 }
 
-const selectEverything = async (options: ExportToOptions, title: string): Promise<void> => {
+const selectEverything = async (
+  options: ExportToOptions,
+  title: string,
+  packageAttachments?: PackageSelectionSummary['packageAttachments']
+): Promise<void> => {
   if (!options.selectFiles) throw new Error('Expected the desktop file-selection callback.')
-  await options.selectFiles([], options.signal, { retainedFiles: [], metadataBytes: 0 }, title)
+  const summary = { retainedFiles: [], metadataBytes: 0, packageAttachments }
+  await options.selectFiles([], options.signal, summary, title)
 }
 
 const writeArchive = async (archive: string): Promise<SessionPackagePreview> => {
@@ -104,14 +110,25 @@ const dateStamp = (now = new Date()): string =>
     String(now.getDate()).padStart(2, '0')
   ].join('-')
 
-const createDesktop = (exportTo: ExportTo): { desktop: SessionPackageDesktop } => {
+type DesktopOverrides = Pick<
+  ConstructorParameters<typeof SessionPackageDesktop>[0],
+  'withDataRootWrite' | 'uploadTeamCase'
+>
+const createDesktop = (
+  exportTo: ExportTo,
+  store?: PackageAttachmentStore,
+  overrides?: DesktopOverrides
+): { desktop: SessionPackageDesktop } => {
+  const service = { exportTo, packageAttachments: store, options: {} }
   const desktop = new SessionPackageDesktop({
-    service: { exportTo } as unknown as SessionPackageService,
+    service: service as unknown as SessionPackageService,
     translate: englishNativeTranslator,
     withDataRootWrite: (work) => work(),
     afterImport: async () => undefined,
+    ...overrides,
     onOperationChanged: (snapshot) => {
       if (
+        !store &&
         snapshot.kind === 'export' &&
         snapshot.state === 'awaiting-selection' &&
         snapshot.progress.phase === 'selecting'
@@ -138,42 +155,48 @@ afterEach(async () => {
   )
 })
 
-it('retains whole HTML without publishing it in snapshots and rebases a staged Markdown replacement', async () => {
+async function attachmentExportFixture(
+  introduction: string,
+  introductionFormat?: 'html'
+): Promise<{
+  root: string
+  store: PackageAttachmentStore
+  previous: Awaited<ReturnType<PackageAttachmentStore['read']>>
+  createExportDesktop: (
+    deliverArchive?: DeliverArchive,
+    overrides?: DesktopOverrides
+  ) => SessionPackageDesktop
+}> {
   const root = await createTemporaryDirectory()
   const store = new PackageAttachmentStore(root)
-  const html = '<p>猫' + 'a'.repeat(PACKAGE_INTRODUCTION_HTML_MAX_BYTES - 10) + '</p>'
-  expect(Buffer.byteLength(html)).toBe(PACKAGE_INTRODUCTION_HTML_MAX_BYTES)
   await store.commit(request, 'setup', {
-    baseRevision: 0,
-    categories: [],
-    files: [],
-    introductionFormat: 'html',
-    introduction: html
+    ...packageAttachmentDraftFromIndex(undefined),
+    introductionFormat,
+    introduction
   })
   const previous = await store.read(request)
-  const exportTo: ExportTo = async (_request, archive, options) => {
-    await options.selectFiles!(
-      [],
-      options.signal,
-      {
-        retainedFiles: [],
-        metadataBytes: 0,
-        packageAttachments: await store.selection(request, false)
+
+  const createExportDesktop = (
+    deliverArchive: DeliverArchive = writeArchive,
+    overrides?: DesktopOverrides
+  ): SessionPackageDesktop =>
+    createDesktop(
+      async (_request, archive, options) => {
+        await selectEverything(options, 'HTML export', await store.selection(request, false))
+        return deliverArchive(archive, options)
       },
-      'HTML export'
-    )
-    return writeArchive(archive)
-  }
-  const desktop = new SessionPackageDesktop({
-    service: {
-      exportTo,
-      packageAttachments: store,
-      options: {}
-    } as unknown as SessionPackageService,
-    translate: englishNativeTranslator,
-    withDataRootWrite: (work) => work(),
-    afterImport: async () => undefined
-  })
+      store,
+      overrides
+    ).desktop
+
+  return { root, store, previous, createExportDesktop }
+}
+
+it('retains whole HTML without publishing it in snapshots and rebases a staged Markdown replacement', async () => {
+  const html = '<p>猫' + 'a'.repeat(PACKAGE_INTRODUCTION_HTML_MAX_BYTES - 10) + '</p>'
+  expect(Buffer.byteLength(html)).toBe(PACKAGE_INTRODUCTION_HTML_MAX_BYTES)
+  const { root, store, previous, createExportDesktop } = await attachmentExportFixture(html, 'html')
+  const desktop = createExportDesktop()
   vi.mocked(dialog.showSaveDialog)
     .mockResolvedValueOnce({ canceled: true, filePath: '' })
     .mockResolvedValueOnce({ canceled: true, filePath: '' })
@@ -182,33 +205,25 @@ it('retains whole HTML without publishing it in snapshots and rebases a staged M
   try {
     await vi.waitFor(() => expect(desktop.operations.snapshot?.state).toBe('awaiting-selection'))
     const operationId = desktop.operations.snapshot!.id
+    const select = (): ReturnType<SessionPackageDesktop['respond']> =>
+      desktop.respond({ action: 'select', operationId, excludedStorageKeys: [] })
+    const updateDraft = (
+      draft: ReturnType<typeof packageAttachmentDraftFromIndex>
+    ): ReturnType<SessionPackageDesktop['respond']> =>
+      desktop.respond({ action: 'update-attachment-draft', operationId, draft })
     expect(desktop.operations.snapshot?.summary?.packageAttachments?.introduction).toBeUndefined()
     await expect(
-      desktop.respond({
-        action: 'read-attachment-note-page',
-        operationId,
-        offset: 0
-      })
+      desktop.respond({ action: 'read-attachment-note-page', operationId, offset: 0 })
     ).rejects.toThrow('Unknown package description.')
     const replacementHtml = html.replace('猫', '鳥')
-    const htmlDraft = {
-      ...packageAttachmentDraftFromIndex(previous),
-      introduction: replacementHtml
-    }
-    await expect(() =>
-      desktop.respond({
-        action: 'update-attachment-draft',
-        operationId,
-        draft: { ...htmlDraft, introduction: html + 'a' }
-      })
-    ).toThrow('Package description is too large.')
-    const updated = await desktop.respond({
-      action: 'update-attachment-draft',
-      operationId,
-      draft: htmlDraft
-    })
+    const originalDraft = packageAttachmentDraftFromIndex(previous)
+    const htmlDraft = { ...originalDraft, introduction: replacementHtml }
+    expect(() => updateDraft({ ...htmlDraft, introduction: html + 'a' })).toThrow(
+      'Package description is too large.'
+    )
+    const updated = await updateDraft(htmlDraft)
     expect(updated?.packageAttachmentDraft?.introduction).toBeUndefined()
-    await desktop.respond({ action: 'select', operationId, excludedStorageKeys: [] })
+    await select()
     await vi.waitFor(() => {
       expect(dialog.showSaveDialog).toHaveBeenCalledOnce()
       expect(desktop.operations.snapshot?.state).toBe('awaiting-selection')
@@ -217,28 +232,22 @@ it('retains whole HTML without publishing it in snapshots and rebases a staged M
     expect(desktop.operations.attachmentDraft?.introduction === replacementHtml).toBe(true)
     expect(await store.read(request)).toEqual(previous)
     const pendingId = randomUUID()
-    const pendingPath = join(root, 'replacement.md')
+    const name = 'introduction.md'
+    const pendingPath = join(root, name)
     const replacement = 'Replacement'
+    const pending = { originalName: name, size: replacement.length }
     await writeFile(pendingPath, replacement)
     await recordPackageAttachmentTransfer(`pkg-${operationId}-${randomUUID()}`, {
+      ...pending,
       id: pendingId,
       sessionId: '.pending',
       path: pendingPath,
-      name: 'introduction.md',
-      originalName: 'introduction.md',
-      size: replacement.length
+      name
     })
-    const draft = packageAttachmentDraftFromIndex(previous)
-    draft.files.push({
-      pendingId,
-      originalName: 'introduction.md',
-      size: replacement.length,
-      categoryId: null
-    })
-    await desktop.respond({
-      action: 'update-attachment-draft',
-      operationId,
-      draft: { ...draft, introductionFormat: 'md' }
+    await updateDraft({
+      ...originalDraft,
+      introductionFormat: 'md',
+      files: [...originalDraft.files, { ...pending, pendingId, categoryId: null }]
     })
     await expect(
       desktop.respond({ action: 'read-attachment-note-page', operationId, pendingId, offset: 0 })
@@ -250,7 +259,7 @@ it('retains whole HTML without publishing it in snapshots and rebases a staged M
         source: { id: pendingId }
       }
     })
-    await desktop.respond({ action: 'select', operationId, excludedStorageKeys: [] })
+    await select()
     await vi.waitFor(() => {
       expect(dialog.showSaveDialog).toHaveBeenCalledTimes(2)
       expect(desktop.operations.snapshot).toMatchObject({
@@ -264,12 +273,12 @@ it('retains whole HTML without publishing it in snapshots and rebases a staged M
     expect(await store.read(request)).toEqual(previous)
     expect(await readFile(pendingPath, 'utf8')).toBe(replacement)
     await store.commit(request, 'concurrent', {
-      ...packageAttachmentDraftFromIndex(previous),
+      ...originalDraft,
       introductionFormat: 'md',
       introduction: 'Concurrent'
     })
     const fresh = (await store.read(request))!
-    await desktop.respond({ action: 'select', operationId, excludedStorageKeys: [] })
+    await select()
     await vi.waitFor(() =>
       expect(desktop.operations.snapshot).toMatchObject({
         state: 'awaiting-selection',
@@ -287,27 +296,23 @@ it('retains whole HTML without publishing it in snapshots and rebases a staged M
     await expect(readFile(pendingPath)).rejects.toMatchObject({ code: 'ENOENT' })
   } finally {
     await desktop.close()
-    await exporting
+    await exporting.catch(() => undefined)
   }
 })
 
 it.each(['disk', 'team', 'post-upload publication'] as const)(
   'preserves the saved introduction after a failure at %s',
   async (failure) => {
-    const root = await createTemporaryDirectory()
-    const store = new PackageAttachmentStore(root)
+    const saved = 'Saved Markdown'
+    const { root, store, previous, createExportDesktop } = await attachmentExportFixture(saved)
     const html = '<p>' + 'x'.repeat(PACKAGE_NOTE_INLINE_BYTES) + '</p>'
-    await store.commit(request, 'setup', {
-      baseRevision: 0,
-      categories: [],
-      files: [],
-      introduction: 'Saved Markdown'
-    })
-    const previous = await store.read(request)
     const teamDelivery = failure !== 'disk'
     const retryPublication = failure === 'post-upload publication'
+    const deliveryError = teamDelivery
+      ? new Error('Test upload failure')
+      : Object.assign(new Error('disk full'), { code: 'ENOSPC' })
     const uploadTeamCase = vi.fn(async () => {
-      if (!retryPublication) throw new Error('Test upload failure')
+      if (!retryPublication) throw deliveryError
       return teamCaseDetailSchema.parse({
         id: 'case-1',
         name: 'Research',
@@ -325,17 +330,7 @@ it.each(['disk', 'team', 'post-upload publication'] as const)(
         }
       })
     })
-    const exportTo: ExportTo = async (_request, archive, options) => {
-      await options.selectFiles!(
-        [],
-        options.signal,
-        {
-          retainedFiles: [],
-          metadataBytes: 0,
-          packageAttachments: await store.selection(request, false)
-        },
-        'HTML export'
-      )
+    const deliverArchive: DeliverArchive = async (archive, options) => {
       expect(await store.read(request)).toEqual(previous)
       const prepared = options.attachmentSnapshot!()
       const snapshot = join(root, 'snapshot')
@@ -343,22 +338,15 @@ it.each(['disk', 'team', 'post-upload publication'] as const)(
       expect(
         (await readFile(join(snapshot, 'attachment/introduction.html'), 'utf8')) === html
       ).toBe(true)
-      if (!teamDelivery) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+      if (!teamDelivery) throw deliveryError
       return writeArchive(archive)
     }
     let attempts = 0
-    const desktop = new SessionPackageDesktop({
-      service: {
-        exportTo,
-        packageAttachments: store,
-        options: {}
-      } as unknown as SessionPackageService,
-      translate: englishNativeTranslator,
+    const desktop = createExportDesktop(deliverArchive, {
       withDataRootWrite: async (work) => {
         if (++attempts === 2 && retryPublication) throw new Error('Test local publication failure')
         return work()
       },
-      afterImport: async () => undefined,
       uploadTeamCase
     })
     vi.mocked(dialog.showSaveDialog).mockResolvedValue({
@@ -392,10 +380,10 @@ it.each(['disk', 'team', 'post-upload publication'] as const)(
           uploadedCase: { id: 'case-1' }
         })
         expect(desktop.operations.snapshot?.cleanupPending).toBe(true)
-      } else await expect(exporting).rejects.toThrow()
+      } else await expect(exporting).rejects.toHaveProperty('cause', deliveryError)
       expect(uploadTeamCase).toHaveBeenCalledTimes(teamDelivery ? 1 : 0)
       expect(await store.read(request)).toEqual(previous)
-      expect((await store.selection(request, false)).introduction).toBe('Saved Markdown')
+      expect((await store.selection(request, false)).introduction).toBe(saved)
       if (retryPublication) {
         await expect(
           desktop.respond({ action: 'retry-cleanup', operationId })

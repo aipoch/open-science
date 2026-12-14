@@ -7,7 +7,6 @@ import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import {
-  filterInactivePackageIntroduction,
   getPackageIntroduction,
   packageAttachmentCategoryPath,
   type PackageAttachmentGroup,
@@ -84,12 +83,11 @@ export function PackageAttachmentList({
             }
           />
         )}
-        {!error &&
-          !groups.some(({ index }) => filterInactivePackageIntroduction(index).files.length) && (
-            <p className="py-4 text-sm text-muted-foreground">{t('No results found')}</p>
-          )}
+        {!error && !groups.some(({ index }) => index.files.length) && (
+          <p className="py-4 text-sm text-muted-foreground">{t('No results found')}</p>
+        )}
         {groups.map((group) => {
-          const { projectId, sessionId, files } = filterInactivePackageIntroduction(group.index)
+          const { projectId, sessionId, files } = group.index
           const introduction = getPackageIntroduction(group.index)
           if (!files.length) return null
           return (

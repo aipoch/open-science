@@ -11,8 +11,9 @@ import type { RuntimeStartupOptions } from './desktop-runtime-info'
 import { createLogger } from '@aipoch/diagnostics/node'
 import { RUNTIME_PAYLOAD_CAPABILITY } from '../shared/runtime-payload-transfer'
 import { runtimePayloadTransfers } from './runtime-payload-transfers'
-import { randomUUID } from 'node:crypto'
 import { isUtf8 } from 'node:buffer'
+import { PACKAGE_INTRODUCTION_HTML_MAX_BYTES } from '../shared/package-attachment'
+import { randomUUID } from 'node:crypto'
 import { WebSocket } from 'ws'
 import { z } from 'zod'
 import {
@@ -24,7 +25,6 @@ import type { ArtifactReproducibilityCheckState } from '../shared/artifact-repro
 import type { OfficePreviewRuntimeState } from '../shared/office-preview'
 import type { MarketplaceDownloadProgress } from '../shared/specialist-marketplace'
 import type { UploadTransferProgress } from '../shared/uploads'
-import { PACKAGE_INTRODUCTION_HTML_MAX_BYTES } from '../shared/package-attachment'
 import {
   WEB_RPC_PROTOCOL_VERSION,
   webRpcRequestSchema,
@@ -38,6 +38,7 @@ import type { DatabaseStartupOwner } from './database/database-startup-owner'
 import { listenForDesktop } from './desktop-connection'
 import {
   DESKTOP_HTML_DRAFT_UTF8_CAPABILITY,
+  desktopHtmlDraftArgs,
   desktopNativeResponseSchema,
   desktopNotificationActionSchema,
   desktopNotificationViewSchema,
@@ -56,27 +57,11 @@ import { createWebSocketFrameSender } from './websocket-frame-sender'
 
 const logger = createLogger('desktop-runtime-transport')
 
-function decodeHtmlDraft(channel: string, args: readonly unknown[]): readonly unknown[] {
-  if (channel !== 'sessions:package-operation') return args
-  const [operation] = args as readonly {
-    action?: unknown
-    draft?: { introduction?: unknown; introductionFormat?: unknown }
-  }[]
-  if (
-    operation?.action !== 'update-attachment-draft' ||
-    operation.draft?.introductionFormat !== 'html'
-  )
-    return args
-  const { introduction } = operation.draft
-  if (!(introduction instanceof Uint8Array)) return args
-  if (introduction.byteLength > PACKAGE_INTRODUCTION_HTML_MAX_BYTES || !isUtf8(introduction))
+function decodeHtmlDraft(value: unknown): unknown {
+  if (!(value instanceof Uint8Array)) return value
+  if (value.byteLength > PACKAGE_INTRODUCTION_HTML_MAX_BYTES || !isUtf8(value))
     throw new ApplicationCommandError('invalid-command-arguments', 'Invalid HTML introduction.')
-  const text = Buffer.from(
-    introduction.buffer,
-    introduction.byteOffset,
-    introduction.byteLength
-  ).toString('utf8')
-  return [{ ...operation, draft: { ...operation.draft, introduction: text } }, ...args.slice(1)]
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(value)
 }
 
 const isLifecycleNative = (operation: string): boolean =>
@@ -950,7 +935,7 @@ export async function startDesktopRuntimeTransport(options: {
               commands,
               request.channel,
               caller,
-              decodeHtmlDraft(request.channel, request.args),
+              desktopHtmlDraftArgs(request.channel, request.args, decodeHtmlDraft),
               request
             )
           void invoke()

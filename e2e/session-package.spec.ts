@@ -1206,7 +1206,11 @@ test('resizes the centered export dialog and retains the size while editing atta
   )
 })
 
-async function openIntroductionExport(app: ElectronApp): Promise<{
+async function openIntroductionExport(
+  app: ElectronApp,
+  title = 'Introduction formats',
+  sessionId = 'introduction-formats'
+): Promise<{
   page: Page
   projectId: string
   dialog: Locator
@@ -1215,13 +1219,13 @@ async function openIntroductionExport(app: ElectronApp): Promise<{
 }> {
   const first = await app.completeOnboarding()
   const projectId = await first.evaluate(
-    async () => (await window.api.projects.create({ name: 'Introduction formats' })).id
+    async (name) => (await window.api.projects.create({ name })).id,
+    title
   )
-  const sessionId = 'introduction-formats'
   const page = await app.restartWithSessionFixture({
     id: sessionId,
     projectId,
-    title: 'Introduction formats',
+    title,
     cwd: '',
     status: 'idle',
     messages: [],
@@ -2417,27 +2421,11 @@ test('permanently removes a saved attachment as soon as removal is confirmed', a
 test('deletes a collapsed attachment folder and all descendants with one confirmation', async ({
   app
 }, testInfo) => {
-  const first = await app.completeOnboarding()
-  const projectId = await first.evaluate(
-    async () => (await window.api.projects.create({ name: 'Lab records' })).id
+  const { page, projectId, dialog, archive, open } = await openIntroductionExport(
+    app,
+    'Lab records',
+    'folder-deletion'
   )
-  const sessionId = 'folder-deletion'
-  const page = await app.restartWithSessionFixture({
-    id: sessionId,
-    projectId,
-    title: 'Lab records',
-    cwd: '',
-    status: 'idle',
-    messages: [],
-    createdAt: 1,
-    updatedAt: 1
-  })
-  const archive = await app.configureSessionPackageDialogs()
-  const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
-  const open = async (): Promise<void> => {
-    await startFixtureExport(page, projectId, sessionId)
-    await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
-  }
   const save = async (): Promise<void> => {
     await dialog.getByRole('button', { name: 'Choose save location…' }).click()
     await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
@@ -2449,7 +2437,6 @@ test('deletes a collapsed attachment folder and all descendants with one confirm
   await writeFile(join(raw, 'Batch A', 'samples.csv'), 'sample')
   await writeFile(join(raw, 'index.csv'), 'index')
   await writeFile(join(source, 'report.txt'), 'report')
-  await open()
   const panel = dialog.getByRole('tabpanel', { name: 'Files', exact: true })
   const uploadFolder = panel.locator('input[webkitdirectory]')
   await uploadFolder.setInputFiles(source)

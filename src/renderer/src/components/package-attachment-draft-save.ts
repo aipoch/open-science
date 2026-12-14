@@ -13,55 +13,48 @@ export function createPackageAttachmentDraftSave<T>(
   let timer: ReturnType<typeof setTimeout> | undefined
   let failure: { cause: unknown } | undefined
 
-  const start = (): void => {
-    if (running || !pending || timer !== undefined) return
-    running = Promise.resolve().then(async () => {
-      while (pending && timer === undefined) {
-        const next = pending
-        pending = undefined
-        try {
-          await write(next.draft)
-          failure = undefined
-        } catch (cause) {
-          failure = { cause }
-        }
-      }
-      running = undefined
-      onStateChange(failure)
-    })
-    onStateChange()
-  }
-  const clearTimer = (): void => {
-    clearTimeout(timer)
-    timer = undefined
-  }
-
-  return {
-    enqueue(draft, delayMs = 0) {
+  const queue = {
+    enqueue(draft: T, delayMs = 0): void {
       pending = { draft }
-      const wasDelayed = timer !== undefined
-      clearTimer()
+      const delayed = timer !== undefined
+      clearTimeout(timer)
+      timer = undefined
       if (delayMs > 0) {
-        timer = setTimeout(() => {
-          timer = undefined
-          start()
-        }, delayMs)
-        if (!running && !wasDelayed) onStateChange(failure)
-      } else start()
+        timer = setTimeout(() => queue.enqueue(draft), delayMs)
+        if (!running && !delayed) onStateChange(failure)
+        return
+      }
+      if (running) return
+      running = Promise.resolve().then(async () => {
+        while (pending && timer === undefined) {
+          const next = pending
+          pending = undefined
+          try {
+            await write(next.draft)
+            failure = undefined
+          } catch (cause) {
+            failure = { cause }
+          }
+        }
+        running = undefined
+        onStateChange(failure)
+      })
+      onStateChange()
     },
-    async flush() {
+    async flush(): Promise<boolean> {
       while (pending || running) {
-        clearTimer()
-        start()
+        if (pending) queue.enqueue(pending.draft)
         await running
       }
       return !failure
     },
-    discardPending() {
-      clearTimer()
+    discardPending(): void {
+      clearTimeout(timer)
+      timer = undefined
       pending = undefined
     },
-    isSaving: () => Boolean(running),
-    hasUnsavedChanges: () => Boolean(pending || running || failure)
+    isSaving: (): boolean => Boolean(running),
+    hasUnsavedChanges: (): boolean => Boolean(pending || running || failure)
   }
+  return queue
 }

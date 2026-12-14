@@ -3,79 +3,47 @@ import { useTranslation } from 'react-i18next'
 import { ErrorNotice } from '@/components/error-notice'
 import type { PackageIntroductionAttachment } from '@/lib/package-attachments/package-introduction-images'
 import { PACKAGE_HTML_INTRODUCTION_FILENAME } from '../../../../../shared/package-attachment'
-import type { ManagedPreviewResource } from '../../../../../shared/preview-resources'
+import { acquireIntroductionResource } from '@/lib/package-attachments/package-introduction-content'
 
-export function PackageIntroductionDownloadNotice({
-  attachment,
-  description
-}: {
-  attachment: PackageIntroductionAttachment
-  description?: string
-}): React.JSX.Element {
-  const key =
-    attachment.source === 'packageAttachment'
-      ? JSON.stringify([
-          attachment.source,
-          attachment.projectId,
-          attachment.sessionId,
-          attachment.path
-        ])
-      : attachment.path
-  return <IntroductionDownload key={key} attachment={attachment} description={description} />
+type DownloadProps = { attachment: PackageIntroductionAttachment; description?: string }
+
+export function PackageIntroductionDownloadNotice(props: DownloadProps): React.JSX.Element {
+  return <IntroductionDownload key={JSON.stringify(props.attachment)} {...props} />
 }
 
-function IntroductionDownload({
-  attachment,
-  description
-}: {
-  attachment: PackageIntroductionAttachment
-  description?: string
-}): React.JSX.Element {
+function IntroductionDownload({ attachment, description }: DownloadProps): React.JSX.Element {
   const { t } = useTranslation()
   const [status, setStatus] = useState<'idle' | 'saving' | 'error'>('idle')
-  const lifetime = useRef<AbortSignal | null>(null)
-  const resource = useRef<ManagedPreviewResource | null>(null)
-  const pending = useRef(false)
-  useEffect(() => {
-    const controller = new AbortController()
-    lifetime.current = controller.signal
-    return () => {
-      controller.abort()
-      if (resource.current) {
-        void window.api.previewResources
-          .release({ resourceId: resource.current.id })
-          .catch(() => undefined)
-        resource.current = null
-      }
-    }
-  }, [])
+  const active = useRef<{ controller: AbortController; url?: string }>(undefined)
+  useEffect(() => () => active.current?.controller.abort(), [])
 
   const download = async (): Promise<void> => {
-    const signal = lifetime.current
-    if (!signal || signal.aborted || pending.current) return
-    pending.current = true
+    if (active.current && !active.current.url) return
+    active.current ??= { controller: new AbortController() }
+    const attempt = active.current
     setStatus('saving')
+    const { signal } = attempt.controller
     try {
-      const api = window.api.previewResources
-      if (!resource.current) {
-        const acquired = await api.acquire({ ...attachment, purpose: 'download' })
-        if (signal.aborted || acquired.mimeType !== 'application/octet-stream') {
-          await api.release({ resourceId: acquired.id }).catch(() => undefined)
-          if (signal.aborted) return
+      if (!attempt.url) {
+        const resource = await acquireIntroductionResource(
+          { ...attachment, purpose: 'download' },
+          signal
+        )
+        if (signal.aborted) return
+        if (resource.mimeType !== 'application/octet-stream')
           throw new Error('Introduction download is unavailable.')
-        }
-        resource.current = acquired
+        attempt.url = resource.url
       }
       const link = document.createElement('a')
-      link.href = resource.current.url
+      link.href = attempt.url
       link.download = PACKAGE_HTML_INTRODUCTION_FILENAME
       link.click()
-      // The browser opens the capability after the click. Keep it alive while this notice is open.
       setStatus('idle')
     } catch {
-      if (!signal.aborted) setStatus('error')
-    } finally {
-      pending.current = false
+      if (signal.aborted) return
+      attempt.controller.abort()
+      active.current = undefined
+      setStatus('error')
     }
   }
 
