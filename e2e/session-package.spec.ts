@@ -1419,7 +1419,7 @@ test('opens the imported HTML chart and its indexed CSV in separate workspace ta
   await expect(frame.locator('#reading')).toContainText('1.8 cm')
   await frame.getByRole('button', { name: 'Millimeters', exact: true }).click()
   await expect(frame.locator('#reading')).toContainText('18 mm')
-  const figure = frame.locator('img[alt="Seedling height trend"]')
+  const figure = frame.locator('img[alt="Seedling height trend"][role="link"]')
   await expect(figure).toHaveJSProperty('naturalWidth', 80)
   await figure.evaluate((image: HTMLImageElement) => image.click())
   await page.screenshot({ path: testInfo.outputPath('workspace-introduction.png') })
@@ -1437,6 +1437,13 @@ test('opens the imported HTML chart and its indexed CSV in separate workspace ta
   await expect(imageTab).toHaveCount(0)
   await page.screenshot({ path: testInfo.outputPath('linked-csv.png') })
   await note.click()
+  // A newly shown cross-origin frame can have layout before it receives pointer events.
+  await expect
+    .poll(async () => {
+      await figure.hover()
+      return figure.evaluate((image) => image.matches(':hover'))
+    })
+    .toBe(true)
   await figure.click()
   await expect(imageTab).toHaveAttribute('aria-selected', 'true')
   await expect(panel.getByRole('img', { name: 'figure.png', exact: true })).toHaveJSProperty(
