@@ -57,7 +57,7 @@
 
 _14 de diciembre de 2026_
 
-- **Dictado también en el navegador**: Open-Science abierto en un navegador del mismo equipo coloca ahora un micrófono junto a «Enviar ahora», y la grabación se reconoce en su propio equipo: el audio nunca llega a un servicio.
+- **Dictado también en el navegador**: Open-Science abierto en un navegador del mismo equipo coloca ahora un micrófono junto a «Enviar ahora», y la grabación se reconoce en su propio equipo: el audio nunca sale de ese equipo.
 - **Pestañas para conversaciones y vistas previas**: arrastre una conversación o una vista previa de un panel al otro, mantenga varias abiertas a la vez y repliegue cualquiera de ellos. La disposición se recuerda por proyecto.
 - **Un paquete puede llevar una carpeta**: al compartir una conversación como paquete ahora se puede elegir una carpeta de habilidad, conector o especialista, y un adjunto importado se instala directamente desde su vista previa.
 - **Inicio de sesión de CodeBuddy y GPT-6.3 Astra**: la pantalla de bienvenida ofrece una tarjeta **CodeBuddy** para los sitios de China e internacional, y GPT-6.3 Astra se une a la lista de modelos de OpenAI con un contexto de 1.050.000 tokens.

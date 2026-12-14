@@ -57,7 +57,7 @@
 
 _14 décembre 2026_
 
-- **Dicter aussi dans le navigateur** : Open-Science ouvert dans un navigateur sur la même machine place désormais un microphone à côté de « Envoyer maintenant », et l'enregistrement est transcrit sur votre propre machine — l'audio n'atteint jamais un service.
+- **Dicter aussi dans le navigateur** : Open-Science ouvert dans un navigateur sur la même machine place désormais un microphone à côté de « Envoyer maintenant », et l'enregistrement est transcrit sur votre propre machine — l'audio ne quitte jamais votre machine.
 - **Des onglets pour les conversations et les aperçus** : faites glisser une conversation ou un aperçu d'un volet vers l'autre, gardez-en plusieurs ouverts à la fois et repliez l'un ou l'autre. La disposition est mémorisée par projet.
 - **Un paquet peut porter un dossier** : partager une conversation sous forme de paquet accepte désormais un dossier de compétence, de connecteur ou de spécialiste, et une pièce jointe importée s'installe directement depuis son aperçu.
 - **Connexion CodeBuddy et GPT-6.3 Astra** : l'écran d'accueil propose une carte **CodeBuddy** pour les sites chinois et internationaux, et GPT-6.3 Astra rejoint la liste de modèles OpenAI avec un contexte de 1 050 000 jetons.

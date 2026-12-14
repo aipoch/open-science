@@ -55,7 +55,7 @@
 
 _December 14, 2026_
 
-- **Dictate in the browser too**: Open-Science in a browser on the same computer now puts a microphone next to **Send**, and the recording is transcribed on your own machine — the audio never reaches a service.
+- **Dictate in the browser too**: Open-Science in a browser on the same computer now puts a microphone next to **Send**, and the recording is transcribed on your own machine — the audio never leaves your computer.
 - **Tabs for conversations and previews**: drag a conversation or a preview from one pane to the other, keep several open at once, and collapse either pane. The layout is remembered per project.
 - **A package can carry a folder**: sharing a conversation as a package now accepts a Skill, Connector or Specialist folder, and an imported attachment can be installed straight from its preview.
 - **CodeBuddy sign-in and GPT-6.3 Astra**: the welcome screen offers a **CodeBuddy** card for the China and International sites, and GPT-6.3 Astra joins the OpenAI model list with a 1,050,000-token context.

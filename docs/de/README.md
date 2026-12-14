@@ -57,7 +57,7 @@
 
 _14. Dezember 2026_
 
-- **Auch im Browser diktieren**: Open-Science im Browser auf demselben Rechner setzt jetzt ebenfalls ein Mikrofon neben „Jetzt senden", und die Aufnahme wird auf Ihrem eigenen Rechner erkannt — der Ton erreicht nie einen Dienst.
+- **Auch im Browser diktieren**: Open-Science im Browser auf demselben Rechner setzt jetzt ebenfalls ein Mikrofon neben „Jetzt senden", und die Aufnahme wird auf Ihrem eigenen Rechner erkannt — der Ton verlässt Ihren Rechner nicht.
 - **Tabs für Unterhaltungen und Vorschauen**: Ziehen Sie eine Unterhaltung oder eine Vorschau von einem Bereich in den anderen, halten Sie mehrere gleichzeitig offen und klappen Sie einen Bereich um. Das Layout wird je Projekt gespeichert.
 - **Ein Paket kann einen Ordner mitführen**: Beim Teilen einer Unterhaltung als Paket lässt sich jetzt ein Ordner für Fähigkeiten, Konnektoren oder Spezialisten wählen, und ein importierter Anhang lässt sich direkt aus seiner Vorschau installieren.
 - **CodeBuddy-Anmeldung und GPT-6.3 Astra**: Der Startbildschirm bietet eine **CodeBuddy**-Karte für den chinesischen und den internationalen Standort, und GPT-6.3 Astra ist in der OpenAI-Modellliste mit einem Kontext von 1.050.000 Token aufgenommen.
