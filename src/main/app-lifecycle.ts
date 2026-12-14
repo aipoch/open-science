@@ -97,7 +97,7 @@ export type AppLifecycleDeps = {
   quit: () => void
   holdPendingLaunchOnQuit?: () => void
   resumePendingLaunchAfterCancelledQuit?: () => void
-  forwardPendingLaunchOnExit?: () => void
+  forwardPendingLaunchOnExit?: (cleanOrdinaryQuit: boolean) => void
   beforeExit?: (
     cleanOrdinaryQuit: boolean
   ) => void | Promise<void | { run: () => Promise<void>; timeoutMs: number }>
@@ -395,7 +395,7 @@ export const installAppLifecycle = (
     } finally {
       try {
         if (!systemShutdownRequested && shutdownTrigger() !== 'system')
-          deps.forwardPendingLaunchOnExit?.()
+          deps.forwardPendingLaunchOnExit?.(cleanOrdinaryQuit)
       } finally {
         deps.app.exit(0)
       }

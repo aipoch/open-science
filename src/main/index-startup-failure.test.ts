@@ -33,6 +33,7 @@ const f = vi.hoisted(() => {
       setPath: vi.fn(),
       setAppLogsPath: vi.fn(),
       quit: vi.fn(),
+      relaunch: vi.fn(),
       exit: vi.fn(),
       on: vi.fn(),
       once: vi.fn(),
@@ -577,6 +578,60 @@ it.each(['win32', 'linux', 'darwin'] as const)(
       lifecycleOptions.holdSettingsInstallAdmission()
     } finally {
       Object.defineProperty(process, 'platform', originalPlatform)
+    }
+  }
+)
+
+it.each([
+  { outcome: 'clean exit', aborted: false, clean: true, reopens: true },
+  { outcome: 'forced exit', aborted: false, clean: false, reopens: false },
+  { outcome: 'ordinary exit after rollback', aborted: true, clean: true, reopens: false }
+])(
+  'scopes recovery reopen to the requested attempt on $outcome',
+  async ({ aborted, clean, reopens }) => {
+    vi.doMock('./desktop-runtime-recovery', async (original) => ({
+      ...(await original<typeof import('./desktop-runtime-recovery')>()),
+      createDesktopRuntimeRecovery: () => ({
+        state: () => ({ phase: 'unavailable', reason: 'crash-limit', epoch: 1, closing: false }),
+        setClosing: vi.fn()
+      })
+    }))
+    try {
+      const { isMainWindow } = await import('./windows')
+      const { BrowserWindow } = await import('electron')
+      f.connect.mockResolvedValue({
+        ownsRuntime: () => false,
+        processId: () => 123,
+        runtimeInfo: () => ({ generation: 'recovery-reopen-test' }),
+        invokeHost: async () => ({ locale: 'en' }),
+        startupState: () => ({ phase: 'checking' }),
+        close: vi.fn()
+      })
+      f.launch.mockResolvedValue({})
+      f.lifecycle.mockReturnValue({
+        showMainWindow: vi.fn(),
+        getMainWindow: () => undefined,
+        isMainWindowHidden: () => false,
+        onSystemShutdown: vi.fn()
+      })
+      await import('./index')
+      await vi.waitFor(() => expect(f.lifecycle).toHaveBeenCalledOnce())
+      vi.spyOn(BrowserWindow, 'fromWebContents').mockReturnValue(
+        {} as InstanceType<typeof BrowserWindow>
+      )
+      vi.mocked(isMainWindow).mockReturnValue(true)
+      const frame = {}
+      f.handlers.get('desktop-runtime:quit-and-reopen')!({
+        sender: { mainFrame: frame },
+        senderFrame: frame
+      })
+      expect(f.app.quit).toHaveBeenCalledOnce()
+      const lifecycle = f.lifecycle.mock.calls[0][0]
+      if (aborted) await lifecycle.abortQuitPreparation('conflict')
+      lifecycle.forwardPendingLaunchOnExit(clean)
+      expect(f.app.relaunch).toHaveBeenCalledTimes(reopens ? 1 : 0)
+    } finally {
+      vi.doUnmock('./desktop-runtime-recovery')
     }
   }
 )

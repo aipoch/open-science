@@ -164,6 +164,7 @@ const setup = (
       | 'refreshQuitState'
       | 'holdPendingLaunchOnQuit'
       | 'resumePendingLaunchAfterCancelledQuit'
+      | 'forwardPendingLaunchOnExit'
       | 'requireCleanBackendShutdown'
       | 'onQuitError'
       | 'handleDisconnectedQuit'
@@ -238,6 +239,7 @@ const setup = (
       refreshQuitState: overrides.refreshQuitState,
       holdPendingLaunchOnQuit: overrides.holdPendingLaunchOnQuit,
       resumePendingLaunchAfterCancelledQuit: overrides.resumePendingLaunchAfterCancelledQuit,
+      forwardPendingLaunchOnExit: overrides.forwardPendingLaunchOnExit,
       requireCleanBackendShutdown: overrides.requireCleanBackendShutdown,
       onQuitError: overrides.onQuitError,
       handleDisconnectedQuit: overrides.handleDisconnectedQuit,
@@ -467,7 +469,8 @@ describe('installAppLifecycle', () => {
     // Default confirmClose resolves 'quit'; a normal quit goes through the confirm gate first,
     // then the real Electron re-issues before-quit once requestQuit's quit() lands.
     const beforeExit = vi.fn()
-    const { app, tray, shutdownBackends, quit } = setup({ beforeExit })
+    const forwardPendingLaunchOnExit = vi.fn()
+    const { app, tray, shutdownBackends, quit } = setup({ beforeExit, forwardPendingLaunchOnExit })
 
     const event = app.emit('before-quit')
     expect(event.defaultPrevented).toBe(true)
@@ -485,6 +488,7 @@ describe('installAppLifecycle', () => {
     expect(tray?.destroy).toHaveBeenCalledTimes(1)
     expect(app.exit).toHaveBeenCalledWith(0)
     expect(beforeExit).toHaveBeenCalledWith(true)
+    expect(forwardPendingLaunchOnExit).toHaveBeenCalledExactlyOnceWith(true)
     expect(beforeExit.mock.invocationCallOrder[0]).toBeLessThan(
       app.exit.mock.invocationCallOrder[0]
     )
@@ -913,10 +917,12 @@ describe('installAppLifecycle', () => {
         .fn()
         .mockResolvedValueOnce('cancel')
         .mockResolvedValueOnce('force-quit')
+      const forwardPendingLaunchOnExit = vi.fn()
       const { app, closeOpts, shutdownBackends, abortQuitPreparation, quit } = setup({
         isRuntimeDisconnected: () => true,
         flushSessionPersistence,
-        confirmClose
+        confirmClose,
+        forwardPendingLaunchOnExit
       })
       closeOpts[0].requestQuit()
       app.emit('before-quit')
@@ -932,6 +938,7 @@ describe('installAppLifecycle', () => {
       app.emit('before-quit')
       await flush()
       expect(shutdownBackends).toHaveBeenCalledOnce()
+      expect(forwardPendingLaunchOnExit).toHaveBeenCalledExactlyOnceWith(false)
       expect(app.exit).toHaveBeenCalledWith(0)
     }
   )

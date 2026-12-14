@@ -3,10 +3,6 @@ import { terminateProcessTree } from '../src/main/process-tree'
 import { spawn, execFile, type ChildProcess } from 'node:child_process'
 import { promisify } from 'node:util'
 import { test, expect } from '@playwright/test'
-import { chromium, type Browser } from 'playwright'
-import { listWindowsProcesses, windowsProcessCommandLine } from '../src/main/windows-process-query'
-import { processBirthIdentity } from '../src/main/process-birth-identity'
-import { terminateWindowsProcessesByIdentity } from '../src/main/process-tree-windows'
 import { mkdir, mkdtemp, open, readFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -844,13 +840,7 @@ test('Windows reconnects twice with active Cookie stores after the cold inventor
   test.skip(process.platform !== 'win32', 'Requires native Windows Chromium and DPAPI')
   test.setTimeout(260_000)
   const root = await mkdtemp(join(tmpdir(), 'windows-cookie-recovery-'))
-  const relaunchMarker = `--open-science-e2e-recovery-launch=${root}`
-  const usingRelaunchPid = (commandLine: string | undefined): boolean =>
-    commandLine !== undefined &&
-    commandLine.includes(relaunchMarker) &&
-    !commandLine.includes('--type=')
-  let reopenedBrowser: Browser | undefined
-  let executablePath: string | undefined
+  const relaunchMarker = join(root, 'unexpected-relaunch')
   const roots = {
     storageRoot: join(root, 'storage'),
     userDataRoot: join(root, 'profile'),
@@ -1087,26 +1077,15 @@ test('Windows reconnects twice with active Cookie stores after the cold inventor
       })
     })
     const desktop = app.process()
-    // Reserve a loopback endpoint to observe the actual replacement renderer.
-    const probe = createServer()
-    await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve))
-    const { port } = probe.address() as AddressInfo
-    await new Promise<void>((resolve, reject) =>
-      probe.close((error) => (error ? reject(error) : resolve()))
-    )
-    executablePath = desktop.spawnfile
-    await app.evaluate(
-      (_electron, { port, marker }) => {
-        process.argv.push(`--remote-debugging-port=${port}`, marker)
-      },
-      { port, marker: relaunchMarker }
-    )
+    await app.evaluate(({ app }, marker) => {
+      app.relaunch = () => process.getBuiltinModule('node:fs')!.writeFileSync(marker, '')
+    }, relaunchMarker)
     await surface.getByRole('button', { name: 'Quit and reopen', exact: true }).click()
     const confirmation = page.getByRole('alertdialog', { name: 'Saving is not finished' })
     await expect(confirmation).toBeVisible()
     await expect(page.getByText('Quit was canceled', { exact: true })).not.toBeVisible()
     await screenshot('quit-confirmation-en')
-    // A duplicate request while consent is pending must not schedule a second launch.
+    // A repeated reopen request during save consent must not survive a forced exit.
     await page.evaluate(() => window.api.desktopRuntime!.quitAndReopen())
     await confirmation.getByRole('button', { name: 'Force quit', exact: true }).click()
     await expect.poll(() => desktop.exitCode, { timeout: 15_000 }).toBe(0)
@@ -1114,73 +1093,17 @@ test('Windows reconnects twice with active Cookie stores after the cold inventor
     const desktopLog = await readFile(join(roots.userDataRoot, 'desktop-logs', 'main.log'), 'utf8')
     const preflightConflicted = desktopLog.includes('"rendererPreflightOutcome":"conflict"')
     expect(preflightConflicted).toBe(true)
-    const endpoint = `http://127.0.0.1:${port}`
-    await expect
-      .poll(
-        async () => {
-          try {
-            return (await fetch(`${endpoint}/json/version`, { signal: AbortSignal.timeout(1000) }))
-              .ok
-          } catch {
-            return false
-          }
-        },
-        { timeout: 30_000 }
-      )
-      .toBe(true)
-    reopenedBrowser = await chromium.connectOverCDP(endpoint)
-    const context = reopenedBrowser.contexts()[0]!
-    const reopened = context.pages()[0] ?? (await context.waitForEvent('page'))
-    await expect
-      .poll(() => reopened.evaluate(() => window.api?.desktopRuntime?.getState()), {
-        timeout: 30_000
-      })
-      .toMatchObject({ phase: 'connected', closing: false })
-    await expect(homeNewProjectButton(reopened)).toBeVisible()
-    const reopenedOwner = await readOwner()
-    expect(reopenedOwner.generation).not.toBe(failure.generation)
-    await testInfo.attach('restart-after-failed-recovery', {
+    await expect(readFile(relaunchMarker)).rejects.toMatchObject({ code: 'ENOENT' })
+    await testInfo.attach('force-quit-after-failed-recovery', {
       body: JSON.stringify(
-        { failure, preflightConflicted, desktopExitCode: desktop.exitCode, reopenedOwner },
+        { failure, preflightConflicted, desktopExitCode: desktop.exitCode },
         null,
         2
       ),
       contentType: 'application/json'
     })
-    // Give the relaunched Electron instance time to close its Chromium stores and helpers.
-    await reopened
-      .evaluate(() => {
-        void window.api.desktopRuntime!.quit()
-      })
-      .catch((error: unknown) => {
-        if (!reopened.isClosed()) throw error
-      })
   } finally {
     try {
-      await reopenedBrowser?.close()
-      if (executablePath) {
-        const owned = new Map<number, string>()
-        for (const candidate of listWindowsProcesses()) {
-          if (candidate.executablePath?.toLowerCase() !== executablePath.toLowerCase()) continue
-          const identity = processBirthIdentity(candidate.pid)
-          if (identity && usingRelaunchPid(windowsProcessCommandLine(candidate.pid)))
-            owned.set(candidate.pid, identity)
-        }
-        if (reopenedBrowser && owned.size > 0) {
-          // Playwright's connection state can outlive the remote Electron process.
-          // Wait for the observed Windows processes to close, then reap any stragglers.
-          await expect
-            .poll(
-              () => [...owned].every(([pid, identity]) => processBirthIdentity(pid) !== identity),
-              {
-                timeout: 5000
-              }
-            )
-            .toBe(true)
-            .catch(() => undefined)
-        }
-        await terminateWindowsProcessesByIdentity(owned, Date.now() + 5000)
-      }
       await cleanupRecoveryFixture({ app, server, env, root, storageRoot: roots.storageRoot })
     } finally {
       gateway.closeAllConnections()

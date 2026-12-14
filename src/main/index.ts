@@ -2325,6 +2325,7 @@ async function startDesktop(): Promise<void> {
       return undefined
     },
     abortQuitPreparation: async (reason) => {
+      reopenAfterRecoveryQuit = false
       try {
         if (
           !runtimeStopped &&
@@ -2381,16 +2382,15 @@ async function startDesktop(): Promise<void> {
       visibility.dispose()
       relay?.uninstall()
     },
-    forwardPendingLaunchOnExit: () => {
+    forwardPendingLaunchOnExit: (cleanOrdinaryQuit) => {
       const ordinaryExit =
         !plannedRelaunch && !updateCommitted && currentApplicationShutdownTrigger() === 'quit'
-      // This callback runs immediately before the lifecycle exits, after all cancellation gates.
-      if (reopenAfterRecoveryQuit && ordinaryExit && !quittingImageLaunch?.requested) {
-        reopenAfterRecoveryQuit = false
+      const reopen = reopenAfterRecoveryQuit
+      reopenAfterRecoveryQuit = false
+      if (reopen && cleanOrdinaryQuit && ordinaryExit && !quittingImageLaunch?.requested) {
         app.relaunch({ args: process.argv.slice(1) })
         return
       }
-      reopenAfterRecoveryQuit = false
       if (quittingImageLaunch?.requested && (process.platform !== 'win32' || ordinaryExit))
         quittingImageLaunch.relaunch([...quittingImageLaunch.args])
     },
