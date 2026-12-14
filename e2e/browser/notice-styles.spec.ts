@@ -206,7 +206,13 @@ for (const dark of [false, true]) {
     expect(new Set(styles.map((style) => style.surface)).size).toBe(
       new Set(styles.map((style) => style.level)).size
     )
-    const hues = { info: 248, success: 158, warning: 78, error: 15 }
+    const info = page.getByTestId('info-notice-example')
+    await expect(info).toHaveCSS('background-color', `oklch(${dark ? '0.3' : '0.945'} 0 0)`)
+    await expect(info.locator('svg')).toHaveCSS(
+      'color',
+      dark ? 'rgb(163, 163, 163)' : 'rgb(115, 115, 115)'
+    )
+    const hues = { success: 158, warning: 78, error: 15 }
     for (const [level, hue] of Object.entries(hues)) {
       const card = surfaces.and(page.locator(`[data-alert-level="${level}"]`)).first()
       await expect(card).toHaveCSS(

@@ -53,8 +53,8 @@ Embedded notices and recovery explanations wrap at narrow widths. Title-only act
 capsules use one line with an ellipsis and a native hover title containing the full text. Existing
 action buttons remain visible; a long path or translation must not make them unreachable. Technical
 diagnostics stay in a closed disclosure outside the summary's live region. Shared presentation levels
-use an information icon for info, an amber triangle for warning, and a red circle alert for error.
-Card fills use a shared lightness and chroma per theme. The flask is reserved
+use a medium gray information icon for info, an amber triangle for warning, and a red circle alert for error.
+Card fills share the same lightness per theme, with a neutral gray fill for info. The flask is reserved
 for startup blockers, not routine inline errors.
 
 ## Notification timing

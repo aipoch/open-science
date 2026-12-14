@@ -1324,9 +1324,10 @@ alert region excludes the diagnostic payload so opening it does not announce the
 ### Alert API
 
 Use `components/ui/alert.tsx`. New alerts default to `variant="card"` and `level="info"`.
-Choose blue for info, green for success, amber for warning, and rose for error. Use
-the shared Alert surface tokens in `main.css`. The four card hues have equal OKLCH
-lightness and chroma within each theme (94.5% / 0.023 in light, 30% / 0.036 in dark).
+Use a medium gray icon and neutral gray fill for info, green for success, amber for
+warning, and rose for error. The shared Alert tokens in `main.css` keep OKLCH lightness
+at 94.5% in light mode and 30% in dark mode for all four cards. Info has zero chroma.
+The other three levels use 0.023 in light mode and 0.036 in dark mode.
 
 Supply translated `title` and/or `description`. Set `role` on the summary when an
 announcement is needed. Put custom content outside the summary in `children`.
