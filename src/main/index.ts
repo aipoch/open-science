@@ -1123,7 +1123,22 @@ async function startDesktop(): Promise<void> {
       )
     }
   }
+  let windowsOwner: ReturnType<typeof createWindowsRecoveryOwner> | undefined
+  const prepareWindowsRecovery = (): void => {
+    if (windowsOwner || !validatedWindowsProfile) return
+    const owner = createWindowsRecoveryOwner(
+      { configRoot, profilePath },
+      validatedWindowsProfile,
+      (value) => safeStorage.encryptString(value)
+    )
+    // Track sessions before the startup recovery window can open their cookie stores.
+    app.on('session-created', (created) => owner.trackSession(created.storagePath))
+    owner.trackSession(session.defaultSession.storagePath)
+    windowsOwner = owner
+    startupCredentialCiphertexts = undefined
+  }
   const waitForStartupRetry = async (failure: DesktopRuntimeStartupError): Promise<void> => {
+    prepareWindowsRecovery()
     startupBlocked = true
     startupFailure = failure
     publishRuntimeStartup({ phase: 'blocked', issue: failure.issue })
@@ -1255,7 +1270,7 @@ async function startDesktop(): Promise<void> {
       } else {
         await installationStartup?.completeBeforeLaunch()
         installationStartup = undefined
-        await launchInitialBackend()
+        await launchInitialBackend(windowsOwner?.prove)
       }
       startupBlocked = false
       break
@@ -1275,19 +1290,8 @@ async function startDesktop(): Promise<void> {
       await waitForStartupRetry(startupFailure)
     }
   }
-  // Let Node finish credential validation before Chromium opens its cookie databases. On Windows
-  // native sessions lock those files, preventing the backend's fail-closed inventory snapshot.
-  // Both protocol handlers must still be installed before the first preview window can exist.
-  const windowsOwner = validatedWindowsProfile
-    ? createWindowsRecoveryOwner({ configRoot, profilePath }, validatedWindowsProfile, (value) =>
-        safeStorage.encryptString(value)
-      )
-    : undefined
-  if (windowsOwner) {
-    startupCredentialCiphertexts = undefined
-    app.on('session-created', (created) => windowsOwner.trackSession(created.storagePath))
-    windowsOwner.trackSession(session.defaultSession.storagePath)
-  }
+  // On a cold success, wait for Node to validate credentials before opening Chromium stores.
+  prepareWindowsRecovery()
   const recoveryCredentials = (): CredentialInventoryLaunchOptions & {
     windowsRecoveryProof?: WindowsRecoveryProof
   } =>

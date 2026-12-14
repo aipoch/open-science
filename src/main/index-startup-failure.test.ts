@@ -86,7 +86,7 @@ vi.mock('electron', () => ({
   net: { fetch: vi.fn() },
   powerMonitor: {},
   session: {
-    defaultSession: { protocol: f.protocol },
+    defaultSession: { protocol: f.protocol, storagePath: '/test/profile' },
     fromPartition: () => ({ protocol: f.protocol })
   }
 }))
@@ -839,6 +839,74 @@ it('reports startup failure for the early import and exits when its reused recov
   } finally {
     process.argv = argv
   }
+})
+
+it('uses the live Windows proof when a blocked startup outlasts the cold inventory', async () => {
+  const { DesktopRuntimeStartupError } = await import('./desktop-startup-recovery')
+  const { CREDENTIAL_INVENTORY_MAX_AGE_MS } =
+    await import('./credential-identity/inventory-handoff')
+  const { createWindowsRecoveryOwner } = await import('./credential-identity/windows-recovery')
+  const { createMainWindow, isMainWindow } = await import('./windows')
+  const { BrowserWindow } = await import('electron')
+  const prove = vi.fn()
+  const trackSession = vi.fn()
+  vi.mocked(createWindowsRecoveryOwner).mockReturnValueOnce({ prove, trackSession })
+  f.select.mockReturnValue({ backend: 'windows-dpapi', appName: 'Open-Science' })
+  const stop = vi.fn(async () => {})
+  f.launch
+    .mockRejectedValueOnce(
+      new DesktopRuntimeStartupError(
+        { reason: 'legacy-service', desktopVersion: 'test', canStop: true, canRecover: false },
+        'An older Runtime is running.',
+        stop
+      )
+    )
+    .mockResolvedValueOnce({})
+  f.connect.mockResolvedValue({
+    ownsRuntime: () => false,
+    processId: () => 123,
+    runtimeInfo: () => ({ generation: 'startup-retry' }),
+    invokeHost: async () => ({ locale: 'en' }),
+    startupState: () => ({ phase: 'checking' }),
+    close: vi.fn()
+  })
+  f.lifecycle.mockReturnValue({
+    showMainWindow: vi.fn(),
+    getMainWindow: () => undefined,
+    isMainWindowHidden: () => false,
+    onSystemShutdown: vi.fn()
+  })
+
+  await import('./index')
+  await vi.waitFor(() => expect(createMainWindow).toHaveBeenCalledOnce())
+  expect(f.launch.mock.calls[0][0]).toMatchObject({
+    credentialInventory: expect.any(Array),
+    credentialInventoryCapturedAt: expect.any(Number)
+  })
+  expect(f.launch.mock.calls[0][0]).not.toHaveProperty('windowsRecoveryProof')
+  expect(f.launch).toHaveBeenCalledBefore(vi.mocked(createWindowsRecoveryOwner))
+  expect(vi.mocked(createWindowsRecoveryOwner)).toHaveBeenCalledBefore(vi.mocked(createMainWindow))
+  const sessionCreated = f.app.on.mock.calls.find(([name]) => name === 'session-created')![1]
+  expect(trackSession).toHaveBeenCalledWith('/test/profile')
+  sessionCreated({ storagePath: '/test/partition' })
+  expect(trackSession).toHaveBeenCalledWith('/test/partition')
+
+  const realNow = Date.now
+  vi.spyOn(Date, 'now').mockImplementation(() => realNow() + CREDENTIAL_INVENTORY_MAX_AGE_MS + 1)
+  const window = vi.mocked(createMainWindow).mock.results[0].value
+  vi.spyOn(BrowserWindow, 'fromWebContents').mockReturnValue(window)
+  vi.mocked(isMainWindow).mockReturnValue(true)
+  const frame = {}
+  await f.handlers.get('runtime-startup:stop-and-continue')!({
+    sender: { mainFrame: frame },
+    senderFrame: frame
+  })
+  await vi.waitFor(() => expect(f.lifecycle).toHaveBeenCalledOnce())
+  expect(stop).toHaveBeenCalledOnce()
+  expect(f.launch).toHaveBeenCalledTimes(2)
+  expect(f.launch.mock.calls[1][0].windowsRecoveryProof).toBe(prove)
+  expect(f.launch.mock.calls[1][0]).not.toHaveProperty('credentialInventory')
+  expect(createWindowsRecoveryOwner).toHaveBeenCalledOnce()
 })
 
 it('uses the validated live Windows owner when a failed update restarts the backend', async () => {
