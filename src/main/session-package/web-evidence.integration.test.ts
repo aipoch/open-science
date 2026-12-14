@@ -280,13 +280,27 @@ it('round-trips allowed Web bodies with independent IDs, no live grants, and pre
   expect(forkPacket.document?.text).toBe(packet.document?.text)
   expect(forkPacket.invocationId).not.toBe(packet.invocationId)
   expect(forkPacket.invocationId).toBe(fork.activities![0].executionInvocationId)
+  const reforked = await importer.fork(forked)
+  const refork = await new SessionRepository(target.storageRoot).loadSession(
+    reforked.projectId,
+    reforked.sessionId
+  )
+  const reforkPacket = refork!.activities![0].packageWebEvidence!
+  expect(reforkPacket.document?.snapshotId).not.toBe(forkPacket.document?.snapshotId)
+  expect(reforkPacket.invocationId).toBe(refork!.activities![0].executionInvocationId)
   const forwarded = join(target.storageRoot, 'fork-forwarded.science')
-  await importer.exportTo(forked, forwarded, packageExport)
+  await importer.exportTo(reforked, forwarded, packageExport)
   const replay = await unpack(forwarded, join(target.storageRoot, 'forwarded'))
   expect(replay.records.webEvidence?.snapshots[0].text).toBe(snapshot.text)
   expect(replay.records.webEvidence?.snapshots[0].sourceSha256).toBe(snapshot.sha256)
-  const origin = await importer.readOrigin(forked)
-  expect(mapPackageReferences(origin.webEvidence, origin.identities)).toBeDefined()
+  const origin = await importer.readOrigin(reforked)
+  expect(mapPackageReferences(origin.webEvidence, origin.identities)).toMatchObject({
+    snapshots: [
+      { snapshotId: reforkPacket.document!.snapshotId, invocationId: reforkPacket.invocationId }
+    ]
+  })
+  const reimported = await importPackage(importer, forwarded)
+  expect((await importer.readOrigin(reimported)).webEvidence?.snapshots[0].text).toBe(snapshot.text)
 })
 
 it('routes flagged page text and its file copy through the package review', async () => {
