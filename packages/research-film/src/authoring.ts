@@ -26,7 +26,7 @@ import type { FilmVisualIssue } from './visual-review.js'
 import { MAX_VISUAL_REPAIR_ROUNDS } from './progress.js'
 import { readVideoSourceFile } from './build-player.js'
 import { createFilmTableReader, FilmCsvError, projectFilmChart } from './csv.js'
-import type { VideoSpec } from './timeline.js'
+import type { VideoLine, VideoSpec } from './timeline.js'
 import { researchFilmResources } from './resources.js'
 import {
   checkFilmScript,
@@ -252,7 +252,10 @@ export function createResearchFilmAuthor(
       infer(
         source,
         RESEARCH_VIDEO_SCREENPLAY_PROMPT +
-          captions(source, 'each line’s captionZh') +
+          captions(
+            source,
+            'each line’s captionZh (including the concluding answer, except for the fixed brand line)'
+          ) +
           '\n\n' +
           (await readScriptStandard()),
         { source, correction, stagedFiles },
@@ -768,34 +771,35 @@ export async function authorResearchFilmSource(options: {
           onVoiceNormalized: options.onVoiceNormalized
         })
         const lastScene = parsed.scenes.at(-1)!
+        let brandSignoff: VideoLine | undefined
         // Older illustration screenplays have no scene roles. Supply the fixed
         // user-profile sign-off when resuming one through the generation path.
         if (lastScene.role === undefined) {
           if (lastScene.panels.at(-1)?.type === 'end_card') lastScene.role = 'outro'
-          else
+          else {
+            brandSignoff = { caption: 'Made with Open-Science.' }
             parsed.scenes.push({
               id: 'outro',
               role: 'outro',
               msg: lastScene.msg,
-              lines: [
-                {
-                  caption: 'Made with Open-Science.',
-                  ...(bilingual && { captionZh: '使用 Open-Science 制作。' })
-                }
-              ],
+              lines: [brandSignoff],
               panels: [{ type: 'end_card' }]
             })
+          }
         } else {
           if (lastScene.role !== 'outro' || lastScene.panels.at(-1)?.type !== 'end_card')
             throw new Error('Finish with an outro scene whose final panel is an end_card.')
           applyExplanationStyle(parsed)
           checkFilmScript(parsed)
+          brandSignoff = lastScene.lines.at(-1)
         }
         assertEnglishVideoSpec(parsed)
         if (bilingual)
           for (const scene of parsed.scenes)
-            for (const [i, line] of scene.lines.entries())
+            for (const [i, line] of scene.lines.entries()) {
+              if (line === brandSignoff) continue
               requireChineseFilmCaption(line.captionZh, `${scene.id}.lines[${i}].captionZh`)
+            }
         const { scripts } = researchVideoAnimationPlan(parsed)
         const libs = parsed.libs
         if (

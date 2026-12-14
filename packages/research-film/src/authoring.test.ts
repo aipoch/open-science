@@ -96,20 +96,30 @@ it.each([
   ).toBe(expected)
 })
 
-it.each([true, false])(
-  'requires every Chinese explanation subtitle before publishing (fixed: %s)',
-  async (fixed) => {
+it.each([
+  { missing: undefined, fixed: true },
+  { missing: 'result', fixed: true },
+  { missing: 'result', fixed: false },
+  { missing: 'outro', fixed: false }
+])(
+  'requires Chinese subtitles through the conclusion but not the brand signoff (missing: $missing, fixed: $fixed)',
+  async ({ missing, fixed }) => {
     const directory = await mkdtemp(join(tmpdir(), 'film-required-zh-'))
     try {
       const full = {
         ...spec,
         scenes: spec.scenes.map((scene) => ({
           ...scene,
-          lines: scene.lines.map((line) => ({ ...line, captionZh: '实验结果仍有不确定性。' }))
+          lines: scene.lines.map((line) =>
+            line === FILM_CLOSING_LINE ? line : { ...line, captionZh: '实验结果仍有不确定性。' }
+          )
         }))
       }
       const partial = structuredClone(full)
-      partial.scenes[1].lines[0].captionZh = 'English only'
+      if (missing) {
+        const scene = partial.scenes.find((scene) => scene.id === missing)!
+        scene.lines[0] = { caption: scene.lines[0].caption, captionZh: 'English only' }
+      }
       const writeScreenplay = vi
         .fn()
         .mockResolvedValueOnce(JSON.stringify(partial))
@@ -120,16 +130,19 @@ it.each([true, false])(
         signal: new AbortController().signal,
         author: { writeScreenplay, writeAnimation: async () => '// draw' }
       })
-      if (fixed)
-        expect((await draft).spec?.scenes[1].lines[0].captionZh).toBe('实验结果仍有不确定性。')
-      else {
+      if (fixed) {
+        const written = (await draft).spec!
+        expect(written.scenes[1].lines[0].captionZh).toBe('实验结果仍有不确定性。')
+        expect(written.scenes.at(-1)?.lines.at(-1)).toEqual(FILM_CLOSING_LINE)
+      } else {
         await expect(draft).rejects.toThrow(RESEARCH_FILM_CHINESE_CAPTION_REQUIRED)
         await expect(readFile(join(directory, 'video.json'))).rejects.toMatchObject({
           code: 'ENOENT'
         })
       }
-      expect(writeScreenplay).toHaveBeenCalledTimes(2)
-      expect(writeScreenplay.mock.calls[1][2].error).toContain('result.lines[0].captionZh')
+      expect(writeScreenplay).toHaveBeenCalledTimes(missing ? 2 : 1)
+      if (missing)
+        expect(writeScreenplay.mock.calls[1][2].error).toContain(`${missing}.lines[0].captionZh`)
     } finally {
       await rm(directory, { recursive: true, force: true })
     }
