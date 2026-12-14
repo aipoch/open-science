@@ -9377,6 +9377,12 @@
     "Reference lookup failed. Try again.": "文献の検索に失敗しました。再試行してください。",
     "The returned metadata has no title.": "返されたメタデータにタイトルがありません。",
     "Metadata source": "メタデータの取得元",
-    "{{source}} is temporarily unavailable. Try again later.": "{{source}} は一時的に利用できません。しばらくしてから再試行してください。"
+    "{{source}} is temporarily unavailable. Try again later.": "{{source}} は一時的に利用できません。しばらくしてから再試行してください。",
+    "Session package attachment": "セッションパッケージの添付ファイル",
+    "Extracting attachment…": "添付ファイルを展開中…",
+    "Extracted": "展開済み",
+    "Reused extracted files": "展開済みファイルを再利用しました",
+    "Files in archive": "アーカイブ内のファイル",
+    "Could not prepare attachment preview": "添付ファイルのプレビューを準備できませんでした"
   }
 }

@@ -1189,6 +1189,7 @@ export class SessionPackageService {
     this.closed = true
     this.shutdown.abort(new Error('Session package service is closed.'))
     await this.operationTail
+    await this.packageAttachments.closePreviews()
   }
 
   private get configRoot(): string {

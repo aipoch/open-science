@@ -511,8 +511,10 @@ export const packageAttachmentReferenceSchema = packageAttachmentProjectSchema.e
   sessionId: packageAttachmentProjectSchema.shape.projectId,
   attachmentId: file.shape.id
 })
+const archiveMemberPathSchema = z.string().min(1).max(8192)
 export const packageAttachmentReadSchema = packageAttachmentReferenceSchema.extend({
   expectedSha256: file.shape.sha256.optional(),
+  memberPath: archiveMemberPathSchema.optional(),
   encoding: z.enum(['utf8', 'base64']).optional(),
   offset: z.number().int().nonnegative().optional(),
   maxBytes: z.number().int().positive().optional()
@@ -521,6 +523,28 @@ export const packageAttachmentVersionSchema = packageAttachmentReferenceSchema.e
   expectedSha256: file.shape.sha256
 })
 export const packageAttachmentDeleteSchema = packageAttachmentVersionSchema
+
+const attachmentPreviewSchema = z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('file'), kind: packageResourceKindSchema.optional() }),
+  z.strictObject({ status: z.literal('invalid'), kind: packageResourceKindSchema }),
+  z.strictObject({
+    status: z.literal('archive'),
+    kind: packageResourceKindSchema,
+    reused: z.boolean(),
+    entry: archiveMemberPathSchema,
+    members: z.array(
+      z.strictObject({
+        path: archiveMemberPathSchema,
+        size: z.number().int().nonnegative()
+      })
+    )
+  })
+])
+export type PackageAttachmentPreview = z.infer<typeof attachmentPreviewSchema>
+
+export const isPackageAttachmentZip = (file: { name: string; originalName: string }): boolean =>
+  /\.zip$/i.test(file.originalName) || /\.zip$/i.test(file.name)
+
 export const packageAttachmentPreviewPath = (id: string, sha256: string): string =>
   `${id}:${sha256}`
 export function parsePackageAttachmentPreviewPath(path: string): {
@@ -534,6 +558,24 @@ export function parsePackageAttachmentPreviewPath(path: string): {
     expectedSha256
   })
 }
+export const packageAttachmentMemberPreviewPath = (
+  archivePath: string,
+  memberPath: string
+): string => archivePath + '/' + memberPath
+
+export function parsePackageAttachmentContentPath(path: string): {
+  attachmentId: string
+  expectedSha256: string
+  memberPath?: string
+} {
+  const separator = path.indexOf('/')
+  if (separator < 0) return parsePackageAttachmentPreviewPath(path)
+  return {
+    ...parsePackageAttachmentPreviewPath(path.slice(0, separator)),
+    memberPath: archiveMemberPathSchema.parse(path.slice(separator + 1))
+  }
+}
+
 export const packageAttachmentStageSchema = packageAttachmentReferenceSchema.extend({
   targetSessionId: packageAttachmentProjectSchema.shape.projectId
 })
@@ -563,6 +605,10 @@ export const packageAttachmentCommandContracts = {
       })
     )
   ),
+  preparePreview: defineApplicationCommandContract(
+    z.tuple([packageAttachmentVersionSchema]),
+    attachmentPreviewSchema
+  ),
   read: defineApplicationCommandContract(
     z.tuple([packageAttachmentReadSchema]),
     z.strictObject({
@@ -591,6 +637,9 @@ export interface PackageAttachmentApi {
     request: z.infer<typeof packageAttachmentVersionSchema>
   ): Promise<PackageAttachmentResourceStatus | null>
   list(request: z.infer<typeof packageAttachmentProjectSchema>): Promise<PackageAttachmentGroup[]>
+  preparePreview(
+    request: z.infer<typeof packageAttachmentVersionSchema>
+  ): Promise<PackageAttachmentPreview>
   read(
     request: z.infer<typeof packageAttachmentReadSchema>
   ): Promise<import('./artifacts').ArtifactPreviewResult>

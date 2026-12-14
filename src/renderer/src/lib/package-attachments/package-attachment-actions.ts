@@ -1,6 +1,7 @@
 import {
   getPackageIntroduction,
   isPackageIntroductionFilename,
+  isPackageAttachmentZip,
   packageAttachmentPreviewPath,
   packageResourceKey,
   type PackageAttachmentGroup,
@@ -30,6 +31,7 @@ export function openPackageAttachment(
       mimeType: file.mimeType,
       size: file.size
     }),
+    attachmentIsZip: isPackageAttachmentZip(file),
     attachmentResource: file.resource
       ? { kind: file.resource.kind, importedSession: group.readOnly }
       : null,

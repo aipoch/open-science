@@ -50,6 +50,9 @@ export type PreviewFileItem = PreviewItemBase & {
   format: PreviewFileFormat
   name: string
   isPackageNote?: boolean
+  // Live index and embedded preview hints only. Neither is persisted.
+  attachmentIsZip?: boolean
+  attachmentMember?: 'skillManifest' | 'file'
   // Only a layout hint. The main process verifies the current source and bytes.
   attachmentResource?: PersistedPreviewFileItem['attachmentResource']
   mimeType?: string

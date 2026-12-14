@@ -9912,6 +9912,12 @@
     "Reference lookup failed. Try again.": "Не удалось выполнить поиск публикаций. Повторите попытку.",
     "The returned metadata has no title.": "В полученных метаданных нет названия.",
     "Metadata source": "Источник метаданных",
-    "{{source}} is temporarily unavailable. Try again later.": "{{source}} временно недоступен. Повторите попытку позже."
+    "{{source}} is temporarily unavailable. Try again later.": "{{source}} временно недоступен. Повторите попытку позже.",
+    "Session package attachment": "Вложение пакета сеанса",
+    "Extracting attachment…": "Распаковка вложения…",
+    "Extracted": "Распаковано",
+    "Reused extracted files": "Использованы ранее распакованные файлы",
+    "Files in archive": "Файлы в архиве",
+    "Could not prepare attachment preview": "Не удалось подготовить предпросмотр вложения"
   }
 }

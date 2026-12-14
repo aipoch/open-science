@@ -9377,6 +9377,12 @@
     "Reference lookup failed. Try again.": "文献查询失败。请重试。",
     "The returned metadata has no title.": "返回的元数据没有标题。",
     "Metadata source": "元数据来源",
-    "{{source}} is temporarily unavailable. Try again later.": "{{source}} 暂时不可用。请稍后重试。"
+    "{{source}} is temporarily unavailable. Try again later.": "{{source}} 暂时不可用。请稍后重试。",
+    "Session package attachment": "会话包附件",
+    "Extracting attachment…": "正在解压…",
+    "Extracted": "已解压",
+    "Reused extracted files": "已复用解压目录",
+    "Files in archive": "包内文件",
+    "Could not prepare attachment preview": "无法准备附件预览"
   }
 }

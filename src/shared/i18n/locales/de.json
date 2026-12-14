@@ -9559,6 +9559,12 @@
     "Reference lookup failed. Try again.": "Die Literaturrecherche ist fehlgeschlagen. Versuchen Sie es erneut.",
     "The returned metadata has no title.": "Die zurückgegebenen Metadaten haben keinen Titel.",
     "Metadata source": "Metadatenquelle",
-    "{{source}} is temporarily unavailable. Try again later.": "{{source}} ist vorübergehend nicht verfügbar. Versuchen Sie es später erneut."
+    "{{source}} is temporarily unavailable. Try again later.": "{{source}} ist vorübergehend nicht verfügbar. Versuchen Sie es später erneut.",
+    "Session package attachment": "Sitzungspaket-Anhang",
+    "Extracting attachment…": "Anhang wird entpackt…",
+    "Extracted": "Entpackt",
+    "Reused extracted files": "Entpackte Dateien wiederverwendet",
+    "Files in archive": "Dateien im Archiv",
+    "Could not prepare attachment preview": "Vorschau des Anhangs konnte nicht vorbereitet werden"
   }
 }

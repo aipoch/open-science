@@ -627,6 +627,11 @@ const dataContentApplicationCommands = Object.freeze({
     'list',
     packageAttachmentCommandContracts.list
   ),
+  packageAttachmentPreparePreview: commandFor<PackageAttachmentApi>()(
+    'packageAttachments:prepare-preview',
+    'preparePreview',
+    packageAttachmentCommandContracts.preparePreview
+  ),
   packageAttachmentResourceStatus: commandFor<PackageAttachmentApi>()(
     'packageAttachments:resource-status',
     'resourceStatus',
@@ -946,6 +951,7 @@ const dataContentApplicationCommandGroups = Object.freeze([
     dataContentApplicationCommands.packageAttachmentExpand,
     dataContentApplicationCommands.packageAttachmentCancelDrop,
     dataContentApplicationCommands.packageAttachmentList,
+    dataContentApplicationCommands.packageAttachmentPreparePreview,
     dataContentApplicationCommands.packageAttachmentRead,
     dataContentApplicationCommands.packageAttachmentResourceStatus,
     dataContentApplicationCommands.packageAttachmentDelete,
@@ -1464,6 +1470,8 @@ const registerDataContentApplicationCommands = (
       },
       'packageAttachments:list': (invocation) =>
         withPackageAttachments(invocation, (owner) => owner.list(invocation.args[0])),
+      'packageAttachments:prepare-preview': (invocation) =>
+        withPackageAttachments(invocation, (owner) => owner.preparePreview(invocation.args[0])),
       'packageAttachments:read': (invocation) =>
         withPackageAttachments(invocation, (owner) => owner.read(invocation.args[0])),
       'packageAttachments:resource-status': (invocation) => {

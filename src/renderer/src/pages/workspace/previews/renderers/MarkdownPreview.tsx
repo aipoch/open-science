@@ -1,3 +1,5 @@
+import { parseSkillDocumentWithStatus } from '@aipoch/skills/document'
+import { ChevronRight } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import remarkParse from 'remark-parse'
 import { unified } from 'unified'
@@ -163,6 +165,16 @@ const MarkdownFile = ({
     )
   }
 
+  const source = state.preview.content
+  const skill =
+    item.attachmentMember === 'skillManifest' ? parseSkillDocumentWithStatus(source) : undefined
+  const normalized =
+    skill?.hasFrontmatter && skill.frontmatterValid ? source.replace(/\r\n?/g, '\n') : undefined
+  const metadata =
+    normalized && skill
+      ? normalized.slice(0, normalized.length - skill.body.length).trimEnd()
+      : undefined
+
   return (
     <PreviewTextAnnotationSurface {...props}>
       <div
@@ -175,7 +187,24 @@ const MarkdownFile = ({
         {introduction ? (
           <PackageNoteMarkdown {...introduction} content={state.preview.content} />
         ) : (
-          <AgentMarkdown content={state.preview.content} />
+          <>
+            {metadata && (
+              <details className="group/metadata mb-3 text-xs text-muted-foreground">
+                <summary className="flex w-fit cursor-pointer list-none items-center gap-1 rounded-md hover:text-foreground focus-visible:keyboard-focus [&::-webkit-details-marker]:hidden">
+                  <ChevronRight
+                    className="size-3.5 motion-safe:transition-transform group-open/metadata:rotate-90"
+                    aria-hidden="true"
+                  />
+                  {t('Metadata')}
+                </summary>
+                <pre className="mt-2 overflow-auto rounded-md bg-muted p-2">{metadata}</pre>
+              </details>
+            )}
+            <AgentMarkdown
+              content={metadata && skill ? skill.body : source}
+              allowMedia={!item.attachmentMember}
+            />
+          </>
         )}
       </div>
     </PreviewTextAnnotationSurface>
