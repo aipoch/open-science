@@ -7,6 +7,7 @@
 - **CodeBuddy 登录，以及 GPT-6.3 Astra。** 欢迎页新增一张 **CodeBuddy** 卡片，内含 **CodeBuddy（中国站）** 和 **CodeBuddy（国际站）**；CodeBuddy 智能体、它的站点订阅和它的默认模型在同一条流程中设置完成。GPT-6.3 Astra 加入 OpenAI 模型列表和两种 Codex 订阅模式，拥有 1,050,000 词元的上下文和五个推理级别。(#4995, #5040)
 - **一段展示完整对话的影片。** 现在，研究影片会自动从可见的对话中取用场景，并能接收你之后对场景所做的修改，从第一条消息开始播放，并为证据面板留出可以阅读的空间。内置的 **3D Assets** 技能重新被找到，影片提示词也可以作为真正的技能提及被复制。(#5002, #5028)
 - **分叉会从你离开的地方继续。** 再次可以分叉一个对话并在其中继续对话：分叉会获得一个由分叉历史填充的新会话，提供方失败或运行时错误也不再作为助手回复出现。(#5020, #5014)
+- **桌面应用会自己回来。** 当本地服务停止时，Open-Science 会等待它并重新接管，而不是启动第二个，因此启动缓慢不再以一次重启收场。在 Windows 上，桌面应用也会在服务退出之后恢复，而最后的提示会提供 **退出并重新打开**，你不必再手动重新打开应用。(#5056, #5058)
 
 ## ⚠️ 范围与安全
 
@@ -29,6 +30,9 @@
 - 包导出对话框中的内联分类编辑器会在名称字段旁显示确认和取消按钮。取消会丢弃尚未确认的名称，并把焦点交还给 **新建分类** 按钮，表单在狭窄的面板中也不再溢出。(#4990)
 - 你授权的文件夹和会话工作目录，每个会话只会交付给智能体一次，在两者之一发生变化时会再次交付。路径会被加上引号，这样文件夹名称就无法从该块中逸出，并且智能体被告知要把它们当作路径数据。当一次读取被拒绝时，这份列表仍然可以按需查看。(#5004)
 - 当两个对话的项目、权限、记忆、文献上下文、提供方和模型全部一致时，同一项目中的这两个对话可以共用一个 OpenCode 进程；否则每个对话都保留自己的进程。Notebook 工具、技能审批、权限提示和取消操作仍然绑定在触发它们的对话上。(#4969)
+- 附在包上的技能、连接器或专家压缩包可以在文件标签页中预览。该标签页在文件名下方显示来源和资源类型，压缩包在标签页内打开，因此你可以在它的各个条目之间移动，技能的元数据也可以展开。(#5029)
+- 包导出编辑器中的文件夹现在可以一步删除。确认提示会指明那个文件夹，显示它包含多少文件和子文件夹，并说明删除是永久性的；取消则让导出保持打开，一切原样保留。(#5050)
+- 一个包导出最多可以携带 1,000 个普通文件，此前是 100 个，因此更大的研究数据集也能装进一个包里。资源、分类、文件大小和文件夹方面的限制保持不变。(#5066)
 
 ## 🔧 改进
 
@@ -48,6 +52,7 @@
 - 市场卡片的操作按钮在标签从 **已安装** 变为 **卸载** 时，不再从指针下方移开。(#4986)
 - 文献对话框中的导入摘要，在检查所选文献时不再闪烁；检查状态移到页脚 **导入所选** 旁边，并且该行始终显示 **新增题录** 的数量。(#4997)
 - 在 Windows 上，**导入到** 目标位置菜单会打开在标题栏下方，因此最前面的项目和合集是可见的，而不是被标题栏挡住。(#4999)
+- 你正在看的对话会保持温热。选中的对话在一分钟无活动之后不再被丢弃，因此回到它时不必付出重新连接和重放它的历史的代价，最小化的窗口也会保留它的对话。(#5060)
 
 ## 🐛 问题修复
 
@@ -66,17 +71,24 @@
 - GDC 的项目、病例和文件查询再次返回记录，而不再因为长度错误而失败。同一个查询仍然发往同一个服务，只是请求现在会声明自己的长度。(#5013)
 - 读取、校验、导出以及为团队打包内置的 PDF 和 PPTX 生成技能再次可以正常工作，而不再在一次辅助检查上失败。(#5022)
 - 在 Linux 上，短暂的密钥环故障不再让应用把凭据存储报告为不可用并拒绝启动。当此前观察到的密钥已经改变时，该检查仍会拒绝继续。(#5047)
+- 由中文对话制作的研究影片现在会在英文字幕上方显示中文字幕，而旁白只念英文文本。此前中文字符会进入语音，产出含混不清的音频。把中文放进朗读轨道的草稿，会在影片被停止之前获得一次纠正尝试。(#5031)
+- 在 Windows 上同时向多个对话发送第一条消息，不再以存储告警收场。保存现在会安全地排队并重试，无法确认的写入会与当前已保存的状态进行核对，待发送的消息则恰好恢复一次，或者在它自己的对话中显示恢复结果。(#5034)
+- 包导出保留了对话收集到的网络调研，包括模型写下的答案以及它所依据的来源。一个查询中只提到作者名字的来源链接，不再被当作机密而丢弃。(#5053)
+- 启动耗时较长的本地服务不再被放弃。桌面应用会等待它已经启动的那个服务，并在它就绪后接管，因此启动缓慢不再以第二个服务收场，而手动 **重试** 会先检查是否已有正在运行的服务，再决定是否启动另一个。超时放弃的恢复现在会报告它已超时。(#5056)
+- 在 Windows 上取消包检查时，不再在检查仍占用临时文件的情况下中止它，因此检查现在会干净地结束，应用也会继续运行。(#5057)
+- 在 Windows 上，如果本地服务在应用仍保存着你的凭据时退出，每次重连都可能失败，而最后的提示还会要求你手动重新打开应用。恢复现在在这种情况下可以成功，在失败已是定局时提供 **退出并重新打开**，还会恢复一次被中断的凭据写入，并在导出的诊断信息中报告原因，而不会泄露任何机密值。(#5058)
+- 帮助箭头在 90% 界面缩放下可能会消失，弹出层的箭头也可能落在面板的圆角之内。现在箭头在任何缩放下都保持可见，并让开那个圆角。(#5062)
 
 ## 🙏 致谢
 
 - 感谢所有在 [Discord](https://discord.gg/zxQAYjReRv)、[X](https://x.com/aipoch_ai) 和 [Discussions](https://github.com/aipoch/open-science/discussions) 中反馈听写、文献、包、审阅和市场问题的用户。
 - 感谢 [@nasus2002](https://github.com/nasus2002) 贡献让运行时错误不再出现在助手回复中、指出题录查询来源的失败提示、再次返回记录的 GDC 查询，以及 Windows 上的文献导入菜单和摘要（[#5014](https://github.com/aipoch/open-science/pull/5014)、[#5021](https://github.com/aipoch/open-science/pull/5021)、[#5013](https://github.com/aipoch/open-science/pull/5013)、[#4999](https://github.com/aipoch/open-science/pull/4999)、[#4997](https://github.com/aipoch/open-science/pull/4997)）。
-- 感谢 [@roxi3906](https://github.com/roxi3906) 贡献包可以携带的资源文件夹以及可以从预览导入的附件、可移动的对话与预览标签页、CodeBuddy 登录，以及更快的共享包构建（[#5015](https://github.com/aipoch/open-science/pull/5015)、[#4987](https://github.com/aipoch/open-science/pull/4987)、[#4995](https://github.com/aipoch/open-science/pull/4995)、[#4990](https://github.com/aipoch/open-science/pull/4990)、[#5017](https://github.com/aipoch/open-science/pull/5017)）。
-- 感谢 [@Windy9796](https://github.com/Windy9796) 贡献本地网页聊天中的离线听写、场景技能发现与被复制的技能提及，以及不再在 Windows 上打开的听写控制台（[#4988](https://github.com/aipoch/open-science/pull/4988)、[#5028](https://github.com/aipoch/open-science/pull/5028)、[#4992](https://github.com/aipoch/open-science/pull/4992)）。
+- 感谢 [@roxi3906](https://github.com/roxi3906) 贡献包可以携带的资源文件夹以及可以从预览导入的附件、可移动的对话与预览标签页、CodeBuddy 登录、更快的共享包构建、可以在文件标签页中预览的资源压缩包、一步删除附件文件夹、可以携带一千个文件的包，以及在每种界面缩放下都保持对齐的帮助箭头（[#5015](https://github.com/aipoch/open-science/pull/5015)、[#4987](https://github.com/aipoch/open-science/pull/4987)、[#4995](https://github.com/aipoch/open-science/pull/4995)、[#4990](https://github.com/aipoch/open-science/pull/4990)、[#5017](https://github.com/aipoch/open-science/pull/5017)、[#5029](https://github.com/aipoch/open-science/pull/5029)、[#5050](https://github.com/aipoch/open-science/pull/5050)、[#5066](https://github.com/aipoch/open-science/pull/5066)、[#5062](https://github.com/aipoch/open-science/pull/5062)）。
+- 感谢 [@Windy9796](https://github.com/Windy9796) 贡献本地网页聊天中的离线听写、场景技能发现与被复制的技能提及、不再在 Windows 上打开的听写控制台，以及说英文并显示中文字幕的研究影片（[#4988](https://github.com/aipoch/open-science/pull/4988)、[#5028](https://github.com/aipoch/open-science/pull/5028)、[#4992](https://github.com/aipoch/open-science/pull/4992)、[#5031](https://github.com/aipoch/open-science/pull/5031)）。
 - 感谢 [@liguohhh](https://github.com/liguohhh) 贡献分叉会话此前缺失的续接、可以取消的 Windows 关闭提示、能从上下文压缩失败中恢复的智能体，以及能在保存前校验图表并保留进度的研究影片（[#5020](https://github.com/aipoch/open-science/pull/5020)、[#5026](https://github.com/aipoch/open-science/pull/5026)、[#4963](https://github.com/aipoch/open-science/pull/4963)、[#5046](https://github.com/aipoch/open-science/pull/5046)）。
-- 感谢 [@wen2zhou](https://github.com/wen2zhou) 贡献作为会话一部分交付的授权文件夹、可以重新运行的未完成审阅，以及被限制在审计工具上的审阅会话（[#5004](https://github.com/aipoch/open-science/pull/5004)、[#5024](https://github.com/aipoch/open-science/pull/5024)、[#5012](https://github.com/aipoch/open-science/pull/5012)）。
+- 感谢 [@wen2zhou](https://github.com/wen2zhou) 贡献作为会话一部分交付的授权文件夹、可以重新运行的未完成审阅、被限制在审计工具上的审阅会话、被等待而不是被替换的本地服务、在服务停止后恢复的 Windows 桌面应用，以及在不影响应用的情况下取消 Windows 上的包检查（[#5004](https://github.com/aipoch/open-science/pull/5004)、[#5024](https://github.com/aipoch/open-science/pull/5024)、[#5012](https://github.com/aipoch/open-science/pull/5012)、[#5056](https://github.com/aipoch/open-science/pull/5056)、[#5058](https://github.com/aipoch/open-science/pull/5058)、[#5057](https://github.com/aipoch/open-science/pull/5057)）。
 - 感谢 [@cyj1116](https://github.com/cyj1116) 贡献在后台继续运行的下载、不再被过期回执拒绝的 Notebook 环境变更、位于项目下方的主目录用例，以及不会从指针下方移开的市场按钮（[#4991](https://github.com/aipoch/open-science/pull/4991)、[#5001](https://github.com/aipoch/open-science/pull/5001)、[#5005](https://github.com/aipoch/open-science/pull/5005)、[#4986](https://github.com/aipoch/open-science/pull/4986)）。
 - 感谢 [@BobbyLin7](https://github.com/BobbyLin7) 贡献与主控件一致的级别标签、会话流式输出时不再重新渲染的工作区，以及重新可以通过校验的内置 PDF 和 PPTX 生成技能（[#5019](https://github.com/aipoch/open-science/pull/5019)、[#5025](https://github.com/aipoch/open-science/pull/5025)、[#5022](https://github.com/aipoch/open-science/pull/5022)）。
 - 感谢 [@EC-cyber258](https://github.com/EC-cyber258) 贡献从对话中取用场景并正常呈现证据面板的研究影片（[#5002](https://github.com/aipoch/open-science/pull/5002)）。
-- 感谢 [@guch96](https://github.com/guch96) 贡献在报告停止之前就完成清理的 Notebook（[#5011](https://github.com/aipoch/open-science/pull/5011)）。
+- 感谢 [@guch96](https://github.com/guch96) 贡献在报告停止之前就完成清理的 Notebook，以及不再留下存储告警的并发保存与后续发送（[#5011](https://github.com/aipoch/open-science/pull/5011)、[#5034](https://github.com/aipoch/open-science/pull/5034)）。
 - 感谢 [@daanveer-tech](https://github.com/daanveer-tech) 贡献 README 及其各语言翻译中的 PubMed 导入与研究包说明（[#4993](https://github.com/aipoch/open-science/pull/4993)）。

@@ -7,6 +7,7 @@
 - **CodeBuddy 로그인과 GPT-6.3 Astra.** 환영 화면에 **CodeBuddy** 카드가 추가되고, 그 안에는 **CodeBuddy(중국)**과 **CodeBuddy(국제)**이 놓이며, CodeBuddy 에이전트와 사이트 구독, 기본 모델이 한 흐름으로 설정됩니다. GPT-6.3 Astra가 OpenAI 모델 목록과 두 Codex 구독 모드 모두에 추가되며, 컨텍스트는 1,050,000토큰이고 추론 수준은 다섯 단계입니다. (#4995, #5040)
 - **대화 전체를 보여 주는 영상.** 연구 영상은 이제 보이는 대화에서 장면을 자동으로 가져오고, 이후에 사용자가 장면에 한 편집을 반영하며, 첫 메시지에서 열리고, 근거 패널에 읽을 공간을 남깁니다. 번들 **3D Assets** 스킬을 다시 찾을 수 있게 되었으며, 영상 프롬프트는 실제 스킬 멘션으로 복사할 수 있습니다. (#5002, #5028)
 - **포크는 멈춘 지점부터 이어집니다.** 대화를 포크한 뒤 포크에서 대화하는 기능이 다시 동작합니다. 포크는 포크된 기록으로 새로 시작한 세션을 받고, 제공업체나 런타임 오류로 실패한 경우는 더 이상 도우미 답변으로 도착하지 않습니다. (#5020, #5014)
+- **데스크톱이 스스로 되돌아옵니다.** 로컬 서비스가 멈추면 Open-Science는 그것을 기다렸다가 다시 이어받습니다. 두 번째 서비스를 새로 시작하지 않기 때문에 느린 시작이 재시작으로 끝나지 않습니다. Windows에서는 서비스가 종료된 뒤에도 데스크톱이 복구되고, 마지막 안내가 **종료 후 다시 열기**를 제시하므로 앱을 직접 다시 열어야 하는 일을 남기지 않습니다. (#5056, #5058)
 
 ## ⚠️ 범위와 안전
 
@@ -29,6 +30,9 @@
 - 패키지 내보내기 대화상자의 인라인 카테고리 편집기에는 이름 입력란 옆에 확인 버튼과 취소 버튼이 있습니다. 취소하면 확정되지 않은 이름을 버리고 **새 카테고리** 버튼으로 포커스를 되돌리며, 좁은 패널에서도 양식이 넘치지 않습니다. (#4990)
 - 사용자가 허용한 폴더와 세션 작업 디렉터리는 세션당 한 번, 그리고 둘 중 하나가 바뀔 때마다 에이전트에게 전달됩니다. 경로는 따옴표로 감싸 폴더 이름이 블록을 벗어날 수 없게 하고, 에이전트에게 경로 데이터로 다루도록 알려 줍니다. 읽기가 거부되어도 목록은 필요할 때 여전히 볼 수 있습니다. (#5004)
 - 같은 프로젝트의 두 대화는 프로젝트, 권한, 메모리, 문헌 컨텍스트, 제공업체, 모델이 모두 같을 때 하나의 OpenCode 프로세스를 공유할 수 있고, 그렇지 않으면 각 대화가 자체 프로세스를 유지합니다. Notebook 도구, 스킬 승인, 권한 확인, 취소는 이를 발생시킨 대화에 그대로 묶여 있습니다. (#4969)
+- 패키지에 첨부된 스킬, 커넥터 또는 스페셜리스트 아카이브를 파일 탭에서 미리 볼 수 있습니다. 탭은 파일 이름 아래에 출처와 리소스 종류를 보여 주고, 아카이브는 탭 안에서 열려 항목 사이를 오갈 수 있으며, 스킬의 메타데이터는 펼칠 수 있습니다. (#5029)
+- 패키지 내보내기 편집기에서 폴더를 한 번에 제거할 수 있습니다. 확인 창이 폴더 이름을 밝히고, 폴더가 담고 있는 파일과 하위 폴더의 수를 보여 주며, 제거가 영구적임을 알립니다. 취소하면 내보내기는 그대로 열려 있고 모든 항목이 그대로 남습니다. (#5050)
+- 패키지 내보내기는 일반 파일을 최대 1,000개까지 담을 수 있게 되었습니다. 기존 100개에서 늘어난 것이므로 더 큰 연구 데이터셋도 하나의 패키지에 들어갑니다. 리소스, 분류, 파일 크기, 폴더에 대한 제한은 그대로입니다. (#5066)
 
 ## 🔧 개선 사항
 
@@ -48,6 +52,7 @@
 - 마켓 카드의 동작 버튼은 라벨이 **설치됨**에서 **제거**로 바뀔 때 포인터 아래에서 미끄러져 나가지 않습니다. (#4986)
 - 문헌 대화상자의 가져오기 요약은 선택한 참고문헌을 검사하는 동안 더 이상 깜빡이지 않습니다. 검사는 푸터로 옮겨져 **선택 항목 가져오기** 옆에 놓였고, 그 행에는 항상 **새 문헌** 개수가 표시됩니다. (#4997)
 - Windows에서는 **가져올 위치** 목적지 메뉴가 제목 표시줄 아래에 열려서, 첫 프로젝트와 컬렉션이 그 뒤에 가려지지 않고 보입니다. (#4999)
+- 보고 있는 대화가 계속 유지됩니다. 선택한 대화는 이제 1분 동안 아무것도 하지 않아도 끊어지지 않으므로, 다시 돌아와도 재연결과 기록 재생을 치를 필요가 없습니다. 최소화한 창도 대화를 그대로 유지합니다. (#5060)
 
 ## 🐛 버그 수정
 
@@ -66,17 +71,24 @@
 - GDC의 프로젝트, 케이스, 파일 조회가 길이 오류로 실패하는 대신 다시 레코드를 반환합니다. 같은 쿼리를 같은 서비스로 보내며, 이제 요청이 자신의 길이를 명시합니다. (#5013)
 - 번들 PDF·PPTX 생성 스킬을 읽고, 검증하고, 내보내고, team 패키지로 묶는 작업이 도우미 검사에 실패하는 대신 다시 동작합니다. (#5022)
 - Linux에서는 잠깐의 키링 장애가 앱이 자격 증명 저장소를 사용할 수 없다고 보고하며 시작을 거부하게 만들지 않습니다. 이전에 확인된 키가 바뀌었을 때 검사는 여전히 계속을 거부합니다. (#5047)
+- 중국어 대화로 만든 연구 영상은 이제 영어 캡션 위에 중국어 자막을 보여 주고, 내레이션은 영어 텍스트만 읽습니다. 예전에는 중국어 문자가 음성까지 전달되어 엉망인 오디오가 났습니다. 발화 트랙에 중국어가 들어간 초안은 영상을 멈추기 전에 한 번의 수정 시도를 받습니다. (#5031)
+- Windows에서 여러 대화에 동시에 첫 메시지를 보내도 더 이상 저장 알림으로 끝나지 않습니다. 저장은 이제 안전하게 대기열에 쌓여 재시도되고, 확인할 수 없는 저장은 현재 저장된 상태와 대조되며, 대기 중인 전송은 정확히 한 번만 이어지거나 자신의 대화 안에서 복구 상황을 보여 줍니다. (#5034)
+- 패키지 내보내기는 대화가 모은 웹 조사 결과를 그대로 담습니다. 모델이 쓴 답변도 함께한 소스들 옆에 놓입니다. 검색식이 저자 이름만 적은 소스 링크는 이제 비밀 값으로 취급되지 않아 빠지지 않습니다. (#5053)
+- 시작하는 데 오래 걸리는 로컬 서비스를 더 이상 버리지 않습니다. 데스크톱은 이미 시작한 서비스를 기다렸다가 준비되면 그대로 이어받으므로, 느린 시작이 두 번째 서비스로 끝나지 않습니다. 직접 누른 **다시 시도**는 이미 실행 중인 서비스가 있는지 확인한 뒤에 새 서비스를 시작합니다. 시간이 끝난 복구는 이제 시간이 초과되었다고 보고합니다. (#5056)
+- Windows에서 패키지 검사를 취소해도 검사가 아직 임시 파일을 잡고 있는 사이에 중단되지 않습니다. 이제 검사는 깔끔하게 끝나고 앱은 계속 실행됩니다. (#5057)
+- Windows에서는 앱이 저장된 자격 증명을 아직 들고 있는 동안 로컬 서비스가 종료되면 모든 재연결이 실패할 수 있었고, 마지막 안내는 앱을 직접 다시 열도록 요구했습니다. 이제 복구는 그 경우에도 성공하고, 실패가 확정되었을 때 **종료 후 다시 열기**를 제시하며, 중단된 자격 증명 저장을 복구하고, 비밀 값을 드러내지 않은 채 내보낸 진단에 원인을 보고합니다. (#5058)
+- 도움말 화살표가 인터페이스 배율 90%에서 사라질 수 있었고, 팝오버의 화살표가 패널의 둥근 모서리 안쪽에 놓일 수 있었습니다. 이제 화살표는 모든 배율에서 보이고 모서리를 비껴섭니다. (#5062)
 
 ## 🙏 감사의 말
 
 - [Discord](https://discord.gg/zxQAYjReRv), [X](https://x.com/aipoch_ai), [Discussions](https://github.com/aipoch/open-science/discussions)에서 받아쓰기, 문헌, 패키지, 리뷰어, 마켓플레이스 문제를 보고해 주신 모든 분께 감사드립니다.
 - 런타임 오류가 도우미 답변에 섞이지 않게 한 것, 출처를 밝히는 메타데이터 조회, 다시 레코드를 반환하는 GDC 쿼리, Windows의 문헌 가져오기 메뉴와 요약을 기여해 주신 [@nasus2002](https://github.com/nasus2002) 님께 감사드립니다 ([#5014](https://github.com/aipoch/open-science/pull/5014), [#5021](https://github.com/aipoch/open-science/pull/5021), [#5013](https://github.com/aipoch/open-science/pull/5013), [#4999](https://github.com/aipoch/open-science/pull/4999), [#4997](https://github.com/aipoch/open-science/pull/4997)).
-- 패키지가 담을 수 있는 리소스 폴더와 미리보기에서 가져올 수 있는 첨부 파일, 옮길 수 있는 대화·미리보기 탭, CodeBuddy 로그인, 더 빨라진 공유 패키지 빌드를 기여해 주신 [@roxi3906](https://github.com/roxi3906) 님께 감사드립니다 ([#5015](https://github.com/aipoch/open-science/pull/5015), [#4987](https://github.com/aipoch/open-science/pull/4987), [#4995](https://github.com/aipoch/open-science/pull/4995), [#4990](https://github.com/aipoch/open-science/pull/4990), [#5017](https://github.com/aipoch/open-science/pull/5017)).
-- 로컬 웹 채팅의 오프라인 받아쓰기, 장면 스킬 탐색과 복사된 스킬 멘션, Windows에서 더 이상 열리지 않는 받아쓰기 콘솔을 기여해 주신 [@Windy9796](https://github.com/Windy9796) 님께 감사드립니다 ([#4988](https://github.com/aipoch/open-science/pull/4988), [#5028](https://github.com/aipoch/open-science/pull/5028), [#4992](https://github.com/aipoch/open-science/pull/4992)).
+- 패키지가 담을 수 있는 리소스 폴더와 미리보기에서 가져올 수 있는 첨부 파일, 옮길 수 있는 대화·미리보기 탭, CodeBuddy 로그인, 더 빨라진 공유 패키지 빌드, 파일 탭에서 미리 볼 수 있는 리소스 아카이브, 한 번에 지우는 첨부 폴더, 천 개의 파일을 담는 패키지, 그리고 모든 인터페이스 배율에서 정렬을 유지하는 도움말 화살표를 기여해 주신 [@roxi3906](https://github.com/roxi3906) 님께 감사드립니다 ([#5015](https://github.com/aipoch/open-science/pull/5015), [#4987](https://github.com/aipoch/open-science/pull/4987), [#4995](https://github.com/aipoch/open-science/pull/4995), [#4990](https://github.com/aipoch/open-science/pull/4990), [#5017](https://github.com/aipoch/open-science/pull/5017), [#5029](https://github.com/aipoch/open-science/pull/5029), [#5050](https://github.com/aipoch/open-science/pull/5050), [#5066](https://github.com/aipoch/open-science/pull/5066), [#5062](https://github.com/aipoch/open-science/pull/5062)).
+- 로컬 웹 채팅의 오프라인 받아쓰기, 장면 스킬 탐색과 복사된 스킬 멘션, Windows에서 더 이상 열리지 않는 받아쓰기 콘솔, 그리고 영어를 말하면서 중국어 자막을 보여 주는 연구 영상을 기여해 주신 [@Windy9796](https://github.com/Windy9796) 님께 감사드립니다 ([#4988](https://github.com/aipoch/open-science/pull/4988), [#5028](https://github.com/aipoch/open-science/pull/5028), [#4992](https://github.com/aipoch/open-science/pull/4992), [#5031](https://github.com/aipoch/open-science/pull/5031)).
 - 포크된 세션에 없던 이어 가기, 취소할 수 있는 Windows 종료 확인, 실패한 컨텍스트 압축에서 복구되는 에이전트, 그리고 저장 전에 차트를 검증하고 진행 상황을 지키는 연구 영상을 기여해 주신 [@liguohhh](https://github.com/liguohhh) 님께 감사드립니다 ([#5020](https://github.com/aipoch/open-science/pull/5020), [#5026](https://github.com/aipoch/open-science/pull/5026), [#4963](https://github.com/aipoch/open-science/pull/4963), [#5046](https://github.com/aipoch/open-science/pull/5046)).
-- 세션의 일부로 전달되는 승인된 폴더, 다시 실행할 수 있는 완료되지 않은 검토, 감사 도구로 제한된 검토 세션을 기여해 주신 [@wen2zhou](https://github.com/wen2zhou) 님께 감사드립니다 ([#5004](https://github.com/aipoch/open-science/pull/5004), [#5024](https://github.com/aipoch/open-science/pull/5024), [#5012](https://github.com/aipoch/open-science/pull/5012)).
+- 세션의 일부로 전달되는 승인된 폴더, 다시 실행할 수 있는 완료되지 않은 검토, 감사 도구로 제한된 검토 세션, 대체하지 않고 기다려 주는 로컬 서비스, 서비스가 멈춘 뒤 복구되는 Windows 데스크톱, 그리고 앱을 방해하지 않고 취소할 수 있는 Windows 패키지 검사를 기여해 주신 [@wen2zhou](https://github.com/wen2zhou) 님께 감사드립니다 ([#5004](https://github.com/aipoch/open-science/pull/5004), [#5024](https://github.com/aipoch/open-science/pull/5024), [#5012](https://github.com/aipoch/open-science/pull/5012), [#5056](https://github.com/aipoch/open-science/pull/5056), [#5058](https://github.com/aipoch/open-science/pull/5058), [#5057](https://github.com/aipoch/open-science/pull/5057)).
 - 백그라운드에서 계속 진행되는 마켓플레이스 다운로드, 낡은 영수증 때문에 거부되지 않던 Notebook 환경 변경, 홈에서 프로젝트 아래에 놓인 사용 사례, 포인터 아래에 남는 마켓플레이스 단추를 기여해 주신 [@cyj1116](https://github.com/cyj1116) 님께 감사드립니다 ([#4991](https://github.com/aipoch/open-science/pull/4991), [#5001](https://github.com/aipoch/open-science/pull/5001), [#5005](https://github.com/aipoch/open-science/pull/5005), [#4986](https://github.com/aipoch/open-science/pull/4986)).
 - 주 제어와 일치하는 강도 라벨, 세션이 스트리밍되는 동안 다시 그리지 않는 작업 공간, 다시 검증되는 번들 PDF·PPTX 생성 스킬을 기여해 주신 [@BobbyLin7](https://github.com/BobbyLin7) 님께 감사드립니다 ([#5019](https://github.com/aipoch/open-science/pull/5019), [#5025](https://github.com/aipoch/open-science/pull/5025), [#5022](https://github.com/aipoch/open-science/pull/5022)).
 - 대화에서 장면을 가져오고 근거 패널을 제대로 재생하는 연구 영상을 기여해 주신 [@EC-cyber258](https://github.com/EC-cyber258) 님께 감사드립니다 ([#5002](https://github.com/aipoch/open-science/pull/5002)).
-- 중지가 보고되기 전에 끝나는 Notebook 정리를 기여해 주신 [@guch96](https://github.com/guch96) 님께 감사드립니다 ([#5011](https://github.com/aipoch/open-science/pull/5011)).
+- 중지가 보고되기 전에 끝나는 Notebook 정리, 그리고 더 이상 저장 알림을 남기지 않는 동시 저장과 후속 전송을 기여해 주신 [@guch96](https://github.com/guch96) 님께 감사드립니다 ([#5011](https://github.com/aipoch/open-science/pull/5011), [#5034](https://github.com/aipoch/open-science/pull/5034)).
 - README와 그 번역물에 담긴 PubMed 가져오기와 연구 패키지 설명을 기여해 주신 [@daanveer-tech](https://github.com/daanveer-tech) 님께 감사드립니다 ([#4993](https://github.com/aipoch/open-science/pull/4993)).
