@@ -506,6 +506,7 @@ type ConversationPanelSessionTools = {
   exportDiagnostics?: (session: ChatSession) => void
   newConversation?: (targetPane?: WorkspacePane) => void
   retryPersistence?: (target: string) => void
+  newConversationAfterSizeLimit?: () => void
   discardPersistence?: () => void
   togglePin?: (session: ChatSession) => void
   editSession?: (session: ChatSession) => void
@@ -2421,10 +2422,10 @@ const ConversationPanel = ({
                                       'Changes to this conversation could not be saved. Check free disk space and write access to the data folder, then retry.'
                                     ),
                           primaryButton:
-                            persistenceSizeLimit && sessionTools.newConversation
+                            persistenceSizeLimit && sessionTools.newConversationAfterSizeLimit
                               ? {
                                   label: t('New conversation'),
-                                  onClick: () => sessionTools.newConversation?.()
+                                  onClick: sessionTools.newConversationAfterSizeLimit
                                 }
                               : persistenceIssue &&
                                   !persistenceChecking &&

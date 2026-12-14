@@ -794,8 +794,10 @@ test('preserves size-limit classification across the real Electron preload bound
   await application.evaluate(() =>
     (Reflect.get(globalThis, 'restoreStorageWarningRepro') as () => void)()
   )
-  await togglePin(page, 'Unpin')
-  await expect(alert).toHaveCount(0)
+  await alert.getByRole('button', { name: 'New conversation', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'New conversation' })).toBeVisible()
+  await application.evaluate(({ app }) => app.quit())
+  await expect.poll(() => application.process().exitCode).toBe(0)
 })
 
 for (const framework of [

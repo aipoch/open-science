@@ -419,3 +419,67 @@ test('keeps the first send in progress until its seed acknowledgement arrives', 
     await release()
   }
 })
+
+test('continues sending after retrying a refused prompt preparation', async ({ app }) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  const projectId = await createProject(page, 'Prompt preparation retry')
+  const first = 'Summarize the deterministic fixture.'
+  await submitPromptViaUi(page, first)
+  const output = transcript(page).getByText(`Deterministic reply: ${first}`, { exact: true })
+  await expect(output).toHaveCount(1)
+  const sessionId = await page.evaluate(async (projectId) => {
+    const { sessions } = await window.api.sessions.loadAll()
+    return sessions.find((session) => session.projectId === projectId)!.id
+  }, projectId)
+  const read = () =>
+    page.evaluate((scope) => window.api.sessions.loadOne(scope), { projectId, sessionId })
+  await expect.poll(async () => (await read())?.status).toBe('idle')
+  const electron = (app as unknown as { application: ElectronApplication }).application
+  await electron.evaluate(({ ipcMain }, id) => {
+    const handlers = Reflect.get(ipcMain, '_invokeHandlers') as Map<
+      string,
+      (...args: unknown[]) => unknown
+    >
+    const channel = 'sessions:save-session'
+    const save = handlers.get(channel)!
+    handlers.set(channel, (...args) => {
+      const options = args[2] as { conversationCommands?: { kind: string }[] } | undefined
+      if (
+        (args[1] as { id: string }).id === id &&
+        options?.conversationCommands?.some(({ kind }) => kind === 'prepare-prompt')
+      ) {
+        handlers.set(channel, save)
+        return {
+          ok: false,
+          error: { code: 'payload-capacity-busy', message: 'Fixture refused prompt preparation.' }
+        }
+      }
+      return save(...args)
+    })
+  }, sessionId)
+  await submitPromptViaUi(page, 'Refused second prompt.')
+  const alert = page.getByTestId('composer-notice-slot').filter({
+    hasText: 'Conversation storage needs attention'
+  })
+  await expect(alert).toBeVisible()
+  expect((await read())?.promptPreparation).toBeUndefined()
+  await alert.getByRole('button', { name: 'Retry', exact: true }).click()
+  await expect(alert).toHaveCount(0)
+  const third = 'Continue after retrying storage.'
+  await submitPromptViaUi(page, third)
+  await expect
+    .poll(async () => {
+      const session = await read()
+      return session?.status === 'idle' && !session.promptPreparation
+        ? session.messages.map(({ role, content }) => [role, content])
+        : undefined
+    })
+    .toEqual([
+      ['user', first],
+      ['agent', `Deterministic reply: ${first}`],
+      ['user', third],
+      ['agent', `Deterministic reply: ${first}`]
+    ])
+  expect(await app.readFakeAgentPrompts()).toHaveLength(2)
+})

@@ -2266,7 +2266,7 @@ type SessionPersistenceState = {
   reviewWriteIssues: () => void
   dismissWriteWarning: () => void
   dismissLoadWarning: () => void
-  startNewConversationAfterSizeLimit: () => void
+  startNewConversationAfterSizeLimit: (target?: string) => void
   retrySessionLoad: (projectId: string, sessionId: string) => void
   retryLoad: () => void
   retryWrites: (target?: string) => Promise<void>
@@ -3918,19 +3918,23 @@ const useSessionPersistence = (
     setWriteError(undefined)
   }, [terminalWriteIssues])
   const dismissLoadWarning = useCallback(() => setLoadWarning(undefined), [])
-  const startNewConversationAfterSizeLimit = useCallback(() => {
-    for (const target of sizeLimitTargets.current) {
-      abandonedSizeLimitTargets.current.add(target)
-      failedWriteTargets.current.delete(target)
-      failedConflictRebaseFields.current.delete(target)
-      revisionConflictTargets.current.delete(target)
-      unresolvedSessionRevisionConflictTargets.delete(target)
-      liveSessionPersistence.clearWriteFailure(target)
-      liveSessionPersistence.recovery.forget(target)
-    }
-    useSessionStore.getState().clearSelection()
-    presentOutstandingWriteFailures()
-  }, [presentOutstandingWriteFailures])
+  const startNewConversationAfterSizeLimit = useCallback(
+    (selectedTarget?: string) => {
+      for (const target of sizeLimitTargets.current) {
+        if (selectedTarget !== undefined && selectedTarget !== target) continue
+        abandonedSizeLimitTargets.current.add(target)
+        failedWriteTargets.current.delete(target)
+        failedConflictRebaseFields.current.delete(target)
+        revisionConflictTargets.current.delete(target)
+        unresolvedSessionRevisionConflictTargets.delete(target)
+        liveSessionPersistence.clearWriteFailure(target)
+        liveSessionPersistence.recovery.forget(target)
+      }
+      if (selectedTarget === undefined) useSessionStore.getState().clearSelection()
+      presentOutstandingWriteFailures()
+    },
+    [presentOutstandingWriteFailures]
+  )
   const retrySessionLoad = useCallback((projectId: string, sessionId: string): void => {
     const sessionLoadKey = `${projectId}\0${sessionId}`
     const next = { ...sessionLoadErrorsBySessionRef.current }
@@ -4165,6 +4169,9 @@ const useSessionPersistence = (
                   session: durable,
                   mode: 'replace-persisted-if-current'
                 })
+              // Retry recovers the storage write, but the original send has already ended.
+              const preparation = confirmedPromptPreparationForRollback(intent, durable)
+              if (preparation) await rollbackRecoveredPrompt(preparation)
             } catch (error) {
               reportSessionWriteRecovery(
                 { ...write, error },

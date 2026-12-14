@@ -180,6 +180,7 @@ type WorkspacePageProps = {
   persistenceBlockedSessionIds?: readonly string[]
   persistenceWriteIssues?: readonly SessionWriteIssue[]
   onRetryPersistence?: (target: string) => void
+  onContinueAfterSizeLimit?: (target: string) => void
   onDiscardPersistence?: (issue: SessionWriteIssue) => void
   onSessionSizeLimit?: (sessionId: string) => void
   canDeleteConversations: boolean
@@ -420,6 +421,7 @@ const WorkspaceConversationOwner = ({
   persistenceBlockedSessionIds = [],
   persistenceWriteIssues = [],
   onRetryPersistence,
+  onContinueAfterSizeLimit,
   onDiscardPersistence,
   onSessionSizeLimit = () => undefined,
   canDeleteConversations,
@@ -1482,13 +1484,17 @@ const WorkspaceConversationOwner = ({
   }, [activeSessionId, activeSessionCwd, activeSessionProjectId])
 
   // Keeps New as a local draft reset after persistence hydration has selected restored sessions.
-  const openNewConversation = (targetPane: WorkspacePane = 'conversation'): void => {
+  const openNewConversation = (
+    targetPane: WorkspacePane = 'conversation',
+    beforeOpen?: () => void
+  ): void => {
     if (!isSessionPersistenceReady) return
     const scope = workbenchPreviewGuardScope(
       scopedProjectId,
       panePreviewId(scopedProjectId, targetPane)
     )
     previewLeaveGuards.request(scope, () => {
+      beforeOpen?.()
       // The draft effect saves the outgoing doc/attachments and restores the new-conversation state.
       clearActionError()
       sessionController.actions.clearExportError()
@@ -2232,6 +2238,13 @@ const WorkspaceConversationOwner = ({
         sessionTools={{
           newConversation: openNewConversation,
           retryPersistence: onRetryPersistence,
+          newConversationAfterSizeLimit:
+            activeSession && onContinueAfterSizeLimit
+              ? () =>
+                  openNewConversation(primaryPane, () =>
+                    onContinueAfterSizeLimit(`session:${activeSession.id}`)
+                  )
+              : undefined,
           discardPersistence:
             persistenceIssue?.canDiscard && onDiscardPersistence
               ? () => onDiscardPersistence(persistenceIssue)

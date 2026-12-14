@@ -419,6 +419,7 @@ const ApplicationPresentationContent = ({
                     persistenceBlockedSessionIds={sessions.persistenceBlockedSessionIds}
                     persistenceWriteIssues={sessions.writeIssues}
                     onRetryPersistence={sessions.retryWrites}
+                    onContinueAfterSizeLimit={sessions.startNewConversationAfterSizeLimit}
                     onDiscardPersistence={(issue) => {
                       setDiscardError(false)
                       setDiscardTarget({
