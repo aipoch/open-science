@@ -1893,6 +1893,13 @@ export function PackageAttachmentSelection({
                         )}
                       </p>
                       <p>{t('Type @ to insert a link or image from the package.')}</p>
+                      {format === 'html' && (
+                        <p>
+                          {t(
+                            'Public case pages show static HTML without SVG, buttons, or scripts. Include a text or PNG alternative.'
+                          )}
+                        </p>
+                      )}
                       <p>
                         {format === 'html'
                           ? t(

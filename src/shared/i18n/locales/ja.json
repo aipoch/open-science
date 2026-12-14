@@ -309,6 +309,7 @@
     "Remove a file before adding introduction.md.": "introduction.md を追加する前に、ファイルを 1 つ削除してください。",
     "Introduction": "説明",
     "Introduction format": "説明ファイルの形式",
+    "Public case pages show static HTML without SVG, buttons, or scripts. Include a text or PNG alternative.": "公開事例ページでは静的な HTML のみを表示し、SVG、ボタン、スクリプトは除外します。代わりにテキストや PNG 画像も用意してください。",
     "Only the selected introduction file ({{filename}}) is included in the exported package.": "エクスポートするパッケージには、選択した説明ファイル（{{filename}}）だけが含まれます。",
     "Use {{filename}} to explain what is included and how to use it. It opens automatically in the preview sidebar when readers open the imported conversation.": "{{filename}} に同梱内容と使い方を記載します。読者がインポートした会話を開くと、プレビューのサイドバーに自動で表示されます。",
     "Type @ to insert a link or image from the package.": "@ を入力して、パッケージ内のファイルへのリンクや画像を挿入します。",

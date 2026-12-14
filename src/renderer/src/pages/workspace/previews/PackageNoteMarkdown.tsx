@@ -14,6 +14,7 @@ const PackageNoteLinks = createContext<{
   resolveImage?: ResolvePackageIntroductionImage
   unavailableMessage: string
 }>({ content: '', open: () => false, unavailableMessage: '' })
+const InsideFallbackLink = createContext(false)
 const packageLinkTag = 'package-note-link'
 const packageImageTag = 'package-note-image'
 const isRelativePackageLink = (href: unknown): href is string =>
@@ -22,11 +23,15 @@ const focusQuote = (quote: HTMLSpanElement | null): void => quote?.focus()
 
 function preparePackageNoteLinks() {
   return (tree: Root): void => {
-    function visit(children: (Root['children'][number] | ElementContent)[]): void {
+    function visit(
+      children: (Root['children'][number] | ElementContent)[],
+      inAuthorLink: boolean
+    ): void {
       for (const node of children) {
         if (!node || node.type !== 'element') continue
         const { href, title, alt, src } = node.properties
-        if (node.tagName === 'a' && isRelativePackageLink(href)) {
+        const isAuthorLink = node.tagName === 'a'
+        if (isAuthorLink && isRelativePackageLink(href)) {
           // Keep the sanitized relative destination before harden resolves dot segments against
           // its dummy URL origin. The component never emits a navigable browser href.
           node.tagName = packageLinkTag
@@ -35,19 +40,21 @@ function preparePackageNoteLinks() {
         // Leave explicit HTTP(S) images to AgentMarkdown's per-image approval gate.
         if (node.tagName === 'img' && !(typeof src === 'string' && /^https?:\/\//i.test(src))) {
           node.tagName = packageImageTag
-          node.properties = { destination: src, alt }
+          // Hardening may remove an authored href. Its images still belong to that link.
+          node.properties = { destination: src, alt, inAuthorLink }
         }
-        visit(node.children)
+        visit(node.children, inAuthorLink || isAuthorLink)
       }
     }
-    visit(tree.children)
+    visit(tree.children, false)
   }
 }
 
 function PackageNoteLink({
   children,
   destination,
-  title
+  title,
+  imageLabel
 }: Record<string, unknown> & { children?: ReactNode }): React.JSX.Element {
   const { content, open, unavailableMessage } = useContext(PackageNoteLinks)
   const [failed, setFailed] = useState<{ content: string; destination: string }>()
@@ -75,8 +82,9 @@ function PackageNoteLink({
       type="button"
       role="link"
       title={typeof title === 'string' ? title : undefined}
+      aria-label={typeof imageLabel === 'string' ? imageLabel : undefined}
       data-streamdown="link"
-      className="wrap-anywhere appearance-none text-start font-medium text-primary underline"
+      className="max-w-full cursor-pointer wrap-anywhere appearance-none text-start font-medium text-primary underline focus-visible:keyboard-focus"
       onClick={(event) => {
         if (destination.startsWith('#'))
           openPackageIntroductionAnchor(event.currentTarget, destination)
@@ -88,12 +96,29 @@ function PackageNoteLink({
   )
 }
 
-function PackageNoteImage({ destination, alt }: Record<string, unknown>): React.JSX.Element {
+function PackageNoteImage({
+  destination,
+  alt,
+  inAuthorLink
+}: Record<string, unknown>): React.JSX.Element {
   const { resolveImage } = useContext(PackageNoteLinks)
+  const inFallbackLink = useContext(InsideFallbackLink)
+  const label = typeof alt === 'string' ? alt : ''
+  const source =
+    isRelativePackageLink(destination) && !destination.startsWith('#') ? destination : undefined
   return (
     <PackageIntroductionImage
-      alt={typeof alt === 'string' ? alt : ''}
-      image={isRelativePackageLink(destination) ? resolveImage?.(destination) : undefined}
+      alt={label}
+      image={source ? resolveImage?.(source) : undefined}
+      wrapImage={
+        source && !inAuthorLink && !inFallbackLink
+          ? (image) => (
+              <PackageNoteLink destination={source} imageLabel={label || source}>
+                {image}
+              </PackageNoteLink>
+            )
+          : undefined
+      }
     />
   )
 }
@@ -103,12 +128,16 @@ function PackageNoteFallbackLink({
   title,
   children
 }: ComponentProps<'a'>): React.JSX.Element {
-  return isRelativePackageLink(href) ? (
-    <PackageNoteLink destination={href} title={title}>
-      {children}
-    </PackageNoteLink>
-  ) : (
-    <span>{children}</span>
+  return (
+    <InsideFallbackLink.Provider value>
+      {isRelativePackageLink(href) ? (
+        <PackageNoteLink destination={href} title={title}>
+          {children}
+        </PackageNoteLink>
+      ) : (
+        <span>{children}</span>
+      )}
+    </InsideFallbackLink.Provider>
   )
 }
 

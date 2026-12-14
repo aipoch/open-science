@@ -223,7 +223,7 @@ for (const source of ['official', 'team'] as const) {
       source === 'official'
         ? 'official case attachments open, switch and collapse in the marketplace dialog'
         : 'team case attachments load once and return focus to the marketplace card',
-      async ({ app, catalog, introductionFormat }) => {
+      async ({ app, catalog, introductionFormat }, testInfo) => {
         const team = source === 'team' ? await serveTeam(catalog.bytes) : undefined
         try {
           await app.completeOnboarding()
@@ -266,6 +266,16 @@ for (const source of ['official', 'team'] as const) {
             await expect
               .poll(() => inlineImage.evaluate((image: HTMLImageElement) => image.naturalWidth))
               .toBe(640)
+            await inlineImage.click()
+            await expect(
+              dialog.getByRole('tab', { name: 'river-discharge.png', exact: true })
+            ).toHaveAttribute('aria-selected', 'true')
+            await expect(
+              dialog.getByRole('img', { name: 'river-discharge.png', exact: true })
+            ).toHaveJSProperty('naturalWidth', 640)
+            await page.screenshot({ path: testInfo.outputPath(source + '-image.png') })
+            await noteTab.click()
+            await expect(note).toBeVisible()
           }
           const dataRow = dialog.getByRole('button', { name: dataName, exact: true })
           const dataPreview = dialog.getByText(observations, { exact: false }).last()

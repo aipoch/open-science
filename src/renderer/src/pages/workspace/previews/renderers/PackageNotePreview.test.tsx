@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { getAllByRole, getByRole } from '@testing-library/dom'
+import { fireEvent, getAllByRole, getByRole, queryByRole } from '@testing-library/dom'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -21,6 +21,7 @@ import {
 import { normalizePersistedPreviewState } from '../../../../../../shared/preview-state'
 import { openPackageAttachment } from '@/lib/package-attachments/package-attachment-actions'
 import { PREVIEW_TEXT_MAX_BYTES } from '../usePreviewFileContent'
+import { PackageNoteMarkdown } from '../PackageNoteMarkdown'
 import { MarkdownPreviewRenderer } from './MarkdownPreview'
 
 const richRenderer = vi.hoisted(() => ({ fail: false }))
@@ -229,6 +230,19 @@ describe('Package note preview', () => {
         path: packageAttachmentPreviewPath(image.id, image.sha256)
       })
     )
+    const imageLink = getByRole(container, 'link', { name: 'Verified chart' })
+    imageLink.focus()
+    expect(document.activeElement).toBe(imageLink)
+    await act(async () => imageLink.click())
+    expect(usePreviewWorkbenchStore.getState().activeItemId).toBe(
+      usePreviewWorkbenchStore
+        .getState()
+        .items.find(
+          (item) =>
+            item.type === 'file' &&
+            item.path === packageAttachmentPreviewPath(image.id, image.sha256)
+        )?.id
+    )
     expect(container.querySelector('img[src="https://example.test/external.png"]')).toBeNull()
     await act(async () =>
       getByRole(container, 'button', { name: /Load media from example\.test/ }).click()
@@ -244,4 +258,45 @@ describe('Package note preview', () => {
     expect(release).toHaveBeenCalledExactlyOnceWith({ resourceId: 'plot-preview' })
     expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:fixture/plot')
   })
+
+  it.each(['rich', 'fallback'])(
+    'keeps the authored link around an image in %s Markdown',
+    async (mode) => {
+      richRenderer.fail = mode === 'fallback'
+      if (richRenderer.fail) vi.spyOn(console, 'error').mockImplementation(() => {})
+      vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:plot')
+      vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      const plot = new File(['plot'], 'plot.png', { type: 'image/png' })
+      const open = vi.fn<(destination: string) => boolean>(() => true)
+      const markdown = [
+        '![Bare plot](plot.png)',
+        '[**![Data plot](plot.png)**](data.csv)',
+        '[![External plot](plot.png)](https://example.test)',
+        '[![Blocked plot](plot.png)](javascript:blocked)',
+        '![Missing plot](missing.png)'
+      ].join('\n\n')
+      await act(async () =>
+        root.render(
+          <PackageNoteMarkdown
+            content={markdown}
+            onOpenLink={open}
+            resolveImage={(source) =>
+              source === 'plot.png' ? { file: plot, mimeType: plot.type } : undefined
+            }
+          />
+        )
+      )
+
+      getByRole(container, 'link', { name: 'Bare plot' })
+      expect(queryByRole(container, 'link', { name: 'Missing plot' })).toBeNull()
+      for (const name of ['Bare plot', 'Data plot', 'External plot', 'Blocked plot']) {
+        const image = getByRole(container, 'img', { name })
+        expect(
+          image.closest('[role="link"]')?.parentElement?.closest('a,[role="link"]')
+        ).toBeFalsy()
+        await act(async () => fireEvent.click(image))
+      }
+      expect(open.mock.calls).toEqual([['plot.png'], ['data.csv']])
+    }
+  )
 })

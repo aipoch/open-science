@@ -1,21 +1,37 @@
-import { createElement, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import {
+  createContext,
+  createElement,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ComponentProps,
+  type CSSProperties,
+  type ReactNode
+} from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import {
   openPackageIntroductionAnchor,
   PACKAGE_INTRODUCTION_HTML_MAX_BYTES
 } from '@/lib/package-attachments/package-introduction-content'
+import {
+  createIntroductionImages,
+  type ImageIdentity,
+  type HtmlImages
+} from '@/lib/package-attachments/package-introduction-document'
 import { defaultTreeAdapter, parse, type DefaultTreeAdapterTypes } from 'parse5'
 import { ErrorNotice } from '@/components/error-notice'
 import {
-  PackageIntroductionImage,
+  PackageIntroductionImageResource,
+  PackageIntroductionImageView,
   type ResolvePackageIntroductionImage
 } from './PackageIntroductionImage'
 
 export { PACKAGE_INTRODUCTION_HTML_MAX_BYTES } from '@/lib/package-attachments/package-introduction-content'
 const MAX_NODES = 10_000
 const MAX_DEPTH = 80
-const MAX_IMAGES = 32
 const HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml'
 const tags = new Set(
   (
@@ -176,35 +192,48 @@ function IntroductionLink({
   destination,
   onOpenLink,
   attributes,
+  imageLabel,
   children
 }: {
   destination: string
   onOpenLink: (destination: string) => boolean
-  attributes: ReturnType<typeof staticAttributes>
+  attributes?: ReturnType<typeof staticAttributes>
+  imageLabel?: string
   children: ReactNode
 }): React.JSX.Element {
   const { t } = useTranslation()
-  const [unavailable, setUnavailable] = useState(false)
+  const [failedDestination, setFailedDestination] = useState<string>()
+  const unavailable = failedDestination === destination
   if (!destination || /^(?:[a-z][a-z\d+.-]*:|\/)/i.test(destination)) {
     return <span {...attributes}>{children}</span>
   }
   const open = (link: HTMLElement): void => {
     if (destination.startsWith('#')) openPackageIntroductionAnchor(link, destination)
-    else if (!onOpenLink(destination)) setUnavailable(true)
+    else if (!onOpenLink(destination)) setFailedDestination(destination)
   }
   return (
     <>
-      <a
-        {...attributes}
-        role="link"
-        tabIndex={0}
-        onClick={(event) => open(event.currentTarget)}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter') open(event.currentTarget)
-        }}
-      >
-        {children}
-      </a>
+      {unavailable && imageLabel ? (
+        children
+      ) : (
+        <a
+          {...attributes}
+          role="link"
+          tabIndex={0}
+          aria-label={imageLabel}
+          onClick={(event) => {
+            if (imageLabel) event.preventDefault()
+            open(event.currentTarget)
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter' || event.repeat) return
+            if (imageLabel) event.preventDefault()
+            open(event.currentTarget)
+          }}
+        >
+          {children}
+        </a>
+      )}
       {unavailable && (
         <span role="alert">{t('The linked attachment could not be found in this package.')}</span>
       )}
@@ -212,35 +241,77 @@ function IntroductionLink({
   )
 }
 
-export function PackageIntroductionHtml({
-  content,
-  onOpenLink,
-  resolveImage
-}: {
-  content: string
-  onOpenLink: (destination: string) => boolean
-  resolveImage?: ResolvePackageIntroductionImage
-}): React.JSX.Element {
-  const { t } = useTranslation()
-  const [shadow, setShadow] = useState<ShadowRoot>()
-  const parsed = useMemo(() => parseIntroduction(content), [content])
-  if (!parsed)
-    return <ErrorNotice inline description={t('This HTML introduction is too large to preview.')} />
+type RegisterImageUrl = (identity: ImageIdentity, url: string) => () => void
+const HtmlImageUrls = createContext<ReadonlyMap<ImageIdentity, string>>(new Map())
 
-  let images = 0
-  function renderNode(node: ChildNode, key: number): ReactNode {
+function IntroductionImageUrl({
+  identity,
+  url,
+  register
+}: {
+  identity: ImageIdentity
+  url?: string
+  register: RegisterImageUrl
+}): null {
+  useEffect(() => {
+    return url ? register(identity, url) : undefined
+  }, [identity, register, url])
+  return null
+}
+
+function HtmlImage({
+  identity,
+  ...view
+}: Omit<ComponentProps<typeof PackageIntroductionImageView>, 'url'> & {
+  identity?: ImageIdentity
+}): React.JSX.Element {
+  const imageUrls = useContext(HtmlImageUrls)
+  return (
+    <PackageIntroductionImageView
+      {...view}
+      url={identity === undefined ? undefined : imageUrls.get(identity)}
+    />
+  )
+}
+
+function renderIntroductionBody(
+  body: Element,
+  onOpenLink: (destination: string) => boolean,
+  resolveImage?: ResolvePackageIntroductionImage
+): { images: HtmlImages; nodes: ReactNode } {
+  const { images, resolveImageIdentity } = createIntroductionImages(resolveImage)
+
+  function renderNode(node: ChildNode, key: number, inAuthorLink: boolean): ReactNode {
     if (defaultTreeAdapter.isTextNode(node)) return node.value
     if (!defaultTreeAdapter.isElementNode(node) || node.namespaceURI !== HTML_NAMESPACE) return null
     const { tagName, attrs } = node
     if (tagName === 'img') {
       const alt = attrs.find(({ name }) => name === 'alt')?.value ?? ''
       const source = attrs.find(({ name }) => name === 'src')?.value
+      const identity = source ? resolveImageIdentity(source) : undefined
+      const attributes = staticAttributes(attrs)
       return (
-        <PackageIntroductionImage
+        <HtmlImage
           key={key}
           alt={alt}
-          image={source && images++ < MAX_IMAGES ? resolveImage?.(source) : undefined}
-          attributes={staticAttributes(attrs)}
+          identity={identity}
+          attributes={{
+            ...attributes,
+            loading: identity !== undefined && typeof identity !== 'string' ? 'lazy' : undefined
+          }}
+          wrapImage={
+            source && !inAuthorLink && !source.startsWith('#')
+              ? (image) => (
+                  <IntroductionLink
+                    destination={source}
+                    onOpenLink={onOpenLink}
+                    imageLabel={alt || source}
+                  >
+                    {image}
+                  </IntroductionLink>
+                )
+              : undefined
+          }
         />
       )
     }
@@ -256,7 +327,7 @@ export function PackageIntroductionHtml({
           onOpenLink={onOpenLink}
           attributes={attributes}
         >
-          {node.childNodes.map(renderNode)}
+          {node.childNodes.map((child, index) => renderNode(child, index, true))}
         </IntroductionLink>
       )
     }
@@ -265,9 +336,46 @@ export function PackageIntroductionHtml({
     return createElement(
       tagName,
       props,
-      node.childNodes.length ? node.childNodes.map(renderNode) : undefined
+      node.childNodes.length
+        ? node.childNodes.map((child, index) => renderNode(child, index, inAuthorLink))
+        : undefined
     )
   }
+
+  const nodes = body.childNodes.map((node, index) => renderNode(node, index, false))
+  return { images, nodes }
+}
+
+export function PackageIntroductionHtml({
+  content,
+  onOpenLink,
+  resolveImage
+}: {
+  content: string
+  onOpenLink: (destination: string) => boolean
+  resolveImage?: ResolvePackageIntroductionImage
+}): React.JSX.Element {
+  const { t } = useTranslation()
+  const [shadow, setShadow] = useState<ShadowRoot>()
+  const parsed = useMemo(() => parseIntroduction(content), [content])
+  const rendered = useMemo(
+    () => parsed && renderIntroductionBody(parsed.body, onOpenLink, resolveImage),
+    [parsed, onOpenLink, resolveImage]
+  )
+  const [imageUrls, setImageUrls] = useState(() => new Map<ImageIdentity, string>())
+  const registerImageUrl = useCallback<RegisterImageUrl>((identity, url) => {
+    setImageUrls((current) => new Map(current).set(identity, url))
+    return () => {
+      setImageUrls((current) => {
+        if (current.get(identity) !== url) return current
+        const remaining = new Map(current)
+        remaining.delete(identity)
+        return remaining
+      })
+    }
+  }, [])
+  if (!parsed || !rendered)
+    return <ErrorNotice inline description={t('This HTML introduction is too large to preview.')} />
 
   return (
     <div
@@ -280,8 +388,19 @@ export function PackageIntroductionHtml({
         createPortal(
           <>
             <style>{baseStyles + parsed.styles}</style>
+            {Array.from(rendered.images, ([identity, { image, size }], index) => (
+              <PackageIntroductionImageResource
+                key={typeof identity === 'string' ? `path:${identity}` : `file:${index}`}
+                image={image}
+                maxBytes={size}
+              >
+                {(url) => (
+                  <IntroductionImageUrl identity={identity} url={url} register={registerImageUrl} />
+                )}
+              </PackageIntroductionImageResource>
+            ))}
             <div {...staticAttributes(parsed.body.attrs)} data-package-introduction="">
-              {parsed.body.childNodes.map(renderNode)}
+              <HtmlImageUrls.Provider value={imageUrls}>{rendered.nodes}</HtmlImageUrls.Provider>
             </div>
           </>,
           shadow

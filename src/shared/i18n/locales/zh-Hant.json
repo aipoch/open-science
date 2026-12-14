@@ -309,6 +309,7 @@
     "Remove a file before adding introduction.md.": "請先移除一個檔案，再新增 introduction.md。",
     "Introduction": "說明檔",
     "Introduction format": "說明檔格式",
+    "Public case pages show static HTML without SVG, buttons, or scripts. Include a text or PNG alternative.": "公開案例頁面只會顯示靜態 HTML，並略過 SVG、按鈕和指令碼。建議另附文字說明或 PNG 圖片。",
     "Only the selected introduction file ({{filename}}) is included in the exported package.": "匯出的工作階段套件只會包含目前選取的說明檔（{{filename}}）。",
     "Use {{filename}} to explain what is included and how to use it. It opens automatically in the preview sidebar when readers open the imported conversation.": "請在 {{filename}} 說明套件包含哪些內容及其用法。讀者開啟匯入的對話時，側邊欄會自動預覽這份說明。",
     "Type @ to insert a link or image from the package.": "輸入 @ 即可插入套件內的連結或圖片。",

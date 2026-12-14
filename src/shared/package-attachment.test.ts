@@ -123,18 +123,23 @@ describe('portable package attachments', () => {
     const destination = packageNoteResourceDestination(resource)
     expect(destination).toBe('./.resources/skill/catalog%2Fmethods%231')
     const snapshot = { ...file, resource }
-    expect(resolvePackageNoteLink(index, destination)).toBeUndefined()
-    expect(resolvePackageNoteLink({ ...index, files: [snapshot] }, destination)).toEqual({
-      file: snapshot
-    })
-    expect(
-      resolvePackageNoteLink({ ...index, resourceReferences: [resource] }, destination)
-    ).toEqual({
-      resource
-    })
+    for (const prefix of ['', './', 'attachment/', './attachment/']) {
+      const path = prefix + destination.slice(2)
+      expect(resolvePackageNoteLink(index, path)).toBeUndefined()
+      expect(resolvePackageNoteLink({ ...index, files: [snapshot] }, path)).toEqual({
+        file: snapshot
+      })
+      expect(resolvePackageNoteLink({ ...index, resourceReferences: [resource] }, path)).toEqual({
+        resource
+      })
+      expect(resolvePackageNoteLink(index, prefix + '测量.csv')).toEqual({ file })
+    }
   })
 
   it.each([
+    'attachment/attachment/测量.csv',
+    'attachment/../测量.csv',
+    './attachment//测量.csv',
     '../测量.csv',
     '%2e%2e%2f测量.csv',
     '/测量.csv',

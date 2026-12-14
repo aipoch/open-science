@@ -15,20 +15,44 @@ export const htmlDraftFrameDocument = Buffer.from(`<!doctype html><meta charset=
     if (!initialized && Array.isArray(data.parts)) {
       initialized = true;
       document.open();
-      document.addEventListener('click', event => {
-        const anchor = event.target.closest?.('a[href]');
-        if (!anchor) return;
-        const href = anchor.getAttribute('href');
-        if (!href || href.startsWith('#')) return;
-        event.preventDefault();
-        if (event.isTrusted) port.postMessage(href);
-      }, true);
       const urls = new Map();
+      const destinations = new Map();
       const html = data.parts.map(part => {
         if (typeof part === 'string') return part;
-        if (!urls.has(part)) urls.set(part, URL.createObjectURL(part));
+        if (!urls.has(part)) {
+          const url = URL.createObjectURL(part.blob);
+          urls.set(part, url);
+          destinations.set(url, part.destination);
+        }
         return 'src="' + urls.get(part) + '"';
       }).join('');
+      const send = port.postMessage.bind(port);
+      const imageDestination = image => {
+        if (image.tagName !== 'IMG' || !image.naturalWidth || image.closest('a,button,[role="button"]')) return;
+        return destinations.get(image.currentSrc);
+      };
+      document.addEventListener('load', event => {
+        const image = event.target;
+        if (!imageDestination(image)) return;
+        image.tabIndex = 0;
+        image.style.cursor = 'pointer';
+        image.setAttribute('role', 'link');
+      }, true);
+      document.addEventListener('keydown', event => {
+        if (!event.isTrusted || event.key !== 'Enter' || event.repeat) return;
+        const destination = imageDestination(event.target);
+        if (destination) {
+          event.preventDefault();
+          send(destination);
+        }
+      }, true);
+      document.addEventListener('click', event => {
+        const anchor = event.target.closest?.('a[href]');
+        const href = anchor ? anchor.getAttribute('href') : imageDestination(event.target);
+        if (!href || href.startsWith('#')) return;
+        event.preventDefault();
+        if (event.isTrusted) send(href);
+      }, true);
       document.write(html);
       document.close();
     }

@@ -309,6 +309,7 @@
     "Remove a file before adding introduction.md.": "请先移除一个文件，再添加 introduction.md。",
     "Introduction": "说明文件",
     "Introduction format": "说明文件格式",
+    "Public case pages show static HTML without SVG, buttons, or scripts. Include a text or PNG alternative.": "公开案例页仅展示静态 HTML，会移除 SVG、按钮和脚本。请同时提供文字说明或 PNG 图片。",
     "Only the selected introduction file ({{filename}}) is included in the exported package.": "导出的会话包只包含当前选中的说明文件（{{filename}}）。",
     "Use {{filename}} to explain what is included and how to use it. It opens automatically in the preview sidebar when readers open the imported conversation.": "在 {{filename}} 中说明包内有哪些材料以及如何使用。读者打开导入后的会话时，说明会自动显示在预览侧栏中。",
     "Type @ to insert a link or image from the package.": "输入 @ 可插入包内链接或图片。",

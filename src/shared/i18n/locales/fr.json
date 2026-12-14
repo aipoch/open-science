@@ -313,6 +313,7 @@
     "Remove a file before adding introduction.md.": "Retirez un fichier avant d’ajouter introduction.md.",
     "Introduction": "Introduction",
     "Introduction format": "Format de l’introduction",
+    "Public case pages show static HTML without SVG, buttons, or scripts. Include a text or PNG alternative.": "Les pages publiques des cas affichent du HTML statique sans SVG, boutons ni scripts. Prévoyez une alternative au format texte ou PNG.",
     "Only the selected introduction file ({{filename}}) is included in the exported package.": "Seul le fichier d’introduction sélectionné ({{filename}}) est inclus dans le paquet exporté.",
     "Use {{filename}} to explain what is included and how to use it. It opens automatically in the preview sidebar when readers open the imported conversation.": "Utilisez {{filename}} pour expliquer le contenu du paquet et son utilisation. Le fichier s’ouvre automatiquement dans le volet d’aperçu lorsque les lecteurs ouvrent la conversation importée.",
     "Type @ to insert a link or image from the package.": "Saisissez @ pour insérer un lien ou une image du paquet.",

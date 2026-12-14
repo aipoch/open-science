@@ -415,10 +415,10 @@ export function parsePackageNoteDestination(
 ): { name: string } | Pick<PackageResource, 'kind' | 'id'> | undefined {
   if (/[?#\\]/u.test(destination)) return undefined
   const path = destination.startsWith('./') ? destination.slice(2) : destination
-  const segments = path.split('/')
+  const segments = path.replace(/^attachment\//u, '').split('/')
   try {
-    if (segments.length === 1 || (segments.length === 2 && segments[0] === 'attachment')) {
-      const name = decodeURIComponent(segments.at(-1)!).normalize('NFC')
+    if (segments.length === 1) {
+      const name = decodeURIComponent(segments[0]).normalize('NFC')
       if (!isPackageAttachmentName(name) || isPackageIntroductionFilename(name)) return undefined
       return { name }
     }

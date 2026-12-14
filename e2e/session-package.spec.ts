@@ -1,6 +1,7 @@
 import { expect, type Locator, type Page } from '@playwright/test'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import sharp from 'sharp'
 import { createHash } from 'node:crypto'
 import { stat, writeFile, readFile, readdir, mkdir } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
@@ -1257,6 +1258,12 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   await expect(page.getByRole('option', { name: 'html', exact: true })).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(format).toHaveText('html')
+  await dialog.getByRole('button', { name: 'Help for introduction.html' }).focus()
+  await expect(page.getByRole('tooltip')).toContainText(
+    'Public case pages show static HTML without SVG, buttons, or scripts. Include a text or PNG alternative.'
+  )
+  await page.screenshot({ path: testInfo.outputPath('html-help.png') })
+  await page.keyboard.press('Escape')
   await expect(htmlEditor).toHaveValue('')
   await expect(dialog.getByText(/without an introduction/)).toBeVisible()
 
@@ -1311,7 +1318,7 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   await previewFrame.getByRole('button', { name: 'Calculate' }).click()
   await expect(previewFrame.getByRole('button', { name: '3' })).toBeVisible()
   await expect(previewFrame.locator('svg circle')).toBeVisible()
-  const inlineImage = previewFrame.getByRole('img', { name: 'figure & chart.png', exact: true })
+  const inlineImage = previewFrame.getByRole('link', { name: 'figure & chart.png', exact: true })
   await expect(inlineImage).toBeVisible()
   await expect(inlineImage).toHaveJSProperty('naturalWidth', 1)
   const missing = previewFrame.getByRole('link', { name: 'Missing attachment' })
@@ -1339,7 +1346,7 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   await missing.click()
   await expect(warning).toBeVisible()
   await dialog.getByRole('tab', { name: 'Skills' }).click()
-  await previewFrame.getByRole('link', { name: 'Figure attachment' }).click()
+  await inlineImage.click()
   await expect(warning).toHaveCount(0)
   await expect(dialog.getByRole('tab', { name: 'Files' })).toHaveAttribute('aria-selected', 'true')
   await dialog.getByRole('button', { name: 'Choose save location…', exact: true }).click()
@@ -1364,18 +1371,28 @@ test('switches introduction formats and saves only the selected HTML draft', asy
 
 test('opens the imported HTML chart and its indexed CSV in separate workspace tabs', async ({
   app
-}) => {
+}, testInfo) => {
   const { page, projectId, dialog: editor } = await openIntroductionExport(app)
   await editor.getByRole('combobox', { name: 'Introduction format' }).click()
   await page.getByRole('option', { name: 'html', exact: true }).click()
   const fixture = resolve('e2e/fixtures/package-introduction')
+  const png = testInfo.outputPath('figure.png')
+  await sharp(
+    Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" rx="5" fill="#e9f2f2"/><path d="M6 33L22 29L38 21L54 18L73 7" fill="none" stroke="seagreen" stroke-width="3"/></svg>'
+    )
+  )
+    .png()
+    .toFile(png)
   for (const [button, filename] of [
     ['Choose a local .html file to replace the contents of introduction.html', 'introduction.html'],
     ['Upload files', 'example_data.csv']
   ]) {
     const chooser = page.waitForEvent('filechooser')
     await editor.getByRole('button', { name: button, exact: true }).click()
-    await (await chooser).setFiles(join(fixture, filename))
+    await (
+      await chooser
+    ).setFiles(filename.endsWith('.csv') ? [join(fixture, filename), png] : join(fixture, filename))
   }
   await expect(editor.getByText('example_data.csv', { exact: true })).toBeVisible()
   await editor.getByRole('button', { name: 'Choose save location…' }).click()
@@ -1397,7 +1414,13 @@ test('opens the imported HTML chart and its indexed CSV in separate workspace ta
   await expect(frame.locator('svg polyline').first()).toBeVisible()
   await frame.getByRole('button', { name: '毫米', exact: true }).click()
   await expect(frame.locator('#reading')).toContainText('18 mm')
-  await frame.getByRole('link', { name: '打开 example_data.csv' }).click()
+  const figure = frame.locator('img[alt="株高趋势"]')
+  await expect(figure).toHaveJSProperty('naturalWidth', 80)
+  await figure.evaluate((image: HTMLImageElement) => image.click())
+  await page.screenshot({ path: testInfo.outputPath('workspace-introduction.png') })
+  await expect(note).toHaveAttribute('aria-selected', 'true')
+  await frame.locator('img[alt="查看数据"]').click()
+  const imageTab = panel.getByRole('tab', { name: 'figure.png', exact: true })
   await expect(panel.getByRole('tab', { name: 'example_data.csv', exact: true })).toHaveAttribute(
     'aria-selected',
     'true'
@@ -1406,6 +1429,16 @@ test('opens the imported HTML chart and its indexed CSV in separate workspace ta
   await expect(table.getByText('natural_light_cm', { exact: true })).toBeVisible()
   await expect(table.getByText('5.6', { exact: true })).toBeVisible()
   await expect(table.getByText('3.8', { exact: true })).toBeVisible()
+  await expect(imageTab).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath('linked-csv.png') })
+  await note.click()
+  await figure.click()
+  await expect(imageTab).toHaveAttribute('aria-selected', 'true')
+  await expect(panel.getByRole('img', { name: 'figure.png', exact: true })).toHaveJSProperty(
+    'naturalWidth',
+    80
+  )
+  await page.screenshot({ path: testInfo.outputPath('workspace-image.png') })
   await note.click()
   await expect(note).toHaveAttribute('aria-selected', 'true')
   await expect(frame.getByRole('heading', { name: '六日幼苗观测' })).toBeVisible()

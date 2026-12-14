@@ -1,5 +1,7 @@
 export { PACKAGE_INTRODUCTION_HTML_MAX_BYTES } from '../../../../shared/package-attachment'
 
+export const INTRODUCTION_IMAGE_COUNT_LIMIT = 32
+export const INTRODUCTION_IMAGE_TOTAL_BYTES = 64 * 1024 * 1024
 export const INTRODUCTION_IMAGE_MAX_BYTES = 8 * 1024 * 1024
 const rasterMimeTypes = new Set([
   'image/png',

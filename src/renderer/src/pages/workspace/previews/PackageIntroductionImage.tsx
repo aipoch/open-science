@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentProps } from 'react'
+import { useEffect, useState, type ComponentProps, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   INTRODUCTION_IMAGE_MAX_BYTES,
@@ -14,32 +14,32 @@ export type ResolvePackageIntroductionImage = (
   destination: string
 ) => PackageIntroductionImageSource | undefined
 
-type ImageProps = {
+type ImageViewProps = {
   alt: string
-  image?: PackageIntroductionImageSource
-  attributes?: Omit<ComponentProps<'img'>, 'src' | 'alt'>
+  attributes?: Omit<ComponentProps<'img'>, 'src' | 'alt' | 'decoding' | 'onError'>
+  wrapImage?: (image: React.JSX.Element) => ReactNode
 }
 
-function VerifiedImage({
-  alt,
+type ImageResourceProps = {
+  maxBytes?: number
+  children: (url?: string) => ReactNode
+}
+
+function VerifiedImageResource({
   image,
-  attributes
-}: ImageProps & { image: ImageRequest }): React.JSX.Element {
-  const { t } = useTranslation()
+  maxBytes = INTRODUCTION_IMAGE_MAX_BYTES,
+  children
+}: ImageResourceProps & { image: ImageRequest }): ReactNode {
   const [loaded, setLoaded] = useState<{ resourceId: string; url: string }>()
-  const [failed, setFailed] = useState<string>()
-  const { resource } = useManagedPreviewResource(image)
+  const { resource } = useManagedPreviewResource({
+    ...image,
+    maxBytes: Math.min(image.maxBytes ?? maxBytes, maxBytes)
+  })
   const id = resource?.id
   const size = resource?.size
   const mimeType = resource?.mimeType
   useEffect(() => {
-    if (
-      !id ||
-      !size ||
-      size > INTRODUCTION_IMAGE_MAX_BYTES ||
-      !mimeType ||
-      !isPackageIntroductionRasterMime(mimeType)
-    )
+    if (!id || !size || size > maxBytes || !mimeType || !isPackageIntroductionRasterMime(mimeType))
       return
     let active = true
     let url: string | undefined
@@ -56,30 +56,18 @@ function VerifiedImage({
       controller.abort()
       if (url) URL.revokeObjectURL(url)
     }
-  }, [id, mimeType, size])
-  const url = loaded?.resourceId === id ? loaded?.url : undefined
-  return url && url !== failed ? (
-    <img {...attributes} src={url} alt={alt} decoding="async" onError={() => setFailed(url)} />
-  ) : (
-    <span>{alt || t('Image unavailable')}</span>
-  )
+  }, [id, maxBytes, mimeType, size])
+  return children(loaded?.resourceId === id ? loaded?.url : undefined)
 }
 
-function DraftPreviewImage({
-  alt,
+function DraftImageResource({
   image: { file, mimeType },
-  attributes
-}: ImageProps & { image: DraftImage }): React.JSX.Element {
-  const { t } = useTranslation()
+  maxBytes = INTRODUCTION_IMAGE_MAX_BYTES,
+  children
+}: ImageResourceProps & { image: DraftImage }): ReactNode {
   const [loaded, setLoaded] = useState<{ file: File; mimeType: string; url: string }>()
-  const [failed, setFailed] = useState<string>()
   useEffect(() => {
-    if (
-      !file.size ||
-      file.size > INTRODUCTION_IMAGE_MAX_BYTES ||
-      !isPackageIntroductionRasterMime(mimeType)
-    )
-      return
+    if (!file.size || file.size > maxBytes || !isPackageIntroductionRasterMime(mimeType)) return
     const url = URL.createObjectURL(file.slice(0, file.size, mimeType))
     let active = true
     queueMicrotask(() => {
@@ -89,33 +77,56 @@ function DraftPreviewImage({
       active = false
       URL.revokeObjectURL(url)
     }
-  }, [file, mimeType])
-  const url = loaded?.file === file && loaded.mimeType === mimeType ? loaded.url : undefined
-  return url && failed !== url ? (
-    <img
-      {...attributes}
-      src={url}
-      alt={alt}
-      decoding="async"
-      loading="lazy"
-      onError={() => setFailed(url)}
-    />
-  ) : (
-    <span>{alt || t('Image unavailable')}</span>
+  }, [file, maxBytes, mimeType])
+  return children(loaded?.file === file && loaded.mimeType === mimeType ? loaded.url : undefined)
+}
+
+export function PackageIntroductionImageResource({
+  image,
+  maxBytes = INTRODUCTION_IMAGE_MAX_BYTES,
+  children
+}: ImageResourceProps & { image?: PackageIntroductionImageSource }): ReactNode {
+  if (image && 'file' in image)
+    return (
+      <DraftImageResource image={image} maxBytes={maxBytes}>
+        {children}
+      </DraftImageResource>
+    )
+  if (image && (image.size ?? 0) <= maxBytes)
+    return (
+      <VerifiedImageResource image={image} maxBytes={maxBytes}>
+        {children}
+      </VerifiedImageResource>
+    )
+  return children()
+}
+
+export function PackageIntroductionImageView({
+  alt,
+  attributes,
+  url,
+  wrapImage
+}: ImageViewProps & { url?: string }): ReactNode {
+  const { t } = useTranslation()
+  const [failed, setFailed] = useState<string>()
+  if (!url || url === failed) return <span>{alt || t('Image unavailable')}</span>
+  const image = (
+    <img {...attributes} src={url} alt={alt} decoding="async" onError={() => setFailed(url)} />
   )
+  return wrapImage ? wrapImage(image) : image
 }
 
 export function PackageIntroductionImage({
-  alt,
   image,
-  attributes
-}: ImageProps): React.JSX.Element {
-  const { t } = useTranslation()
-  if (image && 'file' in image)
-    return <DraftPreviewImage image={image} alt={alt} attributes={attributes} />
-  return image && (image.size ?? 0) <= INTRODUCTION_IMAGE_MAX_BYTES ? (
-    <VerifiedImage key={image.path} image={image} alt={alt} attributes={attributes} />
-  ) : (
-    <span>{alt || t('Image unavailable')}</span>
+  attributes,
+  ...view
+}: ImageViewProps & { image?: PackageIntroductionImageSource }): React.JSX.Element {
+  const loading = image && 'file' in image ? 'lazy' : undefined
+  return (
+    <PackageIntroductionImageResource image={image}>
+      {(url) => (
+        <PackageIntroductionImageView {...view} url={url} attributes={{ ...attributes, loading }} />
+      )}
+    </PackageIntroductionImageResource>
   )
 }

@@ -309,6 +309,7 @@
     "Remove a file before adding introduction.md.": "introduction.md를 추가하려면 먼저 파일 하나를 제거하세요.",
     "Introduction": "소개",
     "Introduction format": "소개 파일 형식",
+    "Public case pages show static HTML without SVG, buttons, or scripts. Include a text or PNG alternative.": "공개 사례 페이지에는 SVG, 버튼, 스크립트를 제외한 정적 HTML만 표시됩니다. 대체 텍스트나 PNG 이미지도 포함하세요.",
     "Only the selected introduction file ({{filename}}) is included in the exported package.": "내보낸 패키지에는 선택한 소개 파일({{filename}})만 포함됩니다.",
     "Use {{filename}} to explain what is included and how to use it. It opens automatically in the preview sidebar when readers open the imported conversation.": "{{filename}}에 패키지에 포함된 내용과 사용 방법을 작성하세요. 독자가 가져온 대화를 열면 미리보기 사이드바에서 자동으로 열립니다.",
     "Type @ to insert a link or image from the package.": "@를 입력하여 패키지의 링크나 이미지를 삽입하세요.",
