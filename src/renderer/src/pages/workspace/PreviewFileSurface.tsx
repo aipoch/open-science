@@ -105,7 +105,7 @@ import { PreviewFileContent } from './previews/PreviewFileContent'
 import { PreviewLoadingContent } from './previews/PreviewFallback'
 import { PreviewRuntimeBoundary } from './previews/preview-runtime'
 import { usePackageAttachmentPreview } from './previews/use-package-attachment-preview'
-import { getFileExtension } from './preview-support'
+import { getFileExtension, isLocalFilmPreview } from './preview-support'
 import type { PreviewDownloadVersionContext } from './previews/preview-runtime-context'
 import type {
   ActivePdfTranslation,
@@ -1234,7 +1234,8 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
         await window.api.saveManagedFile({
           source: 'local',
           path: resolvedPreviewItem.path,
-          suggestedName: resolvedPreviewItem.name
+          suggestedName: resolvedPreviewItem.name,
+          ...(isLocalFilmPreview(resolvedPreviewItem) && { compactResearchFilm: true })
         })
       } catch (error) {
         console.error(`Failed to download local file: ${resolvedPreviewItem.name}`, error)
