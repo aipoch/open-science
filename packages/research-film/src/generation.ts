@@ -478,7 +478,11 @@ export async function generateResearchVideoInWorker(
         await writeFile(mixPath, narration.mix, { flag: 'wx' })
         await writeFile(
           timingPath,
-          JSON.stringify({ clock: narration.clock, captions: narration.captions }),
+          JSON.stringify({
+            clock: narration.clock,
+            captions: narration.captions,
+            captionCueIndices: narration.captionCueIndices
+          }),
           { flag: 'wx' }
         )
         await cache.save()
@@ -492,6 +496,7 @@ export async function generateResearchVideoInWorker(
       mix: narration.mix,
       clock: narration.clock,
       captions: narration.captions,
+      captionCueIndices: narration.captionCueIndices,
       outputDirectory: input.outputDirectory,
       signal: new AbortController().signal
     })

@@ -286,8 +286,13 @@ export function buildExhibitTour(
   const hold = (text: string): number => Math.max(3.8, 1.6 + text.split(/\s+/u).length / 2.8)
   const soundCues: NonNullable<SceneVideoTour['soundCues']> = []
   let at = hold(plan.opening)
+  const bilingual = Boolean(
+    plan.openingZh ||
+    plan.stops.some((stop) => stop.narrationZh) ||
+    (source && needsChineseFilmCaptions(source))
+  )
   if (!study && interaction && !plan.stops.some((stop) => stop.exhibit === interaction.exhibit))
-    plan.stops.push({ ...interaction, narrationZh: undefined })
+    plan.stops.push(interaction)
   for (const authored of plan.stops) {
     // The native control defines precisely which evidence is shown, including the compared pair.
     const stop = !study && interaction?.exhibit === authored.exhibit ? interaction : authored
@@ -336,13 +341,10 @@ export function buildExhibitTour(
         pan: [0, 0],
         peakDb: -31
       })
-    const captionZh =
-      !study && interaction && stop === interaction && source && needsChineseFilmCaptions(source)
-        ? (interaction.narrationZh ??
-          (stop.narration === authored.narration ? authored.narrationZh : undefined))
-        : stop.narration === authored.narration
-          ? authored.narrationZh
-          : undefined
+    const captionZh = bilingual
+      ? (stop.narrationZh ??
+        (stop.narration === authored.narration ? authored.narrationZh : undefined))
+      : undefined
     narration.push({
       at: at + 0.8,
       text: stop.narration,

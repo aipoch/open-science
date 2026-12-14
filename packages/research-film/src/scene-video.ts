@@ -306,7 +306,12 @@ export async function prepareSceneVideoNarration(options: {
   outputDirectory: string
   signal: AbortSignal
   onProgress?: (progress: ResearchVideoStep) => void
-}): Promise<{ mix: Buffer; captions: SceneVideoWord[][]; clock: SceneClock }> {
+}): Promise<{
+  mix: Buffer
+  captions: SceneVideoWord[][]
+  captionCueIndices: number[]
+  clock: SceneClock
+}> {
   for (const [index, cue] of options.tour.narration.entries()) {
     const text = cue.text ?? (cue.role === 'signoff' ? 'Science, Open to All' : undefined)
     if (!text) throw new Error('Scene narration text is missing.')
@@ -320,6 +325,7 @@ export async function prepareSceneVideoNarration(options: {
   const clips: { start: number; samples: Float32Array }[] = []
   let delay = 0
   const captions: SceneVideoWord[][] = []
+  const captionCueIndices: number[] = []
   try {
     for (const [index, cue] of options.tour.narration.entries()) {
       options.signal.throwIfAborted()
@@ -363,7 +369,10 @@ export async function prepareSceneVideoNarration(options: {
               .split(/\s+/u)
               .map((word, i) => [word, at + audio.wordEdges![i]!, at + audio.wordEdges![i + 1]!])
           : await alignWords(text, duration, at, options.synthesizer)
-        captions.push(...splitCaptionLines(cue, text, words))
+        for (const phrase of splitCaptionLines(cue, text, words)) {
+          captions.push(phrase)
+          captionCueIndices.push(index)
+        }
       }
       clips.push({ start: branded ? branded.start : at, samples })
       await writeFile(
@@ -413,7 +422,12 @@ export async function prepareSceneVideoNarration(options: {
       flag: 'wx',
       signal: options.signal
     })
-    return { mix: encodeVideoWav(soundtrack, sampleRate, effects.length ? 2 : 1), captions, clock }
+    return {
+      mix: encodeVideoWav(soundtrack, sampleRate, effects.length ? 2 : 1),
+      captions,
+      captionCueIndices,
+      clock
+    }
   } catch (error) {
     await rm(options.outputDirectory, { recursive: true, force: true })
     throw error
@@ -593,6 +607,7 @@ export async function buildSceneVideoPlayer(options: {
   session?: import('./source.js').ResearchVideoSessionSource
   mix: Buffer
   captions: SceneVideoWord[][]
+  captionCueIndices?: number[]
   outputDirectory: string
   signal?: AbortSignal
 }): Promise<{ playerPath: string; sourcePath: string; duration: number; preparationMs: number }> {
@@ -682,13 +697,26 @@ export async function buildSceneVideoPlayer(options: {
     .replace('__OPENING_PRODUCT_LOGO__', dataUrl('Open-Science.svg', logo))
     .replace('__OPENING_PARTNER_LOGO__', dataUrl('AIPOCH.svg', partnerLogo))
     .replace('<!-- CLOSING SIGNATURE -->', closingLogo)
-  // Resolve display-only translations against measured cue starts, even on cached audio.
-  const cues = tour.narration.map((cue) => ({
+  // Older timing files have no cue indices. Only match a whole phrase inside one window.
+  const cues = tour.narration.map((cue, index) => ({
     start: playbackTime(clock, cue.at),
+    end: playbackTime(clock, tour.narration[index + 1]?.at ?? tour.duration),
     zh: cue.captionLinesZh?.join('')
   }))
-  const captions = options.captions.map((words) => {
-    const textZh = cues.findLast((cue) => cue.start <= words[0][1] + 0.00001)?.zh
+  const owners = options.captionCueIndices
+  if (
+    owners &&
+    (owners.length !== options.captions.length ||
+      owners.some((i) => !Number.isInteger(i) || i < 0 || i >= cues.length))
+  )
+    throw new Error('Invalid scene caption cue index.')
+  const captions = options.captions.map((words, index) => {
+    const start = words[0][1],
+      end = words.at(-1)![2]
+    const owner = owners
+      ? cues[owners[index]]
+      : cues.find((cue) => cue.start <= start && start < cue.end && end <= cue.end)
+    const textZh = owner?.zh
     return textZh ? { words, textZh } : words
   })
   const payload = {

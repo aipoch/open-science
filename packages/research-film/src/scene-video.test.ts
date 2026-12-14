@@ -275,6 +275,7 @@ it('extends the authored action interval when the synthesized voice overruns its
     [2, 3]
   ])
   expect(result.captions).toEqual([[['Rise', 1, 3]], [['Observe', 3, 5]]])
+  expect(result.captionCueIndices).toEqual([0, 1])
   expect(result.mix.readUInt32LE(40)).toBe(6 * 24_000 * 2)
 })
 
@@ -322,16 +323,21 @@ it('reuses verified scene speech on retry and rebuilds damaged audio', async () 
     samples: new Float32Array(12000),
     wordEdges: [0, 0.2, 0.32, 0.5]
   }))
-  for (const expectedCalls of [1, 1, 2]) {
-    const translation = `第${roots.length}次：${synthesize.mock.calls.length}。`
+  for (const [attempt, expectedCalls] of [2, 2, 4].entries()) {
+    const translation = `第${attempt + 1}次。`
+    const translatedCue = attempt % 2
     await writeFile(
       specPath,
       JSON.stringify({
         ...tour,
-        narration: tour.narration.map((cue) => ({ ...cue, captionLinesZh: [translation] }))
+        narration: [3, 3.25].map((at, index) => ({
+          ...tour.narration[0],
+          at,
+          ...(index === translatedCue && { captionLinesZh: [translation] })
+        }))
       })
     )
-    if (expectedCalls === 2) await writeFile(join(root, 'speech', 'voice', 'mix.wav'), 'damaged')
+    if (attempt === 2) await writeFile(join(root, 'speech', 'voice', 'mix.wav'), 'damaged')
     const temporaryDirectory = await mkdtemp(join(root, 'attempt-'))
     await generateResearchVideoInWorker(
       {
@@ -352,7 +358,76 @@ it('reuses verified scene speech on retry and rebuilds damaged audio', async () 
       JSON.parse(strFromU8(bundle['captions.json'])).map(
         (phrase: { textZh: string }) => phrase.textZh
       )
-    ).toEqual([translation, translation])
+    ).toEqual(
+      translatedCue === 0
+        ? [translation, translation, undefined, undefined]
+        : [undefined, undefined, translation, translation]
+    )
+    const timing = JSON.parse(await readFile(join(root, 'speech', 'voice', 'timing.json'), 'utf8'))
+    expect(timing.captionCueIndices).toEqual([0, 0, 1, 1])
+  }
+})
+
+it('associates subtitles only with phrases inside the owning playback window', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'scene-cue-subtitles-'))
+  roots.push(root)
+  const tourPath = join(root, 'tour.json'),
+    scenePath = join(root, 'scene.html')
+  await writeFile(scenePath, '<canvas></canvas>')
+  await writeFile(
+    tourPath,
+    JSON.stringify({
+      ...tour,
+      narration: [
+        { at: 1, text: 'Rise.', captionLinesZh: ['上升。'] },
+        { at: 2, text: 'Hold.' },
+        { at: 4, text: 'Fall.', captionLinesZh: ['下降。'] }
+      ]
+    })
+  )
+  const result = await buildSceneVideoPlayer({
+    tourPath,
+    scenePath,
+    mix: Buffer.alloc(48),
+    clock: [
+      [1, 1],
+      [2, 3]
+    ],
+    captions: [[['Rise.', 1, 3]], [['Hold.', 3, 4]], [['Hold.', 4.999995, 5]], [['Fall.', 5, 6]]],
+    outputDirectory: join(root, 'output')
+  })
+  const expected = [
+    { words: [['Rise.', 1, 3]], textZh: '上升。' },
+    [['Hold.', 3, 4]],
+    [['Hold.', 4.999995, 5]],
+    { words: [['Fall.', 5, 6]], textZh: '下降。' }
+  ]
+  const bundle = unzipSync(await readFile(result.sourcePath))
+  expect(JSON.parse(strFromU8(bundle['captions.json']))).toEqual(expected)
+  const html = await readFile(result.playerPath, 'utf8')
+  expect(JSON.parse(html.match(/const assets = (\{[^\n]+\});?\n/)![1]!).captions).toEqual(expected)
+})
+
+it('keeps the native translation for an omitted interaction in a bilingual plan but not an English-only plan', () => {
+  const interaction = {
+    exhibit: 'compare',
+    title: 'Compare',
+    narration: 'Compare both traces.',
+    narrationZh: '对比两条曲线。'
+  }
+  const plan = {
+    opening: 'The curves overlap.',
+    stops: [{ exhibit: 'overlay', title: 'Overlay', narration: 'Inspect the overlay.' }]
+  }
+  for (const bilingual of [true, false]) {
+    const film = buildExhibitTour(
+      bilingual ? { ...plan, openingZh: '曲线重合。' } : plan,
+      ['overlay', 'compare'],
+      interaction
+    )
+    const cue = film.narration.find((c) => c.text === interaction.narration)
+    expect(cue).toBeDefined()
+    expect(cue?.captionLinesZh).toEqual(bilingual ? [interaction.narrationZh] : undefined)
   }
 })
 
