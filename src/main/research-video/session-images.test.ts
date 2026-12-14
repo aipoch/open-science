@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import type { ManagedFileReadLease } from '../managed-file-versions/read-port'
 import { createLinearConversationGraph } from '../../shared/conversation-graph'
 import type { PersistedChatSession } from '../../shared/session-persistence'
-import { researchVideoSessionSource } from './session-source'
+import { researchVideoGenerationBlock, researchVideoSessionSource } from './session-source'
 import { stageSceneVideoSource } from './scene-source'
 import { stageResearchVideoSessionImages } from './session-images'
 const roots: string[] = []
@@ -179,7 +179,11 @@ it('freezes linked result text with checksum validation and leaves unlinked file
 })
 
 it('freezes the exact CSV Version attached to a source message, with a portable path', async () => {
-  const { root, session, source } = await fixture()
+  const { root, session } = await fixture()
+  const request = { projectId: session.projectId, sessionId: session.id }
+  const reply = session.messages[1]
+  reply.status = 'complete'
+  session.messages = [{ ...session.messages[0], role: 'user', content: '', artifactIds: [] }]
   const bytes = Buffer.from('Group,Value\ncontrol,4\n')
   const checksum = createHash('sha256').update(bytes).digest('hex')
   session.messages[0].uploads = [
@@ -193,6 +197,12 @@ it('freezes the exact CSV Version attached to a source message, with a portable 
       sha256: checksum
     }
   ]
+  expect(researchVideoGenerationBlock(session, request)).toBe('awaiting-reply')
+  expect(researchVideoGenerationBlock(session, { ...request, mode: 'scene-video' })).toBe('empty')
+  session.messages.push(reply)
+  expect(researchVideoGenerationBlock(session, request)).toBeUndefined()
+  const source = researchVideoSessionSource(session, request)
+  expect(source.messages[0].md).toBe('')
   const close = vi.fn(async () => {})
   const openVersion = vi.fn(
     async () =>
