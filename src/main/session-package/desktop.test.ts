@@ -98,9 +98,13 @@ it('preserves allowlisted archive diagnostics through Desktop and its durable re
     },
     packageTemporaryRoot: profile.storageRoot
   } as unknown as SessionPackageService
+  const settled = Promise.withResolvers<void>()
   const desktop = new SessionPackageDesktop({
     service,
     exportReceiptProfile: profile.storageRoot,
+    onOperationChanged: () => {
+      if (!desktop.operations.active) settled.resolve()
+    },
     translate: englishNativeTranslator,
     withDataRootWrite: async (work) => work(),
     afterImport: async () => undefined
@@ -114,9 +118,12 @@ it('preserves allowlisted archive diagnostics through Desktop and its durable re
       correlationId
     })
     const operationId = initial!.id
-    expect(initial?.id).toBe(operationId)
-    await vi.waitFor(() => expect(desktop.operations.snapshot?.state).toBe('failed'))
-    expect(desktop.operations.snapshot?.agent?.failure).toBe('ro-crate-mismatch')
+    await settled.promise
+    expect(desktop.operations.snapshot).toMatchObject({
+      id: operationId,
+      state: 'failed',
+      agent: { failure: 'ro-crate-mismatch' }
+    })
     const recovered = new SessionPackageDesktop({
       service,
       exportReceiptProfile: profile.storageRoot,
