@@ -2,8 +2,9 @@
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { StrictMode } from 'react'
+import { create } from 'zustand'
 import { useThemeStore } from '@/stores/theme-store'
-import { useSettingsStore } from '@/stores/settings-store'
+import type { TeamView } from '../../../../../shared/team'
 import { literatureItemInputSchema } from '@aipoch/literature-library/item'
 import type { LiteratureItemView } from '@aipoch/literature-library/contracts'
 import {
@@ -16,10 +17,14 @@ import { LiteratureOverview } from './LiteratureOverview'
 const studySnapshot = vi.fn()
 const readOverview = vi.fn()
 const saveBlobFile = vi.fn()
+const useTestSettingsStore = create<{ team?: TeamView }>(() => ({
+  team: { state: 'signedOut' }
+}))
 const { render } = createLiteratureTestRenderer({
   get api() {
     return window.api
-  }
+  },
+  useSettingsStore: useTestSettingsStore as never
 })
 const item: LiteratureItemView = {
   id: 'paper',
@@ -1125,8 +1130,8 @@ describe('Paper overview in reference details', () => {
   })
 
   it('clears a displayed shared team overview when switching organizations or signing out', async () => {
-    const previousTeam = useSettingsStore.getState().team
-    useSettingsStore.setState({
+    const previousTeam = useTestSettingsStore.getState().team
+    useTestSettingsStore.setState({
       team: {
         state: 'authenticated',
         serverUrl: 'https://team.example.test',
@@ -1149,7 +1154,7 @@ describe('Paper overview in reference details', () => {
       expect(screen.getByText('Shared AI overview')).toBeTruthy()
 
       act(() => {
-        useSettingsStore.setState({
+        useTestSettingsStore.setState({
           team: {
             state: 'authenticated',
             serverUrl: 'https://team.example.test',
@@ -1161,7 +1166,7 @@ describe('Paper overview in reference details', () => {
       await waitFor(() => expect(screen.queryByText('Org A shared finding')).toBeNull())
       expect(screen.queryByText('Shared AI overview')).toBeNull()
     } finally {
-      useSettingsStore.setState({ team: previousTeam })
+      useTestSettingsStore.setState({ team: previousTeam })
     }
   })
 })

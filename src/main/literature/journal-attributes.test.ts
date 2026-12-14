@@ -835,3 +835,91 @@ it('shows local and current Team datasets and isolates cached rows and journal i
   expect(await service.removeTeamDatasets(firstScope, [first.remoteId], signal)).toBe(1)
   expect(await client.teamJournalDatasetLink.count()).toBe(1)
 })
+
+it('preserves journals that have user bindings when team datasets are updated or removed', async () => {
+  const { client } = await setup()
+  const teamScope = 'c'.repeat(64)
+  const service = new JournalAttributes(
+    async () => client,
+    undefined,
+    () => teamScope
+  )
+  services.push(service)
+  const signal = new AbortController().signal
+  const fields = [
+    { id: 'signal', label: 'Signal', kind: 'number' as const, colors: {}, visible: true }
+  ]
+  const link = {
+    teamScopeKey: teamScope,
+    remoteId: 'remote-bound-dataset',
+    remoteRevision: 1,
+    remoteSha256: 'e'.repeat(64),
+    displaySource: 'Team Metrics'
+  }
+  await service.importTeamDataset(
+    {
+      format: 'open-science-journals',
+      version: 1,
+      dataset: { source: 'Team Metrics', year: 2032, fields },
+      rows: [
+        row({
+          row: 1,
+          name: 'Bound Team Journal',
+          aliases: [],
+          issns: [],
+          values: { signal: '9' }
+        }),
+        row({
+          row: 2,
+          name: 'Unbound Team Journal',
+          aliases: [],
+          issns: [],
+          values: { signal: '7' }
+        })
+      ]
+    },
+    link,
+    signal
+  )
+  const boundJournal = await client.journal.findFirstOrThrow({
+    where: { name: 'Bound Team Journal' }
+  })
+  const reference = await client.literatureItem.create({
+    data: {
+      itemType: 'journalArticle',
+      title: 'User bound reference',
+      containerTitle: 'Bound Team Journal'
+    }
+  })
+  await client.journalItemBinding.create({
+    data: {
+      itemId: reference.id,
+      journalId: boundJournal.id,
+      identityFingerprint: 'bound-team-journal',
+      revision: 'rev-1'
+    }
+  })
+
+  // Updating the dataset to drop both journals removes the unbound orphan but keeps the bound journal and binding.
+  await service.importTeamDataset(
+    {
+      format: 'open-science-journals',
+      version: 1,
+      dataset: { source: 'Team Metrics', year: 2032, fields },
+      rows: [
+        row({ name: 'Replacement Team Journal', aliases: [], issns: [], values: { signal: '8' } })
+      ]
+    },
+    { ...link, remoteRevision: 2 },
+    signal
+  )
+  expect(await client.journal.count({ where: { name: 'Unbound Team Journal' } })).toBe(0)
+  expect(await client.journal.count({ where: { id: boundJournal.id } })).toBe(1)
+  expect(await client.journalItemBinding.count({ where: { itemId: reference.id } })).toBe(1)
+
+  // Removing the team dataset entirely still preserves the user-bound journal and its binding.
+  expect(await service.removeTeamDatasets(teamScope, [link.remoteId], signal)).toBe(1)
+  expect(await client.journal.count({ where: { name: 'Replacement Team Journal' } })).toBe(0)
+  expect(await client.journal.count({ where: { id: boundJournal.id } })).toBe(1)
+  expect(await client.journalItemBinding.count({ where: { itemId: reference.id } })).toBe(1)
+})

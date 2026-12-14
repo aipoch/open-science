@@ -12,7 +12,6 @@ import {
 } from '../../../../../shared/literature-overview'
 import { Button } from '@/components/ui/button'
 import { ErrorNotice } from '@/components/error-notice'
-import { useSettingsStore } from '@/stores/settings-store'
 import { buildTeamConnectionKey } from '../../../../../shared/team-cases'
 import { useLiteratureHost } from '../renderer-host'
 
@@ -50,7 +49,7 @@ function OverviewContent({
   batchGenerating
 }: OverviewProps): React.JSX.Element {
   const { t, i18n } = useTranslation()
-  const { api } = useLiteratureHost()
+  const { api, useSettingsStore } = useLiteratureHost()
   const teamConnectionKey = useSettingsStore((state) => buildTeamConnectionKey(state.team))
   const [view, setView] = useState<'text' | 'mind-map'>('text')
   const [result, setResult] = useState<LiteratureOverviewData>()

@@ -427,6 +427,8 @@ export class JournalAttributes extends Catalog {
   }
 
   private async removeOrphanJournals(tx: Prisma.TransactionClient): Promise<void> {
-    await tx.journal.deleteMany({ where: { entries: { none: {} } } })
+    await tx.journal.deleteMany({
+      where: { entries: { none: {} }, itemBindings: { none: {} } }
+    })
   }
 }
