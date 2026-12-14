@@ -8,8 +8,10 @@ import {
 import {
   buildConfiguredModelCatalog,
   configuredModelKey,
-  parseConfiguredModelKey
+  parseConfiguredModelKey,
+  resolveEffectiveCatalogModel
 } from './configured-model-catalog'
+import { TEAM_PROVIDER_TYPE } from './team'
 
 const provider = (
   id: string,
@@ -406,4 +408,75 @@ it('keeps a native-only Codex subscription selectable only for native Codex', ()
     })
     expect(catalog[0].selectable).toBe(frameworkId === 'codex')
   }
+})
+
+describe('resolveEffectiveCatalogModel', () => {
+  it('returns undefined instead of falling back when requestedModel is stale', () => {
+    const official = provider('deepseek', ['deepseek-flash'], {
+      type: 'official',
+      vendorId: 'deepseek',
+      model: undefined
+    })
+    const catalog = buildConfiguredModelCatalog({
+      providers: [official],
+      activeProviderId: official.id,
+      frameworkId: 'opencode',
+      frameworkEndpoints: ['chat-completions']
+    })
+
+    expect(resolveEffectiveCatalogModel(official, 'removed-model', catalog)).toBeUndefined()
+  })
+
+  it('returns undefined instead of falling back when requestedModel is stale on a Team provider', () => {
+    const team = provider('team', ['team:chat-compat'], {
+      type: TEAM_PROVIDER_TYPE,
+      model: undefined,
+      modelProtocols: { 'team:chat-compat': ['chat-completions'] }
+    })
+    const catalog = buildConfiguredModelCatalog({
+      providers: [team],
+      activeProviderId: team.id,
+      frameworkId: 'opencode',
+      frameworkEndpoints: ['chat-completions']
+    })
+
+    expect(resolveEffectiveCatalogModel(team, 'team:removed', catalog)).toBeUndefined()
+  })
+
+  it('returns undefined when provider.model is stale against provider.modelCatalog', () => {
+    const synced = provider('gateway', ['available-model'], {
+      model: 'removed-default',
+      modelCatalog: {
+        fetchedAt: 100,
+        models: [{ id: 'available-model' }]
+      }
+    })
+    const catalog = buildConfiguredModelCatalog({
+      providers: [synced],
+      activeProviderId: synced.id,
+      frameworkId: 'opencode',
+      frameworkEndpoints: ['chat-completions']
+    })
+
+    expect(resolveEffectiveCatalogModel(synced, undefined, catalog)).toBeUndefined()
+  })
+
+  it('selects the first framework-compatible Team model when no default is requested', () => {
+    const team = provider('team', ['team:responses-only', 'team:chat-compat'], {
+      type: TEAM_PROVIDER_TYPE,
+      model: undefined,
+      modelProtocols: {
+        'team:responses-only': ['responses'],
+        'team:chat-compat': ['chat-completions']
+      }
+    })
+    const catalog = buildConfiguredModelCatalog({
+      providers: [team],
+      activeProviderId: team.id,
+      frameworkId: 'opencode',
+      frameworkEndpoints: ['chat-completions']
+    })
+
+    expect(resolveEffectiveCatalogModel(team, undefined, catalog)).toBe('team:chat-compat')
+  })
 })

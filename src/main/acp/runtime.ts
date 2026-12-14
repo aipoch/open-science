@@ -307,6 +307,8 @@ class AcpRuntime {
   private readonly connectionLifecycle: AcpConnectionLifecycleWorkflow
   private readonly modelChanges: AcpModelChangeWorkflow
   private readonly providerSessionCreator: AcpProviderSessionCreator
+  private readonly contextUsageTracker: AcpRuntimeBaseOwners['contextUsageTracker']
+  private readonly contextUsagePolicy: AcpRuntimeSessionOwners['contextUsagePolicy']
   private readonly providerSessionResumer: AcpProviderSessionResumer
   private readonly sessionReplacement: AcpSessionReplacementWorkflow
   private readonly sessionDeletion: AcpSessionDeletionWorkflow
@@ -610,6 +612,8 @@ class AcpRuntime {
       }
     )
     this.providerSessionCreator = providerSessions.providerSessionCreator
+    this.contextUsageTracker = base.contextUsageTracker
+    this.contextUsagePolicy = session.contextUsagePolicy
     this.providerSessionResumer = providerSessions.providerSessionResumer
     this.sessionReplacement = providerSessions.sessionReplacement
     this.sessionDeletion = providerSessions.sessionDeletion
@@ -737,6 +741,14 @@ class AcpRuntime {
     sessionId: string
   ): ReturnType<AcpPermissionContext['pendingNotebookReviews']> {
     return this.permissionContext.pendingNotebookReviews(sessionId)
+  }
+
+  sideChatSessionForRoute(routingId: string): string | undefined {
+    return this.sessionCapabilities.sideChatSessionForRoute(routingId)
+  }
+
+  supportsOpenCodeDesktopSharing(): boolean {
+    return Boolean(this.options.mcpHttpHost?.desktopTools)
   }
 
   captureBackend(): AcpBackendGenerationView {
@@ -1007,10 +1019,22 @@ class AcpRuntime {
   async createSession(
     request: AcpCreateSessionRequest = {},
     beforePublish?: () => void,
-    delegate?: DelegateSessionContext
+    delegate?: DelegateSessionContext,
+    restrictedInstructions?: string
   ): Promise<AcpCreateSessionResponse> {
     return this.withOperationLease(() =>
-      this.providerSessionCreator.create(request, beforePublish, delegate)
+      this.providerSessionCreator.create(
+        request,
+        beforePublish,
+        delegate,
+        restrictedInstructions === undefined
+          ? undefined
+          : {
+              instructions: restrictedInstructions,
+              contextUsage: this.contextUsageTracker,
+              estimateInput: (id) => this.contextUsagePolicy.resolve(id).estimateInput
+            }
+      )
     )
   }
 
@@ -1070,17 +1094,32 @@ class AcpRuntime {
   async resumeSession(
     request: AcpResumeSessionRequest,
     writerTransfer?: AcpSessionWriterTransfer,
-    onSessionReady?: () => void
+    onSessionReady?: () => void,
+    literatureMigration?: { enabled: boolean }
   ): Promise<AcpCreateSessionResponse> {
     const resume = async (
       isCurrent: () => boolean = () => true
     ): Promise<AcpCreateSessionResponse> => {
-      const resumed = await this.providerSessionResumer.resume(
-        request,
-        writerTransfer,
-        isCurrent,
-        onSessionReady
-      )
+      // A catalog change must load the same OpenCode conversation, even if a normal
+      // interactive resume would be allowed to start fresh and replay a transcript.
+      if (literatureMigration) {
+        await this.ensureConnected(request.cwd ?? this.options.defaultCwd)
+        if (
+          this.framework.id !== 'opencode' ||
+          this.backend.backendId !== request.previousBackendId
+        )
+          throw new Error('The OpenCode backend changed before Literature reconfiguration.')
+        if (literatureMigration.enabled)
+          this.sessionCapabilities.enableLiterature(request.sessionId)
+      }
+      const resumed = literatureMigration
+        ? await this.providerSessionResumer.reconfigure(request)
+        : await this.providerSessionResumer.resume(
+            request,
+            writerTransfer,
+            isCurrent,
+            onSessionReady
+          )
       const session = this.activeSessionFor(request.sessionId)
       if (session) this.openCodeNotebook.invalidate(session)
       if (resumed.contextReset) {
@@ -1122,6 +1161,39 @@ class AcpRuntime {
       if (providerSessionId) this.sessionCapabilities.revokeSession(sessionId)
       return providerSessionId
     })
+  }
+
+  captureOpenCodeLiteratureMigration(
+    sessionId: string,
+    enabled: boolean
+  ): AcpResumeSessionRequest | undefined {
+    if (!this.options.literature || !this.supportsOpenCodeDesktopSharing()) return
+    const mounted = this.sessionCapabilities.mcpServerNamesFor(sessionId)
+    if (mounted.includes(LITERATURE_MCP_SERVER_NAME) === enabled) return
+    const entry = this.sessionRegistry.lookup(sessionId)
+    const snapshot = entry?.aggregate.snapshot()
+    if (!entry?.attachment || snapshot?.frameworkId !== 'opencode') return
+    return {
+      sessionId,
+      providerSessionId: entry.attachment.providerSessionId,
+      cwd: snapshot.cwd ?? this.options.defaultCwd,
+      projectId: snapshot.projectId,
+      memoryEnabled: snapshot.memoryEnabled,
+      specialistId: snapshot.specialistId,
+      permissionProfile: snapshot.permissionProfile?.selectedProfile,
+      previousFrameworkId: snapshot.frameworkId,
+      previousBackendId: snapshot.backendId
+    }
+  }
+
+  detachMigratedOpenCodeSession(sessionId: string, providerSessionId: string): void {
+    const attachment = this.sessionRegistry.lookup(sessionId)?.attachment
+    if (!attachment || attachment.providerSessionId !== providerSessionId) return
+    if (this.sessionRegistry.detach(attachment, 'connection')) {
+      attachment.session.dispose()
+      this.sessionCapabilities.revokeSession(sessionId)
+      this.emitState()
+    }
   }
 
   async enableLiteratureContext(sessionId: string): Promise<void> {
@@ -2038,6 +2110,10 @@ class AcpRuntime {
             }),
           onAccepted,
           onTimeout: () => {
+            if (this.options.onInferenceCancelTimeout) {
+              this.options.onInferenceCancelTimeout(request.sessionId)
+              return
+            }
             this.pushEvent({
               // This is a teardown diagnostic; disconnect owns the resumable turn terminal.
               kind: 'system',
@@ -2445,6 +2521,7 @@ class AcpRuntime {
       session: entry.attachment.session,
       revision: entry.aggregate.specialistBindingRevision(),
       servers: this.sessionCapabilities.mcpServersFor(id),
+      managedTools: this.options.mcpHttpHost?.desktopTools,
       interaction: this.sessionInteractions.current(id)
     }
   }

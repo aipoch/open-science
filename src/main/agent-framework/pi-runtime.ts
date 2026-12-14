@@ -17,7 +17,7 @@ import { resolveConfigRoot } from '../storage-root'
 
 const EXPECTED = {
   'bin.js': '066e83d7f9b4ccbd475691af05a5be365aec0927574769dcacd21e22abe49382',
-  'chunk-5IXHVFXW.js': 'ebf054246cc32ef65364e4b0da8ce8b6d3b9082f8189c2bdadae27be4cf698e6',
+  'chunk-5IXHVFXW.js': '2b4df8d14e5fa79d902d7c2ffcd3899a88f5e3740ca5841938af92f0624cc607',
   'permission-guard.mjs': '6498f4b2bf603ff91e9455dfbabc15af7f10e443119a00d9b9c7f685d3242336'
 } as const
 const PACKAGE_HASH = '7b7bd311e494ae6813fb8fb036f4bd75cd37c43e011f7670e753d6ffa723fc9d'
@@ -48,7 +48,14 @@ export const assertPiAdapter = (path: string, options: PiRuntimeLocation = {}): 
   if (resolve(path) !== resolve(expected)) throw new Error('Pi ACP path is not app-managed.')
   const dist = dirname(expected)
   for (const [file, digest] of Object.entries(EXPECTED)) {
-    if (hash(readFileSync(join(dist, file))) !== digest) {
+    const actual = hash(readFileSync(join(dist, file)))
+    // Existing pinned 0.1.8 installs use lazy discovery until the next managed install.
+    if (
+      file === 'chunk-5IXHVFXW.js' &&
+      actual === 'ebf054246cc32ef65364e4b0da8ce8b6d3b9082f8189c2bdadae27be4cf698e6'
+    )
+      continue
+    if (actual !== digest) {
       throw new Error(`Pi ACP integrity check failed: ${file}`)
     }
   }

@@ -39,12 +39,22 @@ export async function stageSceneVideoSource(
     const key = ref.source + ':' + ref.id
     if (!linked.has(key)) linked.set(key, ref)
   }
+  // An unscoped file edit cannot be attributed to just one of several conversation branches.
+  const singleHistory =
+    !session.forkOrigin &&
+    !session.forkHeadMessageId &&
+    (!session.conversationGraph || session.conversationGraph.branches.length === 1)
   const legacy: SessionFileVersion[] = []
   for (const message of branchMessages.filter((m) => sourceMessageIds.has(m.id)).reverse()) {
     for (const id of [...(message.artifactIds ?? [])].reverse()) {
       const a = artifacts.get(id)
       if (a?.kind !== 'managed-file' || !a.name) continue
-      link({ source: 'artifact', id: a.artifactId ?? id, versionId: a.versionId })
+      link({
+        source: 'artifact',
+        id: a.artifactId ?? id,
+        versionId: a.versionId,
+        ...(singleHistory && /\.html?$/iu.test(a.name) && { followSceneEdits: true })
+      })
       if (!loadFiles || !a.artifactId)
         legacy.push({
           id: a.artifactId ?? id,
@@ -67,7 +77,13 @@ export async function stageSceneVideoSource(
   for (const file of [...rows, ...legacy]) {
     const key = file.source + ':' + file.id
     const ref = linked.get(key)
-    if (!ref || (ref.versionId && ref.versionId !== file.versionId)) continue
+    if (
+      !ref ||
+      (ref.versionId &&
+        ref.versionId !== file.versionId &&
+        !(ref.followSceneEdits && file.editedFromVersionId === ref.versionId))
+    )
+      continue
     if (file.messageId && !sourceMessageIds.has(file.messageId)) continue
     if (!filesByKey.has(key)) filesByKey.set(key, file)
   }

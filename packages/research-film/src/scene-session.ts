@@ -52,6 +52,21 @@ function render(tokens: Token[] = []): string {
                 : token.type
           return '<' + tag + '>' + render(token.tokens) + '</' + tag + '>'
         }
+        case 'table': {
+          const cells = (row: { tokens: Token[] }[], tag: string): string =>
+            '<tr>' +
+            row.map((cell) => '<' + tag + '>' + render(cell.tokens) + '</' + tag + '>').join('') +
+            '</tr>'
+          return (
+            '<table><thead>' +
+            cells(token.header, 'th') +
+            '</thead><tbody>' +
+            token.rows.map((row: { tokens: Token[] }[]) => cells(row, 'td')).join('') +
+            '</tbody></table>'
+          )
+        }
+        case 'del':
+          return '<del>' + render(token.tokens) + '</del>'
         case 'link':
           return render(token.tokens)
         case 'image':
@@ -71,11 +86,8 @@ export const sceneExcerptSchema = z.object({
   questionText: z.string().trim().min(1).max(160).optional()
 })
 
-export const SCENE_EXCERPT_PROMPT =
-  'For the workspace excerpt, copy a self-contained passage of up to 650 characters verbatim from a visible, accepted assistant message and include its messageId. A complete short reply is valid. Only if the passage needs context, include questionText: the shortest verbatim phrase needed from the preceding human question (up to 160 characters).'
-
 /** Resolve only text selected for sharing; never substitute an adjacent turn or expand the quote. */
-export function sceneExcerptRows(
+function sceneExcerptRows(
   session: ResearchVideoSessionSource | undefined,
   excerpt: z.infer<typeof sceneExcerptSchema>
 ): Array<{ role: 'user' | 'assistant'; id: string; text: string }> {
@@ -101,12 +113,30 @@ export function sceneExcerptRows(
   return [{ role: 'user', id: question.id, text: excerpt.questionText }, answer]
 }
 
+type WorkspaceRow = { role: 'user' | 'assistant'; id: string; text: string; attachments?: string[] }
+
+export function sceneSessionRows(session?: ResearchVideoSessionSource): WorkspaceRow[] {
+  return (session?.messages ?? [])
+    .filter(
+      (m) =>
+        m.workspaceVisible !== false &&
+        ['user', 'agent', 'assistant'].includes(m.role) &&
+        (m.md.trim() || m.workspaceAttachments?.length)
+    )
+    .map((m) => ({
+      role: m.role === 'user' ? 'user' : 'assistant',
+      id: m.id,
+      text: m.md,
+      attachments: m.workspaceAttachments
+    }))
+}
+
 export function sceneSessionExchange(
   session?: ResearchVideoSessionSource,
-  excerpt?: z.infer<typeof sceneExcerptSchema>
+  excerpt?: z.infer<typeof sceneExcerptSchema>,
+  sessionRows?: WorkspaceRow[]
 ): string {
-  if (!excerpt) return ''
-  const rows = sceneExcerptRows(session, excerpt)
+  const rows: WorkspaceRow[] = sessionRows ?? (excerpt ? sceneExcerptRows(session, excerpt) : [])
   return rows
     .map(
       (row) =>
@@ -115,7 +145,12 @@ export function sceneSessionExchange(
         '" data-message-id="' +
         escape(row.id) +
         '" class="text-sm leading-relaxed md:text-[15px]"><div class="agent-markdown">' +
-        render(marked.lexer(row.text)) +
+        (row.attachments ?? [])
+          .map((name) => '<span class="film-attachment">' + escape(name) + '</span>')
+          .join('') +
+        (sessionRows && row.role === 'user'
+          ? '<p class="whitespace-pre-wrap">' + escape(row.text) + '</p>'
+          : render(marked.lexer(row.text))) +
         '</div></article>'
     )
     .join('')

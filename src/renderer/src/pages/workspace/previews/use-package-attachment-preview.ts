@@ -14,7 +14,8 @@ export function usePackageAttachmentPreview(
   item: PreviewFileItem,
   enabled: boolean
 ): { preview?: PackageAttachmentPreviewState; retry: () => void } {
-  const { projectId, sessionId, path, source, name, packageAttachmentKind } = item
+  const { projectId, sessionId, path, source, name } = item
+  const packageAttachmentKind = item.attachmentResource?.kind
   const [attempt, setAttempt] = useState(0)
   const [result, setResult] = useState<{ key: string; preview: PackageAttachmentPreviewState }>()
   const preparePreview = window.api?.packageAttachments?.preparePreview

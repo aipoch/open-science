@@ -631,6 +631,11 @@ const dataContentApplicationCommands = Object.freeze({
     'preparePreview',
     packageAttachmentCommandContracts.preparePreview
   ),
+  packageAttachmentResourceStatus: commandFor<PackageAttachmentApi>()(
+    'packageAttachments:resource-status',
+    'resourceStatus',
+    packageAttachmentCommandContracts.resourceStatus
+  ),
   packageAttachmentRead: commandFor<PackageAttachmentApi>()(
     'packageAttachments:read',
     'read',
@@ -947,6 +952,7 @@ const dataContentApplicationCommandGroups = Object.freeze([
     dataContentApplicationCommands.packageAttachmentList,
     dataContentApplicationCommands.packageAttachmentPreparePreview,
     dataContentApplicationCommands.packageAttachmentRead,
+    dataContentApplicationCommands.packageAttachmentResourceStatus,
     dataContentApplicationCommands.packageAttachmentDelete,
     dataContentApplicationCommands.packageAttachmentStageForChat,
     dataContentApplicationCommands.projectFilesGetOverview,
@@ -1443,6 +1449,12 @@ const registerDataContentApplicationCommands = (
         withPackageAttachments(invocation, (owner) => owner.preparePreview(invocation.args[0])),
       'packageAttachments:read': (invocation) =>
         withPackageAttachments(invocation, (owner) => owner.read(invocation.args[0])),
+      'packageAttachments:resource-status': (invocation) => {
+        assertElectronCaller(invocation, 'packageAttachments:resource-status')
+        return withPackageAttachments(invocation, (owner) =>
+          owner.resourceStatus(invocation.args[0])
+        )
+      },
       'packageAttachments:delete': (invocation) =>
         withPackageAttachments(invocation, (owner) => owner.delete(invocation.args[0])),
       'packageAttachments:stage-for-chat': (invocation) =>

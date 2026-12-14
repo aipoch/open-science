@@ -192,6 +192,11 @@ export const projectFilesGetOverviewContracts = {
     'project-files',
     ['packageAttachments:prepare-preview']
   ),
+  'packageAttachments.resourceStatus': callable<PackageAttachmentApi['resourceStatus']>()(
+    'project-files',
+    ['packageAttachments:resource-status', ELECTRON],
+    { optionalMember: true }
+  ),
   'packageAttachments.read': callable<PackageAttachmentApi['read']>()('project-files', [
     'packageAttachments:read'
   ]),

@@ -426,6 +426,7 @@ const WRAPPED_COMMAND_KEYS = [
   'packageAttachmentList',
   'packageAttachmentPreparePreview',
   'packageAttachmentRead',
+  'packageAttachmentResourceStatus',
   'packageAttachmentDelete',
   'packageAttachmentStageForChat',
 
@@ -598,6 +599,7 @@ describe('Data and content application commands', () => {
     const router = createApplicationCommandRouter()
     const deps = createDependencies()
     const owner = {
+      resourceStatus: vi.fn().mockResolvedValue(null),
       list: vi.fn().mockResolvedValue([]),
       preparePreview: vi.fn().mockResolvedValue({ status: 'file' }),
       read: vi
@@ -660,9 +662,9 @@ describe('Data and content application commands', () => {
       )
     ).toEqual(Array(5).fill('rejected'))
     expect(deps.withDataRootWrite).not.toHaveBeenCalled()
-    Object.keys(owner).forEach(() =>
+    for (let index = 0; index < 5; index++) {
       deps.withDataRootWrite.mockRejectedValueOnce(new Error('Storage migration in progress'))
-    )
+    }
     const guarded = await invokeAll(remoteCaller)
     expect(guarded.map((result) => result.status)).toEqual(Array(5).fill('rejected'))
     Object.values(owner).forEach((operation) => expect(operation).not.toHaveBeenCalled())
@@ -673,6 +675,14 @@ describe('Data and content application commands', () => {
     expect(owner.list).toHaveBeenCalledWith(project)
     expect(owner.read).toHaveBeenCalledWith(file)
     expect(owner.preparePreview).toHaveBeenCalledWith(removal)
+    const query = dataContentApplicationCommands.packageAttachmentResourceStatus
+    await expect(
+      router.dispatcher.invoke(query, invocation([removal], remoteCaller))
+    ).rejects.toThrow()
+    await expect(
+      router.dispatcher.invoke(query, invocation([removal], electronCaller))
+    ).resolves.toBeNull()
+    expect(owner.resourceStatus).toHaveBeenCalledWith(removal)
     expect(owner.delete).toHaveBeenCalledWith(removal)
     expect(owner.stageForChat).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -975,6 +985,7 @@ describe('Data and content application commands', () => {
         'packageAttachments:list',
         'packageAttachments:prepare-preview',
         'packageAttachments:read',
+        'packageAttachments:resource-status',
         'packageAttachments:delete',
         'packageAttachments:stage-for-chat',
         'project-files:get-overview',

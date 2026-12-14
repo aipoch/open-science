@@ -36,11 +36,15 @@ export function extractProviderPromptFailure(meta: unknown): 'error' | 'invalid'
 
 // Pi 0.1.8 already supplies provenance at these two producers. Accept only their verified
 // shapes: extra fields may describe a terminal outcome or an unknown future producer.
-function piNoticeLevel(meta: unknown): AcpRuntimeEventLevel | undefined {
+function piNoticeLevel(
+  meta: unknown,
+  allowOtherNotices: boolean
+): AcpRuntimeEventLevel | undefined {
   if (!isRecord(meta) || Object.keys(meta).length !== 1 || !isRecord(meta.pi)) return undefined
   const pi = meta.pi
   if (Object.keys(pi).length !== 1) return undefined
   if (Object.hasOwn(pi, 'notice') && pi.notice === 'auto_retry') return 'warning'
+  if (!allowOtherNotices) return undefined
   if (
     Object.hasOwn(pi, 'notify') &&
     isRecord(pi.notify) &&
@@ -58,7 +62,8 @@ function piNoticeLevel(meta: unknown): AcpRuntimeEventLevel | undefined {
 export function normalizeProviderSessionNotice(
   notification: Readonly<SessionNotification>,
   framework: AgentFrameworkId | undefined,
-  event: AcpRuntimeEvent
+  event: AcpRuntimeEvent,
+  allowOtherNotices = true
 ): AcpRuntimeEvent {
   if (
     notification.update.sessionUpdate !== 'agent_message_chunk' ||
@@ -76,8 +81,11 @@ export function normalizeProviderSessionNotice(
     framework === 'pi' &&
     notification.update.messageId === undefined &&
     event.messageId === undefined
-      ? piNoticeLevel(meta)
+      ? piNoticeLevel(meta, allowOtherNotices)
       : undefined
+  // Only Pi's verified retry diagnostic is separated in ordinary chat. Other producers retain
+  // their existing visible message path unless the caller explicitly opts in to notice routing.
+  if (!allowOtherNotices && piLevel === undefined) return event
   let level: AcpRuntimeEventLevel
   if (meta && Object.hasOwn(meta, PROVIDER_NOTICE_META_KEY)) {
     const notice = meta[PROVIDER_NOTICE_META_KEY]

@@ -1,5 +1,10 @@
 import type { SkillHelperValidator } from './registered-helper-catalog'
-import type { AgentHomeSkillRef, AgentHomeSkillSource, SkillBundlePreviewResult } from './types'
+import type {
+  AgentHomeSkillRef,
+  AgentHomeSkillSource,
+  SkillBundleImportItem,
+  SkillBundlePreviewResult
+} from './types'
 import {
   AgentHomeSkillOwner,
   type AgentHomeImportOptions,
@@ -219,7 +224,7 @@ class UserSkillRepository {
 
   async importFromZipBatch(
     zip: Buffer,
-    items: { subPath: string; replaceId?: string }[],
+    items: SkillBundleImportItem[],
     reservedNames: readonly string[] = []
   ): Promise<{ subPath: string; outcome?: ImportOutcome; error?: string }[]> {
     return this.bundleImports.importFromZipBatch(zip, items, reservedNames)

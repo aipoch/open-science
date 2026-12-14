@@ -28,8 +28,10 @@ export function openPackageAttachment(
       mimeType: file.mimeType,
       size: file.size
     }),
-    isPackageNote,
-    ...(file.resource ? { packageAttachmentKind: file.resource.kind } : {})
+    attachmentResource: file.resource
+      ? { kind: file.resource.kind, importedSession: group.readOnly }
+      : null,
+    isPackageNote
   })
   workbench.openPanel()
 }

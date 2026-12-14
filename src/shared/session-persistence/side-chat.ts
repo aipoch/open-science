@@ -5,7 +5,11 @@ import type {
   PersistedSideChatRelay
 } from '../session-runtime-context'
 import type { AgentFrameworkId } from '../settings'
-import { SIDE_CHAT_MESSAGE_LIMIT } from '../side-chat'
+import {
+  SIDE_CHAT_INPUT_LIMIT,
+  SIDE_CHAT_MESSAGE_LIMIT,
+  SIDE_CHAT_TRANSCRIPT_JSON_LIMIT
+} from '../side-chat'
 import type { SideChatEntry } from '../side-chat-entry-contract'
 import {
   AGENT_FRAMEWORK_IDS,
@@ -41,8 +45,12 @@ const sanitizeSideChatEntry = (value: unknown): SideChatEntry | undefined => {
   if (kind === 'message') {
     if (!hasOnlyKeys(value, ['id', 'kind', 'role', 'text'])) return undefined
     const role = asString(value.role)
-    const text = asBoundedString(value.text, SIDE_CHAT_MESSAGE_LIMIT)
-    if ((role !== 'user' && role !== 'assistant') || text === undefined) return undefined
+    if (role !== 'user' && role !== 'assistant') return undefined
+    const text = asBoundedString(
+      value.text,
+      role === 'user' ? SIDE_CHAT_INPUT_LIMIT : SIDE_CHAT_TRANSCRIPT_JSON_LIMIT
+    )
+    if (text === undefined) return undefined
     return { id, kind, role, text }
   }
 
@@ -145,7 +153,7 @@ export const sanitizePersistedSideChatWithLegacyRelays = (
       : asBoundedString(value.providerContinuityToken, MAX_SIDE_CHAT_OPAQUE_CHARS)
   const model =
     value.model === undefined ? undefined : asBoundedString(value.model, MAX_SIDE_CHAT_OPAQUE_CHARS)
-  const historyPreamble = asBoundedString(value.historyPreamble, SIDE_CHAT_MESSAGE_LIMIT)
+  const historyPreamble = asBoundedString(value.historyPreamble, SIDE_CHAT_TRANSCRIPT_JSON_LIMIT)
   const createdAt = asNumber(value.createdAt)
   const updatedAt = asNumber(value.updatedAt)
   if (
@@ -169,13 +177,20 @@ export const sanitizePersistedSideChatWithLegacyRelays = (
     return undefined
   }
 
-  const entries = value.entries.map(sanitizeSideChatEntry)
+  // Stop at the writer's transcript bound before serializing the entire record.
+  const entries: SideChatEntry[] = []
+  let jsonChars = 2
+  for (const raw of value.entries) {
+    const entry = sanitizeSideChatEntry(raw)
+    if (!entry) return undefined
+    jsonChars += JSON.stringify(entry).length + (entries.length ? 1 : 0)
+    if (jsonChars > SIDE_CHAT_TRANSCRIPT_JSON_LIMIT) return undefined
+    entries.push(entry)
+  }
   const legacyRelays = (Array.isArray(value.pendingRelays) ? value.pendingRelays : []).map(
     (relay) => sanitizePersistedSideChatRelay(relay, id)
   )
-  if (entries.some((entry) => entry === undefined) || legacyRelays.some((relay) => !relay)) {
-    return undefined
-  }
+  if (legacyRelays.some((relay) => !relay)) return undefined
 
   const result: PersistedSideChat = {
     version: 1,
@@ -189,7 +204,7 @@ export const sanitizePersistedSideChatWithLegacyRelays = (
     ...(model !== undefined ? { model } : {}),
     ...(isReasoningEffort(value.reasoningEffort) ? { reasoningEffort: value.reasoningEffort } : {}),
     historyPreamble,
-    entries: entries as SideChatEntry[],
+    entries,
     createdAt,
     updatedAt
   }
