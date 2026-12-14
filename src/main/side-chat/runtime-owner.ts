@@ -267,11 +267,15 @@ const prepareSideChatBackend = (
     persistSession: true
   })
 
+// Only pool leases expose the retirement query, including while they are healthy.
+const isPooledLease = (runtime: SideChatRuntimePort): boolean =>
+  typeof runtime.isRetired === 'function'
+
 const idleTimeoutFor = (active: ActiveSideChat): number | undefined => {
   // Claude resumes from its dedicated profile. Pooled leases (including
   // account-bound Codex subscriptions) resume with a fresh attachment.
   if (active.frameworkId === 'claude-code') return SIDE_CHAT_IDLE_MS
-  if (!active.runtime.isRetired) return undefined
+  if (!isPooledLease(active.runtime)) return undefined
   switch (active.frameworkId) {
     case 'opencode':
     case 'codex':
@@ -332,7 +336,7 @@ const checkInput = (text: string, window?: number): void => {
 }
 
 const replayWindowFor = (active: ActiveSideChat): number | undefined =>
-  active.runtime.isRetired &&
+  isPooledLease(active.runtime) &&
   supportsLongReplay(active.frameworkId) &&
   knownWindow(active.contextWindow)
     ? active.contextWindow
@@ -916,7 +920,7 @@ class SideChatRuntimeOwner {
   async requestProviderReconnect(): Promise<void> {
     await Promise.all(
       this.activeChats().map(async (active) => {
-        if (active.runtime.isRetired) {
+        if (isPooledLease(active.runtime)) {
           await active.runtime.requestProviderReconnect()
           return
         }
@@ -1510,18 +1514,19 @@ class SideChatRuntimeOwner {
       (selection.providerId !== current?.providerId ||
         selection.model !== current?.model ||
         (selection.reasoningEffort ?? 'default') !== (current?.reasoningEffort ?? 'default'))
+    const retired = active?.runtime.isRetired?.() === true
     if (active) {
       this.assertDispatchActive(active)
       if (active.turn || active.running) throw new Error('A Side chat prompt is already running.')
       clearTimeout(active.idleTimer)
-      if (!active.retryIdleReap && !active.runtime.isRetired?.() && !switching) return active
+      if (!active.retryIdleReap && !retired && !switching) return active
     }
 
     // Resolve once, before releasing a live lease. A rejected switch must leave
     // the old provider session and its relay routes intact.
-    const pooledReplay =
-      supportsLongReplay(chat.frameworkId) && (!active || active.runtime.isRetired)
-    if ((pooledReplay || switching) && !canSnapshot(chat.entries)) {
+    const requiresFullReplay =
+      switching || (supportsLongReplay(chat.frameworkId) && (!active || retired))
+    if (requiresFullReplay && !canSnapshot(chat.entries)) {
       throw new Error('The Side chat exceeds the snapshot limit and cannot be restored in full.')
     }
     const checked = await this.resolveOpeningTarget(selection ?? current, text)
@@ -1537,7 +1542,7 @@ class SideChatRuntimeOwner {
         knownWindow(checked.contextWindow) &&
         supportsLongReplay(checked.framework.id) &&
         canShareSideChat(checked)
-      if ((pooledReplay || switching) && !longReplay && transcript.length > replayBudget)
+      if (requiresFullReplay && !longReplay && transcript.length > replayBudget)
         throw replayCapacityError()
       if (active) {
         await this.suspendActive(active)
@@ -2227,7 +2232,7 @@ class SideChatRuntimeOwner {
     } catch (error) {
       // The pooled lease is already detached. Its retired process stays owned by
       // runtimePool.retryCleanup(), so an idle chat can still wake on a fresh lease.
-      if (active.idleSuspension && active.runtime.isRetired) reapError = error
+      if (active.idleSuspension && isPooledLease(active.runtime)) reapError = error
       else if (
         (active.idleSuspension || active.retryIdleReap) &&
         !this.pendingCloses.has(active.sideSessionId)

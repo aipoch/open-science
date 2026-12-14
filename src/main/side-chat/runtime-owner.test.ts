@@ -4657,6 +4657,12 @@ describe('shared restricted Side chats', () => {
         modelWindows.set('model-a', capacity * 2)
         await start('a')
         await owner.send({ sideSessionId, text, historyPreamble: main })
+        expect(processAt().sendPrompt).toHaveBeenCalledTimes(2)
+        expect(processAt().sendPrompt.mock.lastCall?.[0].historyPreamble).toBe(main)
+        expect(processAt().createSession).toHaveBeenCalledOnce()
+        expect(processAt().resumeSession).not.toHaveBeenCalled()
+        expect(processAt().deleteSession).not.toHaveBeenCalled()
+        expect(processAt().shutdownForQuit).not.toHaveBeenCalled()
         await vi.advanceTimersByTimeAsync(idleMs)
         expect(processAt().shutdownForQuit).toHaveBeenCalledOnce()
         await owner.send({
