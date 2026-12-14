@@ -180,7 +180,7 @@ type WorkspaceCommandLifecycle = {
   isCurrent?: () => boolean
   awaitPendingPreparation?: boolean
   awaitPromptAdmission?: boolean
-  flushPersistence?: (target?: string) => Promise<void>
+  flushPersistence?: typeof flushSessionPersistence
   onSendPreparationStateChange?: (sessionId: string, inFlight: boolean) => void
   drainRuntimeEvents?: (sessionId?: string) => Promise<void>
   onSessionBound?: (pendingSessionId: string, sessionId: string) => void
@@ -956,8 +956,7 @@ const startPendingPrompt = (
       const durableSeed = await observeInteractiveSendStorage(
         'save-session',
         saveSessionInOrder(seed, undefined, undefined, { sendAttempt: attempt.trace.identity }),
-        attempt.trace,
-        attempt.stopStorage.signal
+        attempt
       )
       seedAcknowledged = true
       if (
@@ -979,8 +978,7 @@ const startPendingPrompt = (
           },
           { id: `prompt-preparation-${crypto.randomUUID()}`, signal: attempt.stopStorage.signal }
         ),
-        attempt.trace,
-        attempt.stopStorage.signal
+        attempt
       )
       if (promptPreparation.alreadyAdmitted) {
         const store = useSessionStore.getState()
@@ -1138,8 +1136,7 @@ const startPendingPrompt = (
       await observeInteractiveSendStorage(
         'flush-before-dispatch',
         saveSessionInOrder(toPersistedSession(ready)),
-        attempt.trace,
-        attempt.stopStorage.signal
+        attempt
       )
     } catch (error) {
       if (attempt?.cancelled) return undefined
@@ -1615,14 +1612,12 @@ const performSendWorkspaceMessage = async (
     // An unresolved earlier save must not append another unsent user Message on every retry.
     // Stable application-owned messages already have identity-based retry handling below.
     if (!stableMessageId || input.retryStorageTimeout) {
-      const flush = (lifecycle.flushPersistence ?? flushSessionPersistence)(`session:${sessionId}`)
+      const flush = (lifecycle.flushPersistence ?? flushSessionPersistence)(
+        `session:${sessionId}`,
+        attempt.stopStorage.signal
+      )
       try {
-        await observeInteractiveSendStorage(
-          'flush-before-send',
-          flush,
-          attempt.trace,
-          attempt.stopStorage.signal
-        )
+        await observeInteractiveSendStorage('flush-before-send', flush, attempt)
       } catch (error) {
         if (lifecycle.isCurrent?.() === false) return undefined
         if (isSessionPersistenceDeferredError(error)) return undefined
@@ -1778,8 +1773,7 @@ const performSendWorkspaceMessage = async (
           },
           { id: `prompt-preparation-${crypto.randomUUID()}`, signal: attempt.stopStorage.signal }
         ),
-        attempt.trace,
-        attempt.stopStorage.signal
+        attempt
       )
     } catch (error) {
       if (attempt.cancelled) return undefined
@@ -1869,12 +1863,7 @@ const performSendWorkspaceMessage = async (
     }
     if (persistence) {
       try {
-        await observeInteractiveSendStorage(
-          'flush-before-dispatch',
-          persistence,
-          attempt.trace,
-          attempt.stopStorage.signal
-        )
+        await observeInteractiveSendStorage('flush-before-dispatch', persistence, attempt)
       } catch (error) {
         if (attempt?.cancelled) return undefined
         if (isSessionPersistenceDeferredError(error)) return undefined
@@ -2044,6 +2033,7 @@ type WorkspaceSendAttempt = {
   cleanup?: Promise<SessionDeletionResult>
   settlement?: Promise<void>
   stopStorage: AbortController
+  setStorageSlow: (slow: boolean) => void
   confirmingStop?: Promise<void>
   bindForCancellation?: () => string | undefined
   attachments: UploadedAttachment[]
@@ -2056,6 +2046,7 @@ type WorkspaceSendAttempt = {
 }
 
 type WorkspaceSendPreview = {
+  storageSlow?: boolean
   projectId: string | undefined
   messageId: string
   snapshot: ComposerSendSnapshot
@@ -2285,6 +2276,11 @@ const sendWorkspaceMessage = async (
     onMessagePersisted,
     trace,
     stopStorage: new AbortController(),
+    setStorageSlow: (slow) => {
+      if (!attempt.preview || Boolean(attempt.preview.storageSlow) === slow) return
+      attempt.preview = { ...attempt.preview, storageSlow: slow }
+      if (attempt.previewSessionId) notifyWorkspaceSendPreview(attempt.previewSessionId)
+    },
     selectionChanged: false,
     cancellationEligible:
       !input.allowCompactionRecovery &&
