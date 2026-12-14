@@ -404,14 +404,14 @@ registerResource(
 registerResource(
   'get_session_url',
   'discovery',
-  'Return a local URL for a validated Project Session. This address requires an existing browser login. To open in a built-in browser, discover a native opener and use open_builtin_browser. To open in the system browser, use open_session.',
+  'Return a local URL for a validated Project Session. This address requires an existing browser login. To open in a built-in browser, discover a native opener and use open_in_builtin_browser. To open in the system browser, use open_session.',
   { projectId, sessionId },
   read,
   (client, args, options) => client.getSessionUrl(args, options)
 )
 addCapability(
   { cli: false, mcp: true },
-  'open_builtin_browser',
+  'open_in_builtin_browser',
   'setup',
   'Prepare a one-time local opening request after the user asks to open Open-Science and you have discovered a host tool that opens URLs in the built-in browser. Omit arguments for the home page, set section for Settings, or supply both projectId and sessionId for a Session. Pass the returned link directly to the opener, such as open_in_codex in Codex when available. Do not display or prefetch it. A host_open_required result means the page still needs to be opened. If the service is stopped, use start_service only after the user requests startup.',
   {
@@ -436,7 +436,7 @@ addCapability(
 registerResource(
   'open_session',
   'setup',
-  'Open a validated local Project Session in the system default browser. This is an explicit user action. For the host built-in browser, use open_builtin_browser and an available native opener. The authentication token is used only by the local browser launch and is never returned to the Agent.',
+  'Open a validated local Project Session in the system default browser. This is an explicit user action. For the host built-in browser, use open_in_builtin_browser and an available native opener. The authentication token is used only by the local browser launch and is never returned to the Agent.',
   { projectId, sessionId },
   browserAction,
   async (client, { projectId, sessionId }, options) => {

@@ -1592,7 +1592,7 @@ opener that can reach the local service. In Codex, use `open_in_codex` when it i
 Core's `get_service_status` for the intended Profile. If stopped, call `start_service` only when the
 user authorizes startup and verify that the service is running.
 
-Call Core MCP's `open_builtin_browser` with one of these destinations:
+Call Core MCP's `open_in_builtin_browser` with one of these destinations:
 
 | Destination         | Arguments                                 |
 | ------------------- | ----------------------------------------- |
@@ -1670,7 +1670,7 @@ The returned data is limited to what Notebook retained and the call never starts
 | `save_api_provider`                     | Validate and save an API Provider connection                               |
 | `activate_provider`                     | Select a saved API Provider and model                                      |
 | `configure_provider`, `open_setup`      | Set up a keyless Provider or open Web in the system browser                |
-| `open_builtin_browser`                  | Prepare a single-use link for the host's built-in browser                  |
+| `open_in_builtin_browser`               | Prepare a single-use link for the host's built-in browser                  |
 | `list_compute_hosts`                    | List paged non-secret SSH Compute Host profiles and probes                 |
 | `save_compute_host`                     | Create or update a host from an SSH alias and overrides                    |
 | `set_compute_host_password`             | Create a hidden local password handoff without a password field            |

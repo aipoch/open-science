@@ -225,7 +225,7 @@ publish it as an Artifact to download it through MCP. A `.science` package is th
 for a separate installation, where you configure your own model provider.
 
 When asked to open Open-Science, an agent with a built-in browser can use Core's
-`open_builtin_browser` to get a short-lived, single-use link for the home page, settings, or a
+`open_in_builtin_browser` to get a short-lived, single-use link for the home page, settings, or a
 Session. The host opens the link using its own browser tool, such as Codex's `open_in_codex` when
 available. See [Open in a built-in browser](packages/open-science/CLI.md#open-in-a-built-in-browser)
 for supported destinations and system-browser options.

@@ -107,7 +107,7 @@ it('validates the built-in browser target before connecting to the service', asy
     { projectId: 'p-1', sessionId: 's-1', section: 'model' },
     { handoffId: 'a-provider-handoff' }
   ]) {
-    const reply = await client.callTool({ name: 'open_builtin_browser', arguments: args })
+    const reply = await client.callTool({ name: 'open_in_builtin_browser', arguments: args })
     expect(reply).toMatchObject({
       isError: true,
       structuredContent: { error: { code: 'invalid_request' } }
@@ -136,7 +136,7 @@ it('returns only the validated local browser handoff to the host', async () => {
     'core'
   )
   const call = (): ReturnType<Client['callTool']> =>
-    client.callTool({ name: 'open_builtin_browser', arguments: { section: 'model' } })
+    client.callTool({ name: 'open_in_builtin_browser', arguments: { section: 'model' } })
   expect((await call()).structuredContent).toEqual({
     result: { status: 'host_open_required', url, expiresAt }
   })

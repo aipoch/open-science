@@ -250,9 +250,9 @@ it('exposes filtered tools through each real stdio MCP group', async () => {
   expect(names[0]).toContain('open_session')
   expect(names[1]).not.toContain('open_session')
   expect(names[2]).not.toContain('open_session')
-  expect(names[0]).toContain('open_builtin_browser')
-  expect(names[1]).not.toContain('open_builtin_browser')
-  expect(names[2]).not.toContain('open_builtin_browser')
+  expect(names[0]).toContain('open_in_builtin_browser')
+  expect(names[1]).not.toContain('open_in_builtin_browser')
+  expect(names[2]).not.toContain('open_in_builtin_browser')
   expect(names[1]).toContain('upload_project_file')
   expect(names[0]).not.toContain('upload_project_file')
   expect(names[2]).not.toContain('upload_project_file')
@@ -284,7 +284,7 @@ it('prepares built-in browser targets through real Core stdio with local authent
     { projectId: 'p', sessionId: 's' }
   ]
   for (const args of targets) {
-    const reply = await core.callTool({ name: 'open_builtin_browser', arguments: args })
+    const reply = await core.callTool({ name: 'open_in_builtin_browser', arguments: args })
     expect(reply.structuredContent).toEqual({
       result: {
         status: 'host_open_required',
@@ -302,7 +302,7 @@ it('keeps the Profile stopped when a built-in browser is requested before startu
   cleanup.push(() => rm(profile, { recursive: true, force: true }))
   const core = await connectMcp(profile, undefined, cli, 'core')
   await core.listTools()
-  const reply = await core.callTool({ name: 'open_builtin_browser', arguments: {} })
+  const reply = await core.callTool({ name: 'open_in_builtin_browser', arguments: {} })
   expect(reply.structuredContent).toMatchObject({ error: { code: 'daemon_unavailable' } })
   expect((await core.callTool({ name: 'get_service_status' })).structuredContent).toMatchObject({
     result: { status: 'stopped', instance: null }
