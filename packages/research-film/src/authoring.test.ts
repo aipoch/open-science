@@ -149,6 +149,54 @@ it.each([
   }
 )
 
+it.each([
+  { caption: 'Made with Open-Science.', accepted: true },
+  { caption: FILM_CLOSING_LINE.caption, accepted: true },
+  { caption: 'The result remains uncertain.', accepted: false }
+])(
+  'only exempts a fixed brand line on a legacy end card: $caption',
+  async ({ caption, accepted }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'film-legacy-signoff-'))
+    try {
+      const writeScreenplay = vi.fn().mockResolvedValue(
+        JSON.stringify({
+          title: 'Evidence',
+          scenes: [
+            {
+              msg: 0,
+              lines: [{ caption: 'Compare the results.', captionZh: '比较结果。' }],
+              panels: [
+                { type: 'title', text: 'Evidence' },
+                {
+                  type: 'illustration',
+                  description: 'A flat trend',
+                  elements: [{ kind: 'line', x: 10, y: 20, x2: 80, y2: 20 }]
+                }
+              ]
+            },
+            { msg: 0, lines: [{ caption }], panels: [{ type: 'end_card', text: 'Open-Science' }] }
+          ]
+        })
+      )
+      const draft = authorResearchFilmSource({
+        source: { ...source, messages: [{ ...source.messages[0], md: '请比较结果。' }] },
+        directory,
+        signal: new AbortController().signal,
+        author: { writeScreenplay }
+      })
+      if (accepted) {
+        expect((await draft).spec?.scenes.at(-1)?.lines).toEqual([{ caption }])
+        expect(writeScreenplay).toHaveBeenCalledOnce()
+      } else {
+        await expect(draft).rejects.toThrow(RESEARCH_FILM_CHINESE_CAPTION_REQUIRED)
+        expect(writeScreenplay.mock.calls[1][2].error).toContain('scene-2.lines[0].captionZh')
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  }
+)
+
 it('requests one English replacement when the screenplay contains Chinese narration', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'film-english-only-'))
   try {

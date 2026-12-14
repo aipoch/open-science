@@ -26,10 +26,11 @@ import type { FilmVisualIssue } from './visual-review.js'
 import { MAX_VISUAL_REPAIR_ROUNDS } from './progress.js'
 import { readVideoSourceFile } from './build-player.js'
 import { createFilmTableReader, FilmCsvError, projectFilmChart } from './csv.js'
-import type { VideoLine, VideoSpec } from './timeline.js'
+import type { VideoSpec } from './timeline.js'
 import { researchFilmResources } from './resources.js'
 import {
   checkFilmScript,
+  FILM_CLOSING_LINE,
   FILM_SCRIPT_REVIEW_PROMPT,
   scoreFilmScript,
   type FilmNarration
@@ -54,6 +55,8 @@ import {
   needsChineseFilmCaptions,
   requireChineseFilmCaption
 } from './narration-language.js'
+
+const legacyBrandCaption = 'Made with Open-Science.'
 
 const directCanvasDraw =
   /: function (\w+)\(\s*ctx\s*,\s*(?:time|t)\s*,\s*(?:width|w)\s*,\s*(?:height|h)\s*\)/u
@@ -771,18 +774,16 @@ export async function authorResearchFilmSource(options: {
           onVoiceNormalized: options.onVoiceNormalized
         })
         const lastScene = parsed.scenes.at(-1)!
-        let brandSignoff: VideoLine | undefined
         // Older illustration screenplays have no scene roles. Supply the fixed
         // user-profile sign-off when resuming one through the generation path.
         if (lastScene.role === undefined) {
           if (lastScene.panels.at(-1)?.type === 'end_card') lastScene.role = 'outro'
           else {
-            brandSignoff = { caption: 'Made with Open-Science.' }
             parsed.scenes.push({
               id: 'outro',
               role: 'outro',
               msg: lastScene.msg,
-              lines: [brandSignoff],
+              lines: [{ caption: legacyBrandCaption }],
               panels: [{ type: 'end_card' }]
             })
           }
@@ -791,15 +792,20 @@ export async function authorResearchFilmSource(options: {
             throw new Error('Finish with an outro scene whose final panel is an end_card.')
           applyExplanationStyle(parsed)
           checkFilmScript(parsed)
-          brandSignoff = lastScene.lines.at(-1)
         }
         assertEnglishVideoSpec(parsed)
-        if (bilingual)
+        if (bilingual) {
+          const finalLine = parsed.scenes.at(-1)!.lines.at(-1)!
           for (const scene of parsed.scenes)
             for (const [i, line] of scene.lines.entries()) {
-              if (line === brandSignoff) continue
+              if (
+                line === finalLine &&
+                (line.caption === legacyBrandCaption || line.caption === FILM_CLOSING_LINE.caption)
+              )
+                continue
               requireChineseFilmCaption(line.captionZh, `${scene.id}.lines[${i}].captionZh`)
             }
+        }
         const { scripts } = researchVideoAnimationPlan(parsed)
         const libs = parsed.libs
         if (
