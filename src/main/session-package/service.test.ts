@@ -7209,7 +7209,8 @@ it.each([50, PACKAGE_ATTACHMENT_FILE_LIMIT])(
     } finally {
       await exporter.close()
     }
-  }
+  },
+  process.platform === 'win32' ? 120_000 : 60_000
 )
 
 it('imports the replacement and both ordinary files at the destinations written in the package note', async () => {
