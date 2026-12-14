@@ -447,3 +447,72 @@ it('syncs resources uploaded after the client connected when the team is refresh
   })
   expect(onResourcesSynced).toHaveBeenCalledTimes(2)
 })
+
+it('renders cyclic team collections without overflowing the call stack', async () => {
+  teamCommand.mockImplementation(async (request: { action: string }) => {
+    if (request.action === 'summary') {
+      return {
+        ok: true,
+        data: teamLiteratureSummarySchema.parse({
+          ...summary,
+          org_name: 'Example Lab',
+          collections: [
+            {
+              id: 'col-a',
+              parent_id: 'col-b',
+              name: 'Cycle Alpha',
+              description: '',
+              revision: 1,
+              owner_user_id: 'user-1',
+              active_item_count: 1,
+              created_at: row.item.created_at,
+              updated_at: row.item.updated_at
+            },
+            {
+              id: 'col-b',
+              parent_id: 'col-a',
+              name: 'Cycle Beta',
+              description: '',
+              revision: 1,
+              owner_user_id: 'user-1',
+              active_item_count: 2,
+              created_at: row.item.created_at,
+              updated_at: row.item.updated_at
+            },
+            {
+              id: 'col-self',
+              parent_id: 'col-self',
+              name: 'Self Cycle',
+              description: '',
+              revision: 1,
+              owner_user_id: 'user-1',
+              active_item_count: 3,
+              created_at: row.item.created_at,
+              updated_at: row.item.updated_at
+            }
+          ]
+        })
+      }
+    }
+    return {
+      ok: true,
+      data: { journalsSynced: 0, journalsRemoved: 0, stylesSynced: 0, stylesRemoved: 0 }
+    }
+  })
+  function SidebarHarness(): React.JSX.Element {
+    const controller = useTeamLiterature()
+    return (
+      <TeamSidebarSection
+        controller={controller}
+        selected={{ kind: 'all' }}
+        collapsed={false}
+        navButtonClassName="w-full px-3"
+        onSelect={vi.fn()}
+      />
+    )
+  }
+  render(<SidebarHarness />, { wrapper: TooltipProvider })
+  expect(await screen.findByRole('button', { name: 'Cycle Alpha' })).not.toBeNull()
+  expect(screen.getByRole('button', { name: 'Cycle Beta' })).not.toBeNull()
+  expect(screen.getByRole('button', { name: 'Self Cycle' })).not.toBeNull()
+})

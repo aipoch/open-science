@@ -192,8 +192,9 @@ export async function composeResearchCatalog({
     .catch((error) =>
       literatureContextLog.warn('Paper overview profile cleanup failed', errorLogFields(error))
     )
-  const overviewStore = new LiteratureOverviewStore(() =>
-    join(resolveDataRoot(), 'literature', 'study-snapshots')
+  const overviewStore = new LiteratureOverviewStore(
+    () => join(resolveDataRoot(), 'literature', 'study-snapshots'),
+    () => teamLiterature.getActiveTeamScopeKey()
   )
   const literatureOverview = new LiteratureOverviewService({
     store: overviewStore,

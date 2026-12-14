@@ -929,15 +929,22 @@ describe('saved study overviews', () => {
       overview: { ...overview(results), sharedLanguage }
     })
     try {
-      const store = new LiteratureOverviewStore(() => root)
+      let activeScope: string | null = 'team-one'
+      const store = new LiteratureOverviewStore(
+        () => root,
+        () => activeScope
+      )
       const english = { ...request, language: 'en', includeShared: true }
       const chinese = { ...request, language: 'zh-Hans', includeShared: true }
       await Promise.all([
-        store.replaceShared(request.itemId, 'team-one:paper', [
+        store.replaceShared(request.itemId, 'team-one', 'paper-a', [
           shared('Chinese copy', 'zh-Hans', '2026-12-10T10:00:01Z')
         ]),
-        store.replaceShared(request.itemId, 'team-two:paper', [
+        store.replaceShared(request.itemId, 'team-one', 'paper-b', [
           shared('English copy', 'en', '2026-12-10T10:00:00Z')
+        ]),
+        store.replaceShared(request.itemId, 'team-two', 'paper-c', [
+          shared('Other team copy', 'en', '2026-12-10T10:00:05Z')
         ])
       ])
       expect(await store.read(english)).toMatchObject({ sections: { results: 'English copy' } })
@@ -947,11 +954,30 @@ describe('saved study overviews', () => {
       })
       expect(await store.read({ ...english, includeShared: false })).toBeUndefined()
 
+      // Switching teams isolates shared overviews; signing out hides all team copies.
+      activeScope = 'team-two'
+      expect(await store.read(english)).toMatchObject({ sections: { results: 'Other team copy' } })
+      expect(await store.read(chinese)).toMatchObject({
+        sharedLanguage: 'en',
+        sections: { results: 'Other team copy' }
+      })
+      activeScope = null
+      expect(await store.read(english)).toBeUndefined()
+
+      // Removing a shared source deletes its cached file for that team scope.
+      activeScope = 'team-two'
+      await store.replaceShared(request.itemId, 'team-two', 'paper-c', [])
+      expect(await store.read(english)).toBeUndefined()
+
+      activeScope = 'team-one'
       await store.write(english, overview('Generated here'))
-      await store.replaceShared(request.itemId, 'team-two:paper', [
+      await store.replaceShared(request.itemId, 'team-one', 'paper-b', [
         shared('Updated English copy', 'en', '2026-12-10T10:00:02Z')
       ])
-      const reopened = new LiteratureOverviewStore(() => root)
+      const reopened = new LiteratureOverviewStore(
+        () => root,
+        () => activeScope
+      )
       expect(await reopened.read(english)).toEqual(overview('Generated here'))
       expect(await reopened.read(chinese)).toMatchObject({
         sections: { results: 'Chinese copy' }
@@ -963,7 +989,7 @@ describe('saved study overviews', () => {
       await rm(root, { recursive: true, force: true })
     }
   })
-  it('opens previously synced team files only when the caller asks for team copies', async () => {
+  it('ignores unscoped legacy shared overview files across active or signed-out states', async () => {
     const root = await mkdtemp(join(tmpdir(), 'study-overviews-'))
     const snapshot = {
       sourceKey: request.expectedSourceKey,
@@ -981,14 +1007,20 @@ describe('saved study overviews', () => {
         join(root, 'team-' + fileKey(request.itemId) + '.json'),
         JSON.stringify([{ ...snapshot, sharedLanguage: 'en' }])
       )
-      const store = new LiteratureOverviewStore(() => root)
-      expect(await store.read(request)).toBeUndefined()
-      expect(await store.read({ ...request, includeShared: true })).toMatchObject({
-        sharedLanguage: request.language
-      })
-      expect(await store.read({ ...request, language: 'en', includeShared: true })).toMatchObject({
-        sharedLanguage: 'en'
-      })
+      const signedOut = new LiteratureOverviewStore(
+        () => root,
+        () => null
+      )
+      const activeTeam = new LiteratureOverviewStore(
+        () => root,
+        () => 'team-one'
+      )
+      expect(await signedOut.read(request)).toBeUndefined()
+      expect(await signedOut.read({ ...request, includeShared: true })).toBeUndefined()
+      expect(await activeTeam.read({ ...request, includeShared: true })).toBeUndefined()
+      expect(
+        await activeTeam.read({ ...request, language: 'en', includeShared: true })
+      ).toBeUndefined()
     } finally {
       await rm(root, { recursive: true, force: true })
     }
@@ -1223,7 +1255,7 @@ describe('saved study overviews', () => {
         store.write(request, { sourceKey: 'source', coverage: 'abstract', model: 'test', sections })
       ).rejects.toThrow(/moving your data/i)
       await expect(
-        store.replaceShared(request.itemId, 'team:paper', [
+        store.replaceShared(request.itemId, 'team', 'paper', [
           {
             updatedAt: '2026-12-10T10:00:00Z',
             overview: {

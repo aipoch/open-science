@@ -37,13 +37,23 @@ function flattenCollections(collections: readonly TeamLiteratureCollection[]): C
     children.set(parent, siblings)
   }
   const nodes: CollectionNode[] = []
+  const visited = new Set<string>()
   const append = (parent: string | null, depth: number): void => {
     for (const collection of children.get(parent) ?? []) {
+      if (visited.has(collection.id)) continue
+      visited.add(collection.id)
       nodes.push({ collection, depth })
       append(collection.id, depth + 1)
     }
   }
   append(null, 0)
+  // 防御异常循环父子关系：避免孤立环上的合集被丢弃或触发无限递归。
+  for (const collection of collections) {
+    if (visited.has(collection.id)) continue
+    visited.add(collection.id)
+    nodes.push({ collection, depth: 0 })
+    append(collection.id, 1)
+  }
   return nodes
 }
 

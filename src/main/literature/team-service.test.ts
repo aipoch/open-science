@@ -156,7 +156,10 @@ async function fixture(
     () => service.getActiveTeamScopeKey()
   )
   const changed = vi.fn()
-  const overviews = new LiteratureOverviewStore(() => join(root, 'study-snapshots'))
+  const overviews = new LiteratureOverviewStore(
+    () => join(root, 'study-snapshots'),
+    () => service.getActiveTeamScopeKey()
+  )
   const citationStyles = new LiteratureCitationStyleLibrary(join(root, 'local-styles'), {
     getTeamStylesDir: () => service.getActiveTeamStylesDir()
   })
@@ -569,6 +572,98 @@ describe('Team literature service', () => {
     remote.overviews = {}
     await expect(service.execute(sync)).resolves.toMatchObject({ ok: true })
     await expect(read('zh-Hans')).resolves.toMatchObject({ issue: 'not-generated' })
+  })
+
+  it('scopes shared AI overviews to the active team and removes cached copies on permanent delete', async () => {
+    const itemId = 'item_shared_scope'
+    const base = detail()
+    const remote: TeamLiteratureItemDetail = {
+      ...base,
+      item: { ...base.item, id: itemId },
+      has_overview: true,
+      overviews: {
+        'local:sharer:1:zh-Hans': {
+          source_key: 'local:sharer:1',
+          language: 'zh-Hans',
+          coverage: 'abstract',
+          model: 'team-model',
+          sections: {
+            question: null,
+            population: null,
+            methods: null,
+            results: 'Org A shared overview',
+            limitations: null
+          },
+          author: person,
+          updated_at: '2026-12-08T12:00:00Z'
+        }
+      }
+    }
+    const fetch: typeof globalThis.fetch = async (url, init) => {
+      const path = new URL(String(url)).pathname
+      if (path.endsWith('/summary')) {
+        return json({
+          quota_bytes: 1024,
+          used_bytes: 0,
+          max_attachment_bytes: 1024,
+          active_item_count: 0,
+          trash_item_count: 0,
+          collections: [],
+          journal_datasets: [],
+          citation_styles: []
+        })
+      }
+      if (path.endsWith('/items')) return json({ total: 0, page: 1, page_size: 20, items: [] })
+      if (init?.method === 'DELETE' && path.endsWith('/items/' + itemId)) return json({})
+      return json(remote)
+    }
+    const { service, catalog, overviews, changeView } = await fixture(fetch)
+    const saved = await service.execute({ action: 'materializeToLocal', itemId })
+    if (!saved.ok) throw new Error('Materialize failed: ' + saved.error)
+    const { localItemId } = saved.data
+    const read = async (): Promise<LiteratureOverviewResult> => {
+      const local = await catalog.get(localItemId)
+      if (!local) throw new Error('Saved reference missing')
+      return new LiteratureOverviewService({
+        store: overviews,
+        catalog: { get: (id) => catalog.get(id) },
+        reader: {
+          classificationEvidence: async () => ({ coverage: 'unavailable' as const, passages: [] })
+        },
+        infer: async () => ({ text: '', model: 'unused' })
+      }).run({
+        mode: 'read',
+        includeShared: true,
+        itemId: localItemId,
+        expectedSourceKey: literatureOverviewSource(local).key,
+        language: 'zh-Hans'
+      })
+    }
+
+    await expect(read()).resolves.toMatchObject({
+      sections: { results: 'Org A shared overview' }
+    })
+
+    // Switching to another org or signing out must not expose Org A's cached shared overview.
+    changeView({
+      state: 'authenticated',
+      serverUrl,
+      orgId: 'org_other',
+      accountId: 'account_001'
+    })
+    await expect(read()).resolves.toMatchObject({ issue: 'not-generated' })
+    changeView({ state: 'signedOut', serverUrl })
+    await expect(read()).resolves.toMatchObject({ issue: 'not-generated' })
+
+    // Switching back restores access until the remote item is permanently deleted.
+    changeView(signedIn)
+    await expect(read()).resolves.toMatchObject({
+      sections: { results: 'Org A shared overview' }
+    })
+    await expect(
+      service.execute({ action: 'delete', itemId, permanent: true })
+    ).resolves.toMatchObject({ ok: true })
+    await expect(read()).resolves.toMatchObject({ issue: 'not-generated' })
   })
 
   it.each([false, true])(

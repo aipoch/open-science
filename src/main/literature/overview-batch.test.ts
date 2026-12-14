@@ -295,7 +295,10 @@ async function setupDurableOverview(itemIds = ['a']): Promise<{
     })
   const single = (): LiteratureOverviewService =>
     new LiteratureOverviewService({
-      store: new LiteratureOverviewStore(() => path + '.results'),
+      store: new LiteratureOverviewStore(
+        () => path + '.results',
+        () => 'team'
+      ),
       catalog: { get: async (id) => items.find((item) => item.id === id) },
       reader: { classificationEvidence: vi.fn() },
       infer
@@ -305,26 +308,25 @@ async function setupDurableOverview(itemIds = ['a']): Promise<{
 
 it('generates the requested local overview when only a team copy is saved', async () => {
   const { path, request, infer, single } = await setupDurableOverview()
-  await new LiteratureOverviewStore(() => path + '.results').replaceShared(
-    request.itemId,
-    'team:paper',
-    [
-      {
-        updatedAt: '2026-12-10T10:00:00Z',
-        overview: {
-          sourceKey: request.expectedSourceKey,
-          sharedLanguage: 'zh-Hans',
-          sections: {
-            question: 'Shared',
-            population: null,
-            methods: null,
-            results: null,
-            limitations: null
-          }
+  await new LiteratureOverviewStore(
+    () => path + '.results',
+    () => 'team'
+  ).replaceShared(request.itemId, 'team', 'paper', [
+    {
+      updatedAt: '2026-12-10T10:00:00Z',
+      overview: {
+        sourceKey: request.expectedSourceKey,
+        sharedLanguage: 'zh-Hans',
+        sections: {
+          question: 'Shared',
+          population: null,
+          methods: null,
+          results: null,
+          limitations: null
         }
       }
-    ]
-  )
+    }
+  ])
   const owner = single()
   const batch = new LiteratureOverviewBatch(() => path, owner)
   const job = (await batch.run({
