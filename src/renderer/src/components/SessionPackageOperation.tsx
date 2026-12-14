@@ -63,7 +63,6 @@ import type {
 
 import { PackageFileSelection } from './PackageFileSelection'
 import type { PackageAttachmentSize } from './PackageAttachmentSelection'
-import { createPackageIntroductionEditorMemory } from './package-attachment-draft-save'
 import {
   formatPackageBytes as bytes,
   PACKAGE_IO_RATE_OPTIONS,
@@ -635,6 +634,7 @@ export const SessionPackageOperation = ({
     open,
     teamCaseDraft,
     retryTeamCaseUpload,
+    introductionEditor,
     setTeamCaseDraft,
     receive,
     setOpen,
@@ -671,20 +671,6 @@ export const SessionPackageOperation = ({
   const discardTriggerRef = useRef<HTMLElement | null>(null)
   const [attachmentSize, setAttachmentSize] = useState<PackageAttachmentSize>()
   const [attachmentWarningDismissedFor, setAttachmentWarningDismissedFor] = useState<string>()
-  const editorOperationId =
-    sourceOperation?.kind === 'export' && packageOperationActive(sourceOperation)
-      ? sourceOperation.id
-      : undefined
-  const [introductionEditor, setIntroductionEditor] = useState(() => ({
-    operationId: editorOperationId,
-    memory: createPackageIntroductionEditorMemory()
-  }))
-  if (introductionEditor.operationId !== editorOperationId) {
-    setIntroductionEditor({
-      operationId: editorOperationId,
-      memory: createPackageIntroductionEditorMemory()
-    })
-  }
   const [retrying, setRetrying] = useState(false)
   const retryPending = useRef(false)
   const [copiedUploadOperationId, setCopiedUploadOperationId] = useState<string>()
@@ -1549,7 +1535,11 @@ export const SessionPackageOperation = ({
                   key={operation.id}
                   operationId={operation.id}
                   attachmentDraft={operation.packageAttachmentDraft}
-                  introductionMemory={introductionEditor.memory}
+                  introductionMemory={
+                    introductionEditor?.operationId === operation.id
+                      ? introductionEditor.memory
+                      : undefined
+                  }
                   files={operation.files ?? []}
                   summary={operation.summary}
                   defaultTitle={operation.sessionTitle ?? fallbackSessionTitle}

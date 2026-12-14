@@ -72,21 +72,27 @@ function isEscaped(value: string, index: number): boolean {
   return (index - start) % 2 === 1
 }
 
-function mentionAtCaret(editor: HTMLTextAreaElement): Mention | undefined {
-  const { value, selectionStart, selectionEnd } = editor
-  if (selectionStart !== selectionEnd) return undefined
-  const line = value.slice(value.lastIndexOf('\n', selectionStart - 1) + 1, selectionStart)
-  const match =
-    /(?:^|[\s\p{P}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])@([^\r\n@]*)$/u.exec(
-      line
+function mentionAtCaret(editor: HTMLTextAreaElement, value: string): Mention | undefined {
+  const { selectionStart, selectionEnd } = editor
+  if (!selectionStart || selectionStart !== selectionEnd) return undefined
+  const start = value.lastIndexOf('@', selectionStart - 1)
+  if (start < 0 || value.lastIndexOf('\n', selectionStart - 1) > start) return undefined
+  if (
+    start > 0 &&
+    !/[\s\p{P}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]$/u.test(
+      value.slice(Math.max(0, start - 2), start)
     )
-  if (!match) return undefined
-  const start = selectionStart - match[1].length - 1
+  )
+    return undefined
   if (isEscaped(value, start)) return undefined
   return {
     start,
     end: selectionStart,
-    query: match[1].trim().normalize('NFC').toLowerCase(),
+    query: value
+      .slice(start + 1, selectionStart)
+      .trim()
+      .normalize('NFC')
+      .toLowerCase(),
     value
   }
 }
@@ -179,6 +185,7 @@ export function PackageNoteEditor({
   readOnly,
   candidates,
   onEdit,
+  onBlur,
   ...props
 }: Pick<ComponentProps<'textarea'>, 'aria-labelledby' | 'aria-describedby' | 'aria-invalid'> & {
   format?: PackageIntroductionFormat
@@ -186,6 +193,7 @@ export function PackageNoteEditor({
   readOnly: boolean
   candidates: Candidate[]
   onEdit: (value: string) => boolean
+  onBlur?: ComponentProps<'textarea'>['onBlur']
 }): React.JSX.Element {
   const { t } = useTranslation()
   const editor = useRef<HTMLTextAreaElement>(null)
@@ -294,15 +302,15 @@ export function PackageNoteEditor({
     )
       return
     let prefix = value.slice(0, mention.start)
+    let start = mention.start
     // An unescaped ! before the link would turn it into a Markdown image.
     if (format === 'md' && prefix.endsWith('!') && !isEscaped(prefix, prefix.length - 1)) {
       prefix = prefix.slice(0, -1) + '\\!'
+      start--
     }
     const link = formatAttachmentInsertion(format, candidate)
     const next = prefix + link + value.slice(mention.end)
     const position = prefix.length + link.length
-    let start = 0
-    while (start < mention.start && value[start] === next[start]) start++
 
     // Include any changed prefix in the same native undo step as the mention.
     field.focus({ preventScroll: true })
@@ -332,9 +340,11 @@ export function PackageNoteEditor({
         value={value}
         readOnly={readOnly}
         onChange={(event) => {
-          if (!onEdit(event.currentTarget.value)) return
+          const field = event.currentTarget
+          const value = field.value
+          if (!onEdit(value)) return
           if (composing.current || (event.nativeEvent as InputEvent).isComposing) return
-          const next = mentionAtCaret(event.currentTarget)
+          const next = mentionAtCaret(field, value)
           if (next?.start !== mention?.start) setActiveCandidate(undefined)
           setMention(next)
         }}
@@ -345,9 +355,12 @@ export function PackageNoteEditor({
         }}
         onCompositionEnd={(event) => {
           composing.current = false
-          setMention(mentionAtCaret(event.currentTarget))
+          setMention(mentionAtCaret(event.currentTarget, event.currentTarget.value))
         }}
-        onBlur={() => setMention(undefined)}
+        onBlur={(event) => {
+          setMention(undefined)
+          onBlur?.(event)
+        }}
         onClick={() => setMention(undefined)}
         onSelect={(event) => {
           if (

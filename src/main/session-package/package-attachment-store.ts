@@ -3,6 +3,7 @@ import {
   type PreparedAttachmentSnapshot
 } from './package-attachment-snapshot'
 import { constants, createReadStream } from 'node:fs'
+import { isUtf8 } from 'node:buffer'
 import { open, stat } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
 import { createHash, randomUUID } from 'node:crypto'
@@ -62,6 +63,18 @@ const optional = async <T>(work: Promise<T>): Promise<T | undefined> =>
     if (error.code !== 'ENOENT') throw error
     return undefined
   })
+const legacyIntroductionDirectory = '.legacy-introduction'
+
+function legacyOrdinaryHtml(
+  index: PackageAttachmentIndex | null | undefined
+): PackageAttachmentIndex['files'][number] | undefined {
+  if (!index || index.introductionFormat !== undefined) return undefined
+  return index.files.find(
+    ({ name, resource }) =>
+      !resource && packageAttachmentKey(name) === PACKAGE_HTML_INTRODUCTION_FILENAME
+  )
+}
+
 export type PreparedPackageResource = PackageResource & {
   archive?: { fileName: string; bytes: Uint8Array; contentSha256?: string }
   wholeSpecialistPackage?: true
@@ -155,6 +168,17 @@ export class PackageAttachmentStore {
     if (journal) {
       if (journal.projectId !== identity.projectId || journal.sessionId !== identity.sessionId)
         throw new Error('Invalid package attachment journal owner.')
+      if (journal.introductionFormat === 'html') {
+        const previous = await optional(readIndex(dir, 'attachment.json'))
+        if (
+          previous &&
+          (previous.projectId !== identity.projectId || previous.sessionId !== identity.sessionId)
+        )
+          throw new Error('Invalid package attachment owner.')
+        const legacy = legacyOrdinaryHtml(previous)
+        if (previous && legacy)
+          await this.preserveLegacyIntroduction(dir, previous.revision, legacy)
+      }
       for (const file of journal.files) {
         if (await optional(assertRegularStoragePath(dir, `.incoming/${file.id}`).then(() => true)))
           await rename(join(incoming, file.id), join(dir, file.name))
@@ -168,6 +192,40 @@ export class PackageAttachmentStore {
       throw new Error('Invalid package attachment owner.')
     await this.pruneUnindexed(identity, dir, index)
   }
+
+  private async preserveLegacyIntroduction(
+    dir: string,
+    revision: number,
+    file: PackageAttachmentIndex['files'][number]
+  ): Promise<void> {
+    const directory = join(dir, legacyIntroductionDirectory)
+    await mkdir(directory, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'EEXIST') throw error
+    })
+    await assertRegularStoragePath(dir, legacyIntroductionDirectory)
+    const recordKey = `${legacyIntroductionDirectory}/entry.json`
+    const bytesKey = `${legacyIntroductionDirectory}/original.html`
+    const bytesPath = join(dir, bytesKey)
+    const record = JSON.stringify({ revision, file })
+    if (await optional(assertRegularStoragePath(dir, bytesKey).then(() => true))) {
+      await assertRegularStoragePath(dir, recordKey)
+      if ((await readFileWithinLimit(join(dir, recordKey), Buffer.byteLength(record))) !== record)
+        throw new Error('Legacy package introduction history does not match the journal.')
+    } else {
+      await assertRegularStoragePath(dir, file.name)
+      await optional(assertRegularStoragePath(dir, recordKey))
+      await writeDurableJsonFile(join(dir, recordKey), record)
+      // Move the old directory entry before publishing the new one. This also removes the
+      // case-insensitive collision, and a retried journal never moves a replacement's bytes.
+      await retryFileReplacement(() => rename(join(dir, file.name), bytesPath))
+      await assertRegularStoragePath(dir, bytesKey)
+    }
+    const preview = await this.openIndexedPreview(file, bytesPath)
+    await preview.close()
+    await defaultFileDurability.syncDirectory(directory)
+    await defaultFileDurability.syncDirectory(dir)
+  }
+
   private async pruneUnindexed(
     identity: SessionPackageRequest,
     dir: string,
@@ -176,6 +234,7 @@ export class PackageAttachmentStore {
     const keep = new Set([
       'attachment.json',
       '.session-package-owner',
+      legacyIntroductionDirectory,
       ...(index?.files.map((f) => packageAttachmentKey(f.name)) ?? [])
     ])
     try {
@@ -346,6 +405,10 @@ export class PackageAttachmentStore {
         mimeType: caseAttachmentPreviewMimeType(file.mimeType),
         read,
         readRange: async (begin, end) => {
+          if (contents) {
+            await verifyUnchanged()
+            return contents.subarray(begin, end)
+          }
           const buffer = Buffer.alloc(end - begin)
           await readExactRange({ read }, buffer, begin)
           return buffer
@@ -397,14 +460,26 @@ export class PackageAttachmentStore {
   > {
     const dir = this.directory(identity)
     return this.serial(dir, async () => {
-      const index = await this.readCurrentIndex(identity, dir)
+      const stored = await this.readCurrentIndex(identity, dir, true)
+      const index = stored && filterInactivePackageIntroduction(stored)
+      const selectedName = packageIntroductionFilename(getPackageIntroductionFormat(stored))
+      const reservedFileCount =
+        stored?.files.filter(
+          ({ name, resource }) =>
+            !resource && isPackageIntroductionFilename(name) && name !== selectedName
+        ).length ?? 0
       const note = getPackageIntroduction(index)
       let introduction: string | undefined
       if (note && note.size <= PACKAGE_NOTE_INLINE_BYTES) {
         await assertRegularStoragePath(dir, note.name)
-        const preview = await this.openIndexedPreview(note, join(dir, note.name))
+        const html = note.name === PACKAGE_HTML_INTRODUCTION_FILENAME
+        const preview = await this.openIndexedPreview(note, join(dir, note.name), html)
         try {
-          introduction = Buffer.from(await preview.readRange(0, note.size)).toString('utf8')
+          const bytes = await preview.readRange(0, note.size)
+          if (!html || isUtf8(bytes))
+            introduction = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString(
+              'utf8'
+            )
         } finally {
           await preview.close()
         }
@@ -413,7 +488,7 @@ export class PackageAttachmentStore {
         index,
         readOnly,
         introduction,
-        ...(note?.name === PACKAGE_NOTE_FILENAME ? { markdown: introduction } : {})
+        ...(!readOnly && reservedFileCount ? { reservedFileCount } : {})
       }
     })
   }
@@ -474,15 +549,15 @@ export class PackageAttachmentStore {
       const defer = deferFormatChange && formatChanged
       const introductionName = packageIntroductionFilename(introductionFormat ?? 'md')
       const introductionMimeType = introductionFormat === 'html' ? 'text/html' : 'text/markdown'
-      const introduction = draft.introduction ?? draft.markdown
-      const pages = draft.introductionPages ?? draft.markdownPages
-      if (
-        introductionFormat === 'html' &&
-        (draft.markdown !== undefined || draft.markdownPages?.length)
-      )
-        throw new Error('The package description edit format has changed.')
-      if (introduction && Buffer.byteLength(introduction) > MAX_UPLOAD_FILE_BYTES)
-        throw new Error('Package description is too large.')
+      const { introduction, introductionPages: pages } = draft
+      if (pages !== undefined && (introductionFormat === 'html' || introduction !== undefined))
+        throw new Error(
+          'Package description pages require Markdown and cannot be combined with a full description.'
+        )
+      const introductionSize = introduction === undefined ? 0 : Buffer.byteLength(introduction)
+      const introductionLimit =
+        introductionFormat === 'html' ? PACKAGE_INTRODUCTION_HTML_MAX_BYTES : MAX_UPLOAD_FILE_BYTES
+      if (introductionSize > introductionLimit) throw new Error('Package description is too large.')
       await mkdir(dir, { recursive: true, mode: 0o700 })
       await assertRegularStoragePath(
         this.root,
@@ -551,6 +626,8 @@ export class PackageAttachmentStore {
           const isIntroduction = name === introductionName
           if (isUnselectedIntroduction(name))
             throw new Error('The package description upload format has changed.')
+          if (name === PACKAGE_HTML_INTRODUCTION_FILENAME)
+            throw new Error('HTML introductions must be submitted as text.')
           if (
             existing &&
             packageAttachmentKey(
@@ -580,15 +657,11 @@ export class PackageAttachmentStore {
             ...(existing ? { updatedAt: now } : {})
           })
         }
-        if (pages?.length && introduction === undefined) {
+        if (pages?.length) {
           const note = files.find((f) => f.name === introductionName)
           if (!note) throw new Error('Unknown package description.')
           const sourceId = pendingIds.get(note.id) ?? note.id
-          if (
-            draft.introductionPages?.some(
-              ({ source }) => source?.id !== sourceId || source.sha256 !== note.sha256
-            )
-          )
+          if (pages.some(({ source }) => source?.id !== sourceId || source.sha256 !== note.sha256))
             throw new Error('Package description changed. Reload its source before applying edits.')
           const staged = join(incoming, note.id)
           const isStaged = stagedIds.has(note.id)
@@ -622,7 +695,7 @@ export class PackageAttachmentStore {
               name: introductionName,
               originalName: introductionName,
               categoryId: null,
-              size: Buffer.byteLength(introduction),
+              size: introductionSize,
               sha256: await fileChecksum(path, signal),
               mimeType: introductionMimeType,
               addedAt: previous?.addedAt ?? now,
@@ -705,7 +778,9 @@ export class PackageAttachmentStore {
           schemaVersion: 1,
           ...identity,
           revision: draft.baseRevision + 1,
-          ...(introductionFormat ? { introductionFormat } : {}),
+          ...(introductionFormat && (formatChanged || !legacyOrdinaryHtml(stored))
+            ? { introductionFormat }
+            : {}),
           categories,
           files,
           ...(resourceReferences.length ? { resourceReferences } : {})

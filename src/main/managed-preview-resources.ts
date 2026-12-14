@@ -4,6 +4,10 @@ import type { BigIntStats } from 'node:fs'
 import { open, stat, realpath } from 'node:fs/promises'
 import { basename, extname } from 'node:path'
 
+import {
+  PACKAGE_HTML_INTRODUCTION_FILENAME,
+  PACKAGE_INTRODUCTION_HTML_MAX_BYTES
+} from '../shared/package-attachment'
 import type { OfficePreviewAdmissionError } from '../shared/office-preview'
 import {
   VIDEO_PREVIEW_MIME_BY_EXTENSION,
@@ -177,6 +181,7 @@ type ResourceEntry = ManagedPreviewResource & {
   trustedLease?: ManagedPreviewTrustedLease
   detachRevocation?: () => void
   localOnly?: boolean
+  introductionDownload?: boolean
   sandboxedAttachment?: boolean
   imagePreview?: ResizedImagePreview
   activeReaders?: number
@@ -199,6 +204,7 @@ type PreviewProtocolResource = Pick<ManagedPreviewResource, 'sceneFilmPlayer'> &
         mimeType: string
         size: number
         signal?: AbortSignal
+        introductionDownload?: boolean
         sandboxedAttachment?: boolean
         verifyUnchanged: () => Promise<void>
       }
@@ -324,10 +330,25 @@ class ManagedPreviewResources {
     request: AcquireManagedPreviewRequest,
     options?: AcquireManagedPreviewOptions
   ): Promise<ManagedPreviewResource> {
-    // Only the fixed frame bootstrap goes through the host. Draft text stays in the editor.
-    if (request.source === 'html-draft-frame') {
-      if (request.path !== 'draft.html' || request.purpose || request.imagePreview)
+    // Only serve the fixed bootstrap. Remote callers must prove access to the indexed
+    // introduction through the normal project/session, digest and file checks.
+    const draft = request.source === 'html-draft-frame'
+    if (draft || (request.source === 'packageAttachment' && request.introductionFrame === true)) {
+      if (request.purpose || request.imagePreview || (draft && request.path !== 'draft.html'))
         throw new Error('Invalid HTML draft frame request.')
+      if (!draft) {
+        const lease = await this.openTrustedLease(request, ownerId)
+        if (!lease) throw new Error('Package introduction unavailable.')
+        try {
+          if (
+            basename(lease.path) !== PACKAGE_HTML_INTRODUCTION_FILENAME ||
+            lease.size > PACKAGE_INTRODUCTION_HTML_MAX_BYTES
+          )
+            throw new Error('Package introduction unavailable.')
+        } finally {
+          await lease.close()
+        }
+      }
       const id = this.createId()
       const resource = {
         id,
@@ -340,7 +361,7 @@ class ManagedPreviewResources {
         ...resource,
         ownerId,
         sandboxedAttachment: true,
-        localOnly: true,
+        localOnly: draft,
         draftFrame: true
       })
       return resource
@@ -398,6 +419,17 @@ class ManagedPreviewResources {
         throw new Error('Managed preview file changed after admission.')
       }
 
+      const introductionDownload =
+        (request.source === 'packageAttachment' || request.source === 'caseAttachment') &&
+        request.purpose === 'download'
+      if (
+        introductionDownload &&
+        (!trustedLease ||
+          request.imagePreview ||
+          basename(filePath) !== PACKAGE_HTML_INTRODUCTION_FILENAME ||
+          fileSnapshot.size <= PACKAGE_INTRODUCTION_HTML_MAX_BYTES)
+      )
+        throw new Error('Package introduction download unavailable.')
       let mimeType =
         request.purpose === 'download'
           ? 'application/octet-stream'
@@ -535,6 +567,7 @@ class ManagedPreviewResources {
         releasePath,
         ...(trustedLease ? { trustedLease } : {}),
         ...(signal ? { detachRevocation: () => signal.removeEventListener('abort', revoke) } : {}),
+        ...(introductionDownload && { introductionDownload: true }),
         ...(request.source === 'caseAttachment' ? { localOnly: true } : {}),
         ...(request.source === 'caseAttachment' || request.source === 'packageAttachment'
           ? { sandboxedAttachment: true }
@@ -700,6 +733,7 @@ class ManagedPreviewResources {
 
     const previewScope = {
       sandboxedAttachment: resource.sandboxedAttachment,
+      introductionDownload: resource.introductionDownload,
       signal: resource.trustedLease?.signal
     }
 
@@ -896,7 +930,7 @@ class ManagedPreviewResources {
     ownerId?: number
   ): Promise<ManagedPreviewTrustedLease | undefined> {
     if (request.source === 'packageAttachment') {
-      if (!this.options.openPackageAttachment || request.purpose === 'download')
+      if (!this.options.openPackageAttachment)
         return Promise.reject(new Error('Package attachment preview is unavailable.'))
       return this.options.openPackageAttachment(request)
     }
@@ -905,8 +939,7 @@ class ManagedPreviewResources {
         ownerId === undefined ||
         !this.options.openCaseAttachment ||
         request.projectId !== undefined ||
-        request.sessionId !== undefined ||
-        request.purpose === 'download'
+        request.sessionId !== undefined
       )
         return Promise.reject(new Error('Case attachment preview is unavailable.'))
       return this.options.openCaseAttachment(ownerId, request.path)

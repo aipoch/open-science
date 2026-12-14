@@ -4,6 +4,22 @@ import type {
   BrowserPackageTransfer,
   PackageOperationSnapshot
 } from '../../../shared/session-package'
+import type {
+  PackageAttachmentDraft,
+  PackageIntroductionFormat
+} from '../../../shared/package-attachment'
+
+export type IntroductionSource = Pick<PackageAttachmentDraft, 'introduction' | 'introductionPages'>
+export type PackageIntroductionEditorMemory = {
+  sources: Partial<Record<PackageIntroductionFormat, IntroductionSource>>
+  oversizedHtml?: string
+  uploadedText: Map<string, string>
+  uploadedImages: Map<string, File>
+}
+
+export function createPackageIntroductionEditorMemory(): PackageIntroductionEditorMemory {
+  return { sources: {}, uploadedText: new Map(), uploadedImages: new Map() }
+}
 
 export const usePackageOperationStore = create<{
   operation: PackageOperationSnapshot | null
@@ -22,6 +38,7 @@ export const usePackageOperationStore = create<{
   threshold: string
   includePdfNotes: boolean
   includeResearchFilms: boolean
+  introductionEditor?: { operationId: string; memory: PackageIntroductionEditorMemory }
   teamCaseDraft: { name: string; description: string } | null
   retryTeamCaseUpload: boolean
   setThreshold: (threshold: string) => void
@@ -54,6 +71,12 @@ export const usePackageOperationStore = create<{
   receive: (operation) =>
     set((state) => {
       const same = operation?.id === state.operation?.id
+      const introductionEditor =
+        operation?.kind === 'export' && packageOperationActive(operation)
+          ? state.introductionEditor?.operationId === operation.id
+            ? state.introductionEditor
+            : { operationId: operation.id, memory: createPackageIntroductionEditorMemory() }
+          : undefined
       const newReceipt = operation?.browserTransfers?.findLast(
         (transfer) =>
           !state.operation?.browserTransfers?.some((previous) => previous.id === transfer.id)
@@ -119,6 +142,7 @@ export const usePackageOperationStore = create<{
         threshold: same || retry ? state.threshold : '256',
         includePdfNotes: same && state.includePdfNotes,
         includeResearchFilms: same && state.includeResearchFilms,
+        introductionEditor,
         teamCaseDraft:
           operation?.state === 'succeeded' || operation?.state === 'cancelled'
             ? null

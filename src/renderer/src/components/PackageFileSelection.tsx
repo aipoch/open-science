@@ -2,7 +2,6 @@ import {
   PackageAttachmentSelection,
   type PackageAttachmentSize
 } from './PackageAttachmentSelection'
-import type { PackageIntroductionEditorMemory } from './package-attachment-draft-save'
 import type { PackageAttachmentDraft } from '../../../shared/package-attachment'
 import { PackageWebOmissions } from './PackageWebOmissions'
 import { InlineNotice } from '@/components/ui/inline-notice'
@@ -34,7 +33,10 @@ import {
   dialogSectionTriggerClassName
 } from '@/components/ui/dialog-chrome'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { usePackageOperationStore } from '@/stores/package-operation-store'
+import {
+  usePackageOperationStore,
+  type PackageIntroductionEditorMemory
+} from '@/stores/package-operation-store'
 import {
   TEAM_CASE_DESCRIPTION_MAX_LENGTH,
   TEAM_CASE_NAME_MAX_LENGTH,
@@ -167,6 +169,7 @@ export const PackageFileSelection = ({
 }): React.JSX.Element => {
   const { t } = useTranslation()
   const [attachmentBusy, setAttachmentBusy] = useState(false)
+  const [attachmentBlocked, setAttachmentBlocked] = useState(false)
   const submitting = useRef(false)
   const attachmentSave = useRef<{ flush: () => Promise<boolean> }>(null)
   const thresholdId = useId()
@@ -389,7 +392,7 @@ export const PackageFileSelection = ({
     return parsed.data
   }
   const submitSelection = async (metadata?: TeamCaseUploadMetadata): Promise<void> => {
-    if (attachmentBusy || submitting.current) return
+    if (attachmentBusy || attachmentBlocked || submitting.current) return
     submitting.current = true
     try {
       if (attachmentSave.current && !(await attachmentSave.current.flush())) return
@@ -969,6 +972,7 @@ export const PackageFileSelection = ({
                 setAttachmentBusy(busy)
                 onAttachmentBusyChange?.(busy || unsaved)
               }}
+              onBlocked={setAttachmentBlocked}
               saveRef={attachmentSave}
             />
           )}
@@ -1102,7 +1106,7 @@ export const PackageFileSelection = ({
         {canUploadToTeam ? (
           <Button
             variant={teamCaseOpen ? 'default' : 'outline'}
-            disabled={requiredOversized || attachmentBusy}
+            disabled={requiredOversized || attachmentBusy || attachmentBlocked}
             onClick={handleTeamUploadClick}
           >
             <Upload className="size-4" aria-hidden="true" />
@@ -1111,7 +1115,7 @@ export const PackageFileSelection = ({
         ) : null}
         <Button
           variant={canUploadToTeam && teamCaseOpen ? 'outline' : 'default'}
-          disabled={requiredOversized || attachmentBusy}
+          disabled={requiredOversized || attachmentBusy || attachmentBlocked}
           onClick={() => void submitSelection()}
         >
           {t('Choose save location…')}

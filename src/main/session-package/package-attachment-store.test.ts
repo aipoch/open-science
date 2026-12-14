@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, writeFile, readFile, readdir, rm, symlink } from 'node:fs/promises'
+import { mkdir, mkdtemp, writeFile, readFile, readdir, rename, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi, type Mock } from 'vitest'
 import {
   PACKAGE_ATTACHMENT_FILE_LIMIT,
   PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
+  getPackageAttachmentReservedFileCount,
   getPackageIntroduction,
   packageAttachmentDraftFromIndex,
   packageAttachmentDraftNames,
@@ -25,7 +26,7 @@ import {
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs/promises')>()
-  return { ...fs, rm: vi.fn(fs.rm), writeFile: vi.fn(fs.writeFile) }
+  return { ...fs, rename: vi.fn(fs.rename), rm: vi.fn(fs.rm), writeFile: vi.fn(fs.writeFile) }
 })
 const roots: string[] = []
 afterEach(async () => {
@@ -101,32 +102,70 @@ const fixture = async (): Promise<{ root: string; dir: string; store: PackageAtt
   }
 }
 
-it('switches a full attachment selection to uploaded HTML in one revision and preserves the prior version on failure', async () => {
+it('reserves hidden legacy capacity and switches a full attachment selection to HTML in one revision', async () => {
   const { root, dir, store } = await fixture()
   await store.commit(identity, 'export', {
     baseRevision: 0,
     categories: [],
     files: [],
-    markdown: 'Previous'
+    introduction: 'Previous'
   })
   const original = (await store.read(identity))!
   const existing = getPackageIntroduction(original)!
-  const ordinaryFiles = Array.from({ length: PACKAGE_ATTACHMENT_FILE_LIMIT - 1 }, (_, i) => ({
+  const ordinaryFiles = Array.from({ length: PACKAGE_ATTACHMENT_FILE_LIMIT - 2 }, (_, i) => ({
     ...existing,
     id: `att_file-${i}`,
     name: `file-${i}.txt`,
     originalName: `file-${i}.txt`
   }))
+  const hidden = {
+    ...existing,
+    id: 'att_legacy-html',
+    name: 'Introduction.HTML',
+    originalName: 'Introduction.HTML'
+  }
   const full = { ...original, files: [...original.files, ...ordinaryFiles] }
-  await writeFile(join(dir, 'attachment.json'), JSON.stringify(full))
+  await Promise.all(
+    [...ordinaryFiles, hidden].map(({ name }) => writeFile(join(dir, name), 'Previous'))
+  )
+  const stored = { ...full, files: [...full.files, hidden] }
+  await writeFile(join(dir, 'attachment.json'), JSON.stringify(stored))
+  const selection = await store.selection(identity, false)
+  expect(selection.index).toEqual(full)
+  expect(
+    selection.index!.files.length + getPackageAttachmentReservedFileCount(selection, 'md')
+  ).toBe(PACKAGE_ATTACHMENT_FILE_LIMIT)
+  expect(getPackageAttachmentReservedFileCount(selection, 'html')).toBe(0)
   const operationId = randomUUID()
   const pendingId = randomUUID()
   const path = join(root, 'pending.html')
   const html = '<p>猫</p>'
   const size = Buffer.byteLength(html)
   await writeFile(path, html)
+  const overflowId = randomUUID()
+  const overflowPath = join(root, 'overflow.txt')
+  await writeFile(overflowPath, 'Overflow')
   beginPackageAttachmentTransfers(operationId)
   try {
+    await recordPackageAttachmentTransfer(`pkg-${operationId}-${randomUUID()}`, {
+      id: overflowId,
+      sessionId: '.pending',
+      path: overflowPath,
+      name: 'overflow.txt',
+      originalName: 'overflow.txt',
+      size: 8
+    })
+    const draft = packageAttachmentDraftFromIndex(selection.index)
+    await expect(
+      store.commit(identity, operationId, {
+        ...draft,
+        files: [
+          ...draft.files,
+          { pendingId: overflowId, originalName: 'overflow.txt', size: 8, categoryId: null }
+        ]
+      })
+    ).rejects.toThrow()
+
     await recordPackageAttachmentTransfer(`pkg-${operationId}-${randomUUID()}`, {
       id: pendingId,
       sessionId: '.pending',
@@ -135,28 +174,23 @@ it('switches a full attachment selection to uploaded HTML in one revision and pr
       originalName: 'introduction.html',
       size
     })
-    const draft = packageAttachmentDraftFromIndex(full)
     draft.introductionFormat = 'html'
-    draft.files.push({ pendingId, originalName: 'introduction.html', size, categoryId: null })
     await expect(
       store.commit(identity, operationId, {
         ...draft,
-        introductionPages: [
-          {
-            offset: 0,
-            end: size + 1,
-            text: 'invalid',
-            source: { id: pendingId, sha256: createHash('sha256').update(html).digest('hex') }
-          }
+        files: [
+          ...draft.files,
+          { pendingId, originalName: 'introduction.html', size, categoryId: null }
         ]
       })
-    ).rejects.toThrow(/edit range/)
+    ).rejects.toThrow('HTML introductions must be submitted as text.')
     expect(await store.read(identity)).toEqual(full)
+    expect(JSON.parse(await readFile(join(dir, 'attachment.json'), 'utf8'))).toEqual(stored)
     expect(await readFile(join(dir, 'introduction.md'), 'utf8')).toBe('Previous')
-    await expect(readFile(join(dir, 'introduction.html'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(join(dir, hidden.name), 'utf8')).toBe('Previous')
 
     const concurrent = await Promise.allSettled([
-      store.commit(identity, operationId, draft),
+      store.commit(identity, operationId, { ...draft, introduction: html }),
       store.commit(identity, operationId, { ...draft, introduction: '<p>Stale</p>' })
     ])
     expect(concurrent.map(({ status }) => status)).toEqual(['fulfilled', 'rejected'])
@@ -167,13 +201,23 @@ it('switches a full attachment selection to uploaded HTML in one revision and pr
     })
     const result = await store.selection(identity, false)
     expect(result.index).toMatchObject({ revision: full.revision + 1, introductionFormat: 'html' })
-    expect(result.index!.files).toHaveLength(PACKAGE_ATTACHMENT_FILE_LIMIT)
+    expect(result.index!.files).toHaveLength(PACKAGE_ATTACHMENT_FILE_LIMIT - 1)
     expect(getPackageIntroduction(result.index)).toMatchObject({
       name: 'introduction.html',
       mimeType: 'text/html'
     })
     expect(result.introduction).toBe(html)
-    expect(result.markdown).toBeUndefined()
+    expect(result.reservedFileCount).toBeUndefined()
+    expect(await readdir(dir)).not.toContain(hidden.name)
+    const history = join(dir, '.legacy-introduction')
+    expect(await readFile(join(history, 'original.html'), 'utf8')).toBe('Previous')
+    expect(JSON.parse(await readFile(join(history, 'entry.json'), 'utf8'))).toEqual({
+      revision: full.revision,
+      file: hidden
+    })
+    const snapshot = join(root, 'converted-snapshot')
+    await snapshotPackageAttachments(root, identity, snapshot)
+    expect(await readdir(join(snapshot, 'attachment'))).not.toContain('.legacy-introduction')
     await expect(readFile(join(dir, 'introduction.md'))).rejects.toMatchObject({ code: 'ENOENT' })
     await expect(readFile(path, 'utf8')).resolves.toBe(html)
 
@@ -188,6 +232,9 @@ it('switches a full attachment selection to uploaded HTML in one revision and pr
       files: ordinaryFiles
     })
     await expect(readFile(join(dir, 'introduction.html'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(join(history, 'original.html'), 'utf8')).toBe('Previous')
+    await store.removeSession(identity)
+    await expect(readdir(history)).rejects.toMatchObject({ code: 'ENOENT' })
   } finally {
     await discardPackageAttachmentTransfers(operationId)
   }
@@ -199,27 +246,77 @@ it('rejects selected introduction bytes that do not match the stored checksum', 
     baseRevision: 0,
     categories: [],
     files: [],
-    markdown: 'original'
+    introduction: 'original'
   })
   await writeFile(join(dir, 'introduction.md'), 'modified')
   await expect(store.selection(identity, false)).rejects.toThrow(/checksum|changed/i)
 })
 
-it('rejects an edited page after another save replaces its source at the same ID', async () => {
-  const { store } = await fixture()
+it('reads 8 MiB HTML through the attachment command and rejects one byte more without publishing', async () => {
+  const { root, dir, store } = await fixture()
+  const suffix = '猫</p>'
+  const original =
+    '<p>' + '"'.repeat(PACKAGE_INTRODUCTION_HTML_MAX_BYTES - 3 - Buffer.byteLength(suffix)) + suffix
+  expect(Buffer.byteLength(original)).toBe(PACKAGE_INTRODUCTION_HTML_MAX_BYTES)
   await store.commit(identity, 'setup', {
     baseRevision: 0,
     categories: [],
     files: [],
     introductionFormat: 'html',
-    introduction: '<p>OLD</p>'
+    introduction: original
+  })
+  const index = (await store.read(identity))!
+  const note = getPackageIntroduction(index)!
+  const { commands } = createCommands(root, store)
+  const request = {
+    ...identity,
+    attachmentId: note.id,
+    expectedSha256: note.sha256,
+    encoding: 'base64' as const,
+    maxBytes: PACKAGE_INTRODUCTION_HTML_MAX_BYTES
+  }
+  const read = await commands.read(request)
+  expect(read).toMatchObject({
+    encoding: 'base64',
+    size: PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
+    truncated: false
+  })
+  expect(Buffer.from(read.content, 'base64').toString('utf8') === original).toBe(true)
+  expect(Buffer.byteLength(JSON.stringify(read))).toBeLessThan(16 * 1024 * 1024)
+  await expect(commands.read({ ...request, expectedSha256: '0'.repeat(64) })).rejects.toThrow(
+    /changed/
+  )
+  const introduction = original + 'a'
+  expect(introduction.length).toBeLessThan(PACKAGE_INTRODUCTION_HTML_MAX_BYTES)
+  expect(Buffer.byteLength(introduction)).toBe(PACKAGE_INTRODUCTION_HTML_MAX_BYTES + 1)
+  const draft = packageAttachmentDraftFromIndex(index)
+  await expect(store.commit(identity, 'oversized', { ...draft, introduction })).rejects.toThrow(
+    'Package description is too large.'
+  )
+  await expect(
+    store.commit(identity, 'html-pages', {
+      ...draft,
+      introductionPages: [{ offset: 0, end: 1, text: '' }]
+    })
+  ).rejects.toThrow(/pages require Markdown/)
+  expect(await store.read(identity)).toEqual(index)
+  expect((await readFile(join(dir, note.name), 'utf8')) === original).toBe(true)
+})
+
+it('rejects an edited Markdown page after another save replaces its source at the same ID', async () => {
+  const { store } = await fixture()
+  await store.commit(identity, 'setup', {
+    baseRevision: 0,
+    categories: [],
+    files: [],
+    introduction: '## OLD'
   })
   const first = (await store.read(identity))!
   const { id, sha256 } = getPackageIntroduction(first)!
   const page = { offset: 3, end: 6, text: 'edit', source: { id, sha256 } }
   await store.commit(identity, 'concurrent', {
     ...packageAttachmentDraftFromIndex(first),
-    introduction: '<p>NEW</p>'
+    introduction: '## NEW'
   })
   const fresh = (await store.read(identity))!
   expect(getPackageIntroduction(fresh)?.id).toBe(id)
@@ -229,12 +326,12 @@ it('rejects an edited page after another save replaces its source at the same ID
       introductionPages: [page]
     })
   ).rejects.toThrow(/description changed/)
-  expect((await store.selection(identity, false)).introduction).toBe('<p>NEW</p>')
+  expect((await store.selection(identity, false)).introduction).toBe('## NEW')
   await store.commit(identity, 'reload', {
     ...packageAttachmentDraftFromIndex(fresh),
     introductionPages: [{ ...page, source: { id, sha256: getPackageIntroduction(fresh)!.sha256 } }]
   })
-  expect((await store.selection(identity, false)).introduction).toBe('<p>edit</p>')
+  expect((await store.selection(identity, false)).introduction).toBe('## edit')
 })
 
 it('prepares a changed format privately and publishes it only after successful delivery', async () => {
@@ -243,7 +340,7 @@ it('prepares a changed format privately and publishes it only after successful d
     baseRevision: 0,
     categories: [],
     files: [],
-    markdown: 'Prior Markdown'
+    introduction: 'Prior Markdown'
   })
   const previous = (await store.read(identity))!
   const draft = {
@@ -272,13 +369,78 @@ it('prepares a changed format privately and publishes it only after successful d
   expect(await readFile(join(dir, 'introduction.html'), 'utf8')).toBe('<p>New HTML</p>')
 })
 
+it.each(['interrupted index publication', 'linked history directory'] as const)(
+  'recovers a format commit after an %s without overwriting legacy HTML',
+  async (failure) => {
+    const { root, dir, store } = await fixture()
+    await store.commit(identity, 'setup', {
+      baseRevision: 0,
+      categories: [],
+      files: [],
+      introduction: 'Saved Markdown'
+    })
+    const previous = (await store.read(identity))!
+    const bytes = Buffer.from('<p>Historical HTML</p>')
+    const hidden = {
+      ...getPackageIntroduction(previous)!,
+      id: 'att_legacy-html',
+      name: 'Introduction.HTML',
+      originalName: 'Introduction.HTML',
+      size: bytes.length,
+      sha256: createHash('sha256').update(bytes).digest('hex')
+    }
+    await writeFile(join(dir, hidden.name), bytes)
+    await writeFile(
+      join(dir, 'attachment.json'),
+      JSON.stringify({ ...previous, files: [...previous.files, hidden] })
+    )
+    const draft = {
+      ...packageAttachmentDraftFromIndex(previous),
+      introductionFormat: 'html' as const,
+      introduction: '<p>Replacement HTML</p>'
+    }
+    const prepared = (await store.saveForExport(identity, 'replace', draft))!
+    const history = join(dir, '.legacy-introduction')
+    await expect(readdir(history)).rejects.toMatchObject({ code: 'ENOENT' })
+    if (failure === 'linked history directory') {
+      const outside = join(root, 'outside')
+      await mkdir(outside)
+      await symlink(outside, history, process.platform === 'win32' ? 'junction' : 'dir')
+      await expect(prepared.publish()).rejects.toThrow(/link or special file/)
+      expect(await readdir(outside)).toEqual([])
+      expect(await readFile(join(dir, hidden.name))).toEqual(bytes)
+      await rm(history)
+    } else {
+      const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+      vi.mocked(rename).mockImplementation(async (source, target) => {
+        if (source === join(dir, '.commit.json')) throw new Error('Interrupted index publication')
+        return actual.rename(source, target)
+      })
+      try {
+        await expect(prepared.publish()).rejects.toThrow('Interrupted index publication')
+      } finally {
+        vi.mocked(rename).mockImplementation(actual.rename)
+      }
+    }
+
+    const reopened = new PackageAttachmentStore(root)
+    expect(await reopened.read(identity)).toEqual(prepared.index)
+    expect(await readFile(join(history, 'original.html'))).toEqual(bytes)
+    expect(JSON.parse(await readFile(join(history, 'entry.json'), 'utf8'))).toEqual({
+      revision: previous.revision,
+      file: hidden
+    })
+    expect(await readFile(join(dir, 'introduction.html'), 'utf8')).toBe(draft.introduction)
+  }
+)
+
 it('preserves a hidden legacy introduction across unrelated attachment edits and omits it from exports', async () => {
   const { root, dir, store } = await fixture()
   await store.commit(identity, 'setup', {
     baseRevision: 0,
     categories: [],
     files: [],
-    markdown: 'Prior Markdown'
+    introduction: 'Prior Markdown'
   })
   const previous = (await store.read(identity))!
   const template = getPackageIntroduction(previous)!
@@ -313,6 +475,7 @@ it('preserves a hidden legacy introduction across unrelated attachment edits and
   expect(index?.introductionFormat).toBeUndefined()
   expect(index?.files).toEqual(previous.files)
   const draft = packageAttachmentDraftFromIndex(index)
+  draft.introductionFormat = 'md'
   const operationId = randomUUID()
   const pendingId = randomUUID()
   const path = join(root, 'pending-results.txt')
@@ -370,6 +533,7 @@ it('preserves a hidden legacy introduction across unrelated attachment edits and
     )
     const reopened = new PackageAttachmentStore(root)
     expect(await reopened.read(identity)).toEqual(exported)
+    expect(exported?.introductionFormat).toBeUndefined()
     expect(JSON.parse(await readFile(join(dir, 'attachment.json'), 'utf8'))).toMatchObject({
       files: expect.arrayContaining([hidden])
     })
@@ -386,7 +550,7 @@ it('keeps the saved introduction if cancellation arrives during draft staging', 
     baseRevision: 0,
     categories: [],
     files: [],
-    markdown: 'Saved'
+    introduction: 'Saved'
   })
   const before = await store.read(identity)
   const draft = {
@@ -586,7 +750,7 @@ it('publishes a committed deletion even when byte cleanup must be retried', asyn
     baseRevision: 0,
     categories: [],
     files: [],
-    markdown: bytes
+    introduction: bytes
   })
   const before = (await store.read(identity))!
   const original = join(dir, 'introduction.md')
@@ -649,7 +813,7 @@ it('exports a pending file under the same disambiguated name that the note used'
       baseRevision: before.revision,
       categories: [],
       files: [...before.files, row],
-      markdown: '[Methods attachment](' + destination + ')'
+      introduction: '[Methods attachment](' + destination + ')'
     })
     const snapshot = join(root, 'snapshot')
     await snapshotPackageAttachments(root, identity, snapshot)
@@ -755,7 +919,7 @@ it('binds all preview pages to the attachment version opened before a same-name 
     baseRevision: 0,
     categories: [],
     files: [],
-    markdown: 'old-first page'
+    introduction: 'old-first page'
   })
   const index = (await store.read(identity))!
   const note = index.files[0]
@@ -767,7 +931,7 @@ it('binds all preview pages to the attachment version opened before a same-name 
     baseRevision: index.revision,
     categories: [],
     files: index.files,
-    markdown: 'new-second page'
+    introduction: 'new-second page'
   })
   await expect(commands.read({ ...version, offset: first.nextOffset })).rejects.toThrow(/reopen/i)
   const replacement = (await store.read(identity))!.files[0]
@@ -783,7 +947,7 @@ it('binds all preview pages to the attachment version opened before a same-name 
   await expect(store.read(identity)).resolves.toMatchObject({ files: [] })
 })
 
-it('rejects a same-length rewrite of the indexed HTML introduction in the workspace reader', async () => {
+it('rejects a same-length rewrite of the indexed HTML introduction in workspace and editor reads', async () => {
   const { root, dir, store } = await fixture()
   const original = '<p>Original introduction</p>'
   const replacement = '<p>Modified introduction</p>'
@@ -813,6 +977,7 @@ it('rejects a same-length rewrite of the indexed HTML introduction in the worksp
   await writeFile(join(dir, note.name), replacement)
   await expect(store.read(identity)).resolves.toEqual(index)
   await expect(commands.read(request)).rejects.toThrow(/changed/i)
+  await expect(commands.read({ ...request, encoding: 'base64' })).rejects.toThrow(/changed/i)
 })
 
 it('replaces a legacy Specialist cache as one indexed package and retires its old bytes', async () => {
@@ -859,7 +1024,7 @@ it('lists project attachments through summaries and skips only the broken Sessio
       baseRevision: 0,
       categories: [],
       files: [],
-      markdown: sessionId
+      introduction: sessionId
     })
   }
   await writeFile(join(dirname(dir), 'corrupt', 'attachment.json'), 'invalid')
@@ -879,7 +1044,7 @@ it('discards precommit bytes and rolls a durable replacement journal forward aft
     baseRevision: 0,
     categories: [],
     files: [],
-    markdown: 'before'
+    introduction: 'before'
   })
   const index = (await store.read(identity))!
   const file = index.files[0]
@@ -911,7 +1076,7 @@ it.skipIf(process.platform === 'win32')(
       baseRevision: 0,
       categories: [],
       files: [],
-      markdown: 'before'
+      introduction: 'before'
     })
     await rm(join(dir, 'introduction.md'))
     await writeFile(join(root, 'outside'), 'private')
@@ -927,21 +1092,22 @@ it('streams edited Markdown pages while retaining untouched bytes and the origin
     baseRevision: 0,
     files: [],
     categories: [],
-    markdown: original
+    introduction: original
   })
   const selection = await store.selection(identity, false)
-  expect(selection.markdown).toBeUndefined()
+  expect(selection.introduction).toBeUndefined()
   const note = selection.index!.files[0]
+  const source = { id: note.id, sha256: note.sha256 }
   const draft = {
     baseRevision: 1,
     files: [note],
     categories: [],
-    markdownPages: [{ offset: 65536, end: 131072, text: '修改' }]
+    introductionPages: [{ offset: 65536, end: 131072, text: '修改', source }]
   }
   await expect(
     store.commit(identity, 'op', {
       ...draft,
-      markdownPages: [{ offset: 1, end: note.size + 1, text: 'invalid' }]
+      introductionPages: [{ offset: 1, end: note.size + 1, text: 'invalid', source }]
     })
   ).rejects.toThrow(/edit range/)
   expect(await readFile(join(dir, note.name), 'utf8')).toBe(original)

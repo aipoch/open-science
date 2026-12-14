@@ -1,10 +1,12 @@
 import { WEB_EVENT_STREAM_PROTOCOL_VERSION } from '../shared/web-rpc-contract'
 import { PermissionApprovalPresence } from './permission-approval-presence'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { WebSocket } from 'ws'
 import { ApplicationCommandError } from '../shared/application-command-contract'
+import { PACKAGE_INTRODUCTION_HTML_MAX_BYTES } from '../shared/package-attachment'
+import { sessionPackageCommandContracts } from '../shared/session-package'
 import { ApplicationEventHub } from './application-events'
 import type { ApplicationInvocation } from './application-command-router'
 import { connectToDesktopEndpoint } from './desktop-connection'
@@ -145,6 +147,70 @@ it('rebinds notification actions to the recovered attachment and rejects old cap
 })
 
 describe('desktop projection of application commands and events', () => {
+  it('sends an 8 MiB HTML draft whose escaped JSON exceeds the Desktop frame budget', async () => {
+    const channel = 'sessions:package-operation'
+    const invoke = vi.fn(
+      async (_name: string, invocation: ApplicationInvocation<readonly unknown[]>) => {
+        const [operation] = sessionPackageCommandContracts.operation.args.parse(invocation.args)
+        if (operation.action !== 'update-attachment-draft') return null
+        const html = operation.draft.introduction!
+        return {
+          size: Buffer.byteLength(html),
+          sha256: createHash('sha256').update(html).digest('hex')
+        }
+      }
+    )
+    const server = await startDesktopRuntimeTransport({
+      version: 'test',
+      commands: { commandNames: () => [channel], invoke },
+      events: new ApplicationEventHub()
+    })
+    cleanups.push(server.close)
+    const disconnected = vi.fn()
+    const client = await connectDesktopRuntime({
+      endpoint: server.endpoint,
+      onEvent: vi.fn(),
+      onDisconnect: disconnected
+    })
+    cleanups.push(async () => client.close())
+    const document = randomUUID()
+    const prefix = '\uFEFF<!--猫\r\n'
+    const html =
+      prefix +
+      '"'.repeat(PACKAGE_INTRODUCTION_HTML_MAX_BYTES - Buffer.byteLength(prefix) - 3) +
+      '-->'
+    const request = (introduction: string | Uint8Array): unknown[] => [
+      {
+        action: 'update-attachment-draft',
+        operationId: 'op',
+        draft: {
+          baseRevision: 0,
+          categories: [],
+          files: [],
+          introductionFormat: 'html',
+          introduction
+        }
+      }
+    ]
+    expect(Buffer.byteLength(stringifyRpcJson(request(html)))).toBeGreaterThan(16 * 1024 * 1024)
+    await expect(client.invoke(document, channel, request(html))).resolves.toEqual({
+      size: PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
+      sha256: createHash('sha256').update(html).digest('hex')
+    })
+    for (const invalid of [
+      Buffer.from([0xff]),
+      Buffer.alloc(PACKAGE_INTRODUCTION_HTML_MAX_BYTES + 1, 0x22),
+      html + '\n'
+    ]) {
+      await expect(client.invoke(document, channel, request(invalid))).rejects.toMatchObject({
+        code: 'invalid-command-arguments'
+      })
+    }
+    expect(invoke).toHaveBeenCalledOnce()
+    await expect(client.invoke(document, channel, [{ action: 'snapshot' }])).resolves.toBeNull()
+    expect(disconnected).not.toHaveBeenCalled()
+  })
+
   it.each(['renderer', 'host'] as const)(
     'rejects an oversized %s response without disconnecting other calls',
     async (caller) => {

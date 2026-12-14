@@ -12,9 +12,11 @@ import { createLogger } from '@aipoch/diagnostics/node'
 import { RUNTIME_PAYLOAD_CAPABILITY } from '../shared/runtime-payload-transfer'
 import { runtimePayloadTransfers } from './runtime-payload-transfers'
 import { randomUUID } from 'node:crypto'
+import { isUtf8 } from 'node:buffer'
 import { WebSocket } from 'ws'
 import { z } from 'zod'
 import {
+  ApplicationCommandError,
   isSessionReadChannel,
   toApplicationCommandErrorEnvelope
 } from '../shared/application-command-contract'
@@ -22,6 +24,7 @@ import type { ArtifactReproducibilityCheckState } from '../shared/artifact-repro
 import type { OfficePreviewRuntimeState } from '../shared/office-preview'
 import type { MarketplaceDownloadProgress } from '../shared/specialist-marketplace'
 import type { UploadTransferProgress } from '../shared/uploads'
+import { PACKAGE_INTRODUCTION_HTML_MAX_BYTES } from '../shared/package-attachment'
 import {
   WEB_RPC_PROTOCOL_VERSION,
   webRpcRequestSchema,
@@ -34,6 +37,7 @@ import { createCallerContext, type CallerContext } from './caller-context'
 import type { DatabaseStartupOwner } from './database/database-startup-owner'
 import { listenForDesktop } from './desktop-connection'
 import {
+  DESKTOP_HTML_DRAFT_UTF8_CAPABILITY,
   desktopNativeResponseSchema,
   desktopNotificationActionSchema,
   desktopNotificationViewSchema,
@@ -51,6 +55,29 @@ import { InternalWebEventStream } from './web-service/internal-web-event-stream'
 import { createWebSocketFrameSender } from './websocket-frame-sender'
 
 const logger = createLogger('desktop-runtime-transport')
+
+function decodeHtmlDraft(channel: string, args: readonly unknown[]): readonly unknown[] {
+  if (channel !== 'sessions:package-operation') return args
+  const [operation] = args as readonly {
+    action?: unknown
+    draft?: { introduction?: unknown; introductionFormat?: unknown }
+  }[]
+  if (
+    operation?.action !== 'update-attachment-draft' ||
+    operation.draft?.introductionFormat !== 'html'
+  )
+    return args
+  const { introduction } = operation.draft
+  if (!(introduction instanceof Uint8Array)) return args
+  if (introduction.byteLength > PACKAGE_INTRODUCTION_HTML_MAX_BYTES || !isUtf8(introduction))
+    throw new ApplicationCommandError('invalid-command-arguments', 'Invalid HTML introduction.')
+  const text = Buffer.from(
+    introduction.buffer,
+    introduction.byteOffset,
+    introduction.byteLength
+  ).toString('utf8')
+  return [{ ...operation, draft: { ...operation.draft, introduction: text } }, ...args.slice(1)]
+}
 
 const isLifecycleNative = (operation: string): boolean =>
   ['runtime-relaunch', 'renderer-flush', 'renderer-flush-aborted'].includes(operation)
@@ -480,6 +507,7 @@ export async function startDesktopRuntimeTransport(options: {
                 },
                 rpcCapabilities: [
                   RUNTIME_PAYLOAD_CAPABILITY,
+                  DESKTOP_HTML_DRAFT_UTF8_CAPABILITY,
                   'resource-activity-v1',
                   'host-cancel-v1'
                 ],
@@ -917,8 +945,15 @@ export async function startDesktopRuntimeTransport(options: {
             acquirePresence(request.clientId)
           }
           pending.add(request.id)
-          void client
-            .invoke(commands, request.channel, caller, request.args, request)
+          const invoke = async (): Promise<unknown> =>
+            client.invoke(
+              commands,
+              request.channel,
+              caller,
+              decodeHtmlDraft(request.channel, request.args),
+              request
+            )
+          void invoke()
             .then(
               (result) =>
                 respond({

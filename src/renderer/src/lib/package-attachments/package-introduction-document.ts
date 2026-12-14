@@ -1,110 +1,104 @@
 import { defaultTreeAdapter, parse, type DefaultTreeAdapterTypes } from 'parse5'
 import { parsePackageNoteDestination } from '../../../../shared/package-attachment'
-import type {
-  PackageIntroductionImageSource,
-  ResolvePackageIntroductionImage
-} from '@/pages/workspace/previews/PackageIntroductionImage'
 import {
-  INTRODUCTION_IMAGE_COUNT_LIMIT,
-  INTRODUCTION_IMAGE_MAX_BYTES,
-  INTRODUCTION_IMAGE_TOTAL_BYTES,
-  isPackageIntroductionRasterMime
-} from './package-introduction-content'
+  introductionImageIdentity,
+  PackageIntroductionImages,
+  type ResolvePackageIntroductionImage
+} from './package-introduction-images'
 
 type ImagePart = { blob: Blob; destination: string }
-
-export type ImageIdentity = string | File
-export type HtmlImages = Map<ImageIdentity, { image: PackageIntroductionImageSource; size: number }>
-
-// Both HTML readers account for a verified file once, even when several paths resolve to it.
-export function createIntroductionImages(resolveImage?: ResolvePackageIntroductionImage): {
-  images: HtmlImages
-  resolveImageIdentity: (source: string) => ImageIdentity | undefined
-} {
-  const images: HtmlImages = new Map()
-  const sources = new Map<string, ImageIdentity | undefined>()
-  let totalImageBytes = 0
-  function resolveImageIdentity(source: string): ImageIdentity | undefined {
-    if (sources.has(source)) return sources.get(source)
-    const image = resolveImage?.(source)
-    let identity: ImageIdentity | undefined
-    if (
-      image &&
-      (image.mimeType === undefined || isPackageIntroductionRasterMime(image.mimeType))
-    ) {
-      const key = 'file' in image ? image.file : image.path
-      const size = 'file' in image ? image.file.size : (image.size ?? INTRODUCTION_IMAGE_MAX_BYTES)
-      if (images.has(key)) identity = key
-      else if (
-        Number.isSafeInteger(size) &&
-        size > 0 &&
-        size <= INTRODUCTION_IMAGE_MAX_BYTES &&
-        images.size < INTRODUCTION_IMAGE_COUNT_LIMIT &&
-        totalImageBytes + size <= INTRODUCTION_IMAGE_TOTAL_BYTES
-      ) {
-        identity = key
-        totalImageBytes += size
-        images.set(key, { image, size })
-      }
-    }
-    sources.set(source, identity)
-    return identity
-  }
-
-  return { images, resolveImageIdentity }
-}
+const INITIAL_NODE_LIMIT = 10_000
 
 // Preserve the author's original HTML, including its doctype and script text. Substitute only
 // package image src attributes, before the browser's preload scanner sees the document.
 export async function introductionDocumentParts(
   content: string,
   resolveImage: ResolvePackageIntroductionImage,
-  readImage: (image: PackageIntroductionImageSource) => Promise<Blob | undefined>,
-  signal: AbortSignal
+  signal: AbortSignal,
+  images = new PackageIntroductionImages()
 ): Promise<(string | ImagePart)[]> {
-  const nodes: DefaultTreeAdapterTypes.Node[] = [parse(content, { sourceCodeLocationInfo: true })]
-  const sources: { startOffset: number; endOffset: number; destination: string }[] = []
+  signal.throwIfAborted()
+  // Bound parse5 allocations before traversing the tree. Text and document nodes are counted
+  // separately during traversal because parse5 can merge them without allocating a node.
+  let allocated = 0
+  const countAllocation = (): void => {
+    if (++allocated > INITIAL_NODE_LIMIT) throw new Error('Introduction document is too complex.')
+  }
+  const document = parse(content, {
+    sourceCodeLocationInfo: true,
+    treeAdapter: {
+      ...defaultTreeAdapter,
+      createElement(tagName, namespace, attributes) {
+        countAllocation()
+        return defaultTreeAdapter.createElement(tagName, namespace, attributes)
+      },
+      createCommentNode(data) {
+        countAllocation()
+        return defaultTreeAdapter.createCommentNode(data)
+      }
+    }
+  })
+  const nodes: DefaultTreeAdapterTypes.Node[] = [document]
+  const sources: { startOffset: number; endOffset: number; destination?: string }[] = []
   let visited = 0
   while (nodes.length) {
-    if (++visited > 10_000) throw new Error('Introduction document is too complex.')
+    if (++visited > INITIAL_NODE_LIMIT) throw new Error('Introduction document is too complex.')
     const node = nodes.pop()!
     if ('childNodes' in node) {
       for (let i = node.childNodes.length - 1; i >= 0; i--) nodes.push(node.childNodes[i])
     }
     if (!defaultTreeAdapter.isElementNode(node) || node.tagName !== 'img') continue
     const src = node.attrs.find((attr) => attr.name === 'src')?.value
-    const location = node.sourceCodeLocation?.attrs?.src
-    if (location && src && parsePackageNoteDestination(src))
-      sources.push({
-        startOffset: location.startOffset,
-        endOffset: location.endOffset,
-        destination: src
-      })
+    const attributes = node.sourceCodeLocation?.attrs
+    if (attributes?.src && src && parsePackageNoteDestination(src)) {
+      sources.push({ ...attributes.src, destination: src })
+      // A high-DPI display would otherwise prefer an unverified candidate over the package image.
+      if (attributes.srcset) sources.push(attributes.srcset)
+    }
   }
   // The HTML parser may reorder nodes inside malformed tables; offsets refer to the source.
   sources.sort((a, b) => a.startOffset - b.startOffset)
   const parts: (string | ImagePart)[] = []
-  const { images, resolveImageIdentity } = createIntroductionImages(resolveImage)
-  const cached = new Map<ImageIdentity, ImagePart | undefined>()
-  let offset = 0
-  for (const source of sources) {
-    signal.throwIfAborted()
-    parts.push(content.slice(offset, source.startOffset))
-    const key = resolveImageIdentity(source.destination)
-    if (key !== undefined) {
-      if (!cached.has(key)) {
-        const { image, size } = images.get(key)!
-        const blob = await readImage(image)
-        cached.set(
-          key,
-          blob && blob.size <= size ? { blob, destination: source.destination } : undefined
-        )
+  const byDestination = new Map<string, ImagePart | undefined>()
+  const byIdentity = new Map<ReturnType<typeof introductionImageIdentity>, ImagePart | undefined>()
+  const releases: Array<() => void> = []
+  const releaseImages = (): void => {
+    for (const release of releases) release()
+  }
+  signal.addEventListener('abort', releaseImages, { once: true })
+  try {
+    let offset = 0
+    for (const { startOffset, endOffset, destination } of sources) {
+      signal.throwIfAborted()
+      parts.push(content.slice(offset, startOffset))
+      offset = endOffset
+      if (!destination) continue
+      if (!byDestination.has(destination)) {
+        const image = resolveImage(destination)
+        let part: ImagePart | undefined
+        if (image) {
+          const identity = introductionImageIdentity(image)
+          if (!byIdentity.has(identity)) {
+            const lease = images.retain(image)
+            if (lease) {
+              releases.push(lease.release)
+              const blob = await lease.blob
+              signal.throwIfAborted()
+              if (blob) part = { blob, destination }
+            }
+            byIdentity.set(identity, part)
+          }
+          part = byIdentity.get(identity)
+        }
+        byDestination.set(destination, part)
       }
-      const part = cached.get(key)
+      const part = byDestination.get(destination)
       if (part) parts.push(part)
     }
-    offset = source.endOffset
+    parts.push(content.slice(offset))
+    return parts
+  } finally {
+    signal.removeEventListener('abort', releaseImages)
+    releaseImages()
   }
-  parts.push(content.slice(offset))
-  return parts
 }

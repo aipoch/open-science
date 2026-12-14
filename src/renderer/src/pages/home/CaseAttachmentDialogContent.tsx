@@ -1,7 +1,6 @@
 import {
   lazy,
   Suspense,
-  useCallback,
   useId,
   useLayoutEffect,
   useRef,
@@ -62,13 +61,12 @@ type LoadState =
       status: 'ready'
       index: PackageAttachmentIndex | null
       selection?: Selection
-      tabs: Selection[]
+      attachment?: Selection
     }
 type RequestState = {
   requestId: string
   scope: string
   restoreFileId?: string
-  restoreTabs?: Selection[]
   load: LoadState
 }
 
@@ -112,13 +110,15 @@ export function CaseAttachmentDialogContent({
   if (activeRequest && !request) setRequest(undefined)
   const requestId = request?.requestId
   const restoreFileId = request?.restoreFileId
-  const restoreTabs = request?.restoreTabs
   const expanded = Boolean(requestId)
   const load = request?.load
   const index = load?.status === 'ready' ? load.index : undefined
   const selection = load?.status === 'ready' ? load.selection : undefined
   const introduction = getPackageIntroduction(index)
-  const tabs = load?.status === 'ready' ? load.tabs : []
+  const attachment = load?.status === 'ready' ? load.attachment : undefined
+  const tabs: Selection[] = introduction
+    ? [{ file: introduction }, ...(attachment ? [attachment] : [])]
+    : []
   const activeKey = selection && selectionKey(selection)
 
   useLayoutEffect(() => {
@@ -162,29 +162,13 @@ export function CaseAttachmentDialogContent({
         const introduction = getPackageIntroduction(index)
         const restoredFile = index?.files.find((file) => file.id === restoreFileId)
         const selected = restoredFile ? { file: restoredFile } : defaultAttachment(index)
-        const tabs: Selection[] = introduction ? [{ file: introduction }] : []
-        if (introduction) {
-          for (const tab of restoreTabs ?? []) {
-            const file =
-              'file' in tab ? index?.files.find((file) => file.id === tab.file.id) : undefined
-            const resource =
-              'resource' in tab
-                ? index?.resourceReferences?.find(
-                    (resource) => packageResourceKey(resource) === selectionKey(tab)
-                  )
-                : undefined
-            if (file && file !== introduction) tabs.push({ file })
-            if (resource) tabs.push({ resource })
-          }
-          if (selected && !tabs.some((tab) => selectionKey(tab) === selectionKey(selected)))
-            tabs.push(selected)
-        }
         if (active)
           publish({
             status: 'ready',
             index,
             selection: selected,
-            tabs
+            attachment:
+              introduction && restoredFile && restoredFile !== introduction ? selected : undefined
           })
       } catch {
         if (active) publish({ status: 'error' })
@@ -199,42 +183,36 @@ export function CaseAttachmentDialogContent({
       stopPolling()
       void api?.close({ requestId }).catch(() => undefined)
     }
-  }, [id, kind, requestId, restoreFileId, restoreTabs])
+  }, [id, kind, requestId, restoreFileId])
 
   const start = (): void => {
     setRequest({ requestId: crypto.randomUUID(), scope, load: { status: 'loading' } })
   }
-  const select = useCallback(
-    (selection: Selection): void => {
-      setRequest((current) =>
-        current?.requestId === requestId && current?.load.status === 'ready'
-          ? {
-              ...current,
-              load: {
-                ...current.load,
-                selection,
-                tabs:
-                  introduction &&
-                  !current.load.tabs.some((tab) => selectionKey(tab) === selectionKey(selection))
-                    ? [...current.load.tabs, selection]
-                    : current.load.tabs
-              }
+  const introductionId = introduction?.id
+  const select = (selection: Selection): void => {
+    setRequest((current) =>
+      current?.requestId === requestId && current?.load.status === 'ready'
+        ? {
+            ...current,
+            load: {
+              ...current.load,
+              selection,
+              attachment:
+                introductionId && selectionKey(selection) !== introductionId
+                  ? selection
+                  : current.load.attachment
             }
-          : current
-      )
-    },
-    [introduction, requestId]
-  )
-  const openNoteLink = useCallback(
-    (destination: string): boolean => {
-      const target = index && resolvePackageNoteLink(index, destination)
-      if (!target) return false
-      select(target)
-      setLinkFocusRequest((count) => count + 1)
-      return true
-    },
-    [index, select]
-  )
+          }
+        : current
+    )
+  }
+  const openNoteLink = (destination: string): boolean => {
+    const target = index && resolvePackageNoteLink(index, destination)
+    if (!target) return false
+    select(target)
+    setLinkFocusRequest((count) => count + 1)
+    return true
+  }
   const progress = load?.status === 'loading' ? load.progress : undefined
   const renderSelection = (selection?: Selection): ReactNode => {
     if (!requestId || !selection || !('file' in selection))
@@ -280,6 +258,8 @@ export function CaseAttachmentDialogContent({
           caseIntroduction={
             isPackageNote && index
               ? {
+                  revision: index.revision,
+                  size: file.size,
                   onOpenLink: openNoteLink,
                   resolveImage: resolveIntroductionImage(index, { requestId })
                 }
@@ -301,7 +281,6 @@ export function CaseAttachmentDialogContent({
                       requestId: replacement,
                       scope,
                       restoreFileId: file.id,
-                      restoreTabs: state.load.tabs,
                       load: { status: 'loading' }
                     }
                   : state

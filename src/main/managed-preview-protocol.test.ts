@@ -34,6 +34,97 @@ describe('managed preview protocol', () => {
     expect((await handle(new Request(frame.url))).status).toBe(404)
   })
 
+  it('only serves a remote introduction frame for a verified session attachment', async () => {
+    const close = vi.fn(async () => {})
+    const verified = {
+      path: '/managed/introduction.html',
+      size: 120,
+      close,
+      checksum: 'a'.repeat(64)
+    }
+    const openPackageAttachment = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Session unavailable.'))
+      .mockResolvedValueOnce({ ...verified, path: '/managed/report.html' })
+      .mockResolvedValue(verified)
+    const resources = new (await import('./managed-preview-resources')).ManagedPreviewResources({
+      resolvePath: vi.fn(),
+      openPackageAttachment
+    })
+    const request = {
+      source: 'packageAttachment',
+      projectId: 'p',
+      sessionId: 's',
+      path: `att_html:${verified.checksum}`,
+      introductionFrame: true
+    } as const
+    await expect(resources.acquire(3, request)).rejects.toThrow('Session unavailable.')
+    await expect(resources.acquire(3, request)).rejects.toThrow()
+    const frame = await resources.acquire(3, request)
+    expect(openPackageAttachment).toHaveBeenLastCalledWith(request)
+    expect(close).toHaveBeenCalledTimes(2)
+    const handle = createManagedPreviewProtocolHandler(resources)
+    const response = await handle(new Request(frame.url), true)
+    expect(response.headers.get('content-security-policy')).toContain('sandbox allow-scripts')
+    expect(await response.text()).toContain('MessageChannel')
+    resources.releaseOwner(3)
+    expect((await handle(new Request(frame.url), true)).status).toBe(404)
+  })
+
+  it('streams oversized introductions as downloads without granting remote case access', async () => {
+    const size = 8 * 1024 * 1024 + 1
+    const close = vi.fn(async () => {})
+    const verified = {
+      path: '/managed/introduction.html',
+      size,
+      versionToken: 1,
+      snapshot: { dev: 1n, ino: 2n, size: BigInt(size), mtimeNs: 3n },
+      read: async (buffer: Uint8Array) => {
+        buffer.set(Buffer.from('end'))
+        return { bytesRead: 3 }
+      },
+      verifyUnchanged: async () => {},
+      close
+    }
+    const resources = new (await import('./managed-preview-resources')).ManagedPreviewResources({
+      resolvePath: vi.fn(),
+      openPackageAttachment: vi
+        .fn()
+        .mockResolvedValueOnce({ ...verified, path: '/managed/private.txt' })
+        .mockResolvedValue(verified),
+      openCaseAttachment: vi.fn().mockResolvedValue(verified)
+    })
+    const request = {
+      source: 'packageAttachment',
+      projectId: 'p',
+      sessionId: 's',
+      path: 'att_note',
+      purpose: 'download'
+    } as const
+    await expect(resources.acquire(3, request)).rejects.toThrow()
+    const handle = createManagedPreviewProtocolHandler(resources)
+    for (const source of [
+      request,
+      { source: 'caseAttachment', path: 'case', purpose: 'download' } as const
+    ]) {
+      const file = await resources.acquire(3, source)
+      const remote = source.source === 'packageAttachment'
+      if (!remote) expect((await handle(new Request(file.url), true)).status).toBe(404)
+      const response = await handle(
+        new Request(file.url, { headers: { Range: 'bytes=-3' } }),
+        remote
+      )
+      expect(response.status).toBe(206)
+      expect(response.headers.get('content-type')).toBe('application/octet-stream')
+      expect(response.headers.get('content-disposition')).toBe(
+        'attachment; filename="introduction.html"'
+      )
+      expect(await response.text()).toBe('end')
+    }
+    resources.releaseOwner(3)
+    expect(close).toHaveBeenCalledTimes(3)
+  })
+
   it.each([
     ['text/html; charset=utf-8', 'sandbox allow-scripts'],
     ['image/svg+xml', "default-src 'none'; sandbox"]

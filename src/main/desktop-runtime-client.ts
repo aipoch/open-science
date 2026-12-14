@@ -29,7 +29,10 @@ import { desktopDatabaseStartupSchema, desktopStartupEventSchema } from './deskt
 import type { DatabaseStartupState } from '../shared/database-startup'
 import type { DesktopLifecycleRequest } from './desktop-runtime-lifecycle'
 import type { UploadTransferProgress } from '../shared/uploads'
+import { PACKAGE_INTRODUCTION_HTML_MAX_BYTES } from '../shared/package-attachment'
+import type { PackageOperationRequest } from '../shared/session-package'
 import {
+  DESKTOP_HTML_DRAFT_UTF8_CAPABILITY,
   desktopNativeRequestSchema,
   desktopNotificationViewSchema,
   desktopDocumentEventSchema,
@@ -190,6 +193,7 @@ export async function connectDesktopRuntime(options: {
     }
   >()
   let supportsPayload = false
+  let supportsHtmlDraftUtf8 = false
   let supportsResourceActivity = false
   let supportsHostCancel = false
   let lastResourceActivity: { foreground: boolean; suspended: boolean } | undefined
@@ -466,6 +470,8 @@ export async function connectDesktopRuntime(options: {
         startupState = bootstrap.startup ?? { phase: 'ready' }
         runtimePid = bootstrap.pid
         supportsPayload = bootstrap.rpcCapabilities?.includes(RUNTIME_PAYLOAD_CAPABILITY) ?? false
+        supportsHtmlDraftUtf8 =
+          bootstrap.rpcCapabilities?.includes(DESKTOP_HTML_DRAFT_UTF8_CAPABILITY) ?? false
         supportsResourceActivity =
           bootstrap.rpcCapabilities?.includes('resource-activity-v1') ?? false
         // Older runtimes reject unknown frames by closing the connection.
@@ -963,6 +969,33 @@ export async function connectDesktopRuntime(options: {
     invoke: async (clientId, channel, args) => {
       if (!channels.includes(channel))
         throw new Error(`Desktop runtime command is unavailable: ${channel}`)
+      if (supportsHtmlDraftUtf8 && channel === 'sessions:package-operation') {
+        const [operation] = args as readonly PackageOperationRequest[]
+        if (
+          operation?.action === 'update-attachment-draft' &&
+          operation.draft?.introductionFormat === 'html'
+        ) {
+          const { introduction } = operation.draft
+          // Above this threshold, JSON escaping can push a legal HTML draft over the frame budget.
+          if (typeof introduction === 'string' && introduction.length > 2 * 1024 * 1024) {
+            if (
+              !introduction.isWellFormed() ||
+              Buffer.byteLength(introduction) > PACKAGE_INTRODUCTION_HTML_MAX_BYTES
+            )
+              throw new ApplicationCommandError(
+                'invalid-command-arguments',
+                'Invalid HTML introduction.'
+              )
+            args = [
+              {
+                ...operation,
+                draft: { ...operation.draft, introduction: Buffer.from(introduction) }
+              },
+              ...args.slice(1)
+            ]
+          }
+        }
+      }
       const invoke: Parameters<typeof createRuntimePayloadClient>[0]['invoke'] = (
         channel,
         args,

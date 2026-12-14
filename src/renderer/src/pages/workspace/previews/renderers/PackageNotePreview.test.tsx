@@ -20,6 +20,7 @@ import {
 } from '../../../../../../shared/package-attachment'
 import { normalizePersistedPreviewState } from '../../../../../../shared/preview-state'
 import { openPackageAttachment } from '@/lib/package-attachments/package-attachment-actions'
+import { resolveIntroductionImage } from '@/lib/package-attachments/use-package-introduction'
 import { PREVIEW_TEXT_MAX_BYTES } from '../usePreviewFileContent'
 import { PackageNoteMarkdown } from '../PackageNoteMarkdown'
 import { MarkdownPreviewRenderer } from './MarkdownPreview'
@@ -69,6 +70,7 @@ const group: PackageAttachmentGroup = {
     resourceReferences: [connector]
   }
 }
+const attachmentPathPrefixes = ['', './', 'attachment/', './attachment/']
 const content = [
   formatPackageNoteLink('Data', './attachment/' + packageNoteFileDestination(file.name).slice(2)),
   formatPackageNoteLink('Tools', packageNoteResourceDestination(connector)),
@@ -166,6 +168,142 @@ describe('Package note preview', () => {
         expect.objectContaining({ toolKind: 'package-resource', packageResource: connector })
       ])
     )
+  })
+
+  it.each(['rich', 'fallback'])(
+    'resolves all four resource path forms in %s Markdown',
+    async (mode) => {
+      richRenderer.fail = mode === 'fallback'
+      if (richRenderer.fail) vi.spyOn(console, 'error').mockImplementation(() => {})
+      const path = packageNoteResourceDestination(connector).slice(2)
+      const markdown = attachmentPathPrefixes
+        .map((prefix, i) => formatPackageNoteLink(`Resource ${i}`, prefix + path))
+        .join('\n\n')
+      read.mockResolvedValueOnce({
+        content: markdown,
+        encoding: 'utf8',
+        size: markdown.length,
+        truncated: false
+      })
+      await render(open(note))
+      for (let i = 0; i < attachmentPathPrefixes.length; i++) {
+        await act(async () => getByRole(container, 'link', { name: `Resource ${i}` }).click())
+        const { items, activeItemId } = usePreviewWorkbenchStore.getState()
+        expect(items.find(({ id }) => id === activeItemId)).toEqual(
+          expect.objectContaining({
+            toolKind: 'package-resource',
+            packageResource: connector
+          })
+        )
+      }
+    }
+  )
+
+  it.each(['rich', 'fallback'])(
+    'reads repeated aliases once per attachment digest in %s Markdown',
+    async (mode) => {
+      richRenderer.fail = mode === 'fallback'
+      if (richRenderer.fail) vi.spyOn(console, 'error').mockImplementation(() => {})
+      const acquire = vi.fn(async ({ path }: { path: string }) => ({
+        id: path,
+        mimeType: 'image/png',
+        size: 4
+      }))
+      const readRange = vi.fn().mockResolvedValue({
+        begin: 0,
+        end: 4,
+        total: 4,
+        data: new Uint8Array(4)
+      })
+      const release = vi.fn().mockResolvedValue(undefined)
+      Object.assign(window.api, { previewResources: { acquire, readRange, release } })
+      const createUrl = vi
+        .spyOn(URL, 'createObjectURL')
+        .mockReturnValueOnce('blob:original')
+        .mockReturnValue('blob:replacement')
+      const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      const markdown = Array.from(
+        { length: 33 },
+        (_, i) =>
+          `![Figure ${i}](${attachmentPathPrefixes[i % attachmentPathPrefixes.length]}plot.png)`
+      ).join('\n\n')
+      const openLink = vi.fn(() => true)
+      const renderDigest = async (sha256: string): Promise<void> => {
+        const image = {
+          ...note,
+          id: 'att_plot',
+          name: 'plot.png',
+          mimeType: 'image/png',
+          size: 4,
+          sha256
+        }
+        const index = { ...group.index, files: [note, image] }
+        await act(async () =>
+          root.render(
+            <PackageNoteMarkdown
+              content={markdown}
+              onOpenLink={openLink}
+              resolveImage={resolveIntroductionImage(index, index)}
+            />
+          )
+        )
+      }
+      await renderDigest('a'.repeat(64))
+      expect([acquire.mock.calls.length, readRange.mock.calls.length]).toEqual([1, 1])
+      expect(getAllByRole(container, 'img')).toHaveLength(33)
+      expect(getByRole(container, 'img', { name: 'Figure 32' }).getAttribute('src')).toBe(
+        'blob:original'
+      )
+      await renderDigest('a'.repeat(64))
+      expect(acquire).toHaveBeenCalledTimes(1)
+
+      await renderDigest('b'.repeat(64))
+      expect(acquire).toHaveBeenCalledTimes(2)
+      expect(readRange).toHaveBeenCalledTimes(2)
+      expect(createUrl).toHaveBeenCalledTimes(2)
+      expect(revokeUrl.mock.calls).toEqual([['blob:original']])
+      expect(getByRole(container, 'img', { name: 'Figure 32' }).getAttribute('src')).toBe(
+        'blob:replacement'
+      )
+      await act(async () => root.render(null))
+      expect(revokeUrl.mock.calls).toEqual([['blob:original'], ['blob:replacement']])
+      expect(release.mock.calls).toEqual(
+        ['a', 'b'].map((digest) => [
+          { resourceId: packageAttachmentPreviewPath('att_plot', digest.repeat(64)) }
+        ])
+      )
+    }
+  )
+
+  it('releases a pending image acquisition after the introduction closes', async () => {
+    const pending = Promise.withResolvers<{ id: string; size: number; mimeType: string }>()
+    const acquire = vi.fn(() => pending.promise)
+    const readRange = vi.fn()
+    const release = vi.fn().mockResolvedValue(undefined)
+    Object.assign(window.api, { previewResources: { acquire, readRange, release } })
+    const objectUrl = vi.spyOn(URL, 'createObjectURL')
+    await act(async () =>
+      root.render(
+        <PackageNoteMarkdown
+          content="![Pending](plot.png)"
+          onOpenLink={() => false}
+          resolveImage={() => ({
+            source: 'packageAttachment',
+            projectId: group.index.projectId,
+            sessionId: group.index.sessionId,
+            path: packageAttachmentPreviewPath('att_plot', 'a'.repeat(64)),
+            mimeType: 'image/png',
+            size: 4
+          })}
+        />
+      )
+    )
+    expect(acquire).toHaveBeenCalledOnce()
+    await act(async () => root.render(null))
+    await act(async () => pending.resolve({ id: 'pending', size: 4, mimeType: 'image/png' }))
+    expect(release).toHaveBeenCalledExactlyOnceWith({ resourceId: 'pending' })
+    expect(readRange).not.toHaveBeenCalled()
+    expect(objectUrl).not.toHaveBeenCalled()
   })
 
   it('pins an inline Markdown image to the indexed attachment and releases it', async () => {

@@ -1,12 +1,13 @@
-import { useState } from 'react'
-import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
-import { PackageIntroductionFrame } from '../PackageIntroductionFrame'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import {
-  PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
-  PackageIntroductionHtml
-} from '../PackageIntroductionHtml'
+import { PackageIntroductionFrame } from '../PackageIntroductionFrame'
+import { PackageIntroductionDownloadNotice } from '../PackageIntroductionDownloadNotice'
 import { ErrorNotice } from '@/components/error-notice'
+import {
+  decodeIntroduction,
+  PACKAGE_INTRODUCTION_HTML_MAX_BYTES
+} from '@/lib/package-attachments/package-introduction-content'
+import type { PackageIntroductionAttachment } from '@/lib/package-attachments/package-introduction-images'
 import {
   usePackageIntroduction,
   type PackageIntroductionReader
@@ -19,20 +20,28 @@ import type { PreviewFileRendererProps } from '../preview-types'
 
 function IntroductionFile({
   item,
+  attachment,
   introduction
 }: {
   item: PreviewFileItem
+  attachment: PackageIntroductionAttachment
   introduction: PackageIntroductionReader
 }): React.JSX.Element {
   const { t } = useTranslation()
   const [missingLink, setMissingLink] = useState(false)
+  // A JSON RPC response can exceed its transport limit when quoted HTML expands during encoding.
   const state = usePreviewFileContent({
     ...item,
     isPackageNote: false,
+    encoding: 'base64',
     maxBytes: PACKAGE_INTRODUCTION_HTML_MAX_BYTES
   })
+  const preview = state.status === 'ready' ? state.preview : undefined
+  const content = useMemo(() => decodeIntroduction(preview), [preview])
   if (state.status === 'loading') return <PreviewLoadingContent />
-  if (state.status === 'error' || state.preview.encoding !== 'utf8')
+  if (preview && preview.size > PACKAGE_INTRODUCTION_HTML_MAX_BYTES)
+    return <PackageIntroductionDownloadNotice attachment={attachment} />
+  if (content === undefined)
     return (
       <PreviewErrorCard
         name={item.name}
@@ -40,49 +49,54 @@ function IntroductionFile({
         fallbackMessage={t("HTML couldn't be read for preview")}
       />
     )
-  if (state.preview.truncated || state.preview.size > PACKAGE_INTRODUCTION_HTML_MAX_BYTES)
-    return <ErrorNotice inline description={t('This HTML introduction is too large to preview.')} />
-  if (
-    item.source === 'packageAttachment' &&
-    introduction.importedRevision !== undefined &&
-    !isRemoteWebSurface()
-  ) {
-    return (
-      <div className="flex size-full min-h-0 flex-col">
-        {missingLink && (
-          <ErrorNotice
-            role="alert"
-            level="warning"
-            description={t('The linked attachment could not be found in this package.')}
-            dismissButton={{ label: t('Dismiss'), onClick: () => setMissingLink(false) }}
-          />
-        )}
-        <div className="min-h-0 flex-1">
-          <PackageIntroductionFrame
-            content={state.preview.content}
-            attachmentsKey={introduction.importedRevision}
-            resolveImage={introduction.resolveImage}
-            onOpenLink={(destination) => setMissingLink(!introduction.onOpenLink(destination))}
-          />
-        </div>
-      </div>
-    )
-  }
+
   return (
-    <div className="relative size-full overflow-auto bg-bg-10 p-4">
-      <PackageIntroductionHtml key={item.path} content={state.preview.content} {...introduction} />
+    <div className="flex size-full min-h-0 flex-col">
+      {missingLink && (
+        <ErrorNotice
+          role="alert"
+          level="warning"
+          description={t('The linked attachment could not be found in this package.')}
+          dismissButton={{ label: t('Dismiss'), onClick: () => setMissingLink(false) }}
+        />
+      )}
+      <div className="min-h-0 flex-1">
+        <PackageIntroductionFrame
+          attachment={attachment}
+          content={content}
+          attachmentsKey={introduction.revision ?? 0}
+          resolveImage={introduction.resolveImage}
+          onOpenLink={(destination) => setMissingLink(!introduction.onOpenLink(destination))}
+        />
+      </div>
     </div>
   )
 }
 
 export function PackageIntroductionHtmlPreview(props: PreviewFileRendererProps): React.JSX.Element {
   const { t } = useTranslation()
-  const introduction = usePackageIntroduction(props.item, props.caseIntroduction)
+  const { item } = props
+  const introduction = usePackageIntroduction(item, props.caseIntroduction)
   if (introduction === 'loading') return <PreviewLoadingContent />
+  if (!introduction) return <HtmlPreviewRenderer {...props} />
   if (introduction === 'unavailable')
     return <ErrorNotice inline description={t('Preview unavailable.')} />
-  if (!introduction) return <HtmlPreviewRenderer {...props} />
-  if ((props.item.size ?? 0) > PACKAGE_INTRODUCTION_HTML_MAX_BYTES)
-    return <ErrorNotice inline description={t('This HTML introduction is too large to preview.')} />
-  return <IntroductionFile key={props.item.id} item={props.item} introduction={introduction} />
+
+  const { source, projectId, sessionId, path } = item
+  let attachment: PackageIntroductionAttachment
+  if (source === 'caseAttachment') attachment = { source, path }
+  else if (source === 'packageAttachment' && projectId)
+    attachment = { source, projectId, sessionId, path }
+  else return <ErrorNotice inline description={t('Preview unavailable.')} />
+
+  if ((introduction.size ?? item.size ?? 0) > PACKAGE_INTRODUCTION_HTML_MAX_BYTES)
+    return <PackageIntroductionDownloadNotice attachment={attachment} />
+  return (
+    <IntroductionFile
+      key={item.id}
+      item={item}
+      attachment={attachment}
+      introduction={introduction}
+    />
+  )
 }

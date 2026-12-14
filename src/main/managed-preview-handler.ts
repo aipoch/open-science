@@ -198,6 +198,8 @@ const createManagedPreviewProtocolHandler = (
       // Preserve the streaming body and byte-range status while enforcing app-owned headers.
       headers.delete(scenePreviewHeader)
       headers.set('content-type', resource.mimeType)
+      if ('introductionDownload' in resource && resource.introductionDownload)
+        headers.set('content-disposition', 'attachment; filename="introduction.html"')
       headers.set('cache-control', 'no-store')
       headers.set('x-content-type-options', 'nosniff')
       headers.set('access-control-allow-origin', '*')

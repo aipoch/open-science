@@ -4,7 +4,7 @@ import { defineApplicationCommandContract } from './application-command-contract
 
 export const PACKAGE_NOTE_FILENAME = 'introduction.md'
 export const PACKAGE_HTML_INTRODUCTION_FILENAME = 'introduction.html'
-export const PACKAGE_INTRODUCTION_HTML_MAX_BYTES = 1024 * 1024
+export const PACKAGE_INTRODUCTION_HTML_MAX_BYTES = 8 * 1024 * 1024
 export const packageIntroductionFormatSchema = z.enum(['md', 'html'])
 export type PackageIntroductionFormat = z.infer<typeof packageIntroductionFormatSchema>
 export const packageIntroductionFilename = (format: PackageIntroductionFormat): string =>
@@ -259,43 +259,49 @@ export const hasExtendedPackageAttachmentCapacity = (index: PackageAttachmentInd
   index.files.filter(({ resource }) => !resource).length > LEGACY_PACKAGE_ATTACHMENT_FILE_LIMIT
 
 // A file with both identifiers is an explicitly confirmed replacement.
-export const packageAttachmentDraftSchema = z.strictObject({
-  baseRevision: z.number().int().nonnegative(),
-  categories: z
-    .array(draftCategory)
-    .max(PACKAGE_ATTACHMENT_CATEGORY_LIMIT)
-    .refine(validAttachmentCategories),
-  files: z
-    .array(
-      z
-        .strictObject({
-          id: file.shape.id.optional(),
-          pendingId: z.uuid().optional(),
-          categoryId: categoryId.nullable(),
-          deleted: z.boolean().optional(),
-          canonicalName: file.shape.name.optional(),
-          originalName: z.string().min(1),
-          size: file.shape.size
-        })
-        .refine((f) => !!(f.id || f.pendingId))
-    )
-    .max(2 * PACKAGE_ATTACHMENT_FILE_LIMIT + PACKAGE_ATTACHMENT_LIMIT),
-  markdownPages: z.array(packageNotePageSchema).optional(),
-  uploadedMarkdown: z.string().optional(),
-  markdown: z.string().optional(),
-  introductionFormat: packageIntroductionFormatSchema.optional(),
-  introduction: z.string().optional(),
-  introductionPages: z.array(packageNotePageSchema).optional(),
-  excludedResourceKeys: z
-    .array(z.string().max(530))
-    .max(5 * PACKAGE_ATTACHMENT_LIMIT)
-    .optional(),
-  resourceUploads: z
-    .array(packageResourceUploadSchema)
-    .max(PACKAGE_ATTACHMENT_LIMIT)
-    .refine((uploads) => new Set(uploads.map(({ pendingId }) => pendingId)).size === uploads.length)
-    .optional()
-})
+export const packageAttachmentDraftSchema = z
+  .strictObject({
+    baseRevision: z.number().int().nonnegative(),
+    categories: z
+      .array(draftCategory)
+      .max(PACKAGE_ATTACHMENT_CATEGORY_LIMIT)
+      .refine(validAttachmentCategories),
+    files: z
+      .array(
+        z
+          .strictObject({
+            id: file.shape.id.optional(),
+            pendingId: z.uuid().optional(),
+            categoryId: categoryId.nullable(),
+            deleted: z.boolean().optional(),
+            canonicalName: file.shape.name.optional(),
+            originalName: z.string().min(1),
+            size: file.shape.size
+          })
+          .refine((f) => !!(f.id || f.pendingId))
+      )
+      .max(2 * PACKAGE_ATTACHMENT_FILE_LIMIT + PACKAGE_ATTACHMENT_LIMIT),
+    introductionFormat: packageIntroductionFormatSchema.optional(),
+    introduction: z.string().optional(),
+    introductionPages: z.array(packageNotePageSchema).optional(),
+    excludedResourceKeys: z
+      .array(z.string().max(530))
+      .max(5 * PACKAGE_ATTACHMENT_LIMIT)
+      .optional(),
+    resourceUploads: z
+      .array(packageResourceUploadSchema)
+      .max(PACKAGE_ATTACHMENT_LIMIT)
+      .refine(
+        (uploads) => new Set(uploads.map(({ pendingId }) => pendingId)).size === uploads.length
+      )
+      .optional()
+  })
+  .refine(
+    ({ introduction, introductionFormat, introductionPages }) =>
+      introductionPages === undefined ||
+      (introduction === undefined && introductionFormat !== 'html'),
+    'Package description pages require Markdown and cannot be combined with a full description.'
+  )
 export type PackageAttachmentDraft = z.infer<typeof packageAttachmentDraftSchema>
 
 export const packageAttachmentDraftFromIndex = (
@@ -461,12 +467,23 @@ export const packageAttachmentSelectionSchema = z.strictObject({
   index: packageAttachmentIndexSchema.nullable(),
   readOnly: z.boolean(),
   introduction: z.string().optional(),
-  markdown: z.string().optional(),
+  reservedFileCount: z.number().int().nonnegative().max(PACKAGE_ATTACHMENT_FILE_LIMIT).optional(),
   resources: z
     .array(packageResourceCandidateSchema)
     .max(2 * PACKAGE_ATTACHMENT_LIMIT)
     .optional()
 })
+
+export function getPackageAttachmentReservedFileCount(
+  selection: Pick<z.infer<typeof packageAttachmentSelectionSchema>, 'index' | 'reservedFileCount'>,
+  format: PackageIntroductionFormat
+): number {
+  // Hidden legacy files are retained when saving in the current format. A format change
+  // replaces the introduction and writes an index containing only its new selection.
+  return format === getPackageIntroductionFormat(selection.index)
+    ? (selection.reservedFileCount ?? 0)
+    : 0
+}
 
 export const packageAttachmentProjectSchema = z.strictObject({
   projectId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/)

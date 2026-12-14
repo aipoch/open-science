@@ -6825,7 +6825,7 @@ it('exports, imports, forwards and forks package attachment bytes and categories
     baseRevision: 0,
     categories: [{ id: 'cat_data', name: '实验数据' }],
     files: [],
-    markdown: '实验说明'
+    introduction: '实验说明'
   })
   const path = join(source.storageRoot, 'research.science')
   await exporter.exportTo(identity, path)
@@ -6898,7 +6898,7 @@ it('checks exported attachment content for sensitive data before publishing the 
     baseRevision: 0,
     categories: [],
     files: [],
-    markdown: 'password=synthetic-private-value'
+    introduction: 'password=synthetic-private-value'
   })
   const destination = join(source.storageRoot, 'blocked.science')
   await expect(exporter.exportTo(identity, destination)).rejects.toThrow(
@@ -7211,7 +7211,7 @@ it('imports the replacement and both ordinary files at the destinations written 
         { ...replacement, canonicalName },
         { ...second, canonicalName: secondName }
       ],
-      markdown
+      introduction: markdown
     })
     await exporter.packageAttachments.commit(identity, operation, draft)
   } finally {

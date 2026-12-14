@@ -1,7 +1,12 @@
 import type { TeamCaseUploadMetadata } from '../../shared/team-cases'
 import {
+  PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
+  PACKAGE_NOTE_INLINE_BYTES,
+  getPackageIntroductionFormat,
   isPackageIntroductionFilename,
   packageResourceKey,
+  type PackageAttachmentDraft,
+  type PackageIntroductionFormat,
   type PackageAttachmentIndex
 } from '../../shared/package-attachment'
 import { ApplicationCommandError } from '../../shared/application-command-contract'
@@ -50,6 +55,7 @@ export class SessionPackageOperation {
     'state' | 'progress' | 'cleanupPending'
   >
   private current?: PackageOperationSnapshot
+  private largeHtmlIntroduction?: string
   private controller?: AbortController
   private importResponse?: (target?: SessionPackageImportRequest) => void
   private pendingImports: NonNullable<PackageOperationSnapshot['pendingImports']> = []
@@ -313,11 +319,48 @@ export class SessionPackageOperation {
     return this.selectedUploadTarget ? { ...this.selectedUploadTarget } : undefined
   }
 
+  get attachmentDraft(): PackageAttachmentDraft | undefined {
+    const draft = this.current?.packageAttachmentDraft
+    if (!draft) return undefined
+    const copy = structuredClone(draft)
+    if (this.largeHtmlIntroduction !== undefined) copy.introduction = this.largeHtmlIntroduction
+    return copy
+  }
+
+  private setAttachmentDraft(
+    draft: PackageAttachmentDraft,
+    format: PackageIntroductionFormat
+  ): void {
+    if (!this.current) return
+    const { introduction, introductionPages } = draft
+    if (format === 'html' && introductionPages !== undefined)
+      throw new Error('Package description pages require Markdown.')
+    const htmlBytes =
+      format === 'html' && introduction !== undefined ? Buffer.byteLength(introduction) : 0
+    if (htmlBytes > PACKAGE_INTRODUCTION_HTML_MAX_BYTES)
+      throw new Error('Package description is too large.')
+    // Retain the edit's format when a concurrent save causes the draft to be rebased.
+    const selected =
+      introduction !== undefined || introductionPages !== undefined
+        ? { ...draft, introductionFormat: format }
+        : draft
+    this.largeHtmlIntroduction = htmlBytes > PACKAGE_NOTE_INLINE_BYTES ? introduction : undefined
+    this.current = {
+      ...this.current,
+      packageAttachmentDraft:
+        this.largeHtmlIntroduction === undefined
+          ? selected
+          : { ...selected, introduction: undefined }
+    }
+  }
+
   restoreAttachmentDraft(
-    draft: NonNullable<PackageOperationSnapshot['packageAttachmentDraft']>,
+    draft: PackageAttachmentDraft,
+    format: PackageIntroductionFormat,
     error: string
   ): void {
-    if (this.current) this.current = { ...this.current, packageAttachmentDraft: draft, error }
+    this.setAttachmentDraft(draft, format)
+    if (this.current) this.current = { ...this.current, error }
   }
   async deleteAttachment(
     {
@@ -450,7 +493,9 @@ export class SessionPackageOperation {
         selection.readOnly
       )
         throw new Error('Package attachment selection is unavailable.')
-      this.current = { ...this.current, packageAttachmentDraft: request.draft }
+      const { draft } = request
+      const format = draft.introductionFormat ?? getPackageIntroductionFormat(selection.index)
+      this.setAttachmentDraft(draft, format)
       this.publish()
     } else if (request.action === 'set-speed') {
       if (
@@ -729,6 +774,7 @@ export class SessionPackageOperation {
       this.diagnosticSnapshot = undefined
       this.selection = undefined
       this.selectedUploadTarget = undefined
+      this.largeHtmlIntroduction = undefined
       this.importResponse = undefined
       this.controller = undefined
       this.publish()

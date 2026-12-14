@@ -21,7 +21,7 @@ availability, scientific conclusions or byte-for-byte reproduction of an analysi
 
 A `.science` package can include either `introduction.md` or `introduction.html`.
 The `introductionFormat` field in `attachment/attachment.json` defaults to `md`.
-Public case pages and Replay show static HTML, so include text or a PNG for interactive charts.
+Self-contained HTML up to 8 MiB runs in a sandbox. Use attachments for larger assets.
 
 ## Version and deprecation rules
 

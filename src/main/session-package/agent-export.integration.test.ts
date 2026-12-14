@@ -23,6 +23,7 @@ import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
 import type { ResolveArtifactVersionDescriptorsRequest } from '../../shared/artifacts'
 import { createLinearConversationGraph } from '../../shared/conversation-graph'
 import {
+  PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
   getPackageIntroduction,
   packageNoteFileDestination,
   resolvePackageNoteLink
@@ -1093,7 +1094,7 @@ it('transfers attachment bytes and categories through the Core MCP stdio tools',
         baseRevision: 0,
         categories: [{ id: 'cat_data', name: '数据' }],
         files: [],
-        markdown: 'Study notes'
+        introduction: 'Study notes'
       })
 
       const call = async (
@@ -1192,6 +1193,7 @@ it('preserves HTML introductions and attached resources through real CLI and Cor
       const index = await readArchivePackageAttachments(extracted)
       const note = getPackageIntroduction(index)!
       expect(note).toMatchObject({ name: 'introduction.html', mimeType: 'text/html' })
+      expect(await readFile(join(extracted, 'attachment', note.name), 'utf8')).toBe(html)
       const originalFiles = [
         'manifest.json',
         'session.json',
@@ -1202,13 +1204,26 @@ it('preserves HTML introductions and attached resources through real CLI and Cor
       ]
       const legacyName = 'introduction.md'
       const legacyBytes = 'Unselected legacy Markdown'
+      const oversizedHtml = Buffer.concat([
+        Buffer.from(html),
+        Buffer.alloc(PACKAGE_INTRODUCTION_HTML_MAX_BYTES + 1 - Buffer.byteLength(html), 32)
+      ])
+      const legacyHtml = {
+        ...note,
+        size: oversizedHtml.length,
+        sha256: createHash('sha256').update(oversizedHtml).digest('hex')
+      }
+      const visibleLegacyFiles = index.files.map((file) =>
+        file.id === note.id ? legacyHtml : file
+      )
+      await writeFile(join(extracted, 'attachment', note.name), oversizedHtml)
       await writeFile(join(extracted, 'attachment', legacyName), legacyBytes)
       await writeFile(
         join(extracted, 'attachment', 'attachment.json'),
         JSON.stringify({
           ...index,
           files: [
-            ...index.files,
+            ...visibleLegacyFiles,
             {
               ...note,
               id: 'att_legacy',
@@ -1245,11 +1260,24 @@ it('preserves HTML introductions and attached resources through real CLI and Cor
       await call('export_session', { ...importedIdentity, destinationPath: forwarded })
       const forked = await call('fork_session', importedIdentity)
       for (const { projectId, sessionId } of [imported, forked]) {
-        const selection = await service.packageAttachments.selection({ projectId, sessionId }, true)
+        const identity = { projectId, sessionId }
+        const selection = await service.packageAttachments.selection(identity, true)
         expect(selection).toMatchObject({
-          index: { introductionFormat: 'html', files: index.files },
-          introduction: html
+          index: { introductionFormat: 'html', files: visibleLegacyFiles }
         })
+        expect(selection.introduction).toBeUndefined()
+        await expect(
+          service.packageAttachments.readPreview(identity, legacyHtml.id, legacyHtml.sha256, {
+            encoding: 'base64',
+            maxBytes: PACKAGE_INTRODUCTION_HTML_MAX_BYTES
+          })
+        ).rejects.toThrow('This HTML introduction is too large to preview.')
+        const { path } = await service.packageAttachments.locate(
+          identity,
+          legacyHtml.id,
+          legacyHtml.sha256
+        )
+        expect((await readFile(path)).equals(oversizedHtml)).toBe(true)
         expect(
           resolvePackageNoteLink(selection.index!, packageNoteFileDestination(pngName))
         ).toMatchObject({
@@ -1258,13 +1286,13 @@ it('preserves HTML introductions and attached resources through real CLI and Cor
       }
       const newExtracted = join(root, 'forwarded-extracted')
       await readPackageArchive(forwarded, newExtracted)
-      expect((await readArchivePackageAttachments(newExtracted)).files).toEqual(index.files)
+      expect((await readArchivePackageAttachments(newExtracted)).files).toEqual(visibleLegacyFiles)
       expect((await readdir(join(newExtracted, 'attachment'))).sort()).toEqual(
         ['attachment.json', 'introduction.html', pdfName, pngName].sort()
       )
-      expect(await readFile(join(newExtracted, 'attachment', 'introduction.html'), 'utf8')).toBe(
-        html
-      )
+      expect(
+        (await readFile(join(newExtracted, 'attachment', note.name))).equals(oversizedHtml)
+      ).toBe(true)
       expect(await readFile(legacy)).toEqual(original)
     },
     { mcpGroup: 'core' }

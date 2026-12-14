@@ -14,7 +14,8 @@ import type {
   SessionPackageRequest
 } from '../../shared/session-package'
 import {
-  PACKAGE_NOTE_PAGE_BYTES,
+  PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
+  PACKAGE_NOTE_INLINE_BYTES,
   packageAttachmentDraftFromIndex
 } from '../../shared/package-attachment'
 import { SessionPackageDesktop } from './desktop'
@@ -137,10 +138,11 @@ afterEach(async () => {
   )
 })
 
-it('pages HTML, keeps a staged replacement after dialog cancellation, and rebases it after a concurrent save', async () => {
+it('retains whole HTML without publishing it in snapshots and rebases a staged Markdown replacement', async () => {
   const root = await createTemporaryDirectory()
   const store = new PackageAttachmentStore(root)
-  const html = '<p>' + 'a'.repeat(PACKAGE_NOTE_PAGE_BYTES - 4) + '猫' + '</p>'
+  const html = '<p>猫' + 'a'.repeat(PACKAGE_INTRODUCTION_HTML_MAX_BYTES - 10) + '</p>'
+  expect(Buffer.byteLength(html)).toBe(PACKAGE_INTRODUCTION_HTML_MAX_BYTES)
   await store.commit(request, 'setup', {
     baseRevision: 0,
     categories: [],
@@ -174,29 +176,46 @@ it('pages HTML, keeps a staged replacement after dialog cancellation, and rebase
   })
   vi.mocked(dialog.showSaveDialog)
     .mockResolvedValueOnce({ canceled: true, filePath: '' })
+    .mockResolvedValueOnce({ canceled: true, filePath: '' })
     .mockResolvedValueOnce({ canceled: false, filePath: join(root, 'target.science') })
   const exporting = desktop.export(request)
   try {
     await vi.waitFor(() => expect(desktop.operations.snapshot?.state).toBe('awaiting-selection'))
     const operationId = desktop.operations.snapshot!.id
-    const first = await desktop.respond({
-      action: 'read-attachment-note-page',
-      operationId,
-      offset: 0,
-      introductionFormat: 'html'
-    })
-    expect(first?.packageNotePage).toMatchObject({
-      text: html.slice(0, -4),
-      end: PACKAGE_NOTE_PAGE_BYTES + 2
-    })
+    expect(desktop.operations.snapshot?.summary?.packageAttachments?.introduction).toBeUndefined()
     await expect(
       desktop.respond({
         action: 'read-attachment-note-page',
         operationId,
-        offset: first?.packageNotePage?.end ?? 0,
-        introductionFormat: 'html'
+        offset: 0
       })
-    ).resolves.toMatchObject({ packageNotePage: { text: '</p>' } })
+    ).rejects.toThrow('Unknown package description.')
+    const replacementHtml = html.replace('猫', '鳥')
+    const htmlDraft = {
+      ...packageAttachmentDraftFromIndex(previous),
+      introduction: replacementHtml
+    }
+    await expect(() =>
+      desktop.respond({
+        action: 'update-attachment-draft',
+        operationId,
+        draft: { ...htmlDraft, introduction: html + 'a' }
+      })
+    ).toThrow('Package description is too large.')
+    const updated = await desktop.respond({
+      action: 'update-attachment-draft',
+      operationId,
+      draft: htmlDraft
+    })
+    expect(updated?.packageAttachmentDraft?.introduction).toBeUndefined()
+    await desktop.respond({ action: 'select', operationId, excludedStorageKeys: [] })
+    await vi.waitFor(() => {
+      expect(dialog.showSaveDialog).toHaveBeenCalledOnce()
+      expect(desktop.operations.snapshot?.state).toBe('awaiting-selection')
+    })
+    expect(desktop.operations.snapshot?.packageAttachmentDraft?.introduction).toBeUndefined()
+    expect(desktop.operations.attachmentDraft?.introduction === replacementHtml).toBe(true)
+    expect(await store.read(request)).toEqual(previous)
     const pendingId = randomUUID()
     const pendingPath = join(root, 'replacement.md')
     const replacement = 'Replacement'
@@ -221,9 +240,19 @@ it('pages HTML, keeps a staged replacement after dialog cancellation, and rebase
       operationId,
       draft: { ...draft, introductionFormat: 'md' }
     })
+    await expect(
+      desktop.respond({ action: 'read-attachment-note-page', operationId, pendingId, offset: 0 })
+    ).resolves.toMatchObject({
+      packageNotePage: {
+        offset: 0,
+        end: replacement.length,
+        text: replacement,
+        source: { id: pendingId }
+      }
+    })
     await desktop.respond({ action: 'select', operationId, excludedStorageKeys: [] })
     await vi.waitFor(() => {
-      expect(dialog.showSaveDialog).toHaveBeenCalledOnce()
+      expect(dialog.showSaveDialog).toHaveBeenCalledTimes(2)
       expect(desktop.operations.snapshot).toMatchObject({
         state: 'awaiting-selection',
         packageAttachmentDraft: {
@@ -253,6 +282,7 @@ it('pages HTML, keeps a staged replacement after dialog cancellation, and rebase
     )
     await desktop.respond({ action: 'cancel', operationId })
     await expect(exporting).resolves.toEqual({ saved: false })
+    expect(desktop.operations.attachmentDraft).toBeUndefined()
     expect(await store.read(request)).toEqual(fresh)
     await expect(readFile(pendingPath)).rejects.toMatchObject({ code: 'ENOENT' })
   } finally {
@@ -266,11 +296,12 @@ it.each(['disk', 'team', 'post-upload publication'] as const)(
   async (failure) => {
     const root = await createTemporaryDirectory()
     const store = new PackageAttachmentStore(root)
+    const html = '<p>' + 'x'.repeat(PACKAGE_NOTE_INLINE_BYTES) + '</p>'
     await store.commit(request, 'setup', {
       baseRevision: 0,
       categories: [],
       files: [],
-      markdown: 'Saved Markdown'
+      introduction: 'Saved Markdown'
     })
     const previous = await store.read(request)
     const teamDelivery = failure !== 'disk'
@@ -309,9 +340,9 @@ it.each(['disk', 'team', 'post-upload publication'] as const)(
       const prepared = options.attachmentSnapshot!()
       const snapshot = join(root, 'snapshot')
       await snapshotPackageAttachments(root, request, snapshot, [], request, prepared)
-      expect(await readFile(join(snapshot, 'attachment/introduction.html'), 'utf8')).toBe(
-        '<p>Draft</p>'
-      )
+      expect(
+        (await readFile(join(snapshot, 'attachment/introduction.html'), 'utf8')) === html
+      ).toBe(true)
       if (!teamDelivery) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
       return writeArchive(archive)
     }
@@ -344,7 +375,7 @@ it.each(['disk', 'team', 'post-upload publication'] as const)(
         draft: {
           ...packageAttachmentDraftFromIndex(previous),
           introductionFormat: 'html',
-          introduction: '<p>Draft</p>'
+          introduction: html
         }
       })
       await desktop.respond({
@@ -372,7 +403,9 @@ it.each(['disk', 'team', 'post-upload publication'] as const)(
           state: 'succeeded',
           cleanupPending: false
         })
-        expect((await store.selection(request, false)).introduction).toBe('<p>Draft</p>')
+        const [{ id, sha256 }] = (await store.read(request))!.files
+        const { path } = await store.locate(request, id, sha256)
+        expect((await readFile(path, 'utf8')) === html).toBe(true)
         expect(uploadTeamCase).toHaveBeenCalledOnce()
       }
     } finally {

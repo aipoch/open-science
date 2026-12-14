@@ -1,3 +1,6 @@
+import type { ArtifactPreviewResult } from '../../../../shared/artifacts'
+import { PACKAGE_INTRODUCTION_HTML_MAX_BYTES } from '../../../../shared/package-attachment'
+
 export { PACKAGE_INTRODUCTION_HTML_MAX_BYTES } from '../../../../shared/package-attachment'
 
 export const INTRODUCTION_IMAGE_COUNT_LIMIT = 32
@@ -11,6 +14,29 @@ const rasterMimeTypes = new Set([
   'image/avif'
 ])
 export const isPackageIntroductionRasterMime = (mime: string): boolean => rasterMimeTypes.has(mime)
+
+export function decodeIntroduction(preview?: ArtifactPreviewResult): string | undefined {
+  if (
+    !preview ||
+    preview.encoding !== 'base64' ||
+    preview.truncated ||
+    !Number.isSafeInteger(preview.size) ||
+    preview.size < 0 ||
+    preview.size > PACKAGE_INTRODUCTION_HTML_MAX_BYTES ||
+    preview.content.length !== Math.ceil(preview.size / 3) * 4
+  )
+    return undefined
+
+  try {
+    const binary = atob(preview.content)
+    if (binary.length !== preview.size) return undefined
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i)
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+  } catch {
+    return undefined
+  }
+}
 
 export function openPackageIntroductionAnchor(link: HTMLElement, destination: string): void {
   let id: string
@@ -51,6 +77,7 @@ export async function readIntroductionRasterBlob(
     signal.throwIfAborted()
     const end = Math.min(begin + PREVIEW_READ_CHUNK_BYTES, size)
     const range = await window.api.previewResources.readRange({ resourceId: id, begin, end })
+    signal.throwIfAborted()
     if (range.begin !== begin || range.end !== end || range.total !== size)
       throw new Error('Inline image preview returned an unexpected range.')
     // Local Web serializes the typed array as indexed JSON values.

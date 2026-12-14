@@ -7,6 +7,7 @@ import {
   isPackageIntroductionFilename,
   isPackageAttachmentName,
   packageAttachmentDraftNames,
+  packageAttachmentDraftSchema,
   packageAttachmentIndexSchema,
   packageNotePageSchema,
   packageNoteFileDestination,
@@ -35,6 +36,26 @@ const index = {
 }
 
 describe('portable package attachments', () => {
+  it('accepts either a full introduction or Markdown pages as the draft source', () => {
+    const draft = { baseRevision: 0, categories: [], files: [] }
+    const introductionPages = [{ offset: 0, end: 3, text: 'Updated' }]
+    expect(packageAttachmentDraftSchema.parse({ ...draft, introduction: '' })).toMatchObject({
+      introduction: ''
+    })
+    expect(packageAttachmentDraftSchema.safeParse({ ...draft, introductionPages }).success).toBe(
+      true
+    )
+    for (const source of [
+      { introduction: '', introductionPages },
+      { introductionFormat: 'html', introductionPages },
+      { markdown: 'Legacy' },
+      { markdownPages: introductionPages },
+      { uploadedMarkdown: 'Legacy' }
+    ]) {
+      expect(packageAttachmentDraftSchema.safeParse({ ...draft, ...source }).success).toBe(false)
+    }
+  })
+
   it('selects only the indexed introduction format and reserves both filenames', () => {
     const md = { ...file, id: 'att_md', name: 'introduction.md' }
     const html = { ...file, id: 'att_html', name: 'introduction.html' }

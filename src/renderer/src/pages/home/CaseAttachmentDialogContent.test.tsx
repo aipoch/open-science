@@ -169,7 +169,7 @@ it('selects the first previewable file and ignores a read that finishes after a 
   expect(close).toHaveBeenCalledExactlyOnceWith({ requestId })
 })
 
-it('opens only the chosen HTML introduction and keeps its tab when opening an indexed link', async () => {
+it('opens only the chosen HTML introduction and reuses the second tab for the current file', async () => {
   const index = {
     ...caseAttachmentIndex,
     introductionFormat: 'html' as const,
@@ -179,18 +179,22 @@ it('opens only the chosen HTML introduction and keeps its tab when opening an in
     ]
   }
   const open = vi.fn<CaseAttachmentApi['open']>(async () => ({ index }))
-  const read = vi.fn<CaseAttachmentApi['read']>(async ({ attachmentId }) => ({
-    content:
-      attachmentId === 'att_html'
-        ? '<h1>Field report</h1><table><tr><td>Station A</td></tr></table>' +
-          '<a href="./attachment/data.txt">Read the data</a><script>Ignored code</script>'
-        : 'Verified observations',
-    encoding: 'utf8',
-    size: 100,
-    truncated: false
-  }))
+  const read = vi.fn<CaseAttachmentApi['read']>(async ({ attachmentId }) => {
+    const html = attachmentId === 'att_html'
+    const text = html ? '<h1>Field report</h1>' : 'Verified observations'
+    return {
+      content: html ? btoa(text) : text,
+      encoding: html ? 'base64' : 'utf8',
+      size: text.length,
+      truncated: false
+    }
+  })
   vi.stubGlobal('api', {
     ...window.api,
+    previewResources: {
+      acquire: vi.fn().mockResolvedValue({ id: 'frame', url: 'about:blank' }),
+      release: vi.fn().mockResolvedValue(undefined)
+    },
     caseAttachments: { open, read, close: async () => undefined, progress: async () => null }
   })
   const dialog = await openCaseDetails()
@@ -205,19 +209,20 @@ it('opens only the chosen HTML introduction and keeps its tab when opening an in
   expect(read).not.toHaveBeenCalledWith(
     expect.objectContaining({ attachmentId: 'att_introduction' })
   )
-  const shadow = dialog.getByTestId('package-introduction-html').shadowRoot!
-  expect(shadow.querySelector('h1')?.textContent).toBe('Field report')
-  expect(shadow.querySelector('td')?.textContent).toBe('Station A')
-  expect(shadow.querySelector('script')).toBeNull()
-  await act(async () => fireEvent.click(shadow.querySelector('[role="link"]')!))
-
+  const frame = dialog.getByTitle('Preview of introduction.html')
+  await act(async () => fireEvent.click(dialog.getByRole('button', { name: 'data.txt' })))
   expect(dialog.getByRole('tab', { name: 'data.txt' }).getAttribute('aria-selected')).toBe('true')
   expect(dialog.getByText('Verified observations')).toBeTruthy()
   await act(async () => fireEvent.mouseDown(introduction, { button: 0, ctrlKey: false }))
   expect(introduction.getAttribute('aria-selected')).toBe('true')
-  expect(
-    dialog.getByTestId('package-introduction-html').shadowRoot?.querySelector('h1')?.textContent
-  ).toBe('Field report')
+  await act(async () => fireEvent.click(dialog.getByRole('button', { name: 'archive.zip' })))
+  expect(dialog.getAllByRole('tab')).toHaveLength(2)
+  expect(dialog.getByRole('tab', { name: 'archive.zip' }).getAttribute('aria-selected')).toBe(
+    'true'
+  )
+  expect(dialog.queryByRole('tab', { name: 'data.txt' })).toBeNull()
+  expect(dialog.getByTitle('Preview of introduction.html')).toBe(frame)
+  expect(read.mock.calls.filter(([arg]) => arg.attachmentId === 'att_html')).toHaveLength(1)
 })
 
 it('does not read the inactive introduction even when the chosen format is absent', async () => {

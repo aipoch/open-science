@@ -1,19 +1,33 @@
-import { createContext, useContext, useState, type ComponentProps, type ReactNode } from 'react'
+import {
+  createContext,
+  useContext,
+  useMemo,
+  useState,
+  type ComponentProps,
+  type ReactNode
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import { openPackageIntroductionAnchor } from '@/lib/package-attachments/package-introduction-content'
 import type { ElementContent, Root } from 'hast'
 import { AgentMarkdown, type AgentMarkdownExtension } from '@/components/streamdown/AgentMarkdown'
 import {
-  PackageIntroductionImage,
+  PackageIntroductionImages,
   type ResolvePackageIntroductionImage
-} from './PackageIntroductionImage'
+} from '@/lib/package-attachments/package-introduction-images'
+import { PackageIntroductionImage } from './PackageIntroductionImage'
 
 const PackageNoteLinks = createContext<{
   content: string
   open: (destination: string) => boolean
+  images: PackageIntroductionImages
   resolveImage?: ResolvePackageIntroductionImage
   unavailableMessage: string
-}>({ content: '', open: () => false, unavailableMessage: '' })
+}>({
+  content: '',
+  open: () => false,
+  images: new PackageIntroductionImages(),
+  unavailableMessage: ''
+})
 const InsideFallbackLink = createContext(false)
 const packageLinkTag = 'package-note-link'
 const packageImageTag = 'package-note-image'
@@ -101,7 +115,7 @@ function PackageNoteImage({
   alt,
   inAuthorLink
 }: Record<string, unknown>): React.JSX.Element {
-  const { resolveImage } = useContext(PackageNoteLinks)
+  const { images, resolveImage } = useContext(PackageNoteLinks)
   const inFallbackLink = useContext(InsideFallbackLink)
   const label = typeof alt === 'string' ? alt : ''
   const source =
@@ -110,6 +124,7 @@ function PackageNoteImage({
     <PackageIntroductionImage
       alt={label}
       image={source ? resolveImage?.(source) : undefined}
+      images={images}
       wrapImage={
         source && !inAuthorLink && !inFallbackLink
           ? (image) => (
@@ -159,10 +174,14 @@ export function PackageNoteMarkdown({
   resolveImage?: ResolvePackageIntroductionImage
 }): React.JSX.Element {
   const { t } = useTranslation()
+  const imageScope = useMemo(
+    () => ({ content, images: new PackageIntroductionImages() }),
+    [content]
+  )
   return (
     <PackageNoteLinks.Provider
       value={{
-        content,
+        ...imageScope,
         open: onOpenLink,
         resolveImage,
         unavailableMessage: t('The linked attachment could not be found in this package.')

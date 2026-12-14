@@ -13,14 +13,15 @@ import { readBoundedManagedFilePreview } from '../managed-file-preview'
 import type { PreparedAttachmentExport } from './package-attachment-store'
 import { legacySpecialistResources } from './package-resources'
 import {
+  PACKAGE_NOTE_FILENAME,
   PACKAGE_NOTE_PAGE_BYTES,
   getPackageIntroduction,
   getPackageIntroductionFormat,
   packageAttachmentDraftFromIndex,
   packageAttachmentKey,
-  packageIntroductionFilename,
   safePackageAttachmentName,
-  type PackageAttachmentDraft
+  type PackageAttachmentDraft,
+  type PackageNotePage
 } from '../../shared/package-attachment'
 import { downloadUseCase, UseCaseDownloadError } from './use-case-download'
 import { resolveSessionPackageWebPolicy } from './web-evidence'
@@ -775,42 +776,35 @@ export class SessionPackageDesktop {
       const index = snapshot.summary.packageAttachments.index
       const storedFormat = getPackageIntroductionFormat(index)
       return (async () => {
-        const range = {
-          offset: request.offset,
-          maxBytes: PACKAGE_NOTE_PAGE_BYTES,
-          encoding: 'utf8' as const
-        }
         const readPage = async (
           path: string,
           size: number,
           source: { id: string; sha256: string }
-        ): Promise<{
-          page: Awaited<ReturnType<typeof readBoundedManagedFilePreview>>
-          source: typeof source
-        }> => {
+        ): Promise<PackageNotePage> => {
           const page = await readBoundedManagedFilePreview(
             path,
-            { ...range, path },
+            { path, offset: request.offset, maxBytes: PACKAGE_NOTE_PAGE_BYTES, encoding: 'utf8' },
             'Invalid preview encoding.'
           )
           if (page.size !== size) throw new Error('Package description changed.')
-          return { page, source }
+          const end = page.nextOffset ?? page.size
+          if (end === request.offset && end !== 0)
+            throw new Error('Invalid package description page offset.')
+          return { offset: request.offset, end, text: page.content, source }
         }
-        const { page, source } = await (async () => {
+        const packageNotePage = await (async () => {
           if (request.pendingId) {
             const upload = await pendingPackageAttachment(request.operationId, request.pendingId)
-            const format = request.introductionFormat ?? storedFormat
             if (
               !upload.checksum ||
               packageAttachmentKey(safePackageAttachmentName(upload.originalName)) !==
-                packageIntroductionFilename(format)
+                PACKAGE_NOTE_FILENAME
             )
               throw new Error('Invalid package description.')
             return readPage(upload.path, upload.size, { id: upload.id, sha256: upload.checksum })
           }
           const note = getPackageIntroduction(index)
-          if (!note || (request.introductionFormat && request.introductionFormat !== storedFormat))
-            throw new Error('Unknown package description.')
+          if (!note || storedFormat !== 'md') throw new Error('Unknown package description.')
           return this.options.service.packageAttachments.withFile(
             session,
             note.id,
@@ -818,9 +812,6 @@ export class SessionPackageDesktop {
             (file, path) => readPage(path, file.size, { id: file.id, sha256: file.sha256 })
           )
         })()
-        const end = page.nextOffset ?? page.size
-        if (end === request.offset && end !== 0)
-          throw new Error('Invalid package description page offset.')
         const current = this.operations.snapshot
         if (current?.id !== request.operationId || current.state !== 'awaiting-selection')
           throw new Error('Package attachment selection is unavailable.')
@@ -829,12 +820,7 @@ export class SessionPackageDesktop {
           summary: undefined,
           files: undefined,
           packageAttachmentDraft: undefined,
-          packageNotePage: {
-            offset: request.offset,
-            end,
-            text: page.content,
-            source
-          }
+          packageNotePage
         }
       })()
     }
@@ -1717,8 +1703,7 @@ export class SessionPackageDesktop {
                                   title
                                 )
                               excluded = selection
-                              const requestedDraft =
-                                this.operations.snapshot?.packageAttachmentDraft
+                              const requestedDraft = this.operations.attachmentDraft
                               const selectedUpload = this.operations.uploadTarget
                               if (!selectedUpload && !stage && !localDestination) {
                                 this.operations.report({ phase: 'choosing-location' })
@@ -1835,6 +1820,8 @@ export class SessionPackageDesktop {
                                 }
                                 this.operations.restoreAttachmentDraft(
                                   draft,
+                                  draft.introductionFormat ??
+                                    getPackageIntroductionFormat(fresh.index),
                                   error instanceof Error ? error.message : String(error)
                                 )
                               }

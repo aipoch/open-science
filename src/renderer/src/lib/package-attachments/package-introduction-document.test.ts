@@ -4,6 +4,22 @@ import {
   parsePackageNoteDestination
 } from '../../../../shared/package-attachment'
 import { introductionDocumentParts } from './package-introduction-document'
+import {
+  PackageIntroductionImages,
+  type ResolvePackageIntroductionImage
+} from './package-introduction-images'
+
+const indexedImage = (
+  path: string,
+  size: number
+): NonNullable<ReturnType<ResolvePackageIntroductionImage>> => ({
+  source: 'packageAttachment',
+  path,
+  size,
+  mimeType: 'image/png',
+  projectId: 'project-1',
+  sessionId: 'session-1'
+})
 
 it.each(['staged', 'stored'] as const)(
   'reuses one %s image across equivalent paths and preserves author markup',
@@ -23,15 +39,10 @@ it.each(['staged', 'stored'] as const)(
         if (!target || !('name' in target) || target.name !== file.name) return undefined
         return source === 'staged'
           ? { file, mimeType: blob.type }
-          : {
-              source: 'packageAttachment',
-              path: packageAttachmentPreviewPath('att_figure', 'a'.repeat(64)),
-              size: blob.size,
-              mimeType: blob.type
-            }
+          : indexedImage(packageAttachmentPreviewPath('att_figure', 'a'.repeat(64)), blob.size)
       },
-      read,
-      new AbortController().signal
+      new AbortController().signal,
+      new PackageIntroductionImages(read)
     )
     const image = { blob, destination: 'a%20b.png' }
     expect(parts).toEqual([
@@ -49,13 +60,28 @@ it.each(['staged', 'stored'] as const)(
   }
 )
 
+it('keeps the verified package image on high-DPI displays', async () => {
+  const file = new File(['png'], 'plot.png', { type: 'image/png' })
+  const parts = await introductionDocumentParts(
+    '<img srcset="https://example.org/plot.png 2x" src="plot.png" alt="Plot">',
+    () => ({ file, mimeType: file.type }),
+    new AbortController().signal
+  )
+  expect(parts).toEqual([
+    '<img ',
+    ' ',
+    { blob: expect.any(Blob), destination: 'plot.png' },
+    ' alt="Plot">'
+  ])
+})
+
 it('retains alt text for unavailable attachments and stops at the introduction image limit', async () => {
   const read = vi.fn(async () => undefined)
   const parts = await introductionDocumentParts(
     Array.from({ length: 33 }, (_, i) => '<img alt="figure" src="./' + i + '.png">').join(''),
-    (path) => ({ path, size: 1, source: 'packageAttachment' }),
-    read,
-    new AbortController().signal
+    (path) => indexedImage(path, 1),
+    new AbortController().signal,
+    new PackageIntroductionImages(read)
   )
   expect(parts.join('')).toBe('<img alt="figure" >'.repeat(33))
   expect(read).toHaveBeenCalledTimes(32)
@@ -67,12 +93,14 @@ it.each([
 ])('counts unique %i-byte images and reuses them after reaching the limit', async (size, count) => {
   const read = vi.fn(async () => new Blob(['x']))
   const parts = await introductionDocumentParts(
-    '<img src="0.png">'.repeat(33) +
+    '<img src="oversized.png">' +
+      '<img src="0.png">'.repeat(33) +
       Array.from({ length: count }, (_, i) => '<img src="' + (i + 1) + '.png">').join('') +
       '<img src="./attachment/0.png">',
-    (path) => ({ path: path.split('/').at(-1)!, size, source: 'packageAttachment' }),
-    read,
-    new AbortController().signal
+    (path) =>
+      indexedImage(path.split('/').at(-1)!, path === 'oversized.png' ? 8 * 1024 * 1024 + 1 : size),
+    new AbortController().signal,
+    new PackageIntroductionImages(read)
   )
   const images = parts.filter((part) => typeof part !== 'string')
   expect(images).toHaveLength(33 + count)
@@ -80,15 +108,17 @@ it.each([
   expect(read).toHaveBeenCalledTimes(count)
 })
 
-it('rejects overly complex sandbox documents before opening any image', async () => {
-  const resolve = vi.fn(() => undefined)
-  await expect(
-    introductionDocumentParts(
-      '<img src="plot.png">' + '<br>'.repeat(10_000),
-      resolve,
-      async () => undefined,
-      new AbortController().signal
-    )
-  ).rejects.toThrow('too complex')
-  expect(resolve).not.toHaveBeenCalled()
-})
+it.each(['', '<template>'])(
+  'rejects overly complex sandbox documents before opening any image (%s)',
+  async (prefix) => {
+    const resolve = vi.fn(() => undefined)
+    await expect(
+      introductionDocumentParts(
+        '<img src="plot.png">' + prefix + '<br>'.repeat(10_000),
+        resolve,
+        new AbortController().signal
+      )
+    ).rejects.toThrow('too complex')
+    expect(resolve).not.toHaveBeenCalled()
+  }
+)

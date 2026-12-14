@@ -1260,7 +1260,7 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   await expect(format).toHaveText('html')
   await dialog.getByRole('button', { name: 'Help for introduction.html' }).focus()
   await expect(page.getByRole('tooltip')).toContainText(
-    'Public case pages show static HTML without SVG, buttons, or scripts. Include a text or PNG alternative.'
+    'The sandbox supports interactive charts, SVG, CSS, and JavaScript. Keep HTML within 8 MiB and add large assets as attachments.'
   )
   await page.screenshot({ path: testInfo.outputPath('html-help.png') })
   await page.keyboard.press('Escape')
@@ -1652,7 +1652,7 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(editor).toHaveValue('Supplemental methods')
   await upload.hover()
   await expect(page.getByRole('tooltip')).toContainText(
-    'Add up to 100 files to the package, including introduction.md.'
+    'Add up to 100 files to the package, including the introduction.'
   )
   await expect(page.getByRole('tooltip')).toContainText(
     'Upload or drop folders to keep up to four folder levels. Files in deeper folders appear directly in the fourth level.'

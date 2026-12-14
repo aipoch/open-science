@@ -44,7 +44,7 @@ type AcquirePathPreviewRequest = ManagedPreviewPresentation & {
     | { source: 'notebook-input' }
     | { source: 'literature' }
     | { source: 'local' }
-    | { source: 'packageAttachment' }
+    | { source: 'packageAttachment'; introductionFrame?: true }
     | { source: 'caseAttachment'; projectId?: never; sessionId?: never }
     | { source: 'staged-edit' }
     | { source: 'html-draft-frame'; path: 'draft.html' }

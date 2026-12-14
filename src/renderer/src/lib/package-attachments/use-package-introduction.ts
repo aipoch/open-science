@@ -7,7 +7,7 @@ import {
 } from '../../../../shared/package-attachment'
 import { caseAttachmentPreviewPath } from '../../../../shared/case-attachments'
 import { imageAttachmentMimeType } from '../../../../shared/uploads'
-import type { ResolvePackageIntroductionImage } from '@/pages/workspace/previews/PackageIntroductionImage'
+import type { ResolvePackageIntroductionImage } from './package-introduction-images'
 import {
   INTRODUCTION_IMAGE_MAX_BYTES,
   isPackageIntroductionRasterMime
@@ -52,7 +52,8 @@ export function resolveIntroductionImage(
 }
 
 export type PackageIntroductionReader = {
-  importedRevision?: number
+  revision?: number
+  size?: number
   onOpenLink: (destination: string) => boolean
   resolveImage?: ResolvePackageIntroductionImage
 }
@@ -88,7 +89,8 @@ export function usePackageIntroduction(
   if (file !== getPackageIntroduction(group.index)) return 'unavailable'
 
   return {
-    ...(group.readOnly && { importedRevision: group.index.revision }),
+    revision: group.index.revision,
+    size: file.size,
     onOpenLink(destination) {
       const target = resolvePackageNoteLink(group.index, destination)
       if (!target) return false

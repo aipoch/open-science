@@ -7,6 +7,8 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { isAbsolute } from 'node:path'
 import { z } from 'zod'
 
+export const DESKTOP_HTML_DRAFT_UTF8_CAPABILITY = 'package-html-draft-utf8-v1'
+
 const text = z.string().max(32_768)
 const path = text.refine(isAbsolute, 'Expected an absolute local path.')
 const filters = z

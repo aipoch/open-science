@@ -52,18 +52,20 @@ The field team measured rainfall and river discharge at three stations.
         <style>
           .observations { color: rgb(23, 107, 102); background-image: url(https://preview-fixture.invalid/stylesheet); }
         </style>
-        <script>document.body.dataset.introductionScriptRan = 'true'</script>
+        <script src="https://preview-fixture.invalid/external.js"></script>
         <link rel="stylesheet" href="https://preview-fixture.invalid/style.css">
       </head>
       <body>
+        <style>body { font: 16px system-ui; color:#183b47; margin:1rem } img { display:block; max-width:100% } button { padding:0.4rem } </style>
         <h1>${noteHeading}</h1>
+        <button onclick="this.textContent='18 mm'">1.8 cm</button>
         <a href="#summary">Jump to measurement summary</a>
-        <table id="summary" class="observations">
+        <table tabindex="-1" id="summary" class="observations">
           <caption>Measurement summary</caption><tr><th>Station</th><td>A</td></tr>
         </table>
         <img alt="River discharge in the introduction" src="attachment/river-discharge.png"
           srcset="https://preview-fixture.invalid/srcset 2x">
-        <img alt="External image" src="https://preview-fixture.invalid/external.png">
+        <img hidden alt="External image" src="https://preview-fixture.invalid/external.png">
         <a href="./attachment/${encodeURIComponent(dataName)}">Read the station observations</a>
       </body>
     </html>`)
@@ -113,7 +115,7 @@ const test = base.extend<{
   introductionFormat: 'md' | 'html'
   catalog: { gate: string; bytes: Buffer }
 }>({
-  introductionFormat: ['md', { option: true }],
+  introductionFormat: ['html', { option: true }],
   catalog: [
     async ({ introductionFormat }, runFixture, info) => {
       const gate = info.outputPath('catalog')
@@ -250,14 +252,25 @@ for (const source of ['official', 'team'] as const) {
             name: /^(science|session) package attachments?$/i
           })
           await expect(banner).toHaveAttribute('aria-expanded', 'false')
-          const note = dialog.getByRole('heading', { name: noteHeading, exact: true })
+          const frame = dialog.frameLocator('iframe[title="Preview of introduction.html"]')
+          const report = introductionFormat === 'html' ? frame : dialog
+          const note = report.getByRole('heading', { name: noteHeading, exact: true })
           const noteName = 'introduction.' + introductionFormat
           const noteTab = dialog.getByRole('tab', { name: noteName, exact: true })
           const dataTab = dialog.getByRole('tab', { name: dataName, exact: true })
-          const inlineImage = dialog.getByRole('img', {
-            name: 'River discharge in the introduction'
-          })
+          const inlineImage = report.locator('img[alt="River discharge in the introduction"]')
           const externalRequests: string[] = []
+          const blocked = new Set<string>()
+          page.on('console', (message) => {
+            const text = message.text()
+            const match = text.match(
+              /^Loading the (?:script|stylesheet|image) 'https:\/\/preview-fixture\.invalid\/([\w.]+)' violates the following Content Security Policy directive:/
+            )
+            if (match) {
+              blocked.add(match[1])
+              app.allowRendererConsoleError(text)
+            }
+          })
           await page.route('https://preview-fixture.invalid/**', (route) => {
             externalRequests.push(route.request().url())
             return route.abort()
@@ -290,7 +303,7 @@ for (const source of ['official', 'team'] as const) {
             await banner.click()
             await expect(note).toBeVisible()
             await expectInlineImage()
-            await dialog.getByRole('link', { name: 'Read the station observations' }).click()
+            await report.getByRole('link', { name: 'Read the station observations' }).click()
             await expect(dataTab).toHaveAttribute('aria-selected', 'true')
             await expect(dataPreview).toBeVisible()
             await noteTab.click()
@@ -387,25 +400,40 @@ for (const source of ['official', 'team'] as const) {
           expect(
             (await dataRow.getByText(dataSize, { exact: true }).boundingBox())!.y
           ).toBeGreaterThan((await fileName.boundingBox())!.y)
+          const units = frame.getByRole('button', { name: '1.8 cm' })
+          await units.click()
+          const reading = frame.getByRole('button', { name: '18 mm' })
+          await expect(reading).toBeVisible()
+          await frame
+            .getByRole('link', { name: 'Read the station observations' })
+            .evaluate((link: HTMLElement) => link.click())
+          await expect(dialog.getByRole('tab')).toHaveCount(1)
+          await page.screenshot({ path: testInfo.outputPath('official-introduction.png') })
           await expectInlineImage()
-          const table = dialog.getByRole('table', { name: 'Measurement summary' })
+          await expect(reading).toBeVisible()
+          const table = frame.getByRole('table', { name: 'Measurement summary' })
           await expect(table).toHaveCSS('color', 'rgb(23, 107, 102)')
-          await expect(table).toHaveCSS('background-image', 'none')
-          await dialog.getByRole('link', { name: 'Jump to measurement summary' }).click()
+          await frame.getByRole('link', { name: 'Jump to measurement summary' }).click()
           await expect(table).toBeFocused()
-          await expect(dialog.getByRole('img', { name: 'External image' })).toHaveCount(0)
           expect(externalRequests).toEqual([])
+          expect(blocked).toEqual(
+            new Set(['external.js', 'style.css', 'stylesheet', 'external.png'])
+          )
           await dataRow.click()
           await expect(dataPreview).toBeVisible()
           await expect(dataTab).toHaveAttribute('aria-selected', 'true')
           await expect(noteTab).toHaveAttribute('aria-selected', 'false')
+          await expect(dialog.getByRole('tab')).toHaveCount(2)
+          await expect(dialog.getByRole('tab', { name: 'river-discharge.png' })).toHaveCount(0)
           expect(await downloads()).toBe(1)
           await noteTab.click()
           await expect(note).toBeVisible()
-          await dialog.getByRole('link', { name: 'Read the station observations' }).click()
+          await report.getByRole('link', { name: 'Read the station observations' }).click()
           await expect(dataPreview).toBeVisible()
           await expect(dataTab).toHaveCount(1)
           await dialog.getByRole('button', { name: 'river-discharge.png', exact: true }).click()
+          await expect(dataTab).toHaveCount(0)
+          await expect(dialog.getByRole('tab')).toHaveCount(2)
           const plot = dialog.getByRole('img', { name: 'river-discharge.png', exact: true })
           await expect
             .poll(() => plot.evaluate((image: HTMLImageElement) => image.naturalWidth))
@@ -450,7 +478,7 @@ test('local Web reads case attachments, cancels a pending download and opens an 
   app,
   browser,
   catalog
-}) => {
+}, testInfo) => {
   await app.completeOnboarding()
   const before = await existingRecords(app.page)
   const web = await browser.newPage({ viewport: { width: 1440, height: 960 } })
@@ -479,14 +507,18 @@ test('local Web reads case attachments, cancels a pending download and opens an 
     await expect(dialog.getByText('Could not load case attachments.')).toBeVisible()
     await rm(catalog.gate + '.fail')
     await dialog.getByRole('button', { name: 'Try again' }).click()
-    await expect(dialog.getByRole('heading', { name: noteHeading })).toBeVisible()
+    const report = dialog.frameLocator('iframe[title="Preview of introduction.html"]')
+    await expect(report.getByRole('heading', { name: noteHeading })).toBeVisible()
+    await report.getByRole('button', { name: '1.8 cm' }).click()
+    await expect(report.getByRole('button', { name: '18 mm' })).toBeVisible()
     await expect
       .poll(() =>
-        dialog
-          .getByRole('img', { name: 'River discharge in the introduction' })
+        report
+          .locator('img[alt="River discharge in the introduction"]')
           .evaluate((img: HTMLImageElement) => img.naturalWidth)
       )
       .toBe(640)
+    await web.screenshot({ path: testInfo.outputPath('local-web-introduction.png') })
     await dialog.getByRole('button', { name: 'river-discharge.png', exact: true }).click()
     await expect
       .poll(() =>

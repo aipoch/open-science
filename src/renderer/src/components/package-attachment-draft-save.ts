@@ -1,57 +1,67 @@
-import type {
-  PackageAttachmentDraft,
-  PackageIntroductionFormat
-} from '../../../shared/package-attachment'
-
-export type IntroductionSource = Pick<PackageAttachmentDraft, 'introduction' | 'introductionPages'>
-export type PackageIntroductionEditorMemory = {
-  inactiveSources: Partial<Record<PackageIntroductionFormat, IntroductionSource>>
-  uploadedText: Map<string, string>
-  uploadedImages: Map<string, File>
-}
-
-export function createPackageIntroductionEditorMemory(): PackageIntroductionEditorMemory {
-  return { inactiveSources: {}, uploadedText: new Map(), uploadedImages: new Map() }
-}
-
 export function createPackageAttachmentDraftSave<T>(
   write: (draft: T) => Promise<void>,
   onStateChange: (error?: { cause: unknown }) => void
 ): {
-  enqueue: (draft: T) => void
+  enqueue: (draft: T, delayMs?: number) => void
   flush: () => Promise<boolean>
+  discardPending: () => void
   isSaving: () => boolean
   hasUnsavedChanges: () => boolean
 } {
   let pending: { draft: T } | undefined
   let running: Promise<void> | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
   let failure: { cause: unknown } | undefined
 
-  return {
-    enqueue(draft) {
-      pending = { draft }
-      if (running) return
-      running = Promise.resolve().then(async () => {
-        while (pending) {
-          const next = pending
-          pending = undefined
-          try {
-            await write(next.draft)
-            failure = undefined
-          } catch (cause) {
-            failure = { cause }
-          }
+  const start = (): void => {
+    if (running || !pending || timer !== undefined) return
+    running = Promise.resolve().then(async () => {
+      while (pending && timer === undefined) {
+        const next = pending
+        pending = undefined
+        try {
+          await write(next.draft)
+          failure = undefined
+        } catch (cause) {
+          failure = { cause }
         }
-        running = undefined
-        onStateChange(failure)
-      })
-      onStateChange()
+      }
+      running = undefined
+      onStateChange(failure)
+    })
+    onStateChange()
+  }
+  const clearTimer = (): void => {
+    clearTimeout(timer)
+    timer = undefined
+  }
+
+  return {
+    enqueue(draft, delayMs = 0) {
+      pending = { draft }
+      const wasDelayed = timer !== undefined
+      clearTimer()
+      if (delayMs > 0) {
+        timer = setTimeout(() => {
+          timer = undefined
+          start()
+        }, delayMs)
+        if (!running && !wasDelayed) onStateChange(failure)
+      } else start()
     },
     async flush() {
-      while (running) await running
+      while (pending || running) {
+        clearTimer()
+        start()
+        await running
+      }
       return !failure
     },
+    discardPending() {
+      clearTimer()
+      pending = undefined
+    },
     isSaving: () => Boolean(running),
-    hasUnsavedChanges: () => Boolean(running || failure)
+    hasUnsavedChanges: () => Boolean(pending || running || failure)
   }
 }
