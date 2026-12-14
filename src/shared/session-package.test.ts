@@ -258,3 +258,19 @@ it('validates org-case upload metadata and result snapshots on package export co
     uploadedCase: { id: 'case_1', name: 'Trimmed Case', code: '7Q2M9X4B' }
   })
 })
+
+it('requires a reviewed attachment tree for a folder deletion', () => {
+  const request = {
+    action: 'delete-attachment-folder',
+    operationId: 'export',
+    categoryId: 'cat_data',
+    expected: { baseRevision: 1, categories: [{ id: 'cat_data', name: 'Data' }], files: [] }
+  }
+  expect(packageOperationRequestSchema.parse(request)).toEqual(request)
+  expect(packageOperationRequestSchema.safeParse({ ...request, expected: undefined }).success).toBe(
+    false
+  )
+  expect(packageOperationRequestSchema.safeParse({ ...request, categoryId: '../' }).success).toBe(
+    false
+  )
+})

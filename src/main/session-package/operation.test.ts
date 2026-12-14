@@ -535,3 +535,44 @@ it('captures sessionTitle for export selection and tracks org-case upload destin
     await run.catch(() => undefined)
   }
 })
+
+it('refuses a stale folder confirmation and preserves the draft on a failed batch', async () => {
+  const owner = new SessionPackageOperation()
+  const run = owner.run('export', session, () =>
+    owner.selectFiles([], undefined, {
+      metadataBytes: 0,
+      retainedFiles: [],
+      packageAttachments: { index: null, readOnly: false }
+    })
+  )
+  const operationId = owner.snapshot!.id
+  const categoryId = 'cat_data'
+  const expected = {
+    baseRevision: 0,
+    categories: [{ id: categoryId, name: 'Data' }],
+    files: [{ categoryId, pendingId: crypto.randomUUID(), originalName: 'a.csv', size: 1 }]
+  }
+  const draft = {
+    ...expected,
+    files: [{ ...expected.files[0], pendingId: crypto.randomUUID() }],
+    markdown: 'Keep this'
+  }
+  const request = { action: 'delete-attachment-folder' as const, operationId, categoryId, expected }
+  try {
+    owner.respond({ action: 'update-attachment-draft', operationId, draft })
+    await expect(owner.deleteAttachment(request, async () => null)).rejects.toThrow(/changed/)
+    expect(owner.snapshot?.packageAttachmentDraft).toEqual(draft)
+    const reviewed = { ...request, expected: { ...expected, files: draft.files } }
+    await expect(
+      owner.deleteAttachment(reviewed, async () => {
+        throw new Error('write failed')
+      })
+    ).rejects.toThrow('write failed')
+    expect(owner.snapshot?.packageAttachmentDraft).toEqual(draft)
+    await owner.deleteAttachment(reviewed, async () => null)
+    expect(owner.snapshot?.packageAttachmentDraft).toEqual({ ...draft, categories: [], files: [] })
+  } finally {
+    owner.cancel()
+    await run.catch(() => undefined)
+  }
+})
