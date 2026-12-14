@@ -770,16 +770,28 @@ const composeAcpRuntimePromptOwners = (
         const credential = base.sessionCapabilities.notebookCredentialFor(appSessionId)
         const connection = base.connectionResources.connection
         const provider = activeSession(appSessionId)
+        if (!connection || provider?.sessionId !== providerSessionId) return () => undefined
+        const releaseDesktop = options.mcpHttpHost?.desktopTools?.bind(
+          providerSessionId,
+          base.sessionCapabilities.mcpServersFor(appSessionId),
+          signal
+        )
+        const promptMessageId = request.provenanceContext?.promptMessageId
+        const releaseNotebookRoute =
+          options.mcpHttpHost?.openCodeNotebookRoute && promptMessageId
+            ? base.sessionCapabilities.bindOpenCodeNotebookTurn(
+                appSessionId,
+                providerSessionId,
+                promptMessageId
+              )
+            : undefined
         // Delivery-only denials still let the provider read and explain the result. The
         // cancellation loop is for a grant that was stopped after execution was authorized.
-        if (
-          !intent ||
-          intent.refusalScope === 'turn' ||
-          !credential ||
-          !connection ||
-          provider?.sessionId !== providerSessionId
-        )
-          return () => undefined
+        if (!intent || intent.refusalScope === 'turn' || !credential)
+          return () => {
+            releaseDesktop?.()
+            releaseNotebookRoute?.()
+          }
         const isCurrent = (): boolean => {
           if (
             signal.aborted ||
@@ -826,6 +838,8 @@ const composeAcpRuntimePromptOwners = (
         const onUserCancellation = (): void => release.acceptUserCancellation()
         signal.addEventListener('abort', onUserCancellation, { once: true })
         return () => {
+          releaseDesktop?.()
+          releaseNotebookRoute?.()
           release()
           stopObservation?.()
           // The logical interaction can still be draining already dispatched Notebook work.

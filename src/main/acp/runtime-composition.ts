@@ -675,7 +675,10 @@ const createAcpRuntime = ({
   // The coordinator and the default process must use the same settings snapshot.
   let defaultSelection: ReturnType<typeof settingsService.captureActiveAgentBackendSelection>
   const runtimeCoordinator = new AcpRuntimeCoordinator(
-    (runtimeCallbacks, permissionGrantStore, target, codeBuddySession) => {
+    (runtimeCallbacks, permissionGrantStore, target, codeBuddySession, dedicated) => {
+      const mcpHttpHost = new AgentMcpHttpHost({
+        receiptDirectory: join(dataRoot, 'open-science-agent', 'tool-receipts')
+      })
       const selection = fixedBackend
         ? undefined
         : target
@@ -712,8 +715,7 @@ const createAcpRuntime = ({
           const context = codeBuddySession
             ? { ...runtimeContext, codeBuddySession }
             : runtimeContext
-          return (
-            fixedBackend ??
+          const resolved = await (fixedBackend ??
             (target
               ? settingsService.resolveExplicitAgentBackend(
                   {
@@ -726,8 +728,13 @@ const createAcpRuntime = ({
                   },
                   context
                 )
-              : settingsService.resolveAgentBackend(await selection!, context))
-          )
+              : settingsService.resolveAgentBackend(await selection!, context)))
+          return !delegateMode &&
+            !fixedBackend &&
+            !dedicated &&
+            resolved.framework.id === 'opencode'
+            ? mcpHttpHost.enableDesktopTools(resolved)
+            : resolved
         },
         ...(spawnAgent ? { spawnAgent } : {}),
         ...(spawnProcess ? { spawnProcess } : {}),
@@ -751,9 +758,7 @@ const createAcpRuntime = ({
               })
             },
         schedules: delegateMode ? undefined : schedules,
-        mcpHttpHost: new AgentMcpHttpHost({
-          receiptDirectory: join(dataRoot, 'open-science-agent', 'tool-receipts')
-        }),
+        mcpHttpHost,
         wslSetupSessions,
         ...(pptxAgent ? { pptx: { agent: pptxAgent } } : {}),
         ...(literatureReader && literatureAttachments && sessionPersistenceCoordinator
@@ -1458,7 +1463,8 @@ const createAcpRuntime = ({
       : undefined,
     delegatedWork,
     fixedBackend ? undefined : async () => (await defaultSelection).frameworkId,
-    Boolean(delegateSessions)
+    Boolean(delegateSessions),
+    !delegateMode && !fixedBackend
   )
   runtimeCoordinatorRef.current = runtimeCoordinator
   return runtimeCoordinator

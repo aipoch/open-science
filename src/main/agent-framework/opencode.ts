@@ -1,4 +1,16 @@
 import {
+  desktopPluginFile,
+  desktopToolsPlugin,
+  desktopEndpointEnv,
+  desktopTokenEnv
+} from './opencode-desktop-plugin'
+import { pathToFileURL } from 'node:url'
+import {
+  buildOpenCodeNotebookPlugin,
+  notebookRouteEndpointEnv,
+  notebookRouteTokenEnv
+} from './opencode-notebook-plugin'
+import {
   spawn,
   type ChildProcessWithoutNullStreams,
   type SpawnOptionsWithoutStdio
@@ -48,6 +60,7 @@ type SpawnProcess = (
 ) => ChildProcessWithoutNullStreams
 
 type OpencodeFrameworkDeps = {
+  notebookRoute?: { endpoint: string; token: string; description: string }
   platform?: NodeJS.Platform
   sourceEnv?: NodeJS.ProcessEnv
   spawnProcess?: SpawnProcess
@@ -616,6 +629,10 @@ export const spawnOpenCodeProcess = (
   for (const key of Object.keys(inheritedEnv)) {
     if (
       [
+        desktopEndpointEnv,
+        desktopTokenEnv,
+        notebookRouteEndpointEnv,
+        notebookRouteTokenEnv,
         'OPENCODE_CONFIG',
         'OPENCODE_CONFIG_DIR',
         'OPENCODE_CONFIG_CONTENT',
@@ -641,6 +658,7 @@ export const spawnOpenCodeProcess = (
 }
 
 export const createOpencodeFramework = ({
+  notebookRoute,
   platform = process.platform,
   sourceEnv = process.env,
   spawnProcess = spawn as SpawnProcess
@@ -677,6 +695,10 @@ export const createOpencodeFramework = ({
     const dataHome = opencodeDataHome(ctx.storageRoot)
     const opencodeDir = join(configHome, 'opencode')
     const configPath = join(opencodeDir, 'opencode.json')
+    if (notebookRoute && ctx.nativeVersion !== '1.19.5') {
+      throw new Error('Managed Notebook routing requires OpenCode 1.19.5.')
+    }
+    const notebookPlugin = join(opencodeDir, 'open-science-managed', 'notebook.mjs')
     const v2PluginDir = ctx.nativeVersion?.startsWith('2.')
       ? join(opencodeDir, 'open-science-v2')
       : undefined
@@ -706,6 +728,19 @@ export const createOpencodeFramework = ({
             )
       }
     ]
+
+    if (ctx.nativeVersion === '1.19.5')
+      configFiles.push({
+        path: join(opencodeDir, 'open-science-managed', desktopPluginFile),
+        content: desktopToolsPlugin(),
+        contentAddressed: true
+      })
+
+    if (notebookRoute)
+      configFiles.push({
+        path: notebookPlugin,
+        content: buildOpenCodeNotebookPlugin(notebookRoute.description)
+      })
 
     // Stable app guidance belongs in OpenCode's native instructions layer, never ordinary user prompt
     // history. Keep connector conventions separate so their independent lifecycle remains explicit;
@@ -753,6 +788,12 @@ export const createOpencodeFramework = ({
 
     return {
       env: {
+        ...(notebookRoute
+          ? {
+              [notebookRouteEndpointEnv]: notebookRoute.endpoint,
+              [notebookRouteTokenEnv]: notebookRoute.token
+            }
+          : {}),
         XDG_CONFIG_HOME: configHome,
         XDG_DATA_HOME: dataHome,
         ...(runtimeOutputLimit !== undefined && runtimeOutputLimit > OPENCODE_DEFAULT_OUTPUT_LIMIT
@@ -792,6 +833,7 @@ export const createOpencodeFramework = ({
           ),
           ...buildOpencodeReviewerConfig(v2PluginDir !== undefined),
           instructions: instructionPaths,
+          ...(notebookRoute ? { plugin: [pathToFileURL(notebookPlugin).href] } : {}),
           ...(v2PluginDir ? { plugins: [v2PluginDir] } : {}),
           ...(ctx.skillDiscovery
             ? {

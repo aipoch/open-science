@@ -108,6 +108,7 @@ type PanelAnimationDirection = 'opening' | 'closing'
 type AnimatedResizablePanelOptions = {
   enabled?: boolean
   panelState: ResizablePanelState
+  fillRemainingSpace?: boolean
   defaultOpenSize: number
   minOpenSize: number
   requestVersion?: number
@@ -133,6 +134,7 @@ type AnimatedResizablePanel = {
 const useAnimatedResizablePanel = ({
   enabled = true,
   panelState,
+  fillRemainingSpace = false,
   defaultOpenSize,
   minOpenSize,
   requestVersion = 0,
@@ -303,10 +305,13 @@ const useAnimatedResizablePanel = ({
       return
     }
 
+    // The side panels own the initial split. Resizing the center here would reopen
+    // a collapsed preview or overwrite its restored size.
+    if (fillRemainingSpace && !shouldAnimate) return
     animatePanelSize(Math.max(lastOpenSizeRef.current, minOpenSize), 'opening', {
       animate: shouldAnimate
     })
-  }, [animatePanelSize, enabled, minOpenSize, panelState, requestVersion])
+  }, [animatePanelSize, enabled, fillRemainingSpace, minOpenSize, panelState, requestVersion])
 
   useEffect(
     () => () => {
@@ -772,6 +777,7 @@ const WorkspacePanelLayout = ({
   const conversation = useAnimatedResizablePanel({
     enabled: !isMobile,
     panelState: collapsed ? 'collapsed' : 'open',
+    fillRemainingSpace: true,
     defaultOpenSize: 44,
     minOpenSize: 30,
     onPanelStateChange: setConversationState,
@@ -921,16 +927,16 @@ const WorkspacePanelLayout = ({
           <ResizablePanel
             id="main-content"
             panelRef={conversation.panelRef}
-            defaultSize="60%"
+            defaultSize={isMobile ? '100%' : undefined}
             minSize={isMobile ? '30%' : conversation.minSize}
-            collapsible={!isMobile}
+            collapsible={!isMobile && preview.state === 'open'}
             collapsedSize="0%"
             onResize={(size, _id, previous) => {
               if (!isMobile) conversation.onResize(size, previous)
             }}
           >
             {isMobile ? (
-              conversationNode
+              <div className="h-full" ref={setLeftBody} />
             ) : (
               <div className="relative h-full">
                 {tabSlots('conversation')}
@@ -981,14 +987,15 @@ const WorkspacePanelLayout = ({
             </div>
           </PreviewPanel>
         </ResizablePanelGroup>
-        {!isMobile && (
-          <PaneContentHost
-            target={slots[primaryPane].body}
-            active={!isEmptyPane(primaryPane) && !tabs[primaryPane].active?.startsWith('preview:')}
-          >
-            {conversationNode}
-          </PaneContentHost>
-        )}
+        <PaneContentHost
+          target={slots[primaryPane].body}
+          active={
+            isMobile ||
+            (!isEmptyPane(primaryPane) && !tabs[primaryPane].active?.startsWith('preview:'))
+          }
+        >
+          {conversationNode}
+        </PaneContentHost>
         {!isMobile && secondaryConversation && (
           <PaneContentHost target={rightBody} active={!tabs.preview.active?.startsWith('preview:')}>
             {secondaryConversation}

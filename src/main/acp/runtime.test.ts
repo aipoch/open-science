@@ -14663,7 +14663,7 @@ describe('ACP runtime session management', () => {
     await runtime.sendPrompt({ sessionId: 'directory-session', text: 'find the data' })
     const first = agent.prompts.at(-1)?.text ?? ''
     expect(first).toContain('<open_science_local_access>')
-    expect(first).toContain('Current working directory: "/workspace"')
+    expect(first).toContain(`Current working directory: ${JSON.stringify(resolve('/workspace'))}`)
     expect(first).not.toContain('Local folder access has changed.')
     // An unchanged grant set is not re-delivered on the next turn.
     await runtime.sendPrompt({ sessionId: 'directory-session', text: 'summarize' })

@@ -14,7 +14,7 @@ import {
   sweepOwnedTemporaryDirectories
 } from '../owned-temporary-directory'
 import { randomUUID } from 'node:crypto'
-import { constants, existsSync, realpathSync } from 'node:fs'
+import { constants, existsSync, realpathSync, statSync } from 'node:fs'
 import { access, copyFile, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -106,8 +106,8 @@ import {
   type CodexDetectDeps
 } from './codex-detect'
 import {
+  assertPiAdapter,
   isPiAdapterAvailable,
-  isPiRuntimeReady,
   piAdapterPath,
   managedPiRoot,
   resolvePiExecutable as resolveManagedPiExecutable
@@ -564,6 +564,9 @@ export class AgentRuntimeManager {
   private preflightRuntimeProbe: ReusableRuntimeProbe | undefined
   private pendingNpmAvailability?: Promise<boolean>
   private npmAvailableUntil = 0
+  private piProbe?: { installation: string; result: Promise<string> }
+  // Invalidating a cached installation must not drop ownership of a running smoke process.
+  private readonly pendingPiProbes = new Set<Promise<string>>()
   private lastOpencodeLaunchProbe?: { executableKey: string; version: string; expiresAt: number }
   private readonly installManagedClaudeAcpImpl: typeof installManagedClaudeAcp
   private readonly installManagedClaudeImpl: (
@@ -598,7 +601,12 @@ export class AgentRuntimeManager {
     this.shutdownAbort.abort()
     const completion = this.activeInstallCompletion
     this.activeInstallAbort?.abort()
-    await Promise.allSettled([completion, this.pendingNpmAvailability, ...this.activeDetections])
+    await Promise.allSettled([
+      completion,
+      this.pendingNpmAvailability,
+      ...this.pendingPiProbes,
+      ...this.activeDetections
+    ])
     const cleanupFailure = await completion
     if (cleanupFailure) throw cleanupFailure
   }
@@ -689,7 +697,7 @@ export class AgentRuntimeManager {
       // Spawn the ACP smoke process only when Pi is selected; checkEnvironment owns the same probe.
       const piReady =
         agentFrameworkId === 'pi'
-          ? await isPiRuntimeReady({ configRoot: this.configRoot })
+          ? await this.checkPiReadiness()
           : isPiAdapterAvailable({ configRoot: this.configRoot })
       signal.throwIfAborted()
       const framework = getAgentFramework(agentFrameworkId)
@@ -759,7 +767,57 @@ export class AgentRuntimeManager {
   }
 
   async resolvePiExecutable(): Promise<string> {
-    return resolveManagedPiExecutable({ configRoot: this.configRoot })
+    return this.probePi(false)
+  }
+
+  private piInstallation(): string {
+    // A managed install atomically replaces pi-managed, even for the same version.
+    const root = statSync(managedPiRoot(this.configRoot), { bigint: true })
+    return `${root.dev}:${root.ino}:${root.ctimeNs}`
+  }
+
+  private async probePi(refresh: boolean): Promise<string> {
+    this.shutdownAbort.signal.throwIfAborted()
+    const options = { configRoot: this.configRoot }
+    const current = this.piProbe
+    let installation: string
+    try {
+      installation = this.piInstallation()
+      if (current?.installation === installation) {
+        if (this.pendingPiProbes.has(current.result)) return current.result
+        if (!refresh) {
+          // Reuse ACP initialization only. The adapter and its permission guard
+          // must still match the pinned hashes on every subsequent launch.
+          assertPiAdapter(piAdapterPath(options), options)
+          return current.result
+        }
+      }
+    } catch (error) {
+      this.piProbe = undefined
+      throw error
+    }
+    const result: Promise<string> = resolveManagedPiExecutable(options)
+      .then((path): string => {
+        if (this.piProbe?.result !== result || this.piInstallation() !== installation)
+          throw new Error('Pi installation changed during initialization.')
+        return path
+      })
+      .catch((error) => {
+        if (this.piProbe?.result === result) this.piProbe = undefined
+        throw error
+      })
+      .finally(() => this.pendingPiProbes.delete(result))
+    this.pendingPiProbes.add(result)
+    this.piProbe = { installation, result }
+    return result
+  }
+
+  private async checkPiReadiness(): Promise<boolean> {
+    // Explicit diagnostics always run a real probe, joining an ongoing one.
+    return this.probePi(true).then(
+      () => true,
+      () => false
+    )
   }
 
   async checkEnvironment(): Promise<EnvironmentCheckResult> {
@@ -802,9 +860,7 @@ export class AgentRuntimeManager {
                   : npmBinDirsForCheck(codexDeps.resolveNpmBinDirs, signal)
             })
           ),
-          agentFrameworkId === 'pi'
-            ? isPiRuntimeReady({ configRoot: this.configRoot })
-            : Promise.resolve(false)
+          agentFrameworkId === 'pi' ? this.checkPiReadiness() : Promise.resolve(false)
         ])
 
       signal.throwIfAborted()
@@ -1200,6 +1256,7 @@ export class AgentRuntimeManager {
       installId,
       async (signal) => {
         const registries = await this.resolveManagedRegistries('pi', signal)
+        this.piProbe = undefined
         return this.installManagedPiImpl({
           configRoot: this.configRoot,
           installId,
@@ -1216,6 +1273,7 @@ export class AgentRuntimeManager {
     const settings = await this.repository.getSettings()
     const result = await this.runExclusiveInstall(`uninstall-pi-${Date.now()}`, async () => {
       await uninstallManagedPi(this.configRoot)
+      this.piProbe = undefined
       await this.autoSwitchAwayFrom('pi')
       return { installId: 'uninstall-pi', ok: true }
     })

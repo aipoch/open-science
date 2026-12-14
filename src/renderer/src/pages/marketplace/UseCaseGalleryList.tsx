@@ -152,10 +152,22 @@ export const UseCaseGalleryList = ({
   // Restore once after cards exist; later refreshes and user scrolling remain locally owned.
   useLayoutEffect(() => {
     if (!pendingRestore.current || (!items.length && catalogStatus === 'loading')) return
-    const snapshot = pendingRestore.current
-    pendingRestore.current = undefined
-    if (viewportRef.current && snapshot.category === activeCategory)
-      restorePosition(viewportRef.current, snapshot)
+    const viewport = viewportRef.current
+    if (!viewport) return
+    const restore = (): void => {
+      const snapshot = pendingRestore.current
+      pendingRestore.current = undefined
+      if (snapshot?.category === activeCategory) restorePosition(viewport, snapshot)
+    }
+    // Portal children can mount before the pane is attached or while its tab is hidden.
+    if (viewport.clientWidth && viewport.clientHeight) return restore()
+    const observer = new ResizeObserver(() => {
+      if (!viewport.clientWidth || !viewport.clientHeight) return
+      observer.disconnect()
+      restore()
+    })
+    observer.observe(viewport)
+    return () => observer.disconnect()
   }, [items, catalogStatus, activeCategory])
   const filtered = useMemo(
     () =>
