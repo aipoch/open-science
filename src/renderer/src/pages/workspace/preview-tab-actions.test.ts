@@ -237,6 +237,26 @@ describe('runPreviewTabAction', () => {
     })
   })
 
+  it('requests lossless HTML compression when downloading a local Film tab', async () => {
+    const deps = createDeps()
+    const item = createFileItem({
+      id: 'research-video-saved-player',
+      source: 'local',
+      format: 'html',
+      name: 'Film.html',
+      path: '/workspace/player.html'
+    })
+
+    await runPreviewTabAction('download', item, deps)
+
+    expect(deps.saveManagedFile).toHaveBeenCalledExactlyOnceWith({
+      source: 'local',
+      path: item.path,
+      suggestedName: item.name,
+      compactResearchFilm: true
+    })
+  })
+
   it('propagates a download rejection to the menu owner', async () => {
     const failure = new Error('disk full')
     const deps = createDeps({ saveManagedFile: vi.fn().mockRejectedValue(failure) })
