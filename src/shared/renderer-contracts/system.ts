@@ -100,6 +100,11 @@ export const databaseStartupGetStateContracts = {
     [DESKTOP_RUNTIME_RECOVERY_CHANNELS.quit, ELECTRON],
     { optionalRoot: true }
   ),
+  'desktopRuntime.quitAndReopen': callable<() => Promise<void>>()(
+    'desktop-runtime',
+    [DESKTOP_RUNTIME_RECOVERY_CHANNELS.quitAndReopen, ELECTRON],
+    { optionalRoot: true }
+  ),
   'desktopRuntime.onStateChanged': callable<
     (listener: AcpListener<DesktopRuntimeRecoveryState>) => RemoveListener
   >()('desktop-runtime', [DESKTOP_RUNTIME_RECOVERY_CHANNELS.stateChanged, ELECTRON_EVENT], {

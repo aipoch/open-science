@@ -1,3 +1,7 @@
+import {
+  serveWindowsRecoveryProof,
+  type WindowsRecoveryProof
+} from './credential-identity/recovery-inventory'
 import { CREDENTIAL_AUTHORIZATION_TIMEOUT_MS } from './credential-identity/identity-contract'
 import {
   readServiceLifetime,
@@ -634,6 +638,7 @@ export async function startOrAttachDesktopBackend(options: {
   entry: string
   packaged: boolean
   args?: readonly string[]
+  windowsRecoveryProof?: WindowsRecoveryProof
   credentialInventory?: readonly Buffer[]
   credentialInventoryCapturedAt?: number
   timeoutMs?: number
@@ -675,6 +680,8 @@ export async function startOrAttachDesktopBackend(options: {
   }
   // A direct backend/CLI process may inherit a stale handoff path from its parent. Never let a
   // launch without a fresh snapshot read or remove that unrelated file.
+  delete env.OPEN_SCIENCE_WINDOWS_RECOVERY
+  if (options.windowsRecoveryProof) env.OPEN_SCIENCE_WINDOWS_RECOVERY = attemptId
   delete env.OPEN_SCIENCE_CREDENTIAL_INVENTORY_PATH
   delete env.OPEN_SCIENCE_CREDENTIAL_INVENTORY_SHA256
   if (options.packaged) {
@@ -703,6 +710,7 @@ export async function startOrAttachDesktopBackend(options: {
   }
   delete env.ELECTRON_RUN_AS_NODE
   let child: ChildProcess
+  let stopProof: (() => void) | undefined
   let failure: Error | undefined
   let status: BackendStartupStatus | undefined
   const startedAt = Date.now()
@@ -760,6 +768,8 @@ export async function startOrAttachDesktopBackend(options: {
     child.on('error', onError)
     child.on('message', onMessage)
     options.onSpawn?.(child)
+    if (options.windowsRecoveryProof)
+      stopProof = serveWindowsRecoveryProof(child, attemptId, options.windowsRecoveryProof)
   } catch (error) {
     if (credentialInventoryPath) await removeCredentialInventory(credentialInventoryPath)
     throw error
@@ -844,6 +854,7 @@ export async function startOrAttachDesktopBackend(options: {
     }
     throw error
   } finally {
+    stopProof?.()
     child.off('message', onMessage)
     if (child.connected) child.disconnect()
     child.off('error', onError)

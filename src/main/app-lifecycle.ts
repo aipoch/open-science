@@ -97,7 +97,7 @@ export type AppLifecycleDeps = {
   quit: () => void
   holdPendingLaunchOnQuit?: () => void
   resumePendingLaunchAfterCancelledQuit?: () => void
-  forwardPendingLaunchOnExit?: () => void
+  forwardPendingLaunchOnExit?: (cleanOrdinaryQuit: boolean) => void
   beforeExit?: (
     cleanOrdinaryQuit: boolean
   ) => void | Promise<void | { run: () => Promise<void>; timeoutMs: number }>
@@ -113,6 +113,8 @@ export type AppLifecycleDeps = {
   // Remote hosts refresh authoritative work before each confirmation and final quit boundary.
   // Returning true invalidates consent for a previous work snapshot.
   refreshQuitState?: () => Promise<boolean>
+  // The disconnected window cannot resolve a revision conflict against the service.
+  isRuntimeDisconnected?: () => boolean
   // A failed remote preparation/stop must leave the desktop alive instead of orphaning its server.
   requireCleanBackendShutdown?: boolean
   onQuitError?: (error: unknown) => void
@@ -236,7 +238,11 @@ export const installAppLifecycle = (
     outcome === 'conflict' || outcome === 'renderer-failed' ? outcome : undefined
   const rendererPersistenceNeedsConsent = (
     outcome: RendererSessionPersistenceFlushOutcome
-  ): boolean => outcome === 'timeout' || outcome === 'send-failed' || outcome === 'renderer-failed'
+  ): boolean =>
+    outcome === 'timeout' ||
+    outcome === 'send-failed' ||
+    outcome === 'renderer-failed' ||
+    (outcome === 'conflict' && deps.isRuntimeDisconnected?.() === true)
   const shutdownTrigger = (): ApplicationShutdownTrigger => {
     try {
       return deps.shutdownTrigger?.() ?? currentApplicationShutdownTrigger()
@@ -389,7 +395,7 @@ export const installAppLifecycle = (
     } finally {
       try {
         if (!systemShutdownRequested && shutdownTrigger() !== 'system')
-          deps.forwardPendingLaunchOnExit?.()
+          deps.forwardPendingLaunchOnExit?.(cleanOrdinaryQuit)
       } finally {
         deps.app.exit(0)
       }

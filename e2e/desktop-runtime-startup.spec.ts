@@ -2,7 +2,7 @@ import { randomUUID, createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, open, readFile, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test, expect } from '@playwright/test'
@@ -124,10 +124,11 @@ test('installation manifests capture physical ASAR bytes in Electron and reject 
 // eslint-disable-next-line no-empty-pattern
 test('legacy service recheck API hands the startup window to a usable Desktop', async ({}) => {
   test.skip(
-    !['darwin', 'linux'].includes(process.platform) ||
+    !['darwin', 'linux', 'win32'].includes(process.platform) ||
       Boolean(process.env.OPEN_SCIENCE_E2E_EXECUTABLE),
     'Source credential fixture'
   )
+  test.setTimeout(180_000)
   const root = await mkdtemp(join(tmpdir(), 'legacy-recheck-e2e-'))
   const config = join(root, 'config'),
     profile = join(root, 'profile')
@@ -186,6 +187,26 @@ test('legacy service recheck API hands the startup window to a usable Desktop', 
     ).toBeVisible({
       timeout: 30000
     })
+    if (process.platform === 'win32') {
+      const cookiePath = await app.evaluate(async ({ session, safeStorage }) => {
+        if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows encryption unavailable')
+        const store = session.defaultSession
+        await store.cookies.set({
+          url: 'https://fixture.invalid/',
+          name: 'startup',
+          value: 'retained',
+          expirationDate: Math.floor(Date.now() / 1000) + 3600
+        })
+        await store.cookies.flushStore()
+        return store.storagePath
+      })
+      expect(cookiePath).toBeTruthy()
+      // The bootstrap inventory expires while the real Chromium session stays open.
+      await new Promise((resolve) => setTimeout(resolve, 61_000))
+      await expect(
+        open(join(cookiePath!, 'Network', 'Cookies'), 'r').then((handle) => handle.close())
+      ).rejects.toMatchObject({ code: 'EBUSY' })
+    }
     // The current legacy-service UI stops directly; exercise the read-only recovery API here.
     await page.evaluate(() => window.api.runtimeStartup!.recover())
     await expect
@@ -207,6 +228,13 @@ test('legacy service recheck API hands the startup window to a usable Desktop', 
       .poll(() => workspace.evaluate(() => window.api.databaseStartup.getState()))
       .toMatchObject({ phase: 'ready' })
     expect(app.process().exitCode).toBeNull()
+    if (process.platform === 'win32')
+      expect(
+        await app.evaluate(
+          async ({ session }) =>
+            (await session.defaultSession.cookies.get({ name: 'startup' }))[0]?.value
+        )
+      ).toBe('retained')
     expect(
       await workspace.evaluate(
         async (id) => (await window.api.projects.list()).some((project) => project.id === id),

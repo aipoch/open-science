@@ -1,5 +1,31 @@
 import { z } from 'zod'
 
+export const credentialReasonSchema = z.enum([
+  'credential-unavailable',
+  'native-secret-operation-failed',
+  'node-secret-backend-unavailable',
+  'windows-profile-key-unavailable',
+  'invalid-ciphertext',
+  'unsupported-ciphertext-version',
+  'ciphertext-inventory-unavailable',
+  'decryption-failed',
+  'key-missing-for-existing-ciphertext',
+  'credential-access-unavailable',
+  'credential-write-failed',
+  'read-before-key-created',
+  'access-probe-error',
+  'access-not-found',
+  'access-access-blocked',
+  'access-error',
+  'access-unsupported',
+  'initialization-probe-access-blocked',
+  'initialization-probe-error',
+  'initialization-probe-unsupported',
+  'linux-backend-unavailable-or-changed',
+  'linux-credential-unavailable',
+  'unsupported-backend'
+])
+
 // Diagnostic categories, not credential states. No paths, native output or secret bytes.
 const systemCodeSchema = z.enum([
   'EACCES',
@@ -28,6 +54,9 @@ export const windowsCredentialDiagnosticSchema = z
       'profile-key-missing',
       'profile-key-invalid',
       'profile-changed',
+      'key-verification-failed',
+      'live-proof-failed',
+      'profile-verification-failed',
       'validator-start-failed',
       'validator-timeout',
       'validator-failed',
@@ -42,10 +71,11 @@ export const windowsCredentialDiagnosticSchema = z
   })
   .strict()
 
-// Transient inventory context only. This allowlist never carries paths, contents or raw errors.
+// Safe for structured diagnostics. This allowlist never carries paths, contents or raw errors.
 export const inventoryDiagnosticSchema = z
   .object({
     code: z.literal('inventory-failed'),
+    lockedStore: z.enum(['identity-changed', 'unrecognized']).optional(),
     source: z.enum([
       'configuration',
       'settings',
@@ -118,6 +148,29 @@ export const credentialDiagnosticSchema = z.union([
   nativeSecretDiagnosticSchema
 ])
 export type CredentialDiagnostic = z.infer<typeof credentialDiagnosticSchema>
+
+export const credentialFailureClassificationSchema = z
+  .object({ reason: credentialReasonSchema, diagnostic: credentialDiagnosticSchema.optional() })
+  .strict()
+type CredentialFailureClassification = z.infer<typeof credentialFailureClassificationSchema>
+
+// This is the shared allowlist for startup IPC and structured log records. A failure can include
+// raw native details or settings-derived reasons, so only copy parsed classifications.
+export function classifyCredentialFailure(
+  reason: unknown,
+  diagnostic: unknown
+): CredentialFailureClassification {
+  const parsedReason = credentialReasonSchema.safeParse(reason)
+  const parsedDiagnostic = credentialDiagnosticSchema.safeParse(diagnostic)
+  return {
+    reason: parsedReason.success
+      ? parsedReason.data
+      : typeof reason === 'string' && reason.startsWith('linux-')
+        ? 'linux-credential-unavailable'
+        : 'credential-unavailable',
+    ...(parsedDiagnostic.success ? { diagnostic: parsedDiagnostic.data } : {})
+  }
+}
 
 // Messages supplied here are fixed developer strings, never the original exception text.
 export class CredentialInventoryFailure extends Error {

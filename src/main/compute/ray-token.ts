@@ -1,6 +1,10 @@
 import { join } from 'node:path'
 import { isRayBearerEndpoint, normalizeRayDashboardEndpoint } from '@aipoch/compute/ray-endpoint'
-import { readDurableJsonFile, writeDurableJsonFile } from '@aipoch/durable-files'
+import {
+  DurableJsonRecoveryBarrierError,
+  readDurableJsonFile,
+  writeDurableJsonFile
+} from '@aipoch/durable-files'
 import {
   decodeRayTokenDocument,
   rayTokenDocumentMaxBytes,
@@ -59,18 +63,23 @@ export class RayTokenStore {
         assertCredentialAccessAllowed()
         const result = await readDurableJsonFile(
           path,
-          decodeRayTokenDocument,
+          (contents) => {
+            const document = decodeRayTokenDocument(contents)
+            if (
+              document.entries.some(
+                ({ endpoint }) =>
+                  !isRayBearerEndpoint(endpoint) || canonicalEndpoint(endpoint) !== endpoint
+              )
+            )
+              throw new DurableJsonRecoveryBarrierError(
+                'Invalid Ray Dashboard credential document.'
+              )
+            return document
+          },
           {},
-          { maxBytes: rayTokenDocumentMaxBytes }
+          { maxBytes: rayTokenDocumentMaxBytes, preserveInvalidJson: true }
         )
         const entries = result.status === 'found' ? result.value.entries : []
-        if (
-          entries.some(
-            ({ endpoint }) =>
-              !isRayBearerEndpoint(endpoint) || canonicalEndpoint(endpoint) !== endpoint
-          )
-        )
-          throw new Error('Invalid Ray Dashboard credential document.')
         return operation(entries, path)
       })
     operations.set(path, next)

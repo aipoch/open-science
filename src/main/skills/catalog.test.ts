@@ -152,6 +152,7 @@ describe('SkillCatalogModule', () => {
         ...(scenario === 'explicit chip control' ? { selectedSkillIds: [skillId] } : {})
       })
       try {
+        specialist.beginReload()
         await prepare()
         await expect(
           loadSkillDocument(

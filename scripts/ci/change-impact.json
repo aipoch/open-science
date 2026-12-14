@@ -409,6 +409,7 @@
         "src/main/backend-startup-log-retention.ts",
         "src/main/backend-startup-recovery.ts",
         "src/main/desktop-runtime-launcher.ts",
+        "src/main/desktop-runtime-recovery.ts",
         "src/main/node-entry.ts",
         "src/main/notebook/code-risk-adapter.ts",
         "packages/notebook-syntax/src/powershell.ts",

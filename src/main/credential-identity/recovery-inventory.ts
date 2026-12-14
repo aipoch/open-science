@@ -1,3 +1,7 @@
+import type { ChildProcess } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { z } from 'zod'
+import { CredentialIdentityError } from './identity-contract'
 import { CREDENTIAL_INVENTORY_MAX_AGE_MS } from './inventory-handoff'
 
 export type CredentialInventoryLaunchOptions = {
@@ -21,5 +25,99 @@ export function recoveryCredentialInventoryOptions(
   return {
     credentialInventory: ciphertexts,
     credentialInventoryCapturedAt: capturedAt
+  }
+}
+
+export type WindowsRecoveryProof = (challenge: string) => Buffer
+
+export const MAX_PROOF_BYTES = 16 * 1024
+const challengeSchema = z.strictObject({
+  protocolVersion: z.literal(1),
+  kind: z.literal('windows-recovery-challenge'),
+  attemptId: z.string().uuid(),
+  nonce: z.string().regex(/^[0-9a-f]{64}$/)
+})
+const proofSchema = challengeSchema.extend({
+  kind: z.literal('windows-recovery-proof'),
+  encrypted: z
+    .string()
+    .min(1)
+    .max(4 * Math.ceil(MAX_PROOF_BYTES / 3))
+})
+
+// Both ends construct the same fixed-format plaintext. Never encrypt arbitrary IPC input.
+const recoveryChallenge = (attemptId: string, nonce: string): string =>
+  `open-science:windows-recovery:v1:${attemptId}:${nonce}`
+
+export function serveWindowsRecoveryProof(
+  child: ChildProcess,
+  attemptId: string,
+  prove: WindowsRecoveryProof
+): () => void {
+  const stop = (): void => {
+    child.off('message', onMessage)
+    child.off('disconnect', stop)
+  }
+  const onMessage = (message: unknown): void => {
+    // Startup progress messages share this pipe.
+    const request = challengeSchema.safeParse(message)
+    if (!request.success || request.data.attemptId !== attemptId) return
+    stop()
+    if (!child.connected) return
+    const { nonce } = request.data
+    let encrypted: string | null = null
+    try {
+      const proof = prove(recoveryChallenge(attemptId, nonce))
+      if (proof.length && proof.length <= MAX_PROOF_BYTES) encrypted = proof.toString('base64')
+    } catch {
+      // Signal failure immediately without forwarding any native error details.
+    }
+    try {
+      child.send({ ...request.data, kind: 'windows-recovery-proof', encrypted }, () => {
+        /* The child may have disconnected. */
+      })
+    } catch {
+      // Startup cancellation can close the pipe before send.
+    }
+  }
+  child.on('message', onMessage)
+  child.once('disconnect', stop)
+  return stop
+}
+
+export async function requestWindowsRecoveryProof(
+  attemptId: string
+): Promise<{ challenge: string; encrypted: Buffer }> {
+  const reply = Promise.withResolvers<unknown>()
+  const fail = (): void => reply.resolve(null)
+  const timeout = setTimeout(fail, 3_000)
+  try {
+    if (!process.connected || !process.send) throw new Error()
+    const nonce = randomBytes(32).toString('hex')
+    const request = challengeSchema.parse({
+      protocolVersion: 1,
+      kind: 'windows-recovery-challenge',
+      attemptId,
+      nonce
+    })
+    process.once('message', reply.resolve)
+    process.once('disconnect', fail)
+    process.send(request, (error) => {
+      if (error) fail()
+    })
+    const response = proofSchema.parse(await reply.promise)
+    if (response.attemptId !== attemptId || response.nonce !== nonce) throw new Error()
+    const encrypted = Buffer.from(response.encrypted, 'base64')
+    if (encrypted.length > MAX_PROOF_BYTES || encrypted.toString('base64') !== response.encrypted)
+      throw new Error()
+    return { challenge: recoveryChallenge(attemptId, nonce), encrypted }
+  } catch {
+    throw new CredentialIdentityError('windows-profile-key-unavailable', undefined, {
+      code: 'live-proof-failed'
+    })
+  } finally {
+    clearTimeout(timeout)
+    process.off('message', reply.resolve)
+    process.off('disconnect', fail)
   }
 }

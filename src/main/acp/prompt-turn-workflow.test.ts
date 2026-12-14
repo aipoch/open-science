@@ -104,6 +104,7 @@ const deferred = <T>(): Deferred<T> => {
 
 const skillHandle = (kind: 'continue' | 'reload' = 'continue'): TurnSkillHandle => ({
   reloadDecision: { kind },
+  beginReload: vi.fn(),
   prepareProvider: vi.fn(async ({ promptText }) => ({ text: promptText, codexSkillInputs: [] })),
   close: vi.fn()
 })
@@ -387,7 +388,11 @@ const createHarness = (
     prepareContinuationReplay: vi.fn<AcpPromptTurnWorkflowOptions['prepareContinuationReplay']>(
       async () => ({ historyPreamble: 'durable history' })
     ),
-    disconnectForReload: vi.fn(async () => journal.push('disconnect')),
+    disconnectForReload: vi.fn(async (_signal, beforeDisconnect) => {
+      const resumeRequest = beforeDisconnect()
+      journal.push('disconnect')
+      return resumeRequest
+    }),
     resumeAfterReload,
     recordAdmittedPrompt: vi.fn(() => journal.push('handoff')),
     beginRuntimeSessionTurn: input.beginRuntimeSessionTurn,
