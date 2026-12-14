@@ -186,8 +186,29 @@ const createAppWindow = (options: BrowserWindowConstructorOptions): BrowserWindo
   }
   // Remote source guests use their own Session and permission handlers.
   window.webContents.session.setPermissionRequestHandler(
-    (webContents, permission, callback, details) =>
+    (webContents, permission, callback, details) => {
+      if (
+        permission === 'fullscreen' &&
+        !details.isMainFrame &&
+        details.requestingUrl.startsWith('open-science-preview://')
+      ) {
+        const owner = BrowserWindow.fromWebContents(webContents)
+        if (owner && isMainWindow(owner)) {
+          // Only the trusted workspace sets allowfullscreen on a published film iframe.
+          // Check its current URL again on every request, including for previously saved films.
+          void webContents.mainFrame
+            .executeJavaScript(
+              `Array.from(document.querySelectorAll('iframe[allowfullscreen]')).some(frame => frame.src === ${JSON.stringify(details.requestingUrl)})`
+            )
+            .then(
+              (allowed) => callback(allowed === true),
+              () => callback(false)
+            )
+          return
+        }
+      }
       callback(isAllowedRendererPermission(webContents, permission, details))
+    }
   )
   window.webContents.session.setPermissionCheckHandler(
     (webContents, permission, _requestingOrigin, details) =>

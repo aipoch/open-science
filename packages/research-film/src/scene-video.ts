@@ -4,7 +4,7 @@ import { readFile, mkdir, writeFile, rm } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { zipSync } from 'fflate'
 import { z } from 'zod'
-import { SCENE_EXCERPT_PROMPT, sceneSessionExchange, sceneExcerptSchema } from './scene-session.js'
+import { sceneSessionRows, sceneSessionExchange, sceneExcerptSchema } from './scene-session.js'
 import { encodeVideoWav, type SpeechSynthesizer } from './narration.js'
 import { decodeWav } from './remote-speech.js'
 import { researchFilmResources } from './resources.js'
@@ -20,7 +20,7 @@ Each shot has an absolute at, title and treatment (open, middle, close). Use pos
 
 Treat source.scene.layers as a list of opaque control identifiers. Use those exact identifiers as keys. Derive the intended actions from the Session request and scene handoff. For an action, animate the relevant control in shot.layers with [fromSecond,toSecond,fromValue,toValue] and carry its end value into subsequent shots as needed. A layer supports one ramp per shot. If a controllable overlay would hide a camera move, close it before moving and reopen it after arrival when needed. Keep the subject and its changes visible long enough to follow the explanation.
 
-Write for the viewer. Use the supplied scene name for the cover. Start with the visible subject. Use the rendered scene color for the opening. When including session chat, supply excerpt. ${SCENE_EXCERPT_PROMPT} Compose the closing overview independently and center it in the workspace preview. Give each narration cue an absolute at and text. Use short body cues under 12 words for observations, actions and scientific limits. Leave enough time for the words and let movement speak for itself. Omit implementation notes, HTML metadata, camera instructions and debugging history from viewer-facing prose. End with a close shot containing the final cue with role signoff and text "Science, Open to All". ${SCENE_EDITORIAL_PROMPT}`
+Write for the viewer. Use the supplied scene name for the cover. Start with the visible subject. Use the rendered scene color for the opening. The host displays the actual workspace conversation automatically. Compose the closing overview independently and center it in the workspace preview. Give each narration cue an absolute at and text. Use short body cues under 12 words for observations, actions and scientific limits. Leave enough time for the words and let movement speak for itself. Omit implementation notes, HTML metadata, camera instructions and debugging history from viewer-facing prose. End with a close shot containing the final cue with role signoff and text "Science, Open to All". ${SCENE_EDITORIAL_PROMPT}`
 
 export const SCENE_WORLD_PROMPT = `Build a scientific schematic of the findings in the supplied Session. Return strict JSON with a single world array of 3D primitives. Each primitive has kind (sphere, ring, disc, or line), center [x,y,z], radius, axis [x,y,z], color (six-digit hex), and optional short label. For a line, axis is the offset from center to its endpoint. For a ring or disc it is the plane normal. Translate each distinct subject in the research into its own appropriately sized primitive. Honor positions, plane normals, relative sizes, quantities and colors explicitly given in the messages. Use small spheres for small markers. A disc represents a filled plane and a ring represents a circular path. Compose distinct elements around the origin within two units, use camera distances of 4 to 8 units and 38-degree fov. Show relationships described in the research. Mark schematic geometry as illustrative where appropriate. Never invent measured results. Use the colors and proportions of real evidence. Use the supplied tour as the timeline. For a change of position supported by the research, add motion: {from, to, offset:[dx,dy,dz]} to the affected primitive. Times are absolute seconds on the tour. The primitive starts at center, moves during that interval, and stays at center + offset. Line up the movement with the corresponding spoken action. Explicitly set motion to null for a stationary object. For an action such as lifting, translating or approaching, identify which subject changes position, and give that subject a nonzero offset in the direction described by the evidence. A label alone cannot show the action. Check every named feature against the Session before returning the scene.`
 export const sceneWorldSchema = z.object({
@@ -78,6 +78,7 @@ export const sceneVideoTourSchema = z
     series: z.string().min(1).max(100),
     duration: z.number().positive().max(600),
     extensionReason: z.string().trim().min(12).max(400).nullish(),
+    workspaceChat: z.literal('session').optional(),
     excerpt: sceneExcerptSchema.optional(),
     soundCues: z.array(sceneSoundCue).max(128).optional(),
     backgroundMusic: z.enum(['Umbra', 'Phase Relay']).optional(),
@@ -628,7 +629,10 @@ export async function buildSceneVideoPlayer(options: {
     VERSION: options.session?.scene?.versionNumber ? 'v' + options.session.scene.versionNumber : '',
     NUMBER: String(options.session?.sessionNumber ?? '')
   }
+  const sessionRows =
+    tour.workspaceChat === 'session' ? sceneSessionRows(options.session) : undefined
   const workspace = workspaceTemplate
+    .replace('@@CHAT_MODE@@', sessionRows ? 'session' : 'excerpt')
     .replace('v@@VERSION@@', '@@VERSION@@')
     .replace(/@@(\w+)@@/gu, (_, key: string) => escapeHtml(tokens[key] ?? ''))
     .replace('__SCENE_BACKDROP__', () => escapeHtml(tour.theme?.sceneColor ?? '#f4f4f4'))
@@ -637,7 +641,9 @@ export async function buildSceneVideoPlayer(options: {
       '<!-- LIVE FRAME -->',
       '<iframe id="world" title="Live 3D scene" sandbox="allow-scripts"></iframe>'
     )
-    .replace('<!-- SESSION EXCHANGE -->', () => sceneSessionExchange(options.session, tour.excerpt))
+    .replace('<!-- SESSION EXCHANGE -->', () =>
+      sceneSessionExchange(options.session, tour.excerpt, sessionRows)
+    )
   const clock = options.clock ?? []
   const ending = closingSchedule(tour, clock)
   const duration = Math.max(playbackTime(clock, tour.duration), ending?.end ?? 0)
@@ -663,6 +669,7 @@ export async function buildSceneVideoPlayer(options: {
     .replace('<!-- CLOSING SIGNATURE -->', closingLogo)
   const payload = {
     native,
+    workspaceMessageIds: sessionRows?.map((row) => row.id),
     tour,
     duration,
     clock,
