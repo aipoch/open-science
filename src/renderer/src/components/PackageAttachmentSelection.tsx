@@ -19,6 +19,7 @@ import { Tabs, ToggleGroup } from 'radix-ui'
 import { redactSensitiveText } from '@aipoch/diagnostics'
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { ConfirmActionDialog } from './ui/confirm-action-dialog'
 import { Button } from './ui/button'
 import {
   dialogSectionChevronClassName,
@@ -79,6 +80,7 @@ import {
   normalizePackageAttachmentCategoryName,
   packageAttachmentCategoryPath,
   packageAttachmentDraftFromIndex,
+  packageAttachmentFolderContents,
   packageAttachmentDraftNames,
   packageAttachmentKey,
   packageNoteFileDestination,
@@ -108,6 +110,14 @@ import { formatPackageBytes, type PackageSelectionSummary } from '../../../share
 import type { UploadedAttachment } from '../../../shared/uploads'
 
 type Selection = NonNullable<PackageSelectionSummary['packageAttachments']>
+type FolderReview = {
+  id: string
+  name: string
+  draft: PackageAttachmentDraft
+  folders: number
+  files: number
+  trigger: HTMLButtonElement
+}
 type Row = PackageAttachmentDraft['files'][number]
 type Intake = PackageAttachmentFileInput & { replaceNote?: boolean }
 type AttachmentTab = 'files' | PackageResourceKind
@@ -173,47 +183,49 @@ function AttachmentDeleteButton({
   prompt,
   confirmLabel,
   disabled,
-  blockedReason,
+  onReview,
   onConfirm
 }: {
   label: string
   prompt: string
   confirmLabel: string
   disabled: boolean
-  blockedReason?: string
+  onReview?: (trigger: HTMLButtonElement) => void
   onConfirm: () => void
 }): React.JSX.Element {
   const { t } = useTranslation()
+  const button = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-sm"
+      aria-label={label}
+      disabled={disabled}
+      className="rounded-md border-0 text-muted-foreground hover:bg-foreground/8 hover:text-destructive dark:hover:bg-foreground/12"
+      onClick={onReview ? (event) => onReview(event.currentTarget) : undefined}
+    >
+      <Trash2 className="size-3.5" aria-hidden="true" />
+    </Button>
+  )
+  const trigger = (
+    <TooltipProvider>
+      <Tooltip>
+        <TooltipTrigger
+          asChild
+          onFocus={(event) => {
+            if (!event.currentTarget.matches(':focus-visible')) event.preventDefault()
+          }}
+        >
+          {onReview ? button : <PopoverTrigger asChild>{button}</PopoverTrigger>}
+        </TooltipTrigger>
+        <TooltipContent>{label}</TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  )
+  if (onReview) return trigger
   return (
     <Popover>
-      <TooltipProvider>
-        <Tooltip>
-          <TooltipTrigger
-            asChild
-            onFocus={(event) => {
-              if (!event.currentTarget.matches(':focus-visible')) event.preventDefault()
-            }}
-          >
-            <PopoverTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label={label}
-                aria-disabled={blockedReason ? true : undefined}
-                disabled={disabled}
-                className="rounded-md border-0 text-muted-foreground hover:bg-foreground/8 hover:text-destructive aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground dark:hover:bg-foreground/12 dark:aria-disabled:hover:bg-transparent"
-                onClick={(event) => {
-                  if (blockedReason) event.preventDefault()
-                }}
-              >
-                <Trash2 className="size-3.5" aria-hidden="true" />
-              </Button>
-            </PopoverTrigger>
-          </TooltipTrigger>
-          <TooltipContent>{blockedReason ?? label}</TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
+      {trigger}
       <PopoverPanel
         aria-label={prompt}
         align="end"
@@ -232,7 +244,7 @@ function AttachmentDeleteButton({
                 type="button"
                 size="xs"
                 variant="destructive"
-                disabled={disabled || Boolean(blockedReason)}
+                disabled={disabled}
                 onClick={onConfirm}
               >
                 {confirmLabel}
@@ -486,6 +498,7 @@ export function PackageAttachmentSelection({
   const uploadTarget = useRef<string | null>(null)
   const noteInput = useRef<HTMLInputElement>(null)
   const draftRef = useRef(draft)
+  const [folderReview, setFolderReview] = useState<FolderReview>()
   const deleting = useRef(false)
   const [deletionPending, setDeletionPending] = useState(false)
   const [saveError, setSaveError] = useState<{ details: string }>()
@@ -574,8 +587,8 @@ export function PackageAttachmentSelection({
       const notice = current[owner]
       return notice ? { ...current, [owner]: { ...notice, dismissed: true } } : current
     })
-  const deleteSavedAttachment = async (
-    attachmentId: string,
+  const deleteAttachment = async (
+    target: string | FolderReview,
     owner: AttachmentTab
   ): Promise<void> => {
     if (deleting.current || controller.current || selection.readOnly) return
@@ -585,29 +598,51 @@ export function PackageAttachmentSelection({
     dismissUploadNotice(owner)
     try {
       if (!(await draftSave.flush())) return
-      const result = await window.api.sessions.packageOperation({
-        action: 'delete-attachment',
-        operationId,
-        attachmentId,
-        baseRevision: draftRef.current.baseRevision
-      })
+      const result = await window.api.sessions.packageOperation(
+        typeof target === 'string'
+          ? {
+              action: 'delete-attachment',
+              operationId,
+              attachmentId: target,
+              baseRevision: draftRef.current.baseRevision
+            }
+          : {
+              action: 'delete-attachment-folder',
+              operationId,
+              categoryId: target.id,
+              expected: {
+                baseRevision: target.draft.baseRevision,
+                categories: target.draft.categories,
+                files: target.draft.files
+              }
+            }
+      )
       const attachments = result?.summary?.packageAttachments
       if (result?.id === operationId && attachments) {
         const next =
           result.packageAttachmentDraft ?? packageAttachmentDraftFromIndex(attachments.index)
         draftRef.current = next
         setDraft(next)
+        if (
+          categoryEditor?.parentId &&
+          !next.categories.some((c) => c.id === categoryEditor.parentId)
+        )
+          closeCategoryEditor()
       }
     } catch (error) {
       setUploadNotice({
         tab: owner,
-        message: t('Could not remove the attachment. Try again.'),
+        message:
+          typeof target === 'string'
+            ? t('Could not remove the attachment. Try again.')
+            : t('Could not delete the folder. Review the attachments and try again.'),
         details: redactSensitiveText(error instanceof Error ? error.message : String(error)).slice(
           0,
           4096
         )
       })
     } finally {
+      if (typeof target !== 'string') setFolderReview(undefined)
       deleting.current = false
       setDeletionPending(false)
       syncBusy()
@@ -1020,7 +1055,7 @@ export function PackageAttachmentSelection({
       return resource && packageResourceKey(resource) === key
     })
     if (saved?.id) {
-      void deleteSavedAttachment(saved.id, resource.kind)
+      void deleteAttachment(saved.id, resource.kind)
       return
     }
     update({
@@ -1464,7 +1499,7 @@ export function PackageAttachmentSelection({
                 disabled={editingDisabled}
                 onConfirm={() => {
                   if (f.id) {
-                    void deleteSavedAttachment(f.id, 'files')
+                    void deleteAttachment(f.id, 'files')
                     return
                   }
                   const current = draftRef.current
@@ -1580,12 +1615,20 @@ export function PackageAttachmentSelection({
                   label={t('Delete category')}
                   prompt={t('Delete “{{name}}”?', { name: c.name })}
                   confirmLabel={t('Delete')}
-                  blockedReason={
-                    files.some((f) => f.categoryId === c.id)
-                      ? t('Move or delete the files in this category first.')
-                      : draft.categories.some((category) => category.parentId === c.id)
-                        ? t('Delete the subfolders first.')
-                        : undefined
+                  onReview={
+                    rows.length || draft.categories.some((category) => category.parentId === c.id)
+                      ? (trigger) => {
+                          const folder = packageAttachmentFolderContents(draft, c.id)
+                          setFolderReview({
+                            id: c.id,
+                            name: c.name,
+                            draft,
+                            folders: folder.categoryIds.size - 1,
+                            files: folder.files.length,
+                            trigger
+                          })
+                        }
+                      : undefined
                   }
                   disabled={editingDisabled}
                   onConfirm={() => {
@@ -2080,6 +2123,36 @@ export function PackageAttachmentSelection({
           }}
         />
       </div>
+      {folderReview && (
+        <ConfirmActionDialog
+          open
+          destructive
+          title={t('Delete folder “{{name}}”?', { name: folderReview.name })}
+          description={t('Subfolders: {{folders}} · Files: {{files}}', {
+            folders: folderReview.folders,
+            files: folderReview.files
+          })}
+          cancelLabel={t('Cancel')}
+          confirmLabel={t('Confirm deletion')}
+          loading={deletionPending}
+          onCancel={() => setFolderReview(undefined)}
+          onConfirm={() => void deleteAttachment(folderReview, 'files')}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault()
+            const trigger = folderReview.trigger
+            const target = trigger.isConnected
+              ? trigger
+              : tabListRef.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')
+            target?.focus({ preventScroll: true })
+          }}
+        >
+          <p className="mt-3 text-sm text-muted-foreground">
+            {t(
+              'This will permanently delete the folder and its contents from this Session. This cannot be undone. Original files on your computer will not be affected.'
+            )}
+          </p>
+        </ConfirmActionDialog>
+      )}
       {intake?.owner === 'note' && (
         <div className="flex items-center gap-2 px-3 py-2">
           <progress aria-label={t('Upload progress')} max="100" value={intake.progress ?? 0} />

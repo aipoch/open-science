@@ -805,15 +805,18 @@ export class SessionPackageDesktop {
         }
       })
     }
-    if (request.action === 'delete-attachment') {
-      return this.operations.deleteAttachment(request, (session) =>
+    if (request.action === 'delete-attachment' || request.action === 'delete-attachment-folder') {
+      return this.operations.deleteAttachment(request, (session, target, revision) =>
         this.options.withDataRootWrite(async () => {
-          const index = await this.options.service.packageAttachments.remove(
-            session,
-            request.attachmentId,
-            request.baseRevision
-          )
-          this.options.onAttachmentsCommitted?.(session.projectId, 'delete')
+          const store = this.options.service.packageAttachments
+          const index =
+            'attachmentId' in target
+              ? await store.remove(session, target.attachmentId, revision)
+              : await store.removeFolder(session, target, revision)
+          if ('pendingIds' in target)
+            await discardPackageAttachmentTransfers(request.operationId, target.pendingIds)
+          if (index && index.revision !== revision)
+            this.options.onAttachmentsCommitted?.(session.projectId, 'delete')
           return index
         })
       )
