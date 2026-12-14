@@ -34,7 +34,7 @@ const call = (
 // SearchItems returns locked/unlocked paths without requesting secrets. ReadAlias/Locked verify
 // an available, unlocked default collection: libsecret initializes it even for an existing key.
 // Never invoke Unlock, OpenSession, GetSecrets, CreateItem or any write from this metadata probe.
-export const probeLinuxCredentialIdentity = (appName: string): IdentityProbeResult => {
+const probe = (appName: string, previousItems?: readonly string[]): IdentityProbeResult => {
   try {
     const result = call(servicePath, serviceInterface, 'SearchItems', 'a{ss}', [
       '1',
@@ -57,7 +57,14 @@ export const probeLinuxCredentialIdentity = (appName: string): IdentityProbeResu
       reportFailure('SearchItems', 'multiple-unlocked-items')
       return { status: 'error' }
     }
+    if (previousItems?.length && previousItems[0] !== unlocked[0]) {
+      reportFailure('SearchItems', 'item-changed')
+      return { status: 'access-blocked' }
+    }
     const alias = call(servicePath, serviceInterface, 'ReadAlias', 's', ['default'])
+    // Only "/" means the default collection is absent. Recheck the entire snapshot once
+    // so a disappearing key cannot be mistaken for a fresh profile.
+    if (!previousItems && alias.length === 1 && alias[0] === '/') return probe(appName, unlocked)
     if (alias.length !== 1 || !objectPath(alias[0])) {
       reportFailure('ReadAlias', 'default-collection-unavailable')
       return { status: 'access-blocked' }
@@ -86,3 +93,5 @@ export const probeLinuxCredentialIdentity = (appName: string): IdentityProbeResu
     return { status: 'error', reason: 'linux-secret-service-metadata-unavailable' }
   }
 }
+
+export const probeLinuxCredentialIdentity = (appName: string): IdentityProbeResult => probe(appName)
