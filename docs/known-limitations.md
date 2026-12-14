@@ -153,11 +153,9 @@ this review. Release-specific changes belong in the [release notes](../release-n
   in, forking, running code, exporting data, or uploading files. The imported session is read-only,
   and continuing the work needs a fork you approve. An import without a preset project now asks for
   a destination project first, so the place a package lands is chosen before anything is written.
-  A package can also carry supplemental attachments — the files chosen at export, each with a
-  category — and a shared [Markdown or HTML introduction](compatibility.md#session-package-introductions).
-  Those files are material too. They travel with the
-  package through an import, a re-export, and a fork, so a fork carries them onward to whoever
-  receives it. A package pasted from the clipboard is imported rather than attached, so it arrives
+  Treat supplemental files and the Markdown or HTML introduction as research material too.
+  Anyone who receives a re-export or fork also receives these files.
+  A package pasted from the clipboard is imported rather than attached, so it arrives
   the same way a dropped package does. The import copies no provider, model, API key, or OAuth
   session into the receiving profile, and an installation that predates a package feature may not
   read it.

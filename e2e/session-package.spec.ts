@@ -1412,14 +1412,15 @@ test('opens the imported HTML chart and its indexed CSV in separate workspace ta
   const frame = panel.frameLocator('iframe[title="Preview of introduction.html"]')
   await expect(frame.locator('svg polyline')).toHaveCount(2)
   await expect(frame.locator('svg polyline').first()).toBeVisible()
-  await frame.getByRole('button', { name: '毫米', exact: true }).click()
+  await expect(frame.locator('#reading')).toContainText('1.8 cm')
+  await frame.getByRole('button', { name: 'Millimeters', exact: true }).click()
   await expect(frame.locator('#reading')).toContainText('18 mm')
-  const figure = frame.locator('img[alt="株高趋势"]')
+  const figure = frame.locator('img[alt="Seedling height trend"]')
   await expect(figure).toHaveJSProperty('naturalWidth', 80)
   await figure.evaluate((image: HTMLImageElement) => image.click())
   await page.screenshot({ path: testInfo.outputPath('workspace-introduction.png') })
   await expect(note).toHaveAttribute('aria-selected', 'true')
-  await frame.locator('img[alt="查看数据"]').click()
+  await frame.locator('img[alt="View data"]').click()
   const imageTab = panel.getByRole('tab', { name: 'figure.png', exact: true })
   await expect(panel.getByRole('tab', { name: 'example_data.csv', exact: true })).toHaveAttribute(
     'aria-selected',
@@ -1441,8 +1442,8 @@ test('opens the imported HTML chart and its indexed CSV in separate workspace ta
   await page.screenshot({ path: testInfo.outputPath('workspace-image.png') })
   await note.click()
   await expect(note).toHaveAttribute('aria-selected', 'true')
-  await expect(frame.getByRole('heading', { name: '六日幼苗观测' })).toBeVisible()
-  await expect(frame.getByRole('button', { name: '毫米' })).toBeVisible()
+  await expect(frame.getByRole('heading', { name: 'Seedling growth over six days' })).toBeVisible()
+  await expect(frame.getByRole('button', { name: 'Millimeters' })).toBeVisible()
 })
 
 test('commits supplemental files and Markdown only after confirming the package selection', async ({

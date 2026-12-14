@@ -19,31 +19,9 @@ These promises apply on the documented supported platforms and with the required
 credentials available. They do not guarantee identical model responses, third-party service
 availability, scientific conclusions or byte-for-byte reproduction of an analysis.
 
-## Session package introductions
-
-In `attachment/attachment.json`, `introductionFormat` selects either `introduction.md` (`md`)
-or `introduction.html` (`html`). A missing field means Markdown. Readers validate the original
-package before selecting the introduction. They never substitute the other format if the selected
-file is absent. If filtering leaves no files or resource references, public readers hide the
-attachment list.
-
-| Reader                                     | Introduction preview                                                                                              | Inline package images                                                                            |
-| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| Open-Science editor and imported workspace | Sandboxed HTML up to 1 MiB and 10,000 parsed nodes. Local SVG, buttons and inline scripts can run in the sandbox. | PNG, JPEG, GIF, WebP and AVIF up to 8 MiB each. HTML allows 32 distinct images and 64 MiB total. |
-| Open-Science case dialog                   | Static HTML up to 1 MiB, 10,000 nodes and 80 levels.                                                              | Same image formats and limits as the workspace.                                                  |
-| Public case details and Replay             | Static HTML or Markdown up to 2 MiB. The HTML parser allows 20,000 nodes and 64 levels.                           | The same raster formats plus BMP, up to 16 MiB each, 16 distinct files and 64 MiB total.         |
-
-The editor pages existing or uploaded introductions over 512 KiB in 64 KiB chunks. It does
-not preview partial HTML. Desktop Markdown readers page long notes in chunks up to 1 MiB
-and apply the 8 MiB limit to each package image. Remote Markdown images require reader approval
-on Desktop. Public pages and static HTML readers omit external images, SVG, buttons and scripts.
-Include key values as text or attach a PNG so readers can follow interactive charts on those pages.
-
-Use `./figure.png` or `./attachment/figure.png` for a sibling file. A bare package image opens
-its attachment in a separate tab when reading. An enclosing link takes precedence. Resource links
-such as `./.resources/skill/methods` also accept the `attachment/` prefix. The leading `./` is
-optional. Encode each filename or resource ID as one URL segment. Links resolve only against the
-current package index.
+A `.science` package can include either `introduction.md` or `introduction.html`.
+The `introductionFormat` field in `attachment/attachment.json` defaults to `md`.
+Public case pages and Replay show static HTML, so include text or a PNG for interactive charts.
 
 ## Version and deprecation rules
 

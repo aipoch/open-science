@@ -1,8 +1,8 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>六日幼苗观测</title>
+    <title>Seedling growth over six days</title>
     <style>
       main {
         max-width: 36rem;
@@ -27,22 +27,26 @@
   </head>
   <body>
     <main>
-      <h1>六日幼苗观测</h1>
-      <div role="group" aria-label="株高单位">
-        <button type="button" data-unit="cm" aria-pressed="true">厘米</button>
-        <button type="button" data-unit="mm" aria-pressed="false">毫米</button>
+      <h1>Seedling growth over six days</h1>
+      <div role="group" aria-label="Height unit">
+        <button type="button" data-unit="cm" aria-pressed="true">Centimeters</button>
+        <button type="button" data-unit="mm" aria-pressed="false">Millimeters</button>
       </div>
       <figure>
         <svg viewBox="0 0 440 160" role="img" aria-labelledby="chart-title">
-          <title id="chart-title">六日平均株高：自然光组与遮阴组</title>
+          <title id="chart-title">
+            Mean seedling height in natural light and shade over six days
+          </title>
           <polyline stroke="seagreen" points="45,100 117,90 189,74 261,60 333,44 405,28" />
           <polyline stroke="sienna" points="45,100 117,94 189,88 261,78 333,70 405,64" />
         </svg>
-        <figcaption aria-live="polite" id="reading">第 6 天，两组平均株高相差 1.8 cm。</figcaption>
+        <figcaption aria-live="polite" id="reading">
+          On day 6, the difference in mean height was 1.8 cm.
+        </figcaption>
       </figure>
-      <img src="attachment/figure.png" alt="株高趋势" />
-      <a href="./example_data.csv"><img src="./figure.png" alt="查看数据" /></a>
-      <a href="./example_data.csv">打开 example_data.csv</a>
+      <img src="attachment/figure.png" alt="Seedling height trend" />
+      <a href="./example_data.csv"><img src="./figure.png" alt="View data" /></a>
+      <a href="./example_data.csv">Open example_data.csv</a>
     </main>
     <script>
       const buttons = document.querySelectorAll('[data-unit]')
@@ -56,7 +60,7 @@
               ? (differenceCm * 10).toFixed(0) + ' mm'
               : differenceCm.toFixed(1) + ' cm'
           document.getElementById('reading').textContent =
-            '第 6 天，两组平均株高相差 ' + value + '。'
+            'On day 6, the difference in mean height was ' + value + '.'
         })
     </script>
   </body>
