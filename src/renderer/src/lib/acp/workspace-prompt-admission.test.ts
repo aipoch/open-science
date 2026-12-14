@@ -23,6 +23,7 @@ import {
 import {
   createInitialSessionState,
   hydrateSession,
+  hydrateSessionSummary,
   toPersistedSession,
   useSessionStore
 } from '../../stores/session-store'
@@ -259,8 +260,8 @@ describe('prompt admission across Main preparation and pending binding', () => {
     expect(useSessionStore.getState().sessions[0].historyPage).toBeUndefined()
   })
 
-  it('tracks staged uploads as publishing from send start through finalization', async () => {
-    mainBoundary()
+  it('keeps uploads publishing and binds the prepared prompt if the seed becomes a summary', async () => {
+    const main = mainBoundary()
     const agent = runtime()
     const staged: UploadedAttachment = {
       id: 'pdf-upload',
@@ -303,8 +304,27 @@ describe('prompt admission across Main preparation and pending binding', () => {
     await vi.waitFor(() => expect(finalizeSession).toHaveBeenCalledOnce())
     expect(usePreviewWorkbenchStore.getState().publishingUploadIds).toContain('pdf-upload')
 
+    // The pending row is selected, so the idle seed can be unloaded while uploads finalize.
+    const seed = main.read()!
+    const summary = hydrateSessionSummary({
+      ...seed,
+      presentedStatus: seed.status,
+      pinned: false,
+      revision: seed.revision!,
+      filesRevision: 0,
+      activeMessageCount: 0,
+      artifactCount: 0,
+      needsStartupRecovery: false
+    })
+    useSessionStore.setState(({ sessions }) => ({
+      sessions: sessions.map((session) => (session.id === seed.id ? summary : session))
+    }))
     releaseFinalize()
-    expect(await sending).toBeDefined()
+    const sent = await sending
+    expect(sent?.sessionId).toBe(seed.id)
+    expect(useSessionStore.getState().selectedSessionId).toBe(seed.id)
+    expect(main.read()?.messages).toMatchObject([{ id: sent?.messageId }])
+    expect(agent.sendPrompt).toHaveBeenCalledOnce()
     await vi.waitFor(() =>
       expect(usePreviewWorkbenchStore.getState().publishingUploadIds).not.toContain('pdf-upload')
     )

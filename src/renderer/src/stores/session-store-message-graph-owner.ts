@@ -736,8 +736,12 @@ export const createSessionMessageGraphOwner = <
     // Main's seed/prepare notification can hydrate the durable identity before createSession binds
     // this pending one. Apply our exact submission intents to that latest authority, preserving
     // concurrent history and metadata, then publish one canonical Session identity.
-    const existingAuthority = state.sessions.find((candidate) => candidate.id === sessionId)
     if (preparationBaseline) {
+      // The idle seed may have been unloaded while the pending row was selected. A summary
+      // or history page cannot replace the complete snapshot returned by preparation.
+      const existingAuthority = state.sessions.find(
+        (candidate) => candidate.id === sessionId && candidate.contentLoaded !== false
+      )
       const authority = applySessionConversationCommands(
         existingAuthority ? toPersistedSession(existingAuthority) : preparationBaseline,
         pendingSessionConversationCommands(sessionId)
