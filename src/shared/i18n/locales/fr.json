@@ -1,5 +1,6 @@
 {
   "common": {
+    "Could not safely remove private data from the session package. Export diagnostics from the session menu for troubleshooting.": "Impossible de retirer les données privées du paquet de la session en toute sécurité. Exportez les diagnostics depuis le menu de la session pour analyser le problème.",
     "The conversation changed. Close and reopen export to review it.": "La conversation a changé. Fermez puis rouvrez l’exportation pour la vérifier.",
     "Approval needed": "Approbation nécessaire",
     "Cancel": "Annuler",
@@ -155,7 +156,6 @@
     "The source files or session changed during export. Retry when edits have finished.": "Les fichiers source ou la session ont été modifiés pendant l’exportation. Réessayez une fois les modifications terminées.",
     "There is not enough space to write the package. Free up disk space and export again.": "L’espace disque est insuffisant pour écrire le paquet. Libérez de l’espace, puis relancez l’exportation.",
     "The package could not be saved in this folder. Choose a writable folder and export again.": "Le paquet n’a pas pu être enregistré dans ce dossier. Choisissez un dossier accessible en écriture et relancez l’exportation.",
-    "This session contains web records that cannot be shared. Choose Export conversation from the session menu to save the messages.": "Cette session contient des données web qui ne peuvent pas être partagées. Pour enregistrer les messages, choisissez « Exporter la conversation » dans le menu de la session.",
     "Could not create the session package. Export diagnostics from the session menu for troubleshooting.": "Impossible de créer le paquet de la session. Exportez les données de diagnostic depuis le menu de la session pour identifier la cause du problème.",
     "Wait for all research activity to finish, then try exporting again.": "Attendez la fin de toutes les activités de recherche, puis réessayez l’exportation.",
     "Credential-like field value": "Valeur de champ pouvant contenir des identifiants",
@@ -9261,7 +9261,6 @@
     "Content exceeded the package size limit": "Le contenu dépassait la taille limite du paquet",
     "Web evidence not included": "Preuves web non incluses",
     "{{component}}: {{total}} · {{reason}}": "{{component}} : {{total}} · {{reason}}",
-    "Required Web execution evidence cannot be shared under the current data policy.": "La politique de données actuelle interdit le partage des preuves d’exécution web requises.",
     "Content unavailable": "Contenu indisponible",
     "Model-generated response": "Réponse générée par le modèle",
     "team": "team",

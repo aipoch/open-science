@@ -3486,7 +3486,14 @@ it('localizes the known required Web evidence export restriction with an isolate
     lng: 'test',
     keySeparator: false,
     nsSeparator: false,
-    resources: { test: { translation: { [error]: 'Localized Web policy restriction' } } },
+    resources: {
+      test: {
+        translation: {
+          'Could not safely remove private data from the session package. Export diagnostics from the session menu for troubleshooting.':
+            'Localized export failure'
+        }
+      }
+    },
     interpolation: { escapeValue: false }
   })
   usePackageOperationStore.setState({ open: true })
@@ -3510,7 +3517,7 @@ it('localizes the known required Web evidence export restriction with an isolate
     )
   )
   const alert = document.querySelector('[role="alert"]')
-  expect(alert?.textContent).toContain('Localized Web policy restriction')
+  expect(alert?.textContent).toContain('Localized export failure')
   expect(alert?.textContent).not.toContain(error)
 })
 

@@ -1,5 +1,6 @@
 {
   "common": {
+    "Could not safely remove private data from the session package. Export diagnostics from the session menu for troubleshooting.": "Не удалось безопасно удалить конфиденциальные данные из пакета сеанса. Для выяснения причины экспортируйте диагностику из меню сеанса.",
     "The conversation changed. Close and reopen export to review it.": "Диалог изменён. Закройте и снова откройте окно экспорта, чтобы проверить его.",
     "Approval needed": "Требуется разрешение",
     "Cancel": "Отмена",
@@ -156,7 +157,6 @@
     "The source files or session changed during export. Retry when edits have finished.": "Исходные файлы или сеанс изменились во время экспорта. Повторите попытку после завершения изменений.",
     "There is not enough space to write the package. Free up disk space and export again.": "Недостаточно места для записи пакета. Освободите место на диске и повторите экспорт.",
     "The package could not be saved in this folder. Choose a writable folder and export again.": "Не удалось сохранить пакет в этой папке. Выберите папку с правом записи и повторите экспорт.",
-    "This session contains web records that cannot be shared. Choose Export conversation from the session menu to save the messages.": "В сеансе есть данные веб-поиска, которыми нельзя поделиться. Чтобы сохранить сообщения, выберите «Экспортировать диалог» в меню сеанса.",
     "Could not create the session package. Export diagnostics from the session menu for troubleshooting.": "Не удалось создать пакет сеанса. Для выяснения причины экспортируйте диагностический пакет через меню сеанса.",
     "Wait for all research activity to finish, then try exporting again.": "Дождитесь завершения всех исследовательских операций и повторите экспорт.",
     "Credential-like field value": "Возможные учётные данные в значении поля",
@@ -9418,7 +9418,6 @@
     "Content exceeded the package size limit": "Содержимое превысило ограничение размера пакета",
     "Web evidence not included": "Не включённые веб-свидетельства",
     "{{component}}: {{total}} · {{reason}}": "{{component}}: {{total}} · {{reason}}",
-    "Required Web execution evidence cannot be shared under the current data policy.": "Текущая политика данных не разрешает распространение обязательных свидетельств веб-выполнения.",
     "Content unavailable": "Содержимое недоступно",
     "Model-generated response": "Ответ, сгенерированный моделью",
     "team": "team",

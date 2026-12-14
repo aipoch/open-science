@@ -369,7 +369,7 @@ it.each([
   [new SessionExportBlockedError('permission'), 'permission request'],
   [
     new Error('Required Web execution evidence cannot be shared under the current data policy.'),
-    'web records that cannot be shared'
+    'Could not safely remove private data'
   ],
   [new ArchiveAvailabilityError('project-archived'), 'Restore the archived project'],
   [

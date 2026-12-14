@@ -81,7 +81,9 @@ import { flushSessionPersistence } from '@/lib/session-persistence/session-persi
 
 const packageErrorText = (error: string | undefined, t: TFunction): string | undefined =>
   error === 'Required Web execution evidence cannot be shared under the current data policy.'
-    ? t('Required Web execution evidence cannot be shared under the current data policy.')
+    ? t(
+        'Could not safely remove private data from the session package. Export diagnostics from the session menu for troubleshooting.'
+      )
     : error
 
 const openPackageSession = (operation: PackageOperationSnapshot): boolean => {

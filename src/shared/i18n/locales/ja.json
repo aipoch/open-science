@@ -1,5 +1,6 @@
 {
   "common": {
+    "Could not safely remove private data from the session package. Export diagnostics from the session menu for troubleshooting.": "セッションパッケージから機密情報を安全に削除できませんでした。原因を調べるには、セッションメニューから診断パッケージをエクスポートしてください。",
     "The conversation changed. Close and reopen export to review it.": "会話が変更されました。内容を確認するには、エクスポートを閉じて再度開いてください。",
     "Approval needed": "承認が必要です",
     "Cancel": "キャンセル",
@@ -153,7 +154,6 @@
     "The source files or session changed during export. Retry when edits have finished.": "エクスポート中に元のファイルまたはセッションが変更されました。編集が終わってからやり直してください。",
     "There is not enough space to write the package. Free up disk space and export again.": "パッケージを書き込むための空き容量が不足しています。ディスクの空き容量を増やしてから、もう一度エクスポートしてください。",
     "The package could not be saved in this folder. Choose a writable folder and export again.": "このフォルダーにパッケージを保存できませんでした。書き込み可能なフォルダーを選んで、もう一度エクスポートしてください。",
-    "This session contains web records that cannot be shared. Choose Export conversation from the session menu to save the messages.": "このセッションには共有できないウェブの記録が含まれています。メッセージを保存するには、セッションメニューで「会話をエクスポート」を選んでください。",
     "Could not create the session package. Export diagnostics from the session menu for troubleshooting.": "セッションパッケージを作成できませんでした。原因を調べるため、セッションメニューから診断パッケージをエクスポートしてください。",
     "Wait for all research activity to finish, then try exporting again.": "すべての研究処理が終了してから、もう一度エクスポートしてください。",
     "Credential-like field value": "認証情報のようなフィールド値",
@@ -8901,7 +8901,6 @@
     "Content exceeded the package size limit": "内容がパッケージのサイズ制限を超えました",
     "Web evidence not included": "含まれていないウェブ証拠",
     "{{component}}: {{total}} · {{reason}}": "{{component}}: {{total}} · {{reason}}",
-    "Required Web execution evidence cannot be shared under the current data policy.": "現在のデータポリシーでは、必須のウェブ実行証拠を共有できません。",
     "Content unavailable": "コンテンツを利用できません",
     "Model-generated response": "モデルが生成した応答",
     "team": "team",

@@ -1984,6 +1984,16 @@ it(
     initDataRoot(target.storageRoot)
     fixtures.push(source, target)
     await source.client.project.create({ data: { id: 'project-1', name: 'Research' } })
+    const attempt = {
+      index: 1,
+      provider: { id: 'openai', auth_mode: 'platform', data_policy_version: 'v1' },
+      execution: 'model_search',
+      model_service_id: 'sender-model-reference',
+      started_at: '2026-12-03T01:42:57.000Z',
+      duration_ms: 4,
+      status: 'ok',
+      search_executed: true
+    } as const
     const session = await new SessionRepository(source.storageRoot).saveSession({
       id: 'session-1',
       projectId: 'project-1',
@@ -2035,29 +2045,27 @@ it(
           createdAt: 1,
           updatedAt: 2,
           rawOutput: {
-            schema: 'open-science.web.v1',
+            schema: 'open-science.web.v2',
             operation: 'search',
             invocation_id: 'search-id',
             status: 'ok',
             request: { query: 'public science' },
-            retrieved_at: '2026-12-03T01:42:57.000Z',
+            retrieved_at: attempt.started_at,
             duration_ms: 4,
+            provider: attempt.provider,
+            attempts: [attempt],
+            synthesis: {
+              kind: 'model_synthesis',
+              text: 'Public search summary.',
+              attempt_index: 1
+            },
             sources: [],
             returned_count: 0
           },
           webInvocation: {
             attempt: 1,
             configGeneration: 'generation',
-            searchAttempts: [
-              {
-                index: 1,
-                provider: { id: 'exa', auth_mode: 'anonymous', data_policy_version: 'v1' },
-                execution: 'direct_search',
-                started_at: '2026-12-03T01:42:57.000Z',
-                duration_ms: 4,
-                status: 'ok'
-              }
-            ]
+            searchAttempts: [attempt]
           }
         }
       ],
@@ -2143,6 +2151,9 @@ it(
         )
       }
     })
+    const snapshot = await source.client.artifactMessageSnapshot.findFirstOrThrow()
+    const original = join(source.storageRoot, snapshot.storageKey)
+    expect(await readFile(original, 'utf8')).toContain('sender-model-reference')
     const archive = join(source.storageRoot, 'finalized.science')
     await new SessionPackageService({
       storageRoot: source.storageRoot,
@@ -2188,6 +2199,36 @@ it(
         { id: origin.identities['message-1'], content: 'Saved plot.png' }
       ]
     })
+    expect(await fileChecksum(original)).toBe(snapshot.checksum)
+    const portable = origin.sourceManifest.inventory.find(
+      (entry) => entry.storageKey === snapshot.storageKey
+    )!
+    expect(portable.checksum).not.toBe(snapshot.checksum)
+    const contents = await readFile(
+      join(
+        target.storageRoot,
+        'artifacts',
+        imported.projectId,
+        imported.sessionId,
+        '.session-package',
+        'source',
+        portable.path
+      ),
+      'utf8'
+    )
+    expect(contents).toContain('public science')
+    expect(contents).toContain('notebook-plot-position')
+    expect(contents).toContain('Public search summary.')
+    for (const activities of [
+      importedSession?.activities,
+      importedSession?.conversationGraph?.activities
+    ]) {
+      const search = activities?.find(
+        (activity) => activity.packageWebEvidence?.operation === 'search'
+      )
+      expect(search?.packageWebEvidence?.synthesis?.text).toBe('Public search summary.')
+    }
+    expect(contents).not.toContain('sender-model-reference')
     const evidence = origin.files.find((entry) => entry.sourceStorageKey.endsWith('/evidence.json'))
     expect(evidence).toBeDefined()
     expect(evidence?.localChecksum).not.toBe(evidence?.sourceChecksum)

@@ -1373,7 +1373,7 @@ export class SessionPackageDesktop {
         case 'Required Web execution evidence cannot be shared under the current data policy.':
           throw blocked(
             translate(
-              'This session contains web records that cannot be shared. Choose Export conversation from the session menu to save the messages.'
+              'Could not safely remove private data from the session package. Export diagnostics from the session menu for troubleshooting.'
             )
           )
         case 'Legacy file references must have immutable Versions before packaging.':
