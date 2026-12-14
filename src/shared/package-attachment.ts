@@ -28,7 +28,7 @@ export const packageNotePageSchema = z
   .refine((page) => page.end > page.offset || (page.end === 0 && page.offset === 0 && !page.text))
 export type PackageNotePage = z.infer<typeof packageNotePageSchema>
 export const PACKAGE_ATTACHMENT_LIMIT = 50
-export const PACKAGE_ATTACHMENT_FILE_LIMIT = 100
+export const PACKAGE_ATTACHMENT_FILE_LIMIT = 1000
 const LEGACY_PACKAGE_ATTACHMENT_FILE_LIMIT = 50
 export const PACKAGE_ATTACHMENT_CATEGORY_LIMIT = 50
 export const PACKAGE_ATTACHMENT_FOLDER_LEVELS = 4

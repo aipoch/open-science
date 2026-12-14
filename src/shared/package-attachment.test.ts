@@ -88,6 +88,33 @@ describe('portable package attachments', () => {
     expect(resolvePackageNoteLink(both, './other/测量.csv')).toBeUndefined()
   })
 
+  it.each(['md', 'html'] as const)(
+    'allows 1000 ordinary files and counts introduction.%s against that limit',
+    (introductionFormat) => {
+      const files = Array.from({ length: 1000 }, (_, i) => ({
+        ...file,
+        id: `att_file-${i}`,
+        name: `file-${i}.csv`
+      }))
+      const note = { ...file, name: `introduction.${introductionFormat}` }
+      expect(packageAttachmentIndexSchema.safeParse({ ...index, files }).success).toBe(true)
+      expect(
+        packageAttachmentIndexSchema.safeParse({
+          ...index,
+          introductionFormat,
+          files: [...files.slice(1), note]
+        }).success
+      ).toBe(true)
+      expect(
+        packageAttachmentIndexSchema.safeParse({
+          ...index,
+          introductionFormat,
+          files: [...files, note]
+        }).success
+      ).toBe(false)
+    }
+  )
+
   it('requires archive filenames in NFC and permits an empty description page', () => {
     expect(isPackageAttachmentName('Cafe\u0301.txt')).toBe(false)
     expect(isPackageAttachmentName('Café.txt')).toBe(true)
