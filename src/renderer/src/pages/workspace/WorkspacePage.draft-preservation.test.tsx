@@ -9,6 +9,7 @@ import {
   useLibraryReferenceActions
 } from './previews/library-reference-actions'
 
+import { useDesktopRuntimeRecoveryStore } from '@/stores/desktop-runtime-recovery-store'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { previewLeaveGuards, workbenchPreviewGuardScope } from '@/stores/preview-leave-guard'
 import {
@@ -434,6 +435,7 @@ describe('WorkspacePage draft preservation', () => {
     await act(async () => {
       root.unmount()
     })
+    useDesktopRuntimeRecoveryStore.setState(useDesktopRuntimeRecoveryStore.getInitialState(), true)
     globalThis.FileReader = originalFileReader
     vi.restoreAllMocks()
     container.remove()
@@ -470,6 +472,45 @@ describe('WorkspacePage draft preservation', () => {
       sidebarProps.onOpenSession(id)
     })
   }
+
+  it('republishes the selection when the desktop service reconnects without a tab change', async () => {
+    const report = vi.fn(async () => undefined)
+    window.api.acp.setForegroundSessions = report
+    await renderPage()
+    report.mockClear()
+    await act(async () => useDesktopRuntimeRecoveryStore.setState({ phase: 'disconnected' }))
+    expect(report).not.toHaveBeenCalled()
+    await act(async () => useDesktopRuntimeRecoveryStore.setState({ phase: 'connected', epoch: 1 }))
+    expect(report).toHaveBeenCalledExactlyOnceWith(['sess-a'])
+  })
+
+  it('releases an open conversation behind a new draft and protects it again on return', async () => {
+    const report = vi.fn(async () => undefined)
+    window.api.acp.setForegroundSessions = report
+    await renderPage()
+    expect(report).toHaveBeenLastCalledWith(['sess-a'])
+    await act(async () => openWorkspaceTab('proj-1', draftTab('proj-1'), 'conversation'))
+    expect(report).toHaveBeenLastCalledWith([])
+    await act(async () => openWorkspaceTab('proj-1', sessionTab('sess-a'), 'conversation'))
+    expect(report).toHaveBeenLastCalledWith(['sess-a'])
+  })
+
+  it('reports the active conversations in both panes without releasing them on window blur', async () => {
+    const report = vi.fn(async () => undefined)
+    window.api.acp.setForegroundSessions = report
+    await renderPage()
+    expect(report).toHaveBeenLastCalledWith(['sess-a'])
+    await act(async () => openWorkspaceTab('proj-1', sessionTab('sess-b'), 'preview'))
+    expect(report).toHaveBeenLastCalledWith(['sess-a', 'sess-b'])
+    const reports = report.mock.calls.length
+    await act(async () => {
+      window.dispatchEvent(new Event('blur'))
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(report).toHaveBeenCalledTimes(reports)
+    await act(async () => root.render(null))
+    expect(report).toHaveBeenLastCalledWith([])
+  })
 
   it('routes right PDF annotation, undo, and reading context to its covered draft', async () => {
     renderRealPreview = true
