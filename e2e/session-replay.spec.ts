@@ -580,6 +580,9 @@ test('previews recorded DOCX inside replay and routes its iframe menu at non-def
   await replay.getByRole('slider', { name: 'Replay progress' }).focus()
   await page.keyboard.press('End')
   const files = replay.getByRole('complementary', { name: 'Files' })
+  // Open the iframe at the target zoom so the right click cannot race the replay layout resize.
+  const initialPixelRatio = await page.evaluate(() => window.devicePixelRatio)
+  await app.setMainWindowZoomFactor(1.25)
   await files.getByRole('button', { name: /context-menu.docx/ }).click()
   await expect(replay.locator('[data-office-preview-state="ready"]')).toBeVisible({
     timeout: 90_000
@@ -589,8 +592,6 @@ test('previews recorded DOCX inside replay and routes its iframe menu at non-def
   await expect(office.locator('.docx-review-toolbar')).toHaveCSS('font-size', '14px')
   await expect(office.locator('.docx-review-toolbar')).toHaveCSS('height', '36px')
   const documentText = office.getByText('Preview context menu Office fixture', { exact: true })
-  const initialPixelRatio = await documentText.evaluate(() => window.devicePixelRatio)
-  await app.setMainWindowZoomFactor(1.25)
   await expect
     .poll(() => documentText.evaluate(() => window.devicePixelRatio))
     .toBeCloseTo(initialPixelRatio * 1.25)

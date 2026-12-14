@@ -334,6 +334,7 @@ describe('independent source regression', () => {
   const regression = action.runs.steps.find(({ name }) => name === 'Run supplemental regressions')!
   const full = [
     { group: 'functional', shard: 1 },
+    { group: 'functional', shard: 2 },
     { group: 'workspace', shard: 1 },
     { group: 'workspace', shard: 2 },
     { group: 'presentation', shard: 1 },
@@ -364,7 +365,7 @@ describe('independent source regression', () => {
     }
   }
 
-  it('selects all twelve jobs for full coverage even with a diagnostic shard input', () => {
+  it('selects all thirteen jobs for full coverage even with a diagnostic shard input', () => {
     for (const shard of ['all', '1', '2', '3', '4', '5', '6'])
       expect(selectGroups('full', shard)).toEqual({ status: 0, matrix: { include: full } })
     expect(scheduled.jobs.regression.strategy?.matrix).toBe(
@@ -378,7 +379,6 @@ describe('independent source regression', () => {
 
   it('runs focused modes through the same jobs without unrelated groups', () => {
     for (const group of [
-      'functional',
       'presentation',
       'capacity',
       'delegation',
@@ -387,12 +387,14 @@ describe('independent source regression', () => {
       'presentation-screening'
     ])
       expect(selectGroups(group)).toEqual({ status: 0, matrix: { include: [{ group, shard: 1 }] } })
-    expect(scheduled.jobs.regression.steps.find(({ id }) => id === 'workspace')?.run).toContain(
-      '--shard=${{ matrix.shard }}/2'
-    )
-    expect(selectGroups('workspace').matrix).toEqual({
-      include: full.filter(({ group }) => group === 'workspace')
-    })
+    for (const group of ['functional', 'workspace']) {
+      expect(scheduled.jobs.regression.steps.find(({ id }) => id === group)?.run).toContain(
+        '--fully-parallel --workers=1 --shard=${{ matrix.shard }}/2 --fail-on-flaky-tests'
+      )
+      expect(selectGroups(group).matrix).toEqual({
+        include: full.filter((job) => job.group === group)
+      })
+    }
     for (const shard of ['1', '2', '3', '4', '5', '6'])
       expect(selectGroups('regressions', shard)).toEqual({
         status: 0,
