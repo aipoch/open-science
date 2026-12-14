@@ -5805,6 +5805,52 @@ describe('Session deletion result', () => {
   })
 })
 
+describe('Side chat snapshot limits', () => {
+  const saved = {
+    version: 1,
+    id: 'side-chat-limits',
+    lifecycle: 'open',
+    frameworkId: 'codex',
+    historyPreamble: 'm'.repeat(24_000),
+    entries: [
+      { id: 'user-1', kind: 'message', role: 'user', text: 'u'.repeat(128_000) },
+      { id: 'assistant-1', kind: 'message', role: 'assistant', text: 'a'.repeat(100_000) }
+    ],
+    createdAt: 1,
+    updatedAt: 2
+  }
+
+  it('preserves long Main snapshots, user prompts and complete assistant replies', () => {
+    expect(sanitizePersistedSideChat(saved)).toEqual(saved)
+  })
+
+  it('rejects oversize user input and keeps the separate advisory limit', () => {
+    expect(
+      sanitizePersistedSideChat({
+        ...saved,
+        entries: [{ ...saved.entries[0], text: 'x'.repeat(128_001) }]
+      })
+    ).toBeUndefined()
+    const withRelay = (size: number): ReturnType<typeof sanitizePersistedSideChat> =>
+      sanitizePersistedSideChat({
+        ...saved,
+        pendingRelays: [{ id: 'relay', text: 'y'.repeat(size), createdAt: 1 }]
+      })
+    expect(withRelay(12_000)).toEqual(saved)
+    expect(withRelay(12_001)).toBeUndefined()
+  })
+
+  it('bounds the serialized transcript across replies, including JSON escapes', () => {
+    const entries = ['first', 'second'].map((id) => ({
+      id,
+      kind: 'message',
+      role: 'assistant',
+      text: '\n'.repeat(128_000)
+    }))
+    expect(sanitizePersistedSideChat({ ...saved, entries })).toBeUndefined()
+  })
+})
+
 describe('Side chat reasoning effort compatibility', () => {
   it.each([undefined, 'high'])(
     'round-trips an optional effort without migrating history: %s',

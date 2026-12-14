@@ -28,6 +28,9 @@ export function openPackageAttachment(
       mimeType: file.mimeType,
       size: file.size
     }),
+    attachmentResource: file.resource
+      ? { kind: file.resource.kind, importedSession: group.readOnly }
+      : null,
     isPackageNote
   })
   workbench.openPanel()

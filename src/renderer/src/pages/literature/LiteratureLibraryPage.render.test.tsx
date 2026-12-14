@@ -11798,10 +11798,14 @@ describe('LiteratureLibraryPage', () => {
     const cancel = within(await screen.findByRole('dialog')).getByText('Close', {
       selector: 'button'
     })
-    const callsBeforeClose = search.mock.calls.length
+    // Sidebar counts can finish independently of the visible reference list.
+    const libraryLoads = (): number =>
+      search.mock.calls.filter(([request]) => request.scope === 'library' && !request.countOnly)
+        .length
+    const callsBeforeClose = libraryLoads()
     fireEvent.click(cancel)
     await waitFor(() => expect(document.activeElement).toBe(add))
-    expect(search.mock.calls).toHaveLength(callsBeforeClose)
+    expect(libraryLoads()).toBe(callsBeforeClose)
   })
 
   it.each([

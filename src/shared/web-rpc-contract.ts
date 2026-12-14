@@ -5,7 +5,10 @@ import {
   APPLICATION_COMMAND_ERROR_CODES,
   CODEX_SESSION_PROVIDER_MISMATCH,
   isCodexModelProviderId,
-  parseCodexSessionProviderMismatchParameters
+  isLiteratureMetadataLookupErrorCode,
+  parseCodexSessionProviderMismatchParameters,
+  parseLiteratureMetadataLookupParameters,
+  type LiteratureMetadataLookupParameters
 } from './application-command-contract'
 import { WEB_CALLER_LOCATIONS } from './web-caller-location'
 import { WEB_EVENT_CHANNELS, WEB_INVOKE_CHANNELS } from './web-api-map.generated'
@@ -109,6 +112,9 @@ export const webRpcResponseSchema = z.discriminatedUnion('ok', [
           parameters: z
             .union([
               z.object({ macro: z.string() }).strict(),
+              z.custom<LiteratureMetadataLookupParameters>(
+                (value) => parseLiteratureMetadataLookupParameters(value) !== undefined
+              ),
               z
                 .object({
                   savedProvider: z.string().refine(isCodexModelProviderId),
@@ -120,11 +126,15 @@ export const webRpcResponseSchema = z.discriminatedUnion('ok', [
             .optional()
         })
         .strict()
-        .refine(
-          ({ code, parameters }) =>
+        .refine(({ code, parameters }) => {
+          if (isLiteratureMetadataLookupErrorCode(code))
+            return !parameters || 'failures' in parameters
+          if (parameters && 'failures' in parameters) return false
+          return (
             code !== CODEX_SESSION_PROVIDER_MISMATCH ||
             parseCodexSessionProviderMismatchParameters(parameters) !== undefined
-        )
+          )
+        })
     })
     .strict()
 ])

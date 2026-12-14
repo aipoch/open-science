@@ -392,8 +392,8 @@ const SpecialistMarketplace = ({
   )
 
   useEffect(() => {
-    const { onMarketplaceDownloadProgress, getMarketplaceDownloadProgress } = window.api.specialist
     if (!marketplaceProgressRequestKey) return
+    const { onMarketplaceDownloadProgress, getMarketplaceDownloadProgress } = window.api.specialist
     if (onMarketplaceDownloadProgress) return onMarketplaceDownloadProgress(reportProgress)
     if (!getMarketplaceDownloadProgress) return
 

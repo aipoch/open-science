@@ -151,6 +151,43 @@ describe('reported Skill integrity regressions through UserSkillRepository', () 
     }
   )
 
+  it('rechecks attachment conflicts inside the batch write and preserves ordinary ZIP repair', async () => {
+    const { root, repo } = await fixture()
+    const archive = zip({
+      'demo/SKILL.md': document(),
+      'demo/data.csv': 'archived bytes',
+      'other/SKILL.md': document('other')
+    })
+    const { previews } = await repo.previewZip(archive)
+    expect(previews.every((p) => !p.alreadyImported && !p.replaceableId)).toBe(true)
+
+    // Another import, an edit and a newly authored same-name Skill land after the preview.
+    await repo.importFromZip(archive, { subPath: 'demo' })
+    const installed = join(root, 'skills/imported/demo/data.csv')
+    await writeFile(installed, 'newer local bytes')
+    const id = await repo.createPersonal({ ...baseInput, name: 'other', body: 'local personal' })
+
+    const kept = await repo.importFromZipBatch(
+      archive,
+      previews.map(({ subPath }) => ({ subPath, preserveExisting: true }))
+    )
+    expect(kept).toEqual([
+      { subPath: 'demo', error: 'A skill with this name already exists.' },
+      { subPath: 'other', error: 'A skill with this name already exists.' }
+    ])
+    expect(await readFile(installed, 'utf8')).toBe('newer local bytes')
+    expect(await repo.body(id)).toContain('local personal')
+    expect((await repo.list()).map((item) => item.name).sort()).toEqual(['demo', 'other'])
+
+    const [repaired] = await repo.importFromZipBatch(archive, [{ subPath: 'demo' }])
+    expect(repaired.outcome).toEqual({ status: 'updated', id: 'imported-demo' })
+    expect(await readFile(installed, 'utf8')).toBe('archived bytes')
+    const [identical] = await repo.importFromZipBatch(archive, [
+      { subPath: 'demo', preserveExisting: true }
+    ])
+    expect(identical.outcome).toEqual({ status: 'unchanged', id: 'imported-demo' })
+  })
+
   it.each(['foreign-id', 'personal-victim'])(
     'ordinary wrapped ZIP cannot adopt external installation ID %s',
     async (externalId) => {

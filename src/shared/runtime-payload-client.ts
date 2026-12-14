@@ -15,6 +15,7 @@ import {
   RUNTIME_PAYLOAD_UPLOAD_CHANNELS,
   RUNTIME_PAYLOAD_INLINE_BYTES,
   RUNTIME_PAYLOAD_PAGE_BYTES,
+  isRuntimePayloadDescriptor,
   runtimePayloadDescriptorSchema,
   runtimePayloadPageSchema,
   type RuntimePayloadOptions
@@ -47,7 +48,8 @@ export function createRuntimePayloadClient(options: {
     args: readonly unknown[],
     signal: AbortSignal
   ): Promise<unknown> => {
-    signal.throwIfAborted()
+    const managed = RUNTIME_PAYLOAD_CHANNELS.has(channel)
+    if (managed) signal.throwIfAborted()
     const isWrite = !RUNTIME_PAYLOAD_READ_CHANNELS.has(channel)
     let submitted = false
     let readingResult = false
@@ -108,7 +110,13 @@ export function createRuntimePayloadClient(options: {
           }
         }
       }
-      if (bytes !== undefined && bytes.length > RUNTIME_PAYLOAD_INLINE_BYTES) {
+      if (!managed) {
+        // Keep ordinary invocations independent of the event connection and preserve domain
+        // errors. Only the download of an already completed result uses the transfer lifecycle.
+        result = await options.invoke(channel, args, { acceptPayload: 1 })
+        if (!isRuntimePayloadDescriptor(result)) return result
+        submitted = true
+      } else if (bytes !== undefined && bytes.length > RUNTIME_PAYLOAD_INLINE_BYTES) {
         if (
           bytes.length >
           (RUNTIME_PAYLOAD_CHANNEL_MAX_BYTES.get(channel) ?? MAX_RUNTIME_PAYLOAD_BYTES)
@@ -206,7 +214,7 @@ export function createRuntimePayloadClient(options: {
   }
   return {
     async invoke(channel, args) {
-      if (!RUNTIME_PAYLOAD_CHANNELS.has(channel)) return options.invoke(channel, args)
+      if (!RUNTIME_PAYLOAD_CHANNELS.has(channel)) return run(channel, args, options.signal())
       const signal = options.signal()
       if (pending >= MAX_PENDING) {
         const busy = new ApplicationCommandError(

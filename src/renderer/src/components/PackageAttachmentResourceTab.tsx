@@ -1,8 +1,15 @@
 import { useId, useRef } from 'react'
-import { Check, Upload } from 'lucide-react'
+import { Check, ChevronDown, FolderUp, Upload } from 'lucide-react'
 import { Checkbox } from 'radix-ui'
 import { useTranslation } from 'react-i18next'
-import { Button } from './ui/button'
+import { DropdownMenuItem } from './ui/dropdown-menu'
+import {
+  SplitButton,
+  SplitButtonContent,
+  SplitButtonGroup,
+  SplitButtonPrimary,
+  SplitButtonTrigger
+} from './ui/split-button'
 import {
   attachmentItemContentClassName,
   attachmentItemRowClassName,
@@ -36,25 +43,41 @@ export function PackageAttachmentResourceTab({
   renderRemoval: (resource: PackageResource) => React.ReactNode
   disabled: boolean
   onToggle: (key: string, selected: boolean) => void
-  onUpload: (file: File) => void
+  onUpload: (selection: File | File[]) => void
 }): React.JSX.Element {
   const { t } = useTranslation()
   const input = useRef<HTMLInputElement>(null)
+  const folderInput = useRef<HTMLInputElement>(null)
   const metadataIdPrefix = useId()
   const acceptedFormats = packageResourceAccept(kind)
   return (
     <>
       <div className="flex shrink-0 items-start p-2">
-        <Button
-          type="button"
-          size="sm"
-          className="h-auto min-h-7 max-w-full border-0 whitespace-normal"
-          disabled={disabled}
-          onClick={() => input.current?.click()}
-        >
-          <Upload aria-hidden="true" />
-          {t('Upload local file')}
-        </Button>
+        <SplitButton disabled={disabled}>
+          <SplitButtonGroup>
+            <SplitButtonPrimary
+              size="sm"
+              className="h-auto min-h-7 shrink border-0 whitespace-normal"
+              onClick={() => input.current?.click()}
+            >
+              <Upload aria-hidden="true" />
+              {t('Upload local file')}
+            </SplitButtonPrimary>
+            <SplitButtonTrigger
+              size="icon-sm"
+              className="h-auto min-h-7 border-0"
+              aria-label={t('Upload options')}
+            >
+              <ChevronDown className="size-3.5" aria-hidden="true" />
+            </SplitButtonTrigger>
+          </SplitButtonGroup>
+          <SplitButtonContent matchWidth>
+            <DropdownMenuItem onSelect={() => folderInput.current?.click()}>
+              <FolderUp aria-hidden="true" />
+              {t('Upload folder')}
+            </DropdownMenuItem>
+          </SplitButtonContent>
+        </SplitButton>
         <input
           ref={input}
           type="file"
@@ -65,6 +88,20 @@ export function PackageAttachmentResourceTab({
             const file = event.currentTarget.files?.[0]
             event.currentTarget.value = ''
             if (file) onUpload(file)
+          }}
+        />
+        <input
+          type="file"
+          hidden
+          disabled={disabled}
+          ref={(element) => {
+            folderInput.current = element
+            element?.setAttribute('webkitdirectory', '')
+          }}
+          onChange={(event) => {
+            const files = Array.from(event.currentTarget.files ?? [])
+            event.currentTarget.value = ''
+            onUpload(files)
           }}
         />
       </div>
@@ -119,7 +156,7 @@ export function PackageAttachmentResourceTab({
           })}
         </ul>
       ) : (
-        <p className="px-3 py-2 text-xs text-muted-foreground">
+        <p className="px-3 pt-1 pb-2 text-xs text-muted-foreground">
           {
             {
               skill: t('No skills recorded in this session.'),

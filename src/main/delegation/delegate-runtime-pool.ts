@@ -7,11 +7,24 @@ type PoolEntryState<Value> = {
   idleTimer?: ReturnType<typeof setTimeout>
   drained?: PromiseWithResolvers<void>
   closing?: Promise<void>
+  forgetIdle?: () => void
+}
+
+/** One release-ordered budget across the Session pools owned by a desktop runtime. */
+export class DelegateIdleBudget {
+  private readonly idle = new Set<() => void>()
+
+  track(close: () => void): () => void {
+    this.idle.add(close)
+    if (this.idle.size > 2) this.idle.values().next().value!()
+    return () => this.idle.delete(close)
+  }
 }
 
 type DelegateRuntimePoolOptions<Value, Config> = Readonly<{
   /** How long an unused runtime keeps its process before it is closed. */
   idleMs: number
+  idleBudget?: DelegateIdleBudget
   create(key: string, config: Config): Promise<PoolEntry<Value>>
   now?: () => number
   setTimer?: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>
@@ -62,6 +75,8 @@ export class DelegateRuntimePool<Value, Config = void> {
       if (state.drained) return this.acquire(key, config)
     }
     state.active += 1
+    state.forgetIdle?.()
+    state.forgetIdle = undefined
     state.lastUsedAt = this.now()
     if (state.idleTimer) {
       this.clearTimer(state.idleTimer)
@@ -141,6 +156,11 @@ export class DelegateRuntimePool<Value, Config = void> {
 
   private armIdleTimer(key: string, state: PoolEntryState<Value>): void {
     if (state.idleTimer) return
+    if (this.options.idleMs > 0 && !state.forgetIdle) {
+      state.forgetIdle = this.options.idleBudget?.track(() => {
+        void this.closeEntry(key, state).catch(() => undefined)
+      })
+    }
     state.idleTimer = this.setTimer(() => {
       state.idleTimer = undefined
       if (this.entries.get(key) !== state || state.active > 0) return
@@ -156,6 +176,8 @@ export class DelegateRuntimePool<Value, Config = void> {
   }
 
   private closeEntry(key: string, state: PoolEntryState<Value>, force = false): Promise<void> {
+    state.forgetIdle?.()
+    state.forgetIdle = undefined
     if (state.idleTimer) {
       this.clearTimer(state.idleTimer)
       state.idleTimer = undefined

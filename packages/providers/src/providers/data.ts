@@ -49,6 +49,13 @@ const definitions: readonly OfficialVendor[] = [
         maxOutputTokens: 128_000,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
       },
+      // https://developers.openai.com/api/docs/models/gpt-6.3-astra
+      {
+        id: 'gpt-6.3-astra',
+        contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
+        reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
+      },
       // https://developers.openai.com/api/docs/models/gpt-6.2-astra
       {
         id: 'gpt-6.2-astra',

@@ -16,6 +16,7 @@ import {
   RUNTIME_PAYLOAD_UPLOAD_CHANNELS,
   RUNTIME_PAYLOAD_INLINE_BYTES,
   RUNTIME_PAYLOAD_PAGE_BYTES,
+  isRuntimePayloadDescriptor,
   type RuntimePayloadDescriptor,
   type RuntimePayloadOptions
 } from '../shared/runtime-payload-transfer'
@@ -137,10 +138,6 @@ export class RuntimePayloadTransfers {
   ): Promise<unknown> {
     this.authorize(caller, lease)
     signal.throwIfAborted()
-    if (!RUNTIME_PAYLOAD_CHANNELS.has(channel)) {
-      if (options.transfer) throw new Error('Payload transfers are unavailable for this command.')
-      return dispatch(args)
-    }
     if (options.acceptPayload !== 1) {
       if (options.transfer) throw new Error('Payload transfer capability is required.')
       return dispatch(args)
@@ -148,6 +145,37 @@ export class RuntimePayloadTransfers {
     const request = options.transfer
     if (request && args.length !== 0)
       throw new Error('Transfer requests cannot contain command arguments.')
+    // Ordinary commands keep their own execution, concurrency and cancellation semantics.
+    // Only their completed response can be transferred. Never replay the command to page it.
+    if (!request && !RUNTIME_PAYLOAD_CHANNELS.has(channel)) {
+      const result = await dispatch(args)
+      try {
+        const encoded = stringifyRpcJson(result ?? null)
+        const bytes = Buffer.byteLength(encoded)
+        // Escape an inline business value that happens to look exactly like a descriptor.
+        if (bytes <= RUNTIME_PAYLOAD_INLINE_BYTES && !isRuntimePayloadDescriptor(result))
+          return result
+        this.authorize(caller, lease)
+        // Do not queue an unbounded number of already materialized results.
+        if (
+          bytes > MAX_RUNTIME_PAYLOAD_BYTES ||
+          !this.canAdmit(lease, bytes) ||
+          [...this.transferWaiters].some((waiter) => waiter.lease === lease)
+        )
+          throw new Error('Payload response exceeds available transfer capacity.')
+        const entry = this.admit(channel, lease, bytes)
+        try {
+          entry.dispatched = true
+          return await this.use(entry, () => this.publish(entry, result, caller, encoded))
+        } catch (error) {
+          await this.release(entry)
+          throw error
+        }
+      } catch (error) {
+        // The command may already have committed before serialization or publication failed.
+        throw this.writeUnconfirmed(error)
+      }
+    }
     if (request && request.kind !== 'upload') {
       const entry = this.entries.get(request.snapshotId)
       if (!entry || entry.lease !== lease || entry.channel !== channel || entry.closed) {
@@ -520,7 +548,7 @@ export class RuntimePayloadTransfers {
     this.authorize(caller, entry.lease, entry)
     const serialized = encoded ?? stringifyRpcJson(result ?? null)
     const bytes = Buffer.byteLength(serialized)
-    if (bytes <= RUNTIME_PAYLOAD_INLINE_BYTES) return result
+    if (encoded === undefined && bytes <= RUNTIME_PAYLOAD_INLINE_BYTES) return result
     entry.mode = 'publishing'
     this.startLifetime(entry)
     if (bytes > entry.reservedBytes)
