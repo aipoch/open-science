@@ -1,3 +1,6 @@
+/* c8 ignore file */
+// inspection-worker.integration.test.ts bundles this fixture into disposable Node processes
+// so a native Prisma crash fails the test without taking down Vitest or its coverage collector.
 import assert from 'node:assert/strict'
 import { mkdir, readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
