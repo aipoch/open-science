@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ComputeApprovalRequest } from '../../shared/compute'
@@ -17,6 +20,7 @@ import {
   showTestTaskNotification,
   buildSkillImportApprovalBroadcast,
   buildTaskNotificationShow,
+  canUseMacTaskNotifications,
   createDesktopNotificationHandler
 } from './electron-wiring'
 
@@ -199,6 +203,42 @@ describe('buildTaskNotificationShow', () => {
 })
 
 describe('native task notification diagnostics', () => {
+  it.skipIf(process.platform !== 'darwin')(
+    'disables macOS native notification delivery before Electron when the bundle has no identifier',
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), 'task-notification-bundle-'))
+      try {
+        const executable = join(root, 'Example.app/Contents/MacOS/Example')
+        await mkdir(dirname(executable), { recursive: true })
+        await writeFile(executable, '')
+        const metadata = join(root, 'Example.app/Contents/Info.plist')
+        const ctor = vi.fn(FakeNotification)
+        const deps = {
+          notificationCtor: Object.assign(ctor, {
+            isSupported: FakeNotification.isSupported
+          }) as never,
+          nativeAvailable: () => canUseMacTaskNotifications(true, executable),
+          liveNotifications: new Set<import('electron').Notification>(),
+          log: createLog(),
+          headless: false
+        }
+        await writeFile(metadata, '<plist version="1.0"><dict></dict></plist>')
+        expect(canUseMacTaskNotifications(false, executable)).toBe(false)
+        expect(getTaskNotificationAvailability(deps)).toBe('unavailable')
+        await expect(showTestTaskNotification(deps)).resolves.toBe('unavailable')
+        expect(FakeNotification.isSupported).not.toHaveBeenCalled()
+        expect(ctor).not.toHaveBeenCalled()
+        await writeFile(
+          metadata,
+          '<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.example.app</string></dict></plist>'
+        )
+        expect(getTaskNotificationAvailability(deps)).toBe('supported')
+      } finally {
+        await rm(root, { force: true, recursive: true })
+      }
+    }
+  )
+
   it('reports only portable supported or unavailable availability', () => {
     expect(
       getTaskNotificationAvailability({

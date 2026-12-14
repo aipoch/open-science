@@ -60,6 +60,21 @@ describe('policy-filtered package Web evidence', () => {
     expect(view.container.querySelectorAll('button')).toHaveLength(1)
   })
 
+  it('keeps the model response separate from quoted search results', async () => {
+    await renderRow({
+      ...packet(),
+      operation: 'search',
+      provenance: { origin: 'provider-search', policyVersion: 'session-web-content-v2' },
+      document: undefined,
+      synthesis: { kind: 'model_synthesis', attempt_index: 1, text: 'Summary <img src=x>' },
+      sources: [{ sourceId: 'citation', snippet: 'Quoted result' }],
+      omissions: []
+    })
+    expect(view.container.textContent).toContain('Summary <img src=x>')
+    expect(view.container.querySelector('article')?.textContent).toBe('Quoted result')
+    expect(view.container.querySelector('img')).toBeNull()
+  })
+
   it('renders allowed source metadata without a body or executable recovery', async () => {
     const evidence = packet()
     delete evidence.document

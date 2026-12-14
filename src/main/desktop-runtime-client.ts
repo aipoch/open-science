@@ -956,16 +956,30 @@ export async function connectDesktopRuntime(options: {
       if (!closed) send({ kind: 'notification-action', token, action })
     },
     loadSessionForEvent: (request) => eventPayloadClient.invoke('sessions:load-one', [request]),
-    invokeHost: async (channel, args = [], signal) =>
-      requestWithCancellation(
-        {
-          kind: 'host-invoke',
-          protocolVersion: WEB_RPC_PROTOCOL_VERSION,
-          channel,
-          args
-        },
-        signal
-      ),
+    invokeHost: async (channel, args = [], signal) => {
+      const invoke: Parameters<typeof createRuntimePayloadClient>[0]['invoke'] = (
+        channel,
+        args,
+        payloadOptions
+      ) =>
+        requestWithCancellation(
+          {
+            kind: 'host-invoke',
+            protocolVersion: WEB_RPC_PROTOCOL_VERSION,
+            channel,
+            args,
+            ...payloadOptions
+          },
+          payloadOptions?.transfer?.kind === 'release' ? undefined : signal
+        )
+      if (!supportsPayload) return invoke(channel, args)
+      return createRuntimePayloadClient({
+        invoke,
+        encode: stringifyRpcJson,
+        decode: parseRpcJson,
+        signal: () => signal ?? eventController.signal
+      }).invoke(channel, args)
+    },
     invoke: async (clientId, channel, args) => {
       if (!channels.includes(channel))
         throw new Error(`Desktop runtime command is unavailable: ${channel}`)

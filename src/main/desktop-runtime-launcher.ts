@@ -8,7 +8,7 @@ import {
   type ServiceLifetimeRecord
 } from './local-service-lifetime'
 import { terminateVerifiedService } from './verified-service-stop'
-import { connectDesktopRuntime } from './desktop-runtime-client'
+import { connectDesktopRuntime, type DesktopRuntimeClient } from './desktop-runtime-client'
 import type { DesktopShutdownWork } from './desktop-runtime-lifecycle'
 import { runtimeStartupOptionsSchema, type RuntimeStartupOptions } from './desktop-runtime-info'
 import { DesktopRuntimeStartupError } from './desktop-startup-recovery'
@@ -73,6 +73,33 @@ export class DesktopRuntimeStoppingError extends Error {
 
 export type DesktopBackendLaunch = { endpoint: DesktopEndpoint; startedProcess?: ChildProcess }
 
+/** Rediscover a compatible backend without retiring any process or launching another one. */
+export async function attachDiscoveredDesktopBackend(
+  configRoot: string,
+  version: string,
+  signal: AbortSignal,
+  attach: (launch: DesktopBackendLaunch) => Promise<DesktopRuntimeClient>
+): Promise<{ endpoint: DesktopEndpoint; client: DesktopRuntimeClient } | undefined> {
+  // With no expected entry and no repair request, discovery only authenticates the owner.
+  const owner = await discoverDesktopBackendOwner(
+    configRoot,
+    version,
+    undefined,
+    undefined,
+    false,
+    signal
+  )
+  signal.throwIfAborted()
+  if (!owner) return undefined
+  const client = await attach({ endpoint: owner.endpoint })
+  if (signal.aborted || client.processId() !== owner.pid) {
+    client.close()
+    signal.throwIfAborted()
+    throw new Error('The desktop backend process changed during discovery.')
+  }
+  return { endpoint: owner.endpoint, client }
+}
+
 // State files are hints only. Verify the current authenticated generation before attaching; never
 // delete a lock, kill a recorded PID or restart a different generation on connection loss.
 export async function discoverDesktopBackend(
@@ -85,6 +112,29 @@ export async function discoverDesktopBackend(
   onRetired?: (intent: ServiceLifetimeRecord, startupOptions?: RuntimeStartupOptions) => void,
   verifyStartupOptions?: (startupOptions: RuntimeStartupOptions) => void
 ): Promise<DesktopEndpoint | undefined> {
+  const owner = await discoverDesktopBackendOwner(
+    configRoot,
+    version,
+    terminationDeps,
+    expectedEntry,
+    repair,
+    signal,
+    onRetired,
+    verifyStartupOptions
+  )
+  return owner?.endpoint
+}
+
+async function discoverDesktopBackendOwner(
+  configRoot: string,
+  version: string,
+  terminationDeps?: Partial<LegacyTerminationDeps>,
+  expectedEntry?: string,
+  repair = false,
+  signal?: AbortSignal,
+  onRetired?: (intent: ServiceLifetimeRecord, startupOptions?: RuntimeStartupOptions) => void,
+  verifyStartupOptions?: (startupOptions: RuntimeStartupOptions) => void
+): Promise<{ endpoint: DesktopEndpoint; pid: number } | undefined> {
   signal?.throwIfAborted()
   let owner: z.infer<typeof ownerSchema>
   let token: string
@@ -191,6 +241,7 @@ export async function discoverDesktopBackend(
     !lifetime.data.explicit &&
     lifetime.data.apps === 0
   const incompatible = owner.desktop.version !== version || !startupOptions
+  const discovered = { endpoint: owner.desktop, pid: owner.pid }
   if (incompatible || repair) {
     const legacy = !startupOptions || !('lifetime' in proof)
     // An authenticated desktop origin plus an exited parent is evidence of an abandoned App.
@@ -353,7 +404,7 @@ export async function discoverDesktopBackend(
         probe?.close()
       }
     }
-    if (!incompatible) return owner.desktop
+    if (!incompatible) return discovered
     const issue = {
       reason: !startupOptions ? ('legacy-service' as const) : ('version-mismatch' as const),
       desktopVersion: version,
@@ -484,7 +535,7 @@ export async function discoverDesktopBackend(
       startupOptions
     )
   }
-  return owner.desktop
+  return discovered
 }
 
 export function desktopBackendPaths(options: {
@@ -592,6 +643,7 @@ export async function startOrAttachDesktopBackend(options: {
   respawnAttempt?: number
   onStatus?: (status: BackendStartupStatus & { elapsedMs: number }) => void
   signal?: AbortSignal
+  onSpawn?: (child: ChildProcess) => void
   /** Recheck stopping/update intent immediately before creating a new process. */
   beforeLaunch?: () => Promise<void>
 }): Promise<DesktopBackendLaunch> {
@@ -707,6 +759,7 @@ export async function startOrAttachDesktopBackend(options: {
     // Spawn errors can fire before the asynchronous descriptor close settles.
     child.on('error', onError)
     child.on('message', onMessage)
+    options.onSpawn?.(child)
   } catch (error) {
     if (credentialInventoryPath) await removeCredentialInventory(credentialInventoryPath)
     throw error

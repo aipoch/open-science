@@ -12,6 +12,11 @@
   const W = TALL ? 1080 : 1920,
     H = TALL ? 1920 : 1080
   const RENDER = qs.has('render')
+  const requestedTime = Number(qs.get('t'))
+  const initialTime = Number.isFinite(requestedTime)
+    ? Math.min(TL.duration, Math.max(0, requestedTime))
+    : 0
+  const aspectHref = (time) => `?ar=${TALL ? '16x9' : '9x16'}${time > 0 ? `&t=${time}` : ''}`
 
   document.body.classList.add(RENDER ? 'render' : 'preview')
   const stage = h('div', { class: `stage ar-${AR}`, style: { width: `${W}px`, height: `${H}px` } })
@@ -153,7 +158,7 @@
       )
     )
   let BRAND = null
-  let current = 0
+  let current = initialTime
   function seek(t) {
     const i = sceneAt(t),
       sc = TL.scenes[i],
@@ -422,7 +427,7 @@
 
   // ---- boot ----
   // In portrait the illustration stacks above its evidence. Reserve the caption
-  // lane only when the evidence text actually reaches it. Use one scale for the
+  // lane only when the evidence reaches it. Use one scale for the
   // whole scene so reveals and caption changes never move the cards.
   function fitPortraitEvidence() {
     if (!TALL || M.profile !== 'marketing') return
@@ -439,7 +444,8 @@
         const center = group.top + group.height / 2
         const nodes = document.createTreeWalker(box, NodeFilter.SHOW_TEXT)
         const range = document.createRange()
-        let bottom = center
+        // Chart ticks and labels are painted on canvas, outside the text walker.
+        let bottom = p.type === 'line_chart' ? box.getBoundingClientRect().bottom : center
         for (let n = nodes.nextNode(); n; n = nodes.nextNode()) {
           if (!n.textContent.trim() || !n.parentElement.checkVisibility({ opacityProperty: true }))
             continue
@@ -488,6 +494,7 @@
     )
     window.Panels.afterFonts()
     measure()
+    const position = current
     fitPortraitEvidence()
     // where the brand hand-off starts and lands: measured once on a settled frame of the opening (deterministic)
     const hook = scenesOv[0],
@@ -508,7 +515,7 @@
         to
       }
     }
-    seek(+qs.get('t') || 0)
+    seek(position)
     return { duration: TL.duration, fps: TL.fps, frames: TL.frames, W, H }
   })()
   window.__seek = (t) => seek(t)
@@ -525,16 +532,59 @@
   addEventListener('resize', fit)
   fit()
   const audio = new Audio(window.VIDEO_ASSETS?.['mix.wav'] ?? 'mix.wav')
-  const bar = h('input', { type: 'range', min: 0, max: TL.duration, step: 1 / TL.fps, value: 0 })
+  audio.currentTime = initialTime
+  const bar = h('input', {
+    type: 'range',
+    min: 0,
+    max: TL.duration,
+    step: 1 / TL.fps,
+    value: initialTime
+  })
   const play = h('button', {}, 'Play')
-  const time = h('span', { class: 'mono' }, '0.00')
+  const time = h('span', { class: 'mono' }, initialTime.toFixed(2))
   const nav = TL.scenes.map((s) => {
     const b = h('button', { class: 'sc' }, s.id)
     b.onclick = () => go(s.start + 0.01)
     return b
   })
-  const other = h('a', { href: `?ar=${TALL ? '16x9' : '9x16'}` }, TALL ? '→ 16:9' : '→ 9:16')
-  document.getElementById('controls').append(play, bar, time, ...nav, other)
+  const other = h('a', { href: aspectHref(initialTime) }, TALL ? '→ 16:9' : '→ 9:16')
+  const mute = h('button', { 'aria-pressed': 'false' }, 'Mute')
+  mute.onclick = () => {
+    audio.muted = !audio.muted
+    mute.textContent = audio.muted ? 'Unmute' : 'Mute'
+    mute.setAttribute('aria-pressed', String(audio.muted))
+  }
+  const speed = h('select', { 'aria-label': 'Playback speed' })
+  for (const rate of [0.75, 1, 1.25, 1.5, 2]) speed.add(new Option(rate + '×', String(rate)))
+  speed.value = '1'
+  speed.onchange = () => {
+    audio.playbackRate = Number(speed.value)
+  }
+  const captionsToggle = h('button', { 'aria-pressed': 'true' }, 'Captions')
+  captionsToggle.onclick = () => {
+    const visible = captionsToggle.getAttribute('aria-pressed') !== 'true'
+    captionsToggle.setAttribute('aria-pressed', String(visible))
+    capBox.style.visibility = visible ? '' : 'hidden'
+  }
+  const sourceDialog = h('dialog', { 'aria-label': 'Source message' })
+  sourceDialog.style.cssText =
+    'max-width:min(42rem,90vw);max-height:75vh;overflow:auto;padding:1rem;white-space:pre-wrap'
+  const sourceText = h('p', {})
+  const closeSource = h('button', {}, 'Close')
+  closeSource.onclick = () => sourceDialog.close()
+  sourceDialog.append(sourceText, closeSource)
+  document.body.append(sourceDialog)
+  const sourceButton = h('button', {}, 'View source')
+  sourceButton.onclick = () => {
+    const scene = TL.scenes.findLast((scene) => scene.start <= audio.currentTime)
+    const message = scene && S.thread.querySelector(`.osk-msg[data-i="${scene.msg}"]`)
+    sourceText.textContent = message?.innerText || 'No source message is available.'
+    if (requested) stop()
+    sourceDialog.showModal()
+  }
+  document
+    .getElementById('controls')
+    .append(play, bar, time, mute, speed, captionsToggle, sourceButton, ...nav, other)
   let frame = 0,
     requested = false
   const status = h('span', { role: 'status' })
@@ -544,6 +594,7 @@
     seek(t)
     bar.value = t
     time.textContent = t.toFixed(2)
+    other.href = aspectHref(t)
   })
   const draw = () => clock.tick()
   const stop = () => {
@@ -553,6 +604,7 @@
     play.textContent = 'Play'
   }
   const go = (x) => clock.seek(x)
+  other.onclick = stop
   bar.oninput = () => go(+bar.value)
   const loop = () => {
     draw()
@@ -568,7 +620,6 @@
     try {
       await window.__ready
       if (!requested) return
-      if (audio.ended || audio.currentTime >= TL.duration) go(0)
       await clock.play()
       if (!requested) {
         audio.pause()
@@ -596,6 +647,7 @@
     if (
       event.target instanceof HTMLInputElement ||
       event.target instanceof HTMLButtonElement ||
+      event.target instanceof HTMLSelectElement ||
       event.target instanceof HTMLAnchorElement
     )
       return

@@ -153,6 +153,18 @@ const prepareAllowedFetch = (): ReturnType<typeof prepareWebEvidence> =>
   })
 
 describe('portable Web evidence policy and provenance', () => {
+  it('checks credentials alongside public Web authentication modes', async () => {
+    const { plan } = await prepareWebEvidence(session(searchResult()), {
+      resolvePolicy: resolveSessionPackageWebPolicy
+    })
+    const check = (value: unknown): void => assertWebDerivedTextSafe(JSON.stringify(value), plan)
+    expect(() => check({ auth_mode: 'api_key', providerAuthMode: 'platform' })).not.toThrow()
+    expect(() => check({ auth_mode: 'private-value' })).toThrow(/sharing policy/)
+    expect(() => check({ auth_mode: 'api_key', api_key: 'private-value' })).toThrow(
+      /sharing policy/
+    )
+  })
+
   it('omits Web content by default without changing private history', async () => {
     const original = session(searchResult(), fetchResult())
     const before = structuredClone(original)
@@ -575,28 +587,27 @@ describe('v2 portable provider evidence', () => {
       })
     ).toThrow('metadata only')
   })
-  it('exports source excerpts separately from model synthesis', async () => {
-    const input = session(native())
+  it('keeps research URLs, source excerpts and model summaries without sender authority', async () => {
+    const result = native()
+    result.sources[0].url = 'https://example.org/native?author=smith'
+    const input = session(result)
     const before = structuredClone(input)
     const projected = await prepareWebEvidence(input, {
       resolvePolicy: resolveSessionPackageWebPolicy
     })
-    const packet = projected.webEvidence!.activities[0]
-    expect(packet.synthesis).toBeUndefined()
-    expect(packet.sources[0].snippet).toBe('NATIVE QUOTE MUST NOT SHARE')
-    expect(packet.attempts![0].model_service_id).toBeUndefined()
-    expect(projected.omissions).toContainEqual({
-      component: 'model_synthesis',
-      reason: 'policy-unknown',
-      count: 1
+    const packet = validatePackageWebEvidence(projected.webEvidence).activities[0]
+    expect(packet.synthesis).toEqual(result.synthesis)
+    expect(packet.sources[0]).toMatchObject({
+      url: result.sources[0].url,
+      snippet: result.sources[0].snippet
     })
+    expect(packet.attempts![0].model_service_id).toBeUndefined()
+    expect(projected.omissions).toEqual([])
     const echo = 'The run returned Original model synthesis. during analysis.'
-    expect(projectWebDerivedValue({ content: echo }, projected.plan).content).toBe(
-      'The run returned  during analysis.'
-    )
-    expect(() => assertWebDerivedTextSafe(echo, projected.plan)).toThrow()
-    expect(JSON.stringify(projected.session)).not.toContain('Original model synthesis.')
-    expect(JSON.stringify(projected.session)).toContain('NATIVE QUOTE MUST NOT SHARE')
+    expect(projectWebDerivedValue({ content: echo }, projected.plan).content).toBe(echo)
+    expect(() => assertWebDerivedTextSafe(echo, projected.plan)).not.toThrow()
+    expect(JSON.stringify(projected.session)).toContain('Original model synthesis.')
+    expect((await prepareWebEvidence(input)).webEvidence!.activities[0].synthesis).toBeUndefined()
     expect(input).toEqual(before)
   })
 })

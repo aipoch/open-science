@@ -70,6 +70,65 @@ describe('MessagesBridge', () => {
     await Promise.all(servers.splice(0).map(close))
   })
 
+  it('preserves Film thinking mode until the inference owner explicitly disables it', async () => {
+    const bodies: Record<string, unknown>[] = []
+    const upstream: typeof fetch = async (_, init) => {
+      const body = JSON.parse(String(init?.body))
+      bodies.push(body)
+      const events = [
+        { type: 'content_block_start', content_block: { type: 'thinking' } },
+        ...(body.system === 'partial'
+          ? [{ type: 'content_block_delta', delta: { type: 'text_delta', text: 'code' } }]
+          : []),
+        { type: 'message_delta', delta: { stop_reason: 'max_tokens' } }
+      ]
+      return new Response(
+        events.map((event) => 'data: ' + JSON.stringify(event) + '\r\n\r\n').join(''),
+        {
+          headers: { 'content-type': 'text/event-stream' }
+        }
+      )
+    }
+    for (const mode of ['observe', 'disable-thinking'] as const) {
+      const bridge = new MessagesBridge(
+        [
+          {
+            id: 'route',
+            model: 'model',
+            baseUrl: 'https://upstream.invalid',
+            emptyOutputRecovery: mode
+          }
+        ],
+        'route',
+        upstream
+      )
+      bridges.push(bridge)
+      const { baseUrl, token } = await bridge.start()
+      for (const system of mode === 'observe'
+        ? ['partial', 'partial', 'animation', 'animation']
+        : ['animation']) {
+        const response = await fetch(baseUrl + '/v1/messages', {
+          method: 'POST',
+          headers: { 'x-api-key': token, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            system,
+            stream: true,
+            max_tokens: 8192,
+            output_config: { effort: 'low', format: 'preserved' }
+          })
+        })
+        expect(await response.text()).toContain('max_tokens')
+      }
+    }
+    expect(bodies.slice(0, 4).every((body) => body.thinking === undefined)).toBe(true)
+    expect(bodies[4]).toMatchObject({
+      thinking: { type: 'disabled' },
+      output_config: { format: 'preserved' },
+      max_tokens: 8192
+    })
+    expect(bodies[4].output_config).not.toHaveProperty('effort')
+  })
+
   it.each(['top-level', 'last-eligible-block'] as const)(
     'forwards the harness %s marker exactly once',
     async (placement) => {

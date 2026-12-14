@@ -13,6 +13,19 @@ import type {
 import type { ResearchVideoSessionSource } from '@aipoch/research-film'
 export type { ResearchVideoSessionSource } from '@aipoch/research-film'
 
+function hasExplanationContent(
+  message: PersistedChatSession['messages'][number],
+  request: ResearchVideoPresentationRequest
+): boolean {
+  return Boolean(
+    message.content.trim() ||
+    ((request.mode ?? 'research-explanation') === 'research-explanation' &&
+      message.uploads?.some(
+        (upload) => upload.versionId && upload.size > 0 && /\.csv$/iu.test(upload.name)
+      ))
+  )
+}
+
 export function researchVideoGenerationBlock(
   session: PersistedChatSession | undefined | null,
   request: ResearchVideoPresentationRequest
@@ -42,7 +55,8 @@ export function researchVideoGenerationBlock(
     return 'busy'
   if (request.mode === 'operation-replay')
     return operationReplaySource(session, request).replay?.events.length ? undefined : 'empty'
-  if (!messages.some((message) => message.content.trim())) return 'empty'
+  if (!messages.some((message) => hasExplanationContent(message, request))) return 'empty'
+  // Staged CSVs support the visuals. Narration still needs a completed research reply.
   if (
     !messages.some(
       (message) =>
@@ -77,7 +91,8 @@ export function researchVideoSessionSource(
       (message) =>
         !isHiddenControlMessage(message) &&
         ['user', 'agent', 'assistant'].includes(message.role) &&
-        (message.content.trim() || (request.mode === 'scene-video' && message.uploads?.length))
+        (hasExplanationContent(message, request) ||
+          (request.mode === 'scene-video' && message.uploads?.length))
     )
     .map((message, i) => ({
       i,

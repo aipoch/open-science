@@ -172,6 +172,7 @@ const renderableActivityMatchesQuery = (
         t('Read-only'),
         packageEvidence.query,
         packageEvidence.requestUrl,
+        packageEvidence.synthesis?.text,
         packageEvidence.sources,
         packageEvidence.document,
         phaseMetaLabel

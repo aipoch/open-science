@@ -1,10 +1,12 @@
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
+import { createHash } from 'node:crypto'
+import type { ManagedFileReadLease } from '../managed-file-versions/read-port'
 import { createLinearConversationGraph } from '../../shared/conversation-graph'
 import type { PersistedChatSession } from '../../shared/session-persistence'
-import { researchVideoSessionSource } from './session-source'
+import { researchVideoGenerationBlock, researchVideoSessionSource } from './session-source'
 import { stageSceneVideoSource } from './scene-source'
 import { stageResearchVideoSessionImages } from './session-images'
 const roots: string[] = []
@@ -174,6 +176,67 @@ it('freezes linked result text with checksum validation and leaves unlinked file
   await expect(
     stageResearchVideoSessionImages(source, session, root, undefined, new AbortController().signal)
   ).rejects.toThrow('content changed')
+})
+
+it('freezes the exact CSV Version attached to a source message, with a portable path', async () => {
+  const { root, session } = await fixture()
+  const request = { projectId: session.projectId, sessionId: session.id }
+  const reply = session.messages[1]
+  reply.status = 'complete'
+  session.messages = [{ ...session.messages[0], role: 'user', content: '', artifactIds: [] }]
+  const bytes = Buffer.from('Group,Value\ncontrol,4\n')
+  const checksum = createHash('sha256').update(bytes).digest('hex')
+  session.messages[0].uploads = [
+    {
+      id: 'upload',
+      versionId: 'csv-version',
+      sessionId: session.id,
+      name: 'control.csv',
+      originalName: 'control.csv',
+      size: bytes.length,
+      sha256: checksum
+    }
+  ]
+  expect(researchVideoGenerationBlock(session, request)).toBe('awaiting-reply')
+  expect(researchVideoGenerationBlock(session, { ...request, mode: 'scene-video' })).toBe('empty')
+  session.messages.push(reply)
+  expect(researchVideoGenerationBlock(session, request)).toBeUndefined()
+  const source = researchVideoSessionSource(session, request)
+  expect(source.messages[0].md).toBe('')
+  const close = vi.fn(async () => {})
+  const openVersion = vi.fn(
+    async () =>
+      ({
+        logicalFile: { sessionId: session.id },
+        size: bytes.length,
+        version: { checksum },
+        readRange: async () => bytes,
+        verifyUnchanged: async () => {},
+        close
+      }) as unknown as ManagedFileReadLease
+  )
+  const destination = join(root, 'files')
+  const frozen = await stageResearchVideoSessionImages(
+    source,
+    session,
+    root,
+    destination,
+    new AbortController().signal,
+    [],
+    { openVersion }
+  )
+  const attachment = frozen.messages[0].csvAttachments?.[0]
+  expect(attachment).toMatchObject({
+    name: 'control.csv',
+    file: expect.stringMatching(/^[a-f0-9]{64}\.csv$/)
+  })
+  expect(await readFile(join(destination, attachment!.file!))).toEqual(bytes)
+  expect(openVersion).toHaveBeenCalledWith(
+    { source: 'upload', projectId: 'p', fileId: 'upload' },
+    'csv-version'
+  )
+  expect(close).toHaveBeenCalledOnce()
+  expect(source.messages[0].csvAttachments).toBeUndefined()
 })
 
 it('reuses only a linked playable scene and ignores Session packages', async () => {

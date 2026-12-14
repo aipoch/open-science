@@ -30,10 +30,12 @@ it('checks canvas content independently of its panel and requires a visible end 
     id: 'result:anims/result.js',
     box: visible,
     signature,
+    W: 600,
+    H: 400,
     diag: {
       opaqueOutline: false,
       errors: [] as string[],
-      textHits: [] as { key: string; t: number }[],
+      textHits: [] as { key: string; t: number; depth: number }[],
       outside: [] as { what: string; by: number; t: number }[],
       cardSpill: []
     }
@@ -78,13 +80,13 @@ it('checks canvas content independently of its panel and requires a visible end 
     { ...visible, querySelector: () => ({ ...visible, tagName: 'IMG', naturalWidth: 200 }) }
   ])
   signature.mockReturnValue({ ink: 40 })
-  animation.diag.textHits.push({ key: 'FINISH / Intermediate visits', t: 1.25 })
+  animation.diag.textHits.push({ key: 'FINISH / Intermediate visits', t: 1.25, depth: 11 })
   expect(inspect().issues).toEqual([
     {
       scene: 'result',
       script: 'anims/result.js',
       textLayout: true,
-      message: expect.stringContaining('FINISH / Intermediate visits')
+      message: expect.stringMatching(/FINISH \/ Intermediate visits.*11 px.*600×400 px/)
     }
   ])
   animation.diag.textHits.length = 0

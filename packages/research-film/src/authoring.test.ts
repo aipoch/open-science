@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { expect, it, vi } from 'vitest'
 import {
@@ -11,6 +11,7 @@ import { buildVideoTimeline, type VideoPanel } from './timeline.js'
 import { parseResearchVideoScreenplay } from './screenplay.js'
 import { FILM_CLOSING_LINE } from './script-review.js'
 import { ResearchFilmOutputLimitError } from './authoring-correction.js'
+import type { ResearchVideoStep } from './progress.js'
 
 const source = {
   sessionTitle: 'Evidence',
@@ -106,7 +107,8 @@ it('repairs the faulty drawing, reuses good units, and checks the rebuilt HTML b
     expect(writeAnimation).toHaveBeenCalledTimes(4)
     expect(writeAnimation.mock.lastCall?.[3]).toEqual({
       draft: '// anims/result.js',
-      error: expect.stringContaining(issue.message)
+      error: expect.stringContaining(issue.message),
+      purpose: 'visual-repair'
     })
     expect(await readFile(join(directory, 'anims/result.js'), 'utf8')).toContain('fillRect')
   } finally {
@@ -170,11 +172,13 @@ it.each([
   'publishes the earliest best playable draft for %j',
   async ({ text, failures, invalidRevision }) => {
     const directory = await mkdtemp(join(tmpdir(), 'film-best-layout-'))
+    const progress: ResearchVideoStep[] = []
     let pass = 0
     try {
       const result = await generateResearchFilm({
         source,
         directory,
+        onProgress: (step) => progress.push(step),
         author: {
           writeScreenplay: async () => JSON.stringify(spec),
           writeAnimation: async () =>
@@ -210,6 +214,10 @@ it.each([
         engineDirectory: 'engine'
       })
       expect(pass).toBe(invalidRevision ? 3 : 4)
+      const repairs = progress.filter((step) => step.phase === 'repairing')
+      expect([...new Set(repairs.map((step) => step.repairRound))]).toEqual([1, 2, 3])
+      expect(repairs.every((step) => step.maxRepairRounds === 3)).toBe(true)
+      expect(repairs.some((step) => step.total !== undefined)).toBe(true)
       expect(result.duration).toBe(2)
       expect(await readFile(result.playerPath, 'utf8')).toBe('player 2')
       expect(await readFile(result.sourcePath, 'utf8')).toBe('sources 2')
@@ -223,14 +231,55 @@ it.each([
   }
 )
 
+it('keeps an approved direct Canvas App when the screenplay omitted its library', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'film-approved-canvas-app-'))
+  try {
+    const writeAnimation = vi.fn<
+      NonNullable<Parameters<typeof generateResearchFilm>[0]['author']['writeAnimation']>
+    >(async (_source, input) =>
+      input.path === 'anims/hook.js'
+        ? 'window.APP.drawControlChart(k.ctx, k.t, k.W, k.H);'
+        : 'k.circle(10, 10, 3)'
+    )
+    const result = await authorResearchFilmSource({
+      source: {
+        ...source,
+        sessionApp: {
+          name: 'chart.zip',
+          modules: 1,
+          api: ['chart.js: function drawControlChart(ctx, time, width, height)'],
+          packages: []
+        }
+      },
+      directory,
+      author: { writeScreenplay: async () => JSON.stringify(spec), writeAnimation },
+      signal: new AbortController().signal
+    })
+
+    expect(JSON.parse(result.screenplay!)).toMatchObject({ libs: ['libs/app.js'] })
+    expect(writeAnimation).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ path: 'anims/hook.js', requiresSessionAppCall: true }),
+      expect.any(AbortSignal),
+      undefined
+    )
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
 it('replaces a failed session app with a drawing and rechecks later repairs', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'film-app-fallback-'))
+  const onProgress = vi.fn<(step: ResearchVideoStep) => void>()
   try {
     const writeScreenplay = vi
       .fn()
       .mockResolvedValueOnce(JSON.stringify({ ...spec, libs: ['libs/app.js'] }))
       .mockResolvedValue(JSON.stringify(spec))
-    const writeAnimation = vi.fn().mockResolvedValue('k.ctx.fillRect(0,0,40,40)')
+    const writeAnimation = vi
+      .fn()
+      .mockResolvedValueOnce('window.APP.position(k.t);')
+      .mockResolvedValue('k.ctx.fillRect(0,0,40,40)')
     const reviewPlayer = vi
       .fn()
       .mockResolvedValueOnce([
@@ -248,6 +297,7 @@ it('replaces a failed session app with a drawing and rechecks later repairs', as
       directory,
       author: { writeScreenplay, writeAnimation },
       reviewPlayer,
+      onProgress,
       generate: async () => ({
         playerPath: 'player.html',
         sourcePath: 'sources.zip',
@@ -260,6 +310,11 @@ it('replaces a failed session app with a drawing and rechecks later repairs', as
       engineDirectory: 'engine'
     })
     expect(result.usedSessionApp).toBe(false)
+    const repairs = onProgress.mock.calls
+      .map(([step]) => step)
+      .filter((step) => step.phase === 'repairing')
+    expect(repairs).toContainEqual({ phase: 'repairing', repairRound: 1 })
+    expect(repairs.every((step) => step.maxRepairRounds === undefined)).toBe(true)
     expect(writeScreenplay).toHaveBeenCalledTimes(2)
     expect(writeScreenplay.mock.calls[1][2].error).toContain('Omit libs')
     expect(writeAnimation).toHaveBeenCalledTimes(7)
@@ -410,8 +465,96 @@ it('uses the default comparison reveal for malformed timing while preserving con
   })
   expect(fallback.right).not.toHaveProperty('at')
   expect(parse({ title: 'After', at: '0' }).right?.at).toBe('0')
+  expect(parse({ title: 'After', at: '0:20' }).right?.at).toBe('0')
+  expect(parse({ title: 'After', at: '0:20+0.2' }).right?.at).toBe('0+0.2')
+  expect(parse({ title: 'After', at: '99:20' }).right?.at).toBe('1')
   expect(() => parse({ at: 'after the first line' })).toThrow()
 })
+
+it.each(['partial', 'complete'])(
+  'validates a %s replacement for only the affected scenes',
+  async (format) => {
+    const directory = await mkdtemp(join(tmpdir(), 'film-scene-repair-'))
+    try {
+      const affected = {
+        id: 'evidence',
+        role: 'result',
+        msg: -1,
+        lines: [
+          { caption: 'Day 4 showed 11 observations.', say: 'Day four showed eleven observations.' }
+        ],
+        panels: [{ type: 'figure', file: 'missing.png', at: 'day' }]
+      }
+      const draft = {
+        ...spec,
+        version: 0,
+        session: 'guess.json',
+        files: 'elsewhere',
+        profile: 'unknown',
+        voice: { voice: 'other', speed: 0.75 },
+        scenes: [spec.scenes[0], affected, ...spec.scenes.slice(1)]
+      }
+      const corrected = {
+        ...affected,
+        msg: 0,
+        panels: [{ ...affected.panels[0], file: 'files/plot.png' }]
+      }
+      const replacement =
+        format === 'partial'
+          ? { scenes: [corrected] }
+          : {
+              ...draft,
+              scenes: [
+                { ...spec.scenes[0], lines: [{ caption: 'Unsupported replacement.' }] },
+                corrected,
+                ...spec.scenes.slice(1)
+              ]
+            }
+      await mkdir(join(directory, 'files'))
+      await writeFile(join(directory, 'files', 'plot.png'), 'fixture')
+      const writeScreenplay = vi
+        .fn()
+        .mockResolvedValueOnce(JSON.stringify(draft))
+        .mockResolvedValueOnce(JSON.stringify(replacement))
+      const onVoiceNormalized = vi.fn()
+      const saved = new Map<string, string>()
+      const result = await authorResearchFilmSource({
+        source,
+        directory,
+        onVoiceNormalized,
+        checkpoint: {
+          read: async (key) => saved.get(key),
+          save: async (key, value) => {
+            saved.set(key, value)
+          }
+        },
+        author: { writeScreenplay, writeAnimation: async () => 'k.circle(10, 10, 3)' },
+        signal: new AbortController().signal
+      })
+      expect(onVoiceNormalized).toHaveBeenCalledOnce()
+      expect(writeScreenplay.mock.calls[1][2].error).toContain('containing only these scenes')
+      expect(writeScreenplay.mock.calls[1][2].error).toContain('.msg -1')
+      expect(writeScreenplay.mock.calls[1][2].error).toContain('missing.png')
+      expect(JSON.parse(saved.get('screenplay')!)).toEqual(
+        JSON.parse(await readFile(result.specPath, 'utf8'))
+      )
+      expect(result.spec).toMatchObject({
+        version: 1,
+        session: 'session.json',
+        files: 'files',
+        profile: 'marketing',
+        scenes: [
+          spec.scenes[0],
+          { ...corrected, panels: [{ type: 'figure', file: 'plot.png', at: '0:day' }] },
+          ...spec.scenes.slice(1)
+        ]
+      })
+      expect(result.spec).not.toHaveProperty('voice')
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  }
+)
 
 it('preserves a long verdict and gives its remaining pages time before the next narration', () => {
   const text = 'The measured difference remains uncertain. '.repeat(8) + '不能据此得出因果结论。'
@@ -510,7 +653,10 @@ it.each(['truncated', 'paths', 'assets', 'missing-file', 'missing-outro', 'missi
       if (failure === 'paths') invalid.scenes[0].panels[1].script = '../escape.js'
       if (failure === 'assets')
         Object.assign(invalid, { libs: ['https://example.test/library.js'] })
-      if (failure === 'missing-file') Object.assign(invalid.scenes[0], { file: 'missing.png' })
+      if (failure === 'missing-file')
+        Object.assign(invalid.scenes[0], {
+          panels: [...invalid.scenes[0].panels, { type: 'figure', file: 'missing.png' }]
+        })
       const writeScreenplay = vi.fn().mockResolvedValue(JSON.stringify(spec))
       if (failure === 'truncated')
         writeScreenplay.mockRejectedValueOnce(new ResearchFilmOutputLimitError('output limit'))
@@ -556,6 +702,135 @@ it.each([false, true])('handles staged asset storage (invalid directory: %s)', a
       await run
       expect(writeScreenplay).toHaveBeenCalledOnce()
     }
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+it.each([false, true])(
+  'repairs invalid chart columns before saving a screenplay (resumed: %s)',
+  async (resumed) => {
+    const directory = await mkdtemp(join(tmpdir(), 'film-chart-'))
+    try {
+      await mkdir(join(directory, 'files'))
+      await writeFile(
+        join(directory, 'files', 'growth.csv'),
+        'day,height_cm,note\n1,2,private-cell\n'
+      )
+      const draft = structuredClone(spec)
+      const chart = { type: 'line_chart', csv: 'growth.csv', x: 'day', series: [{ y: 'height' }] }
+      Object.assign(draft.scenes[1], { panels: [draft.scenes[1].panels[0], chart] })
+      const invalid = JSON.stringify(draft)
+      chart.series[0].y = 'height_cm'
+      const saved = new Map<string, string>()
+      if (resumed) saved.set('screenplay', invalid)
+      const writeScreenplay = vi.fn()
+      if (!resumed) writeScreenplay.mockResolvedValueOnce(invalid)
+      writeScreenplay.mockResolvedValueOnce(
+        JSON.stringify(resumed ? draft : { scenes: [draft.scenes[1]] })
+      )
+      await authorResearchFilmSource({
+        source,
+        directory,
+        checkpoint: {
+          read: async (key) => saved.get(key),
+          save: async (key, value) => {
+            saved.set(key, value)
+          }
+        },
+        signal: new AbortController().signal,
+        author: { writeScreenplay, writeAnimation: async () => 'k.ctx.fillRect(0, 0, 1, 1);' }
+      })
+      expect(writeScreenplay).toHaveBeenCalledTimes(resumed ? 1 : 2)
+      if (!resumed) {
+        const feedback = writeScreenplay.mock.calls[1][2].error
+        expect(feedback).toContain('Missing chart columns in growth.csv: ["height"]')
+        expect(feedback).not.toContain('height_cm')
+        expect(feedback).not.toContain('private-cell')
+      }
+      expect(JSON.parse(saved.get('screenplay')!).scenes[1].panels[1].series[0].y).toBe('height_cm')
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  }
+)
+
+it('stores normalized screenplay paths and removes only unambiguous missing previews', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'film-assets-'))
+  try {
+    const stagedFiles = ['figures/plot.png', 'second/plot.png']
+    for (const name of stagedFiles.toReversed()) {
+      const path = join(directory, 'files', name)
+      await mkdir(dirname(path), { recursive: true })
+      await writeFile(path, 'fixture')
+    }
+    const draft = structuredClone(spec)
+    Object.assign(draft.scenes[0], {
+      file: 'absent.csv'
+    })
+    Object.assign(draft.scenes[1], {
+      panels: [...draft.scenes[1].panels, { type: 'figure', file: 'files/second/plot.png' }]
+    })
+    const staged = new Map<string, string>()
+    const checkpoint = {
+      read: async (key: string) => staged.get(key),
+      save: async (key: string, value: string) => {
+        staged.set(key, value)
+      }
+    }
+    // Resume a draft saved before canonical asset normalization was added.
+    await checkpoint.save('screenplay', JSON.stringify(draft))
+    const writeScreenplay = vi.fn()
+    const omitted = vi.fn()
+    const result = await authorResearchFilmSource({
+      source,
+      directory,
+      checkpoint,
+      onPreviewOmitted: omitted,
+      author: { writeScreenplay, writeAnimation: async () => 'k.ctx.fillRect(0, 0, 5, 5)' },
+      signal: new AbortController().signal
+    })
+    expect(writeScreenplay).not.toHaveBeenCalled()
+    expect(omitted).toHaveBeenCalledWith('scene "hook".file')
+    const canonical = JSON.parse(staged.get('screenplay')!)
+    expect(canonical.scenes[0].file).toBeUndefined()
+    expect(canonical.scenes[1].panels[2].file).toBe('second/plot.png')
+    expect(JSON.parse(await readFile(result.specPath, 'utf8'))).toEqual({
+      ...canonical,
+      files: 'files',
+      profile: 'marketing'
+    })
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+it('requests a revision when a missing preview would inherit another file', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'film-previews-'))
+  try {
+    await mkdir(join(directory, 'files'))
+    await writeFile(join(directory, 'files/first.png'), 'fixture')
+    const draft = structuredClone(spec)
+    Object.assign(draft.scenes[0], { file: 'first.png' })
+    Object.assign(draft.scenes[1], { file: 'missing.png' })
+    const writeScreenplay = vi
+      .fn()
+      .mockResolvedValueOnce(JSON.stringify(draft))
+      .mockResolvedValue(JSON.stringify(spec))
+    await authorResearchFilmSource({
+      source,
+      directory,
+      author: { writeScreenplay, writeAnimation: async () => 'k.rect(0,0,5,5,{})' },
+      signal: new AbortController().signal
+    })
+    expect(writeScreenplay).toHaveBeenCalledTimes(2)
+    expect(writeScreenplay.mock.calls[1][2]).toMatchObject({
+      error: expect.stringContaining('Omitting this preview would show a different file.')
+    })
+    expect(writeScreenplay.mock.calls.map((args) => args[3])).toEqual([
+      ['first.png'],
+      ['first.png']
+    ])
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
@@ -618,3 +893,47 @@ it.each(['scene', 'helper', 'file-citation'])(
     expect(JSON.stringify(infer.mock.calls[0][2])).not.toContain('anims/unrelated.js')
   }
 )
+
+it('requires chart primitives for evidence cited across a shared helper’s scenes', async () => {
+  const infer = vi.fn<Parameters<typeof createResearchFilmAuthor>[0]>().mockResolvedValue('drawing')
+  const author = createResearchFilmAuthor(infer)
+  const helper = 'anims/common.js'
+  const panel = { type: 'animation', script: 'anims/measurement.js', use: [helper] }
+  const scope = {
+    ...source,
+    messages: [
+      { ...source.messages[0], i: 0, md: 'Confusion matrix with measured counts.' },
+      { ...source.messages[0], i: 1, id: 'result', md: 'Two plotted trends with error bars.' },
+      {
+        ...source.messages[0],
+        i: 2,
+        id: 'range',
+        artifactIds: ['range-evidence'],
+        md: 'Estimate and confidence interval.'
+      }
+    ]
+  }
+  const scenes = [
+    { ...spec.scenes[0], panels: [panel] },
+    { ...spec.scenes[0], id: 'result', msg: 1, cite: ['range-evidence'], panels: [panel] }
+  ]
+  await author.writeAnimation!(
+    scope,
+    { path: helper, shared: true, spec: { scenes }, sharedFiles: {} },
+    new AbortController().signal
+  )
+  expect(infer).toHaveBeenCalledWith(
+    scope,
+    expect.stringContaining('required whenever you draw the corresponding chart'),
+    expect.objectContaining({
+      source: expect.objectContaining({ messages: scope.messages }),
+      spec: expect.objectContaining({ scenes }),
+      kitExamples: expect.arrayContaining([
+        expect.stringContaining('Use k.matrix'),
+        expect.stringContaining('Use k.seriesPlot'),
+        expect.stringContaining('Use k.intervals')
+      ])
+    }),
+    expect.anything()
+  )
+})

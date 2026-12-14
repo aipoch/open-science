@@ -212,7 +212,7 @@ describe('desktop projection of application commands and events', () => {
   })
 
   it.each(['renderer', 'host'] as const)(
-    'rejects an oversized %s response without disconnecting other calls',
+    'pages an oversized %s response without disconnecting other calls',
     async (caller) => {
       // The file fits the preview read cap, but JSON escapes expand it past the 16 MiB wire cap.
       const content = '\0'.repeat(3 * 1024 * 1024)
@@ -247,11 +247,10 @@ describe('desktop projection of application commands and events', () => {
           ? client.invoke(document, 'artifacts:read-preview', [])
           : client.invokeHost('artifacts:read-preview')
       const other = client.invoke(document, 'compute:jobs:list', [])
-      await expect(oversized).rejects.toMatchObject({
-        code: 'command-failed',
-        message: 'Desktop runtime response exceeds the transport byte budget.'
-      })
-      await expect(other).resolves.toEqual([])
+      await expect(Promise.all([oversized, other])).resolves.toMatchObject([
+        { content, truncated: false },
+        []
+      ])
       await expect(client.invoke(document, 'compute:jobs:list', [])).resolves.toEqual([])
       events.publish('runtime:policy-changed', undefined)
       await vi.waitFor(() =>

@@ -7,11 +7,7 @@ import type {
   SideChatStartRequest,
   SideChatStartResponse
 } from '../../shared/side-chat'
-import {
-  SIDE_CHAT_MESSAGE_LIMIT,
-  sideChatParentBranch,
-  type SideChatParentBranch
-} from '../../shared/side-chat'
+import { sideChatParentBranch, type SideChatParentBranch } from '../../shared/side-chat'
 import { buildHistoryPreamble } from '../../shared/history-preamble'
 import type { SideChatRuntimeOwner } from './runtime-owner'
 
@@ -23,6 +19,16 @@ type SideChatCommandDependencies = Readonly<{
   hasLiveParentSession: (projectId: string, sessionId: string) => boolean
   withParentAvailable<Result>(sessionId: string, operation: () => Promise<Result>): Promise<Result>
 }>
+
+// Capture the checked branch now, but let the resolved Side chat model set the
+// snapshot budget after accounting for the input and previous turns.
+const parentHistory = (
+  parent: PersistedChatSession | undefined
+): ((budget: number) => string | undefined) | undefined => {
+  if (!parent) return undefined
+  const messages = parent.messages
+  return (budget) => buildHistoryPreamble(messages, { target: 'codex-bridge', budget })
+}
 
 const assertParentSnapshot = (
   parent: PersistedChatSession | undefined,
@@ -66,12 +72,7 @@ export const createSideChatCommandOwner = (
           throw new Error('Side chat closed before startup completed.')
         }
         assertParentSnapshot(parent, request.expectedParentBranch)
-        const historyPreamble = parent
-          ? buildHistoryPreamble(parent.messages, {
-              target: 'codex-bridge',
-              budget: SIDE_CHAT_MESSAGE_LIMIT
-            })
-          : undefined
+        const historyPreamble = parentHistory(parent)
         const inherited = parent?.agentConfiguration
         const modelSelection =
           request.modelSelection ??
@@ -109,12 +110,7 @@ export const createSideChatCommandOwner = (
         const parentSession = await loadAvailableParent(parent.projectId, parent.parentSessionId)
         send.cancellation.signal.throwIfAborted()
         assertParentSnapshot(parentSession, request.expectedParentBranch)
-        const historyPreamble = parentSession
-          ? buildHistoryPreamble(parentSession.messages, {
-              target: 'codex-bridge',
-              budget: SIDE_CHAT_MESSAGE_LIMIT
-            })
-          : undefined
+        const historyPreamble = parentHistory(parentSession)
         send.dispatching = true
         return { result: runtime.send({ ...request, historyPreamble }, send.cancellation) }
       })

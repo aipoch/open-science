@@ -539,36 +539,36 @@ b.x,
   min-width: 0;
 }
 .bar {
-  position: relative;
-  height: 66px;
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.bar-track {
+  height: 22px;
   background: var(--c-track);
   border-radius: 12px;
   overflow: hidden;
 }
 .bar-fill {
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
+  height: 100%;
   width: 0;
-  border-radius: 12px;
+  border-radius: inherit;
 }
-.bar-lbl {
-  right: 20px;
-  position: absolute;
-  left: 20px;
-  top: 0;
-  bottom: 0;
+.bar-head {
   display: flex;
-  align-items: center;
-  gap: 14px;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 14px;
+  overflow-wrap: anywhere;
+  color: var(--c-ink);
 }
-.bar-lbl b {
+.bar-head b {
   font-size: 30px;
 }
 .bar-txt {
+  min-width: 0;
   font-size: 21px;
-  color: #333;
+  color: var(--c-text2);
 }
 .bar-foot {
   display: flex;

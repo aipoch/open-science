@@ -11,6 +11,7 @@ import {
   writeFile
 } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { once } from 'node:events'
@@ -27,7 +28,14 @@ import {
 import * as childProcess from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { build } from 'esbuild'
-import { desktopBackendPaths, startOrAttachDesktopBackend } from './desktop-runtime-launcher'
+import {
+  attachDiscoveredDesktopBackend,
+  desktopBackendPaths,
+  startOrAttachDesktopBackend,
+  type DesktopBackendLaunch
+} from './desktop-runtime-launcher'
+import { connectDesktopRuntime, type DesktopRuntimeClient } from './desktop-runtime-client'
+import { createDesktopRuntimeRecovery } from './desktop-runtime-recovery'
 import { buildMacosServiceLauncher } from '../../scripts/build-macos-service-launcher.mjs'
 import { resolveElectronProfile } from './storage/electron-profile'
 const children = vi.hoisted(() => [] as ChildProcess[])
@@ -77,6 +85,151 @@ server.listen(0,'127.0.0.1',()=>fs.writeFileSync(path.join(root,'runtime-owner.j
 process.once('SIGTERM',()=>server.close());
 `
 describe('ordinary Node desktop launcher', () => {
+  it('authenticates and adopts the same slow Node process after launcher startup times out', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'recovery-launch-')))
+    roots.push(root)
+    const entry = join(root, 'fixture.cjs')
+    const ready = join(root, 'allow-startup')
+    const launched = join(root, 'launches')
+    await build({
+      stdin: {
+        resolveDir: process.cwd(),
+        contents: `
+import { appendFile, access } from 'node:fs/promises'
+import { setTimeout as delay } from 'node:timers/promises'
+import { ApplicationEventHub } from './src/main/application-events'
+import { startDesktopRuntimeTransport } from './src/main/desktop-runtime-transport'
+import { acquireRuntimeDirectorySync } from './src/main/runtime-ownership'
+import { startRuntimeControl } from './src/main/runtime-control'
+async function main() {
+  const root = process.env.OPEN_SCIENCE_CONFIG_ROOT
+  await appendFile(${JSON.stringify(launched)}, process.pid + '\\n')
+  const lease = acquireRuntimeDirectorySync(root)
+  while (!(await access(${JSON.stringify(ready)}).then(() => true, () => false))) await delay(20)
+  const startupOptions = { configRoot: root, dataRoot: root, profilePath: root, port: 0, host: '127.0.0.1', credentialStore: 'os' }
+  const transport = await startDesktopRuntimeTransport({
+    version: 'test', launch: 'desktop', startupOptions, events: new ApplicationEventHub(),
+    commands: { commandNames: () => ['acp:prompt'], invoke: async () => process.pid }
+  })
+  const control = await startRuntimeControl(root, 'node', async () => {}, transport.endpoint, startupOptions)
+  process.once('SIGTERM', async () => {
+    await transport.close()
+    await control.close()
+    lease.release()
+  })
+}
+main().catch(error => { console.error(error); process.exit(1) })
+`
+      },
+      outfile: entry,
+      bundle: true,
+      platform: 'node',
+      format: 'cjs',
+      packages: 'external',
+      banner: {
+        js: `require = require('node:module').createRequire(${JSON.stringify(join(process.cwd(), 'package.json'))});`
+      }
+    })
+    const options = {
+      configRoot: root,
+      profilePath: root,
+      version: 'test',
+      command: process.execPath,
+      entry,
+      packaged: true
+    }
+    const desktopInstanceId = randomUUID()
+    const attach = (
+      backend: DesktopBackendLaunch,
+      signal?: AbortSignal
+    ): Promise<DesktopRuntimeClient> =>
+      connectDesktopRuntime({
+        ...backend,
+        desktopInstanceId,
+        signal,
+        onEvent: () => {},
+        onDisconnect: () => {}
+      })
+    await writeFile(ready, '')
+    let launch = await startOrAttachDesktopBackend({ ...options, timeoutMs: 5_000 })
+    const original = await attach(launch)
+    const originalProcess = launch.startedProcess!
+    const exited = once(originalProcess, 'exit')
+    originalProcess.kill('SIGTERM')
+    await exited
+    original.close()
+    await rm(ready)
+    const restart = vi.fn<
+      NonNullable<Parameters<typeof createDesktopRuntimeRecovery>[0]['restart']>
+    >(async (signal, _authorization, onSpawn) => {
+      launch = await startOrAttachDesktopBackend({ ...options, timeoutMs: 500, signal, onSpawn })
+      return attach(launch, signal)
+    })
+    const connect = vi.fn((signal: AbortSignal) => attach(launch, signal))
+    const activate = vi.fn(
+      async (
+        candidate: DesktopRuntimeClient,
+        _signal: AbortSignal,
+        readyForSnapshots: () => void
+      ) => {
+        expect(candidate.ownsRuntime()).toBe(true)
+        readyForSnapshots()
+        await expect(candidate.invoke(randomUUID(), 'acp:prompt', [])).resolves.toBe(
+          candidate.processId()
+        )
+      }
+    )
+    const recovery = createDesktopRuntimeRecovery({
+      client: original,
+      automatic: true,
+      timeoutMs: 6_000,
+      restart,
+      connect,
+      discover: async (signal) => {
+        const found = await attachDiscoveredDesktopBackend(
+          root,
+          options.version,
+          signal,
+          (backend) => attach(backend, signal)
+        )
+        if (found) launch = { endpoint: found.endpoint }
+        return found?.client
+      },
+      activate,
+      onState: () => {}
+    })
+    try {
+      recovery.disconnect(original)
+      await vi.waitFor(
+        () => expect(recovery.state().diagnostics).toContain('DesktopBackendStartupError'),
+        {
+          timeout: 5_000
+        }
+      )
+      await writeFile(ready, '')
+      await vi.waitFor(() => expect(recovery.state().phase).toBe('connected'), { timeout: 5_000 })
+      const replacement = activate.mock.calls[0][0]
+      expect(replacement.processId()).not.toBe(original.processId())
+      expect(recovery.state()).toMatchObject({
+        restartedGeneration: replacement.runtimeInfo().generation
+      })
+      expect(connect).not.toHaveBeenCalled()
+      replacement.close()
+      recovery.disconnect(replacement)
+      await recovery.reconnect()
+      expect(connect).toHaveBeenCalledOnce()
+      expect(recovery.state().phase).toBe('connected')
+      expect(restart).toHaveBeenCalledOnce()
+      expect((await readFile(launched, 'utf8')).trim().split('\n').map(Number)).toEqual([
+        original.processId(),
+        replacement.processId()
+      ])
+    } finally {
+      recovery.setClosing(true)
+      for (const [candidate] of activate.mock.calls) candidate.close()
+    }
+  }, 20_000)
+
   it.each(['desktop', 'cli'])(
     'admits launch-log readers, checks foreign occupants, and releases the installation on shutdown (%s)',
     async (surface) => {

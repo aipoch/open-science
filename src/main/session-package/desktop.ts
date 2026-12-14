@@ -179,7 +179,7 @@ type NativeImportFile = {
   filename: string
   target?: import('../../shared/session-package').SessionPackageImportRequest
   originClientId?: string
-  onReleased?: () => void
+  onReleased?: () => void | Promise<void>
   validateBeforeTarget?: boolean
   work?: Promise<void>
   recovery?: PackageImportRecoveryRequiredError
@@ -190,6 +190,7 @@ const sensitiveReviewTimeoutMs = 10 * 60_000
 
 // Exact application-owned messages only: parser and filesystem errors can contain research data.
 const safeFailureMessages = new Set([
+  'Required Web execution evidence cannot be shared under the current data policy.',
   'Legacy file references must have immutable Versions before packaging.',
   'Session or Notebook references missing file evidence.',
   'Session package exceeds the file count limit.',
@@ -403,9 +404,7 @@ export class SessionPackageDesktop {
     file.work = this.import(undefined, file.originClientId, file.target ?? {}, file.path, {
       validateBeforeTarget: file.validateBeforeTarget
     })
-      .then((result) => {
-        if (result) file.onReleased?.()
-      })
+      .then(() => undefined)
       .catch(() => undefined)
       .finally(() => {
         this.activeFile = undefined
@@ -419,7 +418,7 @@ export class SessionPackageDesktop {
     // Only this source is cancelled. Other pending imports and an unrelated active operation survive.
     const pending = this.pendingFiles.filter((file) => file.path === path)
     this.pendingFiles = this.pendingFiles.filter((file) => file.path !== path)
-    for (const file of pending) file.onReleased?.()
+    for (const file of pending) await file.onReleased?.()
     this.operations.setPendingImports(
       this.pendingFiles.map(({ id, filename }) => ({ id, filename }))
     )
@@ -427,11 +426,12 @@ export class SessionPackageDesktop {
     if (active?.path === path) {
       this.operations.cancel()
       await active.work
-      active.onReleased?.()
+      await active.onReleased?.()
     }
-    if (this.lastImportFile?.path === path) {
-      this.lastImportFile.onReleased?.()
-      this.lastImportFile = undefined
+    const last = this.lastImportFile
+    if (last?.path === path) {
+      await last.onReleased?.()
+      if (this.lastImportFile === last) this.lastImportFile = undefined
     }
   }
 
@@ -1380,11 +1380,6 @@ export class SessionPackageDesktop {
     if (error instanceof TeamCaseFailure) {
       throw new Error(translateTeamCaseUploadError(error.errorCode, translate), { cause: error })
     }
-    if (detail.includes('Sensitive content detected'))
-      throw new Error(
-        translate('Sensitive content detected. Remove it before exporting the Session package.'),
-        { cause: error }
-      )
     if (request) {
       let message: string | undefined
       switch (detail) {
@@ -1457,12 +1452,11 @@ export class SessionPackageDesktop {
         message = translate(
           'The package could not be saved in this folder. Choose a writable folder and export again.'
         )
-      throw new Error(
-        message ??
-          translate(
-            'Could not export this session. Try again. If the problem persists, export a diagnostic package from the session menu.'
-          ),
-        { cause: error }
+      if (message) throw new Error(message, { cause: error })
+      throw blocked(
+        translate(
+          'Could not create the session package. Export diagnostics from the session menu for troubleshooting.'
+        )
       )
     }
     if (detail.startsWith('Wait for') || detail.includes('changed during export'))
@@ -2028,15 +2022,13 @@ export class SessionPackageDesktop {
     const nonInteractive = options?.nonInteractive === true
     const validateBeforeTarget = Boolean(useCase || options?.validateBeforeTarget)
     let released: Promise<void> | undefined
-    const releaseSource = options?.onReleased
-      ? () => (released ??= options.onReleased!())
-      : undefined
+    let releaseSource = options?.onReleased ? () => (released ??= options.onReleased!()) : undefined
     let operationSignal: AbortSignal | undefined
     let importFile: NativeImportFile | undefined
     let packageSummary: SessionPackageSummary | undefined
-    const rememberSource = (path: string): void => {
+    const rememberSource = async (path: string): Promise<void> => {
       const id = this.operations.snapshot?.importRequestId ?? this.activeFile?.id ?? randomUUID()
-      if (this.lastImportFile?.path !== path) this.lastImportFile?.onReleased?.()
+      if (this.lastImportFile?.path !== path) await this.lastImportFile?.onReleased?.()
       const onReleased =
         this.activeFile?.path === path
           ? this.activeFile.onReleased
@@ -2103,79 +2095,77 @@ export class SessionPackageDesktop {
             }
             this.operations.setImportSource(requestId, `${useCase}.science`, target)
             await this.options.service.preparePackageTemporaryRoot()
-            const downloaded = await downloadUseCase(
-              useCase,
-              signal,
-              (completedBytes, totalBytes) =>
-                this.operations.reportUseCaseDownload(completedBytes, totalBytes),
-              this.options.service.packageTemporaryRoot ?? tmpdir()
+            const downloaded = await this.acceptCleanup(() =>
+              downloadUseCase(
+                useCase,
+                signal,
+                (completedBytes, totalBytes) =>
+                  this.operations.reportUseCaseDownload(completedBytes, totalBytes),
+                this.options.service.packageTemporaryRoot ?? tmpdir()
+              )
             ).catch((error) => this.failOperation(error))
             this.pendingUseCase = undefined
             sourcePath = downloaded.path
-            rememberSource(sourcePath)
-            this.lastImportFile!.onReleased = () => {
-              void this.acceptCleanup(() =>
+            releaseSource = () =>
+              (released ??= this.acceptCleanup(() =>
                 withPackageCleanup(async () => undefined, downloaded.release)
-              ).catch(() => undefined)
-            }
+              ))
             this.operations.finishUseCaseDownload()
           }
-          if (
-            sourcePath &&
-            (!isAbsolute(sourcePath) || extname(sourcePath).toLowerCase() !== '.science')
-          )
-            throw new Error('Invalid Session package path.')
-          if (nonInteractive && !sourcePath)
-            throw new Error('A package path is required for non-interactive import.')
-          if (sourcePath) rememberSource(sourcePath)
-          this.options.assertCanStart?.()
-          this.operations.setCleanupPending(this.pendingCleanup.size > 0)
-          const recovery = importFile?.recovery
-          if (recovery) {
+          let release: (() => void) | undefined
+          let imported = false
+          try {
+            if (
+              sourcePath &&
+              (!isAbsolute(sourcePath) || extname(sourcePath).toLowerCase() !== '.science')
+            )
+              throw new Error('Invalid Session package path.')
+            if (nonInteractive && !sourcePath)
+              throw new Error('A package path is required for non-interactive import.')
+            if (sourcePath) await rememberSource(sourcePath)
             this.options.assertCanStart?.()
-            const release = target.projectId
+            this.operations.setCleanupPending(this.pendingCleanup.size > 0)
+            release = target.projectId
               ? await this.options.reserveImport?.(target.projectId, signal)
               : undefined
-            try {
-              this.operations.report({ phase: 'importing' })
-              const result = await this.options.withDataRootWrite(() =>
-                this.acceptCleanup(() =>
-                  recovery.resume(signal).catch((error: unknown) => {
-                    if (
-                      error instanceof PackageCleanupPendingError &&
-                      'value' in error.outcome &&
-                      error.outcome.value === undefined
-                    )
-                      throw new PackageCleanupPendingError(
-                        error.outcome,
-                        async () => {
-                          await error.retryCleanup()
-                          importFile!.recovery = undefined
-                        },
-                        error.cause
+            const recovery = importFile?.recovery
+            if (recovery) {
+              try {
+                this.operations.report({ phase: 'importing' })
+                const result = await this.options.withDataRootWrite(() =>
+                  this.acceptCleanup(() =>
+                    recovery.resume(signal).catch((error: unknown) => {
+                      if (
+                        error instanceof PackageCleanupPendingError &&
+                        'value' in error.outcome &&
+                        error.outcome.value === undefined
                       )
-                    throw error
-                  })
+                        throw new PackageCleanupPendingError(
+                          error.outcome,
+                          async () => {
+                            await error.retryCleanup()
+                            importFile!.recovery = undefined
+                          },
+                          error.cause
+                        )
+                      throw error
+                    })
+                  )
                 )
-              )
-              if (result || !this.operations.snapshot?.cleanupPending)
-                importFile!.recovery = undefined
-              if (!result) throw recovery
-              return await completeImport(result)
-            } catch (error) {
-              this.failOperation(error)
-            } finally {
-              release?.()
+                if (result || !this.operations.snapshot?.cleanupPending)
+                  importFile!.recovery = undefined
+                if (!result) throw recovery
+                const completed = await completeImport(result)
+                imported = true
+                return completed
+              } catch (error) {
+                this.failOperation(error)
+              }
             }
-          }
-          let release = target.projectId
-            ? await this.options.reserveImport?.(target.projectId, signal)
-            : undefined
-          try {
-            return await this.staged(
+            const result = await this.staged(
               async () => {
                 const input = sourcePath!
-                rememberSource(input)
+                await rememberSource(input)
                 const info = await stat(input).catch((error: NodeJS.ErrnoException) => {
                   if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code ?? ''))
                     throw new PackageSourceUnavailableError('Package source is unavailable.', {
@@ -2208,7 +2198,7 @@ export class SessionPackageDesktop {
                   if (!selected?.projectId && !selected?.projectName)
                     throw new Error('Choose an import destination.')
                   target = selected
-                  rememberSource(input)
+                  await rememberSource(input)
                   this.options.assertCanStart?.()
                   if (target.projectId)
                     release = await this.options.reserveImport?.(target.projectId, signal)
@@ -2272,7 +2262,10 @@ export class SessionPackageDesktop {
                 const options = {
                   title: this.options.translate('Import Session package'),
                   properties: ['openFile'] as ['openFile'],
-                  filters: [{ name: 'Open-Science Session', extensions: ['science'] }]
+                  // Development bundles may not register .science with Launch Services.
+                  ...(process.platform !== 'darwin' && {
+                    filters: [{ name: 'Open-Science Session', extensions: ['science'] }]
+                  })
                 }
                 const selected = await this.nativeDialog(
                   desktopFileInteraction().chooseFiles(options, callerId),
@@ -2283,10 +2276,21 @@ export class SessionPackageDesktop {
                   signal.throwIfAborted()
                 }
                 sourcePath = selected.filePaths[0]
+                if (!isAbsolute(sourcePath) || extname(sourcePath).toLowerCase() !== '.science')
+                  throw new Error('Invalid Session package path.')
               }
             )
+            imported = true
+            return result
           } finally {
             release?.()
+            if (
+              imported ||
+              (signal.aborted &&
+                !importFile?.recovery &&
+                !this.operations.snapshot?.result?.recovery)
+            )
+              await (importFile?.onReleased ?? releaseSource)?.()
           }
         },
         target,
@@ -2295,10 +2299,6 @@ export class SessionPackageDesktop {
         undefined,
         options?.agent
       )
-      .then(async (result) => {
-        await importFile?.onReleased?.()
-        return result
-      })
       .catch(async (error) => {
         if (!importFile) await releaseSource?.()
         if (
@@ -2306,10 +2306,8 @@ export class SessionPackageDesktop {
           !this.shutdown.signal.aborted &&
           !this.operations.snapshot?.result?.recovery &&
           !importFile?.recovery
-        ) {
-          await importFile?.onReleased?.()
+        )
           return null
-        }
         throw error
       })
   }
