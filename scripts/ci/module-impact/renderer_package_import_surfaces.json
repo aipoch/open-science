@@ -1,5 +1,8 @@
 {
   "ownerPaths": [
+    "src/renderer/src/components/package-category-drag.test.ts",
+    "src/renderer/src/components/package-category-drag.ts",
+    "src/renderer/src/components/AttachmentCategoryList.tsx",
     "src/renderer/src/components/PackageAttachmentResourceTab.tsx",
     "src/renderer/src/components/PackageAttachmentResizeHandle.tsx",
     "src/renderer/src/components/PackageAttachmentResizeHandle.test.tsx",
@@ -41,6 +44,7 @@
   "consumerModules": ["workspace_conversation"],
   "testFiles": {
     "owner": [
+      "src/renderer/src/components/package-category-drag.test.ts",
       "src/renderer/src/components/PackageAttachmentResizeHandle.test.tsx",
       "src/renderer/src/components/PackageAttachmentSelection.test.tsx",
       "src/renderer/src/components/package-attachment-draft-save.test.ts",

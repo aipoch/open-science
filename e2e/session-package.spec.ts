@@ -1564,7 +1564,7 @@ test('commits supplemental files and Markdown only after confirming the package 
     await expect(categoryGroup).not.toHaveCSS('outline-style', 'dashed')
 
     await cdp.send('Input.dispatchDragEvent', { type: 'dragOver', ...categoryPoint, data })
-    await expect(attachmentPane).toHaveCSS('outline-style', 'dashed')
+    await expect(attachmentPane).not.toHaveCSS('outline-style', 'dashed')
     await expect(categoryGroup).toHaveCSS('outline-style', 'dashed')
     await expect(attachmentPane.boundingBox()).resolves.toEqual(pane)
 
@@ -2559,6 +2559,125 @@ async function openResourceExport(app: ElectronApp): Promise<{
   const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
   return { page, dialog, archive, projectId, sessionId }
 }
+
+test('sorts, nests and flattens attachment categories before export', async ({ app }, testInfo) => {
+  const { page, dialog, archive } = await openResourceExport(app)
+  await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
+  const panel = dialog.getByRole('tabpanel', { name: 'Files', exact: true })
+  const folder = (name: string): Locator => panel.getByRole('button', { name, exact: true })
+  const path = testInfo.outputPath('Experiment')
+  await mkdir(join(path, 'Raw'), { recursive: true })
+  await writeFile(join(path, 'summary.txt'), 'summary')
+  await writeFile(join(path, 'Raw', 'data.csv'), 'sample')
+  await panel.locator('input[webkitdirectory]').setInputFiles(path)
+  await expect(panel.getByTitle('data.csv')).toBeVisible()
+  await folder('Experiment').click()
+  for (const name of ['Report', 'Appendix']) {
+    await folder('New category').click()
+    const input = panel.getByRole('textbox', { name: 'Category', exact: true })
+    await input.fill(name)
+    await input.press('Enter')
+  }
+  const preview = page.locator('[data-slot="category-drag-preview"]')
+  const line = panel.locator('[data-slot="category-sort-line"]')
+  const zones = panel.locator('[data-slot="category-drop-zones"]')
+  const start = async (name: string): Promise<void> => {
+    const title = folder(name)
+    await title.hover()
+    await page.mouse.down()
+  }
+  const capture = async (name: string): Promise<void> => {
+    if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1')
+      await page.screenshot({ path: testInfo.outputPath(name + '.png') })
+  }
+  await start('Experiment')
+  const report = (await folder('Report').boundingBox())!
+  const x = report.x + (await folder('Report').locator('../..').boundingBox())!.width * 0.75
+  await page.mouse.move(x, report.y + 12)
+  await expect(line).toHaveCSS('height', '4px')
+  await expect(zones).toHaveCount(0)
+  await expect(preview).toContainText('Release to move before')
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await expect(preview).toHaveCount(0)
+  await expect(dialog).toBeVisible()
+  await expect(folder('Experiment')).toHaveAttribute('aria-expanded', 'false')
+  await start('Experiment')
+  await page.mouse.move(x, report.y + report.height / 2)
+  await expect(zones).toBeVisible()
+  await expect(line).toHaveCount(0)
+  await expect(preview).toContainText('Release to add as a subcategory')
+  await expect(folder('Experiment')).toHaveCSS('outline-style', 'none')
+  await expect(panel).not.toHaveCSS('outline-style', 'dashed')
+  await capture('nest')
+  await page.mouse.up()
+  const group = folder('Report').locator('../..')
+  await expect(group.getByRole('button', { name: 'Experiment', exact: true })).toBeVisible()
+  if ((await folder('Experiment').getAttribute('aria-expanded')) === 'true')
+    await folder('Experiment').click()
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await start('Appendix')
+  const experiment = (await folder('Experiment').boundingBox())!
+  const y = experiment.y + experiment.height
+  await page.mouse.move(x, y)
+  await expect(preview).toContainText('Level 1')
+  await page.mouse.move(x + 32, y)
+  await expect(preview).toContainText('Level 2')
+  const icon = (await folder('Experiment').locator('[data-category-icon]').boundingBox())!
+  expect((await line.boundingBox())!.x).toBeCloseTo(icon.x + icon.width / 2, 0)
+  await capture('sort')
+  await page.mouse.move(x, y)
+  await expect(preview).toContainText('Level 1')
+  await page.mouse.move(x + 32, y)
+  await page.mouse.up()
+  await expect(group.getByRole('button', { name: 'Appendix', exact: true })).toBeVisible()
+  await page.emulateMedia({ colorScheme: 'light' })
+  // Move the whole branch out again, then flatten it onto the expanded Report.
+  await start('Experiment')
+  const top = (await folder('Report').boundingBox())!
+  await page.mouse.move(x, top.y + 5)
+  await expect(preview).toContainText('Release to move before')
+  await page.mouse.up()
+  await expect(panel.locator('[data-category-trigger]').first()).toHaveText('Experiment')
+  if ((await folder('Experiment').getAttribute('aria-expanded')) === 'true')
+    await folder('Experiment').click()
+  await start('Experiment')
+  const target = (await folder('Report').boundingBox())!
+  await page.mouse.move(target.x + 50, target.y + target.height / 2)
+  await expect(preview).toContainText('Release to move all files')
+  await expect(zones).toBeVisible()
+  expect((await zones.boundingBox())!.height).toBeCloseTo((await group.boundingBox())!.height, 0)
+  await capture('flatten')
+  await page.mouse.up()
+  await expect(folder('Experiment')).toHaveCount(0)
+  await expect(folder('Raw')).toHaveCount(0)
+  await expect(group.getByTitle('data.csv')).toBeVisible()
+  await expect(group.getByTitle('summary.txt')).toBeVisible()
+  const fileIcon = (await group
+    .locator('[data-package-note-row]')
+    .first()
+    .locator('svg')
+    .first()
+    .boundingBox())!
+  const folderIcon = (await folder('Appendix').locator('[data-category-icon]').boundingBox())!
+  expect(fileIcon.x + fileIcon.width / 2).toBeCloseTo(folderIcon.x + folderIcon.width / 2, 0)
+  await capture('result')
+  await dialog.getByRole('button', { name: 'Choose save location…' }).click()
+  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+  const unpacked = testInfo.outputPath('sorted')
+  await readPackageArchive(archive, unpacked)
+  const index: PackageAttachmentIndex = JSON.parse(
+    await readFile(join(unpacked, 'attachment', 'attachment.json'), 'utf8')
+  )
+  expect(index.categories.map((c) => c.name)).toEqual(['Report', 'Appendix'])
+  expect(index.categories[1].parentId).toBe(index.categories[0].id)
+  expect(
+    index.files
+      .filter((f) => f.categoryId === index.categories[0].id)
+      .map((f) => f.originalName)
+      .sort()
+  ).toEqual(['data.csv', 'summary.txt'])
+})
 
 test('keeps attachment tabs and rows visually consistent', async ({ app }) => {
   const { page, dialog } = await openResourceExport(app)
