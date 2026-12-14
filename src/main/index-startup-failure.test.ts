@@ -583,12 +583,13 @@ it.each(['win32', 'linux', 'darwin'] as const)(
 )
 
 it.each([
-  { outcome: 'clean exit', aborted: false, clean: true, reopens: true },
-  { outcome: 'forced exit', aborted: false, clean: false, reopens: false },
-  { outcome: 'ordinary exit after rollback', aborted: true, clean: true, reopens: false }
-])(
+  { outcome: 'clean exit', choice: undefined, reopens: true },
+  { outcome: 'successful save retry', choice: 'retry', reopens: true },
+  { outcome: 'forced exit', choice: 'force-quit', reopens: false },
+  { outcome: 'ordinary exit after cancellation', choice: 'cancel', reopens: false }
+] as const)(
   'scopes recovery reopen to the requested attempt on $outcome',
-  async ({ aborted, clean, reopens }) => {
+  async ({ choice, reopens }) => {
     vi.doMock('./desktop-runtime-recovery', async (original) => ({
       ...(await original<typeof import('./desktop-runtime-recovery')>()),
       createDesktopRuntimeRecovery: () => ({
@@ -621,14 +622,19 @@ it.each([
       )
       vi.mocked(isMainWindow).mockReturnValue(true)
       const frame = {}
-      f.handlers.get('desktop-runtime:quit-and-reopen')!({
-        sender: { mainFrame: frame },
-        senderFrame: frame
-      })
+      const event = { sender: { mainFrame: frame }, senderFrame: frame }
+      f.handlers.get('desktop-runtime:quit-and-reopen')!(event)
       expect(f.app.quit).toHaveBeenCalledOnce()
       const lifecycle = f.lifecycle.mock.calls[0][0]
-      if (aborted) await lifecycle.abortQuitPreparation('conflict')
-      lifecycle.forwardPendingLaunchOnExit(clean)
+      // Rollback precedes the save decision. Only cancellation ends this quit attempt.
+      if (choice) await lifecycle.abortQuitPreparation('conflict')
+      if (choice === 'cancel') {
+        lifecycle.resumePendingLaunchAfterCancelledQuit()
+        f.handlers.get('desktop-runtime:quit')!(event)
+        expect(f.app.quit).toHaveBeenCalledTimes(2)
+      }
+      expect(f.app.relaunch).not.toHaveBeenCalled()
+      lifecycle.forwardPendingLaunchOnExit(choice !== 'force-quit')
       expect(f.app.relaunch).toHaveBeenCalledTimes(reopens ? 1 : 0)
     } finally {
       vi.doUnmock('./desktop-runtime-recovery')

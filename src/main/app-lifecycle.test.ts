@@ -918,8 +918,10 @@ describe('installAppLifecycle', () => {
         .mockResolvedValueOnce('cancel')
         .mockResolvedValueOnce('force-quit')
       const forwardPendingLaunchOnExit = vi.fn()
+      const resumePendingLaunchAfterCancelledQuit = vi.fn()
       const { app, closeOpts, shutdownBackends, abortQuitPreparation, quit } = setup({
         isRuntimeDisconnected: () => true,
+        resumePendingLaunchAfterCancelledQuit,
         flushSessionPersistence,
         confirmClose,
         forwardPendingLaunchOnExit
@@ -929,6 +931,8 @@ describe('installAppLifecycle', () => {
       await flush()
       expect(abortQuitPreparation).toHaveBeenCalledWith('conflict')
       expect(confirmClose).toHaveBeenCalledWith('persistence-failed', [])
+      expect(resumePendingLaunchAfterCancelledQuit).toHaveBeenCalledOnce()
+      expect(forwardPendingLaunchOnExit).not.toHaveBeenCalled()
       expect(shutdownBackends).not.toHaveBeenCalled()
       expect(app.exit).not.toHaveBeenCalled()
       closeOpts[0].requestQuit()
@@ -938,6 +942,7 @@ describe('installAppLifecycle', () => {
       app.emit('before-quit')
       await flush()
       expect(shutdownBackends).toHaveBeenCalledOnce()
+      expect(resumePendingLaunchAfterCancelledQuit).toHaveBeenCalledOnce()
       expect(forwardPendingLaunchOnExit).toHaveBeenCalledExactlyOnceWith(false)
       expect(app.exit).toHaveBeenCalledWith(0)
     }
@@ -1041,9 +1046,16 @@ describe('installAppLifecycle', () => {
   )
 
   it('retries an ordinary quit after the user chooses to retry saving', async () => {
-    const confirmClose = vi.fn(async () => 'retry' as never)
-    const { app, closeOpts, quit } = setup({
-      flushSessionPersistence: vi.fn(async () => 'timeout' as const),
+    const confirmClose = vi.fn(async (): Promise<CloseConfirmChoice> => 'retry')
+    const resumePendingLaunchAfterCancelledQuit = vi.fn()
+    const forwardPendingLaunchOnExit = vi.fn()
+    const { app, closeOpts, quit, abortQuitPreparation } = setup({
+      flushSessionPersistence: vi
+        .fn<() => Promise<RendererSessionPersistenceFlushOutcome>>()
+        .mockResolvedValueOnce('timeout')
+        .mockResolvedValue('completed'),
+      resumePendingLaunchAfterCancelledQuit,
+      forwardPendingLaunchOnExit,
       confirmClose
     })
     closeOpts[0].requestQuit()
@@ -1055,6 +1067,14 @@ describe('installAppLifecycle', () => {
     expect(confirmClose).toHaveBeenCalledWith('persistence-failed', [])
     expect(quit).toHaveBeenCalledTimes(2)
     expect(app.exit).not.toHaveBeenCalled()
+    expect(abortQuitPreparation).toHaveBeenCalledOnce()
+    expect(forwardPendingLaunchOnExit).not.toHaveBeenCalled()
+
+    app.emit('before-quit')
+    await flush()
+    expect(resumePendingLaunchAfterCancelledQuit).not.toHaveBeenCalled()
+    expect(forwardPendingLaunchOnExit).toHaveBeenCalledExactlyOnceWith(true)
+    expect(app.exit).toHaveBeenCalledWith(0)
   })
 
   it.each(['timeout', 'renderer-failed'] as const)(
