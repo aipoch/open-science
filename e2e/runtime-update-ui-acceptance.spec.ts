@@ -66,11 +66,11 @@ test('captures all runtime update states in isolated Electron (presentation-only
       .toMatchObject({ phase: 'ready' })
     capturedService = await observeFixtureService(storageRoot)
     await page.evaluate(() => window.api.settings.markOnboardingComplete())
-    await page.evaluate(() => window.api.locale.setPreference({ preference: 'zh-Hans' }))
+    await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
     await page.reload({ waitUntil: 'domcontentloaded' })
     await page.waitForFunction(() => Boolean(window.api?.update))
     await expect(
-      page.locator('header').getByRole('button', { name: '新建项目', exact: true })
+      page.locator('header').getByRole('button', { name: 'New project', exact: true })
     ).toBeVisible()
     const current = await page.evaluate(async () => (await window.api.update.getAppInfo()).version)
     await application.evaluate(({ BrowserWindow, ipcMain }) => {
@@ -206,7 +206,7 @@ test('captures all runtime update states in isolated Electron (presentation-only
           {
             projectId: 'presentation-only',
             sessionId: 'presentation-only',
-            title: '隔离验收：文献综述整理',
+            title: 'Isolated acceptance: literature review',
             kind: 'agent'
           }
         ]
@@ -331,14 +331,13 @@ test('captures all runtime update states in isolated Electron (presentation-only
       if (['S02', 'S03'].includes(id)) {
         await expect(page.getByRole('dialog')).toHaveCount(1)
         await expect(page.getByRole('alertdialog')).toHaveCount(0)
-        await expect(page.getByRole('button', { name: '更新', exact: true })).toBeVisible()
+        await expect(page.getByRole('button', { name: 'Update', exact: true })).toBeVisible()
       } else if (['S15', 'S27', 'S28'].includes(id))
         await expect(
           page.locator(`[data-runtime-update-state="${id}"] [role="status"]`)
         ).toBeVisible()
       else await expect(page.locator(`[data-runtime-update-state="${id}"]`).first()).toBeVisible()
       if (id === 'S36') {
-        await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
         const dialog = page.getByTestId('runtime-update-dialog')
         // Known installation blockers render the occupancy copy and process list (#4614).
         await expect(dialog).toContainText('Application files are in use')
@@ -371,17 +370,21 @@ test('captures all runtime update states in isolated Electron (presentation-only
         await expect(page.getByRole('dialog')).toHaveCount(1)
         await expect(page.getByRole('alertdialog')).toHaveCount(0)
         await expect(page.getByTestId('local-service-recovery')).toHaveCount(0)
-        await expect(page.getByRole('button', { name: '取消', exact: true })).toHaveCount(0)
+        await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0)
         await page.evaluate(() => window.dispatchEvent(new Event('online')))
         // An announced network probe holds its result for 500 ms. Check the inert background too.
         await page.waitForTimeout(600)
         await expect(
-          page.getByRole('button', { name: '互联网检查失败', exact: true, includeHidden: true })
+          page.getByRole('button', {
+            name: 'Internet check failed',
+            exact: true,
+            includeHidden: true
+          })
         ).toHaveCount(0)
         await capture('S23-planned-runtime-disconnect')
         const releaseNotes = page
           .getByTestId('runtime-update-dialog')
-          .getByRole('link', { name: '在 GitHub 上查看发布说明', exact: true })
+          .getByRole('link', { name: 'View release notes on GitHub', exact: true })
         await releaseNotes.focus()
         await expect(releaseNotes).toBeFocused()
         await desktopState(false)
@@ -390,7 +393,7 @@ test('captures all runtime update states in isolated Electron (presentation-only
         await expect(recovery).toHaveCount(1)
         await expect(recovery.getByRole('status')).toHaveCount(1)
         await expect(
-          recovery.getByRole('heading', { name: '本地服务连接已断开', exact: true })
+          recovery.getByRole('heading', { name: 'Connection lost', exact: true })
         ).toBeVisible()
         await expect(page.getByRole('alertdialog')).toHaveCount(0)
         await expect(page.getByRole('dialog')).toHaveCount(1)
@@ -403,16 +406,14 @@ test('captures all runtime update states in isolated Electron (presentation-only
         await expect(releaseNotes).toBeFocused()
       }
       await capture(id)
-      if (id === 'S36')
-        await page.evaluate(() => window.api.locale.setPreference({ preference: 'zh-Hans' }))
       if (['S13', 'S14', 'S23', 'S24', 'S25'].includes(id)) {
         await page.keyboard.press('Escape')
         await expect(page.getByTestId('runtime-update-dialog')).toBeVisible()
       }
       if (['S23', 'S24'].includes(id))
-        await expect(page.getByRole('button', { name: '取消', exact: true })).toHaveCount(0)
+        await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0)
       if (id === 'S01') {
-        await page.getByRole('button', { name: '更新', exact: true }).click()
+        await page.getByRole('button', { name: 'Update', exact: true }).click()
         await expect.poll(applyCount).toBe(1)
         expect(
           (await getCalls()).filter((call) => call.action === 'update:apply').at(-1)?.args
@@ -424,9 +425,11 @@ test('captures all runtime update states in isolated Electron (presentation-only
             globalThis as unknown as { __runtimeUiPresentation: { failRecheck: boolean } }
           ).__runtimeUiPresentation.failRecheck = true
         })
-        await page.getByRole('button', { name: '重试', exact: true }).click()
-        await expect(page.getByText('操作未能完成，请重试。')).toBeVisible()
-        await page.getByText('诊断', { exact: true }).click()
+        await page.getByRole('button', { name: 'Retry', exact: true }).click()
+        await expect(
+          page.getByText('The operation could not be completed. Try again.')
+        ).toBeVisible()
+        await page.getByText('Diagnostics', { exact: true }).click()
         await expect(page.locator('pre')).toContainText('fixture recheck unavailable')
         await expect(page.locator('pre')).not.toContainText('fixture-secret')
         await capture('S06-recheck-error')
@@ -438,7 +441,7 @@ test('captures all runtime update states in isolated Electron (presentation-only
             (_event, item) => item.setSavePath(path)
           )
         }, savedDiagnostics)
-        await page.getByRole('button', { name: '保存诊断信息', exact: true }).click()
+        await page.getByRole('button', { name: 'Save diagnostics', exact: true }).click()
         await expect
           .poll(async () => readFile(savedDiagnostics, 'utf8').catch(() => ''))
           .toBe(preview)
@@ -448,9 +451,11 @@ test('captures all runtime update states in isolated Electron (presentation-only
             globalThis as unknown as { __runtimeUiPresentation: { failRecheck: boolean } }
           ).__runtimeUiPresentation.failRecheck = false
         })
-        await page.getByRole('button', { name: '重试', exact: true }).click()
-        await expect(page.getByText('操作未能完成，请重试。')).toHaveCount(0)
-        await page.getByText('诊断', { exact: true }).click()
+        await page.getByRole('button', { name: 'Retry', exact: true }).click()
+        await expect(
+          page.getByText('The operation could not be completed. Try again.')
+        ).toHaveCount(0)
+        await page.getByText('Diagnostics', { exact: true }).click()
         await capture('S06-retried')
       }
       if (['S15', 'S28'].includes(id)) {
@@ -458,16 +463,16 @@ test('captures all runtime update states in isolated Electron (presentation-only
         await expect(page.getByTestId('runtime-update-dialog')).toBeVisible()
         await capture(`${id}-reopened`)
       }
-      if (id === 'S14') await page.getByRole('button', { name: '重试', exact: true }).click()
+      if (id === 'S14') await page.getByRole('button', { name: 'Retry', exact: true }).click()
       if (['S02', 'S03'].includes(id)) {
         const before = await applyCount()
-        await page.getByRole('dialog').getByRole('button', { name: '取消', exact: true }).click()
+        await page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).click()
         expect(await applyCount()).toBe(before)
         await expect(page.getByTestId('runtime-update-dialog')).toHaveCount(0)
         const cliConfirmation = { ...status.cliConfirmation!, token: `${id}-confirmed` }
         await update({ ...status, cliConfirmation })
         await page.locator('button.update-reminder').first().click()
-        await page.getByRole('dialog').getByRole('button', { name: '更新', exact: true }).click()
+        await page.getByRole('dialog').getByRole('button', { name: 'Update', exact: true }).click()
         await expect.poll(applyCount).toBe(before + 1)
         expect(
           (await getCalls()).filter((call) => call.action === 'update:apply').at(-1)?.args
@@ -475,7 +480,7 @@ test('captures all runtime update states in isolated Electron (presentation-only
       }
       if (id === 'S04') {
         const before = await applyCount()
-        await page.getByRole('dialog').getByRole('button', { name: '更新', exact: true }).click()
+        await page.getByRole('dialog').getByRole('button', { name: 'Update', exact: true }).click()
         await expect.poll(applyCount).toBe(before + 1)
         expect(
           (await getCalls()).filter((call) => call.action === 'update:apply').at(-1)?.args
@@ -484,7 +489,7 @@ test('captures all runtime update states in isolated Electron (presentation-only
     }
     // Close the presentation update overlay before exercising the real startup gate.
     await update(base)
-    await page.getByRole('button', { name: '取消', exact: true }).click()
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click()
     const issue = {
       reason: 'version-mismatch' as const,
       desktopVersion: current,
@@ -513,7 +518,7 @@ test('captures all runtime update states in isolated Electron (presentation-only
       }
       await capture(id)
       if (id === 'S16') {
-        await page.getByRole('button', { name: '继续', exact: true }).click()
+        await page.getByRole('button', { name: 'Continue', exact: true }).click()
         await expect(page.getByTestId('runtime-startup-confirmation-S17')).toBeVisible()
         await capture('S17')
         const countStop = async (): Promise<number> =>
@@ -522,13 +527,13 @@ test('captures all runtime update states in isolated Electron (presentation-only
         const before = await countStop()
         await page
           .getByTestId('runtime-startup-confirmation-S17')
-          .getByRole('button', { name: '取消', exact: true })
+          .getByRole('button', { name: 'Cancel', exact: true })
           .click()
         expect(await countStop()).toBe(before)
-        await page.getByRole('button', { name: '继续', exact: true }).click()
+        await page.getByRole('button', { name: 'Continue', exact: true }).click()
         await page
           .getByTestId('runtime-startup-confirmation-S17')
-          .getByRole('button', { name: '继续', exact: true })
+          .getByRole('button', { name: 'Continue', exact: true })
           .click()
         await expect.poll(countStop).toBe(before + 1)
         expect(
@@ -538,20 +543,20 @@ test('captures all runtime update states in isolated Electron (presentation-only
         ).toEqual([])
       }
       if (id === 'S26') {
-        await expect(page.getByRole('button', { name: '取消', exact: true })).toHaveCount(0)
+        await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0)
         await page.keyboard.press('Escape')
         await expect(page.locator('[data-runtime-startup-state="S26"]')).toBeVisible()
       }
     }
     await startup({ phase: 'ready' })
     await expect(
-      page.locator('header').getByRole('button', { name: '新建项目', exact: true })
+      page.locator('header').getByRole('button', { name: 'New project', exact: true })
     ).toBeVisible()
     await startup({
       phase: 'recovering',
       issue: { ...issue, reason: 'startup-recovery-required', canStop: false, canRecover: true }
     })
-    await expect(page.getByText('检查中…', { exact: true })).toBeVisible()
+    await expect(page.getByText('Checking…', { exact: true })).toBeVisible()
     await capture('startup-checking')
     await startup({ phase: 'ready' })
     await application.evaluate(({ ipcMain }) => {
@@ -561,15 +566,17 @@ test('captures all runtime update states in isolated Electron (presentation-only
       })
     })
     await page.reload({ waitUntil: 'domcontentloaded' })
-    await expect(page.getByText('无法检查应用状态，请重试。', { exact: true })).toBeVisible()
+    await expect(
+      page.getByText('The app could not be checked. Try again.', { exact: true })
+    ).toBeVisible()
     await capture('startup-read-error')
     await application.evaluate(({ ipcMain }) => {
       ipcMain.removeHandler('runtime-startup:get-state')
       ipcMain.handle('runtime-startup:get-state', () => ({ phase: 'ready' }))
     })
-    await page.getByRole('button', { name: '重试', exact: true }).click()
+    await page.getByRole('button', { name: 'Retry', exact: true }).click()
     await expect(
-      page.locator('header').getByRole('button', { name: '新建项目', exact: true })
+      page.locator('header').getByRole('button', { name: 'New project', exact: true })
     ).toBeVisible()
     // Connection surfaces use the real mounted app; only connection observations are injected.
     await application.evaluate(({ ipcMain }) => {
@@ -597,17 +604,21 @@ test('captures all runtime update states in isolated Electron (presentation-only
         recovery.getByRole('heading', {
           name:
             phase === 'reconnecting' || phase === 'reconciling'
-              ? '正在恢复本地服务连接…'
-              : '本地服务连接已断开',
+              ? 'Reconnecting…'
+              : 'Connection lost',
           exact: true
         })
       ).toBeVisible()
       await expect(page.getByRole('alertdialog')).toHaveCount(0)
       await expect(page.getByRole('dialog')).toHaveCount(1)
-      await expect(recovery.getByRole('button', { name: '退出', exact: true })).toBeVisible()
-      if (phase === 'disconnected' || phase === 'unavailable')
-        await expect(recovery.getByRole('button', { name: '重试', exact: true })).toBeVisible()
-      else await expect(recovery.getByRole('button', { name: '重试', exact: true })).toHaveCount(0)
+      // Reconnecting is a waiting state, so the notice offers no action until it settles.
+      if (phase === 'disconnected' || phase === 'unavailable') {
+        await expect(recovery.getByRole('button', { name: 'Quit', exact: true })).toBeVisible()
+        await expect(recovery.getByRole('button', { name: 'Retry', exact: true })).toBeVisible()
+      } else {
+        await expect(recovery.getByRole('button', { name: 'Quit', exact: true })).toHaveCount(0)
+        await expect(recovery.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0)
+      }
       await capture(`connection-${phase}`)
     }
     await application.evaluate(({ BrowserWindow }) => {
