@@ -350,10 +350,7 @@ export class RuntimePayloadTransfers {
         'payload-capacity-busy',
         'Payload transfer capacity is temporarily unavailable.'
       )
-    if (
-      this.canAdmit(lease, bytes) &&
-      ![...this.transferWaiters].some((waiter) => waiter.lease === lease)
-    ) {
+    if (this.transferWaiters.size === 0 && this.canAdmit(lease, bytes)) {
       this.authorize(caller, lease)
       signal.throwIfAborted()
       return Promise.resolve(this.admit(channel, lease, bytes))
@@ -406,14 +403,12 @@ export class RuntimePayloadTransfers {
   }
 
   private drainTransfers(): void {
-    // Ignore leases with a running operation; they cannot use a slot. Within an eligible
-    // lease the oldest request has priority even when a smaller one would fit first.
-    const waitingLeases = new Set<ApplicationCallerLease>()
+    // A busy document cannot use capacity yet. Among eligible documents, keep the oldest
+    // waiter first even if a smaller transfer could fit in the remaining budget.
     for (const waiter of this.transferWaiters) {
-      if (this.entries.size >= MAX_RUNTIME_PAYLOAD_TRANSFERS) break
-      if (waitingLeases.has(waiter.lease)) continue
-      waitingLeases.add(waiter.lease)
-      if (this.canAdmit(waiter.lease, waiter.bytes)) waiter.grant()
+      if (this.documents.has(waiter.lease)) continue
+      if (!this.canAdmit(waiter.lease, waiter.bytes)) break
+      waiter.grant()
     }
   }
 

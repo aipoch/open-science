@@ -320,6 +320,42 @@ it('reserves the global byte quota before creating an upload file and releases i
   await expect(waiting).resolves.toHaveProperty('$payload')
 })
 
+it('reserves available bytes for the oldest eligible waiter across windows', async () => {
+  const channel = 'sessions:save-session'
+  const readChannel = 'sessions:load-one'
+  const activeWriter = caller('active-writer')
+  const activeReader = caller('active-reader')
+  const first = caller('first')
+  const later = caller('later')
+  const pagedResult = 'x'.repeat(9 * 1024 * 1024)
+  await activeWriter.invoke(channel, [], { kind: 'upload', byteLength: 1 })
+  activeReader.dispatch.mockResolvedValue(pagedResult)
+  const { $payload } = runtimePayloadDescriptorSchema.parse(await activeReader.invoke(readChannel))
+  const held = Promise.withResolvers<unknown>()
+  first.dispatch.mockImplementationOnce(() => held.promise)
+  const firstSave = first.invoke(channel)
+  later.dispatch.mockResolvedValue(pagedResult)
+  const completed = vi.fn()
+  const laterRead = later.invoke(readChannel).then(completed)
+  const outcomes = Promise.allSettled([firstSave, laterRead])
+  try {
+    await vi.waitFor(() => expect(later.dispatch).toHaveBeenCalledOnce())
+    const [directory] = await readdir(root)
+    expect(await readdir(join(root, directory))).toHaveLength(2)
+    await activeReader.invoke(readChannel, [], { kind: 'release', snapshotId: $payload.snapshotId })
+    await vi.waitFor(() => expect(first.dispatch).toHaveBeenCalledOnce())
+    expect(completed).not.toHaveBeenCalled()
+    held.resolve('saved first')
+    await expect(firstSave).resolves.toBe('saved first')
+    await laterRead
+    expect(completed).toHaveBeenCalledOnce()
+  } finally {
+    held.resolve('saved first')
+    leases.dispose()
+    await outcomes
+  }
+})
+
 it('bounds queued writes without holding active resources and expires them before dispatch', async () => {
   vi.useFakeTimers()
   const window = caller('waiting')
