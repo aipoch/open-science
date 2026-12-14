@@ -69,7 +69,13 @@ const readableActions = new Set<TeamLiteratureRequest['action']>([
   'lookup'
 ])
 
-type Run = { teamScopeKey: string; orgId: string; root: string; signal: AbortSignal }
+type Run = {
+  teamScopeKey: string
+  orgId: string
+  serverUrl: string
+  root: string
+  signal: AbortSignal
+}
 type Request<Action extends TeamLiteratureRequest['action']> = Extract<
   TeamLiteratureRequest,
   { action: Action }
@@ -196,13 +202,15 @@ export class TeamLiteratureService {
     this.handleTeamViewChanged()
     const current = this.deps.teamAccountOwner.getView()
     const teamScopeKey = this.getActiveTeamScopeKey()
-    if (!teamScopeKey || !current.orgId) return { ok: false, error: 'unavailable' }
+    if (!teamScopeKey || !current.orgId || !current.serverUrl)
+      return { ok: false, error: 'unavailable' }
     if (request.connectionKey !== undefined && request.connectionKey !== this.key)
       return { ok: false, error: 'cancelled' }
     const connectionKey = this.key
     const run = {
       teamScopeKey,
       orgId: current.orgId,
+      serverUrl: current.serverUrl,
       root: join(this.deps.getStorageRoot(), 'team-literature', teamScopeKey),
       signal: callerSignal
         ? AbortSignal.any([this.connection.signal, callerSignal])
@@ -698,7 +706,7 @@ export class TeamLiteratureService {
     return this.locked(run, 'blob:' + asset.sha256, async () => {
       if (!(await hasVerifiedTeamFile(path, asset, run.signal))) {
         const ticket = await this.api({ action: 'downloadBlob', kind, id: asset.id }, run)
-        await cacheTeamBlob(path, ticket, asset, run.signal, this.deps.download)
+        await cacheTeamBlob(path, ticket, asset, run.serverUrl, run.signal, this.deps.download)
       }
       return path
     })

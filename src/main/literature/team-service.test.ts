@@ -25,7 +25,7 @@ import { ContentRepository } from '../storage/content-repository'
 import { LiteratureCatalog } from './catalog'
 import { JournalAttributes } from './journal-attributes'
 import { LiteratureOverviewService, LiteratureOverviewStore } from './overview'
-import { digest } from './team-files'
+import { digest, replaceTeamCacheFile } from './team-files'
 import { TeamLiteratureService, buildTeamLiteratureScopeKey } from './team-service'
 
 const serverUrl = 'https://team.example.test'
@@ -186,7 +186,8 @@ async function fixture(
       }
     },
     onChanged: changed,
-    download: (url, signal) => fetchTeamLiteratureBlob(url, signal, download)
+    download: (url, signal, activeServerUrl) =>
+      fetchTeamLiteratureBlob(url, signal, activeServerUrl, download)
   })
   service.handleTeamViewChanged()
   cleanup.push(
@@ -800,6 +801,85 @@ describe('Team literature service', () => {
     await expect(service.execute(request)).resolves.toMatchObject({ ok: true })
     expect(await readFile(path, 'utf8')).toBe(payload)
     expect(download).toHaveBeenCalledTimes(3)
+  })
+
+  it('rejects loopback HTTP download tickets when the team server uses HTTPS and allows them for HTTP loopback servers', async () => {
+    const remote = detail()
+    const payload = 'Loopback check bytes'
+    const attachment = attachmentFor(payload)
+    remote.attachments = [attachment]
+    const download = vi.fn<typeof globalThis.fetch>(async () => new Response(payload))
+    const fetch: typeof globalThis.fetch = async (url) => {
+      if (String(url).includes('/downloads')) {
+        return json({
+          ...asset(payload),
+          url: 'http://127.0.0.1:19000/blob?signature=local',
+          expires_at: timestamp,
+          filename: 'paper.pdf'
+        })
+      }
+      return json(remote)
+    }
+    const { service, changeView } = await fixture(fetch, download)
+
+    await expect(
+      service.execute({ action: 'ensureAttachmentCached', itemId, attachmentId: attachment.id })
+    ).resolves.toEqual({ ok: false, error: 'invalid-download' })
+    expect(download).not.toHaveBeenCalled()
+
+    changeView({
+      ...signedIn,
+      serverUrl: 'http://127.0.0.1:18082'
+    })
+    await expect(
+      service.execute({ action: 'ensureAttachmentCached', itemId, attachmentId: attachment.id })
+    ).resolves.toMatchObject({ ok: true, data: { sha256: attachment.sha256 } })
+    expect(download).toHaveBeenCalledTimes(1)
+  })
+
+  it('replaces existing stale cache files compatibly when Windows rename reports EEXIST or transient locks', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'team-cache-replace-'))
+    cleanup.push(() => rm(dir, { recursive: true, force: true }))
+    const target = join(dir, 'cached-blob')
+    const staged = join(dir, 'cached-blob.tmp')
+    await writeFile(target, 'corrupt-bytes')
+    await writeFile(staged, 'verified-bytes')
+
+    let attempts = 0
+    const removed: string[] = []
+    const synced: string[] = []
+    await replaceTeamCacheFile(staged, target, {
+      platform: 'win32',
+      wait: async () => undefined,
+      syncFile: async (path) => {
+        synced.push('file:' + path)
+      },
+      syncDirectory: async (path) => {
+        synced.push('dir:' + path)
+      },
+      rm: async (path, options) => {
+        removed.push(path)
+        await rm(path, options)
+      },
+      rename: async (source, destination) => {
+        attempts += 1
+        if (attempts === 1) {
+          const error = Object.assign(new Error('locked'), { code: 'EBUSY' })
+          throw error
+        }
+        if (attempts === 2) {
+          const error = Object.assign(new Error('exists'), { code: 'EEXIST' })
+          throw error
+        }
+        const { rename: fsRename } = await import('node:fs/promises')
+        await fsRename(source, destination)
+      }
+    })
+
+    expect(attempts).toBe(3)
+    expect(removed).toEqual([target])
+    expect(synced).toEqual(['file:' + staged, 'dir:' + dir])
+    expect(await readFile(target, 'utf8')).toBe('verified-bytes')
   })
 
   it('cancels outstanding requests and hides links and styles on account or organization changes', async () => {

@@ -22,7 +22,7 @@ import {
   TEAM_CASE_MAX_PAGE_SIZE,
   TEAM_CASE_MAX_QUERY_LENGTH,
   isValidTeamCaseId,
-  isAllowedTeamCaseDownloadUrl,
+  isAllowedTeamDownloadUrlForServer,
   normalizeTeamCaseSearchQuery,
   teamCaseUploadMetadataSchema,
   parseTeamCaseDetailResponse,
@@ -122,13 +122,14 @@ export type TeamLiteratureApiRequest =
   | { action: 'downloadStyle'; id: string }
   | { action: 'deleteAsset'; kind: LiteratureAssetKind; id: string }
 
-// 对象存储请求独立于 Team Bearer 请求，且禁止重定向。
+// 对象存储请求独立于 Team Bearer 请求，且禁止重定向；仅在团队服务器本身为 HTTP 本地地址时允许 HTTP 回环下载。
 export function fetchTeamLiteratureBlob(
   url: string,
   signal: AbortSignal,
+  serverUrl?: string | null,
   fetch: FetchLike = netFetchStandard
 ): Promise<Response> {
-  if (!isAllowedTeamCaseDownloadUrl(url))
+  if (!isAllowedTeamDownloadUrlForServer(url, serverUrl))
     throw new TeamApiError('invalid-response', 'The team download address is invalid.')
   return fetch(url, { credentials: 'omit', redirect: 'error', signal })
 }

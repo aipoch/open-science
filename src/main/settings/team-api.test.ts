@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { TeamApi, TeamApiError } from './team-api'
+import { fetchTeamLiteratureBlob, TeamApi, TeamApiError } from './team-api'
 
 const SERVER = 'https://lab.example.com'
 
@@ -913,5 +913,31 @@ describe('Team literature API', () => {
       content: '<style />',
       replace: true
     })
+  })
+
+  it('binds loopback HTTP literature download tickets to HTTP loopback team servers', async () => {
+    const network = vi.fn<typeof fetch>().mockResolvedValue(new Response('ok'))
+    const signal = new AbortController().signal
+
+    expect(() =>
+      fetchTeamLiteratureBlob('http://127.0.0.1:9000/blob', signal, SERVER, network)
+    ).toThrow(TeamApiError)
+    expect(() =>
+      fetchTeamLiteratureBlob('http://localhost:9000/blob', signal, undefined, network)
+    ).toThrow(TeamApiError)
+    expect(network).not.toHaveBeenCalled()
+
+    await expect(
+      fetchTeamLiteratureBlob(
+        'http://127.0.0.1:9000/blob',
+        signal,
+        'http://127.0.0.1:8082',
+        network
+      )
+    ).resolves.toBeInstanceOf(Response)
+    await expect(
+      fetchTeamLiteratureBlob('https://objects.example.test/blob', signal, SERVER, network)
+    ).resolves.toBeInstanceOf(Response)
+    expect(network).toHaveBeenCalledTimes(2)
   })
 })

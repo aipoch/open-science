@@ -4,13 +4,18 @@ import { lstat, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import { defaultFileDurability, retryFileReplacement } from '@aipoch/durable-files'
 import type {
   TeamLiteratureErrorCode,
   TeamLiteratureWireResponse
 } from '../../shared/team-literature'
-import { isAllowedTeamCaseDownloadUrl } from '../../shared/team-cases'
+import { isAllowedTeamDownloadUrlForServer } from '../../shared/team-cases'
 
-export type TeamBlobDownload = (url: string, signal: AbortSignal) => Promise<Response>
+export type TeamBlobDownload = (
+  url: string,
+  signal: AbortSignal,
+  serverUrl: string
+) => Promise<Response>
 
 export class TeamLiteratureFailure extends Error {
   constructor(readonly code: TeamLiteratureErrorCode) {
@@ -65,6 +70,56 @@ export async function hasVerifiedTeamFile(
   return file?.sha256 === expected.sha256 && file.sizeBytes === expected.size_bytes
 }
 
+type ReplaceCacheFileOps = {
+  rename: (source: string, destination: string) => Promise<void>
+  rm: (path: string, options: { force: boolean }) => Promise<void>
+  syncFile: (path: string) => Promise<void>
+  syncDirectory: (path: string) => Promise<void>
+  platform: NodeJS.Platform
+  wait?: (delayMs: number) => Promise<void>
+}
+
+const defaultReplaceCacheFileOps: ReplaceCacheFileOps = {
+  rename: (source, destination) => rename(source, destination),
+  rm: (path, options) => rm(path, options),
+  syncFile: (path) => defaultFileDurability.syncFile(path),
+  syncDirectory: (path) => defaultFileDurability.syncDirectory(path),
+  platform: process.platform
+}
+
+/**
+ * 将已校验完成的临时文件持久化替换到目标缓存路径。
+ * 在 Windows 上覆盖已有损坏缓存或遇到瞬时占用时先清理旧目标并按退避策略重试。
+ */
+export async function replaceTeamCacheFile(
+  temporaryPath: string,
+  destinationPath: string,
+  overrides: Partial<ReplaceCacheFileOps> = {}
+): Promise<void> {
+  const ops = { ...defaultReplaceCacheFileOps, ...overrides }
+  await ops.syncFile(temporaryPath)
+  await retryFileReplacement(async () => {
+    try {
+      await ops.rename(temporaryPath, destinationPath)
+    } catch (error) {
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String(error.code)
+          : undefined
+      if (
+        code === 'EEXIST' ||
+        (ops.platform === 'win32' && (code === 'EPERM' || code === 'EACCES'))
+      ) {
+        await ops.rm(destinationPath, { force: true })
+        await ops.rename(temporaryPath, destinationPath)
+        return
+      }
+      throw error
+    }
+  }, ops.wait)
+  await ops.syncDirectory(dirname(destinationPath))
+}
+
 async function publishTeamFile(
   path: string,
   signal: AbortSignal,
@@ -77,7 +132,7 @@ async function publishTeamFile(
     await write(temporaryPath)
     signal.throwIfAborted()
     // 只发布已验证的完整文件。取消或校验失败时清理临时副本。
-    await rename(temporaryPath, path)
+    await replaceTeamCacheFile(temporaryPath, path)
   } finally {
     await rm(temporaryPath, { force: true })
   }
@@ -87,20 +142,21 @@ export async function cacheTeamBlob(
   path: string,
   ticket: TeamLiteratureWireResponse['downloadBlob'],
   expected: { sha256: string; size_bytes: number },
+  serverUrl: string,
   signal: AbortSignal,
   download: TeamBlobDownload
 ): Promise<void> {
   if (
     ticket.sha256 !== expected.sha256 ||
     ticket.size_bytes !== expected.size_bytes ||
-    !isAllowedTeamCaseDownloadUrl(ticket.url)
+    !isAllowedTeamDownloadUrlForServer(ticket.url, serverUrl)
   )
     throw new TeamLiteratureFailure('invalid-download')
 
   const timeout = AbortSignal.timeout(downloadTimeoutMs)
   const transfer = AbortSignal.any([signal, timeout])
   try {
-    const response = await download(ticket.url, transfer)
+    const response = await download(ticket.url, transfer, serverUrl)
     if (!response.ok || !response.body || response.redirected) {
       await response.body?.cancel()
       throw new TeamLiteratureFailure('invalid-download')
