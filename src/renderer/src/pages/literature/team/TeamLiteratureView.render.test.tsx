@@ -119,7 +119,7 @@ const controllerWith = (
   connectionKey: 'team:connection',
   isAuthenticated: true,
   isTeamAdmin: true,
-  orgName: 'Helix Lab',
+  orgName: 'Example Lab',
   currentUserId: 'user-1',
   summary,
   summaryLoading: false,
@@ -170,7 +170,7 @@ it('renders team quota and rows, patches private reading status, and gates destr
   )
 
   expect(await screen.findByText('Shared paper')).not.toBeNull()
-  expect(screen.getByText(/Helix Lab/)).not.toBeNull()
+  expect(screen.getByText(/Example Lab/)).not.toBeNull()
   for (const label of ['Retracted', 'Shared AI overview', 'Team update available', 'Ada'])
     expect(screen.getByText(label)).not.toBeNull()
   expect(screen.getByText(/used/).textContent).toContain('1.0 GB')
@@ -290,7 +290,7 @@ it.each(['org_admin', 'member'] as const)(
           data: teamLiteratureSummarySchema.parse({
             ...summary,
             role,
-            org_name: ' Helix Lab ',
+            org_name: ' Example Lab ',
             collections: [
               {
                 id: 'team-collection',
@@ -337,7 +337,7 @@ it.each(['org_admin', 'member'] as const)(
       )
     }
     render(<TeamLibrary />, { wrapper: TooltipProvider })
-    expect(await screen.findByRole('button', { name: 'Team · Helix Lab' })).not.toBeNull()
+    expect(await screen.findByRole('button', { name: 'Team · Example Lab' })).not.toBeNull()
     const collection = screen.getByRole('button', { name: 'Shared reading' })
     const all = screen.getByRole('button', { name: 'All team literature' })
     const trash = screen.getByRole('button', { name: 'Team trash' })
@@ -373,7 +373,7 @@ it.each(['org_admin', 'member'] as const)(
 )
 
 it('shares the summary and discards a previous account response after switching', async () => {
-  const adminSummary = { ...summary, role: 'org_admin' as const, org_name: 'Helix Lab' }
+  const adminSummary = { ...summary, role: 'org_admin' as const, org_name: 'Example Lab' }
   const memberSummary = { ...summary, role: 'member' as const, org_name: 'Other Lab' }
   const stale = Promise.withResolvers<{ ok: true; data: TeamLiteratureSummary }>()
   teamCommand.mockImplementation(async (request: { action: string }) =>

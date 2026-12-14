@@ -84,12 +84,12 @@ const controllerWith = (
     accountName: 'Ada',
     orgId: 'org-1',
     role: 'org_admin',
-    orgName: 'Helix Lab'
+    orgName: 'Example Lab'
   },
   connectionKey: 'team:connection',
   isAuthenticated: true,
   isTeamAdmin: true,
-  orgName: 'Helix Lab',
+  orgName: 'Example Lab',
   currentUserId: 'user-1',
   summary,
   summaryLoading: false,

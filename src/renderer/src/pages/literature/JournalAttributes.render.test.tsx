@@ -610,8 +610,8 @@ it('uses displaySource instead of internal team prefixes in labels and tooltips'
                 label: 'Signal',
                 kind: 'number' as const,
                 value: '9.4',
-                source: 'team:a1b2c3d4:Team JCR',
-                displaySource: 'Team JCR',
+                source: 'team:a1b2c3d4:Team Source',
+                displaySource: 'Team Source',
                 year: 2026,
                 colors: {}
               }
@@ -625,11 +625,11 @@ it('uses displaySource instead of internal team prefixes in labels and tooltips'
     value: { literature: { journals, onChanged: () => () => {} } }
   })
   render(<JournalAttributes item={item} detail />)
-  const button = await screen.findByRole('button', { name: 'Signal · Team JCR 2026' })
+  const button = await screen.findByRole('button', { name: 'Signal · Team Source 2026' })
   expect(screen.queryByText(/team:a1b2c3d4:/)).toBeNull()
   fireEvent.focus(button)
   const tooltip = await screen.findByRole('tooltip')
-  expect(tooltip.textContent).toContain('Team JCR')
+  expect(tooltip.textContent).toContain('Team Source')
   expect(tooltip.textContent).not.toContain('team:a1b2c3d4:')
 })
 

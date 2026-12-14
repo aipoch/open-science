@@ -41,7 +41,7 @@ const controllerWith = (
   connectionKey: 'team:connection',
   isAuthenticated: true,
   isTeamAdmin: false,
-  orgName: 'Helix Lab',
+  orgName: 'Example Lab',
   currentUserId: 'user-1',
   summary,
   summaryLoading: false,
@@ -79,7 +79,7 @@ it('shares personal references with private reading data excluded', async () => 
     />
   )
 
-  expect(screen.getByText(/Team · Helix Lab/)).not.toBeNull()
+  expect(screen.getByText(/Team · Example Lab/)).not.toBeNull()
   expect(
     screen.getByText(
       'Personal reading status, rating, personal notes, and Open-Science PDF annotations are excluded. Original PDF files are uploaded unchanged, including any annotations embedded inside the file.'

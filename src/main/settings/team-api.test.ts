@@ -739,7 +739,7 @@ describe('Team literature API', () => {
     const network = vi.fn<typeof fetch>().mockResolvedValueOnce(
       jsonResponse(200, {
         role: 'org_admin',
-        org_name: 'QA Team',
+        org_name: 'Example Team',
         quota_bytes: 10_000,
         used_bytes: 3_500,
         literature_used_bytes: 2_000,
@@ -762,7 +762,7 @@ describe('Team literature API', () => {
     )
     expect(summary).toEqual({
       role: 'org_admin',
-      org_name: 'QA Team',
+      org_name: 'Example Team',
       quota_bytes: 10_000,
       used_bytes: 3_500,
       literature_used_bytes: 2_000,

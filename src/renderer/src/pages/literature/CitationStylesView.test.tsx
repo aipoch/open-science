@@ -442,8 +442,8 @@ it('warns when synced team citation styles cannot be loaded by Open-Science', as
   const previousApi = window.api
   const unsupportedRemote = {
     id: 'remote-style-dependent',
-    style_id: 'http://www.zotero.org/styles/interfaces-dependent',
-    title: 'Interfaces Dependent Style',
+    style_id: 'https://example.test/styles/dependent-example',
+    title: 'Dependent Example Style',
     summary: '',
     rights: '',
     sha256: 'b'.repeat(64),
@@ -483,7 +483,7 @@ it('warns when synced team citation styles cannot be loaded by Open-Science', as
     expect(
       await screen.findByText('1 synced team style cannot be used in Open-Science')
     ).not.toBeNull()
-    expect(screen.getByText(/Interfaces Dependent Style/)).not.toBeNull()
+    expect(screen.getByText(/Dependent Example Style/)).not.toBeNull()
     expect(screen.getByText('Team APA')).not.toBeNull()
 
     // When no synced team styles could be loaded, show the warning instead of the empty-state copy.
