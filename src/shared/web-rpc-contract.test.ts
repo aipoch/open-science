@@ -15,6 +15,28 @@ import {
 } from './web-rpc-contract'
 
 describe('Web RPC contract', () => {
+  it('accepts source diagnostics only for metadata lookup errors', () => {
+    const parameters = { failures: [{ source: 'europe-pmc', reason: 'rate-limit' }] }
+    const response = (code: string, details: unknown): unknown => ({
+      protocolVersion: WEB_RPC_PROTOCOL_VERSION,
+      ok: false,
+      error: { code, message: 'Reference metadata lookup failed.', parameters: details }
+    })
+    for (const code of [
+      'literature-metadata-lookup-failed',
+      'literature-metadata-temporarily-unavailable'
+    ]) {
+      const payload = response(code, parameters)
+      expect(webRpcResponseSchema.parse(payload)).toEqual(payload)
+      expect(webRpcResponseSchema.safeParse(response(code, { macro: 'unexpected' })).success).toBe(
+        false
+      )
+    }
+    expect(webRpcResponseSchema.safeParse(response('command-failed', parameters)).success).toBe(
+      false
+    )
+  })
+
   it('classifies every preload invoke channel into the positive allowlist or explicit exclusions', () => {
     const preloadChannels = [...new Set(Object.values(WEB_INVOKE_CHANNELS))].sort()
     const classifiedChannels = [

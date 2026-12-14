@@ -16,6 +16,7 @@ import {
 } from '../src/contracts.js'
 
 import { LiteratureBatchJobs } from '../src/batch-jobs.js'
+import { LiteratureMetadataEnricher } from '../src/metadata-enricher.js'
 
 import { jobOptions, waitForWriters as waitForDataRootWriters } from './checkpoint-fixture.js'
 
@@ -1051,6 +1052,38 @@ it('rejects retries of unavailable references while retaining safe diagnostics a
   expect(metadata).not.toHaveBeenCalled()
   expect(await state(reopened, jobId)).toEqual(before)
 })
+
+it.each([
+  { status: 408, code: 'timeout' },
+  { status: 429, code: 'rate-limit' },
+  { status: 503, code: 'network' },
+  { status: 504, code: 'timeout' }
+])(
+  'retains the DataCite HTTP $status failure and retry after reopening a batch',
+  async ({ status, code }) => {
+    const { jobs, options, metadata } = await setup()
+    const enricher = new LiteratureMetadataEnricher(
+      { ...options.catalog, getMetadataCommitReceipt: async () => null, applyMetadata: vi.fn() },
+      async (url) =>
+        new Response(null, {
+          status: new URL(String(url)).host === 'api.datacite.org' ? status : 404
+        })
+    )
+    metadata.mockImplementationOnce(({ itemId }) => enricher.complete({ mode: 'preview', itemId }))
+    const jobId = randomUUID()
+    await jobs.run({ action: 'create', mode: 'metadata', itemIds: ['a'], requestId: jobId })
+    await waitForDataRootWriters()
+    await jobs.close()
+    const reopened = new LiteratureBatchJobs(options)
+    cleanup.push(() => reopened.close())
+    expect((await state(reopened, jobId)).rows[0].failures).toEqual([
+      { code, phase: 'search', source: 'datacite', retryable: true }
+    ])
+    await reopened.run({ action: 'retry-failed', jobId })
+    await waitForDataRootWriters()
+    expect((await state(reopened, jobId)).rows[0].status).toBe('ready')
+  }
+)
 
 it('reports the metadata provider actually selected by identifier order', async () => {
   const { jobs, options, metadata } = await setup()
