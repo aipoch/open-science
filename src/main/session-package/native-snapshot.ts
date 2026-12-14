@@ -1028,7 +1028,8 @@ export const prepareNativeImport = async (
 }
 
 export const prepareNativePublication = (
-  records: PackageRecords
+  records: PackageRecords,
+  signal?: AbortSignal
 ): ((client: Prisma.TransactionClient) => Promise<void>) => {
   const statements: { sql: string; values: NativeRow[string][] }[] = []
   for (const table of tableNames) {
@@ -1088,8 +1089,11 @@ export const prepareNativePublication = (
   // Conversion and allocation finish before the sole application connection is acquired. No file
   // work, pacing or yields inside this atomic publication; the existing witness owns recovery.
   return async (client) => {
+    signal?.throwIfAborted()
     await client.$executeRawUnsafe('PRAGMA defer_foreign_keys = ON')
-    for (const statement of statements)
+    for (const statement of statements) {
+      signal?.throwIfAborted()
       await client.$executeRawUnsafe(statement.sql, ...statement.values)
+    }
   }
 }
