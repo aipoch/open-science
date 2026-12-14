@@ -85,7 +85,7 @@ const AlertActionButton = ({
           compact && 'h-auto min-h-8 max-w-full whitespace-normal text-left',
           button.className
         )}
-        variant={secondary ? (button.variant ?? 'ghost') : 'default'}
+        variant={button.variant ?? (secondary ? 'ghost' : 'default')}
         size={compact ? 'sm' : 'default'}
         onClick={button.onClick}
         disabled={button.disabled || button.loading}
@@ -226,9 +226,7 @@ const Alert = ({
   const controls = (
     <>
       {primary && <AlertActionButton button={primary} compact={compact} />}
-      {secondary && (
-        <AlertActionButton button={secondary} secondary={Boolean(primary)} compact={compact} />
-      )}
+      {secondary && <AlertActionButton button={secondary} secondary compact={compact} />}
       {extra}
       {hasDiagnostics && diagnostics.mode === 'disclosure' && <AlertDiagnostics {...diagnostics} />}
     </>

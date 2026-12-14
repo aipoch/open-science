@@ -1332,7 +1332,9 @@ The other three levels use 0.023 in light mode and 0.036 in dark mode.
 Supply translated `title` and/or `description`. Set `role` on the summary when an
 announcement is needed. Put custom content outside the summary in `children`.
 Pass `actions.primary` and `actions.secondary` with a label, callback, and optional
-pending state or consequence. The first action uses the solid primary style by default.
+pending state or consequence. Primary actions default to the solid primary style and
+secondary actions default to `ghost`, even when shown alone. An explicit action
+`variant` overrides either default.
 Use `diagnostics={{ mode: 'disclosure', label, text }}` for a Details control alongside
 the actions and a neutral gray panel below. Use `mode: 'visible'` for always-visible diagnostics.
 Provide `onDismiss` to show Close. An explicit dismissal sends `'user'`, while timed

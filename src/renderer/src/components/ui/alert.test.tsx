@@ -61,10 +61,13 @@ describe.each([false, true])('Alert (page layout: %s)', (fullPage) => {
     expect(screen.getByText('How to fix')).toBeTruthy()
     expect(screen.getByText('Fix it this way')).toBeTruthy()
 
-    screen.getByRole('button', { name: 'Quit' }).click()
+    const quit = screen.getByRole('button', { name: 'Quit' })
+    expect(quit.dataset.variant).toBe('ghost')
+    quit.click()
     expect(onQuit).toHaveBeenCalledOnce()
 
     const retry = screen.getByRole('button', { name: 'Retry' })
+    expect(retry.dataset.variant).toBe('default')
     expect(retry).toHaveProperty('disabled', true)
     retry.click()
     expect(onRetry).not.toHaveBeenCalled()
@@ -73,18 +76,22 @@ describe.each([false, true])('Alert (page layout: %s)', (fullPage) => {
     expect(onIssue).toHaveBeenCalledOnce()
   })
 
-  it('renders either button on its own', () => {
+  it.each([
+    ['primary', undefined, 'default'],
+    ['primary', 'outline', 'outline'],
+    ['secondary', undefined, 'ghost'],
+    ['secondary', 'outline', 'outline']
+  ] as const)('renders a lone %s action with variant %s as %s', (slot, variant, expected) => {
     render(
       <Alert
         level="warning"
         variant={fullPage ? 'page' : 'card'}
         title="t"
-        actions={{ primary: { label: 'Retry', onClick: () => undefined } }}
+        actions={{ [slot]: { label: 'Retry', variant, onClick: vi.fn() } }}
       />
     )
 
-    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Quit' })).toBeNull()
+    expect(screen.getByRole('button').dataset.variant).toBe(expected)
   })
 
   it('shows a spinner and blocks clicks while a button is loading', () => {
