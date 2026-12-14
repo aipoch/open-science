@@ -264,6 +264,13 @@
     "Wait for the application handoff to finish before transferring research.": "Дождитесь завершения передачи приложения перед переносом данных исследования."
   },
   "renderer": {
+    "Folder access required": "Требуется доступ к папке",
+    "Grant and retry": "Разрешить и повторить",
+    "Grant read/write access and retry this command once in a restarted Shell. Earlier side effects may be repeated. Access applies across Sessions until revoked in Files.": "Разрешить чтение и запись и повторить эту команду один раз в перезапущенной командной строке. Предыдущие побочные эффекты могут повториться. Доступ действует во всех сессиях до его отзыва в разделе «Файлы».",
+    "This folder does not exist and will be created.": "Эта папка не существует и будет создана.",
+    "Create and grant folder": "Создать папку и разрешить доступ",
+    "Create this folder and grant read/write access? The folder and its files remain on this computer after access is revoked.": "Создать эту папку и разрешить чтение и запись? Папка и её файлы останутся на этом компьютере после отзыва доступа.",
+    "To save login credentials, select Read & write. If the folder does not exist, you can create it explicitly.": "Чтобы сохранить учётные данные для входа, выберите чтение и запись. Если папка не существует, её можно создать явно.",
     "This permanently deletes the attachment from this Session.": "Вложение будет безвозвратно удалено из этого сеанса.",
     "Science package attachments": "Вложения исследовательского пакета",
     "These supplemental files and resources were shared with the research package to help you review the methods and results.": "Дополнительные файлы и ресурсы из исследовательского пакета помогут вам изучить методы и результаты.",

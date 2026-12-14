@@ -173,7 +173,12 @@ const useNotebookRunsById = (
 
     if (loadRecentRuns) void load()
     const stopChanged = window.api.notebook.onChanged((event) => {
-      if (event.sessionId === sessionId && loadRecentRuns) {
+      // A background command can finish after its receipt collapsed. Refresh on live
+      // run changes without eagerly loading historical outputs on conversation open.
+      if (
+        event.sessionId === sessionId &&
+        (loadRecentRuns || (!event.codeAppendOnly && !event.codeWriteOnly && window.api.localFs))
+      ) {
         refreshHistorical = true
         void load()
       }

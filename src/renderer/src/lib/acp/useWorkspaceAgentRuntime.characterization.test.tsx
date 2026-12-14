@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
 
+import {
+  createInitialGrantedFoldersState,
+  useGrantedFoldersStore
+} from '../../stores/granted-folders-store'
 import { join } from 'node:path'
 import { act, type JSX } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -1444,6 +1448,70 @@ describe('workspace Agent Runtime hook contract', () => {
     expect(useSessionStore.getState().sessions[0].pendingHistoryReplay).toBeUndefined()
     expect(useSessionStore.getState().sessions[0].permissionProfile).toBe('ask')
   })
+
+  it.each(['approved', 'denied', 'failed'] as const)(
+    'refreshes the shared folder list only after a committed permission response (%s)',
+    async (decision) => {
+      const folder = {
+        id: 'folder',
+        name: 'helixlife',
+        path: '/fixture/.config/helixlife',
+        access: 'rw' as const
+      }
+      const request: AcpPermissionRequest = {
+        requestId: 'folder-request',
+        sessionId: 'session-1',
+        toolCallId: 'app-approval:folder-request',
+        title: 'Folder access required',
+        appOwned: true,
+        rawInput: {
+          notebookFolderApproval: {
+            path: folder.path,
+            access: 'rw',
+            createDirectory: false,
+            command: 'xt login'
+          }
+        },
+        options: [
+          {
+            optionId: 'grant-and-retry',
+            name: 'Grant and retry',
+            kind: 'allow_once',
+            scope: 'once'
+          },
+          { optionId: 'deny', name: 'Deny', kind: 'reject_once' }
+        ]
+      }
+      const listGrantedRoots = vi.fn().mockResolvedValue([folder])
+      window.api = { ...window.api, localFs: { listGrantedRoots } } as unknown as Window['api']
+      useGrantedFoldersStore.setState({ roots: [], loaded: true })
+      const runtime = createRuntime(
+        createSnapshot({ sessionIds: ['session-1'], pendingPermissions: [request] })
+      )
+      const deferred = Promise.withResolvers<AcpStateSnapshot>()
+      runtime.respondToPermission.mockReturnValue(deferred.promise)
+      runtimeMock.current = runtime
+      await render()
+      let response!: Promise<void>
+      act(() => {
+        response = latest.respondToPermission(
+          request.requestId,
+          decision === 'denied' ? 'deny' : 'grant-and-retry'
+        )
+      })
+      expect(listGrantedRoots).not.toHaveBeenCalled()
+      await act(async () => {
+        if (decision === 'failed') deferred.reject(new Error('Grant failed'))
+        else deferred.resolve(createSnapshot({ sessionIds: ['session-1'] }))
+        await response
+      })
+      expect(listGrantedRoots).toHaveBeenCalledTimes(decision === 'approved' ? 1 : 0)
+      expect(useGrantedFoldersStore.getState().roots).toEqual(
+        decision === 'approved' ? [folder] : []
+      )
+      useGrantedFoldersStore.setState(createInitialGrantedFoldersState())
+    }
+  )
 
   it('hides a live permission immediately while its response is pending', async () => {
     const request = {

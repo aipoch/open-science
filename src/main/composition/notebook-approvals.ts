@@ -1,3 +1,8 @@
+import { notebookFolderAccessTargetKind } from '../../shared/notebook-folder-access'
+import { realpath, stat } from 'node:fs/promises'
+import { basename, dirname, join, resolve } from 'node:path'
+import { validateGrantCandidate } from '../../shared/local-fs'
+import type { LocalFsService } from '../local-fs/service'
 import type { AcpRuntimeCoordinator } from '../acp/runtime-coordinator'
 import type { NotebookRuntimeService } from '../notebook/runtime-service'
 import type { PermissionProfileId } from '../../shared/permission-profiles'
@@ -55,5 +60,79 @@ export function bindNotebookApprovals(
       directNotebookExecutionScope.getStore()?.approve(request) ??
       runtime().requestAppApproval(request)
     )
+  })
+}
+
+// This uses the same human-only broker surface as network approval. The scope is an exact
+// canonical directory plus a single replay, not authority for the Agent to approve itself.
+export function bindNotebookFolderApprovals(
+  notebook: Pick<NotebookRuntimeService, 'setFolderAccessApproval'>,
+  runtime: () => Pick<AcpRuntimeCoordinator, 'requestAppPermission'> | undefined,
+  localFs: Pick<LocalFsService, 'getRoots' | 'grantRoot'>,
+  isAvailable: () => boolean
+): void {
+  notebook.setFolderAccessApproval(async (request) => {
+    if (request.signal.aborted || !isAvailable()) return false
+    const coordinator = runtime()
+    if (!coordinator) return false
+    let path = request.path
+    try {
+      if (!(await stat(path)).isDirectory()) path = dirname(path)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false
+      // Node CLI failures identify the operation. Never infer a directory from a file extension.
+      const kind = notebookFolderAccessTargetKind(path, request.diagnostics, request.command)
+      if (kind === 'file') path = dirname(path)
+      else if (kind !== 'directory') return false
+    }
+    const missing: string[] = []
+    let ancestor = resolve(path)
+    try {
+      while (true) {
+        try {
+          ancestor = await realpath(ancestor)
+          break
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+          missing.unshift(basename(ancestor))
+          ancestor = dirname(ancestor)
+        }
+      }
+      path = join(ancestor, ...missing)
+      const home = await realpath(localFs.getRoots().home)
+      if (!validateGrantCandidate(path, home, process.platform).ok) return false
+    } catch {
+      return false
+    }
+    request.signal.throwIfAborted()
+    const createDirectory = missing.length > 0
+    request.onPrompted?.()
+    const selected = await coordinator.requestAppPermission({
+      sessionId: request.sessionId,
+      title: 'Folder access required',
+      rawInput: {
+        notebookFolderApproval: {
+          path,
+          createDirectory,
+          access: 'rw',
+          command: request.command,
+          runId: request.runId
+        }
+      },
+      options: [
+        { optionId: 'grant-and-retry', name: 'Grant and retry', kind: 'allow_once', scope: 'once' },
+        { optionId: 'deny', name: 'Deny', kind: 'reject_once' }
+      ],
+      signal: request.signal,
+      beforeRespond: async (optionId) => {
+        if (optionId !== 'grant-and-retry') return
+        request.signal.throwIfAborted()
+        await localFs.grantRoot(
+          { path, access: 'rw', ...(createDirectory ? { createDirectory: true } : {}) },
+          { additiveOnly: true, expectedPath: path, signal: request.signal }
+        )
+      }
+    })
+    return !request.signal.aborted && selected === 'grant-and-retry'
   })
 }

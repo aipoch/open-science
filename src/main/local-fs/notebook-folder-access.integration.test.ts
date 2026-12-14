@@ -1,4 +1,13 @@
-import { spawnSync, type SpawnSyncReturns } from 'node:child_process'
+import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
+import { AcpPermissionBroker } from '../acp/permission-broker'
+import { bindNotebookFolderApprovals } from '../composition/notebook-approvals'
+import { NotebookRuntimeService } from '../notebook/runtime-service'
+import { NotebookRunRepository } from '../notebook/repository'
+import { healthyNotebookMemoryPolicy } from '../notebook/memory-policy.test-support'
+import type { AcpPermissionRequest } from '../../shared/acp'
+import { NotebookNetworkSandboxOwner } from '../notebook/network-sandbox-owner'
+import { DEFAULT_NOTEBOOK_NETWORK_SETTINGS } from '../../shared/notebook-network'
+import { spawn, spawnSync, type SpawnSyncReturns } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -142,4 +151,221 @@ it.skipIf(process.platform !== 'win32' || process.env.OPEN_SCIENCE_TEST_PATH_ACL
     }
   },
   120_000
+)
+
+// A login-shaped command must write the real host file, rather than a sandbox-only copy.
+it.skipIf(process.platform !== 'darwin' && process.platform !== 'linux')(
+  'persists login credentials on the host after a writable grant and denies writes after revocation',
+  async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'notebook-login-grant-')))
+    const workspace = join(root, 'workspace')
+    const folder = join(root, 'external', '.config', 'helixlife')
+    const token = join(folder, 'user-access-token.txt')
+    await mkdir(workspace)
+    let roots: GrantedLocalRoot[] = []
+    const service = new LocalFsService({
+      list: async () => roots,
+      upsertByPath: async (entry) => {
+        roots = [entry]
+        return entry
+      },
+      setAccess: async (id, access) => {
+        roots = roots.map((entry) => (entry.id === id ? { ...entry, access } : entry))
+      },
+      remove: async (id) => {
+        roots = roots.filter((entry) => entry.id !== id)
+      }
+    })
+    vi.spyOn(service, 'getRoots').mockReturnValue({ home: root, machineName: 'Fixture' })
+    const owner = new NotebookNetworkSandboxOwner({
+      configRoot: join(root, 'app'),
+      resourceRoot: resolve('packages/notebook-network-sandbox/vendor'),
+      temporaryRoot: join(root, 'commands'),
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      getFolderRestrictionEnabled: async () => true,
+      getGrantedLocalRoots: () => service.listGrantedRoots(),
+      persistAlwaysAllow: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      requestDecision: async () => 'deny'
+    })
+    const login = async (): Promise<{ code: number | null; stderr: string }> => {
+      const wrapped = await owner.wrap({
+        executable: process.execPath,
+        args: [
+          '-e',
+          `const fs = require('node:fs'); fs.mkdirSync(${JSON.stringify(folder)}, {recursive:true}); fs.writeFileSync(${JSON.stringify(token)}, 'fixture-access-token');`
+        ],
+        env: { PATH: process.env.PATH },
+        cwd: workspace,
+        commandText: 'fixture-cli login',
+        sessionId: 'login-session',
+        projectId: 'login-project',
+        runtime: 'repl',
+        filesystem: {
+          readOnlyRoots: [dirname(await realpath(process.execPath))],
+          readWriteRoots: [workspace],
+          deniedReadRoots: [],
+          deniedWriteRoots: []
+        }
+      })
+      let started = false
+      try {
+        return await new Promise((resolve, reject) => {
+          const child = spawn(wrapped.executable, [...wrapped.args], {
+            cwd: workspace,
+            env: wrapped.env
+          })
+          let stderr = ''
+          child.once('spawn', () => {
+            started = true
+          })
+          child.once('error', reject)
+          child.stdout.resume()
+          child.stderr.on('data', (chunk) => {
+            stderr += chunk
+          })
+          child.once('close', (code) => resolve({ code, stderr }))
+        })
+      } finally {
+        await wrapped.cleanup(started ? 'exit' : 'spawn-failed', { processesTerminated: true })
+      }
+    }
+    try {
+      expect((await login()).code).not.toBe(0)
+      await expect(readFile(token)).rejects.toThrow()
+      const [grant] = await service.grantRoot({ path: folder, access: 'rw', createDirectory: true })
+      const result = await login()
+      expect(result.code, result.stderr).toBe(0)
+      expect(await readFile(token, 'utf8')).toBe('fixture-access-token')
+      await service.removeGrantedRoot({ id: grant.id })
+      expect((await login()).code).not.toBe(0)
+      expect(await readFile(token, 'utf8')).toBe('fixture-access-token')
+    } finally {
+      await owner.dispose()
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+  30_000
+)
+
+configureTestRuntimeMetadata()
+
+it
+  .skipIf(process.platform !== 'darwin')
+  .each(['missing', 'readonly', 'pipeline', 'redirect'] as const)(
+  'waits for permission and retries login through the real shell sandbox (%s)',
+  async (scenario) => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'shell-login-approval-')))
+    const folder = join(root, '.config', 'helixlife')
+    const token = join(folder, 'user-access-token.txt')
+    await mkdir(dirname(folder), { recursive: true })
+    let roots: GrantedLocalRoot[] = []
+    const service = new LocalFsService({
+      list: async () => roots,
+      upsertByPath: async (entry) => {
+        roots = [entry]
+        return entry
+      },
+      setAccess: async () => {},
+      remove: async () => {}
+    })
+    vi.spyOn(service, 'getRoots').mockReturnValue({ home: root, machineName: 'Fixture' })
+    if (scenario !== 'missing') await mkdir(folder, { recursive: true })
+    if (scenario === 'readonly') {
+      await service.grantRoot({ path: folder, access: 'ro' })
+    }
+    const owner = new NotebookNetworkSandboxOwner({
+      configRoot: join(root, 'app'),
+      resourceRoot: resolve('packages/notebook-network-sandbox/vendor'),
+      temporaryRoot: join(root, 'commands'),
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      getFolderRestrictionEnabled: async () => true,
+      getGrantedLocalRoots: () => service.listGrantedRoots(),
+      persistAlwaysAllow: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      requestDecision: async () => 'deny'
+    })
+    const runtime = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
+      configRoot: join(root, 'app'),
+      dataRoot: join(root, 'data'),
+      projectId: 'login-project',
+      repository: new NotebookRunRepository(join(root, 'data')),
+      processSandbox: owner,
+      getGrantedLocalRoots: () => service.listGrantedRoots()
+    })
+    const emitted = Promise.withResolvers<AcpPermissionRequest>()
+    const broker = new AcpPermissionBroker((request) => emitted.resolve(request))
+    bindNotebookFolderApprovals(
+      runtime,
+      () => ({ requestAppPermission: (request) => broker.requestAppPermission(request) }),
+      service,
+      () => true
+    )
+    const quote = (value: string): string => "'" + value.replaceAll("'", "'\"'\"'") + "'"
+    const script = `const fs = require('node:fs'); const dir = require('node:os').homedir() + '/.config/helixlife'; console.log('login attempt'); fs.mkdirSync(dir, {recursive:true}); fs.writeFileSync(dir + '/user-access-token.txt', 'fixture-token'); console.log('login saved');`
+    const login = `HOME=${quote(root)} ${quote(process.execPath)} -e ${quote(script)}`
+    const log = join(folder, 'ni-login.log')
+    const request = {
+      sessionId: 'login-session',
+      workspaceCwd: root,
+      command:
+        scenario === 'redirect'
+          ? `${login} > ${quote(log)} 2>&1; echo "exit=$?"`
+          : scenario === 'pipeline'
+            ? `ls -la ${quote(folder)} 2>&1 | head; true`
+            : login,
+      executionInvocationId: 'login-once'
+    }
+    const abort = new AbortController()
+    try {
+      let settled = false
+      const completion = runtime.executeShell(request, abort.signal).then((value) => {
+        settled = true
+        return value
+      })
+      // Include completion in the race so a missing prompt fails immediately rather than hanging.
+      const pending = await Promise.race([
+        emitted.promise,
+        completion.then(() => {
+          throw new Error('Command finished without waiting for folder approval')
+        })
+      ])
+      expect(settled).toBe(false)
+      expect(pending.rawInput).toMatchObject({
+        notebookFolderApproval: { path: folder, access: 'rw' }
+      })
+      await expect(readFile(token)).rejects.toThrow()
+      await broker.respond({ requestId: pending.requestId, optionId: 'grant-and-retry' })
+      const result = await completion
+      expect(result.exitCode, result.stderr).toBe(0)
+      if (scenario === 'redirect') {
+        expect(result.stdout.trim()).toBe('exit=0')
+        expect(await readFile(log, 'utf8')).toBe('login attempt\nlogin saved\n')
+      } else if (scenario === 'pipeline') {
+        expect(result.stdout).not.toMatch(/operation not permitted/i)
+        const saved = await runtime.executeShell({
+          ...request,
+          command: login,
+          executionInvocationId: 'login-after-probe'
+        })
+        expect(saved.exitCode, saved.stderr).toBe(0)
+        expect(saved.stdout).toContain('login saved')
+      } else {
+        expect(result.stderr).toContain('login attempt')
+        expect(result.stdout).toBe('login attempt\nlogin saved\n')
+      }
+      expect(result.stderr).toContain('FOLDER_ACCESS_APPROVED')
+      expect(result.stderr).toMatch(/permission|permitted/i)
+      expect(await readFile(token, 'utf8')).toBe('fixture-token')
+      expect(
+        await broker.respond({ requestId: pending.requestId, optionId: 'grant-and-retry' })
+      ).toBe(false)
+      expect((await runtime.executeShell(request)).runId).toBe(result.runId)
+    } finally {
+      abort.abort()
+      await runtime.shutdownAll()
+      await owner.dispose()
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+  30_000
 )

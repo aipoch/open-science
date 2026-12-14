@@ -261,6 +261,13 @@
     "Wait for the application handoff to finish before transferring research.": "연구 데이터를 전송하기 전에 애플리케이션 인계가 완료될 때까지 기다려 주세요."
   },
   "renderer": {
+    "Folder access required": "폴더 접근 권한 필요",
+    "Grant and retry": "허용하고 다시 시도",
+    "Grant read/write access and retry this command once in a restarted Shell. Earlier side effects may be repeated. Access applies across Sessions until revoked in Files.": "읽기 및 쓰기 접근을 허용하고 다시 시작한 셸에서 이 명령을 한 번 다시 실행합니다. 이전 작업의 부수 효과가 반복될 수 있습니다. 접근 권한은 파일에서 취소할 때까지 모든 세션에 적용됩니다.",
+    "This folder does not exist and will be created.": "이 폴더는 존재하지 않으므로 새로 만듭니다.",
+    "Create and grant folder": "폴더를 만들고 접근 허용",
+    "Create this folder and grant read/write access? The folder and its files remain on this computer after access is revoked.": "이 폴더를 만들고 읽기 및 쓰기 접근을 허용할까요? 접근 권한을 취소한 후에도 폴더와 파일은 이 컴퓨터에 남습니다.",
+    "To save login credentials, select Read & write. If the folder does not exist, you can create it explicitly.": "로그인 자격 증명을 저장하려면 읽기 및 쓰기를 선택하세요. 폴더가 없으면 직접 만들 수 있습니다.",
     "This permanently deletes the attachment from this Session.": "이 세션에서 첨부 파일을 영구적으로 삭제합니다.",
     "Science package attachments": "연구 패키지 첨부 파일",
     "These supplemental files and resources were shared with the research package to help you review the methods and results.": "연구 패키지에 포함된 보충 파일과 리소스로 연구 방법과 결과를 검토할 수 있습니다.",

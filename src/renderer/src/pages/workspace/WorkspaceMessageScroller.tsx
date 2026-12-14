@@ -1,3 +1,4 @@
+import { NotebookFolderAccessPrompt } from './NotebookFolderAccessNotice'
 import { ScheduleMessageCards, SessionScheduleBanner } from './schedules/ScheduleMessageCard'
 import { ImageToolPreviewContext } from './image-tool-preview-context'
 import { LiteratureCandidateSessionContext } from './literature-candidate-session-context'
@@ -2428,6 +2429,12 @@ const WorkspaceMessageScrollerImpl = ({
 
   return (
     <WorkspaceCollapsibleAnimationProvider enabled={!windowFindOpen}>
+      {activeSession && activeSession.contentLoaded !== false && !activeSession.packageOrigin ? (
+        <NotebookFolderAccessPrompt
+          key={`folder-access:${activeSession.id}`}
+          runsById={notebookRunsById}
+        />
+      ) : null}
       <TooltipProvider
         key={activeSession?.id ?? 'empty-conversation'}
         delayDuration={200}

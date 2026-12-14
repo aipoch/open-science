@@ -168,7 +168,7 @@ const GrantFolderAccessDialogContent = ({
   // Latest completed listing, keyed by the path it belongs to; anything else renders as loading.
   const [result, setResult] = useState<
     | { kind: 'ok'; path: string; entries: LocalDirEntry[] }
-    | { kind: 'error'; path: string; summary: string }
+    | { kind: 'error'; path: string; summary: string; missing?: boolean }
     | null
   >(null)
   // Bumped to force a re-list of the unchanged cwd (a no-op path submit clearing an error).
@@ -283,7 +283,8 @@ const GrantFolderAccessDialogContent = ({
         setResult({
           kind: 'error',
           path: cwd,
-          summary: describeLocalListingError((error as Error).message ?? '', cwd).summary
+          summary: describeLocalListingError((error as Error).message ?? '', cwd).summary,
+          missing: /\bENOENT\b/.test((error as Error).message ?? '')
         })
       })
     return () => {
@@ -332,14 +333,24 @@ const GrantFolderAccessDialogContent = ({
 
   const isHome = home !== undefined && sameLocalDirectory(cwd, home, platform)
 
+  const canCreateDirectory = Boolean(
+    result?.kind === 'error' &&
+    result.missing &&
+    sameLocalDirectory(result.path, cwd, platform) &&
+    access === 'rw' &&
+    !isHome &&
+    !isLocalPathRoot(cwd, platform)
+  )
+  const grantLabel = canCreateDirectory ? t('Create and grant folder') : t('Grant this folder')
   const handleGrant = async (): Promise<void> => {
-    if (grantingRef.current || isHome || listing.kind !== 'ok' || result?.kind !== 'ok') return
+    if (grantingRef.current || isHome || !result || (listing.kind !== 'ok' && !canCreateDirectory))
+      return
     grantingRef.current = true
     const attempt = ++grantAttemptRef.current
     setIsGranting(true)
     onGrantingChange(true)
     try {
-      const nextRoots = await grant(result.path, access)
+      const nextRoots = await grant(result.path, access, canCreateDirectory || undefined)
       if (attempt !== grantAttemptRef.current) return
       const granted =
         nextRoots.find((root) => sameLocalDirectory(root.path, cwd, platform)) ??
@@ -633,6 +644,13 @@ const GrantFolderAccessDialogContent = ({
           {initialPath ? (
             <p className="text-xs text-text-200">
               {t(
+                'To save login credentials, select Read & write. If the folder does not exist, you can create it explicitly.'
+              )}
+            </p>
+          ) : null}
+          {initialPath ? (
+            <p className="text-xs text-text-200">
+              {t(
                 'This folder permission applies across Sessions until you revoke it in Files. Commands will not run automatically.'
               )}
             </p>
@@ -680,11 +698,11 @@ const GrantFolderAccessDialogContent = ({
             <Button
               type="button"
               data-testid="grant-access-grant"
-              disabled={isHome || isGranting || listing.kind !== 'ok'}
+              disabled={isHome || isGranting || (listing.kind !== 'ok' && !canCreateDirectory)}
               onClick={() => setGrantConfirmationOpen(true)}
               className="bg-primary text-primary-foreground hover:bg-primary/90 disabled:bg-primary disabled:text-primary-foreground disabled:opacity-40"
             >
-              {t('Grant this folder')}
+              {grantLabel}
             </Button>
           </div>
         </div>
@@ -692,17 +710,23 @@ const GrantFolderAccessDialogContent = ({
       <ConfirmActionDialog
         open={grantConfirmationOpen}
         title={t('Grant folder access')}
-        description={t(
-          'Changing Notebook file access will stop active Notebook kernels. Continue?'
-        )}
+        description={
+          canCreateDirectory
+            ? t(
+                'Create this folder and grant read/write access? The folder and its files remain on this computer after access is revoked.'
+              )
+            : t('Changing Notebook file access will stop active Notebook kernels. Continue?')
+        }
         cancelLabel={t('Cancel')}
-        confirmLabel={t('Grant this folder')}
+        confirmLabel={grantLabel}
         loadingLabel={t('Working…')}
         loading={isGranting}
         testId="grant-folder-access-confirmation"
         onCancel={() => setGrantConfirmationOpen(false)}
         onConfirm={() => void handleGrant()}
-      />
+      >
+        {canCreateDirectory ? <p className="break-all font-mono text-xs">{cwd}</p> : null}
+      </ConfirmActionDialog>
     </>
   )
 }

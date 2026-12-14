@@ -14,7 +14,11 @@ type GrantedFoldersStoreData = {
 
 type GrantedFoldersStore = GrantedFoldersStoreData & {
   refresh: () => Promise<GrantedLocalRoot[]>
-  grant: (path: string, access: GrantedLocalRootAccess) => Promise<GrantedLocalRoot[]>
+  grant: (
+    path: string,
+    access: GrantedLocalRootAccess,
+    createDirectory?: boolean
+  ) => Promise<GrantedLocalRoot[]>
   setAccess: (id: string, access: GrantedLocalRootAccess) => Promise<GrantedLocalRoot[]>
   remove: (id: string) => Promise<GrantedLocalRoot[]>
 }
@@ -64,7 +68,14 @@ export const useGrantedFoldersStore = create<GrantedFoldersStore>((set, get) => 
 
     // Rejections carry a user-presentable message from main; callers surface them and the store
     // keeps the previous list.
-    grant: (path, access) => mutate(() => window.api.localFs.grantRoot({ path, access })),
+    grant: (path, access, createDirectory) =>
+      mutate(() =>
+        window.api.localFs.grantRoot({
+          path,
+          access,
+          ...(createDirectory ? { createDirectory: true } : {})
+        })
+      ),
 
     setAccess: (id, access) =>
       mutate(() => window.api.localFs.setGrantedRootAccess({ id, access })),

@@ -117,8 +117,9 @@ class ViolationLog {
       lines.push(
         `OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED${path ? `: ${path}` : ''} ` +
           'Filesystem access failed; native permissions, read-only mounts, or the sandbox may be responsible. ' +
-          'Check the path and required read/write access. Use a writable project path for output. ' +
-          'If access outside the project is needed, ask the user to grant that specific folder and access mode in the Files view; retry only after access changes. ' +
+          'Check the path and required read/write access. Use a writable project path for ordinary output. ' +
+          'For CLI login, keep the default credential location. Do not redirect HOME or store credentials in the workspace to work around a denial. ' +
+          'Folder access is handled by the app. Do not direct the user to Files or retry without a grant. If access is still blocked, report the blocked path and stop. ' +
           'request_network_access cannot grant filesystem access. Do not use sudo or disable the sandbox.'
       )
     }

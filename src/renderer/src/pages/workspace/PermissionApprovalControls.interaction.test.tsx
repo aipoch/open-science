@@ -61,6 +61,55 @@ afterEach(() => {
 })
 
 describe('PermissionApprovalControls interactions', () => {
+  it('shows the exact folder, creation and replay scope before granting once', async () => {
+    const onRespond = vi.fn(() => new Promise<void>(() => {}))
+    const request: AcpPermissionRequest = {
+      ...networkApprovalRequest,
+      requestId: 'folder-1',
+      title: 'Folder access required',
+      rawInput: {
+        notebookFolderApproval: {
+          path: '/home/user/.config/helixlife',
+          createDirectory: true,
+          command: 'newidea login --json',
+          access: 'rw',
+          runId: 'run'
+        }
+      },
+      options: [
+        { optionId: 'grant-and-retry', name: 'Grant and retry', kind: 'allow_once', scope: 'once' },
+        { optionId: 'deny', name: 'Deny', kind: 'reject_once' }
+      ]
+    }
+    await act(async () =>
+      root.render(
+        <PermissionApprovalControls requests={[request]} onRespond={onRespond} embedded />
+      )
+    )
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    const card = container.querySelector<HTMLElement>('[data-testid="permission-card"]')!
+    expect(card.querySelector('[data-testid="permission-header"]')?.textContent).toContain(
+      'Folder access required'
+    )
+    expect(card.textContent).toContain('/home/user/.config/helixlife')
+    expect(card.textContent).toContain('Earlier side effects may be repeated.')
+    expect(card.textContent).toContain('This folder does not exist and will be created.')
+    expect(card.textContent).toContain('newidea login --json')
+    const toggle = card.querySelector<HTMLButtonElement>('[data-testid="permission-code-toggle"]')!
+    await act(async () => toggle.click())
+    expect(card.textContent).not.toContain('newidea login --json')
+    expect(card.textContent).toContain('/home/user/.config/helixlife')
+    expect(card.querySelector('[data-testid="scope-chevron"]')).toBeNull()
+    const button = card.querySelector<HTMLButtonElement>('[data-testid="allow-primary"]')!
+    expect(button.textContent).toBe('Grant and retry')
+    expect(onRespond).not.toHaveBeenCalled()
+    await act(async () => {
+      button.click()
+      button.click()
+    })
+    expect(onRespond).toHaveBeenCalledExactlyOnceWith('folder-1', 'grant-and-retry')
+  })
+
   it.each([
     [false, false],
     [true, true]

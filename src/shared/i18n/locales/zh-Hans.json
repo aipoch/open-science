@@ -261,6 +261,13 @@
     "Wait for the application handoff to finish before transferring research.": "请等待应用交接完成后再传输研究内容。"
   },
   "renderer": {
+    "Folder access required": "需要文件夹访问权限",
+    "Grant and retry": "授权并重试",
+    "Grant read/write access and retry this command once in a restarted Shell. Earlier side effects may be repeated. Access applies across Sessions until revoked in Files.": "授予读写权限，并在重启的命令行 中重试此命令一次。之前产生的副作用可能再次发生。权限跨会话生效，直到在“文件”中撤销。",
+    "This folder does not exist and will be created.": "此文件夹不存在，将会创建。",
+    "Create and grant folder": "创建并授权文件夹",
+    "Create this folder and grant read/write access? The folder and its files remain on this computer after access is revoked.": "创建此文件夹并授予读写权限？撤销访问权限后，文件夹及其文件仍会保留在本机。",
+    "To save login credentials, select Read & write. If the folder does not exist, you can create it explicitly.": "要保存登录凭据，选择“读写”。如果文件夹不存在，可以明确确认后创建。",
     "This permanently deletes the attachment from this Session.": "这将永久删除此会话中的附件。",
     "Science package attachments": "研究包附件",
     "These supplemental files and resources were shared with the research package to help you review the methods and results.": "这些随研究包一起分享的补充文件和资源，可以用来了解研究方法、核对结果。",

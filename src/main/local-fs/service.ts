@@ -2,8 +2,8 @@ import { desktopShellInteraction } from '../desktop-interaction'
 import { runtimeMetadata } from '../runtime-metadata'
 import { hostname, userInfo } from 'node:os'
 import { randomUUID } from 'node:crypto'
-import { readdir, realpath, stat } from 'node:fs/promises'
-import { basename, join, posix } from 'node:path'
+import { mkdir, readdir, realpath, stat } from 'node:fs/promises'
+import { basename, dirname, join, posix, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import type { ArtifactPreviewResult, ReadArtifactPreviewRequest } from '../../shared/artifacts'
@@ -178,11 +178,49 @@ export class LocalFsService {
   // Grants a folder (or updates its access when already granted) and returns the updated list.
   // The candidate is canonicalized with realpath before validation and storage, so the recorded
   // path is the same form the linked-folder resolver later confines against.
-  async grantRoot(request: GrantLocalRootRequest): Promise<GrantedLocalRoot[]> {
+  async grantRoot(
+    request: GrantLocalRootRequest,
+    recovery?: { additiveOnly: true; expectedPath: string; signal: AbortSignal }
+  ): Promise<GrantedLocalRoot[]> {
     const store = this.requireGrantedRootsStore()
+    recovery?.signal.throwIfAborted()
+    if (recovery && request.access !== 'rw')
+      throw new Error('Recovery may only add read/write access.')
     assertValidAccess(request.access)
     assertValidLocalPath(request.path)
+    if (request.createDirectory !== undefined && typeof request.createDirectory !== 'boolean')
+      throw new Error('createDirectory must be a boolean.')
+    if (request.createDirectory) {
+      if (request.access !== 'rw') throw new Error('Creating a folder requires read/write access.')
+      // Resolve the nearest existing ancestor before creating anything. Never grant that ancestor.
+      const missing: string[] = []
+      let ancestor = resolve(request.path)
+      while (true) {
+        try {
+          ancestor = await realpath(ancestor)
+          break
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+          missing.unshift(basename(ancestor))
+          ancestor = dirname(ancestor)
+        }
+      }
+      const candidate = join(ancestor, ...missing)
+      if (recovery && candidate !== recovery.expectedPath)
+        throw new Error('Folder path changed. Review a new authorization request.')
+      const home = await realpath(this.getRoots().home)
+      if (!validateGrantCandidate(candidate, home, process.platform).ok)
+        throw new Error('A home folder or filesystem root cannot be created and granted.')
+      await this.preflightGrantedRoot(candidate, request.access, request.path)
+      // User-created folders and CLI credentials belong to the user, including after revocation.
+      recovery?.signal.throwIfAborted()
+      await mkdir(candidate, { recursive: true, mode: 0o700 })
+      if ((await realpath(request.path)) !== candidate)
+        throw new Error('Folder path changed during creation. Review the path and retry.')
+    }
     const resolvedPath = await realpath(request.path)
+    if (recovery && resolvedPath !== recovery.expectedPath)
+      throw new Error('Folder path changed. Review a new authorization request.')
     // Home must be canonicalized too: runtimeMetadata().homePath may sit behind a symlink (/var on
     // macOS, /home mounts on some Linux setups), and comparing the realpath'd candidate against
     // the verbatim string would fail the is-home check.
@@ -199,9 +237,16 @@ export class LocalFsService {
     await this.preflightGrantedRoot(resolvedPath, request.access, request.path)
     return this.changeGrantedRoots(async () => {
       const roots = await store.list()
-      if (roots.some((root) => root.path === resolvedPath))
+      recovery?.signal.throwIfAborted()
+      if (recovery && (await realpath(request.path)) !== recovery.expectedPath)
+        throw new Error('Folder path changed. Review a new authorization request.')
+      recovery?.signal.throwIfAborted()
+      // A shell retry rebuilds its sandbox from the new snapshot. Additive grants must not
+      // cancel the very execution waiting for permission; reductions retain verified shutdown.
+      if (!recovery && roots.some((root) => root.path === resolvedPath))
         await this.ensureGrantedRootsChangeAllowed()
-      // New paths only add authority; existing paths still require verified cleanup before upsert.
+      recovery?.signal.throwIfAborted()
+      // Recovery only adds authority; ordinary existing-path changes retain verified cleanup.
       await store.upsertByPath({
         id: randomUUID(),
         path: resolvedPath,

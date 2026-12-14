@@ -1,3 +1,4 @@
+import { notebookFolderAccessTargetKind } from '../../../../shared/notebook-folder-access'
 import { describe, expect, it } from 'vitest'
 import type { NotebookRunRecord } from '../../../../shared/notebook'
 import { notebookFolderAccessPath } from './notebook-folder-access'
@@ -74,6 +75,28 @@ describe('Notebook folder recovery candidate', () => {
     })
     record.text.stderr = ''
     expect(notebookFolderAccessPath(record, 'linux')).toBe('/fixture/config')
+  })
+
+  it('recovers a pipeline denial only when the annotation matches the failed path', () => {
+    const path = '/Users/fixture/.config/helixlife'
+    const record = run({
+      status: 'completed',
+      exitCode: 0,
+      text: {
+        ...run().text,
+        stdout: `ls: ${path}: Operation not permitted\n`,
+        stderr: diagnostic(path)
+      }
+    })
+    expect(notebookFolderAccessPath(record, 'darwin')).toBe(path)
+    record.text.stderr = diagnostic(path + '-other')
+    expect(notebookFolderAccessPath(record, 'darwin')).toBeUndefined()
+    record.text.stderr = diagnostic(path) + diagnostic('/another')
+    expect(notebookFolderAccessPath(record, 'darwin')).toBeUndefined()
+    record.text.stderr = record.text.stdout + diagnostic(path) + 'FOLDER_ACCESS_APPROVED: Retrying'
+    expect(notebookFolderAccessPath(record, 'darwin')).toBeUndefined()
+    record.text.stderr = ''
+    expect(notebookFolderAccessPath(record, 'darwin')).toBeUndefined()
   })
 
   it.each(['queued', 'running', 'cancelled', 'completed'] as const)(
@@ -204,4 +227,17 @@ describe('Notebook folder recovery candidate', () => {
     ).toBeUndefined()
     expect(notebookFolderAccessPath(run(), 'win32')).toBeUndefined()
   })
+})
+
+it.each([
+  ['mkdir', 'directory'],
+  ['open', 'file'],
+  ['writeFile', 'file']
+])('recognizes %s in JSON CLI diagnostics without inferring extensions', (operation, kind) => {
+  const path = String.raw`C:\Users\fixture\.config\helixlife\token.txt`
+  const diagnostic = JSON.stringify({
+    error: `EPERM: operation not permitted, ${operation} '${path}'`
+  })
+  expect(notebookFolderAccessTargetKind(path, diagnostic)).toBe(kind)
+  expect(notebookFolderAccessTargetKind(path, `access failed '${path}'`)).toBeUndefined()
 })

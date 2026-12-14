@@ -1,8 +1,9 @@
+import type { LocalFsService } from '../local-fs/service'
 import { createHash } from 'node:crypto'
 import { assertResearchSessionWritable } from '../storage/session-package-state'
 import type { GrantedLocalRootsRepository } from '../local-fs/granted-roots-repository'
 import { runtimeMetadata } from '../runtime-metadata'
-import { bindNotebookApprovals } from './notebook-approvals'
+import { bindNotebookApprovals, bindNotebookFolderApprovals } from './notebook-approvals'
 import { ReviewRepository } from '../reviewer/repository'
 import { readLinkedSession } from '../notebook/host-session-reading'
 import { SessionReplayRepository } from '../session-replay/repository'
@@ -79,6 +80,8 @@ export async function composeNotebookBridge({
   notebookLocalRpc,
   imageModel,
   grantedRootsRepository,
+  localFsService,
+  canRequestFolderApproval,
   specialistService,
   memoryService,
   removeResourceTags,
@@ -113,6 +116,8 @@ export async function composeNotebookBridge({
   >
   visionEvidenceRepository: VisionEvidenceRepository
   notebookService: NotebookRuntimeService
+  localFsService: LocalFsService
+  canRequestFolderApproval: () => boolean
   grantedRootsRepository: GrantedLocalRootsRepository
   notebookLocalRpc: ReturnType<typeof createNotebookApplicationModule>['capability']['localRpc']
   imageModel: ImageModelService
@@ -261,6 +266,12 @@ export async function composeNotebookBridge({
       ? { projectId: summary.projectId }
       : undefined
   }
+  bindNotebookFolderApprovals(
+    notebookService,
+    () => runtimeRef.current,
+    localFsService,
+    canRequestFolderApproval
+  )
   bindNotebookApprovals(
     notebookService,
     () => runtimeRef.current,

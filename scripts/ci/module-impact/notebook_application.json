@@ -22,6 +22,7 @@
     "src/main/notebook/env-ipc.ts",
     "src/main/notebook/evidence-diagnostics.test.ts",
     "src/main/notebook/execution-owner.ts",
+    "src/main/notebook/helixlife-login.ts",
     "src/main/notebook/execution-recovery.test.ts",
     "src/main/notebook/execution-recovery.ts",
     "src/main/notebook/export-reader.ts",

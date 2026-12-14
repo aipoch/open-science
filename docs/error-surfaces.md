@@ -57,6 +57,44 @@ use an information icon for info, an amber triangle for warning, and a red circl
 Existing recovery tones retain their meaning through the ErrorNotice facade. The flask is reserved
 for startup blockers, not routine inline errors.
 
+## Notebook folder recovery
+
+An interactive native Shell file-access failure with one unambiguous path parks the foreground or
+background run in the same resizable conversation approval panel used for Notebook packages and
+network requests. The review shows the exact
+canonical directory, read/write scope, whether it must be created, and the original command.
+**Grant and retry** explicitly authorizes one replay, including the warning that earlier side effects
+may repeat. Denial, cancellation, unavailable interactive approval, WSL paths, ambiguous diagnostics,
+unattended executions and unverified process cleanup never trigger an automatic replay.
+A pipeline can return zero despite a denied operation. In that case the permission dialog requires
+a sandbox annotation and a matching denial for the same external path in the command output.
+
+After approval, the host commits an additive directory grant and rereads the grant snapshot before
+relaunch. The Shell owner rebuilds its sandbox, verifies old-process cleanup, and rechecks execution
+admission. The same Run and submission identity remain in force; duplicate responses/submissions
+cannot release another replay. Both attempts' stdout/stderr remain in the tool result and Notebook
+record. The initial output is kept in stderr so the retry's stdout remains machine-readable.
+A second failure is returned without another approval loop. Process restart does not replay
+an interrupted command or reuse an expired in-memory permission request.
+
+Direct interactive newidea and xt logins use `--no-open --json` so the user can open the
+original authorization link manually. Check status with the same profile while waiting.
+Starting another login would overwrite the pending credential.
+
+When a missing path is an explicit Shell redirection target, review its parent directory.
+Fresh Agent failures with a suggested path but no broker decision open the folder picker
+even when tool details are collapsed. The picker never replays a command. Historical records
+retain the inline action. Native OS permissions can still prevent access after a grant.
+
+This is a local human permission surface using the existing app permission broker. No CLI/MCP
+Agent capability is added for granting filesystem authority. Folder grants persist across Sessions
+until revoked in Files. The internal retry path can only add read/write access; downgrades and
+revocation retain verified shutdown. Created folders and third-party credentials are user-managed
+data, not app runtime components. Revocation and uninstall leave them intact; the CLI owns token
+renewal and logout. If subsequent validation or persistence fails, an explicitly requested directory
+may remain, but no successful grant or retry is reported. Grant failures stay actionable in the
+permission surface; cancellation cannot release a late replay.
+
 ## Notification timing
 
 | Owner                                   | Dismissal                                                                                              |

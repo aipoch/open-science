@@ -172,3 +172,15 @@ export interface NotebookProcessSandbox {
     request: NotebookNetworkAccessDecisionRequest
   ): Promise<NotebookNetworkAccessDecisionResult>
 }
+
+// Host-owned recovery: the pending tool call remains parked until a human decides.
+export type NotebookFolderAccessRequest = Readonly<{
+  projectId: string
+  sessionId: string
+  runId: string
+  command: string
+  path: string
+  diagnostics: string
+  onPrompted?: () => void
+  signal: AbortSignal
+}>

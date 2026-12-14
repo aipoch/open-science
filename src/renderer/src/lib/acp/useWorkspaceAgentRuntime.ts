@@ -41,6 +41,7 @@ import {
   usePreviewWorkbenchStore
 } from '../../stores/preview-workbench-store'
 import type { PendingPdfContext } from '../../stores/preview-workbench-contract'
+import { useGrantedFoldersStore } from '../../stores/granted-folders-store'
 import { useSessionStore } from '../../stores/session-store'
 import type { ChatSession } from '../../stores/session-store-contract'
 import { ensureSessionContentLoaded } from '../session-persistence/session-history'
@@ -621,6 +622,14 @@ const useOwnedWorkspaceAgentRuntime = (
             }
           }
           await runtime.respondToPermission(requestId, optionId, restored)
+          // Main commits the folder grant before acknowledging the decision. The card
+          // may already be unmounted. A read failure must not re-arm an accepted replay.
+          if (request?.appOwned && optionId === 'grant-and-retry' && window.api?.localFs) {
+            void useGrantedFoldersStore
+              .getState()
+              .refresh()
+              .catch(() => undefined)
+          }
           permissionResponseAttemptOwner.accept(requestId, attempt)
           if (attempt.rearmed || attempt.settled) return
           const currentSession = request

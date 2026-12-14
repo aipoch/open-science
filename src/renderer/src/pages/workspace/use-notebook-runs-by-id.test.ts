@@ -70,6 +70,16 @@ describe('useNotebookRunsById', () => {
     } as unknown as Window['api']
   })
 
+  it('loads fresh local results even when all tool details are collapsed', async () => {
+    window.api = { ...window.api, localFs: {} as Window['api']['localFs'] }
+    const { result, unmount } = renderHook(() => useNotebookRunsById(reference, [], false))
+    await act(async () => changedListener?.({ ...reference, codeAppendOnly: true }))
+    expect(window.api.notebook.state).not.toHaveBeenCalled()
+    await act(async () => changedListener?.(reference))
+    await waitFor(() => expect(result.current.runsById.has('run-1')).toBe(true))
+    unmount()
+  })
+
   it('keeps full run data in local renderer state and refreshes only for the same notebook', async () => {
     const { result, unmount } = renderHook(() => useNotebookRunsById(reference))
 

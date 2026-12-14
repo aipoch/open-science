@@ -4746,6 +4746,22 @@ describe('ProjectFilesView — granted local folders', () => {
     })
   }
 
+  it('shows an externally approved read/write folder while the filter menu stays open', async () => {
+    const list = vi.mocked(window.api.localFs.listGrantedRoots)
+    list.mockResolvedValueOnce([])
+    await renderFilesView()
+    await openFilterMenu()
+    const selector = '[data-testid="granted-root-root-1"]'
+    expect(document.body.querySelector(selector)).toBeNull()
+    list.mockResolvedValueOnce([{ ...grantedRoot, access: 'rw' }])
+    await act(async () => {
+      await useGrantedFoldersStore.getState().refresh()
+    })
+    const row = document.body.querySelector(selector)
+    expect(row?.textContent).toContain(grantedRoot.path)
+    expect(row?.textContent).toContain('rw')
+  })
+
   it('renders granted roots with an access badge and an enabled Add folder item', async () => {
     await renderFilesView()
     await openFilterMenu()

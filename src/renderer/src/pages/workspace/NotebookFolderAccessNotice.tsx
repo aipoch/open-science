@@ -52,3 +52,50 @@ export const NotebookFolderAccessNotice = ({
   if (!path || !window.api?.localFs) return null
   return <FolderAccessAction key={`${run.runId}:${path}`} path={path} />
 }
+
+function liveFolderCandidate(
+  runsById: ReadonlyMap<string, NotebookRunRecord>,
+  mountedAt: number,
+  dismissed: ReadonlySet<string>
+): { path: string; runId: string } | undefined {
+  for (const run of runsById.values()) {
+    if (
+      run.source !== 'agent' ||
+      (run.endedAt ?? run.startedAt) < mountedAt ||
+      dismissed.has(run.runId) ||
+      /FOLDER_ACCESS_(?:APPROVED|DENIED):/.test(run.text.stderr)
+    )
+      continue
+    // A native Shell with a frozen context has already applied the host's prompt
+    // policy. Only fall back when that host requested manual review.
+    if (run.frozenShellContext && !run.text.stderr.includes('FOLDER_ACCESS_REVIEW_REQUIRED:'))
+      continue
+    const path = notebookFolderAccessPath(run, window.api?.platform ?? '')
+    if (path) return { path, runId: run.runId }
+  }
+  return undefined
+}
+
+// Observe the live Session independently of tool row expansion. A broker decision is
+// final for this run, even when its diagnostics remain visible in the transcript.
+export const NotebookFolderAccessPrompt = ({
+  runsById
+}: {
+  runsById: ReadonlyMap<string, NotebookRunRecord>
+}): React.JSX.Element | null => {
+  const [mountedAt] = useState(Date.now)
+  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set())
+  const candidate = liveFolderCandidate(runsById, mountedAt, dismissed)
+  const status = useNotebookNetworkStatus(Boolean(candidate && window.api?.localFs))
+  if (!candidate || !window.api?.localFs || status.kind !== 'ready') return null
+  return (
+    <GrantFolderAccessDialog
+      key={candidate.runId}
+      open
+      initialPath={candidate.path}
+      onOpenChange={(open) => {
+        if (!open) setDismissed((previous) => new Set([...previous, candidate.runId]))
+      }}
+    />
+  )
+}

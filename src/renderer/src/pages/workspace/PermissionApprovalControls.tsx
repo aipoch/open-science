@@ -46,6 +46,7 @@ import {
   describePermissionRequest,
   getLiteratureLibraryRequestAction,
   getNotebookNetworkApproval,
+  getNotebookFolderApproval,
   isArtifactWriteRequest,
   isLiteratureReadRequest,
   isMcpPermissionRequest,
@@ -739,6 +740,7 @@ const PermissionApprovalCard = ({
   onSubmitted
 }: PermissionApprovalCardProps): React.JSX.Element => {
   const { t } = useTranslation()
+  const folderApproval = getNotebookFolderApproval(request)
   const networkRuntime = getNotebookNetworkApproval(request)?.runtime
   const [scope, setScope] = useState<PermissionScope>('session')
   const [scopeOpen, setScopeOpen] = useState(false)
@@ -1136,7 +1138,7 @@ const PermissionApprovalCard = ({
                 lookup={notebookLookup}
                 runtime={presentation.notebookRuntime}
                 categoryLabel={presentation.categoryLabel}
-                scopeDescription={scopeDescription}
+                scopeDescription={folderApproval ? presentation.description : scopeDescription}
               />
             )}
           </>
@@ -1236,6 +1238,23 @@ const PermissionApprovalCard = ({
         </div>
       ) : literatureSummary ? (
         <WorkspaceLiteratureToolCard summary={literatureSummary} isApproval />
+      ) : folderApproval ? (
+        <div data-testid="folder-access-permission-card" className="min-w-0 space-y-3">
+          <div className="space-y-1 text-sm">
+            <p className="font-medium">{t('Read & write')}</p>
+            <p className="select-text break-all font-mono text-xs">{folderApproval.path}</p>
+            {folderApproval.createDirectory ? (
+              <p>{t('This folder does not exist and will be created.')}</p>
+            ) : null}
+          </div>
+          <p className="text-muted-foreground">{presentation.description}</p>
+          <PermissionCodeSection
+            key={requestId}
+            title={t('Run command')}
+            code={folderApproval.command}
+            language="bash"
+          />
+        </div>
       ) : isNotebookNetworkApprovalRequest(request) ? (
         <NotebookNetworkApprovalDetail request={request} />
       ) : isSpecialistSwitchRequest(request) ? (
@@ -1299,7 +1318,9 @@ const PermissionApprovalCard = ({
                 respondOnce(allowOptionId)
               }}
             >
-              {isFixedOnce ? (
+              {folderApproval ? (
+                <span className="font-semibold">{t('Grant and retry')}</span>
+              ) : isFixedOnce ? (
                 <span className="font-semibold">{t('Allow')}</span>
               ) : isDeleteRequest ? (
                 <span className="font-semibold">{t('Delete')}</span>

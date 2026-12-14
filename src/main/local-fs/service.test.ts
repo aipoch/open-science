@@ -1,5 +1,5 @@
 import type { Dirent } from 'node:fs'
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -347,6 +347,54 @@ describe('LocalFsService granted roots', () => {
     vi.restoreAllMocks()
     await rm(home, { recursive: true, force: true })
     await rm(outside, { recursive: true, force: true })
+  })
+
+  it('creates only an explicitly confirmed writable directory and persists a real token file', async () => {
+    const folder = join(home, '.config', 'helixlife')
+    await expect(grantService.grantRoot({ path: folder, access: 'rw' })).rejects.toThrow()
+    await expect(
+      grantService.grantRoot({ path: folder, access: 'ro', createDirectory: true })
+    ).rejects.toThrow(/read\/write/)
+    expect(store).toEqual([])
+    const [granted] = await grantService.grantRoot({
+      path: folder,
+      access: 'rw',
+      createDirectory: true
+    })
+    expect(granted.path).toBe(folder)
+    expect(granted.access).toBe('rw')
+    const token = join(folder, 'user-access-token.txt')
+    await writeFile(token, 'fixture-token')
+    await grantService.removeGrantedRoot({ id: granted.id })
+    expect(await readFile(token, 'utf8')).toBe('fixture-token')
+  })
+
+  it('does not create a folder when preflight rejects it', async () => {
+    const folder = join(home, '.config', 'helixlife')
+    preflightGrantedRoot.mockRejectedValueOnce(new Error('blocked'))
+    await expect(
+      grantService.grantRoot({ path: folder, access: 'rw', createDirectory: true })
+    ).rejects.toThrow('blocked')
+    await expect(realpath(folder)).rejects.toThrow()
+    expect(store).toEqual([])
+  })
+
+  it('keeps recovery grants additive, scoped and cancellable', async () => {
+    const path = join(home, 'Documents')
+    const abort = new AbortController()
+    const recovery = { additiveOnly: true as const, expectedPath: path, signal: abort.signal }
+    await expect(grantService.grantRoot({ path, access: 'ro' }, recovery)).rejects.toThrow(
+      /only add/
+    )
+    await expect(
+      grantService.grantRoot({ path, access: 'rw' }, { ...recovery, expectedPath: outside })
+    ).rejects.toThrow(/path changed/)
+    expect(store).toEqual([])
+    abort.abort(new Error('stopped'))
+    await expect(grantService.grantRoot({ path, access: 'rw' }, recovery)).rejects.toThrow(
+      'stopped'
+    )
+    expect(store).toEqual([])
   })
 
   it('regression: rejects a regular file before stopping notebooks or persisting a grant', async () => {

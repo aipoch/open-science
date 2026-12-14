@@ -1,3 +1,4 @@
+import { manualLoginCommand } from './helixlife-login'
 import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
 import { buildNotebookToolContent, compactNotebookExecutionResult } from './mcp-server'
 import { createHash, randomUUID } from 'node:crypto'
@@ -5123,6 +5124,202 @@ describe('notebook runtime service', () => {
       })
       expect(execute).not.toHaveBeenCalled()
     })
+
+    it('returns a manual link for interactive logins without changing unrelated commands', () => {
+      expect(manualLoginCommand('xt login')).toBe('xt login --no-open --json')
+      expect(manualLoginCommand('xt login --open --wait')).toBe('xt login --no-open --json')
+      expect(manualLoginCommand('xt login | cat')).toBe('xt login --no-open --json | cat')
+      expect(manualLoginCommand('newidea login --no-open --json')).toBe(
+        'newidea login --no-open --json'
+      )
+      for (const command of [
+        'xt login; echo ok',
+        'echo newidea login',
+        'xt login --profile $(date)',
+        'xt login --help'
+      ]) {
+        expect(manualLoginCommand(command)).toBeUndefined()
+      }
+    })
+
+    it('requests a manual link with redirected login output', () => {
+      const command =
+        'cd "$PWD" && newidea login --profile open-science --json > /tmp/ni-login.log 2>&1; echo "exit=$?"'
+      expect(manualLoginCommand(command)).toBe(command.replace('login ', 'login --no-open '))
+      expect(manualLoginCommand('newidea login --profile openscience --json 2>&1 | tail -30')).toBe(
+        'newidea login --no-open --profile openscience --json 2>&1 | tail -30'
+      )
+    })
+
+    it.each(['newidea', 'xt'] as const)(
+      'parks background %s login and returns the original link for manual authorization',
+      async (cli) => {
+        const root = await createStorageRoot()
+        const path = '/Users/fixture/.config/helixlife/user-access-token.txt'
+        const url =
+          'https://passport.helixlife.cn/ai/skill/authorize?auth_key=fixture_key&source=openscience'
+        const login = {
+          authorization_pending: true,
+          authorized: false,
+          browser_opened: false,
+          link_url: url
+        }
+        const execute = vi
+          .fn<NotebookShellProcess['execute']>()
+          .mockResolvedValueOnce({
+            stdout: JSON.stringify({
+              ok: false,
+              message: `EPERM: operation not permitted, open '${path}'`
+            }),
+            stderr: `<sandbox_violations>\nOPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: ${path} Filesystem access failed; native permissions, read-only mounts, or the sandbox may be responsible.\n</sandbox_violations>`,
+            exitCode: 0
+          })
+          .mockResolvedValue({
+            stdout: JSON.stringify(cli === 'xt' ? { ok: true, data: login } : login),
+            stderr: '',
+            exitCode: 0
+          })
+        const service = new NotebookRuntimeService({
+          memoryPolicy: healthyNotebookMemoryPolicy(),
+          configRoot: root,
+          dataRoot: root,
+          projectId: 'default-project',
+          repository: new NotebookRunRepository(root),
+          shellProcess: { execute },
+          platform: 'darwin',
+          backgroundExecutionEnabled: true
+        })
+        liveShellServices.push(service)
+        const approval = vi.fn(async () => true)
+        service.setFolderAccessApproval(approval)
+        const request = {
+          sessionId: 'background-login',
+          workspaceCwd: root,
+          executionInvocationId: 'login',
+          command: `${cli} login --profile openscience --json 2>&1 | grep -v UNDICI | grep -v trace-warnings`
+        }
+        const receipt = await service.executeShellBackground(request)
+        await service.waitForBackgroundRun(receipt.runId)
+        expect(approval).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ path, command: request.command })
+        )
+        expect(execute).toHaveBeenCalledTimes(2)
+        expect(execute.mock.calls[1][0].command).toContain('login --no-open')
+        const { run } = await service.getBackgroundRun({ ...request, runId: receipt.runId })
+        const output = JSON.parse(run!.text.stdout)
+        const pending = cli === 'xt' ? output.data : output
+        expect(pending).toEqual(login)
+      }
+    )
+
+    it.each(['approve', 'deny', 'cancel', 'fail-again'] as const)(
+      'parks filesystem failures and handles %s without an unapproved replay',
+      async (decision) => {
+        const root = await createStorageRoot()
+        const path = join(root, 'external', 'helixlife')
+        const failure = {
+          stdout: 'first-attempt\n',
+          stderr: `EPERM: operation not permitted, mkdir '${path}'`,
+          exitCode: 1
+        }
+        const execute = vi
+          .fn<NotebookShellProcess['execute']>()
+          .mockResolvedValueOnce(failure)
+          .mockResolvedValue(
+            decision === 'fail-again' ? failure : { stdout: 'token-saved', stderr: '', exitCode: 0 }
+          )
+        let granted = false
+        const service = new NotebookRuntimeService({
+          memoryPolicy: healthyNotebookMemoryPolicy(),
+          configRoot: root,
+          dataRoot: root,
+          projectId: 'default-project',
+          repository: new NotebookRunRepository(root),
+          shellProcess: { execute },
+          platform: 'linux',
+          getGrantedLocalRoots: async () =>
+            granted ? [{ id: 'grant', name: 'helixlife', path, access: 'rw' }] : []
+        })
+        liveShellServices.push(service)
+        const waiting = Promise.withResolvers<void>()
+        const approval = Promise.withResolvers<boolean>()
+        const approve = vi.fn(async () => {
+          waiting.resolve()
+          return approval.promise
+        })
+        service.setFolderAccessApproval(approve)
+        const abort = new AbortController()
+        const request = {
+          sessionId: 'folder-session',
+          workspaceCwd: root,
+          command: 'fixture-cli login',
+          executionInvocationId: 'login'
+        }
+        let settled = false
+        const pending = service.executeShell(request, abort.signal).then((result) => {
+          settled = true
+          return result
+        })
+        await waiting.promise
+        expect(settled).toBe(false)
+        expect(execute).toHaveBeenCalledTimes(1)
+        if (decision === 'cancel') abort.abort(new Error('user stopped'))
+        granted = decision === 'approve' || decision === 'fail-again'
+        approval.resolve(granted)
+        const result = await pending
+        expect(result.stderr).toContain(failure.stderr)
+        expect(execute).toHaveBeenCalledTimes(granted ? 2 : 1)
+        expect(approve).toHaveBeenCalledOnce()
+        if (granted) {
+          expect(execute.mock.calls[1][0].grantedRoots).toEqual([
+            { id: 'grant', name: 'helixlife', path, access: 'rw' }
+          ])
+          expect(result.stderr).toContain('FOLDER_ACCESS_APPROVED')
+          expect(result.exitCode).toBe(decision === 'approve' ? 0 : 1)
+          expect((await service.executeShell(request)).runId).toBe(result.runId)
+          expect(execute).toHaveBeenCalledTimes(2)
+        }
+      }
+    )
+
+    it.each(['cleanup', 'cancelled', 'timeout', 'no-prompts', 'success'] as const)(
+      'does not request filesystem recovery for %s',
+      async (reason) => {
+        const root = await createStorageRoot()
+        const execute = vi.fn<NotebookShellProcess['execute']>().mockResolvedValue({
+          stdout: '',
+          stderr: `EPERM: operation not permitted, mkdir '${join(root, 'external')}'`,
+          exitCode: reason === 'success' ? 0 : 1,
+          ...(reason === 'cleanup' ? { ownedTreeReaped: false } : {}),
+          ...(reason === 'cancelled' ? { cancelled: true } : {}),
+          ...(reason === 'timeout' ? { timedOut: true as const } : {})
+        })
+        const service = new NotebookRuntimeService({
+          memoryPolicy: healthyNotebookMemoryPolicy(),
+          configRoot: root,
+          dataRoot: root,
+          projectId: 'default-project',
+          repository: new NotebookRunRepository(root),
+          shellProcess: { execute },
+          platform: 'linux'
+        })
+        liveShellServices.push(service)
+        const approve = vi.fn(async () => true)
+        service.setFolderAccessApproval(approve)
+        const input = {
+          sessionId: 'folder-session',
+          workspaceCwd: root,
+          command: 'fixture-cli login'
+        }
+        const request =
+          reason === 'no-prompts'
+            ? markTrustedNotebookBindingPermissionPrompts(input, 'none')
+            : input
+        await service.executeShell(request)
+        expect(approve).not.toHaveBeenCalled()
+        expect(execute).toHaveBeenCalledOnce()
+      }
+    )
 
     it('routes one admitted call through the shell process port and preserves its public result', async () => {
       const root = await createStorageRoot()

@@ -328,7 +328,8 @@ describe('Notebook filesystem policy', () => {
     )}\n`
     const result = log.attach('redirected', '', undefined, stdout)
     expect(result).toContain(`OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: ${path} `)
-    expect(result).toContain('grant that specific folder and access mode in the Files view')
+    expect(result).toContain('Folder access is handled by the app.')
+    expect(result).toContain('Do not redirect HOME or store credentials in the workspace')
     expect(result).not.toContain('"ok"')
     expect(
       log.attach('ordinary-json', '', undefined, '{"message":"socket: Operation not permitted"}')

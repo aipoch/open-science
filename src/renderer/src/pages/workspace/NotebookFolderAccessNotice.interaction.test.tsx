@@ -11,7 +11,10 @@ import {
 } from '@/stores/granted-folders-store'
 import { NotebookRunOutputs } from './NotebookRunOutputs'
 import { WorkspaceToolDetailsRow } from './WorkspaceToolDetailsRow'
-import { NotebookFolderAccessNotice } from './NotebookFolderAccessNotice'
+import {
+  NotebookFolderAccessNotice,
+  NotebookFolderAccessPrompt
+} from './NotebookFolderAccessNotice'
 import { ViolationLog } from '../../../../../packages/notebook-network-sandbox/runtime/src/gateway/violation-log'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -105,6 +108,48 @@ afterEach(async () => {
 })
 
 describe('Notebook folder access recovery', () => {
+  it('prompts outside collapsed tool rows for fresh failures only and respects earlier decisions', async () => {
+    const render = async (run: NotebookRunRecord): Promise<void> => {
+      await act(async () =>
+        root.render(<NotebookFolderAccessPrompt runsById={new Map([[run.runId, run]])} />)
+      )
+      await flush()
+    }
+    const dialog = (): Element | null =>
+      document.body.querySelector('[data-testid="grant-folder-access-dialog"]')
+    await render(record)
+    expect(dialog()).toBeNull()
+    const live = { ...record, endedAt: Date.now(), executionMode: 'background' as const }
+    for (const marker of ['DENIED', 'APPROVED']) {
+      await render({
+        ...live,
+        text: { ...live.text, stderr: live.text.stderr + 'FOLDER_ACCESS_' + marker + ':' }
+      })
+      expect(dialog()).toBeNull()
+    }
+    await render(live)
+    expect(dialog()).not.toBeNull()
+    await click('[data-testid="grant-access-cancel"]')
+    await render(live)
+    expect(dialog()).toBeNull()
+    expect(grantRoot).not.toHaveBeenCalled()
+    await render({ ...live, runId: 'next-run' })
+    expect(dialog()).not.toBeNull()
+  })
+
+  it('creates a missing credential directory only after explicit read/write confirmation', async () => {
+    listDir.mockRejectedValue(new Error('ENOENT: no such file or directory'))
+    await open()
+    expect(grantRoot).not.toHaveBeenCalled()
+    await click('[role="radio"][value="rw"]')
+    await click('[data-testid="grant-access-grant"]')
+    expect(document.body.textContent).toContain('Create this folder and grant read/write access?')
+    expect(grantRoot).not.toHaveBeenCalled()
+    await click('[data-testid="grant-folder-access-confirmation"] button:last-of-type')
+    expect(grantRoot).toHaveBeenCalledExactlyOnceWith({ path, access: 'rw', createDirectory: true })
+    expect(execute).not.toHaveBeenCalled()
+  })
+
   it.each([
     { platform: 'linux', file: '/fixture/My  Folder/settings.json', parent: '/fixture/My  Folder' },
     {

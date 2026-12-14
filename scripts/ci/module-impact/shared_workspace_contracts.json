@@ -13,7 +13,8 @@
     "src/shared/desktop-runtime-recovery.ts",
     "src/shared/desktop-runtime-recovery.test.ts",
     "src/shared/notebook-memory.ts",
-    "src/shared/notebook-resources.ts"
+    "src/shared/notebook-resources.ts",
+    "src/shared/notebook-folder-access.ts"
   ],
   "interfacePaths": [
     "src/shared/artifact-literature.ts",
@@ -24,7 +25,8 @@
     "src/shared/notebook-network.ts",
     "src/shared/notebook.ts",
     "src/shared/notebook-memory.ts",
-    "src/shared/notebook-resources.ts"
+    "src/shared/notebook-resources.ts",
+    "src/shared/notebook-folder-access.ts"
   ],
   "consumerModules": [],
   "testFiles": {
@@ -36,7 +38,7 @@
       "src/shared/notebook.test.ts",
       "src/shared/desktop-runtime-recovery.test.ts"
     ],
-    "contract": [],
+    "contract": ["src/renderer/src/pages/workspace/notebook-folder-access.test.ts"],
     "consumer": [
       "src/main/notebook/application.test.ts",
       "src/renderer/src/pages/workspace/NotebookMemoryNoticeBridge.interaction.test.tsx",

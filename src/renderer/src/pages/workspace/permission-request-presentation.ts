@@ -165,6 +165,28 @@ const notebookControlPresentation = (tool: string): PermissionPresentation => {
 const providerToolName = (request: AcpPermissionRequest): string | undefined =>
   request.providerToolName?.trim() || undefined
 
+export const getNotebookFolderApproval = (
+  request: AcpPermissionRequest
+):
+  | {
+      path: string
+      command: string
+      createDirectory: boolean
+    }
+  | undefined => {
+  if (!request.appOwned) return undefined
+  const raw = getRequestInput(request)?.notebookFolderApproval
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const value = raw as Record<string, unknown>
+  return typeof value.path === 'string' &&
+    value.path.length > 0 &&
+    typeof value.command === 'string' &&
+    value.access === 'rw' &&
+    typeof value.createDirectory === 'boolean'
+    ? { path: value.path, command: value.command, createDirectory: value.createDirectory }
+    : undefined
+}
+
 const getNotebookNetworkApproval = (
   request: AcpPermissionRequest
 ): NotebookNetworkApproval | undefined => {
@@ -406,6 +428,16 @@ const describePermissionRequest = (request: AcpPermissionRequest): PermissionPre
       description:
         'Later Notebook runs use this environment. Approval does not cover package changes or code execution.',
       hideToolIdentity: true
+    }
+  }
+  if (getNotebookFolderApproval(request)) {
+    return {
+      actionTitle: 'Folder access required',
+      categoryLabel: 'Files',
+      description:
+        'Grant read/write access and retry this command once in a restarted Shell. Earlier side effects may be repeated. Access applies across Sessions until revoked in Files.',
+      hideToolIdentity: true,
+      notebookRuntime: 'bash'
     }
   }
   const networkApproval = getNotebookNetworkApproval(request)

@@ -262,6 +262,13 @@
     "Wait for the application handoff to finish before transferring research.": "Warten Sie, bis die Anwendungsübergabe abgeschlossen ist, bevor Sie Forschungsdaten übertragen."
   },
   "renderer": {
+    "Folder access required": "Ordnerzugriff erforderlich",
+    "Grant and retry": "Zugriff gewähren und erneut versuchen",
+    "Grant read/write access and retry this command once in a restarted Shell. Earlier side effects may be repeated. Access applies across Sessions until revoked in Files.": "Lese- und Schreibzugriff gewähren und diesen Befehl einmal in einer neu gestarteten Befehlszeile ausführen. Frühere Auswirkungen können sich wiederholen. Der Zugriff gilt für alle Sessions, bis er unter Dateien widerrufen wird.",
+    "This folder does not exist and will be created.": "Dieser Ordner existiert nicht und wird erstellt.",
+    "Create and grant folder": "Ordner erstellen und Zugriff gewähren",
+    "Create this folder and grant read/write access? The folder and its files remain on this computer after access is revoked.": "Diesen Ordner erstellen und Lese- und Schreibzugriff gewähren? Der Ordner und seine Dateien bleiben nach dem Widerruf des Zugriffs auf diesem Computer.",
+    "To save login credentials, select Read & write. If the folder does not exist, you can create it explicitly.": "Zum Speichern von Anmeldedaten „Lesen & Schreiben“ auswählen. Falls der Ordner nicht existiert, können Sie ihn ausdrücklich erstellen.",
     "This permanently deletes the attachment from this Session.": "Der Anhang wird dauerhaft aus dieser Sitzung gelöscht.",
     "Science package attachments": "Anhänge des Science-Pakets",
     "These supplemental files and resources were shared with the research package to help you review the methods and results.": "Diese ergänzenden Dateien und Ressourcen wurden mit dem Science-Paket geteilt, damit Sie die Methoden und Ergebnisse nachvollziehen können.",

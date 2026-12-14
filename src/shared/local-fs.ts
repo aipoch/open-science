@@ -63,7 +63,12 @@ export type GrantedLocalRootAccess = 'ro' | 'rw'
 
 // IPC request shapes for the granted-root channels (local-fs:*); shared so preload, main, and the
 // renderer agree on the payloads.
-export type GrantLocalRootRequest = { path: string; access: GrantedLocalRootAccess }
+export type GrantLocalRootRequest = {
+  path: string
+  access: GrantedLocalRootAccess
+  // Explicit user confirmation to create this directory, never inferred from a diagnostic.
+  createDirectory?: boolean
+}
 export type SetGrantedLocalRootAccessRequest = { id: string; access: GrantedLocalRootAccess }
 export type RemoveGrantedLocalRootRequest = { id: string }
 
