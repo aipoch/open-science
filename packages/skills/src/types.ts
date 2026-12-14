@@ -28,6 +28,12 @@ export type GitHubRepositorySearchView = {
   stars: number
 }
 
+export const SKILL_NAME_CONFLICT_MESSAGE = 'A skill with this name already exists.'
+
+export type SkillBundleImportItem = { subPath: string } & (
+  { replaceId?: string; preserveExisting?: never } | { preserveExisting: true; replaceId?: never }
+)
+
 export type SkillBundlePreview = {
   replacement?: SkillReplacementPreview
   subPath: string
