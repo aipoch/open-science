@@ -14,6 +14,7 @@ import {
 import { isModelStreamingCompatible } from './agent-framework-id'
 import { isModelBridgeSupported } from './provider-bridge-policy'
 import { TEAM_PROVIDER_TYPE, teamModelLabel, readTeamModelCapabilities } from './team'
+import { resolveProviderEffectiveModel } from './provider-reasoning-effort'
 import { resolveReasoningEffortProfile } from './reasoning-effort'
 
 import {
@@ -258,4 +259,38 @@ export const buildConfiguredModelCatalog = (
       })
     ]
   })
+}
+
+// Resolves the effective model for an active provider against the active framework's catalog.
+// Matches provider-runtime-projection: stale pinned models return undefined instead of silently
+// falling back, and Team providers without a saved or requested default pick the first model
+// compatible with the active framework rather than any non-empty-protocol model.
+export const resolveEffectiveCatalogModel = (
+  provider: ProviderView | undefined,
+  requestedModel: string | undefined,
+  catalog: readonly ConfiguredModelCatalogEntry[]
+): string | undefined => {
+  if (!provider) return undefined
+  const availableModels = provider.models ?? []
+  const pinned = requestedModel ?? provider.model
+  if (
+    (provider.modelCatalog && pinned && !availableModels.includes(pinned)) ||
+    (provider.type === 'custom' && provider.localModels?.length === 0) ||
+    (provider.type === TEAM_PROVIDER_TYPE && availableModels.length === 0)
+  ) {
+    return undefined
+  }
+  if (requestedModel && availableModels.length > 0 && !availableModels.includes(requestedModel)) {
+    return undefined
+  }
+  if (provider.type === TEAM_PROVIDER_TYPE) {
+    if (requestedModel) return requestedModel
+    if (provider.model) {
+      return availableModels.includes(provider.model) ? provider.model : undefined
+    }
+    return catalog.find(
+      (entry) => entry.providerId === provider.id && entry.selectable && entry.model
+    )?.model
+  }
+  return resolveProviderEffectiveModel(provider, requestedModel)
 }

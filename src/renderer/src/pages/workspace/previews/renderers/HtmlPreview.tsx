@@ -37,6 +37,7 @@ import { PreviewTextAnnotationSurface } from '../PreviewTextAnnotationSurface'
 import { SourcePreviewContent } from './SourcePreview'
 import { useRegisterPreviewContextMenuFrame } from '../../preview-actions/preview-action-hooks'
 import { useManagedFileDownload } from '../../use-managed-file-download'
+import { isLocalFilmPreview } from '../../preview-support'
 import { Check, ChevronDown, Download, Loader2, Video } from 'lucide-react'
 import { ResearchVideoExportComplete } from './ResearchVideoExportComplete'
 
@@ -170,16 +171,9 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
     return () => window.removeEventListener('message', handleMessage)
   }, [requestKey, resourceState])
 
+  const restoredFilm = isLocalFilmPreview(item) && item.researchFilmDuration === undefined
   useEffect(() => {
-    if (
-      isRemoteWebSurface() ||
-      item.source !== 'local' ||
-      !item.id.startsWith('research-video-') ||
-      !item.id.endsWith('-player') ||
-      item.researchFilmDuration !== undefined ||
-      resourceState.status !== 'ready'
-    )
-      return
+    if (isRemoteWebSurface() || !restoredFilm || resourceState.status !== 'ready') return
 
     // Restored Film tabs retain their identity. Check the same file header as the exporter.
     const { id, size } = resourceState.resource
@@ -201,7 +195,7 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
     return () => {
       current = false
     }
-  }, [item.id, item.source, item.researchFilmDuration, requestKey, resourceState])
+  }, [restoredFilm, requestKey, resourceState])
 
   useEffect(() => {
     return () => {

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createLogger } from '@aipoch/diagnostics/node'
 import {
@@ -15,7 +15,7 @@ import { isCodexSubscriptionProviderId } from '../../shared/settings-runtime'
 import type { ResolvedAgentBackend } from '../agent-framework/types'
 import { releaseResolvedAgentBackendLeases } from '../agent-framework/resolved-agent-backend-leases'
 import type { ExplicitAgentBackendTarget } from '../settings/backend-target'
-import { prepareRestrictedBackend } from './restricted-runtime-profile'
+import { prepareRestrictedBackend, removeRuntimeProfile } from './restricted-runtime-profile'
 import {
   createRestrictedRuntime,
   sweepStaleRestrictedProfiles,
@@ -26,6 +26,7 @@ import type { AcpRuntimeCallbacks, AcpRuntimeOptions } from './runtime-contract'
 import { extractProviderPromptFailure } from './provider-session-notice'
 
 const DEFAULT_OUTPUT_LIMIT_BYTES = 256 * 1024
+const LATE_RESOLUTION_GRACE_MS = 1000
 const PROVIDER_DEFAULT_MODEL = 'provider-default'
 const log = createLogger('restricted-inference')
 
@@ -85,6 +86,7 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
   private readonly now: () => number
   private readonly runtimeFactory: NonNullable<RestrictedInferenceRunnerOptions['createRuntime']>
   private readonly activeRuns = new Set<ActiveRun>()
+  private readonly lateCleanups = new Set<Promise<void>>()
   private shuttingDown = false
 
   constructor(private readonly options: RestrictedInferenceRunnerOptions) {
@@ -122,11 +124,7 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
       !this.options.preserveModelRoute &&
       !this.options.requireConfirmedCleanup &&
       input.target.frameworkId !== 'claude-code' &&
-      input.target.frameworkId !== 'codebuddy' &&
-      !(
-        input.target.frameworkId === 'codex' &&
-        isCodexSubscriptionProviderId(input.target.providerId)
-      )
+      input.target.frameworkId !== 'codebuddy'
         ? this.options.restrictedInferencePool
         : undefined
     const generation = pool?.admissionGeneration()
@@ -145,6 +143,7 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
     let backendTransferred = false
     let deferredProfileCleanup = false
     let runtime: RestrictedInferenceRuntime | undefined
+    let pooled = false
     let runtimeShutdown: Promise<{ reaped: boolean } | undefined> | undefined
     let inferenceFailure: unknown
     let sessionId: string | undefined
@@ -169,13 +168,25 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
       assistantChunks.length = 0
       void runtime.cancelPrompt({ sessionId }).catch(() => undefined)
     }
+    const close = async (owned: RestrictedInferenceRuntime): Promise<{ reaped: boolean }> => {
+      try {
+        return await owned.shutdownForQuit()
+      } catch {
+        return { reaped: false }
+      }
+    }
     const shutdownRuntime = (): typeof runtimeShutdown => {
-      if (runtime) runtimeShutdown ??= runtime.shutdownForQuit().catch(() => undefined)
+      if (runtime) runtimeShutdown ??= close(runtime)
       return runtimeShutdown
     }
     const finishRuntime = async (): Promise<void> => {
       const outcome = await shutdownRuntime()
-      if (this.options.requireConfirmedCleanup && runtime && outcome?.reaped !== true) {
+      if (backend && !backendTransferred) await releaseResolvedAgentBackendLeases(backend)
+      // A pooled lease can report reaped=false while another Session is using the
+      // worker. Only a dedicated runtime owns the job's profile and its writers.
+      if (runtime && !pooled && !outcome?.reaped && !(await close(runtime)).reaped) {
+        log.warn('Restricted inference cleanup unconfirmed, retaining the job directory')
+        if (!this.options.requireConfirmedCleanup) return
         const failure = new RestrictedInferenceError(
           'transport-unavailable',
           'Research film model cleanup could not be confirmed. Automatic retry was stopped.',
@@ -184,9 +195,10 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
         failure.cause = inferenceFailure
         throw failure
       }
-      if (backend && !backendTransferred) await releaseResolvedAgentBackendLeases(backend)
       if (jobRoot && !deferredProfileCleanup)
-        await rm(jobRoot, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined)
+        await removeRuntimeProfile(jobRoot, 3).catch(() =>
+          log.warn('Restricted inference job directory cleanup failed')
+        )
     }
     const onAbort = (): void => {
       cancelPrompt()
@@ -283,10 +295,12 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
           // release its acquired transports before removing the profile it may still write to.
           deferredProfileCleanup = true
           const abandonedRoot = jobRoot
-          void resolvingBackend
+          const cleanup = resolvingBackend
             .then(releaseResolvedAgentBackendLeases, () => undefined)
-            .finally(() => rm(abandonedRoot, { recursive: true, force: true }))
+            .finally(() => removeRuntimeProfile(abandonedRoot, 3))
             .catch(() => log.warn('Abandoned restricted inference profile cleanup failed'))
+          this.lateCleanups.add(cleanup)
+          void cleanup.then(() => this.lateCleanups.delete(cleanup))
         }
         throw error
       } finally {
@@ -315,6 +329,7 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
       } as const
       const shared = pool?.acquire(backend, callbacks, profile, generation)
       if (shared) {
+        pooled = true
         backendTransferred = true
         runtime = shared
       }
@@ -489,6 +504,20 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
     const active = [...this.activeRuns]
     for (const run of active) run.controller.abort()
     await Promise.all(active.map((run) => run.done))
+    if (this.lateCleanups.size === 0) return
+    // Cancellation must not wait for a non-cancellable provider probe. At exit,
+    // give all late writers one shared grace period and let slower ones finish in place.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        Promise.all(this.lateCleanups),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, LATE_RESOLUTION_GRACE_MS)
+        })
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
   }
 }
 

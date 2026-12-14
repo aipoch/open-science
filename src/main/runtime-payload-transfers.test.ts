@@ -242,6 +242,25 @@ it('pages a binary PDF request and result through the same authorized owner belo
   expect(await readdir(root)).toEqual([])
 }, 30_000)
 
+it('delivers descriptor-shaped business data once without enabling command uploads', async () => {
+  const document = caller()
+  const channel = 'projects:create'
+  const value = { $payload: { snapshotId: '38cbf4bf-879b-4295-af03-fb0ee7e00a30', byteLength: 1 } }
+  document.dispatch.mockResolvedValue(value)
+  const client = createRuntimePayloadClient({
+    encode: stringifyRpcJson,
+    decode: parseRpcJson,
+    signal: () => new AbortController().signal,
+    invoke: (name, args, options) => document.invoke(name, args, options?.transfer)
+  })
+  await expect(client.invoke(channel, [{ name: 'Example' }])).resolves.toEqual(value)
+  await expect(document.invoke(channel, [], { kind: 'upload', byteLength: 1 })).rejects.toThrow(
+    'Payload uploads are unavailable'
+  )
+  expect(document.dispatch).toHaveBeenCalledOnce()
+  expect(await readdir(root)).toEqual([])
+})
+
 it('rejects malformed base64 and invalid offsets without accepting partial saves', async () => {
   for (const request of [
     { offset: 1, data: 'eA==' },

@@ -192,7 +192,9 @@ describe('SessionArtifactsPreview', () => {
     await renderView({ session: createSession(), files: [createArtifactFile()] })
 
     expect(container.querySelector('[data-testid="session-artifacts-download-all"]')).toBeNull()
+  })
 
+  it('shows the bulk download when Session exports are available', async () => {
     await renderView({
       session: createSession(),
       files: [createArtifactFile()],
