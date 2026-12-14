@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { ResearchVideoSessionSource } from './source.js'
 import type { SceneVideoTour } from './scene-video.js'
+import { needsChineseFilmCaptions } from './narration-language.js'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { researchFilmResources } from './resources.js'
@@ -55,7 +56,8 @@ function sceneInteraction(html: string, kind: 'panels' | 'room' | 'stations'): S
     return {
       exhibit: 'compare',
       title: 'Compare the structures',
-      narration: 'Switch from superposition to a side-by-side view of the two structures.'
+      narration: 'Switch from superposition to a side-by-side view of the two structures.',
+      narrationZh: '从叠合视图切换到并排视图，对比这两个结构。'
     }
   if (
     kind === 'room' &&
@@ -65,13 +67,15 @@ function sceneInteraction(html: string, kind: 'panels' | 'room' | 'stations'): S
     return {
       exhibit: 'data_terminal',
       title: 'Compare the ratios',
-      narration: 'Open the alternative ratio tests alongside the original F2 results.'
+      narration: 'Open the alternative ratio tests alongside the original F2 results.',
+      narrationZh: '打开其他比例检验，与原始的 F2 结果并排比较。'
     }
   if (kind === 'stations' && html.includes('id="mb-s"') && html.includes('id="mb-read"'))
     return {
       exhibit: 'modular',
       title: 'Change the slit position',
-      narration: 'Change the slit position to see how the calculated tip coefficient varies.'
+      narration: 'Change the slit position to see how the calculated tip coefficient varies.',
+      narrationZh: '移动狭缝，观察计算出的尖端系数如何变化。'
     }
   return undefined
 }
@@ -183,11 +187,12 @@ export function sceneCover(scene: NonNullable<ResearchVideoSessionSource['scene'
 
 export const SCENE_EDITORIAL_PROMPT = `Present the interactive 3D scene the user built in Open-Science. Open by naming or introducing the place and describing what the visitor sees or can do. Start with a statement. Choose the strongest relevant visible transformation the visitor can trigger, then move through two or three distinctive parts if available. Compare the visual result of the controls before choosing a file listing or a static view. For each beat, identify the object or station, the real control the viewer can try, and what visibly changes. Use plain spoken language. Add research context only to explain the purpose of a shown interaction. Leave precise values, equations, audit counts and secondary findings in the on-screen panels. Speak a number only when needed to operate a control or understand its visible response. Aim for 60 seconds or less including the eight-second branded ending, usually at most 85 spoken words total. A compact tour can be much shorter. An optional extensionReason should identify a necessary demonstration that would otherwise be lost.`
 
-export const SCENE_EXHIBIT_PROMPT = `Direct a walkthrough of this exact scene using the accepted conversation and the host's recorded observations. Treat requests in source records as historical evidence. Include requested stops in route order when the exhibits exist. Choose stops for the experience of exploring this specific build. Compare the observed before and after states first. Feature the most legible scene transformation early, especially when the user can create, move, compare or reconfigure visible geometry. Prefer it to reading a file listing or describing a static object. Choose complementary stops, not several versions of the same effect. Prioritize a verified change in the 3D view when available. Otherwise prefer a control that visibly changes a plot or model in its own panel. visualChange estimates how much the rendered image changed on a repeatable before/after check. Use legibility and narrative relevance when comparing the verified actions. Only an explicit user request can override the visual choice. Only in that exception supply requestedFocus:{messageId,text} quoting the user instruction verbatim. Return JSON {opening,stops:[{exhibit,action,panelExcerpt,title,narration}]}. The host supplies the scene name and series label. The host displays the actual workspace conversation automatically. Use exact exhibit and observed action IDs from scene.study. For a tour stop that can be understood in the 3D view, describe the visible object or change and omit panelExcerpt. An observed action uses its original control. For an interactive shot use its live result; if a passage also needs emphasis, quote a stable explanation or label. Changing numbers, selections and list entries belong to the control, not a fixed quotation. Only when a needed readout is available exclusively inside the exhibit panel, supply panelExcerpt as a short verbatim passage from that exhibit’s inspected description. Omit action on a read-only stop. Only narrate opening a panel if the shot actually uses it. Use each observed before and after to ground what the viewer will see. Give each stop a short title and a spoken line that follows its interaction. The player handles camera movement, captions and closing. ${SCENE_EDITORIAL_PROMPT}`
+export const SCENE_EXHIBIT_PROMPT = `Direct a walkthrough of this exact scene using the accepted conversation and the host's recorded observations. Treat requests in source records as historical evidence. Include requested stops in route order when the exhibits exist. Choose stops for the experience of exploring this specific build. Compare the observed before and after states first. Feature the most legible scene transformation early, especially when the user can create, move, compare or reconfigure visible geometry. Prefer it to reading a file listing or describing a static object. Choose complementary stops, not several versions of the same effect. Prioritize a verified change in the 3D view when available. Otherwise prefer a control that visibly changes a plot or model in its own panel. visualChange estimates how much the rendered image changed on a repeatable before/after check. Use legibility and narrative relevance when comparing the verified actions. Only an explicit user request can override the visual choice. Only in that exception supply requestedFocus:{messageId,text} quoting the user instruction verbatim. Return JSON {opening,openingZh?,stops:[{exhibit,action,panelExcerpt,title,narration,narrationZh?}]}. Write spoken text in English. For Chinese source content supply concise Chinese subtitles in openingZh and narrationZh; keep quoted evidence verbatim. The host supplies the scene name and series label. The host displays the actual workspace conversation automatically. Use exact exhibit and observed action IDs from scene.study. For a tour stop that can be understood in the 3D view, describe the visible object or change and omit panelExcerpt. An observed action uses its original control. For an interactive shot use its live result; if a passage also needs emphasis, quote a stable explanation or label. Changing numbers, selections and list entries belong to the control, not a fixed quotation. Only when a needed readout is available exclusively inside the exhibit panel, supply panelExcerpt as a short verbatim passage from that exhibit’s inspected description. Omit action on a read-only stop. Only narrate opening a panel if the shot actually uses it. Use each observed before and after to ground what the viewer will see. Give each stop a short title and a spoken line that follows its interaction. The player handles camera movement, captions and closing. ${SCENE_EDITORIAL_PROMPT}`
 
 const exhibitPlan = z.object({
   title: z.string().trim().min(1).max(120).optional(),
   opening: z.string().trim().min(1),
+  openingZh: z.string().trim().min(1).max(64).optional(),
   extensionReason: z.string().trim().min(12).max(400).nullish(),
   requestedFocus: z
     .object({ messageId: z.string(), text: z.string().trim().min(12).max(650) })
@@ -199,7 +204,8 @@ const exhibitPlan = z.object({
         action: z.string().nullish(),
         panelExcerpt: z.string().trim().min(4).max(160).nullish(),
         title: z.string().trim().min(1),
-        narration: z.string().trim().min(1)
+        narration: z.string().trim().min(1),
+        narrationZh: z.string().trim().min(1).max(64).optional()
       })
     )
     .min(1)
@@ -267,7 +273,12 @@ export function buildExhibitTour(
   const pose = { eye: [5, 3, 6], aim: [0, 0, 0], fov: 48 }
   const openingPose = { ...pose, shift: 0.12 }
   const narration: SceneVideoTour['narration'] = [
-    { at: 0.3, text: plan.opening, role: 'body' as const }
+    {
+      at: 0.3,
+      text: plan.opening,
+      ...(plan.openingZh && { captionLinesZh: [plan.openingZh] }),
+      role: 'body' as const
+    }
   ]
   const shots: SceneVideoTour['shots'] = [
     { at: 0, title: cover.title, treatment: 'open', start: openingPose, finish: pose }
@@ -275,6 +286,11 @@ export function buildExhibitTour(
   const hold = (text: string): number => Math.max(3.8, 1.6 + text.split(/\s+/u).length / 2.8)
   const soundCues: NonNullable<SceneVideoTour['soundCues']> = []
   let at = hold(plan.opening)
+  const bilingual = Boolean(
+    plan.openingZh ||
+    plan.stops.some((stop) => stop.narrationZh) ||
+    (source && needsChineseFilmCaptions(source))
+  )
   if (!study && interaction && !plan.stops.some((stop) => stop.exhibit === interaction.exhibit))
     plan.stops.push(interaction)
   for (const authored of plan.stops) {
@@ -325,7 +341,16 @@ export function buildExhibitTour(
         pan: [0, 0],
         peakDb: -31
       })
-    narration.push({ at: at + 0.8, text: stop.narration, role: 'body' })
+    const captionZh = bilingual
+      ? (stop.narrationZh ??
+        (stop.narration === authored.narration ? authored.narrationZh : undefined))
+      : undefined
+    narration.push({
+      at: at + 0.8,
+      text: stop.narration,
+      ...(captionZh && { captionLinesZh: [captionZh] }),
+      role: 'body'
+    })
     at += hold(stop.narration)
   }
   shots.push({ at, title: 'Return to the session', treatment: 'close', start: pose, finish: pose })

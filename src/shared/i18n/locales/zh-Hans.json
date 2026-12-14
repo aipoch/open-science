@@ -8129,6 +8129,8 @@
     "Verifying video…": "正在校验视频…",
     "Research video cancelled": "研究讲解已取消",
     "Research video failed": "研究讲解失败",
+    "The draft is missing Chinese subtitles. Try generating the film again.": "短片草稿缺少中文字幕，请重新生成。",
+    "Research films require English captions and narration for the audio track. Add an English translation for the Chinese caption and try again.": "研究短片的音频轨道需要英文字幕和英文配音。请为中文字幕补充英文翻译后重试。",
     "Elapsed: {{duration}}": "已用时：{{duration}}",
     "Video export component installation failed. Retry to continue.": "视频导出组件安装失败。请重试以继续。",
     "Video export components required: {{size}} MiB": "需要视频导出组件：{{size}} MiB",

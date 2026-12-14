@@ -8473,6 +8473,8 @@
     "Verifying video…": "Vérification de la vidéo…",
     "Research video cancelled": "Vidéo de recherche annulée",
     "Research video failed": "Échec de la vidéo de recherche",
+    "The draft is missing Chinese subtitles. Try generating the film again.": "Il manque des sous-titres chinois dans le brouillon. Relancez la génération du film.",
+    "Research films require English captions and narration for the audio track. Add an English translation for the Chinese caption and try again.": "Les films de recherche nécessitent des sous-titres et une narration en anglais pour la piste audio. Ajoutez une traduction anglaise du sous-titre chinois, puis réessayez.",
     "Elapsed: {{duration}}": "Temps écoulé : {{duration}}",
     "Video export component installation failed. Retry to continue.": "Échec de l’installation des composants d’export vidéo. Réessayez pour continuer.",
     "Video export components required: {{size}} MiB": "Composants d’export vidéo requis : {{size}} MiB",

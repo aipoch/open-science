@@ -8129,6 +8129,8 @@
     "Verifying video…": "動画を検証中…",
     "Research video cancelled": "研究解説をキャンセルしました",
     "Research video failed": "研究解説に失敗しました",
+    "The draft is missing Chinese subtitles. Try generating the film again.": "原稿に中国語の字幕がありません。動画をもう一度生成してください。",
+    "Research films require English captions and narration for the audio track. Add an English translation for the Chinese caption and try again.": "研究動画の音声トラックには英語の字幕とナレーションが必要です。中国語字幕の英訳を追加して、もう一度お試しください。",
     "Elapsed: {{duration}}": "経過時間：{{duration}}",
     "Video export component installation failed. Retry to continue.": "動画書き出しコンポーネントのインストールに失敗しました。再試行してください。",
     "Video export components required: {{size}} MiB": "動画書き出しコンポーネントが必要です：{{size}} MiB",

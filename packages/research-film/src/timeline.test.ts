@@ -148,3 +148,32 @@ it('fits panel windows and ordered reveals after measured narration gets shorter
   expect(panel.items?.map((item) => item.value)).toEqual(['4', '11'])
   expect(panel.items?.map((item) => item.t_in)).toEqual([0.95, 0.95])
 })
+it('keeps an optional Chinese caption synchronized to the English audio timeline', () => {
+  const timeline = buildVideoTimeline(
+    {
+      scenes: [
+        {
+          id: 's',
+          msg: 0,
+          lines: [{ caption: 'The result is uncertain.', captionZh: '结果仍然不确定。' }],
+          panels: []
+        }
+      ]
+    },
+    {
+      s_0: {
+        duration: 1,
+        words: [
+          [0, 0.25],
+          [0.25, 0.5],
+          [0.5, 0.75],
+          [0.75, 1]
+        ]
+      }
+    }
+  )
+  expect(timeline.captions['16x9'][0]?.captionZh).toBe('结果仍然不确定。')
+  expect(timeline.captions['9x16'].every((phrase) => phrase.captionZh === '结果仍然不确定。')).toBe(
+    true
+  )
+})
