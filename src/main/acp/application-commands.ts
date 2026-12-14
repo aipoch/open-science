@@ -35,7 +35,8 @@ import {
 import {
   canAccessSessionPlan,
   canRelayTaskInteraction,
-  canSatisfyHumanApproval
+  canSatisfyHumanApproval,
+  requireDesktopCaller
 } from '../caller-context'
 import { withNotebookUserOperation } from '../notebook/execution-intent'
 import { z } from 'zod'
@@ -177,6 +178,17 @@ const acpResponseCommandContracts = Object.freeze({
 })
 
 const acpCommands = Object.freeze({
+  setForegroundSessions: defineApplicationCommand<
+    'acp:set-foreground-sessions',
+    readonly [sessionIds: string[]],
+    void
+  >(
+    'acp:set-foreground-sessions',
+    defineApplicationCommandContract(
+      validationCodec(z.tuple([z.array(z.string().min(1).max(512)).max(2)])),
+      validationCodec(z.void())
+    )
+  ),
   getState: defineApplicationCommand<'acp:get-state', readonly [], AcpStateSnapshot>(
     'acp:get-state'
   ),
@@ -282,6 +294,7 @@ const acpCommands = Object.freeze({
 
 const acpApplicationCommands = defineApplicationCommandGroup('acp', [
   acpCommands.getState,
+  acpCommands.setForegroundSessions,
   acpCommands.connect,
   acpCommands.disconnect,
   acpCommands.createSession,
@@ -306,6 +319,7 @@ const acpApplicationCommands = defineApplicationCommandGroup('acp', [
 
 type AcpApplicationCommandRuntime = Pick<
   AcpRuntimeCoordinator,
+  | 'setForegroundSessions'
   | 'getSnapshot'
   | 'getState'
   | 'connect'
@@ -361,6 +375,10 @@ const registerAcpCommands = (
   const scope = registrar.createScope()
   try {
     scope.registerGroup(acpApplicationCommands, {
+      'acp:set-foreground-sessions': ({ callerContext, callerLease, args }) => {
+        requireDesktopCaller(callerContext)
+        dependencies.runtime.setForegroundSessions(callerLease.signal, args[0])
+      },
       'acp:get-state': () => dependencies.runtime.getSnapshot(),
       'acp:connect': (invocation) => stateCommand(dependencies.runtime.connect(invocation.args[0])),
       'acp:disconnect': () => stateCommand(dependencies.runtime.disconnect()),

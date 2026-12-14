@@ -304,6 +304,25 @@ export const packageAttachmentDraftSchema = z
   )
 export type PackageAttachmentDraft = z.infer<typeof packageAttachmentDraftSchema>
 
+export function packageAttachmentFolderContents(
+  draft: Pick<PackageAttachmentDraft, 'categories' | 'files'>,
+  categoryId: string
+): { categoryIds: Set<string>; files: PackageAttachmentDraft['files'] } {
+  const categoryIds = new Set(
+    draft.categories
+      .filter(({ id }) =>
+        packageAttachmentCategoryPath(draft.categories, id).some(
+          (folder) => folder.id === categoryId
+        )
+      )
+      .map(({ id }) => id)
+  )
+  const files = draft.files.filter(
+    (file) => !file.deleted && file.categoryId && categoryIds.has(file.categoryId)
+  )
+  return { categoryIds, files }
+}
+
 export const packageAttachmentDraftFromIndex = (
   index: PackageAttachmentIndex | null | undefined
 ): PackageAttachmentDraft => ({

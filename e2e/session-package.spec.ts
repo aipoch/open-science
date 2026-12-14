@@ -2414,6 +2414,120 @@ test('permanently removes a saved attachment as soon as removal is confirmed', a
   }
 })
 
+test('deletes a collapsed attachment folder and all descendants with one confirmation', async ({
+  app
+}, testInfo) => {
+  const first = await app.completeOnboarding()
+  const projectId = await first.evaluate(
+    async () => (await window.api.projects.create({ name: 'Lab records' })).id
+  )
+  const sessionId = 'folder-deletion'
+  const page = await app.restartWithSessionFixture({
+    id: sessionId,
+    projectId,
+    title: 'Lab records',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1
+  })
+  const archive = await app.configureSessionPackageDialogs()
+  const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
+  const open = async (): Promise<void> => {
+    await startFixtureExport(page, projectId, sessionId)
+    await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
+  }
+  const save = async (): Promise<void> => {
+    await dialog.getByRole('button', { name: 'Choose save location…' }).click()
+    await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  }
+  const source = testInfo.outputPath('Experiments')
+  const raw = join(source, 'Raw data')
+  await mkdir(join(raw, 'Batch A'), { recursive: true })
+  await writeFile(join(raw, 'Batch A', 'samples.csv'), 'sample')
+  await writeFile(join(raw, 'index.csv'), 'index')
+  await writeFile(join(source, 'report.txt'), 'report')
+  await open()
+  const panel = dialog.getByRole('tabpanel', { name: 'Files', exact: true })
+  const uploadFolder = panel.locator('input[webkitdirectory]')
+  await uploadFolder.setInputFiles(source)
+  await expect(panel.getByTitle('samples.csv')).toBeVisible()
+  const root = panel.getByRole('button', { name: 'Experiments', exact: true })
+  await root.locator('..').getByRole('button', { name: 'Delete category' }).click()
+  const draftConfirmation = page.getByRole('dialog', { name: 'Delete folder “Experiments”?' })
+  await expect(draftConfirmation).toHaveAttribute('data-popover-panel', '')
+  await expect(draftConfirmation).toContainText('Subfolders: 2')
+  await expect(draftConfirmation).toContainText('Files: 3')
+  await draftConfirmation.getByRole('button', { name: 'Confirm deletion' }).click()
+  await expect(root).toHaveCount(0)
+  await expect(dialog.getByRole('tab', { name: 'Files' })).toHaveAccessibleDescription('0')
+  await uploadFolder.setInputFiles(source)
+  await expect(panel.getByTitle('samples.csv')).toBeVisible()
+  await save()
+  await open()
+  const folder = panel.getByRole('button', { name: 'Raw data', exact: true })
+  const row = folder.locator('..')
+  await folder.hover()
+  await row.getByRole('button', { name: 'Upload to Raw data' }).click()
+  const chooser = page.waitForEvent('filechooser')
+  await page.getByRole('menuitem', { name: 'Upload files' }).click()
+  const picker = await chooser
+  await picker.setFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('notes') })
+  await expect(panel.getByTitle('notes.txt')).toBeVisible()
+  await folder.click()
+  const remove = row.getByRole('button', { name: 'Delete category' })
+  await remove.hover()
+  await dialog.screenshot({ path: testInfo.outputPath('folder-before.png') })
+  await expect(remove).toBeEnabled()
+  await remove.click()
+  const confirmation = page.getByRole('dialog', { name: 'Delete folder “Raw data”?' })
+  await expect(confirmation.getByRole('button', { name: 'Cancel' })).toBeFocused()
+  await expect(remove).toHaveAttribute('aria-expanded', 'true')
+  await expect(confirmation).toHaveAttribute('data-popover-panel', '')
+  await expect(confirmation).toContainText('Subfolders: 1')
+  await expect(confirmation).toContainText('Files: 3')
+  await page.keyboard.press('Escape')
+  await expect(confirmation).toBeHidden()
+  await expect(remove).toBeFocused()
+  await remove.click()
+  await expect(confirmation).toBeVisible()
+  await panel.getByTitle('report.txt').click()
+  await expect(confirmation).toBeHidden()
+  await expect(dialog).toBeVisible()
+  await folder.click()
+  await expect(panel.getByTitle('samples.csv')).toBeVisible()
+  await expect(panel.getByTitle('notes.txt')).toBeVisible()
+  await folder.click()
+  await remove.click()
+  await expect(confirmation).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('folder-confirm.png') })
+  await confirmation.getByRole('button', { name: 'Confirm deletion' }).click()
+  await expect(confirmation).toBeHidden()
+  await expect(folder).toHaveCount(0)
+  await expect(dialog.getByRole('tab', { name: 'Files' })).toHaveAccessibleDescription('1')
+  await expect(panel.getByTitle('report.txt')).toBeVisible()
+  await dialog.screenshot({ path: testInfo.outputPath('folder-after.png') })
+  const [group] = await page.evaluate(
+    (id) => window.api.packageAttachments.list({ projectId: id }),
+    projectId
+  )
+  expect(group.index.categories.map((c) => c.name)).toEqual(['Experiments'])
+  expect(group.index.files.map((f) => f.name)).toEqual(['report.txt'])
+  await expect(readFile(join(raw, 'index.csv'), 'utf8')).resolves.toBe('index')
+  await save()
+  const unpacked = testInfo.outputPath('after-folder-removal')
+  await readPackageArchive(archive, unpacked)
+  expect((await readdir(join(unpacked, 'attachment'))).sort()).toEqual([
+    'attachment.json',
+    'report.txt'
+  ])
+  await open()
+  await expect(panel.getByTitle('report.txt')).toBeVisible()
+  await expect(folder).toHaveCount(0)
+})
+
 test('waits for native folder enumeration and preserves four logical attachment folder levels', async ({
   app
 }, testInfo) => {

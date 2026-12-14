@@ -4,6 +4,8 @@ import {
   PACKAGE_NOTE_INLINE_BYTES,
   getPackageIntroductionFormat,
   isPackageIntroductionFilename,
+  packageAttachmentDraftFromIndex,
+  packageAttachmentFolderContents,
   packageResourceKey,
   type PackageAttachmentDraft,
   type PackageIntroductionFormat,
@@ -11,6 +13,7 @@ import {
 } from '../../shared/package-attachment'
 import { ApplicationCommandError } from '../../shared/application-command-contract'
 import type { PackageFileSelection } from '../../shared/session-package'
+import { isDeepStrictEqual } from 'node:util'
 import { randomUUID } from 'node:crypto'
 import { withImageTaskSnapshot } from '../image-model/stored-tasks'
 import { createLogger } from '@aipoch/diagnostics/node'
@@ -40,6 +43,10 @@ import type {
   SensitiveContentEvidence,
   SensitiveExportDecision
 } from '../../shared/session-package'
+
+type AttachmentRemoval =
+  | { attachmentId: string }
+  | { categoryId: string; attachmentIds: Set<string>; pendingIds: string[] }
 
 export class PackageExportBlockedError extends Error {}
 
@@ -363,16 +370,19 @@ export class SessionPackageOperation {
     if (this.current) this.current = { ...this.current, error }
   }
   async deleteAttachment(
-    {
-      operationId,
-      attachmentId,
-      baseRevision
-    }: Extract<PackageOperationRequest, { action: 'delete-attachment' }>,
-    remove: (session: SessionPackageRequest) => Promise<PackageAttachmentIndex>
+    request: Extract<
+      PackageOperationRequest,
+      { action: 'delete-attachment' | 'delete-attachment-folder' }
+    >,
+    remove: (
+      session: SessionPackageRequest,
+      target: AttachmentRemoval,
+      revision: number
+    ) => Promise<PackageAttachmentIndex | null>
   ): Promise<PackageOperationSnapshot | null> {
+    const { operationId } = request
     const current = this.current
     const attachments = current?.summary?.packageAttachments
-    const file = attachments?.index?.files.find((item) => item.id === attachmentId)
     if (
       current?.id !== operationId ||
       current.kind !== 'export' ||
@@ -381,21 +391,55 @@ export class SessionPackageOperation {
       !this.selection ||
       !attachments ||
       attachments.readOnly ||
-      !file ||
-      isPackageIntroductionFilename(file.name) ||
       this.attachmentRemovalOperationId === operationId
     )
       throw new Error('Package attachment selection is unavailable.')
-    if (attachments.index?.revision !== baseRevision)
-      throw new Error('Package attachments changed. Review the updated selection.')
+    const revision = attachments.index?.revision ?? 0
+    const draft =
+      current.packageAttachmentDraft ?? packageAttachmentDraftFromIndex(attachments.index)
+    let target: AttachmentRemoval
+    let resourceKey: string | undefined
+    let nextDraft: PackageAttachmentDraft | undefined
+    if (request.action === 'delete-attachment-folder') {
+      const { baseRevision, categories, files } = draft
+      // A draft edit can change membership without advancing the stored revision.
+      if (
+        baseRevision !== revision ||
+        !isDeepStrictEqual(request.expected, { baseRevision, categories, files })
+      )
+        throw new Error('Package attachments changed. Review the updated selection.')
+      const folder = packageAttachmentFolderContents(draft, request.categoryId)
+      const { categoryIds } = folder
+      if (!categoryIds.size) throw new Error('Package attachment selection is unavailable.')
+      target = {
+        categoryId: request.categoryId,
+        attachmentIds: new Set(folder.files.flatMap((f) => (f.id ? [f.id] : []))),
+        pendingIds: folder.files.flatMap((f) => (f.pendingId ? [f.pendingId] : []))
+      }
+      nextDraft = {
+        ...draft,
+        categories: categories.filter((c) => !categoryIds.has(c.id)),
+        files: files.filter((f) => !f.categoryId || !categoryIds.has(f.categoryId))
+      }
+    } else {
+      const file = attachments.index?.files.find((item) => item.id === request.attachmentId)
+      if (!file || isPackageIntroductionFilename(file.name))
+        throw new Error('Package attachment selection is unavailable.')
+      if (revision !== request.baseRevision)
+        throw new Error('Package attachments changed. Review the updated selection.')
+      target = { attachmentId: file.id }
+      resourceKey = file.resource && packageResourceKey(file.resource)
+      nextDraft = current.packageAttachmentDraft && {
+        ...draft,
+        files: draft.files.filter((row) => row.id !== file.id)
+      }
+    }
 
     this.attachmentRemovalOperationId = operationId
     try {
-      const index = await remove(current.session)
+      const index = await remove(current.session, target, revision)
       const latest = this.current
       if (latest?.id === operationId && latest.state === 'awaiting-selection' && latest.summary) {
-        const draft = latest.packageAttachmentDraft
-        const resourceKey = file.resource && packageResourceKey(file.resource)
         this.current = {
           ...latest,
           summary: {
@@ -408,11 +452,7 @@ export class SessionPackageOperation {
               )
             }
           },
-          packageAttachmentDraft: draft && {
-            ...draft,
-            baseRevision: index.revision,
-            files: draft.files.filter((row) => row.id !== attachmentId)
-          }
+          packageAttachmentDraft: nextDraft && { ...nextDraft, baseRevision: index?.revision ?? 0 }
         }
         this.publish()
       }
@@ -473,6 +513,7 @@ export class SessionPackageOperation {
         'retry-import',
         'export-with-sensitive-content',
         'delete-attachment',
+        'delete-attachment-folder',
         'dismiss-queue-warning'
       ].includes(request.action)
     )

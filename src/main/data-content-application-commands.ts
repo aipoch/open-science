@@ -1755,7 +1755,10 @@ const registerDataContentApplicationCommands = (
           invocation,
           dataContentApplicationCommands.sessionPackageOperation.name
         )
-        if (invocation.args[0].action === 'delete-attachment') {
+        if (
+          invocation.args[0].action === 'delete-attachment' ||
+          invocation.args[0].action === 'delete-attachment-folder'
+        ) {
           return withPackageAttachments(invocation, async () =>
             dependencies.electron.sessionPackageOperation(invocation)
           )

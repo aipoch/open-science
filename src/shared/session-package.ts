@@ -338,6 +338,16 @@ export const packageOperationRequestSchema = z
       attachmentId: packageAttachmentReferenceSchema.shape.attachmentId,
       baseRevision: packageAttachmentDraftSchema.shape.baseRevision
     }),
+    z.strictObject({
+      action: z.literal('delete-attachment-folder'),
+      operationId: identity,
+      categoryId: packageAttachmentDraftSchema.shape.categories.element.shape.id,
+      expected: z.strictObject({
+        baseRevision: packageAttachmentDraftSchema.shape.baseRevision,
+        categories: packageAttachmentDraftSchema.shape.categories,
+        files: packageAttachmentDraftSchema.shape.files
+      })
+    }),
     z.object({ action: z.literal('snapshot') }).strict(),
     z
       .strictObject({
