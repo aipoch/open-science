@@ -365,7 +365,11 @@ const PreviewFileHeader = ({
       data-testid="preview-card-header"
       className={`flex shrink-0 items-center gap-1 border-b border-border-300/50 px-2 ${
         // The local header carries the file path on a second line, so it grows past one row.
-        attachmentStatus ? 'min-h-8 py-2' : item.source === 'local' ? 'min-h-8 py-0.5' : 'h-8'
+        attachmentStatus
+          ? 'flex-wrap pt-1 pb-2'
+          : item.source === 'local'
+            ? 'min-h-8 py-0.5'
+            : 'h-8'
       }`}
     >
       {!managedControlsOnly && onOpenProvenance && provenanceEntry === 'leading' ? (
@@ -395,7 +399,6 @@ const PreviewFileHeader = ({
               )}
               <span className="min-w-0 flex-1">
                 <ExtensionPreservingFileName name={item.name} className="flex-1" />
-                {attachmentStatus}
                 {item.source === 'local' ? (
                   <span
                     data-testid="local-file-path"
@@ -661,6 +664,7 @@ const PreviewFileHeader = ({
           </Tooltip>
         </TooltipProvider>
       ) : null}
+      {attachmentStatus}
     </header>
   )
 }

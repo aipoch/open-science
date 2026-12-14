@@ -807,6 +807,7 @@ test('previews resource ZIPs in the imported attachment File Tab', async ({ app 
     buildDeterministicSpecialistZip(
       Object.fromEntries(Object.entries(entries).map(([path, value]) => [path, Buffer.from(value)]))
     )
+  const longName = 'clinical-evidence-and-citations-2026-12-02.md'
   const skill =
     '---\nname: example-method\ndescription: Example method\n---\n# Evidence extraction\n\nRecord page numbers for each finding.'
   const files: PackageAttachmentIndex['files'] = []
@@ -814,7 +815,11 @@ test('previews resource ZIPs in the imported attachment File Tab', async ({ app 
     ['introduction.md', Buffer.from('[Open extraction skill](./method.zip)'), 'text/markdown'],
     [
       'method.zip',
-      zip({ 'SKILL.md': skill, 'references/notes.txt': 'Supplemental method.' }),
+      zip({
+        'SKILL.md': skill,
+        'references/notes.txt': 'Supplemental method.',
+        ['references/' + longName]: '# Clinical evidence'
+      }),
       'application/zip'
     ],
     [
@@ -897,9 +902,26 @@ test('previews resource ZIPs in the imported attachment File Tab', async ({ app 
   await expect(preview.getByText(/name: example-method/)).toBeVisible()
   await metadata.click()
   const toggle = preview.getByRole('button', { name: 'Files in archive' })
-  if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click()
-  await preview.getByText('references', { exact: true }).click()
-  await preview.getByRole('button', { name: 'notes.txt', exact: true }).click()
+  const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
+  await page.setViewportSize({ width: 900, height: 800 })
+  await expect(toggle).toHaveAttribute('aria-haspopup', 'dialog')
+  const archiveDialog = page.getByRole('dialog', { name: 'Files in archive' })
+  await toggle.press('Enter')
+  await expect(archiveDialog).toBeVisible()
+  await page.keyboard.press('Tab')
+  await expect(archiveDialog.locator(':focus')).toHaveCount(1)
+  await page.keyboard.press('Escape')
+  await expect(archiveDialog).toBeHidden()
+  await expect(toggle).toBeFocused()
+  await toggle.click()
+  await archiveDialog.getByText('references', { exact: true }).click()
+  const longFile = archiveDialog.getByRole('button', { name: longName, exact: true })
+  await expect(longFile.getByTestId('file-name-ellipsis')).toBeVisible()
+  await expect(longFile.getByTestId('file-name-extension')).toHaveText('.md')
+  await longFile.hover()
+  await expect(page.getByRole('tooltip')).toHaveText('references/' + longName)
+  await archiveDialog.getByRole('button', { name: 'notes.txt', exact: true }).click()
+  await expect(archiveDialog).toBeHidden()
   await expect(preview.getByText('Supplemental method.', { exact: true })).toBeVisible()
   await expect(tab).toHaveAttribute('aria-selected', 'true')
   await header.getByRole('button', { name: 'Close preview of method.zip' }).click()
@@ -907,6 +929,13 @@ test('previews resource ZIPs in the imported attachment File Tab', async ({ app 
   await link.click()
   await expect(header.getByRole('status')).toHaveText('Reused extracted files')
   await expect(preview.getByRole('heading', { name: 'Evidence extraction' })).toBeVisible()
+  const statusRow = header.locator('[data-scroll-fade]')
+  await expect(statusRow).toHaveAttribute('data-scroll-fade', 'right')
+  await statusRow.hover()
+  await page.mouse.wheel(0, 500)
+  await expect(statusRow).toHaveAttribute('data-scroll-fade', 'left')
+  await expect(header.getByRole('status')).toBeInViewport({ ratio: 0.99 })
+  await page.setViewportSize(viewport)
   await panel.screenshot({ path: testInfo.outputPath('attachment-skill-zip.png') })
 
   const filesGroup = banner.getByRole('button', { name: 'Files', exact: true })

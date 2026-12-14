@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type FocusEvent } from 'react'
 import {
   Check,
+  ChevronRight,
   CircleAlert,
   Folder,
   FolderCheck,
@@ -13,6 +14,9 @@ import {
 import { useTranslation } from 'react-i18next'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
+import { ExtensionPreservingFileName } from '../ExtensionPreservingFileName'
+import { useHorizontalScrollFade } from '../use-horizontal-scroll-fade'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
 import {
@@ -51,6 +55,7 @@ export function PackageAttachmentPreviewStatus({
   preview: PackageAttachmentPreviewState
 }): React.JSX.Element {
   const { t } = useTranslation()
+  const statusRef = useHorizontalScrollFade<HTMLDivElement>({ wheel: true, observeContent: true })
   const badge = preview.kind && resourceBadge[preview.kind]
   const status =
     preview.status === 'archive'
@@ -72,29 +77,32 @@ export function PackageAttachmentPreviewStatus({
         : CircleAlert
 
   return (
-    <span className="mt-1 flex min-w-0 items-center gap-1.5">
-      <Badge variant="secondary" className="bg-muted text-[11px] text-muted-foreground">
-        <Paperclip aria-hidden="true" />
-        {t('Session package attachment')}
-      </Badge>
-      {badge && (
-        <Badge variant="secondary" className={`text-[11px] ${badge.color}`}>
-          <badge.icon aria-hidden="true" />
-          {t(badge.label)}
+    <div
+      ref={statusRef}
+      className="scroll-fade-x min-w-0 basis-full overflow-x-auto overscroll-x-contain rounded-sm [scrollbar-width:none] focus-visible:keyboard-focus focus-visible:-outline-offset-2"
+    >
+      <div className="flex w-max items-center gap-1.5 whitespace-nowrap">
+        <Badge variant="secondary" className="bg-muted text-[11px] text-muted-foreground">
+          <Paperclip aria-hidden="true" />
+          {t('Session package attachment')}
         </Badge>
-      )}
-      {status && (
-        <span
-          className="inline-flex min-w-0 items-center gap-1 border-s border-border ps-2 text-[11px] font-normal text-muted-foreground"
-          role={preview.status === 'archive' ? 'status' : undefined}
-        >
-          {StatusIcon && <StatusIcon className="size-3 shrink-0" aria-hidden="true" />}
-          <span className="truncate" title={status}>
+        {badge && (
+          <Badge variant="secondary" className={`text-[11px] ${badge.color}`}>
+            <badge.icon aria-hidden="true" />
+            {t(badge.label)}
+          </Badge>
+        )}
+        {status && (
+          <span
+            className="inline-flex shrink-0 items-center gap-1 border-s border-border ps-2 text-[11px] font-normal text-muted-foreground"
+            role={preview.status === 'archive' ? 'status' : undefined}
+          >
+            {StatusIcon && <StatusIcon className="size-3 shrink-0" aria-hidden="true" />}
             {status}
           </span>
-        </span>
-      )}
-    </span>
+        )}
+      </div>
+    </div>
   )
 }
 
@@ -120,16 +128,18 @@ function groupMembers(members: Member[]): Directory {
   return root
 }
 
+function guardTooltipFocus(event: FocusEvent<HTMLElement>): void {
+  if (!event.currentTarget.matches(':focus-visible')) event.preventDefault()
+}
+
 function ArchiveMemberList({
   directory,
   selected,
-  entryPath,
   select,
   prefix = ''
 }: {
   directory: Directory
   selected: string
-  entryPath: string
   select: (member: Member) => void
   prefix?: string
 }): React.JSX.Element {
@@ -139,19 +149,27 @@ function ArchiveMemberList({
         const path = prefix + name + '/'
         return (
           <li key={path}>
-            <details open={entryPath.startsWith(path) || undefined}>
-              <summary
-                className="cursor-pointer truncate rounded px-2 py-1.5 text-xs hover:bg-muted focus-visible:keyboard-focus"
-                title={name}
-              >
-                <Folder className="mx-1 inline size-3.5" aria-hidden="true" />
-                {name}
-              </summary>
+            <details open={selected.startsWith(path) || undefined}>
+              <Tooltip>
+                <TooltipTrigger asChild onFocus={guardTooltipFocus}>
+                  <summary className="flex h-8 cursor-pointer list-none items-center gap-1.5 rounded-md px-1.5 text-xs hover:bg-muted focus-visible:keyboard-focus focus-visible:-outline-offset-2 [&::-webkit-details-marker]:hidden [details[open]>&>svg:first-child]:rotate-90">
+                    <ChevronRight
+                      className="size-3.5 shrink-0 text-muted-foreground motion-safe:transition-transform"
+                      aria-hidden="true"
+                    />
+                    <Folder
+                      className="size-3.5 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">{name}</span>
+                  </summary>
+                </TooltipTrigger>
+                <TooltipContent className="wrap-anywhere">{path}</TooltipContent>
+              </Tooltip>
               <div className="ps-3">
                 <ArchiveMemberList
                   directory={folder}
                   selected={selected}
-                  entryPath={entryPath}
                   select={select}
                   prefix={path}
                 />
@@ -164,17 +182,25 @@ function ArchiveMemberList({
         const name = member.path.slice(prefix.length)
         return (
           <li key={member.path}>
-            <Button
-              type="button"
-              variant="ghost"
-              aria-pressed={selected === member.path}
-              className="h-7 w-full min-w-0 justify-start px-2 text-xs aria-pressed:bg-primary/10 aria-pressed:text-primary"
-              title={member.path}
-              onClick={() => select(member)}
-            >
-              <FileTypeIcon name={name} />
-              <span className="truncate">{name}</span>
-            </Button>
+            <Tooltip>
+              <TooltipTrigger asChild onFocus={guardTooltipFocus}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  aria-label={name}
+                  aria-pressed={selected === member.path}
+                  className="h-8 w-full min-w-0 justify-start gap-1.5 rounded-md px-1.5 ps-[26px] text-xs font-normal aria-pressed:bg-primary/10 aria-pressed:font-medium aria-pressed:text-primary focus-visible:-outline-offset-2"
+                  onClick={() => select(member)}
+                >
+                  <FileTypeIcon
+                    name={name}
+                    className="size-3.5 border-0 bg-transparent p-0 text-current"
+                  />
+                  <ExtensionPreservingFileName name={name} keepEnding className="flex-1" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent className="wrap-anywhere">{member.path}</TooltipContent>
+            </Tooltip>
           </li>
         )
       })}
@@ -191,9 +217,9 @@ function ArchiveContent({
 }): React.JSX.Element {
   const { t } = useTranslation()
   const container = useRef<HTMLDivElement>(null)
-  const toggle = useRef<HTMLButtonElement>(null)
   const [wide, setWide] = useState(false)
-  const [directoryOpen, setDirectoryOpen] = useState<boolean>()
+  const [sidebarOpen, setSidebarOpen] = useState(true)
+  const [popoverOpen, setPopoverOpen] = useState(false)
   const [selected, setSelected] = useState(() =>
     archive.members.find(({ path }) => path === archive.entry)!
   )
@@ -202,14 +228,17 @@ function ArchiveContent({
   useEffect(() => {
     const element = container.current
     if (!element) return
-    const measure = (): void => setWide(element.clientWidth >= 540)
+    const measure = (): void => {
+      const isWide = element.clientWidth >= 540
+      setWide(isWide)
+      if (isWide) setPopoverOpen(false)
+    }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(element)
     return () => observer.disconnect()
   }, [])
 
-  const open = directoryOpen ?? wide
   const path = packageAttachmentMemberPreviewPath(item.path, selected.path)
   const member = createPreviewFileItem({
     id: path,
@@ -223,60 +252,92 @@ function ArchiveContent({
   // Archive HTML is source code. The child has no persistent Tab or action bindings.
   if (member.format === 'html') member.format = 'code'
 
+  const label = t('Files in archive')
+  const files = (
+    <>
+      <div className="flex min-h-8 items-center justify-between gap-1 px-2 text-xs text-muted-foreground">
+        <span className="font-medium">{label}</span>
+        <span className="shrink-0 text-[11px] tabular-nums">
+          {t('{{count}} files', {
+            count: archive.members.length,
+            defaultValue_one: '{{count}} file'
+          })}
+        </span>
+      </div>
+      <ArchiveMemberList
+        directory={directory}
+        selected={selected.path}
+        select={(entry) => {
+          setSelected(entry)
+          setPopoverOpen(false)
+        }}
+      />
+    </>
+  )
+  const toggle = (
+    <Button
+      type="button"
+      size="icon-xs"
+      variant="ghost"
+      aria-label={label}
+      {...(wide
+        ? { 'aria-expanded': sidebarOpen, onClick: () => setSidebarOpen(!sidebarOpen) }
+        : {})}
+    >
+      <PanelLeft aria-hidden="true" />
+    </Button>
+  )
   return (
-    <div ref={container} className="relative flex size-full min-h-0 overflow-hidden">
-      {open && (
-        <aside
-          aria-label={t('Files in archive')}
-          className={`w-44 shrink-0 overflow-auto border-e border-border bg-bg-10 p-1.5 ${wide ? '' : 'absolute inset-y-8 start-0 z-10 shadow-md'}`}
-        >
-          <div className="px-2 py-2 text-xs font-medium text-muted-foreground">
-            {t('Files in archive')}
-          </div>
-          <ArchiveMemberList
-            directory={directory}
-            selected={selected.path}
-            entryPath={archive.entry}
-            select={(entry) => {
-              setSelected(entry)
-              if (!wide) {
-                setDirectoryOpen(false)
-                toggle.current?.focus()
-              }
-            }}
-          />
-        </aside>
-      )}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <div className="flex h-8 shrink-0 items-center gap-2 border-b border-border px-2 text-xs text-muted-foreground">
-          <TooltipProvider>
+    <TooltipProvider>
+      <div ref={container} className="relative flex size-full min-h-0 overflow-hidden">
+        {wide && sidebarOpen && (
+          <aside
+            aria-label={label}
+            className="scrollbar-auto-hide w-48 shrink-0 overflow-auto border-e border-border-300/50 bg-bg-10 p-1.5"
+          >
+            {files}
+          </aside>
+        )}
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border-300/50 px-2 text-xs text-muted-foreground">
+            <Popover open={!wide && popoverOpen} onOpenChange={setPopoverOpen}>
+              <Tooltip>
+                <TooltipTrigger asChild onFocus={guardTooltipFocus}>
+                  {wide ? toggle : <PopoverTrigger asChild>{toggle}</PopoverTrigger>}
+                </TooltipTrigger>
+                <TooltipContent>{label}</TooltipContent>
+              </Tooltip>
+              {!wide && (
+                <PopoverPanel
+                  layout="custom"
+                  aria-label={label}
+                  align="start"
+                  onKeyDownCapture={(event) => {
+                    // A focused row's tooltip may consume Escape before the popover.
+                    if (event.key === 'Escape') setPopoverOpen(false)
+                  }}
+                  className="scrollbar-auto-hide max-h-[min(24rem,var(--radix-popover-content-available-height))] w-64 overflow-auto overscroll-contain p-1.5"
+                >
+                  {files}
+                </PopoverPanel>
+              )}
+            </Popover>
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button
-                  ref={toggle}
-                  type="button"
-                  size="icon-xs"
-                  variant="ghost"
-                  aria-label={t('Files in archive')}
-                  aria-expanded={open}
-                  onClick={() => setDirectoryOpen(!open)}
-                >
-                  <PanelLeft aria-hidden="true" />
-                </Button>
+                <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <FileTypeIcon name={member.name} />
+                  <ExtensionPreservingFileName name={selected.path} keepEnding className="flex-1" />
+                </span>
               </TooltipTrigger>
-              <TooltipContent>{t('Files in archive')}</TooltipContent>
+              <TooltipContent className="wrap-anywhere">{selected.path}</TooltipContent>
             </Tooltip>
-          </TooltipProvider>
-          <FileTypeIcon name={member.name} />
-          <span className="truncate" title={selected.path}>
-            {selected.path}
-          </span>
-        </div>
-        <div className="min-h-0 flex-1 overflow-auto">
-          <PreviewFileContent key={member.id} item={member} readOnly />
+          </div>
+          <div className="min-h-0 flex-1 overflow-auto">
+            <PreviewFileContent key={member.id} item={member} readOnly />
+          </div>
         </div>
       </div>
-    </div>
+    </TooltipProvider>
   )
 }
 

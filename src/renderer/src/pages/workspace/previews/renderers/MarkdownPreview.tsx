@@ -1,4 +1,5 @@
 import { parseSkillDocumentWithStatus } from '@aipoch/skills/document'
+import { ChevronRight } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import remarkParse from 'remark-parse'
 import { unified } from 'unified'
@@ -212,8 +213,12 @@ export const MarkdownPreviewRenderer = (props: PreviewFileRendererProps): React.
         ) : (
           <>
             {metadata && (
-              <details className="mb-3 text-xs text-muted-foreground">
-                <summary className="w-fit cursor-pointer rounded focus-visible:keyboard-focus">
+              <details className="group/metadata mb-3 text-xs text-muted-foreground">
+                <summary className="flex w-fit cursor-pointer list-none items-center gap-1 rounded-md hover:text-foreground focus-visible:keyboard-focus [&::-webkit-details-marker]:hidden">
+                  <ChevronRight
+                    className="size-3.5 motion-safe:transition-transform group-open/metadata:rotate-90"
+                    aria-hidden="true"
+                  />
                   {t('Metadata')}
                 </summary>
                 <pre className="mt-2 overflow-auto rounded-md bg-muted p-2">{metadata}</pre>
