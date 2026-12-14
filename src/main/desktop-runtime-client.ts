@@ -28,6 +28,7 @@ import {
   MAX_RUNTIME_PAYLOAD_TRANSFERS,
   RUNTIME_PAYLOAD_CAPABILITY,
   RUNTIME_PAYLOAD_CHANNELS,
+  isRuntimePayloadDescriptor,
   type RuntimePayloadOptions
 } from '../shared/runtime-payload-transfer'
 import { desktopDatabaseStartupSchema, desktopStartupEventSchema } from './desktop-startup-contract'
@@ -196,6 +197,7 @@ export async function connectDesktopRuntime(options: {
     }
   >()
   let activeTransfers = 0
+  const dynamicDownloads = new Map<string, string | undefined>()
   let supportsPayload = false
   let supportsResourceActivity = false
   let supportsHostCancel = false
@@ -274,6 +276,7 @@ export async function connectDesktopRuntime(options: {
     )
     for (const request of pending.values()) request.reject(disconnected)
     pending.clear()
+    dynamicDownloads.clear()
     for (const document of payloadClients.values()) document.controller.abort(disconnected)
     payloadClients.clear()
     for (const operation of native.values()) operation.abort()
@@ -312,7 +315,9 @@ export async function connectDesktopRuntime(options: {
   ): { id: number; response: Promise<unknown> } => {
     // The runtime counts an abandoned request until its handler settles and closes the connection
     // above 256, so abandoned requests keep their slot until their late response arrives.
-    const reserved = continuation ? 0 : Math.min(activeTransfers, MAX_RUNTIME_PAYLOAD_TRANSFERS)
+    const reserved = continuation
+      ? 0
+      : Math.min(activeTransfers + dynamicDownloads.size, MAX_RUNTIME_PAYLOAD_TRANSFERS)
     if (pending.size + expiredRequests.size >= 256 - reserved)
       throw new ApplicationCommandError(
         'payload-capacity-busy',
@@ -320,7 +325,30 @@ export async function connectDesktopRuntime(options: {
       )
     const id = ++requestId
     const response = Promise.withResolvers<unknown>()
-    pending.set(id, response)
+    const clientId = typeof frame.clientId === 'string' ? frame.clientId : undefined
+    const document = clientId === undefined ? undefined : payloadClients.get(clientId)
+    const mayPageDynamically =
+      frame.acceptPayload === 1 &&
+      !frame.transfer &&
+      typeof frame.channel === 'string' &&
+      !RUNTIME_PAYLOAD_CHANNELS.has(frame.channel)
+    pending.set(
+      id,
+      mayPageDynamically
+        ? {
+            reject: response.reject,
+            resolve: (value) => {
+              if (
+                (clientId === undefined ||
+                  (document && payloadClients.get(clientId) === document)) &&
+                isRuntimePayloadDescriptor(value)
+              )
+                dynamicDownloads.set(value.$payload.snapshotId, clientId)
+              response.resolve(value)
+            }
+          }
+        : response
+    )
     try {
       send({ ...frame, id }, undefined, continuation || frame.channel === 'sessions:save-session')
     } catch (error) {
@@ -349,15 +377,14 @@ export async function connectDesktopRuntime(options: {
       const abort = (): void => {
         if (settled) return
         // A response already consumed this ID; its settlement is queued behind this listener.
-        if (pending.delete(operation.id)) {
-          expiredRequests.add(operation.id)
-          if (supportsHostCancel)
-            try {
-              send({ kind: 'cancel', id: operation.id })
-            } catch {
-              // Disconnect handling owns transport errors and rejects the remaining requests.
-            }
-        }
+        if (!pending.delete(operation.id)) return
+        expiredRequests.add(operation.id)
+        if (supportsHostCancel)
+          try {
+            send({ kind: 'cancel', id: operation.id })
+          } catch {
+            // Disconnect handling owns transport errors and rejects the remaining requests.
+          }
         settle(() => reject(signal.reason ?? new Error('Desktop host operation cancelled.')))
       }
       signal.addEventListener('abort', abort, { once: true })
@@ -379,26 +406,30 @@ export async function connectDesktopRuntime(options: {
         ? payloadClients.get(frame.clientId)?.controller.signal
         : signal
     const deadline = Date.now() + 10_000
-    for (;;) {
-      if (transfer.kind !== 'release') owner?.throwIfAborted()
-      let response: Promise<unknown>
-      try {
-        response = requestWithCancellation(
-          frame,
-          transfer.kind === 'release' ? undefined : signal,
-          true
-        )
-      } catch (error) {
-        if (
-          !(error instanceof ApplicationCommandError) ||
-          error.code !== 'payload-capacity-busy' ||
-          Date.now() >= deadline
-        )
-          throw error
-        await new Promise((resolve) => setTimeout(resolve, 25))
-        continue
+    try {
+      for (;;) {
+        if (transfer.kind !== 'release') owner?.throwIfAborted()
+        let response: Promise<unknown>
+        try {
+          response = requestWithCancellation(
+            frame,
+            transfer.kind === 'release' ? undefined : signal,
+            true
+          )
+        } catch (error) {
+          if (
+            !(error instanceof ApplicationCommandError) ||
+            error.code !== 'payload-capacity-busy' ||
+            Date.now() >= deadline
+          )
+            throw error
+          await new Promise((resolve) => setTimeout(resolve, 25))
+          continue
+        }
+        return await response
       }
-      return response
+    } finally {
+      if (transfer.kind === 'release') dynamicDownloads.delete(transfer.snapshotId)
     }
   }
   const invokePayload = async (
@@ -1093,6 +1124,9 @@ export async function connectDesktopRuntime(options: {
           new ApplicationCommandError('payload-caller-released', 'Renderer document released.')
         )
       payloadClients.delete(clientId)
+      for (const [snapshotId, owner] of dynamicDownloads) {
+        if (owner === clientId) dynamicDownloads.delete(snapshotId)
+      }
       if (closed) return
       try {
         send({ kind: 'release', clientId })

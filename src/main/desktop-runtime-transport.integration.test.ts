@@ -356,6 +356,9 @@ describe('desktop projection of application commands and events', () => {
   })
 
   it.each([
+    ['artifacts:read-preview', 'slots', 'renderer'],
+    ['artifacts:read-preview', 'slots', 'host'],
+    ['artifacts:read-preview', 'cancel-download', 'host'],
     ['sessions:load-history-page', 'slots', 'renderer'],
     ['sessions:load-one', 'slots', 'event'],
     ['pdf-translation:generate-pdf', 'slots', 'host'],
@@ -372,9 +375,9 @@ describe('desktop projection of application commands and events', () => {
       commands: { commandNames: () => [channel], invoke },
       hostCommands: {
         commandNames: () => ['desktop:transport-pressure', channel],
-        invoke: async (name) => {
+        invoke: async (name, invocation) => {
           if (name === channel) return invoke()
-          await gate.promise
+          if (invocation.args[0] !== 'probe') await gate.promise
           return []
         }
       }
@@ -388,6 +391,7 @@ describe('desktop projection of application commands and events', () => {
     cleanups.push(async () => client.close())
     let injected = false
     let released = false
+    const cancellation = new AbortController()
     const document = randomUUID()
     const finalOffset = Buffer.byteLength(stringifyRpcJson([content]))
     let commits = 0
@@ -417,6 +421,7 @@ describe('desktop projection of application commands and events', () => {
       if (!injected && prefix.includes('"$payload"')) {
         injected = true
         if (pressure === 'buffer') buffer.mockReturnValueOnce(16 * 1024 * 1024)
+        else if (pressure === 'cancel-download') cancellation.abort(new Error('Cancelled download'))
         else
           holds = Promise.allSettled(
             Array.from({ length: 256 }, () => client.invokeHost('desktop:transport-pressure'))
@@ -430,8 +435,15 @@ describe('desktop projection of application commands and events', () => {
         caller === 'event'
           ? client.loadSessionForEvent({ projectId: 'project', sessionId: 'session' })
           : caller === 'host'
-            ? client.invokeHost(channel, args)
+            ? client.invokeHost(channel, args, cancellation.signal)
             : client.invoke(document, channel, args)
+      if (pressure === 'cancel-download') {
+        await expect(operation).rejects.toMatchObject({ code: 'payload-write-unconfirmed' })
+        expect(injected).toBe(true)
+        expect(released).toBe(true)
+        expect(invoke).toHaveBeenCalledOnce()
+        return
+      }
       if (pressure === 'close-before-commit') {
         await expect(operation).rejects.toBeDefined()
         expect(injected).toBe(true)
@@ -445,6 +457,10 @@ describe('desktop projection of application commands and events', () => {
       expect(result === content).toBe(true)
       expect(invoke).toHaveBeenCalledOnce()
       expect(released).toBe(true)
+      if (holds)
+        await expect(client.invokeHost('desktop:transport-pressure', ['probe'])).resolves.toEqual(
+          []
+        )
     } finally {
       messages.mockRestore()
       buffer.mockRestore()
