@@ -3285,6 +3285,94 @@ it('maps organization upload errors and cleans up staged archives on failure or 
   }
 })
 
+it('awaits each cancelled Use Case download release and keeps a failed release retryable', async () => {
+  const fixture = await createProvenanceTestFixture()
+  fixtures.push(fixture)
+  initDataRoot(fixture.storageRoot)
+  const service = new SessionPackageService({
+    storageRoot: fixture.storageRoot,
+    getClient: async () => fixture.client
+  })
+  const payload = Buffer.from('catalog archive')
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) =>
+      url.endsWith('.science')
+        ? new Response(payload)
+        : Response.json([
+            {
+              name: 'catalog',
+              title: 'Catalog',
+              cover: { file_name: 'cover.png' },
+              case: {
+                file_name: 'Catalog.science',
+                bytes: payload.length,
+                sha256: createHash('sha256').update(payload).digest('hex')
+              }
+            }
+          ])
+    )
+  )
+  const checking = [Promise.withResolvers<string>(), Promise.withResolvers<string>()]
+  const inspect = vi.spyOn(service, 'inspect')
+  for (const check of checking) {
+    inspect.mockImplementationOnce(async (path, signal) => {
+      check.resolve(path)
+      const stop = Promise.withResolvers<never>()
+      if (signal!.aborted) throw signal!.reason
+      signal!.addEventListener('abort', () => stop.reject(signal!.reason), { once: true })
+      return stop.promise
+    })
+  }
+  const disposing = Promise.withResolvers<void>()
+  const complete = Promise.withResolvers<void>()
+  const attempts: string[] = []
+  const remove = fsPromises.rm
+  vi.spyOn(fsPromises, 'rm').mockImplementation(async (path, options) => {
+    if (basename(String(path)).startsWith('open-science-use-case-')) {
+      attempts.push(String(path))
+      if (attempts.length === 1) {
+        disposing.resolve()
+        await complete.promise
+        throw Object.assign(new Error('database is busy'), { code: 'EBUSY' })
+      }
+    }
+    return remove(path, options)
+  })
+  const desktop = new SessionPackageDesktop({
+    service,
+    translate: englishNativeTranslator,
+    withDataRootWrite: (work) => work(),
+    afterImport: async () => undefined
+  })
+  try {
+    const first = desktop.import(undefined, 'client', {}, { useCase: 'catalog' })
+    const firstPath = await checking[0].promise
+    desktop.operations.cancel()
+    await disposing.promise
+    expect(desktop.operations.snapshot?.state).toBe('cancelling')
+    complete.resolve()
+    await expect(first).resolves.toBeNull()
+    const cancelled = desktop.operations.snapshot!
+    expect(cancelled).toMatchObject({ state: 'cancelled', cleanupPending: true })
+    await desktop.respond({ action: 'retry-cleanup', operationId: cancelled.id })
+    await expect(stat(firstPath)).rejects.toMatchObject({ code: 'ENOENT' })
+
+    const second = desktop.import(undefined, 'client', {}, { useCase: 'catalog' })
+    const secondPath = await checking[1].promise
+    desktop.operations.cancel()
+    await expect(second).resolves.toBeNull()
+    await expect(stat(secondPath)).rejects.toMatchObject({ code: 'ENOENT' })
+    await desktop.close()
+    expect(attempts).toEqual([dirname(firstPath), dirname(firstPath), dirname(secondPath)])
+  } finally {
+    complete.resolve()
+    vi.unstubAllGlobals()
+    await desktop.close()
+    await service.close()
+  }
+})
+
 it('reports specific failure reasons on use-case download failures', async () => {
   const fixture = await createProvenanceTestFixture()
   fixtures.push(fixture)
@@ -3311,6 +3399,15 @@ it('reports specific failure reasons on use-case download failures', async () =>
     .mockRejectedValueOnce(new DOMException('The operation timed out.', 'TimeoutError'))
     .mockRejectedValueOnce(new Error('unexpected internal failure'))
   vi.stubGlobal('fetch', fetchMock)
+  const remove = fsPromises.rm
+  let failedDirectory: string | undefined
+  vi.spyOn(fsPromises, 'rm').mockImplementation(async (path, options) => {
+    if (!failedDirectory && basename(String(path)).startsWith('open-science-use-case-')) {
+      failedDirectory = String(path)
+      throw Object.assign(new Error('download directory is busy'), { code: 'EBUSY' })
+    }
+    return remove(path, options)
+  })
 
   const desktop = new SessionPackageDesktop({
     service,
@@ -3324,9 +3421,12 @@ it('reports specific failure reasons on use-case download failures', async () =>
     )
     expect(desktop.operations.snapshot).toMatchObject({
       state: 'failed',
+      cleanupPending: true,
       useCaseDownload: { slug: 'catalog' },
       error: 'The downloaded example failed verification. Try again shortly.'
     })
+    await desktop.respond({ action: 'retry-cleanup', operationId: desktop.operations.snapshot!.id })
+    await expect(stat(failedDirectory!)).rejects.toMatchObject({ code: 'ENOENT' })
 
     await expect(desktop.import(undefined, 'client', {}, { useCase: 'catalog' })).rejects.toThrow(
       'timed out'
