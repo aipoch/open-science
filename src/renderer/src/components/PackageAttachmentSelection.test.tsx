@@ -677,12 +677,16 @@ it('keeps a folder intact when deletion fails and requests a new confirmation', 
     return null
   })
   await act(async () => ui.getByRole('button', { name: 'Delete category' }).click())
-  const confirmation = within(document.body).getByRole('alertdialog')
+  const confirmation = within(document.body).getByRole('dialog', {
+    name: 'Delete folder “Category 0”?'
+  })
   await act(async () =>
     within(confirmation).getByRole('button', { name: 'Confirm deletion' }).click()
   )
   expect(ui.getByRole('alert').textContent).toContain('Review')
   expect(ui.getByRole('button', { name: 'Category 0' })).toBeTruthy()
   expect(ui.getByText('original-0.txt')).toBeTruthy()
-  expect(within(document.body).queryByRole('alertdialog')).toBeNull()
+  expect(
+    within(document.body).queryByRole('dialog', { name: 'Delete folder “Category 0”?' })
+  ).toBeNull()
 })
