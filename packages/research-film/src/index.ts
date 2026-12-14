@@ -5,7 +5,9 @@ export * from './source.js'
 export * from './session-app.js'
 export * from './replay-case.js'
 export {
+  ResearchFilmAnimationSyntaxError,
   writeResearchVideoAnimations,
+  type FilmAnimationSyntaxFailure,
   type ResearchVideoAnimationInput,
   type ResearchVideoAnimationWriter
 } from './animation-authoring.js'
@@ -15,6 +17,7 @@ export {
   ResearchFilmOutputLimitError,
   ResearchFilmIncompleteError,
   writeWithResearchFilmCorrection,
+  type FilmValidationAttempt,
   type ResearchFilmCorrection,
   type FilmAuthoringCheckpoint
 } from './authoring-correction.js'

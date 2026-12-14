@@ -446,10 +446,12 @@ describe('ProviderRuntimeProjectionOwner', () => {
         name: 'OpenAI',
         apiEndpoints: ['responses']
       }
-      const model = 'gpt-6.2-sol'
+      const model = 'gpt-6.3-astra'
 
       expect(owner.toProviderView(provider).models).toContain(model)
-      expect(owner.resolveActiveModel(provider)).toBe(type === 'official' ? model : undefined)
+      expect(owner.resolveActiveModel(provider)).toBe(
+        type === 'official' ? 'gpt-6.2-sol' : undefined
+      )
       expect(owner.resolveActiveModel(provider, 'gpt-5.6-sol')).toBe('gpt-5.6-sol')
 
       for (const frameworkId of ['codex', 'opencode', 'claude-code'] as const) {

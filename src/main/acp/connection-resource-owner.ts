@@ -377,6 +377,12 @@ export class AcpConnectionResourceOwner {
   private async reapProcessTree(process: ChildProcessWithoutNullStreams): Promise<boolean> {
     this.expectedProcessExits.add(process)
     const result = await terminateProcessTree(process, undefined, log)
+    if (
+      result.diagnostics?.failureCategory === 'ownership-candidate-unresolved' &&
+      result.diagnostics.recovery === 'retry-owner'
+    ) {
+      return (await terminateProcessTree(process, undefined, log)).reaped
+    }
     return result.reaped
   }
 

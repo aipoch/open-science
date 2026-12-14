@@ -256,6 +256,14 @@ const isConversationTab = (
 ): tab is Exclude<WorkspaceTab, `preview:${string}`> =>
   tab !== undefined && !tab.startsWith('preview:')
 
+// Visibility belongs to the workspace, not OS focus. A minimized window can
+// still own a conversation while the user reads its results elsewhere.
+const publishForegroundSessions = (sessions: string[]): void => {
+  void window.api?.acp?.setForegroundSessions?.(sessions).catch(() => {
+    // Retention is best effort. An unavailable desktop runtime can still resume normally.
+  })
+}
+
 const WorkspacePage = (props: WorkspacePageProps): React.JSX.Element => {
   const project = useNavigationStore((state) => state.activeProjectId) ?? ''
   const { layout, selected } = useProjectTabLayout(project, props.isSessionPersistenceHydrated)
@@ -369,6 +377,22 @@ const WorkspacePage = (props: WorkspacePageProps): React.JSX.Element => {
     return () => setSecondaryPreviewOwner((current) => (current === owner ? undefined : current))
   }, [])
   const secondaryTab = !mobile && ownedLeftChat ? ownedRightChat : undefined
+  // A replacement desktop service needs the current selection even if no tab changed.
+  const connectedEpoch = useDesktopRuntimeRecoveryStore((state) =>
+    state.phase === 'connected' ? state.epoch : undefined
+  )
+  useEffect(() => {
+    if (connectedEpoch === undefined) return
+    const sessions = new Set<string>()
+    for (const tab of [primary, secondaryTab]) {
+      if (tab?.startsWith('session:') && (tab === selectedTab || tab === left || tab === right)) {
+        sessions.add(tabId(tab))
+      }
+    }
+    publishForegroundSessions([...sessions])
+  }, [primary, secondaryTab, selectedTab, left, right, connectedEpoch])
+  useEffect(() => () => publishForegroundSessions([]), [])
+
   const secondaryConversation = secondaryTab ? (
     <DraftSettingsContext.Provider value={settingsFor(secondaryTab)}>
       <WorkspaceComposerDraftsProvider>

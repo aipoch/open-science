@@ -17,6 +17,7 @@ import {
   PACKAGE_NOTE_INLINE_BYTES,
   type PackageNotePage,
   packageAttachmentDraftNames,
+  packageAttachmentFolderContents,
   packageAttachmentIndexSchema,
   packageAttachmentKey,
   packageResourceKey,
@@ -291,6 +292,16 @@ export class PackageAttachmentStore {
       }
     })
   }
+  private async publishRemoval(
+    identity: SessionPackageRequest,
+    dir: string,
+    next: PackageAttachmentIndex
+  ): Promise<PackageAttachmentIndex> {
+    await writeDurableJsonFile(join(dir, 'attachment.json'), JSON.stringify(next))
+    this.recovered.delete(dir)
+    await this.pruneUnindexed(identity, dir, next)
+    return next
+  }
   async remove(
     identity: SessionPackageRequest,
     id: string,
@@ -313,10 +324,45 @@ export class PackageAttachmentStore {
         revision: index.revision + 1,
         files: index.files.filter((file) => file.id !== id)
       }
-      await writeDurableJsonFile(join(dir, 'attachment.json'), JSON.stringify(next))
-      this.recovered.delete(dir)
-      await this.pruneUnindexed(identity, dir, next)
-      return next
+      return this.publishRemoval(identity, dir, next)
+    })
+  }
+  async removeFolder(
+    identity: SessionPackageRequest,
+    { categoryId, attachmentIds }: { categoryId: string; attachmentIds: ReadonlySet<string> },
+    expectedRevision: number
+  ): Promise<PackageAttachmentIndex | null> {
+    const dir = this.directory(identity)
+    return this.serial(dir, async () => {
+      if (this.exports.has(dir))
+        throw new Error('This session is being exported. Try again when it finishes.')
+      const index = await this.readCurrentIndex(identity, dir)
+      if ((index?.revision ?? 0) !== expectedRevision)
+        throw new Error('Package attachments changed. Review the updated selection.')
+      for (const id of attachmentIds) {
+        const file = index?.files.find((row) => row.id === id)
+        if (!file || file.resource || file.name === PACKAGE_NOTE_FILENAME)
+          throw new Error('Package attachment selection is unavailable.')
+      }
+      // Draft-only folders do not create or advance a stored index.
+      if (!index) return null
+      // Empty descendants may already have been removed in the draft.
+      const { categoryIds } = packageAttachmentFolderContents(index, categoryId)
+      if (!attachmentIds.size && !categoryIds.size) return index
+      const next = packageAttachmentIndexSchema.parse({
+        ...index,
+        revision: index.revision + 1,
+        categories: index.categories.filter((c) => !categoryIds.has(c.id)),
+        files: index.files
+          .filter((file) => !attachmentIds.has(file.id))
+          .map((file) =>
+            // A file moved out in the draft survives even if the export is cancelled.
+            file.categoryId && categoryIds.has(file.categoryId)
+              ? { ...file, categoryId: null }
+              : file
+          )
+      })
+      return this.publishRemoval(identity, dir, next)
     })
   }
   async selection(
@@ -521,7 +567,7 @@ export class PackageAttachmentStore {
             size: bytes.byteLength,
             sha256: createHash('sha256').update(bytes).digest('hex'),
             mimeType:
-              resource.kind === 'connector'
+              resource.kind === 'connector' && !/\.zip$/i.test(originalName)
                 ? 'application/json'
                 : /\.(md|markdown)$/i.test(originalName)
                   ? 'text/markdown'

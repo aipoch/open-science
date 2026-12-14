@@ -138,16 +138,23 @@
   }
 
   F.bars = (box, p) => {
-    const max = p.max || Math.max(...p.items.map((i) => i.value))
-    const bars = p.items.map((it) => {
+    const items = p.items || []
+    const values = items.map((it) => Number(it.value))
+    if (!values.every(Number.isFinite)) throw new Error('Supply a finite value for every bar.')
+    const max =
+      Number.isFinite(p.max) && p.max > 0
+        ? p.max
+        : values.reduce((highest, value) => Math.max(highest, value), 0)
+    const bars = items.map((it, i) => {
+      const ratio = max > 0 ? clamp(values[i] / max) : 0
       const fill = el('bar-fill')
       fill.style.background = TONE[it.tone || 'gold']
       const node = el(
         'bar',
-        fill,
-        el('bar-lbl', h('b', {}, it.display || String(it.value)), rich('bar-txt', it.label))
+        el('bar-head', h('b', {}, it.display || String(it.value)), rich('bar-txt', it.label)),
+        el('bar-track', fill)
       )
-      return { it, node, fill }
+      return { it, node, fill, ratio }
     })
     const badge = p.badge ? rich('ratio-badge', p.badge) : null,
       note = p.note ? rich('chip-line mono', p.note) : null
@@ -161,9 +168,9 @@
       badge || note ? el('bar-foot', badge, note) : null
     )
     return (t) => {
-      bars.forEach(({ it, node, fill }) => {
+      bars.forEach(({ it, node, fill, ratio }) => {
         show(node, seg(t, it.t_in - 0.3, it.t_in), 12)
-        fill.style.width = `${(it.value / max) * 100 * seg(t, it.t_in, it.t_in + 0.9, ease.out)}%`
+        fill.style.width = `${ratio * 100 * seg(t, it.t_in, it.t_in + 0.9, ease.out)}%`
       })
       if (badge) show(badge, seg(t, p.badge_t, p.badge_t + 0.45, ease.outBack), 12, 0.85)
       if (note) show(note, seg(t, p.note_t, p.note_t + 0.45), 10)
@@ -172,17 +179,54 @@
 
   // nice axis ticks
   const ticks = (a, b, n = 4) => {
-    const s = Math.pow(10, Math.floor(Math.log10((b - a) / n)))
-    const st = [1, 2, 2.5, 5, 10].map((k) => k * s).find((k) => (b - a) / k <= n + 0.5)
-    const out = []
-    for (let v = Math.ceil(a / st) * st; v <= b + 1e-9; v += st) out.push(+v.toFixed(10))
-    return out
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return []
+    if (b <= a) return [a]
+    const span = b - a
+    const raw = Number.isFinite(span) ? span / n : b / n - a / n
+    const unit = 10 ** Math.floor(Math.log10(raw))
+    const step = [1, 2, 2.5, 5, 10]
+      .map((factor) => factor * unit)
+      .find((candidate) => Number.isFinite(candidate) && (raw / candidate) * n <= n + 0.5)
+    const first = Math.ceil(a / step - 1e-9)
+    const last = Math.floor(b / step + 1e-9)
+    // With very small spans or large offsets, the tick index may be unrepresentable.
+    if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || first > last) return [a, b]
+    const count = Math.min(n + 1, last - first + 1)
+    return [...new Set(Array.from({ length: count }, (_, i) => clamp((first + i) * step, a, b)))]
   }
-  const fmtTick = (v) => (Math.abs(v) >= 1000 ? v.toLocaleString('en-US') : String(+v.toFixed(3)))
+  const fmtTick = (v, decimals = 3) => {
+    const magnitude = Math.abs(v)
+    if (magnitude >= 1e7 || (magnitude > 0 && magnitude < 10 ** -decimals))
+      return v.toExponential(2)
+    return magnitude >= 1000 ? v.toLocaleString('en-US') : String(+v.toFixed(decimals))
+  }
+  const axisShare = (v, a, b) => {
+    const span = b - a
+    if (span === 0) return 0.5
+    return Number.isFinite(span) ? (v - a) / span : (v / 2 - a / 2) / (b / 2 - a / 2)
+  }
 
   F.line_chart = (box, p, ctx) => {
-    const d = p.data,
-      tall = ctx.tall
+    const { x: xs = [], ys = [] } = p.data ?? {}
+    const refs = p.refs ?? []
+    const tall = ctx.tall
+    const hasData = xs.length > 0 && ys.length > 0
+    if (
+      hasData &&
+      (xs.includes(undefined) ||
+        xs.some((v, i) => !Number.isFinite(v) || (i > 0 && v < xs[i - 1])) ||
+        ys.includes(undefined) ||
+        ys.some(
+          (values) =>
+            !Array.isArray(values) ||
+            values.length !== xs.length ||
+            values.includes(undefined) ||
+            values.some((value) => !Number.isFinite(value))
+        ))
+    )
+      throw new Error('Use ordered finite chart x values and one finite series value per x.')
+    if (refs.some(({ y }) => !Number.isFinite(y)))
+      throw new Error('Supply a finite value for every chart reference line.')
     const cw = tall ? 900 : ctx.layout === 'row' ? 680 : ctx.layout === 'side' ? 880 : 1100
     const ch = tall ? (ctx.n > 1 ? 400 : 560) : ctx.n > 1 && ctx.layout !== 'row' ? 320 : 500
     const dpr = window.devicePixelRatio || 1
@@ -194,34 +238,100 @@
     const g = cv.getContext('2d')
     g.setTransform(dpr, 0, 0, dpr, 0, 0)
     put(box, p.title ? rich('chart-title', p.title) : null, cv)
-    const xr = p.x_range || [Math.min(...d.x), Math.max(...d.x)]
-    let ylo = Infinity,
-      yhi = -Infinity
-    d.ys.forEach((ys) =>
-      ys.forEach((v) => {
-        ylo = Math.min(ylo, v)
-        yhi = Math.max(yhi, v)
-      })
-    )
-    ;(p.refs || []).forEach((r) => {
-      ylo = Math.min(ylo, r.y)
-      yhi = Math.max(yhi, r.y)
-    })
-    const yr = p.y_range || [Math.min(0, ylo), yhi + (yhi - Math.min(0, ylo)) * 0.08]
+    const xr = p.x_range || (hasData ? [xs[0], xs.at(-1)] : [0, 1])
+    let ylo = hasData ? Infinity : 0
+    let yhi = hasData ? -Infinity : 1
+    if (hasData)
+      for (const values of ys)
+        for (const v of values) {
+          ylo = Math.min(ylo, v)
+          yhi = Math.max(yhi, v)
+        }
+    for (const { y } of refs) {
+      ylo = Math.min(ylo, y)
+      yhi = Math.max(yhi, y)
+    }
+    const floor = Math.min(0, ylo)
+    const yr = p.y_range || [floor, Math.min(Number.MAX_VALUE, yhi + (yhi * 0.08 - floor * 0.08))]
     const fs = tall ? 22 : 18
+    const palette = ['gold', 'blue', 'ink']
+    const series = hasData
+      ? ys.map((values, i) => ({
+          values,
+          label: p.series?.[i]?.label,
+          color: TONE[p.series?.[i]?.tone || palette[i % palette.length]] || TONE.ink
+        }))
+      : []
+    const namedSeries = series.filter((entry) => entry.label)
+    const yTicks = ticks(yr[0], yr[1])
+    const xTicks = ticks(xr[0], xr[1], tall ? 4 : 5)
     const bx = { x: 92, y: 18, w: cw - 120, h: ch - 70 }
-    const X = (x) => bx.x + ((x - xr[0]) / (xr[1] - xr[0])) * bx.w,
-      Y = (y) => bx.y + bx.h - ((y - yr[0]) / (yr[1] - yr[0])) * bx.h
+    let labelSize
+    let padR
+    const labelFont = () => `600 ${labelSize}px Inter`
+    const layout = () => {
+      labelSize = Math.min(fs, bx.h / (Math.max(1, namedSeries.length) * 1.25))
+      g.font = labelFont()
+      const measure = () =>
+        namedSeries.reduce((max, { label }) => Math.max(max, g.measureText(label).width), 0)
+      let maxLblW = measure()
+      const maxPad = Math.floor(cw * 0.36)
+      if (maxLblW + 22 > maxPad) {
+        labelSize = Math.min(labelSize, Math.max(14, (labelSize * (maxPad - 22)) / maxLblW))
+        g.font = labelFont()
+        maxLblW = measure()
+      }
+      padR = maxLblW > 0 ? Math.min(maxPad, Math.ceil(maxLblW) + 22) : 28
+      bx.w = cw - bx.x - padR
+    }
+    layout()
+    if (namedSeries.length) AFTER_FONTS.push(layout)
+    const X = (x) => bx.x + axisShare(x, xr[0], xr[1]) * bx.w,
+      Y = (y) => bx.y + bx.h - axisShare(y, yr[0], yr[1]) * bx.h
     const at = (x, ys) => {
-      const xs = d.x
       if (x <= xs[0]) return ys[0]
       for (let k = 1; k < xs.length; k++)
         if (xs[k] >= x) {
-          const f = (x - xs[k - 1]) / (xs[k] - xs[k - 1] || 1)
-          return lerp(ys[k - 1], ys[k], f)
+          const f = axisShare(x, xs[k - 1], xs[k])
+          return ys[k - 1] * (1 - f) + ys[k] * f
         }
       return ys.at(-1)
     }
+
+    function drawEndLabels() {
+      const yMin = bx.y + labelSize / 2
+      const yMax = bx.y + bx.h - labelSize / 2
+      const minGap = labelSize * 1.25
+      const labels = namedSeries
+        .map(({ label, color, values }) => {
+          const rawY = Y(values.at(-1))
+          return { label, color, rawY, y: clamp(rawY, yMin, yMax) }
+        })
+        .sort((a, b) => a.rawY - b.rawY)
+      for (let i = 1; i < labels.length; i++)
+        labels[i].y = Math.max(labels[i].y, labels[i - 1].y + minGap)
+      if (labels.at(-1).y > yMax) {
+        labels.at(-1).y = yMax
+        for (let i = labels.length - 2; i >= 0; i--)
+          labels[i].y = Math.min(labels[i].y, labels[i + 1].y - minGap)
+      }
+      const right = bx.x + bx.w
+      g.font = labelFont()
+      g.textAlign = 'left'
+      g.textBaseline = 'middle'
+      for (const { label, color, rawY, y: preferredY } of labels) {
+        const y = clamp(preferredY, yMin, yMax)
+        g.strokeStyle = color
+        g.lineWidth = 1.5
+        g.beginPath()
+        g.moveTo(right + 3, clamp(rawY, bx.y, bx.y + bx.h))
+        g.lineTo(right + 9, y)
+        g.stroke()
+        g.fillStyle = color
+        g.fillText(label, right + 11, y, padR - 16)
+      }
+    }
+
     const draw = p.draw || 2.5
     return (t) => {
       g.clearRect(0, 0, cw, ch)
@@ -231,16 +341,16 @@
       g.lineWidth = 1.5
       g.textAlign = 'right'
       g.textBaseline = 'middle'
-      ticks(yr[0], yr[1]).forEach((v) => {
+      yTicks.forEach((v) => {
         g.beginPath()
         g.moveTo(bx.x, Y(v))
         g.lineTo(bx.x + bx.w, Y(v))
         g.stroke()
-        g.fillText(fmtTick(v) + (p.y_label ? ` ${p.y_label}` : ''), bx.x - 12, Y(v))
+        g.fillText(fmtTick(v) + (p.y_label ? ` ${p.y_label}` : ''), bx.x - 12, Y(v), bx.x - 20)
       })
       g.textAlign = 'center'
       g.textBaseline = 'top'
-      ticks(xr[0], xr[1], tall ? 4 : 5).forEach((v) =>
+      xTicks.forEach((v) =>
         g.fillText(fmtTick(v) + (p.x_label ? ` ${p.x_label}` : ''), X(v), bx.y + bx.h + 12)
       )
       g.strokeStyle = '#111'
@@ -272,7 +382,7 @@
           g.globalAlpha = 1
         }
       }
-      ;(p.refs || []).forEach((r) => {
+      refs.forEach((r) => {
         const c = TONE[r.tone || 'bad']
         g.save()
         g.setLineDash([10, 8])
@@ -292,43 +402,37 @@
         }
       })
       const pr = seg(t, p.t_in + 0.2, p.t_in + 0.2 + draw, ease.linear),
-        xEnd = lerp(xr[0], xr[1], pr)
-      d.ys.forEach((ys, si) => {
-        const c = TONE[p.series[si].tone || ['gold', 'blue', 'ink'][si]]
+        xEnd = xr[0] * (1 - pr) + xr[1] * pr
+      series.forEach(({ values, color: c }) => {
         g.strokeStyle = c
         g.lineWidth = 5
         g.lineJoin = 'round'
         g.beginPath()
         let started = false
-        for (let k = 0; k < d.x.length && d.x[k] <= xEnd; k++) {
-          const px = X(d.x[k]),
-            py = Y(ys[k])
+        for (let k = 0; k < xs.length && xs[k] <= xEnd; k++) {
+          const px = X(xs[k]),
+            py = Y(values[k])
           if (started) g.lineTo(px, py)
           else {
             g.moveTo(px, py)
             started = true
           }
         }
-        if (started && pr < 1) g.lineTo(X(xEnd), Y(at(xEnd, ys)))
+        if (started && pr < 1) g.lineTo(X(xEnd), Y(at(xEnd, values)))
         g.stroke()
         if (pr > 0) {
           g.fillStyle = c
           g.beginPath()
-          g.arc(X(xEnd), Y(at(xEnd, ys)), 8, 0, 7)
+          g.arc(X(xEnd), Y(at(xEnd, values)), 8, 0, 7)
           g.fill()
         }
-        if (p.series[si].label && pr >= 1) {
-          g.fillStyle = c
-          g.font = `600 ${fs}px Inter`
-          g.textAlign = 'left'
-          g.textBaseline = 'bottom'
-          g.fillText(p.series[si].label, X(xr[0]) + 12, Y(ys.at(-1)) - 10)
-        }
       })
+      if (pr >= 1 && namedSeries.length) drawEndLabels()
       ;(p.marks || []).forEach((m) => {
         const k = seg(t, m.t_in, m.t_in + 0.5)
-        if (k <= 0) return
-        const y = at(m.x, d.ys[0])
+        const values = series[m.series ?? 0]?.values
+        if (k <= 0 || !values) return
+        const y = at(m.x, values)
         g.globalAlpha = k
         g.fillStyle = '#111'
         g.beginPath()
@@ -408,9 +512,11 @@
   }
 
   F.progress = (box, p) => {
-    const short = p.value < p.target,
+    const target = Number.isFinite(p.target) && p.target > 0 ? p.target : 1
+    const value = Number(p.value) || 0
+    const short = value < target,
       tone = p.tone || (short ? 'bad' : 'good'),
-      share = clamp(p.value / p.target)
+      share = clamp(value / target)
     const fill = el('pg-fill'),
       gap = el('pg-short'),
       cut = el(
@@ -420,15 +526,28 @@
       )
     fill.style.background = short ? TONE.gold : TONE[tone]
     const tk = []
-    if (p.ticks)
-      for (let v = 0; v <= p.target + 1e-9; v += p.ticks)
+    if (Number.isFinite(p.ticks) && p.ticks > 0) {
+      let step = p.ticks
+      if (target / step > 12) {
+        const raw = target / 10 || Number.MIN_VALUE
+        const mag = 10 ** Math.floor(Math.log10(raw)) || Number.MIN_VALUE
+        const norm = raw / mag
+        step = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10) * mag
+      }
+      const count = Math.min(12, Math.floor(target / step + 1e-9))
+      for (let i = 0; i <= count; i++) {
+        const v = Math.min(target, i * step)
+        const ratio = v / target
+        const align = ratio === 0 ? '0%' : ratio === 1 ? '-100%' : '-50%'
         tk.push(
           h(
             'span',
-            { style: { left: `${(v / p.target) * 100}%` } },
-            `${+v.toFixed(2)}${p.unit ? ` ${p.unit}` : ''}`
+            { style: { left: `${ratio * 100}%`, transform: `translateX(${align})` } },
+            `${fmtTick(v, 2)}${p.unit ? ` ${p.unit}` : ''}`
           )
         )
+      }
+    }
     put(
       box,
       eyebrow(p.eyebrow),

@@ -455,7 +455,7 @@ export async function generateResearchVideoInWorker(
       SCENE_VIDEO_ALIGNMENT_ENGINE,
       input.provenance?.modelRevision,
       synthesizers[0].identity,
-      tour
+      { ...tour, narration: tour.narration.map((cue) => ({ ...cue, captionLinesZh: undefined })) }
     ])
     const cache = await narrationCheckpoint(speech, inputKey, !!input.retainNarration)
     const voice = join(speech, 'voice')

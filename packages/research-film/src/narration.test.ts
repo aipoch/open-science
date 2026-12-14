@@ -58,6 +58,40 @@ describe('research video narration', () => {
       await rm(root, { recursive: true, force: true })
     }
   })
+
+  it('synthesizes English while preserving an optional Chinese caption', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'research-video-bilingual-'))
+    try {
+      const synthesize = vi.fn(async (text: string) => ({
+        samples: new Float32Array(text.split(' ').length * 2400),
+        sampleRate: 24000
+      }))
+      await prepareVideoNarration({
+        spec: {
+          scenes: [
+            {
+              id: 's',
+              msg: 0,
+              lines: [
+                {
+                  caption: 'The result is uncertain.',
+                  captionZh: '结果仍然不确定。'
+                }
+              ],
+              panels: []
+            }
+          ]
+        },
+        synthesizer: { identity: 'fixture', synthesize },
+        outputDirectory: join(root, 'voice'),
+        signal: new AbortController().signal
+      })
+      expect(synthesize).toHaveBeenCalledWith('The result is uncertain.')
+      expect(synthesize.mock.calls.every(([text]) => !/\p{Script=Han}/u.test(text))).toBe(true)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
   it.each([1, 8])(
     'aligns proportional captions to %i seconds of audio without probes',
     async (duration) => {

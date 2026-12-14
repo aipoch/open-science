@@ -4,16 +4,16 @@ import { readFile, mkdir, writeFile, rm } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { zipSync } from 'fflate'
 import { z } from 'zod'
-import { SCENE_EXCERPT_PROMPT, sceneSessionExchange, sceneExcerptSchema } from './scene-session.js'
+import { sceneSessionRows, sceneSessionExchange, sceneExcerptSchema } from './scene-session.js'
 import { encodeVideoWav, type SpeechSynthesizer } from './narration.js'
 import { decodeWav } from './remote-speech.js'
 import { researchFilmResources } from './resources.js'
 import type { ResearchVideoStep } from './progress.js'
 import { assertResearchVideoPlayerSize } from './source.js'
-import { assertEnglishNarrationText } from './narration-language.js'
+import { assertEnglishNarrationText, requireCaptionTranslation } from './narration-language.js'
 
 export const SCENE_VIDEO_ALIGNMENT_ENGINE = 'kokoro-token-frames-v1'
-export const SCENE_VIDEO_AUTHORING_PROMPT = `Author a branded Open-Science 3D scene video as strict JSON. Return title, titleLines (one or two lines), series, duration in seconds, shots, layerDefaults, and narration. Narration text and captionLines must contain English text only; do not output Chinese characters. Translate viewer-facing narration into English while preserving the recorded evidence and meaning. Omit unused theme and cameraTracks. Do not return markdown fences or commentary.
+export const SCENE_VIDEO_AUTHORING_PROMPT = `Author a branded Open-Science 3D scene video as strict JSON. Return title, titleLines (one or two lines), series, duration in seconds, shots, layerDefaults, and narration. Narration text and captionLines must contain English text only. If the source has Chinese viewer-facing content, preserve it in optional captionLinesZh and translate it into English narration and captionLines. Never put Chinese characters in text or captionLines. Omit unused theme and cameraTracks. Do not return markdown fences or commentary.
 
 Choose shots from the requested views, scientific observations and actions supported by the selected Session. Keep requested sequences in order, including views reached with the camera alone. If the scene defines fixed times for an action, use that window in authored seconds. Narration can extend playback independently.
 
@@ -21,7 +21,7 @@ Each shot has an absolute at, title and treatment (open, middle, close). Use pos
 
 Treat source.scene.layers as a list of opaque control identifiers. Use those exact identifiers as keys. Derive the intended actions from the Session request and scene handoff. For an action, animate the relevant control in shot.layers with [fromSecond,toSecond,fromValue,toValue] and carry its end value into subsequent shots as needed. A layer supports one ramp per shot. If a controllable overlay would hide a camera move, close it before moving and reopen it after arrival when needed. Keep the subject and its changes visible long enough to follow the explanation.
 
-Write for the viewer. Use the supplied scene name for the cover. Start with the visible subject. Use the rendered scene color for the opening. When including session chat, supply excerpt. ${SCENE_EXCERPT_PROMPT} Compose the closing overview independently and center it in the workspace preview. Give each narration cue an absolute at and text. Use short body cues under 12 words for observations, actions and scientific limits. Leave enough time for the words and let movement speak for itself. Omit implementation notes, HTML metadata, camera instructions and debugging history from viewer-facing prose. End with a close shot containing the final cue with role signoff and text "Science, Open to All". ${SCENE_EDITORIAL_PROMPT}`
+Write for the viewer. Use the supplied scene name for the cover. Start with the visible subject. Use the rendered scene color for the opening. The host displays the actual workspace conversation automatically. Compose the closing overview independently and center it in the workspace preview. Give each narration cue an absolute at and text. Use short body cues under 12 words for observations, actions and scientific limits. Leave enough time for the words and let movement speak for itself. Omit implementation notes, HTML metadata, camera instructions and debugging history from viewer-facing prose. End with a close shot containing the final cue with role signoff and text "Science, Open to All". ${SCENE_EDITORIAL_PROMPT}`
 
 export const SCENE_WORLD_PROMPT = `Build a scientific schematic of the findings in the supplied Session. Return strict JSON with a single world array of 3D primitives. Each primitive has kind (sphere, ring, disc, or line), center [x,y,z], radius, axis [x,y,z], color (six-digit hex), and optional short label. For a line, axis is the offset from center to its endpoint. For a ring or disc it is the plane normal. Translate each distinct subject in the research into its own appropriately sized primitive. Honor positions, plane normals, relative sizes, quantities and colors explicitly given in the messages. Use small spheres for small markers. A disc represents a filled plane and a ring represents a circular path. Compose distinct elements around the origin within two units, use camera distances of 4 to 8 units and 38-degree fov. Show relationships described in the research. Mark schematic geometry as illustrative where appropriate. Never invent measured results. Use the colors and proportions of real evidence. Use the supplied tour as the timeline. For a change of position supported by the research, add motion: {from, to, offset:[dx,dy,dz]} to the affected primitive. Times are absolute seconds on the tour. The primitive starts at center, moves during that interval, and stays at center + offset. Line up the movement with the corresponding spoken action. Explicitly set motion to null for a stationary object. For an action such as lifting, translating or approaching, identify which subject changes position, and give that subject a nonzero offset in the direction described by the evidence. A label alone cannot show the action. Check every named feature against the Session before returning the scene.`
 export const sceneWorldSchema = z.object({
@@ -69,6 +69,7 @@ const sceneNarrationSchema = z.object({
   at: z.number().nonnegative(),
   text: z.string().min(1).optional(),
   captionLines: z.array(z.string()).optional(),
+  captionLinesZh: z.array(z.string().trim().min(1).max(64)).min(1).max(2).optional(),
   role: z.enum(['body', 'signoff']).optional()
 })
 
@@ -79,6 +80,7 @@ export const sceneVideoTourSchema = z
     series: z.string().min(1).max(100),
     duration: z.number().positive().max(600),
     extensionReason: z.string().trim().min(12).max(400).nullish(),
+    workspaceChat: z.literal('session').optional(),
     excerpt: sceneExcerptSchema.optional(),
     soundCues: z.array(sceneSoundCue).max(128).optional(),
     backgroundMusic: z.enum(['Umbra', 'Phase Relay']).optional(),
@@ -129,8 +131,9 @@ export function parseSceneVideoTour(
   if (cover && parsed.shots[0]?.treatment === 'open') parsed.shots[0].title = cover.title
   const tour = {
     ...parsed,
-    narration: parsed.narration.map((cue) => {
+    narration: parsed.narration.map((cue, i) => {
       const text = cue.text ?? (cue.role === 'signoff' ? 'Science, Open to All' : undefined)
+      requireCaptionTranslation(text, cue.captionLinesZh, `narration cue ${i + 1}`)
       if (!text) throw new Error('Scene narration text is missing.')
       return { ...cue, text }
     })
@@ -641,7 +644,10 @@ export async function buildSceneVideoPlayer(options: {
     VERSION: options.session?.scene?.versionNumber ? 'v' + options.session.scene.versionNumber : '',
     NUMBER: String(options.session?.sessionNumber ?? '')
   }
+  const sessionRows =
+    tour.workspaceChat === 'session' ? sceneSessionRows(options.session) : undefined
   const workspace = workspaceTemplate
+    .replace('@@CHAT_MODE@@', sessionRows ? 'session' : 'excerpt')
     .replace('v@@VERSION@@', '@@VERSION@@')
     .replace(/@@(\w+)@@/gu, (_, key: string) => escapeHtml(tokens[key] ?? ''))
     .replace('__SCENE_BACKDROP__', () => escapeHtml(tour.theme?.sceneColor ?? '#f4f4f4'))
@@ -650,7 +656,9 @@ export async function buildSceneVideoPlayer(options: {
       '<!-- LIVE FRAME -->',
       '<iframe id="world" title="Live 3D scene" sandbox="allow-scripts"></iframe>'
     )
-    .replace('<!-- SESSION EXCHANGE -->', () => sceneSessionExchange(options.session, tour.excerpt))
+    .replace('<!-- SESSION EXCHANGE -->', () =>
+      sceneSessionExchange(options.session, tour.excerpt, sessionRows)
+    )
   const clock = options.clock ?? []
   const ending = closingSchedule(tour, clock)
   const duration = Math.max(playbackTime(clock, tour.duration), ending?.end ?? 0)
@@ -674,12 +682,22 @@ export async function buildSceneVideoPlayer(options: {
     .replace('__OPENING_PRODUCT_LOGO__', dataUrl('Open-Science.svg', logo))
     .replace('__OPENING_PARTNER_LOGO__', dataUrl('AIPOCH.svg', partnerLogo))
     .replace('<!-- CLOSING SIGNATURE -->', closingLogo)
+  // Resolve display-only translations against measured cue starts, even on cached audio.
+  const cues = tour.narration.map((cue) => ({
+    start: playbackTime(clock, cue.at),
+    zh: cue.captionLinesZh?.join('')
+  }))
+  const captions = options.captions.map((words) => {
+    const textZh = cues.findLast((cue) => cue.start <= words[0][1] + 0.00001)?.zh
+    return textZh ? { words, textZh } : words
+  })
   const payload = {
     native,
+    workspaceMessageIds: sessionRows?.map((row) => row.id),
     tour,
     duration,
     clock,
-    captions: options.captions,
+    captions,
     signoff: 'Science, Open to All',
     scene,
     audio: dataUrl('mix.wav', options.mix),
@@ -707,7 +725,7 @@ export async function buildSceneVideoPlayer(options: {
       }),
       ...(clock.length ? { 'scene-clock.json': Buffer.from(JSON.stringify(clock)) } : {}),
       'scene.html': Buffer.from(scene),
-      'captions.json': Buffer.from(JSON.stringify(options.captions)),
+      'captions.json': Buffer.from(JSON.stringify(captions)),
       'mix.wav': options.mix
     }
     await writeFile(sourcePath, Buffer.from(zipSync(sourceFiles)), {

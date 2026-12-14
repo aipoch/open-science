@@ -9,11 +9,50 @@ import {
   createOfficePreviewProcessMemoryReader
 } from './office-preview/office-preview-electron'
 import { app, BrowserWindow, dialog, shell } from 'electron'
-import type { WebContents } from 'electron'
-import { writeFile, rm } from 'node:fs/promises'
+import type { SaveDialogOptions, WebContents } from 'electron'
+import { access, stat, writeFile, rm } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import type { DesktopNativeHandler } from './desktop-native-contract'
 import { desktopNativeRequestSchema } from './desktop-native-contract'
 import { printConversationPdf } from './session-persistence/conversation-pdf-electron'
+
+async function isWritableDirectory(path: string): Promise<boolean> {
+  try {
+    if (!isAbsolute(path) || !(await stat(path)).isDirectory()) return false
+    await access(path, constants.W_OK | constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function macSaveOptions(options: SaveDialogOptions): Promise<SaveDialogOptions> {
+  const suggestion = options.defaultPath
+  const properties = [
+    ...new Set<NonNullable<SaveDialogOptions['properties']>[number]>([
+      ...(options.properties ?? []),
+      'createDirectory'
+    ])
+  ]
+  if (suggestion && isAbsolute(suggestion)) {
+    const directory = await stat(suggestion).then(
+      (info) => info.isDirectory(),
+      () => false
+    )
+    if (await isWritableDirectory(directory ? suggestion : dirname(suggestion)))
+      return { ...options, properties }
+  }
+  const downloads = app.getPath('downloads')
+  const home = (await isWritableDirectory(downloads)) ? downloads : app.getPath('home')
+  const name = suggestion && basename(suggestion)
+  const defaultPath = (await isWritableDirectory(home))
+    ? name && name !== '.' && name !== '..'
+      ? join(home, name)
+      : home
+    : undefined
+  return { ...options, defaultPath, properties }
+}
 
 // Only the authenticated main-process connection reaches this handler. No renderer-facing native
 // RPC is installed. A caller identity must still resolve to the current application document.
@@ -21,6 +60,23 @@ export function createDesktopNativeHandler(
   documentFor: (clientId: string) => WebContents | undefined,
   isApplicationWindow: (sender: WebContents) => boolean
 ): DesktopNativeHandler {
+  const fileDialogs = new Set<BrowserWindow>()
+  const runFileDialog = async <T>(
+    window: BrowserWindow,
+    open: (parent?: BrowserWindow) => Promise<T>
+  ): Promise<T> => {
+    const macOS = process.platform === 'darwin'
+    if (fileDialogs.has(window) || (macOS && fileDialogs.size > 0))
+      throw new Error('A file dialog is already open.')
+    fileDialogs.add(window)
+    try {
+      // App-modal panels avoid binding the panel service to a window's sheet lifecycle.
+      if (macOS && window.isVisible() && !app.isActive()) app.focus({ steal: true })
+      return await open(macOS ? undefined : window)
+    } finally {
+      fileDialogs.delete(window)
+    }
+  }
   return async (raw, signal) => {
     const { clientId, request } = desktopNativeRequestSchema.parse(raw)
     if (request.operation === 'reviewer-render') {
@@ -67,12 +123,21 @@ export function createDesktopNativeHandler(
         result = null
         break
       case 'open-dialog': {
-        const selected = await dialog.showOpenDialog(parent, request.options)
+        const selected = await runFileDialog(parent, (owner) =>
+          owner
+            ? dialog.showOpenDialog(owner, request.options)
+            : dialog.showOpenDialog(request.options)
+        )
         result = { canceled: selected.canceled, filePaths: selected.filePaths }
         break
       }
       case 'save-dialog': {
-        const selected = await dialog.showSaveDialog(parent, request.options)
+        const selected = await runFileDialog(parent, async (owner) => {
+          if (owner) return dialog.showSaveDialog(owner, request.options)
+          const options = await macSaveOptions(request.options)
+          windowFor()
+          return dialog.showSaveDialog(options)
+        })
         result = {
           canceled: selected.canceled,
           ...(selected.filePath ? { filePath: selected.filePath } : {})

@@ -5,7 +5,7 @@ import {
   inspectSceneAdapter,
   sceneCover
 } from './scene-adapter.js'
-import { sceneSessionExchange } from './scene-session.js'
+import { sceneSessionExchange, sceneSessionRows } from './scene-session.js'
 import {
   authorResearchFilmSource,
   createResearchFilmAuthor,
@@ -27,6 +27,37 @@ import {
 } from './scene-video.js'
 
 const roots: string[] = []
+it('chooses the detail view from the shape, viewing space and foreground exhibits', async () => {
+  const script = await readFile(
+    join(researchFilmResources().sceneDirectory, 'native-camera.js'),
+    'utf8'
+  )
+  type Point = { x: number; y: number; z: number }
+  const orbit = runInNewContext(script + '\nfilmDetailOrbit') as (
+    points: Point[],
+    blockers: (Point & { radius: number })[],
+    distance: number,
+    pitch: number,
+    accepts?: (x: number, y: number, z: number) => boolean
+  ) => number[] | null
+  const sheet = [-1, 0, 1].flatMap((x) => [-1, 0, 1].map((y) => ({ x, y, z: 0 })))
+  const edgeOn = sheet.map(({ x, y }) => ({ x: 0, y, z: x }))
+  expect(orbit(sheet, [], 8, 0)).toBeNull()
+  for (const side of [-1, 1]) {
+    const turned = sheet.map(({ x, y }) => ({ x: 0.5 * x, y, z: -side * 0.866 * x }))
+    expect(Math.sign(orbit(turned, [], 8, 0)![0]!)).toBe(side)
+  }
+  const reversed = sheet.map((p) => ({ ...p, facing: { x: 0, y: 0, z: -1 } }))
+  expect(orbit(reversed, [], 8, 0)?.[2]).toBeLessThan(-0.7)
+  expect(orbit(edgeOn, [], 8, 0, (x) => x > 0)?.[0]).toBeGreaterThan(0.7)
+  expect(orbit(edgeOn, [], 8, 0, (x) => x < 0)?.[0]).toBeLessThan(-0.7)
+  expect(orbit(edgeOn, [], 8, 0, () => false)).toBeNull()
+  // A foreground sphere hides the default view. Orbit to reveal the same sheet.
+  const moved = orbit(sheet, [{ x: -0.35, y: 0, z: 3, radius: 1.5 }], 8, 0)
+  expect(moved?.[0]).toBeGreaterThan(0)
+  expect(orbit([{ x: 0, y: 0, z: 0 }], [], 8, 0)).toBeNull()
+})
+
 it('recognizes an unnamed room shell by its footprint and exhibit heights', async () => {
   const script = await readFile(
     join(researchFilmResources().sceneDirectory, 'native-room.js'),
@@ -182,14 +213,14 @@ it('validates scene tours and produces word timings without Python tooling', asy
     })
   ).toThrow(/signoff/)
   expect(() => parseSceneVideoTour({ ...tour, narration: [{ at: 3, text: '中文旁白' }] })).toThrow(
-    'Research films currently support English captions and narration only.'
+    'Research films require English captions and narration for the audio track.'
   )
   expect(() =>
     parseSceneVideoTour({
       ...tour,
       narration: [{ at: 3, text: 'Follow the wave.', captionLines: ['中文字幕'] }]
     })
-  ).toThrow('Research films currently support English captions and narration only.')
+  ).toThrow('Research films require English captions and narration for the audio track.')
   expect(() =>
     parseSceneVideoTour({ ...tour, shots: [{ ...tour.shots[0], productionCreditAt: 900 }] })
   ).toThrow(/credit/)
@@ -247,6 +278,35 @@ it('extends the authored action interval when the synthesized voice overruns its
   expect(result.mix.readUInt32LE(40)).toBe(6 * 24_000 * 2)
 })
 
+it('carries optional Chinese scene captions alongside English word timings', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'scene-video-bilingual-'))
+  roots.push(root)
+  const result = await prepareSceneVideoNarration({
+    tour: parseSceneVideoTour({
+      ...tour,
+      narration: [
+        {
+          at: 3,
+          text: 'Follow the wave.',
+          captionLines: ['Follow the wave.'],
+          captionLinesZh: ['跟随波浪。']
+        }
+      ]
+    }),
+    synthesizer: {
+      identity: 'test',
+      synthesize: async () => ({
+        samples: new Float32Array(48_000 / 2),
+        sampleRate: 48_000,
+        wordEdges: [0, 0.2, 0.32, 0.5]
+      })
+    },
+    outputDirectory: join(root, 'voice'),
+    signal: new AbortController().signal
+  })
+  expect(result.captions.flat().map(([word]) => word)).toEqual(['Follow', 'the', 'wave.'])
+})
+
 it('reuses verified scene speech on retry and rebuilds damaged audio', async () => {
   const root = await mkdtemp(join(tmpdir(), 'scene-retry-'))
   roots.push(root)
@@ -263,6 +323,14 @@ it('reuses verified scene speech on retry and rebuilds damaged audio', async () 
     wordEdges: [0, 0.2, 0.32, 0.5]
   }))
   for (const expectedCalls of [1, 1, 2]) {
+    const translation = `第${roots.length}次：${synthesize.mock.calls.length}。`
+    await writeFile(
+      specPath,
+      JSON.stringify({
+        ...tour,
+        narration: tour.narration.map((cue) => ({ ...cue, captionLinesZh: [translation] }))
+      })
+    )
     if (expectedCalls === 2) await writeFile(join(root, 'speech', 'voice', 'mix.wav'), 'damaged')
     const temporaryDirectory = await mkdtemp(join(root, 'attempt-'))
     await generateResearchVideoInWorker(
@@ -279,6 +347,12 @@ it('reuses verified scene speech on retry and rebuilds damaged audio', async () 
       [{ identity: 'test', synthesize }]
     )
     expect(synthesize).toHaveBeenCalledTimes(expectedCalls)
+    const bundle = unzipSync(await readFile(join(temporaryDirectory, 'output/sources.zip')))
+    expect(
+      JSON.parse(strFromU8(bundle['captions.json'])).map(
+        (phrase: { textZh: string }) => phrase.textZh
+      )
+    ).toEqual([translation, translation])
   }
 })
 
@@ -471,6 +545,51 @@ it('authors scene geometry from Session messages without an input file', async (
   expect(html).not.toContain(label)
 })
 
+it('repairs a missing body subtitle in a Chinese water-tank tour, without requiring a signoff translation', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'tank-zh-'))
+  roots.push(directory)
+  const source = {
+    sessionTitle: 'Tank',
+    project: 'p',
+    messages: [
+      { id: 'm', i: 0, role: 'user', md: '水位从二十厘米升到二十五厘米。', artifactIds: [] }
+    ],
+    provenance: {
+      projectId: 'p',
+      sessionId: 's',
+      mode: 'scene-video' as const,
+      sourceClaimsIndependentlyVerified: false
+    }
+  }
+  const draft = { ...tour, narration: [...tour.narration, { at: 12, role: 'signoff' }] }
+  const fixed = {
+    ...draft,
+    narration: [{ ...tour.narration[0], captionLinesZh: ['观察水面。'] }, draft.narration[1]]
+  }
+  const writeSceneTour = vi
+    .fn()
+    .mockResolvedValueOnce(JSON.stringify(draft))
+    .mockResolvedValueOnce(JSON.stringify(fixed))
+  const result = await authorResearchFilmSource({
+    directory,
+    source,
+    signal: new AbortController().signal,
+    author: {
+      writeSceneTour,
+      writeScreenplay: vi.fn(),
+      writeSceneWorld: async () =>
+        JSON.stringify({
+          world: [
+            { kind: 'sphere', center: [0, 0, 0], axis: [0, 1, 0], radius: 1, color: '#0099ff' }
+          ]
+        })
+    }
+  })
+  expect(writeSceneTour).toHaveBeenCalledTimes(2)
+  expect(writeSceneTour.mock.calls[1][2].error).toContain('narration[0].captionLinesZh')
+  expect(result.sceneTour?.narration[0].captionLinesZh).toEqual(['观察水面。'])
+})
+
 it('anchors an illustrated reflection to a supported Session observation and its narrated cue', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'session-reflection-'))
   roots.push(directory)
@@ -596,6 +715,36 @@ it('shows the actual question paired with the selected answer, with inert format
   expect(markup).not.toMatch(/file:\/\/\/private|<img|data-film-role="user"/)
 })
 
+it('renders visible turns in order, including upload-only messages and a final human reply', () => {
+  const messages = [
+    ...glacierSession.messages,
+    {
+      i: 6,
+      id: 'upload',
+      role: 'user',
+      md: '',
+      workspaceAttachments: ['Map & key.png'],
+      artifactIds: []
+    },
+    { i: 7, id: 'sys', role: 'system', md: 'Control data', artifactIds: [] },
+    {
+      i: 8,
+      id: 'last',
+      role: 'user',
+      md: '**Please** keep the formatting I typed.',
+      artifactIds: []
+    }
+  ]
+  const source = { ...glacierSession, messages }
+  const rows = sceneSessionRows(source)
+  expect(rows.map((row) => row.id)).toEqual(['m0', 'm1', 'm2', 'm4', 'm5', 'upload', 'last'])
+  const html = sceneSessionExchange(source, undefined, rows)
+  expect(html).toContain('Map &amp; key.png')
+  expect(html).toContain('**Please** keep the formatting I typed.')
+  expect(html).toContain('The two fronts retreat together. See map.')
+  expect(html).not.toMatch(/Internal application event|Control data|file:\/\/|<img/)
+})
+
 it('distinguishes scene actions, native panel controls, and evidence that needs a reading panel', () => {
   const excerpt = {
     messageId: glacierSession.messages[4]!.id,
@@ -644,21 +793,8 @@ it('distinguishes scene actions, native panel controls, and evidence that needs 
   }
   const build = (p: unknown): ReturnType<typeof buildExhibitTour> =>
     buildExhibitTour(p, ['front'], undefined, source)
-  const short = {
-    ...source,
-    messages: source.messages.map((m) =>
-      m.id === excerpt.messageId ? { ...m, md: '已生成。' } : m
-    )
-  }
-  expect(
-    buildExhibitTour(
-      { ...plan, excerpt: { messageId: excerpt.messageId, text: '已生成。' } },
-      ['front'],
-      undefined,
-      short
-    ).excerpt?.text
-  ).toBe('已生成。')
   const result = build(plan)
+  expect(result).not.toHaveProperty('excerpt')
   expect(result.shots[1]).not.toHaveProperty('panelExcerpt')
   expect(result.shots[2]).toMatchObject({ actionSurface: 'scene', demonstrate: true })
   expect(result.shots[3]).toMatchObject({ actionSurface: 'panel', demonstrate: true })
@@ -789,6 +925,7 @@ it.each([
       return JSON.stringify({
         ...tour,
         title: 'An editorial headline',
+        excerpt: { messageId: 'invented', text: 'A model-chosen passage' },
         shots: [
           { ...tour.shots[0], treatment: correction ? 'open' : treatment },
           { ...tour.shots[0], at: 8, treatment: 'close' }
@@ -812,6 +949,8 @@ it.each([
     })
     expect(generate).toHaveBeenCalledTimes(2)
     expect(film.sceneTour?.titleLines).toEqual(['Ice studio'])
+    expect(film.sceneTour?.workspaceChat).toBe('session')
+    expect(film.sceneTour?.excerpt).toBeUndefined()
   }
 )
 

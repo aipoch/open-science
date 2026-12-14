@@ -337,6 +337,16 @@ export const packageOperationRequestSchema = z
       attachmentId: packageAttachmentReferenceSchema.shape.attachmentId,
       baseRevision: packageAttachmentDraftSchema.shape.baseRevision
     }),
+    z.strictObject({
+      action: z.literal('delete-attachment-folder'),
+      operationId: identity,
+      categoryId: packageAttachmentDraftSchema.shape.categories.element.shape.id,
+      expected: packageAttachmentDraftSchema.pick({
+        baseRevision: true,
+        categories: true,
+        files: true
+      })
+    }),
     z.object({ action: z.literal('snapshot') }).strict(),
     z
       .strictObject({
@@ -461,6 +471,7 @@ export const packageInventoryEntrySchema = z
 const packageFeatureSchema = z.enum([
   'attachment',
   'attachment-resources-v1',
+  'attachment-connector-zip-v1',
   'attachment-folders-v1',
   'attachment-capacity-v1',
   'literature',

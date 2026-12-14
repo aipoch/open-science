@@ -10,6 +10,8 @@ import type { ServiceLifetimeRecord } from './local-service-lifetime'
 import type { DesktopRuntimeRecoveryState } from '../shared/desktop-runtime-recovery'
 
 const log = createLogger('desktop-runtime-recovery')
+const deadlineReached = new Error('Desktop recovery deadline reached.')
+type TrackLaunch = (child: ChildProcess) => void
 
 export class RuntimeRecoveryStoppedError extends Error {
   constructor(
@@ -35,7 +37,11 @@ export function createDesktopRuntimeRecovery(options: {
   client: DesktopRuntimeClient
   startedProcess?: ChildProcess
   connect(signal: AbortSignal): Promise<DesktopRuntimeClient>
-  repair?(signal: AbortSignal): Promise<DesktopRuntimeClient>
+  discover?(
+    signal: AbortSignal,
+    authorization: ServiceLifetimeRecord | undefined
+  ): Promise<DesktopRuntimeClient | undefined>
+  repair?(signal: AbortSignal, trackLaunch: TrackLaunch): Promise<DesktopRuntimeClient>
   activate(
     client: DesktopRuntimeClient,
     signal: AbortSignal,
@@ -48,7 +54,8 @@ export function createDesktopRuntimeRecovery(options: {
   reviewRestart?(generation: string): Promise<ServiceLifetimeRecord | undefined>
   restart?(
     signal: AbortSignal,
-    authorization?: ServiceLifetimeRecord
+    authorization: ServiceLifetimeRecord | undefined,
+    trackLaunch: TrackLaunch
   ): Promise<DesktopRuntimeClient>
 }): {
   state(): DesktopRuntimeRecoveryState
@@ -83,21 +90,56 @@ export function createDesktopRuntimeRecovery(options: {
   let crashedGeneration: string | undefined
   let crashes: number[] = []
   let lastFailure: Record<string, unknown> | undefined
-  const schedule = (): void => {
-    if (!options.automatic || state.closing || stopped || state.phase === 'connected') return
-    roundDeadline ||= Date.now() + (options.timeoutMs ?? 12_000)
-    if (Date.now() >= roundDeadline) {
-      publish({
-        ...state,
-        phase: childAlive() ? 'disconnected' : 'unavailable',
-        reason: 'recovery-timeout'
-      })
-      return
+  let startupChild: ChildProcess | undefined
+  let launchBlocked = false
+  const trackLaunch: TrackLaunch = (child) => {
+    if (child.pid !== undefined) startupChild = child
+  }
+  const startupChildExited = (): boolean =>
+    startupChild !== undefined &&
+    (startupChild.exitCode !== null || startupChild.signalCode !== null)
+  const publishFailure = (
+    timedOut: boolean,
+    stopReason?: RuntimeRecoveryStoppedError['reason']
+  ): void => {
+    const diagnostics = {
+      generation,
+      pid: processId,
+      reason: stopReason ?? (timedOut ? 'recovery-timeout' : 'attempt-failed'),
+      timedOut,
+      crashesInWindow: crashes.length,
+      ...lastFailure
     }
+    log.warn('desktop runtime recovery failed', diagnostics)
+    publish({
+      ...state,
+      reason: stopReason ?? (timedOut ? 'recovery-timeout' : state.reason),
+      diagnostics: JSON.stringify(diagnostics, null, 2),
+      phase:
+        options.automatic && !stopped && !timedOut && !state.closing
+          ? 'reconnecting'
+          : (!timedOut && state.phase === 'unavailable') || !childAlive()
+            ? 'unavailable'
+            : 'disconnected'
+    })
+  }
+  const finishExpired = (): boolean => {
+    if (stopped || state.closing || Date.now() < roundDeadline) return false
+    if (state.reason !== 'recovery-timeout') publishFailure(true)
+    return true
+  }
+  const schedule = (): void => {
+    if (!options.automatic || attempt || state.closing || stopped || state.phase === 'connected')
+      return
+    roundDeadline ||= Date.now() + (options.timeoutMs ?? 12_000)
     clearTimeout(retryTimer)
-    retryTimer = setTimeout(() => {
-      void owner.reconnect(true)
-    }, 250)
+    if (finishExpired()) return
+    retryTimer = setTimeout(
+      () => {
+        void owner.reconnect(true)
+      },
+      Math.min(250, roundDeadline - Date.now())
+    )
     retryTimer.unref?.()
   }
   const owner = {
@@ -135,7 +177,8 @@ export function createDesktopRuntimeRecovery(options: {
     },
     reconnect: (automatic = false): Promise<DesktopRuntimeRecoveryState> => {
       if (attempt) return attempt
-      if (state.closing || state.phase === 'connected') return Promise.resolve(state)
+      if (state.closing || state.phase === 'connected' || (automatic && stopped))
+        return Promise.resolve(state)
       if (!automatic) {
         // Capture the exact generation at the explicit action, before activation can replace
         // index.ts's client. Every retry retains this same proof until the round settles.
@@ -155,26 +198,33 @@ export function createDesktopRuntimeRecovery(options: {
         void restartAuthorization?.catch(() => undefined)
         stopped = false
         crashes = []
-        lastFailure = undefined
+        if (!launchBlocked && !startupChild) lastFailure = undefined
         roundDeadline = Date.now() + (options.timeoutMs ?? 30_000)
       }
-      if (!childAlive() && !options.restart) {
+      if (automatic && finishExpired()) return Promise.resolve(state)
+      if (!childAlive() && !options.restart && !launchBlocked && !startupChild) {
         publish({ ...state, phase: 'unavailable' })
         return Promise.resolve(state)
       }
-      if (automatic && Date.now() >= roundDeadline) {
-        publish({
-          ...state,
-          phase: childAlive() ? 'disconnected' : 'unavailable',
-          reason: 'recovery-timeout'
-        })
-        return Promise.resolve(state)
-      }
+      clearTimeout(retryTimer)
       const controller = new AbortController()
       cancellation = controller
-      const timer = setTimeout(() => controller.abort(), Math.max(1, roundDeadline - Date.now()))
+      const checkDeadline = (): void => {
+        if (Date.now() >= roundDeadline) controller.abort(deadlineReached)
+        controller.signal.throwIfAborted()
+      }
+      const timer = setTimeout(
+        () => controller.abort(deadlineReached),
+        Math.max(1, roundDeadline - Date.now())
+      )
       timer.unref()
-      publish({ ...state, phase: 'reconnecting', epoch: state.epoch + 1, diagnostics: undefined })
+      publish({
+        ...state,
+        phase: 'reconnecting',
+        epoch: state.epoch + 1,
+        reason: state.reason === 'recovery-timeout' ? undefined : state.reason,
+        diagnostics: undefined
+      })
       // Defer execution until attempt is assigned. A synchronous crash-limit/stop rejection must
       // not clear the slot before assignment leaves a settled Promise permanently occupying it.
       attempt = Promise.resolve().then(async () => {
@@ -184,24 +234,33 @@ export function createDesktopRuntimeRecovery(options: {
           const authorization = restartAuthorization
             ? await abortable(restartAuthorization, controller.signal)
             : undefined
-          controller.signal.throwIfAborted()
-          const restarting = !childAlive()
-          if (restarting && crashedGeneration !== generation) {
-            crashedGeneration = generation
-            crashes = crashes.filter((time) => Date.now() - time < 300_000)
-            crashes.push(Date.now())
-          }
-          if (automatic && restarting && crashes.length >= 3) {
-            stopped = true
-            throw new RuntimeRecoveryStoppedError(
-              'The local service exited three times within five minutes.',
-              'crash-limit'
-            )
-          }
+          checkDeadline()
           const connection = (async () => {
+            if (launchBlocked || startupChild) {
+              operation = 'discover'
+              const found = await options.discover?.(controller.signal, authorization)
+              if (found) return found
+              checkDeadline()
+              // An empty owner file can also mean the child has not published it yet.
+              // Only observed child exit can permit a fresh launch after a discovery miss.
+              if (!startupChildExited() || (automatic && launchBlocked)) return undefined
+              startupChild = undefined
+              launchBlocked = false
+            }
+            const restarting = !childAlive()
+            if (restarting && crashedGeneration !== generation) {
+              crashedGeneration = generation
+              crashes = crashes.filter((time) => Date.now() - time < 300_000)
+              crashes.push(Date.now())
+            }
+            if (automatic && restarting && crashes.length >= 3)
+              throw new RuntimeRecoveryStoppedError(
+                'The local service exited three times within five minutes.',
+                'crash-limit'
+              )
             if (restarting && options.restart) {
               operation = 'restart'
-              return options.restart(controller.signal, authorization)
+              return options.restart(controller.signal, authorization, trackLaunch)
             }
             operation = 'connect'
             if (!automatic && options.repair) {
@@ -210,50 +269,69 @@ export function createDesktopRuntimeRecovery(options: {
                   AbortSignal.any([controller.signal, AbortSignal.timeout(2000)])
                 )
               } catch {
-                controller.signal.throwIfAborted()
+                checkDeadline()
                 repairing = true
                 operation = 'repair'
-                return options.repair(controller.signal)
+                return options.repair(controller.signal, trackLaunch)
               }
             }
             return options.connect(controller.signal)
           })()
           void connection.then(
             (late) => {
-              if (controller.signal.aborted) late.close()
+              if (controller.signal.aborted) late?.close()
             },
             () => undefined
           )
           candidate = await abortable(connection, controller.signal)
           pendingCandidate = candidate
-          if (controller.signal.aborted) throw new Error('Desktop reconnect canceled.')
-          if (restarting || (!automatic && options.repair && candidate.processId() !== processId)) {
-            processId = candidate.processId()
-            generation = candidate.runtimeInfo().generation
-            pendingRestartedGeneration = generation
+          checkDeadline()
+          if (!candidate) {
+            publishFailure(false)
+            return state
           }
-          if (
-            candidate.processId() !== processId ||
-            candidate.runtimeInfo().generation !== generation ||
-            !childAlive()
-          ) {
+          const candidatePid = candidate.processId()
+          const candidateGeneration = candidate.runtimeInfo().generation
+          const replacement = candidatePid !== processId || candidateGeneration !== generation
+          const discovered = operation === 'discover'
+          const mayReplace =
+            operation === 'restart' ||
+            discovered ||
+            (operation === 'repair' && candidatePid !== processId)
+          if ((replacement && !mayReplace) || !isRuntimeProcessAlive(candidatePid)) {
             publish({ ...state, phase: 'unavailable' })
             throw new Error('The original desktop backend is no longer available.')
+          }
+          if (replacement) {
+            processId = candidatePid
+            generation = candidateGeneration
+            pendingRestartedGeneration = generation
           }
           // A new socket can authenticate while its predecessor still owns cleanup. Do not
           // expose a usable conversation or cache spectator authority before that fence settles.
           operation = 'wait-for-control'
-          await waitForDesktopRuntimeControl(candidate, controller.signal)
+          await waitForDesktopRuntimeControl(candidate, controller.signal).catch(
+            (error: unknown) => {
+              if (discovered && error instanceof RuntimeStoppingError)
+                throw new RuntimeRecoveryStoppedError(error.message)
+              throw error
+            }
+          )
+          checkDeadline()
           operation = 'activate'
           await abortable(
             options.activate(candidate, controller.signal, () => {
-              controller.signal.throwIfAborted()
+              checkDeadline()
               if (cancellation !== controller) throw new Error('Desktop attempt superseded.')
               publish({ ...state, phase: 'reconciling', generation })
             }),
             controller.signal
           )
-          if (controller.signal.aborted) throw new Error('Desktop reconnect canceled.')
+          checkDeadline()
+          // A successful round clears its retry block. Keep tracking a different child
+          // until its exit is observed, even if a compatible backend won the directory.
+          if (startupChild || replacement) launchBlocked = false
+          if (startupChildExited() || startupChild?.pid === candidatePid) startupChild = undefined
           current = candidate
           candidate = undefined
           roundDeadline = 0
@@ -276,6 +354,10 @@ export function createDesktopRuntimeRecovery(options: {
           }
         } catch (error) {
           const startup = error instanceof DesktopBackendStartupError ? error : undefined
+          if ((operation === 'restart' || operation === 'repair') && startup) {
+            if (startup.canRetry) startupChild = undefined
+            else launchBlocked = true
+          }
           const credential = credentialDiagnosticSchema.safeParse(
             startup?.credentialFailure?.diagnostic
           )
@@ -300,18 +382,6 @@ export function createDesktopRuntimeRecovery(options: {
               ...(credential.success ? { credentialDiagnostic: credential.data } : {})
             }
           }
-          const diagnostics: Record<string, unknown> = {
-            generation,
-            pid: processId,
-            reason: error instanceof RuntimeRecoveryStoppedError ? error.reason : 'attempt-failed',
-            timedOut: Date.now() >= roundDeadline,
-            crashesInWindow: crashes.length,
-            ...lastFailure
-          }
-          // The credential diagnostic is already schema-limited to safe classifications and
-          // operating-system codes. Keep it in the recovery log so a later package export can
-          // explain why the backend could not restart without including paths or secrets.
-          log.warn('desktop runtime recovery failed', diagnostics)
           if (error instanceof RuntimeRecoveryStoppedError) stopped = true
           if (candidate) options.discard?.(candidate)
           candidate?.close()
@@ -321,22 +391,12 @@ export function createDesktopRuntimeRecovery(options: {
             /(?:403|ENOENT|ECONNREFUSED|original desktop backend)/.test(error.message)
           )
             publish({ ...state, phase: 'unavailable' })
-          publish({
-            ...state,
-            reason:
-              error instanceof RuntimeRecoveryStoppedError
-                ? error.reason
-                : Date.now() >= roundDeadline
-                  ? 'recovery-timeout'
-                  : state.reason,
-            diagnostics: JSON.stringify(diagnostics, null, 2),
-            phase:
-              options.automatic && !stopped && Date.now() < roundDeadline
-                ? 'reconnecting'
-                : state.phase === 'unavailable' || !childAlive()
-                  ? 'unavailable'
-                  : 'disconnected'
-          })
+          const canceled = controller.signal.aborted && controller.signal.reason !== deadlineReached
+          if (canceled || !finishExpired())
+            publishFailure(
+              false,
+              error instanceof RuntimeRecoveryStoppedError ? error.reason : undefined
+            )
         } finally {
           clearTimeout(timer)
           repairing = false

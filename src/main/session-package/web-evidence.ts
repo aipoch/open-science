@@ -1,12 +1,13 @@
 import { usesExtendedSearchProtocol } from '../../shared/web-tools'
 import { createHash, randomUUID } from 'node:crypto'
-import { redactSensitiveText } from '@aipoch/diagnostics'
+import { REDACTED_MARKER, redactSensitiveText } from '@aipoch/diagnostics'
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import type { PersistedToolActivity } from '../../shared/session-message-contract'
 import {
   packageWebActivityEvidenceSchema,
   packageWebEvidenceSchema,
   packageWebSnapshotSchema,
+  webEvidenceComponentSchema,
   type PackageWebActivityEvidence,
   type PackageWebEvidence,
   type PackageWebSnapshot,
@@ -21,10 +22,12 @@ import {
   type WebResult
 } from '../../shared/web-tools'
 
-const components = ['query_history', 'source_manifest', 'provider_excerpt', 'fetch_body'] as const
+const components = webEvidenceComponentSchema.options
 export type HostWebDataPolicy = {
   version: string
-  components: Record<Exclude<WebEvidenceComponent, 'model_synthesis'>, WebPolicyDecision>
+  components: Record<Exclude<WebEvidenceComponent, 'model_synthesis'>, WebPolicyDecision> & {
+    model_synthesis?: WebPolicyDecision
+  }
 }
 export type WebPolicyIdentity = {
   origin: 'provider-search' | 'independent-fetch'
@@ -44,11 +47,12 @@ export const UNKNOWN_WEB_SHARING_POLICY: HostWebDataPolicy = Object.freeze({
 })
 // The local package and team-case export flow explicitly selects this policy.
 export const resolveSessionPackageWebPolicy: WebPolicyResolver = () => ({
-  version: 'session-web-content-v1',
+  version: 'session-web-content-v2',
   components: {
     query_history: 'allow',
     source_manifest: 'allow',
     provider_excerpt: 'allow',
+    model_synthesis: 'allow',
     fetch_body: 'allow'
   }
 })
@@ -69,6 +73,8 @@ export type WebSnapshotInput = {
 }
 export type WebPackageActivity = PersistedToolActivity & { messageBranchId?: string }
 export type PrepareWebEvidenceOptions = {
+  /** The package service scans the complete candidate and reports findings for review. */
+  packageReview?: boolean
   resolvePolicy?: WebPolicyResolver
   existingEvidence?: PackageWebEvidence
   loadSnapshot?: (
@@ -84,6 +90,7 @@ export type WebEvidenceProjection = {
   plan: WebEvidenceProjectionPlan
 }
 export type WebEvidenceProjectionPlan = {
+  packageReview: boolean
   packets: ReadonlyMap<string, PackageWebActivityEvidence>
   restrictedText: ReadonlyMap<string, readonly string[]>
   shortContentCopies: ReadonlyMap<string, readonly RegExp[]>
@@ -99,7 +106,6 @@ const hash = (value: string): string => createHash('sha256').update(value).diges
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value)
 const clone = <T>(value: T): T => structuredClone(value)
-const text = (value: string, limit: number): string => redactSensitiveText(value).slice(0, limit)
 const safeUrl = (value: string | undefined): string | undefined => {
   if (!value || redactSensitiveText(value) !== value) return undefined
   const schema = packageWebActivityEvidenceSchema.shape.requestUrl
@@ -153,8 +159,10 @@ const projectWebDetails = <T extends PersistedToolActivity>(
   delete next.toolContent
   delete next.terminalOutput
   delete next.toolLocations
+  // The session reader restores evidence before frame bindings. Append it in the same
+  // position on initial export and re-export so unchanged sessions keep their checksum.
+  delete next.packageWebEvidence
   if (packet) next.packageWebEvidence = clone(packet)
-  else delete next.packageWebEvidence
   if (next.webInvocation) {
     delete next.webInvocation.retryEligible
     delete next.webInvocation.searchDispatches
@@ -162,20 +170,63 @@ const projectWebDetails = <T extends PersistedToolActivity>(
   }
   return next
 }
-const findResult = (value: unknown, depth = 0): WebResult | undefined => {
+const findResult = (
+  value: unknown,
+  attempts?: WebResult['attempts'],
+  depth = 0
+): WebResult | undefined => {
   if (depth > 20) return undefined
   const parsed = parseWebResult(value)
   if (parsed) return parsed
+  // Raw tool outputs can mask auth_mode and numeric token counts. Only recover
+  // metadata from the same dispatch and validate the full result again.
+  if (
+    record(value) &&
+    value.schema === 'open-science.web.v1' &&
+    record(value.provider) &&
+    value.provider.auth_mode === REDACTED_MARKER
+  ) {
+    // v1 has no attempt history. Its optional provider cannot be reconstructed.
+    return parseWebResult({ ...value, provider: undefined })
+  }
+  if (
+    record(value) &&
+    (value.schema === 'open-science.web.v2' || value.schema === 'open-science.web.v3') &&
+    record(value.provider) &&
+    value.provider.auth_mode === REDACTED_MARKER &&
+    attempts?.length &&
+    Array.isArray(value.attempts) &&
+    attempts.length === value.attempts.length &&
+    value.attempts.every((attempt, index) => {
+      const saved = attempts[index]
+      return (
+        record(attempt) &&
+        attempt.index === saved.index &&
+        attempt.started_at === saved.started_at &&
+        attempt.execution === saved.execution &&
+        attempt.status === saved.status &&
+        record(attempt.provider) &&
+        attempt.provider.id === saved.provider.id &&
+        attempt.provider.data_policy_version === saved.provider.data_policy_version
+      )
+    })
+  ) {
+    return parseWebResult({
+      ...value,
+      provider: { ...value.provider, auth_mode: attempts.at(-1)!.provider.auth_mode },
+      attempts
+    })
+  }
   if (typeof value === 'string' && value.length <= 128 * 1024 && /^[\s]*[[{]/.test(value)) {
     try {
-      return findResult(JSON.parse(value), depth + 1)
+      return findResult(JSON.parse(value), attempts, depth + 1)
     } catch {
       return undefined
     }
   }
   const children = Array.isArray(value) ? value : record(value) ? Object.values(value) : []
   for (const item of children) {
-    const found = findResult(item, depth + 1)
+    const found = findResult(item, attempts, depth + 1)
     if (found) return found
   }
   return undefined
@@ -238,6 +289,11 @@ export async function prepareWebEvidence(
   options: PrepareWebEvidenceOptions = {}
 ): Promise<WebEvidenceProjection> {
   const packets = new Map<string, PackageWebActivityEvidence>()
+  // Do not apply the log redactor before the package scanner sees the original text.
+  // Callers without the package review flow retain the conservative projection.
+  const packageReview = options.packageReview === true
+  const researchText = (value: string): string =>
+    packageReview ? value : redactSensitiveText(value)
   const restrictedText = new Map<string, string[]>()
   const shortContentCopies = new Map<string, RegExp[]>()
   const words = new Intl.Segmenter(undefined, { granularity: 'word' })
@@ -279,7 +335,10 @@ export async function prepareWebEvidence(
   for (const activity of sourceActivities) {
     if (!knownActivity(activity)) continue
     const invocationId = activity.executionInvocationId
-    const result = findResult(activity.toolContent) ?? findResult(activity.rawOutput)
+    const savedAttempts = activity.webInvocation?.searchAttempts
+    const result =
+      findResult(activity.toolContent, savedAttempts) ??
+      findResult(activity.rawOutput, savedAttempts)
     const request = readWebRequest(activity.rawInput)
     const runtimeValues = [
       request.cursor,
@@ -301,15 +360,17 @@ export async function prepareWebEvidence(
           }) ?? UNKNOWN_WEB_SHARING_POLICY
         const query =
           decision.components.query_history === 'allow' && request.query
-            ? redactSensitiveText(request.query)
+            ? researchText(request.query)
             : undefined
-        const url =
-          decision.components.source_manifest === 'allow' ? safeUrl(request.url) : undefined
+        const manifestAllowed = decision.components.source_manifest === 'allow'
+        const url = manifestAllowed ? safeUrl(request.url) : undefined
+        // A URL unsuitable for a link may still occur as plain text in research notes.
+        const restrictUrl = !manifestAllowed || (!packageReview && !url)
         unlinkedRequests.set(activity.id, { ...(query ? { query } : {}), ...(url ? { url } : {}) })
         restrictedText.set(activity.id, [
           ...runtimeValues,
           ...(request.query && request.query !== query ? [request.query] : []),
-          ...(request.url && request.url !== url ? [request.url] : [])
+          ...(request.url && restrictUrl ? [request.url] : [])
         ])
         if (request.query && !query)
           unavailableOmissions.push({ component: 'query_history', reason: 'invalid', count: 1 })
@@ -371,7 +432,7 @@ export async function prepareWebEvidence(
       limit: number,
       component: WebEvidenceComponent
     ): string => {
-      const projected = text(value, limit)
+      const projected = researchText(value).slice(0, limit)
       if (projected !== value) omissions.push({ component, reason: 'redacted', count: 1 })
       return projected
     }
@@ -480,9 +541,15 @@ export async function prepareWebEvidence(
     }
     const synthesis = prior?.synthesis ?? matching?.synthesis
     if (synthesis) {
-      blocked.push(synthesis.text)
-      rememberShortContent(invocationId, synthesis.text)
-      omissions.push({ component: 'model_synthesis', reason: 'policy-unknown', count: 1 })
+      if (allow('model_synthesis')) {
+        const safe = researchText(synthesis.text)
+        if (safe !== synthesis.text)
+          omissions.push({ component: 'model_synthesis', reason: 'redacted', count: 1 })
+        packet.synthesis = { ...synthesis, text: [...safe].slice(0, 2000).join('') }
+      } else {
+        blocked.push(synthesis.text)
+        rememberShortContent(invocationId, synthesis.text)
+      }
     }
     const requestUrl =
       prior?.requestUrl ??
@@ -490,7 +557,7 @@ export async function prepareWebEvidence(
       request.url
     if (manifestAllowed && safeUrl(requestUrl)) packet.requestUrl = requestUrl
     else if (requestUrl) {
-      blocked.push(requestUrl)
+      if (!manifestAllowed || !packageReview) blocked.push(requestUrl)
       if (manifestAllowed)
         omissions.push({ component: 'source_manifest', reason: 'redacted', count: 1 })
     }
@@ -597,7 +664,9 @@ export async function prepareWebEvidence(
                 ? { originalUrl: loaded.originalUrl }
                 : {}),
               ...(manifestAllowed && safeUrl(loaded.finalUrl) ? { finalUrl: loaded.finalUrl } : {}),
-              ...(manifestAllowed && loaded.title ? { title: text(loaded.title, 512) } : {}),
+              ...(manifestAllowed && loaded.title
+                ? { title: researchText(loaded.title).slice(0, 512) }
+                : {}),
               fetchedAt: loaded.fetchedAt,
               contentType: loaded.contentType,
               extractorVersion: loaded.extractorVersion,
@@ -752,6 +821,7 @@ export async function prepareWebEvidence(
       ]
     })
   const plan = {
+    packageReview,
     packets: derivedPackets,
     restrictedText,
     shortContentCopies,
@@ -797,7 +867,7 @@ export function projectWebDerivedValue<T>(
         }
       }
       if (!displayText && !externalOutput) return item
-      let safe = externalOutput ? item : redactSensitiveText(item)
+      let safe = externalOutput || plan.packageReview ? item : redactSensitiveText(item)
       for (const restricted of plan.restrictedText.values())
         for (const fragment of restricted)
           if (fragment.length >= 32 || (displayText && safe.trim() === fragment.trim()))
@@ -888,46 +958,84 @@ function resultRuntimeValues(result: WebResult): (string | undefined)[] {
   ]
 }
 
-export function containsWebRuntimeData(
+// Return the original reference when no runtime field was found. Only package-owned
+// snapshot copies may use the transformed value. Other sealed files remain read-only.
+export function withoutWebRuntimeData(
   value: unknown,
   web = false,
   depth = 0,
   parentKey?: string
-): boolean {
+): unknown {
   if (depth > 80) throw new WebEvidencePolicyError()
   if (typeof value === 'string') {
-    if (!/^[\s]*[[{]/.test(value)) return false
+    if (!/^\s*[[{]/.test(value)) return value
     try {
-      return containsWebRuntimeData(JSON.parse(value), web, depth + 1, parentKey)
+      const parsed: unknown = JSON.parse(value)
+      const projected = withoutWebRuntimeData(parsed, web, depth + 1, parentKey)
+      return projected === parsed ? value : JSON.stringify(projected)
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error
-      return web && /"(?:cursor|next_cursor|handle|model_service_id)"\s*:/.test(value)
+      if (web && /"(?:cursor|next_cursor|handle|model_service_id)"\s*:/.test(value))
+        throw new WebEvidencePolicyError()
+      return value
     }
   }
-  if (Array.isArray(value))
-    return value.some((entry) => containsWebRuntimeData(entry, web, depth + 1, parentKey))
-  if (!record(value)) return false
+  if (Array.isArray(value)) {
+    let copy: unknown[] | undefined
+    value.forEach((entry, index) => {
+      const projected = withoutWebRuntimeData(entry, web, depth + 1, parentKey)
+      if (projected !== entry) {
+        copy ??= value.slice()
+        copy[index] = projected
+      }
+    })
+    return copy ?? value
+  }
+  if (!record(value)) return value
   const webResult =
     typeof value.schema === 'string' && /^open-science\.web\.v[123]$/.test(value.schema)
-  if (webResult) {
-    // A fetched page or search excerpt may itself be JSON. Only the envelope owns runtime fields.
-    const parsed = parseWebResult(value)
-    if (parsed) return resultRuntimeValues(parsed).some(Boolean)
-  }
   const webRecord = web || webResult || knownActivity(value as unknown as PersistedToolActivity)
-  return Object.entries(value).some(([key, entry]) => {
+  let copy: Record<string, unknown> | undefined
+  for (const [key, entry] of Object.entries(value)) {
     if (webRecord && typeof entry === 'string') {
-      // Queries and fetched text are research content even in a partial or older receipt.
-      // Other text fields can wrap a serialized tool result and still need inspection.
-      if (key === 'query' || (parentKey === 'document' && key === 'text')) return false
-      if (['cursor', 'next_cursor', 'handle', 'model_service_id'].includes(key)) return !!entry
+      // Research text may itself be JSON. Only the Web envelope owns runtime fields.
+      if (
+        key === 'query' ||
+        key === 'snippet' ||
+        key === 'title' ||
+        (key === 'text' && (parentKey === 'document' || parentKey === 'synthesis'))
+      )
+        continue
+      if (['cursor', 'next_cursor', 'handle', 'model_service_id'].includes(key)) {
+        copy ??= { ...value }
+        delete copy[key]
+        continue
+      }
     }
-    return containsWebRuntimeData(entry, webRecord, depth + 1, key)
-  })
+    const projected = withoutWebRuntimeData(entry, webRecord, depth + 1, key)
+    if (projected !== entry) {
+      copy ??= { ...value }
+      copy[key] = projected
+    }
+  }
+  return copy ?? value
+}
+
+export function containsWebRuntimeData(value: unknown): boolean {
+  return withoutWebRuntimeData(value) !== value
 }
 
 export function assertWebDerivedTextSafe(value: string, plan: WebEvidenceProjectionPlan): void {
-  if (redactSensitiveText(value) !== value) throw new WebEvidencePolicyError()
+  // Web policy still protects runtime fields and denied material during package review.
+  if (!plan.packageReview) {
+    // The diagnostic redactor treats auth fields as secrets. Mask only the public authentication
+    // modes in the scan copy and keep the original text for the sharing policy and checksums.
+    const scan = value.replace(
+      /("(?:auth_mode|providerAuthMode)"\s*:\s*)"(?:anonymous|api_key|platform|managed)"/g,
+      `$1"${REDACTED_MARKER}"`
+    )
+    if (redactSensitiveText(scan) !== scan) throw new WebEvidencePolicyError()
+  }
   for (const id of plan.shortContentCopies.keys())
     if (containsShortWebContent(value, plan, id)) throw new WebEvidencePolicyError()
   for (const [id, restricted] of plan.restrictedText)

@@ -6,9 +6,16 @@ import { diagnosticText, projectDiagnosticError, type DiagnosticTextOptions } fr
 import { AGENT_FRAMEWORK_ID_VALUES, isAgentFrameworkId } from '../../shared/agent-framework-id'
 import { credentialDiagnosticSchema } from '../credential-identity/diagnostic'
 import {
+  isProviderPromptFailureCategory,
+  providerPromptFailureIdPattern
+} from '../../shared/provider-prompt-failure'
+import {
   OPENCODE_CLASSIFICATION_FAILURE_EVENT,
   openCodeClassificationDiagnosticSchema
 } from '../diagnostics/opencode-classification'
+import { FILM_FAILURE_CODES, FILM_PROVIDER_READINESS_REASONS } from '../research-video/diagnostics'
+import { researchVideoResolutionSchema } from '@aipoch/research-film/contracts'
+import { FILM_REVIEW_PHASES } from '../research-video/review-timing'
 
 /** Diagnostic projections keep only known evidence fields and bounded redacted error text. */
 type ObjectValue = Record<string, unknown>
@@ -487,17 +494,85 @@ export function projectDiagnosticLog(
       diagnostic.status = data.status
   }
   if (source.scope === 'research-video') {
+    if (FILM_FAILURE_CODES.some((code) => code === data.failureCode))
+      diagnostic.failureCode = data.failureCode
+    if (FILM_PROVIDER_READINESS_REASONS.some((reason) => reason === data.providerReadinessReason))
+      diagnostic.providerReadinessReason = data.providerReadinessReason
+    if (data.runtimeStatus === 'not_ready' || data.runtimeStatus === 'missing')
+      diagnostic.runtimeStatus = data.runtimeStatus
+    if (data.surface === 'electron' || data.surface === 'web') diagnostic.surface = data.surface
+    if (data.format === 'mp4') diagnostic.format = data.format
+    if (researchVideoResolutionSchema.options.some((resolution) => resolution === data.resolution))
+      diagnostic.resolution = data.resolution
+    if (
+      ['screenplay', 'script-review', 'animation', 'replay', 'scene-video'].some(
+        (phase) => phase === data.modelPhase
+      )
+    )
+      diagnostic.modelPhase = data.modelPhase
+    for (const key of ['resumeRequested', 'installNarration', 'modelUnavailable']) {
+      if (typeof data[key] === 'boolean') diagnostic[key] = data[key]
+    }
+    for (const key of ['filmStep', 'visualIssueCount', 'repairRound', 'maxRepairRounds']) {
+      if (Number.isSafeInteger(data[key]) && Number(data[key]) >= 0) diagnostic[key] = data[key]
+    }
+    if (
+      typeof data.filmDurationSeconds === 'number' &&
+      Number.isFinite(data.filmDurationSeconds) &&
+      data.filmDurationSeconds > 0
+    )
+      diagnostic.filmDurationSeconds = data.filmDurationSeconds
     if (identifier(data.invocationId))
       diagnostic.invocationId = diagnosticText(data.invocationId, options, 200)
     if (isAgentFrameworkId(data.frameworkId)) diagnostic.frameworkId = data.frameworkId
     if (identifier(data.providerId))
       diagnostic.providerId = diagnosticText(data.providerId, options, 200)
-    if (data.purpose === 'correction') diagnostic.purpose = data.purpose
+    if (['initial', 'correction', 'visual-repair'].includes(data.purpose as string))
+      diagnostic.purpose = data.purpose
+    if (
+      typeof data.providerFailureId === 'string' &&
+      providerPromptFailureIdPattern.test(data.providerFailureId)
+    )
+      diagnostic.providerFailureId = diagnosticText(data.providerFailureId, options, 160)
+    if (isProviderPromptFailureCategory(data.providerFailureCategory))
+      diagnostic.providerFailureCategory = data.providerFailureCategory
+    if (
+      typeof data.providerHttpStatus === 'number' &&
+      Number.isInteger(data.providerHttpStatus) &&
+      data.providerHttpStatus >= 400 &&
+      data.providerHttpStatus <= 599
+    )
+      diagnostic.providerHttpStatus = data.providerHttpStatus
+    if (
+      typeof data.animationFile === 'string' &&
+      /^anims\/[a-zA-Z0-9][\w-]{0,100}\.js$/.test(data.animationFile)
+    )
+      diagnostic.animationFile = data.animationFile
+    if (
+      source.msg === 'film animation syntax rejected' &&
+      typeof data.syntaxContext === 'string' &&
+      /^[()[\]{}<>.,:=;+*/?!&|'"` …-]{1,120}$/u.test(data.syntaxContext)
+    )
+      diagnostic.syntaxContext = data.syntaxContext
+    for (const key of ['maxOutputTokens', 'firstTextTimeoutMs']) {
+      if (Number.isSafeInteger(data[key]) && Number(data[key]) > 0) diagnostic[key] = data[key]
+    }
+    if (data.animationRole === 'shared' || data.animationRole === 'scene')
+      diagnostic.animationRole = data.animationRole
+    if (['draft', 'correction', 'checkpoint'].includes(data.validationAttempt as string))
+      diagnostic.validationAttempt = data.validationAttempt
     if (['generation', 'speech'].includes(data.workerRole as string))
       diagnostic.workerRole = data.workerRole
     if (data.lane === 0 || data.lane === 1) diagnostic.lane = data.lane
     if (typeof data.totalMs === 'number' && Number.isFinite(data.totalMs) && data.totalMs >= 0)
       diagnostic.totalMs = data.totalMs
+    if (
+      ['film review timing', 'film review load retry', 'film export load retry'].includes(
+        source.msg as string
+      ) &&
+      (data.aspect === '16x9' || data.aspect === '9x16')
+    )
+      diagnostic.aspect = data.aspect
     const stages = object(data.stagesMs)
     const stagesMs: ObjectValue = {}
     for (const phase of [
@@ -513,7 +588,10 @@ export function projectDiagnosticLog(
       'alignment',
       'mixing',
       'build',
-      'publishing'
+      'verifying',
+      'repairing',
+      'publishing',
+      ...(source.msg === 'film review timing' ? FILM_REVIEW_PHASES : [])
     ]) {
       const ms = stages[phase]
       if (typeof ms === 'number' && Number.isFinite(ms) && ms >= 0) stagesMs[phase] = ms

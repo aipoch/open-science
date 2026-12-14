@@ -4,22 +4,48 @@ import { isInvalidPackageArchive, type VerifiedArchive } from './archive'
 import { inspectSessionPackage } from './inspection'
 import { withFileIoPacing } from '../file-io-pacing'
 import { PackageCapacityError } from './capacity'
-import type { InspectionWorkerInput, InspectionWorkerMessage } from './inspection-worker'
+import type {
+  InspectionWorkerCommand,
+  InspectionWorkerInput,
+  InspectionWorkerMessage
+} from './inspection-worker'
 
 if (!parentPort) throw new Error('Session package inspection requires a worker.')
 const port = parentPort
 const input = workerData as InspectionWorkerInput
-const grants = new Map<number, () => void>()
+const controller = new AbortController()
+const { signal } = controller
+const paceGrants = new Map<number, PromiseWithResolvers<void>>()
+let prismaGrant: PromiseWithResolvers<void> | undefined
 let sequence = 0
-port.on('message', ({ id }: { id: number }) => {
-  const grant = grants.get(id)
-  grants.delete(id)
-  grant?.()
-})
 const post = (message: InspectionWorkerMessage): void => port.postMessage(message)
+port.on('message', (command: InspectionWorkerCommand) => {
+  switch (command.kind) {
+    case 'pace-granted':
+      paceGrants.get(command.id)?.resolve()
+      paceGrants.delete(command.id)
+      break
+    case 'prisma-granted':
+      prismaGrant?.resolve()
+      break
+    case 'cancel':
+      controller.abort()
+      prismaGrant?.reject(signal.reason)
+      for (const grant of paceGrants.values()) grant.reject(signal.reason)
+      paceGrants.clear()
+  }
+})
+const requestPrismaAccess = async (): Promise<void> => {
+  signal.throwIfAborted()
+  prismaGrant = Promise.withResolvers<void>()
+  post({ kind: 'prisma-request' })
+  await prismaGrant.promise
+  signal.throwIfAborted()
+}
 let lastProgressAt = 0
 let previousStage = ''
 const reportProgress = (progress: PackageProgress): void => {
+  if (signal.aborted) return
   const stage =
     progress.importStage ??
     (progress.totalBytes !== undefined
@@ -41,29 +67,36 @@ const reportProgress = (progress: PackageProgress): void => {
 }
 let verified: VerifiedArchive | undefined
 void withFileIoPacing(
-  (bytes) =>
-    new Promise<void>((resolve) => {
-      const id = sequence++
-      grants.set(id, resolve)
-      post({ kind: 'pace', id, bytes })
-    }),
+  async (bytes) => {
+    signal.throwIfAborted()
+    const id = sequence++
+    const grant = Promise.withResolvers<void>()
+    paceGrants.set(id, grant)
+    post({ kind: 'pace', id, bytes })
+    await grant.promise
+    signal.throwIfAborted()
+  },
   () =>
     inspectSessionPackage(
       input.path,
       input.directory,
-      new AbortController().signal,
+      signal,
       input.temporaryRoot,
       reportProgress,
       input.verifySource
         ? (result) => {
             verified = result
           }
-        : undefined
+        : undefined,
+      requestPrismaAccess
     )
 )
   .then(
-    (preview) => post({ kind: 'result', preview, ...(verified ? { verified } : {}) }),
-    (error: unknown) =>
+    (preview) => {
+      if (!signal.aborted) post({ kind: 'result', preview, ...(verified ? { verified } : {}) })
+    },
+    (error: unknown) => {
+      if (signal.aborted) return
       post({
         kind: 'error',
         message: (error instanceof Error
@@ -81,5 +114,6 @@ void withFileIoPacing(
             }
           : {})
       })
+    }
   )
   .finally(() => port.close())

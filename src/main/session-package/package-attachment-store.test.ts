@@ -40,7 +40,12 @@ const session = (scope: typeof identity): PersistedChatSession => ({
 })
 const createCommands = (
   root: string,
-  store: PackageAttachmentStore
+  store: PackageAttachmentStore,
+  resources?: NonNullable<
+    Parameters<
+      typeof createPackageAttachmentCommands
+    >[0]['sessionPackageService']['options']['resources']
+  >
 ): {
   commands: ReturnType<typeof createPackageAttachmentCommands>
   loadSession: Mock<(projectId: string, sessionId: string) => Promise<PersistedChatSession>>
@@ -73,7 +78,7 @@ const createCommands = (
       projectRepository: { get: vi.fn().mockResolvedValue({ id: 'project' }) },
       sessionRepository: { loadSession, loadSessionSummaries },
       sessionPackageService: {
-        options: { storageRoot: root },
+        options: { storageRoot: root, resources },
         packageAttachments: store
       }
     },
@@ -126,6 +131,69 @@ it('opens only the expected attachment version and preserves its allowlisted MIM
   } finally {
     await discardPackageAttachmentTransfers(operationId)
   }
+})
+
+it('checks resource status only for digest-verified imported attachments and inherited fork entries', async () => {
+  const { root, dir, store } = await fixture()
+  const matchAttachment = vi.fn().mockResolvedValue([{ name: 'Test', status: 'imported' }])
+  const { commands, loadSession } = createCommands(root, store, { matchAttachment })
+  const skill = { kind: 'skill' as const, id: 'test', name: 'Test' }
+  const bytes = Buffer.from('---\nname: test\n---\nInstructions')
+  await store.commit(identity, 'op', { baseRevision: 0, files: [], categories: [] }, false, [
+    { ...skill, archive: { fileName: 'SKILL.md', bytes } }
+  ])
+  const index = (await store.read(identity))!
+  const [file] = index.files
+  const request = { ...identity, attachmentId: file.id, expectedSha256: file.sha256 }
+  expect(await commands.resourceStatus(request)).toBeNull()
+  const receipt = {
+    importedAt: 1,
+    importId: 'import',
+    manifestChecksum: '0'.repeat(64),
+    sourceProjectId: 'original',
+    sourceSessionId: 'original'
+  }
+  let archivedAt: number | undefined
+  loadSession.mockImplementation(async (projectId, sessionId) => ({
+    ...session({ projectId, sessionId }),
+    ...(sessionId === 'session'
+      ? { packageOrigin: receipt, archivedAt }
+      : { forkOrigin: receipt, branchSource: { sessionId: 'session' } })
+  }))
+  expect(await commands.resourceStatus(request)).toEqual({
+    name: 'Test',
+    kind: 'skill',
+    sessionTitle: 'session',
+    items: [{ name: 'Test', status: 'imported' }]
+  })
+  expect(matchAttachment).toHaveBeenCalledWith('skill', 'SKILL.md', bytes)
+  const fork = { ...identity, sessionId: 'fork' }
+  const forkDir = join(dirname(dir), fork.sessionId)
+  await mkdir(forkDir)
+  await writeFile(join(forkDir, file.name), bytes)
+  await writeFile(join(forkDir, 'attachment.json'), JSON.stringify({ ...index, ...fork }))
+  expect(await commands.resourceStatus({ ...request, ...fork })).toMatchObject({
+    sessionTitle: 'session'
+  })
+  archivedAt = 2
+  await expect(commands.resourceStatus(request)).rejects.toThrow('Session unavailable.')
+  expect(await commands.resourceStatus({ ...request, ...fork })).toMatchObject({
+    items: [{ name: 'Test', status: 'imported' }]
+  })
+  await writeFile(
+    join(forkDir, 'attachment.json'),
+    JSON.stringify({ ...index, ...fork, files: [{ ...file, id: 'att_added' }] })
+  )
+  expect(
+    await commands.resourceStatus({ ...request, ...fork, attachmentId: 'att_added' })
+  ).toBeNull()
+  archivedAt = undefined
+  await expect(
+    commands.resourceStatus({ ...request, expectedSha256: '0'.repeat(64) })
+  ).rejects.toThrow(/changed/)
+  await writeFile(join(dir, file.name), Buffer.alloc(bytes.length))
+  await expect(commands.resourceStatus(request)).rejects.toThrow(/changed/)
+  expect(matchAttachment).toHaveBeenCalledTimes(3)
 })
 
 it('writes opted-in resource packages flat and retains built-in references without files', async () => {
@@ -533,4 +601,50 @@ it('streams edited Markdown pages while retaining untouched bytes and the origin
   expect(await readFile(join(dir, note.name), 'utf8')).toBe(
     original.slice(0, 65536) + '修改' + original.slice(131072)
   )
+})
+
+it('deletes one reviewed subtree in one revision, preserving moved files, notes and same-name siblings', async () => {
+  const { dir, store } = await fixture()
+  await store.commit(identity, 'op', {
+    baseRevision: 0,
+    categories: [],
+    files: [],
+    markdown: 'Keep this'
+  })
+  const initial = (await store.read(identity))!
+  const note = initial.files[0]
+  const categories = [
+    { id: 'cat_a', name: 'A' },
+    { id: 'cat_b', name: 'B' },
+    { id: 'cat_first', parentId: 'cat_a', name: 'Data' },
+    { id: 'cat_second', parentId: 'cat_b', name: 'Data' },
+    { id: 'cat_batch', parentId: 'cat_first', name: 'Batch' },
+    // This empty folder has already been removed from the draft.
+    { id: 'cat_empty', parentId: 'cat_batch', name: 'Empty' }
+  ].map((c) => ({ ...c, createdAt: note.addedAt }))
+  const files = ['cat_first', 'cat_batch', 'cat_second', 'cat_first'].map((categoryId, i) => ({
+    ...note,
+    categoryId,
+    id: 'att_' + i,
+    name: i + '.txt',
+    originalName: i + '.txt'
+  }))
+  const index = { ...initial, categories, files: [note, ...files] }
+  await writeFile(join(dir, 'attachment.json'), JSON.stringify(index))
+  for (const file of files) await writeFile(join(dir, file.name), 'Keep this')
+  const folder = {
+    categoryId: 'cat_first',
+    attachmentIds: new Set(['att_0', 'att_1'])
+  }
+  await expect(store.removeFolder(identity, folder, 0)).rejects.toThrow(/changed/)
+  await expect(
+    store.removeFolder(identity, { ...folder, attachmentIds: new Set(['att_0', note.id]) }, 1)
+  ).rejects.toThrow()
+  expect(await store.read(identity)).toEqual(index)
+  const next = await store.removeFolder(identity, folder, 1)
+  expect(next?.revision).toBe(2)
+  expect(next?.categories.map((c) => c.id)).toEqual(['cat_a', 'cat_b', 'cat_second'])
+  expect(next?.files).toEqual([note, files[2], { ...files[3], categoryId: null }])
+  await expect(readFile(join(dir, '1.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
+  expect(await readFile(join(dir, '3.txt'), 'utf8')).toBe('Keep this')
 })

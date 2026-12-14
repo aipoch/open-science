@@ -161,6 +161,7 @@ test('optimizes drafts without sending and persists project-specific templates',
     .fill('Prefer structured research tasks.')
   await page.screenshot({ path: testInfo.outputPath('project-optimization-settings.png') })
   await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(dialog).toBeHidden()
   page = await app.restart()
   await page.getByRole('button', { name: 'Prompt optimization', exact: true }).click()
   await page.locator('button[title="Prompt optimization"]').click()
@@ -177,6 +178,7 @@ test('optimizes drafts without sending and persists project-specific templates',
     DEFAULT_OPTIMIZATION_PROMPT
   )
   await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(dialog).toBeHidden()
   expect(
     await page.evaluate(
       async () =>

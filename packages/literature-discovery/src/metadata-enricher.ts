@@ -5,6 +5,12 @@ import {
   type DiscoveryReference,
   type LiteratureMetadataField
 } from './contracts.js'
+import {
+  isTemporaryLookupFailure,
+  preferredLookupFailure,
+  MetadataEnrichmentError,
+  type LiteratureLookupFailure
+} from './provider-error.js'
 import { normalizeIdentifier } from './identifiers.js'
 import type { MetadataCatalog } from './ports.js'
 import { mergeMetadata, reviewIdentifiers, setLookupIdentifier } from './metadata-merge.js'
@@ -73,12 +79,28 @@ class LiteratureMetadataEnricher<Item extends DiscoveryReference = DiscoveryRefe
             entry.scheme !== identifier.scheme
         )
       : undefined
-    let discovery: Awaited<ReturnType<LiteratureReferenceResolver['lookup']>>
+    const lookup = async (reference: string): ReturnType<LiteratureReferenceResolver['lookup']> => {
+      const failures: LiteratureLookupFailure[] = []
+      try {
+        return await resolver.lookup(reference, undefined, (failure) => failures.push(failure))
+      } catch (error) {
+        const selected = preferredLookupFailure(failures)
+        if (!selected) throw error
+        throw new MetadataEnrichmentError(selected, error)
+      }
+    }
+    let discovery: Awaited<ReturnType<typeof lookup>>
     try {
-      discovery = await resolver.lookup(`${identifier.scheme}:${value}`)
+      discovery = await lookup(`${identifier.scheme}:${value}`)
     } catch (error) {
       if (!alternative) throw error
-      discovery = await resolver.lookup(`${alternative.scheme}:${alternative.value}`)
+      try {
+        discovery = await lookup(`${alternative.scheme}:${alternative.value}`)
+      } catch (other) {
+        if (error instanceof MetadataEnrichmentError && isTemporaryLookupFailure(error.failure))
+          throw error
+        throw other
+      }
       if (!identitiesAgree(lookupItem, discovery.item)) throw error
     }
     if (!identitiesAgree(lookupItem, discovery.item))

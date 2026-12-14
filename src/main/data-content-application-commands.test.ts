@@ -425,6 +425,7 @@ const WRAPPED_COMMAND_KEYS = [
   'packageAttachmentCancelDrop',
   'packageAttachmentList',
   'packageAttachmentRead',
+  'packageAttachmentResourceStatus',
   'packageAttachmentDelete',
   'packageAttachmentStageForChat',
 
@@ -597,6 +598,7 @@ describe('Data and content application commands', () => {
     const router = createApplicationCommandRouter()
     const deps = createDependencies()
     const owner = {
+      resourceStatus: vi.fn().mockResolvedValue(null),
       list: vi.fn().mockResolvedValue([]),
       read: vi
         .fn()
@@ -654,9 +656,9 @@ describe('Data and content application commands', () => {
       )
     ).toEqual(Array(4).fill('rejected'))
     expect(deps.withDataRootWrite).not.toHaveBeenCalled()
-    Object.keys(owner).forEach(() =>
+    for (let index = 0; index < 4; index++) {
       deps.withDataRootWrite.mockRejectedValueOnce(new Error('Storage migration in progress'))
-    )
+    }
     const guarded = await invokeAll(remoteCaller)
     expect(guarded.map((result) => result.status)).toEqual(Array(4).fill('rejected'))
     Object.values(owner).forEach((operation) => expect(operation).not.toHaveBeenCalled())
@@ -666,6 +668,14 @@ describe('Data and content application commands', () => {
     expect(deps.withDataRootWrite).toHaveBeenCalledTimes(8)
     expect(owner.list).toHaveBeenCalledWith(project)
     expect(owner.read).toHaveBeenCalledWith(file)
+    const query = dataContentApplicationCommands.packageAttachmentResourceStatus
+    await expect(
+      router.dispatcher.invoke(query, invocation([removal], remoteCaller))
+    ).rejects.toThrow()
+    await expect(
+      router.dispatcher.invoke(query, invocation([removal], electronCaller))
+    ).resolves.toBeNull()
+    expect(owner.resourceStatus).toHaveBeenCalledWith(removal)
     expect(owner.delete).toHaveBeenCalledWith(removal)
     expect(owner.stageForChat).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -684,12 +694,23 @@ describe('Data and content application commands', () => {
       playerPath: '/host/player.html',
       sourcePath: '/host/source.zip'
     }
+    const animation = {
+      animationFile: 'anims/plot.js',
+      role: 'shared',
+      completed: 2,
+      total: 5,
+      category: 'syntax'
+    }
     const status = vi.fn(async () => ({
       result: film,
+      animationFailure: { ...animation, syntaxMessage: 'Unexpected token in /host/private.js' },
       error: '/host/model.log',
       blockingSession: { projectId: 'other', sessionId: 'private' }
     }))
-    const start = vi.fn(async () => ({}))
+    const start = vi.fn(async () => ({
+      error: 'Invalid script',
+      animationFailure: { ...animation, animationFile: '/host/private.js', syntaxMessage: '' }
+    }))
     const cancel = vi.fn()
     const router = createApplicationCommandRouter()
     registerDataContentApplicationCommands(router.registrar, {
@@ -706,9 +727,19 @@ describe('Data and content application commands', () => {
       [scope],
       remoteCaller
     ).result
-    expect(card).toMatchObject({ result: { id: film.id, duration: 46 } })
+    expect(card).toMatchObject({
+      result: { id: film.id, duration: 46 },
+      animationFailure: animation
+    })
     expect(JSON.stringify(card)).not.toMatch(/\/host|private|playerPath|sourcePath/)
-    await dispatchCommand(router, 'researchVideoPresentationStart', [scope], remoteCaller).result
+    const started = await dispatchCommand(
+      router,
+      'researchVideoPresentationStart',
+      [scope],
+      remoteCaller
+    ).result
+    expect(started).not.toHaveProperty('animationFailure')
+    expect(started).toMatchObject({ error: 'Research film generation failed.' })
     expect(start).toHaveBeenCalledExactlyOnceWith(scope, 'web')
     await expect(
       dispatchCommand(
@@ -967,6 +998,7 @@ describe('Data and content application commands', () => {
         'packageAttachments:cancel-dropped-paths',
         'packageAttachments:list',
         'packageAttachments:read',
+        'packageAttachments:resource-status',
         'packageAttachments:delete',
         'packageAttachments:stage-for-chat',
         'project-files:get-overview',

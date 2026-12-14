@@ -2,6 +2,11 @@ import type { SessionNotification } from '@agentclientprotocol/sdk'
 import type { AcpRuntimeEvent, AcpRuntimeEventLevel } from '../../shared/acp'
 import type { AgentFrameworkId } from '../../shared/settings'
 import { isRecord } from '../value-guards'
+import {
+  isProviderPromptFailureCategory,
+  providerPromptFailureIdPattern,
+  type ProviderPromptFailure
+} from '../../shared/provider-prompt-failure'
 
 // Adapters mark operational text at its source, independently of the framework identifier.
 // This marker belongs on agent_message_chunk._meta, never inside model-authored text.
@@ -14,7 +19,10 @@ const CODEX_CONTEXT_COMPACTED_NOTICE = "*Context compacted to fit the model's co
 const MAX_NOTICE_TEXT_LENGTH = 2000
 
 /** Inspect the current prompt response, never an uncorrelated session update. */
-export function extractProviderPromptFailure(meta: unknown): 'error' | 'invalid' | undefined {
+export function extractProviderPromptFailure(
+  meta: unknown,
+  framework?: AgentFrameworkId
+): ProviderPromptFailure | 'invalid' | undefined {
   if (!isRecord(meta) || !isRecord(meta.jetbrains) || !isRecord(meta.jetbrains.air))
     return undefined
   const air = meta.jetbrains.air
@@ -24,23 +32,53 @@ export function extractProviderPromptFailure(meta: unknown): 'error' | 'invalid'
     air.version !== 1 ||
     !isRecord(failure) ||
     typeof failure.id !== 'string' ||
-    failure.id.length === 0 ||
+    !providerPromptFailureIdPattern.test(failure.id) ||
     typeof failure.revision !== 'number' ||
     !Number.isSafeInteger(failure.revision) ||
     failure.revision < 0 ||
     (failure.severity !== 'warning' && failure.severity !== 'error')
   )
     return 'invalid'
-  return failure.severity === 'error' ? 'error' : undefined
+  if (failure.severity === 'warning') return undefined
+  // Only accept a numeric status attached to this final outcome. Adapter prose and earlier
+  // session updates do not prove which request an HTTP failure belongs to.
+  const httpStatus = failure.httpStatus
+  let category = isProviderPromptFailureCategory(failure.category) ? failure.category : undefined
+  if (framework === 'claude-code' && Array.isArray(failure.actions)) {
+    // The pinned Claude ACP distinguishes exhausted account quota from turn limits and rate
+    // limits through its action policy. The generic AIR category "limit" alone is ambiguous.
+    if (
+      failure.category === 'access' &&
+      failure.actions.length === 1 &&
+      failure.actions[0] === 'login'
+    )
+      category = 'auth'
+    else if (failure.category === 'limit' && failure.actions.length === 0) category = 'quota'
+  }
+  return Object.freeze({
+    id: failure.id,
+    revision: failure.revision,
+    ...(category === undefined ? {} : { category }),
+    ...(typeof httpStatus === 'number' &&
+    Number.isInteger(httpStatus) &&
+    httpStatus >= 400 &&
+    httpStatus <= 599
+      ? { httpStatus }
+      : {})
+  })
 }
 
 // Pi 0.1.8 already supplies provenance at these two producers. Accept only their verified
 // shapes: extra fields may describe a terminal outcome or an unknown future producer.
-function piNoticeLevel(meta: unknown): AcpRuntimeEventLevel | undefined {
+function piNoticeLevel(
+  meta: unknown,
+  allowOtherNotices: boolean
+): AcpRuntimeEventLevel | undefined {
   if (!isRecord(meta) || Object.keys(meta).length !== 1 || !isRecord(meta.pi)) return undefined
   const pi = meta.pi
   if (Object.keys(pi).length !== 1) return undefined
   if (Object.hasOwn(pi, 'notice') && pi.notice === 'auto_retry') return 'warning'
+  if (!allowOtherNotices) return undefined
   if (
     Object.hasOwn(pi, 'notify') &&
     isRecord(pi.notify) &&
@@ -58,7 +96,8 @@ function piNoticeLevel(meta: unknown): AcpRuntimeEventLevel | undefined {
 export function normalizeProviderSessionNotice(
   notification: Readonly<SessionNotification>,
   framework: AgentFrameworkId | undefined,
-  event: AcpRuntimeEvent
+  event: AcpRuntimeEvent,
+  allowOtherNotices = true
 ): AcpRuntimeEvent {
   if (
     notification.update.sessionUpdate !== 'agent_message_chunk' ||
@@ -76,8 +115,11 @@ export function normalizeProviderSessionNotice(
     framework === 'pi' &&
     notification.update.messageId === undefined &&
     event.messageId === undefined
-      ? piNoticeLevel(meta)
+      ? piNoticeLevel(meta, allowOtherNotices)
       : undefined
+  // Only Pi's verified retry diagnostic is separated in ordinary chat. Other producers retain
+  // their existing visible message path unless the caller explicitly opts in to notice routing.
+  if (!allowOtherNotices && piLevel === undefined) return event
   let level: AcpRuntimeEventLevel
   if (meta && Object.hasOwn(meta, PROVIDER_NOTICE_META_KEY)) {
     const notice = meta[PROVIDER_NOTICE_META_KEY]

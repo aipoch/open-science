@@ -175,11 +175,13 @@ type ApplicationCommandCompositionDependencies = Readonly<{
 
 const ELECTRON_NATIVE_COMMAND_NAMES = Object.freeze([
   'acp:continue-notebook-execution',
+  'acp:set-foreground-sessions',
   'resource-recording:get-state',
   'resource-recording:start',
   'resource-recording:stop',
   ...pdfTranslationApplicationCommandGroup.commands.map(({ name }) => name),
   'office-preview:open',
+  'packageAttachments:resource-status',
   'packageAttachments:expand-dropped-paths',
   'packageAttachments:cancel-dropped-paths',
   'office-preview:attach-frame',

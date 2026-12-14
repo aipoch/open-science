@@ -79,6 +79,7 @@ function nativeFilmCamera({ camera, renderer, scene, entries, room, sourceRoom }
   const forward = camera.getWorldDirection(home.clone()),
     nativeFov = camera.fov
   const rad = Math.PI / 180
+  const detailDirections = new Map()
   let bounds, lastWidth, lastHeight
   function calibrate(beforeMeasure) {
     const width = canvas.clientWidth,
@@ -95,6 +96,7 @@ function nativeFilmCamera({ camera, renderer, scene, entries, room, sourceRoom }
     camera.fov = nativeFov
     camera.updateProjectionMatrix()
     renderer.render(scene, camera)
+    measureDetailDirections()
     try {
       bounds = room ? null : filmOverviewBounds(canvas)
     } catch {
@@ -149,7 +151,7 @@ function nativeFilmCamera({ camera, renderer, scene, entries, room, sourceRoom }
   const detailBounds = new Map()
   function exhibitBounds(entry, center) {
     const object = entry.detail
-    if (!object || !entry.radius) return { center, radius: entry.radius }
+    if (!object?.isObject3D || !entry.radius) return { center, radius: entry.radius }
     const previous = detailBounds.get(entry)
     if (previous && previous.width === lastWidth && previous.height === lastHeight) return previous
     // Include both the exhibit and the graph or other geometry opened by its scientific control.
@@ -177,6 +179,53 @@ function nativeFilmCamera({ camera, renderer, scene, entries, room, sourceRoom }
     const result = { center, radius, width: lastWidth, height: lastHeight }
     detailBounds.set(entry, result)
     return result
+  }
+  // Plan once on the unanimated scene, before any shot opens an exhibit. Backward
+  // seeks, control changes and camera transitions all use the same viewing side.
+  function measureDetailDirections() {
+    detailDirections.clear()
+    const blockers = []
+    for (const entry of new Set(entries.values())) {
+      if (entry.world?.isVector3 && entry.radius > 0)
+        blockers.push({ entry, center: entry.world.clone(), radius: entry.radius })
+    }
+    for (const [key, entry] of entries) {
+      const roomPose = room?.station(key, { width: 1, height: 1 }, camera.aspect)
+      const object = roomPose
+        ? room.detail(key)
+        : (entry.detail ?? (!entry.view && !entry.normal && entry.obj))
+      if (!object || entry.normal || (!roomPose && !(entry.centre ?? entry.world ?? entry.pos)))
+        continue
+      const points = filmDetailPoints(object)
+      if (!points.some(({ point }) => point.distanceToSquared(points[0].point) > 1e-12)) continue
+      const pose = roomPose ?? station(key, { width: 1, height: 1 }, { x: 0 })
+      const outward = pose.direction.clone().negate()
+      const direction = filmDetailDirection(
+        points,
+        pose.center,
+        outward,
+        camera.up,
+        pose.eye.distanceTo(pose.center),
+        blockers.filter(
+          (b) => b.entry !== entry || (object === entry.detail && object !== entry.obj)
+        ),
+        room?.containsEye
+      )
+      if (direction !== outward) detailDirections.set(key, direction)
+    }
+    // Some controls populate their geometry only when first opened.
+    detailBounds.clear()
+  }
+  function detailPose(key, pose) {
+    const outward = detailDirections.get(key)
+    if (outward) {
+      const distance = pose.eye.distanceTo(pose.center)
+      const eye = pose.center.clone().addScaledVector(outward, distance)
+      if (room && !room.containsEye(eye)) return pose
+      pose.eye.copy(eye)
+      pose.direction.copy(outward).negate()
+    }
+    return pose
   }
   function station(key, viewport, panel) {
     const roomPose = room?.station(key, viewport, camera.aspect)
@@ -206,7 +255,7 @@ function nativeFilmCamera({ camera, renderer, scene, entries, room, sourceRoom }
   }
   function endpoint(shot, viewport, panel, subject) {
     if (!shot.exhibit) return overview(shot.opening, viewport)
-    const pose = station(shot.exhibit, viewport, panel)
+    const pose = detailPose(shot.exhibit, station(shot.exhibit, viewport, panel))
     if (!subject || subject.key !== shot.exhibit) return pose
     // The source figure leaves its printed sheet. Follow the live geometry instead of the desk.
     const group = subject.group
@@ -284,7 +333,7 @@ function nativeFilmCamera({ camera, renderer, scene, entries, room, sourceRoom }
     }
     camera.fov = (2 * Math.atan(a.tan + (b.tan - a.tan) * progress)) / rad
     camera.updateProjectionMatrix()
-    const panelFocus = room ? (frame.panelOpacity ?? 1) : 1
+    const panelFocus = frame.panelOpacity ?? 1
     const fromX = from.exhibit ? a.x * panelFocus : a.x
     const toX = to.exhibit ? b.x * panelFocus : b.x
     camera.projectionMatrix.elements[8] -= 2 * (fromX + (toX - fromX) * progress)
@@ -320,4 +369,185 @@ function nativeFilmCamera({ camera, renderer, scene, entries, room, sourceRoom }
     }
   }
   return { calibrate, draw }
+}
+
+// Compare nearby camera directions using the source detail's actual shape. Only sample
+// geometry in memory. Rendering trial views on the live canvas flashes during playback.
+function filmDetailPoints(object) {
+  if (!object?.isObject3D) return []
+  object.updateWorldMatrix(true, true)
+  const parts = []
+  function visit(node) {
+    if (node !== object && !node.visible) return
+    const position = node.geometry?.attributes.position
+    if (position?.count && (node.isMesh || node.isLine || node.isPoints)) {
+      // Keep the source view for deforming or instanced models and textured surfaces,
+      // where raw vertices can misrepresent the shape or turn a readable label away.
+      const materials = Array.isArray(node.material) ? node.material : [node.material]
+      if (materials.every((m) => m?.visible === false)) return
+      if (
+        node.isSkinnedMesh ||
+        node.isInstancedMesh ||
+        node.morphTargetInfluences?.length ||
+        materials.some((m) => m?.map || m?.side !== materials[0]?.side)
+      )
+        return false
+      parts.push(node)
+    }
+    for (const child of node.children) if (visit(child) === false) return false
+  }
+  if (visit(object) === false) return []
+  const points = []
+  const partCount = Math.min(32, parts.length)
+  for (let i = 0; i < partCount; i++) {
+    const part = parts[Math.floor((i * parts.length) / partCount)]
+    const geometry = part.geometry
+    const { position, normal } = geometry.attributes
+    const side = (Array.isArray(part.material) ? part.material[0] : part.material)?.side
+    const normalMatrix =
+      part.isMesh && normal && (side === 0 || side === 1)
+        ? part.normalMatrix.clone().getNormalMatrix(part.matrixWorld)
+        : null
+    const start = geometry.drawRange.start
+    const length = Math.min(geometry.drawRange.count, (geometry.index ?? position).count - start)
+    const count = Math.min(40, length)
+    for (let j = 0; j < count; j++) {
+      const slot = start + Math.round((j * (length - 1)) / Math.max(1, count - 1))
+      const index = geometry.index ? geometry.index.getX(slot) : slot
+      const point = object.position
+        .clone()
+        .fromBufferAttribute(position, index)
+        .applyMatrix4(part.matrixWorld)
+      if (![point.x, point.y, point.z].every(Number.isFinite)) continue
+      const facing =
+        normalMatrix &&
+        object.position
+          .clone()
+          .fromBufferAttribute(normal, index)
+          .applyNormalMatrix(normalMatrix)
+          .multiplyScalar(side === 1 ? -1 : 1)
+      points.push({ point, facing })
+    }
+  }
+  return points
+}
+
+// Coordinates below are relative to the camera target, with Y up and Z toward
+// the source camera's horizontal bearing. No global viewing side is preferred.
+function filmDetailOrbit(points, blockers, distance, pitch, acceptsDirection) {
+  if (points.length < 3 || !(distance > 0)) return null
+  function score(yaw, elevation) {
+    const angle = pitch + elevation
+    if (Math.abs(angle) >= Math.PI / 2) return 0
+    const c = Math.cos(yaw),
+      s = Math.sin(yaw),
+      h = Math.cos(angle),
+      v = Math.sin(angle)
+    const dx = s * h,
+      dy = v,
+      dz = c * h
+    if (acceptsDirection && !acceptsDirection(dx, dy, dz)) return 0
+    const eyeX = distance * dx,
+      eyeY = distance * dy,
+      eyeZ = distance * dz
+    let visible = 0,
+      sumX = 0,
+      sumY = 0,
+      sumXX = 0,
+      sumXY = 0,
+      sumYY = 0
+    for (const point of points) {
+      const horizontal = point.x * s + point.z * c
+      const depth = distance - horizontal * h - point.y * v
+      if (depth <= 0) continue
+      const rayX = point.x - eyeX,
+        rayY = point.y - eyeY,
+        rayZ = point.z - eyeZ
+      const face = point.facing
+      if (face && face.x * rayX + face.y * rayY + face.z * rayZ >= 0) continue
+      const lengthSq = rayX * rayX + rayY * rayY + rayZ * rayZ
+      const blocked = blockers.some((blocker) => {
+        const x = blocker.x - eyeX,
+          y = blocker.y - eyeY,
+          z = blocker.z - eyeZ
+        const along = (x * rayX + y * rayY + z * rayZ) / lengthSq
+        const nearest = Math.max(0, Math.min(1, along))
+        return (
+          (x - nearest * rayX) ** 2 + (y - nearest * rayY) ** 2 + (z - nearest * rayZ) ** 2 <
+          blocker.radius ** 2
+        )
+      })
+      if (blocked) continue
+      const x = (point.x * c - point.z * s) / depth,
+        y = (point.y * h - horizontal * v) / depth
+      visible++
+      sumX += x
+      sumY += y
+      sumXX += x * x
+      sumXY += x * y
+      sumYY += y * y
+    }
+    if (visible < 3) return 0
+    // Projected spread along two independent axes collapses for an edge-on shape.
+    // Penalize hidden samples even when the remaining extremities span a large area.
+    const det =
+      (sumXX - (sumX * sumX) / visible) * (sumYY - (sumY * sumY) / visible) -
+      (sumXY - (sumX * sumY) / visible) ** 2
+    const sourceAlignment = Math.cos(pitch) * dz + Math.sin(pitch) * dy
+    return (
+      (Math.sqrt(Math.max(0, det)) / visible) *
+      (visible / points.length) ** 2 *
+      (0.9 + 0.1 * sourceAlignment)
+    )
+  }
+  const original = score(0, 0),
+    rad = Math.PI / 180
+  let best = null,
+    bestScore = original * 1.2 + 1e-12
+  const bearings = [0, -35, 35, -65, 65]
+  if (!original && points.some((p) => p.facing)) bearings.push(-120, 120, 180)
+  for (const yaw of bearings) {
+    for (const elevation of [0, 20, -15]) {
+      if (!yaw && !elevation) continue
+      const value = score(yaw * rad, elevation * rad)
+      if (value <= bestScore) continue
+      bestScore = value
+      const angle = pitch + elevation * rad
+      best = [
+        Math.sin(yaw * rad) * Math.cos(angle),
+        Math.sin(angle),
+        Math.cos(yaw * rad) * Math.cos(angle)
+      ]
+    }
+  }
+  return best
+}
+
+function filmDetailDirection(points, center, outward, up, distance, blockers, acceptsEye) {
+  const tilt = outward.dot(up)
+  if (Math.abs(tilt) > 0.96) return outward
+  const right = up.clone().cross(outward).normalize(),
+    front = right.clone().cross(up)
+  function components(vector) {
+    return { x: vector.dot(right), y: vector.dot(up), z: vector.dot(front) }
+  }
+  function relative(point) {
+    return components(point.clone().sub(center))
+  }
+  function direction(x, y, z) {
+    return right.clone().multiplyScalar(x).addScaledVector(up, y).addScaledVector(front, z)
+  }
+  const obstacles = blockers.map((b) => ({ ...relative(b.center), radius: b.radius }))
+  const choice = filmDetailOrbit(
+    points.map(({ point, facing }) => ({
+      ...relative(point),
+      facing: facing && components(facing)
+    })),
+    obstacles,
+    distance,
+    Math.asin(tilt),
+    acceptsEye &&
+      ((x, y, z) => acceptsEye(center.clone().addScaledVector(direction(x, y, z), distance)))
+  )
+  return choice ? direction(...choice) : outward
 }

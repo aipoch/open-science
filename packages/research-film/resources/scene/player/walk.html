@@ -263,6 +263,20 @@
         text-wrap: balance;
         pointer-events: none;
       }
+      #captions .caption-zh,
+      #captions .caption-en {
+        display: block;
+      }
+      #captions .caption-zh {
+        color: #f5db91;
+        font-size: 0.88em;
+      }
+      #captions .caption-en {
+        overflow-wrap: anywhere;
+      }
+      #captions .caption-zh + .caption-en {
+        margin-top: 0.08em;
+      }
       #captions span {
         white-space: nowrap;
       }
@@ -342,8 +356,8 @@
           font-size: 12px;
           padding: 6px;
         }
-        #full {
-          display: none;
+        #rail {
+          flex-wrap: wrap;
         }
       }
       html.render main {

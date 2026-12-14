@@ -1,6 +1,10 @@
 import { expect, it } from 'vitest'
 
-import { literatureFailure, LiteratureProviderError } from '../src/provider-error.js'
+import {
+  literatureFailure,
+  literatureLookupFailure,
+  LiteratureProviderError
+} from '../src/provider-error.js'
 
 it.each([
   [new LiteratureProviderError(401), 'authentication', false],
@@ -26,3 +30,28 @@ it.each([
     expect(JSON.stringify(failure)).not.toMatch(/secret|https/)
   }
 )
+
+it.each([
+  [404, 'not-found'],
+  [429, 'rate-limit'],
+  [401, 'authentication'],
+  [403, 'authentication'],
+  [408, 'timeout'],
+  [504, 'timeout'],
+  [500, 'service-unavailable'],
+  [503, 'service-unavailable']
+])(
+  'classifies lookup HTTP %i without confusing a server response with connectivity',
+  (status, reason) => {
+    expect(
+      literatureLookupFailure(new LiteratureProviderError(status as number), 'datacite')
+    ).toEqual({ source: 'datacite', reason })
+  }
+)
+
+it('does not infer network failures from arbitrary exception messages', () => {
+  expect(literatureLookupFailure(new Error('secret: network failed'), 'arxiv')).toEqual({
+    source: 'arxiv',
+    reason: 'unknown'
+  })
+})

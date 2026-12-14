@@ -52,10 +52,12 @@ const INSTALLED_BUT_NOT_DELIVERED_EVENTS = {} as const satisfies Record<
 const GENERATED_SOURCE_OMISSIONS = [
   'artifacts.onReproducibilityCheckChanged',
   'acp.continueNotebookExecution',
+  'acp.setForegroundSessions',
   'update.openProcessManager',
   'researchVideo.onActivityChanged',
   'packageAttachments.expandDroppedPaths',
   'packageAttachments.cancelDroppedPaths',
+  'packageAttachments.resourceStatus',
   'packagePresentation.getState',
   'packagePresentation.onStateChanged',
   'packagePresentation.cancelTransfer',
