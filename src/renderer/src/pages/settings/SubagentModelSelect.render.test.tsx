@@ -465,6 +465,35 @@ describe('SessionDetailsModelSelect', () => {
     expect(effort?.textContent).toContain('None')
     act(() => root.unmount())
   })
+
+  it('disables effort with Same as main model when the active model is stale', () => {
+    useSettingsStore.setState({
+      activeProviderId: 'deepseek',
+      activeModel: 'removed-model',
+      providers: [
+        {
+          id: 'deepseek',
+          type: 'official',
+          vendorId: 'deepseek',
+          name: 'DeepSeek',
+          apiEndpoints: ['chat-completions'],
+          models: ['deepseek-flash'],
+          supportsImageInput: true,
+          hasKey: true,
+          needsKey: false
+        }
+      ]
+    })
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    act(() => root.render(<SessionDetailsModelSelect />))
+
+    const effort = document.body.querySelector<HTMLButtonElement>(
+      '[aria-label="Session details model Reasoning effort"]'
+    )
+    expect(effort?.disabled).toBe(true)
+    expect(effort?.textContent).toContain('Same as main model')
+    act(() => root.unmount())
+  })
 })
 
 describe('VisionModelSelect', () => {

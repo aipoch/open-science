@@ -262,19 +262,32 @@ export const buildConfiguredModelCatalog = (
 }
 
 // Resolves the effective model for an active provider against the active framework's catalog.
-// Matches provider-runtime-projection: Team providers without a saved or requested default pick
-// the first model compatible with the active framework rather than any non-empty-protocol model.
+// Matches provider-runtime-projection: stale pinned models return undefined instead of silently
+// falling back, and Team providers without a saved or requested default pick the first model
+// compatible with the active framework rather than any non-empty-protocol model.
 export const resolveEffectiveCatalogModel = (
   provider: ProviderView | undefined,
   requestedModel: string | undefined,
   catalog: readonly ConfiguredModelCatalogEntry[]
 ): string | undefined => {
   if (!provider) return undefined
+  const availableModels = provider.models ?? []
+  const pinned = requestedModel ?? provider.model
+  if (
+    (provider.modelCatalog && pinned && !availableModels.includes(pinned)) ||
+    (provider.type === 'custom' && provider.localModels?.length === 0) ||
+    (provider.type === TEAM_PROVIDER_TYPE && availableModels.length === 0)
+  ) {
+    return undefined
+  }
+  if (requestedModel && availableModels.length > 0 && !availableModels.includes(requestedModel)) {
+    return undefined
+  }
   if (provider.type === TEAM_PROVIDER_TYPE) {
-    const availableModels = provider.models ?? []
-    if (availableModels.length === 0) return undefined
-    if (requestedModel && availableModels.includes(requestedModel)) return requestedModel
-    if (provider.model && availableModels.includes(provider.model)) return provider.model
+    if (requestedModel) return requestedModel
+    if (provider.model) {
+      return availableModels.includes(provider.model) ? provider.model : undefined
+    }
     return catalog.find(
       (entry) => entry.providerId === provider.id && entry.selectable && entry.model
     )?.model

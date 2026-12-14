@@ -595,4 +595,38 @@ describe('ScenarioModelList', () => {
 
     act(() => root.unmount())
   })
+
+  it('omits the effort badge and disables the effort select when the active model is stale', () => {
+    useSettingsStore.setState({
+      activeProviderId: 'deepseek',
+      activeModel: 'removed-model',
+      providers: [
+        {
+          id: 'deepseek',
+          type: 'official',
+          vendorId: 'deepseek',
+          name: 'DeepSeek',
+          apiEndpoints: ['chat-completions'],
+          models: ['deepseek-flash'],
+          supportsImageInput: true,
+          hasKey: true,
+          needsKey: false
+        }
+      ]
+    })
+    const root = renderList()
+
+    const sessionDetailsRow = rowButton('Session details')
+    expect(sessionDetailsRow?.textContent).toContain('Same as main model')
+    expect(sessionDetailsRow?.querySelector('[data-slot="badge"]')).toBeNull()
+
+    act(() => sessionDetailsRow?.click())
+    const effort = document.body.querySelector<HTMLButtonElement>(
+      '[aria-label="Session details model Reasoning effort"]'
+    )
+    expect(effort?.disabled).toBe(true)
+    expect(effort?.textContent).toContain('Same as main model')
+
+    act(() => root.unmount())
+  })
 })
