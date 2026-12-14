@@ -297,6 +297,8 @@ export type AcpRuntimeOptions = {
   // deterministic.
   resumeTimeoutMs?: number
   cancelTimeoutMs?: number
+  // A shared inference process can retire after its other requests finish.
+  onInferenceCancelTimeout?: (sessionId: string) => void
   setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>
   clearTimer?: (handle: ReturnType<typeof setTimeout>) => void
   // Per-session cumulative inlined-image budget in base64 bytes. Defaults to MAX_SESSION_INLINE_IMAGE_BYTES;
@@ -427,6 +429,7 @@ export type AcpRuntimeNotebookOptions = {
     }
   ) => void
   clearArtifactTurnBinding?: (sessionId: string, ownerExecutionId: string) => void | Promise<void>
+  isShellDraining?: (sessionId: string, ownerExecutionId: string) => boolean
   prepareTurnInputs?: (request: {
     projectId: string
     appSessionId: string

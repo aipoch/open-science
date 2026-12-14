@@ -14663,7 +14663,7 @@ describe('ACP runtime session management', () => {
     await runtime.sendPrompt({ sessionId: 'directory-session', text: 'find the data' })
     const first = agent.prompts.at(-1)?.text ?? ''
     expect(first).toContain('<open_science_local_access>')
-    expect(first).toContain('Current working directory: "/workspace"')
+    expect(first).toContain(`Current working directory: ${JSON.stringify(resolve('/workspace'))}`)
     expect(first).not.toContain('Local folder access has changed.')
     // An unchanged grant set is not re-delivered on the next turn.
     await runtime.sendPrompt({ sessionId: 'directory-session', text: 'summarize' })
@@ -19213,7 +19213,7 @@ describe('ACP runtime session management', () => {
     }
   })
 
-  it('completes unexpected-close cleanup when one reviewer bridge unregister throws', async () => {
+  it('preserves each reviewer bridge scope decision during unexpected-close cleanup', async () => {
     const process = new FakeAgentProcess()
     const fakeAgent = startFakeAgent(process, ['reviewer-one', 'reviewer-two'], {
       modes: createModes(['read-only', 'agent', 'agent-full-access'], 'read-only')
@@ -19221,7 +19221,7 @@ describe('ACP runtime session management', () => {
     const { lease, release } = createBackendLeaseHarness()
     lease.unregisterReviewerSession = vi.fn((sessionId: string) => {
       if (sessionId === 'reviewer-one') throw new Error('reviewer unregister failed')
-      return false
+      return true
     })
     const runtime = new AcpRuntime({
       appVersion: '0.1.0',
@@ -19244,8 +19244,8 @@ describe('ACP runtime session management', () => {
         }
       ]
     }
-    await runtime.buildReviewerSession(reviewerRequest)
-    await runtime.buildReviewerSession(reviewerRequest)
+    const first = await runtime.buildReviewerSession(reviewerRequest)
+    const second = await runtime.buildReviewerSession(reviewerRequest)
     const reviewerCwds = fakeAgent.newSessions.map(({ cwd }) => cwd)
     await runtime.requestProviderReconnect()
     const handleConnectionClosed = (
@@ -19259,6 +19259,9 @@ describe('ACP runtime session management', () => {
       expect(lease.unregisterReviewerSession).toHaveBeenCalledWith('reviewer-one')
       expect(lease.unregisterReviewerSession).toHaveBeenCalledWith('reviewer-two')
       expect(reviewerSessionIds(runtime).size).toBe(0)
+      expect(runtime.disposeReviewerSession(first.session).reviewerBridgeScoped).toBe(false)
+      expect(runtime.disposeReviewerSession(second.session).reviewerBridgeScoped).toBe(true)
+      expect(lease.unregisterReviewerSession).toHaveBeenCalledTimes(2)
       expect(
         (runtime as unknown as { reconnectBarrier?: Promise<void> }).reconnectBarrier
       ).toBeUndefined()

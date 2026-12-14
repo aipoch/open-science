@@ -604,6 +604,20 @@ describe('shared PDF parsing lifecycle', () => {
     }
   })
 
+  it('delivers an immediate worker rejection while recording its startup', async () => {
+    const test = setup()
+    const error = new Error('Worker failed at startup')
+    const stop = vi.fn(async () => undefined)
+    vi.mocked(test.engine.start).mockImplementationOnce(() => ({
+      result: Promise.reject(error),
+      thumbnails: new Map(),
+      stop
+    }))
+
+    await expect(test.owner.acquire(reading, [1]).result).rejects.toBe(error)
+    expect(stop).toHaveBeenCalledOnce()
+  })
+
   it('rejects deleted sources at delivery and never reuses a failed promise', async () => {
     const test = setup()
     const first = test.owner.acquire(reading, [1])

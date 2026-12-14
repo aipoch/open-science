@@ -45,7 +45,12 @@ import { AgentMcpHttpHost } from '../acp/mcp-http-host'
 import { createArtifactSaveFixture } from '../artifacts/save-test-fixtures'
 import { ReviewerSessionOwner } from '../acp/reviewer-session-owner'
 import { harnessFramework } from '../agent-framework/harness'
+import { createProjectDbClient, migrateApplicationDatabase } from '../projects/prisma-client'
 import { ReviewerMcpServer } from '../reviewer/mcp-server'
+import { runReview } from '../reviewer/orchestrator'
+import { ReviewRepository } from '../reviewer/repository'
+import { resolveTurnScope } from '../reviewer/scope'
+import type { PersistedChatSession } from '../../shared/session-persistence'
 import { readReviewerMcpStdioProxyConfig } from '../agent-framework/reviewer-mcp-transport'
 import { HARNESS_INVOCATION, HARNESS_RECEIPT_METHOD, receiptResponseSchema } from './tool-receipts'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -2424,6 +2429,157 @@ function fixtureReviewerOwner(): ReviewerSessionOwner {
   })
 }
 
+it('sends Reviewer context, validation feedback, and recovery to the Built-in Agent model', async () => {
+  const activityId = 'count-activity'
+  const targetId = 'count-reply'
+  const middleFact = 'RECORDED_COUNT=42'
+  const logOutput = 'x '.repeat(15_000) + middleFact + ' y'.repeat(15_000)
+  const root = await mkdtemp(join(tmpdir(), 'harness-reviewer-context-'))
+  cleanup.push(() => rm(root, { recursive: true, force: true }))
+  const db = createProjectDbClient(root)
+  cleanup.push(() => db.$disconnect())
+  await migrateApplicationDatabase(db)
+
+  const auditedSession: PersistedChatSession = {
+    id: 'session-to-review',
+    projectId: 'project-to-review',
+    title: 'Count check',
+    cwd: root,
+    status: 'idle',
+    createdAt: 1,
+    updatedAt: 3,
+    messages: [
+      {
+        id: 'count-request',
+        role: 'user',
+        content: 'Report the recorded count.',
+        status: 'complete',
+        eventIds: [],
+        createdAt: 1,
+        updatedAt: 1
+      },
+      {
+        id: targetId,
+        role: 'agent',
+        content: 'The log reports a count of 420.',
+        status: 'complete',
+        eventIds: [],
+        createdAt: 3,
+        updatedAt: 3
+      }
+    ],
+    activities: [
+      {
+        id: activityId,
+        kind: 'tool',
+        title: 'Record a count of 420',
+        status: 'completed',
+        sortIndex: 1,
+        eventIds: [],
+        createdAt: 2,
+        updatedAt: 2,
+        rawOutput: logOutput
+      }
+    ]
+  }
+  const activity = resolveTurnScope(auditedSession, targetId).blocks.find(
+    ({ sourceId }) => sourceId === activityId
+  )!
+  const locator = {
+    blockRef: { blockIndex: activity.blockIndex },
+    contentHash: activity.contentHash
+  }
+  const check = {
+    status: 'fail',
+    claim: 'The count was 420.',
+    evidence: `The execution log for ${activityId} reported ${middleFact}.`,
+    locator
+  }
+  let step = 0
+  const model = await modelServer((body, response) => {
+    step++
+    const sendTool = (leaf: string, args: unknown): void =>
+      finish(
+        response,
+        '',
+        body.tools?.find(({ function: tool }) => tool.name.endsWith(`__${leaf}`))?.function.name ??
+          leaf,
+        args,
+        `review-call-${step}`
+      )
+    const lastContent = String(body.messages.at(-1)?.content)
+    if (step === 1) sendTool('read_turn', {})
+    else if (step === 2) sendTool('submit_findings', { checks: [check] })
+    else if (step === 3) finish(response, 'I have not submitted a review yet.')
+    else if (step === 4) sendTool('query_execution_log', { activityId })
+    else if (step === 5) {
+      const reference = /invocationId="([^"\n]+)"/.exec(lastContent)?.[1]
+      sendTool('read_tool_result', { invocationId: reference ?? '', offset: 30_000, limit: 256 })
+    } else if (step === 6) sendTool('submit_findings', { checks: [check] })
+    else finish(response, 'Review checks accepted.')
+  })
+  const f = await fixture(model.endpoint, undefined, true, 128_000)
+  const owner = fixtureReviewerOwner()
+  const review = await runReview({
+    sessionId: auditedSession.id,
+    projectId: auditedSession.projectId,
+    turnMessageId: targetId,
+    getSession: () => auditedSession,
+    reviewRepository: new ReviewRepository(async () => db),
+    acpRuntime: {
+      buildReviewerSession: (request) =>
+        owner.create(request, { ensureConnected: async () => f.connection }),
+      disposeReviewerSession: (session) => owner.dispose(session),
+      sendPrompt: vi.fn(),
+      sendApplicationPrompt: vi.fn()
+    },
+    artifactStorageRoot: root,
+    reviewerTimeoutMs: 15_000
+  })
+
+  expect(review, review.errorMessage).toMatchObject({
+    lifecycle: 'complete',
+    outcome: 'flagged',
+    checks: [expect.objectContaining({ claim: check.claim, evidence: check.evidence })]
+  })
+  expect(model.requests).toHaveLength(7)
+  for (const request of model.requests) {
+    expect(request.tools?.map(({ function: { name } }) => name.split('__').at(-1)).sort()).toEqual([
+      'query_execution_log',
+      'read_artifact',
+      'read_tool_result',
+      'read_turn',
+      'submit_findings'
+    ])
+  }
+  const [initial, turnRead, rejected, recovery, logRead, originalRead, accepted] = model.requests
+  const firstMessages = JSON.stringify(initial.messages)
+  expect(firstMessages).toContain('<reviewer_instructions>')
+  expect(firstMessages).toContain('No work products in this turn.')
+  expect(firstMessages).toContain(
+    'Read the audited turn, apply the review rubric, and submit your checks through submit_findings.'
+  )
+  const submitTool = initial.tools?.find(({ function: { name } }) =>
+    name.endsWith('__submit_findings')
+  )
+  expect(JSON.stringify(submitTool)).toContain('Copy blockIndex and contentHash')
+  expect(JSON.stringify(submitTool)).toContain('Cite source documents in evidence.')
+  expect(JSON.stringify(submitTool)).toContain('copy its sourceFindingId from the review request')
+  const lastText = (request: WireRequest): string => String(request.messages.at(-1)?.content)
+  expect(lastText(turnRead)).toContain(`"sourceId":"${activityId}"`)
+  expect(lastText(turnRead)).toContain(activity.contentHash)
+  const feedback = `checks[0] cites activity ${activityId}. Use query_execution_log to read that activity, then submit the corrected checks.`
+  expect(lastText(rejected)).toContain(feedback)
+  expect(lastText(recovery)).toContain(
+    'The previous turn ended without an accepted review submission.'
+  )
+  expect(lastText(recovery)).toContain(feedback)
+  expect(lastText(logRead)).toContain('Tool output shortened')
+  expect(lastText(logRead)).not.toContain(middleFact)
+  expect(lastText(originalRead)).toContain(middleFact)
+  expect(lastText(accepted)).toContain('Review checks accepted.')
+})
+
 it.each([
   { transport: 'pipe', denySubmit: false },
   { transport: 'tcp', denySubmit: false },
@@ -2496,7 +2652,9 @@ it.each([
       )
       expect(model.requests[1].messages.at(-1)?.content).toContain('The audited result is 42.')
       expect(model.requests[2].messages.at(-1)?.content).toContain(
-        denySubmit ? 'Permission denied' : 'is not in the turn scope'
+        denySubmit
+          ? 'Permission denied'
+          : 'checks[0].locator points outside the audited turn. Use read_turn to find the block and copy its blockIndex and contentHash.'
       )
       expect(f.approvals.map(({ toolCall }) => toolCall.title)).toEqual([
         expect.stringMatching(/__read_turn$/),

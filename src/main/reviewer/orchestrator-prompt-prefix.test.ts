@@ -26,7 +26,7 @@ import type { MessageAttribution, PersistedChatSession } from '../../shared/sess
 // The reviewer prompt built by buildReviewerPrompt always starts with this line (see orchestrator.ts).
 // It is the stable marker used to locate the reviewer prompt inside the text sent to the agent.
 const REVIEWER_PROMPT_HEAD = 'You are reviewing turn: msg-2'
-const RECOVERY_PROMPT_HEAD = 'Your previous turn ended without calling submit_findings.'
+const RECOVERY_PROMPT_HEAD = 'The previous turn ended without an accepted review submission.'
 
 const makeSession = (): PersistedChatSession => ({
   id: 'session-1',
@@ -240,7 +240,7 @@ describe('runReview — framework-neutral rubric delivery (promptPrefix)', () =>
     await client.$disconnect()
   })
 
-  it('returns an error review and stops the MCP server when reviewer disposal fails', async () => {
+  it('saves accepted checks and stops the MCP server when reviewer disposal fails', async () => {
     let reviewerEndpoint = ''
     const runtime = {
       buildReviewerSession: async (request: { mcpServers: unknown[] }) => {
@@ -281,10 +281,84 @@ describe('runReview — framework-neutral rubric delivery (promptPrefix)', () =>
       artifactStorageRoot: temporaryRoot!
     })
 
-    expect(review.lifecycle).toBe('error')
-    expect(review.errorMessage).toContain('reviewer dispose failed')
+    expect(review.lifecycle).toBe('complete')
+    expect(review.checks).toHaveLength(1)
+    expect(review.checks[0]?.claim).toBe('Cleanup claim')
+    expect(review.errorMessage).toBeUndefined()
     await expect(fetch(reviewerEndpoint)).rejects.toThrow()
     await client.$disconnect()
+  })
+
+  it('reruns the same assessment after a real MCP rejection and persists the correction', async () => {
+    const prompts: string[] = []
+    let buildCount = 0
+    let lastSubmission: Promise<void> | undefined
+    let rejection: string | undefined
+    const runtime = {
+      buildReviewerSession: async (request: { mcpServers: unknown[] }) => {
+        buildCount++
+        const mcp = extractReviewerMcp(request.mcpServers)
+        return {
+          session: {
+            sessionId: 'reviewer-session',
+            prompt: (blocks: PromptBlock[]) => {
+              prompts.push(blocks.map((block) => block.text ?? '').join(''))
+              lastSubmission =
+                prompts.length === 1
+                  ? callSubmitFindings(mcp.url, mcp.token, [
+                      {
+                        status: 'fail',
+                        claim: 'Unverified result count',
+                        evidence: 'Missing activity log',
+                        locator: {
+                          blockRef: { blockIndex: 9000 },
+                          contentHash: 'untrusted-locator-hash'
+                        }
+                      }
+                    ]).catch((error: Error) => {
+                      rejection = error.message
+                    })
+                  : callSubmitFindings(mcp.url, mcp.token, [
+                      { status: 'pass', claim: 'Corrected check', evidence: 'Verified' }
+                    ])
+            },
+            nextUpdate: async () => {
+              await lastSubmission
+              return { kind: 'stop', stopReason: 'end_turn' }
+            }
+          }
+        }
+      },
+      disposeReviewerSession: () => ({ rejectedToolCalls: 0, reviewerBridgeScoped: undefined })
+    } as unknown as AcpRuntime
+    const client = createProjectDbClient(temporaryRoot!)
+    await migrateApplicationDatabase(client)
+    const repository = new ReviewRepository(() => Promise.resolve(client))
+
+    try {
+      const result = await runReview({
+        sessionId: 'session-1',
+        turnMessageId: 'msg-2',
+        projectId: 'project-1',
+        getSession: () => makeSession(),
+        reviewRepository: repository,
+        acpRuntime: runtime,
+        artifactStorageRoot: temporaryRoot!
+      })
+
+      expect(buildCount).toBe(1)
+      expect(prompts).toHaveLength(2)
+      expect(rejection).toContain('checks[0].locator points outside the audited turn')
+      expect(prompts[1]).toContain(RECOVERY_PROMPT_HEAD)
+      expect(prompts[1]).toContain('checks[0].locator points outside the audited turn')
+      expect(prompts[1]).not.toContain('untrusted-locator-hash')
+      expect(result).toMatchObject({ lifecycle: 'complete', outcome: 'pass' })
+      const stored = await repository.getReviewsForSession('session-1')
+      expect(stored).toHaveLength(1)
+      expect(stored[0]?.checks.map((check) => check.claim)).toEqual(['Corrected check'])
+    } finally {
+      await client.$disconnect()
+    }
   })
 
   it('keeps the reviewer failure primary when disposal also fails', async () => {

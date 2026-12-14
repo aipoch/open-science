@@ -15,6 +15,7 @@ import { UploadRepository } from '../uploads/repository'
 import { createSessionPackageDesktop } from './desktop-composition'
 import { englishNativeTranslator } from '../locale/main-process-messages'
 import { createAcpHandlerWorkflows } from '../acp/handler-workflows'
+import { freshSessionAttachment } from '../acp/session-agent-target'
 import {
   resolveActiveConversationMessages,
   synchronizeActiveConversationMessages
@@ -29,6 +30,7 @@ import {
   createArtifactVersionRequest
 } from '../artifacts/provenance-test-fixtures'
 import { SessionRepository } from '../session-persistence/repository'
+import { completeRuntimeAttachmentRecovery } from '../session-persistence/runtime-attachment-recovery'
 import { SessionPackageService } from './service'
 import {
   createLinearConversationGraph,
@@ -529,10 +531,16 @@ it.each(['local', 'imported'] as const)(
         },
         { create: vi.fn() } as Parameters<typeof createAcpHandlerWorkflows>[1],
         undefined,
-        archive
+        archive,
+        {
+          loadSession: (projectId, sessionId) =>
+            persistence.loadSessionForContinuation(projectId, sessionId)
+        }
       )
       await workflows.resumeSession({ sessionId: child.sessionId, cwd: fork.cwd })
-      expect(resume).toHaveBeenCalledWith(expect.objectContaining({ projectId: child.projectId }))
+      expect(resume).toHaveBeenCalledWith(
+        expect.objectContaining({ projectId: child.projectId, [freshSessionAttachment]: true })
+      )
       const messages = [
         ...fork.messages,
         {
@@ -587,7 +595,25 @@ it.each(['local', 'imported'] as const)(
         archived: false,
         expectedRevision: archived.revision!
       })
+      await persistence.mutateRuntimeSession(child, (session) =>
+        completeRuntimeAttachmentRecovery(session, {
+          sessionId: child.sessionId,
+          frameworkId: 'opencode',
+          backendId: 'opencode:target',
+          providerSessionId: 'ses_fork',
+          providerContinuityToken: 'fork-continuity',
+          contextReset: true
+        })
+      )
       await workflows.resumeSession({ sessionId: child.sessionId, cwd: fork.cwd })
+      expect(resume).toHaveBeenLastCalledWith({
+        ...child,
+        cwd: fork.cwd,
+        previousFrameworkId: 'opencode',
+        previousBackendId: 'opencode:target',
+        providerSessionId: 'ses_fork',
+        providerContinuityToken: 'fork-continuity'
+      })
       const grandchild = (await desktop.fork(child))!
       expect(await persistence.sessionProjectId(grandchild.sessionId)).toBe(child.projectId)
       const reloaded = new SessionPersistenceCoordinator(repository, files)

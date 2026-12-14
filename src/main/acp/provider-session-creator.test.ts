@@ -15,6 +15,7 @@ import {
 } from '../agent-framework'
 import { SKILL_IMPORT_SYSTEM_PROMPT_APPEND } from '../skills/mcp-server'
 import type { AcpBackendGenerationView } from './backend-generation-owner'
+import { ContextUsageTracker, type SessionEstimateInput } from './context-usage-tracker'
 import { AcpProviderSessionCreator } from './provider-session-creator'
 import {
   CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY,
@@ -229,19 +230,87 @@ describe('AcpProviderSessionCreator', () => {
     }
   )
 
+  it('counts the exact persistent instructions once per concurrent restricted Session', async () => {
+    const { creator, buildSession } = createHarness({
+      framework: getAgentFramework('open-science-agent'),
+      role: 'restricted-inference'
+    })
+    const contextUsage = new ContextUsageTracker({ count: (text) => text.length })
+    const estimateInput = (): SessionEstimateInput => ({
+      frameworkId: 'open-science-agent',
+      model: 'model-a',
+      persistentSections: [{ sectionId: 'tools', category: 'mcp', text: 'tools' }]
+    })
+    buildSession.mockImplementation(({ cwd }) => ({
+      start: async () => ({ sessionId: cwd, dispose: vi.fn() })
+    }))
+    const prompts = ['Classify.', 'Translate the following paragraph.']
+    await Promise.all(
+      prompts.map((instructions, i) =>
+        creator.create({ cwd: resolve('task-' + i) }, undefined, undefined, {
+          instructions,
+          contextUsage,
+          estimateInput
+        })
+      )
+    )
+    expect(buildSession).toHaveBeenCalledTimes(prompts.length)
+    for (const [index, instructions] of prompts.entries()) {
+      const cwd = resolve('task-' + index)
+      expect(buildSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cwd,
+          _meta: expect.objectContaining({ 'open-science-agent/instructions': instructions })
+        })
+      )
+      // Preflight and provider observations both initialize the same estimate again.
+      contextUsage.beginSession(cwd, estimateInput())
+      contextUsage.refreshUsage(cwd, 'preflight')
+      expect(contextUsage.usage(cwd)?.used).toBe(instructions.length + 'tools'.length)
+    }
+  })
+
+  it('leaves prompt-prefix instructions to normal turn accounting', async () => {
+    const { creator } = createHarness({
+      framework: opencodeFramework,
+      role: 'restricted-inference'
+    })
+    const beginSession = vi.fn()
+    await creator.create({}, undefined, undefined, {
+      instructions: 'Translate.',
+      contextUsage: { beginSession },
+      estimateInput: () => ({ frameworkId: 'opencode' })
+    })
+    expect(beginSession).not.toHaveBeenCalled()
+  })
+
   it.each(['primary', 'side-chat', 'restricted-inference'] as const)(
     'sets the built-in Agent session lifetime for %s',
     async (role) => {
       const harness = createHarness({ framework: getAgentFramework('open-science-agent'), role })
-      await harness.creator.create({ projectId: 'project-a' })
+      const beginSession = vi.fn()
+      await harness.creator.create({ projectId: 'project-a' }, undefined, undefined, {
+        instructions: 'Only classify this input.',
+        contextUsage: { beginSession },
+        estimateInput: () => ({ frameworkId: 'open-science-agent' })
+      })
       const metadata = vi.mocked(harness.buildSession).mock.lastCall?.[0]._meta
       if (role === 'restricted-inference') {
+        expect(beginSession).toHaveBeenCalledExactlyOnceWith('provider-session', {
+          frameworkId: 'open-science-agent',
+          persistentSystemPrompt: ['Only classify this input.']
+        })
         expect(metadata).toMatchObject({
+          'open-science-agent/instructions': 'Only classify this input.',
           'open-science-agent/ephemeral-session': true,
           'open-science-agent/tool-less': true
         })
         expect(metadata).not.toHaveProperty('open-science-agent/owner')
       } else {
+        expect(beginSession).not.toHaveBeenCalled()
+        expect(metadata['open-science-agent/instructions']).not.toContain(
+          'Only classify this input.'
+        )
         expect(metadata).toHaveProperty('open-science-agent/owner', { projectId: 'project-a' })
         expect(metadata).not.toHaveProperty('open-science-agent/ephemeral-session')
       }

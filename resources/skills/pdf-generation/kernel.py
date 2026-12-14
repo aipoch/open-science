@@ -1,5 +1,3 @@
-import os
-
 # Candidate (regular, bold) TrueType files. ReportLab cannot embed CFF/OpenType
 # outlines (most .otf files and Hiragino), so only TrueType-outline files are listed.
 _CJK_FONT_CANDIDATES = (
@@ -22,6 +20,7 @@ _BASE14 = {
 
 
 def _try_register_ttf(name, path):
+    import os
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont, TTFError
     if not path or not os.path.isfile(path):
@@ -34,6 +33,7 @@ def _try_register_ttf(name, path):
 
 
 def _dejavu_pair():
+    import os
     try:
         import matplotlib
         root = os.path.join(os.path.dirname(matplotlib.__file__), "mpl-data", "fonts", "ttf")
@@ -97,6 +97,7 @@ def render_pdf_pages(pdf_path, out_dir="pdf-pages", *, pages=None, max_long_edge
     Returns the list of written PNG paths in page order. Existing PNGs with the
     same names in out_dir are replaced, so reuse one out_dir per document.
     """
+    import os
     import pypdfium2 as pdfium
     if isinstance(max_long_edge, bool) or not isinstance(max_long_edge, int) or max_long_edge < 64:
         raise ValueError("render_pdf_pages max_long_edge must be an integer >= 64")
@@ -244,6 +245,7 @@ def fill_pdf_form(input_pdf, values, output_pdf):
     be the field's checked/unchecked value, radio and choice values one of the
     listed options. output_pdf must be a new path. Returns {"output", "filled"}.
     """
+    import os
     from pypdf import PdfReader, PdfWriter
     from pypdf.constants import FieldDictionaryAttributes
     from pypdf.generic import DictionaryObject

@@ -47,6 +47,41 @@ beforeEach(() => {
 })
 
 describe('marketplace store', () => {
+  it.each([
+    ['1.0.0', '2.0.0', false],
+    ['2.0.0-beta.1', '2.0.0', false],
+    ['2.0.0+catalog', '2.0.0+installed', false],
+    ['2.0.0', '2.0.0-beta.1', true]
+  ])(
+    'compares catalog %s against installed %s for direct and in-flight receipts',
+    async (version, installedVersion, updateAvailable) => {
+      const value: MarketplaceSnapshot = {
+        ...snapshot('github-example'),
+        specialists: [
+          {
+            sourceId: 'github-example',
+            sourceName: 'Example Marketplace',
+            sourceTrust: 'user-approved',
+            id: 'example',
+            displayName: 'Example',
+            summary: '',
+            publisher: { id: 'example', name: 'Example' },
+            version
+          }
+        ]
+      }
+      useMarketplaceStore.setState({ snapshot: value })
+      const pending = deferred<MarketplaceSnapshot>()
+      setListMarketplaceApi(vi.fn().mockReturnValue(pending.promise))
+      const refresh = state().refresh()
+      state().recordInstallation('github-example', 'example', installedVersion)
+      expect(state().snapshot?.specialists[0]).toMatchObject({ installedVersion, updateAvailable })
+      pending.resolve(value)
+      await refresh
+      expect(state().snapshot?.specialists[0]).toMatchObject({ installedVersion, updateAvailable })
+    }
+  )
+
   it('treats a missing list API as an unavailable Marketplace', async () => {
     setListMarketplaceApi(undefined)
 
@@ -116,6 +151,47 @@ describe('marketplace store', () => {
     expect(state().snapshot).toEqual(snapshot('github-fresh'))
     expect(state().isRefreshing).toBe(false)
   })
+  it('keeps an installation receipt when an older catalog response arrives later', async () => {
+    const value: MarketplaceSnapshot = {
+      ...snapshot('github-example'),
+      specialists: [
+        {
+          sourceId: 'github-example',
+          sourceName: 'Example Marketplace',
+          sourceTrust: 'user-approved',
+          id: 'example',
+          displayName: 'Example',
+          summary: '',
+          publisher: { id: 'example', name: 'Example' },
+          version: '1.0.0'
+        }
+      ]
+    }
+    useMarketplaceStore.setState({ snapshot: value })
+    const stale = deferred<MarketplaceSnapshot>()
+    const ownRefresh = deferred<MarketplaceSnapshot>()
+    setListMarketplaceApi(
+      vi.fn().mockReturnValueOnce(ownRefresh.promise).mockReturnValueOnce(stale.promise)
+    )
+    const first = state().refresh()
+    const pending = state().refresh()
+    ownRefresh.resolve(value)
+    await first
+    state().recordInstallation('github-example', 'example', '1.0.0')
+    expect(state().isRefreshing).toBe(true)
+    stale.resolve({
+      ...value,
+      specialists: [{ ...value.specialists[0], summary: 'Fresh metadata' }]
+    })
+    await pending
+    expect(state().snapshot?.specialists[0]).toMatchObject({
+      installedVersion: '1.0.0',
+      updateAvailable: false,
+      summary: 'Fresh metadata'
+    })
+    expect(state().isRefreshing).toBe(false)
+  })
+
   it('reports preserved corrupt data separately from a network failure and clears it after repair', async () => {
     setListMarketplaceApi(
       vi.fn().mockRejectedValue(new Error('MARKETPLACE_DOCUMENT_INTEGRITY: pending installations'))

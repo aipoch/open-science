@@ -1007,6 +1007,9 @@ export class AcpProviderSessionResumer {
         specialistProjection.setup.mcpServers ?? []
       )
 
+      const providerServers =
+        (await capability.providerServers?.(sessionCapabilities.mcpServers)) ??
+        sessionCapabilities.mcpServers
       if (
         backend.framework.id === 'codex' &&
         backend.session.options?.openScienceSkillRuntime &&
@@ -1032,7 +1035,7 @@ export class AcpProviderSessionResumer {
             {
               sessionId: providerSessionId,
               cwd,
-              mcpServers: sessionCapabilities.mcpServers,
+              mcpServers: providerServers,
               ...specialistProjection.setup.metaArg,
               ...(builtIn
                 ? {

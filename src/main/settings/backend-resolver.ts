@@ -34,6 +34,7 @@ import {
 } from '../agent-framework'
 import { codeBuddyStorageDir } from '../agent-framework/codebuddy'
 import { codexStorageDir, codexSubscriptionStorageDir } from '../agent-framework/codex'
+import { desktopPluginFile } from '../agent-framework/opencode-desktop-plugin'
 import { opencodeConfigDir } from '../agent-framework/opencode'
 import { renderConnectorInstructions } from '../connectors/skill-document-renderer'
 import { harnessEntryPath } from '../harness-acp/config'
@@ -49,6 +50,7 @@ import {
 import type { ClaudeRuntimeModelConfig } from './claude-config-provision'
 import {
   ensureCodexAuthHome,
+  inspectAppOwnedCodexAuthentication,
   readCodexSubscriptionRoute,
   resolveEffectiveCodexSubscriptionTransport
 } from './codex-auth'
@@ -91,6 +93,10 @@ export type AgentBackendResolutionContext = {
   // A disposable single-target runtime can set a process-wide output budget safely.
   useResolvedModelOutputLimit?: boolean
 }
+
+// Compare upstream configuration before local bridges substitute per-launch URLs and tokens.
+const hashRestrictedLaunch = (inputs: unknown): string =>
+  createHash('sha256').update(JSON.stringify(inputs)).digest('hex')
 
 const userSkillDirectorySystemPromptAppend = (storageRoot: string): string =>
   [
@@ -562,6 +568,16 @@ export class AgentBackendResolver {
           framework,
           providerId: target.providerId,
           providerName: target.providerName,
+          ...(!includeSkills
+            ? {
+                restrictedLaunchKey: hashRestrictedLaunch({
+                  target,
+                  storageRoot: this.storageRoot,
+                  effort,
+                  protocol: lease.route.protocol
+                })
+              }
+            : {}),
           backendId: `open-science-agent:${target.providerId}`,
           modelRoute: 'open-science-agent',
           executablePath,
@@ -849,6 +865,13 @@ export class AgentBackendResolver {
       const proxyEnv = usesCodexSystemProxy
         ? await this.runtime.resolveCodexProxyEnvironment()
         : undefined
+      // A native subscription has no Responses bridge. Its replay destination binds
+      // the account and effective provider route, including sanitized imported routes.
+      const restrictedSubscription =
+        !includeSkillAndConnectorContext &&
+        codexSubscriptionTransport &&
+        codexHistoryReplayDestination &&
+        (await inspectAppOwnedCodexAuthentication(this.storageRoot)).state === 'present'
       const sessionModel = modelConfig.sessionModel ?? provider.model
 
       return {
@@ -874,6 +897,35 @@ export class AgentBackendResolver {
               }
             }
           : {}),
+        ...(!includeSkillAndConnectorContext &&
+        ((framework.id === 'opencode' &&
+          opencodeVersion === '1.19.5' &&
+          transport.providerTransportLease) ||
+          framework.id === 'pi' ||
+          restrictedSubscription ||
+          (framework.id === 'codex' && responsesConnection && !usesCodexSystemProxy))
+          ? {
+              restrictedLaunchKey: hashRestrictedLaunch({
+                target,
+                transport: plan.transport,
+                sessionEffort,
+                supportedReasoningEfforts,
+                storageRoot: this.storageRoot,
+                skillDiscovery,
+                roots: context.grantedLocalRoots,
+                connectorInstructions,
+                persistentSystemPromptAppends,
+                environment: transport.environment,
+                ...(framework.id === 'codex'
+                  ? {
+                      nativePath: settings.codex?.nativePath,
+                      tools: plan.codexBridgeTools,
+                      reviewerTools: plan.reviewerBridgeTools
+                    }
+                  : {})
+              })
+            }
+          : {}),
         backendId: `${framework.id}:${backendProviderId}`,
         modelRoute,
         ...(codexHistoryReplayDestination ? { codexHistoryReplayDestination } : {}),
@@ -884,6 +936,15 @@ export class AgentBackendResolver {
         ...(framework.id === 'opencode'
           ? {
               opencodeMajorVersion,
+              ...(opencodeVersion === '1.19.5'
+                ? {
+                    opencodeDesktopPlugin: join(
+                      opencodeConfigDir(this.storageRoot),
+                      'open-science-managed',
+                      desktopPluginFile
+                    )
+                  }
+                : {}),
               opencodeConfigFiles: modelConfig.configFiles?.map((file) => ({ ...file }))
             }
           : {}),

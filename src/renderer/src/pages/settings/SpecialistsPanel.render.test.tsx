@@ -11,7 +11,7 @@ import { clickRadixMenuItem, openRadixMenu } from './test-utils'
 import { i18next } from '@/i18n'
 import { useProjectStore } from '@/stores/project-store'
 import { useSettingsStore } from '@/stores/settings-store'
-import { useSpecialistStore } from '@/stores/specialist-store'
+import { useSpecialistStore, useSpecialistMarketplaceInstallStore } from '@/stores/specialist-store'
 import { resetMarketplaceStoreForTests, useMarketplaceStore } from '@/stores/marketplace-store'
 import { createInitialTagState, useTagStore } from '@/stores/tag-store'
 import type { SpecialistListItem } from '../../../../shared/specialist'
@@ -110,6 +110,7 @@ const specialistItems: SpecialistListItem[] = [
 
 beforeEach(() => {
   resetMarketplaceStoreForTests()
+  useSpecialistMarketplaceInstallStore.getState().reset()
   window.api = {
     specialist: {
       selectPackage: vi.fn().mockResolvedValue({ cancelled: true }),
@@ -2225,13 +2226,26 @@ describe('SpecialistsPanel', () => {
       version: '1.0.0',
       installedVersion: '1.0.0'
     }
-    const catalog = { sources: [], failures: [], specialists: [listing] }
-    const previewDelete = vi.fn().mockResolvedValue({
+    const downloading = { ...listing, id: 'downloading', installedVersion: undefined }
+    const catalog = { sources: [], failures: [], specialists: [listing, downloading] }
+    useSpecialistMarketplaceInstallStore
+      .getState()
+      .setOperation('marketplace-release:official:downloading:1.0.0', 'download')
+    const preview = {
       specialistId: managed.id,
       specialistName: managed.name,
       expectedRevision: 7,
       skills: []
-    })
+    }
+    let resolvePreview!: (value: typeof preview) => void
+    const previewDelete = vi
+      .fn()
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolvePreview = resolve
+        })
+      )
+      .mockResolvedValue(preview)
     const remove = vi.fn().mockResolvedValue({ status: 'deleted' })
     Object.assign(window.api.specialist, {
       listMarketplace: vi.fn().mockResolvedValue(catalog),
@@ -2246,23 +2260,18 @@ describe('SpecialistsPanel', () => {
     )
     const action = container.querySelector<HTMLButtonElement>('.skill-marketplace-install-action')!
     expect(action.disabled).toBe(false)
-    const pointer = async (type: 'pointerover' | 'pointerout'): Promise<void> => {
-      const event = new MouseEvent(type, { bubbles: true })
-      Object.defineProperty(event, 'pointerType', { value: 'mouse' })
-      await act(async () => action.dispatchEvent(event))
-    }
-    await pointer('pointerover')
-    expect(action.textContent).toBe('Uninstall')
-    await pointer('pointerout')
     expect(action.textContent).toBe('Installed')
-    await pointer('pointerover')
-    await act(async () => fireEvent.keyDown(action, { key: 'Escape' }))
-    expect(action.textContent).toBe('Installed')
-    await pointer('pointerover')
-    expect(action.textContent).toBe('Uninstall')
+    // Opening the confirmation must not depend on a prior hover or first arming click.
     await act(async () => action.click())
     expect(previewDelete).toHaveBeenCalledWith({ id: managed.id })
     expect(remove).not.toHaveBeenCalled()
+    expect(action.disabled).toBe(true)
+    const activeDownload = container.querySelectorAll<HTMLButtonElement>(
+      '.skill-marketplace-install-action'
+    )[1]
+    expect(activeDownload.disabled).toBe(false)
+    expect(activeDownload.textContent).toBe('Installing…')
+    await act(async () => resolvePreview(preview))
     expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain(
       'Uninstall “RNA Reviewer”?'
     )
@@ -2272,7 +2281,6 @@ describe('SpecialistsPanel', () => {
       )!
     await act(async () => dialogButton('Cancel').click())
     expect(remove).not.toHaveBeenCalled()
-    await pointer('pointerover')
     await act(async () => action.click())
     vi.mocked(window.api.specialist.listMarketplace).mockResolvedValue({
       ...catalog,

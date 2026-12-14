@@ -1197,7 +1197,7 @@ class NotebookRuntimeService {
   >
   private disposalPromise: Promise<{ reaped: boolean }> | undefined
   private readonly idleReclamation: NotebookIdleReclamation
-  private readonly processMonitor = new NotebookProcessMonitor(() => this.monitoredInterpreters())
+  private readonly processMonitor: NotebookProcessMonitor
   private readonly shellProcess: NotebookShellProcess
   private environmentStartupBarrier: Promise<void> = Promise.resolve()
   private runLifecycleRecovery: Promise<void> | undefined
@@ -1220,6 +1220,10 @@ class NotebookRuntimeService {
   private readonly shellBackgroundExecutionEnabled: boolean
 
   constructor(private readonly options: NotebookRuntimeServiceOptions) {
+    this.processMonitor = new NotebookProcessMonitor(
+      () => this.monitoredInterpreters(),
+      options.configRoot
+    )
     this.pythonRBackgroundExecutionEnabled =
       options.pythonRBackgroundExecutionEnabled ??
       options.backgroundExecutionEnabled ??
@@ -1551,6 +1555,7 @@ class NotebookRuntimeService {
       platform: options.platform,
       shellRuntimeBinding: options.shellRuntimeBinding,
       shellProcess: this.shellProcess,
+      shellStopProcessId: (identity) => this.processMonitor.idForIdentity(identity),
       shellConcurrencyLimit: options.shellConcurrencyLimit,
       getGrantedLocalRoots: options.getGrantedLocalRoots
     })
@@ -1883,19 +1888,38 @@ class NotebookRuntimeService {
       (request.sourceIds !== undefined &&
         (!Array.isArray(request.sourceIds) ||
           request.sourceIds.length > 100 ||
-          request.sourceIds.some((id) => typeof id !== 'string')))
+          request.sourceIds.some((id) => typeof id !== 'string'))) ||
+      (request.stopScope !== undefined &&
+        (typeof request.stopScope?.projectId !== 'string' ||
+          typeof request.stopScope.sessionId !== 'string'))
     )
       throw new Error('Invalid kernel source selection.')
     const sourceIds = new Set(request.sourceIds ?? [])
     const snapshot = await this.processMonitor.snapshot()
+    const stoppedSourceIds = new Set(this.processMonitor.stoppedSourceIds(sourceIds))
+    const { stopScope } = request
+    if (stopScope) {
+      await Promise.all(
+        [...sourceIds].map(async (id) => {
+          if (
+            !stoppedSourceIds.has(id) &&
+            (await this.processMonitor.wasConfirmedStopped(id, stopScope))
+          )
+            stoppedSourceIds.add(id)
+        })
+      )
+    }
     const resourceProjectIds = new Set<string>()
     for (const { projectId, sessionId, group } of this.ownedResources())
       if (projectId && sessionId && group !== 'operation') resourceProjectIds.add(projectId)
     return {
       ...snapshot,
       resourceProjectIds: [...resourceProjectIds],
-      instances: snapshot.instances.map(({ lastCell, ...item }) =>
-        sourceIds.has(item.id) ? { ...item, lastCell } : item
+      ...(sourceIds.size ? { stoppedSourceIds: [...stoppedSourceIds] } : {}),
+      instances: snapshot.instances.map(({ lastCell, stopFailure, ...item }) =>
+        sourceIds.has(item.id)
+          ? { ...item, lastCell, ...(stopFailure ? { stopFailure } : {}) }
+          : { ...item, ...(stopFailure ? { stopFailure: { stage: stopFailure.stage } } : {}) }
       )
     }
   }
@@ -1904,9 +1928,30 @@ class NotebookRuntimeService {
     if (!request) throw new Error('Invalid Notebook process selection.')
     const release = this.sessionLifecycle.holdSessionResources(request, 'stop-process')
     try {
+      if (
+        'id' in request &&
+        typeof request.id === 'string' &&
+        typeof request.notebookCleanupId === 'string' &&
+        request.force === undefined &&
+        request.comment === undefined &&
+        this.processMonitor.stoppedSourceIds(new Set([request.id])).length === 0 &&
+        !this.processMonitor.hasResource(request.id) &&
+        (await this.options.processSandbox?.retryConfirmedShellFileCleanup?.({
+          id: request.notebookCleanupId,
+          projectId: request.projectId,
+          sessionId: request.sessionId
+        }))
+      ) {
+        await this.processMonitor.confirmStopped(request.notebookCleanupId, request)
+        return
+      }
       await this.processMonitor.terminateRequest(request)
     } finally {
       release()
+      const session = this.sessions.get(
+        this.sessionLifecycle.rootLane(request.sessionId, request.projectId)
+      )
+      if (session) this.sessionLifecycle.notifyChanged(session)
     }
   }
 

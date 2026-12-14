@@ -160,18 +160,6 @@ describe('ReviewerCard — borderless grayscale hierarchy', () => {
       )
     ).toEqual([])
   })
-
-  it('keeps expanded error details borderless', async () => {
-    const review = makeReview({ lifecycle: 'error', outcome: null, errorMessage: 'Review failed' })
-    await act(async () => {
-      root.render(<ReviewerCard review={review} defaultExpanded />)
-    })
-
-    const errorDetail = container.querySelector('[data-testid="reviewer-error-detail"]')
-    expect(errorDetail).not.toBeNull()
-    expect(errorDetail?.className).toContain('bg-bg-000')
-    expect(errorDetail?.className).not.toMatch(/\bborder(?:-|\b)/)
-  })
 })
 
 describe('ReviewerCard — pass card', () => {
@@ -971,14 +959,17 @@ describe('ReviewerCard — rubric module assertion', () => {
     expect(REVIEWER_RUBRIC_SYSTEM_PROMPT_APPEND).toContain('contradicts')
   })
 
-  it('rubric contains the once-accepted submit_findings contract', async () => {
+  it('rubric explains that the application keeps the first accepted submission', async () => {
     const { REVIEWER_RUBRIC_SYSTEM_PROMPT_APPEND } = await import('../../../main/reviewer/rubric')
-    expect(REVIEWER_RUBRIC_SYSTEM_PROMPT_APPEND).toContain('submit_findings')
-    expect(REVIEWER_RUBRIC_SYSTEM_PROMPT_APPEND).toContain('one accepted')
     expect(REVIEWER_RUBRIC_SYSTEM_PROMPT_APPEND).toContain(
-      'validation error is not an accepted submission'
+      'Submit your structured checks through submit_findings.'
     )
-    expect(REVIEWER_RUBRIC_SYSTEM_PROMPT_APPEND).toMatch(/one accepted submit_findings submission/i)
+    expect(REVIEWER_RUBRIC_SYSTEM_PROMPT_APPEND).toContain(
+      'The application keeps the first accepted submission as the review result.'
+    )
+    expect(REVIEWER_RUBRIC_SYSTEM_PROMPT_APPEND).toMatch(
+      /Use validation feedback to correct the\s+input and retry/
+    )
   })
 
   it('rubric scopes Phase-1 reference-checking to in-session sources only', async () => {
@@ -1130,52 +1121,44 @@ describe('ReviewerCard — reflag marker', () => {
   })
 })
 
-describe('ReviewerCard — error card', () => {
-  // A verbose multi-line error (e.g. a Prisma failure) must not be dumped inline into the status bar;
-  // it is collapsed behind an expandable detail block.
-  const longError =
-    'Invalid `finding.createMany()` invocation\n\nArgument `severity` is missing.\n' +
-    'at /Users/x/out/main/ipc.js:27097:27'
-
-  it('collapses a long error behind a short summary with an expand affordance', async () => {
-    const review = makeReview({
-      lifecycle: 'error',
-      outcome: null,
-      errorMessage: longError,
-      checks: []
-    })
-    await act(async () => {
-      root.render(<ReviewerCard review={review} />)
-    })
-
-    // Status bar shows a short label, not the full multi-line error.
-    expect(container.textContent).toContain('Review error')
-    expect(container.textContent).not.toContain('Argument `severity` is missing.')
-
-    // The header is expandable (not a disabled, dead card).
-    const headerBtn = container.querySelector('button')
-    expect(headerBtn?.getAttribute('disabled')).toBeNull()
+describe('ReviewerCard — incomplete review', () => {
+  const errorReview = makeReview({
+    lifecycle: 'error',
+    outcome: null,
+    errorMessage: 'Raw database error: Argument severity is missing.'
   })
 
-  it('reveals the full error message in a detail block after expanding', async () => {
-    const review = makeReview({
-      lifecycle: 'error',
-      outcome: null,
-      errorMessage: longError,
-      checks: []
-    })
+  it('shows the same user copy even when a legacy record carries a technical error', async () => {
     await act(async () => {
-      root.render(<ReviewerCard review={review} />)
+      root.render(<ReviewerCard review={errorReview} defaultExpanded />)
     })
 
-    const headerBtn = container.querySelector('button')
+    expect(container.textContent).toContain('Review incomplete')
+    expect(container.textContent).toContain('This reply has no review result yet.')
+    expect(container.textContent).not.toContain(errorReview.errorMessage)
+    expect(container.textContent).not.toContain('Re-run review')
+    expect(container.querySelector('pre, details')).toBeNull()
+  })
+
+  it('keeps the incomplete result and the existing retry feedback when a re-run cannot start', async () => {
+    const onRerun = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
     await act(async () => {
-      headerBtn!.click()
+      root.render(<ReviewerCard review={errorReview} onRerun={onRerun} />)
     })
 
-    const detail = container.querySelector('[data-testid="reviewer-error-detail"]')
-    expect(detail).toBeTruthy()
-    expect(detail?.textContent).toContain('Argument `severity` is missing.')
+    const retry = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Re-run review'
+    )!
+    await act(async () => retry.click())
+    expect(container.textContent).toContain('Review did not start. Please try again.')
+    expect(container.textContent).toContain('This reply has no review result yet.')
+    expect(retry.disabled).toBe(false)
+
+    await act(async () => retry.click())
+    expect(onRerun).toHaveBeenCalledTimes(2)
+    expect(onRerun).toHaveBeenLastCalledWith(errorReview)
+    expect(container.textContent).not.toContain('Review did not start.')
+    expect(container.textContent).not.toContain('Re-run review')
   })
 })
 

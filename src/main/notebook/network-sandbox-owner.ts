@@ -5,6 +5,7 @@ import {
   type NetworkBlockEvidence
 } from '../../shared/network-destination-grants'
 import { NotebookNetworkSandbox, wslUncDistro } from '@aipoch/notebook-network-sandbox'
+import { readDurableJsonFile, writeDurableJsonFile } from '@aipoch/durable-files'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { existsSync, realpathSync, type Stats } from 'node:fs'
@@ -21,7 +22,7 @@ import {
   writeFile
 } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { isAbsolute, join, resolve, sep } from 'node:path'
+import { basename, isAbsolute, join, resolve, sep } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
 import { assertProcessTreeSupport, terminateProcessTree } from '../process-tree'
@@ -294,10 +295,41 @@ type RetainedCommandRoot = {
   recovered: boolean
 }
 
-const sameFileIdentity = (left: Stats, right: Stats): boolean =>
+type CommandFileIdentity = Pick<Stats, 'dev' | 'ino' | 'birthtimeMs'>
+
+type ConfirmedShellFileCleanup = {
+  parent: CommandFileIdentity
+  root?: CommandFileIdentity
+  receipt?: CommandFileIdentity
+  content?: string
+}
+
+const commandFileIdentity = ({ dev, ino, birthtimeMs }: Stats): CommandFileIdentity => ({
+  dev,
+  ino,
+  birthtimeMs
+})
+
+const sameFileIdentity = (left: CommandFileIdentity, right: CommandFileIdentity): boolean =>
   left.dev === right.dev && left.ino === right.ino && left.birthtimeMs === right.birthtimeMs
 
 const COMMAND_TEMP_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
+
+const statCommandFile = (path: string): Promise<Stats | undefined> =>
+  lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return undefined
+    throw error
+  })
+
+const isCommandFileIdentity = (value: unknown): value is CommandFileIdentity =>
+  typeof value === 'object' &&
+  value !== null &&
+  'dev' in value &&
+  Number.isFinite(value.dev) &&
+  'ino' in value &&
+  Number.isFinite(value.ino) &&
+  'birthtimeMs' in value &&
+  Number.isFinite(value.birthtimeMs)
 
 const completedPreparationCleanupCause = (error: unknown): unknown | undefined => {
   if (
@@ -331,7 +363,13 @@ const protectedWriteRoots = (readWriteRoots: readonly string[]): string[] =>
 // Application authority that must never be writable from a broad or nested grant. Grant-time and
 // execution-time planning must keep these write boundaries consistent.
 const authorityWriteDenyRoots = (configRoot: string | undefined): string[] =>
-  configRoot ? [join(configRoot, 'settings.json'), join(configRoot, 'sessions')] : []
+  configRoot
+    ? [
+        join(configRoot, 'settings.json'),
+        join(configRoot, 'sessions'),
+        join(configRoot, 'notebook-file-cleanup')
+      ]
+    : []
 
 const dependencyReason = (message: string): NotebookNetworkStatusReason => {
   if (message.includes('bubblewrap')) return 'linuxBubblewrapMissing'
@@ -1169,6 +1207,13 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
             sandboxCleanup.value.admission === 'independent-command-allowed'
           )
         }
+        const resumableFileCleanup =
+          backendComplete &&
+          invocation.runtime === 'bash' &&
+          cleanupReason === 'cancel' &&
+          this.options.configRoot
+            ? await this.captureShellFileCleanup(commandTempRoot, receipt).catch(() => undefined)
+            : undefined
         const temporaryCleanup = backendComplete
           ? await this.removeCommandTemporaryRoot(commandTempRoot, receipt, retained).then(
               () => ({ status: 'fulfilled' as const }),
@@ -1188,7 +1233,11 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
             admission = 'blocked'
           }
         }
-        const result: NotebookSandboxCleanupResult = {
+        const deletionError =
+          backendComplete && temporaryCleanup.status === 'rejected'
+            ? (temporaryCleanup.reason as NodeJS.ErrnoException | undefined)
+            : undefined
+        const facts = {
           ...(admission ? { admission } : {}),
           ...(sandboxCleanup.status === 'fulfilled' && sandboxCleanup.value.processState
             ? { processState: sandboxCleanup.value.processState }
@@ -1202,6 +1251,18 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
             sandboxCleanup.value.temporaryResourcesRemoved &&
             temporaryCleanup.status === 'fulfilled'
         }
+        await waitForNetworkApprovals()
+        const temporaryCleanupId =
+          deletionError && resumableFileCleanup
+            ? await this.recordShellFileCleanup(invocation, resumableFileCleanup, commandTempRoot)
+            : undefined
+        const result: NotebookSandboxCleanupResult = {
+          ...facts,
+          ...(temporaryCleanupId ? { temporaryCleanupId } : {}),
+          ...(deletionError && typeof deletionError.path === 'string'
+            ? { temporaryCleanupPath: deletionError.path }
+            : {})
+        }
         this.log.info('sandbox cleanup completed', {
           executionReference: invocation.executionReference,
           phase: 'sandbox-cleanup',
@@ -1211,16 +1272,14 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
           target: invocation.target?.kind ?? 'native',
           runtime: invocation.runtime,
           reason: cleanupReason,
-          ...result,
-          incompleteStageCount: Object.values(result).filter((complete) => !complete).length,
+          ...facts,
+          incompleteStageCount: Object.values(facts).filter((complete) => !complete).length,
           ...(backendComplete && temporaryCleanup.status === 'rejected'
             ? {
-                temporaryCleanupErrorCode:
-                  (temporaryCleanup.reason as NodeJS.ErrnoException)?.code ?? 'unknown'
+                temporaryCleanupErrorCode: deletionError?.code ?? 'unknown'
               }
             : {})
         })
-        await waitForNetworkApprovals()
         return result
       })()
       cleanupPromise = cleanupPromise.then(
@@ -2249,7 +2308,9 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
   private async removeCommandTemporaryRoot(
     root: string,
     receipt: string,
-    retained = this.retainedCommandRoots.get(root)
+    retained:
+      | (ConfirmedShellFileCleanup & { blocked?: boolean })
+      | undefined = this.retainedCommandRoots.get(root)
   ): Promise<void> {
     for (let attempt = 0; ; attempt++) {
       try {
@@ -2278,10 +2339,89 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     }
   }
 
+  private async captureShellFileCleanup(
+    root: string,
+    receipt: string
+  ): Promise<ConfirmedShellFileCleanup | undefined> {
+    const [parent, directory, marker] = await Promise.all([
+      lstat(this.commandTemporaryRoot()),
+      statCommandFile(root),
+      statCommandFile(receipt)
+    ])
+    if (!parent.isDirectory() || (directory && !directory.isDirectory()) || !marker?.isFile())
+      return undefined
+    const content = await readFile(receipt, 'utf8')
+    if (!content.startsWith(`v1 ${basename(root)} `)) return undefined
+    return {
+      parent: commandFileIdentity(parent),
+      ...(directory ? { root: commandFileIdentity(directory) } : {}),
+      receipt: commandFileIdentity(marker),
+      content
+    }
+  }
+
+  private async recordShellFileCleanup(
+    { projectId, sessionId }: NotebookSandboxInvocation,
+    evidence: ConfirmedShellFileCleanup,
+    root: string
+  ): Promise<string | undefined> {
+    const id = basename(root).slice('command-'.length)
+    if (!COMMAND_TEMP_ID.test(id) || !this.options.configRoot) return undefined
+    try {
+      // Only the sandbox owner can publish evidence after process and network cleanup completes.
+      await writeDurableJsonFile(
+        join(this.options.configRoot, 'notebook-file-cleanup', `${id}.json`),
+        JSON.stringify({ projectId, sessionId, ...evidence })
+      )
+      return id
+    } catch (error) {
+      this.log.warn('could not retain Notebook file cleanup evidence', diagnosticErrorFields(error))
+      return undefined
+    }
+  }
+
+  async retryConfirmedShellFileCleanup({
+    id,
+    projectId,
+    sessionId
+  }: {
+    id: string
+    projectId: string
+    sessionId: string
+  }): Promise<boolean> {
+    if (!COMMAND_TEMP_ID.test(id) || !this.options.configRoot) return false
+    const root = join(this.commandTemporaryRoot(), `command-${id}`)
+    // The in-process owner remains responsible while it still has the original capability.
+    if (this.pendingTemporaryRoots.has(root)) return false
+    const record = await readDurableJsonFile(
+      join(this.options.configRoot, 'notebook-file-cleanup', `${id}.json`),
+      (contents): ConfirmedShellFileCleanup => {
+        const evidence = JSON.parse(contents)
+        if (
+          evidence?.projectId !== projectId ||
+          evidence?.sessionId !== sessionId ||
+          !isCommandFileIdentity(evidence.parent) ||
+          (evidence.root !== undefined && !isCommandFileIdentity(evidence.root)) ||
+          !isCommandFileIdentity(evidence.receipt) ||
+          typeof evidence.content !== 'string' ||
+          !evidence.content.startsWith(`v1 command-${id} `)
+        )
+          throw new Error('Notebook file cleanup evidence does not match the requested command.')
+        return evidence
+      },
+      {},
+      { maxBytes: 16_384 }
+    )
+    if (record.status === 'missing') return false
+    const evidence = record.value
+    await this.removeCommandTemporaryRoot(root, `${root}.receipt`, evidence)
+    return true
+  }
+
   private async validateRetainedCommandRoot(
     root: string,
     receipt: string,
-    retained: RetainedCommandRoot
+    retained: ConfirmedShellFileCleanup & { blocked?: boolean }
   ): Promise<void> {
     const fail = (): never => {
       retained.blocked = true

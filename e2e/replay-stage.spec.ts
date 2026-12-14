@@ -987,9 +987,6 @@ test('archived branches retain progress and show Reviewer and submitted choices 
   await expect(original).toBeVisible()
   await original.getByTestId('tool-group-header').click()
   await expect(original.getByText('Sample size is limited')).toBeVisible()
-  await expect(
-    original.getByText('Recorded review. No new review is run during replay.')
-  ).toBeVisible()
   await expect(page.getByText('Recorded file version', { exact: true })).toHaveCount(0)
   await page.getByRole('button', { name: 'ask_user 1 step', exact: true }).click()
   const choice = page.getByTestId('elicitation-answer-summary')
@@ -1044,6 +1041,23 @@ test('archived branches retain progress and show Reviewer and submitted choices 
   await page.getByRole('button', { name: 'Enter full screen' }).click()
   await expect(original.getByText('Sample size is limited')).toBeVisible()
   await page.screenshot({ path: info.outputPath('replay-branches-reviewer.png') })
+})
+
+test('replay displays an incomplete Reviewer result without diagnostics or a live action', async ({
+  page
+}) => {
+  await page.goto(`${url}?panel&branchesReview&reviewIncomplete`)
+  const progress = page.getByRole('slider', { name: 'Replay progress' })
+  await progress.focus()
+  await progress.press('End')
+  const review = page.locator('[data-replay-review="review-original"]')
+  await review.getByTestId('tool-group-header').click()
+  await expect(review.getByText('Review incomplete', { exact: true }).first()).toBeVisible()
+  await expect(
+    review.getByText('This reply has no review result yet.', { exact: true })
+  ).toBeVisible()
+  await expect(review.getByText('Fixture Reviewer persistence error')).toHaveCount(0)
+  await expect(review.getByRole('button', { name: 'Re-run review', exact: true })).toHaveCount(0)
 })
 
 test('step details expose original records without a dedicated evidence toolbar or moving playback', async ({

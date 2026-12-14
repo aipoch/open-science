@@ -557,11 +557,11 @@ it.each([
     literatureReferenceResolver: { lookup }
   } as unknown as Services)
   await expect(owner.lookupMetadata(input)).resolves.toBe(item)
-  expect(lookup).toHaveBeenCalledWith(reference, undefined)
+  expect(lookup).toHaveBeenCalledWith(reference, undefined, expect.any(Function))
   expect(broadcastToRenderers).not.toHaveBeenCalled()
 })
 
-it.each([404, 429, 503])(
+it.each([404, 408, 429, 503])(
   'reports transient metadata errors separately from HTTP %i',
   async (status) => {
     const error = new LiteratureProviderError(status)
@@ -569,11 +569,27 @@ it.each([404, 429, 503])(
       literatureReferenceResolver: { lookup: vi.fn().mockRejectedValue(error) }
     } as unknown as Services)
     const result = owner.lookupMetadata('pmid:35022204')
-    if (status === 404) await expect(result).rejects.toBe(error)
-    else
-      await expect(result).rejects.toMatchObject({
-        code: 'literature-metadata-temporarily-unavailable'
-      })
+    await expect(result).rejects.toMatchObject({
+      code:
+        status === 404
+          ? 'literature-metadata-lookup-failed'
+          : 'literature-metadata-temporarily-unavailable',
+      parameters: {
+        failures: [
+          {
+            source: 'provider',
+            reason:
+              status === 404
+                ? 'not-found'
+                : status === 408
+                  ? 'timeout'
+                  : status === 429
+                    ? 'rate-limit'
+                    : 'service-unavailable'
+          }
+        ]
+      }
+    })
   }
 )
 
@@ -737,3 +753,135 @@ it('forwards batch controls and cancellation without constructing storage in the
   await expect(owner.overviewBatch({ action: 'read' }, signal)).resolves.toBeNull()
   expect(run).toHaveBeenCalledExactlyOnceWith({ action: 'read' }, signal)
 })
+
+it('reports every actual DOI fallback failure without attributing DataCite errors to Crossref', async () => {
+  const fetchFn = vi.fn<typeof fetch>(async (url) => {
+    const host = new URL(String(url)).host
+    return new Response('', {
+      status: host === 'api.crossref.org' ? 404 : host === 'api.datacite.org' ? 429 : 503
+    })
+  })
+  const owner = createLiteratureCommandOwner({
+    literatureReferenceResolver: new LiteratureReferenceResolver(fetchFn)
+  } as unknown as Services)
+  await expect(owner.lookupMetadata('doi:10.1234/paper')).rejects.toMatchObject({
+    code: 'literature-metadata-temporarily-unavailable',
+    parameters: {
+      failures: [
+        { source: 'crossref', reason: 'not-found' },
+        { source: 'datacite', reason: 'rate-limit' },
+        { source: 'europe-pmc', reason: 'service-unavailable' }
+      ]
+    }
+  })
+})
+
+it('keeps unknown errors neutral and private instead of guessing a provider or network failure', async () => {
+  const owner = createLiteratureCommandOwner({
+    literatureReferenceResolver: {
+      lookup: vi.fn().mockRejectedValue(new Error('https://private.invalid/?token=secret'))
+    }
+  } as unknown as Services)
+  await expect(owner.lookupMetadata('pmid:123')).rejects.toEqual(
+    new ApplicationCommandError(
+      'literature-metadata-lookup-failed',
+      'Reference metadata lookup failed.',
+      { failures: [{ source: 'provider', reason: 'unknown' }] }
+    )
+  )
+})
+
+it('rejects titleless returned metadata using its actual fallback source', async () => {
+  const owner = createLiteratureCommandOwner({
+    literatureReferenceResolver: {
+      lookup: vi.fn().mockResolvedValue({ item: { title: '  ' }, source: { provider: 'datacite' } })
+    }
+  } as unknown as Services)
+  await expect(owner.lookupMetadata('doi:10.1234/paper')).rejects.toMatchObject({
+    code: 'literature-metadata-lookup-failed',
+    parameters: { failures: [{ source: 'datacite', reason: 'no-title' }] }
+  })
+})
+
+it('preserves caller cancellation before classifying a lookup failure', async () => {
+  const controller = new AbortController()
+  const reason = new Error('Caller cancelled')
+  const owner = createLiteratureCommandOwner({
+    literatureReferenceResolver: {
+      lookup: vi.fn(async () => {
+        controller.abort(reason)
+        throw new LiteratureProviderError(503)
+      })
+    }
+  } as unknown as Services)
+  await expect(owner.lookupMetadata('pmid:123', controller.signal)).rejects.toBe(reason)
+})
+
+it('retains missing-title and fallback failures together without losing their source order', async () => {
+  const fetchFn = vi.fn<typeof fetch>(async (url) =>
+    new URL(String(url)).host === 'api.crossref.org'
+      ? new Response(
+          JSON.stringify({ message: { DOI: '10.1234/paper', title: [], type: 'journal-article' } })
+        )
+      : new Response('', { status: 429 })
+  )
+  const owner = createLiteratureCommandOwner({
+    literatureReferenceResolver: new LiteratureReferenceResolver(fetchFn)
+  } as unknown as Services)
+  await expect(owner.lookupMetadata('doi:10.1234/paper')).rejects.toMatchObject({
+    code: 'literature-metadata-temporarily-unavailable',
+    parameters: {
+      failures: [
+        { source: 'crossref', reason: 'no-title' },
+        { source: 'europe-pmc', reason: 'rate-limit' }
+      ]
+    }
+  })
+})
+
+it.each([
+  { primaryStatus: 401, fallbackStatus: 503, transient: true },
+  { primaryStatus: 404, dataciteStatus: 408, fallbackStatus: 404, transient: true },
+  { primaryStatus: 404, dataciteStatus: 404, fallbackStatus: 404, transient: false },
+  { primaryStatus: 401, fallbackStatus: 404, transient: false }
+])(
+  'classifies actual provider diagnostics for $primaryStatus/$dataciteStatus/$fallbackStatus',
+  async ({ primaryStatus, dataciteStatus, fallbackStatus, transient }) => {
+    const fetchFn = vi.fn<typeof fetch>(async (url) => {
+      const host = new URL(String(url)).host
+      return new Response('', {
+        status:
+          host === 'api.crossref.org'
+            ? primaryStatus
+            : host === 'api.datacite.org'
+              ? dataciteStatus
+              : fallbackStatus
+      })
+    })
+    const owner = createLiteratureCommandOwner({
+      literatureReferenceResolver: new LiteratureReferenceResolver(fetchFn)
+    } as unknown as Services)
+    const reason = (status: number): string =>
+      status === 404
+        ? 'not-found'
+        : status === 408
+          ? 'timeout'
+          : status === 401
+            ? 'authentication'
+            : 'service-unavailable'
+    await expect(owner.lookupMetadata('doi:10.1234/paper')).rejects.toMatchObject({
+      code: transient
+        ? 'literature-metadata-temporarily-unavailable'
+        : 'literature-metadata-lookup-failed',
+      parameters: {
+        failures: [
+          { source: 'crossref', reason: reason(primaryStatus) },
+          ...(dataciteStatus === undefined
+            ? []
+            : [{ source: 'datacite', reason: reason(dataciteStatus) }]),
+          { source: 'europe-pmc', reason: reason(fallbackStatus) }
+        ]
+      }
+    })
+  }
+)

@@ -51,6 +51,7 @@ export type AcpPromptFinalizationHandles = Readonly<{
   emitUserMessage: () => void
   emitArtifact: (onPublished: () => void) => Promise<void>
   disposeArtifact: () => Promise<void>
+  drainNotebookOnStop?: boolean
   failPendingSkillActivities: () => void
   recordContextUsed: (used: number) => boolean
   errorMessage: (error: unknown) => string
@@ -225,7 +226,10 @@ export class AcpPromptOutcomeFinalizer {
     }
     const publishObservedStop = async (failure?: unknown): Promise<boolean> => {
       if (!observedStop) return false
-      if (userStopped && observedStop.response.stopReason === 'cancelled') {
+      if (
+        userStopped &&
+        (observedStop.response.stopReason === 'cancelled' || handles.drainNotebookOnStop)
+      ) {
         // Disposal drains foreground Notebook work. Commit one terminal after its outcome.
         userStopDisposal ??= Promise.resolve().then(handles.disposeArtifact)
         try {
@@ -283,7 +287,9 @@ export class AcpPromptOutcomeFinalizer {
         ...(failure === undefined
           ? {}
           : {
-              artifactFailure: true,
+              ...(failure instanceof NotebookExecutionStopError && failure.stop
+                ? {}
+                : { artifactFailure: true }),
               failure: classifyFailure(collectPromptFailureFacts(failure, handles))
             })
       } as RuntimeEventInput
@@ -464,6 +470,9 @@ export class AcpPromptOutcomeFinalizer {
               sessionId,
               ...eventIdentity,
               title: ACP_ARTIFACT_CLEANUP_FAILED_EVENT_TITLE,
+              ...(error instanceof NotebookExecutionStopError && error.stop
+                ? { failure: classifyFailure(collectPromptFailureFacts(error, handles)) }
+                : {}),
               text: handles.errorMessage(error)
             })
           )

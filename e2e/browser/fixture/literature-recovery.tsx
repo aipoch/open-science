@@ -153,7 +153,18 @@ window.api = {
       if (!params.has('citation-graph') || params.has('hold-paper-details'))
         await new Promise<void>((resolve, reject) =>
           pendingLinkLookups.push((failed) =>
-            failed ? reject(new Error('Lookup unavailable')) : resolve()
+            failed
+              ? reject({
+                  code: 'literature-metadata-temporarily-unavailable',
+                  message: 'Reference metadata lookup failed.',
+                  parameters: {
+                    failures: [
+                      { source: 'pubmed', reason: 'not-found' },
+                      { source: 'europe-pmc', reason: 'rate-limit' }
+                    ]
+                  }
+                })
+              : resolve()
           )
         )
       const arxiv = reference.startsWith('arxiv:')

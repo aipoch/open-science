@@ -2088,67 +2088,189 @@ describe('WorkspaceMessageScroller artifact click behavior', () => {
     )
   })
 
-  it('reruns a failed historical card with its original scope branch', async () => {
-    const { WorkspaceMessageScroller } = await import('./WorkspaceMessageScroller')
-    const run = vi.fn().mockResolvedValue({ started: true })
-    window.api.reviewer.run = run
-    const messages = [
-      createMessage({ id: 'original-user', sortIndex: 1 }),
-      createMessage({
-        id: 'original-answer',
-        role: 'agent',
-        responseToMessageId: 'original-user',
-        sortIndex: 2
-      }),
-      createMessage({ id: 'newer-user', sortIndex: 3 })
-    ]
-    useReviewStore.getState().handleReviewUpdate({
-      review: {
-        id: 'historical-error',
-        projectId: 'default',
-        sessionId: 'session-1',
-        turnMessageId: 'original-answer',
-        scope: {
+  it.each([false, true])(
+    'only offers a failed historical card rerun in an editable conversation (imported: %s)',
+    async (imported) => {
+      const { WorkspaceMessageScroller } = await import('./WorkspaceMessageScroller')
+      const run = vi.fn().mockResolvedValue({ started: true })
+      window.api.reviewer.run = run
+      const messages = [
+        createMessage({ id: 'original-user', sortIndex: 1 }),
+        createMessage({
+          id: 'original-answer',
+          role: 'agent',
+          responseToMessageId: 'original-user',
+          sortIndex: 2
+        }),
+        createMessage({ id: 'newer-user', sortIndex: 3 })
+      ]
+      useReviewStore.getState().handleReviewUpdate({
+        review: {
+          id: 'historical-error',
+          projectId: 'default',
+          sessionId: 'session-1',
           turnMessageId: 'original-answer',
-          messageBranchId: 'original-branch',
-          blocks: [],
-          artifactVersionIds: []
-        },
-        lifecycle: 'error',
-        outcome: null,
-        errorMessage: 'Temporary failure',
-        model: 'test',
-        reviewerLog: [],
-        checks: [],
-        createdAt: 1000,
-        updatedAt: 1000
-      }
-    })
-    root = createRoot(container)
-    await act(async () => {
-      root.render(
-        <WorkspaceMessageScroller
-          activeSession={createSession({ status: 'idle', messages })}
-          onSendEditedMessage={vi.fn()}
-        />
-      )
-    })
-    const retry = Array.from(container.querySelectorAll('button')).find(
-      (button) => button.textContent === 'Re-run review'
-    )
-    expect(retry).toBeDefined()
-    await act(async () => {
-      retry!.click()
-    })
-    expect(run).toHaveBeenCalledWith(
-      expect.objectContaining({
-        turnMessageId: 'original-answer',
-        scopeTurnMessageId: 'original-answer',
-        scopeMessageBranchId: 'original-branch',
-        origin: 'manual'
+          scope: {
+            turnMessageId: 'original-answer',
+            messageBranchId: 'original-branch',
+            blocks: [],
+            artifactVersionIds: []
+          },
+          lifecycle: 'error',
+          outcome: null,
+          errorMessage: 'Temporary failure',
+          model: 'test',
+          reviewerLog: [],
+          checks: [],
+          createdAt: 1000,
+          updatedAt: 1000
+        }
       })
-    )
-  })
+      const packageOrigin = imported
+        ? {
+            importId: 'import-1',
+            sourceProjectId: 'origin',
+            sourceSessionId: 'original',
+            importedAt: 1,
+            manifestChecksum: 'a'.repeat(64)
+          }
+        : undefined
+      root = createRoot(container)
+      await act(async () => {
+        root.render(
+          <WorkspaceMessageScroller
+            activeSession={createSession({ status: 'idle', messages, packageOrigin })}
+            onSendEditedMessage={vi.fn()}
+          />
+        )
+      })
+      const retry = Array.from(container.querySelectorAll('button')).find(
+        (button) => button.textContent === 'Re-run review'
+      )
+      expect(container.textContent).toContain('Review incomplete')
+      expect(container.textContent).toContain('This reply has no review result yet.')
+      expect(container.textContent).not.toContain('Temporary failure')
+      if (imported) {
+        expect(retry).toBeUndefined()
+        expect(run).not.toHaveBeenCalled()
+        return
+      }
+      expect(retry).toBeDefined()
+      await act(async () => {
+        retry!.click()
+      })
+      expect(run).toHaveBeenCalledWith(
+        expect.objectContaining({
+          turnMessageId: 'original-answer',
+          scopeTurnMessageId: 'original-answer',
+          scopeMessageBranchId: 'original-branch',
+          origin: 'manual'
+        })
+      )
+      const store = useReviewStore.getState()
+      const [original] = store.getReviewsForSession('session-1', 'default')
+      const replacement: ReviewWithChecks = {
+        ...original,
+        id: 'replacement',
+        lifecycle: 'running',
+        errorMessage: undefined,
+        createdAt: 2_000,
+        updatedAt: 2_000
+      }
+      const card = (id: string): HTMLElement | null =>
+        container.querySelector(`[data-review-id="${id}"]`)
+      const saved: ReviewWithChecks = {
+        ...original,
+        id: 'saved-review',
+        lifecycle: 'complete',
+        outcome: 'flagged',
+        errorMessage: undefined,
+        checks: [
+          {
+            id: 'saved-check',
+            reviewId: 'saved-review',
+            status: 'fail',
+            resolution: 'open',
+            claim: 'Previously reviewed claim',
+            evidence: 'Previously saved evidence',
+            sortIndex: 0,
+            reflagCount: 0
+          }
+        ],
+        createdAt: 500,
+        updatedAt: 500
+      }
+      await act(async () => {
+        store.handleReviewUpdate({ review: saved })
+        store.handleReviewUpdate({
+          review: {
+            ...replacement,
+            id: 'another-branch-result',
+            scope: { ...original.scope, messageBranchId: 'another-branch' },
+            lifecycle: 'complete',
+            outcome: 'pass'
+          }
+        })
+      })
+      expect(card(original.id)).not.toBeNull()
+
+      await act(async () => {
+        store.handleReviewUpdate({ review: replacement })
+      })
+      expect(card(replacement.id)?.textContent).toContain('Reviewing...')
+      expect(card(original.id)).toBeNull()
+      expect(card(saved.id)?.textContent).toContain('1 finding')
+
+      const delayedOlderRun = {
+        ...replacement,
+        id: 'delayed-older-run',
+        createdAt: 1_500,
+        updatedAt: 3_500
+      }
+      await act(async () => {
+        store.handleReviewUpdate({
+          review: { ...replacement, lifecycle: 'error', updatedAt: 3_000 }
+        })
+        store.handleReviewUpdate({ review: delayedOlderRun })
+      })
+      expect(card(delayedOlderRun.id)).toBeNull()
+      await act(async () => {
+        store.handleReviewUpdate({
+          review: { ...delayedOlderRun, lifecycle: 'error', updatedAt: 3_600 }
+        })
+      })
+      expect(card(delayedOlderRun.id)).toBeNull()
+      expect(card(original.id)).toBeNull()
+      expect(card(replacement.id)?.textContent).toContain('Review incomplete')
+      const retryReplacement = Array.from(card(replacement.id)!.querySelectorAll('button')).find(
+        (button) => button.textContent === 'Re-run review'
+      )
+      expect(retryReplacement?.disabled).toBe(false)
+      await act(async () => {
+        retryReplacement!.click()
+      })
+      expect(run).toHaveBeenCalledTimes(2)
+
+      await act(async () => {
+        store.handleReviewUpdate({
+          review: {
+            ...replacement,
+            id: 'successful-retry',
+            lifecycle: 'complete',
+            outcome: 'pass',
+            createdAt: 4_000,
+            updatedAt: 4_000
+          }
+        })
+      })
+      expect(card(replacement.id)).toBeNull()
+      expect(card('another-branch-result')?.textContent).toContain('No issues found')
+      expect(card(saved.id)?.textContent).toContain('1 finding')
+      expect(store.getReviewsForSession('session-1', 'default').map((review) => review.id)).toEqual(
+        expect.arrayContaining([original.id, replacement.id, delayedOlderRun.id, saved.id])
+      )
+    }
+  )
 
   it('renders one initial and three fix-loop Review Runs at their four distinct scope anchors', async () => {
     const { WorkspaceMessageScroller } = await import('./WorkspaceMessageScroller')
