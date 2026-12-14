@@ -130,8 +130,9 @@ const test = base.extend<{ desktop: Desktop }>({
         'hidden',
         false
       )
+      const child = application.process()
       const output: string[] = []
-      for (const stream of [application.process().stdout, application.process().stderr])
+      for (const stream of [child.stdout, child.stderr])
         stream?.on('data', (chunk: Buffer) => output.push(chunk.toString()))
       try {
         const page = await application.firstWindow()
@@ -374,9 +375,9 @@ const test = base.extend<{ desktop: Desktop }>({
           () =>
             closeElectronApplicationForCleanup(
               {
-                close: () => application.close(),
+                close: () => (child.exitCode === null ? application.close() : Promise.resolve()),
                 forceClose: async () => {
-                  if (!(await terminateProcessTree(application.process())).reaped)
+                  if (!(await terminateProcessTree(child)).reaped)
                     throw new Error('Reproduction Electron process did not exit.')
                 }
               },
@@ -796,8 +797,9 @@ test('preserves size-limit classification across the real Electron preload bound
   )
   await alert.getByRole('button', { name: 'New conversation', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'New conversation' })).toBeVisible()
+  const process = application.process()
   await application.evaluate(({ app }) => app.quit())
-  await expect.poll(() => application.process().exitCode).toBe(0)
+  await expect.poll(() => process.exitCode).toBe(0)
 })
 
 for (const framework of [

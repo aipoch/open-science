@@ -322,7 +322,7 @@ describe('desktop projection of application commands and events', () => {
         }
       },
       hostCommands: {
-        commandNames: () => ['projects:list'],
+        commandNames: () => ['desktop:transport-pressure'],
         invoke: async (_name, invocation) => {
           if (invocation.args[0] === 'hold') await finishReads.promise
           return []
@@ -338,11 +338,12 @@ describe('desktop projection of application commands and events', () => {
     cleanups.push(async () => client.close())
     const save = client.invoke(randomUUID(), 'sessions:save-session', [])
     await started.promise
+    // Use a small ordinary host response to saturate RPC slots without the separate read limit.
     const reads = Promise.all(
-      Array.from({ length: 254 }, () => client.invokeHost('projects:list', ['hold']))
+      Array.from({ length: 254 }, () => client.invokeHost('desktop:transport-pressure', ['hold']))
     )
     try {
-      await expect(client.invokeHost('projects:list')).rejects.toMatchObject({
+      await expect(client.invokeHost('desktop:transport-pressure')).rejects.toMatchObject({
         code: 'payload-capacity-busy'
       })
       finishSave.resolve()

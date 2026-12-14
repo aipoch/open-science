@@ -156,14 +156,8 @@ export class RuntimePayloadTransfers {
         if (bytes <= RUNTIME_PAYLOAD_INLINE_BYTES && !isRuntimePayloadDescriptor(result))
           return result
         this.authorize(caller, lease)
-        // Do not queue an unbounded number of already materialized results.
-        if (
-          bytes > MAX_RUNTIME_PAYLOAD_BYTES ||
-          !this.canAdmit(lease, bytes) ||
-          [...this.transferWaiters].some((waiter) => waiter.lease === lease)
-        )
-          throw new Error('Payload response exceeds available transfer capacity.')
-        const entry = this.admit(channel, lease, bytes)
+        // Hold completed results in the bounded transfer queue while their document drains.
+        const entry = await this.admitTransfer(channel, caller, lease, bytes, signal)
         try {
           entry.dispatched = true
           return await this.use(entry, () => this.publish(entry, result, caller, encoded))
