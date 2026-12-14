@@ -470,6 +470,9 @@ const attachmentPreviewSchema = z.discriminatedUnion('status', [
 ])
 export type PackageAttachmentPreview = z.infer<typeof attachmentPreviewSchema>
 
+export const isPackageAttachmentZip = (file: { name: string; originalName: string }): boolean =>
+  /\.zip$/i.test(file.originalName) || /\.zip$/i.test(file.name)
+
 export const packageAttachmentPreviewPath = (id: string, sha256: string): string =>
   `${id}:${sha256}`
 export function parsePackageAttachmentPreviewPath(path: string): {

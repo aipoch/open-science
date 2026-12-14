@@ -1,3 +1,4 @@
+import { selectSkillManifests } from '@aipoch/skills/document'
 import { useEffect, useMemo, useRef, useState, type FocusEvent } from 'react'
 import {
   Check,
@@ -132,54 +133,71 @@ function guardTooltipFocus(event: FocusEvent<HTMLElement>): void {
   if (!event.currentTarget.matches(':focus-visible')) event.preventDefault()
 }
 
+type MemberListProps = {
+  directory: Directory
+  selected: string
+  select: (member: Member) => void
+  prefix: string
+}
+
+function ArchiveFolder({
+  directory,
+  selected,
+  select,
+  prefix: path,
+  name
+}: MemberListProps & { name: string }): React.JSX.Element {
+  const [open, setOpen] = useState(() => selected.startsWith(path))
+  return (
+    <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <Tooltip>
+        <TooltipTrigger asChild onFocus={guardTooltipFocus}>
+          <summary className="flex h-8 cursor-pointer list-none items-center gap-1.5 rounded-md px-1.5 text-xs hover:bg-muted focus-visible:keyboard-focus focus-visible:-outline-offset-2 [&::-webkit-details-marker]:hidden [details[open]>&>svg:first-child]:rotate-90">
+            <ChevronRight
+              className="size-3.5 shrink-0 text-muted-foreground motion-safe:transition-transform"
+              aria-hidden="true"
+            />
+            <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span className="truncate">{name}</span>
+          </summary>
+        </TooltipTrigger>
+        <TooltipContent side="left" className="wrap-anywhere">
+          {path}
+        </TooltipContent>
+      </Tooltip>
+      {open && (
+        <div className="ps-3">
+          <ArchiveMemberList
+            directory={directory}
+            selected={selected}
+            select={select}
+            prefix={path}
+          />
+        </div>
+      )}
+    </details>
+  )
+}
+
 function ArchiveMemberList({
   directory,
   selected,
   select,
-  prefix = ''
-}: {
-  directory: Directory
-  selected: string
-  select: (member: Member) => void
-  prefix?: string
-}): React.JSX.Element {
+  prefix
+}: MemberListProps): React.JSX.Element {
   return (
     <ul className="min-w-0 space-y-0.5">
-      {[...directory.folders.entries()].map(([name, folder]) => {
-        const path = prefix + name + '/'
-        return (
-          <li key={path}>
-            <details open={selected.startsWith(path) || undefined}>
-              <Tooltip>
-                <TooltipTrigger asChild onFocus={guardTooltipFocus}>
-                  <summary className="flex h-8 cursor-pointer list-none items-center gap-1.5 rounded-md px-1.5 text-xs hover:bg-muted focus-visible:keyboard-focus focus-visible:-outline-offset-2 [&::-webkit-details-marker]:hidden [details[open]>&>svg:first-child]:rotate-90">
-                    <ChevronRight
-                      className="size-3.5 shrink-0 text-muted-foreground motion-safe:transition-transform"
-                      aria-hidden="true"
-                    />
-                    <Folder
-                      className="size-3.5 shrink-0 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">{name}</span>
-                  </summary>
-                </TooltipTrigger>
-                <TooltipContent side="left" className="wrap-anywhere">
-                  {path}
-                </TooltipContent>
-              </Tooltip>
-              <div className="ps-3">
-                <ArchiveMemberList
-                  directory={folder}
-                  selected={selected}
-                  select={select}
-                  prefix={path}
-                />
-              </div>
-            </details>
-          </li>
-        )
-      })}
+      {[...directory.folders.entries()].map(([name, folder]) => (
+        <li key={name}>
+          <ArchiveFolder
+            directory={folder}
+            name={name}
+            prefix={prefix + name + '/'}
+            selected={selected}
+            select={select}
+          />
+        </li>
+      ))}
       {directory.files.map((member) => {
         const name = member.path.slice(prefix.length)
         return (
@@ -243,6 +261,10 @@ function ArchiveContent({
     return () => observer.disconnect()
   }, [])
 
+  const skillManifests = useMemo(
+    () => new Set(selectSkillManifests(archive.members.map(({ path }) => path)).values()),
+    [archive.members]
+  )
   const path = packageAttachmentMemberPreviewPath(item.path, selected.path)
   const member = createPreviewFileItem({
     id: path,
@@ -253,6 +275,8 @@ function ArchiveContent({
     sessionId: item.sessionId,
     size: selected.size
   })
+  member.isPackageNote = false
+  member.attachmentMember = skillManifests.has(selected.path) ? 'skillManifest' : 'file'
   // Archive HTML is source code. The child has no persistent Tab or action bindings.
   if (member.format === 'html') member.format = 'code'
 
@@ -269,6 +293,7 @@ function ArchiveContent({
         </span>
       </div>
       <ArchiveMemberList
+        prefix=""
         directory={directory}
         selected={selected.path}
         select={(entry) => {
@@ -364,7 +389,8 @@ export function PackageAttachmentArchivePreview({
         <PreviewErrorCard
           name={item.name}
           fallbackMessage={t('Could not prepare attachment preview')}
-          retryable
+          error={preview.status === 'error' ? preview.error : undefined}
+          retryable={preview.status === 'invalid' ? false : undefined}
         />
       )}
     </PreviewRuntimeBoundary>

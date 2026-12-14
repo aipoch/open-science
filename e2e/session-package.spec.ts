@@ -786,6 +786,14 @@ test('exports a Session package and opens the imported Session with replay', asy
   expect((await stat(archive)).size).toBeGreaterThan(0)
 })
 
+async function scrollToRowEnd(page: Page, start: Locator, end: Locator): Promise<void> {
+  await expect(start).toBeInViewport({ ratio: 0.99 })
+  await expect(end).not.toBeInViewport({ ratio: 0.99 })
+  await start.hover()
+  await page.mouse.wheel(0, 500)
+  await expect(end).toBeInViewport({ ratio: 0.99 })
+}
+
 test('previews resource ZIPs in the imported attachment File Tab', async ({ app }, testInfo) => {
   const page = await app.completeOnboarding()
   await createProjectViaUi(page, 'Archive previews')
@@ -817,7 +825,7 @@ test('previews resource ZIPs in the imported attachment File Tab', async ({ app 
     [
       'method.zip',
       zip({
-        'SKILL.md': skill,
+        'skill.md': skill,
         'references/notes.txt': 'Supplemental method.',
         ['references/' + longName]: '# Clinical evidence'
       }),
@@ -915,13 +923,20 @@ test('previews resource ZIPs in the imported attachment File Tab', async ({ app 
   await expect(archiveDialog).toBeHidden()
   await expect(toggle).toBeFocused()
   await toggle.click()
-  await archiveDialog.getByText('references', { exact: true }).click()
+  const references = archiveDialog.locator('summary', { hasText: 'references' })
+  const notes = archiveDialog.getByRole('button', {
+    name: 'notes.txt',
+    exact: true,
+    includeHidden: true
+  })
+  await expect(notes).toHaveCount(0)
+  await references.press('Enter')
   const longFile = archiveDialog.getByRole('button', { name: longName, exact: true })
   await expect(longFile.getByTestId('file-name-ellipsis')).toBeVisible()
   await expect(longFile.getByTestId('file-name-extension')).toHaveText('.md')
   await longFile.hover()
   await expect(page.getByRole('tooltip')).toHaveText('references/' + longName)
-  await archiveDialog.getByRole('button', { name: 'notes.txt', exact: true }).click()
+  await notes.click()
   await expect(archiveDialog).toBeHidden()
   await expect(preview.getByText('Supplemental method.', { exact: true })).toBeVisible()
   await expect(tab).toHaveAttribute('aria-selected', 'true')
@@ -930,12 +945,11 @@ test('previews resource ZIPs in the imported attachment File Tab', async ({ app 
   await link.click()
   await expect(header.getByRole('status')).toHaveText('Reused extracted files')
   await expect(preview.getByRole('heading', { name: 'Evidence extraction' })).toBeVisible()
-  const statusRow = header.locator('[data-scroll-fade]')
-  await expect(statusRow).toHaveAttribute('data-scroll-fade', 'right')
-  await statusRow.hover()
-  await page.mouse.wheel(0, 500)
-  await expect(statusRow).toHaveAttribute('data-scroll-fade', 'left')
-  await expect(header.getByRole('status')).toBeInViewport({ ratio: 0.99 })
+  await scrollToRowEnd(
+    page,
+    header.getByText('Session package attachment', { exact: true }),
+    header.getByRole('status')
+  )
   await page.setViewportSize(viewport)
   await panel.screenshot({ path: testInfo.outputPath('attachment-skill-zip.png') })
 
@@ -3602,6 +3616,25 @@ test('validates local resources and exports selected session resources flat', as
   ).toHaveAttribute('aria-selected', 'true')
   const status = rightPanel.getByRole('button', { name: /This Skill has not been imported/ })
   await expect(status).toHaveAttribute('aria-expanded', 'false')
+  const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
+  // Use a long translation to exercise the indexed attachment's separate action row.
+  await page.setViewportSize({ width: 900, height: 800 })
+  await page.evaluate(() => window.api.locale.setPreference({ preference: 'de' }))
+  const actions = rightPanel.getByTestId('package-resource-import-status')
+  const detailsButton = actions.getByRole('button', { name: /Importdetails/ })
+  const chevron = detailsButton.locator('svg').last()
+  await scrollToRowEnd(page, actions.getByRole('status'), chevron)
+  await expect(actions.getByRole('button', { name: 'Importieren', exact: true })).toBeInViewport({
+    ratio: 0.99
+  })
+  await rightPanel.screenshot({ path: testInfo.outputPath('attachment-actions-scrolled.png') })
+  await chevron.click()
+  await expect(detailsButton).toHaveAttribute('aria-expanded', 'true')
+  await page.keyboard.press('Escape')
+  await expect(detailsButton).toHaveAttribute('aria-expanded', 'false')
+  await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
+  await page.setViewportSize(viewport)
+  await expect(status).toBeVisible()
   const conversationPane = page.locator('#main-content')
   const skillTab = { name: 'package-methods.zip', exact: true }
   await dragIntoTemporaryTabStrip(

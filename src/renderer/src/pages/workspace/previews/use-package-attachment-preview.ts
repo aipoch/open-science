@@ -5,23 +5,29 @@ import {
   type PackageAttachmentPreview,
   type PackageResourceKind
 } from '../../../../../shared/package-attachment'
-import { getFileExtension } from '../preview-support'
 
 export type PackageAttachmentPreviewState =
-  PackageAttachmentPreview | { status: 'loading' | 'error'; kind?: PackageResourceKind }
+  | PackageAttachmentPreview
+  | { status: 'loading'; kind?: PackageResourceKind }
+  | { status: 'error'; kind?: PackageResourceKind; error: unknown }
 
 export function usePackageAttachmentPreview(
   item: PreviewFileItem,
   enabled: boolean
 ): { preview?: PackageAttachmentPreviewState; retry: () => void } {
   const { projectId, sessionId, path, source, name } = item
-  const packageAttachmentKind = item.attachmentResource?.kind
+  const kind = item.attachmentResource?.kind
+  const attachment = enabled && source === 'packageAttachment'
+  // Restored tabs may have only the display name. Let the host check their stored name
+  // in the background without replacing a working ordinary preview on failure.
+  const zip =
+    item.attachmentIsZip ?? (/\.zip$/i.test(name) ? true : item.isPackageNote ? false : undefined)
   const [attempt, setAttempt] = useState(0)
   const [result, setResult] = useState<{ key: string; preview: PackageAttachmentPreviewState }>()
   const preparePreview = window.api?.packageAttachments?.preparePreview
   const key =
-    enabled && source === 'packageAttachment' && projectId && typeof preparePreview === 'function'
-      ? JSON.stringify([projectId, sessionId, path, attempt])
+    attachment && zip !== false && projectId && typeof preparePreview === 'function'
+      ? JSON.stringify([projectId, sessionId, path, zip, kind, attempt])
       : undefined
 
   useEffect(() => {
@@ -33,24 +39,19 @@ export function usePackageAttachmentPreview(
       (preview) => {
         if (active) setResult({ key, preview })
       },
-      () => {
-        if (active) setResult({ key, preview: { status: 'error', kind: packageAttachmentKind } })
+      (error: unknown) => {
+        if (active && zip) setResult({ key, preview: { status: 'error', kind, error } })
       }
     )
     return () => {
       active = false
     }
-  }, [key, packageAttachmentKind, path, preparePreview, projectId, sessionId])
+  }, [key, kind, path, preparePreview, projectId, sessionId, zip])
 
-  let preview: PackageAttachmentPreviewState | undefined
-  if (key) {
-    preview =
-      result?.key === key
-        ? result.preview
-        : {
-            status: getFileExtension(name) === 'zip' ? 'loading' : 'file',
-            kind: packageAttachmentKind
-          }
-  }
+  const preview: PackageAttachmentPreviewState | undefined = !attachment
+    ? undefined
+    : key && result?.key === key
+      ? result.preview
+      : { status: key && zip ? 'loading' : 'file', kind }
   return { preview, retry: () => setAttempt((value) => value + 1) }
 }

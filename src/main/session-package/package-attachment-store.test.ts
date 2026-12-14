@@ -1,6 +1,5 @@
 import { mkdir, mkdtemp, writeFile, readFile, readdir, rm, symlink } from 'node:fs/promises'
 import { SKILL_IMPORT_LIMITS } from '@aipoch/skills/document'
-import { buildDeterministicSpecialistZip } from '@aipoch/specialists/node'
 import { SPECIALIST_PACKAGE_ARCHIVE_LIMITS } from '@aipoch/specialists'
 import { zipSync } from 'fflate'
 import { tmpdir } from 'node:os'
@@ -8,6 +7,9 @@ import { dirname, join } from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
 import { afterEach, expect, it, vi, type Mock } from 'vitest'
 import {
+  type PackageResourceKind,
+  type PackageAttachmentPreview,
+  type PackageAttachmentIndex,
   packageAttachmentDraftNames,
   packageNoteFileDestination,
   resolvePackageNoteLink
@@ -607,182 +609,190 @@ it('streams edited Markdown pages while retaining untouched bytes and the origin
   )
 })
 
-const skillManifest = Buffer.from('---\nname: large-skill\ndescription: A skill with assets\n---\n')
+const skillManifest = Buffer.from('---\nname: demo-skill\ndescription: A test skill\n---\n# Demo')
+const connector = Buffer.from(JSON.stringify({ mcpServers: { demo: { command: 'node' } } }))
+const zip = (entries: Record<string, Uint8Array>): Uint8Array => zipSync(entries, { level: 0 })
 const emptyAssets = (count: number): Record<string, Uint8Array> =>
   Object.fromEntries(Array.from({ length: count }, (_, i) => [`data/${i}.txt`, new Uint8Array()]))
 
-it('previews Skill assets above the Specialist member limit', async () => {
-  const { store } = await fixture()
-  const size = SPECIALIST_PACKAGE_ARCHIVE_LIMITS.fileBytes + 1
-  const bytes = zipSync(
-    { 'SKILL.md': skillManifest, 'data/asset.bin': new Uint8Array(size) },
-    { level: 0 }
-  )
-  await store.commit(identity, 'preview', { baseRevision: 0, categories: [], files: [] }, false, [
-    { id: 'large', kind: 'skill', name: 'Large', archive: { fileName: 'large.zip', bytes } }
-  ])
-  const index = (await store.read(identity))!
-  const [file] = index.files
-  const preview = await store.preparePreview(identity, file.id, file.sha256)
-  expect(preview).toMatchObject({ status: 'archive', kind: 'skill', entry: 'SKILL.md' })
-  if (preview.status !== 'archive') throw new Error('Expected archive preview')
-  expect(preview.members).toContainEqual({ path: 'data/asset.bin', size })
-
-  await store.closePreviews()
-})
-
-it('enforces the file count per Skill including nested examples', async () => {
-  const { store } = await fixture()
-  const bytes = zipSync(
-    {
-      'SKILL.md': skillManifest,
-      'examples/SKILL.md': skillManifest,
-      ...emptyAssets(SKILL_IMPORT_LIMITS.maxFiles - 1)
-    },
-    { level: 0 }
-  )
-  await store.commit(identity, 'preview', { baseRevision: 0, categories: [], files: [] }, false, [
-    {
-      id: 'oversized',
-      kind: 'skill',
-      name: 'Oversized',
-      archive: { fileName: 'oversized.zip', bytes }
-    }
-  ])
-  const [file] = (await store.read(identity))!.files
-  await expect(store.preparePreview(identity, file.id, file.sha256)).resolves.toEqual({
-    status: 'invalid',
-    kind: 'skill'
-  })
-}, 30000)
-
-it('allows large manifests and more than 2,000 files only for legacy Skill ZIPs', async () => {
-  const { dir, store } = await fixture()
-  const assets = emptyAssets(SPECIALIST_PACKAGE_ARCHIVE_LIMITS.fileCount)
-  const legacy = zipSync(
-    { 'SKILL.md': Buffer.concat([skillManifest, Buffer.alloc(1024 * 1024, 65)]), ...assets },
-    { level: 0 }
-  )
-  const connector = zipSync(
-    {
-      'connector.json': Buffer.from(JSON.stringify({ mcpServers: { demo: { command: 'node' } } })),
-      ...assets
-    },
-    { level: 0 }
-  )
-  await mkdir(dir, { recursive: true })
-  const files = [legacy, connector].map((bytes, i) => ({
-    id: `att_legacy-${i}`,
-    name: `${i}.zip`,
-    originalName: `${i}.zip`,
+async function previewFixture(
+  bytes: Uint8Array,
+  kind?: PackageResourceKind,
+  name = 'fixture.zip',
+  originalName = name
+): Promise<
+  Awaited<ReturnType<typeof fixture>> & {
+    commands: ReturnType<typeof createCommands>['commands']
+    request: Parameters<ReturnType<typeof createCommands>['commands']['preparePreview']>[0]
+    prepare: () => Promise<PackageAttachmentPreview>
+    index: PackageAttachmentIndex
+  }
+> {
+  const { root, dir, store } = await fixture()
+  const { commands } = createCommands(root, store)
+  const file = {
+    id: 'att_fixture',
+    name,
+    originalName,
     categoryId: null,
     size: bytes.length,
     sha256: createHash('sha256').update(bytes).digest('hex'),
     mimeType: 'application/zip',
-    addedAt: new Date().toISOString()
-  }))
-  await writeFile(join(dir, files[0].name), legacy)
-  await writeFile(join(dir, files[1].name), connector)
-  await writeFile(
-    join(dir, 'attachment.json'),
-    JSON.stringify({ ...identity, schemaVersion: 1, revision: 1, categories: [], files })
+    addedAt: new Date().toISOString(),
+    ...(kind && { resource: { id: 'fixture', kind, name: 'Fixture' } })
+  }
+  const index: PackageAttachmentIndex = {
+    ...identity,
+    schemaVersion: 1,
+    revision: 1,
+    categories: [],
+    files: [file]
+  }
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, name), bytes)
+  await writeFile(join(dir, 'attachment.json'), JSON.stringify(index))
+  const request = { ...identity, attachmentId: file.id, expectedSha256: file.sha256 }
+  const prepare = (): Promise<PackageAttachmentPreview> => commands.preparePreview(request)
+  return { root, dir, store, commands, request, prepare, index }
+}
+
+const wrappedConnector = zip({ 'connector/config.json': connector })
+const embeddedSkill = { 'skills/demo-skill/SKILL.md': skillManifest }
+const specialistZip = zip({
+  'manifest.json': Buffer.from(
+    JSON.stringify({
+      schema_version: 1,
+      id: 'demo-specialist',
+      version: '1.0.0',
+      exported_with_app_version: '1.0.0'
+    })
+  ),
+  'specialist.json': Buffer.from(
+    JSON.stringify({
+      name: 'demo-specialist',
+      description: 'Test package',
+      system_prompt: 'Review the evidence.',
+      skill_ids: ['demo-skill'],
+      connector_ids: []
+    })
+  ),
+  ...embeddedSkill
+})
+
+it.each([
+  ['legacy wrapped Connector', wrappedConnector, undefined, 'connector', 'connector/config.json'],
+  ['indexed Connector', zip({ 'config.json': connector }), 'connector', 'connector', 'config.json'],
+  ['Specialist with embedded Skill', specialistZip, undefined, 'specialist', 'specialist.json'],
+  [
+    'outer manifest with original case',
+    zip({ 'a/b/c/sKiLl.MD': skillManifest, 'a/b/c/demo/SKILL.md': skillManifest }),
+    undefined,
+    'skill',
+    'a/b/c/sKiLl.MD'
+  ],
+  [
+    'Skill with unrelated binary JSON',
+    zip({ 'data.json': Uint8Array.of(255), 'skill.md': skillManifest }),
+    undefined,
+    'skill',
+    'skill.md'
+  ]
+] as const)('recognizes %s', async (_, bytes, hint, kind, entry) => {
+  const { prepare, store } = await previewFixture(bytes, hint)
+  await expect(prepare()).resolves.toMatchObject({ status: 'archive', kind, entry })
+  await store.closePreviews()
+})
+
+it.each([
+  ['ordinary ZIP', zip({ 'readme.txt': Buffer.from('Ordinary file') })],
+  ['ambiguous ZIP', zip({ 'SKILL.md': skillManifest, 'connector.json': connector })],
+  ['too many wrappers', zip({ 'a/b/c/d/SKILL.md': skillManifest })],
+  [
+    'nested example under invalid manifest',
+    zip({ 'skill.md': Buffer.from('invalid'), 'examples/SKILL.md': skillManifest })
+  ],
+  [
+    'malformed Specialist with embedded Skill',
+    zip({
+      'manifest.json': Buffer.from('{}'),
+      'specialist.json': Buffer.from('{}'),
+      ...embeddedSkill
+    })
+  ]
+] as const)('leaves %s as an ordinary file', async (_, bytes) => {
+  const { prepare } = await previewFixture(bytes)
+  await expect(prepare()).resolves.toEqual({ status: 'file' })
+})
+
+it.each([
+  ['skill', Buffer.from('broken')],
+  ['connector', wrappedConnector],
+  ['connector', zip({ 'config.json': connector, 'extra.txt': Buffer.from('extra') })]
+] as const)('rejects invalid indexed %s packages', async (kind, bytes) => {
+  const { prepare } = await previewFixture(bytes, kind)
+  await expect(prepare()).resolves.toEqual({ status: 'invalid', kind })
+})
+
+it('recognizes ZIPs by either name and keeps a direct resource file intact', async () => {
+  const direct = await previewFixture(connector, 'connector', 'direct.json')
+  await expect(direct.prepare()).resolves.toEqual({ status: 'file', kind: 'connector' })
+  for (const [name, original] of [
+    ['stored.zip', 'original'],
+    ['stored', 'original.ZIP']
+  ]) {
+    const { prepare, store } = await previewFixture(wrappedConnector, undefined, name, original)
+    await expect(prepare()).resolves.toMatchObject({ status: 'archive', kind: 'connector' })
+    await store.closePreviews()
+  }
+})
+
+it('previews Skill assets above the Specialist member limit', async () => {
+  const size = SPECIALIST_PACKAGE_ARCHIVE_LIMITS.fileBytes + 1
+  const { prepare, store } = await previewFixture(
+    zip({ 'SKILL.md': skillManifest, 'data/asset.bin': new Uint8Array(size) }),
+    'skill'
   )
-  await expect(store.preparePreview(identity, files[0].id, files[0].sha256)).resolves.toMatchObject(
-    {
-      status: 'archive',
-      kind: 'skill',
-      entry: 'SKILL.md'
-    }
-  )
-  await expect(store.preparePreview(identity, files[1].id, files[1].sha256)).resolves.toEqual({
-    status: 'file'
+  await expect(prepare()).resolves.toMatchObject({
+    status: 'archive',
+    kind: 'skill',
+    members: expect.arrayContaining([{ path: 'data/asset.bin', size }])
   })
   await store.closePreviews()
+})
+
+it('enforces the file count per Skill including nested examples', async () => {
+  const { prepare } = await previewFixture(
+    zip({
+      'SKILL.md': skillManifest,
+      'examples/SKILL.md': skillManifest,
+      ...emptyAssets(SKILL_IMPORT_LIMITS.maxFiles - 1)
+    }),
+    'skill'
+  )
+  await expect(prepare()).resolves.toEqual({ status: 'invalid', kind: 'skill' })
 }, 30000)
 
-it('opens and reuses scoped ZIP members without including derived files in the attachment snapshot', async () => {
-  const { root, dir, store } = await fixture()
-  const { commands } = createCommands(root, store)
-  const zip = (entries: Record<string, string>): Uint8Array =>
-    buildDeterministicSpecialistZip(
-      Object.fromEntries(
-        Object.entries(entries).map(([name, content]) => [name, Buffer.from(content)])
-      )
-    )
-  const skill = '---\nname: demo-skill\ndescription: A test skill\n---\n# Demo'
-  const connector = JSON.stringify({ mcpServers: { demo: { command: 'node', args: ['demo.js'] } } })
-  await store.commit(identity, 'preview', { baseRevision: 0, categories: [], files: [] }, false, [
-    {
-      id: 'skill',
-      kind: 'skill',
-      name: 'Skill',
-      archive: {
-        fileName: 'skill.zip',
-        bytes: zip({ 'SKILL.md': skill, 'references/details.txt': 'Details' })
-      }
-    },
-    {
-      id: 'bad',
-      kind: 'skill',
-      name: 'Bad',
-      archive: { fileName: 'bad.zip', bytes: Buffer.from('broken') }
-    },
-    {
-      id: 'json',
-      kind: 'connector',
-      name: 'Connector',
-      archive: { fileName: 'direct.json', bytes: Buffer.from(connector) }
-    }
-  ])
-  const index = (await store.read(identity))!
-  // Older packages may carry connector ZIPs and ordinary ZIPs without resource metadata.
-  const untyped = [
-    { name: 'connector.zip', bytes: zip({ 'connector/config.json': connector }) },
-    { name: 'ordinary.zip', bytes: zip({ 'readme.txt': 'Ordinary file' }) },
-    { name: 'ambiguous.zip', bytes: zip({ 'SKILL.md': skill, 'connector.json': connector }) },
-    {
-      name: 'specialist.zip',
-      bytes: zip({
-        'manifest.json': JSON.stringify({
-          schema_version: 1,
-          id: 'demo-specialist',
-          version: '1.0.0',
-          exported_with_app_version: '1.0.0'
-        }),
-        'specialist.json': JSON.stringify({
-          name: 'demo-specialist',
-          description: 'Test package',
-          system_prompt: 'Review the evidence.',
-          skill_ids: ['demo-skill'],
-          connector_ids: []
-        }),
-        'skills/demo-skill/SKILL.md': skill
-      })
-    }
-  ]
-  for (const [i, { name, bytes }] of untyped.entries()) {
-    await writeFile(join(dir, name), bytes)
-    index.files.push({
-      id: `att_legacy-${i}`,
-      name,
-      originalName: name,
-      categoryId: null,
-      size: bytes.length,
-      sha256: createHash('sha256').update(bytes).digest('hex'),
-      mimeType: 'application/zip',
-      addedAt: new Date().toISOString()
-    })
-  }
-  await writeFile(join(dir, 'attachment.json'), JSON.stringify(index))
-  const ref = (name: string): Parameters<typeof commands.preparePreview>[0] => {
-    const file = index.files.find((entry) => entry.name === name)!
-    return { ...identity, attachmentId: file.id, expectedSha256: file.sha256 }
-  }
-  const request = ref('skill.zip')
-  const [first, second] = await Promise.all([
-    commands.preparePreview(request),
-    commands.preparePreview(request)
-  ])
+it('allows large manifests and more than 2,000 files only for legacy Skill ZIPs', async () => {
+  const assets = emptyAssets(SPECIALIST_PACKAGE_ARCHIVE_LIMITS.fileCount)
+  const legacy = await previewFixture(
+    zip({ 'SKILL.md': Buffer.concat([skillManifest, Buffer.alloc(1024 * 1024, 65)]), ...assets })
+  )
+  const other = await previewFixture(zip({ 'connector.json': connector, ...assets }))
+  await expect(legacy.prepare()).resolves.toMatchObject({
+    status: 'archive',
+    kind: 'skill',
+    entry: 'SKILL.md'
+  })
+  await expect(other.prepare()).resolves.toEqual({ status: 'file' })
+  await legacy.store.closePreviews()
+}, 30000)
+
+it('serializes preparation, verifies scoped reads and rebuilds same-size tampering', async () => {
+  const { commands, request, prepare, dir, store } = await previewFixture(
+    zip({ 'SKILL.md': skillManifest, 'references/details.txt': Buffer.from('Details') }),
+    'skill'
+  )
+  const [first, second] = await Promise.all([prepare(), prepare()])
   expect(first).toMatchObject({
     status: 'archive',
     kind: 'skill',
@@ -790,49 +800,30 @@ it('opens and reuses scoped ZIP members without including derived files in the a
     entry: 'SKILL.md'
   })
   expect(second).toMatchObject({ status: 'archive', kind: 'skill', reused: true })
-  await expect(
+  const read = (): ReturnType<typeof commands.read> =>
     commands.read({ ...request, memberPath: 'references/details.txt' })
-  ).resolves.toMatchObject({ content: 'Details' })
+  await expect(read()).resolves.toMatchObject({ content: 'Details' })
   await expect(commands.read({ ...request, memberPath: '../attachment.json' })).rejects.toThrow()
   await expect(
     commands.read({ ...request, expectedSha256: '0'.repeat(64), memberPath: 'SKILL.md' })
   ).rejects.toThrow(/changed/)
-  await expect(commands.preparePreview(ref('bad.zip'))).resolves.toEqual({
-    status: 'invalid',
-    kind: 'skill'
-  })
-  await expect(commands.preparePreview(ref('direct.json'))).resolves.toEqual({
-    status: 'file',
-    kind: 'connector'
-  })
-  await expect(commands.preparePreview(ref('connector.zip'))).resolves.toMatchObject({
-    status: 'archive',
-    kind: 'connector',
-    entry: 'connector/config.json'
-  })
-  await expect(commands.preparePreview(ref('specialist.zip'))).resolves.toMatchObject({
-    status: 'archive',
-    kind: 'specialist',
-    entry: 'specialist.json'
-  })
-  for (const name of ['ordinary.zip', 'ambiguous.zip'])
-    await expect(commands.preparePreview(ref(name))).resolves.toEqual({ status: 'file' })
-
   const cache = (await readdir(dir)).find((name) => name.includes(request.attachmentId))!
   await writeFile(join(dir, cache, 'references/details.txt'), 'Changed')
-  await expect(commands.read({ ...request, memberPath: 'references/details.txt' })).rejects.toThrow(
-    /changed/i
-  )
-  await expect(commands.preparePreview(request)).resolves.toMatchObject({ reused: false })
-  await expect(
-    commands.read({ ...request, memberPath: 'references/details.txt' })
-  ).resolves.toMatchObject({ content: 'Details' })
+  await expect(read()).rejects.toThrow(/changed/i)
+  await expect(prepare()).resolves.toMatchObject({ reused: false })
+  await expect(read()).resolves.toMatchObject({ content: 'Details' })
+  await store.closePreviews()
+})
 
+it('excludes derived files from snapshots and retires them on close', async () => {
+  const { root, dir, index, store, prepare } = await previewFixture(specialistZip)
+  await expect(prepare()).resolves.toMatchObject({ status: 'archive' })
   const snapshot = join(root, 'snapshot')
   await snapshotPackageAttachments(root, identity, snapshot)
-  expect((await readdir(join(snapshot, 'attachment'))).sort()).toEqual(
-    ['attachment.json', ...index.files.map(({ name }) => name)].sort()
-  )
+  expect((await readdir(join(snapshot, 'attachment'))).sort()).toEqual([
+    'attachment.json',
+    'fixture.zip'
+  ])
   expect(await store.read(identity)).toEqual(index)
   await store.closePreviews()
   expect((await readdir(dir)).filter((name) => name.startsWith('.attachment-preview-'))).toEqual([])

@@ -188,10 +188,9 @@ export const MarkdownPreviewRenderer = (props: PreviewFileRendererProps): React.
     )
   }
 
-  const isArchiveMember = item.source === 'packageAttachment' && item.path.includes('/')
   const source = state.preview.content
   const skill =
-    isArchiveMember && item.name === 'SKILL.md' ? parseSkillDocumentWithStatus(source) : undefined
+    item.attachmentMember === 'skillManifest' ? parseSkillDocumentWithStatus(source) : undefined
   const normalized =
     skill?.hasFrontmatter && skill.frontmatterValid ? source.replace(/\r\n?/g, '\n') : undefined
   const metadata =
@@ -226,7 +225,7 @@ export const MarkdownPreviewRenderer = (props: PreviewFileRendererProps): React.
             )}
             <AgentMarkdown
               content={metadata && skill ? skill.body : source}
-              allowMedia={!isArchiveMember}
+              allowMedia={!item.attachmentMember}
             />
           </>
         )}

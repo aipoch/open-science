@@ -2,8 +2,11 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, mkdir, mkdtemp, open, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
-import { parseSkillDocument, SKILL_IMPORT_LIMITS } from '@aipoch/skills/document'
-import { selectSkillManifestRoots, skillManifestRootPath } from '@aipoch/skills/sources'
+import {
+  parseSkillDocument,
+  selectSkillManifests,
+  SKILL_IMPORT_LIMITS
+} from '@aipoch/skills/document'
 import { SPECIALIST_PACKAGE_ARCHIVE_LIMITS } from '@aipoch/specialists'
 import {
   normalizeSpecialistArchiveFiles,
@@ -11,6 +14,7 @@ import {
   validateSpecialistPackage
 } from '@aipoch/specialists/node'
 import {
+  isPackageAttachmentZip,
   packageAttachmentKey,
   safePackageAttachmentName,
   type PackageAttachmentIndex,
@@ -22,6 +26,7 @@ import { assertRegularStoragePath } from '../artifacts/provenance-storage'
 import { readExactRange } from '../managed-preview-resources'
 import { parseConnectorTemplate } from '../settings/connector-template'
 import { fileChecksum } from './archive'
+import { CONNECTOR_ARCHIVE_LIMITS, connectorArchiveEntry } from './package-connector-template'
 
 type Attachment = PackageAttachmentIndex['files'][number]
 type Archive = Extract<PackageAttachmentPreview, { status: 'archive' }>
@@ -49,8 +54,7 @@ function portableArchiveSegment(segment: string): boolean {
 
 // The ZIP reader bounds the entire bundle. Each shallowest manifest owns its subtree,
 // including nested SKILL.md examples, and has a separate import budget.
-function withinSkillLimits(files: Record<string, Uint8Array>, roots: Set<string>): boolean {
-  if (roots.size > SKILL_IMPORT_LIMITS.maxSkillsPerBundle) return false
+function withinSkillLimits(files: Record<string, Uint8Array>, roots: Iterable<string>): boolean {
   const budgets = new Map(Array.from(roots, (root) => [root, { count: 0, bytes: 0 }]))
   for (const [path, bytes] of Object.entries(files)) {
     const parts = path.split('/')
@@ -103,33 +107,42 @@ function classifyArchive(
     if (specialist.some(({ path }) => path === 'specialist.json')) return undefined
   }
 
+  if (expected === 'specialist') return undefined
   const decoder = new TextDecoder('utf-8', { fatal: true })
-  const roots = new Set(
-    !expected || expected === 'skill' ? selectSkillManifestRoots(Object.keys(files)) : []
-  )
-  const skills: string[] = []
-  const connectors: string[] = []
-  for (const [path, bytes] of Object.entries(files)) {
+  const manifests =
+    expected === 'connector' ? new Map<string, string>() : selectSkillManifests(Object.keys(files))
+  if (manifests.size > SKILL_IMPORT_LIMITS.maxSkillsPerBundle) return undefined
+  const skill = Array.from(manifests.values()).find((path) => {
     try {
-      const root = roots.size ? skillManifestRootPath(path) : undefined
-      if (root !== undefined && roots.has(root)) {
-        if (parseSkillDocument(decoder.decode(bytes)).name?.trim()) skills.push(path)
-      }
-      if (
-        bytes.length <= CONNECTOR_TEMPLATE_MAX_BYTES &&
-        (!expected || expected === 'connector') &&
-        /^[^/]+(?:\/[^/]+)?\.json$/i.test(path)
-      ) {
-        const template = parseConnectorTemplate(decoder.decode(bytes))
-        if (template.ready && template.definition) connectors.push(path)
-      }
+      return parseSkillDocument(decoder.decode(files[path])).name?.trim()
     } catch {
-      // A binary or malformed member cannot establish the archive type.
+      return false
     }
-  }
-  if (skills.length && !connectors.length && withinSkillLimits(files, roots))
-    return { kind: 'skill', entry: skills.sort()[0] }
-  if (!skills.length && connectors.length === 1) return { kind: 'connector', entry: connectors[0] }
+  })
+  // Indexed Connectors follow import rules. Older untyped ZIPs may have one wrapper directory.
+  const candidates =
+    expected === 'skill'
+      ? []
+      : expected === 'connector'
+        ? [connectorArchiveEntry(files)]
+        : Object.keys(files).filter((path) => /^[^/]+(?:\/[^/]+)?\.json$/i.test(path))
+  const connectors = candidates.filter((path): path is string => {
+    if (!path || files[path].length > CONNECTOR_TEMPLATE_MAX_BYTES) return false
+    try {
+      const template = parseConnectorTemplate(decoder.decode(files[path]))
+      return (
+        template.ready &&
+        !!template.definition &&
+        !template.diagnostics.some(({ severity }) => severity === 'error')
+      )
+    } catch {
+      // An unrelated binary JSON file must not invalidate a legacy Skill.
+      return false
+    }
+  })
+  if (skill && !connectors.length && withinSkillLimits(files, manifests.keys()))
+    return { kind: 'skill', entry: skill }
+  if (!skill && connectors.length === 1) return { kind: 'connector', entry: connectors[0] }
   return undefined
 }
 
@@ -142,6 +155,25 @@ async function readMember(directory: string, member: Member): Promise<string> {
   return path
 }
 
+// Finish all in-flight reads before replacing the directory. Filesystem metadata
+// alone cannot prove that an extracted file still has its original bytes.
+async function membersIntact(directory: string, members: Map<string, Member>): Promise<boolean> {
+  const verify = async (member: Member): Promise<boolean> => {
+    try {
+      return (await fileChecksum(await readMember(directory, member))) === member.sha256
+    } catch {
+      return false
+    }
+  }
+  const batchSize = 4
+  const entries = Array.from(members.values())
+  for (let i = 0; i < entries.length; i += batchSize) {
+    const valid = await Promise.all(entries.slice(i, i + batchSize).map(verify))
+    if (valid.includes(false)) return false
+  }
+  return true
+}
+
 export class PackageAttachmentPreviewCache {
   private readonly directories = new Map<string, Prepared>()
 
@@ -150,8 +182,13 @@ export class PackageAttachmentPreviewCache {
     const kind = file.resource?.kind
     const ordinary = { status: 'file', ...(kind ? { kind } : {}) } as const
     const invalid = kind ? ({ status: 'invalid', kind } as const) : ordinary
-    if (!/\.zip$/i.test(file.originalName) && !/\.zip$/i.test(file.name)) return ordinary
-    const limits = kind === 'skill' ? SKILL_PREVIEW_LIMITS : SPECIALIST_PACKAGE_ARCHIVE_LIMITS
+    if (!isPackageAttachmentZip(file)) return ordinary
+    const limits =
+      kind === 'skill'
+        ? SKILL_PREVIEW_LIMITS
+        : kind === 'connector'
+          ? CONNECTOR_ARCHIVE_LIMITS
+          : SPECIALIST_PACKAGE_ARCHIVE_LIMITS
     if (file.size > (kind ? limits.compressedBytes : SKILL_PREVIEW_LIMITS.compressedBytes))
       return invalid
 
@@ -163,20 +200,8 @@ export class PackageAttachmentPreviewCache {
           'Package attachment changed. Reopen the attachment to preview the latest version.'
         )
 
-      let intact = true
-      for (const member of previous.members.values()) {
-        try {
-          const memberPath = await readMember(directory, member)
-          if ((await fileChecksum(memberPath)) !== member.sha256) {
-            intact = false
-            break
-          }
-        } catch {
-          intact = false
-          break
-        }
-      }
-      if (intact) return { ...previous.preview, reused: true }
+      if (await membersIntact(directory, previous.members))
+        return { ...previous.preview, reused: true }
       await this.remove(directory)
     }
 
@@ -251,8 +276,6 @@ export class PackageAttachmentPreviewCache {
       }
       this.directories.set(directory, { preview, members })
       return preview
-    } catch {
-      return { status: 'invalid', kind: resource.kind }
     } finally {
       await rm(staging, { recursive: true, force: true })
     }
