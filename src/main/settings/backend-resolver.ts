@@ -1,3 +1,4 @@
+import type { MessagesBridgeTarget } from './messages-bridge'
 import { codeBuddyAccounts } from '../../shared/codebuddy-subscription'
 import { codeBuddyAccountEnvironment } from './codebuddy-profile'
 import { importCodeBuddyHistory, type CodeBuddySessionProfile } from './codebuddy-session-profile'
@@ -94,6 +95,8 @@ export type AgentBackendResolutionContext = {
   opencodeProfile?: 'deferred' | Readonly<{ root: string }>
   // A disposable single-target runtime can set a process-wide output budget safely.
   useResolvedModelOutputLimit?: boolean
+  emptyOutputRecovery?: MessagesBridgeTarget['emptyOutputRecovery']
+  maxOutputTokens?: number
 }
 
 // Compare upstream configuration before local bridges substitute per-launch URLs and tokens.
@@ -726,11 +729,20 @@ export class AgentBackendResolver {
         context.skillWhitelist,
         context.isolateConfiguration
       )
-      const outputLimit =
+      const scopedOutput =
         context.useResolvedModelOutputLimit && usesAppProviderTransport(target.provider.type)
-          ? resolveProviderOutputLimit({ ...target.provider, model: target.effectiveModel })
-          : undefined
-      const transport = await this.transports.acquire({ activeTarget: target, plan })
+      const providerLimit = scopedOutput
+        ? resolveProviderOutputLimit({ ...target.provider, model: target.effectiveModel })
+        : undefined
+      const outputLimit =
+        scopedOutput && context.maxOutputTokens !== undefined
+          ? Math.min(context.maxOutputTokens, providerLimit ?? context.maxOutputTokens)
+          : providerLimit
+      const transport = await this.transports.acquire({
+        activeTarget: target,
+        plan,
+        ...(context.emptyOutputRecovery && { emptyOutputRecovery: context.emptyOutputRecovery })
+      })
       return {
         framework,
         providerId: target.providerId,
@@ -741,6 +753,11 @@ export class AgentBackendResolver {
         env: {
           ...envOverrides,
           ...(transport.environment ?? {}),
+          // The SDK can start requests before the ACP session effort arrives.
+          ...(context.maxOutputTokens !== undefined &&
+            sessionEffort && {
+              CLAUDE_CODE_EFFORT_LEVEL: sessionEffort
+            }),
           ...(outputLimit === undefined
             ? {}
             : { CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(outputLimit) })

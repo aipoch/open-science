@@ -11,6 +11,7 @@ import {
 } from '@aipoch/research-film/contracts'
 import type { LocalModelSnapshot } from '../../shared/local-models'
 import type { createVideoExportTools } from '@aipoch/research-film'
+import { randomUUID } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
 import { rm, copyFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -26,6 +27,7 @@ import { currentDesktopCaller, withDesktopCaller } from '../desktop-native-contr
 import { publishUserFile } from '../user-file-publisher'
 import { OS_TEMPORARY_PREFIXES, createOwnedTemporaryDirectory } from '../owned-temporary-directory'
 import { waitForFilmStep } from './wait'
+import { filmLog, FilmDiagnosticError, filmFailureFields } from './diagnostics'
 
 const requestSchema = z.object({ resourceId: z.string().min(1).max(200) })
 const exportRequestSchema = requestSchema
@@ -99,6 +101,18 @@ export function createResearchVideoExportControl(
       active.set(key, current)
       let directory: string | undefined
       let releaseTools: (() => void) | undefined
+      const context = {
+        requestId: randomUUID(),
+        surface: web ? 'web' : 'electron',
+        resolution,
+        format: 'mp4'
+      }
+      const started = performance.now()
+      let sessionId: string | undefined
+      let phase = 'source'
+      let outcome: 'failed' | 'cancelled' | 'completed' | 'needs-installation' = 'failed'
+      let failure: ReturnType<typeof filmFailureFields> | undefined
+      filmLog.info('film export started', { ...context, phase })
       try {
         const readRange = (begin: number, end: number): ReturnType<typeof previews.readRange> => {
           const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)])
@@ -115,22 +129,33 @@ export function createResearchVideoExportControl(
           signal.throwIfAborted()
           const chunk = await readRange(begin, end)
           if (chunk.total !== total || chunk.data.byteLength !== end - begin)
-            throw new Error('Research video source changed')
+            throw new FilmDiagnosticError('asset-changed', 'Research video source changed')
           return chunk.data
         }
         const prefix = await read(0, Math.min(total, 4096))
         const header = Buffer.from(prefix).toString()
         if (!header.includes('<meta name="open-science-research-video" content="1">'))
-          throw new Error('Not a supported research video player')
+          throw new FilmDiagnosticError(
+            'player-unsupported',
+            'Not a supported research video player'
+          )
         const desktop = web ? undefined : desktopFileInteraction()
+        phase = 'export-tools'
         if (!web && !desktop?.renderResearchVideo)
-          throw new Error('MP4 export requires the desktop app')
-        if (!tools) throw new Error('Video export components are unavailable')
-        if (!(await tools.available(signal)))
-          return {
-            canceled: false,
-            needsInstallation: { downloadBytes: (await tools.snapshot()).downloadBytes }
-          }
+          throw new FilmDiagnosticError(
+            'renderer-unavailable',
+            'MP4 export requires the desktop app'
+          )
+        if (!tools)
+          throw new FilmDiagnosticError(
+            'export-tools-unavailable',
+            'Video export components are unavailable'
+          )
+        if (!(await tools.available(signal))) {
+          const { downloadBytes } = await tools.snapshot()
+          outcome = 'needs-installation'
+          return { canceled: false, needsInstallation: { downloadBytes } }
+        }
         const titleNode = parseFragment(header).childNodes.find(
           (node) => 'tagName' in node && node.tagName === 'title'
         )
@@ -139,6 +164,8 @@ export function createResearchVideoExportControl(
             ? titleNode.childNodes.flatMap((node) => ('value' in node ? [node.value] : [])).join('')
             : ''
         const filename = researchVideoFilename(title, 'mp4')
+        phase = 'destination'
+        if (desktop) filmLog.info('film export destination requested', { ...context, phase })
         const selected = await desktop?.chooseSavePath(
           {
             defaultPath: filename,
@@ -147,7 +174,11 @@ export function createResearchVideoExportControl(
           callerId
         )
         signal.throwIfAborted()
-        if (!web && (selected?.canceled || !selected?.filePath)) return { canceled: true }
+        if (!web && (selected?.canceled || !selected?.filePath)) {
+          outcome = 'cancelled'
+          return { canceled: true }
+        }
+        phase = 'stage-source'
         directory = await createOwnedTemporaryDirectory(
           tmpdir(),
           OS_TEMPORARY_PREFIXES.researchVideoExport
@@ -161,12 +192,16 @@ export function createResearchVideoExportControl(
         }
         await pipeline(playerBytes(), createWriteStream(htmlPath, { flags: 'wx' }), { signal })
         const localFile = previews.getLocalFile?.(lease, resourceId)
+        sessionId = localFile?.sessionId
         const sceneVideo =
           localFile &&
           isSceneVideoFile &&
           (await waitForFilmStep(signal, () => isSceneVideoFile(localFile).catch(() => false)))
+        phase = 'export-tools'
         const encoders = await tools.acquire(directory, signal)
         releaseTools = encoders.release
+        phase = 'render'
+        filmLog.info('film export rendering', { ...context, sessionId, phase })
         if (web) {
           if (!previews.acquire || !previews.release)
             throw new Error('Film downloads are unavailable.')
@@ -188,6 +223,7 @@ export function createResearchVideoExportControl(
             }
           )
           signal.throwIfAborted()
+          phase = 'publishing'
           const resource = await previews.acquire(lease, {
             source: 'local',
             path: output,
@@ -218,10 +254,14 @@ export function createResearchVideoExportControl(
             await cleanup()
             signal.throwIfAborted()
           }
+          outcome = 'completed'
           return { canceled: false, download: { url: resource.url, filename } }
         }
         if (!desktop?.renderResearchVideo || !selected?.filePath)
-          throw new Error('No MP4 destination was selected.')
+          throw new FilmDiagnosticError(
+            'export-destination-missing',
+            'No MP4 destination was selected.'
+          )
         current.htmlPath = htmlPath
         const caller = currentDesktopCaller()
         const render = (): Promise<string> =>
@@ -238,18 +278,46 @@ export function createResearchVideoExportControl(
         const output = await (caller ? withDesktopCaller({ ...caller, signal }, render) : render())
         signal.throwIfAborted()
         current.htmlPath = undefined
+        phase = 'publishing'
         current.progress = { phase: 'publishing', startedAt: current.progress.startedAt }
         await publishUserFile(selected.filePath, (temporary) => copyFile(output, temporary), {
           signal
         })
+        outcome = 'completed'
         return { canceled: false, filePath: selected.filePath }
+      } catch (error) {
+        if (
+          signal.aborted &&
+          (error === signal.reason || (error instanceof Error && error.name === 'AbortError'))
+        )
+          outcome = 'cancelled'
+        else failure = filmFailureFields(error)
+        throw error
       } finally {
         try {
-          if (directory) await rm(directory, { recursive: true, force: true })
+          if (directory)
+            await rm(directory, { recursive: true, force: true }).catch((error: unknown) => {
+              filmLog.warn('film export cleanup failed', {
+                ...context,
+                sessionId,
+                ...filmFailureFields(error)
+              })
+              throw error
+            })
         } finally {
           releaseTools?.()
           active.delete(key)
           settle()
+          const fields = {
+            ...context,
+            sessionId,
+            phase,
+            outcome,
+            ...failure,
+            durationMs: Math.round(performance.now() - started)
+          }
+          if (outcome === 'failed') filmLog.warn('film export finished', fields)
+          else filmLog.info('film export finished', fields)
         }
       }
     },

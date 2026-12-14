@@ -21,7 +21,6 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator
 } from '@/components/ui/dropdown-menu'
-import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../../../shared/web-caller-location'
 import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -174,12 +173,7 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
 
   const restoredFilm = isLocalFilmPreview(item) && item.researchFilmDuration === undefined
   useEffect(() => {
-    if (
-      document.documentElement.getAttribute(WEB_CALLER_LOCATION_ATTRIBUTE) !== 'local' ||
-      !restoredFilm ||
-      resourceState.status !== 'ready'
-    )
-      return
+    if (isRemoteWebSurface() || !restoredFilm || resourceState.status !== 'ready') return
 
     // Restored Film tabs retain their identity. Check the same file header as the exporter.
     const { id, size } = resourceState.resource
@@ -302,10 +296,7 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
   }
   // Historical scene players can be exported directly from their receipt. Playback in the
   // preview iframe is independent of the isolated renderer that produces the actual frames.
-  const savedFilmDuration =
-    document.documentElement.getAttribute(WEB_CALLER_LOCATION_ATTRIBUTE) === 'local'
-      ? item.researchFilmDuration
-      : undefined
+  const savedFilmDuration = isRemoteWebSurface() ? undefined : item.researchFilmDuration
   const canExportFilm = sceneFilm || video?.key === requestKey || savedFilmDuration !== undefined
   const resolutionLabel = (resolution: ResearchVideoResolution): string => {
     const estimate = researchVideoExportEstimate(resolution, savedFilmDuration ?? video?.duration)
@@ -404,7 +395,7 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
               className="basis-full text-right text-xs text-muted-foreground"
             >
               {t(
-                'Shared HTML can include the conversation on this branch, embedded media, and runnable app code.'
+                'Shared HTML can include the conversation on this branch, entire CSV files, embedded media, and runnable app code.'
               )}
             </p>
           </div>

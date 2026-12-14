@@ -5,6 +5,7 @@ import { dirname, join, resolve, sep } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { execFileSync } from 'node:child_process'
 import * as childProcess from 'node:child_process'
+import { createHash } from 'node:crypto'
 import * as fsPromises from 'node:fs/promises'
 import { runInNewContext } from 'node:vm'
 import type { ElectronApplication } from 'playwright'
@@ -26,6 +27,61 @@ import {
   installRestartPersistenceRetry,
   observeElectronFlushDiagnostics
 } from '../e2e/fixtures/electron-app'
+import { USE_CASE_MANIFEST_URL } from '../src/shared/use-cases'
+
+it('serves only local Use Case fixture data for requests under the catalog', async () => {
+  const source = await readFile('e2e/fixtures/use-case-download-preload.cjs', 'utf8')
+  const bytes = Buffer.from('local archive fixture')
+  const gate = resolve('fixture/use-case-ready')
+  const upstream = vi.fn<typeof fetch>().mockResolvedValue(new Response('outside the catalog'))
+  const context = {
+    require: (name: string): unknown => {
+      if (name === 'node:path') return { join }
+      if (name === 'node:crypto') return { createHash }
+      if (name === 'node:fs')
+        return {
+          readFileSync: () => bytes,
+          existsSync: (path: string) => path === gate,
+          appendFileSync: vi.fn()
+        }
+      throw new Error(`Unexpected module: ${name}`)
+    },
+    process: { versions: {}, env: { OPEN_SCIENCE_E2E_USE_CASE_GATE: gate } },
+    __dirname: resolve('e2e/fixtures'),
+    fetch: upstream as typeof fetch,
+    ReadableStream,
+    Request,
+    Response,
+    URL
+  }
+  runInNewContext(source, context)
+
+  const caseUrl = (path: string): string => new URL(path, USE_CASE_MANIFEST_URL).href
+  const manifest = await (await context.fetch(USE_CASE_MANIFEST_URL)).json()
+  expect(manifest).toMatchObject([
+    { name: 'example-1', case: { file_name: 'example.science', bytes: bytes.length } },
+    ...Array.from({ length: 6 }, (_, index) => ({ name: `example-${index + 2}` }))
+  ])
+  await expect(context.fetch(caseUrl('unlisted/sample.science'))).rejects.toThrow(
+    'Unexpected Use Case fixture request'
+  )
+  await expect(context.fetch(caseUrl('example-8/example.science'))).rejects.toThrow(
+    'Unexpected Use Case fixture request'
+  )
+  const noncanonicalUrl = caseUrl('unlisted/sample.science').replace(
+    'statics.aipoch.com',
+    'STATICS.AIPOCH.COM:443'
+  )
+  await expect(context.fetch(noncanonicalUrl)).rejects.toThrow(
+    'Unexpected Use Case fixture request'
+  )
+  const archive = await context.fetch(new Request(caseUrl('example-1/example.science')))
+  expect(Buffer.from(await archive.arrayBuffer())).toEqual(bytes)
+  expect(upstream).not.toHaveBeenCalled()
+  const otherOrigin = 'https://example.test/fixture'
+  await expect(context.fetch(otherOrigin)).resolves.toHaveProperty('ok', true)
+  expect(upstream).toHaveBeenCalledExactlyOnceWith(otherOrigin, undefined)
+})
 
 describe('packaged Electron identity', () => {
   const environment = {

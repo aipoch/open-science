@@ -1553,7 +1553,11 @@ class AcpRuntime {
     await this.connectionClose.requestRetirement()
   }
 
-  // Retain a bounded idle connection briefly; expiry releases physical resources.
+  setForeground(foreground: boolean): void {
+    this.connectionTransitions.setForeground(foreground)
+  }
+
+  // Retain a bounded background connection briefly; expiry releases physical resources.
   // Active workflows defer release; subsequent cold turns use ordinary Session resume.
   requestIdleRelease(): void {
     recordResourceSnapshot(this.resourceRuntimeId, this, 'idle-release-requested')

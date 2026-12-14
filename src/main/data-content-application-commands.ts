@@ -30,6 +30,7 @@ import type {
 } from '../shared/research-video-presentation'
 import {
   filmPreviewRequestSchema,
+  researchFilmAnimationFailureSchema,
   type FilmClientStatus,
   type FilmPreviewRequest
 } from '../shared/research-video-presentation'
@@ -1145,13 +1146,33 @@ async function filmStatusForCaller(
   assertFilmCaller(invocation)
   if (invocation.callerContext.location === 'local') return read()
   try {
-    const { result, error, preflightError, generationBlock, progress, canResume, filmStep } =
-      await read()
+    const {
+      result,
+      error,
+      preflightError,
+      generationBlock,
+      progress,
+      canResume,
+      sourceChanged,
+      filmStep,
+      providerFailure,
+      animationFailure
+    } = await read()
+    // Compiler messages may contain host paths or source text. Only expose validated metadata.
+    const animation =
+      animationFailure &&
+      researchFilmAnimationFailureSchema.safeParse({
+        ...animationFailure,
+        syntaxMessage: ''
+      })
     return {
       generationBlock,
       progress,
       canResume,
+      sourceChanged,
       filmStep,
+      providerFailure,
+      ...(animation?.success && { animationFailure: animation.data }),
       ...(error && { error: 'Research film generation failed.' }),
       ...(preflightError && { preflightError: 'Research film generation is unavailable.' }),
       ...(result && {
@@ -1160,6 +1181,7 @@ async function filmStatusForCaller(
           title: result.title,
           duration: result.duration,
           scriptScore: result.scriptScore,
+          visualIssueCount: result.visualIssueCount,
           sessionAppMode: result.sessionAppMode
         }
       })
@@ -1738,7 +1760,10 @@ const registerDataContentApplicationCommands = (
           invocation,
           dataContentApplicationCommands.sessionPackageOperation.name
         )
-        if (invocation.args[0].action === 'delete-attachment') {
+        if (
+          invocation.args[0].action === 'delete-attachment' ||
+          invocation.args[0].action === 'delete-attachment-folder'
+        ) {
           return withPackageAttachments(invocation, async () =>
             dependencies.electron.sessionPackageOperation(invocation)
           )

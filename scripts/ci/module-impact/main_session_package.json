@@ -81,6 +81,7 @@
     "src/main/session-package/browser-import-protocol.test.ts",
     "src/main/session-package/browser-import-sdk.integration.test.ts",
     "src/main/session-package/test-helpers/browser-import-port.ts",
+    "src/main/session-package/test-helpers/inspection-prisma-harness.ts",
     "src/main/session-package/literature-source.ts",
     "src/main/session-package/literature-source.test.ts",
     "src/main/session-package/materialize.ts",

@@ -3723,7 +3723,7 @@
       play.textContent = 'Play'
       return
     }
-    if (now >= duration) go(0)
+    if (audio?.ended || duration - now <= 1 / FPS + 1e-9) go(0)
     if (audio) {
       audio.currentTime = now
       try {

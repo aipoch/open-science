@@ -54,6 +54,7 @@
     "marked": "^17.0.6",
     "papaparse": "^5.7.0",
     "fflate": "0.8.3",
+    "jsonrepair": "3.15.0",
     "sharp": "0.35.5",
     "playwright-core": "1.62.1"
   },

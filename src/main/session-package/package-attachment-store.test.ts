@@ -741,3 +741,49 @@ it('opens and reuses scoped ZIP members without including derived files in the a
   await store.closePreviews()
   expect((await readdir(dir)).filter((name) => name.startsWith('.attachment-preview-'))).toEqual([])
 })
+
+it('deletes one reviewed subtree in one revision, preserving moved files, notes and same-name siblings', async () => {
+  const { dir, store } = await fixture()
+  await store.commit(identity, 'op', {
+    baseRevision: 0,
+    categories: [],
+    files: [],
+    markdown: 'Keep this'
+  })
+  const initial = (await store.read(identity))!
+  const note = initial.files[0]
+  const categories = [
+    { id: 'cat_a', name: 'A' },
+    { id: 'cat_b', name: 'B' },
+    { id: 'cat_first', parentId: 'cat_a', name: 'Data' },
+    { id: 'cat_second', parentId: 'cat_b', name: 'Data' },
+    { id: 'cat_batch', parentId: 'cat_first', name: 'Batch' },
+    // This empty folder has already been removed from the draft.
+    { id: 'cat_empty', parentId: 'cat_batch', name: 'Empty' }
+  ].map((c) => ({ ...c, createdAt: note.addedAt }))
+  const files = ['cat_first', 'cat_batch', 'cat_second', 'cat_first'].map((categoryId, i) => ({
+    ...note,
+    categoryId,
+    id: 'att_' + i,
+    name: i + '.txt',
+    originalName: i + '.txt'
+  }))
+  const index = { ...initial, categories, files: [note, ...files] }
+  await writeFile(join(dir, 'attachment.json'), JSON.stringify(index))
+  for (const file of files) await writeFile(join(dir, file.name), 'Keep this')
+  const folder = {
+    categoryId: 'cat_first',
+    attachmentIds: new Set(['att_0', 'att_1'])
+  }
+  await expect(store.removeFolder(identity, folder, 0)).rejects.toThrow(/changed/)
+  await expect(
+    store.removeFolder(identity, { ...folder, attachmentIds: new Set(['att_0', note.id]) }, 1)
+  ).rejects.toThrow()
+  expect(await store.read(identity)).toEqual(index)
+  const next = await store.removeFolder(identity, folder, 1)
+  expect(next?.revision).toBe(2)
+  expect(next?.categories.map((c) => c.id)).toEqual(['cat_a', 'cat_b', 'cat_second'])
+  expect(next?.files).toEqual([note, files[2], { ...files[3], categoryId: null }])
+  await expect(readFile(join(dir, '1.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
+  expect(await readFile(join(dir, '3.txt'), 'utf8')).toBe('Keep this')
+})

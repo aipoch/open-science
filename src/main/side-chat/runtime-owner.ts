@@ -271,20 +271,19 @@ const prepareSideChatBackend = (
 const isPooledLease = (runtime: SideChatRuntimePort): boolean =>
   typeof runtime.isRetired === 'function'
 
+const supportsPooledReplay = (framework: ActiveSideChat['frameworkId']): boolean =>
+  framework === 'open-science-agent' ||
+  framework === 'pi' ||
+  framework === 'opencode' ||
+  framework === 'codex'
+
 const idleTimeoutFor = (active: ActiveSideChat): number | undefined => {
   // Claude resumes from its dedicated profile. Pooled leases (including
   // account-bound Codex subscriptions) resume with a fresh attachment.
   if (active.frameworkId === 'claude-code') return SIDE_CHAT_IDLE_MS
-  if (!isPooledLease(active.runtime)) return undefined
-  switch (active.frameworkId) {
-    case 'opencode':
-    case 'codex':
-    case 'pi':
-    case 'open-science-agent':
-      return SIDE_CHAT_IDLE_MS
-    default:
-      return undefined
-  }
+  return isPooledLease(active.runtime) && supportsPooledReplay(active.frameworkId)
+    ? SIDE_CHAT_IDLE_MS
+    : undefined
 }
 
 const mainHeader = 'Main conversation snapshot:\n'
@@ -294,9 +293,6 @@ const replayBudget =
   SIDE_CHAT_FALLBACK_HISTORY_LIMIT - mainHeader.length - sideHeader.length - replaySeparator.length
 const rolePrefix = (role: 'user' | 'assistant'): string =>
   role === 'user' ? 'User: ' : 'Assistant: '
-
-const supportsLongReplay = (framework: ActiveSideChat['frameworkId']): boolean =>
-  framework === 'opencode' || framework === 'codex'
 
 const canSnapshot = (entries: readonly SideChatEntry[]): boolean =>
   entries.length <= MAX_PERSISTED_SIDE_CHAT_ENTRIES &&
@@ -337,7 +333,7 @@ const checkInput = (text: string, window?: number): void => {
 
 const replayWindowFor = (active: ActiveSideChat): number | undefined =>
   isPooledLease(active.runtime) &&
-  supportsLongReplay(active.frameworkId) &&
+  supportsPooledReplay(active.frameworkId) &&
   knownWindow(active.contextWindow)
     ? active.contextWindow
     : undefined
@@ -1525,7 +1521,7 @@ class SideChatRuntimeOwner {
     // Resolve once, before releasing a live lease. A rejected switch must leave
     // the old provider session and its relay routes intact.
     const requiresFullReplay =
-      switching || (supportsLongReplay(chat.frameworkId) && (!active || retired))
+      switching || (supportsPooledReplay(chat.frameworkId) && (!active || retired))
     if (requiresFullReplay && !canSnapshot(chat.entries)) {
       throw new Error('The Side chat exceeds the snapshot limit and cannot be restored in full.')
     }
@@ -1540,7 +1536,7 @@ class SideChatRuntimeOwner {
       }
       const longReplay =
         knownWindow(checked.contextWindow) &&
-        supportsLongReplay(checked.framework.id) &&
+        supportsPooledReplay(checked.framework.id) &&
         canShareSideChat(checked)
       if (requiresFullReplay && !longReplay && transcript.length > replayBudget)
         throw replayCapacityError()

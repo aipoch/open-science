@@ -701,12 +701,23 @@ describe('Data and content application commands', () => {
       playerPath: '/host/player.html',
       sourcePath: '/host/source.zip'
     }
+    const animation = {
+      animationFile: 'anims/plot.js',
+      role: 'shared',
+      completed: 2,
+      total: 5,
+      category: 'syntax'
+    }
     const status = vi.fn(async () => ({
       result: film,
+      animationFailure: { ...animation, syntaxMessage: 'Unexpected token in /host/private.js' },
       error: '/host/model.log',
       blockingSession: { projectId: 'other', sessionId: 'private' }
     }))
-    const start = vi.fn(async () => ({}))
+    const start = vi.fn(async () => ({
+      error: 'Invalid script',
+      animationFailure: { ...animation, animationFile: '/host/private.js', syntaxMessage: '' }
+    }))
     const cancel = vi.fn()
     const router = createApplicationCommandRouter()
     registerDataContentApplicationCommands(router.registrar, {
@@ -723,9 +734,19 @@ describe('Data and content application commands', () => {
       [scope],
       remoteCaller
     ).result
-    expect(card).toMatchObject({ result: { id: film.id, duration: 46 } })
+    expect(card).toMatchObject({
+      result: { id: film.id, duration: 46 },
+      animationFailure: animation
+    })
     expect(JSON.stringify(card)).not.toMatch(/\/host|private|playerPath|sourcePath/)
-    await dispatchCommand(router, 'researchVideoPresentationStart', [scope], remoteCaller).result
+    const started = await dispatchCommand(
+      router,
+      'researchVideoPresentationStart',
+      [scope],
+      remoteCaller
+    ).result
+    expect(started).not.toHaveProperty('animationFailure')
+    expect(started).toMatchObject({ error: 'Research film generation failed.' })
     expect(start).toHaveBeenCalledExactlyOnceWith(scope, 'web')
     await expect(
       dispatchCommand(

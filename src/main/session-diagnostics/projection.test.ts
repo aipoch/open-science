@@ -717,3 +717,110 @@ it('retains film request evidence without exporting the generated content', () =
     })
   ).toEqual({ scope: 'research-video', diagnostics: fields })
 })
+
+it('projects bounded Film provider and animation diagnostics', () => {
+  const data = {
+    requestId: 'film-request-1',
+    phase: 'animation',
+    purpose: 'visual-repair',
+    providerFailureId: 'provider-incident-1',
+    providerFailureCategory: 'service',
+    providerHttpStatus: 503,
+    retryCount: 1,
+    animationFile: 'anims/subject.js',
+    animationRole: 'shared',
+    syntaxContext: '<… …="…">',
+    attempt: 'correction'
+  }
+  expect(
+    projectDiagnosticLog({ scope: 'research-video', msg: 'film animation syntax rejected', data })
+  ).toMatchObject({
+    diagnostics: {
+      syntaxContext: data.syntaxContext,
+      requestId: data.requestId,
+      phase: data.phase,
+      providerFailureId: data.providerFailureId,
+      providerFailureCategory: data.providerFailureCategory,
+      providerHttpStatus: data.providerHttpStatus,
+      retryCount: data.retryCount,
+      animationFile: data.animationFile,
+      animationRole: data.animationRole
+    }
+  })
+  const privateData = {
+    providerFailureId: '/private/provider response',
+    providerFailureCategory: 'private category',
+    providerHttpStatus: '503',
+    retryCount: 'private count',
+    animationFile: 'anims/../private.js',
+    prompt: 'private script',
+    syntaxContext: '<section>private content</section>'
+  }
+  const projected = projectDiagnosticLog({
+    scope: 'research-video',
+    msg: 'film animation syntax rejected',
+    data: privateData
+  })
+  for (const key of Object.keys(privateData))
+    expect(projected.diagnostics ?? {}).not.toHaveProperty(key)
+})
+
+it('keeps Film review timing while omitting paths and unknown stages', () => {
+  const data = {
+    operationId: 'film-operation',
+    invocationId: 'film-attempt',
+    requestId: 'film-review',
+    attempt: 1,
+    aspect: '9x16',
+    phase: 'player-ready',
+    mode: 'research-explanation',
+    failureCode: 'render-timeout',
+    outcome: 'timeout',
+    retryCount: 0,
+    durationMs: 30_004,
+    stagesMs: { 'read-html': 4, 'load-url': 301, 'player-ready': 29_695 },
+    reason: 'crashed',
+    exitCode: 1
+  }
+  const projected = projectDiagnosticLog({
+    scope: 'research-video',
+    msg: 'film review timing',
+    data: {
+      ...data,
+      htmlPath: '/private/session/player.html',
+      stagesMs: { ...data.stagesMs, 'private-stage': 10, 'capture-frames': -1 }
+    }
+  })
+  expect(projected).toEqual({
+    scope: 'research-video',
+    event: 'film review timing',
+    diagnostics: data
+  })
+})
+
+it('preserves bounded Film preflight reasons and drops provider details', () => {
+  const data = {
+    sessionId: 'film-session',
+    requestId: 'film-probe',
+    mode: 'research-explanation',
+    phase: 'readiness',
+    outcome: 'failed',
+    frameworkId: 'claude-code',
+    failureCode: 'provider-not-ready',
+    providerReadinessReason: 'credential_invalid',
+    durationMs: 121
+  }
+  expect(
+    projectDiagnosticLog({
+      scope: 'research-video',
+      msg: 'film preflight failed',
+      data: { ...data, apiKey: 'private-secret', filePath: '/private/credentials.json' }
+    })
+  ).toEqual({ scope: 'research-video', event: 'film preflight failed', diagnostics: data })
+  expect(
+    projectDiagnosticLog({
+      scope: 'research-video',
+      data: { failureCode: 'custom-secret', providerReadinessReason: 'private URL' }
+    }).diagnostics
+  ).toBeUndefined()
+})

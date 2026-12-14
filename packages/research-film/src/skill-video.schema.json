@@ -87,8 +87,7 @@
           },
           "msg": {
             "type": "integer",
-            "minimum": 0,
-            "description": "session message the background scrolls to"
+            "description": "exact zero-based message index from the frozen session"
           },
           "highlight": {
             "type": "string",

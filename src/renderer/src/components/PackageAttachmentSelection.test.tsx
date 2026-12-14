@@ -667,3 +667,26 @@ it.each([
     }
   }
 )
+
+it('keeps a folder intact when deletion fails and requests a new confirmation', async () => {
+  const index = savedIndex(1, 1)
+  index.files[0].categoryId = 'cat_0'
+  const { ui } = await render(index, async (request) => {
+    if (request.action === 'delete-attachment-folder')
+      throw new Error('Package attachments changed. Review the updated selection.')
+    return null
+  })
+  await act(async () => ui.getByRole('button', { name: 'Delete category' }).click())
+  const confirmation = within(document.body).getByRole('dialog', {
+    name: 'Delete folder “Category 0”?'
+  })
+  await act(async () =>
+    within(confirmation).getByRole('button', { name: 'Confirm deletion' }).click()
+  )
+  expect(ui.getByRole('alert').textContent).toContain('Review')
+  expect(ui.getByRole('button', { name: 'Category 0' })).toBeTruthy()
+  expect(ui.getByText('original-0.txt')).toBeTruthy()
+  expect(
+    within(document.body).queryByRole('dialog', { name: 'Delete folder “Category 0”?' })
+  ).toBeNull()
+})

@@ -423,6 +423,54 @@ describe('ACP warm idle window', () => {
     }
   )
 
+  it('protects a reselected connection from both time and cache pressure until it leaves the foreground', async () => {
+    const visible = setup()
+    visible.owner.requestIdleRelease()
+    await vi.advanceTimersByTimeAsync(ACP_IDLE_RELEASE_DELAY_MS - 1)
+    visible.owner.setForeground(true)
+    visible.owner.requestIdleRelease()
+    const background = [setup(), setup(), setup()]
+    for (const item of background) item.owner.requestIdleRelease()
+    expect(background[0].disconnect).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(60 * 60_000)
+    expect(visible.disconnect).not.toHaveBeenCalled()
+    visible.owner.setForeground(false)
+    await vi.advanceTimersByTimeAsync(ACP_IDLE_RELEASE_DELAY_MS - 1)
+    expect(visible.disconnect).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(visible.disconnect).toHaveBeenCalledOnce()
+  })
+
+  it('lets active work drain when the last foreground holder leaves', async () => {
+    const { owner, disconnect, setBlocked } = setup()
+    owner.setForeground(true)
+    owner.requestIdleRelease()
+    setBlocked(true)
+    owner.setForeground(false)
+    await vi.advanceTimersByTimeAsync(2 * ACP_IDLE_RELEASE_DELAY_MS)
+    expect(disconnect).not.toHaveBeenCalled()
+    setBlocked(false)
+    await vi.advanceTimersByTimeAsync(ACP_IDLE_RELEASE_DELAY_MS)
+    expect(disconnect).toHaveBeenCalledOnce()
+  })
+
+  it.each(['provider', 'skills', 'retirement'])(
+    'allows explicit %s teardown while selected',
+    async (reason) => {
+      const { owner, disconnect } = setup()
+      owner.setForeground(true)
+      owner.requestIdleRelease()
+      if (reason === 'provider') await owner.requestProviderReconnect()
+      if (reason === 'skills') {
+        owner.requestSkillsReload()
+        await owner.barrier
+      }
+      if (reason === 'retirement') await owner.requestRetirement()
+      expect(disconnect).toHaveBeenCalledOnce()
+      expect(vi.getTimerCount()).toBe(0)
+    }
+  )
+
   it('evicts the oldest idle connection when the host cache exceeds two entries', async () => {
     const first = setup()
     const second = setup()
