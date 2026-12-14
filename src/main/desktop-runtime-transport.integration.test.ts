@@ -355,6 +355,108 @@ describe('desktop projection of application commands and events', () => {
     }
   })
 
+  it.each([
+    ['sessions:load-history-page', 'slots', 'renderer'],
+    ['sessions:load-one', 'slots', 'event'],
+    ['pdf-translation:generate-pdf', 'slots', 'host'],
+    ['pdf-translation:generate-pdf', 'buffer', 'renderer'],
+    ['pdf-translation:generate-pdf', 'close-before-commit', 'renderer']
+  ])('handles an admitted %s under %s pressure for %s', async (channel, pressure, caller) => {
+    const content = 'x'.repeat(8 * 1024 * 1024)
+    const upload = channel === 'pdf-translation:generate-pdf'
+    const invoke = vi.fn(async () => content)
+    const gate = Promise.withResolvers<void>()
+    const server = await startDesktopRuntimeTransport({
+      version: 'test',
+      events: new ApplicationEventHub(),
+      commands: { commandNames: () => [channel], invoke },
+      hostCommands: {
+        commandNames: () => ['desktop:transport-pressure', channel],
+        invoke: async (name) => {
+          if (name === channel) return invoke()
+          await gate.promise
+          return []
+        }
+      }
+    })
+    cleanups.push(server.close)
+    const client = await connectDesktopRuntime({
+      endpoint: server.endpoint,
+      onEvent: vi.fn(),
+      onDisconnect: vi.fn()
+    })
+    cleanups.push(async () => client.close())
+    let injected = false
+    let released = false
+    const document = randomUUID()
+    const finalOffset = Buffer.byteLength(stringifyRpcJson([content]))
+    let commits = 0
+    let holds: Promise<PromiseSettledResult<unknown>[]> | undefined
+    const buffer = vi.spyOn(WebSocket.prototype, 'bufferedAmount', 'get')
+    const emit = WebSocket.prototype.emit
+    const messages = vi.spyOn(WebSocket.prototype, 'emit').mockImplementation(function (
+      this: WebSocket,
+      event,
+      ...args
+    ) {
+      const emitted = emit.call(this, event, ...args)
+      if (event !== 'message' || !Buffer.isBuffer(args[0])) return emitted
+      const prefix = args[0].toString('utf8', 0, 512)
+      if (prefix.includes('"kind":"release"')) released = true
+      if (prefix.includes('"kind":"commit"')) commits++
+      if (pressure === 'close-before-commit') {
+        if (prefix.includes(`"nextOffset":${finalOffset}`)) {
+          buffer.mockImplementationOnce(() => {
+            injected = true
+            queueMicrotask(() => client.release(document))
+            return 16 * 1024 * 1024
+          })
+        }
+        return emitted
+      }
+      if (!injected && prefix.includes('"$payload"')) {
+        injected = true
+        if (pressure === 'buffer') buffer.mockReturnValueOnce(16 * 1024 * 1024)
+        else
+          holds = Promise.allSettled(
+            Array.from({ length: 256 }, () => client.invokeHost('desktop:transport-pressure'))
+          )
+      }
+      return emitted
+    })
+    try {
+      const args = upload ? [content] : []
+      const operation =
+        caller === 'event'
+          ? client.loadSessionForEvent({ projectId: 'project', sessionId: 'session' })
+          : caller === 'host'
+            ? client.invokeHost(channel, args)
+            : client.invoke(document, channel, args)
+      if (pressure === 'close-before-commit') {
+        await expect(operation).rejects.toBeDefined()
+        expect(injected).toBe(true)
+        expect(commits).toBe(0)
+        expect(invoke).not.toHaveBeenCalled()
+        return
+      }
+      const result = await operation
+      expect(commits).toBe(upload ? 1 : 0)
+      expect(injected).toBe(true)
+      expect(result === content).toBe(true)
+      expect(invoke).toHaveBeenCalledOnce()
+      expect(released).toBe(true)
+    } finally {
+      messages.mockRestore()
+      buffer.mockRestore()
+      gate.resolve()
+      await holds
+    }
+    if (holds)
+      expect(
+        (await holds).filter((item) => item.status === 'fulfilled').length
+      ).toBeGreaterThanOrEqual(254)
+  })
+
   it('keeps an abandoned host command budgeted until the runtime settles it', async () => {
     let release!: () => void
     const released = new Promise<void>((resolve) => (release = resolve))

@@ -105,11 +105,16 @@ export class RuntimePayloadTransfers {
       this.pendingReads += 1
       return
     }
-    if (this.readWaiters.size >= MAX_WAITING)
-      throw new Error('Payload read capacity is temporarily unavailable.')
+    const busy = (): ApplicationCommandError =>
+      new ApplicationCommandError(
+        'payload-capacity-busy',
+        'Payload read capacity is temporarily unavailable.'
+      )
+    if (this.readWaiters.size >= MAX_WAITING) throw busy()
     await new Promise<void>((resolve, reject) => {
       const cleanup = (): void => {
         this.readWaiters.delete(grant)
+        clearTimeout(timeout)
         signal.removeEventListener('abort', abort)
       }
       const grant = (): void => {
@@ -121,6 +126,11 @@ export class RuntimePayloadTransfers {
         cleanup()
         reject(lease.signal.aborted ? this.callerReleased() : signal.reason)
       }
+      const timeout = setTimeout(() => {
+        cleanup()
+        reject(busy())
+      }, ADMISSION_WAIT_MS)
+      timeout.unref()
       this.readWaiters.add(grant)
       signal.addEventListener('abort', abort, { once: true })
       if (signal.aborted) abort()

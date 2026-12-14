@@ -621,6 +621,33 @@ it('releases pending read admission after a domain failure', async () => {
   await expect(reader.invoke('notebook:state')).resolves.toEqual({ id: 'available' })
 })
 
+it('expires a queued read before dispatch and admits its successor when one slot opens', async () => {
+  vi.useFakeTimers()
+  const gates = Array.from({ length: 4 }, () => Promise.withResolvers<void>())
+  const running = gates.map((gate, index) => {
+    const reader = caller(`active-${index}`)
+    reader.dispatch.mockReturnValue(gate.promise)
+    return reader.invoke('sessions:load-one')
+  })
+  const waiting = caller('waiting')
+  const outcome = vi.fn()
+  const queued = waiting.invoke('notebook:state').then(outcome, outcome)
+  try {
+    await vi.advanceTimersByTimeAsync(9_999)
+    expect(outcome).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(outcome).toHaveBeenCalledWith(expect.objectContaining({ code: 'payload-capacity-busy' }))
+    const next = caller('next').invoke('sessions:load-one')
+    gates[0].resolve()
+    await expect(next).resolves.toEqual([])
+    expect(waiting.dispatch).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    for (const gate of gates) gate.resolve()
+    await Promise.all([...running, queued])
+  }
+})
+
 it('bounds waiting reads, removes cancelled callers and rechecks authority before FIFO dispatch', async () => {
   let finish!: () => void
   const ready = new Promise<void>((resolve) => {
