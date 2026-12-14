@@ -1883,11 +1883,20 @@ html[data-windows-titlebar] .windows-app-content :is(.min-h-svh, .min-h-screen) 
 }
 
 /* Share lightness across levels. Info has zero chroma for a neutral gray. */
-[data-alert-level='info'] { --alert-tint: 0 0; }
-[data-alert-level='success'] { --alert-tint: var(--alert-fill-chroma) 158; }
-[data-alert-level='warning'] { --alert-tint: var(--alert-fill-chroma) 78; }
-[data-alert-level='error'] { --alert-tint: var(--alert-fill-chroma) 15; }
-.alert-card, .alert-level-tile {
+[data-alert-level='info'] {
+  --alert-tint: 0 0;
+}
+[data-alert-level='success'] {
+  --alert-tint: var(--alert-fill-chroma) 158;
+}
+[data-alert-level='warning'] {
+  --alert-tint: var(--alert-fill-chroma) 78;
+}
+[data-alert-level='error'] {
+  --alert-tint: var(--alert-fill-chroma) 15;
+}
+.alert-card,
+.alert-level-tile {
   background-color: oklch(var(--alert-fill-lightness) var(--alert-tint));
 }
 
