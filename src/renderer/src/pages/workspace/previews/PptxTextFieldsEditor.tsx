@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
+import { useBlockingOverlaySurface } from '@/components/ui/overlay-layer'
 
 type PptxTextField = { id: string; label: string; value: string }
 
@@ -24,7 +25,9 @@ const PptxTextFieldsEditor = ({
   onCancel
 }: PptxTextFieldsEditorProps): React.JSX.Element => {
   const { t } = useTranslation()
+  const dialogRef = useRef<HTMLDivElement>(null)
   const [values, setValues] = useState<Record<string, string>>({})
+  useBlockingOverlaySurface(dialogRef, true)
   const changed = fields.flatMap((field) => {
     const value = values[field.id]
     return value !== undefined && value !== field.value ? [{ id: field.id, value }] : []
@@ -34,6 +37,7 @@ const PptxTextFieldsEditor = ({
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-label={title}
       className="absolute inset-x-4 bottom-4 z-30 flex max-h-[60%] flex-col gap-2 rounded-lg border border-border-300 bg-bg-000 p-3 shadow-lg"

@@ -9,7 +9,11 @@ import {
 } from '@/stores/workspace-tabs-store'
 import { PaneContentHost, WorkspaceStrip } from './workspace-tab-layout'
 import { TabPresentationContext, type PreviewOwnerPorts } from './workspace-tab-presentation'
-import { OverlayLayerProvider, useOverlayLayer } from '@/components/ui/overlay-layer'
+import {
+  OverlayLayerProvider,
+  useBlockingOverlaySurface,
+  useOverlayLayer
+} from '@/components/ui/overlay-layer'
 import { annotationTransfers, ANNOTATION_DRAG_TYPE } from './annotations/annotation-transfer'
 import { SideChatWorkbenchContent } from './SideChatWorkbench'
 import {
@@ -632,6 +636,8 @@ const usePreviewModalSurface = ({
   surfaceRef: React.RefObject<HTMLElement | null>
   itemId: string
 }): React.KeyboardEventHandler<HTMLElement> | undefined => {
+  useBlockingOverlaySurface(surfaceRef, isOpen, { inlineModal: true })
+
   useEffect(() => {
     if (!isOpen) return
     const previousOverflow = document.body.style.overflow

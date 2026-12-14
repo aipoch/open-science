@@ -2,7 +2,10 @@ import { useEffect } from 'react'
 
 import type { UnreadTaskViewState } from '../../../shared/notifications'
 import { STREAMDOWN_FULLSCREEN_SELECTOR } from '@/components/streamdown/dom-selectors'
-import { observedMutations } from '@/lib/global-observer-skip'
+import {
+  hasOpenRegisteredBlockingOverlay,
+  subscribeBlockingOverlays
+} from '@/lib/global-observer-skip'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { useSessionStore } from '@/stores/session-store'
 
@@ -12,35 +15,24 @@ type UnreadTaskViewSyncOptions = {
 
 const BLOCKING_OVERLAY_SELECTOR = `[role="dialog"], [role="alertdialog"], ${STREAMDOWN_FULLSCREEN_SELECTOR}`
 
+const isEffectivelyOpenOverlay = (element: Element): boolean =>
+  element.getAttribute('data-state') !== 'closed' &&
+  element.closest('[aria-hidden="true"], [hidden]') === null
+
 // Visibility means the conversation can actually be read, not merely that its route is mounted.
 // Dialogs and fullscreen viewers therefore suppress acknowledgement until they close.
 const isBlockingOverlayOpen = (): boolean =>
+  hasOpenRegisteredBlockingOverlay() ||
   [...document.querySelectorAll<HTMLElement>(BLOCKING_OVERLAY_SELECTOR)].some(
-    (element) =>
-      element.getAttribute('data-state') !== 'closed' &&
-      element.closest('[aria-hidden="true"], [hidden]') === null
+    isEffectivelyOpenOverlay
   )
 
-// MutationObserver records may point at an overlay, its descendants, or a removed ancestor.
-const nodeTouchesBlockingOverlay = (node: Node): boolean =>
-  node instanceof Element &&
-  (node.matches(BLOCKING_OVERLAY_SELECTOR) ||
-    node.querySelector(BLOCKING_OVERLAY_SELECTOR) !== null ||
-    node.closest(BLOCKING_OVERLAY_SELECTOR) !== null)
-
-// Filters the app-wide observer down to mutations capable of changing effective visibility.
-const mutationTouchesBlockingOverlay = (mutation: MutationRecord): boolean => {
-  if (mutation.type === 'attributes') {
-    if (
-      mutation.attributeName === 'role' &&
-      (mutation.oldValue === 'dialog' || mutation.oldValue === 'alertdialog')
-    ) {
-      return true
-    }
-    return nodeTouchesBlockingOverlay(mutation.target)
-  }
-
-  return [...mutation.addedNodes, ...mutation.removedNodes].some(nodeTouchesBlockingOverlay)
+const collectBlockingOverlays = (root: Element): Element[] => {
+  if (root.id === 'root') return []
+  const matchesSelf = root.matches(BLOCKING_OVERLAY_SELECTOR)
+  if (root.firstElementChild === null) return matchesSelf ? [root] : []
+  const descendants = [...root.querySelectorAll<HTMLElement>(BLOCKING_OVERLAY_SELECTOR)]
+  return matchesSelf ? [root, ...descendants] : descendants
 }
 
 // Projects a session only when navigation, project ownership, hydration, and DOM occlusion all agree
@@ -115,25 +107,74 @@ export const useUnreadTaskViewSync = ({
     const removeProbeListener = window.api.notifications.onViewProbe?.((challengeId) => {
       if (Number.isSafeInteger(challengeId) && challengeId > 0) publish(challengeId)
     })
-    // Overlay state is not centralized in one store (native dialogs, Radix dialogs, fullscreen
-    // viewers), so observe only the DOM attributes/subtrees that can change acknowledgement.
-    const dialogObserver = new MutationObserver((mutations) => {
-      if (observedMutations(mutations).some(mutationTouchesBlockingOverlay)) sync()
+    // Inline workspace modals register via overlay-layer, while portaled dialogs and fullscreen
+    // viewers mount under document.body. Observe direct body children shallowly and track
+    // attributes only on discovered portal overlays instead of the entire app subtree.
+    const trackedBodyPortals = new Map<Element, MutationObserver>()
+
+    const trackBodyChild = (node: Node): boolean => {
+      if (!(node instanceof Element) || trackedBodyPortals.has(node)) return false
+      const overlays = collectBlockingOverlays(node)
+      if (overlays.length === 0) return false
+
+      const attrObserver = new MutationObserver(sync)
+      const observed = new Set<Element>()
+      for (const overlay of overlays) {
+        for (
+          let current: Element | null = overlay;
+          current && current !== document.body;
+          current = current.parentElement
+        ) {
+          if (observed.has(current)) continue
+          observed.add(current)
+          attrObserver.observe(current, {
+            attributes: true,
+            attributeFilter: ['aria-hidden', 'data-state', 'hidden', 'role']
+          })
+          if (current === node) break
+        }
+      }
+      trackedBodyPortals.set(node, attrObserver)
+      return true
+    }
+
+    const untrackBodyChild = (node: Node): boolean => {
+      if (!(node instanceof Element)) return false
+      const observer = trackedBodyPortals.get(node)
+      if (!observer) return false
+      observer.disconnect()
+      trackedBodyPortals.delete(node)
+      return true
+    }
+
+    for (const child of document.body.children) {
+      trackBodyChild(child)
+    }
+
+    const bodyObserver = new MutationObserver((mutations) => {
+      let changed = false
+      for (const mutation of mutations) {
+        for (const node of mutation.addedNodes) {
+          if (trackBodyChild(node)) changed = true
+        }
+        for (const node of mutation.removedNodes) {
+          if (untrackBodyChild(node)) changed = true
+        }
+      }
+      if (changed) sync()
     })
 
-    dialogObserver.observe(document.body, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeOldValue: true,
-      attributeFilter: ['aria-hidden', 'data-state', 'hidden', 'role']
-    })
+    bodyObserver.observe(document.body, { childList: true })
+    const unsubscribeOverlays = subscribeBlockingOverlays(sync)
 
     return () => {
       unsubscribeSessions()
       unsubscribeNavigation()
       removeProbeListener?.()
-      dialogObserver.disconnect()
+      bodyObserver.disconnect()
+      for (const observer of trackedBodyPortals.values()) observer.disconnect()
+      trackedBodyPortals.clear()
+      unsubscribeOverlays()
     }
   }, [isSessionContentVisible])
 }

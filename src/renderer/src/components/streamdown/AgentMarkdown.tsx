@@ -5,7 +5,9 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ErrorInfo,
   type ComponentProps,
@@ -52,6 +54,7 @@ import { AsyncStreamingBlock } from './AsyncStreamingBlock'
 import { createAgentMarkdownNormalizer } from './normalize-agent-markdown'
 import { useCodeHighlighter } from './use-code-highlighter'
 import { useSmoothStreamingContent } from './use-smooth-streaming-content'
+import { registerAgentMarkdownRoot } from './mermaid-source-registry'
 import { cn } from '@/lib/utils'
 
 type AgentMarkdownExtension = {
@@ -326,6 +329,8 @@ class AgentMarkdownErrorBoundary extends Component<
   }
 }
 
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect
+
 // Renders agent markdown with Streamdown tuned for incremental AI output.
 const RichAgentMarkdown = memo(
   ({
@@ -337,6 +342,13 @@ const RichAgentMarkdown = memo(
     incrementalBlocks = false,
     extension
   }: RichAgentMarkdownProps): React.JSX.Element => {
+    const rootRef = useRef<HTMLDivElement>(null)
+    useIsomorphicLayoutEffect(() => {
+      const root = rootRef.current
+      if (!root) return
+      return registerAgentMarkdownRoot(root)
+    }, [])
+
     // Append-only streaming re-normalizes just the trailing block instead of the full message.
     const [normalizer] = useState(() => createAgentMarkdownNormalizer())
     const [splitBlocks] = useState(() => createIncrementalMarkdownBlocks())
@@ -390,6 +402,7 @@ const RichAgentMarkdown = memo(
 
     return (
       <div
+        ref={rootRef}
         className={cn(
           'agent-markdown-root max-w-full min-w-0',
           isAnimating && 'agent-markdown-streaming'

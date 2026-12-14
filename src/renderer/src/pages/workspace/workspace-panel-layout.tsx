@@ -24,6 +24,7 @@ import type {
   PanelSize
 } from 'react-resizable-panels'
 
+import { useBlockingOverlaySurface } from '@/components/ui/overlay-layer'
 import { ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { VerticalResizeHandle } from '@/components/ui/vertical-resize-handle'
 import { cn } from '@/lib/utils'
@@ -735,6 +736,7 @@ const WorkspacePanelLayout = ({
     mobileSidebarDialogRef,
     sidebarOpenRequest
   )
+  useBlockingOverlaySurface(mobileSidebarDialogRef, isMobile && mobileSidebar.isOpen)
 
   const [leftStrip, setLeftStrip] = useState<HTMLDivElement | null>(null)
   const [rightStrip, setRightStrip] = useState<HTMLDivElement | null>(null)

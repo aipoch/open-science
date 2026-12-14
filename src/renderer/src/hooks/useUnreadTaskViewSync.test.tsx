@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ChatSession } from '@/stores/session-store'
+import { registerBlockingOverlay } from '@/lib/global-observer-skip'
 import { createInitialSessionState, useSessionStore } from '@/stores/session-store'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { useUnreadTaskViewSync } from './useUnreadTaskViewSync'
@@ -257,5 +258,86 @@ describe('useUnreadTaskViewSync', () => {
     expect(querySelectorAll).not.toHaveBeenCalled()
     querySelectorAll.mockRestore()
     await act(async () => message.remove())
+  })
+
+  it('ignores subtree mutations and data-state toggles inside the #root app container', async () => {
+    useSessionStore.setState({
+      sessions: [makeSession('session-1')],
+      selectedSessionId: 'session-1'
+    })
+    useNavigationStore.setState({ view: 'workspace', activeProjectId: 'project-1' })
+
+    const appRoot = document.createElement('div')
+    appRoot.id = 'root'
+    document.body.appendChild(appRoot)
+
+    await act(async () => root.render(<Harness />))
+    syncViewState.mockClear()
+    const querySelectorAll = vi.spyOn(document, 'querySelectorAll')
+
+    const streamingNode = document.createElement('div')
+    streamingNode.setAttribute('data-state', 'open')
+    await act(async () => appRoot.appendChild(streamingNode))
+    await act(async () => streamingNode.setAttribute('data-state', 'closed'))
+
+    expect(syncViewState).not.toHaveBeenCalled()
+    expect(querySelectorAll).not.toHaveBeenCalled()
+    querySelectorAll.mockRestore()
+    appRoot.remove()
+  })
+
+  it('tracks inline modals registered via overlay-layer without subtree observation', async () => {
+    useSessionStore.setState({
+      sessions: [makeSession('session-1')],
+      selectedSessionId: 'session-1'
+    })
+    useNavigationStore.setState({ view: 'workspace', activeProjectId: 'project-1' })
+
+    await act(async () => root.render(<Harness />))
+    syncViewState.mockClear()
+
+    const inlineModal = document.createElement('section')
+    document.body.appendChild(inlineModal)
+    let unregister: (() => void) | undefined
+    await act(async () => {
+      unregister = registerBlockingOverlay({ element: inlineModal, inlineModal: true })
+    })
+
+    expect(syncViewState).toHaveBeenCalledWith({})
+
+    syncViewState.mockClear()
+    await act(async () => unregister?.())
+    expect(syncViewState).toHaveBeenCalledWith({ visibleSessionId: 'session-1' })
+    inlineModal.remove()
+  })
+
+  it('tracks a portaled wrapper child of document.body containing a nested dialog', async () => {
+    useSessionStore.setState({
+      sessions: [makeSession('session-1')],
+      selectedSessionId: 'session-1'
+    })
+    useNavigationStore.setState({ view: 'workspace', activeProjectId: 'project-1' })
+
+    await act(async () => root.render(<Harness />))
+    syncViewState.mockClear()
+
+    const portal = document.createElement('div')
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    dialog.setAttribute('data-state', 'open')
+    portal.appendChild(dialog)
+    await act(async () => document.body.appendChild(portal))
+
+    expect(syncViewState).toHaveBeenCalledWith({})
+
+    syncViewState.mockClear()
+    await act(async () => dialog.setAttribute('data-state', 'closed'))
+    expect(syncViewState).toHaveBeenCalledWith({ visibleSessionId: 'session-1' })
+
+    syncViewState.mockClear()
+    await act(async () => dialog.setAttribute('data-state', 'open'))
+    expect(syncViewState).toHaveBeenCalledWith({})
+
+    await act(async () => portal.remove())
   })
 })

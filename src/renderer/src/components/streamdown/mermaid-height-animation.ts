@@ -1,6 +1,5 @@
-import { observedMutations } from '@/lib/global-observer-skip'
-
 import { STREAMDOWN_MERMAID_BLOCK_SELECTOR } from './dom-selectors'
+import { subscribeStreamdownMutations } from './mermaid-source-registry'
 
 const AGENT_MARKDOWN_ROOT_SELECTOR = '.agent-markdown-root'
 const MERMAID_BLOCK_SELECTOR = STREAMDOWN_MERMAID_BLOCK_SELECTOR
@@ -110,34 +109,30 @@ const installMermaidHeightAnimation = (): (() => void) => {
     resizeObserver.unobserve(block)
   }
 
-  const collectBlocks = (node: Node, found: HTMLElement[]): void => {
-    if (!(node instanceof HTMLElement)) return
-    if (node.matches(MERMAID_BLOCK_SELECTOR) && node.closest(AGENT_MARKDOWN_ROOT_SELECTOR)) {
-      found.push(node)
-    }
-    for (const block of node.querySelectorAll<HTMLElement>(MERMAID_BLOCK_SELECTOR)) {
-      if (block.closest(AGENT_MARKDOWN_ROOT_SELECTOR)) found.push(block)
-    }
-  }
+  const initial = document.querySelectorAll<HTMLElement>(
+    `${AGENT_MARKDOWN_ROOT_SELECTOR} ${MERMAID_BLOCK_SELECTOR}`
+  )
+  initial.forEach(trackBlock)
 
-  const mutationObserver = new MutationObserver((mutations) => {
-    for (const mutation of observedMutations(mutations)) {
-      const added: HTMLElement[] = []
-      const removed: HTMLElement[] = []
-      mutation.addedNodes.forEach((node) => collectBlocks(node, added))
-      mutation.removedNodes.forEach((node) => collectBlocks(node, removed))
-      added.forEach(trackBlock)
-      removed.forEach(releaseBlock)
+  const unsubscribe = subscribeStreamdownMutations({
+    wantsMermaidAdditions: true,
+    wantsMermaidRemovals: true,
+    onBatch: ({ addedMermaidBlocks, removedMermaidBlocks }) => {
+      addedMermaidBlocks.forEach(trackBlock)
+      removedMermaidBlocks.forEach(releaseBlock)
+    },
+    onRootRemoved: (root) => {
+      if (observedBlocks.size === 0) return
+      for (const block of [...observedBlocks]) {
+        if (!block.isConnected || root.contains(block)) {
+          releaseBlock(block)
+        }
+      }
     }
   })
 
-  const initial: HTMLElement[] = []
-  collectBlocks(document.body, initial)
-  initial.forEach(trackBlock)
-  mutationObserver.observe(document.body, { childList: true, subtree: true })
-
   return () => {
-    mutationObserver.disconnect()
+    unsubscribe()
     for (const block of [...observedBlocks]) releaseBlock(block)
     resizeObserver.disconnect()
   }
