@@ -1,34 +1,13 @@
 import { z } from 'zod'
-import { CredentialIdentityError } from './credential-identity/selection'
-import { credentialDiagnosticSchema } from './credential-identity/diagnostic'
+import { CredentialIdentityError } from './credential-identity/identity-contract'
+import {
+  classifyCredentialFailure,
+  credentialDiagnosticSchema,
+  credentialReasonSchema
+} from './credential-identity/diagnostic'
 import { DataDirectoryUnavailableError } from './storage/data-directory-availability'
 
 // Only fixed diagnostic codes cross this private pipe. Never send messages, paths, keys or stacks.
-const credentialReasonSchema = z.enum([
-  'credential-unavailable',
-  'native-secret-operation-failed',
-  'node-secret-backend-unavailable',
-  'windows-profile-key-unavailable',
-  'invalid-ciphertext',
-  'unsupported-ciphertext-version',
-  'ciphertext-inventory-unavailable',
-  'decryption-failed',
-  'key-missing-for-existing-ciphertext',
-  'credential-access-unavailable',
-  'credential-write-failed',
-  'read-before-key-created',
-  'access-probe-error',
-  'access-not-found',
-  'access-access-blocked',
-  'access-error',
-  'access-unsupported',
-  'initialization-probe-access-blocked',
-  'initialization-probe-error',
-  'initialization-probe-unsupported',
-  'linux-backend-unavailable-or-changed',
-  'linux-credential-unavailable',
-  'unsupported-backend'
-])
 export const backendStartupStatusSchema = z
   .object({
     protocolVersion: z.literal(1),
@@ -52,6 +31,21 @@ export const backendStartupStatusSchema = z
       context.addIssue({ code: 'custom', message: 'Invalid startup status fields.' })
   })
 export type BackendStartupStatus = z.infer<typeof backendStartupStatusSchema>
+
+export function backendStartupLogFields(
+  status: BackendStartupStatus & { elapsedMs: number }
+): Record<string, unknown> {
+  return {
+    requestId: status.attemptId,
+    startupStage: status.stage,
+    status: status.kind,
+    errorCategory: status.code,
+    elapsedMs: status.elapsedMs,
+    ...(status.code === 'credential-unavailable'
+      ? { startupFailure: classifyCredentialFailure(status.reason, status.diagnostic) }
+      : {})
+  }
+}
 
 export class DesktopBackendStartupError extends Error {
   readonly credentialFailure?: CredentialIdentityError
@@ -119,28 +113,15 @@ export function createBackendStartupReporter(): {
         send({ kind: 'failed', code: 'data-directory-unavailable' })
         return
       }
-      const diagnostic = credentialDiagnosticSchema.safeParse(
-        error instanceof CredentialIdentityError ? error.diagnostic : undefined
-      )
-      const reason =
-        error instanceof CredentialIdentityError
-          ? credentialReasonSchema.safeParse(error.reason)
-          : undefined
-      send({
-        kind: 'failed',
-        ...(diagnostic.success ? { diagnostic: diagnostic.data } : {}),
-        code:
-          error instanceof CredentialIdentityError ? 'credential-unavailable' : 'startup-failed',
-        ...(reason
-          ? {
-              reason: reason.success
-                ? reason.data
-                : error instanceof CredentialIdentityError && error.reason.startsWith('linux-')
-                  ? 'linux-credential-unavailable'
-                  : 'credential-unavailable'
-            }
-          : {})
-      })
+      if (error instanceof CredentialIdentityError) {
+        send({
+          kind: 'failed',
+          code: 'credential-unavailable',
+          ...classifyCredentialFailure(error.reason, error.diagnostic)
+        })
+        return
+      }
+      send({ kind: 'failed', code: 'startup-failed' })
     },
     ready() {
       send({ kind: 'ready' })

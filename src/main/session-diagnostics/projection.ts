@@ -4,7 +4,8 @@ import { safeNetworkErrorCode } from '../settings/provider-failure-observation'
 import { readHarnessErrorDiagnostics, readProviderErrorCode } from '../../shared/failure/contract'
 import { diagnosticText, projectDiagnosticError, type DiagnosticTextOptions } from './detail'
 import { AGENT_FRAMEWORK_ID_VALUES, isAgentFrameworkId } from '../../shared/agent-framework-id'
-import { credentialDiagnosticSchema } from '../credential-identity/diagnostic'
+import { backendStartupStatusSchema } from '../backend-startup'
+import { credentialFailureClassificationSchema } from '../credential-identity/diagnostic'
 import {
   isProviderPromptFailureCategory,
   providerPromptFailureIdPattern
@@ -342,7 +343,6 @@ const diagnosticStringFields = [
   'generation',
   'failureGeneration',
   'startupStage',
-  'credentialReason',
   'step',
   'result'
 ] as const
@@ -453,6 +453,32 @@ export function projectDiagnosticLog(
   if (source.scope === 'acp-connection' && source.msg === OPENCODE_CLASSIFICATION_FAILURE_EVENT) {
     const event = openCodeClassificationDiagnosticSchema.safeParse(data)
     if (event.success) result.diagnostics = event.data
+    return result
+  }
+  if (source.scope === 'node-runtime' && source.msg === 'credential recovery required') {
+    const failure = credentialFailureClassificationSchema.safeParse(data)
+    if (failure.success) {
+      result.diagnostics = {
+        credentialReason: failure.data.reason,
+        ...(failure.data.diagnostic ? { credentialDiagnostic: failure.data.diagnostic } : {})
+      }
+    }
+    return result
+  }
+  if (source.scope === 'desktop-bootstrap' && source.msg === 'backend startup status') {
+    const { elapsedMs, ...record } = data
+    const parsed = backendStartupStatusSchema.safeParse(record)
+    if (!parsed.success) return result
+    const status = parsed.data
+    result.diagnostics = {
+      requestId: status.attemptId,
+      startupStage: status.stage,
+      status: status.kind,
+      ...(status.code ? { errorCategory: status.code } : {}),
+      ...(status.reason ? { reason: status.reason, credentialReason: status.reason } : {}),
+      ...(status.diagnostic ? { credentialDiagnostic: status.diagnostic } : {}),
+      ...(typeof elapsedMs === 'number' && Number.isFinite(elapsedMs) ? { elapsedMs } : {})
+    }
     return result
   }
   const diagnostic = fields(data, options)
@@ -633,9 +659,25 @@ export function projectDiagnosticLog(
     // No ordinary exit is different from a zero exit or an older log with no exit evidence.
     if (data.exitCode === null) diagnostic.exitCode = null
   }
-  if (source.scope === 'desktop-runtime-recovery') {
-    const credential = credentialDiagnosticSchema.safeParse(data.credentialDiagnostic)
-    if (credential.success) diagnostic.credentialDiagnostic = credential.data
+  const isDesktopRecoveryFailure =
+    source.scope === 'desktop-runtime-recovery' && source.msg === 'desktop runtime recovery failed'
+  if (
+    isDesktopRecoveryFailure ||
+    (source.scope === 'desktop-bootstrap' &&
+      (source.msg === 'desktop startup failed' ||
+        source.msg === 'backend recovery startup status')) ||
+    (source.scope === 'node-runtime' && source.msg === 'startup failed')
+  ) {
+    const credential = credentialFailureClassificationSchema.safeParse(
+      data.startupFailure ??
+        (isDesktopRecoveryFailure
+          ? { reason: data.credentialReason, diagnostic: data.credentialDiagnostic }
+          : undefined)
+    )
+    if (credential.success) {
+      diagnostic.credentialReason = credential.data.reason
+      if (credential.data.diagnostic) diagnostic.credentialDiagnostic = credential.data.diagnostic
+    }
   }
   if (source.scope === 'permission' && source.msg === 'permission decision trace') {
     for (const [key, allowed] of Object.entries(permissionLogStates)) {

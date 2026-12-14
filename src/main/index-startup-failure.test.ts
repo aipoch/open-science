@@ -13,6 +13,7 @@ const f = vi.hoisted(() => {
     fail: undefined as unknown,
     leaseRelease: vi.fn(),
     select: vi.fn(),
+    resolveDevelopmentIdentity: vi.fn((identity: unknown): unknown => identity),
     validate: vi.fn(),
     inventory: vi.fn(() => [Buffer.from('synthetic-profile-ciphertext')]),
     key: vi.fn(),
@@ -109,9 +110,17 @@ vi.mock('./settings/credential-store-mode', () => ({
 }))
 vi.mock('./credential-identity/bootstrap', () => ({
   selectStartupCredentialIdentity: f.select,
-  prepareCredentialValidation: f.validate
+  prepareCredentialValidation: f.validate,
+  resolveDevelopmentMacCredentialIdentity: f.resolveDevelopmentIdentity
 }))
-vi.mock('./credential-identity/node-cipher', () => ({ initializeNodeWindowsProfileKey: f.key }))
+vi.mock('./credential-identity/windows-recovery', () => ({
+  validateWindowsDesktopProfile: vi.fn(() => 'validated-profile'),
+  createWindowsRecoveryOwner: vi.fn()
+}))
+vi.mock('./credential-identity/node-cipher', () => ({
+  initializeNodeWindowsProfileKey: f.key,
+  createNodeSecureStorageCipher: () => ({ dispose: vi.fn() })
+}))
 vi.mock('./credential-identity/ciphertext-inventory', () => ({
   readCredentialCiphertexts: f.inventory
 }))
@@ -330,6 +339,38 @@ it.each(['mac-keychain', 'windows-dpapi'] as const)(
     )
   }
 )
+it.each([false, true])(
+  'rechecks DEV credential inventory after slow Keychain authorization (changed: %s)',
+  async (changed) => {
+    let now = Date.now()
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    f.resolveDevelopmentIdentity.mockImplementationOnce((identity) => {
+      now += 61_000
+      return identity
+    })
+    if (changed) {
+      f.inventory
+        .mockReturnValueOnce([Buffer.from('synthetic-profile-ciphertext')])
+        .mockReturnValueOnce([Buffer.from('different-profile-ciphertext')])
+    }
+
+    await import('./index')
+    await vi.waitFor(() => expect(f.app.exit).toHaveBeenCalledWith(1))
+    expect(f.inventory).toHaveBeenCalledTimes(2)
+    if (changed) {
+      expect(f.launch).not.toHaveBeenCalled()
+      expect(f.dialog.showErrorBox).toHaveBeenCalledWith(
+        'Open-Science',
+        expect.stringContaining('ciphertext-inventory-unavailable')
+      )
+    } else {
+      expect(f.launch).toHaveBeenCalledWith(
+        expect.objectContaining({ credentialInventoryCapturedAt: now })
+      )
+    }
+  }
+)
+
 it('initializes the owned Windows profile before a packaged cold launch checks for an installer', async () => {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
   Object.defineProperty(process, 'platform', { value: 'win32' })
@@ -353,15 +394,19 @@ it('initializes the owned Windows profile before a packaged cold launch checks f
   }
 })
 
-it('displays inventory details without persisting them or initializing the profile', async () => {
+it('displays and records only inventory classifications without initializing the profile', async () => {
   const { CredentialIdentityError } = await import('./credential-identity/selection')
+  const diagnostic = {
+    code: 'inventory-failed',
+    source: 'application-database',
+    stage: 'check-journal',
+    reason: 'journal-incomplete'
+  } as const
   f.inventory.mockImplementationOnce(() => {
-    throw new CredentialIdentityError('ciphertext-inventory-unavailable', undefined, {
-      code: 'inventory-failed',
-      source: 'application-database',
-      stage: 'check-journal',
-      reason: 'journal-incomplete'
-    })
+    throw Object.assign(
+      new CredentialIdentityError('ciphertext-inventory-unavailable', undefined, diagnostic),
+      { cause: new Error('synthetic private path and Cookie value') }
+    )
   })
   await import('./index')
   expect(f.dialog.showErrorBox).toHaveBeenCalledWith(
@@ -369,9 +414,10 @@ it('displays inventory details without persisting them or initializing the profi
     expect.stringContaining('Affected data: Application database')
   )
   for (const sink of [f.log.error, f.fatalLog]) {
-    expect(sink).toHaveBeenCalled()
-    expect(JSON.stringify(sink.mock.calls)).not.toContain('inventory-failed')
-    expect(JSON.stringify(sink.mock.calls)).not.toContain('journal-incomplete')
+    expect(sink.mock.calls[0].at(-1)).toMatchObject({
+      startupFailure: { reason: 'ciphertext-inventory-unavailable', diagnostic }
+    })
+    expect(JSON.stringify(sink.mock.calls)).not.toContain('synthetic private path and Cookie value')
   }
   expect(f.app.exit).toHaveBeenCalledWith(1)
   expect(f.app.whenReady).not.toHaveBeenCalled()
@@ -397,7 +443,10 @@ it('releases credential preflight and exits without yielding or initializing the
   expect(f.log.error).toHaveBeenCalledWith(
     'desktop startup failed',
     expect.objectContaining({
-      validationDiagnostic: { code: 'profile-read-failed', systemCode: 'EBUSY' }
+      startupFailure: {
+        reason: 'windows-profile-key-unavailable',
+        diagnostic: { code: 'profile-read-failed', systemCode: 'EBUSY' }
+      }
     })
   )
   expect(f.initLogs).toHaveBeenCalledWith({
@@ -410,7 +459,10 @@ it('releases credential preflight and exits without yielding or initializing the
     'desktop-bootstrap',
     'desktop startup failed',
     expect.objectContaining({
-      validationDiagnostic: { code: 'profile-read-failed', systemCode: 'EBUSY' }
+      startupFailure: {
+        reason: 'windows-profile-key-unavailable',
+        diagnostic: { code: 'profile-read-failed', systemCode: 'EBUSY' }
+      }
     })
   )
   expect(f.fatalLog.mock.invocationCallOrder[0]).toBeLessThan(
@@ -509,6 +561,14 @@ it.each(['win32', 'linux', 'darwin'] as const)(
       expect(f.app.quit).toHaveBeenCalledOnce()
       expect(f.dialog.showMessageBox).not.toHaveBeenCalled()
       const lifecycleOptions = f.lifecycle.mock.calls[0][0]
+      expect(lifecycleOptions.isRuntimeDisconnected()).toBe(true)
+      const { notifyRendererSessionPersistenceFlushAborted } =
+        await import('./session-persistence/renderer-flush')
+      await lifecycleOptions.abortQuitPreparation('conflict')
+      expect(notifyRendererSessionPersistenceFlushAborted).toHaveBeenCalledWith(
+        expect.any(Function),
+        undefined
+      )
       expect(lifecycleOptions.flushSessionPersistence).toBeTypeOf('function')
       expect(lifecycleOptions.createConfirmClose).toBeTypeOf('function')
       expect(client.close).not.toHaveBeenCalled()
@@ -724,6 +784,52 @@ it('reports startup failure for the early import and exits when its reused recov
   } finally {
     process.argv = argv
   }
+})
+
+it('uses the validated live Windows owner when a failed update restarts the backend', async () => {
+  const integration = await import('./desktop-update-integration')
+  const create = vi.spyOn(integration, 'createDesktopUpdateIntegration')
+  const { createWindowsRecoveryOwner } = await import('./credential-identity/windows-recovery')
+  const prove = vi.fn()
+  const trackSession = vi.fn()
+  vi.mocked(createWindowsRecoveryOwner).mockReturnValueOnce({ prove, trackSession })
+  f.select.mockReturnValue({ backend: 'windows-dpapi', appName: 'Open-Science' })
+  f.connect.mockResolvedValue({
+    ownsRuntime: () => false,
+    processId: () => 123,
+    runtimeInfo: () => ({ generation: 'update' }),
+    invokeHost: async () => ({ locale: 'en' }),
+    startupState: () => ({ phase: 'checking' }),
+    close: vi.fn()
+  })
+  f.lifecycle.mockReturnValue({
+    showMainWindow: vi.fn(),
+    getMainWindow: () => undefined,
+    isMainWindowHidden: () => false,
+    onSystemShutdown: vi.fn()
+  })
+  f.launch.mockResolvedValue({})
+  await import('./index')
+  await vi.waitFor(() => expect(create).toHaveBeenCalledOnce())
+  expect(f.launch.mock.calls[0][0]).toHaveProperty('credentialInventory')
+  expect(f.launch.mock.calls[0][0]).not.toHaveProperty('windowsRecoveryProof')
+  const options = create.mock.calls[0][0]
+  const config = {
+    configRoot: '/test/config',
+    dataRoot: '/test/data',
+    profilePath: '/test/profile',
+    host: '127.0.0.1',
+    credentialStore: 'os',
+    port: 1234
+  } as const
+  expect(() => options.validateConfiguration({ ...config, profilePath: '/other' })).toThrow()
+  options.validateConfiguration(config)
+  f.launch.mockRejectedValueOnce(new Error('stop at launch boundary'))
+  await expect(options.restart(config)).rejects.toThrow('stop at launch boundary')
+  const replacement = f.launch.mock.calls[1][0]
+  expect(replacement.windowsRecoveryProof).toBe(prove)
+  expect(replacement).not.toHaveProperty('credentialInventory')
+  expect(replacement.args).toContain('--serve=1234')
 })
 
 it.each(['ready', 'checking-to-ready', 'checking-abort'] as const)(

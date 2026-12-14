@@ -160,6 +160,7 @@ const setup = (
   overrides: Partial<
     Pick<
       AppLifecycleDeps,
+      | 'isRuntimeDisconnected'
       | 'refreshQuitState'
       | 'holdPendingLaunchOnQuit'
       | 'resumePendingLaunchAfterCancelledQuit'
@@ -233,6 +234,7 @@ const setup = (
         trayHandlers = handlers
         return tray as unknown as import('electron').Tray | undefined
       },
+      isRuntimeDisconnected: overrides.isRuntimeDisconnected,
       refreshQuitState: overrides.refreshQuitState,
       holdPendingLaunchOnQuit: overrides.holdPendingLaunchOnQuit,
       resumePendingLaunchAfterCancelledQuit: overrides.resumePendingLaunchAfterCancelledQuit,
@@ -897,6 +899,40 @@ describe('installAppLifecycle', () => {
         expect(held).toBe(true)
         expect(app.exit).toHaveBeenCalledWith(0)
       }
+    }
+  )
+
+  it.each(['preflight', 'final'] as const)(
+    'offers a safe exit on a disconnected %s revision conflict, only with consent',
+    async (stage) => {
+      const flushSessionPersistence = vi.fn(
+        async () => 'conflict' as RendererSessionPersistenceFlushOutcome
+      )
+      if (stage === 'final') flushSessionPersistence.mockResolvedValueOnce('completed')
+      const confirmClose = vi
+        .fn()
+        .mockResolvedValueOnce('cancel')
+        .mockResolvedValueOnce('force-quit')
+      const { app, closeOpts, shutdownBackends, abortQuitPreparation, quit } = setup({
+        isRuntimeDisconnected: () => true,
+        flushSessionPersistence,
+        confirmClose
+      })
+      closeOpts[0].requestQuit()
+      app.emit('before-quit')
+      await flush()
+      expect(abortQuitPreparation).toHaveBeenCalledWith('conflict')
+      expect(confirmClose).toHaveBeenCalledWith('persistence-failed', [])
+      expect(shutdownBackends).not.toHaveBeenCalled()
+      expect(app.exit).not.toHaveBeenCalled()
+      closeOpts[0].requestQuit()
+      app.emit('before-quit')
+      await flush()
+      expect(quit).toHaveBeenCalledTimes(3)
+      app.emit('before-quit')
+      await flush()
+      expect(shutdownBackends).toHaveBeenCalledOnce()
+      expect(app.exit).toHaveBeenCalledWith(0)
     }
   )
 

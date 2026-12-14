@@ -6,9 +6,27 @@ import {
 } from './ray-token-document'
 import { computeAccountFileNames, decodeComputeAccountDocument } from './compute-account-document'
 import { decodeDeviceCredentialsDocument } from '../settings/device-credentials-codec'
+import { DEVICE_CREDENTIAL_RESOURCE_LIMITS } from '../settings/device-credential-resource-limits'
 import { validateSettingsDocumentShape } from '../settings/document-shape'
 import { settingsDocumentReadError } from '../settings/document-read-error'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { SETTINGS_RESOURCE_LIMITS } from '../settings/settings-resource-limits'
+import {
+  decodeTeamCredentialDocument,
+  TEAM_CREDENTIALS_FILE
+} from '../settings/team-credential-document'
+import { TEAM_RESOURCE_LIMITS } from '../settings/team-resource-limits'
+import { isRecoverableDurableJsonTemporaryFile } from '@aipoch/durable-files'
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+  readdirSync,
+  type BigIntStats
+} from 'node:fs'
 import { join } from 'node:path'
 import { withReadOnlySqliteSnapshot as database } from './sqlite-snapshot'
 import { CredentialIdentityError } from './selection'
@@ -18,11 +36,74 @@ import {
   type InventoryDiagnostic
 } from './diagnostic'
 
-const MAX_DOCUMENT_BYTES = 64 * 1024 * 1024
+const computeAccountInventoryMaxBytes = 64 * 1024 * 1024
+const credentialDocumentLimits = {
+  'settings.json': SETTINGS_RESOURCE_LIMITS.documentBytes,
+  'credentials.json': DEVICE_CREDENTIAL_RESOURCE_LIMITS.documentBytes,
+  [TEAM_CREDENTIALS_FILE]: TEAM_RESOURCE_LIMITS.documentBytes,
+  [computeAccountFileNames['hugging-face']]: computeAccountInventoryMaxBytes,
+  [computeAccountFileNames.modal]: computeAccountInventoryMaxBytes,
+  [rayTokenFileName]: rayTokenDocumentMaxBytes
+}
+
+const documentState = (path: string): BigIntStats | undefined =>
+  lstatSync(path, { bigint: true, throwIfNoEntry: false })
+
+const sameDocumentState = (initial: BigIntStats, current: BigIntStats | undefined): boolean =>
+  current !== undefined &&
+  current.isFile() &&
+  initial.dev === current.dev &&
+  initial.ino === current.ino &&
+  initial.size === current.size &&
+  initial.mtimeNs === current.mtimeNs &&
+  initial.ctimeNs === current.ctimeNs
+
+const changedDocument = (): CredentialInventoryFailure =>
+  new CredentialInventoryFailure('read-files', 'source-changed', 'Credential document changed')
+
+const readDocument = (path: string, initial: BigIntStats, maxBytes: number): string => {
+  if (!initial.isFile())
+    throw new CredentialInventoryFailure(
+      'read-files',
+      'unsupported-file',
+      'Invalid credential file'
+    )
+  if (initial.size > BigInt(maxBytes))
+    throw new CredentialInventoryFailure(
+      'read-files',
+      'too-large',
+      'Credential document is too large'
+    )
+
+  const fd = openSync(
+    path,
+    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
+  )
+  try {
+    if (!sameDocumentState(initial, fstatSync(fd, { bigint: true }))) throw changedDocument()
+    const bytes = Buffer.allocUnsafe(Number(initial.size))
+    for (let offset = 0; offset < bytes.length;) {
+      const count = readSync(fd, bytes, offset, bytes.length - offset, offset)
+      if (!count) throw changedDocument()
+      offset += count
+    }
+    if (
+      !sameDocumentState(initial, fstatSync(fd, { bigint: true })) ||
+      !sameDocumentState(initial, documentState(path))
+    )
+      throw changedDocument()
+    return bytes.toString('utf8')
+  } finally {
+    closeSync(fd)
+  }
+}
 
 // Read the original documents directly: the normal durable store may promote crash-recovery temps
 // or sanitize fields. Neither action is allowed before the selected key proves it can read them.
-const readCiphertexts = (options: { configRoot: string; profilePath?: string }): Buffer[] => {
+const readCiphertexts = (
+  options: { configRoot: string; profilePath?: string },
+  ownsLiveSession?: (path: string) => boolean
+): Buffer[] => {
   const values: Buffer[] = []
   let source: InventoryDiagnostic['source'] = 'configuration'
   let stage: InventoryDiagnostic['stage'] = 'read-files'
@@ -43,6 +124,10 @@ const readCiphertexts = (options: { configRoot: string; profilePath?: string }):
     values.push(bytes)
   }
   const collectDocument = (contents: string, name: string): void => {
+    if (name === TEAM_CREDENTIALS_FILE) {
+      collectRef(decodeTeamCredentialDocument(contents).credentialRef)
+      return
+    }
     if (name === rayTokenFileName) {
       for (const { sealed } of decodeRayTokenDocument(contents).entries)
         collectRef(sealed, PROTECTED_STRING_PREFIX)
@@ -125,41 +210,68 @@ const readCiphertexts = (options: { configRoot: string; profilePath?: string }):
   }
   try {
     if (existsSync(options.configRoot)) {
-      const entries = readdirSync(options.configRoot)
-      for (const name of [
-        'settings.json',
-        'credentials.json',
-        ...Object.values(computeAccountFileNames),
-        rayTokenFileName
-      ]) {
+      const entries = readdirSync(options.configRoot).sort()
+      for (const [name, maxBytes] of Object.entries(credentialDocumentLimits)) {
         source = name === 'settings.json' ? 'settings' : 'credentials'
         stage = 'read-files'
-        if (entries.some((entry) => entry.startsWith(`${name}.`) && entry.endsWith('.tmp')))
-          fail('pending-document', 'Pending credential document requires recovery')
         const path = join(options.configRoot, name)
-        if (!existsSync(path)) continue
-        try {
+        const temporaryFiles = (names: string[]): string[] =>
+          names.filter((entry) => {
+            const candidate = process.platform === 'win32' ? entry.toLowerCase() : entry
+            return candidate.startsWith(`${name}.`) && candidate.endsWith('.tmp')
+          })
+        const pending = temporaryFiles(entries)
+        if (pending.some((entry) => !isRecoverableDurableJsonTemporaryFile(path, entry)))
+          fail('pending-document', 'Pending credential document requires recovery')
+        const primary = documentState(path)
+        const candidates = pending.map((entry) => {
+          const candidatePath = join(options.configRoot, entry)
+          const state = documentState(candidatePath)
+          if (!state) throw changedDocument()
+          return { path: candidatePath, state, temporary: true }
+        })
+        const documents = primary
+          ? [{ path, state: primary, temporary: false }, ...candidates]
+          : candidates
+        for (const document of documents) {
+          stage = 'read-files'
+          try {
+            const contents = readDocument(document.path, document.state, maxBytes)
+            stage = 'parse-document'
+            collectDocument(contents, name)
+          } catch (cause) {
+            // An interrupted write can leave incomplete JSON. The durable store already skips
+            // these candidates. Parse complete candidates with the same schema as committed files.
+            if (document.temporary && cause instanceof SyntaxError) continue
+            if (name === 'settings.json')
+              throw settingsDocumentReadError(
+                path,
+                cause instanceof SyntaxError ? new Error('Invalid JSON.') : cause
+              )
+            if (cause instanceof CredentialInventoryFailure) throw cause
+            if (stage === 'parse-document')
+              fail(
+                cause instanceof SyntaxError ? 'invalid-json' : 'invalid-document',
+                'Invalid credential document'
+              )
+            throw cause
+          }
+        }
+        if (pending.length) {
+          stage = 'read-files'
+          const currentPending = temporaryFiles(readdirSync(options.configRoot).sort())
+          const currentPrimary = documentState(path)
           if (
-            statSync(path).size >
-            (name === rayTokenFileName ? rayTokenDocumentMaxBytes : MAX_DOCUMENT_BYTES)
+            (primary
+              ? !sameDocumentState(primary, currentPrimary)
+              : currentPrimary !== undefined) ||
+            currentPending.length !== pending.length ||
+            pending.some((entry, index) => entry !== currentPending[index]) ||
+            candidates.some(
+              (candidate) => !sameDocumentState(candidate.state, documentState(candidate.path))
+            )
           )
-            fail('too-large', 'Credential document is too large')
-          const contents = readFileSync(path, 'utf8')
-          stage = 'parse-document'
-          collectDocument(contents, name)
-        } catch (cause) {
-          if (name === 'settings.json')
-            throw settingsDocumentReadError(
-              path,
-              cause instanceof SyntaxError ? new Error('Invalid JSON.') : cause
-            )
-          if (cause instanceof CredentialInventoryFailure) throw cause
-          if (stage === 'parse-document')
-            fail(
-              cause instanceof SyntaxError ? 'invalid-json' : 'invalid-document',
-              'Invalid credential document'
-            )
-          throw cause
+            throw changedDocument()
         }
       }
     }
@@ -218,15 +330,30 @@ const readCiphertexts = (options: { configRoot: string; profilePath?: string }):
       for (const relative of ['Cookies', 'Network/Cookies']) {
         source = 'cookies'
         stage = 'read-database'
-        database(join(profile, relative), (db) => {
-          for (const row of db
-            .prepare('SELECT encrypted_value FROM cookies WHERE length(encrypted_value) > 0')
-            .iterate()) {
-            if (!(row.encrypted_value instanceof Uint8Array))
-              fail('invalid-ciphertext', 'Invalid encrypted cookie')
-            values.push(Buffer.from(row.encrypted_value))
-          }
-        })
+        try {
+          database(join(profile, relative), (db) => {
+            for (const row of db
+              .prepare('SELECT encrypted_value FROM cookies WHERE length(encrypted_value) > 0')
+              .iterate()) {
+              if (!(row.encrypted_value instanceof Uint8Array))
+                fail('invalid-ciphertext', 'Invalid encrypted cookie')
+              values.push(Buffer.from(row.encrypted_value))
+            }
+          })
+        } catch (error) {
+          // A verified Chromium session can hold its main database open on Windows.
+          // Keep validating every readable store, including siblings in the same directory.
+          if (
+            error instanceof CredentialInventoryFailure &&
+            error.stage === 'read-files' &&
+            error.reason === 'operation-failed' &&
+            error.systemCode === 'EBUSY' &&
+            relative === 'Network/Cookies' &&
+            ownsLiveSession?.(profile)
+          )
+            continue
+          throw error
+        }
       }
     }
     return values
@@ -249,10 +376,13 @@ export const readConfigurationCredentialCiphertexts = (configRoot: string): Buff
   readCiphertexts({ configRoot })
 
 // Startup always validates the complete inventory of the profile it will actually open.
-export const readCredentialCiphertexts = (options: {
-  configRoot: string
-  profilePath: string
-}): Buffer[] => readCiphertexts(options)
+export const readCredentialCiphertexts = (
+  options: {
+    configRoot: string
+    profilePath: string
+  },
+  ownsLiveSession?: (path: string) => boolean
+): Buffer[] => readCiphertexts(options, ownsLiveSession)
 
 // This is a real secret-read phase, deliberately separate from metadata probing. The caller runs
 // it only after Electron has bound OSCrypt to the selected identity, before any app/profile writer.

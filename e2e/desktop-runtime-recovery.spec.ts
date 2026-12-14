@@ -3,10 +3,17 @@ import { terminateProcessTree } from '../src/main/process-tree'
 import { spawn, execFile, type ChildProcess } from 'node:child_process'
 import { promisify } from 'node:util'
 import { test, expect } from '@playwright/test'
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { chromium, type Browser } from 'playwright'
+import { listWindowsProcesses, windowsProcessCommandLine } from '../src/main/windows-process-query'
+import { processBirthIdentity } from '../src/main/process-birth-identity'
+import { terminateWindowsProcessesByIdentity } from '../src/main/process-tree-windows'
+import { mkdir, mkdtemp, open, readFile, rm } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import type { ElectronApplication } from 'playwright'
+import type { DesktopRuntimeRecoveryState } from '../src/shared/desktop-runtime-recovery'
 import {
   launchOpenScience,
   launchEnvironment,
@@ -90,12 +97,36 @@ const cleanupRecoveryFixture = async ({
       cause: error
     })
   }
-  await rm(root, { recursive: true, force: true })
+  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+}
+
+async function waitForFixtureBackend(server: ChildProcess, storageRoot: string): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        if (server.exitCode !== null || server.signalCode)
+          throw new Error('Fixture backend exited before bootstrap')
+        try {
+          const state = JSON.parse(await readFile(join(storageRoot, 'web-service.json'), 'utf8'))
+          const token = (await readFile(join(storageRoot, 'web-token'), 'utf8')).trim()
+          return (
+            await fetch(`http://127.0.0.1:${state.port}/api/bootstrap`, {
+              headers: { authorization: `Bearer ${token}` },
+              signal: AbortSignal.timeout(1000)
+            })
+          ).ok
+        } catch {
+          return false
+        }
+      },
+      { timeout: 60_000 }
+    )
+    .toBe(true)
 }
 
 // Uses the actual Electron main process and private pipe; no application test IPC is installed.
 for (const borrowed of [false, true])
-  test(`manual recovery restores files and drafts with ${borrowed ? 'borrowed' : 'owned'} backend`, async () => {
+  test(`automatic recovery restores files and drafts with ${borrowed ? 'borrowed' : 'owned'} backend`, async () => {
     const root = await mkdtemp(join(tmpdir(), 'open-science-recovery-with spaces-'))
     const roots = {
       storageRoot: join(root, 'storage'),
@@ -126,36 +157,15 @@ for (const borrowed of [false, true])
     let app: ElectronApplication | undefined
     let owner: RuntimeOwner | undefined
     try {
-      if (server)
-        await expect
-          .poll(
-            async () => {
-              try {
-                const state = JSON.parse(
-                  await readFile(join(roots.storageRoot, 'web-service.json'), 'utf8')
-                )
-                const token = (await readFile(join(roots.storageRoot, 'web-token'), 'utf8')).trim()
-                return (
-                  await fetch(`http://127.0.0.1:${state.port}/api/bootstrap`, {
-                    headers: { authorization: `Bearer ${token}` },
-                    signal: AbortSignal.timeout(1000)
-                  })
-                ).ok
-              } catch {
-                return false
-              }
-            },
-            { timeout: 60_000 }
-          )
-          .toBe(true)
+      if (server) await waitForFixtureBackend(server, roots.storageRoot)
       app = await launchOpenScience(roots, false, false, roots.fakeRemoteItRoot, 'hidden', false)
       const page = await app.firstWindow()
-      await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
       await expect
         .poll(() => page.evaluate(() => window.api?.databaseStartup.getState()), {
           timeout: 60_000
         })
         .toMatchObject({ phase: 'ready' })
+      await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
       await expect
         .poll(() => page.evaluate(() => window.api.desktopRuntime?.getState()))
         .toMatchObject({ phase: 'connected' })
@@ -359,33 +369,16 @@ for (const borrowed of [false, true])
       await expect(
         page
           .getByTestId('local-service-recovery')
-          .getByRole('button', { name: 'Retry', exact: true })
+          .getByRole('heading', { name: 'Reconnecting…', exact: true })
       ).toBeVisible()
-      await page.getByRole('button', { name: 'Quit', exact: true }).click()
-      await page
-        .getByRole('alertdialog', { name: 'Saving is not finished' })
-        .getByRole('button', { name: 'Stay', exact: true })
-        .click()
-      await expect
-        .poll(() => page.evaluate(() => window.api.desktopRuntime?.getState()))
-        .toMatchObject({ closing: false, phase: 'disconnected' })
-      await expect(
-        page
-          .getByTestId('local-service-recovery')
-          .getByRole('button', { name: 'Retry', exact: true })
-      ).toBeEnabled()
       await app.evaluate(setFixtureServiceReconnectBlocked, false)
-      await page
-        .getByTestId('local-service-recovery')
-        .getByRole('button', { name: 'Retry', exact: true })
-        .click()
       await expect
         .poll(() => page.evaluate(() => window.api.desktopRuntime?.getState()), { timeout: 20_000 })
         .toMatchObject({ phase: 'connected' })
       await expect(
         page
           .getByTestId('local-service-recovery')
-          .getByRole('button', { name: 'Retry', exact: true })
+          .getByRole('heading', { name: 'Reconnecting…', exact: true })
       ).not.toBeVisible()
       await expect
         .poll(() =>
@@ -396,7 +389,6 @@ for (const borrowed of [false, true])
           )
         )
         .toBeGreaterThan(networkChecksBeforeLoss)
-      await page.getByTestId('session-persistence-dismiss').click()
       await expect(composer).toContainText('Keep this unsent draft')
       await composer.fill('Keep this unsent draft @recovery-image-0')
       const selected = page.getByRole('option').filter({ hasText: 'recovery-image-0.png' })
@@ -488,14 +480,8 @@ for (const borrowed of [false, true])
         { session: savedBeforeLoss, title: lostTitle }
       )
       expect(saveOutcome).toContain('result of a submitted operation is unknown')
-      await expect(
-        page
-          .getByTestId('local-service-recovery')
-          .getByRole('button', { name: 'Retry', exact: true })
-      ).toBeVisible()
-      const recoveryDialog = page
-        .getByRole('dialog')
-        .filter({ has: page.getByRole('button', { name: 'Retry', exact: true }) })
+      const recoveryDialog = page.getByRole('dialog', { name: 'Reconnecting…', exact: true })
+      await expect(recoveryDialog).toBeVisible()
       const savePoint = {
         x: saveBounds.x + saveBounds.width / 2,
         y: saveBounds.y + saveBounds.height / 2
@@ -513,10 +499,6 @@ for (const borrowed of [false, true])
       expect(await recoveryDialog.evaluate((el) => el.contains(document.activeElement))).toBe(true)
       await page.screenshot({ path: test.info().outputPath('proxy-disconnected.png') })
       await app.evaluate(setFixtureServiceReconnectBlocked, false)
-      await page
-        .getByTestId('local-service-recovery')
-        .getByRole('button', { name: 'Retry', exact: true })
-        .click({ clickCount: 2 })
       await expect
         .poll(() => page.evaluate(() => window.api.desktopRuntime?.getState()), { timeout: 20_000 })
         .toMatchObject({ phase: 'connected' })
@@ -664,6 +646,25 @@ test('exits from the recovery notice when the original backend has really stoppe
     await expect
       .poll(() => page.evaluate(() => window.api.desktopRuntime?.getState()))
       .toMatchObject({ phase: 'unavailable', reason: 'service-stopped' })
+    if (process.platform === 'win32') {
+      const stopped = await page.evaluate(() => window.api.desktopRuntime!.getState())
+      await page
+        .getByTestId('local-service-recovery')
+        .getByRole('button', { name: 'Retry', exact: true })
+        .click()
+      await expect
+        .poll(() => page.evaluate(() => window.api.desktopRuntime?.getState()), { timeout: 30_000 })
+        .toMatchObject({ phase: 'connected', restartedGeneration: expect.any(String) })
+      const restarted = await page.evaluate(() => window.api.desktopRuntime!.getState())
+      expect(restarted.generation).not.toBe(stopped.generation)
+      await promisify(execFile)(process.execPath, [resolve('cli/index.mjs'), 'stop', '--force'], {
+        env,
+        timeout: 30_000
+      })
+      await expect
+        .poll(() => page.evaluate(() => window.api.desktopRuntime?.getState()))
+        .toMatchObject({ phase: 'unavailable', reason: 'service-stopped' })
+    }
     await app.evaluate(({ dialog }) => {
       dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false })
     })
@@ -749,24 +750,28 @@ for (const scenario of [
               : 'disconnected'
         })
       if (scenario === 'quit after failed reconnects') {
-        const before = await page.evaluate(() => window.api.desktopRuntime!.getState())
-        await page
-          .getByTestId('local-service-recovery')
-          .getByRole('button', { name: 'Retry', exact: true })
-          .click()
         await expect
           .poll(
             async () => {
               const state = await page.evaluate(() => window.api.desktopRuntime!.getState())
-              return {
-                settled: state.phase === 'disconnected' || state.phase === 'unavailable',
-                reason: state.reason,
-                advanced: state.epoch > before.epoch
-              }
+              if (state.phase === 'disconnected' || state.phase === 'unavailable')
+                return state.reason
+              return undefined
             },
             { timeout: 45_000 }
           )
-          .toEqual({ settled: true, reason: 'recovery-timeout', advanced: true })
+          .toBe('recovery-timeout')
+        const recovery = page.getByTestId('local-service-recovery')
+        await expect(
+          recovery.getByRole('heading', { name: 'Could not reconnect', exact: true })
+        ).toBeVisible()
+        await expect(recovery.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0)
+      }
+      const relaunchMarker = join(root, 'unexpected-relaunch')
+      if (scenario === 'quit after failed reconnects') {
+        await app.evaluate(({ app }, marker) => {
+          app.relaunch = () => process.getBuiltinModule('node:fs')!.writeFileSync(marker, '')
+        }, relaunchMarker)
       }
       if (scenario === 'native quit without window') {
         await app.evaluate(({ dialog }) => {
@@ -788,10 +793,9 @@ for (const scenario of [
             setImmediate(() => process.emit('SIGTERM'))
           })
         } else desktopProcess.kill('SIGTERM')
-      } else if (
-        scenario === 'repeated notice quit' ||
-        scenario === 'quit after failed reconnects'
-      ) {
+      } else if (scenario === 'quit after failed reconnects') {
+        await page.getByRole('button', { name: 'Quit and reopen', exact: true }).click()
+      } else if (scenario === 'repeated notice quit') {
         await page
           .evaluate(() => {
             void window.api.desktopRuntime!.quit()
@@ -827,8 +831,360 @@ for (const scenario of [
         }
       }
       await expect.poll(() => desktopProcess.exitCode, { timeout: 15_000 }).toBe(0)
+      if (scenario === 'quit after failed reconnects')
+        await expect(readFile(relaunchMarker)).rejects.toMatchObject({ code: 'ENOENT' })
       app = undefined
     } finally {
       await cleanupRecoveryFixture({ app, owner, env, root, storageRoot: roots.storageRoot })
     }
   })
+
+// eslint-disable-next-line no-empty-pattern
+test('Windows reconnects twice with active Cookie stores after the cold inventory expires', async ({}, testInfo) => {
+  test.skip(process.platform !== 'win32', 'Requires native Windows Chromium and DPAPI')
+  test.setTimeout(260_000)
+  const root = await mkdtemp(join(tmpdir(), 'windows-cookie-recovery-'))
+  const relaunchMarker = `--open-science-e2e-recovery-launch=${root}`
+  const usingRelaunchPid = (commandLine: string | undefined): boolean =>
+    commandLine !== undefined &&
+    commandLine.includes(relaunchMarker) &&
+    !commandLine.includes('--type=')
+  let reopenedBrowser: Browser | undefined
+  let executablePath: string | undefined
+  const roots = {
+    storageRoot: join(root, 'storage'),
+    userDataRoot: join(root, 'profile'),
+    fakeAgentBinRoot: join(root, 'bin'),
+    fakeRemoteItRoot: join(root, 'remote'),
+    fakeRemoteItState: join(root, 'remote-state.json')
+  }
+  await mkdir(roots.storageRoot)
+  const env = {
+    ...launchEnvironment(roots.storageRoot),
+    OPEN_SCIENCE_USER_DATA: roots.userDataRoot
+  }
+  const key = 'sk-recovery-fixture-rotated'
+  const authorizations: (string | undefined)[] = []
+  const gateway = createServer((request, response) => {
+    authorizations.push(request.headers.authorization)
+    request.resume()
+    response.writeHead(request.headers.authorization === `Bearer ${key}` ? 200 : 401, {
+      'content-type': 'application/json'
+    })
+    response.end(
+      JSON.stringify({
+        id: 'windows-recovery-fixture',
+        object: 'chat.completion',
+        choices: [
+          { index: 0, message: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }
+        ]
+      })
+    )
+  })
+  await new Promise<void>((resolve, reject) => {
+    gateway.once('error', reject)
+    gateway.listen(0, '127.0.0.1', resolve)
+  })
+
+  // Keep a child handle so only this test's own backend can be terminated.
+  const server = spawn(
+    process.execPath,
+    [resolve('out/backend/index.cjs'), '--development', '--serve=0'],
+    { env, stdio: 'ignore' }
+  )
+  let app: ElectronApplication | undefined
+  try {
+    await waitForFixtureBackend(server, roots.storageRoot)
+    app = await launchOpenScience(roots, false, false, roots.fakeRemoteItRoot, 'hidden', false)
+    const page = await app.firstWindow()
+    const startedAt = Date.now()
+    await expect
+      .poll(() => page.evaluate(() => window.api?.databaseStartup.getState()), {
+        timeout: 60_000
+      })
+      .toMatchObject({ phase: 'ready' })
+    await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
+    const readOwner = async (): Promise<RuntimeOwner> =>
+      JSON.parse(await readFile(join(roots.storageRoot, 'runtime-owner.json'), 'utf8'))
+    expect((await readOwner()).pid).toBe(server.pid)
+    await page.evaluate(() => window.api.settings.markOnboardingComplete())
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await createProjectViaUi(page, 'Windows recovery fixture')
+    const composer = page.getByRole('textbox', { name: 'Ask anything' })
+    const draft = 'Keep this unsent Windows recovery draft'
+    await composer.fill(draft)
+
+    const profile = await app.evaluate(async ({ app, session, safeStorage }) => {
+      const cookieStores = [session.defaultSession, session.fromPartition('persist:recovery-one')]
+      for (const [index, store] of cookieStores.entries()) {
+        await store.cookies.set({
+          url: 'https://fixture.invalid/',
+          name: 'recovery',
+          value: `preserved-${index}`,
+          expirationDate: Math.floor(Date.now() / 1000) + 3600
+        })
+        await store.cookies.flushStore()
+      }
+      return {
+        pid: process.pid,
+        electron: process.versions.electron,
+        chromium: process.versions.chrome,
+        systemEncryption: safeStorage.isEncryptionAvailable(),
+        app: app.getName(),
+        storagePaths: cookieStores.map((store) => store.storagePath)
+      }
+    })
+    expect(profile.systemEncryption).toBe(true)
+    // Keep actual launcher child handles before unref. A recorded PID alone cannot authorize a signal.
+    await app.evaluate(() => {
+      const children = new Map<number, import('node:child_process').ChildProcess>()
+      Object.assign(globalThis, { recoveryChildren: children })
+      const { ChildProcess } = process.getBuiltinModule('node:child_process')
+      const unref = ChildProcess.prototype.unref
+      ChildProcess.prototype.unref = function (): void {
+        const pid = this.pid
+        if (pid && this.spawnargs.includes('--desktop') && this.spawnargs.includes('--serve')) {
+          children.set(pid, this)
+          this.once('exit', () => children.delete(pid))
+        }
+        return unref.call(this)
+      }
+    })
+    const killReplacement = (pid: number): Promise<boolean | undefined> =>
+      app!.evaluate((_electron, pid) => {
+        const children = Reflect.get(globalThis, 'recoveryChildren') as Map<
+          number,
+          import('node:child_process').ChildProcess
+        >
+        return children.get(pid)?.kill('SIGKILL')
+      }, pid)
+    const baseUrl = `http://127.0.0.1:${(gateway.address() as AddressInfo).port}`
+    const provider = await page.evaluate(
+      async ({ baseUrl, key }) => {
+        const snapshot = await window.api.settings.upsertProvider({
+          type: 'custom',
+          name: 'Windows recovery provider',
+          baseUrl,
+          model: 'fixture-model',
+          apiEndpoints: ['chat-completions'],
+          key
+        })
+        return snapshot.providers.find((entry) => entry.name === 'Windows recovery provider')!.id
+      },
+      { baseUrl, key }
+    )
+
+    // Wall time is part of the protocol shared by independent Electron and Node clocks.
+    await new Promise((resolve) => setTimeout(resolve, 61_000))
+    const files = await Promise.all(
+      profile.storagePaths.map(async (storagePath) => {
+        expect(storagePath).toBeTruthy()
+        return Promise.all(
+          ['Cookies', 'Network/Cookies'].map(async (candidate) => {
+            const path = join(storagePath!, candidate)
+            const file = relative(roots.userDataRoot, path)
+            try {
+              const handle = await open(path, 'r')
+              await handle.close()
+              return { file, result: 'readable' }
+            } catch (error) {
+              return { file, result: (error as NodeJS.ErrnoException).code }
+            }
+          })
+        )
+      })
+    )
+    await testInfo.attach('windows-cookie-locks', {
+      body: JSON.stringify(
+        { ...profile, storagePaths: undefined, files, elapsedMs: Date.now() - startedAt },
+        null,
+        2
+      ),
+      contentType: 'application/json'
+    })
+    for (const candidates of files)
+      expect(candidates.map(({ result }) => result)).toContain('EBUSY')
+
+    const getState = (): Promise<DesktopRuntimeRecoveryState> =>
+      page.evaluate(() => window.api.desktopRuntime!.getState())
+    const surface = page.getByTestId('local-service-recovery')
+    const screenshot = async (name: string): Promise<void> => {
+      const path = testInfo.outputPath(`${name}.png`)
+      await page.screenshot({ path, animations: 'disabled' })
+      await testInfo.attach(name, { path, contentType: 'image/png' })
+    }
+    const states = []
+    for (const crash of [0, 1]) {
+      const before = await getState()
+      expect(before.phase).toBe('connected')
+      const killed =
+        crash === 0 ? server.kill('SIGKILL') : await killReplacement((await readOwner()).pid)
+      expect(killed).toBe(true)
+      if (crash === 0) {
+        await expect(
+          surface.getByRole('heading', { name: 'Reconnecting…', exact: true })
+        ).toBeVisible()
+        expect(await surface.getByRole('button').count()).toBe(0)
+        expect(await surface.locator('details').count()).toBe(0)
+        await screenshot('reconnecting-en')
+      }
+      await expect
+        .poll(
+          async () => {
+            const state = await getState()
+            return (
+              state.phase === 'connected' &&
+              !!state.restartedGeneration &&
+              state.restartedGeneration !== before.generation
+            )
+          },
+          { timeout: 25_000 }
+        )
+        .toBe(true)
+      states.push({
+        previousGeneration: before.generation,
+        generation: (await getState()).generation,
+        replacementPid: (await readOwner()).pid
+      })
+      expect(
+        await page.evaluate(
+          (id) => window.api.settings.validateProvider({ providerId: id }),
+          provider
+        )
+      ).toMatchObject({ ok: true })
+      expect(authorizations.splice(0)).toContain(`Bearer ${key}`)
+      await expect(composer).toContainText(draft)
+      expect(
+        await app.evaluate(async ({ session }) =>
+          Promise.all(
+            [session.defaultSession, session.fromPartition('persist:recovery-one')].map(
+              async (store) => (await store.cookies.get({ name: 'recovery' }))[0]?.value
+            )
+          )
+        )
+      ).toEqual(['preserved-0', 'preserved-1'])
+    }
+    await testInfo.attach('successful-recoveries', {
+      body: JSON.stringify(states, null, 2),
+      contentType: 'application/json'
+    })
+
+    // A third real backend crash reaches the configured crash limit.
+    expect(await killReplacement((await readOwner()).pid)).toBe(true)
+    await expect(
+      surface.getByRole('heading', { name: 'Could not reconnect', exact: true })
+    ).toBeVisible()
+    await expect(surface.getByText('Quit and reopen Open-Science.', { exact: true })).toBeVisible()
+    await expect(surface.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0)
+    await expect(surface.locator('details')).not.toHaveAttribute('open', '')
+    await screenshot('could-not-reconnect-en')
+    const failure = await getState()
+    expect(failure.reason).toBe('crash-limit')
+    // Inject a renderer conflict using the quit handshake and its real request ID.
+    await page.evaluate(() => {
+      window.api.sessions.onFlushRequest!(({ requestId }) => {
+        window.api.sessions.sendFlushResponse!({ requestId, status: 'conflict' })
+      })
+    })
+    const desktop = app.process()
+    // Reserve a loopback endpoint to observe the actual replacement renderer.
+    const probe = createServer()
+    await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve))
+    const { port } = probe.address() as AddressInfo
+    await new Promise<void>((resolve, reject) =>
+      probe.close((error) => (error ? reject(error) : resolve()))
+    )
+    executablePath = desktop.spawnfile
+    await app.evaluate(
+      (_electron, { port, marker }) => {
+        process.argv.push(`--remote-debugging-port=${port}`, marker)
+      },
+      { port, marker: relaunchMarker }
+    )
+    await surface.getByRole('button', { name: 'Quit and reopen', exact: true }).click()
+    const confirmation = page.getByRole('alertdialog', { name: 'Saving is not finished' })
+    await expect(confirmation).toBeVisible()
+    await expect(page.getByText('Quit was canceled', { exact: true })).not.toBeVisible()
+    await screenshot('quit-confirmation-en')
+    // A duplicate request while consent is pending must not schedule a second launch.
+    await page.evaluate(() => window.api.desktopRuntime!.quitAndReopen())
+    await confirmation.getByRole('button', { name: 'Force quit', exact: true }).click()
+    await expect.poll(() => desktop.exitCode, { timeout: 15_000 }).toBe(0)
+    app = undefined
+    const desktopLog = await readFile(join(roots.userDataRoot, 'desktop-logs', 'main.log'), 'utf8')
+    const preflightConflicted = desktopLog.includes('"rendererPreflightOutcome":"conflict"')
+    expect(preflightConflicted).toBe(true)
+    const endpoint = `http://127.0.0.1:${port}`
+    await expect
+      .poll(
+        async () => {
+          try {
+            return (await fetch(`${endpoint}/json/version`, { signal: AbortSignal.timeout(1000) }))
+              .ok
+          } catch {
+            return false
+          }
+        },
+        { timeout: 30_000 }
+      )
+      .toBe(true)
+    reopenedBrowser = await chromium.connectOverCDP(endpoint)
+    const context = reopenedBrowser.contexts()[0]!
+    const reopened = context.pages()[0] ?? (await context.waitForEvent('page'))
+    await expect
+      .poll(() => reopened.evaluate(() => window.api?.desktopRuntime?.getState()), {
+        timeout: 30_000
+      })
+      .toMatchObject({ phase: 'connected', closing: false })
+    await expect(homeNewProjectButton(reopened)).toBeVisible()
+    const reopenedOwner = await readOwner()
+    expect(reopenedOwner.generation).not.toBe(failure.generation)
+    await testInfo.attach('restart-after-failed-recovery', {
+      body: JSON.stringify(
+        { failure, preflightConflicted, desktopExitCode: desktop.exitCode, reopenedOwner },
+        null,
+        2
+      ),
+      contentType: 'application/json'
+    })
+    // Give the relaunched Electron instance time to close its Chromium stores and helpers.
+    await reopened
+      .evaluate(() => {
+        void window.api.desktopRuntime!.quit()
+      })
+      .catch((error: unknown) => {
+        if (!reopened.isClosed()) throw error
+      })
+  } finally {
+    try {
+      await reopenedBrowser?.close()
+      if (executablePath) {
+        const owned = new Map<number, string>()
+        for (const candidate of listWindowsProcesses()) {
+          if (candidate.executablePath?.toLowerCase() !== executablePath.toLowerCase()) continue
+          const identity = processBirthIdentity(candidate.pid)
+          if (identity && usingRelaunchPid(windowsProcessCommandLine(candidate.pid)))
+            owned.set(candidate.pid, identity)
+        }
+        if (reopenedBrowser && owned.size > 0) {
+          // Playwright's connection state can outlive the remote Electron process.
+          // Wait for the observed Windows processes to close, then reap any stragglers.
+          await expect
+            .poll(
+              () => [...owned].every(([pid, identity]) => processBirthIdentity(pid) !== identity),
+              {
+                timeout: 5000
+              }
+            )
+            .toBe(true)
+            .catch(() => undefined)
+        }
+        await terminateWindowsProcessesByIdentity(owned, Date.now() + 5000)
+      }
+      await cleanupRecoveryFixture({ app, server, env, root, storageRoot: roots.storageRoot })
+    } finally {
+      gateway.closeAllConnections()
+      await new Promise<void>((resolve) => gateway.close(() => resolve()))
+    }
+  }
+})

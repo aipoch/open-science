@@ -489,7 +489,12 @@ class AcpRuntime {
           })
           return continuation.historyReplay
         },
-        disconnect: () => this.disconnect(false),
+        disconnect: (signal, beforeDisconnect) =>
+          this.generationActivity.runPromptReload(signal, async () => {
+            const resumeRequest = beforeDisconnect()
+            await this.disconnect(false)
+            return resumeRequest
+          }),
         resume: (request, retainStartup) =>
           this.resumeSession(request, undefined, () => {
             const token = Symbol('reloaded-prompt-startup')
@@ -2882,39 +2887,41 @@ class AcpRuntime {
   // appear in the snapshot, and callers are responsible for disposing it. This allows background
   // review to run in parallel with the main session without affecting the main state machine.
   async buildReviewerSession(request: ReviewerSessionRequest): Promise<ReviewerSessionResult> {
-    return this.withOperationLease(async () => {
-      const built = await this.reviewerSessions.create(request, {
-        configureModel: async (connection, session) => {
-          const backend = this.backendGeneration.current
-          const isOpencode = backend.framework.id === 'opencode'
-          if (isOpencode || backend.modelRoute === 'codebuddy-subscription') {
-            await this.sessionConfigurator.applyModel({
-              backend,
-              connection,
-              session,
-              requireConfirmation: isOpencode
-            })
+    return this.withOperationLease(() =>
+      this.generationActivity.withReviewerStartup(async () => {
+        const built = await this.reviewerSessions.create(request, {
+          configureModel: async (connection, session) => {
+            const backend = this.backendGeneration.current
+            const isOpencode = backend.framework.id === 'opencode'
+            if (isOpencode || backend.modelRoute === 'codebuddy-subscription') {
+              await this.sessionConfigurator.applyModel({
+                backend,
+                connection,
+                session,
+                requireConfirmation: isOpencode
+              })
+            }
+          },
+          ensureConnected: (cwd) => this.ensureConnected(cwd)
+        })
+        const usageApi = this.backendGeneration.openCodeUsageApi()
+        if (this.framework.id !== 'opencode' || !usageApi || usageApi.version === 2) return built
+        return {
+          ...built,
+          // OpenCode v1 can report end_turn at its output limit. This is a fresh Reviewer
+          // Session, so its first prompt needs no history baseline to identify a length stop.
+          initialOutputTruncated: async () => {
+            const snapshot = await fetchOpenCodeUsageSnapshot(
+              usageApi,
+              built.session.sessionId,
+              built.cwd,
+              this.options.opencodeUsageFetch
+            )
+            return snapshot?.lastTruncatedAssistantId !== undefined
           }
-        },
-        ensureConnected: (cwd) => this.ensureConnected(cwd)
-      })
-      const usageApi = this.backendGeneration.openCodeUsageApi()
-      if (this.framework.id !== 'opencode' || !usageApi || usageApi.version === 2) return built
-      return {
-        ...built,
-        // OpenCode v1 can report end_turn at its output limit. This is a fresh Reviewer
-        // Session, so its first prompt needs no history baseline to identify a length stop.
-        initialOutputTruncated: async () => {
-          const snapshot = await fetchOpenCodeUsageSnapshot(
-            usageApi,
-            built.session.sessionId,
-            built.cwd,
-            this.options.opencodeUsageFetch
-          )
-          return snapshot?.lastTruncatedAssistantId !== undefined
         }
-      }
-    })
+      })
+    )
   }
 
   private assertCurrentConnectedConnection(connection: ClientConnection): void {

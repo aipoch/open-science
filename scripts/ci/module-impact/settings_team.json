@@ -5,6 +5,7 @@
     "src/main/settings/team-api.ts",
     "src/main/settings/team-api.test.ts",
     "src/main/settings/team-bridge-routing.test.ts",
+    "src/main/settings/team-credential-document.ts",
     "src/main/settings/team-credential-privacy.test.ts",
     "src/main/settings/team-credential-store.ts",
     "src/main/settings/team-credential-store.test.ts",
@@ -22,6 +23,7 @@
   "interfacePaths": [
     "src/main/settings/team-account-owner.ts",
     "src/main/settings/team-api.ts",
+    "src/main/settings/team-credential-document.ts",
     "src/main/settings/team-credential-store.ts",
     "src/main/settings/team-provider.ts"
   ],

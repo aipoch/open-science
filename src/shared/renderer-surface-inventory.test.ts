@@ -72,6 +72,7 @@ const GENERATED_SOURCE_OMISSIONS = [
   'desktopRuntime.getState',
   'desktopRuntime.onStateChanged',
   'desktopRuntime.quit',
+  'desktopRuntime.quitAndReopen',
   'desktopRuntime.reconciled',
   'desktopRuntime.reconnect',
   'diagnostics.reportRendererFailure',

@@ -32,14 +32,19 @@ import {
 } from './desktop-startup-recovery'
 import { RUNTIME_STARTUP_CHANNELS, type RuntimeStartupState } from '../shared/runtime-startup'
 import { projectDiagnosticError } from './session-diagnostics/detail'
-import { DesktopBackendStartupError, type BackendStartupStatus } from './backend-startup'
+import {
+  backendStartupLogFields,
+  DesktopBackendStartupError,
+  type BackendStartupStatus
+} from './backend-startup'
 import { recoverDesktopBackendStartup } from './backend-startup-recovery'
 import { createDesktopRecoveryEventBuffer } from './desktop-recovery-event-buffer'
 import { createDesktopRuntimeRecovery } from './desktop-runtime-recovery'
 import {
   DESKTOP_RUNTIME_RECOVERY_CHANNELS,
   DesktopRuntimeDisconnectedError,
-  isDesktopRuntimeConnectionError
+  isDesktopRuntimeConnectionError,
+  isDesktopRuntimeRecoveryFailed
 } from '../shared/desktop-runtime-recovery'
 import { deliverDesktopEvent } from './desktop-event-delivery'
 import {
@@ -56,6 +61,7 @@ import {
   net,
   powerMonitor,
   protocol,
+  safeStorage,
   session,
   shell
 } from 'electron'
@@ -118,11 +124,25 @@ import { configureIpcHandlerRegistry, ipcMainHandle } from './ipc-handler-regist
 import { configureCredentialStore, getCredentialStore } from './settings/credential-store-mode'
 import {
   selectStartupCredentialIdentity,
-  prepareCredentialValidation
+  prepareCredentialValidation,
+  resolveDevelopmentMacCredentialIdentity
 } from './credential-identity/bootstrap'
 import { readCredentialCiphertexts } from './credential-identity/ciphertext-inventory'
-import { recoveryCredentialInventoryOptions } from './credential-identity/recovery-inventory'
-import { initializeNodeWindowsProfileKey } from './credential-identity/node-cipher'
+import { classifyCredentialFailure } from './credential-identity/diagnostic'
+import { CREDENTIAL_INVENTORY_MAX_AGE_MS } from './credential-identity/inventory-handoff'
+import {
+  recoveryCredentialInventoryOptions,
+  type CredentialInventoryLaunchOptions,
+  type WindowsRecoveryProof
+} from './credential-identity/recovery-inventory'
+import {
+  createWindowsRecoveryOwner,
+  validateWindowsDesktopProfile
+} from './credential-identity/windows-recovery'
+import {
+  createNodeSecureStorageCipher,
+  initializeNodeWindowsProfileKey
+} from './credential-identity/node-cipher'
 import { resolveBootstrapConfigRoot, resolveElectronProfile } from './storage/electron-profile'
 import { resolveDataRoot } from './storage-root'
 import {
@@ -336,6 +356,7 @@ async function startDesktop(): Promise<void> {
   let initialRecoveryError: DesktopRuntimeStartupError | undefined
   let startupCredentialCiphertexts: Buffer[] | undefined
   let startupCredentialInventoryCapturedAt: number | undefined
+  let validatedWindowsProfile: ReturnType<typeof validateWindowsDesktopProfile> | undefined
   let installationStartup: Awaited<ReturnType<typeof resolveDesktopInstallationStartup>>
   try {
     installationStartup = await resolveDesktopInstallationStartup({
@@ -408,24 +429,64 @@ async function startDesktop(): Promise<void> {
       platform: process.platform
     })
     try {
-      const identity = selectStartupCredentialIdentity({
+      let identity = selectStartupCredentialIdentity({
         platform: process.platform,
         packaged: app.isPackaged,
         credentialStore: getCredentialStore(),
         linuxPasswordStore: app.commandLine.getSwitchValue('password-store')
       })
-      app.setName(identity.appName)
       startupCredentialCiphertexts =
         identity.backend === 'file'
           ? undefined
           : readCredentialCiphertexts({ configRoot, profilePath })
       startupCredentialInventoryCapturedAt = Date.now()
+      if (!app.isPackaged && identity.backend === 'mac-keychain') {
+        identity = resolveDevelopmentMacCredentialIdentity(
+          identity,
+          profilePath,
+          startupCredentialCiphertexts
+        )
+        if (
+          startupCredentialCiphertexts &&
+          Date.now() - startupCredentialInventoryCapturedAt >= CREDENTIAL_INVENTORY_MAX_AGE_MS
+        ) {
+          // The macOS authorization prompt can outlast the handoff. Refresh only the snapshot
+          // that was verified with the selected key, while still holding the bootstrap lease.
+          const refreshed = readCredentialCiphertexts({ configRoot, profilePath })
+          if (
+            refreshed.length !== startupCredentialCiphertexts.length ||
+            startupCredentialCiphertexts.some((value, index) => !value.equals(refreshed[index]))
+          ) {
+            throw new CredentialIdentityError('ciphertext-inventory-unavailable', undefined, {
+              code: 'inventory-failed',
+              source: 'configuration',
+              stage: 'read-files',
+              reason: 'source-changed'
+            })
+          }
+          startupCredentialCiphertexts = refreshed
+          startupCredentialInventoryCapturedAt = Date.now()
+        }
+      }
+      app.setName(identity.appName)
       prepareCredentialValidation(
         identity,
         { configRoot, profilePath },
         startupCredentialCiphertexts
       )
-      if (identity.backend === 'windows-dpapi') initializeNodeWindowsProfileKey(profilePath)
+      if (identity.backend === 'windows-dpapi') {
+        initializeNodeWindowsProfileKey(profilePath)
+        const cipher = createNodeSecureStorageCipher(identity, profilePath)
+        try {
+          validatedWindowsProfile = validateWindowsDesktopProfile(
+            { configRoot, profilePath },
+            startupCredentialCiphertexts!,
+            cipher
+          )
+        } finally {
+          cipher.dispose()
+        }
+      }
     } finally {
       bootstrapLease.release()
     }
@@ -616,7 +677,9 @@ async function startDesktop(): Promise<void> {
   system.installPowerMonitorListeners()
   // Backend bootstrap can overlap asset and native shell module reads after credential, profile,
   // and single-instance boundaries have been established. The startup loop still owns failures.
-  const launchInitialBackend = async (): Promise<void> => {
+  const launchInitialBackend = async (
+    windowsRecoveryProof?: WindowsRecoveryProof
+  ): Promise<void> => {
     launch = await startOrAttachDesktopBackend({
       onStatus: (status) => bootstrapLog.info('backend startup status', status),
       configRoot,
@@ -624,8 +687,12 @@ async function startDesktop(): Promise<void> {
       version: app.getVersion(),
       ...initialBackendPaths,
       packaged: app.isPackaged,
-      credentialInventory: startupCredentialCiphertexts,
-      credentialInventoryCapturedAt: startupCredentialInventoryCapturedAt,
+      ...(windowsRecoveryProof
+        ? { windowsRecoveryProof }
+        : {
+            credentialInventory: startupCredentialCiphertexts,
+            credentialInventoryCapturedAt: startupCredentialInventoryCapturedAt
+          }),
       args: [
         ...credentialArgs,
         ...(preservedStartupOptions ? [`--serve=${preservedStartupOptions.port}`] : [])
@@ -1211,6 +1278,25 @@ async function startDesktop(): Promise<void> {
   // Let Node finish credential validation before Chromium opens its cookie databases. On Windows
   // native sessions lock those files, preventing the backend's fail-closed inventory snapshot.
   // Both protocol handlers must still be installed before the first preview window can exist.
+  const windowsOwner = validatedWindowsProfile
+    ? createWindowsRecoveryOwner({ configRoot, profilePath }, validatedWindowsProfile, (value) =>
+        safeStorage.encryptString(value)
+      )
+    : undefined
+  if (windowsOwner) {
+    startupCredentialCiphertexts = undefined
+    app.on('session-created', (created) => windowsOwner.trackSession(created.storagePath))
+    windowsOwner.trackSession(session.defaultSession.storagePath)
+  }
+  const recoveryCredentials = (): CredentialInventoryLaunchOptions & {
+    windowsRecoveryProof?: WindowsRecoveryProof
+  } =>
+    windowsOwner
+      ? { windowsRecoveryProof: windowsOwner.prove }
+      : recoveryCredentialInventoryOptions(
+          startupCredentialCiphertexts,
+          startupCredentialInventoryCapturedAt
+        )
   startupDiagnostics?.phase('preview-protocols')
   for (const target of [session.defaultSession, session.fromPartition('reviewer-paged-preview')]) {
     target.protocol.handle(MANAGED_PREVIEW_SCHEME.scheme, (request) =>
@@ -1374,15 +1460,7 @@ async function startDesktop(): Promise<void> {
   let repairStartupOptions: RuntimeStartupOptions | undefined
   const reportRecoveryStartup = (status: BackendStartupStatus & { elapsedMs: number }): void => {
     // Persist progress even when a recovery deadline cancels the launch before it throws.
-    // Inventory diagnostics belong to the transient recovery surface, not the log sink.
-    bootstrapLog.info('backend recovery startup status', {
-      requestId: status.attemptId,
-      startupStage: status.stage,
-      status: status.kind,
-      errorCategory: status.code,
-      credentialReason: status.reason,
-      elapsedMs: status.elapsedMs
-    })
+    bootstrapLog.info('backend recovery startup status', backendStartupLogFields(status))
   }
   const repairBackend = async (
     signal: AbortSignal,
@@ -1416,10 +1494,7 @@ async function startDesktop(): Promise<void> {
         packaged: app.isPackaged,
         signal,
         onSpawn,
-        ...recoveryCredentialInventoryOptions(
-          startupCredentialCiphertexts,
-          startupCredentialInventoryCapturedAt
-        ),
+        ...recoveryCredentials(),
         beforeLaunch: async () => {
           signal.throwIfAborted()
           assertDesktopRuntimeRestartAllowed(
@@ -1455,7 +1530,7 @@ async function startDesktop(): Promise<void> {
         connect: attach,
         version: app.getVersion(),
         // The old Runtime is waited out (or stopped after identity proof) by the launcher.
-        replaceRuntime: launchInitialBackend,
+        replaceRuntime: () => launchInitialBackend(windowsOwner?.prove),
         repairRuntime: repairBackend
       })
       startupBlocked = false
@@ -1504,10 +1579,7 @@ async function startDesktop(): Promise<void> {
           packaged: app.isPackaged,
           signal,
           onSpawn,
-          ...recoveryCredentialInventoryOptions(
-            startupCredentialCiphertexts,
-            startupCredentialInventoryCapturedAt
-          ),
+          ...recoveryCredentials(),
           beforeLaunch: () => verifyRecoveryIntent(signal, authorization),
           timeoutMs: 10_000,
           args: [
@@ -1711,10 +1783,18 @@ async function startDesktop(): Promise<void> {
       if (waiting.pending.size === 0) waiting.resolve()
     }
   )
+  let reopenAfterRecoveryQuit = false
   ipcMainHandle(DESKTOP_RUNTIME_RECOVERY_CHANNELS.quit, (event) => {
     requireRecoveryFrame(event)
     // The normal lifecycle owns local save checks, unsent-message consent and final persistence,
     // even when its remote service is unreachable.
+    app.quit()
+  })
+  ipcMainHandle(DESKTOP_RUNTIME_RECOVERY_CHANNELS.quitAndReopen, (event) => {
+    requireRecoveryFrame(event)
+    const state = recovery!.state()
+    if (reopenAfterRecoveryQuit || state.closing || !isDesktopRuntimeRecoveryFailed(state)) return
+    reopenAfterRecoveryQuit = true
     app.quit()
   })
   cleanupStartupClient = async () => {
@@ -1936,6 +2016,7 @@ async function startDesktop(): Promise<void> {
         version: app.getVersion(),
         ...backendPaths,
         packaged: app.isPackaged,
+        windowsRecoveryProof: windowsOwner?.prove,
         args: [
           `--credential-store=${config.credentialStore}`,
           ...(config.passwordStore ? [`--password-store=${config.passwordStore}`] : []),
@@ -2112,6 +2193,7 @@ async function startDesktop(): Promise<void> {
     quit: () => app.quit(),
     countWindows: () => BrowserWindow.getAllWindows().length,
     isMigrationInProgress: () => false,
+    isRuntimeDisconnected: () => recovery.state().phase !== 'connected',
     refreshQuitState: async () => {
       if (runtimeStopped) return false
       if (recovery!.state().phase !== 'connected') {
@@ -2184,6 +2266,7 @@ async function startDesktop(): Promise<void> {
       if (relaunch) quittingImageLaunch = { requested: false, args: new Set(), relaunch }
     },
     resumePendingLaunchAfterCancelledQuit: () => {
+      reopenAfterRecoveryQuit = false
       const deferred = quittingImageLaunch
       quittingImageLaunch = undefined
       if (!deferred?.requested) return
@@ -2252,7 +2335,12 @@ async function startDesktop(): Promise<void> {
           await client!.lifecycle({ operation: 'abort' })
       } finally {
         recovery!.setClosing(false)
-        notifyRendererSessionPersistenceFlushAborted(() => getMainWindow(), reason)
+        // While disconnected the save-loss confirmation owns the decision. Resume
+        // renderer work without simultaneously claiming the user canceled Quit.
+        notifyRendererSessionPersistenceFlushAborted(
+          () => getMainWindow(),
+          recovery.state().phase === 'connected' ? reason : undefined
+        )
       }
     },
     flushSessionPersistence: createElectronSessionPersistenceFlush(() => getMainWindow()),
@@ -2294,13 +2382,17 @@ async function startDesktop(): Promise<void> {
       relay?.uninstall()
     },
     forwardPendingLaunchOnExit: () => {
-      if (!quittingImageLaunch?.requested) return
-      if (
-        process.platform === 'win32' &&
-        (plannedRelaunch || updateCommitted || currentApplicationShutdownTrigger() !== 'quit')
-      )
+      const ordinaryExit =
+        !plannedRelaunch && !updateCommitted && currentApplicationShutdownTrigger() === 'quit'
+      // This callback runs immediately before the lifecycle exits, after all cancellation gates.
+      if (reopenAfterRecoveryQuit && ordinaryExit && !quittingImageLaunch?.requested) {
+        reopenAfterRecoveryQuit = false
+        app.relaunch({ args: process.argv.slice(1) })
         return
-      quittingImageLaunch.relaunch([...quittingImageLaunch.args])
+      }
+      reopenAfterRecoveryQuit = false
+      if (quittingImageLaunch?.requested && (process.platform !== 'win32' || ordinaryExit))
+        quittingImageLaunch.relaunch([...quittingImageLaunch.args])
     },
     beforeExit: async (cleanOrdinaryQuit) => {
       if (macSparkle && update.getStatus().state === 'downloading') await update.cancel()
@@ -2490,12 +2582,7 @@ void startup.catch(async (error: unknown) => {
     ...diagnosticErrorFields(error),
     phase: bootstrapPhase,
     ...(error instanceof CredentialIdentityError
-      ? {
-          recoveryReason: error.reason,
-          // Inventory context is transient UI data, not an additional persisted diagnostic.
-          validationDiagnostic:
-            error.diagnostic?.code === 'inventory-failed' ? undefined : error.diagnostic
-        }
+      ? { startupFailure: classifyCredentialFailure(error.reason, error.diagnostic) }
       : {})
   }
   bootstrapLog.error('desktop startup failed', failureFields)

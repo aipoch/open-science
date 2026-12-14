@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   DesktopBackendStartupError,
+  backendStartupLogFields,
   backendStartupStatusSchema,
   createBackendStartupReporter
 } from './backend-startup'
@@ -114,6 +115,14 @@ describe('backend startup recovery', () => {
         reporter.failed(new CredentialIdentityError(reason, undefined, diagnostic))
         const status = backendStartupStatusSchema.parse(send.mock.calls.at(-1)![0])
         expect(status.diagnostic).toEqual(diagnostic)
+        expect(backendStartupLogFields({ ...status, elapsedMs: 12 })).toEqual({
+          requestId: status.attemptId,
+          startupStage: 'credentials',
+          status: 'failed',
+          errorCategory: 'credential-unavailable',
+          elapsedMs: 12,
+          startupFailure: { reason, diagnostic }
+        })
         host.dialog.mockResolvedValue({ response: 2 })
         await recoverDesktopBackendStartup(
           new DesktopBackendStartupError('fixture', 'credentials', true, '/logs', status)

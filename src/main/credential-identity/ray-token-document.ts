@@ -26,10 +26,17 @@ const document = z.strictObject({
 })
 export type RayTokenEntry = z.infer<typeof entry>
 export function decodeRayTokenDocument(contents: string): z.infer<typeof document> {
+  let value: unknown
   try {
-    return document.parse(JSON.parse(contents))
+    value = JSON.parse(contents)
   } catch {
-    // A corrupt or newer temp must not be discarded in favor of an older token.
+    // An interrupted write can leave an incomplete file. Keep it for recovery diagnostics.
+    throw new SyntaxError('Invalid Ray Dashboard credential document.')
+  }
+  try {
+    return document.parse(value)
+  } catch {
+    // An unsupported complete document may contain credentials that this release cannot read.
     throw new DurableJsonRecoveryBarrierError('Invalid Ray Dashboard credential document.')
   }
 }
