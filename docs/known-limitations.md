@@ -8,17 +8,20 @@ for suspected vulnerabilities; do not add undisclosed exploit details here.
 
 ## Review baseline
 
-The entries below were reviewed against source and documentation at [`v1.4.3`](https://github.com/aipoch/open-science/tree/v1.4.3)
+The register below was reviewed against source and documentation at [`v1.4.3`](https://github.com/aipoch/open-science/tree/v1.4.3)
 (commit `4cd9bfa34`, application version **1.4.3**) on **2026-12-14**. Each entry's scope applies to that
-baseline; historical affected ranges and later fixes must be established separately. Independent
-packages retain their own versions. This review does not constitute new runtime testing, a security
-certification, or a claim that every release/platform combination has been exercised.
+baseline unless it records its own; historical affected ranges and later fixes must be established
+separately. Independent packages retain their own versions. This review does not constitute new
+runtime testing, a security certification, or a claim that every release/platform combination has
+been exercised.
 
-All entries share that review date unless an entry records a newer one. An entry that covers a
-feature added after that baseline names the release it was reviewed against and links that
-release's notes. **Documented boundary** means the limitation remains relevant at this baseline, not
-that a fix is scheduled. **Verification gap** means the stated assurance has not been established by
-this review. Release-specific changes belong in the [release notes](../release-notes/1.4.3/en.md).
+All entries share that review date unless an entry records its own. An entry that has not been
+re-reviewed since then keeps its earlier release and earlier date, which states its own scope; an
+entry that covers a feature added after that baseline names the release it was reviewed against and
+links that release's notes. **Documented boundary** means the limitation remains relevant at this
+baseline, not that a fix is scheduled. **Verification gap** means the stated assurance has not been
+established by this review. Release-specific changes belong in the
+[release notes](../release-notes/1.4.3/en.md).
 
 ## Source risk detection is bounded
 
