@@ -521,6 +521,38 @@ describe('unconfirmed Session writes', () => {
     expect(h.saveSession).toHaveBeenCalledOnce()
   })
 
+  it('makes a timed out confirmation reviewable and accepts late authority', async () => {
+    const { persistence, saveSession, base } = harness()
+    const desired = { ...base, title: 'Pending' }
+    saveSession.mockRejectedValueOnce(new DesktopRuntimeDisconnectedError())
+    await expect(
+      persistence.saveSession(desired, { conflictRebaseFields: ['title'] })
+    ).rejects.toThrow()
+    const target = `session:${base.id}`
+    const authority = Promise.withResolvers<PersistedChatSession>()
+    const checking = persistence.recovery.reconcile(
+      () => authority.promise,
+      {},
+      () => true
+    )
+    vi.useFakeTimers()
+    try {
+      const pending = persistence.flush(target, new AbortController().signal)
+      const rejected = expect(pending).rejects.toMatchObject({ code: 'session-save-unconfirmed' })
+      await vi.advanceTimersByTimeAsync(30_000)
+      await rejected
+      expect(persistence.recovery.getSnapshot()).toMatchObject([
+        { target, state: 'failed', reviewRequired: true, canDiscard: true }
+      ])
+    } finally {
+      vi.useRealTimers()
+      authority.resolve(desired)
+      await checking
+    }
+    expect(persistence.recovery.has(target)).toBe(false)
+    expect(saveSession).toHaveBeenCalledOnce()
+  })
+
   it('an old authoritative read cannot clear a newer retained edit', async () => {
     const reportRendererFailure = vi.fn()
     vi.stubGlobal('window', { api: { diagnostics: { reportRendererFailure } } })

@@ -1993,6 +1993,56 @@ describe('session persistence startup', () => {
     }
   )
 
+  it('unblocks the next send when confirmation arrives after the waiting send timed out', async () => {
+    const original = createPersistedSession({ revision: 1, runtimeTranscriptOwner: 'main' })
+    const read = Promise.withResolvers<PersistedChatSession>()
+    const target = `session:${original.id}`
+    loadAll.mockReset().mockResolvedValue({ ...emptyLoadResult(), sessions: [original] })
+    window.api.sessions.loadOne = vi.fn(() => read.promise)
+    saveSession.mockRejectedValueOnce(new DesktopRuntimeDisconnectedError())
+    await act(async () => root.render(<Probe />))
+    await act(async () => useSessionStore.getState().renameSession(original.id, 'Confirmed'))
+    expect(container.querySelector('div')?.dataset.checking).toBe('true')
+    vi.useFakeTimers()
+    try {
+      const pending = flushSessionPersistence(target, new AbortController().signal)
+      const settled = Promise.allSettled([pending])
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000)
+      })
+      expect((await settled)[0].status).toBe('rejected')
+      expect(container.querySelector('div')?.dataset.checking).toBe('false')
+      expect(container.querySelector('div')?.dataset.writeTargets).toBe(target)
+    } finally {
+      vi.useRealTimers()
+    }
+    await act(async () => read.resolve({ ...original, title: 'Confirmed', revision: 2 }))
+    expect(container.querySelector('div')?.dataset.writeTargets).toBe('')
+    await expect(
+      flushSessionPersistence(target, new AbortController().signal)
+    ).resolves.toBeUndefined()
+    expect(saveSession).toHaveBeenCalledOnce()
+  })
+
+  it('avoids a forced snapshot when authority already confirms a retained retry', async () => {
+    const original = createPersistedSession({ revision: 1, runtimeTranscriptOwner: 'main' })
+    loadAll.mockReset().mockResolvedValue({ ...emptyLoadResult(), sessions: [original] })
+    const latest = { ...original, title: 'Local edit', pinned: true, revision: 3 }
+    window.api.sessions.loadOne = vi.fn(async () => latest)
+    saveSession.mockRejectedValueOnce(
+      Object.assign(new Error('Capacity busy'), { code: 'payload-capacity-busy' })
+    )
+    await act(async () => root.render(<Probe />))
+    await act(async () => useSessionStore.getState().renameSession(original.id, 'Local edit'))
+    expect(window.api.sessions.loadOne).not.toHaveBeenCalled()
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="retry-writes"]')!.click()
+    )
+    expect(window.api.sessions.loadOne).toHaveBeenCalled()
+    expect(saveSession).toHaveBeenCalledOnce()
+    await expect(flushSessionPersistence()).resolves.toBeUndefined()
+  })
+
   it('preserves a newer local edit when a storage retry is acknowledged', async () => {
     const original = createPersistedSession({ revision: 1, runtimeTranscriptOwner: 'main' })
     loadAll.mockReset().mockResolvedValue({ ...emptyLoadResult(), sessions: [original] })

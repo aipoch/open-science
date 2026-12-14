@@ -3696,6 +3696,12 @@ const useSessionPersistence = (
       return
     let current = true
     const epoch = recovery.epoch
+    const saver = saverRef.current
+    const sameConnection = (): boolean =>
+      saver !== undefined &&
+      saverRef.current === saver &&
+      desktopRuntimeWritable() &&
+      getDesktopRuntimeEpoch() === epoch
     void (async () => {
       // A rejection may cross IPC after reconnection has already finished. It still needs a fresh
       // authoritative read, even though there will be no further runtime-state notification.
@@ -3703,13 +3709,14 @@ const useSessionPersistence = (
       const transport = await window.api.desktopRuntime?.getState()
       if (transport && (transport.phase !== 'connected' || transport.epoch !== epoch)) return
       const result = await (window.api.sessions.list?.() ?? window.api.sessions.loadAll())
+      if (!current || !sameConnection()) return
       await liveSessionPersistence.recovery.reconcile(
         ({ session }) =>
           loadPersistedSession({ projectId: session.projectId, sessionId: session.id }, undefined, {
             bypassCache: true
           }),
         { lastSessionId: result.manifest.lastSessionId },
-        () => current && desktopRuntimeWritable() && getDesktopRuntimeEpoch() === epoch
+        sameConnection
       )
     })().catch((error) => {
       if (!current) return
@@ -4067,6 +4074,13 @@ const useSessionPersistence = (
             try {
               if (write.manifest) {
                 await liveSessionPersistence.saveManifest(write.manifest)
+                if (
+                  !liveSessionPersistence.recovery.has(target) &&
+                  retryManifestWritePending.current
+                ) {
+                  retryManifestWritePending.current = false
+                  setIsReady(true)
+                }
                 continue
               }
               const intent = write.intent
@@ -4221,9 +4235,13 @@ const useSessionPersistence = (
           }
           await refreshTerminalWriteFailures()
         }
+        const handledTargets = new Set(retained.map(({ target }) => target))
         if (
           [...revisionConflictTargets.current].some(
-            (target) => requestedTargets.has(target) && !liveSessionPersistence.recovery.has(target)
+            (target) =>
+              requestedTargets.has(target) &&
+              !handledTargets.has(target) &&
+              !liveSessionPersistence.recovery.has(target)
           )
         ) {
           retryLoad()
@@ -4255,6 +4273,7 @@ const useSessionPersistence = (
           [...failedWriteTargets.current].filter(
             (target) =>
               requestedTargets.has(target) &&
+              !handledTargets.has(target) &&
               !sizeLimitTargets.current.has(target) &&
               !liveSessionPersistence.recovery.get(target)?.reviewRequired
           )

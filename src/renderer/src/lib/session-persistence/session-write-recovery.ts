@@ -367,7 +367,8 @@ export class SessionWriteRecovery {
     return new Promise((resolve, reject) => {
       const abort = (): void => finish(false)
       const changed = (confirmed?: RetainedSessionWrite): void => {
-        if (this.get(write.target) !== write) finish(confirmed === write)
+        if (this.get(write.target) !== write || write.state !== 'checking')
+          finish(confirmed === write)
       }
       const finish = (confirmed: boolean): void => {
         clearTimeout(timer)
@@ -376,7 +377,13 @@ export class SessionWriteRecovery {
         if (confirmed) resolve()
         else reject(signal.reason ?? new SessionWriteUnconfirmedError())
       }
-      const timer = setTimeout(abort, SEND_CONFIRMATION_TIMEOUT_MS)
+      const timer = setTimeout(() => {
+        const current = this.writes.get(write.target)
+        if (current !== write || current.state !== 'checking') return finish(false)
+        current.state = 'failed'
+        current.reviewRequired = true
+        this.publish()
+      }, SEND_CONFIRMATION_TIMEOUT_MS)
       this.listeners.add(changed)
       signal.addEventListener('abort', abort, { once: true })
       if (signal.aborted) abort()
