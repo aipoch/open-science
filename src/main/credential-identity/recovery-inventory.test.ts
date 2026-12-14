@@ -34,7 +34,7 @@ describe('live Windows recovery proof', () => {
   const unavailable = {
     name: 'CredentialIdentityError',
     reason: 'windows-profile-key-unavailable',
-    diagnostic: { code: 'profile-changed' }
+    diagnostic: { code: 'live-proof-failed' }
   }
 
   // Keep both IPC endpoints isolated from the Vitest worker's parent pipe.

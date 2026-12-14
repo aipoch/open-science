@@ -30,7 +30,7 @@ export function recoveryCredentialInventoryOptions(
 
 export type WindowsRecoveryProof = (challenge: string) => Buffer
 
-const MAX_PROOF_BYTES = 16 * 1024
+export const MAX_PROOF_BYTES = 16 * 1024
 const challengeSchema = z.strictObject({
   protocolVersion: z.literal(1),
   kind: z.literal('windows-recovery-challenge'),
@@ -113,7 +113,7 @@ export async function requestWindowsRecoveryProof(
     return { challenge: recoveryChallenge(attemptId, nonce), encrypted }
   } catch {
     throw new CredentialIdentityError('windows-profile-key-unavailable', undefined, {
-      code: 'profile-changed'
+      code: 'live-proof-failed'
     })
   } finally {
     clearTimeout(timeout)

@@ -12,6 +12,7 @@ import {
   suppressAutoReviewsForQuit
 } from '../lib/acp/workspace-events'
 import { drainWorkspaceRuntimeEventsForPersistence } from '../lib/acp/useWorkspaceAgentRuntime'
+import { drainWorkspaceRuntimeEventsForQuit } from '../lib/acp/workspace-runtime-event-owner'
 import { flushPreviewPersistence } from '../lib/preview-persistence/preview-persistence'
 import { flushSessionPersistence } from '../lib/session-persistence/session-persistence'
 import { flushComposerDrafts } from '../pages/workspace/composer-draft-storage'
@@ -89,7 +90,9 @@ export const useQuitPersistenceFlush = (): QuitPersistenceFlushProjection => {
         }
         await completeQuitPersistenceFlush(request, {
           suppressAutoReviews: suppressAutoReviewsForQuit,
-          drainRuntimeEvents: drainWorkspaceRuntimeEventsForPersistence,
+          drainRuntimeEvents: request.recoveryReopen
+            ? drainWorkspaceRuntimeEventsForQuit
+            : drainWorkspaceRuntimeEventsForPersistence,
           flushPersistence: flushSessionPersistence,
           flushPreviewPersistence,
           acknowledge: sendFlushResponse

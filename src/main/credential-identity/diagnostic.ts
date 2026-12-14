@@ -54,6 +54,9 @@ export const windowsCredentialDiagnosticSchema = z
       'profile-key-missing',
       'profile-key-invalid',
       'profile-changed',
+      'key-verification-failed',
+      'live-proof-failed',
+      'profile-verification-failed',
       'validator-start-failed',
       'validator-timeout',
       'validator-failed',
@@ -72,6 +75,7 @@ export const windowsCredentialDiagnosticSchema = z
 export const inventoryDiagnosticSchema = z
   .object({
     code: z.literal('inventory-failed'),
+    lockedStore: z.enum(['identity-changed', 'unrecognized']).optional(),
     source: z.enum([
       'configuration',
       'settings',

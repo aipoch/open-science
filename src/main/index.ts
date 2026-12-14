@@ -2329,7 +2329,7 @@ async function startDesktop(): Promise<void> {
       return undefined
     },
     abortQuitPreparation: async (reason) => {
-      reopenAfterRecoveryQuit = false
+      // Rollback also precedes Retry saving. Only cancellation or final exit consumes reopen.
       try {
         if (
           !runtimeStopped &&
@@ -2348,7 +2348,11 @@ async function startDesktop(): Promise<void> {
         )
       }
     },
-    flushSessionPersistence: createElectronSessionPersistenceFlush(() => getMainWindow()),
+    flushSessionPersistence: createElectronSessionPersistenceFlush(
+      () => getMainWindow(),
+      undefined,
+      () => reopenAfterRecoveryQuit && isDesktopRuntimeRecoveryFailed(recovery.state())
+    ),
     rendererPersistencePreparedForUpdate: () => rendererPreparedForUpdate && runtimeStopped,
     createConfirmClose: (getWindow) =>
       createElectronCloseConfirm(

@@ -115,6 +115,30 @@ it('recovers past one minute with locked live sessions and re-reads changed appl
   }
 })
 
+it('keeps the original proof capacity and leaves ambiguous locked stores unclassified', () => {
+  const { paths, owner, file, cipher, response } = fixture()
+  const challenge = 'x'.repeat(
+    16 * 1024 - response.encrypted.length + response.challenge.length + 30
+  )
+  const encrypted = owner.prove(challenge)
+  expect(encrypted.length).toBeLessThanOrEqual(16 * 1024)
+  busy.add(file)
+  expect(readWindowsRecoveryInventory(paths, cipher(), { challenge, encrypted })).toEqual([])
+  renameSync(file, file + '-old')
+  writeFileSync(file, 'replacement')
+  expect(() => readWindowsRecoveryInventory(paths, cipher(), { challenge, encrypted })).toThrow(
+    expect.objectContaining({
+      diagnostic: {
+        code: 'inventory-failed',
+        source: 'cookies',
+        stage: 'read-files',
+        reason: 'operation-failed',
+        systemCode: 'EBUSY'
+      }
+    })
+  )
+})
+
 it('binds a new Electron partition created on disk after session-created', () => {
   const { paths, desktop, owner, cipher } = fixture()
   const path = join(paths.profilePath, 'Partitions', 'late')
@@ -147,7 +171,11 @@ it('does not exempt a locked legacy sibling or a replaced Network cookie file', 
       challenge: 'later',
       encrypted: owner.prove('later')
     })
-  ).toThrow()
+  ).toThrow(
+    expect.objectContaining({
+      diagnostic: expect.objectContaining({ lockedStore: 'identity-changed', systemCode: 'EBUSY' })
+    })
+  )
 })
 
 it('still checks an inactive partition and stops on a locked unknown cookie store', () => {
@@ -157,18 +185,23 @@ it('still checks an inactive partition and stops on a locked unknown cookie stor
   const store = addCookies(join(paths.profilePath, 'Partitions', 'inactive'), extra)
   expect(readWindowsRecoveryInventory(paths, cipher(), response)).toEqual([extra])
   busy.add(store)
-  expect(() => readWindowsRecoveryInventory(paths, cipher(), response)).toThrow(/recovery/)
+  expect(() => readWindowsRecoveryInventory(paths, cipher(), response)).toThrow(
+    expect.objectContaining({
+      diagnostic: expect.objectContaining({ lockedStore: 'unrecognized', systemCode: 'EBUSY' })
+    })
+  )
 })
 
 it('rejects a different key at cold validation and at recovery, replay and tampered responses', () => {
   const { paths, cipher, inventory, response } = fixture()
   expect(() => validateWindowsDesktopProfile(paths, inventory, cipher(2))).toThrow()
-  expect(() => readWindowsRecoveryInventory(paths, cipher(2), response)).toThrow()
+  const proofFailure = expect.objectContaining({ diagnostic: { code: 'live-proof-failed' } })
+  expect(() => readWindowsRecoveryInventory(paths, cipher(2), response)).toThrow(proofFailure)
   expect(() =>
     readWindowsRecoveryInventory(paths, cipher(), { ...response, challenge: 'next' })
-  ).toThrow()
+  ).toThrow(expect.objectContaining({ diagnostic: { code: 'live-proof-failed' } }))
   response.encrypted[14] ^= 1
-  expect(() => readWindowsRecoveryInventory(paths, cipher(), response)).toThrow()
+  expect(() => readWindowsRecoveryInventory(paths, cipher(), response)).toThrow(proofFailure)
 })
 
 it.each(['configRoot', 'profilePath'] as const)(
@@ -211,7 +244,9 @@ it('accepts a DPAPI audit rewrap only when the cold and live AES keys agree', ()
   const changed = createWindowsRecoveryOwner(paths, binding, cipher(2).encryptString)
   changed.trackSession(paths.profilePath)
   const swapped = { challenge: 'swapped', encrypted: changed.prove('swapped') }
-  expect(() => readWindowsRecoveryInventory(paths, cipher(2), swapped)).toThrow()
+  expect(() => readWindowsRecoveryInventory(paths, cipher(2), swapped)).toThrow(
+    expect.objectContaining({ diagnostic: { code: 'key-verification-failed' } })
+  )
   writeFileSync(state, '{}')
   expect(() => owner.prove('missing')).toThrow()
   expect(() => readWindowsRecoveryInventory(paths, cipher(), next)).toThrow()

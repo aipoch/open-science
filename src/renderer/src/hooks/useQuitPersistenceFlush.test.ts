@@ -4,11 +4,13 @@ import { act, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const {
+  drainWorkspaceRuntimeEventsForQuit,
   drainWorkspaceRuntimeEventsForPersistence,
   flushPreviewPersistence,
   flushSessionPersistence,
   resumeAutoReviewsAfterQuitAbort
 } = vi.hoisted(() => ({
+  drainWorkspaceRuntimeEventsForQuit: vi.fn(async () => undefined),
   drainWorkspaceRuntimeEventsForPersistence: vi.fn(async () => undefined),
   flushPreviewPersistence: vi.fn(async () => undefined),
   flushSessionPersistence: vi.fn(async () => undefined),
@@ -22,6 +24,9 @@ vi.mock('../lib/preview-persistence/preview-persistence', () => ({
 vi.mock('../lib/acp/workspace-events', () => ({
   resumeAutoReviewsAfterQuitAbort,
   suppressAutoReviewsForQuit: vi.fn()
+}))
+vi.mock('../lib/acp/workspace-runtime-event-owner', () => ({
+  drainWorkspaceRuntimeEventsForQuit
 }))
 vi.mock('../lib/acp/useWorkspaceAgentRuntime', () => ({
   drainWorkspaceRuntimeEventsForPersistence
@@ -46,6 +51,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   revokeComposerDraftStorage()
   vi.unstubAllGlobals()
+  drainWorkspaceRuntimeEventsForQuit.mockClear()
   drainWorkspaceRuntimeEventsForPersistence.mockClear()
   flushPreviewPersistence.mockClear()
   flushSessionPersistence.mockClear()
@@ -53,6 +59,37 @@ afterEach(() => {
 })
 
 describe('completeQuitPersistenceFlush', () => {
+  it('limits the offline drain to the recovery request and still blocks a failed local save', async () => {
+    let request!: (value: { requestId: string; recoveryReopen?: true }) => void
+    const sendFlushResponse = vi.fn()
+    vi.stubGlobal('window', {
+      api: {
+        sessions: {
+          onFlushRequest: (listener: typeof request) => {
+            request = listener
+            return vi.fn()
+          },
+          sendFlushResponse
+        }
+      }
+    })
+    const { unmount } = renderHook(() => useQuitPersistenceFlush())
+    flushPreviewPersistence.mockRejectedValueOnce(new Error('local save failed'))
+    request({ requestId: 'reopen', recoveryReopen: true })
+    await vi.waitFor(() =>
+      expect(sendFlushResponse).toHaveBeenCalledWith({ requestId: 'reopen', status: 'failed' })
+    )
+    expect(drainWorkspaceRuntimeEventsForQuit).toHaveBeenCalledOnce()
+    expect(drainWorkspaceRuntimeEventsForPersistence).not.toHaveBeenCalled()
+    expect(flushSessionPersistence).toHaveBeenCalledOnce()
+    request({ requestId: 'ordinary' })
+    await vi.waitFor(() =>
+      expect(sendFlushResponse).toHaveBeenCalledWith({ requestId: 'ordinary', status: 'completed' })
+    )
+    expect(drainWorkspaceRuntimeEventsForPersistence).toHaveBeenCalledOnce()
+    unmount()
+  })
+
   it('refuses orderly quit while unsent queued messages remain and succeeds once handled', async () => {
     const owner = new WorkspaceMessageQueueOwner()
     const pending = vi.spyOn(owner, 'pendingUserCount').mockReturnValue(2)

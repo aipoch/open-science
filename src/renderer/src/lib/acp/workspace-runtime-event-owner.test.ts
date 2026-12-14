@@ -18,6 +18,7 @@ import * as runtimeWriterClient from './runtime-writer-client'
 import { createStoreSaver } from '../session-persistence/session-persistence'
 import {
   drainWorkspaceRuntimeEventsForPersistence,
+  drainWorkspaceRuntimeEventsForQuit,
   processIncrementalWorkspaceRuntimeEvents,
   refreshDelegatedWorkSessions,
   resetWorkspaceRuntimeEventOwnerForTests,
@@ -767,6 +768,27 @@ describe('persistence snapshot recovery boundary', () => {
     })
     resetWorkspaceRuntimeEventOwnerForTests()
     vi.unstubAllGlobals()
+  })
+
+  it('drains local events for a terminal recovery quit without fetching an offline snapshot', async () => {
+    const getState = vi.fn().mockRejectedValue(new Error('offline'))
+    vi.stubGlobal('window', { api: { acp: { getState } } })
+    useDesktopRuntimeRecoveryStore.setState({
+      phase: 'unavailable',
+      reason: 'crash-limit',
+      closing: true
+    })
+    try {
+      await drainWorkspaceRuntimeEventsForQuit()
+      expect(getState).not.toHaveBeenCalled()
+      await expect(drainWorkspaceRuntimeEventsForPersistence()).rejects.toThrow('offline')
+    } finally {
+      useDesktopRuntimeRecoveryStore.setState({
+        phase: 'connected',
+        reason: undefined,
+        closing: false
+      })
+    }
   })
 
   it('does not reconcile a persistence pull completed in an old connection epoch', async () => {

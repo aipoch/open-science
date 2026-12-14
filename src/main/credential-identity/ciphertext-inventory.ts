@@ -102,9 +102,10 @@ const readDocument = (path: string, initial: BigIntStats, maxBytes: number): str
 // or sanitize fields. Neither action is allowed before the selected key proves it can read them.
 const readCiphertexts = (
   options: { configRoot: string; profilePath?: string },
-  ownsLiveSession?: (path: string) => boolean
+  identifyLiveSession?: (path: string) => boolean | InventoryDiagnostic['lockedStore']
 ): Buffer[] => {
   const values: Buffer[] = []
+  let lockedStore: InventoryDiagnostic['lockedStore']
   let source: InventoryDiagnostic['source'] = 'configuration'
   let stage: InventoryDiagnostic['stage'] = 'read-files'
   function fail(reason: InventoryDiagnostic['reason'], message: string): never {
@@ -349,9 +350,12 @@ const readCiphertexts = (
             error.reason === 'operation-failed' &&
             error.systemCode === 'EBUSY' &&
             relative === 'Network/Cookies' &&
-            ownsLiveSession?.(profile)
-          )
-            continue
+            identifyLiveSession
+          ) {
+            const match = identifyLiveSession(profile)
+            if (match === true) continue
+            if (match) lockedStore = match
+          }
           throw error
         }
       }
@@ -362,6 +366,7 @@ const readCiphertexts = (
     const failure = error instanceof CredentialInventoryFailure ? error : undefined
     throw new CredentialIdentityError('ciphertext-inventory-unavailable', undefined, {
       code: 'inventory-failed',
+      ...(lockedStore ? { lockedStore } : {}),
       source,
       stage: failure?.stage ?? stage,
       reason: failure?.reason ?? 'operation-failed',
@@ -381,8 +386,8 @@ export const readCredentialCiphertexts = (
     configRoot: string
     profilePath: string
   },
-  ownsLiveSession?: (path: string) => boolean
-): Buffer[] => readCiphertexts(options, ownsLiveSession)
+  identifyLiveSession?: (path: string) => boolean | InventoryDiagnostic['lockedStore']
+): Buffer[] => readCiphertexts(options, identifyLiveSession)
 
 // This is a real secret-read phase, deliberately separate from metadata probing. The caller runs
 // it only after Electron has bound OSCrypt to the selected identity, before any app/profile writer.

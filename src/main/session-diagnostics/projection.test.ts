@@ -572,14 +572,27 @@ it.each([
     source: 'cookies',
     stage: 'read-files',
     reason: 'operation-failed',
-    systemCode: 'EBUSY'
+    systemCode: 'EBUSY',
+    lockedStore: 'identity-changed'
   }
   const fields = { startupFailure: { reason, diagnostic } }
   expect(projectDiagnosticLog({ ...event, data: fields }).diagnostics).toEqual({
     credentialReason: reason,
     credentialDiagnostic: diagnostic
   })
+  for (const code of [
+    'live-proof-failed',
+    'key-verification-failed',
+    'profile-verification-failed'
+  ]) {
+    const startupFailure = { reason: 'windows-profile-key-unavailable', diagnostic: { code } }
+    expect(projectDiagnosticLog({ ...event, data: { startupFailure } }).diagnostics).toEqual({
+      credentialReason: startupFailure.reason,
+      credentialDiagnostic: { code }
+    })
+  }
   const rejected = [
+    { reason, diagnostic: { ...diagnostic, lockedStore: 'synthetic-cookie' } },
     { reason: 'synthetic-api-key', diagnostic },
     { reason, diagnostic, cookie: 'synthetic-cookie' },
     { reason, diagnostic: { ...diagnostic, path: 'C:\\synthetic-user\\Cookies' } },

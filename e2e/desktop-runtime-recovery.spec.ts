@@ -691,12 +691,15 @@ for (const scenario of [
   'native quit without window',
   'repeated notice quit',
   'quit after failed reconnects',
+  'system shutdown during reopen',
   'connection loss during quit',
   'connection loss after quit preflight',
   'system shutdown',
   'system shutdown during confirmation'
 ] as const)
   test(`disconnected desktop handles ${scenario}`, async () => {
+    const reopen =
+      scenario === 'quit after failed reconnects' || scenario === 'system shutdown during reopen'
     const root = await mkdtemp(join(tmpdir(), 'open-science-disconnected-quit-with spaces-'))
     const roots = {
       storageRoot: join(root, 'storage'),
@@ -745,7 +748,7 @@ for (const scenario of [
               ? 'connected'
               : 'disconnected'
         })
-      if (scenario === 'quit after failed reconnects') {
+      if (reopen) {
         await expect
           .poll(
             async () => {
@@ -764,7 +767,14 @@ for (const scenario of [
         await expect(recovery.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0)
       }
       const relaunchMarker = join(root, 'unexpected-relaunch')
-      if (scenario === 'quit after failed reconnects') {
+      if (reopen) {
+        // Exercise the save decision even when there is nothing pending locally.
+        await page.evaluate(() => {
+          const remove = window.api.sessions.onFlushRequest!(({ requestId }) => {
+            remove()
+            window.api.sessions.sendFlushResponse!({ requestId, status: 'conflict' })
+          })
+        })
         await app.evaluate(({ app }, marker) => {
           app.relaunch = () => process.getBuiltinModule('node:fs')!.writeFileSync(marker, '')
         }, relaunchMarker)
@@ -789,7 +799,7 @@ for (const scenario of [
             setImmediate(() => process.emit('SIGTERM'))
           })
         } else desktopProcess.kill('SIGTERM')
-      } else if (scenario === 'quit after failed reconnects') {
+      } else if (reopen) {
         await page.getByRole('button', { name: 'Quit and reopen', exact: true }).click()
       } else if (scenario === 'repeated notice quit') {
         await page
@@ -809,7 +819,10 @@ for (const scenario of [
       if (scenario !== 'system shutdown' && scenario !== 'native quit without window') {
         const confirmation = page.getByRole('alertdialog', { name: 'Saving is not finished' })
         await expect(confirmation).toBeVisible()
-        if (scenario === 'system shutdown during confirmation') {
+        if (
+          scenario === 'system shutdown during confirmation' ||
+          scenario === 'system shutdown during reopen'
+        ) {
           if (process.platform === 'win32') {
             await app.evaluate(() => {
               setImmediate(() => process.emit('SIGTERM'))
@@ -827,8 +840,7 @@ for (const scenario of [
         }
       }
       await expect.poll(() => desktopProcess.exitCode, { timeout: 15_000 }).toBe(0)
-      if (scenario === 'quit after failed reconnects')
-        await expect(readFile(relaunchMarker)).rejects.toMatchObject({ code: 'ENOENT' })
+      if (reopen) await expect(readFile(relaunchMarker)).rejects.toMatchObject({ code: 'ENOENT' })
       app = undefined
     } finally {
       await cleanupRecoveryFixture({ app, owner, env, root, storageRoot: roots.storageRoot })
@@ -854,13 +866,19 @@ test('Windows reconnects twice with active Cookie stores after the cold inventor
     OPEN_SCIENCE_USER_DATA: roots.userDataRoot
   }
   const key = 'sk-recovery-fixture-rotated'
+  const newKey = 'sk-recovery-fixture-after-reconnect'
   const authorizations: (string | undefined)[] = []
   const gateway = createServer((request, response) => {
     authorizations.push(request.headers.authorization)
     request.resume()
-    response.writeHead(request.headers.authorization === `Bearer ${key}` ? 200 : 401, {
-      'content-type': 'application/json'
-    })
+    response.writeHead(
+      [key, newKey].some((value) => request.headers.authorization === `Bearer ${value}`)
+        ? 200
+        : 401,
+      {
+        'content-type': 'application/json'
+      }
+    )
     response.end(
       JSON.stringify({
         id: 'windows-recovery-fixture',
@@ -1042,7 +1060,7 @@ test('Windows reconnects twice with active Cookie stores after the cold inventor
           provider
         )
       ).toMatchObject({ ok: true })
-      expect(authorizations.splice(0)).toContain(`Bearer ${key}`)
+      expect(authorizations.splice(0).includes(`Bearer ${key}`)).toBe(true)
       await expect(composer).toContainText(draft)
       expect(
         await app.evaluate(async ({ session }) =>
@@ -1058,6 +1076,23 @@ test('Windows reconnects twice with active Cookie stores after the cold inventor
       body: JSON.stringify(states, null, 2),
       contentType: 'application/json'
     })
+
+    const newProvider = await page.evaluate(
+      async ({ baseUrl, key }) => {
+        const name = 'Added after recovery'
+        const settings = await window.api.settings.upsertProvider({
+          type: 'custom',
+          name,
+          baseUrl,
+          model: 'fixture-model',
+          apiEndpoints: ['chat-completions'],
+          key
+        })
+        return settings.providers.find((entry) => entry.name === name)!.id
+      },
+      { baseUrl, key: newKey }
+    )
+    expect(newProvider).not.toBe(provider)
 
     // A third real backend crash reaches the configured crash limit.
     expect(await killReplacement((await readOwner()).pid)).toBe(true)
@@ -1094,6 +1129,35 @@ test('Windows reconnects twice with active Cookie stores after the cold inventor
     const preflightConflicted = desktopLog.includes('"rendererPreflightOutcome":"conflict"')
     expect(preflightConflicted).toBe(true)
     await expect(readFile(relaunchMarker)).rejects.toMatchObject({ code: 'ENOENT' })
+    // Launch only after observing force quit without relaunch. Reopen both stores from disk.
+    app = await launchOpenScience(roots, false, false, roots.fakeRemoteItRoot, 'hidden', false)
+    const cold = await app.firstWindow()
+    await expect
+      .poll(() => cold.evaluate(() => window.api?.databaseStartup.getState()), { timeout: 60_000 })
+      .toMatchObject({ phase: 'ready' })
+    expect((await readOwner()).pid).not.toBe(states.at(-1)!.replacementPid)
+    for (const [id, expected] of [
+      [provider, key],
+      [newProvider, newKey]
+    ]) {
+      authorizations.length = 0
+      expect(
+        await cold.evaluate(
+          (providerId) => window.api.settings.validateProvider({ providerId }),
+          id
+        )
+      ).toMatchObject({ ok: true })
+      expect(authorizations.includes(`Bearer ${expected}`)).toBe(true)
+    }
+    expect(
+      await app.evaluate(({ session }) =>
+        Promise.all(
+          [session.defaultSession, session.fromPartition('persist:recovery-one')].map(
+            async (store) => (await store.cookies.get({ name: 'recovery' }))[0]?.value
+          )
+        )
+      )
+    ).toEqual(['preserved-0', 'preserved-1'])
     await testInfo.attach('force-quit-after-failed-recovery', {
       body: JSON.stringify(
         { failure, preflightConflicted, desktopExitCode: desktop.exitCode },
