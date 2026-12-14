@@ -24,6 +24,8 @@ import {
 import { isPortableResearchVideoPath, type ResearchVideoSessionSource } from './source.js'
 import type { FilmVisualIssue } from './visual-review.js'
 import { MAX_VISUAL_REPAIR_ROUNDS } from './progress.js'
+import { readVideoSourceFile } from './build-player.js'
+import { createFilmTableReader, FilmCsvError, projectFilmChart } from './csv.js'
 import type { VideoSpec } from './timeline.js'
 import { researchFilmResources } from './resources.js'
 import {
@@ -610,6 +612,13 @@ export async function authorResearchFilmSource(options: {
     )
     .filter(isPortableResearchVideoPath)
     .sort()
+  const table = createFilmTableReader(async (name) => {
+    signal.throwIfAborted()
+    // Never include host storage paths in model feedback.
+    return readVideoSourceFile(filesDirectory, name).catch(() => {
+      throw new FilmCsvError(`Cannot read staged CSV: ${name}`)
+    })
+  })
   const layoutIssues = options.visualIssues?.filter((issue) => !issue.script)
   const previous = layoutIssues?.length
     ? (options.reviewedScreenplay ?? (await options.checkpoint?.read('screenplay')))
@@ -703,7 +712,7 @@ export async function authorResearchFilmSource(options: {
             : correction,
           stagedFiles
         ),
-      (output, attempt) => {
+      async (output, attempt) => {
         const merged = patch
           ? mergeSceneCorrection(output, patch.original, patch.ids)
           : mergeRepair(output)
@@ -779,6 +788,21 @@ export async function authorResearchFilmSource(options: {
           if (error instanceof ResearchFilmScreenplayAssetError)
             options.onScreenplayAssetError?.(error.category, attempt)
           throw error
+        }
+        // Validate both drafts and resumed checkpoints before accepting their evidence.
+        for (const scene of parsed.scenes) {
+          if (rejects.has(scene.id)) continue
+          for (const panel of scene.panels) {
+            try {
+              if (panel.type === 'line_chart')
+                projectFilmChart(panel, await table(String(panel.csv)))
+              if (panel.type === 'animation' && Array.isArray(panel.data))
+                for (const name of panel.data) await table(String(name))
+            } catch (error) {
+              if (!(error instanceof FilmCsvError)) throw error
+              noteSceneError(scene.id, `Scene "${scene.id}": ${error.message}`)
+            }
+          }
         }
         if (rejects.size) {
           const canPatch = attempt === 'draft' && !feedback && parsed.case && rejects.size <= 2

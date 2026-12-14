@@ -71,6 +71,7 @@
     "packages/research-film/src/chromium.test.ts",
     "packages/research-film/src/chromium.ts",
     "packages/research-film/src/contracts.ts",
+    "packages/research-film/src/csv.ts",
     "packages/research-film/src/cues.ts",
     "packages/research-film/src/encoder-process.ts",
     "packages/research-film/src/explanation-sound.test.ts",

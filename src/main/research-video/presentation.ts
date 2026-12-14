@@ -47,6 +47,7 @@ import {
 import {
   filmConversationDigest,
   filmOutputFingerprint,
+  FILM_OUTPUT_VERSION,
   readPendingFilm,
   savePendingFilm,
   savePendingFilmOwner,
@@ -266,11 +267,17 @@ export function createResearchVideoPresentationOwner(options: {
   const knownFilms = new Map<string, ResearchVideoPresentation>()
   const readLocalFilm = async (
     request: ResearchVideoPresentationRequest,
-    signal: AbortSignal
+    signal: AbortSignal,
+    legacyBranchId?: string
   ): Promise<ResearchVideoPresentation | undefined> => {
     signal.throwIfAborted()
     const key = scopeKey(request)
-    const result = await readStoredResearchFilm(options.dataRoot(), request, knownFilms.get(key))
+    const result = await readStoredResearchFilm(
+      options.dataRoot(),
+      request,
+      knownFilms.get(key),
+      legacyBranchId
+    )
     signal.throwIfAborted()
     knownFilms.delete(key)
     if (result) {
@@ -393,11 +400,13 @@ export function createResearchVideoPresentationOwner(options: {
     const local = (
       target: ResearchVideoPresentationRequest
     ): Promise<ResearchVideoPresentation | undefined> =>
-      readLocalFilm(target, signal).catch((error: unknown) => {
-        if (!(error instanceof CorruptResearchFilmReceiptError)) throw error
-        state.error ??= error.message
-        return undefined
-      })
+      readLocalFilm(target, signal, target.branchId ? undefined : selectedBranch).catch(
+        (error: unknown) => {
+          if (!(error instanceof CorruptResearchFilmReceiptError)) throw error
+          state.error ??= error.message
+          return undefined
+        }
+      )
     const result =
       (await local(scope)) ??
       (request.mode !== 'operation-replay' && selectedBranch && scope.branchId === selectedBranch
@@ -1074,6 +1083,7 @@ export function createResearchVideoPresentationOwner(options: {
           operationId: id,
           source: digestFilmInput(
             JSON.stringify([
+              FILM_OUTPUT_VERSION,
               saved.source,
               filmConversationDigest(source),
               lease!.revision,

@@ -427,7 +427,7 @@
 
   // ---- boot ----
   // In portrait the illustration stacks above its evidence. Reserve the caption
-  // lane only when the evidence text actually reaches it. Use one scale for the
+  // lane only when the evidence reaches it. Use one scale for the
   // whole scene so reveals and caption changes never move the cards.
   function fitPortraitEvidence() {
     if (!TALL || M.profile !== 'marketing') return
@@ -444,7 +444,8 @@
         const center = group.top + group.height / 2
         const nodes = document.createTreeWalker(box, NodeFilter.SHOW_TEXT)
         const range = document.createRange()
-        let bottom = center
+        // Chart ticks and labels are painted on canvas, outside the text walker.
+        let bottom = p.type === 'line_chart' ? box.getBoundingClientRect().bottom : center
         for (let n = nodes.nextNode(); n; n = nodes.nextNode()) {
           if (!n.textContent.trim() || !n.parentElement.checkVisibility({ opacityProperty: true }))
             continue

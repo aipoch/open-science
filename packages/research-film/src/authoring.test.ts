@@ -707,6 +707,54 @@ it.each([false, true])('handles staged asset storage (invalid directory: %s)', a
   }
 })
 
+it.each([false, true])(
+  'repairs invalid chart columns before saving a screenplay (resumed: %s)',
+  async (resumed) => {
+    const directory = await mkdtemp(join(tmpdir(), 'film-chart-'))
+    try {
+      await mkdir(join(directory, 'files'))
+      await writeFile(
+        join(directory, 'files', 'growth.csv'),
+        'day,height_cm,note\n1,2,private-cell\n'
+      )
+      const draft = structuredClone(spec)
+      const chart = { type: 'line_chart', csv: 'growth.csv', x: 'day', series: [{ y: 'height' }] }
+      Object.assign(draft.scenes[1], { panels: [draft.scenes[1].panels[0], chart] })
+      const invalid = JSON.stringify(draft)
+      chart.series[0].y = 'height_cm'
+      const saved = new Map<string, string>()
+      if (resumed) saved.set('screenplay', invalid)
+      const writeScreenplay = vi.fn()
+      if (!resumed) writeScreenplay.mockResolvedValueOnce(invalid)
+      writeScreenplay.mockResolvedValueOnce(
+        JSON.stringify(resumed ? draft : { scenes: [draft.scenes[1]] })
+      )
+      await authorResearchFilmSource({
+        source,
+        directory,
+        checkpoint: {
+          read: async (key) => saved.get(key),
+          save: async (key, value) => {
+            saved.set(key, value)
+          }
+        },
+        signal: new AbortController().signal,
+        author: { writeScreenplay, writeAnimation: async () => 'k.ctx.fillRect(0, 0, 1, 1);' }
+      })
+      expect(writeScreenplay).toHaveBeenCalledTimes(resumed ? 1 : 2)
+      if (!resumed) {
+        const feedback = writeScreenplay.mock.calls[1][2].error
+        expect(feedback).toContain('Missing chart columns in growth.csv: ["height"]')
+        expect(feedback).not.toContain('height_cm')
+        expect(feedback).not.toContain('private-cell')
+      }
+      expect(JSON.parse(saved.get('screenplay')!).scenes[1].panels[1].series[0].y).toBe('height_cm')
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  }
+)
+
 it('stores normalized screenplay paths and removes only unambiguous missing previews', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'film-assets-'))
   try {

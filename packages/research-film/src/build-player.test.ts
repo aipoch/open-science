@@ -8,10 +8,52 @@ import { JSDOM } from 'jsdom'
 import { unzipSync } from 'fflate'
 import { afterEach, describe, expect, it } from 'vitest'
 import { buildResearchVideoPlayer, readVideoSourceFile } from './build-player.js'
+import type { VideoPanel, VideoSpec } from './timeline.js'
+
 const roots: string[] = []
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
 })
+
+async function playerFixture(panels: VideoPanel[]): Promise<{
+  root: string
+  spec: VideoSpec & { title: string; session: string }
+  options: Parameters<typeof buildResearchVideoPlayer>[0]
+}> {
+  const root = await mkdtemp(join(tmpdir(), 'research-video-'))
+  roots.push(root)
+  await mkdir(join(root, 'voice'))
+  const spec = {
+    title: 'Evidence',
+    session: 'session.json',
+    scenes: [
+      {
+        id: 's',
+        msg: 0,
+        lines: [{ caption: 'Evidence.' }],
+        panels
+      }
+    ]
+  }
+  await writeFile(join(root, 'video.json'), JSON.stringify(spec))
+  await writeFile(join(root, 'session.json'), JSON.stringify({ messages: [{ md: 'Evidence.' }] }))
+  await writeFile(
+    join(root, 'voice', 'timings.json'),
+    JSON.stringify({ say: { s_0: 'Evidence.' }, lines: { s_0: 1 } })
+  )
+  await writeFile(join(root, 'voice', 'word-times.json'), JSON.stringify({ s_0: [[0, 1]] }))
+  await writeFile(join(root, 'voice', 's_0.wav'), Buffer.from('test audio'))
+  await writeFile(join(root, 'mix.wav'), Buffer.from('test audio'))
+  const engineDirectory = join(researchFilmResources().stageDirectory, '')
+  const options = {
+    specPath: join(root, 'video.json'),
+    voiceDirectory: join(root, 'voice'),
+    engineDirectory,
+    outputDirectory: join(root, 'output')
+  }
+  return { root, spec, options }
+}
+
 describe('research video source boundaries', () => {
   it('accepts the player byte limit and reports how to reduce an oversized film', () => {
     const limit = 200 * 1024 * 1024
@@ -21,41 +63,42 @@ describe('research video source boundaries', () => {
     )
   })
 
-  it('preserves engine and source bytes, and rejects source names that overwrite generated files', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'research-video-'))
-    roots.push(root)
-    await mkdir(join(root, 'voice'))
-    const spec = {
-      title: 'Evidence',
-      session: 'session.json',
-      scenes: [
+  it.each([false, true])(
+    'embeds complete CSV tables only for explicit animation inputs (dynamic: %s)',
+    async (dynamic) => {
+      const { root, spec, options } = await playerFixture([
         {
-          id: 's',
-          msg: 0,
-          lines: [{ caption: 'Evidence.' }],
-          panels: [{ type: 'title', text: 'Evidence' }]
-        }
-      ]
+          type: 'line_chart',
+          csv: 'data.csv',
+          x: 'day',
+          series: [{ y: 'height', scale: 2 }],
+          where: { group: 'selected' }
+        },
+        ...(dynamic ? [{ type: 'animation', script: 'draw.js', data: ['data.csv'] }] : [])
+      ])
+      const csv =
+        'day,height,group,note\n1,4,selected,private-cell\n2,789123,excluded,other\n3,7,selected,more\n'
+      await mkdir(join(root, 'files'))
+      await writeFile(join(root, 'files', 'data.csv'), csv)
+      await writeFile(join(root, 'draw.js'), 'k.ctx.fillRect(0,0,1,1)')
+      const result = await buildResearchVideoPlayer(options)
+      const html = await readFile(result.playerPath, 'utf8')
+      expect(html).toContain('"x":[1,3],"ys":[[8,14]]')
+      expect(html.includes('private-cell')).toBe(dynamic)
+      expect(html.includes('789123')).toBe(dynamic)
+      expect(html).not.toContain('"where":{"group":"selected"}')
+      const zip = unzipSync(await readFile(result.sourcePath))
+      expect(Buffer.from(zip['files/data.csv']).toString()).toBe(csv)
+      expect(JSON.parse(Buffer.from(zip['video.json']).toString())).toEqual(spec)
     }
-    await writeFile(join(root, 'video.json'), JSON.stringify(spec))
-    await writeFile(join(root, 'session.json'), JSON.stringify({ messages: [{ md: 'Evidence.' }] }))
-    await writeFile(
-      join(root, 'voice', 'timings.json'),
-      JSON.stringify({ say: { s_0: 'Evidence.' }, lines: { s_0: 1 } })
-    )
-    await writeFile(join(root, 'voice', 'word-times.json'), JSON.stringify({ s_0: [[0, 1]] }))
-    await writeFile(join(root, 'voice', 's_0.wav'), Buffer.from('test audio'))
-    await writeFile(join(root, 'mix.wav'), Buffer.from('test audio'))
+  )
+
+  it('preserves engine and source bytes, and rejects source names that overwrite generated files', async () => {
+    const { root, spec, options } = await playerFixture([{ type: 'title', text: 'Evidence' }])
     const drawing = JSON.stringify({ parts: [{ type: 'circle', r: 10 }] })
     await mkdir(join(root, 'subjects'))
     await writeFile(join(root, 'subjects', 'landmark.json'), drawing)
-    const engineDirectory = join(researchFilmResources().stageDirectory, '')
-    const options = {
-      specPath: join(root, 'video.json'),
-      voiceDirectory: join(root, 'voice'),
-      engineDirectory,
-      outputDirectory: join(root, 'output')
-    }
+    const { engineDirectory } = options
     const result = await buildResearchVideoPlayer(options)
     const html = await readFile(result.playerPath, 'utf8')
     expect(html).toContain('"strokeOnlyOutlines":false')

@@ -91,6 +91,8 @@ export function savePendingFilmOwner(
 export const digestFilmInput = (value: string): string =>
   createHash('sha256').update(value).digest('hex')
 
+export const FILM_OUTPUT_VERSION = 'film-output-review-v4'
+
 /** Changing the review rules invalidates unpublished builds without changing published receipts. */
 export async function filmOutputFingerprint(
   directory: string,
@@ -103,7 +105,7 @@ export async function filmOutputFingerprint(
     const stat = await lstat(path)
     files.push(await digestFileWithinBudget(path, stat.size, signal))
   }
-  return digestFilmInput(JSON.stringify(['film-output-review-v3', ...files]))
+  return digestFilmInput(JSON.stringify([FILM_OUTPUT_VERSION, ...files]))
 }
 
 export const filmConversationDigest = (source: ResearchVideoSessionSource): string =>

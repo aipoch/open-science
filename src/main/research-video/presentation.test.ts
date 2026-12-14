@@ -20,7 +20,10 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { PersistedChatSession } from '../../shared/session-persistence'
-import { createLinearConversationGraph } from '../../shared/conversation-graph'
+import {
+  createLinearConversationGraph,
+  forkEditedConversationMessage
+} from '../../shared/conversation-graph'
 import {
   RESEARCH_FILM_BUSY_MESSAGE,
   RESEARCH_FILM_OUTPUT_LIMIT_MESSAGE,
@@ -1746,6 +1749,46 @@ it('reuses a large screenplay checkpoint when resuming after a failed build', as
   expect(f.options.generate).toHaveBeenCalledTimes(2)
   expect((await reopened.status(request)).canResume).toBeUndefined()
   await reopened.close()
+})
+
+it('keeps a session-level film with its original branch after switching and deleting on another branch', async () => {
+  const { options } = await fixture()
+  const graph = createLinearConversationGraph({
+    sessionId: session.id,
+    messages: session.messages,
+    createdAt: 1,
+    updatedAt: 2
+  })
+  const original = graph.frames[0].activeBranchId
+  let conversationGraph = graph
+  options.loadSession = async () => ({ ...session, conversationGraph })
+  const owner = createResearchVideoPresentationOwner(options)
+  const base = join(
+    options.dataRoot(),
+    'research-video-presentations',
+    researchFilmScopeKey(request)
+  )
+  const id = '01010101-1234-4321-8123-010101010101'
+  const output = join(base, id, 'output')
+  await mkdir(output, { recursive: true })
+  await writeFile(
+    join(base, 'latest.json'),
+    JSON.stringify({ id, title: 'Original', duration: 30 })
+  )
+  for (const file of ['player.html', 'sources.zip']) await writeFile(join(output, file), 'film')
+  expect((await owner.status(request)).result).toBeUndefined()
+  await writeFile(
+    join(base, id, 'session.json'),
+    JSON.stringify({ provenance: { ...request, branchId: original } })
+  )
+  expect((await owner.status(request)).result?.id).toBe(id)
+  conversationGraph = forkEditedConversationMessage(graph, 'question', 'other', 3)
+  const other = { ...request, branchId: 'other' }
+  expect((await owner.status(request)).result).toBeUndefined()
+  expect((await owner.status(other)).result).toBeUndefined()
+  expect((await owner.remove(other)).result).toBeUndefined()
+  conversationGraph = graph
+  expect((await owner.status(request)).result?.id).toBe(id)
 })
 
 it('restores a cancelled checkpoint on either route and detects a changed branch source', async () => {

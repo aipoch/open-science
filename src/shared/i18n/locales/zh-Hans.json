@@ -8099,7 +8099,7 @@
     "Research narration": "研究短片旁白",
     "Render video (MP4)": "渲染视频 (MP4)",
     "Save shareable HTML": "保存可分享的 HTML",
-    "Shared HTML can include the conversation on this branch, embedded media, and runnable app code.": "分享的 HTML 可能包含当前分支的对话、嵌入的媒体和可运行的应用代码。",
+    "Shared HTML can include the conversation on this branch, entire CSV files, embedded media, and runnable app code.": "分享的 HTML 可能包含当前分支的对话、完整的 CSV 文件、嵌入的媒体和可运行的应用代码。",
     "Exporting MP4…": "正在导出 MP4…",
     "English narration. Downloads the speech engine and model only when installed.": "英语旁白。仅在安装时下载语音引擎和模型。",
     "Preparing research materials…": "正在准备研究素材…",

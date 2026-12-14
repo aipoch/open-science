@@ -8099,7 +8099,7 @@
     "Research narration": "研究解説ナレーション",
     "Render video (MP4)": "動画をレンダリング (MP4)",
     "Save shareable HTML": "共有用 HTML を保存",
-    "Shared HTML can include the conversation on this branch, embedded media, and runnable app code.": "共有する HTML には、この分岐の会話、埋め込みメディア、実行可能なアプリコードが含まれる場合があります。",
+    "Shared HTML can include the conversation on this branch, entire CSV files, embedded media, and runnable app code.": "共有する HTML には、この分岐の会話、CSV ファイルの全内容、埋め込みメディア、実行可能なアプリコードが含まれる場合があります。",
     "Exporting MP4…": "MP4 をエクスポート中…",
     "English narration. Downloads the speech engine and model only when installed.": "英語のナレーション。音声エンジンとモデルはインストール時にのみダウンロードされます。",
     "Preparing research materials…": "研究資料を準備中…",

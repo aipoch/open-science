@@ -7,7 +7,7 @@ import { readFile, readdir, lstat, realpath, stat, mkdir, writeFile, rm } from '
 import { resolve, relative, isAbsolute, dirname, extname, join, sep } from 'node:path'
 import { createHash } from 'node:crypto'
 import { Script } from 'node:vm'
-import Papa from 'papaparse'
+import { createFilmTableReader, projectFilmChart, type FilmTable } from './csv.js'
 import { zipSync } from 'fflate'
 import { buildVideoTimeline, type VideoSpec, type VoiceTiming } from './timeline.js'
 
@@ -118,25 +118,9 @@ export async function buildResearchVideoPlayer(options: {
   const dataUrl = (name: string, bytes: Buffer): string =>
     `data:${mime[extname(name)] ?? 'application/octet-stream'};base64,${bytes.toString('base64')}`
   const file = async (name: string): Promise<Buffer> => source(`${spec.files ?? 'files'}/${name}`)
-  const tables: Record<string, { n: number; cols: Record<string, unknown[]> }> = {}
-  const table = async (name: string): Promise<{ n: number; cols: Record<string, unknown[]> }> => {
-    if (tables[name]) return tables[name]
-    const parsed = Papa.parse<Record<string, string>>((await file(name)).toString(), {
-      header: true,
-      skipEmptyLines: true
-    })
-    if (parsed.errors.length || !parsed.data.length || parsed.data.length > 100_000)
-      throw new Error(`Invalid CSV: ${name}`)
-    const cols = Object.fromEntries(
-      Object.keys(parsed.data[0]).map((col) => [
-        col,
-        parsed.data.map((r) =>
-          r[col] === '' ? null : Number.isFinite(Number(r[col])) ? Number(r[col]) : r[col]
-        )
-      ])
-    )
-    return (tables[name] = { n: parsed.data.length, cols })
-  }
+  const table = createFilmTableReader(file)
+  // Only animation scripts need row access. Static charts share projected points.
+  const tables = new Map<string, FilmTable>()
   const codes: Record<string, string> = {}
   for (const scene of timeline.scenes) {
     if (
@@ -154,34 +138,16 @@ export async function buildResearchVideoPlayer(options: {
           await Promise.all(paths.map(async (p) => (await source(String(p))).toString()))
         ).join('\n;\n')
         panel.code = key
-        for (const name of Array.isArray(panel.data) ? panel.data : []) await table(String(name))
+        for (const name of Array.isArray(panel.data) ? panel.data : [])
+          tables.set(String(name), await table(String(name)))
       }
       if (panel.type === 'figure') {
         const name = String(panel.file)
         dataUrls[`files/${name}`] = dataUrl(name, await file(name))
       }
       if (panel.type === 'line_chart') {
-        const t = await table(String(panel.csv))
-        const x = String(panel.x)
-        const series = panel.series as Array<{ y: string; scale?: number }>
-        if (!Array.isArray(series) || !t.cols[x] || series.some((s) => !t.cols[s.y]))
-          throw new Error('Missing chart columns')
-        const filter = panel.where as Record<string, unknown> | undefined
-        const rows = Array.from({ length: t.n }, (_, i) => i).filter(
-          (i) =>
-            !filter ||
-            Object.entries(filter).every(([k, v]) => String(t.cols[k]?.[i]) === String(v))
-        )
-        if (!rows.length) throw new Error('Chart contains no matching rows')
-        const number = (v: unknown): number => {
-          if (typeof v !== 'number' || !Number.isFinite(v))
-            throw new Error('Chart value is not numeric')
-          return v
-        }
-        panel.data = {
-          x: rows.map((i) => number(t.cols[x][i])),
-          ys: series.map((s) => rows.map((i) => number(t.cols[s.y][i]) * (s.scale ?? 1)))
-        }
+        panel.data = projectFilmChart(panel, await table(String(panel.csv)))
+        delete panel.where
       }
     }
   }
@@ -325,7 +291,7 @@ export async function buildResearchVideoPlayer(options: {
     preview: previewOrder.length
       ? { order: previewOrder, files: previewFiles, name: previewOrder[0] }
       : null,
-    tables,
+    tables: Object.fromEntries(tables),
     codes,
     subjects,
     assets: [],

@@ -401,7 +401,7 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
               className="basis-full text-right text-xs text-muted-foreground"
             >
               {t(
-                'Shared HTML can include the conversation on this branch, embedded media, and runnable app code.'
+                'Shared HTML can include the conversation on this branch, entire CSV files, embedded media, and runnable app code.'
               )}
             </p>
           </div>

@@ -8443,7 +8443,7 @@
     "Research narration": "Narration de recherche",
     "Render video (MP4)": "Générer la vidéo (MP4)",
     "Save shareable HTML": "Enregistrer le HTML à partager",
-    "Shared HTML can include the conversation on this branch, embedded media, and runnable app code.": "Le fichier HTML partagé peut contenir la conversation de cette branche, des médias intégrés et du code exécutable de l’application.",
+    "Shared HTML can include the conversation on this branch, entire CSV files, embedded media, and runnable app code.": "Le fichier HTML partagé peut contenir la conversation de cette branche, des fichiers CSV entiers, des médias intégrés et du code exécutable de l’application.",
     "Exporting MP4…": "Exportation MP4…",
     "English narration. Downloads the speech engine and model only when installed.": "Narration en anglais. Le moteur vocal et le modèle ne sont téléchargés qu’à l’installation.",
     "Preparing research materials…": "Préparation des documents de recherche…",

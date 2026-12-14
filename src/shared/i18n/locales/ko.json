@@ -8097,7 +8097,7 @@
     "Research narration": "연구 설명 내레이션",
     "Render video (MP4)": "동영상 렌더링 (MP4)",
     "Save shareable HTML": "공유용 HTML 저장",
-    "Shared HTML can include the conversation on this branch, embedded media, and runnable app code.": "공유하는 HTML에는 이 분기의 대화, 포함된 미디어 및 실행 가능한 앱 코드가 들어갈 수 있습니다.",
+    "Shared HTML can include the conversation on this branch, entire CSV files, embedded media, and runnable app code.": "공유하는 HTML에는 이 분기의 대화, CSV 파일 전체, 포함된 미디어 및 실행 가능한 앱 코드가 들어갈 수 있습니다.",
     "Exporting MP4…": "MP4 내보내는 중…",
     "English narration. Downloads the speech engine and model only when installed.": "영어 내레이션입니다. 음성 엔진과 모델은 설치할 때만 다운로드됩니다.",
     "Preparing research materials…": "연구 자료 준비 중…",

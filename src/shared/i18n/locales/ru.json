@@ -8592,7 +8592,7 @@
     "Research narration": "Озвучивание исследований",
     "Render video (MP4)": "Создать видео (MP4)",
     "Save shareable HTML": "Сохранить HTML для отправки",
-    "Shared HTML can include the conversation on this branch, embedded media, and runnable app code.": "HTML-файл для публикации может содержать диалог из этой ветки, встроенные медиафайлы и исполняемый код приложения.",
+    "Shared HTML can include the conversation on this branch, entire CSV files, embedded media, and runnable app code.": "HTML-файл для публикации может содержать диалог из этой ветки, полные CSV-файлы, встроенные медиафайлы и исполняемый код приложения.",
     "Exporting MP4…": "Экспорт MP4…",
     "English narration. Downloads the speech engine and model only when installed.": "Озвучивание на английском. Речевой движок и модель загружаются только при установке.",
     "Preparing research materials…": "Подготовка исследовательских материалов…",
