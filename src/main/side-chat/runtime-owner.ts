@@ -350,10 +350,10 @@ const mainSnapshot = (
   longReplay: boolean,
   remaining: number
 ): string | undefined => {
-  if (!knownWindow(contextWindow))
-    return typeof history === 'function' ? history(SIDE_CHAT_FALLBACK_HISTORY_LIMIT) : history
   const ceiling = longReplay ? SIDE_CHAT_TRANSCRIPT_JSON_LIMIT : SIDE_CHAT_FALLBACK_HISTORY_LIMIT
-  const budget = Math.min(ceiling, Math.floor(contextWindow / 5), remaining)
+  const budget = knownWindow(contextWindow)
+    ? Math.min(ceiling, Math.floor(contextWindow / 5), remaining)
+    : SIDE_CHAT_FALLBACK_HISTORY_LIMIT
   if (!history || budget <= 0) return undefined
   return typeof history === 'function'
     ? history(budget)

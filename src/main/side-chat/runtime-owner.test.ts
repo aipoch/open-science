@@ -4755,6 +4755,33 @@ describe('shared restricted Side chats', () => {
       await f.owner.shutdown()
     })
 
+    it.each(longHistoryFrameworks)(
+      '%s bounds a saved Main snapshot when switching to an unknown window',
+      async (framework) => {
+        const f = await fixture(framework)
+        f.modelWindows.set('model-a', 131_072)
+        const sideSessionId = 'side-chat-a'
+        const historyPreamble = '文'.repeat(6000) + 'latest'
+        await f.start('a')
+        await f.owner.send({ sideSessionId, text: 'second', historyPreamble })
+        expect(f.processAt().sendPrompt.mock.lastCall?.[0].historyPreamble).toBe(historyPreamble)
+
+        await f.send('a', 'unknown')
+        const replay = f.processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble ?? ''
+        const main = replay
+          .split('\n\nSide chat transcript')[0]
+          .replace('Main conversation snapshot:\n', '')
+        expect(Buffer.byteLength(main)).toBe(SIDE_CHAT_FALLBACK_HISTORY_LIMIT)
+        expect(historyPreamble.endsWith(main)).toBe(true)
+        expect(replay).toContain('User: question-a\n\nAssistant: Answer question-a')
+        expect(replay).toContain('User: second\n\nAssistant: Answer second')
+
+        await f.owner.send({ sideSessionId, text: 'continue', historyPreamble })
+        expect(f.processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble).toBe(main)
+        await f.owner.shutdown()
+      }
+    )
+
     it('shrinks Main first on switch and rejects unknown long replay windows', async () => {
       const f = await fixture('opencode')
       f.modelWindows.set('model-a', 131_072).set('medium', 20_000)
