@@ -696,7 +696,8 @@ async function startDesktop(): Promise<void> {
   const { createAppIconController, buildAppIconPreviews } = await import('./app-icon')
   const { createAppTray, refreshAppTrayLocale, refreshAppTrayNavigation, setTrayIconVariant } =
     await import('./tray')
-  const { createDesktopNotificationHandler } = await import('./notifications/electron-wiring')
+  const { canUseMacTaskNotifications, createDesktopNotificationHandler } =
+    await import('./notifications/electron-wiring')
   const { createDesktopAttentionController } = await import('./notifications/desktop-attention')
   const { createDesktopBadgeAdapter, createWindowsBadgeBitmap } =
     await import('./notifications/desktop-badge')
@@ -833,10 +834,17 @@ async function startDesktop(): Promise<void> {
     ...(process.platform === 'darwin' ? { dock: app.dock } : {}),
     onError: reportError
   })
+  let macNotificationsAvailable: boolean | undefined
   const makeNotifications = (): ReturnType<typeof createDesktopNotificationHandler> =>
     createDesktopNotificationHandler({
       delivery: {
         notificationCtor: Notification,
+        nativeAvailable: () =>
+          process.platform !== 'darwin' ||
+          (macNotificationsAvailable ??= canUseMacTaskNotifications(
+            app.isPackaged,
+            process.execPath
+          )),
         liveNotifications: new Set(),
         log: diagnostics.log,
         headless,

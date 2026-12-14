@@ -1197,7 +1197,7 @@ export const SessionPackageOperation = ({
               titleRef.current?.focus()
             }}
             className={dialogPanelClassName(
-              'flex flex-col overflow-hidden p-0',
+              'z-[51] flex flex-col overflow-hidden p-0',
               operation.kind === 'fork'
                 ? 'max-h-[min(85svh,800px,var(--windows-content-max-height))] w-[min(560px,calc(100vw-2rem))]'
                 : 'max-h-[var(--workflow-dialog-max-height)] transition-[height] duration-[220ms] ease-[cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none',

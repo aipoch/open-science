@@ -940,9 +940,11 @@ describe('PreviewFileContent', () => {
       const button = container.querySelector<HTMLButtonElement>(
         '[aria-label="Save shareable HTML"]'
       )!
-      expect(
-        document.getElementById(button.getAttribute('aria-describedby')!)?.textContent
-      ).toContain('runnable app code')
+      const disclosure = document.getElementById(
+        button.getAttribute('aria-describedby')!
+      )?.textContent
+      expect(disclosure).toContain('entire CSV files')
+      expect(disclosure).toContain('runnable app code')
       await act(async () => button.click())
       expect(save).toHaveBeenCalledExactlyOnceWith(
         source === 'local'
@@ -1777,6 +1779,7 @@ describe('PreviewFileContent', () => {
     const frame = container.querySelector('iframe')
     expect(frame?.getAttribute('src')).toBe(url)
     expect(frame?.getAttribute('sandbox')).toBe(sandbox)
+    expect(container.textContent).toContain('Render video (MP4)')
     expect(frame?.hasAttribute('allowfullscreen')).toBe(true)
     expect(registerPreviewFrameSpy).toHaveBeenLastCalledWith(
       expect.objectContaining({ frameUrl: url, enabled: true })

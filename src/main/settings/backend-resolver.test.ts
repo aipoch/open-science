@@ -1263,13 +1263,46 @@ describe('AgentBackendResolver configured and explicit targets', () => {
       includeSkillAndConnectorContext: false,
       useResolvedModelOutputLimit: true
     })
+    const capped = await harness.resolver.resolveExplicitTarget(target, {
+      includeSkillAndConnectorContext: false,
+      useResolvedModelOutputLimit: true,
+      maxOutputTokens: 8192
+    })
+    const higher = await harness.resolver.resolveExplicitTarget(target, {
+      useResolvedModelOutputLimit: true,
+      maxOutputTokens: 128000
+    })
     const main = await harness.resolver.resolveActiveBackend()
     try {
+      expect(capped.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe('8192')
+      expect(higher.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe('64000')
       expect(restricted.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe('64000')
       expect(main.env).not.toHaveProperty('CLAUDE_CODE_MAX_OUTPUT_TOKENS')
     } finally {
       await restricted.messagesBridgeLease?.release()
+      await capped.messagesBridgeLease?.release()
+      await higher.messagesBridgeLease?.release()
       await main.messagesBridgeLease?.release()
+    }
+  })
+
+  it('applies an explicit task ceiling to a custom Claude target without a published limit', async () => {
+    const harness = makeHarness()
+    const target = {
+      ...(await harness.resolver.captureExplicitTarget()),
+      reasoningEffort: 'low' as const
+    }
+    const restricted = await harness.resolver.resolveExplicitTarget(target, {
+      useResolvedModelOutputLimit: true,
+      maxOutputTokens: 8192
+    })
+    try {
+      expect(restricted.env).toMatchObject({
+        CLAUDE_CODE_MAX_OUTPUT_TOKENS: '8192',
+        CLAUDE_CODE_EFFORT_LEVEL: 'low'
+      })
+    } finally {
+      await restricted.messagesBridgeLease?.release()
     }
   })
 

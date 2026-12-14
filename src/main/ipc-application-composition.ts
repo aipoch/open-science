@@ -449,6 +449,7 @@ export const createApplicationModules = async (
     applicationEvents,
     taskNotifications: notifications.taskNotifications,
     previewResources: managedFiles.previewResources,
+    uploadVersions: uploadStorage.managedFileVersionService,
     ...settingsBootstrap,
     ...sessionFoundation,
     ...sessionAuthority,

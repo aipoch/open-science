@@ -9,8 +9,9 @@ import { z } from 'zod'
 
 const text = z.string().max(32_768)
 const path = text.refine(isAbsolute, 'Expected an absolute local path.')
+const fileExtension = text.regex(/^(?:\*|[\p{L}\p{N}][\p{L}\p{N}._+-]*)$/u)
 const filters = z
-  .array(z.object({ name: text, extensions: z.array(text).max(32) }).strict())
+  .array(z.object({ name: text, extensions: z.array(fileExtension).max(32) }).strict())
   .max(32)
 export const desktopOpenOptionsSchema = z
   .object({
@@ -35,7 +36,19 @@ export const desktopSaveOptionsSchema = z
   .object({
     title: text.optional(),
     defaultPath: text.optional(),
-    filters: filters.optional()
+    filters: filters.optional(),
+    properties: z
+      .array(
+        z.enum([
+          'showHiddenFiles',
+          'createDirectory',
+          'treatPackageAsDirectory',
+          'showOverwriteConfirmation',
+          'dontAddToRecent'
+        ])
+      )
+      .max(5)
+      .optional()
   })
   .strict()
 export const desktopMessageOptionsSchema = z
@@ -207,7 +220,15 @@ export const desktopNativeOperationSchema = z.discriminatedUnion('operation', [
       operation: z.literal('research-video-check'),
       htmlPath: path,
       includeFrames: z.boolean(),
-      sceneVideo: z.literal(true).optional()
+      sceneVideo: z.literal(true).optional(),
+      attemptContext: z
+        .object({
+          operationId: z.uuid(),
+          invocationId: z.uuid(),
+          attempt: z.number().int().positive()
+        })
+        .strict()
+        .optional()
     })
     .strict(),
   z.object({ operation: z.literal('open-dialog'), options: desktopOpenOptionsSchema }).strict(),
@@ -247,6 +268,10 @@ export const desktopNativeCancelSchema = z
   })
   .strict()
 export type DesktopNativeOperation = z.infer<typeof desktopNativeOperationSchema>
+export type FilmHtmlCheckRequest = Omit<
+  Extract<DesktopNativeOperation, { operation: 'research-video-check' }>,
+  'operation'
+>
 export type DesktopNativeRequest = z.infer<typeof desktopNativeRequestSchema>
 export type DesktopNativeHandler = (
   request: DesktopNativeRequest,

@@ -8,6 +8,9 @@ import { createDesktopNativeHandler } from './desktop-native-electron'
 
 const mocks = vi.hoisted(() => ({
   metrics: vi.fn(),
+  isActive: vi.fn(),
+  focus: vi.fn(),
+  path: vi.fn(),
   open: vi.fn(),
   save: vi.fn(),
   message: vi.fn(),
@@ -20,7 +23,12 @@ const mocks = vi.hoisted(() => ({
   external: vi.fn()
 }))
 vi.mock('electron', () => ({
-  app: { getAppMetrics: mocks.metrics },
+  app: {
+    getAppMetrics: mocks.metrics,
+    getPath: mocks.path,
+    isActive: mocks.isActive,
+    focus: mocks.focus
+  },
   shell: { openPath: mocks.openPath, showItemInFolder: mocks.reveal, openExternal: mocks.external },
   BrowserWindow: { getAllWindows: mocks.windows, fromWebContents: mocks.parent },
   dialog: { showOpenDialog: mocks.open, showSaveDialog: mocks.save, showMessageBox: mocks.message }
@@ -29,12 +37,22 @@ vi.mock('./session-persistence/conversation-pdf-electron', () => ({
   printConversationPdf: mocks.print
 }))
 vi.mock('./research-video/export-electron', () => ({ checkResearchVideoHtml: mocks.checkFilm }))
-beforeEach(() => vi.resetAllMocks())
+beforeEach(() => {
+  vi.resetAllMocks()
+  mocks.isActive.mockReturnValue(true)
+  mocks.path.mockReturnValue(tmpdir())
+})
 
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
 function setup() {
   const sender = { isDestroyed: () => false } as WebContents
-  const window = { isDestroyed: () => false, webContents: sender }
+  const window = {
+    isDestroyed: () => false,
+    isVisible: vi.fn(() => true),
+    isFocused: vi.fn(() => true),
+    focus: vi.fn(),
+    webContents: sender
+  }
   mocks.windows.mockReturnValue([window])
   mocks.parent.mockReturnValue(window)
   const resolve = vi.fn((): WebContents | undefined => sender)
@@ -51,7 +69,8 @@ describe('native operations requested by the Node runtime', () => {
     const request = {
       operation: 'research-video-check' as const,
       htmlPath: join(tmpdir(), 'player.html'),
-      includeFrames: true
+      includeFrames: true,
+      attemptContext: { operationId: randomUUID(), invocationId: randomUUID(), attempt: 2 }
     }
     mocks.checkFilm.mockResolvedValue({ issues: [], frames: [] })
     await expect(
@@ -60,7 +79,7 @@ describe('native operations requested by the Node runtime', () => {
     expect(mocks.checkFilm).toHaveBeenCalledWith(request, value.signal.signal)
     expect(value.resolve).not.toHaveBeenCalled()
   })
-  it('parents native dialogs to the current document and strips Electron-only result fields', async () => {
+  it('validates caller ownership and strips Electron-only result fields', async () => {
     const value = setup()
     const path = join(tmpdir(), 'chosen.science')
     mocks.save.mockResolvedValue({ canceled: false, filePath: path, bookmark: 'not-in-protocol' })
@@ -75,9 +94,43 @@ describe('native operations requested by the Node runtime', () => {
         value.signal.signal
       )
     ).resolves.toEqual({ canceled: false, filePath: path })
-    expect(mocks.save).toHaveBeenCalledWith(value.window, { title: 'Export' })
+    if (process.platform === 'darwin')
+      expect(mocks.save).toHaveBeenCalledWith({
+        title: 'Export',
+        defaultPath: tmpdir(),
+        properties: ['createDirectory']
+      })
+    else expect(mocks.save).toHaveBeenCalledWith(value.window, { title: 'Export' })
     expect(value.resolve).toHaveBeenCalledWith(value.clientId)
   })
+
+  it.skipIf(process.platform !== 'darwin')(
+    'activates an inactive macOS app before opening its unparented panel and serializes across windows',
+    async () => {
+      const value = setup()
+      mocks.isActive.mockReturnValue(false)
+      const selection = Promise.withResolvers<{ canceled: true; filePaths: string[] }>()
+      mocks.open.mockImplementation(() => {
+        expect(mocks.focus).toHaveBeenCalledWith({ steal: true })
+        return selection.promise
+      })
+      const request = {
+        kind: 'native-request' as const,
+        id: 1,
+        clientId: value.clientId,
+        request: { operation: 'open-dialog' as const, options: {} }
+      }
+      const first = value.handler(request, value.signal.signal)
+      expect(mocks.open).toHaveBeenCalledWith({})
+      mocks.parent.mockReturnValue({ ...value.window })
+      await expect(value.handler({ ...request, id: 2 }, value.signal.signal)).rejects.toThrow(
+        'A file dialog is already open.'
+      )
+      mocks.parent.mockReturnValue(value.window)
+      selection.resolve({ canceled: true, filePaths: [] })
+      await expect(first).resolves.toEqual({ canceled: true, filePaths: [] })
+    }
+  )
 
   it('does not fall back to another window for a released document', async () => {
     const value = setup()
@@ -95,6 +148,70 @@ describe('native operations requested by the Node runtime', () => {
     ).rejects.toThrow('no longer available')
     expect(mocks.open).not.toHaveBeenCalled()
   })
+
+  it('releases the native panel after cancel and permits reopening an MP4 save panel', async () => {
+    const value = setup()
+    const cancelled = Promise.withResolvers<{ canceled: true }>()
+    mocks.path.mockReturnValue(tmpdir())
+    mocks.save.mockReturnValueOnce(cancelled.promise).mockResolvedValueOnce({ canceled: true })
+    const request = {
+      kind: 'native-request' as const,
+      id: 1,
+      clientId: value.clientId,
+      request: { operation: 'save-dialog' as const, options: { defaultPath: 'film.mp4' } }
+    }
+    const first = value.handler(request, value.signal.signal)
+    await expect(value.handler({ ...request, id: 2 }, value.signal.signal)).rejects.toThrow(
+      'A file dialog is already open.'
+    )
+    cancelled.resolve({ canceled: true })
+    await first
+    await expect(value.handler({ ...request, id: 3 }, value.signal.signal)).resolves.toEqual({
+      canceled: true
+    })
+    expect(mocks.save).toHaveBeenCalledTimes(2)
+    if (process.platform === 'darwin') {
+      expect(mocks.save).toHaveBeenLastCalledWith({
+        defaultPath: join(tmpdir(), 'film.mp4'),
+        properties: ['createDirectory']
+      })
+      expect(mocks.focus).not.toHaveBeenCalled()
+    } else expect(mocks.save).toHaveBeenLastCalledWith(value.window, { defaultPath: 'film.mp4' })
+  })
+
+  it.skipIf(process.platform !== 'darwin')(
+    'keeps an absolute writable default and merges the macOS save options',
+    async () => {
+      const value = setup()
+      const defaultPath = join(tmpdir(), 'film.html')
+      const send = (extensions: string[]): Promise<unknown> =>
+        value.handler(
+          {
+            kind: 'native-request',
+            id: 1,
+            clientId: value.clientId,
+            request: {
+              operation: 'save-dialog',
+              options: {
+                defaultPath,
+                properties: ['showHiddenFiles'],
+                filters: [{ name: 'HTML', extensions }]
+              }
+            }
+          },
+          value.signal.signal
+        )
+      mocks.save.mockResolvedValue({ canceled: true })
+      await expect(send(['.html'])).rejects.toThrow()
+      expect(mocks.save).not.toHaveBeenCalled()
+      await expect(send(['html'])).resolves.toEqual({ canceled: true })
+      expect(mocks.save).toHaveBeenCalledWith({
+        defaultPath,
+        properties: ['showHiddenFiles', 'createDirectory'],
+        filters: [{ name: 'HTML', extensions: ['html'] }]
+      })
+    }
+  )
 
   it.each(['release', 'disconnect'] as const)(
     'discards a late native selection on %s',

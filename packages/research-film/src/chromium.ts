@@ -40,20 +40,33 @@ export async function prepareFilmBrowser(): Promise<void> {
   }
 }
 
-async function withPlayer<T>(
-  htmlPath: string,
+class FilmPlayerLoadError extends Error {
+  constructor(
+    readonly code: 'ERR_FAILED' | 'ERR_ABORTED',
+    cause: Error
+  ) {
+    super(cause.message, { cause })
+  }
+}
+
+function classifyPlayerLoadError(error: unknown): FilmPlayerLoadError | undefined {
+  if (!(error instanceof Error)) return undefined
+  const code = (error as NodeJS.ErrnoException).code
+  if (code === 'ERR_FAILED' || code === 'ERR_ABORTED') return new FilmPlayerLoadError(code, error)
+  const reported = /\bnet::(ERR_FAILED|ERR_ABORTED)\b/u.exec(error.message)?.[1]
+  if (reported === 'ERR_FAILED' || reported === 'ERR_ABORTED')
+    return new FilmPlayerLoadError(reported, error)
+  return undefined
+}
+
+async function openPlayer<T>(
+  html: Buffer,
   aspect: '16x9' | '9x16',
   density: number,
   sceneVideo: boolean,
   signal: AbortSignal,
   inspect: (page: Page, duration: number) => Promise<T>
 ): Promise<T> {
-  signal.throwIfAborted()
-  assertResearchVideoPlayerSize((await stat(htmlPath)).size)
-  const html = await readFile(htmlPath, { signal })
-  assertResearchVideoPlayerSize(html.length)
-  if (!html.subarray(0, 4096).includes('<meta name="open-science-research-video" content="1">'))
-    throw new Error('Not a supported research video player')
   const browser = await chromium.launch({
     chromiumSandbox: true,
     timeout: 30_000,
@@ -96,7 +109,12 @@ async function withPlayer<T>(
         }
       })
     })
-    await page.goto(url)
+    try {
+      await page.goto(url)
+    } catch (error) {
+      signal.throwIfAborted()
+      throw classifyPlayerLoadError(error) ?? error
+    }
     const stage = (await page.evaluate('window.__ready')) as
       { W: number; H: number; duration: number } | undefined
     if (
@@ -112,6 +130,31 @@ async function withPlayer<T>(
   } finally {
     signal.removeEventListener('abort', abort)
     await browser.close()
+  }
+}
+
+async function withPlayer<T>(
+  htmlPath: string,
+  aspect: '16x9' | '9x16',
+  density: number,
+  sceneVideo: boolean,
+  signal: AbortSignal,
+  inspect: (page: Page, duration: number) => Promise<T>
+): Promise<T> {
+  signal.throwIfAborted()
+  assertResearchVideoPlayerSize((await stat(htmlPath)).size)
+  const html = await readFile(htmlPath, { signal })
+  assertResearchVideoPlayerSize(html.length)
+  if (!html.subarray(0, 4096).includes('<meta name="open-science-research-video" content="1">'))
+    throw new Error('Not a supported research video player')
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await openPlayer(html, aspect, density, sceneVideo, signal, inspect)
+    } catch (error) {
+      if (!(error instanceof FilmPlayerLoadError)) throw error
+      signal.throwIfAborted()
+      if (attempt > 0) throw error.cause
+    }
   }
 }
 

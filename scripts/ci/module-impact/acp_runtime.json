@@ -267,6 +267,7 @@
     "src/main/acp/question-continuation-workflow.ts",
     "src/main/acp/plan-continuation-workflow.ts",
     "src/main/acp/runtime-continuation-composition.ts",
+    "src/shared/provider-prompt-failure.ts",
     "src/main/acp/turn-resource-snapshot-store.test.ts"
   ],
   "interfacePaths": [
@@ -312,13 +313,16 @@
     "src/main/acp/side-chat-relay-owner.ts",
     "src/main/acp/task-agent-port.ts",
     "src/main/acp/workspace-path.ts",
-    "src/main/acp/approved-handoff-outcome.ts"
+    "src/main/acp/approved-handoff-outcome.ts",
+    "src/shared/provider-prompt-failure.ts"
   ],
   "consumerModules": [
     "reviewer_orchestrator",
     "workspace_runtime",
     "artifact_provenance",
-    "project_lifecycle"
+    "project_lifecycle",
+    "research_video",
+    "session_diagnostics"
   ],
   "testFiles": {
     "owner": [
@@ -896,7 +900,9 @@
       "src/main/desktop-runtime-session-size.integration.test.ts",
       "src/main/notebook-payload.integration.test.ts",
       "src/main/web-service/session-payload.integration.test.ts",
-      "src/main/composition/session-packages.test.ts"
+      "src/main/composition/session-packages.test.ts",
+      "src/main/research-video/presentation.test.ts",
+      "src/main/session-diagnostics/projection.test.ts"
     ]
   },
   "capabilityOverlays": ["windows_sensitive", "e2e_regressions", "e2e_delegation"],

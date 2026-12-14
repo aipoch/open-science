@@ -103,6 +103,7 @@ window.__checkFilm = () => {
     }
     for (const a of animations) {
       const script = a.id.slice(scene.id.length + 1)
+      const canvas = `${a.W}×${a.H} px canvas`
       if (a.diag.opaqueOutline)
         report(
           scene.id,
@@ -116,6 +117,8 @@ window.__checkFilm = () => {
           error !==
           'CSS animations/transitions run on the wall clock — set styles from k.t every frame instead'
       )
+      for (const warning of a.diag.cueWarnings ?? [])
+        report(scene.id, warning, script, { textLayout: false })
       for (const error of a.diag.errors)
         report(
           scene.id,
@@ -130,7 +133,7 @@ window.__checkFilm = () => {
             hit.t +
             's into the scene: ' +
             hit.key +
-            '. Move them into separate areas.',
+            `. Their boxes overlap by ${hit.depth} px vertically on this ${canvas}. Move them into separate areas.`,
           script,
           { textLayout: true }
         )
@@ -138,9 +141,11 @@ window.__checkFilm = () => {
         const clippedLabel = hit.what.startsWith('text "') || hit.what === '<text>'
         report(
           scene.id,
-          hit.what + ' is ' + hit.by + ' px outside the canvas at ' + hit.t + 's into the scene.',
+          `${hit.what} is ${hit.by} px outside the canvas at ${hit.t}s into the scene. Available canvas: ${canvas}.`,
           script,
-          clippedLabel ? { textLayout: true, cardOverflow: true } : { textLayout: false }
+          clippedLabel
+            ? { textLayout: true, cardOverflow: true }
+            : { textLayout: ['rect', '<rect>'].includes(hit.what) }
         )
       }
       for (const hit of a.diag.cardSpill)

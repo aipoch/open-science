@@ -2,6 +2,8 @@ import type { LocalModelSnapshot } from './local-models'
 import { z } from 'zod'
 import { sanitizeExportFilename } from './conversation-export'
 import type { ResearchVideoProgress } from '@aipoch/research-film/contracts'
+import type { FilmAnimationSyntaxFailure } from '@aipoch/research-film'
+import { providerPromptFailureCategories } from './provider-prompt-failure'
 
 export const RESEARCH_VIDEO_STATUS_TIMEOUT_MS = 30_000
 export const RESEARCH_VIDEO_STATUS_TIMEOUT_MESSAGE = 'Research film status timed out. Try again.'
@@ -9,6 +11,8 @@ export const RESEARCH_FILM_BUSY_MESSAGE = 'Another film is being generated. Wait
 export const RESEARCH_FILM_SCENE_REQUIRED = 'This branch needs a film-ready 3D scene.'
 export const RESEARCH_FILM_MODEL_TIMEOUT_MINUTES = 10
 export const RESEARCH_FILM_MODEL_TIMEOUT_MESSAGE = `Research film model request timed out after ${RESEARCH_FILM_MODEL_TIMEOUT_MINUTES} minutes. Try again.`
+export const RESEARCH_FILM_OUTPUT_LIMIT_MESSAGE =
+  'Research film generation reached the model output token limit. Increase the model output limit or select another model and try again.'
 
 export const researchFilmModeSchema = z.enum([
   'research-explanation',
@@ -45,9 +49,27 @@ export type ResearchVideoPresentation = {
   duration: number
   scriptScore?: number
   sessionAppMode?: 'live' | 'drawn'
+  visualIssueCount?: number
 }
+export const researchFilmProviderFailureSchema = z.strictObject({
+  phase: z.enum(['screenplay', 'script-review', 'animation', 'replay', 'scene-video']),
+  purpose: z.enum(['initial', 'correction', 'visual-repair']),
+  category: z.enum(providerPromptFailureCategories).optional(),
+  httpStatus: z.number().int().min(400).max(599).optional(),
+  modelUnavailable: z.literal(true).optional()
+})
+export type ResearchFilmProviderFailure = z.infer<typeof researchFilmProviderFailureSchema>
+export const researchFilmAnimationFailureSchema = z.strictObject({
+  animationFile: z.string().regex(/^anims\/[a-zA-Z0-9][\w-]{0,100}\.js$/u),
+  role: z.enum(['shared', 'scene']),
+  completed: z.number().int().min(0).max(16),
+  total: z.number().int().min(1).max(16),
+  category: z.enum(['markup', 'syntax']),
+  syntaxMessage: z.string().max(400)
+})
 export type ResearchVideoPresentationStatus = {
   canResume?: boolean
+  sourceChanged?: true
   filmStep?: number
   narrationDownload?: LocalModelSnapshot
   generationBlock?: 'unavailable' | 'empty' | 'awaiting-reply' | 'busy'
@@ -55,6 +77,8 @@ export type ResearchVideoPresentationStatus = {
   progress?: ResearchVideoProgress
   result?: ResearchVideoPresentation
   error?: string
+  providerFailure?: ResearchFilmProviderFailure
+  animationFailure?: FilmAnimationSyntaxFailure
   preflightError?: string
 }
 

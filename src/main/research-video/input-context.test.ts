@@ -139,6 +139,27 @@ it('bounds replay context without losing actor identity or inventing evidence re
   expect(replay).toEqual(before)
 })
 
+it('budgets staged files as whole entries and preserves the validation manifest', () => {
+  const stagedFiles = Array.from(
+    { length: 120 },
+    (_, index) => 'figures/' + String(index).padStart(3, '0') + '-measurement-summary.svg'
+  )
+  const payload = { source, stagedFiles }
+  const original = structuredClone(payload)
+  const instructions = 'Use staged files.'
+  const prompt = prepareResearchFilmPrompt(payload, instructions, 2500, count)
+  const projected = JSON.parse(prompt)
+  expect(count(prompt) + count(instructions)).toBeLessThanOrEqual(2500)
+  expect(projected.stagedFiles.length).toBeGreaterThan(0)
+  expect(projected.stagedFilesOmitted).toBeGreaterThan(0)
+  expect(projected.stagedFilesOmitted + projected.stagedFiles.length).toBe(stagedFiles.length)
+  expect(projected.stagedFiles).toEqual(stagedFiles.slice(0, projected.stagedFiles.length))
+  expect(projected.source.messages.map((message: { i: number }) => message.i)).toEqual(
+    expect.arrayContaining([0, 11])
+  )
+  expect(payload).toEqual(original)
+})
+
 it('budgets code, output and file previews while retaining the core evidence', () => {
   const base = { messageId: 'm', title: 'Record', text: 'Evidence. '.repeat(2000) }
   const replay = {
