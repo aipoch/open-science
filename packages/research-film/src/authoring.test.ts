@@ -75,6 +75,10 @@ const spec = {
 
 it.each([
   ['水位從二十公分升至二十五公分。', true],
+  ['请 compare the water level 结果', true],
+  ['请 compare the values in 结果.csv', true],
+  ['Compare `水位` with the sample at https://example.test/结果', false],
+  ['Inspect the following sample:\n```js\nconst sample = "水位"\n```', false],
   ['Read the file `结果.html` and examine the graph.', false],
   ['Open 结果.csv', false],
   ['Open reports/结果.csv and compare it with 数据.json.', false],

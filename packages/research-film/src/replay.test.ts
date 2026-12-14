@@ -89,29 +89,33 @@ it('preserves an optional Chinese caption while keeping replay narration English
   expect(parsed.scenes[0]?.narrationZh).toBe('用户询问了降雨。')
 })
 
-it('repairs an English-only replay of a Chinese human input while preserving the evidence references', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'replay-zh-'))
-  roots.push(directory)
-  const input = structuredClone(source)
-  input.replay!.events[0].text = '请分析降雨结果。'
-  const fixed = {
-    ...spec,
-    scenes: spec.scenes.map((scene) => ({ ...scene, narrationZh: '用户询问了降雨情况。' }))
+it.each(['请分析降雨结果。', '请 compare the water level 结果'])(
+  'repairs an English-only replay of %s while preserving the evidence references',
+  async (text) => {
+    const directory = await mkdtemp(join(tmpdir(), 'replay-zh-'))
+    roots.push(directory)
+    const input = structuredClone(source)
+    input.replay!.events[0].text = text
+    const fixed = {
+      ...spec,
+      scenes: spec.scenes.map((scene) => ({ ...scene, narrationZh: '用户询问了降雨情况。' }))
+    }
+    const infer = vi
+      .fn()
+      .mockResolvedValueOnce(JSON.stringify(spec))
+      .mockResolvedValueOnce(JSON.stringify(fixed))
+    const draft = await authorResearchFilmSource({
+      source: input,
+      directory,
+      signal: new AbortController().signal,
+      author: createResearchFilmAuthor(infer)
+    })
+    expect(infer).toHaveBeenCalledTimes(2)
+    expect(infer.mock.calls[0][1]).toContain('This conversation requires bilingual captions.')
+    expect(infer.mock.calls[1][2].correction.error).toContain('s1.narrationZh')
+    expect(JSON.parse(await readFile(draft.specPath, 'utf8'))).toEqual(fixed)
   }
-  const infer = vi
-    .fn()
-    .mockResolvedValueOnce(JSON.stringify(spec))
-    .mockResolvedValueOnce(JSON.stringify(fixed))
-  const draft = await authorResearchFilmSource({
-    source: input,
-    directory,
-    signal: new AbortController().signal,
-    author: createResearchFilmAuthor(infer)
-  })
-  expect(infer).toHaveBeenCalledTimes(2)
-  expect(infer.mock.calls[1][2].correction.error).toContain('s1.narrationZh')
-  expect(JSON.parse(await readFile(draft.specPath, 'utf8'))).toEqual(fixed)
-})
+)
 it('provides ordered source positions and identifies the repeated reference when requesting correction', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'replay-authoring-'))
   roots.push(directory)

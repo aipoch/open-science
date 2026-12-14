@@ -27,8 +27,7 @@ function hasChineseProse(markdown: string): boolean {
     )
   return prose.split(/[.!?。！？\n]/u).some((sentence) => {
     if (/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(sentence)) return false
-    const han = sentence.match(/\p{Script=Han}/gu)?.length ?? 0
-    return han >= 2 && han >= (sentence.match(/\p{Script=Latin}+/gu)?.length ?? 0)
+    return HAN.test(sentence)
   })
 }
 
