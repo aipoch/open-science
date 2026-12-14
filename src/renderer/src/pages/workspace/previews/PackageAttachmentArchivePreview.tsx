@@ -35,17 +35,17 @@ const resourceBadge = {
   skill: {
     label: 'Skill',
     icon: ScrollText,
-    color: 'bg-attachment-skill-surface text-attachment-skill-foreground'
+    color: 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
   },
   connector: {
     label: 'Connector',
     icon: Plug,
-    color: 'bg-attachment-connector-surface text-attachment-connector-foreground'
+    color: 'bg-violet-50 text-violet-800 dark:bg-violet-950 dark:text-violet-300'
   },
   specialist: {
     label: 'Specialist',
     icon: Users,
-    color: 'bg-attachment-specialist-surface text-attachment-specialist-foreground'
+    color: 'bg-blue-50 text-blue-800 dark:bg-blue-950 dark:text-blue-300'
   }
 } as const
 
