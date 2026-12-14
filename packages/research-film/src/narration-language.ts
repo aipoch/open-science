@@ -77,7 +77,7 @@ export function assertEnglishVideoSpec(spec: VideoSpec): void {
         `scene ${sceneIndex + 1} line ${lineIndex + 1} caption`
       )
       assertEnglishNarrationText(
-        line.say ?? line.caption,
+        line.say || line.caption,
         `scene ${sceneIndex + 1} line ${lineIndex + 1} narration`
       )
     }
