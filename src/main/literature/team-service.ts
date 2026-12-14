@@ -555,7 +555,6 @@ export class TeamLiteratureService {
             run
           )
           remote.item.collection_ids.push(collectionId)
-          remote.item.metadata_revision += 1
         }
       }
 
@@ -598,7 +597,25 @@ export class TeamLiteratureService {
           }
         }
       }
-      await db.$transaction((tx) => this.link(tx, remote, local.id, run))
+      const bibliographicReconciled = !remote.reused || Boolean(remote.metadata_updated)
+      await db.$transaction(async (tx) => {
+        let syncedRevision = remote.item.metadata_revision
+        if (!bibliographicReconciled) {
+          const existingLink = await tx.teamLiteratureLocalLink.findUnique({
+            where: {
+              teamScopeKey_remoteItemId: {
+                teamScopeKey: run.teamScopeKey,
+                remoteItemId: remote.item.id
+              }
+            },
+            select: { localItemId: true, syncedMetadataRevision: true }
+          })
+          // 复用已有团队条目且未覆盖远端元数据时，不伪造已同步版本：保留既有同步版本或标 0 以便后续触发同步。
+          syncedRevision =
+            existingLink?.localItemId === local.id ? existingLink.syncedMetadataRevision : 0
+        }
+        await this.link(tx, remote, local.id, run, syncedRevision)
+      })
       items.push({
         localItemId: local.id,
         remoteItemId: remote.item.id,

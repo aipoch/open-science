@@ -217,7 +217,7 @@ export const teamLiteratureConflictDetailSchema = z.object({
 
 export const teamLiteratureLocalLinkStateSchema = z.strictObject({
   localItemId: localId,
-  syncedMetadataRevision: revision,
+  syncedMetadataRevision: count,
   hasRemoteUpdate: z.boolean()
 })
 
@@ -417,7 +417,7 @@ export const teamLiteratureResponses = {
     localItemId: localId,
     created: z.boolean(),
     synced: z.boolean(),
-    syncedMetadataRevision: revision
+    syncedMetadataRevision: count
   }),
   syncTeamResources: z.strictObject({
     journalsSynced: count,

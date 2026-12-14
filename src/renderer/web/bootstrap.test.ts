@@ -175,6 +175,14 @@ const longRunningOperations = [
     invoke: (api: WebApi) => api.literature.collect({ kind: 'zotero-preview' })
   },
   {
+    channel: 'literature:team',
+    result: {
+      ok: true,
+      data: { journalsSynced: 0, journalsRemoved: 0, stylesSynced: 0, stylesRemoved: 0 }
+    },
+    invoke: (api: WebApi) => api.literature.team({ action: 'syncTeamResources' })
+  },
+  {
     channel: 'storage:migrate',
     result: { ok: true, cleanupPending: false },
     invoke: (api: WebApi) => api.storage.migrate('migration-target')

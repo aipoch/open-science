@@ -1343,4 +1343,96 @@ describe('Team literature service', () => {
     })
     expect(link?.syncedMetadataRevision).toBe(2)
   })
+
+  it('strips private PDF downloadUrl metadata when sharing without attachments and keeps reused items marked for sync', async () => {
+    const remote = detail()
+    remote.item.metadata_revision = 3
+    remote.item.title = 'Remote revised title'
+    let sharedSources: unknown
+    const fetch: typeof globalThis.fetch = async (url, init) => {
+      const path = new URL(String(url)).pathname
+      if (init?.method === 'POST' && path.endsWith('/items')) {
+        const body = JSON.parse(String(init.body))
+        sharedSources = body.sources
+        return json({ ...remote, reused: true, metadata_updated: false })
+      }
+      return json(remote)
+    }
+    const { catalog, db, service } = await fixture(fetch)
+    const {
+      itemIds: [localItemId]
+    } = await catalog.importLinkedItem(
+      literatureItemInputSchema.parse({
+        title: 'Local outdated title',
+        itemType: 'journalArticle'
+      }),
+      [
+        {
+          provider: 'agent-pdf',
+          rawMetadata: {
+            fullText: {
+              license: 'cc-by',
+              downloadUrl: 'https://private.example.test/file.pdf?token=secret-token'
+            }
+          }
+        }
+      ],
+      async () => {}
+    )
+
+    await expect(
+      service.execute({
+        action: 'shareFromLocal',
+        localItemIds: [localItemId],
+        collectionIds: [],
+        includeAttachments: false,
+        duplicatePolicy: 'reuse'
+      })
+    ).resolves.toMatchObject({
+      ok: true,
+      data: { items: [{ localItemId, remoteItemId: itemId, reused: true }] }
+    })
+
+    // PDF acquisition downloadUrl must not be forwarded to the team server.
+    expect(sharedSources).toEqual([
+      {
+        provider: 'agent-pdf',
+        rawMetadata: { fullText: { license: 'cc-by' } }
+      }
+    ])
+
+    // Reusing an unapplied remote record leaves syncedMetadataRevision at 0 so updates can sync.
+    const scopeKey = buildTeamLiteratureScopeKey(serverUrl, org)
+    const link = await db.teamLiteratureLocalLink.findUnique({
+      where: { teamScopeKey_remoteItemId: { teamScopeKey: scopeKey, remoteItemId: itemId } }
+    })
+    expect(link?.syncedMetadataRevision).toBe(0)
+    await expect(service.execute({ action: 'get', itemId })).resolves.toMatchObject({
+      ok: true,
+      data: { localLink: { localItemId, syncedMetadataRevision: 0, hasRemoteUpdate: true } }
+    })
+    await expect(
+      service.execute({ action: 'materializeToLocal', itemId, syncIfOutdated: true })
+    ).resolves.toMatchObject({
+      ok: true,
+      data: { localItemId, synced: true, syncedMetadataRevision: 3 }
+    })
+    expect((await catalog.get(localItemId))?.item.title).toBe('Remote revised title')
+
+    // If the remote record advances later and the user reuses again, preserve revision 3.
+    remote.item.metadata_revision = 4
+    await expect(
+      service.execute({
+        action: 'shareFromLocal',
+        localItemIds: [localItemId],
+        collectionIds: [],
+        includeAttachments: false,
+        duplicatePolicy: 'reuse'
+      })
+    ).resolves.toMatchObject({ ok: true })
+    const afterSecondReuse = await db.teamLiteratureLocalLink.findUnique({
+      where: { teamScopeKey_remoteItemId: { teamScopeKey: scopeKey, remoteItemId: itemId } }
+    })
+    expect(afterSecondReuse?.syncedMetadataRevision).toBe(3)
+  })
 })

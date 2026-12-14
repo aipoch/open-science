@@ -81,54 +81,65 @@ const metadataDraft = (detail: TeamLiteratureItemDetail): MetadataDraft => ({
 })
 
 type MetadataPatch = {
-  itemType: TeamLiteratureItemDetail['item']['itemType']
-  title: string
-  abstract: string
-  issued_text: string
-  issued_year: number | null
-  container_title: string
-  url: string
-  identifiers: TeamLiteratureItemDetail['item']['identifiers']
+  itemType?: TeamLiteratureItemDetail['item']['itemType']
+  title?: string
+  abstract?: string
+  issued_text?: string
+  issued_year?: number | null
+  container_title?: string
+  url?: string
+  identifiers?: TeamLiteratureItemDetail['item']['identifiers']
 }
 
-const draftItem = (draft: MetadataDraft, detail: TeamLiteratureItemDetail): MetadataPatch => {
+/**
+ * 仅构造用户实际修改过的书目字段补丁，避免覆盖未编辑的附加 DOI、文本型出版日期或并发修改。
+ */
+const draftItem = (
+  draft: MetadataDraft,
+  baseDetail: TeamLiteratureItemDetail,
+  targetDetail: TeamLiteratureItemDetail = baseDetail
+): MetadataPatch => {
+  const base = metadataDraft(baseDetail)
+  const patch: MetadataPatch = {}
+  const trimmedTitle = draft.title.trim()
+  if (trimmedTitle !== base.title.trim()) patch.title = trimmedTitle
+  if (draft.abstract !== base.abstract) patch.abstract = draft.abstract
+  if (draft.containerTitle !== base.containerTitle) patch.container_title = draft.containerTitle
+  if (draft.url !== base.url) patch.url = draft.url
+
   const trimmedYear = draft.year.trim()
-  const parsedYear = Number(trimmedYear)
-  const hasValidYear =
-    trimmedYear !== '' && Number.isInteger(parsedYear) && parsedYear >= 1 && parsedYear <= 9999
-  const issuedYear = trimmedYear === '' ? null : hasValidYear ? parsedYear : detail.item.issued_year
-  const issuedText =
-    trimmedYear === ''
-      ? ''
-      : hasValidYear && parsedYear === detail.item.issued_year
-        ? detail.item.issued_text
-        : hasValidYear
-          ? trimmedYear
-          : detail.item.issued_text
-  const existingDoi = detail.item.identifiers.find(({ scheme }) => scheme.toLowerCase() === 'doi')
-  const trimmedDoi = draft.doi.trim()
-  const identifiers = [
-    ...detail.item.identifiers.filter(({ scheme }) => scheme.toLowerCase() !== 'doi'),
-    ...(trimmedDoi
-      ? [
-          {
-            scheme: 'doi',
-            value: trimmedDoi,
-            ...(existingDoi?.isPrimary ? { isPrimary: true } : {})
-          }
-        ]
-      : [])
-  ]
-  return {
-    itemType: detail.item.itemType,
-    title: draft.title.trim(),
-    abstract: draft.abstract,
-    issued_text: issuedText,
-    issued_year: issuedYear,
-    container_title: draft.containerTitle,
-    url: draft.url,
-    identifiers
+  if (trimmedYear !== base.year.trim()) {
+    const parsedYear = Number(trimmedYear)
+    const hasValidYear =
+      trimmedYear !== '' && Number.isInteger(parsedYear) && parsedYear >= 1 && parsedYear <= 9999
+    if (trimmedYear === '') {
+      patch.issued_year = null
+      patch.issued_text = ''
+    } else if (hasValidYear) {
+      patch.issued_year = parsedYear
+      patch.issued_text = trimmedYear
+    }
   }
+
+  const trimmedDoi = draft.doi.trim()
+  if (trimmedDoi !== base.doi.trim()) {
+    const nextIdentifiers = [...targetDetail.item.identifiers]
+    const firstDoiIndex = nextIdentifiers.findIndex(({ scheme }) => scheme.toLowerCase() === 'doi')
+    if (trimmedDoi) {
+      if (firstDoiIndex >= 0) {
+        nextIdentifiers[firstDoiIndex] = {
+          ...nextIdentifiers[firstDoiIndex],
+          value: trimmedDoi
+        }
+      } else {
+        nextIdentifiers.push({ scheme: 'doi', value: trimmedDoi })
+      }
+    } else if (firstDoiIndex >= 0) {
+      nextIdentifiers.splice(firstDoiIndex, 1)
+    }
+    patch.identifiers = nextIdentifiers
+  }
+  return patch
 }
 
 // 团队元数据编辑器内的冲突字段比较。只展示用户可理解的字段。
@@ -197,7 +208,6 @@ export function TeamLiteratureDetailDialog({
   const [savingMetadata, setSavingMetadata] = useState(false)
   const [metadataError, setMetadataError] = useState<string>()
   const [conflict, setConflict] = useState<TeamLiteratureConflictDetail>()
-  const [pendingItem, setPendingItem] = useState<MetadataPatch>()
   const [readingStatus, setReadingStatus] = useState<'unread' | 'reading' | 'read'>('unread')
   const [rating, setRating] = useState(0)
   const [note, setNote] = useState('')
@@ -243,7 +253,6 @@ export function TeamLiteratureDetailDialog({
     setEditing(false)
     setDraft(undefined)
     setConflict(undefined)
-    setPendingItem(undefined)
     setMetadataError(undefined)
     setPrivateStatus(undefined)
     setSyncFeedback(undefined)
@@ -285,7 +294,6 @@ export function TeamLiteratureDetailDialog({
     setEditing(false)
     setDraft(undefined)
     setConflict(undefined)
-    setPendingItem(undefined)
     setReadingStatus(detail.user_state.reading_status)
     setRating(detail.user_state.rating)
     setNote(detail.user_state.personal_note)
@@ -331,11 +339,14 @@ export function TeamLiteratureDetailDialog({
     return undefined
   })()
 
-  const saveMetadata = async (
-    item: ReturnType<typeof draftItem>,
-    expectedRevision: number
-  ): Promise<void> => {
+  const saveMetadata = async (item: MetadataPatch, expectedRevision: number): Promise<void> => {
     if (!detail || savingMetadata) return
+    if (Object.keys(item).length === 0) {
+      setEditing(false)
+      setConflict(undefined)
+      setDraft(undefined)
+      return
+    }
     const targetItemId = detail.item.id
     const targetConnection = controller.connectionKey
     setSavingMetadata(true)
@@ -351,7 +362,6 @@ export function TeamLiteratureDetailDialog({
     if (!result.ok) {
       if (result.error === 'REVISION_CONFLICT' && result.conflict?.current_item) {
         setConflict(result.conflict)
-        setPendingItem(item)
         return
       }
       setMetadataError(errorText(result.error))
@@ -360,7 +370,6 @@ export function TeamLiteratureDetailDialog({
     setDetail(result.data, targetConnection)
     setEditing(false)
     setConflict(undefined)
-    setPendingItem(undefined)
     setDraft(undefined)
     onChanged()
   }
@@ -369,7 +378,6 @@ export function TeamLiteratureDetailDialog({
     if (!detail) return
     setDraft(metadataDraft(detail))
     setConflict(undefined)
-    setPendingItem(undefined)
     setMetadataError(undefined)
     setEditing(true)
   }
@@ -843,7 +851,7 @@ export function TeamLiteratureDetailDialog({
                   {t('Save')}
                 </Button>
               </div>
-              {conflict?.current_item && draft && pendingItem ? (
+              {conflict?.current_item && draft ? (
                 <div className="rounded-xl border border-border-300/80 bg-bg-000 p-3">
                   <h5 className="text-sm font-semibold">{t('Resolve metadata conflict')}</h5>
                   <p className="mt-1 text-sm text-muted-foreground">
@@ -878,7 +886,6 @@ export function TeamLiteratureDetailDialog({
                       size="sm"
                       onClick={() => {
                         setConflict(undefined)
-                        setPendingItem(undefined)
                         setDraft(undefined)
                         setEditing(false)
                         refreshDetail()
@@ -890,12 +897,15 @@ export function TeamLiteratureDetailDialog({
                     <Button
                       type="button"
                       size="sm"
-                      onClick={() =>
+                      disabled={savingMetadata || !draft.title.trim()}
+                      onClick={() => {
+                        const latest = conflict.current_item
+                        if (!latest || !detail) return
                         void saveMetadata(
-                          pendingItem,
-                          conflict.current_item!.item.metadata_revision
+                          draftItem(draft, detail, latest),
+                          latest.item.metadata_revision
                         )
-                      }
+                      }}
                     >
                       {t('Overwrite with my changes')}
                     </Button>

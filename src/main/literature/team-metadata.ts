@@ -35,7 +35,12 @@ const privateFields = new Set([
   'annotation',
   'annotations',
   'pdfannotation',
-  'pdfannotations'
+  'pdfannotations',
+  'downloadurl',
+  'pdfdownloadurl',
+  'signedurl',
+  'accesstoken',
+  'authorization'
 ])
 
 // 来源证据和类型字段允许嵌套 JSON。逐层移除私有阅读状态和批注。

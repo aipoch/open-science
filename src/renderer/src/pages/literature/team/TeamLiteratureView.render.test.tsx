@@ -516,3 +516,52 @@ it('renders cyclic team collections without overflowing the call stack', async (
   expect(screen.getByRole('button', { name: 'Cycle Beta' })).not.toBeNull()
   expect(screen.getByRole('button', { name: 'Self Cycle' })).not.toBeNull()
 })
+
+it('clears previous team rows and selections immediately when switching authenticated connections', async () => {
+  const executeA = vi.fn(async (request: { action: string }) => {
+    if (request.action === 'list') {
+      return { ok: true, data: { total: 1, page: 1, page_size: 25, items: [row] } }
+    }
+    return { ok: false, error: 'unavailable' }
+  }) as unknown as TeamLiteratureController['execute']
+  const executeB = vi.fn(async () => ({
+    ok: false,
+    error: 'network'
+  })) as unknown as TeamLiteratureController['execute']
+
+  const makeController = (
+    connectionKey: string,
+    orgName: string,
+    execute: TeamLiteratureController['execute']
+  ): TeamLiteratureController => ({
+    ...controllerWith(execute),
+    connectionKey,
+    orgName
+  })
+
+  const view = render(
+    <TeamLiteratureView
+      controller={makeController('conn-a', 'Example Lab', executeA)}
+      target={{ kind: 'all' }}
+      onSelectTarget={vi.fn()}
+      onBack={vi.fn()}
+      onPreview={vi.fn()}
+    />,
+    { wrapper: TooltipProvider }
+  )
+  expect(await screen.findByText('Shared paper')).not.toBeNull()
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Select Shared paper' }))
+  expect(screen.getByText('1 reference selected')).not.toBeNull()
+
+  view.rerender(
+    <TeamLiteratureView
+      controller={makeController('conn-b', 'Other Lab', executeB)}
+      target={{ kind: 'all' }}
+      onSelectTarget={vi.fn()}
+      onBack={vi.fn()}
+      onPreview={vi.fn()}
+    />
+  )
+  await waitFor(() => expect(screen.queryByText('Shared paper')).toBeNull())
+  expect(screen.queryByText('1 reference selected')).toBeNull()
+})

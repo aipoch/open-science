@@ -211,6 +211,119 @@ it('resolves a metadata revision conflict with the latest team revision', async 
   )
 })
 
+it('preserves unedited identifiers and textual dates, and submits post-conflict draft edits on overwrite', async () => {
+  const multiIdDetail = {
+    ...detail,
+    item: {
+      ...detail.item,
+      issued_year: null,
+      issued_text: 'in press',
+      identifiers: [
+        { scheme: 'doi', value: '10.1000/primary', isPrimary: true },
+        { scheme: 'doi', value: '10.1000/secondary' },
+        { scheme: 'pmid', value: '12345678' }
+      ]
+    }
+  }
+  const latestWithConcurrentId = {
+    ...multiIdDetail,
+    item: {
+      ...multiIdDetail.item,
+      title: 'Concurrent team title',
+      metadata_revision: 2,
+      identifiers: [...multiIdDetail.item.identifiers, { scheme: 'pmcid', value: 'PMC999999' }]
+    }
+  }
+  const patchRequests: Array<{
+    expectedMetadataRevision?: number
+    item?: Record<string, unknown>
+  }> = []
+  const execute = vi.fn(
+    async (request: {
+      action: string
+      expectedMetadataRevision?: number
+      item?: Record<string, unknown>
+    }) => {
+      if (request.action === 'get') return { ok: true, data: multiIdDetail }
+      if (request.action === 'patch') {
+        patchRequests.push({
+          expectedMetadataRevision: request.expectedMetadataRevision,
+          item: request.item
+        })
+        if (request.expectedMetadataRevision === 1) {
+          return {
+            ok: false,
+            error: 'REVISION_CONFLICT',
+            conflict: { current_item: latestWithConcurrentId }
+          }
+        }
+        return {
+          ok: true,
+          data: {
+            ...latestWithConcurrentId,
+            item: {
+              ...latestWithConcurrentId.item,
+              ...request.item,
+              metadata_revision: 3
+            }
+          }
+        }
+      }
+      return { ok: false, error: 'unavailable' }
+    }
+  ) as unknown as TeamLiteratureController['execute']
+
+  render(
+    <TeamLiteratureDetailDialog
+      itemId="item-1"
+      controller={controllerWith(execute)}
+      onClose={vi.fn()}
+      onChanged={vi.fn()}
+      onPreview={vi.fn()}
+      onLinkToProject={vi.fn()}
+      onSaveToPersonal={vi.fn()}
+      onReadWithAgent={vi.fn()}
+    />
+  )
+
+  expect(await screen.findByText('The shared abstract.')).not.toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Edit metadata' }))
+  fireEvent.change(screen.getByRole('textbox', { name: 'Title' }), {
+    target: { value: 'Initial edited title' }
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+  // First patch only sends the edited title, preserving issued_text ('in press') and all identifiers.
+  expect(await screen.findByText('Resolve metadata conflict')).not.toBeNull()
+  expect(patchRequests[0]).toEqual({
+    expectedMetadataRevision: 1,
+    item: { title: 'Initial edited title' }
+  })
+
+  // Edit title and primary DOI after seeing the conflict, then overwrite.
+  fireEvent.change(screen.getByRole('textbox', { name: 'Title' }), {
+    target: { value: 'Refined post-conflict title' }
+  })
+  fireEvent.change(screen.getByRole('textbox', { name: 'DOI' }), {
+    target: { value: '10.1000/updated-primary' }
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Overwrite with my changes' }))
+
+  await waitFor(() => expect(patchRequests).toHaveLength(2))
+  expect(patchRequests[1]).toEqual({
+    expectedMetadataRevision: 2,
+    item: {
+      title: 'Refined post-conflict title',
+      identifiers: [
+        { scheme: 'doi', value: '10.1000/updated-primary', isPrimary: true },
+        { scheme: 'doi', value: '10.1000/secondary' },
+        { scheme: 'pmid', value: '12345678' },
+        { scheme: 'pmcid', value: 'PMC999999' }
+      ]
+    }
+  })
+})
+
 it('clears stale detail when switching to another item while loading or on error', async () => {
   let resolveSecond!: (value: { ok: false; error: 'network' }) => void
   const execute = vi.fn((request: { action: string; itemId?: string }) => {

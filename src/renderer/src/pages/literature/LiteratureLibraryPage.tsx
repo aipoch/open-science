@@ -433,12 +433,14 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     }
   })
 
-  // 团队登录状态或组织切换时，立即关闭未确认的共享弹窗并刷新引文样式（移除旧团队样式）。
+  // 团队登录状态或组织切换时，立即关闭未确认的共享弹窗、团队预览并重置团队视图和引文样式。
   const previousTeamConnectionRef = useRef(team.connectionKey)
   useEffect(() => {
     if (previousTeamConnectionRef.current === team.connectionKey) return
     previousTeamConnectionRef.current = team.connectionKey
     setSharePending(undefined)
+    setTeamTarget({ kind: 'all' })
+    setPreviewItem((current) => (current?.id.startsWith('team:') ? undefined : current))
     setCitationStyles((current) => {
       if (!current) return current
       const next = current.filter(({ source }) => source !== 'team')
@@ -1910,6 +1912,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
           ) : null}
           {teamOpen ? (
             <TeamLiteratureView
+              key={team.connectionKey}
               controller={team}
               target={teamTarget}
               onSelectTarget={openTeamLibrary}

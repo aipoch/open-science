@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { StrictMode } from 'react'
 import { useThemeStore } from '@/stores/theme-store'
+import { useSettingsStore } from '@/stores/settings-store'
 import { literatureItemInputSchema } from '@aipoch/literature-library/item'
 import type { LiteratureItemView } from '@aipoch/literature-library/contracts'
 import {
@@ -1121,5 +1122,46 @@ describe('Paper overview in reference details', () => {
         coverage === 'full-text' ? 'Based on full text' : 'Based on selected passages'
       )
     ).toBeTruthy()
+  })
+
+  it('clears a displayed shared team overview when switching organizations or signing out', async () => {
+    const previousTeam = useSettingsStore.getState().team
+    useSettingsStore.setState({
+      team: {
+        state: 'authenticated',
+        serverUrl: 'https://team.example.test',
+        orgId: 'org-a',
+        accountId: 'user-1'
+      }
+    })
+    readOverview.mockResolvedValueOnce({
+      ...result,
+      sharedLanguage: 'zh-Hans',
+      sections: { ...result.sections, results: 'Org A shared finding' }
+    })
+    readOverview.mockResolvedValueOnce({
+      sourceKey: literatureOverviewSource(item).key,
+      issue: 'not-generated'
+    })
+    try {
+      render(<LiteratureOverview item={item} />)
+      expect(await screen.findByText('Org A shared finding')).toBeTruthy()
+      expect(screen.getByText('Shared AI overview')).toBeTruthy()
+
+      act(() => {
+        useSettingsStore.setState({
+          team: {
+            state: 'authenticated',
+            serverUrl: 'https://team.example.test',
+            orgId: 'org-b',
+            accountId: 'user-2'
+          }
+        })
+      })
+      await waitFor(() => expect(screen.queryByText('Org A shared finding')).toBeNull())
+      expect(screen.queryByText('Shared AI overview')).toBeNull()
+    } finally {
+      useSettingsStore.setState({ team: previousTeam })
+    }
   })
 })

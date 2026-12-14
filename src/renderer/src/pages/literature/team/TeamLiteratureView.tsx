@@ -116,6 +116,7 @@ export function TeamLiteratureView({
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(new Set())
   const [toast, setToast] = useState<{ title: string; detail?: string }>()
   const refreshGeneration = useRef(0)
+  const previousConnectionKey = useRef(controller.connectionKey)
   const trash = target.kind === 'trash'
   const collectionId = target.kind === 'collection' ? target.collectionId : undefined
 
@@ -123,6 +124,26 @@ export function TeamLiteratureView({
     const timer = setTimeout(() => setAppliedQuery(query.trim()), 250)
     return () => clearTimeout(timer)
   }, [query])
+
+  useEffect(() => {
+    if (previousConnectionKey.current === controller.connectionKey) return
+    previousConnectionKey.current = controller.connectionKey
+    refreshGeneration.current += 1
+    // 切换账号或组织时立即清空旧团队数据与待执行操作，防止跨组织串显或误提交。
+    setRows([])
+    setTotal(0)
+    setListError(undefined)
+    setSelected(new Set())
+    setDetailId(undefined)
+    setCreateOpen(false)
+    setPendingProject(undefined)
+    setProjectBusy(false)
+    setPendingDelete(undefined)
+    setDeleting(false)
+    setBusyIds(new Set())
+    setToast(undefined)
+    setPage(1)
+  }, [controller.connectionKey])
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 筛选或范围变化时回到第一页并清空选择。
@@ -135,6 +156,7 @@ export function TeamLiteratureView({
       // eslint-disable-next-line react-hooks/set-state-in-effect -- 退出团队后清空团队列表。
       setRows([])
       setTotal(0)
+      setLoading(false)
       return
     }
     const generation = ++refreshGeneration.current
@@ -182,9 +204,12 @@ export function TeamLiteratureView({
 
   useEffect(() => {
     if (controller.isAuthenticated) return
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- 退出团队后立即关闭团队详情。
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- 退出团队后立即关闭团队详情和弹窗。
     setDetailId(undefined)
     setCreateOpen(false)
+    setPendingProject(undefined)
+    setPendingDelete(undefined)
+    setSelected(new Set())
   }, [controller.isAuthenticated])
 
   const allSelected = rows.length > 0 && rows.every((row) => selected.has(row.item.id))

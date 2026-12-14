@@ -12,6 +12,8 @@ import {
 } from '../../../../../shared/literature-overview'
 import { Button } from '@/components/ui/button'
 import { ErrorNotice } from '@/components/error-notice'
+import { useSettingsStore } from '@/stores/settings-store'
+import { buildTeamConnectionKey } from '../../../../../shared/team-cases'
 import { useLiteratureHost } from '../renderer-host'
 
 type OverviewFailure = LiteratureOverviewIssue | 'generation-failed'
@@ -49,6 +51,7 @@ function OverviewContent({
 }: OverviewProps): React.JSX.Element {
   const { t, i18n } = useTranslation()
   const { api } = useLiteratureHost()
+  const teamConnectionKey = useSettingsStore((state) => buildTeamConnectionKey(state.team))
   const [view, setView] = useState<'text' | 'mind-map'>('text')
   const [result, setResult] = useState<LiteratureOverviewData>()
   const [pending, setPending] = useState(false)
@@ -59,9 +62,18 @@ function OverviewContent({
   const readInFlight = useRef(false)
   const sourceInvalidated = useRef(false)
   const generation = useRef(0)
+  const previousTeamConnection = useRef(teamConnectionKey)
   const source = literatureOverviewSource(item)
   const available = source.active && Boolean(item.item.abstract?.trim() || source.document)
   useEffect(() => {
+    const teamChanged = previousTeamConnection.current !== teamConnectionKey
+    previousTeamConnection.current = teamConnectionKey
+    if (teamChanged) {
+      // 切换组织或退出团队时立即清除已展示的团队共享概览，保留本地自生成结果。
+      setResult((currentResult) =>
+        currentResult && 'sharedLanguage' in currentResult ? undefined : currentResult
+      )
+    }
     // A cached result cannot establish that a source rejected by generation is usable again.
     if (sourceInvalidated.current) return
     // A manual generation owns the result; recover the batch save if that generation fails.
@@ -82,14 +94,15 @@ function OverviewContent({
         language: initialLanguage
       })
       .then((saved) => {
-        if (
-          current &&
-          generation.current === initialGeneration &&
-          saved.sourceKey === source.key &&
-          !('issue' in saved)
-        ) {
-          setResult(saved)
+        if (!current || generation.current !== initialGeneration || saved.sourceKey !== source.key)
+          return
+        if ('issue' in saved) {
+          setResult((currentResult) =>
+            currentResult && 'sharedLanguage' in currentResult ? undefined : currentResult
+          )
+          return
         }
+        setResult(saved)
       })
       .catch(() => {
         /* Generation remains available when loading a saved result fails. */
@@ -108,7 +121,8 @@ function OverviewContent({
     i18n.resolvedLanguage,
     i18n.language,
     overviewRevision,
-    readRevision
+    readRevision,
+    teamConnectionKey
   ])
   const generate = async (): Promise<void> => {
     if (busy.current || batchGenerating) return
