@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net'
 import type { ElectronApplication, Locator, Page } from 'playwright'
 import type { RendererFailureReport } from '../src/shared/diagnostics'
 import type { SendAttemptEvent } from '../src/shared/send-attempt-diagnostics'
+import type { PersistedChatSession } from '../src/shared/session-persistence'
 import { createProject } from './certification/helpers'
 import { submitPromptViaUi } from './fixtures/conversation'
 import { test } from './fixtures/electron-app'
@@ -432,7 +433,7 @@ test('continues sending after retrying a refused prompt preparation', async ({ a
     const { sessions } = await window.api.sessions.loadAll()
     return sessions.find((session) => session.projectId === projectId)!.id
   }, projectId)
-  const read = () =>
+  const read = (): Promise<PersistedChatSession | undefined> =>
     page.evaluate((scope) => window.api.sessions.loadOne(scope), { projectId, sessionId })
   await expect.poll(async () => (await read())?.status).toBe('idle')
   const electron = (app as unknown as { application: ElectronApplication }).application
