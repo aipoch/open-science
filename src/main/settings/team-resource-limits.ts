@@ -23,9 +23,7 @@ export const TEAM_RESOURCE_LIMITS = Object.freeze({
   maxModelIdCharacters: 200,
   maxModelNameCharacters: 200,
   serverUrlCharacters: 2_048,
-  installationIdCharacters: 128,
-  // Persisted credential document cap (contains one encrypted JSON payload).
-  documentBytes: 1024 * 1024
+  installationIdCharacters: 128
 })
 
 const utf8Bytes = (value: string): number => Buffer.byteLength(value, 'utf8')

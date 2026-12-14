@@ -12,9 +12,9 @@ import { settingsDocumentReadError } from '../settings/document-read-error'
 import { SETTINGS_RESOURCE_LIMITS } from '../settings/settings-resource-limits'
 import {
   decodeTeamCredentialDocument,
-  TEAM_CREDENTIALS_FILE
-} from '../settings/team-credential-document'
-import { TEAM_RESOURCE_LIMITS } from '../settings/team-resource-limits'
+  TEAM_CREDENTIALS_FILE,
+  teamCredentialDocumentMaxBytes
+} from './team-credential-document'
 import { isRecoverableDurableJsonTemporaryFile } from '@aipoch/durable-files'
 import {
   closeSync,
@@ -40,7 +40,7 @@ const computeAccountInventoryMaxBytes = 64 * 1024 * 1024
 const credentialDocumentLimits = {
   'settings.json': SETTINGS_RESOURCE_LIMITS.documentBytes,
   'credentials.json': DEVICE_CREDENTIAL_RESOURCE_LIMITS.documentBytes,
-  [TEAM_CREDENTIALS_FILE]: TEAM_RESOURCE_LIMITS.documentBytes,
+  [TEAM_CREDENTIALS_FILE]: teamCredentialDocumentMaxBytes,
   [computeAccountFileNames['hugging-face']]: computeAccountInventoryMaxBytes,
   [computeAccountFileNames.modal]: computeAccountInventoryMaxBytes,
   [rayTokenFileName]: rayTokenDocumentMaxBytes

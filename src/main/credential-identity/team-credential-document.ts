@@ -1,6 +1,7 @@
 import { isRecord } from '../value-guards'
 
 export const TEAM_CREDENTIALS_FILE = 'team-credentials.json'
+export const teamCredentialDocumentMaxBytes = 1024 * 1024
 
 export type TeamPreviousSelection = Readonly<{ providerId: string; model?: string }>
 

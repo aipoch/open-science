@@ -8,10 +8,10 @@ import { encryptKey, tryDecryptKey } from './crypto'
 import {
   decodeTeamCredentialDocument,
   TEAM_CREDENTIALS_FILE,
+  teamCredentialDocumentMaxBytes,
   type TeamCredentialDocument,
   type TeamPreviousSelection
-} from './team-credential-document'
-import { TEAM_RESOURCE_LIMITS } from './team-resource-limits'
+} from '../credential-identity/team-credential-document'
 
 // Encrypted-at-rest storage for the optional Team enterprise connection. The document lives next to
 // the existing credentials.json in the app config root. Only the token payload is encrypted (OS
@@ -21,8 +21,11 @@ import { TEAM_RESOURCE_LIMITS } from './team-resource-limits'
 //
 // The plaintext token pair never leaves main: the renderer only receives TeamView.
 
-export { TEAM_CREDENTIALS_FILE } from './team-credential-document'
-export type { TeamCredentialDocument, TeamPreviousSelection } from './team-credential-document'
+export { TEAM_CREDENTIALS_FILE } from '../credential-identity/team-credential-document'
+export type {
+  TeamCredentialDocument,
+  TeamPreviousSelection
+} from '../credential-identity/team-credential-document'
 
 export type TeamStoredSession = Readonly<{
   accessToken: string
@@ -69,7 +72,7 @@ export class TeamCredentialStore {
       decodeTeamCredentialDocument,
       undefined,
       {
-        maxBytes: TEAM_RESOURCE_LIMITS.documentBytes
+        maxBytes: teamCredentialDocumentMaxBytes
       }
     )
     return result.status === 'found' ? result.value : EMPTY_DOCUMENT

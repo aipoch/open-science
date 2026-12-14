@@ -4,7 +4,7 @@ import { safeNetworkErrorCode } from '../settings/provider-failure-observation'
 import { readHarnessErrorDiagnostics, readProviderErrorCode } from '../../shared/failure/contract'
 import { diagnosticText, projectDiagnosticError, type DiagnosticTextOptions } from './detail'
 import { AGENT_FRAMEWORK_ID_VALUES, isAgentFrameworkId } from '../../shared/agent-framework-id'
-import { backendStartupStatusSchema } from '../backend-startup'
+import { backendStartupStatusSchema } from '../diagnostics/backend-startup-status'
 import { credentialFailureClassificationSchema } from '../credential-identity/diagnostic'
 import {
   isProviderPromptFailureCategory,
