@@ -30,6 +30,7 @@ import type {
 } from '../shared/research-video-presentation'
 import {
   filmPreviewRequestSchema,
+  researchFilmAnimationFailureSchema,
   type FilmClientStatus,
   type FilmPreviewRequest
 } from '../shared/research-video-presentation'
@@ -1142,8 +1143,16 @@ async function filmStatusForCaller(
       canResume,
       sourceChanged,
       filmStep,
-      providerFailure
+      providerFailure,
+      animationFailure
     } = await read()
+    // Compiler messages may contain host paths or source text. Only expose validated metadata.
+    const animation =
+      animationFailure &&
+      researchFilmAnimationFailureSchema.safeParse({
+        ...animationFailure,
+        syntaxMessage: ''
+      })
     return {
       generationBlock,
       progress,
@@ -1151,6 +1160,7 @@ async function filmStatusForCaller(
       sourceChanged,
       filmStep,
       providerFailure,
+      ...(animation?.success && { animationFailure: animation.data }),
       ...(error && { error: 'Research film generation failed.' }),
       ...(preflightError && { preflightError: 'Research film generation is unavailable.' }),
       ...(result && {
