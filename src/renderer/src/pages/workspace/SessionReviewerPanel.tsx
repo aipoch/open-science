@@ -30,6 +30,7 @@ import type { ReviewWithChecks, ReviewCheck, ReviewerLogEntry } from '../../../.
 type SessionReviewerPanelProps = {
   review: ReviewWithChecks
   historical?: boolean
+  onBackToConversation?: () => void
   // Check id to highlight/scroll to (from GoToTranscriptIntent). Undefined = no active check.
   activeFindingId: string | undefined
 }
@@ -403,11 +404,16 @@ const StoredReviewerLog = ({ review }: { review: ReviewWithChecks }): React.JSX.
 const SessionReviewerPanel = ({
   review,
   activeFindingId,
-  historical = false
+  historical = false,
+  onBackToConversation
 }: SessionReviewerPanelProps): React.JSX.Element => {
   const { t } = useTranslation()
   const formatDate = useDateTimeFormat()
   const presentedChecks = presentReviewSubmission(review)
+  const incomplete =
+    review.outcome === null &&
+    presentedChecks.length === 0 &&
+    (historical || review.lifecycle === 'error')
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
@@ -417,14 +423,6 @@ const SessionReviewerPanel = ({
         <p className="mt-0.5 text-[11px] text-text-300">
           {review.model} &middot; {formatDate(review.createdAt, 'dateTime')}
         </p>
-        {historical && review.errorMessage ? (
-          <p className="mt-2 text-xs text-status-failure">{review.errorMessage}</p>
-        ) : null}
-        {historical ? (
-          <p className="mt-2 text-xs text-text-300">
-            {t('Recorded review. No new review is run during replay.')}
-          </p>
-        ) : null}
         {review.stale && !historical && (
           <InlineNotice data-testid="reviewer-stale-notice" className="mt-2">
             {t(
@@ -437,27 +435,44 @@ const SessionReviewerPanel = ({
       {/* Scrollable body */}
       <div className="flex-1 overflow-y-auto px-4 py-3 space-y-5">
         {/* Unified Checks list */}
-        <section data-testid="reviewer-checks">
-          <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-text-300">
-            {t('Checks')}
-            {presentedChecks.length > 0 && (
-              <span className="font-normal text-text-400"> &middot; {presentedChecks.length}</span>
+        {incomplete ? (
+          <ErrorNotice
+            inline
+            level="warning"
+            title={t('Review incomplete')}
+            description={t('This reply has no review result yet.')}
+            secondaryButton={
+              onBackToConversation
+                ? { label: t('Back to conversation'), onClick: onBackToConversation }
+                : undefined
+            }
+          />
+        ) : (
+          <section data-testid="reviewer-checks">
+            <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-text-300">
+              {t('Checks')}
+              {presentedChecks.length > 0 && (
+                <span className="font-normal text-text-400">
+                  {' '}
+                  &middot; {presentedChecks.length}
+                </span>
+              )}
+            </h3>
+            {presentedChecks.length === 0 ? (
+              <p className="text-xs text-text-400">{t('No checks recorded.')}</p>
+            ) : (
+              <div className="space-y-2">
+                {presentedChecks.map((presented) => (
+                  <CheckRow
+                    key={presented.key}
+                    check={presented}
+                    isActive={presented.findingId === activeFindingId}
+                  />
+                ))}
+              </div>
             )}
-          </h3>
-          {presentedChecks.length === 0 ? (
-            <p className="text-xs text-text-400">{t('No checks recorded.')}</p>
-          ) : (
-            <div className="space-y-2">
-              {presentedChecks.map((presented) => (
-                <CheckRow
-                  key={presented.key}
-                  check={presented}
-                  isActive={presented.findingId === activeFindingId}
-                />
-              ))}
-            </div>
-          )}
-        </section>
+          </section>
+        )}
 
         {/* Reviewer log section — replaces the old "Full reasoning" prose block */}
         {!historical ? (

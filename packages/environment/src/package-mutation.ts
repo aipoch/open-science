@@ -62,7 +62,9 @@ export type EnvironmentPackageMutationOptions<Target extends EnvironmentMutation
   packageSpawn?: (target: Target, mirror: PackageMirror) => InstallSpawn
   micromambaRunner?: Pick<MicromambaRunner, 'resolve'>
   canSkipInstall: (target: Target) => boolean
-  recheckProcessOwnership?: (target: Target) => InstallResult | undefined
+  recheckProcessOwnership?: (
+    target: Target
+  ) => InstallResult | undefined | Promise<InstallResult | undefined>
   recheckRepair: (target: Target) => { status: 'refused'; result: InstallResult } | undefined
   recheckAuthorization: (
     target: Target
@@ -200,7 +202,8 @@ class EnvironmentPackageMutationOwner<
             result = authorizationRefusal.result
             return result
           }
-          const processRefusal = this.options.recheckProcessOwnership?.(target)
+          const processRefusal = await this.options.recheckProcessOwnership?.(target)
+          signal?.throwIfAborted()
           if (processRefusal) {
             result = processRefusal
             return result

@@ -1,3 +1,11 @@
+import {
+  useWorkspaceTabs,
+  openWorkspaceTab,
+  sessionTab,
+  tabPane,
+  panePreviewId,
+  type WorkspacePane
+} from './workspace-tabs-store'
 import type { PdfAnnotation, PdfAnnotationSource } from '../../../shared/pdf-annotations'
 import { create } from 'zustand'
 import type { NavigationView, ResourceCenterIntent } from '@/lib/settings-navigation'
@@ -7,11 +15,7 @@ import type { CustomizeGoal } from '@/lib/customize-chat'
 import type { ComposerDoc } from '@/pages/workspace/composer/composer-doc'
 
 import { useProjectStore } from './project-store'
-import {
-  dialogPreviewGuardScope,
-  previewLeaveGuards,
-  workbenchPreviewGuardScope
-} from './preview-leave-guard'
+import { previewLeaveGuards, workbenchPreviewGuardScope } from './preview-leave-guard'
 import { createPendingPdfContext, usePreviewWorkbenchStore } from './preview-workbench-store'
 import type { PreviewFileItem } from './preview-workbench-contract'
 import {
@@ -40,6 +44,7 @@ export type MarketplaceListSnapshot = {
 // Workspace owns the mutable composer draft. It projects only the capability Global Search needs,
 // avoiding a second draft model or cross-Project mention handoff.
 export type ArtifactMentionAvailability = {
+  draftKey?: string
   projectId: string
   canMention: boolean
 }
@@ -95,6 +100,7 @@ type NavigationStore = {
   pendingWslSetupAfterProjectCreation: boolean
   // A same-Project Artifact selected from global search. WorkspacePage consumes it once and appends
   // its immutable Version reference to the currently active composer draft.
+  pendingArtifactMentionTarget?: string
   pendingArtifactMention: ProjectFileItem | undefined
   // One user-level Literature Item selected outside Workspace Preview. Library consumes this once
   // and opens its detail without encoding transient UI selection into a route or persisted state.
@@ -142,7 +148,8 @@ type NavigationStore = {
     projectId: string,
     sessionId: string,
     origin: NavigationOrigin,
-    afterNavigate?: () => void
+    afterNavigate?: () => void,
+    targetPane?: WorkspacePane
   ) => boolean
   // Opens a session knowing only its id (e.g. a desktop-notification click); a no-op when the
   // session no longer exists or hasn't loaded yet.
@@ -186,7 +193,7 @@ type NavigationStore = {
   requestWslSetupProjectCreation: () => void
   consumeProjectCreation: () => void
   consumeWslSetupProjectCreation: () => void
-  requestArtifactMention: (file: ProjectFileItem) => void
+  requestArtifactMention: (file: ProjectFileItem, target?: string) => void
   consumeArtifactMention: () => ProjectFileItem | undefined
   consumeLiteratureItem: (expectedItemId?: string) => string | undefined
   consumeLiteratureLibrarySection: () => 'library' | undefined
@@ -284,7 +291,7 @@ const isActiveSession = (projectId: string, sessionId: string): boolean =>
     )
 
 const requestPreviewLeaveForNavigation = (
-  target: { view: NavigationView; projectId?: string },
+  target: { view: NavigationView; projectId?: string; pane?: WorkspacePane },
   action: () => void
 ): boolean => {
   const navigation = useNavigationStore.getState()
@@ -292,19 +299,15 @@ const requestPreviewLeaveForNavigation = (
     navigation.view !== 'workspace' ||
     (target.view === 'workspace' && target.projectId === navigation.activeProjectId)
   if (staysInCurrentWorkspace) {
-    action()
-    return true
+    return previewLeaveGuards.request(
+      target.pane
+        ? workbenchPreviewGuardScope(target.projectId, panePreviewId(target.projectId, target.pane))
+        : undefined,
+      action
+    )
   }
 
-  const preview = usePreviewWorkbenchStore.getState()
-  const dialogScope = dialogPreviewGuardScope(
-    preview.fileDialogItem?.projectId,
-    preview.fileDialogItem?.id
-  )
-  const workbenchScope = workbenchPreviewGuardScope(preview.activeProjectId, preview.activeItemId)
-  return previewLeaveGuards.request(dialogScope, () =>
-    previewLeaveGuards.request(workbenchScope, action)
-  )
+  return previewLeaveGuards.requestAll(action)
 }
 
 // Owns which top-level screen is visible and which project the workspace is scoped to. Session
@@ -494,9 +497,11 @@ export const useNavigationStore = create<NavigationStore>((set, get) => ({
 
   // Opens a specific session inside its project's workspace. An optional continuation runs only
   // after navigation, including when a dirty-preview confirmation deferred it.
-  openSession: (projectId, sessionId, origin, afterNavigate) => {
+  openSession: (projectId, sessionId, origin, afterNavigate, targetPane) => {
     if (!isActiveSession(projectId, sessionId)) return false
-    return requestPreviewLeaveForNavigation({ view: 'workspace', projectId }, () => {
+    const layout = useWorkspaceTabs.getState().projects[projectId]
+    const pane = targetPane ?? (layout && tabPane(layout, sessionTab(sessionId))) ?? 'conversation'
+    return requestPreviewLeaveForNavigation({ view: 'workspace', projectId, pane }, () => {
       if (!isActiveSession(projectId, sessionId)) return false
       const session = useSessionStore
         .getState()
@@ -512,6 +517,9 @@ export const useNavigationStore = create<NavigationStore>((set, get) => ({
         navigationState(state, origin, { view: 'workspace', activeProjectId: projectId })
       )
       usePreviewWorkbenchStore.getState().activateProject(projectId, undefined, true)
+      openWorkspaceTab(projectId, sessionTab(sessionId), targetPane)
+      if (useWorkspaceTabs.getState().projects[projectId]?.preview.active === sessionTab(sessionId))
+        usePreviewWorkbenchStore.getState().openPanel()
       afterNavigate?.()
       return true
     })
@@ -689,16 +697,21 @@ export const useNavigationStore = create<NavigationStore>((set, get) => ({
 
   // Mentions never route between Projects. Keeping this guard at the Navigation boundary prevents a
   // dialog caller from leaking an Artifact locator into whichever composer happens to mount next.
-  requestArtifactMention: (file) =>
+  requestArtifactMention: (file, target) =>
     set((state) =>
-      state.view === 'workspace' && state.activeProjectId === file.projectId
-        ? { pendingArtifactMention: file }
+      state.view === 'workspace' &&
+      state.activeProjectId === file.projectId &&
+      (!target || state.artifactMentionAvailability?.draftKey === target)
+        ? {
+            pendingArtifactMention: file,
+            pendingArtifactMentionTarget: target ?? state.artifactMentionAvailability?.draftKey
+          }
         : state
     ),
 
   consumeArtifactMention: () => {
     const file = get().pendingArtifactMention
-    set({ pendingArtifactMention: undefined })
+    set({ pendingArtifactMention: undefined, pendingArtifactMentionTarget: undefined })
     return file
   },
 

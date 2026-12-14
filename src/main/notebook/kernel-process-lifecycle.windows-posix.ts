@@ -124,6 +124,8 @@ type KernelProcessRecoveryOptions = Readonly<{
   // Scoped recovery only needs to verify receipts that could fence this lane. Omit this for the
   // strict global recovery used before environment mutation.
   targetLaneKey?: string
+  // Targeted environment recovery only settles receipts explicitly matching this environment.
+  targetEnvironment?: string
 }>
 
 type KernelProcessLifecycleOwnerOptions = Readonly<{
@@ -470,6 +472,23 @@ class KernelProcessLifecycleOwner {
     }
   }
 
+  private normalizeEnvironment(name: string): string {
+    if (this.platform === 'win32') return name.toLowerCase().replace(/\.+$/u, '')
+    if (this.platform === 'darwin') return name.toLowerCase()
+    return name
+  }
+
+  private recordMatchesEnvironment(
+    record: KernelProcessRecord,
+    environment: string,
+    { includeUnknown = false }: { includeUnknown?: boolean } = {}
+  ): boolean {
+    if (record.processKey === 'repl') return false
+    const [kind, nameInReceipt] = record.processKey.split(':', 2)
+    if ((kind !== 'python' && kind !== 'r') || !nameInReceipt) return includeUnknown
+    return this.normalizeEnvironment(nameInReceipt) === this.normalizeEnvironment(environment)
+  }
+
   hasReceiptsForEnvironment(
     environment: string,
     {
@@ -477,12 +496,6 @@ class KernelProcessLifecycleOwner {
       activeEpochIds
     }: { previousOwnerOnly?: boolean; activeEpochIds?: ReadonlySet<string> } = {}
   ): boolean {
-    const normalizeEnvironment = (name: string): string => {
-      if (this.platform === 'win32') return name.toLowerCase().replace(/\.+$/u, '')
-      if (this.platform === 'darwin') return name.toLowerCase()
-      return name
-    }
-    const target = normalizeEnvironment(environment)
     try {
       for (const name of readdirSync(this.directory)) {
         if (!name.endsWith('.json')) continue
@@ -495,10 +508,8 @@ class KernelProcessLifecycleOwner {
         ) {
           continue
         }
-        if (record.processKey === 'repl') continue
-        const [kind, nameInReceipt] = record.processKey.split(':', 2)
-        if ((kind !== 'python' && kind !== 'r') || !nameInReceipt) return true
-        if (normalizeEnvironment(nameInReceipt) === target) return true
+        if (this.recordMatchesEnvironment(record, environment, { includeUnknown: true }))
+          return true
       }
       return false
     } catch (error) {
@@ -764,6 +775,12 @@ class KernelProcessLifecycleOwner {
             continue
           }
           if (
+            options.targetEnvironment !== undefined &&
+            !this.recordMatchesEnvironment(ownedIntent, options.targetEnvironment)
+          ) {
+            continue
+          }
+          if (
             ownedIntent.ownerInstanceId === this.ownerInstanceId &&
             this.pendingReceiptIds.has(ownedIntent.receiptId)
           ) {
@@ -803,8 +820,9 @@ class KernelProcessLifecycleOwner {
       if (record.ownerInstanceId === this.ownerInstanceId) continue
       if (
         options.allowUnverifiedReceipts &&
-        options.targetLaneKey !== undefined &&
-        record.laneKey !== options.targetLaneKey
+        ((options.targetLaneKey !== undefined && record.laneKey !== options.targetLaneKey) ||
+          (options.targetEnvironment !== undefined &&
+            !this.recordMatchesEnvironment(record, options.targetEnvironment)))
       ) {
         continue
       }

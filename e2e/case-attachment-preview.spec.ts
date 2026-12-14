@@ -206,7 +206,7 @@ for (const source of ['official', 'team'] as const) {
         await page.route('**/example-1/cover.png', (route) =>
           route.fulfill({ path: catalog.gate + '.png', contentType: 'image/png' })
         )
-        await app.setMainWindowSizeAndViewport(1440, 960)
+        await app.setMainWindowSizeAndViewport(1440, 720)
         await page.getByRole('button', { name: 'Browse all examples' }).click()
         if (team) await page.getByRole('tab', { name: 'team', exact: true }).click()
         const card = page.getByRole('article', { name: title, exact: true })

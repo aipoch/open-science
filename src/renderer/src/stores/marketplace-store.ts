@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { compareSemver } from '@aipoch/specialists'
 import {
   MARKETPLACE_DOCUMENT_INTEGRITY_CODE,
   type MarketplaceSnapshot
@@ -20,17 +21,42 @@ type MarketplaceStoreData = {
 
 type MarketplaceStoreActions = {
   refresh: (options?: { forceRefresh?: boolean }) => Promise<void>
+  recordInstallation: (sourceId: string, specialistId: string, version: string) => void
 }
 
 type MarketplaceStore = MarketplaceStoreData & MarketplaceStoreActions
 
 let latestRefreshRequest = 0
+let pendingInstallReceipts: Map<string, string> | undefined
+const receiptKey = (sourceId: string, specialistId: string): string =>
+  JSON.stringify([sourceId, specialistId])
 
 export const useMarketplaceStore = create<MarketplaceStore>((set) => ({
   snapshot: undefined,
   isRefreshing: false,
   lastRefreshFailed: false,
   integrityFailed: false,
+
+  recordInstallation: (sourceId, specialistId, version) => {
+    // Overlay receipts on in-flight responses without discarding their newer catalog metadata.
+    pendingInstallReceipts?.set(receiptKey(sourceId, specialistId), version)
+    set((state) => ({
+      snapshot: state.snapshot
+        ? {
+            ...state.snapshot,
+            specialists: state.snapshot.specialists.map((item) =>
+              item.sourceId === sourceId && item.id === specialistId
+                ? {
+                    ...item,
+                    installedVersion: version,
+                    updateAvailable: compareSemver(item.version, version) === 1
+                  }
+                : item
+            )
+          }
+        : undefined
+    }))
+  },
 
   refresh: async (options) => {
     // Defensive: keep the view inert if a host surface omits this capability.
@@ -39,6 +65,8 @@ export const useMarketplaceStore = create<MarketplaceStore>((set) => ({
       set({ isRefreshing: false, lastRefreshFailed: true, integrityFailed: false })
       return
     }
+    const receipts = new Map<string, string>()
+    pendingInstallReceipts = receipts
     const requestId = ++latestRefreshRequest
     set({ isRefreshing: true, lastRefreshFailed: false })
     try {
@@ -47,7 +75,24 @@ export const useMarketplaceStore = create<MarketplaceStore>((set) => ({
         ? await window.api.specialist.listMarketplace({ forceRefresh: true })
         : await window.api.specialist.listMarketplace()
       if (requestId !== latestRefreshRequest) return
-      set({ snapshot, isRefreshing: false, lastRefreshFailed: false, integrityFailed: false })
+      set({
+        snapshot: {
+          ...snapshot,
+          specialists: snapshot.specialists.map((item) => {
+            const version = receipts.get(receiptKey(item.sourceId, item.id))
+            return version
+              ? {
+                  ...item,
+                  installedVersion: version,
+                  updateAvailable: compareSemver(item.version, version) === 1
+                }
+              : item
+          })
+        },
+        isRefreshing: false,
+        lastRefreshFailed: false,
+        integrityFailed: false
+      })
     } catch (error) {
       if (requestId !== latestRefreshRequest) return
       // Keep any existing snapshot: stale content stays on screen and the view shows a
@@ -58,6 +103,8 @@ export const useMarketplaceStore = create<MarketplaceStore>((set) => ({
         integrityFailed:
           error instanceof Error && error.message.includes(MARKETPLACE_DOCUMENT_INTEGRITY_CODE)
       })
+    } finally {
+      if (pendingInstallReceipts === receipts) pendingInstallReceipts = undefined
     }
   }
 }))
@@ -65,6 +112,7 @@ export const useMarketplaceStore = create<MarketplaceStore>((set) => ({
 // Exposed for tests: the store is module-level state, so each case pins it back to pristine data.
 export const resetMarketplaceStoreForTests = (): void => {
   latestRefreshRequest += 1
+  pendingInstallReceipts = undefined
   useMarketplaceStore.setState({
     snapshot: undefined,
     isRefreshing: false,

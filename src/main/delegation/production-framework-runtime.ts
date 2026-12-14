@@ -610,7 +610,12 @@ const createProductionDelegatedFrameworkRuntime = (
           if (frameworkId === 'opencode') {
             await makeRuntimeCopyRemovable(runtimeHome)
           }
-          await rm(runtimeHome, { recursive: true, force: true })
+          await rm(runtimeHome, {
+            recursive: true,
+            force: true,
+            maxRetries: 10,
+            retryDelay: 100
+          })
         }
         let processCleanupStarted = false
         const openCodeStoreReleases = new Set<() => void>()

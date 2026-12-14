@@ -1336,7 +1336,7 @@ test('recovers a post-fence receipt persistence failure as uncertain after proce
   const { profile } = await app.captureBrandState()
   const storageRoot = join(dirname(profile), 'storage')
 
-  let sessionId: string | undefined
+  let sessionId: string
   try {
     await sendPrompt(
       page,
@@ -1344,15 +1344,16 @@ test('recovers a post-fence receipt persistence failure as uncertain after proce
       'Reliable post-fence source turn completed.',
       120_000
     )
+    // The fault can disconnect the desktop runtime before another sessions:list call.
+    const row = page
+      .getByRole('navigation', { name: 'Sessions' })
+      .locator('[data-session-id]')
+      .filter({ hasText: RELIABLE_FAILURE_PROMPT.slice(0, 36) })
+    const id = await row.getAttribute('data-session-id')
+    if (!id) throw new Error('The post-fence Session row is missing its identity.')
+    sessionId = id
     await expect
       .poll(async () => {
-        sessionId ??= await page.evaluate(
-          async (projectId) =>
-            (await window.api.sessions.list()).sessions.find((row) => row.projectId === projectId)
-              ?.id,
-          projectId
-        )
-        if (!sessionId) return undefined
         const session = await readRawOutcomeSession(app, { projectId, sessionId })
         const command = session.runtimeContext?.delegatedWork?.messageCommands?.find(
           ({ requestId }) => requestId === 'e2e-child-post-fence'
@@ -1365,7 +1366,6 @@ test('recovers a post-fence receipt persistence failure as uncertain after proce
         }
       })
       .toEqual({ sessionStatus: 'running', dispatchStarted: true })
-    expect(sessionId).toEqual(expect.any(String))
     await expect
       .poll(async () => readFile(await app.captureMainLog('post-fence-persistence.log'), 'utf8'))
       .toContain('EACCES')
@@ -1395,7 +1395,7 @@ test('recovers a post-fence receipt persistence failure as uncertain after proce
           ({ requestId }) => requestId === 'e2e-child-post-fence'
         )?.messageId
     },
-    { projectId, sessionId: sessionId! }
+    { projectId, sessionId }
   )
   expect(messageId).toEqual(expect.any(String))
   await sendPrompt(
@@ -1413,7 +1413,7 @@ test('recovers a post-fence receipt persistence failure as uncertain after proce
           ({ requestId }) => requestId === 'e2e-child-post-fence'
         )?.receipt
     },
-    { projectId, sessionId: sessionId! }
+    { projectId, sessionId }
   )
   expect(receipt).toMatchObject({ status: 'uncertain', resolution: 'pending' })
 })

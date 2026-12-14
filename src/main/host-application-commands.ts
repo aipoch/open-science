@@ -976,27 +976,31 @@ const registerHostApplicationCommands = (
         callerContext,
         callerLease,
         args: [id, language]
-      }) => {
-        if (!dependencies.dictation) throw new Error('Speech recognition is unavailable.')
-        return dependencies.dictation.prepare(id, callerContext, callerLease, language)
-      },
+      }) =>
+        localCommand(callerContext, 'local-models:prepare-transcription', () => {
+          if (!dependencies.dictation) throw new Error('Speech recognition is unavailable.')
+          return dependencies.dictation.prepare(id, callerContext, callerLease, language)
+        }),
       'local-models:transcribe': ({
         callerContext,
         callerLease,
         args: [id, audio, language, mode]
-      }) => {
-        if (!dependencies.dictation) throw new Error('Speech recognition is unavailable.')
-        return dependencies.dictation.transcribe(
-          id,
-          audio,
-          callerContext,
-          callerLease,
-          language,
-          mode
-        )
-      },
+      }) =>
+        localCommand(callerContext, 'local-models:transcribe', () => {
+          if (!dependencies.dictation) throw new Error('Speech recognition is unavailable.')
+          return dependencies.dictation.transcribe(
+            id,
+            audio,
+            callerContext,
+            callerLease,
+            language,
+            mode
+          )
+        }),
       'local-models:cancel-transcription': ({ callerContext, callerLease, args: [id] }) =>
-        dependencies.dictation?.cancel(id, callerContext, callerLease),
+        localCommand(callerContext, 'local-models:cancel-transcription', () =>
+          dependencies.dictation?.cancel(id, callerContext, callerLease)
+        ),
       'local-models:get-snapshot': ({ args }) => dependencies.localModels.getSnapshot(args[0]),
       'local-models:install': ({ args }) => dependencies.localModels.install(...args),
       'local-models:cancel': ({ args }) => dependencies.localModels.cancel(args[0]),

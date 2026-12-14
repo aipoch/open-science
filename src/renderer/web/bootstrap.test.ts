@@ -60,6 +60,7 @@ type WebApi = {
   getRuntimeVersions: Window['api']['getRuntimeVersions']
   storage: Window['api']['storage']
   literature: Window['api']['literature']
+  localModels: Window['api']['localModels']
   sessions: Window['api']['sessions']
   uploads: Record<'appendTransfer' | 'getTransferStatus', (request: unknown) => Promise<unknown>>
   specialist: Record<
@@ -107,6 +108,11 @@ const chunkOperations = [
 
 // Exercise the installed public API: only HTTP completion and event liveness are controlled.
 const longRunningOperations = [
+  {
+    channel: 'local-models:prepare-transcription',
+    result: null,
+    invoke: (api: WebApi) => api.localModels.prepareTranscription!('0'.repeat(36), 'auto')
+  },
   {
     channel: 'acp:steer-follow-up',
     result: { injected: true, transport: 'acp-steering', messageId: 'steering-message' },

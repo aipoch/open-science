@@ -17,6 +17,8 @@ export type CallerContext = Readonly<{
   principalKind: CallerPrincipalKind
   actionOrigin: CallerActionOrigin
   authorities: readonly CallerAuthority[]
+  /** Set only by the authenticated, same-origin loopback dictation transport. */
+  dictationPage?: string
   isAuthorizationCurrent: () => boolean
 }>
 
@@ -26,7 +28,7 @@ type CreateCallerContextInput = Omit<CallerContext, 'authorities' | 'isAuthoriza
 }
 
 type CreateWebCallerContextOptions = Partial<
-  Pick<CallerContext, 'location' | 'principalKind' | 'actionOrigin'>
+  Pick<CallerContext, 'location' | 'principalKind' | 'actionOrigin' | 'dictationPage'>
 > & {
   authorities?: readonly CallerAuthority[]
   isAuthorizationCurrent?: () => boolean
@@ -69,6 +71,7 @@ const createWebCallerContext = (
     location: options.location ?? 'local',
     principalKind: options.principalKind ?? 'human',
     actionOrigin: options.actionOrigin ?? 'human',
+    ...(options.dictationPage && { dictationPage: options.dictationPage }),
     authorities: options.authorities,
     isAuthorizationCurrent: options.isAuthorizationCurrent
   })

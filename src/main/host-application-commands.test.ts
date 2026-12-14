@@ -734,7 +734,7 @@ describe('Host application commands', () => {
         .filter((channel): channel is string => channel !== null)
     )
 
-    expect(localOnlyChannels).toHaveLength(36)
+    expect(localOnlyChannels).toHaveLength(39)
     for (const channel of localOnlyChannels) {
       await expect(
         router.dispatcher.invoke(

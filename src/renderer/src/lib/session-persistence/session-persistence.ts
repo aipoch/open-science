@@ -1,3 +1,7 @@
+import {
+  isSessionHistoryVisible,
+  subscribeSessionHistoryReaders
+} from './session-history-visibility'
 import { observeSendAttemptWait } from '../../../../shared/send-attempt-diagnostics'
 import {
   startWorkspaceStoragePhase,
@@ -3371,6 +3375,7 @@ const createStoreSaver = (
     const current = useSessionStore.getState()
     if (
       current.selectedSessionId === source.id ||
+      isSessionHistoryVisible(source.id) ||
       current.sessions.find((session) => session.id === source.id) !== source ||
       previousSessions.find((session) => session.id === source.id) !== source ||
       persistence.recovery.get(`session:${source.id}`) ||
@@ -4491,7 +4496,7 @@ const useSessionPersistence = (
         }
         for (const [id, entry] of readOnlyHistory) {
           if (readOnlyHistory.size <= 16 && retainedBytes <= MAX_HISTORY_BODY_BYTES) break
-          if (id === state.selectedSessionId) continue
+          if (id === state.selectedSessionId || isSessionHistoryVisible(id)) continue
           if (!save.releaseReadOnlySession(entry.loaded, entry.summary, entry.verifyBody)) continue
           readOnlyHistory.delete(id)
           historySummaries.set(id, entry.summary)
@@ -4569,7 +4574,7 @@ const useSessionPersistence = (
           presentOutstandingWriteFailures()
         }
         const recoveryRequest = state.sessionDetailsRecoveryRequest
-        const selected = state.sessions.find((session) => {
+        const visible = state.sessions.filter((session) => {
           const needsSessionDetailsRecovery =
             recoveryRequest?.projectId === session.projectId &&
             recoveryRequest.sessionId === session.id
@@ -4579,13 +4584,14 @@ const useSessionPersistence = (
           const canStartSessionDetailsRecovery =
             needsSessionDetailsRecovery && !hasLocalSessionWork(session) && !hasSessionLoadError
           return (
-            session.id === state.selectedSessionId &&
+            (session.id === state.selectedSessionId || isSessionHistoryVisible(session.id)) &&
             (canStartSessionDetailsRecovery ||
               (session.contentLoaded === false &&
                 (!session.historyPage || (needsSessionDetailsRecovery && !hasSessionLoadError))))
           )
         })
-        if (selected && !loadingSessionContent.has(selected.id)) {
+        for (const selected of visible) {
+          if (loadingSessionContent.has(selected.id)) continue
           loadingSessionContent.add(selected.id)
           const sessionLoadKey = `${selected.projectId}\0${selected.id}`
           const sessionLoadGeneration =
@@ -4707,12 +4713,23 @@ const useSessionPersistence = (
         }
         void save(state).then(trimReadOnlyHistory).catch(reportPersistenceError)
       }
-      unsubscribe = useSessionStore.subscribe((state) => {
+      const unsubscribeSessions = useSessionStore.subscribe((state) => {
         if (desktopRuntimeWritable()) onStoreChange(state)
       })
+      const unsubscribeReaders = subscribeSessionHistoryReaders(() => {
+        if (desktopRuntimeWritable()) onStoreChange(useSessionStore.getState())
+      })
+      unsubscribe = () => {
+        unsubscribeSessions()
+        unsubscribeReaders()
+      }
       // Navigation may change while the retry hydrates another Session's body. That selection
       // happened before this subscription, so start its lazy read without waiting for another edit.
-      if (preferredSelection !== undefined) onStoreChange(useSessionStore.getState())
+      if (
+        preferredSelection !== undefined ||
+        useSessionStore.getState().sessions.some((session) => isSessionHistoryVisible(session.id))
+      )
+        onStoreChange(useSessionStore.getState())
 
       // Hydration intentionally uses the user's live selection instead of the older disk manifest
       // on retry. Force that tri-state selection (including an explicit empty selection) back to

@@ -7821,6 +7821,8 @@ describe('session store public contract', () => {
       'src/renderer/src/pages/workspace/workspace-session-controller.ts',
       'src/renderer/src/pages/workspace/workspace-session-details-controller.ts',
       'src/renderer/src/pages/workspace/workspace-session-discussion.ts',
+      'src/renderer/src/pages/workspace/workspace-tab-layout.tsx',
+      'src/renderer/src/pages/workspace/workspace-tab-presentation.ts',
       'src/renderer/src/stores/archive-undo-store.ts',
       'src/renderer/src/stores/navigation-store.ts',
       'src/renderer/src/stores/preview-workbench-store.ts'

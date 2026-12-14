@@ -534,7 +534,7 @@ type DelegatedNotebookConnection = NotebookRpcConnection & {
 }
 
 type BoundArtifactTurn = ActiveArtifactTurnBinding & {
-  pendingRequests: Set<Promise<void>>
+  pendingRequests: Map<Promise<void>, string>
   stopFailure?: NotebookExecutionStopError
   // Keep every failure identity: a newer epoch must not hide an older unresolved process.
   kernelStopFailures?: Set<NotebookExecutionStopError>
@@ -2218,7 +2218,7 @@ class NotebookLocalRpcServer {
       this.claimedDurableExecutionAuthorizations.delete(sessionId)
       this.consumedExecutionToolCalls.delete(sessionId)
     }
-    const boundTurn: BoundArtifactTurn = { ...binding, pendingRequests: new Set() }
+    const boundTurn: BoundArtifactTurn = { ...binding, pendingRequests: new Map() }
     let ownedTurns = this.artifactTurnBindingsByExecution.get(sessionId)
     if (!ownedTurns) {
       ownedTurns = new Map()
@@ -2264,12 +2264,20 @@ class NotebookLocalRpcServer {
       : undefined
   }
 
+  isShellDraining(sessionId: string, ownerExecutionId: string): boolean {
+    const binding = this.artifactTurnBindingsByExecution.get(sessionId)?.get(ownerExecutionId)
+    return Boolean(
+      binding &&
+      (binding.stopFailure?.stop || [...binding.pendingRequests.values()].includes('executeShell'))
+    )
+  }
+
   async clearArtifactTurnBinding(sessionId: string, ownerExecutionId: string): Promise<void> {
     const ownedTurns = this.artifactTurnBindingsByExecution.get(sessionId)
     const binding = ownedTurns?.get(ownerExecutionId)
     if (!binding) return
     // Request ownership outlives the HTTP server reference, including during server shutdown.
-    const draining = [...binding.pendingRequests]
+    const draining = [...binding.pendingRequests.keys()]
     // Replacement already cancelled the old producers. Never revoke the new turn's authority
     // while draining an older owner.
     if (this.activeArtifactTurnBindings.get(sessionId) === binding) {
@@ -2927,7 +2935,7 @@ class NotebookLocalRpcServer {
                 sessionId,
                 binding
               }
-              binding.pendingRequests.add(activeRequest.settled)
+              binding.pendingRequests.set(activeRequest.settled, method)
               writeProducerSignal = this.codeWriteProducerSignal(bearerToken, sessionId)
             }
           }

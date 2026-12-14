@@ -173,6 +173,7 @@ it.each(['chat-completions', 'messages', 'responses'] as const)(
     const value = harnessConfigSchema.parse(config.authentication?._meta?.['open-science-agent'])
     expect(value.maxOutputTokens).toBe(24000)
     expect(value.protocol).toBe(protocol)
+    expect(value.compactionParameters).toBeUndefined()
     expect(value.endpoint).toBe(
       `http://127.0.0.1:1234/v1/${protocol === 'chat-completions' ? 'chat/completions' : protocol}`
     )
@@ -189,6 +190,124 @@ it.each(['chat-completions', 'messages', 'responses'] as const)(
     expect(
       isProviderUsableByFramework({ type: 'official', apiEndpoints: [protocol] }, harnessFramework)
     ).toBe(true)
+  }
+)
+
+it.each([
+  {
+    protocol: 'chat-completions',
+    vendorId: 'deepseek',
+    model: 'deepseek-v4-flash',
+    supported: ['high', 'max'],
+    summaryParameters: { thinking: { type: 'disabled' } }
+  },
+  {
+    protocol: 'messages',
+    vendorId: 'deepseek',
+    model: 'deepseek-v4-flash',
+    supported: ['high', 'max'],
+    summaryParameters: { thinking: { type: 'disabled' } }
+  },
+  {
+    protocol: 'responses',
+    vendorId: 'deepseek',
+    model: 'deepseek-flash',
+    supported: ['high', 'max'],
+    summaryParameters: { store: false, reasoning: { effort: 'none' } }
+  },
+  {
+    protocol: 'messages',
+    vendorId: 'xiaomimimo',
+    model: 'mimo-v2.6-pro',
+    supported: ['high'],
+    summaryParameters: { thinking: { type: 'disabled' } }
+  },
+  {
+    protocol: 'chat-completions',
+    vendorId: 'openrouter',
+    model: 'deepseek/deepseek-v4.1-flash',
+    supported: ['high'],
+    summaryParameters: { reasoning: { enabled: false } }
+  },
+  {
+    protocol: 'chat-completions',
+    vendorId: 'openrouter',
+    model: 'anthropic/claude-fable-5.1',
+    supported: ['low', 'high'],
+    summaryParameters: { reasoning: { effort: 'low' } }
+  },
+  {
+    protocol: 'messages',
+    vendorId: 'anthropic',
+    model: 'claude-opus-4-8',
+    supported: ['high'],
+    summaryParameters: { thinking: { type: 'disabled' } }
+  },
+  {
+    protocol: 'messages',
+    vendorId: 'anthropic',
+    model: 'claude-opus-5-5',
+    supported: ['high', 'low'],
+    summaryParameters: { output_config: { effort: 'low' } }
+  },
+  {
+    protocol: 'messages',
+    vendorId: 'minimax',
+    model: 'MiniMax-M3.1-Flash',
+    supported: ['high', 'max'],
+    summaryParameters: { thinking: { type: 'adaptive' }, output_config: { effort: 'low' } }
+  },
+  {
+    protocol: 'messages',
+    vendorId: 'minimax',
+    model: 'MiniMax-M3',
+    supported: ['high'],
+    summaryParameters: { thinking: { type: 'disabled' } }
+  },
+  {
+    protocol: 'chat-completions',
+    vendorId: 'minimax',
+    model: 'MiniMax-M3',
+    supported: ['high'],
+    summaryParameters: { reasoning_split: true, thinking: { type: 'disabled' } }
+  },
+  {
+    protocol: 'responses',
+    vendorId: 'openai',
+    model: 'gpt-5.4',
+    supported: ['high', 'low'],
+    summaryParameters: { store: false, reasoning: { effort: 'low' } }
+  },
+  {
+    protocol: 'chat-completions',
+    vendorId: undefined,
+    model: 'deepseek-v4-flash',
+    supported: ['high', 'low'],
+    summaryParameters: { thinking: { type: 'enabled' }, reasoning_effort: 'low' }
+  }
+] as const)(
+  'uses compatible summary parameters for $vendorId $model over $protocol',
+  ({ protocol, vendorId, model, supported, summaryParameters }) => {
+    const config = harnessFramework.prepareModelConfig(
+      {
+        type: 'custom',
+        vendorId,
+        model,
+        reasoningEffortTransport: vendorId === undefined ? 'deepseek' : undefined,
+        agentProviderId: 'provider/model',
+        apiEndpoints: [protocol]
+      },
+      {
+        storageRoot: resolve('data'),
+        executablePath: resolve('main.cjs'),
+        responsesConnection: { baseUrl: 'http://127.0.0.1:1234', token: 'local' },
+        reasoningEffort: 'high',
+        reasoningEfforts: supported
+      }
+    )
+    const value = harnessConfigSchema.parse(config.authentication?._meta?.['open-science-agent'])
+    expect(value.compactionParameters).toEqual(summaryParameters)
+    expect(value.parameters).not.toEqual(value.compactionParameters)
   }
 )
 

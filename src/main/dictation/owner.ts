@@ -35,6 +35,7 @@ export function createDictationOwner(
   type Job = {
     id: string
     lease: ApplicationCallerLease
+    page?: string
     language: DictationLanguage
     controller: AbortController
     submit?: (pcm: Buffer) => void
@@ -46,14 +47,26 @@ export function createDictationOwner(
   let closed = false
   function checkCaller(context: CallerContext, lease: ApplicationCallerLease): void {
     if (
-      context.surface !== 'electron' ||
+      (context.surface !== 'electron' &&
+        !(
+          context.surface === 'web' &&
+          context.dictationPage &&
+          context.principalKind === 'human' &&
+          context.actionOrigin === 'human'
+        )) ||
       context.location !== 'local' ||
+      !context.isAuthorizationCurrent() ||
       !lease.isCurrent() ||
       lease.signal.aborted
     )
       throw new Error('Voice input requires the active desktop window.')
   }
-  function start(id: string, lease: ApplicationCallerLease, language: DictationLanguage): Job {
+  function start(
+    id: string,
+    lease: ApplicationCallerLease,
+    language: DictationLanguage,
+    page?: string
+  ): Job {
     if (closed) throw new Error('Speech recognition is unavailable.')
     if (job) throw new Error(DICTATION_BUSY)
     if (
@@ -64,6 +77,8 @@ export function createDictationOwner(
     )
       throw new Error('Invalid voice input.')
     const controller = new AbortController()
+    // A browser permission dialog can outlive its HTTP request or its tab.
+    const timer = page ? setTimeout(() => controller.abort(), 150_000) : undefined
     const signal = AbortSignal.any([lease.signal, controller.signal])
     const input = Promise.withResolvers<Buffer | undefined>()
     const ready = Promise.withResolvers<void>()
@@ -115,6 +130,7 @@ export function createDictationOwner(
         }
       }
     })().finally(() => {
+      clearTimeout(timer)
       signal.removeEventListener('abort', abort)
       job = undefined
     })
@@ -123,6 +139,7 @@ export function createDictationOwner(
     return {
       id,
       lease,
+      page,
       controller,
       language,
       preview(pcm) {
@@ -132,7 +149,10 @@ export function createDictationOwner(
         })
         return inFlight
       },
-      submit: input.resolve,
+      submit: (pcm) => {
+        clearTimeout(timer)
+        input.resolve(pcm)
+      },
       ready: ready.promise,
       finished
     }
@@ -140,12 +160,22 @@ export function createDictationOwner(
   return {
     prepare(id, context, lease, language) {
       checkCaller(context, lease)
-      job = start(id, lease, language)
+      if (context.surface === 'web' && language !== 'auto') throw new Error('Invalid voice input.')
+      job = start(id, lease, language, context.dictationPage)
       return job.ready
     },
     transcribe(id, audio, context, lease, language = 'auto', mode) {
       checkCaller(context, lease)
-      if (job && (job.id !== id || job.lease !== lease || job.language !== language || !job.submit))
+      if (context.surface === 'web' && (!job || mode !== undefined))
+        throw new Error('Invalid voice input.')
+      if (
+        job &&
+        (job.id !== id ||
+          (job.lease.owner ?? job.lease) !== (lease.owner ?? lease) ||
+          job.page !== context.dictationPage ||
+          job.language !== language ||
+          !job.submit)
+      )
         throw new Error(DICTATION_BUSY)
       if (mode !== undefined && (mode !== 'preview' || !job || language !== 'auto'))
         throw new Error('Invalid voice input.')
@@ -168,7 +198,13 @@ export function createDictationOwner(
     },
     cancel(id: string, context: CallerContext, lease: ApplicationCallerLease): void {
       checkCaller(context, lease)
-      if (job && job.id === id && job.lease === lease) job.controller.abort()
+      if (
+        job &&
+        job.id === id &&
+        job.page === context.dictationPage &&
+        (job.lease.owner ?? job.lease) === (lease.owner ?? lease)
+      )
+        job.controller.abort()
     },
     async close(): Promise<void> {
       closed = true

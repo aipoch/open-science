@@ -84,6 +84,7 @@ import type {
 } from './backend-generation-owner'
 import type { AcpConnectionCloseWorkflow } from './connection-close-workflow'
 import { AcpOpenCodeNotebook, type OpenCodeNotebookScope } from './opencode-session-tools'
+import { fetchOpenCodeUsageSnapshot } from './opencode-turn-usage'
 import type { AcpConnectionLifecycleWorkflow } from './connection-lifecycle-workflow'
 import type {
   AcpConnectionResourceAttempt,
@@ -306,6 +307,8 @@ class AcpRuntime {
   private readonly connectionLifecycle: AcpConnectionLifecycleWorkflow
   private readonly modelChanges: AcpModelChangeWorkflow
   private readonly providerSessionCreator: AcpProviderSessionCreator
+  private readonly contextUsageTracker: AcpRuntimeBaseOwners['contextUsageTracker']
+  private readonly contextUsagePolicy: AcpRuntimeSessionOwners['contextUsagePolicy']
   private readonly providerSessionResumer: AcpProviderSessionResumer
   private readonly sessionReplacement: AcpSessionReplacementWorkflow
   private readonly sessionDeletion: AcpSessionDeletionWorkflow
@@ -609,6 +612,8 @@ class AcpRuntime {
       }
     )
     this.providerSessionCreator = providerSessions.providerSessionCreator
+    this.contextUsageTracker = base.contextUsageTracker
+    this.contextUsagePolicy = session.contextUsagePolicy
     this.providerSessionResumer = providerSessions.providerSessionResumer
     this.sessionReplacement = providerSessions.sessionReplacement
     this.sessionDeletion = providerSessions.sessionDeletion
@@ -736,6 +741,14 @@ class AcpRuntime {
     sessionId: string
   ): ReturnType<AcpPermissionContext['pendingNotebookReviews']> {
     return this.permissionContext.pendingNotebookReviews(sessionId)
+  }
+
+  sideChatSessionForRoute(routingId: string): string | undefined {
+    return this.sessionCapabilities.sideChatSessionForRoute(routingId)
+  }
+
+  supportsOpenCodeDesktopSharing(): boolean {
+    return Boolean(this.options.mcpHttpHost?.desktopTools)
   }
 
   captureBackend(): AcpBackendGenerationView {
@@ -1006,10 +1019,22 @@ class AcpRuntime {
   async createSession(
     request: AcpCreateSessionRequest = {},
     beforePublish?: () => void,
-    delegate?: DelegateSessionContext
+    delegate?: DelegateSessionContext,
+    restrictedInstructions?: string
   ): Promise<AcpCreateSessionResponse> {
     return this.withOperationLease(() =>
-      this.providerSessionCreator.create(request, beforePublish, delegate)
+      this.providerSessionCreator.create(
+        request,
+        beforePublish,
+        delegate,
+        restrictedInstructions === undefined
+          ? undefined
+          : {
+              instructions: restrictedInstructions,
+              contextUsage: this.contextUsageTracker,
+              estimateInput: (id) => this.contextUsagePolicy.resolve(id).estimateInput
+            }
+      )
     )
   }
 
@@ -1069,22 +1094,34 @@ class AcpRuntime {
   async resumeSession(
     request: AcpResumeSessionRequest,
     writerTransfer?: AcpSessionWriterTransfer,
-    onSessionReady?: () => void
+    onSessionReady?: () => void,
+    literatureMigration?: { enabled: boolean }
   ): Promise<AcpCreateSessionResponse> {
     const resume = async (
       isCurrent: () => boolean = () => true
     ): Promise<AcpCreateSessionResponse> => {
-      const resumed = await this.providerSessionResumer.resume(
-        request,
-        writerTransfer,
-        isCurrent,
-        onSessionReady
-      )
-      const session = this.activeSessionFor(request.sessionId)
-      if (session) {
-        this.openCodeNotebook.invalidate(session)
-        await this.options.authorizedDirectories?.initialize(session)
+      // A catalog change must load the same OpenCode conversation, even if a normal
+      // interactive resume would be allowed to start fresh and replay a transcript.
+      if (literatureMigration) {
+        await this.ensureConnected(request.cwd ?? this.options.defaultCwd)
+        if (
+          this.framework.id !== 'opencode' ||
+          this.backend.backendId !== request.previousBackendId
+        )
+          throw new Error('The OpenCode backend changed before Literature reconfiguration.')
+        if (literatureMigration.enabled)
+          this.sessionCapabilities.enableLiterature(request.sessionId)
       }
+      const resumed = literatureMigration
+        ? await this.providerSessionResumer.reconfigure(request)
+        : await this.providerSessionResumer.resume(
+            request,
+            writerTransfer,
+            isCurrent,
+            onSessionReady
+          )
+      const session = this.activeSessionFor(request.sessionId)
+      if (session) this.openCodeNotebook.invalidate(session)
       if (resumed.contextReset) {
         this.durableContinuationContext.markContextReset(request.sessionId)
       }
@@ -1124,6 +1161,39 @@ class AcpRuntime {
       if (providerSessionId) this.sessionCapabilities.revokeSession(sessionId)
       return providerSessionId
     })
+  }
+
+  captureOpenCodeLiteratureMigration(
+    sessionId: string,
+    enabled: boolean
+  ): AcpResumeSessionRequest | undefined {
+    if (!this.options.literature || !this.supportsOpenCodeDesktopSharing()) return
+    const mounted = this.sessionCapabilities.mcpServerNamesFor(sessionId)
+    if (mounted.includes(LITERATURE_MCP_SERVER_NAME) === enabled) return
+    const entry = this.sessionRegistry.lookup(sessionId)
+    const snapshot = entry?.aggregate.snapshot()
+    if (!entry?.attachment || snapshot?.frameworkId !== 'opencode') return
+    return {
+      sessionId,
+      providerSessionId: entry.attachment.providerSessionId,
+      cwd: snapshot.cwd ?? this.options.defaultCwd,
+      projectId: snapshot.projectId,
+      memoryEnabled: snapshot.memoryEnabled,
+      specialistId: snapshot.specialistId,
+      permissionProfile: snapshot.permissionProfile?.selectedProfile,
+      previousFrameworkId: snapshot.frameworkId,
+      previousBackendId: snapshot.backendId
+    }
+  }
+
+  detachMigratedOpenCodeSession(sessionId: string, providerSessionId: string): void {
+    const attachment = this.sessionRegistry.lookup(sessionId)?.attachment
+    if (!attachment || attachment.providerSessionId !== providerSessionId) return
+    if (this.sessionRegistry.detach(attachment, 'connection')) {
+      attachment.session.dispose()
+      this.sessionCapabilities.revokeSession(sessionId)
+      this.emitState()
+    }
   }
 
   async enableLiteratureContext(sessionId: string): Promise<void> {
@@ -2040,6 +2110,10 @@ class AcpRuntime {
             }),
           onAccepted,
           onTimeout: () => {
+            if (this.options.onInferenceCancelTimeout) {
+              this.options.onInferenceCancelTimeout(request.sessionId)
+              return
+            }
             this.pushEvent({
               // This is a teardown diagnostic; disconnect owns the resumable turn terminal.
               kind: 'system',
@@ -2082,6 +2156,14 @@ class AcpRuntime {
     }
 
     return this.getSnapshot()
+  }
+
+  isNotebookShellDraining(sessionId: string): boolean {
+    const interaction = this.sessionInteractions.current(sessionId)
+    return Boolean(
+      interaction?.kind === 'prompt' &&
+      this.options.notebook?.isShellDraining?.(sessionId, interaction.turnToken)
+    )
   }
 
   // Closes the agent-side session when supported, then removes local routing state.
@@ -2439,6 +2521,7 @@ class AcpRuntime {
       session: entry.attachment.session,
       revision: entry.aggregate.specialistBindingRevision(),
       servers: this.sessionCapabilities.mcpServersFor(id),
+      managedTools: this.options.mcpHttpHost?.desktopTools,
       interaction: this.sessionInteractions.current(id)
     }
   }
@@ -2799,16 +2882,39 @@ class AcpRuntime {
   // appear in the snapshot, and callers are responsible for disposing it. This allows background
   // review to run in parallel with the main session without affecting the main state machine.
   async buildReviewerSession(request: ReviewerSessionRequest): Promise<ReviewerSessionResult> {
-    return this.withOperationLease(() =>
-      this.reviewerSessions.create(request, {
+    return this.withOperationLease(async () => {
+      const built = await this.reviewerSessions.create(request, {
         configureModel: async (connection, session) => {
           const backend = this.backendGeneration.current
-          if (backend.modelRoute === 'codebuddy-subscription')
-            await this.sessionConfigurator.applyModel({ backend, connection, session })
+          const isOpencode = backend.framework.id === 'opencode'
+          if (isOpencode || backend.modelRoute === 'codebuddy-subscription') {
+            await this.sessionConfigurator.applyModel({
+              backend,
+              connection,
+              session,
+              requireConfirmation: isOpencode
+            })
+          }
         },
         ensureConnected: (cwd) => this.ensureConnected(cwd)
       })
-    )
+      const usageApi = this.backendGeneration.openCodeUsageApi()
+      if (this.framework.id !== 'opencode' || !usageApi || usageApi.version === 2) return built
+      return {
+        ...built,
+        // OpenCode v1 can report end_turn at its output limit. This is a fresh Reviewer
+        // Session, so its first prompt needs no history baseline to identify a length stop.
+        initialOutputTruncated: async () => {
+          const snapshot = await fetchOpenCodeUsageSnapshot(
+            usageApi,
+            built.session.sessionId,
+            built.cwd,
+            this.options.opencodeUsageFetch
+          )
+          return snapshot?.lastTruncatedAssistantId !== undefined
+        }
+      }
+    })
   }
 
   private assertCurrentConnectedConnection(connection: ClientConnection): void {

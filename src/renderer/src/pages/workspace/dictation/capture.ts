@@ -1,4 +1,15 @@
 import workletUrl from './pcm-capture.worklet.js?url&no-inline'
+import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../../shared/web-caller-location'
+
+export const supportsBrowserDictation = (): boolean =>
+  document.documentElement.getAttribute(WEB_CALLER_LOCATION_ATTRIBUTE) === 'local' &&
+  window.isSecureContext &&
+  typeof navigator.mediaDevices?.getUserMedia === 'function' &&
+  typeof AudioWorkletNode !== 'undefined' &&
+  typeof AudioContext !== 'undefined' &&
+  typeof Uint8Array.prototype.toBase64 === 'function' &&
+  typeof window.api.localModels?.prepareTranscription === 'function' &&
+  typeof window.api.localModels?.cancelTranscription === 'function'
 
 export class MicrophoneDisconnected extends Error {}
 

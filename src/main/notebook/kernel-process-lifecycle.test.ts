@@ -1073,6 +1073,99 @@ describe('KernelProcessLifecycleOwner', () => {
     expect(await readdir(join(root, 'runtime', 'kernel-processes'))).toEqual([])
   })
 
+  it('recovers only receipts matching targetEnvironment when allowUnverifiedReceipts is enabled', async () => {
+    root = await mkdtemp(join(tmpdir(), 'kernel-process-target-env-'))
+    const first = new KernelProcessLifecycleOwner({ storageRoot: root, ownerInstanceId: 'owner-a' })
+    const pyReceipt = first.recordSpawned(
+      first.beginSpawn({
+        laneKey: 'lane-py',
+        processKey: 'python:default-python',
+        kernelEpochId: 'epoch-py'
+      }),
+      { pid: 4101, posixBirthToken: 'birth-py' }
+    )
+    const rReceipt = first.recordSpawned(
+      first.beginSpawn({
+        laneKey: 'lane-r',
+        processKey: 'r:default-r',
+        kernelEpochId: 'epoch-r'
+      }),
+      { pid: 4102, posixBirthToken: 'birth-r' }
+    )
+    const replReceipt = first.recordSpawned(
+      first.beginSpawn({
+        laneKey: 'lane-repl',
+        processKey: 'repl',
+        kernelEpochId: 'epoch-repl'
+      }),
+      { pid: 4103, posixBirthToken: 'birth-repl' }
+    )
+    const probedKeys: string[] = []
+    const restarted = new KernelProcessLifecycleOwner({
+      storageRoot: root,
+      ownerInstanceId: 'owner-b',
+      controller: {
+        probe: vi.fn(async (record) => {
+          probedKeys.push(record.processKey)
+          return record.processKey === 'python:default-python' ? 'dead' : 'unknown'
+        }),
+        terminate: vi.fn(async () => ({ reaped: false }))
+      }
+    })
+
+    await restarted.recover({
+      allowUnverifiedReceipts: true,
+      targetEnvironment: 'default-python'
+    })
+
+    expect(probedKeys).toEqual(['python:default-python'])
+    expect(restarted.hasReceiptsForEnvironment('default-python')).toBe(false)
+    expect(restarted.hasReceiptsForEnvironment('default-r')).toBe(true)
+    await expect(readFile(pyReceipt.path, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(readFile(rReceipt.path, 'utf8')).resolves.toContain(rReceipt.receiptId)
+    await expect(readFile(replReceipt.path, 'utf8')).resolves.toContain(replReceipt.receiptId)
+  })
+
+  it('skips unrecognized process keys during targeted recovery while keeping them fenced', async () => {
+    root = await mkdtemp(join(tmpdir(), 'kernel-process-target-env-unknown-'))
+    const first = new KernelProcessLifecycleOwner({ storageRoot: root, ownerInstanceId: 'owner-a' })
+    const unknownActiveReceipt = first.recordSpawned(
+      first.beginSpawn({
+        laneKey: 'lane-unknown-active',
+        processKey: 'julia:other-env',
+        kernelEpochId: 'epoch-unknown-active'
+      }),
+      { pid: 4104, posixBirthToken: 'birth-unknown-active' }
+    )
+    const unknownPendingIntent = first.beginSpawn({
+      laneKey: 'lane-unknown-pending',
+      processKey: 'custom:other-env',
+      kernelEpochId: 'epoch-unknown-pending'
+    })
+    const probe = vi.fn(async () => 'dead' as const)
+    const terminate = vi.fn(async () => ({ reaped: false }))
+    const restarted = new KernelProcessLifecycleOwner({
+      storageRoot: root,
+      ownerInstanceId: 'owner-b',
+      controller: { probe, terminate }
+    })
+
+    await restarted.recover({
+      allowUnverifiedReceipts: true,
+      targetEnvironment: 'default-python'
+    })
+
+    expect(probe).not.toHaveBeenCalled()
+    expect(terminate).not.toHaveBeenCalled()
+    expect(restarted.hasReceiptsForEnvironment('default-python')).toBe(true)
+    await expect(readFile(unknownActiveReceipt.path, 'utf8')).resolves.toContain(
+      unknownActiveReceipt.receiptId
+    )
+    await expect(readFile(unknownPendingIntent.path, 'utf8')).resolves.toContain(
+      unknownPendingIntent.record.receiptId
+    )
+  })
+
   it.skipIf(process.platform !== 'darwin')(
     'treats a missing macOS process group as dead without a boot token',
     async () => {

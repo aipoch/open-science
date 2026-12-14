@@ -1278,7 +1278,7 @@ export function PackageAttachmentSelection({
         placeholder={t('Category')}
         value={category}
         onChange={(event) => setCategory(event.currentTarget.value)}
-        className={cn(categoryInputClassName, 'flex-[1_1_6rem]')}
+        className={cn(categoryInputClassName, 'min-w-24 flex-[1_1_6rem]')}
       />
       {/* Keep actions aligned at the end as indented forms wrap. */}
       <div className="ms-auto flex max-w-full flex-wrap items-center justify-end gap-x-1 gap-y-2">

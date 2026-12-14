@@ -19,6 +19,7 @@ import { installWebRendererContracts } from '../../../web/api-installer'
 import { createNotebookInputPreviewKey } from '../../../../shared/notebook'
 import { packageAttachmentPreviewPath } from '../../../../shared/package-attachment'
 import { registerPackageAttachmentReceiver } from './project-file-mention-transfer'
+import { PreviewPdfOwnerContext, type PreviewPdfOwner } from './use-pdf-context-action'
 import {
   createInitialSessionState,
   type ChatSession,
@@ -581,6 +582,49 @@ describe('PreviewFileSurface staged upload publication', () => {
 
     expect(container.textContent).not.toContain('Version check failed.')
     expect(container.textContent).toContain('Preparing document')
+  })
+
+  it('waits for publication using the staged uploads from the preview owner', async () => {
+    const pdf: PreviewFileItem = {
+      ...stagedItem,
+      sessionId: '.pending',
+      title: 'notes.pdf',
+      name: 'notes.pdf',
+      path: stagedPath.replace('notes.md', 'notes.pdf'),
+      format: 'pdf'
+    }
+    const owner: PreviewPdfOwner = {
+      projectId: 'project-1',
+      draftKey: 'new:project-1:right',
+      stagedUploadIds: ['staged-file-1'],
+      annotationsWritable: true,
+      isCurrent: () => true
+    }
+    vi.mocked(window.api.managedFileVersions.inspect).mockResolvedValue({
+      ok: false,
+      error: { code: 'VERSION_NOT_FOUND', message: 'Managed file has no published version.' }
+    })
+    const render = async (
+      previewOwner: PreviewPdfOwner,
+      draftStagedUploadIds: string[]
+    ): Promise<void> => {
+      await act(async () => {
+        usePreviewWorkbenchStore.setState({ draftStagedUploadIds })
+        root.render(
+          <PreviewPdfOwnerContext.Provider value={previewOwner}>
+            <PreviewFileSurface item={pdf} onClose={vi.fn()} />
+          </PreviewPdfOwnerContext.Provider>
+        )
+      })
+    }
+
+    await render(owner, ['left-draft-upload'])
+    expect(container.textContent).toContain('Preparing document')
+    expect(container.textContent).not.toContain('Version check failed.')
+
+    await render({ ...owner, stagedUploadIds: [] }, ['staged-file-1'])
+    expect(container.textContent).not.toContain('Preparing document')
+    expect(container.textContent).toContain('Version check failed.')
   })
 
   it('waits when a draft-origin preview outlives its attachment into the optimistic send', async () => {

@@ -1,6 +1,6 @@
 // Owns the bounded Reviewer correction loop and its durable re-review lifecycle.
 
-import { createLogger } from '@aipoch/diagnostics/node'
+import { createLogger, errorLogFields } from '@aipoch/diagnostics/node'
 import {
   REVIEW_CORRECTION_CONTEXT_CHANGED,
   type TurnScope,
@@ -36,6 +36,145 @@ const runReviewMutation = <Result>(
 ): Promise<Result> => (runner ? runner(mutation) : mutation())
 
 const SESSION_REFRESH_POLL_MS = 50
+
+type FixLoopTerminalTrigger = NonNullable<ReviewCheck['unaddressedTrigger']>
+
+class FixLoopDispositionWriteError extends Error {
+  constructor(
+    cause: unknown,
+    readonly trigger: FixLoopTerminalTrigger,
+    readonly note: string
+  ) {
+    super(toErrorMessage(cause), { cause })
+  }
+}
+
+const terminalDispositions = (
+  checks: ReviewCheck[],
+  trigger: FixLoopTerminalTrigger,
+  note: string
+): Parameters<ReviewRepository['commitFindingDispositions']>[0] =>
+  checks.map((check) => ({
+    reviewId: check.reviewId,
+    sourceFindingId: check.id,
+    trigger,
+    outcome: 'unaddressed',
+    note,
+    assessedArtifactVersionId: check.artifactVersionId
+  }))
+
+export const settleFailedReviewerFixLoop = async (options: {
+  review: ReviewWithChecks
+  knownReviews: ReadonlyMap<string, ReviewWithChecks>
+  initialChecks: readonly ReviewCheck[]
+  reviewRepository: ReviewRepository
+  runSessionMutation?: ReviewMutationRunner
+  abortSignal?: AbortSignal
+  error: unknown
+}): Promise<{ persisted: boolean; updates: ReviewWithChecks[] }> => {
+  const { review, knownReviews, initialChecks, reviewRepository, runSessionMutation, error } =
+    options
+  const { id, projectId, sessionId, turnMessageId } = review
+  const trigger = options.abortSignal?.aborted
+    ? 'aborted'
+    : error instanceof FixLoopDispositionWriteError
+      ? error.trigger
+      : 'correction_failed'
+  const note = options.abortSignal?.aborted
+    ? 'The fix loop was aborted by the user.'
+    : error instanceof FixLoopDispositionWriteError
+      ? error.note
+      : 'The fix loop was interrupted.'
+  let history: ReviewWithChecks[]
+  let historyLoaded = false
+  try {
+    history = await reviewRepository.getReviewsForProjectSession(projectId, sessionId)
+    historyLoaded = true
+  } catch (readError) {
+    log.error('fix loop failure history read failed', {
+      reviewId: id,
+      ...errorLogFields(readError)
+    })
+    history = [...knownReviews.values()]
+  }
+
+  const scopedReviews = history.filter(
+    (candidate) =>
+      candidate.projectId === projectId &&
+      candidate.sessionId === sessionId &&
+      candidate.turnMessageId === turnMessageId
+  )
+  const chainIds = new Set([id, ...initialChecks.map((check) => check.reviewId)])
+  // Follow durable assessments of this chain's findings, including a commit that completed just
+  // before its response was interrupted. A separate Review of the same turn has no such link.
+  let previousSize: number
+  do {
+    previousSize = chainIds.size
+    for (const candidate of scopedReviews) {
+      if (
+        candidate.submittedChecks?.some(
+          (item) => item.kind === 'tracked' && chainIds.has(item.sourceCheck.reviewId)
+        )
+      )
+        chainIds.add(candidate.id)
+    }
+  } while (chainIds.size > previousSize)
+
+  const chain = scopedReviews.filter((candidate) => chainIds.has(candidate.id))
+  const open = chain.flatMap((candidate) =>
+    candidate.checks.filter(
+      (check) => check.resolution === 'open' && (check.status === 'warn' || check.status === 'fail')
+    )
+  )
+  let projectedIds = new Set(open.map((check) => check.id))
+  let persisted = false
+  if (historyLoaded) {
+    try {
+      const dispositions = await runReviewMutation(runSessionMutation, () =>
+        reviewRepository.commitFindingDispositions(
+          terminalDispositions(open, trigger, note).map((input) => ({ ...input, onlyIfOpen: true }))
+        )
+      )
+      projectedIds = new Set(dispositions.map((disposition) => disposition.sourceFindingId))
+      persisted = true
+    } catch (writeError) {
+      log.error('fix loop failure disposition persistence failed', {
+        reviewId: id,
+        ...errorLogFields(writeError)
+      })
+    }
+  }
+
+  if (persisted) {
+    try {
+      const latest = await reviewRepository.getReviewsForProjectSession(projectId, sessionId)
+      return { persisted, updates: latest.filter((candidate) => chainIds.has(candidate.id)) }
+    } catch (readError) {
+      log.error('fix loop terminal projection read failed', {
+        reviewId: id,
+        ...errorLogFields(readError)
+      })
+    }
+  }
+
+  const applyDisposition = (check: ReviewCheck): ReviewCheck =>
+    projectedIds.has(check.id) && check.resolution === 'open'
+      ? { ...check, resolution: 'unaddressed', unaddressedTrigger: trigger, unaddressedNote: note }
+      : check
+  return {
+    persisted,
+    updates: chain.map((candidate) => ({
+      ...candidate,
+      updatedAt: Math.max(candidate.updatedAt + 1, Date.now()),
+      checks: candidate.checks.map(applyDisposition),
+      submittedChecks: candidate.submittedChecks?.map((item) =>
+        item.kind === 'new'
+          ? { ...item, check: applyDisposition(item.check) }
+          : { ...item, sourceCheck: applyDisposition(item.sourceCheck) }
+      )
+    }))
+  }
+}
 
 // Options for the Phase 3 fix loop.
 type ReviewerFixLoopOptions = {
@@ -170,19 +309,14 @@ export const runReviewerFixLoop = async (options: ReviewerFixLoopOptions): Promi
     }
   }
   const markOpenChecksUnaddressed = async (
-    trigger: 'loop_terminated' | 'correction_failed' | 'aborted',
+    trigger: FixLoopTerminalTrigger,
     note: string
   ): Promise<void> => {
-    await commitDispositionBatch(
-      openChecks.map((openCheck) => ({
-        reviewId: openCheck.reviewId,
-        sourceFindingId: openCheck.id,
-        trigger,
-        outcome: 'unaddressed',
-        note,
-        assessedArtifactVersionId: openCheck.artifactVersionId
-      }))
-    )
+    try {
+      await commitDispositionBatch(terminalDispositions(openChecks, trigger, note))
+    } catch (error) {
+      throw new FixLoopDispositionWriteError(error, trigger, note)
+    }
   }
 
   for (let round = options.resumeCorrection?.round ?? 0; round < maxRounds; round++) {

@@ -180,6 +180,23 @@ describe('session termination feedback', () => {
     expect(monitor.manualTerminations('p1', 's1')).toEqual([])
   })
 
+  it('acknowledges retrying a confirmed stop without stopping a replacement', async () => {
+    const original = resource({ kind: 'shell', status: 'cleanup-failed' })
+    const replacement = resource({ kind: 'shell', pid: original.pid })
+    let items = [original]
+    const monitor = new NotebookProcessMonitor(() => items)
+    const [{ id, projectId, sessionId }] = (await monitor.snapshot()).instances
+    const request = { id, projectId, sessionId }
+
+    await monitor.terminateRequest(request)
+    items = [replacement]
+    await expect(monitor.terminateRequest(request)).resolves.toBeUndefined()
+    await expect(monitor.terminateRequest({ ...request, sessionId: 'other' })).rejects.toThrow()
+    expect(original.terminate).toHaveBeenCalledOnce()
+    expect(replacement.terminate).not.toHaveBeenCalled()
+    expect(monitor.stoppedSourceIds(new Set([id]))).toEqual([id])
+  })
+
   it.skipIf(process.platform === 'win32')(
     'measures interval CPU consumption for a real busy process',
     async () => {

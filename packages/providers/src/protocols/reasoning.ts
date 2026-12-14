@@ -1,4 +1,9 @@
-import type { CustomReasoningEffortTransport, ModelReasoningEffort } from './types'
+import type {
+  CustomReasoningEffortTransport,
+  ModelProtocol,
+  ModelReasoningEffort,
+  ReasoningCapability
+} from './types'
 
 const isAlwaysThinkingMiniMaxModel = (
   vendorId: string | undefined,
@@ -8,6 +13,41 @@ const isAlwaysThinkingMiniMaxModel = (
   (model === 'MiniMax-M4' ||
     model === 'MiniMax-M3.1-Flash' ||
     model === 'MiniMax-M3.1-Flash-Preview')
+
+const canDisableClaudeThinking = (
+  vendorId: string | undefined,
+  model: string | undefined
+): boolean =>
+  vendorId === 'anthropic' &&
+  /^claude-(?:opus-(?:4-[5-8]|5)|sonnet-(?:4-[5-6]|5))(?:\[1m\]|-\d{8})?$/.test(model ?? '')
+
+/** Only official routes can override the effort values declared for the session. */
+export function resolveCompactionReasoningEffort({
+  protocol,
+  vendorId,
+  model,
+  lowestEffort,
+  catalogCapability
+}: {
+  protocol: ModelProtocol
+  vendorId?: string
+  model: string
+  lowestEffort?: ModelReasoningEffort
+  catalogCapability?: ReasoningCapability
+}): ModelReasoningEffort | undefined {
+  if (isAlwaysThinkingMiniMaxModel(vendorId, model)) return 'low'
+  if (
+    vendorId === 'deepseek' ||
+    vendorId === 'xiaomimimo' ||
+    (vendorId === 'minimax' && protocol !== 'responses') ||
+    (vendorId === 'openrouter' &&
+      catalogCapability?.supported &&
+      catalogCapability.values.includes('none')) ||
+    (protocol === 'messages' && canDisableClaudeThinking(vendorId, model))
+  )
+    return 'none'
+  return lowestEffort
+}
 
 export type ChatReasoningTransport = {
   reasoningEffort?: ModelReasoningEffort
@@ -85,12 +125,7 @@ export const resolveMessagesReasoningTransport = (
       outputConfig: { effort: effort === 'none' ? 'low' : effort }
     }
   }
-  // Known Claude models that allow disabling thinking. Unknown / always-on models keep
-  // their declared lowest effort instead of receiving an unsupported disable request.
-  const disableClaudeThinking =
-    vendorId === 'anthropic' &&
-    /^claude-(?:opus-(?:4-[5-8]|5)|sonnet-(?:4-[5-6]|5))(?:\[1m\]|-\d{8})?$/.test(model ?? '')
-  if (effort === 'none' || (effort === 'low' && disableClaudeThinking)) {
+  if (effort === 'none' || (effort === 'low' && canDisableClaudeThinking(vendorId, model))) {
     return { thinking: { type: 'disabled' } }
   }
   return vendorId === 'minimax' || customTransport === 'minimax'

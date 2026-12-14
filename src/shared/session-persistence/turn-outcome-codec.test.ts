@@ -25,6 +25,21 @@ describe('sanitizeTurnOutcome forward compatibility', () => {
         recovery: 'retry-artifact-publication'
       }
     ],
+    [
+      {
+        kind: 'failed',
+        settledAt: 2,
+        failure: {
+          category: 'environment',
+          reason: 'environment/notebook-stop',
+          diagnostics: {
+            code: 'notebook-stop-files',
+            notebookCleanupId: '75365289-7b77-4f04-b2fa-31b0af62b95b',
+            notebookCleanupPath: '/tmp/notebook/file.txt'
+          }
+        }
+      }
+    ],
     [{ kind: 'cancelled', settledAt: 2, recovery: 'resume' }],
     [
       {

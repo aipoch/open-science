@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { useSettingsStore } from '@/stores/settings-store'
+import type { LocalModelSnapshot } from '../../../../../shared/local-models'
+import { WEB_EVENT_CONNECTION_STATE_EVENT } from '../../../../../shared/web-event-connection'
 import type { MicrophoneAccess } from '../../../../../shared/window-controls'
 import {
   beginDictationInstall,
@@ -28,6 +31,7 @@ vi.mock('./capture', () => ({
 
 afterEach(() => {
   cleanup()
+  document.documentElement.removeAttribute('data-open-science-web-events')
   localStorage.removeItem('open-science-dictation-language')
   localStorage.removeItem('open-science-dictation-language-pending')
   vi.resetAllMocks()
@@ -37,15 +41,27 @@ afterEach(() => {
 const microphoneAccess = vi.fn<(request: boolean) => Promise<MicrophoneAccess>>()
 const openMicrophoneSettings = vi.fn(async () => {})
 const commit = vi.fn()
-const snapshot = { recommendedRevision: 'test', availability: 'ready', downloadBytes: 1024 }
+const readySnapshot: LocalModelSnapshot = {
+  recommendedRevision: 'test',
+  availability: 'ready',
+  installedRevision: 'test',
+  downloadBytes: 1024,
+  installedBytes: 1024,
+  hasFiles: true,
+  inUse: false,
+  transferredBytes: 0,
+  updateAvailable: false
+}
+let snapshot: LocalModelSnapshot
 const localModels = {
   prepareTranscription: vi.fn(async () => {}),
   cancelTranscription: vi.fn(async () => {}),
   getSnapshot: vi.fn(async () => ({ ...snapshot })),
-  install: vi.fn(async () => {})
+  install: vi.fn(async () => {}),
+  cancel: vi.fn(async () => {})
 }
 beforeEach(() => {
-  snapshot.availability = 'ready'
+  snapshot = readySnapshot
   vi.stubGlobal('api', {
     platform: 'darwin',
     window: { microphoneAccess, openMicrophoneSettings },
@@ -67,6 +83,117 @@ beforeEach(() => {
       onBusyChange={vi.fn()}
     />
   )
+})
+
+it.each([
+  [{ availability: 'notInstalled', installedRevision: undefined }, 'Enable offline dictation'],
+  [{ availability: 'installing' }, 'Downloading…'],
+  [{ updateAvailable: true }, 'Update available'],
+  [{ availability: 'error', error: 'integrity' }, 'Model verification failed.']
+] as const)('guides the browser to existing model settings for %j', async (state, message) => {
+  document.documentElement.setAttribute('data-open-science-web-events', '')
+  const open = vi
+    .spyOn(useSettingsStore.getState(), 'resumeSettingsRoute')
+    .mockImplementation(() => {})
+  snapshot = { ...readySnapshot, ...state }
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+  await screen.findByText(message, { exact: false })
+  fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }))
+
+  expect(open).toHaveBeenCalledExactlyOnceWith({
+    panel: 'model',
+    view: { kind: 'local-models' }
+  })
+  expect(localModels.install).not.toHaveBeenCalled()
+  expect(localModels.cancel).not.toHaveBeenCalled()
+  expect(localModels.prepareTranscription).not.toHaveBeenCalled()
+  expect(captureDictation).not.toHaveBeenCalled()
+
+  snapshot = readySnapshot
+  vi.mocked(captureDictation).mockResolvedValue(new Int16Array())
+  fireEvent.click(screen.getByRole('button', { name: 'Voice input' }))
+  await screen.findByText('No speech detected')
+  expect(captureDictation).toHaveBeenCalledOnce()
+})
+
+it('reopens browser model setup when preparation discovers the model was removed', async () => {
+  document.documentElement.setAttribute('data-open-science-web-events', '')
+  localModels.prepareTranscription.mockImplementationOnce(async () => {
+    snapshot = { ...readySnapshot, availability: 'notInstalled', installedRevision: undefined }
+    throw new Error('Local model is not installed.')
+  })
+  fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+  await screen.findByRole('button', { name: 'Open Settings' })
+  expect(captureDictation).not.toHaveBeenCalled()
+})
+
+it('keeps browser dictation hidden when no compatible engine is offered', async () => {
+  document.documentElement.setAttribute('data-open-science-web-events', '')
+  await screen.findByRole('button', { name: 'Voice input' })
+  snapshot = { ...readySnapshot, recommendedRevision: '', availability: 'notInstalled' }
+  fireEvent(window, new Event('focus'))
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Voice input' })).toBeNull())
+})
+
+it('uses site permissions, not macOS desktop permissions, when dictating from a browser', async () => {
+  document.documentElement.setAttribute('data-open-science-web-events', '')
+  vi.mocked(captureDictation).mockRejectedValue(new DOMException('blocked', 'NotAllowedError'))
+  fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+  await screen.findByText(
+    'Allow microphone access in your browser’s site settings, then try again.'
+  )
+  expect(microphoneAccess).not.toHaveBeenCalled()
+  expect(openMicrophoneSettings).not.toHaveBeenCalled()
+  expect(localModels.cancelTranscription).toHaveBeenCalledOnce()
+})
+
+it('stops browser microphone capture when the local service disconnects', async () => {
+  document.documentElement.setAttribute('data-open-science-web-events', '')
+  vi.mocked(captureDictation).mockImplementation((signal, callbacks) => {
+    callbacks.onReady(vi.fn())
+    return new Promise((_resolve, reject) =>
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    )
+  })
+  fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+  await screen.findByRole('button', { name: 'Stop dictation' })
+  await act(async () => {
+    window.dispatchEvent(
+      new CustomEvent(WEB_EVENT_CONNECTION_STATE_EVENT, { detail: { phase: 'reconnecting' } })
+    )
+  })
+  expect(vi.mocked(captureDictation).mock.calls[0][0].aborted).toBe(true)
+  expect(localModels.cancelTranscription).toHaveBeenCalledOnce()
+  expect(screen.queryByRole('button', { name: 'Stop dictation' })).toBeNull()
+  expect(commit).not.toHaveBeenCalled()
+})
+
+it('expires a browser permission wait without committing a late recording', async () => {
+  document.documentElement.setAttribute('data-open-science-web-events', '')
+  const release = Promise.withResolvers<Int16Array>()
+  vi.mocked(captureDictation).mockReturnValue(release.promise)
+  const mic = await screen.findByRole('button', { name: 'Voice input' })
+  vi.useFakeTimers()
+  try {
+    await act(async () => {
+      fireEvent.click(mic)
+    })
+    const [signal] = vi.mocked(captureDictation).mock.calls[0]
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    expect(signal.aborted).toBe(true)
+    expect(localModels.cancelTranscription).toHaveBeenCalledOnce()
+    expect(screen.getByText('Request timed out')).toBeTruthy()
+    await act(async () => {
+      release.resolve(new Int16Array([1]))
+    })
+    expect(commit).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: 'Stop dictation' })).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('waits for a fresh start after settings grant and distinguishes a capture failure from OS denial', async () => {
@@ -227,10 +354,15 @@ it('offers an update without quoting the full pack size before checking reusable
 })
 
 it('downloads before requesting permission and waits for Start dictation', async () => {
-  snapshot.availability = 'notInstalled'
+  snapshot = {
+    ...readySnapshot,
+    availability: 'notInstalled',
+    installedRevision: undefined,
+    hasFiles: false
+  }
   localModels.prepareTranscription.mockRejectedValueOnce(new Error('Missing model'))
   localModels.install.mockImplementation(async () => {
-    snapshot.availability = 'ready'
+    snapshot = readySnapshot
   })
   fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
   expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull()
@@ -250,12 +382,16 @@ it.each([
   'edit',
   'send',
   'delete',
+  'web-switch-while-recording',
+  'web-disconnect-after-switch',
   'edit-while-recording',
   'edit-while-finalizing'
 ] as const)(
   'finishes an in-flight final transcript for its origin after navigation: %s',
   async (scenario) => {
     cleanup()
+    const web = scenario.startsWith('web-')
+    if (web) document.documentElement.setAttribute('data-open-science-web-events', '')
     // jsdom may not expose the Chromium typed-array Base64 method.
     vi.stubGlobal(
       'Uint8Array',
@@ -348,8 +484,11 @@ it.each([
       editA()
       expect(localModels.cancelTranscription).not.toHaveBeenCalled()
     }
-    fireEvent.click(await screen.findByRole('button', { name: 'Stop dictation' }))
-    await waitFor(() => expect(transcribe).toHaveBeenCalledOnce())
+    const stop = await screen.findByRole('button', { name: 'Stop dictation' })
+    if (!web) {
+      fireEvent.click(stop)
+      await waitFor(() => expect(transcribe).toHaveBeenCalledOnce())
+    }
     if (scenario === 'edit-while-finalizing') editA()
     if (scenario === 'edit-while-finalizing' || scenario === 'edit-while-recording') {
       await act(async () => result.resolve('b'))
@@ -364,6 +503,33 @@ it.each([
     view.rerender(tree('B'))
     expect(finish).toHaveBeenCalledOnce()
     expect(localModels.cancelTranscription).not.toHaveBeenCalled()
+    if (web) {
+      await waitFor(() => expect(transcribe).toHaveBeenCalledOnce())
+      expect(microphoneAccess).not.toHaveBeenCalled()
+      if (scenario === 'web-disconnect-after-switch') {
+        busy.mockClear()
+        await act(async () => {
+          window.dispatchEvent(
+            new CustomEvent(WEB_EVENT_CONNECTION_STATE_EVENT, { detail: { phase: 'reconnecting' } })
+          )
+        })
+        expect(localModels.cancelTranscription).toHaveBeenCalledOnce()
+        expect(busy).not.toHaveBeenCalled()
+      }
+      await act(async () => result.resolve('b'))
+      expect(changeDoc).not.toHaveBeenCalled()
+      selected = 'A'
+      view.rerender(tree('A'))
+      if (scenario === 'web-switch-while-recording') {
+        await waitFor(() =>
+          expect(changeDoc).toHaveBeenCalledExactlyOnceWith(docFromText('abc'), caret)
+        )
+      } else {
+        await screen.findByRole('button', { name: 'Voice input' })
+        expect(changeDoc).not.toHaveBeenCalled()
+      }
+      return
+    }
     if (scenario === 'edit') {
       docs.A = docFromText('new draft')
       owner.versionsRef.current.A = 1

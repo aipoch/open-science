@@ -526,10 +526,7 @@ it('uses package session + real MCP + authenticated RPC, preserving a borrowed c
   expect(JSON.stringify(await turn.snapshot())).not.toContain(h.environment.token)
   const blocks = h.requests[1].messages.find((message) => message.role === 'tool')!.content
   expect(blocks).toHaveLength(1)
-  expect(JSON.parse((blocks[0] as { text: string }).text)).toEqual({
-    revision: 'r1',
-    directories: []
-  })
+  expect(JSON.parse((blocks[0] as { text: string }).text)).toEqual({ directories: [] })
   expect(await callNotebookRpc(h.environment, 'listAuthorizedDirectories')).toEqual({
     revision: 'r1',
     directories: []

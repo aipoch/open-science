@@ -55,6 +55,7 @@ import { createDefaultUploadRepository } from '../uploads/ipc'
 export async function composeResearchCatalog({
   applicationEvents,
   settingsService,
+  restrictedInferencePool,
   uploadRepository,
   contentRepository,
   configRoot,
@@ -69,6 +70,7 @@ export async function composeResearchCatalog({
 }: {
   applicationEvents: ApplicationEvents
   settingsService: SettingsService
+  restrictedInferencePool?: import('../acp/restricted-inference-pool').RestrictedInferencePool
   uploadRepository: ReturnType<typeof createDefaultUploadRepository>
   contentRepository: ContentRepository
   configRoot: ReturnType<typeof resolveConfigRoot>
@@ -174,6 +176,7 @@ export async function composeResearchCatalog({
       appVersion: runtimeMetadata().version,
       configRoot,
       profileNamespace: 'study-snapshot',
+      restrictedInferencePool,
       resolveTarget: (target, context) =>
         settingsService.resolveExplicitAgentBackend(target, context),
       allowNativeCodexSubscription: true

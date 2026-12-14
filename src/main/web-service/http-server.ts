@@ -98,6 +98,7 @@ import {
   isAllowedOrigin
 } from './auth'
 import { InternalWebEventStream, serializeWebEventPayload } from './internal-web-event-stream'
+import { DICTATION_BUSY, DICTATION_TIMEOUT, isDictationChannel } from '../../shared/local-models'
 import { PublicTaskEventStream } from './public-task-event-stream'
 import { TaskApiError, type HeadlessTaskApi } from './task-api'
 
@@ -196,6 +197,7 @@ type WebServerOptions = {
   token: string
   openLoginBrowser?: (url: string) => Promise<void>
   staticRoot: string
+  dictationAvailable?: boolean
   applicationCommands: Pick<ApplicationCommandComposition, 'localWeb' | 'remoteWeb'>
   applicationEvents: ApplicationEventSource
   permissionApprovalPresence?: PermissionApprovalPresence
@@ -683,11 +685,14 @@ const readJsonBody = async (
   request: IncomingMessage,
   response: ServerResponse,
   registry: RequestBodyBudgetRegistry,
-  clientId: string
+  clientId: string,
+  maxBytes = MAX_RPC_BODY_BYTES
 ): Promise<unknown> => {
   const declared = declaredContentLength(request)
   let lease: RequestBodyBudgetLease
   try {
+    if (declared !== undefined && declared > maxBytes)
+      throw new RequestBodyBudgetExceededError('request')
     lease = registry.reserve(request, clientId, declared ?? 0)
   } catch (error) {
     if (error instanceof RequestBodyBudgetExceededError) {
@@ -701,6 +706,7 @@ const readJsonBody = async (
     for await (const chunk of request) {
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
       size += buffer.length
+      if (size > maxBytes) throw new RequestBodyBudgetExceededError('request')
       if (declared === undefined) registry.increase(lease, buffer.length)
       chunks.push(buffer)
     }
@@ -2813,7 +2819,11 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
 
       if (url.pathname === '/api/bootstrap' && request.method === 'GET') {
         const rpcChannels = auth.ok
-          ? options.applicationCommands.localWeb.commandNames()
+          ? options.applicationCommands.localWeb
+              .commandNames()
+              .filter(
+                (channel) => options.dictationAvailable === true || !isDictationChannel(channel)
+              )
           : options.applicationCommands.remoteWeb.commandNames()
         const restrictedRpcChannels = auth.ok
           ? []
@@ -3080,13 +3090,45 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
           webRpcError(response, 404, 'method_not_found', 'Web RPC method not found.')
           return
         }
+        const dictationPage = isDictationChannel(channel)
+          ? request.headers['x-open-science-dictation-page']
+          : undefined
+        if (
+          isDictationChannel(channel) &&
+          (options.dictationAvailable !== true ||
+            !auth.ok ||
+            auth.queryToken ||
+            request.headers.authorization ||
+            !request.headers.origin ||
+            !request.headers.cookie ||
+            request.headers.forwarded ||
+            request.headers['x-forwarded-for'] ||
+            !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(
+              request.socket.remoteAddress ?? ''
+            ) ||
+            typeof dictationPage !== 'string' ||
+            !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(dictationPage))
+        ) {
+          webRpcError(
+            response,
+            403,
+            'method_not_found',
+            `Channel only available from the local app: ${channel}`
+          )
+          return
+        }
         let body: unknown
         try {
           body = await readJsonBody(
             request,
             response,
             requestBodyBudgetRegistry,
-            requestBodyClientId
+            requestBodyClientId,
+            typeof dictationPage === 'string'
+              ? channel === 'local-models:transcribe'
+                ? 2_560_000 + 1024
+                : 1024
+              : undefined
           )
         } catch (error) {
           if (error instanceof RequestBodyBudgetExceededError) {
@@ -3130,6 +3172,13 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
             'invalid_request',
             'Request does not match the Web RPC schema.'
           )
+          return
+        }
+        if (
+          typeof dictationPage === 'string' &&
+          (parsed.data.transfer || parsed.data.acceptPayload)
+        ) {
+          webRpcError(response, 400, 'invalid_request', 'Voice input requires an inline request.')
           return
         }
         if (!auth.ok && REMOTE_LOCAL_ONLY_RPC_CHANNELS.has(channel)) {
@@ -3188,6 +3237,10 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
                   clientLease.isCurrent() && (externalAuthorization?.isCurrent() ?? true)
               })
             : createWebCallerContext(clientId, {
+                ...(typeof dictationPage === 'string' && {
+                  dictationPage,
+                  isAuthorizationCurrent: clientLease.isCurrent
+                }),
                 authorities:
                   auth.localBearer &&
                   (channel === 'sessions:import-package' ||
@@ -3259,6 +3312,19 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
           }
           if (error instanceof WebRpcResponseBudgetExceededError) {
             webRpcError(response, 500, 'handler_error', error.message)
+            return
+          }
+          if (
+            typeof dictationPage === 'string' &&
+            error instanceof Error &&
+            (error.message === DICTATION_BUSY || error.message === DICTATION_TIMEOUT)
+          ) {
+            webRpcError(
+              response,
+              error.message === DICTATION_BUSY ? 409 : 504,
+              'handler_error',
+              error.message
+            )
             return
           }
           const publicError = publicApplicationCommandError(error)

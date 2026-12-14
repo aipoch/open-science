@@ -28,7 +28,7 @@ const manifestSchema = z
     z.object({
       name: useCaseSourceSchema.shape.useCase,
       title: z.string().trim().min(1).max(1000),
-      cover: z.object({ file_name: filename }),
+      cover: z.object({ file_name: filename }).optional(),
       catalog: z.string().trim().max(200).optional(),
       catalog_name: z.string().trim().max(200).optional(),
       introduction: z.object({ file_name: filename }).optional(),
@@ -48,7 +48,7 @@ const manifestSchema = z
 export type UseCase = {
   slug: string
   title: string
-  imageUrl: string
+  imageUrl?: string
   packageUrl: string
   sizeBytes: number
   sha256: string
@@ -68,7 +68,7 @@ export const parseUseCases = (value: unknown): UseCase[] => {
     return {
       slug: item.name,
       title: item.title,
-      imageUrl: resource(item.cover.file_name),
+      ...(item.cover ? { imageUrl: resource(item.cover.file_name) } : {}),
       packageUrl: resource(item.case.file_name),
       sizeBytes: item.case.bytes,
       sha256: item.case.sha256.toLowerCase(),
@@ -87,7 +87,7 @@ export const useCaseCatalogContract = defineApplicationCommandContract(
     z.object({
       slug: useCaseSourceSchema.shape.useCase,
       title: z.string(),
-      imageUrl: z.string(),
+      imageUrl: z.string().optional(),
       packageUrl: z.string(),
       sizeBytes: z.number(),
       sha256: z.string(),

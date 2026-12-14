@@ -205,7 +205,7 @@ const modelEffort = (
   intent === DEFAULT_REASONING_EFFORT
     ? DEFAULT_REASONING_EFFORT
     : resolveReasoningEffortValue(intent, target.reasoningEffortProfile)
-const supportedReasoningValues = (
+export const supportedReasoningValues = (
   profile: ReasoningEffortProfile
 ): ModelReasoningEffort[] | undefined =>
   profile.supported ? [...new Set(profile.exactValues ?? profile.slots)] : undefined

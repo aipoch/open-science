@@ -25,7 +25,6 @@ const reply = (page: Page, marker: string): Locator =>
   transcript(page).getByText(`Reply for ${marker}`, { exact: true })
 
 async function openProjectSession(page: Page, name: string, id: string): Promise<void> {
-  await page.getByRole('button', { name: 'All projects', exact: true }).click()
   await page
     .getByRole('region', { name: 'Projects', exact: true })
     .getByRole('button', { name: new RegExp(`^${name}(?:$|[, ])`) })
@@ -82,7 +81,7 @@ for (const [phase, stop] of [
     )
     let releaseWrite: (() => Promise<void>) | undefined
     try {
-      const page = await app.completeOnboarding()
+      let page = await app.completeOnboarding()
       await app.setMainWindowSize(1280, 900)
       await page.evaluate(
         async (baseUrl) => {
@@ -240,6 +239,7 @@ for (const [phase, stop] of [
           { id: a, content: promptA }
         )
 
+      await page.getByRole('button', { name: 'All projects', exact: true }).click()
       await openProjectSession(page, projectA, a)
       await page.locator('input[type="file"][multiple]').setInputFiles({
         name: attachment,
@@ -256,6 +256,7 @@ for (const [phase, stop] of [
       await expect.poll(async () => (await probe()).held).toBe(true)
       expect(await persisted()).toHaveLength(phase === 'append-user' ? 1 : 0)
 
+      await page.getByRole('button', { name: 'All projects', exact: true }).click()
       await openProjectSession(page, projectB, b)
       await submitPromptViaUi(page, promptB)
       await expect(reply(page, promptB)).toBeVisible()
@@ -277,6 +278,7 @@ for (const [phase, stop] of [
           { timeout: 30_000 }
         )
         .toBe(true)
+      await page.getByRole('button', { name: 'All projects', exact: true }).click()
       await openProjectSession(page, projectA, a)
       await expect(page.getByTestId('composer-running-control-slot')).toBeVisible()
       await expect(page.getByRole('heading', { name: 'Message not sent' })).toHaveCount(0)
@@ -314,10 +316,26 @@ for (const [phase, stop] of [
           result: 'completed'
         })
       )
+      expect(sendTrace).not.toContainEqual(
+        expect.objectContaining({
+          sendAttemptId: slow!.sendAttemptId,
+          phase: operation,
+          result: 'timed-out'
+        })
+      )
       await expect
         .poll(persisted)
         .toEqual([{ id: messageId, outcome: 'completed', attachments: [attachment] }])
       expect(requests.filter((marker) => marker === promptA)).toHaveLength(1)
+      if (phase === 'earlier-save') {
+        page = await app.restart()
+        await openProjectSession(page, projectA, a)
+        await expect(reply(page, promptA)).toBeVisible()
+        await expect(page.getByRole('heading', { name: 'Message not sent' })).toHaveCount(0)
+        await expect
+          .poll(persisted)
+          .toEqual([{ id: messageId, outcome: 'completed', attachments: [attachment] }])
+      }
     } finally {
       await releaseWrite?.().catch(() => undefined)
       server.closeAllConnections()

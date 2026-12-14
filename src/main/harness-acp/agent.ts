@@ -16,6 +16,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, writeFile, rename } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
 import {
+  CompactionSummaryError,
   createJournalAgentStore,
   createMemoryAgentStore,
   openAgentSession,
@@ -196,7 +197,7 @@ const KEEP_RECENT_RESULTS = 6
 const MIN_CLEARED_TOKENS = 500
 
 export type ToolResultClearing = {
-  project(messages: readonly AgentMessage[]): AgentMessage[]
+  project(messages: readonly AgentMessage[], preview?: boolean): AgentMessage[]
 }
 
 const cleared = (message: AgentMessage): AgentMessage => {
@@ -225,7 +226,7 @@ export function createToolResultClearing(
   // Sticky: once cleared, a result stays cleared, so the projected prefix only changes per batch.
   const ids = new Set<string>()
   return {
-    project(messages) {
+    project(messages, preview = false) {
       const view = messages.map((message) =>
         message.role === 'tool' && message.invocationId && ids.has(message.invocationId)
           ? cleared(message)
@@ -245,7 +246,7 @@ export function createToolResultClearing(
         const replacement = cleared(message)
         const saved = meter.messageTokens(message) - meter.messageTokens(replacement)
         if (saved < MIN_CLEARED_TOKENS) continue
-        ids.add(message.invocationId!)
+        if (!preview) ids.add(message.invocationId!)
         view[index] = replacement
         tokens -= saved
       }
@@ -328,6 +329,60 @@ const isContextOverflowResponse = async (
   return (
     classifyFailure({ origin: 'provider', status: 400, text }).reason === 'input/context-overflow'
   )
+}
+
+const isModelAdapterError = (
+  error: unknown
+): error is ChatCompletionsError | ResponsesError | MessagesError =>
+  error instanceof ChatCompletionsError ||
+  error instanceof ResponsesError ||
+  error instanceof MessagesError
+
+const isSummaryParameterRejection = (error: unknown): boolean =>
+  isModelAdapterError(error) &&
+  error.status === 400 &&
+  (error.diagnostics?.reason === undefined ||
+    error.diagnostics.reason === 'invalid_request_error' ||
+    error.diagnostics.reason === 'provider_error')
+
+const externalProviderFailures = new Set([
+  'authentication_error',
+  'endpoint_not_found',
+  'insufficient_quota',
+  'model_not_found',
+  'permission_denied',
+  'rate_limit_exceeded',
+  'request_timeout',
+  'server_error'
+])
+
+function summaryFailure(error: unknown, request: ModelRequest, summaryOverflow: boolean): unknown {
+  if (!isModelAdapterError(error) || error.code === 'network') return error
+  const { reason, phase } = error.diagnostics ?? {}
+  if (reason && externalProviderFailures.has(reason)) return error
+  const status = error.status
+  if (summaryOverflow || status === 413 || reason === 'context_length_exceeded')
+    return new CompactionSummaryError(
+      'Summary exceeds the model context budget',
+      'input-budget',
+      request
+    )
+  if (status === 400 || status === 422)
+    return new CompactionSummaryError(
+      'Provider rejected the summary request',
+      'request-rejected',
+      request
+    )
+  if (status !== undefined && status >= 400) return error
+  const modelUsage = error instanceof ChatCompletionsError ? error.diagnostics?.usage : undefined
+  if (phase === 'missing-finish' || phase === 'missing-done')
+    return new CompactionSummaryError(
+      'Incomplete tool-free summary: the model stream ended without a finish event',
+      'missing-finish',
+      request,
+      modelUsage
+    )
+  return new CompactionSummaryError('Invalid summary event', 'invalid-event', request, modelUsage)
 }
 
 export function createHarnessAcpAgent(
@@ -487,13 +542,27 @@ export function createHarnessAcpAgent(
         config.maxOutputTokens ?? (config.protocol === 'messages' ? 16_384 : undefined)
       const outputReserve = Math.min(answerLimit ?? 4096, Math.floor(config.contextWindow / 4))
       const inputBudget = Math.floor(config.contextWindow * 0.9) - outputReserve
+      const summaryCeiling = Math.min(
+        config.maxOutputTokens ?? 16_384,
+        16_384,
+        Math.floor(config.contextWindow / 4)
+      )
+      const summaryTarget = Math.min(
+        8192,
+        summaryCeiling,
+        Math.max(2048, Math.floor(config.contextWindow * 0.1) + outputReserve)
+      )
       const clearing = createToolResultClearing(inputBudget, meter)
       let overflow = false
+      let summarizing = false
+      let summaryOverflow = false
       let outputTruncated = false
       const onEvent = (event: AgentEvent): void => {
         if (event.type === 'compaction') {
           const started = event.status === 'started'
           const committed = event.status === 'finished' && event.outcome.status === 'committed'
+          const fallback = event.status === 'finished' ? event.fallback : undefined
+          if (fallback) sessionTracing?.markCompactionFallback(fallback)
           notify({
             sessionUpdate: started ? 'tool_call' : 'tool_call_update',
             toolCallId: `context-compaction:${event.compactionId}`,
@@ -508,6 +577,7 @@ export function createHarnessAcpAgent(
               contextCompaction: {
                 version: 1,
                 reason: 'automatic',
+                ...(fallback && { fallback }),
                 ...(event.status === 'cancelled' ? { cancelled: true } : {})
               }
             }
@@ -614,87 +684,127 @@ export function createHarnessAcpAgent(
           : target.protocol === 'messages'
             ? createMessagesModel
             : createChatCompletionsModel
-      const model = createModel({
-        endpoint: target.endpoint,
-        model: target.model,
-        // Retain existing Chat checkpoints; the new protocols get separate opaque-state identities.
-        id:
-          target.protocol === 'chat-completions'
-            ? target.modelIdentity
-            : `${target.protocol}:${target.modelIdentity}`,
-        apiKey: async () => target.token,
-        summarizeProviderError: providerErrorExcerpt,
-        classifyProviderError: (failure, summarize) =>
-          failure.kind === 'http'
-            ? normalizeUpstreamError(failure.response, failure.signal, summarize)
-            : normalizeProviderError(failure.error, undefined, summarize),
-        fetch: async (url, init) => {
-          const headers = new Headers(init?.headers)
-          headers.set('user-agent', 'open-science-agent/0.1.0')
-          if (target.sessionHeader) headers.set(target.sessionHeader, id)
-          if (target.teamUsage) headers.set(TEAM_USAGE_SESSION_HEADER, id)
-          sessionTracing?.captureModelRequest(init?.body)
-          let response = await fetch(url, { ...init, headers })
-          if (response.ok && init?.signal && teamRequestIds) {
-            const requestId = teamRequestIds.get(init.signal)
-            const usageRef = response.headers.get(TEAM_USAGE_RECORD_HEADER)
-            if (requestId && isTeamUsageRecordRef(usageRef)) {
-              teamUsageRecordRefs?.set(requestId, usageRef)
+      const createSessionModel = (
+        adapterId: string,
+        parameters: HarnessConfig['parameters']
+      ): AgentModel => {
+        const model = createModel({
+          endpoint: target.endpoint,
+          model: target.model,
+          id: adapterId,
+          apiKey: async () => target.token,
+          summarizeProviderError: providerErrorExcerpt,
+          classifyProviderError: (failure, summarize) =>
+            failure.kind === 'http'
+              ? normalizeUpstreamError(failure.response, failure.signal, summarize)
+              : normalizeProviderError(failure.error, undefined, summarize),
+          fetch: async (url, init) => {
+            const headers = new Headers(init?.headers)
+            headers.set('user-agent', 'open-science-agent/0.1.0')
+            if (target.sessionHeader) headers.set(target.sessionHeader, id)
+            if (target.teamUsage) headers.set(TEAM_USAGE_SESSION_HEADER, id)
+            sessionTracing?.captureModelRequest(init?.body)
+            let response = await fetch(url, { ...init, headers })
+            if (response.ok && init?.signal && teamRequestIds) {
+              const requestId = teamRequestIds.get(init.signal)
+              const usageRef = response.headers.get(TEAM_USAGE_RECORD_HEADER)
+              if (requestId && isTeamUsageRecordRef(usageRef)) {
+                teamUsageRecordRefs?.set(requestId, usageRef)
+              }
             }
+            if (
+              !response.ok &&
+              response.headers.get('x-open-science-provider-failure') === 'connection'
+            ) {
+              void response.body?.cancel().catch(() => undefined)
+              throw new Error('Model provider connection failed')
+            }
+            // The endpoint is restricted to host loopback; only here trust the bridge's original status.
+            const upstreamStatus = Number(response.headers.get('x-open-science-upstream-status'))
+            if (
+              !response.ok &&
+              Number.isInteger(upstreamStatus) &&
+              upstreamStatus >= 400 &&
+              upstreamStatus <= 599
+            )
+              response = new Response(response.body, {
+                status: upstreamStatus,
+                headers: response.headers
+              })
+            if (!response.ok && (await isContextOverflowResponse(response, init?.signal))) {
+              if (summarizing) summaryOverflow = true
+              else overflow = true
+              if (!summarizing || response.status !== 413) meter.overflowed(target.contextWindow)
+            }
+            return response
+          },
+          inputCapabilities: target.inputCapabilities,
+          ...(target.promptCachePlacement && { promptCachePlacement: target.promptCachePlacement }),
+          parameters: parameters as Record<string, Json>
+        })
+        const tracedModel = sessionTracing?.wrapModel(model) ?? model
+        return {
+          ...model,
+          stream(request, signal) {
+            if (teamRequestIds) {
+              // The protocol adapters pass this per-call signal to fetch. A turn may reuse its
+              // original signal for several calls, so key the response against a fresh signal.
+              signal = AbortSignal.any([signal])
+              teamRequestIds.set(signal, request.requestId)
+            }
+            if (summarizing || request.useProviderOutputDefault)
+              return tracedModel.stream(request, signal)
+            const available = target.contextWindow - meter.measure(request)
+            return tracedModel.stream(
+              { ...request, maxOutputTokens: Math.min(request.maxOutputTokens, available) },
+              signal
+            )
           }
-          if (
-            !response.ok &&
-            response.headers.get('x-open-science-provider-failure') === 'connection'
-          ) {
-            void response.body?.cancel().catch(() => undefined)
-            throw new Error('Model provider connection failed')
+        }
+      }
+      // Keep the production identity stable for existing checkpoints and opaque provider state.
+      const adapterId =
+        target.protocol === 'chat-completions'
+          ? target.modelIdentity
+          : `${target.protocol}:${target.modelIdentity}`
+      const sessionModel = createSessionModel(adapterId, target.parameters)
+      let summaryModel = target.compactionParameters
+        ? createSessionModel(`compaction:${adapterId}`, target.compactionParameters)
+        : sessionModel
+      const compactionModel: AgentModel = {
+        ...summaryModel,
+        async *stream(request, signal) {
+          summarizing = true
+          summaryOverflow = false
+          try {
+            try {
+              yield* summaryModel.stream(request, signal)
+            } catch (error) {
+              signal.throwIfAborted()
+              if (
+                summaryOverflow ||
+                summaryModel === sessionModel ||
+                !isSummaryParameterRejection(error)
+              )
+                throw error
+              // Keep using the conversation parameters once this endpoint rejects the override.
+              summaryModel = sessionModel
+              yield* summaryModel.stream(request, signal)
+            }
+          } catch (error) {
+            signal.throwIfAborted()
+            throw summaryFailure(error, request, summaryOverflow)
+          } finally {
+            summarizing = false
           }
-          // The endpoint is restricted to host loopback; only here trust the bridge's original status.
-          const upstreamStatus = Number(response.headers.get('x-open-science-upstream-status'))
-          if (
-            !response.ok &&
-            Number.isInteger(upstreamStatus) &&
-            upstreamStatus >= 400 &&
-            upstreamStatus <= 599
-          )
-            response = new Response(response.body, {
-              status: upstreamStatus,
-              headers: response.headers
-            })
-          if (!response.ok && (await isContextOverflowResponse(response, init?.signal))) {
-            overflow = true
-            meter.overflowed(target.contextWindow)
-          }
-          return response
-        },
-        inputCapabilities: target.inputCapabilities,
-        ...(target.promptCachePlacement && { promptCachePlacement: target.promptCachePlacement }),
-        parameters: target.parameters as Record<string, Json>
-      })
+        }
+      }
       const admit = (request: ModelRequest, message: string): void => {
         if (
           meter.measure(request) + Math.min(outputReserve, request.maxOutputTokens) >
           target.contextWindow
         )
           throw new Error(message)
-      }
-      const tracedModel = sessionTracing?.wrapModel(model) ?? model
-      const sessionModel: AgentModel = {
-        ...model,
-        stream(request, signal) {
-          if (teamRequestIds) {
-            // The protocol adapters pass this per-call signal to fetch. A turn may reuse its
-            // original signal for several calls, so key the response against a fresh signal.
-            signal = AbortSignal.any([signal])
-            teamRequestIds.set(signal, request.requestId)
-          }
-          if (request.useProviderOutputDefault) return tracedModel.stream(request, signal)
-          const available = target.contextWindow - meter.measure(request)
-          return tracedModel.stream(
-            { ...request, maxOutputTokens: Math.min(request.maxOutputTokens, available) },
-            signal
-          )
-        }
       }
       session = await openAgentSession({
         sessionId: id,
@@ -718,15 +828,24 @@ export function createHarnessAcpAgent(
         compaction: {
           inputBudget,
           keepRecentItems: 1,
-          maxOutputTokens: Math.min(2048, outputReserve),
+          maxOutputTokens: summaryTarget,
+          availableOutputTokens: (request) => target.contextWindow - meter.measure(request),
+          model: compactionModel,
+          retryMaxOutputTokens: summaryCeiling,
           measure: meter.measure,
           admit: (request) => {
-            admit(request, 'Summary exceeds the model context budget')
+            if (meter.measure(request) + request.maxOutputTokens > target.contextWindow)
+              throw new CompactionSummaryError(
+                'Summary exceeds the model context budget',
+                'input-budget',
+                request
+              )
             meter.summarizing(request)
             sessionTracing?.markCompaction(request.requestId)
           }
         },
-        transformContext: (messages) => clearing.project(messages),
+        transformContext: (messages, _signal, projection) =>
+          clearing.project(messages, projection?.preview),
         admit: (request) => {
           admit(request, 'Request exceeds the model context budget')
           meter.admitted(request)
@@ -982,11 +1101,12 @@ export function createHarnessAcpAgent(
               .catch(async (error: unknown) => {
                 await entry.flush()
                 if (!entry.cancelled) assertKnown(await entry.session.inspect())
-                if (
-                  error instanceof ChatCompletionsError ||
-                  error instanceof ResponsesError ||
-                  error instanceof MessagesError
-                ) {
+                if (error instanceof CompactionSummaryError)
+                  throw new acp.RequestError(-32603, error.message, {
+                    phase: 'compaction',
+                    ...error.diagnostics
+                  })
+                if (isModelAdapterError(error)) {
                   const protocol =
                     error instanceof ChatCompletionsError
                       ? 'chat-completions'
@@ -1039,11 +1159,12 @@ export function createHarnessAcpAgent(
             return {
               stopReason,
               _meta: {
-                'open-science-agent/requests': requests.map(({ id, status, usage }) => {
+                'open-science-agent/requests': requests.map(({ id, purpose, status, usage }) => {
                   const teamUsageRecordRef = entry.teamUsageRecordRefs?.get(id)
                   return {
                     id,
                     status,
+                    ...(purpose ? { purpose } : {}),
                     ...(usage ? { usage } : {}),
                     ...(teamUsageRecordRef ? { teamUsageRecordRef } : {})
                   }

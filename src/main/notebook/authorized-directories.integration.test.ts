@@ -59,15 +59,19 @@ describe('authorized directories through authenticated MCP', () => {
     )!
     expect(tool.description).toBe(AUTHORIZED_DIRECTORIES_DESCRIPTION)
     expect(tool.inputSchema.properties).toEqual({})
+    expect(Object.keys((tool.outputSchema as { properties?: object }).properties ?? {})).toEqual([
+      'directories'
+    ])
     const call = (): ReturnType<Client['callTool']> =>
       client!.callTool({ name: 'list_authorized_directories', arguments: {} })
     const success = await call()
     expect(success.isError).not.toBe(true)
-    expect(success.structuredContent).toEqual(records)
+    expect(success.structuredContent).toEqual({ directories: records.directories })
+    expect(JSON.stringify(success)).not.toContain('revision')
     read.mockRejectedValueOnce(new Error('record query failed'))
     expect((await call()).isError).toBe(true)
     read.mockResolvedValue({ revision: 'revision-2', directories: [] })
-    expect((await call()).structuredContent).toEqual({ revision: 'revision-2', directories: [] })
+    expect((await call()).structuredContent).toEqual({ directories: [] })
     expect(read).toHaveBeenCalledTimes(3)
     const denied = await fetch(connection.endpoint, {
       method: 'POST',

@@ -15,6 +15,12 @@ import {
   MAX_LITERATURE_LINK_LENGTH,
   parseLiteratureLink
 } from '../../../../../shared/literature-link'
+import {
+  isLiteratureMetadataLookupErrorCode,
+  parseApplicationCommandError,
+  parseLiteratureMetadataLookupParameters,
+  type LiteratureMetadataLookupFailure
+} from '../../../../../shared/application-command-contract'
 import type { LiteratureItemInput } from '@aipoch/literature-library/item'
 import { useLiteratureHost } from '../renderer-host'
 import { LiteratureTable, LiteratureTextTooltip } from '../LiteratureTable'
@@ -22,15 +28,37 @@ import { LiteratureImportDialogFrame } from './LiteratureImportDialogFrame'
 import { TeamLibraryBadge } from '../team/TeamLibraryBadge'
 import { teamMatchForIdentifiers, useTeamIdentifierLookup } from '../team/useTeamIdentifierLookup'
 
+type LookupFailure =
+  | { kind: 'invalid-input' | 'no-title' | 'unknown' }
+  | { kind: 'provider'; failures: readonly LiteratureMetadataLookupFailure[] }
+
 type LookupResult = {
   key: string
   input: string
   reference?: string
   status: 'queued' | 'searching' | 'complete'
   item?: LiteratureItemInput
+  failure?: LookupFailure
 }
 
 const lookupFailed = (row: LookupResult): boolean => row.status === 'complete' && !row.item
+
+const lookupFailure = (cause: unknown): LookupFailure => {
+  const error = parseApplicationCommandError(cause)
+  if (error && isLiteratureMetadataLookupErrorCode(error.code)) {
+    const parameters = parseLiteratureMetadataLookupParameters(error.parameters)
+    if (parameters) return { kind: 'provider', failures: parameters.failures }
+  }
+  return { kind: 'unknown' }
+}
+
+const sourceLabels = {
+  crossref: 'Crossref',
+  datacite: 'DataCite',
+  pubmed: 'PubMed',
+  'europe-pmc': 'Europe PMC',
+  arxiv: 'arXiv'
+} as const
 
 const MAX_REFERENCES = 100
 
@@ -102,6 +130,37 @@ export function LiteratureLinkImportDialog({
       : row.status === 'searching'
         ? t('Searching…')
         : (row.item?.title ?? '')
+  const failureText = (failure?: LookupFailure): string => {
+    if (failure?.kind === 'invalid-input')
+      return t('Use a DOI, arXiv ID, PMID, PMCID, or a supported article link.')
+    if (failure?.kind === 'no-title') return t('The returned metadata has no title.')
+    if (failure?.kind !== 'provider') return t('Reference lookup failed. Try again.')
+    return failure.failures
+      .map(({ source: sourceId, reason }) => {
+        const source = sourceId === 'provider' ? t('Metadata source') : sourceLabels[sourceId]
+        switch (reason) {
+          case 'not-found':
+            return t('{{source}} did not return a matching record.', { source })
+          case 'timeout':
+            return t('{{source}} request timed out.', { source })
+          case 'network':
+            return t('Could not connect to {{source}}.', { source })
+          case 'rate-limit':
+            return t('{{source}} is rate limiting requests. Try again later.', { source })
+          case 'service-unavailable':
+            return t('{{source}} is temporarily unavailable. Try again later.', { source })
+          case 'authentication':
+            return t('Access to {{source}} was denied.', { source })
+          case 'invalid-response':
+            return t('{{source}} returned an invalid response.', { source })
+          case 'no-title':
+            return t('{{source}} returned metadata without a title.', { source })
+          case 'unknown':
+            return t('{{source}} lookup failed. Try again.', { source })
+        }
+      })
+      .join(' ')
+  }
   const isClosed = (): boolean => phase.current === 'closed'
   const close = (): void => {
     phase.current = 'closed'
@@ -118,21 +177,28 @@ export function LiteratureLinkImportDialog({
         if (isClosed()) return
         if (retryKey && key !== retryKey) continue
         let item: LiteratureItemInput | undefined
+        let failure: LookupFailure = { kind: 'invalid-input' }
         if (reference) {
-          rows[index] = { ...rows[index], status: 'searching' }
+          rows[index] = { ...rows[index], status: 'searching', failure: undefined }
           setResults([...rows])
           try {
             const found = await api.literature.lookupMetadata(reference)
             if (found.title.trim()) item = found
-          } catch {
+            else failure = { kind: 'no-title' }
+          } catch (cause) {
             // One failed lookup must not discard successful rows or stop later inputs.
+            failure = lookupFailure(cause)
           }
         }
         if (isClosed()) return
-        rows[index] = { ...rows[index], status: 'complete', item }
+        rows[index] = {
+          ...rows[index],
+          status: 'complete',
+          item,
+          failure: item ? undefined : failure
+        }
         setResults([...rows])
-        if (lines.length === 1) {
-          if (!item || !reference) throw new Error('Metadata has no title.')
+        if (lines.length === 1 && item && reference) {
           phase.current = 'closed'
           onResolved(
             item,
@@ -147,13 +213,6 @@ export function LiteratureLinkImportDialog({
           return
         }
       }
-    } catch {
-      if (!isClosed())
-        setError(
-          t(
-            'Reference details could not be retrieved. Check the identifier and try again, or import a PDF or bibliography file.'
-          )
-        )
     } finally {
       if (!isClosed()) {
         phase.current = 'idle'
@@ -183,7 +242,8 @@ export function LiteratureLinkImportDialog({
           key: reference ?? `invalid:${index}`,
           input: line,
           reference,
-          status: reference ? 'queued' : 'complete'
+          status: reference ? 'queued' : 'complete',
+          failure: reference ? undefined : { kind: 'invalid-input' }
         }
       ]
     })
@@ -345,9 +405,12 @@ export function LiteratureLinkImportDialog({
                   <td className="h-12 px-2 py-3 align-top">
                     {lookupFailed(row) ? (
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="inline-flex max-w-full items-center gap-1 text-xs text-danger-000">
-                          <TriangleAlert aria-hidden="true" className="size-3.5 shrink-0" />
-                          {t('Lookup failed')}
+                        <span
+                          role={results.length === 1 ? 'alert' : undefined}
+                          className="inline-flex min-w-0 max-w-full items-start gap-1 text-xs text-danger-000"
+                        >
+                          <TriangleAlert aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+                          <span className="min-w-0 break-words">{failureText(row.failure)}</span>
                         </span>
                         {row.reference && (!busy || retryingKey) ? (
                           <Button

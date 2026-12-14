@@ -10,6 +10,7 @@ export { normalizeChatCompletionsUsage } from './protocols/usage'
 export type { ProviderTokenUsage } from './protocols/usage'
 export {
   resolveChatReasoningTransport,
+  resolveCompactionReasoningEffort,
   resolveMessagesReasoningTransport,
   resolveResponsesReasoningTransport
 } from './protocols/reasoning'

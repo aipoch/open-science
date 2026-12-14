@@ -4,6 +4,7 @@ import { REVIEWER_MCP_SERVER_NAME, REVIEWER_MCP_TOOLS } from '../../shared/revie
 import type { ResponsesNamespacedTool } from '@aipoch/providers/protocol'
 
 import {
+  REVIEW_SUBMISSION_TOOL_DESCRIPTION,
   reviewerArtifactReadInputSchema,
   submitFindingsBridgeInputSchema
 } from './tool-input-contract'
@@ -35,7 +36,8 @@ export const REVIEWER_BRIDGE_NAMESPACED_TOOLS: ResponsesNamespacedTool[] = [
     namespace: REVIEWER_BRIDGE_TOOL_NAMESPACE,
     name: REVIEWER_MCP_TOOLS.readArtifact,
     description:
-      'Read one artifact attached to the audited turn. Use trace for execution, generation, ' +
+      'Read one Work Product or Source Document Version admitted by the audited turn. Each ' +
+      'result identifies its role. Use trace for execution, generation, ' +
       'producer, method, inputs, and existence without file bytes. Use targeted content for final ' +
       'visual, presentation, text, or value claims; omitted view remains content. XLSX targets use ' +
       'sheet/rowStart/rowEnd/columns; PDF/DOCX pages and PPTX slides use pages. A partial response ' +
@@ -49,10 +51,9 @@ export const REVIEWER_BRIDGE_NAMESPACED_TOOLS: ResponsesNamespacedTool[] = [
     namespace: REVIEWER_BRIDGE_TOOL_NAMESPACE,
     name: REVIEWER_MCP_TOOLS.submitFindings,
     description:
-      'Complete the Review with one accepted structured submission, then stop. Correct and retry ' +
-      'validation errors within the same Review Turn; a second accepted submission is prohibited. ' +
-      'In an initial review with no checkable claims, submit empty checks; tracked re-reviews follow ' +
-      'their strict run prompt.',
+      REVIEW_SUBMISSION_TOOL_DESCRIPTION +
+      'For an initial review, submit an empty checks array only when the turn contains no ' +
+      'checkable claims. For a re-review, disposition every tracked check.',
     parameters: z.toJSONSchema(submitFindingsBridgeInputSchema, {
       target: 'draft-7'
     }) as ResponsesNamespacedTool['parameters']

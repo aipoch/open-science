@@ -44,7 +44,7 @@ describe('renderer contract catalog', () => {
         ].includes(contract.publicPath)
       ) {
         expect(contract.surfaceInstallation.electron).toBe('preload')
-        expect(contract.surfaceInstallation.localWeb).not.toBe('web-rpc')
+        expect(contract.surfaceInstallation.localWeb).toBe('web-rpc')
         expect(contract.surfaceInstallation.remoteWeb).not.toBe('web-rpc')
         continue
       }

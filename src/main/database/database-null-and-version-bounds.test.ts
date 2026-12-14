@@ -1,4 +1,4 @@
-import { access, mkdtemp, rm } from 'node:fs/promises'
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -234,9 +234,18 @@ describe('D02/D04 persisted database boundaries', () => {
   })
 
   describe('current schema', () => {
+    // Copy a disconnected, fully migrated database. Each corruption case still owns its file.
+    let currentSchema: Buffer | undefined
     beforeEach(async () => {
-      await migrateApplicationDatabase(client)
-      await seedParents()
+      const path = join(root, 'open-science.db')
+      if (currentSchema) {
+        await writeFile(path, currentSchema)
+      } else {
+        await migrateApplicationDatabase(client)
+        await seedParents()
+        await client.$disconnect()
+        currentSchema = await readFile(path)
+      }
     })
     describe.each(['INSERT', 'UPDATE'] as const)('%s', (operation) => {
       it.each([...nullCases, ...numericCases])('rejects %s %j', async (table, patch) => {

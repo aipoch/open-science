@@ -2541,8 +2541,8 @@ for (const outcome of ['completed', 'cancelled', 'failed'] as const) {
     test.setTimeout(180000)
     const checkpoint =
       '## Goal\nContinue the current request.\n## Progress\nPRIVATE_COMPACTION_CHECKPOINT: archived evidence reviewed.\n## Evidence\nNo effects executed.\n## Next\nFollow the latest user request.'
-    let release!: (text: string) => void
-    const pending = new Promise<string>((resolve) => {
+    let release!: (reply: HarnessReply) => void
+    const pending = new Promise<HarnessReply>((resolve) => {
       release = resolve
     })
     let summaries = 0,
@@ -2598,7 +2598,10 @@ for (const outcome of ['completed', 'cancelled', 'failed'] as const) {
         ).toBeHidden()
         await submitPromptViaUi(host.page, 'Continue after cancelled compaction.')
       } else if (outcome === 'failed') {
-        release('Invalid checkpoint without the required sections.')
+        release({
+          status: 503,
+          error: { type: 'server_error', message: 'Model service unavailable' }
+        })
         await expect(milestone.last()).toContainText('Context compaction failed')
         await expect(
           host.page.getByRole('button', { name: 'Cancel run', exact: true })

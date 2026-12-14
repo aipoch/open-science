@@ -88,6 +88,11 @@ export function researchVideoSessionSource(
         (message.role === 'user'
           ? !isHumanUserMessage(message)
           : message.status !== 'complete') && { workspaceVisible: false }),
+      ...(request.mode === 'scene-video' &&
+        isHumanUserMessage(message) &&
+        message.uploads?.length && {
+          workspaceAttachments: message.uploads.map((upload) => upload.originalName || upload.name)
+        }),
       artifactIds: message.artifactIds ?? []
     }))
   if (!messages.length) throw new Error('This session has no research content to explain.')

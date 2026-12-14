@@ -115,3 +115,7 @@ export type LocalModelApi = Readonly<{
   remove(capability?: LocalModelCapability): Promise<LocalModelSnapshot>
   setOcrLanguages(languages: readonly OcrLanguage[]): Promise<LocalModelSnapshot>
 }>
+export const isDictationChannel = (channel: string): boolean =>
+  channel === 'local-models:prepare-transcription' ||
+  channel === 'local-models:transcribe' ||
+  channel === 'local-models:cancel-transcription'

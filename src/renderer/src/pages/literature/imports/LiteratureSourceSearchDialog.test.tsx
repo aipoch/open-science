@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { useState } from 'react'
+import { useState, type ComponentProps } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { literatureItemInputSchema } from '@aipoch/literature-library/item'
@@ -17,6 +17,19 @@ import {
   LiteratureSourceSearchDialog,
   type SourceSearchDestination
 } from './LiteratureSourceSearchDialog'
+import { DropdownMenuContent } from '@/components/ui/dropdown-menu'
+
+const { observeMenuPadding } = vi.hoisted(() => ({ observeMenuPadding: vi.fn() }))
+vi.mock('@/components/ui/dropdown-menu', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/components/ui/dropdown-menu')>()
+  return {
+    ...original,
+    DropdownMenuContent: (props: ComponentProps<typeof DropdownMenuContent>) => {
+      observeMenuPadding(props.collisionPadding)
+      return <original.DropdownMenuContent {...props} />
+    }
+  }
+})
 
 const { api } = vi.hoisted(() => ({
   api: {
@@ -155,6 +168,54 @@ beforeEach(() => {
   )
 })
 afterEach(cleanup)
+
+it('tracks the active title bar height across desktop fullscreen and Web surfaces', async () => {
+  const root = document.documentElement
+  const originalStyle = root.getAttribute('style')
+  const originalTitlebar = root.getAttribute('data-windows-titlebar')
+  const expectPadding = async (top: number): Promise<void> => {
+    await waitFor(() =>
+      expect(observeMenuPadding).toHaveBeenLastCalledWith({ top, right: 8, bottom: 8, left: 8 })
+    )
+  }
+  try {
+    // Web surfaces have no desktop title bar, even when their host runs on Windows.
+    root.removeAttribute('data-windows-titlebar')
+    root.style.setProperty('--windows-titlebar-height', '0px')
+    const view = open({ name: 'Library' }, [
+      { name: 'Library' },
+      { name: 'Project', projectId: 'p' }
+    ])
+    await expectPadding(8)
+
+    await act(async () => {
+      root.style.setProperty('--windows-titlebar-height', '36px')
+      root.setAttribute('data-windows-titlebar', '')
+    })
+    await expectPadding(44)
+
+    await act(async () => {
+      root.style.setProperty('--windows-titlebar-height', '0px')
+      root.setAttribute('data-windows-titlebar', 'fullscreen')
+    })
+    await expectPadding(8)
+
+    await act(async () => {
+      root.style.setProperty('--windows-titlebar-height', '36px')
+      root.setAttribute('data-windows-titlebar', '')
+    })
+    await expectPadding(44)
+    view.unmount()
+    observeMenuPadding.mockClear()
+    await act(async () => root.removeAttribute('data-windows-titlebar'))
+    expect(observeMenuPadding).not.toHaveBeenCalled()
+  } finally {
+    if (originalStyle === null) root.removeAttribute('style')
+    else root.setAttribute('style', originalStyle)
+    if (originalTitlebar === null) root.removeAttribute('data-windows-titlebar')
+    else root.setAttribute('data-windows-titlebar', originalTitlebar)
+  }
+})
 
 it('checks existing references in one batch and never offers a write for members, Trash or conflicts', async () => {
   const items = [item('1'), item('2'), item('3')]

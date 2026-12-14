@@ -88,7 +88,7 @@ const { PreviewPanel } = await import('./PreviewPanel')
 const createFileItem = (overrides: Partial<PreviewFileItem>): PreviewFileItem => ({
   id: 'item-1',
   sessionId: 'session-1',
-  projectId: 'default',
+  projectId: usePreviewWorkbenchStore.getState().activeProjectId ?? 'default',
   managedFileId: 'item-1',
   title: 'file-1.png',
   type: 'file',

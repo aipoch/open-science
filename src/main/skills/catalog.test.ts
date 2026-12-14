@@ -1,6 +1,16 @@
 import { SpecialistStorageFixture } from '../../../test/specialist-fixtures'
 import { configureTestElectronHost } from '../../../test/runtime-host'
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  writeFile
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -1378,6 +1388,64 @@ describe('SkillCatalogModule', () => {
         source: 'connector'
       }
     ])
+  })
+
+  it('offers the film scene Skill from the same CodeBuddy projection used for explicit loading', async () => {
+    const storageRoot = await mkdtemp(join(tmpdir(), 'film-skill-'))
+    roots.push(storageRoot)
+    const bundle = join(storageRoot, 'bundle')
+    const resources = join(process.cwd(), 'resources', 'skills')
+    const scene = (await new SkillRegistry(resources).list()).find((s) => s.id === '3d-assets')!
+    await cp(scene.sourceDir, join(bundle, scene.id), { recursive: true })
+    await writeFile(join(bundle, 'manifest.json'), JSON.stringify({ skills: [scene] }))
+    const catalog = new SkillCatalogModule({
+      storageRoot,
+      repository: new SettingsRepository(storageRoot),
+      skillRegistry: new SkillRegistry(bundle)
+    })
+    const root = join(storageRoot, 'codebuddy', 'skill-runtime')
+    await catalog.createSkill({ name: 'my-scene', description: 'Test scene.', body: 'Scene' })
+    const config = join(root, '.claude')
+    await catalog.materializeSkills(config, [], new Set(), { directoryLayout: 'agent-facing' })
+    try {
+      const candidates = await catalog.codeBuddySkillCatalog(root)
+      expect(candidates.map((s) => s.name)).toEqual(['3d-assets', 'my-scene'])
+      expect(candidates[0].path).toBe(join(config, 'skills', scene.name, 'SKILL.md'))
+      const owner = new AcpTurnSkillOwner({
+        skills: {
+          needForceLoad: (ids) => catalog.skillsNeedingForceLoad(ids),
+          namesForIds: (ids) => catalog.skillNudgeNamesForIds(ids)
+        },
+        requestSkillsReload: vi.fn()
+      })
+      const turn = await owner.authorize({ selectedSkillIds: [scene.id] })
+      try {
+        const selectSkills = vi.fn(async () => [])
+        const prepared = await turn.prepareProvider({
+          frameworkId: 'codebuddy',
+          promptText: '/3D Assets Create a scene.',
+          selectionText: 'Create a scene.',
+          codebuddy: { root, selectorAvailable: true, selectSkills }
+        })
+        expect(selectSkills).not.toHaveBeenCalled()
+        expect(prepared.skillActivityInputs).toEqual([
+          { name: scene.name, path: candidates[0].path }
+        ])
+        expect(prepared.skillScopeGuidance).toContain('references/film-frames.md')
+      } finally {
+        turn.close('completed')
+      }
+      await expect(
+        readFile(join(config, 'skills', scene.name, 'references', 'film-frames.md'), 'utf8')
+      ).resolves.toMatch(/\S/)
+      await catalog.setSkillEnabled({ id: scene.id, enabled: false })
+      expect((await catalog.codeBuddySkillCatalog(root)).map((s) => s.name)).toEqual(['my-scene'])
+      expect(await catalog.codeBuddySkillCatalog(root, [], [])).toEqual([])
+    } finally {
+      await catalog.materializeSkills(config, [scene.id, 'personal-my-scene'], new Set(), {
+        directoryLayout: 'agent-facing'
+      })
+    }
   })
 
   it('reads CodeBuddy selector candidates only from its isolated Skill projection', async () => {

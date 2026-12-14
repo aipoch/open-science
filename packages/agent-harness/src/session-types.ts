@@ -149,6 +149,21 @@ export type AgentStore = {
     next: AgentCheckpoint
   ): Promise<boolean>
 }
+export type SummaryFailureReason =
+  | 'length'
+  | 'missing-finish'
+  | 'unexpected-tool-call'
+  | 'invalid-event'
+  | 'invalid-finish'
+  | 'invalid-summary'
+  | 'input-budget'
+  | 'request-rejected'
+
+export type CompactionFallback = {
+  kind: 'unstructured' | 'extractive'
+  reason: SummaryFailureReason | 'summary-too-large'
+}
+
 export type AgentEvent =
   | ({
       type: 'compaction'
@@ -157,7 +172,7 @@ export type AgentEvent =
       compactionId: string
     } & (
       | { status: 'started' | 'failed' | 'cancelled' }
-      | { status: 'finished'; outcome: CompactionOutcome }
+      | { status: 'finished'; outcome: CompactionOutcome; fallback?: CompactionFallback }
     ))
   | {
       type: 'model'
@@ -188,6 +203,12 @@ export type AutomaticCompactionOptions = {
   keepRecentTokens?: number
   measure(request: ModelRequest): number
   maxOutputTokens: number
+  /** Remaining output tokens for the complete summary request, before admission. */
+  availableOutputTokens?: (request: ModelRequest) => number
+  /** Optional adapter used only for summary requests. */
+  model?: AgentModel
+  /** An expanded budget for one retry after truncation, measured against the retry request. */
+  retryMaxOutputTokens?: number | ((request: ModelRequest) => number | undefined)
   /** Additional evidence-retention guidance; the built-in summary contract always applies. */
   instructions?: string
   /** Admission for the summary request, including its output reserve and appended instructions. */
@@ -215,10 +236,11 @@ export type AgentSessionOptions = AgentConfiguration & {
   signal?: AbortSignal
   onEvent?: (event: AgentEvent) => void
   onObserverError?: (error: unknown) => void
-  /** Per-step request projection only; frozen input, balanced tool history, no stored edits. */
+  /** Project frozen history. Preview calls price a candidate without changing future projections. */
   transformContext?: (
     messages: readonly AgentMessage[],
-    signal: AbortSignal
+    signal: AbortSignal,
+    options?: { preview: true }
   ) => readonly AgentMessage[] | Promise<readonly AgentMessage[]>
   /** Snapshotted at open. Denial, exceptions and invalid responses all prevent execution. */
   guards?: readonly ToolGuard[]

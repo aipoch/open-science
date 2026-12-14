@@ -32,6 +32,8 @@ export type NotebookSandboxCleanupResult = Readonly<{
   processState?: NotebookSandboxProcessState
   networkClosed: boolean
   temporaryResourcesRemoved: boolean
+  temporaryCleanupPath?: string
+  temporaryCleanupId?: string
   admission?: 'blocked' | 'independent-command-allowed'
 }>
 
@@ -152,6 +154,11 @@ export type NotebookRuntimeAccessAdmission = Readonly<{
 }>
 
 export interface NotebookProcessSandbox {
+  retryConfirmedShellFileCleanup?(request: {
+    id: string
+    projectId: string
+    sessionId: string
+  }): Promise<boolean>
   resolveWindowsRuntime?(request: {
     runtime: 'repl' | 'bash'
     binding?: ShellRuntimeBinding

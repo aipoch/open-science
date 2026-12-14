@@ -3,7 +3,10 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { expect, it } from 'vitest'
-import { SkillRegistry } from '@aipoch/skills'
+import { SkillRegistry, type SkillAuthoringCatalog } from '@aipoch/skills'
+import { inspectSkillPackage } from '@aipoch/skills/sources'
+import { validateSkillHelper } from './helper-validation'
+import { HostSkillsService } from './host-skills-service'
 import { ClaudeCodeSkillMaterializer } from './materializer'
 import { RegisteredSkillHelperCatalog } from './registered-helper-catalog'
 import { NotebookHelperModuleHost } from '../notebook/helper-module-host'
@@ -91,4 +94,42 @@ it('runs the PDF helper regression suite (skips when ReportLab or pypdf is unava
   execFileSync(python(), ['-m', 'unittest', 'discover', '-s', 'test/pdf-generation', '-v'], {
     stdio: 'pipe'
   })
+})
+
+it('passes isolated helper validation and host.skills.read / validate', async () => {
+  const skill = await loadSkill()
+  const files = await inspectSkillPackage(skill.sourceDir, { validateHelper: validateSkillHelper })
+  expect(files.map((file) => file.relativePath)).toEqual(
+    expect.arrayContaining(['SKILL.md', 'open-science.json', 'kernel.py'])
+  )
+
+  const root = await mkdtemp(join(tmpdir(), 'pdf-host-skills-'))
+  try {
+    const catalog: SkillAuthoringCatalog = {
+      list: async () => [skill],
+      withSkillRead: async (id, read) => (id === skill.id ? read(skill) : undefined),
+      publishPersonalDirectory: async () => {
+        throw new Error('unexpected publish')
+      },
+      deletePublished: async () => {
+        throw new Error('unexpected delete')
+      }
+    }
+    const service = new HostSkillsService({ storageRoot: root, catalog })
+    await expect(
+      service.dispatch({ op: 'read', params: { name: SKILL_ID } })
+    ).resolves.toMatchObject({
+      name: SKILL_ID,
+      origin: 'featured',
+      files: expect.arrayContaining(['SKILL.md', 'open-science.json', 'kernel.py'])
+    })
+    await expect(
+      service.dispatch({ op: 'validate', params: { name: SKILL_ID } })
+    ).resolves.toMatchObject({
+      name: SKILL_ID,
+      origin: 'featured'
+    })
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })

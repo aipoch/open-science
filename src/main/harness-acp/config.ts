@@ -106,12 +106,16 @@ export const harnessConfigSchema = z
     sessionHeader: z.literal('x-opencode-session').optional(),
     contextWindow: z.number().int().min(4096),
     maxOutputTokens: z.number().int().positive().optional(),
-    parameters: z.record(z.string(), z.unknown()).default({})
+    parameters: z.record(z.string(), z.unknown()).default({}),
+    compactionParameters: z.record(z.string(), z.unknown()).optional()
   })
   .strict()
   .refine((value) => !value.promptCachePlacement || value.protocol === 'messages')
   .refine(
-    (value) => value.protocol !== 'messages' || !Object.hasOwn(value.parameters, 'cache_control')
+    (value) =>
+      value.protocol !== 'messages' ||
+      (!Object.hasOwn(value.parameters, 'cache_control') &&
+        !Object.hasOwn(value.compactionParameters ?? {}, 'cache_control'))
   )
   .refine(
     (value) =>
