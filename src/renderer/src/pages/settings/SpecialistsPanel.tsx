@@ -1466,7 +1466,12 @@ const SpecialistsPanel = ({
                 : t('Choose one ZIP containing exactly one Specialist.')}
             </p>
           </div>
-          <Button type="button" variant="outline" onClick={() => onNavigate({ kind: 'list' })}>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={packageBusy}
+            onClick={() => onNavigate({ kind: 'list' })}
+          >
             {t('Back')}
           </Button>
         </div>
@@ -1815,6 +1820,7 @@ const SpecialistsPanel = ({
               <Button
                 type="button"
                 variant="outline"
+                disabled={packageBusy}
                 onClick={() => void cancelPackage().then(() => onNavigate({ kind: 'list' }))}
               >
                 {t('Cancel')}

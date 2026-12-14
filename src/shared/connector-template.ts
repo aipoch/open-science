@@ -166,9 +166,11 @@ const diagnostic = (
   severity: ConnectorTemplateDiagnostic['severity'],
   code: string,
   message: string,
-  path?: string
+  path?: string,
+  existingConnectorName?: string
 ): void => {
   diagnostics.push({
+    ...(existingConnectorName ? { existingConnectorName } : {}),
     severity,
     code: `connector-template.${code}`,
     message,
@@ -759,10 +761,24 @@ export const parseConnectorTemplate = (
 
   if (name) {
     if (options.bundledIds?.includes(name)) {
-      error('reserved-name', `Connector ID "${name}" is reserved by a built-in connector.`, 'name')
+      diagnostic(
+        diagnostics,
+        'error',
+        'reserved-name',
+        `Connector ID "${name}" is reserved by a built-in connector.`,
+        'name',
+        name
+      )
     }
     if (options.existingNames?.includes(name)) {
-      error('duplicate-name', `A custom Connector with ID "${name}" is already installed.`, 'name')
+      diagnostic(
+        diagnostics,
+        'error',
+        'duplicate-name',
+        `A custom Connector with ID "${name}" is already installed.`,
+        'name',
+        name
+      )
     }
   }
 

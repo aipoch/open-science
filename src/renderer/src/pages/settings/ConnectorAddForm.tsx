@@ -338,6 +338,9 @@ export function ConnectorAddForm({
   // Add-time trust confirmation and submission state. An existing (already-trusted) server starts trusted.
   const [trusted, setTrusted] = useState(isEdit)
   const [submitting, setSubmitting] = useState(false)
+  const [credentialLeaveState, setCredentialLeaveState] = useState<SettingsEditorLeaveState | null>(
+    null
+  )
   const [error, setError] = useState<string | null>(null)
   const [oauthSignInServer, setOAuthSignInServer] = useState<CustomServerView>()
   const [credentialBindings, setCredentialBindings] = useState<Record<string, string>>({})
@@ -379,8 +382,15 @@ export function ConnectorAddForm({
   const [savedDraft, setSavedDraft] = useState(draft)
   const dirty = draft !== savedDraft
   useLayoutEffect(() => {
-    onLeaveStateChange?.(active ? { dirty, busy: submitting } : null)
-  }, [active, dirty, submitting, onLeaveStateChange])
+    onLeaveStateChange?.(
+      active
+        ? {
+            dirty: dirty || Boolean(credentialLeaveState?.dirty),
+            busy: submitting || Boolean(credentialLeaveState?.busy)
+          }
+        : null
+    )
+  }, [active, dirty, submitting, credentialLeaveState, onLeaveStateChange])
   useLayoutEffect(() => () => onLeaveStateChange?.(null), [onLeaveStateChange])
   const markSaved = (): void => {
     setSavedDraft(draft)
@@ -729,6 +739,7 @@ export function ConnectorAddForm({
     const creatingOAuthCredential = mode === 'remote' && remoteAuth === 'oauth'
     return (
       <DeviceCredentialEditor
+        onLeaveStateChange={setCredentialLeaveState}
         initialKind={creatingOAuthCredential ? 'oauth' : 'api_key'}
         initialResourceUri={creatingOAuthCredential ? url.trim() : undefined}
         initialOAuthTransport={remoteTransport}
