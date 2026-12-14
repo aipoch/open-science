@@ -9732,6 +9732,12 @@
     "Reference lookup failed. Try again.": "La recherche de références a échoué. Réessayez.",
     "The returned metadata has no title.": "Les métadonnées renvoyées n’ont pas de titre.",
     "Metadata source": "Source de métadonnées",
-    "{{source}} is temporarily unavailable. Try again later.": "{{source}} est temporairement indisponible. Réessayez plus tard."
+    "{{source}} is temporarily unavailable. Try again later.": "{{source}} est temporairement indisponible. Réessayez plus tard.",
+    "Session package attachment": "Pièce jointe du paquet de session",
+    "Extracting attachment…": "Extraction de la pièce jointe…",
+    "Extracted": "Extraction terminée",
+    "Reused extracted files": "Fichiers extraits réutilisés",
+    "Files in archive": "Fichiers de l’archive",
+    "Could not prepare attachment preview": "Impossible de préparer l’aperçu de la pièce jointe"
   }
 }

@@ -16,37 +16,68 @@ const updateHorizontalScrollFade = (element: HTMLElement): void => {
   if (element.dataset.scrollFade !== fade) element.dataset.scrollFade = fade
 }
 
-export const useHorizontalScrollFade = <T extends HTMLElement>(): RefCallback<T> => {
+// A vertical mouse wheel can traverse compact single-row controls. Keep native
+// horizontal gestures, zoom shortcuts and scrolling beyond the ends untouched.
+const scrollWithWheel = (event: WheelEvent): void => {
+  const element = event.currentTarget
+  if (
+    !(element instanceof HTMLElement) ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey ||
+    event.deltaX ||
+    !event.deltaY ||
+    event.defaultPrevented
+  )
+    return
+  const before = element.scrollLeft
+  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? element.clientWidth : 1
+  element.scrollLeft += event.deltaY * unit
+  if (element.scrollLeft !== before) event.preventDefault()
+}
+
+export const useHorizontalScrollFade = <T extends HTMLElement>({
+  wheel = false,
+  observeContent = false
+} = {}): RefCallback<T> => {
   const bindingRef = useRef<{ element: T; cleanup: () => void } | null>(null)
 
-  return useCallback((element: T | null): void => {
-    const previous = bindingRef.current
-    if (previous?.element === element) return
+  return useCallback(
+    (element: T | null): void => {
+      const previous = bindingRef.current
+      if (previous?.element === element) return
 
-    previous?.cleanup()
-    bindingRef.current = null
-    if (!element) return
+      previous?.cleanup()
+      bindingRef.current = null
+      if (!element) return
 
-    const update = (): void => updateHorizontalScrollFade(element)
-    update()
-    element.addEventListener('scroll', update, { passive: true })
-    const revealFocus = (event: FocusEvent): void => {
-      const target = event.target
-      if (target instanceof HTMLElement && target.matches(':focus-visible')) {
-        target.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      const update = (): void => updateHorizontalScrollFade(element)
+      update()
+      element.addEventListener('scroll', update, { passive: true })
+      const revealFocus = (event: FocusEvent): void => {
+        const target = event.target
+        if (target instanceof HTMLElement && target.matches(':focus-visible')) {
+          target.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+        }
       }
-    }
-    element.addEventListener('focusin', revealFocus)
+      element.addEventListener('focusin', revealFocus)
 
-    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(update)
-    observer?.observe(element)
-    bindingRef.current = {
-      element,
-      cleanup: () => {
-        element.removeEventListener('scroll', update)
-        element.removeEventListener('focusin', revealFocus)
-        observer?.disconnect()
+      const observer =
+        typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(update)
+      observer?.observe(element)
+      // A max-content inner row can resize independently of the viewport.
+      if (observeContent && element.firstElementChild) observer?.observe(element.firstElementChild)
+      if (wheel) element.addEventListener('wheel', scrollWithWheel, { passive: false })
+      bindingRef.current = {
+        element,
+        cleanup: () => {
+          element.removeEventListener('scroll', update)
+          element.removeEventListener('focusin', revealFocus)
+          if (wheel) element.removeEventListener('wheel', scrollWithWheel)
+          observer?.disconnect()
+        }
       }
-    }
-  }, [])
+    },
+    [wheel, observeContent]
+  )
 }

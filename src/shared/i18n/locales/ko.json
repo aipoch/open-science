@@ -9358,6 +9358,12 @@
     "Reference lookup failed. Try again.": "문헌 검색에 실패했습니다. 다시 시도하세요.",
     "The returned metadata has no title.": "반환된 메타데이터에 제목이 없습니다.",
     "Metadata source": "메타데이터 출처",
-    "{{source}} is temporarily unavailable. Try again later.": "{{source}}을(를) 일시적으로 사용할 수 없습니다. 나중에 다시 시도하세요."
+    "{{source}} is temporarily unavailable. Try again later.": "{{source}}을(를) 일시적으로 사용할 수 없습니다. 나중에 다시 시도하세요.",
+    "Session package attachment": "세션 패키지 첨부 파일",
+    "Extracting attachment…": "첨부 파일 압축 해제 중…",
+    "Extracted": "압축 해제됨",
+    "Reused extracted files": "압축 해제된 파일 재사용",
+    "Files in archive": "압축 파일 내 파일",
+    "Could not prepare attachment preview": "첨부 파일 미리보기를 준비하지 못했습니다"
   }
 }

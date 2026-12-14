@@ -206,6 +206,9 @@ export const scanSpecialistArchive = (
             }
           )
         }
+        if (file.compression === 0 && file.size !== file.originalSize) {
+          throw new Error('Stored ZIP entry has inconsistent sizes')
+        }
         if (file.compression !== 0 && file.compression !== 8) {
           issue(
             diagnostics,

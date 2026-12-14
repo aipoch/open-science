@@ -14,7 +14,10 @@ import {
 import { packageResourceInputLimit } from '../../shared/package-resource-input'
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import { assertRegularStoragePath } from '../artifacts/provenance-storage'
-import { readBoundedManagedFilePreview } from '../managed-file-preview'
+import {
+  readBoundedManagedFilePreview,
+  readBoundedManagedFilePreviewLease
+} from '../managed-file-preview'
 import type { ProjectRepository } from '../projects/repository'
 import type { SessionRepository } from '../session-persistence/repository'
 import { isImportedResearchSession } from '../storage/session-package-state'
@@ -94,6 +97,16 @@ export function createPackageAttachmentCommands(
       }
       return groups
     },
+    async preparePreview(raw) {
+      const { projectId, sessionId, attachmentId, expectedSha256 } =
+        packageAttachmentVersionSchema.parse(raw)
+      await session(projectId, sessionId)
+      return surfaces.sessionPackageService.packageAttachments.preparePreview(
+        { projectId, sessionId },
+        attachmentId,
+        expectedSha256
+      )
+    },
     async resourceStatus(raw) {
       const { projectId, sessionId, attachmentId, expectedSha256 } =
         packageAttachmentVersionSchema.parse(raw)
@@ -152,10 +165,29 @@ export function createPackageAttachmentCommands(
       }
     },
     async read(raw) {
-      const { projectId, sessionId, attachmentId, expectedSha256, ...options } =
+      const { projectId, sessionId, attachmentId, expectedSha256, memberPath, ...options } =
         packageAttachmentReadSchema.parse(raw)
       await session(projectId, sessionId)
-      return surfaces.sessionPackageService.packageAttachments.withFile(
+      const attachments = surfaces.sessionPackageService.packageAttachments
+      if (memberPath !== undefined) {
+        if (!expectedSha256) throw new Error('Missing archive identity.')
+        const lease = await attachments.openPreview(
+          { projectId, sessionId },
+          attachmentId,
+          expectedSha256,
+          memberPath
+        )
+        try {
+          return await readBoundedManagedFilePreviewLease(
+            lease,
+            { path: memberPath, ...options },
+            'Invalid preview encoding.'
+          )
+        } finally {
+          await lease.close()
+        }
+      }
+      return attachments.withFile(
         { projectId, sessionId },
         attachmentId,
         expectedSha256,

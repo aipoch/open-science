@@ -9360,6 +9360,12 @@
     "Reference lookup failed. Try again.": "文獻查詢失敗。請再試一次。",
     "The returned metadata has no title.": "傳回的中繼資料沒有標題。",
     "Metadata source": "中繼資料來源",
-    "{{source}} is temporarily unavailable. Try again later.": "{{source}} 暫時無法使用。請稍後再試。"
+    "{{source}} is temporarily unavailable. Try again later.": "{{source}} 暫時無法使用。請稍後再試。",
+    "Session package attachment": "工作階段套件附件",
+    "Extracting attachment…": "正在解壓縮…",
+    "Extracted": "已解壓縮",
+    "Reused extracted files": "已重用解壓縮的檔案",
+    "Files in archive": "壓縮檔內的檔案",
+    "Could not prepare attachment preview": "無法準備附件預覽"
   }
 }

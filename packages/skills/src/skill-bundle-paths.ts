@@ -21,24 +21,30 @@ const isSkillManifestPath = (path: string): boolean => skillManifestRootPath(pat
 // Keeps only the shallowest manifest root on each branch. A nested SKILL.md beneath another root is
 // that outer Skill's resource, not a second candidate — even when the outer manifest later proves
 // invalid. Both full discovery and prompt-time sniffing must apply this before parsing names.
-const selectSkillManifestRoots = (paths: Iterable<string>): string[] => {
-  const candidates = new Set<string>()
+export const selectSkillManifests = (paths: Iterable<string>): Map<string, string> => {
+  const candidates = new Map<string, string>()
   for (const path of paths) {
     const root = skillManifestRootPath(path)
-    if (root !== undefined) candidates.add(root)
+    if (root !== undefined) candidates.set(root, path)
   }
 
-  return [...candidates]
-    .filter((root) => {
-      if (root === '') return true
-      const segments = root.split('/')
-      for (let length = 0; length < segments.length; length += 1) {
-        if (candidates.has(segments.slice(0, length).join('/'))) return false
-      }
-      return true
-    })
-    .sort((left, right) => left.localeCompare(right))
+  return new Map(
+    [...candidates]
+      .filter(([root]) => {
+        if (root === '') return true
+        const segments = root.split('/')
+        for (let length = 0; length < segments.length; length += 1) {
+          if (candidates.has(segments.slice(0, length).join('/'))) return false
+        }
+        return true
+      })
+      .sort(([left], [right]) => left.localeCompare(right))
+  )
 }
+
+const selectSkillManifestRoots = (paths: Iterable<string>): string[] => [
+  ...selectSkillManifests(paths).keys()
+]
 
 const assertOrdinarySkillPaths = (paths: Iterable<string>): void => {
   const seen = new Set<string>()

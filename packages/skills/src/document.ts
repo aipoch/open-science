@@ -1,3 +1,4 @@
+export { selectSkillManifests } from './skill-bundle-paths'
 export {
   parseFrontmatter,
   parseSkillDocument,
