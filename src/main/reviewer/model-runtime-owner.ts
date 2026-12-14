@@ -125,6 +125,7 @@ const unavailableRuntime = (error: unknown): ReviewerAcpRuntime => {
 class ReviewerModelRuntimeOwner {
   private readonly runtimeFactory: NonNullable<ReviewerModelRuntimeOwnerOptions['createRuntime']>
   private readonly activeRuntimes = new Set<ActiveReviewerRuntime>()
+  private readonly pendingProfileRemovals = new Set<string>()
   private readonly activeSharedRuntimeAdmissions = new Set<object>()
   private readonly pendingAdmissions = new Set<Promise<void>>()
   private updateGatePromise: Promise<{ reaped: boolean }> | undefined
@@ -169,6 +170,19 @@ class ReviewerModelRuntimeOwner {
     )
   }
 
+  // These profiles never acquired a runtime. Live profiles remain owned by
+  // activeRuntimes until their process trees have been reaped.
+  private async discardProfile(profile: string | undefined): Promise<void> {
+    if (!profile) return
+    this.pendingProfileRemovals.add(profile)
+    try {
+      await removeRuntimeProfile(profile, 4)
+      this.pendingProfileRemovals.delete(profile)
+    } catch {
+      // Keep the path for the next gate without masking the admission outcome.
+    }
+  }
+
   private async admitOwned(): Promise<ReviewerModelRuntimeAdmission> {
     if (this.shuttingDown) throw new Error('Reviewer model runtime is shutting down.')
     const captured = await this.options.captureModel()
@@ -187,9 +201,6 @@ class ReviewerModelRuntimeOwner {
     const target = captured.fixedTarget
     let backend: ResolvedAgentBackend
     let profile: string | undefined
-    const removeProfile = async (): Promise<void> => {
-      if (profile) await removeRuntimeProfile(profile, 4)
-    }
     try {
       // Resolution writes opencode.json before ACP startup. Isolate even concurrent
       // misses, including their SQLite data, before we know whether a lease can join.
@@ -203,7 +214,7 @@ class ReviewerModelRuntimeOwner {
         includeSkillAndConnectorContext: false
       })
     } catch (error) {
-      await removeProfile()
+      await this.discardProfile(profile)
       if (this.shuttingDown) throw new Error('Reviewer model runtime is shutting down.')
       return Object.freeze({
         model: captured.model,
@@ -213,7 +224,7 @@ class ReviewerModelRuntimeOwner {
     }
     const discard = async (): Promise<void> => {
       await releaseResolvedAgentBackendLeases(backend)
-      await removeProfile()
+      await this.discardProfile(profile)
     }
     if (this.shuttingDown) {
       await discard()
@@ -279,7 +290,7 @@ class ReviewerModelRuntimeOwner {
             if (!claimed) await releaseResolvedAgentBackendLeases(backend)
           }
           if (reaped) {
-            await removeProfile()
+            if (profile) await removeRuntimeProfile(profile, 4)
             this.activeRuntimes.delete(active)
           }
           return { reaped }
@@ -340,11 +351,14 @@ class ReviewerModelRuntimeOwner {
   private async closeActiveRuntimes(): Promise<{ reaped: boolean }> {
     await Promise.all([...this.pendingAdmissions])
     const runtimes = [...this.activeRuntimes]
-    const outcomes = await Promise.allSettled(runtimes.map((runtime) => runtime.close()))
+    const [outcomes] = await Promise.all([
+      Promise.allSettled(runtimes.map((runtime) => runtime.close())),
+      Promise.all([...this.pendingProfileRemovals].map((profile) => this.discardProfile(profile)))
+    ])
     return {
-      reaped: outcomes.every(
-        (outcome) => outcome.status === 'fulfilled' && outcome.value.reaped === true
-      )
+      reaped:
+        this.pendingProfileRemovals.size === 0 &&
+        outcomes.every((outcome) => outcome.status === 'fulfilled' && outcome.value.reaped === true)
     }
   }
 }

@@ -222,6 +222,40 @@ describe('ReviewerModelRuntimeOwner', () => {
     expect(shutdownForQuit).toHaveBeenCalledOnce()
   })
 
+  it('retries a discarded profile without disrupting the shared Reviewer or blocking preflight', async () => {
+    const { owner, profiles, shutdownForQuit, release } = new FixedFixture('opencode')
+    const first = await owner.admit()
+    const locked = Object.assign(new Error('profile locked'), { code: 'EACCES' })
+    const remove = vi.mocked(rm).mockClear().mockRejectedValueOnce(locked)
+    try {
+      const second = await owner.admit()
+      expect(second.reviewerAcpRuntime).toBe(first.reviewerAcpRuntime)
+      expect(release).toHaveBeenCalledOnce()
+      await access(profiles[1])
+      await second.release()
+      expect(shutdownForQuit).not.toHaveBeenCalled()
+      await first.release()
+      await expect(access(profiles[0])).rejects.toMatchObject({ code: 'ENOENT' })
+      expect(owner.hasActiveWork()).toBe(false)
+
+      remove.mockRejectedValueOnce(locked)
+      await expect(owner.shutdownForUpdateGate()).resolves.toEqual({ reaped: false })
+      await access(profiles[1])
+      expect(owner.hasActiveWork()).toBe(false)
+      await expect(owner.shutdown()).resolves.toEqual({ reaped: true })
+      await expect(access(profiles[1])).rejects.toMatchObject({ code: 'ENOENT' })
+      expect(shutdownForQuit).toHaveBeenCalledOnce()
+      expect(release).toHaveBeenCalledTimes(2)
+      remove.mockClear()
+      await owner.shutdown()
+      expect(remove).not.toHaveBeenCalled()
+    } finally {
+      remove.mockReset()
+      await owner.shutdown()
+      for (const path of profiles) await rm(path, { recursive: true, force: true })
+    }
+  })
+
   it.each(['resolve', 'create'])('cleans the OpenCode profile on %s failure', async (stage) => {
     const { target, createRuntime } = new FixedFixture('opencode')
     let root!: string
@@ -242,6 +276,20 @@ describe('ReviewerModelRuntimeOwner', () => {
     if (stage === 'resolve') await (await owner.admit()).release()
     else await expect(owner.admit()).rejects.toThrow('factory failed')
     await expect(access(root)).rejects.toMatchObject({ code: 'ENOENT' })
+
+    const remove = vi.mocked(rm).mockRejectedValueOnce(new Error('profile locked'))
+    try {
+      if (stage === 'resolve') await (await owner.admit()).release()
+      else await expect(owner.admit()).rejects.toThrow('factory failed')
+      await access(root)
+      expect(owner.hasActiveWork()).toBe(false)
+      await expect(owner.shutdownForUpdateGate()).resolves.toEqual({ reaped: true })
+      await expect(access(root)).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally {
+      remove.mockReset()
+      await owner.shutdown()
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   it('keeps the first connection alive while a second admission releases its bridge', async () => {
