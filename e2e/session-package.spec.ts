@@ -2738,6 +2738,8 @@ test('packages selected Skill, Connector and Specialist folders as resource ZIPs
       folder: 'screening',
       name: 'screening',
       files: {
+        '.gitignore': 'tmp/',
+        '.github/workflows/check.yml': 'name: Check',
         'SKILL.md': '---\nname: screening\ndescription: Screen titles\n---\nReview the titles.',
         'references/criteria.md': 'Include controlled trials.'
       }

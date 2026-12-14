@@ -60,8 +60,7 @@ export async function packPackageResourceFolder(
     )
       invalid('The folder contains an invalid relative path.')
     if (parts.some((part) => /^(?:\.DS_Store|Thumbs\.db|__MACOSX)$/i.test(part))) continue
-    if (kind === 'skill' && isSkillPackageIgnoredPath(path))
-      invalid(`The folder contains a path excluded from Skill packages: ${path}`)
+    if (kind === 'skill' && isSkillPackageIgnoredPath(path)) continue
     if (kind === 'connector' && (parts.length !== 1 || !/\.json$/i.test(path) || entries.size))
       invalid(`A Connector folder requires one root-level JSON template. Unexpected file: ${path}`)
     if (parts.length > budget.pathDepth) invalid(`File path is too deep: ${path}`)

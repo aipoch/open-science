@@ -28,12 +28,35 @@ describe('resource folder ZIP uploads', () => {
     for (const path of paths) expect(strFromU8(contents[path])).toBe(path)
   })
 
+  it('omits ignored Skill metadata without reading it', async () => {
+    const ignored = ['.gitignore', '.github/workflows/check.yml', '.env'].map((path) =>
+      member('root/' + path, 'excluded')
+    )
+    for (const file of ignored) {
+      Object.defineProperty(file, 'slice', {
+        value: () => {
+          throw new Error('unexpected read')
+        }
+      })
+    }
+    const signal = new AbortController().signal
+    const zip = await packPackageResourceFolder(
+      'skill',
+      [...ignored, member('root/SKILL.md', 'skill')],
+      signal
+    )
+    expect(Object.keys(unzipSync(new Uint8Array(await zip.arrayBuffer())))).toEqual(['SKILL.md'])
+    await expect(packPackageResourceFolder('skill', ignored, signal)).rejects.toMatchObject({
+      code: 'RESOURCE_FORMAT_INVALID'
+    })
+  })
+
   it('rejects unsafe paths, mixed selections, and ambiguous connector layouts', async () => {
     const signal = new AbortController().signal
     await expect(
       packPackageResourceFolder(
         'skill',
-        [member('root/SKILL.md', 'skill'), member('root/.env', 'config')],
+        [member('root/SKILL.md', 'skill'), member('root/.github/../bad', 'config')],
         signal
       )
     ).rejects.toMatchObject({ code: 'RESOURCE_FORMAT_INVALID' })
