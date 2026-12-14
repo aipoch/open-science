@@ -807,7 +807,8 @@ test('previews resource ZIPs in the imported attachment File Tab', async ({ app 
     buildDeterministicSpecialistZip(
       Object.fromEntries(Object.entries(entries).map(([path, value]) => [path, Buffer.from(value)]))
     )
-  const longName = 'clinical-evidence-and-citations-2026-12-02.md'
+  // Sort the hovered filename directly below notes.txt so its tooltip cannot block the next click.
+  const longName = 'systematic-review-and-citations-2026-12-02.md'
   const skill =
     '---\nname: example-method\ndescription: Example method\n---\n# Evidence extraction\n\nRecord page numbers for each finding.'
   const files: PackageAttachmentIndex['files'] = []

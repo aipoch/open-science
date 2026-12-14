@@ -164,7 +164,9 @@ function ArchiveMemberList({
                     <span className="truncate">{name}</span>
                   </summary>
                 </TooltipTrigger>
-                <TooltipContent className="wrap-anywhere">{path}</TooltipContent>
+                <TooltipContent side="left" className="wrap-anywhere">
+                  {path}
+                </TooltipContent>
               </Tooltip>
               <div className="ps-3">
                 <ArchiveMemberList
@@ -199,7 +201,9 @@ function ArchiveMemberList({
                   <ExtensionPreservingFileName name={name} keepEnding className="flex-1" />
                 </Button>
               </TooltipTrigger>
-              <TooltipContent className="wrap-anywhere">{member.path}</TooltipContent>
+              <TooltipContent side="left" className="wrap-anywhere">
+                {member.path}
+              </TooltipContent>
             </Tooltip>
           </li>
         )
