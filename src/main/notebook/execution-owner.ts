@@ -1843,6 +1843,7 @@ class NotebookExecutionOwner {
         this.assertShellAdmissionAvailable(session)
         const interactive =
           runtimeBinding.kind !== 'wsl2-bash' &&
+          !directNotebookExecutionScope.getStore() &&
           readTrustedNotebookBindingPermissionPrompts(request) !== 'none'
         const loginCommand = interactive ? manualLoginCommand(request.command) : undefined
         const shellProcessRequest = {
@@ -2023,7 +2024,9 @@ class NotebookExecutionOwner {
                       resolve(path) === resolve(root) ||
                       resolve(path).startsWith(resolve(root) + sep)
                   )
-                if (path && !managedProbe && this.options.requestFolderAccess) {
+                // An untrusted diagnostic must not initiate network share access before consent.
+                const remotePath = platform === 'win32' && path && /^[\\/]{2}/.test(path)
+                if (path && !remotePath && !managedProbe && this.options.requestFolderAccess) {
                   const first = shellResult
                   let approved = false
                   let prompted = false
@@ -2032,7 +2035,7 @@ class NotebookExecutionOwner {
                       projectId: session.projectId,
                       sessionId: session.sessionId,
                       runId: runId!,
-                      command: request.command,
+                      command: shellProcessRequest.command,
                       path,
                       diagnostics: first.stderr + '\n' + first.stdout,
                       onPrompted: () => {

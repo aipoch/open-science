@@ -1,7 +1,7 @@
 import type { Dirent } from 'node:fs'
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir, userInfo } from 'node:os'
-import { join } from 'node:path'
+import { join, parse } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -376,6 +376,31 @@ describe('LocalFsService granted roots', () => {
       grantService.grantRoot({ path: folder, access: 'rw', createDirectory: true })
     ).rejects.toThrow('blocked')
     await expect(realpath(folder)).rejects.toThrow()
+    expect(store).toEqual([])
+  })
+
+  it('stops when the filesystem root itself is unavailable', async () => {
+    const unavailable = parse(home).root
+    vi.mocked(realpath).mockRejectedValueOnce(
+      Object.assign(new Error('unavailable root'), { code: 'ENOENT' })
+    )
+    await expect(
+      grantService.grantRoot({ path: unavailable, access: 'rw', createDirectory: true })
+    ).rejects.toThrow('unavailable root')
+    expect(preflightGrantedRoot).not.toHaveBeenCalled()
+    expect(store).toEqual([])
+  })
+
+  it('refuses a parent redirected during preflight before creating any directory', async () => {
+    const parent = join(home, 'pending')
+    const path = join(parent, 'credentials')
+    preflightGrantedRoot.mockImplementationOnce(async () => {
+      await symlink(outside, parent, process.platform === 'win32' ? 'junction' : 'dir')
+    })
+    await expect(
+      grantService.grantRoot({ path, access: 'rw', createDirectory: true })
+    ).rejects.toThrow(/path changed/)
+    await expect(realpath(join(outside, 'credentials'))).rejects.toThrow()
     expect(store).toEqual([])
   })
 

@@ -71,6 +71,9 @@ function liveFolderCandidate(
     if (run.frozenShellContext && !run.text.stderr.includes('FOLDER_ACCESS_REVIEW_REQUIRED:'))
       continue
     const path = notebookFolderAccessPath(run, window.api?.platform ?? '')
+    // Opening the picker probes its initial path. Leave network shares behind
+    // the explicit inline action to avoid a connection triggered by tool output.
+    if (path && window.api?.platform === 'win32' && /^[\\/]{2}/.test(path)) continue
     if (path) return { path, runId: run.runId }
   }
   return undefined

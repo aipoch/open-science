@@ -5201,7 +5201,7 @@ describe('notebook runtime service', () => {
         const receipt = await service.executeShellBackground(request)
         await service.waitForBackgroundRun(receipt.runId)
         expect(approval).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ path, command: request.command })
+          expect.objectContaining({ path, command: execute.mock.calls[1][0].command })
         )
         expect(execute).toHaveBeenCalledTimes(2)
         expect(execute.mock.calls[1][0].command).toContain('login --no-open')
@@ -5282,7 +5282,7 @@ describe('notebook runtime service', () => {
       }
     )
 
-    it.each(['cleanup', 'cancelled', 'timeout', 'no-prompts', 'success'] as const)(
+    it.each(['cleanup', 'cancelled', 'timeout', 'no-prompts', 'direct', 'success'] as const)(
       'does not request filesystem recovery for %s',
       async (reason) => {
         const root = await createStorageRoot()
@@ -5315,7 +5315,16 @@ describe('notebook runtime service', () => {
           reason === 'no-prompts'
             ? markTrustedNotebookBindingPermissionPrompts(input, 'none')
             : input
-        await service.executeShell(request)
+        if (reason === 'direct') {
+          await directNotebookExecutionScope.run(
+            {
+              branchId: 'external',
+              approve: async () => false,
+              assertActiveBranch: async () => {}
+            },
+            () => service.executeShell(request)
+          )
+        } else await service.executeShell(request)
         expect(approve).not.toHaveBeenCalled()
         expect(execute).toHaveBeenCalledOnce()
       }

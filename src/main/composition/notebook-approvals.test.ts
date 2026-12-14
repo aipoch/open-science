@@ -100,7 +100,15 @@ it('honors a live permission change and cancellation while loading saved permiss
   expect(h.requestAppApproval).not.toHaveBeenCalled()
 })
 
-it.each(['create', 'upgrade', 'deny', 'cancel', 'unavailable', 'redirect'] as const)(
+it.each([
+  'create',
+  'upgrade',
+  'deny',
+  'cancel',
+  'unavailable',
+  'redirect',
+  'cancel-during-grant'
+] as const)(
   'folder approval uses the broker and commits only explicit authority (%s)',
   async (mode) => {
     const home = await realpath(await mkdtemp(join(tmpdir(), 'folder-approval-')))
@@ -145,6 +153,13 @@ it.each(['create', 'upgrade', 'deny', 'cancel', 'unavailable', 'redirect'] as co
       const command = redirect
         ? `newidea login --json > ${log} 2>&1; echo "exit=$?"`
         : 'fixture-cli login'
+      if (mode === 'cancel-during-grant') {
+        vi.spyOn(service, 'grantRoot').mockImplementationOnce(async () => {
+          controller.abort()
+          throw controller.signal.reason
+        })
+      }
+      const onPrompted = vi.fn()
       const result = approval({
         projectId: 'project',
         sessionId: 'session',
@@ -154,13 +169,15 @@ it.each(['create', 'upgrade', 'deny', 'cancel', 'unavailable', 'redirect'] as co
         diagnostics: redirect
           ? `/bin/sh: line 3: ${log}: Operation not permitted`
           : `EPERM: operation not permitted, mkdir '${folder}'`,
-        signal: controller.signal
+        signal: controller.signal,
+        onPrompted
       })
       if (mode === 'unavailable') {
         expect(await result).toBe(false)
         return
       }
       const pending = await emitted.promise
+      expect(onPrompted).toHaveBeenCalledOnce()
       expect(pending.rawInput).toMatchObject({
         notebookFolderApproval: {
           path: folder,

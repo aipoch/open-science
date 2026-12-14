@@ -73,6 +73,29 @@ const assertValidAccess = (access: GrantedLocalRootAccess): void => {
   if (access !== 'ro' && access !== 'rw') throw new Error('Grant access must be "ro" or "rw".')
 }
 
+// Use the same canonical target for review and persistence. A missing drive or
+// unavailable share may return ENOENT even for its root, which has no parent.
+export async function resolveGrantDirectory(
+  path: string,
+  signal?: AbortSignal
+): Promise<{ path: string; createDirectory: boolean }> {
+  assertValidLocalPath(path)
+  const missing: string[] = []
+  let ancestor = resolve(path)
+  while (true) {
+    signal?.throwIfAborted()
+    try {
+      const canonical = await realpath(ancestor)
+      return { path: join(canonical, ...missing), createDirectory: missing.length > 0 }
+    } catch (error) {
+      const parent = dirname(ancestor)
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === ancestor) throw error
+      missing.unshift(basename(ancestor))
+      ancestor = parent
+    }
+  }
+}
+
 // Service for browsing and previewing arbitrary local files. Unlike the artifact/upload readers,
 // this deliberately does NOT confine paths to a storage root: the feature's contract is
 // "Home start, full-disk navigable". Path validation rejects only malformed input; sensitive-file
@@ -192,20 +215,7 @@ export class LocalFsService {
       throw new Error('createDirectory must be a boolean.')
     if (request.createDirectory) {
       if (request.access !== 'rw') throw new Error('Creating a folder requires read/write access.')
-      // Resolve the nearest existing ancestor before creating anything. Never grant that ancestor.
-      const missing: string[] = []
-      let ancestor = resolve(request.path)
-      while (true) {
-        try {
-          ancestor = await realpath(ancestor)
-          break
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-          missing.unshift(basename(ancestor))
-          ancestor = dirname(ancestor)
-        }
-      }
-      const candidate = join(ancestor, ...missing)
+      const { path: candidate } = await resolveGrantDirectory(request.path, recovery?.signal)
       if (recovery && candidate !== recovery.expectedPath)
         throw new Error('Folder path changed. Review a new authorization request.')
       const home = await realpath(this.getRoots().home)
@@ -213,6 +223,11 @@ export class LocalFsService {
         throw new Error('A home folder or filesystem root cannot be created and granted.')
       await this.preflightGrantedRoot(candidate, request.access, request.path)
       // User-created folders and CLI credentials belong to the user, including after revocation.
+      recovery?.signal.throwIfAborted()
+      // Preflight may wait on OS policy. Recheck the ancestor before creating
+      // anything in case the path was redirected while approval was pending.
+      if ((await resolveGrantDirectory(request.path, recovery?.signal)).path !== candidate)
+        throw new Error('Folder path changed. Review a new authorization request.')
       recovery?.signal.throwIfAborted()
       await mkdir(candidate, { recursive: true, mode: 0o700 })
       if ((await realpath(request.path)) !== candidate)

@@ -1,8 +1,8 @@
 import { notebookFolderAccessTargetKind } from '../../shared/notebook-folder-access'
 import { realpath, stat } from 'node:fs/promises'
-import { basename, dirname, join, resolve } from 'node:path'
+import { dirname } from 'node:path'
 import { validateGrantCandidate } from '../../shared/local-fs'
-import type { LocalFsService } from '../local-fs/service'
+import { resolveGrantDirectory, type LocalFsService } from '../local-fs/service'
 import type { AcpRuntimeCoordinator } from '../acp/runtime-coordinator'
 import type { NotebookRuntimeService } from '../notebook/runtime-service'
 import type { PermissionProfileId } from '../../shared/permission-profiles'
@@ -85,31 +85,22 @@ export function bindNotebookFolderApprovals(
       if (kind === 'file') path = dirname(path)
       else if (kind !== 'directory') return false
     }
-    const missing: string[] = []
-    let ancestor = resolve(path)
+    let createDirectory: boolean
     try {
-      while (true) {
-        try {
-          ancestor = await realpath(ancestor)
-          break
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-          missing.unshift(basename(ancestor))
-          ancestor = dirname(ancestor)
-        }
-      }
-      path = join(ancestor, ...missing)
+      const target = await resolveGrantDirectory(path, request.signal)
+      path = target.path
+      createDirectory = target.createDirectory
       const home = await realpath(localFs.getRoots().home)
       if (!validateGrantCandidate(path, home, process.platform).ok) return false
     } catch {
       return false
     }
     request.signal.throwIfAborted()
-    const createDirectory = missing.length > 0
-    request.onPrompted?.()
+
     const selected = await coordinator.requestAppPermission({
       sessionId: request.sessionId,
       title: 'Folder access required',
+      onAdmitted: request.onPrompted,
       rawInput: {
         notebookFolderApproval: {
           path,
@@ -126,11 +117,17 @@ export function bindNotebookFolderApprovals(
       signal: request.signal,
       beforeRespond: async (optionId) => {
         if (optionId !== 'grant-and-retry') return
-        request.signal.throwIfAborted()
-        await localFs.grantRoot(
-          { path, access: 'rw', ...(createDirectory ? { createDirectory: true } : {}) },
-          { additiveOnly: true, expectedPath: path, signal: request.signal }
-        )
+        if (request.signal.aborted) return
+        try {
+          await localFs.grantRoot(
+            { path, access: 'rw', ...(createDirectory ? { createDirectory: true } : {}) },
+            { additiveOnly: true, expectedPath: path, signal: request.signal }
+          )
+        } catch (error) {
+          // The broker has already claimed this response. Throwing on cancellation
+          // here would re-arm a request whose abort listener has already fired.
+          if (!request.signal.aborted) throw error
+        }
       }
     })
     return !request.signal.aborted && selected === 'grant-and-retry'

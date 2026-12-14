@@ -263,11 +263,11 @@
   "renderer": {
     "Folder access required": "需要資料夾存取權限",
     "Grant and retry": "授權並重試",
-    "Grant read/write access and retry this command once in a restarted Shell. Earlier side effects may be repeated. Access applies across Sessions until revoked in Files.": "授予讀寫權限，並在重新啟動的命令列 中重試此命令一次。先前產生的副作用可能再次發生。權限適用於所有工作階段，直到在「檔案」中撤銷。",
+    "Grant read/write access and retry this command once in a restarted Shell. Earlier side effects may be repeated. Access applies across Sessions until revoked in Files.": "授權後，命令列會重新啟動，並再次執行這個指令。先前完成的操作可能會重複。所有工作階段都能讀寫此資料夾，直到你在「檔案」中撤銷授權。",
     "This folder does not exist and will be created.": "此資料夾不存在，將會建立。",
     "Create and grant folder": "建立資料夾並授權",
     "Create this folder and grant read/write access? The folder and its files remain on this computer after access is revoked.": "建立此資料夾並授予讀寫權限？撤銷存取權限後，資料夾及其檔案仍會保留在這部電腦上。",
-    "To save login credentials, select Read & write. If the folder does not exist, you can create it explicitly.": "若要儲存登入憑證，選擇「讀寫」。如果資料夾不存在，可以明確確認後建立。",
+    "To save login credentials, select Read & write. If the folder does not exist, you can create it explicitly.": "若要儲存登入憑證，請選擇「讀寫」。如果資料夾不存在，你可以確認建立。",
     "This permanently deletes the attachment from this Session.": "這會從此工作階段永久刪除附件。",
     "Science package attachments": "研究套件附件",
     "These supplemental files and resources were shared with the research package to help you review the methods and results.": "研究套件附有這些補充檔案和資源，方便查閱研究方法與結果。",
