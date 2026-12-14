@@ -75,7 +75,6 @@ type ReplaceCacheFileOps = {
   rm: (path: string, options: { force: boolean }) => Promise<void>
   syncFile: (path: string) => Promise<void>
   syncDirectory: (path: string) => Promise<void>
-  platform: NodeJS.Platform
   wait?: (delayMs: number) => Promise<void>
 }
 
@@ -83,13 +82,12 @@ const defaultReplaceCacheFileOps: ReplaceCacheFileOps = {
   rename: (source, destination) => rename(source, destination),
   rm: (path, options) => rm(path, options),
   syncFile: (path) => defaultFileDurability.syncFile(path),
-  syncDirectory: (path) => defaultFileDurability.syncDirectory(path),
-  platform: process.platform
+  syncDirectory: (path) => defaultFileDurability.syncDirectory(path)
 }
 
 /**
  * 将已校验完成的临时文件持久化替换到目标缓存路径。
- * 在 Windows 上覆盖已有损坏缓存或遇到瞬时占用时先清理旧目标并按退避策略重试。
+ * 当覆盖已有损坏缓存触发 EEXIST/EPERM/EACCES 或瞬时占用时先清理旧目标并按退避策略重试。
  */
 export async function replaceTeamCacheFile(
   temporaryPath: string,
@@ -106,10 +104,7 @@ export async function replaceTeamCacheFile(
         typeof error === 'object' && error !== null && 'code' in error
           ? String(error.code)
           : undefined
-      if (
-        code === 'EEXIST' ||
-        (ops.platform === 'win32' && (code === 'EPERM' || code === 'EACCES'))
-      ) {
+      if (code === 'EEXIST' || code === 'EPERM' || code === 'EACCES') {
         await ops.rm(destinationPath, { force: true })
         await ops.rename(temporaryPath, destinationPath)
         return

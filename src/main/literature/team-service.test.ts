@@ -26,6 +26,7 @@ import { LiteratureCatalog } from './catalog'
 import { JournalAttributes } from './journal-attributes'
 import { LiteratureOverviewService, LiteratureOverviewStore } from './overview'
 import { digest, replaceTeamCacheFile } from './team-files'
+import { toLocalLiteratureItem, toSharedLiteratureItem } from './team-metadata'
 import { TeamLiteratureService, buildTeamLiteratureScopeKey } from './team-service'
 
 const serverUrl = 'https://team.example.test'
@@ -849,7 +850,6 @@ describe('Team literature service', () => {
     const removed: string[] = []
     const synced: string[] = []
     await replaceTeamCacheFile(staged, target, {
-      platform: 'win32',
       wait: async () => undefined,
       syncFile: async (path) => {
         synced.push('file:' + path)
@@ -881,6 +881,53 @@ describe('Team literature service', () => {
     expect(synced).toEqual(['file:' + staged, 'dir:' + dir])
     expect(await readFile(target, 'utf8')).toBe('verified-bytes')
   })
+
+  it.each([
+    ['review', 'journalArticle'],
+    ['standard', 'document']
+  ] as const)(
+    'round-trips local %s itemType through team %s metadata without leaking internal typeFields',
+    (localType, wireType) => {
+      const input = literatureItemInputSchema.parse({
+        title: `Local ${localType} reference`,
+        itemType: localType,
+        typeFields: { volume: '12' }
+      })
+      const shared = toSharedLiteratureItem(input, undefined)
+      expect(shared.itemType).toBe(wireType)
+      expect(shared.type_fields).toMatchObject({
+        volume: '12',
+        openScienceLocalItemType: localType
+      })
+
+      const remote = detail()
+      remote.item = {
+        ...remote.item,
+        itemType: shared.itemType,
+        title: shared.title,
+        type_fields: shared.type_fields ?? {}
+      }
+
+      const materialized = toLocalLiteratureItem(remote)
+      expect(materialized.itemType).toBe(localType)
+      expect(materialized.typeFields).toEqual({ volume: '12' })
+
+      // Respect an explicit remote type change away from the mapped wire type.
+      const reclassified = toLocalLiteratureItem({
+        ...remote,
+        item: { ...remote.item, itemType: 'book' }
+      })
+      expect(reclassified.itemType).toBe('book')
+      expect(reclassified.typeFields).toEqual({ volume: '12' })
+
+      // Legacy remote records without the marker still preserve existing local type on sync.
+      const legacyRemote = {
+        ...remote,
+        item: { ...remote.item, type_fields: { volume: '12' } }
+      }
+      expect(toLocalLiteratureItem(legacyRemote, input).itemType).toBe(localType)
+    }
+  )
 
   it('cancels outstanding requests and hides links and styles on account or organization changes', async () => {
     const remote = detail()

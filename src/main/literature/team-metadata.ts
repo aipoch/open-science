@@ -57,17 +57,28 @@ export function sharedLiteratureObject(value: unknown): z.infer<typeof sharedObj
   return result.data
 }
 
+const LOCAL_ITEM_TYPE_FIELD = 'openScienceLocalItemType'
+const LOSSY_LOCAL_ITEM_TYPES = {
+  review: 'journalArticle',
+  standard: 'document'
+} as const
+
 export function toSharedLiteratureItem(
   item: LiteratureItemInput,
   collections: string[] | undefined
 ): ShareRequest['item'] {
-  // 本地 review 和 standard 在服务器没有同名类型，保留可用的通用类型。
-  const itemType = { review: 'journalArticle', standard: 'document' } as const
+  // 本地 review 和 standard 在服务器没有同名类型，发送通用类型并通过 type_fields 保留原始本地类型以便往返还原。
+  const typeFields = sharedLiteratureObject(item.typeFields)
+  delete typeFields[LOCAL_ITEM_TYPE_FIELD]
+  const sharedItemType =
+    item.itemType === 'review' || item.itemType === 'standard'
+      ? LOSSY_LOCAL_ITEM_TYPES[item.itemType]
+      : item.itemType
+  if (item.itemType === 'review' || item.itemType === 'standard') {
+    typeFields[LOCAL_ITEM_TYPE_FIELD] = item.itemType
+  }
   const result = teamLiteratureItemInputSchema.safeParse({
-    itemType:
-      item.itemType === 'review' || item.itemType === 'standard'
-        ? itemType[item.itemType]
-        : item.itemType,
+    itemType: sharedItemType,
     title: item.title,
     abstract: item.abstract,
     issued_text: item.issuedText,
@@ -86,7 +97,7 @@ export function toSharedLiteratureItem(
       value,
       ...(isPrimary ? { isPrimary } : {})
     })),
-    type_fields: sharedLiteratureObject(item.typeFields),
+    type_fields: typeFields,
     collection_ids: collections
   })
   if (!result.success) throw new TeamLiteratureFailure('invalid-local-metadata')
@@ -110,11 +121,21 @@ export function toLocalLiteratureItem(
   { item }: TeamLiteratureItemDetail,
   existing?: LiteratureItemInput
 ): LiteratureItemInput {
+  const { [LOCAL_ITEM_TYPE_FIELD]: preservedItemType, ...typeFields } = item.type_fields
+  const restoredItemType =
+    (preservedItemType === 'review' ||
+      (preservedItemType === undefined && existing?.itemType === 'review')) &&
+    item.itemType === 'journalArticle'
+      ? 'review'
+      : (preservedItemType === 'standard' ||
+            (preservedItemType === undefined && existing?.itemType === 'standard')) &&
+          item.itemType === 'document'
+        ? 'standard'
+        : item.itemType === 'newspaperArticle' || item.itemType === 'magazineArticle'
+          ? 'document'
+          : item.itemType
   const result = literatureItemInputSchema.safeParse({
-    itemType:
-      item.itemType === 'newspaperArticle' || item.itemType === 'magazineArticle'
-        ? 'document'
-        : item.itemType,
+    itemType: restoredItemType,
     title: item.title,
     abstract: item.abstract,
     issuedText: item.issued_text,
@@ -127,7 +148,7 @@ export function toLocalLiteratureItem(
     accessedAt: item.accessed_at ? Math.max(0, Date.parse(item.accessed_at)) : undefined,
     citationKey: item.citation_key ?? undefined,
     extra: item.extra,
-    typeFields: item.type_fields,
+    typeFields,
     creators: item.creators.flatMap((entry) => {
       const creator = literatureCreatorInputSchema.safeParse(entry)
       return creator.success ? [creator.data] : []
