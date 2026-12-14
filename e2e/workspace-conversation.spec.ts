@@ -8,6 +8,7 @@ import { dirname, join, resolve } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { JSHandle, Page } from 'playwright'
+import { INTERFACE_SCALE_OPTIONS } from '../src/shared/interface-scale'
 import type { PersistedChatSession } from '../src/shared/session-persistence'
 import type { NotebookRunRecord } from '../src/shared/notebook'
 import { test } from './fixtures/electron-app'
@@ -26,6 +27,35 @@ const PERMISSION_PROMPT = 'Request fixture permission.'
 const CONTEXT_COMPACTION_PROMPT = 'Preview context compaction.'
 const CITATION_PREVIEW_PROMPT = 'Preview a cited source.'
 const AXE_PATH = resolve(process.cwd(), 'node_modules/axe-core/axe.min.js')
+
+test('keeps the input help arrow centered at fractional interface scales', async ({ app }) => {
+  const page = await app.completeOnboarding()
+  await createProject(page)
+
+  const trigger = page.getByRole('button', { name: 'Input help', exact: true })
+  const panel = page.getByRole('dialog', { name: 'Input help' })
+  const arrow = panel.locator('svg[aria-hidden="true"]')
+  const pixelRatio = (): Promise<number> => page.evaluate(() => window.devicePixelRatio)
+  const baseline = await pixelRatio()
+  for (const scale of INTERFACE_SCALE_OPTIONS) {
+    await app.setMainWindowZoomFactor(scale)
+    await expect.poll(pixelRatio).toBeCloseTo(baseline * scale, 2)
+    await trigger.click()
+    await expect(arrow, `arrow at ${scale * 100}%`).toBeVisible()
+    const buttonBox = (await trigger.boundingBox())!
+    const arrowBox = (await arrow.boundingBox())!
+    const offset = arrowBox.x + arrowBox.width / 2 - (buttonBox.x + buttonBox.width / 2)
+    expect(Math.abs(offset)).toBeLessThan(1)
+    const panelBox = (await panel.boundingBox())!
+    const radius = await panel.evaluate((el) =>
+      parseFloat(getComputedStyle(el).borderTopRightRadius)
+    )
+    const inset = arrowBox.x - panelBox.x
+    expect(Math.min(inset, panelBox.width - inset - arrowBox.width)).toBeGreaterThan(radius)
+    await page.keyboard.press('Escape')
+    await expect(panel).toHaveCount(0)
+  }
+})
 
 test('truncates the model name before wrapping the composer send buttons', async ({
   app
