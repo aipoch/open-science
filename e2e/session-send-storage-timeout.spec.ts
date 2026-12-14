@@ -424,6 +424,9 @@ test('keeps the first send in progress until its seed acknowledgement arrives', 
 test('continues sending after retrying a refused prompt preparation', async ({ app }) => {
   await app.completeOnboarding()
   const page = await app.configureFakeAgent()
+  await page.evaluate(() =>
+    window.api.settings.setSessionDetailsModel({ configuration: { mode: 'disabled' } })
+  )
   const projectId = await createProject(page, 'Prompt preparation retry')
   const first = 'Summarize the deterministic fixture.'
   await submitPromptViaUi(page, first)
