@@ -1,3 +1,4 @@
+import { pdfDraftScope, replaceWorkspaceTab, sessionTab } from '@/stores/workspace-tabs-store'
 import {
   createContext,
   createElement,
@@ -369,8 +370,9 @@ const useOwnedWorkspaceAgentRuntime = (
       }
       rememberAdmittedTarget(resolvedInput.sessionId)
       const projectId = resolvedInput.projectId
-      const pendingPdfContextSelection = projectId
-        ? usePreviewWorkbenchStore.getState().pendingPdfContextByProject[projectId]
+      const scope = projectId && pdfDraftScope(projectId, resolvedInput.composerSnapshot?.draftKey)
+      const pendingPdfContextSelection = scope
+        ? usePreviewWorkbenchStore.getState().pendingPdfContextByProject[scope]
         : undefined
       return sendWorkspaceMessage(
         runtime,
@@ -387,13 +389,15 @@ const useOwnedWorkspaceAgentRuntime = (
           awaitPendingPreparation: true,
           onSendPreparationStateChange: handleSendPreparationStateChange,
           drainRuntimeEvents,
-          onSessionBound: (_pendingSessionId, sessionId) => {
+          onSessionBound: (pendingSessionId, sessionId) => {
+            if (projectId)
+              replaceWorkspaceTab(projectId, sessionTab(pendingSessionId), sessionTab(sessionId))
             rememberAdmittedTarget(sessionId)
           },
           onPdfContextLinked: (_sessionId, pdfContext) => {
             if (!projectId) return
             revealLinkedPdfContext(projectId, pdfContext)
-            clearLinkedPendingPdfContext(projectId, pendingPdfContextSelection, pdfContext)
+            clearLinkedPendingPdfContext(scope ?? projectId, pendingPdfContextSelection, pdfContext)
           },
           onSessionSizeLimit
         }

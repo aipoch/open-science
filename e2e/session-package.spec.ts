@@ -25,6 +25,19 @@ test.beforeEach(async ({ app }) => {
   await expect(app.page.locator('html')).toHaveAttribute('lang', 'en')
 })
 
+async function startFixtureExport(page: Page, projectId: string, sessionId: string): Promise<void> {
+  await page.evaluate(
+    async (identity) => {
+      // restartWithSessionFixture writes the journal before the startup catalog is rebuilt.
+      // Hydrate this Session just as opening it in the workspace would before exporting.
+      const session = await window.api.sessions.loadOne(identity)
+      if (session?.id !== identity.sessionId) throw new Error('Missing export fixture')
+      void window.api.sessions.exportPackage(identity)
+    },
+    { projectId, sessionId }
+  )
+}
+
 async function expectAlertSurface(
   page: Page,
   notice: Locator,
@@ -1049,12 +1062,7 @@ test('resizes the centered export dialog and retains the size while editing atta
   })
   const archive = await app.configureSessionPackageDialogs()
   await page.setViewportSize({ width: 1200, height: 860 })
-  await page.evaluate(
-    ({ projectId, sessionId }) => {
-      void window.api.sessions.exportPackage({ projectId, sessionId })
-    },
-    { projectId, sessionId }
-  )
+  await startFixtureExport(page, projectId, sessionId)
 
   const panel = page.getByRole('dialog', { name: 'Export Session package', exact: true })
   const edge = (side: string): Locator => panel.locator(`[data-dialog-resize-edge="${side}"]`)
@@ -1222,10 +1230,7 @@ async function openIntroductionExport(app: ElectronApp): Promise<{
   const archive = await app.configureSessionPackageDialogs()
   const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
   const open = async (): Promise<void> => {
-    await page.evaluate((id) => void window.api.sessions.exportPackage(id), {
-      projectId,
-      sessionId
-    })
+    await startFixtureExport(page, projectId, sessionId)
     await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
   }
   await open()
@@ -1429,12 +1434,7 @@ test('commits supplemental files and Markdown only after confirming the package 
   const archive = await app.configureSessionPackageDialogs()
   await app.isolatedDataRoot()
   await page.setViewportSize({ width: 1200, height: 800 })
-  await page.evaluate(
-    ({ projectId, sessionId }) => {
-      void window.api.sessions.exportPackage({ projectId, sessionId })
-    },
-    { projectId, sessionId }
-  )
+  await startFixtureExport(page, projectId, sessionId)
   const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
   await expect(dialog).toBeVisible()
   const attachments = dialog.getByRole('button', { name: 'Attachments', exact: true })
@@ -2244,9 +2244,7 @@ test('permanently removes a saved attachment as soon as removal is confirmed', a
   const archive = await app.configureSessionPackageDialogs()
   const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
   const openAttachments = async (): Promise<void> => {
-    await page.evaluate((request) => {
-      void window.api.sessions.exportPackage(request)
-    }, identity)
+    await startFixtureExport(page, projectId, sessionId)
     await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
   }
   const save = dialog.getByRole('button', { name: 'Choose save location…' })
@@ -2401,12 +2399,7 @@ test('waits for native folder enumeration and preserves four logical attachment 
     updatedAt: 1
   })
   const archive = await app.configureSessionPackageDialogs()
-  await page.evaluate(
-    (identity) => {
-      void window.api.sessions.exportPackage(identity)
-    },
-    { projectId, sessionId }
-  )
+  await startFixtureExport(page, projectId, sessionId)
   const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
   await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
   const filesPanel = dialog.getByRole('tabpanel', { name: 'Files', exact: true })
@@ -2664,8 +2657,9 @@ test('waits for native folder enumeration and preserves four logical attachment 
   await expect.poll(listHeight).toBe(initialHeight)
 
   await categoryHeading.click()
-  await dragListBy(-24)
-  const adjustedHeight = initialHeight - 24
+  // Opening another Session adds a 36px tab strip. Pick a height that fits both layouts.
+  await dragListBy(-48)
+  const adjustedHeight = initialHeight - 48
   await expect.poll(listHeight).toBe(adjustedHeight)
   const importedSessionId = await page.evaluate(async (projectId) => {
     const groups = await window.api.packageAttachments.list({ projectId })
@@ -2767,12 +2761,7 @@ async function openResourceExport(app: ElectronApp): Promise<{
     updatedAt: 1
   })
   const archive = await app.configureSessionPackageDialogs()
-  await page.evaluate(
-    ({ projectId, sessionId }) => {
-      void window.api.sessions.exportPackage({ projectId, sessionId })
-    },
-    { projectId, sessionId }
-  )
+  await startFixtureExport(page, projectId, sessionId)
 
   const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
   return { page, dialog, archive, projectId, sessionId }
@@ -3284,12 +3273,7 @@ test('validates local resources and exports selected session resources flat', as
     'package-methods.zip'
   ])
   const beginExport = async (): Promise<void> => {
-    await page.evaluate(
-      (identity) => {
-        void window.api.sessions.exportPackage(identity)
-      },
-      { projectId, sessionId }
-    )
+    await startFixtureExport(page, projectId, sessionId)
     await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
   }
   await app.configureSessionPackageDialogs({ cancelSave: true })
@@ -3484,12 +3468,7 @@ test.describe('attachment note picker', () => {
       JSON.stringify({ schemaVersion: 1, projectId, sessionId, revision: 1, categories: [], files })
     )
     await app.configureSessionPackageDialogs()
-    await page.evaluate(
-      (identity) => {
-        void window.api.sessions.exportPackage(identity)
-      },
-      { projectId, sessionId }
-    )
+    await startFixtureExport(page, projectId, sessionId)
     await page.getByRole('button', { name: 'Attachments', exact: true }).click()
   })
 
@@ -3600,12 +3579,7 @@ test('shows large export notes literally across link and fence boundaries while 
   })
   const archive = await app.configureSessionPackageDialogs()
   await app.isolatedDataRoot()
-  await page.evaluate(
-    (identity) => {
-      void window.api.sessions.exportPackage(identity)
-    },
-    { projectId, sessionId }
-  )
+  await startFixtureExport(page, projectId, sessionId)
   const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
   await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
   const fileChooserPromise = page.waitForEvent('filechooser')

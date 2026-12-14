@@ -40,6 +40,7 @@ export async function composeHandoff({
   declareElectronAdapter,
   webSessionPersistenceFlush,
   settingsService,
+  restrictedInferencePool,
   sessionPackageDesktopLifecycle,
   packageHandoffHeld,
   getActiveDelegatedSessions,
@@ -57,6 +58,7 @@ export async function composeHandoff({
   declareElectronAdapter: (name: string, install: () => void | (() => void)) => void
   webSessionPersistenceFlush: ReturnType<typeof createWebSessionPersistenceFlush>
   settingsService: SettingsService
+  restrictedInferencePool?: import('../acp/restricted-inference-pool').RestrictedInferencePool
   sessionPackageDesktopLifecycle: { close: () => Promise<void>; isActive: () => boolean }
   packageHandoffHeld: { current: boolean }
   getActiveDelegatedSessions: () => { projectId: string; sessionId: string }[]
@@ -97,22 +99,24 @@ export async function composeHandoff({
   const shutdownCoordinator = new BackendShutdownCoordinator({
     runtime: {
       shutdownForQuit: async () => {
-        const [main, reviewer] = await Promise.all([
+        const [main, inference, reviewer] = await Promise.all([
           runtime.shutdownForQuit(),
+          restrictedInferencePool?.shutdown(),
           reviewerModelRuntimeShutdown.current
             ? reviewerModelRuntimeShutdown.current.shutdown()
             : Promise.resolve({ reaped: true })
         ])
-        return { reaped: main.reaped && reviewer.reaped }
+        return { reaped: main.reaped && reviewer.reaped && (inference?.reaped ?? true) }
       },
       shutdownForUpdateGate: async () => {
-        const [main, reviewer] = await Promise.all([
+        const [main, inference, reviewer] = await Promise.all([
           runtime.shutdownForUpdateGate(),
+          restrictedInferencePool?.shutdownForUpdateGate(),
           reviewerModelRuntimeShutdown.current
             ? reviewerModelRuntimeShutdown.current.shutdownForUpdateGate()
             : Promise.resolve({ reaped: true })
         ])
-        return { reaped: main.reaped && reviewer.reaped }
+        return { reaped: main.reaped && reviewer.reaped && (inference?.reaped ?? true) }
       }
     },
     notebook: notebookLifecycle,

@@ -215,20 +215,34 @@ export class AcpSessionInteractionOwner {
   // artifact publication can add latency. Repeated capture is allowed until one outcome settles.
   captureTerminal(
     scope: AcpPromptSessionInteractionScope,
-    kind: AcpSessionInteractionTerminalKind
+    kind: AcpSessionInteractionTerminalKind,
+    { drainingNotebook = false } = {}
   ): boolean {
     const terminal = this.terminalSettlements.get(scope)
     if (terminal) return terminal.kind === kind && !terminal.settled
 
     const active = this.activeInteractions.get(scope.sessionId)
     if (active?.scope !== scope) return false
+    const cancellation = this.pendingCancellations.get(scope.sessionId)
+    const confirmedUserStop =
+      kind === 'stop' &&
+      drainingNotebook &&
+      (active.cancelledBy?.has('user') ||
+        (cancellation?.scope === scope && cancellation.sources.has('user')))
     this.terminalSettlements.set(scope, {
-      cancelledBy: active.cancelledBy,
+      cancelledBy: confirmedUserStop
+        ? new Set<CancellationSource>([...(active.cancelledBy ?? []), 'user'])
+        : active.cancelledBy,
       kind,
       timestamp: this.now(),
       modelTurnCount: active.modelTurnCount,
       settled: false
     })
+    if (confirmedUserStop) {
+      const timer = this.cancellationTimers.get(scope.sessionId)
+      if (timer?.scope === scope) this.clearCancellationTimer(scope.sessionId, timer)
+      if (cancellation?.scope === scope) cancellation.confirmTerminal()
+    }
     return true
   }
 

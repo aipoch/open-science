@@ -1,4 +1,4 @@
-import { AuthorizedDirectoryNotices } from '../local-fs/authorized-directories'
+import { AuthorizedDirectoriesDelivery } from '../local-fs/authorized-directories'
 import type { ActiveSession, ClientConnection, PromptResponse } from '@agentclientprotocol/sdk'
 import { rmSync } from 'node:fs'
 import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -1839,20 +1839,46 @@ it('does not dispatch after cancellation is accepted during framework preparatio
   }
 })
 
-describe('authorization change notices at user prompt admission', () => {
-  it('retries failed sends, coalesces changes, and retains a change during acceptance', async () => {
+describe('local access block delivery', () => {
+  it('delivers once, then only after the grant set changes', async () => {
     let revision = 'a'
-    const discovery = new AuthorizedDirectoryNotices(async () => ({ revision, directories: [] }))
-    const session = {}
-    await discovery.initialize(session)
-    let failure = false
-    let changeDuringSend = false
+    const delivery = new AuthorizedDirectoriesDelivery(async () => ({ revision, directories: [] }))
     const harness = createHarness({
-      authorizedDirectories: { prepareNotice: () => discovery.prepareNotice(session) },
+      authorizedDirectories: delivery,
+      finalize: (handles, outcome) => new AcpPromptOutcomeFinalizer().finalize(handles, outcome)
+    })
+    const send = (): Promise<PromptResponse> => harness.workflow.run(request(), { kind: 'user' })
+    const reminders = (): readonly string[] | undefined =>
+      harness.preparation.mock.calls.at(-1)?.[0].turnPromptReminders
+    await send()
+    expect(reminders()).toHaveLength(1)
+    expect(reminders()![0]).toContain('<open_science_local_access>')
+    expect(reminders()![0]).toContain('Current working directory: "/session"')
+    expect(reminders()![0]).not.toContain('Local folder access has changed.')
+    // The revision is an internal diffing detail, never described to the agent.
+    expect(reminders()![0]).not.toContain('revision')
+    await send()
+    expect(reminders()).toEqual([])
+    revision = 'b'
+    await send()
+    expect(reminders()).toHaveLength(1)
+    expect(reminders()![0]).toContain('Local folder access has changed.')
+    await send()
+    expect(reminders()).toEqual([])
+  })
+
+  it('keeps the changed grant set pending when the send fails', async () => {
+    let revision = 'a'
+    const delivery = new AuthorizedDirectoriesDelivery(async () => ({
+      revision,
+      directories: [{ path: '/data/shared', name: 'shared', access: 'rw' as const, grantedAt: '' }]
+    }))
+    let failure = false
+    const harness = createHarness({
+      authorizedDirectories: delivery,
       finalize: (handles, outcome) => new AcpPromptOutcomeFinalizer().finalize(handles, outcome),
       execute: async (input) => {
         if (failure) throw new Error('send failed')
-        if (changeDuringSend) revision = 'd'
         await input.onAccepted()
         input.captureStop({ stopReason: 'end_turn' })
         return { kind: 'stopped', response: { stopReason: 'end_turn' }, facts: {} }
@@ -1862,25 +1888,23 @@ describe('authorization change notices at user prompt admission', () => {
     const reminders = (): readonly string[] | undefined =>
       harness.preparation.mock.calls.at(-1)?.[0].turnPromptReminders
     await send()
+    expect(reminders()).toHaveLength(1)
+    await send()
     expect(reminders()).toEqual([])
     revision = 'b'
-    revision = 'c'
     failure = true
     await expect(send()).rejects.toThrow('send failed')
-    expect(reminders()).toEqual(['Local directory authorization has changed.'])
+    expect(reminders()![0]).toContain('Local folder access has changed.')
     failure = false
-    changeDuringSend = true
     await send()
-    changeDuringSend = false
-    await send()
-    expect(reminders()).toEqual(['Local directory authorization has changed.'])
+    expect(reminders()![0]).toContain('Local folder access has changed.')
     await send()
     expect(reminders()).toEqual([])
   })
 
   it.each([
     [
-      'continuation',
+      'specialist-handoff continuation',
       {
         continuation: {
           kind: 'specialist-handoff' as const,
@@ -1891,23 +1915,31 @@ describe('authorization change notices at user prompt admission', () => {
       },
       { kind: 'user' as const }
     ],
-    ['background', {}, { kind: 'app-continuation' as const }],
+    ['autonomous', {}, { kind: 'app-continuation' as const }],
     ['suppressed', { suppressUserMessage: true }, { kind: 'user' as const }]
-  ])('does not inspect or consume notices for %s turns', async (_name, fields, mode) => {
-    const prepareNotice = vi.fn(async () => ({
-      text: 'Local directory authorization has changed.',
-      commit: vi.fn(async () => {})
+  ])('delivers the block on a %s turn', async (_name, fields, mode) => {
+    const commit = vi.fn()
+    const prepare = vi.fn(async () => ({
+      text: '<open_science_local_access>\n</open_science_local_access>',
+      commit
     }))
-    const harness = createHarness({ authorizedDirectories: { prepareNotice } })
+    const harness = createHarness({ authorizedDirectories: { prepare } })
     await harness.workflow.run({ ...request(), ...fields }, mode)
-    expect(prepareNotice).not.toHaveBeenCalled()
+    expect(prepare).toHaveBeenCalledOnce()
+    expect(harness.preparation.mock.calls.at(-1)?.[0].turnPromptReminders).toEqual([
+      '<open_science_local_access>\n</open_science_local_access>'
+    ])
+    expect(commit).toHaveBeenCalledOnce()
   })
 
-  it('does not commit a notice cancelled before provider acceptance', async () => {
-    const commit = vi.fn(async () => {})
+  it('does not commit the block when the prompt is cancelled before acceptance', async () => {
+    const commit = vi.fn()
     const harness = createHarness({
       authorizedDirectories: {
-        prepareNotice: async () => ({ text: 'Local directory authorization has changed.', commit })
+        prepare: async () => ({
+          text: '<open_science_local_access>\n</open_science_local_access>',
+          commit
+        })
       },
       prepare: async () => ({ status: 'cancelled', close: () => {} })
     })

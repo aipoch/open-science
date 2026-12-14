@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useDraftSetting, DraftSettingsContext } from './workspace-draft-settings'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 
 import {
   isSessionSizeLimitError,
@@ -61,7 +62,8 @@ const useWorkspaceSessionDelegationControlOwner = ({
   const pendingSessionIdsRef = useRef(new Set<string>())
   const [pendingSessionIds, setPendingSessionIds] = useState<ReadonlySet<string>>(() => new Set())
   const [newConversationPolicyOverride, setNewConversationPolicyOverride] =
-    useState<DelegationPolicy>()
+    useDraftSetting('delegation')
+  const scopedDraft = useContext(DraftSettingsContext)
   const selectionIdentity = activeSession?.id ?? selectedSessionId
   const previousSelectionIdentityRef = useRef(selectionIdentity)
   const frameworkId = activeSession ? activeSession.agentFrameworkId : selectedFrameworkId
@@ -73,13 +75,20 @@ const useWorkspaceSessionDelegationControlOwner = ({
     : isNewConversation
 
   useEffect(() => {
-    if (previousSelectionIdentityRef.current !== undefined && selectionIdentity === undefined) {
+    if (
+      !scopedDraft &&
+      previousSelectionIdentityRef.current !== undefined &&
+      selectionIdentity === undefined
+    ) {
       setNewConversationPolicyOverride(undefined)
     }
     previousSelectionIdentityRef.current = selectionIdentity
-  }, [selectionIdentity])
+  }, [selectionIdentity, scopedDraft, setNewConversationPolicyOverride])
 
-  const resetNewConversation = useCallback(() => setNewConversationPolicyOverride(undefined), [])
+  const resetNewConversation = useCallback(
+    () => setNewConversationPolicyOverride(undefined),
+    [setNewConversationPolicyOverride]
+  )
 
   const change = useCallback(
     async (enabled: boolean): Promise<void> => {
@@ -116,7 +125,14 @@ const useWorkspaceSessionDelegationControlOwner = ({
         })
       }
     },
-    [activeSession, frameworkSupported, isNewConversation, onSessionSizeLimit, setError]
+    [
+      activeSession,
+      frameworkSupported,
+      isNewConversation,
+      onSessionSizeLimit,
+      setError,
+      setNewConversationPolicyOverride
+    ]
   )
 
   return {

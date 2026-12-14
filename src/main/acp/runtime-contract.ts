@@ -1,4 +1,4 @@
-import type { AuthorizedDirectoryNotices } from '../local-fs/authorized-directories'
+import type { AuthorizedDirectoriesDelivery } from '../local-fs/authorized-directories'
 import type { EffectiveSpecialistSkills } from '@aipoch/specialists'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import type {
@@ -126,10 +126,8 @@ export type AcpRuntimeOptions = {
   artifacts?: AcpRuntimeArtifactOptions
   runtimeSessions?: RuntimeSessionOwner
   uploads?: AcpRuntimeUploadOptions
-  // Resolves a granted local root and its current access level (backed by the GrantedLocalRoot
-  // table), enabling the linked-folder file-reference adapter. Absent ⇒ linked-folder references
-  // stay unavailable.
-  authorizedDirectories?: Pick<AuthorizedDirectoryNotices, 'initialize' | 'prepareNotice'>
+  authorizedDirectories?: Pick<AuthorizedDirectoriesDelivery, 'prepare'>
+  // Resolves a granted local root and its current access level for linked-folder file references.
   grantedRoots?: {
     list?: () => Promise<readonly Pick<GrantedLocalRoot, 'path' | 'access'>[]>
     resolveRoot: (rootId: string) => Promise<Pick<GrantedLocalRoot, 'path' | 'access'> | undefined>
@@ -299,6 +297,8 @@ export type AcpRuntimeOptions = {
   // deterministic.
   resumeTimeoutMs?: number
   cancelTimeoutMs?: number
+  // A shared inference process can retire after its other requests finish.
+  onInferenceCancelTimeout?: (sessionId: string) => void
   setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>
   clearTimer?: (handle: ReturnType<typeof setTimeout>) => void
   // Per-session cumulative inlined-image budget in base64 bytes. Defaults to MAX_SESSION_INLINE_IMAGE_BYTES;
@@ -429,6 +429,7 @@ export type AcpRuntimeNotebookOptions = {
     }
   ) => void
   clearArtifactTurnBinding?: (sessionId: string, ownerExecutionId: string) => void | Promise<void>
+  isShellDraining?: (sessionId: string, ownerExecutionId: string) => boolean
   prepareTurnInputs?: (request: {
     projectId: string
     appSessionId: string

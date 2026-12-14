@@ -1255,11 +1255,22 @@ describe('AcpProviderSessionResumer', () => {
         providerSessionId
       })
 
+      const { aggregate } = harness.registry.lookup('stable-app-session')!
+      const context = aggregate.providerContextKey(harness.providerSession)
+      expect(context).toBeDefined()
+      const replacement = {
+        sessionId: providerSessionId,
+        dispose: vi.fn()
+      } as unknown as ActiveSession
+      harness.attachSession.mockReturnValueOnce(replacement)
+
       await expect(harness.reconfigure()).resolves.toMatchObject({
         sessionId: 'stable-app-session',
         providerSessionId
       })
 
+      expect(aggregate.activeSession()).toBe(replacement)
+      expect(aggregate.providerContextKey(replacement)).toBe(context)
       expect(assertResumeAllowed).not.toHaveBeenCalled()
       expect(harness.providerSession.dispose).toHaveBeenCalledOnce()
       expect(harness.registerSessionSpecialist).toHaveBeenCalledWith(
@@ -1362,10 +1373,16 @@ describe('AcpProviderSessionResumer', () => {
       resumeError: { code: -32002, message: 'Resource not found' }
     })
 
+    const { aggregate } = harness.registry.lookup('stable-app-session')!
+    const context = aggregate.providerContextKey(harness.providerSession)
+    expect(context).toBeDefined()
+
     await expect(harness.reconfigure()).rejects.toEqual({
       code: -32002,
       message: 'Resource not found'
     })
+    expect(aggregate.activeSession()).toBe(harness.providerSession)
+    expect(aggregate.providerContextKey(harness.providerSession)).toBe(context)
     expect(harness.adopt).not.toHaveBeenCalled()
   })
 

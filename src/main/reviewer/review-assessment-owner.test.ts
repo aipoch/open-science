@@ -9,6 +9,9 @@ import type { PrismaClient } from '@prisma/client'
 
 import type { AcpRuntime } from '../acp/runtime'
 import type { AcpBackendGenerationView } from '../acp/backend-generation-owner'
+import { AcpOpenCodeTurnAdapter } from '../acp/opencode-turn-adapter'
+import type { OpenCodeUsageSnapshot } from '../acp/opencode-turn-usage'
+import { ReviewerSessionDisposalError } from '../acp/reviewer-session-owner'
 import { getAgentFramework } from '../agent-framework'
 import type {
   NewCheck,
@@ -23,9 +26,11 @@ import { ReviewRepository } from './repository'
 
 const harness = vi.hoisted(() => ({
   events: [] as string[],
+  prompts: [] as string[],
   inMutation: false,
   submission: undefined as NewCheck[] | undefined,
-  submissionAttempted: false,
+  pendingSubmission: undefined as Promise<void> | undefined,
+  submissionFeedback: undefined as string | undefined,
   submit: undefined as ((checks: NewCheck[]) => Promise<void>) | undefined,
   promptError: undefined as Error | undefined,
   nextUpdate: undefined as
@@ -101,6 +106,8 @@ vi.mock('./host-sdk', () => ({
 vi.mock('./mcp-server', () => ({
   serializeReviewerEvidenceCoverage: (coverage: unknown) => coverage,
   ReviewerMcpServer: class {
+    acceptedChecks: NewCheck[] | undefined
+
     constructor(
       _scope: TurnScope,
       submit: (checks: NewCheck[]) => Promise<void>,
@@ -109,12 +116,14 @@ vi.mock('./mcp-server', () => ({
       trackedIds: string[]
     ) {
       outsideMutation(`mcp:create:${trackedIds.join(',')}`)
-      harness.submit = submit
+      harness.submit = (checks) => {
+        this.acceptedChecks ??= checks
+        return submit(checks)
+      }
     }
 
     async start(): Promise<void> {
       outsideMutation('mcp:start')
-      if (harness.submission) await harness.submit?.(harness.submission)
     }
 
     async stop(): Promise<void> {
@@ -122,8 +131,14 @@ vi.mock('./mcp-server', () => ({
       if (harness.stopError) throw harness.stopError
     }
 
-    get submissionAttempted(): boolean {
-      return harness.submissionAttempted
+    closeSubmissions = vi.fn()
+
+    get pendingSubmission(): Promise<void> | undefined {
+      return harness.pendingSubmission
+    }
+
+    get submissionFeedback(): string | undefined {
+      return harness.submissionFeedback
     }
 
     get evidenceCoverage(): object {
@@ -272,9 +287,11 @@ const runtime = (
         cwd: '/tmp/reviewer-session',
         session: {
           sessionId: 'reviewer-session',
-          prompt: () => {
+          prompt: (blocks: Array<{ text: string }>) => {
             outsideMutation('acp:prompt')
+            harness.prompts.push(blocks.map((block) => block.text).join(''))
             if (harness.promptError) throw harness.promptError
+            return harness.submission && harness.submit?.(harness.submission)
           },
           nextUpdate: harness.nextUpdate ?? (async () => ({ kind: 'stop', stopReason: 'end_turn' }))
         }
@@ -318,9 +335,11 @@ const commonOptions = (
 describe('review assessment owner', () => {
   beforeEach(() => {
     harness.events = []
+    harness.prompts = []
     harness.inMutation = false
     harness.submission = [{ status: 'pass', claim: 'Pass', evidence: 'Verified' }]
-    harness.submissionAttempted = false
+    harness.pendingSubmission = undefined
+    harness.submissionFeedback = undefined
     harness.submit = undefined
     harness.promptError = undefined
     harness.nextUpdate = undefined
@@ -569,6 +588,7 @@ describe('review assessment owner', () => {
     const reviewRepository = makeRepository()
     const upstreamModel = 'upstream-reviewer-model'
     const bridgeCatalogAlias = 'bridge-catalog-alias'
+    harness.bridgeScoped = true
 
     await runReviewAssessment({
       ...commonOptions(reviewRepository),
@@ -581,16 +601,356 @@ describe('review assessment owner', () => {
     })
   })
 
-  it('does not retry after submit_findings was attempted', async () => {
+  it('continues one rejected assessment in the same session with verified feedback', async () => {
     harness.submission = undefined
-    harness.submissionAttempted = true
+    harness.submissionFeedback =
+      'checks[1] cites activity activity-local. Use query_execution_log to read that activity, then submit the corrected checks.'
+    harness.nextUpdate = async () => {
+      if (harness.prompts.length === 2) await harness.submit?.([])
+      return { kind: 'stop', stopReason: 'end_turn' }
+    }
+    const repository = makeRepository()
     const result = await runReviewAssessment({
-      ...commonOptions(makeRepository()),
+      ...commonOptions(repository),
       mode: 'initial'
     })
 
-    expect(result.review.lifecycle).toBe('error')
-    expect(harness.events.filter((event) => event === 'acp:prompt')).toHaveLength(1)
+    expect(result.review.lifecycle).toBe('complete')
+    expect(harness.prompts).toHaveLength(2)
+    expect(harness.prompts[1]).toBe(
+      'The previous turn ended without an accepted review submission.\n' +
+        'Continue reviewing the same turn. Use the evidence already available and read any additional ' +
+        'evidence needed to submit your checks through submit_findings.\n\n' +
+        `Submission validation feedback:\n${harness.submissionFeedback}`
+    )
+    expect(harness.events.filter((event) => event === 'acp:build')).toHaveLength(1)
+    expect(repository.commitScopedSubmission).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ checks: [] })
+    )
+  })
+
+  it.each(['truncated', 'time exhausted', 'already accepted', 'late submission'] as const)(
+    'does not start recovery after the initial turn (%s)',
+    async (reason) => {
+      vi.useFakeTimers()
+      try {
+        if (reason !== 'already accepted') {
+          harness.submission = undefined
+          harness.submissionFeedback = 'Read the frozen turn with read_turn.'
+        }
+        const acpRuntime = runtime()
+        const buildReviewerSession = acpRuntime.buildReviewerSession
+        const initialOutputTruncated = vi.fn(() => {
+          if (reason === 'time exhausted') return new Promise<boolean>(() => {})
+          if (reason === 'late submission') {
+            harness.pendingSubmission = new Promise<void>((resolve) =>
+              setTimeout(resolve, 50)
+            ).then(() => harness.submit?.([]))
+          }
+          return Promise.resolve(true)
+        })
+        acpRuntime.buildReviewerSession = async (request) => ({
+          ...(await buildReviewerSession(request)),
+          initialOutputTruncated
+        })
+        const repository = makeRepository()
+        const assessment = runReviewAssessment({
+          ...commonOptions(repository),
+          mode: 'initial',
+          acpRuntime,
+          reviewerTimeoutMs: 100
+        })
+
+        await vi.advanceTimersByTimeAsync(100)
+        const accepted = reason === 'already accepted' || reason === 'late submission'
+        await expect(assessment).resolves.toMatchObject({
+          review: { lifecycle: accepted ? 'complete' : 'error' }
+        })
+        expect(harness.prompts).toHaveLength(1)
+        expect(initialOutputTruncated).toHaveBeenCalledTimes(reason === 'already accepted' ? 0 : 1)
+        expect(repository.commitScopedSubmission).toHaveBeenCalledTimes(accepted ? 1 : 0)
+        if (reason === 'truncated') {
+          expect(logSpies.error).toHaveBeenCalledWith(
+            'review protocol incomplete',
+            expect.objectContaining({ stopReason: 'max_tokens' })
+          )
+        } else if (reason === 'time exhausted') {
+          expect(repository.updateReview).toHaveBeenCalledWith(
+            expect.any(String),
+            expect.objectContaining({ errorMessage: 'reviewer session timed out before stopping' })
+          )
+        }
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+  )
+
+  it('waits for a pending submission at the end of the turn before prompting again', async () => {
+    harness.submission = undefined
+    const submission = Promise.withResolvers<void>()
+    const stopped = Promise.withResolvers<void>()
+    harness.pendingSubmission = submission.promise.then(() => harness.submit?.([]))
+    harness.nextUpdate = async () => {
+      stopped.resolve()
+      return { kind: 'stop', stopReason: 'end_turn' }
+    }
+    const repository = makeRepository()
+    const assessment = runReviewAssessment({
+      ...commonOptions(repository),
+      mode: 'initial'
+    })
+
+    await stopped.promise
+    expect(harness.prompts).toHaveLength(1)
+    expect(repository.commitScopedSubmission).not.toHaveBeenCalled()
+    submission.resolve()
+
+    await expect(assessment).resolves.toMatchObject({ review: { lifecycle: 'complete' } })
+    expect(harness.prompts).toHaveLength(1)
+    expect(repository.commitScopedSubmission).toHaveBeenCalledOnce()
+  })
+
+  it('rechecks for an accepted submission after preparing the recovery request', async () => {
+    harness.submission = undefined
+    const recoveryProbeOpened = Promise.withResolvers<void>()
+    const releaseRecoveryProbe = Promise.withResolvers<void>()
+    const probe = { finalize: () => ({}), cancel: vi.fn() }
+    const acpRuntime = runtime()
+    acpRuntime.beginProviderTurnObservation = vi
+      .fn()
+      .mockResolvedValueOnce(probe)
+      .mockImplementationOnce(async () => {
+        recoveryProbeOpened.resolve()
+        await releaseRecoveryProbe.promise
+        return probe
+      })
+    const repository = makeRepository()
+    const assessment = runReviewAssessment({
+      ...commonOptions(repository),
+      mode: 'initial',
+      acpRuntime
+    })
+
+    await recoveryProbeOpened.promise
+    await harness.submit?.([])
+    releaseRecoveryProbe.resolve()
+
+    await expect(assessment).resolves.toMatchObject({ review: { lifecycle: 'complete' } })
+    expect(harness.prompts).toHaveLength(1)
+    expect(repository.commitScopedSubmission).toHaveBeenCalledOnce()
+  })
+
+  it.each(['observe', 'write'] as const)(
+    'can dispatch recovery while initial usage work is still pending (%s)',
+    async (blockedStep) => {
+      vi.useFakeTimers()
+      const releaseUsage = Promise.withResolvers<void>()
+      try {
+        harness.submission = undefined
+        harness.nextUpdate = async () => {
+          if (harness.prompts.length === 2) await harness.submit?.([])
+          return { kind: 'stop', stopReason: 'end_turn', response: { stopReason: 'end_turn' } }
+        }
+        const facts = { turnUsage: { inputTokens: 1, cacheTokens: 0, outputTokens: 2 } }
+        const initialProbe = {
+          finalize: vi.fn(async () => {
+            if (blockedStep === 'observe') await releaseUsage.promise
+            return facts
+          }),
+          cancel: vi.fn()
+        }
+        const recoveryProbe = { finalize: vi.fn(() => facts), cancel: vi.fn() }
+        const acpRuntime = runtime('reviewer-model')
+        acpRuntime.beginProviderTurnObservation = vi
+          .fn()
+          .mockResolvedValueOnce(initialProbe)
+          .mockResolvedValueOnce(recoveryProbe)
+        const recordUsage = vi.fn(async (record: { eventId: string }) => {
+          if (blockedStep === 'write' && record.eventId.endsWith(':initial')) {
+            await releaseUsage.promise
+          }
+        })
+
+        const assessment = runReviewAssessment({
+          ...commonOptions(makeRepository()),
+          mode: 'initial',
+          acpRuntime,
+          recordUsage,
+          reviewerTimeoutMs: 100
+        })
+        await vi.advanceTimersByTimeAsync(0)
+
+        expect(harness.prompts).toHaveLength(2)
+        await expect(assessment).resolves.toMatchObject({ review: { lifecycle: 'complete' } })
+        expect(initialProbe.finalize).toHaveBeenCalledOnce()
+        expect(recoveryProbe.finalize).toHaveBeenCalledOnce()
+        expect(recordUsage).toHaveBeenCalledWith(
+          expect.objectContaining({ eventId: 'assessment-review:recovery' })
+        )
+      } finally {
+        releaseUsage.resolve()
+        vi.useRealTimers()
+      }
+    }
+  )
+
+  it.each([false, true])(
+    'records OpenCode usage from one baseline even when the final read is slow (recovery: %s)',
+    async (recover) => {
+      harness.submission = undefined
+      harness.nextUpdate = async () => {
+        if (!recover || harness.prompts.length === 2) await harness.submit?.([])
+        return { kind: 'stop', stopReason: 'end_turn', response: { stopReason: 'end_turn' } }
+      }
+      const measurement = Promise.withResolvers<OpenCodeUsageSnapshot>()
+      const usageByMessageId = new Map([
+        ['first', { inputTokens: 10, cacheTokens: 0, outputTokens: 2 }]
+      ])
+      if (recover)
+        usageByMessageId.set('second', { inputTokens: 20, cacheTokens: 4, outputTokens: 3 })
+      const readSnapshot = vi
+        .fn()
+        .mockResolvedValueOnce({ assistantMessageIds: new Set(), usageByMessageId: new Map() })
+        .mockReturnValue(measurement.promise)
+      const adapter = new AcpOpenCodeTurnAdapter(readSnapshot)
+      const acpRuntime = runtime('reviewer-model')
+      const backend = acpRuntime.captureBackend()
+      acpRuntime.captureBackend = () => ({ ...backend, framework: getAgentFramework('opencode') })
+      acpRuntime.beginProviderTurnObservation = (input) => adapter.begin(input)
+      const recordUsage = vi.fn(async () => {})
+
+      try {
+        await expect(
+          runReviewAssessment({
+            ...commonOptions(makeRepository()),
+            mode: 'initial',
+            acpRuntime,
+            recordUsage
+          })
+        ).resolves.toMatchObject({ review: { lifecycle: 'complete' } })
+        expect(harness.prompts).toHaveLength(recover ? 2 : 1)
+        expect(readSnapshot).toHaveBeenCalledTimes(2)
+        expect(recordUsage).not.toHaveBeenCalled()
+
+        measurement.resolve({
+          assistantMessageIds: new Set(usageByMessageId.keys()),
+          usageByMessageId
+        })
+        await vi.waitFor(() => expect(recordUsage).toHaveBeenCalledOnce())
+        expect(recordUsage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            eventId: recover ? 'assessment-review:assessment' : 'assessment-review:initial',
+            frameworkId: 'opencode',
+            usage: recover
+              ? { inputTokens: 30, cacheTokens: 4, outputTokens: 5, turnCount: 2 }
+              : { inputTokens: 10, cacheTokens: 0, outputTokens: 2, turnCount: 1 }
+          })
+        )
+      } finally {
+        measurement.resolve({ assistantMessageIds: new Set(), usageByMessageId: new Map() })
+      }
+    }
+  )
+
+  it('dispatches recovery when a slow usage baseline would exhaust its remaining time', async () => {
+    vi.useFakeTimers()
+    const lateProbe = { finalize: vi.fn(() => ({})), cancel: vi.fn() }
+    const releaseProbe = Promise.withResolvers<typeof lateProbe>()
+    try {
+      harness.submission = undefined
+      harness.nextUpdate = async () => {
+        if (harness.prompts.length === 1) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 96))
+        } else {
+          await harness.submit?.([])
+        }
+        return { kind: 'stop', stopReason: 'end_turn' }
+      }
+      const acpRuntime = runtime('reviewer-model')
+      acpRuntime.beginProviderTurnObservation = vi
+        .fn()
+        .mockResolvedValueOnce({ finalize: vi.fn(() => ({})), cancel: vi.fn() })
+        .mockReturnValueOnce(releaseProbe.promise)
+      const assessment = runReviewAssessment({
+        ...commonOptions(makeRepository()),
+        mode: 'initial',
+        acpRuntime,
+        reviewerTimeoutMs: 100
+      })
+
+      await vi.advanceTimersByTimeAsync(96)
+      expect(harness.prompts).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(harness.prompts).toHaveLength(2)
+      await expect(assessment).resolves.toMatchObject({ review: { lifecycle: 'complete' } })
+
+      releaseProbe.resolve(lateProbe)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(lateProbe.cancel).toHaveBeenCalledOnce()
+      expect(lateProbe.finalize).not.toHaveBeenCalled()
+    } finally {
+      releaseProbe.resolve(lateProbe)
+      vi.useRealTimers()
+    }
+  })
+
+  it('uses the remaining assessment budget on the recovery turn', async () => {
+    vi.useFakeTimers()
+    try {
+      harness.submission = undefined
+      harness.nextUpdate = async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 60))
+        return { kind: 'stop', stopReason: 'end_turn' }
+      }
+      const repository = makeRepository()
+      const assessment = runReviewAssessment({
+        ...commonOptions(repository),
+        mode: 'initial',
+        reviewerTimeoutMs: 100
+      })
+
+      await vi.advanceTimersByTimeAsync(60)
+      expect(harness.prompts).toHaveLength(2)
+      await vi.advanceTimersByTimeAsync(39)
+      expect(repository.updateReview).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      await expect(assessment).resolves.toMatchObject({
+        review: {
+          lifecycle: 'error',
+          errorMessage: 'reviewer session timed out before stopping'
+        }
+      })
+      expect(repository.commitScopedSubmission).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not prompt again when a pending submission exhausts the budget', async () => {
+    vi.useFakeTimers()
+    try {
+      harness.submission = undefined
+      harness.pendingSubmission = new Promise(() => undefined)
+      const repository = makeRepository()
+      const assessment = runReviewAssessment({
+        ...commonOptions(repository),
+        mode: 'initial',
+        reviewerTimeoutMs: 100
+      })
+
+      await vi.advanceTimersByTimeAsync(100)
+      await expect(assessment).resolves.toMatchObject({
+        review: {
+          lifecycle: 'error',
+          errorMessage: 'reviewer session timed out before stopping'
+        }
+      })
+      expect(harness.prompts).toHaveLength(1)
+      expect(repository.commitScopedSubmission).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('shares the reviewer log budget with the protocol recovery turn', async () => {
@@ -851,6 +1211,140 @@ describe('review assessment owner', () => {
       'Reviewer request was not constrained to the reviewer-only tool scope.'
     )
   })
+
+  it('saves the accepted submission once after an ordinary provider and cleanup failure', async () => {
+    harness.nextUpdate = async () => {
+      await harness.submit?.([{ status: 'pass', claim: 'Second', evidence: 'Ignored' }])
+      throw new Error('runtime stream closed unexpectedly')
+    }
+    harness.disposeError = new ReviewerSessionDisposalError(new Error('session disposal failed'), {
+      rejectedToolCalls: 0,
+      reviewerBridgeScoped: true,
+      providerClosed: Promise.reject(new Error('provider cleanup failed'))
+    })
+    const repository = makeRepository()
+    const accepted = harness.submission
+    const result = await runReviewAssessment({
+      ...commonOptions(repository),
+      mode: 'initial'
+    })
+    expect(result.review.lifecycle).toBe('complete')
+    expect(result.submittedChecks).toEqual(accepted)
+    expect(repository.commitScopedSubmission).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ checks: accepted })
+    )
+    expect(harness.prompts).toHaveLength(1)
+    expect(logSpies.error).toHaveBeenCalledWith(
+      'reviewer session failed',
+      expect.objectContaining({ error: 'runtime stream closed unexpectedly', stage: 'initial' })
+    )
+    expect(logSpies.error).toHaveBeenCalledWith(
+      'reviewer provider cleanup failed',
+      expect.objectContaining({ reviewId: 'assessment-review' })
+    )
+  })
+
+  it('still rejects an accepted submission when disposal reveals an unscoped bridge request', async () => {
+    harness.disposeError = new ReviewerSessionDisposalError(new Error('session disposal failed'), {
+      rejectedToolCalls: 0,
+      reviewerBridgeScoped: false
+    })
+    const repository = makeRepository()
+    const result = await runReviewAssessment({
+      ...commonOptions(repository),
+      mode: 'initial'
+    })
+
+    expect(result.review).toMatchObject({
+      lifecycle: 'error',
+      errorMessage: 'Reviewer request was not constrained to the reviewer-only tool scope.'
+    })
+    expect(repository.commitScopedSubmission).not.toHaveBeenCalled()
+  })
+
+  it('does not persist bridge submissions when the scope attestation is unavailable', async () => {
+    const repository = makeRepository()
+    const result = await runReviewAssessment({
+      ...commonOptions(repository),
+      acpRuntime: runtime('upstream-model', 'bridge-alias', 'codex-bridge'),
+      mode: 'initial'
+    })
+
+    expect(result.review.lifecycle).toBe('error')
+    expect(repository.commitScopedSubmission).not.toHaveBeenCalled()
+  })
+
+  it('stops the accepted submission when user cancellation wins before persistence', async () => {
+    const controller = new AbortController()
+    harness.nextUpdate = async () => {
+      controller.abort()
+      return { kind: 'stop', stopReason: 'end_turn' }
+    }
+    const repository = makeRepository()
+    const result = await runReviewAssessment({
+      ...commonOptions(repository),
+      mode: 'initial',
+      abortSignal: controller.signal
+    })
+    expect(result.review).toMatchObject({
+      lifecycle: 'error',
+      errorMessage: 'reviewer session was aborted before stopping'
+    })
+    expect(harness.prompts).toHaveLength(1)
+    expect(repository.commitScopedSubmission).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])(
+    'publishes the exact review terminal state when result persistence fails (error write succeeds: %s)',
+    async (persistsError) => {
+      const repository = makeRepository()
+      vi.mocked(repository.commitScopedSubmission).mockRejectedValueOnce(
+        new Error('could not store the submitted checks')
+      )
+      if (!persistsError) {
+        vi.mocked(repository.updateReview).mockRejectedValueOnce(
+          new Error('could not store the review error')
+        )
+      }
+      const publish = vi.fn()
+      const result = await runReviewAssessment({
+        ...commonOptions(repository),
+        mode: 'initial',
+        onReviewUpdate: publish
+      })
+
+      expect(repository.commitScopedSubmission).toHaveBeenCalledOnce()
+      expect(repository.updateReview).toHaveBeenCalledExactlyOnceWith(
+        'assessment-review',
+        expect.objectContaining({
+          lifecycle: 'error',
+          errorMessage: 'could not store the submitted checks'
+        })
+      )
+      expect(publish).toHaveBeenCalledTimes(2)
+      expect(publish).toHaveBeenLastCalledWith(result.review)
+      expect(result.review).toMatchObject({
+        id: 'assessment-review',
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        lifecycle: 'error',
+        outcome: null,
+        checks: [],
+        submittedChecks: []
+      })
+      expect(logSpies.error).toHaveBeenCalledWith(
+        'review persistence failed',
+        expect.objectContaining({ reviewId: 'assessment-review', stage: 'result persistence' })
+      )
+      if (!persistsError) {
+        expect(result.review.errorMessage).toBeUndefined()
+        expect(logSpies.error).toHaveBeenCalledWith(
+          'review terminal state persistence failed',
+          expect.objectContaining({ reviewId: 'assessment-review', stage: 'terminal persistence' })
+        )
+      }
+    }
+  )
 
   it('commits tracked Review Checks atomically before publishing source then assessment', async () => {
     harness.submission = [

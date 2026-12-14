@@ -529,6 +529,7 @@
         "e2e/message-tool-collapse-scroll.spec.ts",
         "e2e/workspace-project-switcher.spec.ts",
         "e2e/workspace-conversation.spec.ts",
+        "e2e/workspace-pane-regressions.spec.ts",
         "e2e/composed-analysis.spec.ts",
         "e2e/conversation-pdf-preview.spec.ts",
         "e2e/workspace-files.spec.ts",
@@ -548,6 +549,7 @@
       "paths": [
         "e2e/opencode-first-turn-stop.spec.ts",
         "e2e/opencode-classification-close.spec.ts",
+        "e2e/opencode-desktop-tools.spec.ts",
         "e2e/session-storage-recovery.spec.ts",
         "e2e/session-checkpoint-lock-diagnostics.spec.ts",
         "e2e/session-send-diagnostics.spec.ts",

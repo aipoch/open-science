@@ -334,6 +334,7 @@ if (params.has('detailIssue')) {
   })
 }
 if (params.has('branchesReview')) {
+  const reviewIncomplete = params.has('reviewIncomplete')
   const message = (id, role, content, createdAt, extra = {}) => ({
     id,
     role,
@@ -438,24 +439,27 @@ if (params.has('branchesReview')) {
       ],
       artifactVersionIds: []
     },
-    lifecycle: 'complete',
-    outcome: 'flagged',
+    lifecycle: reviewIncomplete ? 'error' : 'complete',
+    outcome: reviewIncomplete ? null : 'flagged',
+    ...(reviewIncomplete ? { errorMessage: 'Fixture Reviewer persistence error' } : {}),
     model: 'archived-reviewer',
     reviewerLog: [],
     createdAt: 5,
     updatedAt: 5,
-    checks: [
-      {
-        id: 'sample-size',
-        reviewId: 'review-original',
-        status: 'warn',
-        claim: 'Sample size is limited',
-        evidence: 'Only three samples were recorded.',
-        resolution: 'open',
-        sortIndex: 0,
-        reflagCount: 0
-      }
-    ]
+    checks: reviewIncomplete
+      ? []
+      : [
+          {
+            id: 'sample-size',
+            reviewId: 'review-original',
+            status: 'warn',
+            claim: 'Sample size is limited',
+            evidence: 'Only three samples were recorded.',
+            resolution: 'open',
+            sortIndex: 0,
+            reflagCount: 0
+          }
+        ]
   }
   Object.assign(
     document,

@@ -1,10 +1,11 @@
 import { createContext, useContext } from 'react'
 import type { LiteratureReference } from '../../../../../shared/session-persistence'
 
-type LibraryReferenceActions = {
+export type LibraryReferenceActions = {
   projectId: string
   currentSessionId?: string
   canAddToCurrent: boolean
+  addToCurrent?: (references: readonly LiteratureReference[]) => void
   add: (references: readonly LiteratureReference[], sessionId: string | null) => void
 }
 

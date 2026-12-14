@@ -36,18 +36,17 @@ class PreviewLeaveGuardCoordinator {
     }
   }
 
-  requestAll(action: () => void): void {
-    const scopes = [...this.guards.keys()]
-    const visit = (index: number): void => {
-      if (index === scopes.length) {
-        action()
-        return
-      }
-      // Each confirmation discards only its own draft. Canceling a later confirmation stops
-      // the page action, without undoing an earlier explicit discard.
-      this.request(scopes[index], () => visit(index + 1))
-    }
-    visit(0)
+  requestScopes(scopes: (string | undefined)[], action: PreviewLeaveAction): boolean {
+    const unique = [...new Set(scopes.filter(Boolean))]
+    const visit = (index: number): boolean =>
+      index === unique.length
+        ? action() !== false
+        : this.request(unique[index], () => visit(index + 1))
+    return visit(0)
+  }
+
+  requestAll(action: PreviewLeaveAction): boolean {
+    return this.requestScopes([...this.guards.keys()], action)
   }
 
   hasUnsavedChanges(): boolean {

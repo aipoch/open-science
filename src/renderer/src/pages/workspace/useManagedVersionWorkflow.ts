@@ -58,6 +58,7 @@ const useManagedVersionWorkflow = ({
   item,
   sourceItem = item,
   projectId,
+  stagedUploadIds,
   mode,
   setMode,
   t
@@ -65,6 +66,7 @@ const useManagedVersionWorkflow = ({
   item: PreviewFileItem
   sourceItem?: PreviewFileItem
   projectId: string | undefined
+  stagedUploadIds?: readonly string[]
   mode: ManagedVersionMode
   setMode: Dispatch<SetStateAction<ManagedVersionMode>>
   t: TFunction
@@ -90,7 +92,9 @@ const useManagedVersionWorkflow = ({
   }>({})
   const activeDiffRequestId = useRef<string | undefined>(undefined)
   const source = item.source ?? 'artifact'
-  const draftStagedUploadIds = usePreviewWorkbenchStore((state) => state.draftStagedUploadIds)
+  const draftStagedUploadIds = usePreviewWorkbenchStore(
+    (state) => stagedUploadIds ?? state.draftStagedUploadIds
+  )
   const publishingUploadIds = usePreviewWorkbenchStore((state) => state.publishingUploadIds)
   // A staged upload has no managed-file row until send-time finalization publishes it. Treat that
   // window as a pending identity so the panel waits instead of reporting FILE_NOT_FOUND.

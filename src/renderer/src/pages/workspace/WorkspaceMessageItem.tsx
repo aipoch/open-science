@@ -1813,6 +1813,10 @@ const WorkspaceMessageItemImpl = ({
                     }}
                   />
                   <ComposerEditor
+                    mentionPreviewContext={{
+                      projectId,
+                      sessionId: annotationPort?.sessionId ?? bookmarks.sessionId ?? ''
+                    }}
                     doc={editDoc}
                     onDocChange={(next) => {
                       editDocRef.current = next

@@ -1091,6 +1091,30 @@ it('does not fall back to an old PMID after the user enters a replacement DOI', 
   expect(fetchFn.mock.calls.some(([url]) => String(url).includes('12345678'))).toBe(false)
 })
 
+it('preserves a temporary DOI source failure when the alternate PMID has no record', async () => {
+  const enricher = new LiteratureMetadataEnricher(
+    {
+      get: async () => ({
+        ...view,
+        item: {
+          ...item,
+          identifiers: [
+            ...item.identifiers,
+            { scheme: 'pmid', value: '12345678', isPrimary: false }
+          ]
+        }
+      }),
+      getMetadataCommitReceipt: async () => null,
+      applyMetadata: vi.fn()
+    },
+    async (url) =>
+      new Response(null, { status: new URL(String(url)).host === 'api.datacite.org' ? 429 : 404 })
+  )
+  await expect(enricher.complete({ mode: 'preview', itemId: view.id })).rejects.toMatchObject({
+    failure: { source: 'datacite', reason: 'rate-limit' }
+  })
+})
+
 it('rejects a conflicting secondary identifier rather than mixing two papers', async () => {
   const fetchFn = vi.fn<typeof fetch>(async (url) =>
     new URL(String(url)).hostname === 'api.crossref.org'

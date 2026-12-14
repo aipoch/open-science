@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ErrorNotice } from '@/components/error-notice'
+import { useNavigationStore } from '@/stores/navigation-store'
+import { useProjectStore } from '@/stores/project-store'
 import { useSessionStore } from '@/stores/session-store'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import type { PreviewToolItem } from '@/stores/preview-workbench-contract'
@@ -62,6 +64,9 @@ const SessionReplayContent = ({ item, isActive = true }: Props): React.JSX.Eleme
     state.sessions.some(
       (session) => session.projectId === projectId && session.id === sourceSessionId
     )
+  )
+  const sourceProjectOpen = useProjectStore((state) =>
+    state.projects.some((project) => project.id === projectId && project.archivedAt === undefined)
   )
   const [sourceObserved, setSourceObserved] = useState(sourcePresent)
   if (sourcePresent && !sourceObserved) setSourceObserved(true)
@@ -129,6 +134,14 @@ const SessionReplayContent = ({ item, isActive = true }: Props): React.JSX.Eleme
       activeWriter.current?.dispose()
     }
   }, [sourceUnavailable])
+
+  const backToConversation = useCallback((): void => {
+    useNavigationStore.getState().openSession(projectId, sourceSessionId, 'user', () => {
+      const previews = usePreviewWorkbenchStore.getState()
+      previews.setToolItemExpanded(null)
+      previews.collapsePanel()
+    })
+  }, [projectId, sourceSessionId])
 
   const retry = (): void => {
     setSourceObserved(sourcePresent)
@@ -229,6 +242,10 @@ const SessionReplayContent = ({ item, isActive = true }: Props): React.JSX.Eleme
   const notebookUnavailable = loaded.document.issues.some(
     (issue) => issue.code === 'notebook-unavailable'
   )
+  const onBackToConversation =
+    sourcePresent && sourceProjectOpen && sourceStatus === 'available'
+      ? backToConversation
+      : undefined
   return (
     <div ref={surface} className="flex h-full min-h-0 flex-col">
       {notebookUnavailable ? (
@@ -260,6 +277,7 @@ const SessionReplayContent = ({ item, isActive = true }: Props): React.JSX.Eleme
           onViewChange={notebookUnavailable ? undefined : loaded.writer.enqueue}
           onAskStep={loaded.document.source.packageOrigin ? askStep : undefined}
           onOpenEvidence={openEvidence}
+          onBackToConversation={onBackToConversation}
         />
       </div>
       {evidenceStep ? (
@@ -268,6 +286,7 @@ const SessionReplayContent = ({ item, isActive = true }: Props): React.JSX.Eleme
           step={evidenceStep}
           resources={loaded.document.resources}
           onBack={() => setEvidenceStep(undefined)}
+          onBackToConversation={onBackToConversation}
           onOpenResource={(resource) => openEvidence(resource, evidenceStep)}
         />
       ) : null}

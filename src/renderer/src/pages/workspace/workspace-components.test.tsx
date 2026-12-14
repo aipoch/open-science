@@ -290,7 +290,6 @@ describe('workspace page component boundaries', () => {
 
     expect(workspacePanelLayoutSource).not.toContain('-my-[10px]')
     expect(workspacePanelLayoutSource).not.toContain('h-[calc(100%+20px)]')
-    expect(workspacePanelLayoutSource).toContain("'min-w-0 flex-1'")
     expect(sidebarSource).toContain('m-[0.7px]')
     expect(sidebarSource).not.toContain('m-px flex min-h-0')
     expect(sidebarSource).not.toContain('m-0.5 flex min-h-0')

@@ -15,9 +15,10 @@ import { UseCaseCover } from './UseCaseCover'
 // Resolve published relative resources without allowing executable URLs or raw HTML.
 const introductionUrl = (url: string, key: string, item: UseCase): string => {
   try {
-    const resolved = new URL(url, item.introductionUrl ?? item.imageUrl)
+    const assetBase = item.imageUrl ?? item.packageUrl
+    const resolved = new URL(url, item.introductionUrl ?? assetBase)
     if (!['https:', 'http:'].includes(resolved.protocol)) return ''
-    if (key === 'src' && resolved.origin !== new URL(item.imageUrl).origin) return ''
+    if (key === 'src' && resolved.origin !== new URL(assetBase).origin) return ''
     return resolved.href
   } catch {
     return ''

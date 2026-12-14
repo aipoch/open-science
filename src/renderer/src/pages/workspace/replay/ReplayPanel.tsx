@@ -69,6 +69,7 @@ export type ReplayPanelProps = {
   onToggleExpanded?: () => void
   onViewChange?: (state: ReplayViewState) => void
   onAskStep?: (context: SessionDiscussionCapture) => void
+  onBackToConversation?: () => void
   onOpenEvidence: (resource: ReplayResource | undefined, step: ReplayStep) => void
   readResource?: ReplayResourceReader
   readNotebookRun?: ReplayNotebookRunReader
@@ -125,6 +126,7 @@ const ReplayPanelContent = ({
   onToggleExpanded,
   onViewChange,
   onAskStep,
+  onBackToConversation,
   onOpenEvidence,
   readResource,
   readNotebookRun = defaultNotebookReader
@@ -991,6 +993,7 @@ const ReplayPanelContent = ({
           runDetails={runDetails}
           followNotebook={notebookFollowing && notebookLimit === undefined}
           conversationFocusRequest={conversationFocusRequest}
+          onBackToConversation={onBackToConversation}
           onInspect={() => {
             setNotebookFollowing(false)
             pause()

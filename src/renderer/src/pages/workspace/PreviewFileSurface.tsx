@@ -32,6 +32,7 @@ import type { TFunction } from 'i18next'
 import {
   forwardRef,
   useCallback,
+  useContext,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -86,6 +87,7 @@ import {
 import {
   resolvePdfContextTarget,
   usePdfContextAction,
+  PreviewPdfOwnerContext,
   type PdfContextAction
 } from './use-pdf-context-action'
 import {
@@ -888,11 +890,13 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
     const itemIdentityKey = `${sourceItem.projectId ?? ''}:${sourceItem.source ?? 'artifact'}:${sourceItem.id}:${sourceItem.managedFileId ?? ''}:${sourceItem.artifactId ?? ''}:${sourceItem.selectedVersionId ?? ''}:${sourceItem.managedFileId ? '' : sourceItem.path}`
     const previewItem = versionOverride?.key === itemIdentityKey ? versionOverride.item : sourceItem
     const projectId = previewItem.projectId ?? activeProjectId
+    const pdfOwner = useContext(PreviewPdfOwnerContext)
     const previewIdentityKey = `${previewItem.projectId ?? ''}:${previewItem.source ?? 'artifact'}:${previewItem.id}:${previewItem.managedFileId ?? ''}:${previewItem.artifactId ?? ''}:${previewItem.selectedVersionId ?? ''}:${previewItem.path}`
     const managedWorkflow = useManagedVersionWorkflow({
       item: previewItem,
       sourceItem,
       projectId,
+      stagedUploadIds: pdfOwner === null ? [] : pdfOwner?.stagedUploadIds,
       mode,
       setMode,
       t
@@ -1095,11 +1099,14 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
     const actionItem = imageEditorItem ?? resolvedPreviewItem
     const provenanceItem =
       mode === 'edit' && editBaseline ? editBaseline.item : (imageEditorItem ?? contentItem)
-    const { action: linkedPdfContextAction, readingContextBindingId } = usePdfContextAction(
-      contentItem,
-      onPdfContextError,
-      { link: onLinkReadingContext, unlink: onUnlinkReadingContext }
-    )
+    const {
+      action: linkedPdfContextAction,
+      readingContextBindingId,
+      readingPositionKey
+    } = usePdfContextAction(contentItem, onPdfContextError, {
+      link: onLinkReadingContext,
+      unlink: onUnlinkReadingContext
+    })
     const pdfContextAction: PdfContextAction | undefined = onReadWithAgent
       ? {
           state: 'link',
@@ -1156,12 +1163,12 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
     ])
     const reportPdfProseRegions = useCallback(
       (regions: NonNullable<PreviewInteractionPort['pdfProseRegions']>): void => {
-        if (!readingContextBindingId) return
+        if (!readingContextBindingId || (pdfOwner && !pdfOwner.isCurrent())) return
         if (usePreviewWorkbenchStore.getState().pdfProseRegionsScope !== pdfProseRegionsScope)
           return
         usePreviewWorkbenchStore.getState().setPdfProseRegions(readingContextBindingId, regions)
       },
-      [readingContextBindingId, pdfProseRegionsScope]
+      [readingContextBindingId, pdfOwner, pdfProseRegionsScope]
     )
     const reportPdfReadingPosition = useCallback(
       (position: { pageNumber: number; pageCount: number }): void => {
@@ -1170,10 +1177,10 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
             ? current
             : { key: pdfPageCountKey, count: position.pageCount }
         )
-        if (!readingContextBindingId) return
-        usePreviewWorkbenchStore.getState().setPdfReadingPosition(readingContextBindingId, position)
+        if (!readingPositionKey || (pdfOwner && !pdfOwner.isCurrent())) return
+        usePreviewWorkbenchStore.getState().setPdfReadingPosition(readingPositionKey, position)
       },
-      [pdfPageCountKey, readingContextBindingId]
+      [pdfPageCountKey, readingPositionKey, pdfOwner]
     )
     const stageLocalPath = window.api.uploads?.stageLocalPath
     const normalizedMimeType = resolvedPreviewItem.mimeType?.split(';', 1)[0]?.trim().toLowerCase()

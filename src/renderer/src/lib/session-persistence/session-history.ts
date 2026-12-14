@@ -1,3 +1,4 @@
+import { isSessionHistoryVisible } from './session-history-visibility'
 import {
   SESSION_HISTORY_CURSOR_STALE,
   SessionHistoryCursorStaleError,
@@ -69,7 +70,8 @@ const readActiveSession = async <T>(source: ChatSession, read: () => Promise<T>)
     return (
       current?.contentLoaded === false &&
       current.historyPage === source.historyPage &&
-      useSessionStore.getState().selectedSessionId === source.id
+      (useSessionStore.getState().selectedSessionId === source.id ||
+        isSessionHistoryVisible(source.id))
     )
   }
   try {

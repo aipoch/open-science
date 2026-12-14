@@ -991,10 +991,12 @@ describe('local model lifecycle', () => {
     const root = await prepare()
     let writers = 0
     const download = vi.fn(async (_url, path, options) => {
+      const cancelled = new Promise<void>((resolve) => {
+        if (options?.signal?.aborted) resolve()
+        else options?.signal?.addEventListener('abort', () => resolve(), { once: true })
+      })
       await writeFile(path + '.part', 'partial')
-      await new Promise<void>((resolve) =>
-        options?.signal?.addEventListener('abort', () => resolve(), { once: true })
-      )
+      await cancelled
       expect(writers).toBe(1)
       throw new Error('cancelled')
     })

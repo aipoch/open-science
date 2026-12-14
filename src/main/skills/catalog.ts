@@ -466,7 +466,13 @@ class SkillCatalogModule {
     if (!codexHome) return []
     const skillsRoot = this.allowedCodexSkillsRoot(codexHome)
     if (!skillsRoot) return []
-    return this.projectedSkillCatalog(skillsRoot, additionalEntries, undefined, allowedNames)
+    return this.projectedSkillCatalog(
+      skillsRoot,
+      additionalEntries,
+      'app-owned',
+      undefined,
+      allowedNames
+    )
   }
 
   async codeBuddySkillCatalog(
@@ -484,6 +490,7 @@ class SkillCatalogModule {
     return this.projectedSkillCatalog(
       join(runtimeRoot, '.claude', 'skills'),
       additionalEntries,
+      'agent-facing',
       undefined,
       allowedNames
     )
@@ -494,12 +501,13 @@ class SkillCatalogModule {
     forcedSkillIds: ReadonlySet<string>,
     additionalEntries: AdditionalSkillCatalogEntries = []
   ): Promise<SkillCatalogEntry[]> {
-    return this.projectedSkillCatalog(skillsRoot, additionalEntries, forcedSkillIds)
+    return this.projectedSkillCatalog(skillsRoot, additionalEntries, 'agent-facing', forcedSkillIds)
   }
 
   private async projectedSkillCatalog(
     skillsRoot: string,
     additionalEntries: AdditionalSkillCatalogEntries,
+    layout: 'app-owned' | 'agent-facing',
     delegatedSkillIds?: ReadonlySet<string>,
     allowedNames?: readonly string[]
   ): Promise<SkillCatalogEntry[]> {
@@ -525,7 +533,7 @@ class SkillCatalogModule {
             : allowedNames.includes(skill.name)
         )
         .map((skill) => ({
-          directory: delegatedSkillIds ? skill.name : `${OS_SKILL_PREFIX}${skill.id}`,
+          directory: layout === 'agent-facing' ? skill.name : `${OS_SKILL_PREFIX}${skill.id}`,
           name: skill.name,
           description: skill.description
         })),

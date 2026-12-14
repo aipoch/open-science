@@ -275,7 +275,7 @@ describe('submitFindingsInputSchema — v3 unified checks[] (no reasoning)', () 
     expect(submitFindingsTool?.description).not.toMatch(
       /at least one|empty checks array is invalid/i
     )
-    expect(submitFindingsTool?.description).toMatch(/initial.*no checkable claims.*empty checks/i)
+    expect(submitFindingsTool?.description).toMatch(/initial.*empty checks.*no checkable claims/i)
   })
 
   it('accepts checks[] with status pass|warn|fail (no reasoning field)', () => {
@@ -1206,6 +1206,17 @@ describe('ReviewerMcpServer HTTP transport', () => {
     try {
       const { sessionId, headers } = await initialize(endpoint, token)
       await callTool(endpoint, sessionId, headers, 'read_turn', {})
+      const sourceCheck = {
+        status: 'pass',
+        claim: 'The source attribution is verified',
+        evidence: 'Source Version source-v1 page 4 states the reported dose is 5 mg.'
+      }
+      const sourceBinding = { checks: [{ ...sourceCheck, artifactVersionId: 'source-v1' }] }
+      const unread = await callTool(endpoint, sessionId, headers, 'submit_findings', sourceBinding)
+      expect(unread.result?.isError).toBe(true)
+      expect(server.submissionFeedback).toContain('Use read_artifact with source-v1')
+      expect(server.submissionFeedback).toContain('Cite it in checks[0].evidence')
+      expect(server.submissionFeedback).toContain('omit artifactVersionId')
       await callTool(endpoint, sessionId, headers, 'read_artifact', {
         id: 'source-v1',
         view: 'content',
@@ -1216,31 +1227,17 @@ describe('ReviewerMcpServer HTTP transport', () => {
         sessionId,
         headers,
         'submit_findings',
-        {
-          checks: [
-            {
-              status: 'pass',
-              claim: 'The source attribution is verified',
-              evidence: 'Source Version source-v1 page 4 states the reported dose is 5 mg.',
-              artifactVersionId: 'source-v1'
-            }
-          ]
-        },
+        sourceBinding,
         3
       )
       expect(rejectedSourceBinding.result?.isError).toBe(true)
       expect(rejectedSourceBinding.result?.content?.[0]?.text).toContain(
-        'must be cited in evidence'
+        'Cite it in checks[0].evidence'
       )
+      expect(server.submissionFeedback).not.toContain('Use read_artifact')
       expect(onSubmit).not.toHaveBeenCalled()
       const submitted = await callTool(endpoint, sessionId, headers, 'submit_findings', {
-        checks: [
-          {
-            status: 'pass',
-            claim: 'The source attribution is verified',
-            evidence: 'Source Version source-v1 page 4 states the reported dose is 5 mg.'
-          }
-        ]
+        checks: [sourceCheck]
       })
 
       expect(submitted.result?.isError).not.toBe(true)
@@ -1699,7 +1696,7 @@ describe('ReviewerMcpServer HTTP transport', () => {
     }
   })
 
-  it('allows a malformed submission to be corrected before one accepted submission', async () => {
+  it('allows two validation corrections before one accepted submission', async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined)
     const server = new ReviewerMcpServer(scope, onSubmit, createReviewerEvidence(), 'initial')
     const { endpoint, token } = await server.start()
@@ -1712,7 +1709,16 @@ describe('ReviewerMcpServer HTTP transport', () => {
         checks: [{ status: 'pass', claim: 'The count matches' }]
       })
       expect(malformed.result?.isError).toBe(true)
-      expect(malformed.result?.content?.[0]?.text).toMatch(/validation error/i)
+      expect(malformed.result?.content?.[0]?.text).toContain('checks[0].evidence')
+      expect(server.submissionFeedback).toContain('checks[0].evidence')
+
+      const outOfScope = await callTool(endpoint, sessionId, headers, 'submit_findings', {
+        checks: [{ ...passingCheck, artifactVersionId: 'untrusted-version-value' }]
+      })
+      expect(outOfScope.result?.isError).toBe(true)
+      expect(outOfScope.result?.content?.[0]?.text).toContain('checks[0].artifactVersionId')
+      expect(outOfScope.result?.content?.[0]?.text).not.toContain('untrusted-version-value')
+      expect(server.submissionFeedback).toContain('outside the audited turn')
       expect(onSubmit).not.toHaveBeenCalled()
 
       const accepted = await callTool(
@@ -1724,6 +1730,8 @@ describe('ReviewerMcpServer HTTP transport', () => {
         3
       )
       expect(accepted.result?.isError).not.toBe(true)
+      expect(accepted.result?.content?.[0]?.text).toBe('Review checks accepted.')
+      expect(server.submissionFeedback).toBeUndefined()
       expect(onSubmit).toHaveBeenCalledOnce()
 
       const secondAcceptedAttempt = await callTool(
@@ -1775,7 +1783,8 @@ describe('ReviewerMcpServer HTTP transport', () => {
       })
       expect(missing.result?.isError).toBe(true)
       expect(missing.result?.content?.[0]?.text).toContain('Missing disposition')
-      expect(server.submissionAttempted).toBe(true)
+      expect(server.submissionFeedback).toContain('finding-1')
+      expect(server.acceptedChecks).toBeUndefined()
 
       const duplicatedDisposition = await callTool(
         endpoint,
@@ -1866,7 +1875,7 @@ describe('ReviewerMcpServer HTTP transport', () => {
         6
       )
       expect(duplicate.result?.isError).toBe(true)
-      expect(duplicate.result?.content?.[0]?.text).toContain('already called')
+      expect(duplicate.result?.content?.[0]?.text).toContain('already accepted')
       expect(onSubmit).toHaveBeenCalledTimes(1)
     } finally {
       await server.stop()
@@ -1955,16 +1964,11 @@ describe('ReviewerMcpServer HTTP transport', () => {
   })
 
   it('accepts exactly one of two concurrent submit_findings calls', async () => {
-    let submissionsStarted = 0
-    let releaseSubmission: (() => void) | undefined
-    const submissionGate = new Promise<void>((resolve) => {
-      releaseSubmission = resolve
-    })
-    const releaseTimer = setTimeout(() => releaseSubmission?.(), 100)
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
     const onSubmit = vi.fn(async () => {
-      submissionsStarted++
-      if (submissionsStarted === 2) releaseSubmission?.()
-      await submissionGate
+      started.resolve()
+      await release.promise
     })
     const server = new ReviewerMcpServer(scope, onSubmit, createReviewerEvidence(), 'initial')
     const { endpoint, token } = await server.start()
@@ -1972,19 +1976,30 @@ describe('ReviewerMcpServer HTTP transport', () => {
     try {
       const { sessionId, headers } = await initialize(endpoint, token)
       await callTool(endpoint, sessionId, headers, 'read_turn', {})
-      const calls = await Promise.all([
-        callTool(endpoint, sessionId, headers, 'submit_findings', { checks: [passingCheck] }, 2),
-        callTool(endpoint, sessionId, headers, 'submit_findings', { checks: [passingCheck] }, 3)
-      ])
-
-      expect(calls.map((call) => call.result?.isError === true).sort()).toEqual([false, true])
-      expect(calls.find((call) => call.result?.isError)?.result?.content?.[0]?.text).toContain(
-        'already called'
+      const first = callTool(
+        endpoint,
+        sessionId,
+        headers,
+        'submit_findings',
+        { checks: [passingCheck] },
+        2
       )
-      expect(onSubmit).toHaveBeenCalledTimes(1)
+      await started.promise
+      const second = await callTool(
+        endpoint,
+        sessionId,
+        headers,
+        'submit_findings',
+        { checks: [passingCheck] },
+        3
+      )
+      expect(second.result?.isError).toBe(true)
+      expect(second.result?.content?.[0]?.text).toContain('still being processed')
+      release.resolve()
+      expect((await first).result?.content?.[0]?.text).toBe('Review checks accepted.')
+      expect(onSubmit).toHaveBeenCalledOnce()
     } finally {
-      clearTimeout(releaseTimer)
-      releaseSubmission?.()
+      release.resolve()
       await server.stop()
     }
   })
@@ -2025,17 +2040,51 @@ describe('ReviewerMcpServer HTTP transport', () => {
     }
   })
 
-  it('rejects submit_findings with a summary field (schema-level validation)', async () => {
-    // The MCP SDK may strip unknown fields before passing to the handler, but the schema
-    // itself rejects summary. Verify at the schema level (the HTTP transport test for this
-    // would be inconclusive since the SDK may strip the field in transit).
-    const parsed = submitFindingsInputSchema.safeParse({
-      checks: [],
-      summary: 'This should be rejected'
+  it('ends a pending submission when the assessment closes without accepting late results', async () => {
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const onSubmit = vi.fn(() => {
+      started.resolve()
+      return release.promise
     })
-    expect(parsed.success).toBe(false)
-    if (!parsed.success) {
-      expect(parsed.error.message).toMatch(/unrecognized_keys|Unrecognized key/i)
+    const server = new ReviewerMcpServer(scope, onSubmit, createReviewerEvidence(), 'initial')
+    const { endpoint, token } = await server.start()
+
+    try {
+      const { sessionId, headers } = await initialize(endpoint, token)
+      await callTool(endpoint, sessionId, headers, 'read_turn', {})
+      const pending = callTool(endpoint, sessionId, headers, 'submit_findings', { checks: [] })
+      await started.promise
+      expect(server.pendingSubmission).toBeDefined()
+      server.closeSubmissions()
+      const rejected = await pending
+      expect(rejected.result?.isError).toBe(true)
+      expect(rejected.result?.content?.[0]?.text).toContain('no longer accepting submissions')
+      release.resolve()
+      expect(server.acceptedChecks).toBeUndefined()
+    } finally {
+      release.resolve()
+      await server.stop()
+    }
+  })
+
+  it('keeps the strict submit schema at the HTTP tool boundary', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined)
+    const server = new ReviewerMcpServer(scope, onSubmit, createReviewerEvidence(), 'initial')
+    const { endpoint, token } = await server.start()
+
+    try {
+      const { sessionId, headers } = await initialize(endpoint, token)
+      await callTool(endpoint, sessionId, headers, 'read_turn', {})
+      const rejected = await callTool(endpoint, sessionId, headers, 'submit_findings', {
+        checks: [],
+        summary: 'This should be rejected'
+      })
+      expect(rejected.result?.isError).toBe(true)
+      expect(rejected.result?.content?.[0]?.text).toContain('Submit only the checks field.')
+      expect(onSubmit).not.toHaveBeenCalled()
+    } finally {
+      await server.stop()
     }
   })
 })

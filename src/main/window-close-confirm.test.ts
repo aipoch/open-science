@@ -839,9 +839,9 @@ describe('createElectronCloseConfirm — nativeFallback', () => {
     expect(options.detail).toMatch(/Quitting will interrupt unfinished tasks/)
   })
 
-  it('offers Minimize/Quit for close-to-tray with a "remember" checkbox', async () => {
+  it('offers Cancel, Minimize to tray, and Quit with a "remember" checkbox', async () => {
     getWindow.mockReturnValue(undefined)
-    electronMocks.showMessageBox.mockResolvedValue({ response: 0, checkboxChecked: true })
+    electronMocks.showMessageBox.mockResolvedValue({ response: 1, checkboxChecked: true })
     const confirm = createElectronCloseConfirm(
       getWindow as () => BrowserWindow | undefined,
       emptyPreferences
@@ -849,20 +849,27 @@ describe('createElectronCloseConfirm — nativeFallback', () => {
 
     await expect(confirm('close-to-tray', [session])).resolves.toBe('minimize')
     const [options] = electronMocks.showMessageBox.mock.calls[0] as [Record<string, unknown>]
-    expect(options.buttons).toEqual(['Minimize to tray', 'Quit'])
+    expect(options.buttons).toEqual(['Cancel', 'Minimize to tray', 'Quit'])
+    expect(options.defaultId).toBe(0)
+    expect(options.cancelId).toBe(0)
     expect(options.checkboxLabel).toBe("Don't ask again")
     expect(options.checkboxChecked).toBe(true)
   })
 
-  it('translates a Quit click in the close-to-tray fallback to choice=quit', async () => {
+  it.each([
+    { response: 0, choice: 'cancel' },
+    { response: 2, choice: 'quit' }
+  ])('resolves the close-to-tray fallback to $choice', async ({ response, choice }) => {
     window.isDestroyed.mockReturnValue(true)
-    electronMocks.showMessageBox.mockResolvedValue({ response: 1, checkboxChecked: false })
-    const confirm = createElectronCloseConfirm(
-      getWindow as () => BrowserWindow | undefined,
-      emptyPreferences
-    )
+    electronMocks.showMessageBox.mockResolvedValue({ response, checkboxChecked: true })
+    const set = vi.fn(async () => undefined)
+    const confirm = createElectronCloseConfirm(getWindow as () => BrowserWindow | undefined, {
+      ...emptyPreferences,
+      set
+    })
 
-    await expect(confirm('close-to-tray', [session])).resolves.toBe('quit')
+    await expect(confirm('close-to-tray', [session])).resolves.toBe(choice)
+    expect(set.mock.calls).toEqual(choice === 'quit' ? [['quit']] : [])
   })
 
   it('passes the live window as the dialog parent when it is not destroyed', async () => {

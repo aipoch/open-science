@@ -3,6 +3,7 @@ import { readImportedComputeJobs, readImportedFilm } from './session-package/sto
 import { createFilmFileAccess } from './research-video/stored-presentation'
 import { composeImageTasks } from './composition/image-tasks'
 import { RestrictedInferenceRunner } from './acp/restricted-inference-runner'
+import { RestrictedInferencePool } from './acp/restricted-inference-pool'
 import { PromptOptimizationService } from './projects/prompt-optimization'
 import { ScheduleRunSessions } from './schedules/run-session'
 import { ScheduleMcp } from './schedules/mcp'
@@ -382,7 +383,19 @@ export const createApplicationModules = async (
     getDelegatedWorkRef: () => delegation.delegatedWorkRef,
     composition
   })
+  const restrictedInferencePool = await modules.add(sessionAuthority.configRoot, (configRoot) => {
+    const pool = new RestrictedInferencePool(configRoot, runtimeMetadata().version)
+    return {
+      name: 'restricted-inference-pool',
+      capability: pool,
+      start: () => pool.sweepStaleProfiles(),
+      dispose: async () => {
+        await pool.shutdown()
+      }
+    }
+  })
   const documentReading = await composeDocumentReading({
+    restrictedInferencePool,
     sessionPackageService: sessionPackages.sessionPackageService,
     applicationEvents,
     pdfUploadImporter: uploadStorage.pdfUploadImporter,
@@ -395,6 +408,7 @@ export const createApplicationModules = async (
     defaultOcrLanguages: () => defaultOcrLanguagesForLocale(localeOwner.snapshot().locale)
   })
   const optimizationRunner = new RestrictedInferenceRunner({
+    restrictedInferencePool,
     appVersion: runtimeMetadata().version,
     configRoot: sessionAuthority.configRoot,
     profileNamespace: 'prompt-optimization',
@@ -527,6 +541,7 @@ export const createApplicationModules = async (
   })
   const specialistCatalog = await composeSpecialistCatalog({ ...settingsBootstrap, composition })
   const researchCatalog = await composeResearchCatalog({
+    restrictedInferencePool,
     applicationEvents,
     ...settingsBootstrap,
     uploadRepository: uploadStorage.uploadRepository,
@@ -619,6 +634,7 @@ export const createApplicationModules = async (
     mainEntryPath
   })
   const notebookBridge = await composeNotebookBridge({
+    restrictedInferencePool,
     ...settingsBootstrap,
     managedFileVersionService: uploadStorage.managedFileVersionService,
     runtimeRef,
@@ -741,6 +757,7 @@ export const createApplicationModules = async (
     modules
   })
   const agentWorkflows = await composeAgentWorkflows({
+    restrictedInferencePool,
     ...settingsBootstrap,
     ...sessionFoundation,
     ...managedFiles,
@@ -756,6 +773,7 @@ export const createApplicationModules = async (
     modules
   })
   const handoff = await composeHandoff({
+    restrictedInferencePool,
     holdUpdateAdmission: () => applicationCommandComposition.holdUpdateAdmission(),
     loadSessionSummaries: (signal) =>
       sessionFoundation.sessionRepository.loadSessionSummaries(signal),
@@ -792,6 +810,7 @@ export const createApplicationModules = async (
     modules
   })
   const sessionSurfaces = await composeSessionSurfaces({
+    restrictedInferencePool,
     reportMarketplaceProgress,
     surfaceAdapters,
     applicationEvents,

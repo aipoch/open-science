@@ -30,7 +30,8 @@ import {
   MessageSquare,
   Terminal,
   FileCheck2,
-  Box
+  Box,
+  Copy
 } from 'lucide-react'
 import { Trans, useTranslation } from 'react-i18next'
 import { Button } from './ui/button'
@@ -53,6 +54,12 @@ import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import { researchFilmReadyNotificationId } from '../../../shared/notifications'
 import { useNotificationInboxStore } from '@/stores/notification-inbox-store'
 import { runNotificationTask } from './notification-safety'
+import {
+  copyMessageToClipboard,
+  messageClipboardHtml
+} from '@/pages/workspace/composer/message-clipboard'
+import { docToText } from '@/pages/workspace/composer/composer-doc'
+import type { MessagePart } from '../../../shared/session-persistence'
 
 export type ResearchVideoTriggerState = { label: string; disabledReason?: string }
 
@@ -108,6 +115,66 @@ function readFilmStatus(
   const bounded = Promise.race([read, deadline])
   filmStatusReads.set(scope, { checkReadiness, result: bounded })
   return bounded
+}
+
+function SceneSkillPrompt({ projectId }: { projectId: string }): React.JSX.Element {
+  const { t } = useTranslation()
+  const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const parts: MessagePart[] = [
+    { type: 'skill', id: '3d-assets', name: '3D Assets' },
+    {
+      type: 'text',
+      text:
+        ' ' + t('Create a film-ready scene from this conversation and publish it as an artifact.')
+    }
+  ]
+  const text = docToText({ nodes: parts })
+  return (
+    <div className="space-y-2">
+      <p>{t('Send this in the conversation, then return once the scene is ready.')}</p>
+      <p
+        className="select-all rounded-md bg-muted px-3 py-2"
+        onCopy={(event) => {
+          const selection = event.currentTarget.ownerDocument.getSelection()
+          if (
+            !selection ||
+            selection.rangeCount !== 1 ||
+            selection.toString() !== text ||
+            !event.currentTarget.contains(selection.getRangeAt(0).commonAncestorContainer)
+          )
+            return
+          const html = messageClipboardHtml(text, parts, projectId)
+          if (!html) return
+          event.clipboardData.setData('text/plain', text)
+          event.clipboardData.setData('text/html', html)
+          event.preventDefault()
+        }}
+      >
+        {text}
+      </p>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        onClick={async () => {
+          try {
+            await copyMessageToClipboard(text, parts, projectId)
+            setStatus('copied')
+          } catch {
+            setStatus('failed')
+          }
+        }}
+      >
+        <Copy aria-hidden="true" />
+        <span className="button-feedback" key={status}>
+          {status === 'copied' ? t('Copied') : t('Copy prompt')}
+        </span>
+      </Button>
+      {status === 'failed' && (
+        <p role="status">{t('Could not copy the draft. Select the text and copy it manually.')}</p>
+      )}
+    </div>
+  )
 }
 
 function FilmErrorNotice({
@@ -1044,16 +1111,7 @@ function ResearchVideoModeButton({
                   title={needsScene ? blocked : undefined}
                   content={
                     needsScene ? (
-                      <div className="space-y-2">
-                        <p>
-                          {t('Send this in the conversation, then return once the scene is ready.')}
-                        </p>
-                        <p className="select-all rounded-md bg-muted px-3 py-2">
-                          {t(
-                            'Use the 3d-assets skill to create a film-ready scene from this conversation and publish it as an artifact.'
-                          )}
-                        </p>
-                      </div>
+                      <SceneSkillPrompt projectId={projectId} />
                     ) : modelSettingsAvailable && status.preflightError === missingModel ? (
                       <Trans
                         i18nKey="<chooseModel>Select a model</chooseModel> in Settings before generating a research film."

@@ -598,3 +598,27 @@ it('preserves schedule error codes as plain rejections through contextBridge', a
   expect(rejected).toEqual(error)
   expect(rejected).not.toBeInstanceOf(Error)
 })
+
+it.each([
+  'literature-metadata-temporarily-unavailable',
+  'literature-metadata-lookup-failed'
+] as const)(
+  'preserves %s diagnostics as a serializable rejection through contextBridge',
+  async (code) => {
+    const error = {
+      code,
+      message: 'Reference metadata lookup failed.',
+      parameters: {
+        failures: [{ source: 'datacite', reason: 'rate-limit' }]
+      }
+    }
+    const port = createPort()
+    port.invoke.mockResolvedValue({ ok: false, error })
+    const rejection = await createElectronRendererContractAdapter(port)
+      .invoke('literature.lookupMetadata', 'doi:10.1234/paper')
+      .catch((value: unknown) => value)
+    expect(rejection).toEqual(error)
+    expect(rejection).not.toBeInstanceOf(Error)
+    expect(JSON.parse(JSON.stringify(rejection))).toEqual(error)
+  }
+)

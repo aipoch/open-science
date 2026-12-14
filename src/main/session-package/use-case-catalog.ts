@@ -16,6 +16,8 @@ export class UseCaseCatalog {
   private readonly loaded: Promise<void>
   private refreshed?: Promise<UseCase[]>
   private refreshing?: Promise<UseCase[]>
+  private automaticResult?: Promise<UseCase[]>
+  private queuedReload?: Promise<UseCase[]>
   private refreshingForced = false
   private readonly introductions = new Map<string, { content: string; savedAt: number }>()
   private readonly introductionRequests = new Map<string, Promise<string>>()
@@ -39,7 +41,14 @@ export class UseCaseCatalog {
   refresh(force = false): Promise<UseCase[]> {
     // An automatic fetch does not check warm bodies. A manual click must still get that pass.
     if (force && this.refreshing && !this.refreshingForced) {
-      return this.refreshing.catch(() => undefined).then(() => this.refresh(true))
+      if (!this.queuedReload) {
+        const startReload = (): Promise<UseCase[]> => {
+          this.queuedReload = undefined
+          return this.refresh(true)
+        }
+        this.queuedReload = this.refreshing.then(startReload, startReload)
+      }
+      return this.queuedReload
     }
     if (!this.refreshing && (force || !this.refreshed)) {
       this.refreshingForced = force
@@ -48,15 +57,16 @@ export class UseCaseCatalog {
         this.refreshingForced = false
       })
       this.refreshed = this.refreshing
+      this.automaticResult = undefined
     }
     // Cached catalogs, including a valid empty catalog, remain usable offline. Without a
     // successful read, propagate failure so the UI does not claim the market is empty.
     return force
       ? this.refreshing!
-      : this.refreshed!.catch((error: unknown) => {
+      : (this.automaticResult ??= this.refreshed!.catch((error: unknown) => {
           if (this.hasCatalog) return this.items
           throw error
-        })
+        }))
   }
 
   async introduction(slug: string): Promise<string | null> {

@@ -1,7 +1,8 @@
 import { z } from 'zod'
 
 const snapshotSchema = z.object({
-  revision: z.string(),
+  // Older restored history still carries the internal record revision; new results omit it.
+  revision: z.string().optional(),
   directories: z.array(
     z.object({
       name: z.string(),

@@ -683,7 +683,7 @@ describe('notebook local RPC server', () => {
   })
 
   it.each(
-    (['execute', 'executeControl'] as const).flatMap((method) =>
+    (['execute', 'executeControl', 'executeShell'] as const).flatMap((method) =>
       (
         [
           'before-clear',
@@ -698,13 +698,30 @@ describe('notebook local RPC server', () => {
     const root = await createStorageRoot()
     const started = createDeferred()
     const failStop = createDeferred()
-    const stopError = new NotebookExecutionStopError()
+    const stopError = new NotebookExecutionStopError(
+      undefined,
+      method === 'executeShell'
+        ? { stop: { stage: 'network', processId: 'original-shell-process' } }
+        : undefined
+    )
     const service = new NotebookRuntimeService({
       memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: root,
       dataRoot: root,
       projectId: 'default-project',
       repository: new NotebookRunRepository(root),
+      ...(method === 'executeShell'
+        ? {
+            shellProcess: {
+              prepareEnvironment: async () => ({}),
+              execute: async () => {
+                started.resolve()
+                await failStop.promise
+                throw stopError
+              }
+            }
+          }
+        : {}),
       executorFactory: () => ({
         execute: async () => {
           started.resolve()
@@ -745,7 +762,11 @@ describe('notebook local RPC server', () => {
         },
         body: JSON.stringify({
           method,
-          params: { sessionId: 'session-1', workspaceCwd: root, code: 'work()' }
+          params: {
+            sessionId: 'session-1',
+            workspaceCwd: root,
+            ...(method === 'executeShell' ? { command: 'echo work' } : { code: 'work()' })
+          }
         })
       },
       'failed execution stop propagation'
@@ -755,7 +776,14 @@ describe('notebook local RPC server', () => {
     void pending.catch(() => undefined)
     let closing: Promise<void> | undefined
     try {
-      await started.promise
+      await Promise.race([
+        started.promise,
+        pending.then(({ status, body }) => {
+          throw new Error(`Execution did not start (${status}): ${JSON.stringify(body)}`)
+        })
+      ])
+      expect(server.isShellDraining('session-1', 'turn-1')).toBe(method === 'executeShell')
+      expect(server.isShellDraining('session-1', 'another-turn')).toBe(false)
       if (timing === 'before-clear' || timing === 'before-replace') {
         failStop.resolve()
         await expect(pending).resolves.toEqual({
