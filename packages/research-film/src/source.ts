@@ -32,6 +32,7 @@ export type ResearchVideoSessionSource = {
     artifactIds: string[]
     csvAttachments?: Array<{ name: string; file?: string }>
     workspaceVisible?: boolean
+    workspaceAttachments?: string[]
   }>
   replay?: {
     schemaVersion: 1
