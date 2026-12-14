@@ -1,5 +1,8 @@
 import { mkdir, mkdtemp, writeFile, readFile, readdir, rm, symlink } from 'node:fs/promises'
+import { SKILL_IMPORT_LIMITS } from '@aipoch/skills/document'
 import { buildDeterministicSpecialistZip } from '@aipoch/specialists/node'
+import { SPECIALIST_PACKAGE_ARCHIVE_LIMITS } from '@aipoch/specialists'
+import { zipSync } from 'fflate'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
@@ -603,6 +606,99 @@ it('streams edited Markdown pages while retaining untouched bytes and the origin
     original.slice(0, 65536) + '修改' + original.slice(131072)
   )
 })
+
+const skillManifest = Buffer.from('---\nname: large-skill\ndescription: A skill with assets\n---\n')
+const emptyAssets = (count: number): Record<string, Uint8Array> =>
+  Object.fromEntries(Array.from({ length: count }, (_, i) => [`data/${i}.txt`, new Uint8Array()]))
+
+it('previews Skill assets above the Specialist member limit', async () => {
+  const { store } = await fixture()
+  const size = SPECIALIST_PACKAGE_ARCHIVE_LIMITS.fileBytes + 1
+  const bytes = zipSync(
+    { 'SKILL.md': skillManifest, 'data/asset.bin': new Uint8Array(size) },
+    { level: 0 }
+  )
+  await store.commit(identity, 'preview', { baseRevision: 0, categories: [], files: [] }, false, [
+    { id: 'large', kind: 'skill', name: 'Large', archive: { fileName: 'large.zip', bytes } }
+  ])
+  const index = (await store.read(identity))!
+  const [file] = index.files
+  const preview = await store.preparePreview(identity, file.id, file.sha256)
+  expect(preview).toMatchObject({ status: 'archive', kind: 'skill', entry: 'SKILL.md' })
+  if (preview.status !== 'archive') throw new Error('Expected archive preview')
+  expect(preview.members).toContainEqual({ path: 'data/asset.bin', size })
+
+  await store.closePreviews()
+})
+
+it('enforces the file count per Skill including nested examples', async () => {
+  const { store } = await fixture()
+  const bytes = zipSync(
+    {
+      'SKILL.md': skillManifest,
+      'examples/SKILL.md': skillManifest,
+      ...emptyAssets(SKILL_IMPORT_LIMITS.maxFiles - 1)
+    },
+    { level: 0 }
+  )
+  await store.commit(identity, 'preview', { baseRevision: 0, categories: [], files: [] }, false, [
+    {
+      id: 'oversized',
+      kind: 'skill',
+      name: 'Oversized',
+      archive: { fileName: 'oversized.zip', bytes }
+    }
+  ])
+  const [file] = (await store.read(identity))!.files
+  await expect(store.preparePreview(identity, file.id, file.sha256)).resolves.toEqual({
+    status: 'invalid',
+    kind: 'skill'
+  })
+}, 30000)
+
+it('allows large manifests and more than 2,000 files only for legacy Skill ZIPs', async () => {
+  const { dir, store } = await fixture()
+  const assets = emptyAssets(SPECIALIST_PACKAGE_ARCHIVE_LIMITS.fileCount)
+  const legacy = zipSync(
+    { 'SKILL.md': Buffer.concat([skillManifest, Buffer.alloc(1024 * 1024, 65)]), ...assets },
+    { level: 0 }
+  )
+  const connector = zipSync(
+    {
+      'connector.json': Buffer.from(JSON.stringify({ mcpServers: { demo: { command: 'node' } } })),
+      ...assets
+    },
+    { level: 0 }
+  )
+  await mkdir(dir, { recursive: true })
+  const files = [legacy, connector].map((bytes, i) => ({
+    id: `att_legacy-${i}`,
+    name: `${i}.zip`,
+    originalName: `${i}.zip`,
+    categoryId: null,
+    size: bytes.length,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+    mimeType: 'application/zip',
+    addedAt: new Date().toISOString()
+  }))
+  await writeFile(join(dir, files[0].name), legacy)
+  await writeFile(join(dir, files[1].name), connector)
+  await writeFile(
+    join(dir, 'attachment.json'),
+    JSON.stringify({ ...identity, schemaVersion: 1, revision: 1, categories: [], files })
+  )
+  await expect(store.preparePreview(identity, files[0].id, files[0].sha256)).resolves.toMatchObject(
+    {
+      status: 'archive',
+      kind: 'skill',
+      entry: 'SKILL.md'
+    }
+  )
+  await expect(store.preparePreview(identity, files[1].id, files[1].sha256)).resolves.toEqual({
+    status: 'file'
+  })
+  await store.closePreviews()
+}, 30000)
 
 it('opens and reuses scoped ZIP members without including derived files in the attachment snapshot', async () => {
   const { root, dir, store } = await fixture()

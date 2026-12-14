@@ -2,7 +2,9 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, mkdir, mkdtemp, open, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
-import { parseSkillDocument } from '@aipoch/skills/document'
+import { parseSkillDocument, SKILL_IMPORT_LIMITS } from '@aipoch/skills/document'
+import { selectSkillManifestRoots, skillManifestRootPath } from '@aipoch/skills/sources'
+import { SPECIALIST_PACKAGE_ARCHIVE_LIMITS } from '@aipoch/specialists'
 import {
   normalizeSpecialistArchiveFiles,
   scanSpecialistArchive,
@@ -15,6 +17,7 @@ import {
   type PackageAttachmentPreview,
   type PackageResourceKind
 } from '../../shared/package-attachment'
+import { CONNECTOR_TEMPLATE_MAX_BYTES } from '../../shared/settings-runtime'
 import { assertRegularStoragePath } from '../artifacts/provenance-storage'
 import { readExactRange } from '../managed-preview-resources'
 import { parseConnectorTemplate } from '../settings/connector-template'
@@ -25,8 +28,14 @@ type Archive = Extract<PackageAttachmentPreview, { status: 'archive' }>
 type Member = Archive['members'][number] & { sha256: string }
 type Prepared = { preview: Archive; members: Map<string, Member> }
 
-const PREVIEW_ZIP_BYTES = 50 * 1024 * 1024
-const METADATA_BYTES = 1024 * 1024
+const SKILL_PREVIEW_LIMITS = {
+  compressedBytes: SKILL_IMPORT_LIMITS.maxBundleBytes,
+  uncompressedBytes: SKILL_IMPORT_LIMITS.maxBundleBytes,
+  fileCount: SKILL_IMPORT_LIMITS.maxBundleEntries,
+  fileBytes: SKILL_IMPORT_LIMITS.maxFileBytes,
+  pathDepth: SKILL_IMPORT_LIMITS.maxDepth + 1,
+  compressionRatio: SPECIALIST_PACKAGE_ARCHIVE_LIMITS.compressionRatio
+}
 const missing = (error: unknown): boolean => (error as NodeJS.ErrnoException)?.code === 'ENOENT'
 const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex')
 const directoryName = ({ id, sha256 }: Attachment): string =>
@@ -38,12 +47,36 @@ function portableArchiveSegment(segment: string): boolean {
   return normalized === safePackageAttachmentName(normalized)
 }
 
+// The ZIP reader bounds the entire bundle. Each shallowest manifest owns its subtree,
+// including nested SKILL.md examples, and has a separate import budget.
+function withinSkillLimits(files: Record<string, Uint8Array>, roots: Set<string>): boolean {
+  if (roots.size > SKILL_IMPORT_LIMITS.maxSkillsPerBundle) return false
+  const budgets = new Map(Array.from(roots, (root) => [root, { count: 0, bytes: 0 }]))
+  for (const [path, bytes] of Object.entries(files)) {
+    const parts = path.split('/')
+    if (parts.length > SKILL_PREVIEW_LIMITS.pathDepth) return false
+    parts.pop()
+    while (parts.length && !budgets.has(parts.join('/'))) parts.pop()
+    const budget = budgets.get(parts.join('/'))
+    if (!budget) continue
+    budget.count++
+    budget.bytes += bytes.length
+    if (
+      budget.count > SKILL_IMPORT_LIMITS.maxFiles ||
+      budget.bytes > SKILL_IMPORT_LIMITS.maxTotalBytes
+    )
+      return false
+  }
+  return true
+}
+
 function classifyArchive(
   files: Record<string, Uint8Array>,
   expected: PackageResourceKind | undefined
 ): Pick<Archive, 'kind' | 'entry'> | undefined {
-  const specialist = normalizeSpecialistArchiveFiles(files)
-  if (specialist && (!expected || expected === 'specialist')) {
+  const specialist =
+    !expected || expected === 'specialist' ? normalizeSpecialistArchiveFiles(files) : undefined
+  if (specialist) {
     const { preview } = validateSpecialistPackage(
       specialist,
       {
@@ -71,15 +104,22 @@ function classifyArchive(
   }
 
   const decoder = new TextDecoder('utf-8', { fatal: true })
+  const roots = new Set(
+    !expected || expected === 'skill' ? selectSkillManifestRoots(Object.keys(files)) : []
+  )
   const skills: string[] = []
   const connectors: string[] = []
   for (const [path, bytes] of Object.entries(files)) {
-    if (bytes.length > METADATA_BYTES) continue
     try {
-      if ((!expected || expected === 'skill') && basename(path) === 'SKILL.md') {
+      const root = roots.size ? skillManifestRootPath(path) : undefined
+      if (root !== undefined && roots.has(root)) {
         if (parseSkillDocument(decoder.decode(bytes)).name?.trim()) skills.push(path)
       }
-      if ((!expected || expected === 'connector') && /^[^/]+(?:\/[^/]+)?\.json$/i.test(path)) {
+      if (
+        bytes.length <= CONNECTOR_TEMPLATE_MAX_BYTES &&
+        (!expected || expected === 'connector') &&
+        /^[^/]+(?:\/[^/]+)?\.json$/i.test(path)
+      ) {
         const template = parseConnectorTemplate(decoder.decode(bytes))
         if (template.ready && template.definition) connectors.push(path)
       }
@@ -87,7 +127,8 @@ function classifyArchive(
       // A binary or malformed member cannot establish the archive type.
     }
   }
-  if (skills.length && !connectors.length) return { kind: 'skill', entry: skills.sort()[0] }
+  if (skills.length && !connectors.length && withinSkillLimits(files, roots))
+    return { kind: 'skill', entry: skills.sort()[0] }
   if (!skills.length && connectors.length === 1) return { kind: 'connector', entry: connectors[0] }
   return undefined
 }
@@ -110,7 +151,9 @@ export class PackageAttachmentPreviewCache {
     const ordinary = { status: 'file', ...(kind ? { kind } : {}) } as const
     const invalid = kind ? ({ status: 'invalid', kind } as const) : ordinary
     if (!/\.zip$/i.test(file.originalName) && !/\.zip$/i.test(file.name)) return ordinary
-    if (file.size > PREVIEW_ZIP_BYTES) return invalid
+    const limits = kind === 'skill' ? SKILL_PREVIEW_LIMITS : SPECIALIST_PACKAGE_ARCHIVE_LIMITS
+    if (file.size > (kind ? limits.compressedBytes : SKILL_PREVIEW_LIMITS.compressedBytes))
+      return invalid
 
     const directory = join(dirname(path), directoryName(file))
     const previous = this.directories.get(directory)
@@ -157,7 +200,23 @@ export class PackageAttachmentPreviewCache {
       throw new Error(
         'Package attachment changed. Reopen the attachment to preview the latest version.'
       )
-    const { files } = scanSpecialistArchive(bytes)
+    const scanned = scanSpecialistArchive(bytes, limits)
+    // Legacy indexes have no resource hint. Retry only size/count rejections and
+    // never grant the larger Skill budget to a Connector or Specialist.
+    const retrySkill =
+      !kind &&
+      !scanned.files &&
+      scanned.diagnostics.every(
+        ({ severity, code }) =>
+          severity !== 'error' ||
+          code === 'package.archive-compressed-size-exceeded' ||
+          code === 'package.archive-file-size-exceeded' ||
+          code === 'package.archive-file-count-exceeded' ||
+          code === 'package.archive-uncompressed-size-exceeded'
+      )
+    const files = retrySkill
+      ? scanSpecialistArchive(bytes, SKILL_PREVIEW_LIMITS).files
+      : scanned.files
     if (
       !files ||
       !Object.keys(files).every(
@@ -166,7 +225,7 @@ export class PackageAttachmentPreviewCache {
     )
       return invalid
     const resource = classifyArchive(files, kind)
-    if (!resource) return invalid
+    if (!resource || (retrySkill && resource.kind !== 'skill')) return invalid
 
     const occupied = await lstat(directory).catch((error: unknown) => {
       if (!missing(error)) throw error
