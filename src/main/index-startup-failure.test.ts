@@ -17,6 +17,7 @@ const f = vi.hoisted(() => {
     inventory: vi.fn(() => [Buffer.from('synthetic-profile-ciphertext')]),
     key: vi.fn(),
     launch: vi.fn(),
+    attachDiscovered: vi.fn(),
     connect: vi.fn(),
     lifecycle: vi.fn(),
     windowCreated: vi.fn(),
@@ -118,9 +119,12 @@ vi.mock('./storage/electron-profile', () => ({
   resolveBootstrapConfigRoot: () => '/test/config',
   resolveElectronProfile: () => '/test/profile'
 }))
-vi.mock('./desktop-runtime-launcher', () => ({
+vi.mock('./desktop-runtime-launcher', async (original) => ({
+  DesktopRuntimeStoppingError: (await original<typeof import('./desktop-runtime-launcher')>())
+    .DesktopRuntimeStoppingError,
   desktopBackendPaths: () => ({ command: '/test/node', entry: '/test/backend.cjs' }),
-  startOrAttachDesktopBackend: f.launch
+  startOrAttachDesktopBackend: f.launch,
+  attachDiscoveredDesktopBackend: f.attachDiscovered
 }))
 vi.mock('./desktop-runtime-client', () => ({ connectDesktopRuntime: f.connect }))
 vi.mock('./desktop-runtime-electron-adapter', () => ({
@@ -820,3 +824,86 @@ it.each(['ready', 'checking-to-ready', 'checking-abort'] as const)(
     }
   }
 )
+
+it('checks stop intent around recovery discovery before retaining the new endpoint', async () => {
+  type RecoveryOptions = Parameters<
+    typeof import('./desktop-runtime-recovery').createDesktopRuntimeRecovery
+  >[0]
+  let discover!: NonNullable<RecoveryOptions['discover']>
+  let connect!: RecoveryOptions['connect']
+  const readIntent = vi.fn()
+  const originalEndpoint = { path: '/test/original' }
+  const replacementEndpoint = { path: '/test/replacement' }
+  vi.doMock('./desktop-runtime-recovery', async (original) => ({
+    ...(await original<typeof import('./desktop-runtime-recovery')>()),
+    createDesktopRuntimeRecovery: (options: RecoveryOptions) => {
+      discover = options.discover!
+      connect = options.connect
+      return { state: () => ({ phase: 'connected', epoch: 0 }), setClosing: vi.fn() }
+    }
+  }))
+  vi.doMock('./local-service-lifetime', async (original) => ({
+    ...(await original<typeof import('./local-service-lifetime')>()),
+    readServiceLifetime: readIntent
+  }))
+  vi.doMock('./desktop-preview-proxy', () => ({
+    createDesktopPreviewProxy: async () => ({ dispose: vi.fn(), port: 49151 })
+  }))
+  try {
+    const { DesktopRuntimeStoppingError } = await import('./desktop-runtime-launcher')
+    f.launch.mockResolvedValue({ endpoint: originalEndpoint })
+    f.connect.mockResolvedValue({
+      ownsRuntime: () => false,
+      processId: () => process.pid,
+      runtimeInfo: () => ({ generation: 'original' }),
+      startupState: () => ({ phase: 'ready' }),
+      invokeHost: vi.fn(async () => ({ locale: 'en' })),
+      close: vi.fn(),
+      notificationView: vi.fn()
+    })
+    f.lifecycle.mockReturnValue({
+      showMainWindow: vi.fn(),
+      getMainWindow: () => undefined,
+      isMainWindowHidden: () => false,
+      onSystemShutdown: vi.fn()
+    })
+    await import('./index')
+    await vi.waitFor(() => expect(f.completedStartup).toHaveBeenCalledOnce())
+    const signal = new AbortController().signal
+    const reviewed = {
+      version: 1,
+      generation: 'original',
+      explicit: false,
+      stopping: true
+    } as const
+    const laterStop = { ...reviewed, generation: 'replacement', reason: 'user-stop' } as const
+    readIntent.mockResolvedValue(laterStop)
+    await expect(discover(signal, reviewed)).rejects.toMatchObject({ reason: 'service-stopped' })
+    expect(f.attachDiscovered).not.toHaveBeenCalled()
+
+    readIntent.mockResolvedValue(reviewed)
+    f.attachDiscovered.mockRejectedValueOnce(new DesktopRuntimeStoppingError(7, 'original'))
+    await expect(discover(signal, reviewed)).resolves.toBeUndefined()
+    f.attachDiscovered.mockRejectedValueOnce(new DesktopRuntimeStoppingError(8, 'replacement'))
+    await expect(discover(signal, reviewed)).rejects.toMatchObject({ reason: 'service-stopped' })
+    const replacement = { close: vi.fn() }
+    f.attachDiscovered.mockResolvedValue({ endpoint: replacementEndpoint, client: replacement })
+    readIntent.mockResolvedValueOnce(reviewed).mockResolvedValueOnce(laterStop)
+    await expect(discover(signal, reviewed)).rejects.toMatchObject({ reason: 'service-stopped' })
+    expect(replacement.close).toHaveBeenCalledOnce()
+    await connect(signal)
+    expect(f.connect).toHaveBeenLastCalledWith(
+      expect.objectContaining({ endpoint: originalEndpoint })
+    )
+
+    await expect(discover(signal, reviewed)).resolves.toBe(replacement)
+    await connect(signal)
+    expect(f.connect).toHaveBeenLastCalledWith(
+      expect.objectContaining({ endpoint: replacementEndpoint })
+    )
+  } finally {
+    vi.doUnmock('./desktop-runtime-recovery')
+    vi.doUnmock('./desktop-preview-proxy')
+    vi.doUnmock('./local-service-lifetime')
+  }
+})
