@@ -121,7 +121,7 @@ describe('session persistence startup', () => {
     useDesktopRuntimeRecoveryStore.setState({ phase: 'connected', epoch: 0, closing: false })
   })
 
-  const Probe = (): React.JSX.Element => {
+  const Probe = ({ sizeLimitTarget }: { sizeLimitTarget?: string } = {}): React.JSX.Element => {
     const persistence: SessionPersistenceState = useSessionPersistence(
       rollbackRecoveredWorkspacePrompt
     )
@@ -158,8 +158,15 @@ describe('session persistence startup', () => {
         >
           Dismiss write warning
         </button>
-        <button type="button" data-testid="retry-writes" onClick={persistence.retryWrites}>
+        <button type="button" data-testid="retry-writes" onClick={() => persistence.retryWrites()}>
           Retry writes
+        </button>
+        <button
+          type="button"
+          data-testid="retry-first"
+          onClick={() => persistence.retryWrites('session:session-1')}
+        >
+          Retry first Session
         </button>
         <button type="button" data-testid="review-writes" onClick={persistence.reviewWriteIssues}>
           Review writes
@@ -176,7 +183,7 @@ describe('session persistence startup', () => {
         <button
           type="button"
           data-testid="new-conversation-after-size-limit"
-          onClick={persistence.startNewConversationAfterSizeLimit}
+          onClick={() => persistence.startNewConversationAfterSizeLimit(sizeLimitTarget)}
         >
           New conversation
         </button>
@@ -1555,6 +1562,35 @@ describe('session persistence startup', () => {
     await expect(flushSessionPersistence()).resolves.toBeUndefined()
   })
 
+  it('leaves other size-limit failures pending when continuing from one affected conversation', async () => {
+    loadAll.mockReset().mockResolvedValue(emptyLoadResult())
+    saveSession.mockRejectedValue(
+      Object.assign(new Error('Session exceeds the persistence limit.'), {
+        code: 'session-size-limit'
+      })
+    )
+    await act(async () => root.render(<Probe sizeLimitTarget="session:session-1" />))
+    for (const sessionId of ['session-1', 'session-2']) {
+      await act(async () => {
+        useSessionStore.getState().appendUserMessage({
+          sessionId,
+          content: `Oversized ${sessionId}`,
+          cwd: '/workspace/project',
+          projectId: 'project-a'
+        })
+      })
+      await expect(flushSessionPersistence(`session:${sessionId}`)).rejects.toThrow()
+    }
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="new-conversation-after-size-limit"]')!
+        .click()
+    })
+    await expect(flushSessionPersistence('session:session-1')).resolves.toBeUndefined()
+    await expect(flushSessionPersistence('session:session-2')).rejects.toThrow()
+    await expect(flushSessionPersistence()).rejects.toThrow()
+  })
+
   it('accepts an external Plan size-limit report into the shared recovery state', async () => {
     loadAll.mockReset().mockResolvedValue(emptyLoadResult())
     await act(async () => root.render(<Probe />))
@@ -1626,10 +1662,15 @@ describe('session persistence startup', () => {
   it('keeps a failed Session blocking flush when another Session saves successfully', async () => {
     let failedSessionWritesFail = true
     loadAll.mockReset().mockResolvedValue(emptyLoadResult())
-    saveSession.mockImplementation(async (session) => {
-      if (session.id === 'session-1' && failedSessionWritesFail) throw new Error('disk full')
-      return session
-    })
+    saveSession.mockImplementation(
+      async (session, options: Parameters<Window['api']['sessions']['saveSession']>[1]) => {
+        if (session.id === 'session-1' && failedSessionWritesFail) throw new Error('disk full')
+        return {
+          ...session,
+          runtimeConversationCommandIds: options?.conversationCommands?.map(({ id }) => id) ?? []
+        }
+      }
+    )
 
     await act(async () => root.render(<Probe />))
 
@@ -1642,30 +1683,45 @@ describe('session persistence startup', () => {
       })
       await Promise.resolve()
     })
+    const healthy = Array.from({ length: 9 }, (_, i) => `session-${i + 2}`)
     await act(async () => {
-      useSessionStore.getState().appendUserMessage({
-        sessionId: 'session-2',
-        content: 'Durable Session',
-        cwd: '/workspace/project',
-        projectId: 'project-a'
-      })
-      await Promise.resolve()
+      for (const sessionId of healthy) {
+        useSessionStore.getState().appendUserMessage({
+          sessionId,
+          content: 'Durable Session',
+          cwd: '/workspace/project',
+          projectId: 'project-a'
+        })
+      }
     })
-
+    for (const sessionId of healthy)
+      await expect(flushSessionPersistence(`session:${sessionId}`)).resolves.toBeUndefined()
     await expect(flushSessionPersistence()).rejects.toThrow('disk full')
-    expect(saveSession.mock.calls.map(([session]) => session.id)).toEqual([
-      'session-1',
-      'session-2'
-    ])
+    expect(saveSession.mock.calls.map(([session]) => session.id)).toEqual(['session-1', ...healthy])
+    expect(container.querySelector('div')?.dataset.writeTargets).toBe('session:session-1')
 
     failedSessionWritesFail = false
     await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-testid="retry-writes"]')?.click()
+      container.querySelector<HTMLButtonElement>('[data-testid="retry-first"]')?.click()
       await Promise.resolve()
     })
 
     await expect(flushSessionPersistence()).resolves.toBeUndefined()
-    expect(saveSession.mock.calls.at(-1)?.[0].id).toBe('session-1')
+    expect(container.querySelector('div')?.dataset.writeTargets).toBe('')
+    const beforeFollowUp = saveSession.mock.calls.length
+    await act(async () =>
+      useSessionStore.getState().appendUserMessage({
+        sessionId: 'session-1',
+        content: 'Follow-up after storage recovery',
+        cwd: '/workspace/project',
+        projectId: 'project-a'
+      })
+    )
+    await expect(flushSessionPersistence('session:session-1')).resolves.toBeUndefined()
+    expect(saveSession.mock.calls.length).toBe(beforeFollowUp + 1)
+    expect(saveSession.mock.calls.at(-1)?.[0].messages.at(-1)?.content).toBe(
+      'Follow-up after storage recovery'
+    )
   })
 
   it('retains conflicting local changes until the user explicitly discards them', async () => {
@@ -1840,9 +1896,18 @@ describe('session persistence startup', () => {
     )
   })
 
-  it.each([false, true])(
-    'checks a late lost acknowledgement with diagnostics unavailable=%s',
-    async (diagnosticsUnavailable) => {
+  it.each([
+    [new DesktopRuntimeDisconnectedError(), false],
+    [new DesktopRuntimeDisconnectedError(), true],
+    [
+      Object.assign(new Error('Committed result could not be read'), {
+        code: 'payload-write-unconfirmed'
+      }),
+      false
+    ]
+  ] as const)(
+    'checks a late lost acknowledgement (%s) with diagnostics unavailable=%s',
+    async (failure, diagnosticsUnavailable) => {
       if (diagnosticsUnavailable)
         reportRendererFailure.mockImplementation(() => {
           throw new Error('diagnostics unavailable')
@@ -1856,7 +1921,7 @@ describe('session persistence startup', () => {
             resolveRead = resolve
           })
       )
-      saveSession.mockRejectedValueOnce(new DesktopRuntimeDisconnectedError())
+      saveSession.mockRejectedValueOnce(failure)
       await act(async () => root.render(<Probe />))
       await act(async () =>
         useSessionStore.getState().renameSession(original.id, 'Saved but reply lost')
@@ -1867,9 +1932,15 @@ describe('session persistence startup', () => {
       )
       expect(container.querySelector('div')?.dataset.writeTargets).toBe('session:session-1')
       await expect(flushSessionPersistence()).rejects.toThrow()
+      const pendingSend = flushSessionPersistence(
+        `session:${original.id}`,
+        new AbortController().signal
+      )
+      const settled = Promise.allSettled([pendingSend])
       await act(async () =>
         resolveRead({ ...original, title: 'Saved but reply lost', revision: 2 })
       )
+      expect((await settled)[0].status).toBe('fulfilled')
       expect(container.querySelector('div')?.dataset.checking).toBe('false')
       expect(container.querySelector('div')?.dataset.writeTargets).toBe('')
       await expect(flushSessionPersistence()).resolves.toBeUndefined()
@@ -1921,6 +1992,77 @@ describe('session persistence startup', () => {
       }
     }
   )
+
+  it('unblocks the next send when confirmation arrives after the waiting send timed out', async () => {
+    const original = createPersistedSession({ revision: 1, runtimeTranscriptOwner: 'main' })
+    const read = Promise.withResolvers<PersistedChatSession>()
+    const target = `session:${original.id}`
+    loadAll.mockReset().mockResolvedValue({ ...emptyLoadResult(), sessions: [original] })
+    window.api.sessions.loadOne = vi.fn(() => read.promise)
+    saveSession.mockRejectedValueOnce(new DesktopRuntimeDisconnectedError())
+    await act(async () => root.render(<Probe />))
+    await act(async () => useSessionStore.getState().renameSession(original.id, 'Confirmed'))
+    expect(container.querySelector('div')?.dataset.checking).toBe('true')
+    vi.useFakeTimers()
+    try {
+      const pending = flushSessionPersistence(target, new AbortController().signal)
+      const settled = Promise.allSettled([pending])
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000)
+      })
+      expect((await settled)[0].status).toBe('rejected')
+      expect(container.querySelector('div')?.dataset.checking).toBe('false')
+      expect(container.querySelector('div')?.dataset.writeTargets).toBe(target)
+    } finally {
+      vi.useRealTimers()
+    }
+    await act(async () => read.resolve({ ...original, title: 'Confirmed', revision: 2 }))
+    expect(container.querySelector('div')?.dataset.writeTargets).toBe('')
+    await expect(
+      flushSessionPersistence(target, new AbortController().signal)
+    ).resolves.toBeUndefined()
+    expect(saveSession).toHaveBeenCalledOnce()
+  })
+
+  it('avoids a forced snapshot when authority already confirms a retained retry', async () => {
+    const original = createPersistedSession({ revision: 1, runtimeTranscriptOwner: 'main' })
+    loadAll.mockReset().mockResolvedValue({ ...emptyLoadResult(), sessions: [original] })
+    const latest = { ...original, title: 'Local edit', pinned: true, revision: 3 }
+    window.api.sessions.loadOne = vi.fn(async () => latest)
+    saveSession.mockRejectedValueOnce(
+      Object.assign(new Error('Capacity busy'), { code: 'payload-capacity-busy' })
+    )
+    await act(async () => root.render(<Probe />))
+    await act(async () => useSessionStore.getState().renameSession(original.id, 'Local edit'))
+    expect(window.api.sessions.loadOne).not.toHaveBeenCalled()
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="retry-writes"]')!.click()
+    )
+    expect(window.api.sessions.loadOne).toHaveBeenCalled()
+    expect(saveSession).toHaveBeenCalledOnce()
+    await expect(flushSessionPersistence()).resolves.toBeUndefined()
+  })
+
+  it('preserves a newer local edit when a storage retry is acknowledged', async () => {
+    const original = createPersistedSession({ revision: 1, runtimeTranscriptOwner: 'main' })
+    loadAll.mockReset().mockResolvedValue({ ...emptyLoadResult(), sessions: [original] })
+    window.api.sessions.loadOne = vi.fn(async () => original)
+    saveSession.mockRejectedValueOnce(new DesktopRuntimeWriteNotSubmittedError())
+    await act(async () => root.render(<Probe />))
+    await act(async () => useSessionStore.getState().renameSession(original.id, 'First title'))
+    const acknowledgment = Promise.withResolvers<PersistedChatSession>()
+    saveSession.mockImplementationOnce(() => acknowledgment.promise)
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="retry-writes"]')!.click()
+    )
+    expect(saveSession).toHaveBeenCalledTimes(2)
+    await act(async () => useSessionStore.getState().renameSession(original.id, 'Latest title'))
+    await act(async () =>
+      acknowledgment.resolve({ ...original, title: 'First title', revision: 2 })
+    )
+    expect(useSessionStore.getState().sessions[0].title).toBe('Latest title')
+    await expect(flushSessionPersistence(`session:${original.id}`)).rejects.toThrow()
+  })
 
   it('retains a not-submitted preference across reconnect and retries only on user action', async () => {
     const original = createPersistedSession({ revision: 1, runtimeTranscriptOwner: 'main' })
@@ -2039,6 +2181,27 @@ describe('session persistence startup', () => {
     }
   )
 
+  it('keeps the Session pending if the backend epoch changes while checking a manual retry', async () => {
+    const original = createPersistedSession({ revision: 1, runtimeTranscriptOwner: 'main' })
+    loadAll.mockReset().mockResolvedValue({ ...emptyLoadResult(), sessions: [original] })
+    const load = vi.fn(async () => original)
+    window.api.sessions.loadOne = load
+    saveSession.mockRejectedValueOnce(new DesktopRuntimeWriteNotSubmittedError())
+    await act(async () => root.render(<Probe />))
+    await act(async () => useSessionStore.getState().renameSession(original.id, 'Keep local title'))
+    const confirmation = Promise.withResolvers<PersistedChatSession>()
+    load.mockImplementationOnce(() => confirmation.promise)
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="retry-first"]')!.click()
+    )
+    await act(async () => {
+      useDesktopRuntimeRecoveryStore.setState({ phase: 'connected', epoch: ++recoveryEpoch })
+      confirmation.resolve(original)
+    })
+    expect(saveSession).toHaveBeenCalledOnce()
+    expect(container.querySelector('div')?.dataset.writeTargets).toBe('session:session-1')
+  })
+
   it('retries an independent terminal failure alongside retained local changes', async () => {
     const original = createPersistedSession({ revision: 1, runtimeTranscriptOwner: 'main' })
     loadAll.mockReset().mockResolvedValue({ ...emptyLoadResult(), sessions: [original] })
@@ -2073,6 +2236,11 @@ describe('session persistence startup', () => {
     await act(async () =>
       useSessionStore.getState().renameSession(original.id, 'Retained local title')
     )
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="retry-first"]')!.click()
+    )
+    expect(retryTerminal).not.toHaveBeenCalled()
+    expect(saveSession.mock.calls.at(-1)?.[0].title).toBe('Retained local title')
     await act(async () =>
       container.querySelector<HTMLButtonElement>('[data-testid="retry-writes"]')!.click()
     )
@@ -2202,6 +2370,119 @@ describe('session persistence startup', () => {
     expect(container.querySelector('[data-testid="load-error"]')?.textContent).toBe(
       'sessions available'
     )
+  })
+
+  it.each(['payload-capacity-busy', 'payload-write-unconfirmed'])(
+    'retries a command without a receipt only after proven non-submission (%s)',
+    async (code) => {
+      const original = createPersistedSession({ revision: 1, runtimeTranscriptOwner: 'main' })
+      const command = {
+        kind: 'select-branch',
+        id: 'select-latest',
+        timestamp: 2,
+        branchId: 'branch-2',
+        previousBranchId: 'branch-1'
+      } as const
+      loadAll.mockReset().mockResolvedValue({ ...emptyLoadResult(), sessions: [original] })
+      window.api.sessions.loadOne = vi.fn(async () => original)
+      saveSession.mockRejectedValueOnce(Object.assign(new Error('Transfer failed'), { code }))
+      await act(async () => root.render(<Probe />))
+      await act(async () => {
+        await expect(
+          saveSessionInOrder(original, undefined, undefined, {
+            conversationCommands: [command]
+          })
+        ).rejects.toMatchObject({ code })
+      })
+      saveSession.mockResolvedValueOnce({
+        ...original,
+        revision: 2,
+        runtimeConversationCommandIds: [command.id]
+      })
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[data-testid="retry-writes"]')!.click()
+      )
+      if (code === 'payload-capacity-busy') {
+        expect(saveSession).toHaveBeenCalledTimes(2)
+        expect(saveSession.mock.lastCall?.[1]?.conversationCommands).toEqual([command])
+        await expect(flushSessionPersistence(`session:${original.id}`)).resolves.toBeUndefined()
+      } else {
+        expect(saveSession).toHaveBeenCalledOnce()
+        await expect(flushSessionPersistence(`session:${original.id}`)).rejects.toThrow()
+      }
+    }
+  )
+
+  it('rolls back a refused preparation replayed by storage retry before a new prompt can prepare', async () => {
+    const original = createPersistedSession({ revision: 1, runtimeTranscriptOwner: 'main' })
+    const prepare = {
+      kind: 'prepare-prompt',
+      id: 'prepare-refused',
+      timestamp: 2,
+      promptMessageId: 'refused',
+      mode: 'new'
+    } as const
+    let durable = original
+    loadAll.mockReset().mockResolvedValue({ ...emptyLoadResult(), sessions: [original] })
+    window.api.sessions.loadOne = vi.fn(async () => durable)
+    saveSession.mockRejectedValueOnce(
+      Object.assign(new Error('Capacity busy'), { code: 'payload-capacity-busy' })
+    )
+    saveSession.mockImplementation(async (_session, options) => {
+      const command = options?.conversationCommands?.[0]
+      if (command?.kind === 'prepare-prompt') {
+        if (durable.promptPreparation) throw new Error('Session already has a preparation')
+        durable = {
+          ...durable,
+          revision: (durable.revision ?? 0) + 1,
+          promptPreparation: {
+            id: command.id,
+            projectId: original.projectId,
+            sessionId: original.id,
+            promptMessageId: command.promptMessageId,
+            preparedAt: command.timestamp,
+            mode: command.mode,
+            previousState: { status: 'idle' },
+            expectedState: { status: 'idle' }
+          }
+        }
+      } else if (
+        command?.kind === 'rollback-prompt' &&
+        command.preparationId === durable.promptPreparation?.id
+      ) {
+        durable = {
+          ...durable,
+          revision: (durable.revision ?? 0) + 1,
+          promptPreparation: undefined
+        }
+      }
+      if (command)
+        durable = {
+          ...durable,
+          runtimeConversationCommandIds: [
+            ...(durable.runtimeConversationCommandIds ?? []),
+            command.id
+          ]
+        }
+      return durable
+    })
+    await act(async () => root.render(<Probe />))
+    await act(async () => {
+      await expect(
+        saveSessionInOrder(original, undefined, undefined, { conversationCommands: [prepare] })
+      ).rejects.toMatchObject({ code: 'payload-capacity-busy' })
+    })
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="retry-writes"]')!.click()
+    )
+    expect(durable.promptPreparation).toBeUndefined()
+    await expect(flushSessionPersistence(`session:${original.id}`)).resolves.toBeUndefined()
+    await act(async () => {
+      const next = { ...prepare, id: 'prepare-next', promptMessageId: 'next' }
+      await expect(
+        saveSessionInOrder(durable, undefined, undefined, { conversationCommands: [next] })
+      ).resolves.toMatchObject({ promptPreparation: { id: next.id } })
+    })
   })
 
   it('retains a confirmed unadmitted preparation through reconnect for exact storage retry', async () => {

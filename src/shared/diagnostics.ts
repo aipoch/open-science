@@ -60,6 +60,7 @@ export const SESSION_WRITE_FAILURE_CODES = [
   'session-revision-conflict',
   'session-save-unconfirmed',
   'payload-write-unconfirmed',
+  'payload-capacity-busy',
   'payload-caller-released',
   'payload-expired',
   'command-failed',

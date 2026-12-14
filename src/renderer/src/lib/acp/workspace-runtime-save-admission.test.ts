@@ -190,6 +190,7 @@ describe('workspace send while the previous Main terminal projection is queued',
     const stored = Promise.withResolvers<void>()
     const onPersisted = vi.fn()
     let flushCount = 0
+    vi.useFakeTimers()
     const send = sendWorkspaceMessage(
       h.runtime as never,
       {
@@ -214,10 +215,15 @@ describe('workspace send while the previous Main terminal projection is queued',
       const preview = readWorkspaceSendPreview('project-1', 'session-1')
       expect(preview?.snapshot).toBe(snapshot)
       expect(preview?.messageId).toBe(h.durable().messages.at(-1)?.id)
+      expect(preview?.storageSlow).toBeFalsy()
+      await vi.advanceTimersByTimeAsync(15_001)
+      expect(readWorkspaceSendPreview('project-1', 'session-1')?.storageSlow).toBe(true)
+      expect(readWorkspaceSendPreview('project-1', 'session-2')).toBeUndefined()
       expect(readWorkspaceSendPreview('project-2', 'session-1')).toBeUndefined()
       expect(onPersisted).not.toHaveBeenCalled()
       expect(h.runtime.sendPrompt).not.toHaveBeenCalled()
     } finally {
+      vi.useRealTimers()
       acknowledged.resolve()
       await send
     }
