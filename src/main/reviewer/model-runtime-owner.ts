@@ -1,8 +1,9 @@
-import { mkdtemp } from 'node:fs/promises'
-import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { homedir } from 'node:os'
 
-import { removeRuntimeProfile } from '../acp/restricted-runtime-profile'
+import {
+  createTemporaryReviewerProfile,
+  removeRuntimeProfile
+} from '../acp/restricted-runtime-profile'
 import { AcpRuntime } from '../acp/runtime'
 import { composeAcpRuntimeBaseOwners } from '../acp/runtime-base-composition'
 import type { AcpRuntimeOptions } from '../acp/runtime-contract'
@@ -193,7 +194,7 @@ class ReviewerModelRuntimeOwner {
       // Resolution writes opencode.json before ACP startup. Isolate even concurrent
       // misses, including their SQLite data, before we know whether a lease can join.
       if (target.frameworkId === 'opencode') {
-        profile = await mkdtemp(join(tmpdir(), 'open-science-reviewer-profile-'))
+        profile = await createTemporaryReviewerProfile()
       }
       backend = await this.options.resolveTarget(target, {
         ...(profile ? { opencodeProfile: { root: profile } } : {}),

@@ -1042,6 +1042,30 @@ describe('SideChatRuntimeOwner lifecycle', () => {
       })
     )
 
+    const previous = persistence.save.mock.lastCall![0].sideChat.entries
+    const appendReply = (id: string, text: string): void => {
+      runtimeOptions!.callbacks?.onEvent?.({
+        sessionId: 'provider-coalesce',
+        kind: 'message',
+        role: 'assistant',
+        id,
+        text
+      } as AcpRuntimeEvent)
+    }
+    // Escaping takes this entry over the JSON budget even though its text is shorter.
+    const oversized = '"'.repeat(SIDE_CHAT_TRANSCRIPT_JSON_LIMIT / 2)
+    appendReply('oversized', oversized)
+    await vi.waitFor(() => expect(persistence.save).toHaveBeenCalledTimes(3))
+    expect(persistence.save.mock.lastCall![0].sideChat.entries).toEqual(previous)
+    expect(owner.list().chats[0].entries.at(-1)).toMatchObject({ text: oversized })
+
+    appendReply('later', 'Continue')
+    await vi.waitFor(() => expect(persistence.save).toHaveBeenCalledTimes(4))
+    expect(persistence.save.mock.lastCall![0].sideChat.entries).toEqual([
+      ...previous,
+      expect.objectContaining({ id: 'later', text: 'Continue' })
+    ])
+
     await owner.close({ sideSessionId: started.sideSessionId })
   })
 

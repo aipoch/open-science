@@ -430,14 +430,14 @@ const boundedPersistedEntries = (entries: readonly SideChatEntry[]): SideChatEnt
   const reversed: SideChatEntry[] = []
   let jsonChars = 2
   for (let index = entries.length - 1; index >= 0; index -= 1) {
+    if (reversed.length >= MAX_PERSISTED_SIDE_CHAT_ENTRIES) break
     const entry = entries[index]
-    const entryChars = JSON.stringify(entry).length + (reversed.length > 0 ? 1 : 0)
-    if (
-      reversed.length >= MAX_PERSISTED_SIDE_CHAT_ENTRIES ||
-      jsonChars + entryChars > SIDE_CHAT_TRANSCRIPT_JSON_LIMIT
-    ) {
-      break
-    }
+    const serializedLength = JSON.stringify(entry).length
+    // An entry that cannot fit even by itself must not erase the preceding turns.
+    // It stays live, so canSnapshot still prevents a lossy idle suspension or switch.
+    if (serializedLength + 2 > SIDE_CHAT_TRANSCRIPT_JSON_LIMIT) continue
+    const entryChars = serializedLength + (reversed.length > 0 ? 1 : 0)
+    if (jsonChars + entryChars > SIDE_CHAT_TRANSCRIPT_JSON_LIMIT) break
     reversed.push({ ...entry })
     jsonChars += entryChars
   }

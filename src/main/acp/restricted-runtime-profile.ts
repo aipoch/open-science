@@ -1,5 +1,6 @@
 import { HARNESS_ACP_ARG } from '../harness-acp/config'
-import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -21,6 +22,10 @@ type RestrictedRuntimeProfile = Readonly<{
   steps?: number
   persistSession?: boolean
 }>
+
+export function createTemporaryReviewerProfile(): Promise<string> {
+  return mkdtemp(join(tmpdir(), 'open-science-reviewer-profile-'))
+}
 
 // Match fs.rm's transient failures, but apply the backoff once to the entire
 // profile. Recursive maxRetries can repeat it at each level of a locked tree.
