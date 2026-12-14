@@ -367,6 +367,10 @@ it('leaves the save-location wait while processing files after destination selec
 
 it.each([
   [new SessionExportBlockedError('permission'), 'permission request'],
+  [
+    new Error('Required Web execution evidence cannot be shared under the current data policy.'),
+    'Could not create the session package'
+  ],
   [new ArchiveAvailabilityError('project-archived'), 'Restore the archived project'],
   [
     new Error('Wait for the application handoff to finish before transferring research.'),
@@ -425,7 +429,7 @@ it.each([
   {
     name: 'unrecognized parser failure',
     exportMessage:
-      'Could not export this session. Try again. If the problem persists, export a diagnostic package from the session menu.',
+      'Could not create the session package. Export diagnostics from the session menu for troubleshooting.',
     versionId: undefined,
     notebookJson: 'private-study-canary private-research-canary',
     reason: undefined
@@ -491,7 +495,7 @@ it.each([
     })
     try {
       const failure = await desktop.export(request).catch((error: unknown) => error)
-      expect(desktop.operations.snapshot?.exportBlocked).toBe(reason ? true : undefined)
+      expect(desktop.operations.snapshot?.exportBlocked).toBe(true)
       if (reason) expect(causeMessages(failure)).toEqual([exportMessage, reason])
       else {
         expect(failure).toBeInstanceOf(Error)

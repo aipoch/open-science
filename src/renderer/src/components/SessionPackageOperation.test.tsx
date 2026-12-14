@@ -1363,16 +1363,16 @@ it('shows the reason and Close when export is blocked before packaging', async (
 })
 
 it.each([
-  [{ phase: 'preparing' }, 'Preparing package…'],
-  [{ phase: 'saving' }, 'Saving package…'],
-  [{ phase: 'importing', importStage: 'publish' }, 'Finishing import…']
-])('retains the failed processing stage %s in the result', async (progress, label) => {
+  ['export', { phase: 'copying' }],
+  ['import', { phase: 'importing', importStage: 'publish' }]
+] as const)('shows failed stage details only for imports (%s)', async (kind, progress) => {
   usePackageOperationStore.setState({ open: true })
   vi.stubGlobal('api', {
     sessions: {
       onPackageOperation: () => () => undefined,
       packageOperation: vi.fn(async () => ({
         ...snapshot,
+        kind,
         state: 'failed',
         progress,
         error: 'Disk full'
@@ -1387,13 +1387,15 @@ it.each([
       </>
     )
   )
-  expect(document.body.textContent).toContain(`Last stage: ${label}`)
+  if (kind === 'import') {
+    expect(document.body.textContent).toContain('Last stage: Finishing import…')
+    expect(document.querySelector('details')?.closest('[role="alert"]')).toBeNull()
+  } else expect(document.querySelector('details')).toBeNull()
   expect(button('Try again')).toBeDefined()
   const alert = document.querySelector('[role="alert"]')
   expect(alert?.textContent).toContain('Disk full')
   expect(alert?.textContent).not.toContain('Package operation failed')
   expect(alert?.textContent).not.toContain('Last stage:')
-  expect(document.querySelector('details')?.closest('[role="alert"]')).toBeNull()
 })
 
 it('selects file contents with a size filter and keeps selection separate from metadata', async () => {
@@ -2480,6 +2482,8 @@ it.each([
   const text = document.body.textContent ?? ''
   expect(text.includes('Package saved. Review sensitive content before sharing.')).toBe(warned)
   expect(text.includes('Sensitive-content evidence')).toBe(warned)
+  expect(text.includes('https://[redacted]@host/...')).toBe(warned)
+  expect(text).not.toContain('valueHash')
   if (!warned) expect(text).toContain('Session package exported')
   expect(text).not.toContain('Export anyway')
 })
@@ -3484,7 +3488,14 @@ it('localizes the known required Web evidence export restriction with an isolate
     lng: 'test',
     keySeparator: false,
     nsSeparator: false,
-    resources: { test: { translation: { [error]: 'Localized Web policy restriction' } } },
+    resources: {
+      test: {
+        translation: {
+          'Could not create the session package. Export diagnostics from the session menu for troubleshooting.':
+            'Localized export failure'
+        }
+      }
+    },
     interpolation: { escapeValue: false }
   })
   usePackageOperationStore.setState({ open: true })
@@ -3508,7 +3519,7 @@ it('localizes the known required Web evidence export restriction with an isolate
     )
   )
   const alert = document.querySelector('[role="alert"]')
-  expect(alert?.textContent).toContain('Localized Web policy restriction')
+  expect(alert?.textContent).toContain('Localized export failure')
   expect(alert?.textContent).not.toContain(error)
 })
 

@@ -39,10 +39,12 @@ const url = z
         ['http:', 'https:'].includes(parsed.protocol) &&
         !parsed.username &&
         !parsed.password &&
-        !Array.from(parsed.searchParams.keys()).some((key) =>
-          /(?:token|secret|password|credential|signature|api.?key|access.?key|auth|x-amz-|x-goog-)/i.test(
-            key
-          )
+        !Array.from(parsed.searchParams.keys()).some(
+          (key) =>
+            !/^authors?(?:[_-]?id)?$/i.test(key) &&
+            /(?:token|secret|password|credential|signature|api.?key|access.?key|auth|x-amz-|x-goog-)/i.test(
+              key
+            )
         )
       )
     } catch {

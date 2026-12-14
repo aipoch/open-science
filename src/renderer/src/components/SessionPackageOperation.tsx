@@ -81,7 +81,9 @@ import { flushSessionPersistence } from '@/lib/session-persistence/session-persi
 
 const packageErrorText = (error: string | undefined, t: TFunction): string | undefined =>
   error === 'Required Web execution evidence cannot be shared under the current data policy.'
-    ? t('Required Web execution evidence cannot be shared under the current data policy.')
+    ? t(
+        'Could not create the session package. Export diagnostics from the session menu for troubleshooting.'
+      )
     : error
 
 const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
@@ -1432,7 +1434,7 @@ export const SessionPackageOperation = ({
                               tone="amber"
                               description={packageErrorText(error ?? operation.error, t)}
                             />
-                            {operation.state === 'failed' && !operation.exportBlocked ? (
+                            {operation.state === 'failed' && operation.kind !== 'export' ? (
                               <details className="min-w-0 pt-0.5 text-xs text-muted-foreground open:basis-full">
                                 <summary className="w-fit cursor-pointer rounded-sm hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
                                   {t('Details')}
@@ -1453,8 +1455,17 @@ export const SessionPackageOperation = ({
                             <summary className="w-fit cursor-pointer rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
                               {t('Sensitive-content evidence')}
                             </summary>
-                            <pre className="mt-3 whitespace-pre-wrap break-all rounded-md bg-muted/50 p-3 text-xs leading-5 text-muted-foreground">
-                              {JSON.stringify(operation.sensitiveContent, null, 2)}
+                            <pre className="mt-3 whitespace-pre-wrap rounded-md bg-muted/50 p-3 text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">
+                              {operation.sensitiveContent
+                                .map(({ location, context }) => {
+                                  const source = location.startsWith('session.json')
+                                    ? t('Conversation')
+                                    : location.startsWith('records.json')
+                                      ? t('Package contents')
+                                      : location
+                                  return [source, context].join('\n')
+                                })
+                                .join('\n\n')}
                             </pre>
                           </details>
                         ) : null}
