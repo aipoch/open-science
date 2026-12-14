@@ -53,17 +53,17 @@
 
 > Este documento es una traducción del `README.md` en inglés. En caso de discrepancia, prevalece la [versión en inglés](../../README.md).
 
-### 💡 AIPOCH Open-Science v1.4.3 — Novedades
+### 💡 AIPOCH Open-Science v1.4.4 — Novedades
 
-_9 de diciembre de 2026_
+_14 de diciembre de 2026_
 
-- **Dictado sin conexión**: En macOS y Windows, junto a «Enviar ahora» hay un micrófono. El motor de voz y su modelo se descargan una vez y la grabación se reconoce en su propio equipo: las palabras se quedan en la conversación en la que empezó.
-- **Buscar en PubMed e importar**: Busque PubMed desde la biblioteca de literatura, revise los resultados e importe los artículos que quiera en una colección.
-- **Investigar en el navegador**: La aplicación web local ofrece ahora habilidades, especialistas, el inicio de sesión de Team, traspasos y descargas: los flujos que antes exigían el escritorio.
-- **Los archivos se transmiten por referencia**: Un adjunto ya no se envía de nuevo en cada turno, y el modelo lee exactamente la versión que adjuntó.
-- **Una aplicación más rápida y más pequeña**: Un arranque más rápido, un único entorno de ejecución compartido para las tareas delegadas que necesitan la misma configuración y un instalador más pequeño.
+- **Dictado también en el navegador**: Open-Science abierto en un navegador del mismo equipo coloca ahora un micrófono junto a «Enviar ahora», y la grabación se reconoce en su propio equipo: el audio nunca sale de ese equipo.
+- **Pestañas para conversaciones y vistas previas**: arrastre una conversación o una vista previa de un panel al otro, mantenga varias abiertas a la vez y repliegue cualquiera de ellos. La disposición se recuerda por proyecto.
+- **Un paquete puede llevar una carpeta**: al compartir una conversación como paquete ahora se puede elegir una carpeta de habilidad, conector o especialista, y un adjunto importado se instala directamente desde su vista previa.
+- **Inicio de sesión de CodeBuddy y GPT-6.3 Astra**: la pantalla de bienvenida ofrece una tarjeta **CodeBuddy** para los sitios de China e internacional, y GPT-6.3 Astra se une a la lista de modelos de OpenAI con un contexto de 1.050.000 tokens.
+- **Una película que muestra toda la conversación**: una película de investigación toma ahora su escena de la conversación visible, empieza por el primer mensaje y deja espacio para leer el panel de evidencias.
 
-[Notas completas v1.4.3](https://github.com/aipoch/open-science/releases/tag/v1.4.3)
+[Notas completas v1.4.4](https://github.com/aipoch/open-science/releases/tag/v1.4.4)
 
 <a id="share-your-research"></a>
 
