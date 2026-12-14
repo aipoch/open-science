@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, type Mock } from 'vitest'
 
-import { DelegateRuntimePool } from './delegate-runtime-pool'
+import { DelegateIdleBudget, DelegateRuntimePool } from './delegate-runtime-pool'
 
 type Runtime = { readonly key: string }
 
@@ -13,7 +13,7 @@ type Harness = Readonly<{
   fire(): Promise<void>
 }>
 
-const createHarness = (idleMs = 1000): Harness => {
+const createHarness = (idleMs = 1000, idleBudget?: DelegateIdleBudget): Harness => {
   const timers: Array<{ callback: () => void; ms: number }> = []
   const disposed: string[] = []
   const now = { value: 0 }
@@ -25,6 +25,7 @@ const createHarness = (idleMs = 1000): Harness => {
   }))
   const pool = new DelegateRuntimePool<Runtime>({
     idleMs,
+    idleBudget,
     create: (key) => create(key),
     now: () => now.value,
     setTimer: (callback, ms) => {
@@ -43,6 +44,29 @@ const createHarness = (idleMs = 1000): Harness => {
 }
 
 describe('DelegateRuntimePool', () => {
+  it('retains the two most recently released runtimes across pools, excluding active leases', async () => {
+    const budget = new DelegateIdleBudget()
+    const a = createHarness(1000, budget)
+    const b = createHarness(1000, budget)
+    const busy = await a.pool.acquire('busy', undefined)
+    a.pool.release('busy')
+    await b.pool.acquire('old', undefined)
+    b.pool.release('old')
+    expect(await a.pool.acquire('busy', undefined)).toBe(busy)
+    for (const key of ['next', 'last']) {
+      await a.pool.acquire(key, undefined)
+      a.pool.release(key)
+    }
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(a.disposed).toEqual([])
+    expect(b.disposed).toEqual(['old'])
+    a.pool.release('busy')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(a.disposed).toEqual(['next'])
+    await Promise.all([a.pool.dispose(), b.pool.dispose()])
+    expect(a.disposed.sort()).toEqual(['busy', 'last', 'next'])
+  })
+
   it('shares one runtime between concurrent Attempts with the same key', async () => {
     const { pool, create } = createHarness()
     const first = await pool.acquire('a')

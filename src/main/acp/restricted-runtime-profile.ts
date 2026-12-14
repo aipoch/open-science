@@ -1,6 +1,7 @@
 import { HARNESS_ACP_ARG } from '../harness-acp/config'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 
 import type { ResolvedAgentBackend } from '../agent-framework'
 import { isolateCodeBuddyEnvironment } from '../agent-framework/codebuddy'
@@ -16,9 +17,27 @@ type RestrictedRuntimeProfile = Readonly<{
   description: string
   systemPrompt: string
   openCodePermissions: Readonly<Record<string, 'allow' | 'deny'>>
+  disableOpenCodeAutoTitle?: boolean
   steps?: number
   persistSession?: boolean
 }>
+
+// Match fs.rm's transient failures, but apply the backoff once to the entire
+// profile. Recursive maxRetries can repeat it at each level of a locked tree.
+const retryableRemovalErrors = new Set(['EBUSY', 'EMFILE', 'ENFILE', 'ENOTEMPTY', 'EPERM'])
+
+export async function removeRuntimeProfile(path: string, maxRetries: number): Promise<void> {
+  for (let retries = 0; ; retries++) {
+    try {
+      await rm(path, { recursive: true, force: true })
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code
+      if (retries >= maxRetries || !code || !retryableRemovalErrors.has(code)) throw error
+      await delay(100 * (retries + 1))
+    }
+  }
+}
 
 const record = (value: unknown): Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -103,6 +122,10 @@ const prepareOpenCodeBackend = async (
     default_agent: profile.agentName,
     permission: profile.openCodePermissions,
     agent: {
+      // An explicit title task still needs its primary agent.
+      ...(profile.disableOpenCodeAutoTitle && profile.agentName !== 'title'
+        ? { title: { disable: true } }
+        : {}),
       [profile.agentName]: {
         description: profile.description,
         mode: 'primary',

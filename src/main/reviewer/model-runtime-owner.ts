@@ -1,10 +1,14 @@
-import { homedir } from 'node:os'
+import { mkdtemp } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
 
+import { removeRuntimeProfile } from '../acp/restricted-runtime-profile'
 import { AcpRuntime } from '../acp/runtime'
 import { composeAcpRuntimeBaseOwners } from '../acp/runtime-base-composition'
 import type { AcpRuntimeOptions } from '../acp/runtime-contract'
 import { composeAcpRuntimeSessionOwners } from '../acp/runtime-session-composition'
 import { releaseResolvedAgentBackendLeases, type ResolvedAgentBackend } from '../agent-framework'
+import { nativeCodexSharingKey } from '../agent-framework/codex'
 import type {
   AgentBackendResolutionContext,
   ExplicitAgentBackendTarget
@@ -18,10 +22,66 @@ type CapturedReviewerModel = Readonly<{
 
 type OwnedReviewerAcpRuntime = ReviewerAcpRuntime & Pick<AcpRuntime, 'shutdownForQuit'>
 
-type ActiveReviewerRuntime = Readonly<{
-  runtime: OwnedReviewerAcpRuntime
+type ActiveReviewerRuntime = {
+  readonly runtime: OwnedReviewerAcpRuntime
+  readonly shareKey?: string
+  leases: number
   close: () => Promise<{ reaped: boolean }>
-}>
+}
+
+const fixedReviewerKey = (backend: ResolvedAgentBackend, model: string): string | undefined => {
+  const id = backend.framework?.id
+  const bridge = backend.responsesTransportLease
+  if (
+    backend.sessionOptions ||
+    backend.systemPromptAppends?.length ||
+    !backend.restrictedLaunchKey ||
+    backend.messagesBridgeLease
+  )
+    return undefined
+
+  const native = nativeCodexSharingKey(backend)
+  if (backend.codexSubscriptionTransport && !native) return undefined
+  if (id === 'codex') {
+    if (
+      !native &&
+      (backend.modelRoute !== 'codex-bridge' ||
+        backend.providerTransportLease ||
+        !bridge?.registerReviewerSession ||
+        !bridge.unregisterReviewerSession)
+    )
+      return undefined
+  } else {
+    if (!backend.providerTransportLease || bridge) return undefined
+    if (id === 'opencode') {
+      if (
+        backend.modelRoute !== 'opencode-openai' ||
+        backend.opencodeMajorVersion !== 1 ||
+        !backend.opencodeDesktopPlugin ||
+        !backend.opencodeUsageApi
+      )
+        return undefined
+    } else if ((id !== 'pi' && id !== 'open-science-agent') || backend.modelRoute !== id) {
+      return undefined
+    }
+  }
+
+  // The resolver fingerprints the upstream configuration before substituting per-launch
+  // credentials. A private OpenCode profile path is also unique to one resolution.
+  return JSON.stringify([
+    id,
+    backend.modelRoute,
+    backend.restrictedLaunchKey,
+    native,
+    backend.providerId,
+    backend.backendId,
+    backend.executablePath,
+    backend.proxyEnvironmentMode,
+    backend.sessionModel,
+    backend.sessionEffort,
+    model
+  ])
+}
 
 type ReviewerModelRuntimeAdmission = Readonly<{
   model: string
@@ -99,8 +159,10 @@ class ReviewerModelRuntimeOwner {
   }
 
   hasActiveWork(): boolean {
+    // A failed reap is still owned for the shutdown gate. Reporting that
+    // retired runtime as work would prevent the preflight from reaching it.
     return (
-      this.activeRuntimes.size > 0 ||
+      [...this.activeRuntimes].some((active) => active.leases > 0) ||
       this.activeSharedRuntimeAdmissions.size > 0 ||
       this.pendingAdmissions.size > 0
     )
@@ -123,13 +185,24 @@ class ReviewerModelRuntimeOwner {
 
     const target = captured.fixedTarget
     let backend: ResolvedAgentBackend
+    let profile: string | undefined
+    const removeProfile = async (): Promise<void> => {
+      if (profile) await removeRuntimeProfile(profile, 4)
+    }
     try {
+      // Resolution writes opencode.json before ACP startup. Isolate even concurrent
+      // misses, including their SQLite data, before we know whether a lease can join.
+      if (target.frameworkId === 'opencode') {
+        profile = await mkdtemp(join(tmpdir(), 'open-science-reviewer-profile-'))
+      }
       backend = await this.options.resolveTarget(target, {
+        ...(profile ? { opencodeProfile: { root: profile } } : {}),
         forcedSkillIds: [],
         systemPromptAppends: [],
         includeSkillAndConnectorContext: false
       })
     } catch (error) {
+      await removeProfile()
       if (this.shuttingDown) throw new Error('Reviewer model runtime is shutting down.')
       return Object.freeze({
         model: captured.model,
@@ -137,9 +210,30 @@ class ReviewerModelRuntimeOwner {
         release: async () => undefined
       })
     }
-    if (this.shuttingDown) {
+    const discard = async (): Promise<void> => {
       await releaseResolvedAgentBackendLeases(backend)
+      await removeProfile()
+    }
+    if (this.shuttingDown) {
+      await discard()
       throw new Error('Reviewer model runtime is shutting down.')
+    }
+
+    let shareKey = fixedReviewerKey(backend, captured.model)
+    if (shareKey) {
+      for (const active of this.activeRuntimes) {
+        if (active.shareKey !== shareKey) continue
+        // Pin the live connection before yielding to dispose of the redundant bridge.
+        const admission = this.acquire(active, captured.model)
+        try {
+          await discard()
+          if (this.shuttingDown) throw new Error('Reviewer model runtime is shutting down.')
+        } catch (error) {
+          await admission.release()
+          throw error
+        }
+        return admission
+      }
     }
 
     let claimed = false
@@ -148,6 +242,11 @@ class ReviewerModelRuntimeOwner {
       runtime = this.runtimeFactory({
         appVersion: this.options.appVersion,
         defaultCwd: homedir(),
+        callbacks: {
+          onStateChanged: ({ status }) => {
+            if (status === 'error' || status === 'closed') shareKey = undefined
+          }
+        },
         resolveBackend: () => {
           if (claimed) {
             throw new Error('The admitted Reviewer backend connection is no longer available.')
@@ -157,37 +256,63 @@ class ReviewerModelRuntimeOwner {
         }
       })
     } catch (error) {
-      await releaseResolvedAgentBackendLeases(backend)
+      await discard()
       throw error
     }
 
     let closePromise: Promise<{ reaped: boolean }> | undefined
-    const active: ActiveReviewerRuntime = Object.freeze({
+    let reaped = false
+    const active: ActiveReviewerRuntime = {
       runtime,
+      leases: 0,
+      get shareKey() {
+        return shareKey
+      },
       close: () => {
-        closePromise ??= (async () => {
+        shareKey = undefined
+        if (closePromise) return closePromise
+        const closing = (async () => {
           try {
-            return await runtime.shutdownForQuit()
+            if (!reaped) reaped = (await runtime.shutdownForQuit()).reaped
           } finally {
             if (!claimed) await releaseResolvedAgentBackendLeases(backend)
           }
+          if (reaped) {
+            await removeProfile()
+            this.activeRuntimes.delete(active)
+          }
+          return { reaped }
         })()
-        return closePromise
+        closePromise = closing
+        // A failed reap or a lingering Windows file lock remains owned for the next gate.
+        void closing.then(
+          ({ reaped }) => {
+            if (!reaped) closePromise = undefined
+          },
+          () => {
+            closePromise = undefined
+          }
+        )
+        return closing
       }
-    })
+    }
     this.activeRuntimes.add(active)
+    return this.acquire(active, captured.model)
+  }
+
+  private acquire(active: ActiveReviewerRuntime, model: string): ReviewerModelRuntimeAdmission {
+    active.leases++
+    let release: Promise<void> | undefined
     return Object.freeze({
-      model: captured.model,
-      reviewerAcpRuntime: runtime,
-      release: async () => {
-        if (!this.activeRuntimes.has(active)) return
-        try {
-          await active.close()
-        } finally {
-          this.activeRuntimes.delete(active)
-        }
-      }
+      model,
+      reviewerAcpRuntime: active.runtime,
+      release: () => (release ??= this.release(active))
     })
+  }
+
+  private async release(active: ActiveReviewerRuntime): Promise<void> {
+    if (--active.leases > 0 || !this.activeRuntimes.has(active)) return
+    await active.close()
   }
 
   shutdownForUpdateGate(): Promise<{ reaped: boolean }> {
@@ -214,12 +339,7 @@ class ReviewerModelRuntimeOwner {
   private async closeActiveRuntimes(): Promise<{ reaped: boolean }> {
     await Promise.all([...this.pendingAdmissions])
     const runtimes = [...this.activeRuntimes]
-    let outcomes: PromiseSettledResult<{ reaped: boolean }>[] = []
-    try {
-      outcomes = await Promise.allSettled(runtimes.map((runtime) => runtime.close()))
-    } finally {
-      for (const runtime of runtimes) this.activeRuntimes.delete(runtime)
-    }
+    const outcomes = await Promise.allSettled(runtimes.map((runtime) => runtime.close()))
     return {
       reaped: outcomes.every(
         (outcome) => outcome.status === 'fulfilled' && outcome.value.reaped === true

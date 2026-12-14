@@ -2,9 +2,11 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { mkdir, readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { createLogger } from '@aipoch/diagnostics/node'
 import { releaseResolvedAgentBackendLeases } from '../agent-framework/resolved-agent-backend-leases'
 import type { ResolvedAgentBackend } from '../agent-framework/types'
+import { nativeCodexSharingKey } from '../agent-framework/codex'
 import { RestrictedInferenceError } from './restricted-inference-contract'
 import {
   prepareRestrictedBackend,
@@ -68,6 +70,7 @@ class Entry {
   private readonly profileRoot: string
   private readonly usesDiskProfile: boolean
   private readonly concurrentOnly: boolean
+  private readonly codex: boolean
   private readonly bridge: ResolvedAgentBackend['responsesTransportLease']
   private readonly guardedSessions = new Set<string>()
   private completed = 0
@@ -83,12 +86,13 @@ class Entry {
     factory: Factory,
     private readonly onIdle: () => void,
     private readonly remove: () => void,
-    private readonly disposed: () => void
+    private readonly disposed: (profileRoot?: string) => Promise<void>
   ) {
     // The process profile outlives each caller's disposable workspace.
     this.profileRoot = join(root, 'job-' + randomUUID())
     this.usesDiskProfile = backend.framework.id !== 'open-science-agent'
-    this.concurrentOnly = backend.framework.id === 'codex' || backend.framework.id === 'opencode'
+    this.codex = backend.framework.id === 'codex'
+    this.concurrentOnly = this.codex || backend.framework.id === 'opencode'
     this.bridge = backend.responsesTransportLease
     this.pending = backend
     this.runtime = factory({
@@ -102,15 +106,10 @@ class Entry {
         if (!pending) throw new Error('Restricted inference connection expired.')
         this.pending = undefined
         try {
-          const prepared = await prepareRestrictedBackend(pending, this.profileRoot, profile)
-          if (prepared.framework.id === 'opencode' && profile.agentName !== 'title') {
-            // The native title agent otherwise sends a second model request
-            // for each disposable Session. Only override this worker's launch
-            // environment; the desktop Session details task remains enabled.
-            const config = JSON.parse(prepared.env.OPENCODE_CONFIG_CONTENT!)
-            config.agent.title = { disable: true }
-            prepared.env.OPENCODE_CONFIG_CONTENT = JSON.stringify(config)
-          }
+          const prepared = await prepareRestrictedBackend(pending, this.profileRoot, {
+            ...profile,
+            disableOpenCodeAutoTitle: true
+          })
           return { ...prepared, systemPromptAppends: [] }
         } catch (error) {
           await releaseResolvedAgentBackendLeases(pending)
@@ -201,7 +200,7 @@ class Entry {
         if (failure) throw failure
         // Codex can hold a Windows cwd handle until the process exits. Keep
         // each cwd isolated, but delete it along with the process profile.
-        if (this.bridge) {
+        if (this.codex) {
           const cwd = join(this.profileRoot, randomUUID())
           mkdirSync(cwd, { recursive: true, mode: 0o700 })
           request = { ...request, cwd }
@@ -256,12 +255,7 @@ class Entry {
         // tool-less for every Session on that process until reaping is confirmed.
         for (const id of this.guardedSessions) this.bridge?.unregisterToolLessSession?.(id)
         this.guardedSessions.clear()
-        if (this.usesDiskProfile) {
-          await rm(this.profileRoot, { recursive: true, force: true, maxRetries: 3 }).catch(() =>
-            log.warn('Restricted inference profile cleanup failed')
-          )
-        }
-        this.disposed()
+        await this.disposed(this.usesDiskProfile ? this.profileRoot : undefined)
       } else this.closing = undefined
       return result
     })
@@ -273,6 +267,9 @@ export class RestrictedInferencePool {
   private readonly root: string
   private readonly entries = new Map<string, Entry>()
   private readonly owned = new Set<Entry>()
+  // A Windows lock can outlive its process. Retain only the private path for
+  // another attempt at the gate, without pinning the runtime or its credentials.
+  private readonly pendingProfileRemovals = new Set<string>()
   private readonly releases = new Set<Promise<void>>()
   private draining?: Promise<Outcome>
   private generation = 0
@@ -288,6 +285,31 @@ export class RestrictedInferencePool {
 
   sweepStaleProfiles(): Promise<void> {
     return sweepStaleRestrictedProfiles(this.root)
+  }
+
+  private trackRelease(release: Promise<void>): void {
+    this.releases.add(release)
+    void release.then(() => this.releases.delete(release))
+  }
+
+  private async removeProfile(path: string): Promise<boolean> {
+    try {
+      await rm(path, { recursive: true, force: true })
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private async retryProfileRemoval(path: string): Promise<void> {
+    // Bound retries across the whole tree. Recursive rm with maxRetries can
+    // repeat the backoff at every level when Windows holds one nested file.
+    for (const ms of [100, 200, 300]) {
+      await delay(ms)
+      if (await this.removeProfile(path)) return
+    }
+    this.pendingProfileRemovals.add(path)
+    log.warn('Restricted inference profile cleanup deferred')
   }
 
   private retainIdle(key: string, entry: Entry): void {
@@ -320,12 +342,14 @@ export class RestrictedInferencePool {
     if (!backend.restrictedLaunchKey || backend.messagesBridgeLease) return
     const id = backend.framework.id
     const bridge = backend.responsesTransportLease
+    const native = nativeCodexSharingKey(backend)
     if (id === 'codex') {
       if (
-        backend.providerTransportLease ||
-        backend.codexSubscriptionTransport ||
-        !bridge?.registerToolLessSession ||
-        !bridge.unregisterToolLessSession
+        !native &&
+        (backend.providerTransportLease ||
+          backend.codexSubscriptionTransport ||
+          !bridge?.registerToolLessSession ||
+          !bridge.unregisterToolLessSession)
       )
         return
     } else {
@@ -351,6 +375,7 @@ export class RestrictedInferencePool {
     const key = JSON.stringify([
       id,
       backend.restrictedLaunchKey,
+      native,
       backend.executablePath,
       backend.modelRoute,
       backend.proxyEnvironmentMode,
@@ -371,9 +396,7 @@ export class RestrictedInferencePool {
     const existing = this.entries.get(key)
     if (existing) {
       // A fresh resolution supplied a redundant bridge. The process keeps its original bridge.
-      const release = releaseResolvedAgentBackendLeases(backend)
-      this.releases.add(release)
-      void release.then(() => this.releases.delete(release))
+      this.trackRelease(releaseResolvedAgentBackendLeases(backend))
       return existing.acquire(callbacks, instructions)
     }
     const entry: Entry = new Entry(
@@ -386,7 +409,12 @@ export class RestrictedInferencePool {
       () => {
         if (this.entries.get(key) === entry) this.entries.delete(key)
       },
-      () => this.owned.delete(entry)
+      async (profileRoot) => {
+        if (profileRoot && !(await this.removeProfile(profileRoot))) {
+          this.trackRelease(this.retryProfileRemoval(profileRoot))
+        }
+        this.owned.delete(entry)
+      }
     )
     this.entries.set(key, entry)
     this.owned.add(entry)
@@ -396,11 +424,17 @@ export class RestrictedInferencePool {
   shutdownForUpdateGate(): Promise<Outcome> {
     if (this.draining) return this.draining
     this.generation++
-    this.draining = Promise.all([
-      Promise.all([...this.owned].map((entry) => entry.close())),
-      Promise.all(this.releases)
-    ])
-      .then(([results]) => ({ reaped: results.every((result) => result.reaped) }))
+    this.draining = Promise.all([...this.owned].map((entry) => entry.close()))
+      .then(async (results) => {
+        // Closing an entry can itself schedule a profile retry.
+        await Promise.all(this.releases)
+        await Promise.all(
+          [...this.pendingProfileRemovals].map(async (path) => {
+            if (await this.removeProfile(path)) this.pendingProfileRemovals.delete(path)
+          })
+        )
+        return { reaped: results.every((result) => result.reaped) }
+      })
       .finally(() => {
         this.draining = undefined
       })

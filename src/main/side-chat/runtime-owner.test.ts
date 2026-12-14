@@ -28,7 +28,13 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 
 import type { PersistedSideChat } from '../../shared/session-persistence'
 import { BackendShutdownCoordinator } from '../lifecycle-shutdown'
-import { SIDE_CHAT_MESSAGE_LIMIT, type SideChatModelSelection } from '../../shared/side-chat'
+import {
+  SIDE_CHAT_FALLBACK_HISTORY_LIMIT,
+  SIDE_CHAT_INPUT_LIMIT,
+  SIDE_CHAT_TRANSCRIPT_JSON_LIMIT,
+  type SideChatModelSelection
+} from '../../shared/side-chat'
+import { createSideChatCommandOwner } from './command-owner'
 import type { AcpCreateSessionResponse, AcpStateSnapshot, AcpRuntimeEvent } from '../../shared/acp'
 import type { AcpRuntimeOptions } from '../acp/runtime'
 import { SideChatRelayOwner } from '../acp/side-chat-relay-owner'
@@ -285,15 +291,19 @@ describe('Side chat restricted backend profile', () => {
   it('uses an isolated OpenCode deny-all agent with one exact host-message allow', async () => {
     temporaryRoot = await mkdtemp(join(tmpdir(), 'open-science-side-chat-opencode-'))
     const prepared = await prepareSideChatBackend(
-      backend(opencodeFramework, {
-        OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: 'provider/model-a' })
-      }),
+      {
+        ...backend(opencodeFramework, {
+          OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: 'provider/model-a' })
+        }),
+        opencodeDesktopPlugin: 'supported'
+      },
       temporaryRoot
     )
 
     const config = JSON.parse(
       await readFile(join(prepared.env.XDG_CONFIG_HOME!, 'opencode', 'opencode.json'), 'utf8')
     ) as Record<string, unknown>
+    expect(JSON.parse(prepared.env.OPENCODE_CONFIG_CONTENT!)).toEqual(config)
     expect(config).toMatchObject({
       model: 'provider/model-a',
       default_agent: 'open-science-side-chat',
@@ -302,6 +312,7 @@ describe('Side chat restricted backend profile', () => {
         open_science_host_message_send_message: 'allow'
       },
       agent: {
+        title: { disable: true },
         'open-science-side-chat': {
           mode: 'primary',
           permission: {
@@ -613,9 +624,9 @@ describe('SideChatRuntimeOwner lifecycle', () => {
       owner.start({
         parentSessionId: 'main-oversized',
         projectId: 'project-1',
-        text: 'x'.repeat(SIDE_CHAT_MESSAGE_LIMIT + 1)
+        text: 'x'.repeat(SIDE_CHAT_INPUT_LIMIT + 1)
       })
-    ).rejects.toThrow('must not exceed 12,000 characters')
+    ).rejects.toThrow('must not exceed 128,000 characters')
     expect(captureTarget).not.toHaveBeenCalled()
     expect(owner.hasForParent('main-oversized')).toBe(false)
   })
@@ -662,9 +673,9 @@ describe('SideChatRuntimeOwner lifecycle', () => {
     await expect(
       owner.send({
         sideSessionId: started.sideSessionId,
-        text: 'x'.repeat(SIDE_CHAT_MESSAGE_LIMIT + 1)
+        text: 'x'.repeat(SIDE_CHAT_INPUT_LIMIT + 1)
       })
-    ).rejects.toThrow('must not exceed 12,000 characters')
+    ).rejects.toThrow('must not exceed 128,000 characters')
 
     expect(sendPrompt).toHaveBeenCalledOnce()
     expect(owner.list().chats[0]?.entries).toEqual(entriesBefore)
@@ -1024,8 +1035,7 @@ describe('SideChatRuntimeOwner lifecycle', () => {
           entries: expect.arrayContaining([
             expect.objectContaining({
               id: 'assistant-coalesced',
-              text:
-                '[Earlier message content truncated]\n' + 'x'.repeat(SIDE_CHAT_MESSAGE_LIMIT - 36)
+              text: 'x'.repeat(20_000)
             })
           ])
         })
@@ -3354,7 +3364,7 @@ describe('Side chat recovery and preflight regressions', () => {
       historyPreamble: 'Old Main details. '.repeat(1000) + 'LATEST_MAIN_RESULT'
     })
     const preamble = sendPrompt.mock.lastCall?.[0].historyPreamble ?? ''
-    expect(preamble.length).toBeLessThanOrEqual(SIDE_CHAT_MESSAGE_LIMIT)
+    expect(preamble.length).toBeLessThanOrEqual(SIDE_CHAT_FALLBACK_HISTORY_LIMIT)
     expect(preamble).toContain('Main conversation snapshot:')
     expect(preamble).toContain('LATEST_MAIN_RESULT')
     expect(preamble).toContain('Side chat transcript before this follow-up:')
@@ -4044,12 +4054,14 @@ describe('shared restricted Side chats', () => {
     release: vi.fn(async () => undefined)
   })
   class SharedChatFixture {
-    constructor(readonly variant: Framework) {}
-    get frameworkId(): Exclude<Framework, 'codex-subscription'> {
+    constructor(readonly variant: Framework | 'claude-code') {}
+    get frameworkId(): Exclude<Framework, 'codex-subscription'> | 'claude-code' {
       return this.variant === 'codex-subscription' ? 'codex' : this.variant
     }
     subscriptionTransport: 'https' | 'websocket' = 'https'
     subscriptionConfig = '{}'
+    readonly modelWindows = new Map<string, number>()
+    beforeResolve?: () => Promise<void>
     destination = 'account-a'
     readonly bridges: ReturnType<typeof bridge>[] = []
     private port = 4100
@@ -4128,15 +4140,19 @@ describe('shared restricted Side chats', () => {
         model: { kind: 'required', id: selection?.model ?? 'model-a' }
       }),
       resolveTarget: async (target): Promise<ResolvedAgentBackend> => {
+        await this.beforeResolve?.()
         const model = target.model.kind === 'required' ? target.model.id : 'model-a'
+        const contextWindow = this.modelWindows.get(model)
         const n = ++this.port
         if (this.frameworkId !== 'opencode') {
           const base = {
             ...backend(getAgentFramework(this.frameworkId)),
+            contextWindow,
             sessionModel: model,
             contextUsageModel: model,
             restrictedLaunchKey: this.secret
           }
+          if (this.variant === 'claude-code') return base
           if (this.variant === 'codex-subscription') {
             return {
               ...base,
@@ -4197,6 +4213,7 @@ describe('shared restricted Side chats', () => {
             : {}),
           opencodeDesktopPlugin: this.supported ? 'supported' : undefined,
           opencodeMajorVersion: 1,
+          contextWindow,
           sessionModel: model,
           contextUsageModel: model,
           args: ['acp', '--port', String(n), '--hostname', '127.0.0.1'],
@@ -4230,10 +4247,603 @@ describe('shared restricted Side chats', () => {
       this.secret = 'second'
     }
   }
-  async function fixture(frameworkId: Framework = 'opencode'): Promise<SharedChatFixture> {
+  async function fixture(
+    frameworkId: Framework | 'claude-code' = 'opencode'
+  ): Promise<SharedChatFixture> {
     temporaryRoot = await mkdtemp(join(tmpdir(), 'side-chat-shared-'))
     return new SharedChatFixture(frameworkId)
   }
+
+  describe('pooled Side chat idle suspension', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    const idleMs = 10 * 60_000
+    const pooledFrameworks = [
+      'open-science-agent',
+      'pi',
+      'codex',
+      'codex-subscription',
+      'opencode'
+    ] as const
+
+    it.each([...pooledFrameworks, 'claude-code'] as const)(
+      '%s resets the ten-minute idle timer on a completed turn and queues a follow-up during teardown',
+      async (framework) => {
+        const { owner, start, send, processAt, createRuntime } = await fixture(framework)
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        await start('a')
+        const first = processAt()
+        const gate = deferred<void>()
+        first.shutdownForQuit.mockImplementationOnce(async () => {
+          await gate.promise
+          return { reaped: true }
+        })
+        await vi.advanceTimersByTimeAsync(idleMs - 1)
+        expect(first.shutdownForQuit).not.toHaveBeenCalled()
+        await send('a')
+        await vi.advanceTimersByTimeAsync(idleMs - 1)
+        expect(first.shutdownForQuit).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(1)
+        expect(first.shutdownForQuit).toHaveBeenCalledOnce()
+        expect(owner.parentFor('side-chat-a')).toEqual({
+          parentSessionId: 'parent-a',
+          projectId: 'project'
+        })
+        const entries = owner.list().chats[0].entries
+        const sending = owner.send({ sideSessionId: 'side-chat-a', text: 'after sleep' })
+        await expect(send('a')).rejects.toThrow(/already running/)
+        expect(createRuntime).toHaveBeenCalledOnce()
+        gate.resolve()
+        await sending
+        expect(processAt(1).sendPrompt).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            text: 'after sleep',
+            historyPreamble: expect.stringContaining('Answer question-a')
+          })
+        )
+        expect(processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble).toContain(
+          'Answer next-a'
+        )
+        expect(owner.list().chats[0].entries.slice(0, entries.length)).toEqual(entries)
+        await owner.shutdown()
+        expect(vi.getTimerCount()).toBe(0)
+      }
+    )
+
+    it.each(['cancel', 'close'] as const)(
+      'honors %s while a message waits for idle cleanup',
+      async (action) => {
+        const { owner, start, send, processAt, createRuntime } = await fixture('open-science-agent')
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        await start('a')
+        const gate = deferred<void>()
+        processAt().shutdownForQuit.mockImplementationOnce(async () => {
+          await gate.promise
+          return { reaped: true }
+        })
+        await vi.advanceTimersByTimeAsync(idleMs)
+        const rejected = expect(send('a')).rejects.toThrow(
+          action === 'cancel' ? /cancelled/ : /not active/
+        )
+        await owner[action]({ sideSessionId: 'side-chat-a' })
+        gate.resolve()
+        await rejected
+        expect(createRuntime).toHaveBeenCalledOnce()
+        if (action === 'close') expect(owner.parentFor('side-chat-a')).toBeUndefined()
+        await owner.shutdown()
+      }
+    )
+
+    it.each(pooledFrameworks)(
+      '%s releases just the idle lease while another turn is still running',
+      async (framework) => {
+        const { owner, start, send, processAt } = await fixture(framework)
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        await start('a')
+        await start('b')
+        const p = processAt()
+        const gate = deferred<void>()
+        p.sendPrompt.mockImplementationOnce(async ({ sessionId }) => {
+          p.options.callbacks?.onProviderPromptAccepted?.(sessionId)
+          await gate.promise
+          return { stopReason: 'end_turn' }
+        })
+        await send('b')
+        await vi.advanceTimersByTimeAsync(idleMs + 30_000)
+        expect(p.deleteSession).toHaveBeenCalledExactlyOnceWith({ sessionId: 'side-chat-a' })
+        expect(p.shutdownForQuit).not.toHaveBeenCalled()
+        expect(p.cancelPrompt).not.toHaveBeenCalled()
+        gate.resolve()
+        await vi.advanceTimersByTimeAsync(idleMs + 1)
+        expect(p.shutdownForQuit).toHaveBeenCalledOnce()
+        await owner.shutdown()
+      }
+    )
+
+    it.each([0, 1])('checks the exact replay limit with %i extra characters', async (extra) => {
+      const { owner, start, send, processAt } = await fixture('open-science-agent')
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      await start('a')
+      const header = 'Main conversation snapshot:\n'
+      const transcript = [
+        'Side chat transcript before this follow-up:\nUser: question-a',
+        'Assistant: Answer question-a',
+        'User: next',
+        'Assistant: Answer next'
+      ].join('\n\n')
+      const main = 'x'.repeat(
+        SIDE_CHAT_FALLBACK_HISTORY_LIMIT - header.length - 2 - transcript.length + extra
+      )
+      await owner.send({ sideSessionId: 'side-chat-a', text: 'next', historyPreamble: main })
+      await vi.advanceTimersByTimeAsync(idleMs)
+      expect(processAt().shutdownForQuit).toHaveBeenCalledTimes(extra ? 0 : 1)
+      if (!extra) {
+        await send('a')
+        expect(processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble).toBe(
+          header + main + '\n\n' + transcript
+        )
+      }
+      await owner.shutdown()
+    })
+
+    it.each(['transcript', 'snapshot'])(
+      'keeps the process when the %s would be truncated',
+      async (source) => {
+        const { owner, start, processAt } = await fixture('open-science-agent')
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        await start('a')
+        await owner.send({
+          sideSessionId: 'side-chat-a',
+          text: source === 'transcript' ? 'x'.repeat(6100) : 'short',
+          historyPreamble:
+            source === 'snapshot' ? 'y'.repeat(SIDE_CHAT_FALLBACK_HISTORY_LIMIT - 100) : ''
+        })
+        await vi.advanceTimersByTimeAsync(idleMs * 2)
+        expect(processAt().shutdownForQuit).not.toHaveBeenCalled()
+        await owner.shutdown()
+      }
+    )
+
+    it.each(pooledFrameworks)(
+      '%s keeps the full Side chat when Main grows during sleep',
+      async (framework) => {
+        const { owner, start, processAt } = await fixture(framework)
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        await start('a')
+        await owner.send({ sideSessionId: 'side-chat-a', text: 'x'.repeat(4000) })
+        await vi.advanceTimersByTimeAsync(idleMs)
+        await owner.send({
+          sideSessionId: 'side-chat-a',
+          text: 'continue',
+          historyPreamble: 'y'.repeat(9000) + 'latest main message'
+        })
+        const history = processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble
+        expect(history).toContain('latest main message')
+        expect(history).toContain('User: question-a')
+        expect(history).toContain('Answer ' + 'x'.repeat(4000))
+        expect(history!.length).toBeLessThanOrEqual(SIDE_CHAT_FALLBACK_HISTORY_LIMIT)
+        await owner.shutdown()
+      }
+    )
+
+    it.each(['count', 'size'])(
+      'skips suspension when tool entry %s exceeds the snapshot limit',
+      async (limit) => {
+        const { owner, start, processAt } = await fixture('open-science-agent')
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        await start('a')
+        const p = processAt()
+        for (let i = 0; i < (limit === 'count' ? 1000 : 1); i++) {
+          p.options.callbacks?.onEvent?.({
+            sessionId: 'side-chat-a',
+            kind: 'tool',
+            toolCallId: 'tool-' + i,
+            title: limit === 'size' ? 'x'.repeat(512_000) : 'tool'
+          } as AcpRuntimeEvent)
+        }
+        await vi.advanceTimersByTimeAsync(idleMs)
+        expect(p.shutdownForQuit).not.toHaveBeenCalled()
+        await owner.shutdown()
+      }
+    )
+
+    it('wakes on a new lease and retries a failed idle reap at shutdown', async () => {
+      const { owner, start, send, processAt } = await fixture('open-science-agent')
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      await start('a')
+      const first = processAt()
+      first.shutdownForQuit.mockResolvedValueOnce({ reaped: false })
+      await vi.advanceTimersByTimeAsync(idleMs)
+      await send('a')
+      expect(processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble).toContain(
+        'Answer question-a'
+      )
+      await owner.shutdown()
+      expect(first.shutdownForQuit).toHaveBeenCalledTimes(2)
+      expect(processAt(1).shutdownForQuit).toHaveBeenCalledOnce()
+    })
+
+    it('keeps a locked OpenCode profile for cleanup without reusing it on wake', async () => {
+      const { owner, start, send, processAt } = await fixture('opencode')
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      await start('a')
+      const original = processAt().options.defaultCwd
+      profileRemoval.failPath = original
+      try {
+        await vi.advanceTimersByTimeAsync(idleMs)
+        await send('a')
+        const next = processAt(1)
+        expect(next.options.defaultCwd).not.toBe(original)
+        expect(next.sendPrompt.mock.lastCall?.[0].historyPreamble).toContain('Answer question-a')
+        await access(original)
+      } finally {
+        profileRemoval.failPath = ''
+        await owner.shutdown()
+      }
+      expect(processAt().shutdownForQuit).toHaveBeenCalledOnce()
+      await expect(access(original)).rejects.toMatchObject({ code: 'ENOENT' })
+    })
+
+    it.each(pooledFrameworks)(
+      '%s does not drop a long transcript to suspend',
+      async (framework) => {
+        const { owner, start, processAt } = await fixture(framework)
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        await start('a')
+        await owner.send({ sideSessionId: 'side-chat-a', text: 'long'.repeat(2000) })
+        await vi.advanceTimersByTimeAsync(idleMs * 2)
+        expect(processAt().shutdownForQuit).not.toHaveBeenCalled()
+        await owner.shutdown()
+      }
+    )
+
+    const longHistoryFrameworks = ['opencode', 'codex', 'codex-subscription'] as const
+    it.each(['pi', 'open-science-agent', 'claude-code'] as const)(
+      '%s reserves the next message before suspending even below the legacy character cap',
+      async (framework) => {
+        const f = await fixture(framework)
+        f.modelWindows.set('model-a', 8192)
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        await f.start('a')
+        await f.owner.send({ sideSessionId: 'side-chat-a', text: '文'.repeat(680) })
+        await vi.advanceTimersByTimeAsync(idleMs)
+        expect(f.processAt().shutdownForQuit).not.toHaveBeenCalled()
+        await f.send('a')
+        expect(f.createRuntime).toHaveBeenCalledOnce()
+        await f.owner.shutdown()
+      }
+    )
+    it('rejects excess UTF-8 bytes before creating a worker and frees the candidate bridge', async () => {
+      const f = await fixture('codex')
+      f.modelWindows.set('model-a', 8_192)
+      const request = {
+        sideSessionId: 'side-chat-a',
+        parentSessionId: 'parent',
+        projectId: 'project'
+      }
+      const exact = '文'.repeat(682) + 'ab'
+      await expect(f.owner.start({ ...request, text: exact + 'x' })).rejects.toThrow(
+        'too long for the selected model'
+      )
+      expect(f.createRuntime).not.toHaveBeenCalled()
+      expect(f.bridges[0].release).toHaveBeenCalledOnce()
+      expect(f.owner.list().chats).toEqual([])
+      await f.owner.start({ ...request, text: exact })
+      expect(f.processAt().sendPrompt.mock.lastCall?.[0].text).toBe(exact)
+      await f.owner.shutdown()
+    })
+
+    it('keeps the 32k fallback when the window is missing and accepts 128k on a large target', async () => {
+      const f = await fixture('opencode')
+      const request = {
+        sideSessionId: 'side-chat-a',
+        parentSessionId: 'parent',
+        projectId: 'project'
+      }
+      await expect(f.owner.start({ ...request, text: 'x'.repeat(32_001) })).rejects.toThrow(
+        'window is unknown'
+      )
+      expect(f.createRuntime).not.toHaveBeenCalled()
+      f.modelWindows.set('model-a', 512_000)
+      const text = 'x'.repeat(128_000)
+      await f.owner.start({ ...request, text })
+      expect(f.processAt().sendPrompt.mock.lastCall?.[0].text).toBe(text)
+      await f.owner.shutdown()
+    })
+
+    it.each(longHistoryFrameworks)(
+      '%s rejects repeated overflows before dispatch, leaving both chats usable',
+      async (framework) => {
+        const f = await fixture(framework)
+        f.modelWindows.set('model-a', 8192).set('smaller', 4096)
+        await f.start('a')
+        await f.start('b')
+        const before = f.owner.list()
+        const sideSessionId = 'side-chat-a'
+        for (let i = 0; i < 2; i++) {
+          await expect(f.owner.send({ sideSessionId, text: 'x'.repeat(2049) })).rejects.toThrow(
+            'too long for the selected model'
+          )
+        }
+        await expect(
+          f.owner.send({
+            sideSessionId,
+            text: 'x'.repeat(1025),
+            modelSelection: { providerId: 'provider-a', model: 'smaller' }
+          })
+        ).rejects.toThrow('too long for the selected model')
+        expect(f.owner.list()).toEqual(before)
+        expect(f.processAt().sendPrompt).toHaveBeenCalledTimes(2)
+        expect(f.processAt().deleteSession).not.toHaveBeenCalled()
+        await f.send('a')
+        await f.send('b')
+        expect(f.processAt().sendPrompt).toHaveBeenCalledTimes(4)
+        expect(f.createRuntime).toHaveBeenCalledOnce()
+        await f.owner.shutdown()
+      }
+    )
+
+    it('counts existing turns and the new input together before sending or switching', async () => {
+      const f = await fixture('opencode')
+      f.modelWindows.set('model-a', 8_192).set('medium', 8_192).set('large', 131_072)
+      const sideSessionId = 'side-chat-a'
+      await f.start('a')
+      await f.owner.send({ sideSessionId, text: 'x'.repeat(2048) })
+      const before = f.owner.list()
+      // Each message fits 25%, but together with both earlier replies they exceed 75%.
+      for (const model of [undefined, 'medium']) {
+        await expect(
+          f.owner.send({
+            sideSessionId,
+            text: 'y'.repeat(2048),
+            ...(model ? { modelSelection: { providerId: 'provider-a', model } } : {})
+          })
+        ).rejects.toThrow('exceeds the target replay budget')
+      }
+      expect(f.owner.list()).toEqual(before)
+      expect(f.processAt().sendPrompt).toHaveBeenCalledTimes(2)
+      expect(f.processAt().shutdownForQuit).not.toHaveBeenCalled()
+      await f.send('a')
+      await f.send('a', 'large')
+      expect(f.processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble).toContain(
+        'Answer next-a'
+      )
+      await f.owner.shutdown()
+    })
+
+    describe.each(longHistoryFrameworks)('%s long history', (framework) => {
+      const sideSessionId = 'side-chat-a'
+      const text = '研究数据'.repeat(1600)
+      const transcript = [
+        'Side chat transcript before this follow-up:\nUser: question-a',
+        'Assistant: Answer question-a',
+        'User: ' + text,
+        'Assistant: Answer ' + text
+      ].join('\n\n')
+
+      it('replays every turn at the exact byte limit and keeps the latest Main context', async () => {
+        const { owner, start, processAt, modelWindows } = await fixture(framework)
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        const main = 'main'.repeat(30)
+        const capacity = Buffer.byteLength(
+          'Main conversation snapshot:\n' + main + '\n\n' + transcript
+        )
+        modelWindows.set('model-a', capacity * 2)
+        await start('a')
+        await owner.send({ sideSessionId, text, historyPreamble: main })
+        await vi.advanceTimersByTimeAsync(idleMs)
+        expect(processAt().shutdownForQuit).toHaveBeenCalledOnce()
+        await owner.send({
+          sideSessionId,
+          text: 'continue',
+          historyPreamble: '文'.repeat(300) + 'latest'
+        })
+        const replay = processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble ?? ''
+        expect(replay).toContain('latest\n\n' + transcript)
+        expect(replay).not.toContain('\uFFFD')
+        expect(Buffer.byteLength(replay) + 'continue'.length).toBeLessThanOrEqual(
+          Math.floor(capacity * 1.5)
+        )
+        await owner.shutdown()
+      })
+
+      it('keeps the old lease on overflow and can retry on a larger model', async () => {
+        const f = await fixture(framework)
+        const { owner, start, send, processAt, modelWindows, createRuntime } = f
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        const tooSmall = 2 * (Buffer.byteLength(transcript) - 1)
+        modelWindows
+          .set('model-a', tooSmall)
+          .set('small', Math.floor((Buffer.byteLength(transcript) * 4) / 3))
+          .set('large', 131_072)
+        await start('a')
+        await owner.send({ sideSessionId, text })
+        await vi.advanceTimersByTimeAsync(idleMs)
+        const before = owner.list()
+        await expect(send('a', 'small')).rejects.toThrow('exceeds the target replay budget')
+        expect(owner.list()).toEqual(before)
+        expect(createRuntime).toHaveBeenCalledOnce()
+        expect(processAt().shutdownForQuit).not.toHaveBeenCalled()
+        expect(processAt().deleteSession).not.toHaveBeenCalled()
+        if (framework === 'codex') {
+          expect(f.bridges[1].release).toHaveBeenCalledOnce()
+          expect(f.bridges[0].release).not.toHaveBeenCalled()
+        }
+        await send('a')
+        expect(processAt().sendPrompt).toHaveBeenCalledTimes(3)
+        await send('a', 'large')
+        expect(processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble).toBe(
+          transcript + '\n\nUser: next-a\n\nAssistant: Answer next-a'
+        )
+        await owner.shutdown()
+      })
+
+      it('rejects a smaller target while dormant without starting a worker', async () => {
+        const { owner, start, send, processAt, modelWindows, createRuntime } =
+          await fixture(framework)
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        modelWindows.set('model-a', 131_072).set('small', 8192)
+        await start('a')
+        await owner.send({ sideSessionId, text })
+        const liveRevision = owner.list().revision
+        await vi.advanceTimersByTimeAsync(idleMs)
+        expect(processAt().shutdownForQuit).toHaveBeenCalledOnce()
+        // Process shutdown precedes asynchronous profile cleanup and dormant registration.
+        await vi.waitFor(() => expect(owner.list().revision).toBeGreaterThan(liveRevision))
+        const before = owner.list()
+        await expect(send('a', 'small')).rejects.toThrow('exceeds the target replay budget')
+        expect(owner.list()).toEqual(before)
+        expect(createRuntime).toHaveBeenCalledOnce()
+        await send('a')
+        expect(processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble).toBe(transcript)
+        await owner.shutdown()
+      })
+    })
+
+    it('does not tear down the original chat when a model change is cancelled during preflight', async () => {
+      const f = await fixture('codex')
+      f.modelWindows.set('model-a', 131_072).set('large', 131_072)
+      await f.start('a')
+      const resolving = deferred<void>()
+      const gate = deferred<void>()
+      f.beforeResolve = () => {
+        resolving.resolve()
+        return gate.promise
+      }
+      const pending = f.send('a', 'large')
+      await resolving.promise
+      await f.owner.cancel({ sideSessionId: 'side-chat-a' })
+      gate.resolve()
+      await expect(pending).rejects.toThrow('cancelled')
+      expect(f.bridges[1].release).toHaveBeenCalledOnce()
+      expect(f.processAt().shutdownForQuit).not.toHaveBeenCalled()
+      await f.send('a')
+      expect(f.createRuntime).toHaveBeenCalledOnce()
+      expect(f.processAt().sendPrompt).toHaveBeenCalledTimes(2)
+      await f.owner.shutdown()
+    })
+
+    it('shrinks Main first on switch and rejects unknown long replay windows', async () => {
+      const f = await fixture('opencode')
+      f.modelWindows.set('model-a', 131_072).set('medium', 20_000)
+      await f.start('a')
+      await f.owner.send({ sideSessionId: 'side-chat-a', text: 'x'.repeat(6500) })
+      await expect(f.send('a', 'unknown')).rejects.toThrow('exceeds the target replay budget')
+      expect(f.processAt().shutdownForQuit).not.toHaveBeenCalled()
+      await f.owner.send({
+        sideSessionId: 'side-chat-a',
+        text: 's'.repeat(1000),
+        historyPreamble: '文'.repeat(2000) + 'latest',
+        modelSelection: { providerId: 'provider-a', model: 'medium' }
+      })
+      const replay = f.processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble ?? ''
+      expect(replay).toContain('User: question-a')
+      expect(replay).toContain('Assistant: Answer ' + 'x'.repeat(6500))
+      expect(replay).toContain('latest')
+      expect(replay).not.toContain('\uFFFD')
+      expect(Buffer.byteLength(replay) + 1000).toBeLessThanOrEqual(15_000)
+      await f.owner.shutdown()
+    })
+
+    it.each(['opencode', 'codex'] as const)(
+      '%s keeps 32k prompts and larger replies intact through idle and model changes',
+      async (framework) => {
+        const f = await fixture(framework)
+        f.modelWindows.set('model-a', 262_144).set('large', 262_144)
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        const sideSessionId = 'side-chat-a'
+        const text = 'x'.repeat(32_000)
+        await f.owner.start({
+          sideSessionId,
+          parentSessionId: 'parent',
+          projectId: 'project',
+          text
+        })
+        await vi.advanceTimersByTimeAsync(idleMs)
+        expect(f.processAt().shutdownForQuit).toHaveBeenCalledOnce()
+        await f.send('a')
+        const transcript = 'User: ' + text + '\n\nAssistant: Answer ' + text
+        expect(f.processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble).toContain(transcript)
+        await f.send('a', 'large')
+        expect(f.processAt(2).sendPrompt.mock.lastCall?.[0].historyPreamble).toContain(transcript)
+        await f.owner.send({ sideSessionId, text })
+        expect(f.processAt(2).sendPrompt.mock.lastCall?.[0].text).toBe(text)
+        await f.owner.shutdown()
+      }
+    )
+
+    it('sizes the Main snapshot using the selected model on start and switch', async () => {
+      const f = await fixture('opencode')
+      f.modelWindows.set('model-a', 131_072).set('medium', 32_768)
+      const mainText = '研究'.repeat(4000)
+      const command = createSideChatCommandOwner(f.owner, {
+        withParentAvailable: async (_id, operation) => operation(),
+        loadParentSession: async () =>
+          ({ messages: [{ role: 'user', content: mainText }] }) as never,
+        hasLiveParentSession: () => true
+      })
+      const sideSessionId = 'side-chat-a'
+      await command.start({
+        sideSessionId,
+        parentSessionId: 'parent',
+        projectId: 'project',
+        text: 'first'
+      })
+      expect(f.processAt().sendPrompt.mock.lastCall?.[0].historyPreamble).toContain(mainText)
+      await command.send({
+        sideSessionId,
+        text: 'second',
+        modelSelection: { providerId: 'provider-a', model: 'medium' }
+      })
+      const replay = f.processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble ?? ''
+      expect(replay).toContain('研究')
+      expect(replay).toContain('User: first\n\nAssistant: Answer first')
+      expect(Buffer.byteLength(replay)).toBeLessThanOrEqual(16_384)
+      await command.send({ sideSessionId, text: 'third' })
+      const main = f.processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble ?? ''
+      expect(main).toContain('研究')
+      expect(Buffer.byteLength(main)).toBeLessThanOrEqual(Math.floor(32_768 / 5))
+      await f.owner.shutdown()
+    })
+
+    it('keeps the live chat when an assistant response exceeds the total snapshot limit', async () => {
+      const f = await fixture('opencode')
+      f.modelWindows.set('model-a', 2_000_000).set('large', 2_000_000)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      await f.start('a')
+      f.processAt().options.callbacks?.onEvent?.({
+        sessionId: 'side-chat-a',
+        kind: 'message',
+        role: 'assistant',
+        id: 'oversized',
+        text: 'x'.repeat(SIDE_CHAT_TRANSCRIPT_JSON_LIMIT)
+      } as AcpRuntimeEvent)
+      await vi.advanceTimersByTimeAsync(idleMs)
+      await expect(f.send('a', 'large')).rejects.toThrow('snapshot limit')
+      expect(f.processAt().shutdownForQuit).not.toHaveBeenCalled()
+      await f.send('a')
+      expect(f.createRuntime).toHaveBeenCalledOnce()
+      await f.owner.shutdown()
+    })
+
+    it('reaps a failed Claude worker before reusing its private profile on wake', async () => {
+      const { owner, start, send, processAt } = await fixture('claude-code')
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      await start('a')
+      processAt().shutdownForQuit.mockResolvedValueOnce({ reaped: false })
+      await vi.advanceTimersByTimeAsync(idleMs)
+      await send('a')
+      expect(processAt().shutdownForQuit).toHaveBeenCalledTimes(2)
+      expect(processAt(1).resumeSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          providerSessionId: 'provider-side-chat-a'
+        })
+      )
+      await owner.shutdown()
+    })
+  })
 
   it('releases the unused bridge and keeps a rotated upstream credential separate', async () => {
     const f = await fixture()

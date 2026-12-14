@@ -1,6 +1,6 @@
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { harnessFramework } from '../agent-framework/harness'
 import { codexFramework } from '../agent-framework/codex'
@@ -11,6 +11,11 @@ import type { AcpRuntimeOptions } from './runtime-contract'
 import { RestrictedInferencePool } from './restricted-inference-pool'
 import { RestrictedInferenceRunner } from './restricted-inference-runner'
 import type { RestrictedRuntimeProfile } from './restricted-runtime-profile'
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>()
+  return { ...fs, rm: vi.fn(fs.rm) }
+})
 
 const profile = (systemPrompt: string): RestrictedRuntimeProfile => ({
   agentName: 'test',
@@ -180,8 +185,12 @@ it('shares only concurrent OpenCode calls with the same restricted agent configu
     expect(openCode.agent.title).toEqual({ disable: true })
     expect(openCode.agent.test.permission).toEqual({ '*': 'deny' })
     expect(openCode.permission).toEqual({ '*': 'deny' })
-    const other = pool.acquire(config(), {}, { ...profile('a'), agentName: 'other' })!
+    const other = pool.acquire(config(), {}, { ...profile('a'), agentName: 'title' })!
     expect(runtimes).toHaveLength(2)
+    await other.createSession({ cwd: 'title' })
+    const title = JSON.parse((await runtimes[1].connection)!.env.OPENCODE_CONFIG_CONTENT!)
+    expect(title.agent.title.mode).toBe('primary')
+    expect(title.agent.title.disable).toBeUndefined()
     await other.shutdownForQuit()
     await a.lease.shutdownForQuit()
     expect(runtimes[0].shutdownForQuit).not.toHaveBeenCalled()
@@ -210,6 +219,115 @@ const codexBackend = (): ResolvedAgentBackend => ({
     registerToolLessSession: vi.fn(),
     unregisterToolLessSession: vi.fn(() => true),
     release: vi.fn(async () => undefined)
+  }
+})
+
+it('isolates native Codex inference by account and uses separate disposable working directories', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'native-inference-'))
+  const { pool, runtimes, acquire } = harness(root)
+  const native: ResolvedAgentBackend = {
+    ...codexBackend(),
+    providerId: 'builtin-codex-subscription',
+    modelRoute: 'codex-responses',
+    codexSubscriptionTransport: 'https',
+    codexHistoryReplayDestination: 'a',
+    responsesTransportLease: undefined,
+    env: { CODEX_HOME: root }
+  }
+  try {
+    expect(
+      pool.acquire({ ...native, codexHistoryReplayDestination: undefined }, {}, profile('missing'))
+    ).toBeUndefined()
+    await writeFile(join(root, 'auth.json'), '{"tokens":{"access_token":"test-only"}}')
+    const a = acquire('a', native)
+    const b = acquire('b', native)
+    const other = acquire('other', { ...native, codexHistoryReplayDestination: 'b' })
+    const [one, two] = await Promise.all([a.open(), b.open(), other.open()])
+    expect(runtimes).toHaveLength(2)
+    expect(one.sessionId).not.toBe(two.sessionId)
+    expect(one.sessionId).toContain(join(root, 'runtime-support', 'restricted-inference'))
+    const prepared = await runtimes[0].connection
+    expect(JSON.parse(prepared!.env.CODEX_CONFIG!).features.shell_tool).toBe(false)
+    await a.lease.shutdownForQuit()
+    expect(runtimes[0].shutdownForQuit).not.toHaveBeenCalled()
+    await b.lease.shutdownForQuit()
+    expect(runtimes[0].shutdownForQuit).toHaveBeenCalledOnce()
+    await other.lease.shutdownForQuit()
+  } finally {
+    await pool.shutdown()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('returns a reaped worker before a file retry completes and joins the retry at shutdown', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'restricted-delayed-'))
+  const { pool, acquire } = harness(root)
+  const retry = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  try {
+    const call = acquire('a', codexBackend())
+    const { sessionId } = await call.open()
+    const path = dirname(sessionId)
+    vi.mocked(rm)
+      .mockRejectedValueOnce(new Error('file busy'))
+      .mockImplementationOnce(async () => {
+        started.resolve()
+        await retry.promise
+        await rm(path, { recursive: true, force: true })
+      })
+    await expect(call.lease.shutdownForQuit()).resolves.toEqual({ reaped: true })
+    const finished = vi.fn()
+    const gate = pool.shutdownForUpdateGate().then(finished)
+    await started.promise
+    expect(finished).not.toHaveBeenCalled()
+    expect(() => pool.admissionGeneration()).toThrow('shutting down')
+    retry.resolve()
+    await gate
+    expect(finished).toHaveBeenCalledWith({ reaped: true })
+    await expect(readdir(path)).rejects.toMatchObject({ code: 'ENOENT' })
+  } finally {
+    retry.resolve()
+    await pool.shutdown()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('retries a locked profile at the next gate without closing the process or bridge twice', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'restricted-locked-'))
+  const { pool, runtimes, acquire } = harness(root)
+  const first = codexBackend()
+  try {
+    const call = acquire('a', first)
+    const { sessionId } = await call.open()
+    const path = dirname(sessionId)
+    const locked = Object.assign(new Error('profile locked'), { code: 'EBUSY' })
+    const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+    let busy = true
+    vi.mocked(rm).mockImplementation(async (target, options) => {
+      if (busy && target === path) throw locked
+      await fs.rm(target, options)
+    })
+    await expect(call.lease.shutdownForQuit()).resolves.toEqual({ reaped: true })
+    await expect(readdir(path)).resolves.toBeDefined()
+
+    const next = acquire('b', codexBackend())
+    const replacement = await next.open()
+    expect(dirname(replacement.sessionId)).not.toBe(path)
+    await next.lease.shutdownForQuit()
+    const gate = pool.shutdownForUpdateGate()
+    expect(pool.shutdownForUpdateGate()).toBe(gate)
+    await expect(gate).resolves.toEqual({ reaped: true })
+    await expect(readdir(path)).resolves.toBeDefined()
+    busy = false
+    await expect(pool.shutdown()).resolves.toEqual({ reaped: true })
+    await expect(readdir(path)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(runtimes[0].shutdownForQuit).toHaveBeenCalledOnce()
+    expect(first.responsesTransportLease?.unregisterToolLessSession).toHaveBeenCalledOnce()
+    expect(first.responsesTransportLease?.release).toHaveBeenCalledOnce()
+  } finally {
+    vi.mocked(rm).mockReset()
+    await pool.shutdown()
+    await rm(root, { recursive: true, force: true })
   }
 })
 

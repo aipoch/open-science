@@ -20,7 +20,11 @@ export function sideChatParentBranch(
   return frame ? { frameId: frame.id, branchId: frame.activeBranchId } : undefined
 }
 
+// send_message advisories have a separate limit from user prompts and replay.
 export const SIDE_CHAT_MESSAGE_LIMIT = 12_000
+export const SIDE_CHAT_INPUT_LIMIT = 128_000
+export const SIDE_CHAT_TRANSCRIPT_JSON_LIMIT = 512_000
+export const SIDE_CHAT_FALLBACK_HISTORY_LIMIT = 12_000
 
 export type SideChatTargetState = 'running' | 'waiting' | 'idle' | 'completed'
 

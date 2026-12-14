@@ -46,6 +46,37 @@ import { modelFacingAppMcpToolName } from './app-mcp-names'
 import { createSkillRuntimeAcpServerConfig } from '../skills/runtime-mcp-config'
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-constants'
 
+// Native subscriptions have no bridge to bind a Session to an account. Only
+// the resolver can attest the app-owned login and its effective replay route.
+export const nativeCodexSharingKey = (backend: ResolvedAgentBackend): string | undefined => {
+  if (
+    backend.framework.id !== 'codex' ||
+    backend.providerId !== CODEX_SUBSCRIPTION_PROVIDER_ID ||
+    backend.modelRoute !== 'codex-responses' ||
+    !backend.restrictedLaunchKey ||
+    !backend.codexSubscriptionTransport ||
+    !backend.codexHistoryReplayDestination ||
+    backend.responsesTransportLease ||
+    backend.providerTransportLease ||
+    backend.messagesBridgeLease ||
+    backend.providerConfiguration ||
+    backend.authentication
+  )
+    return undefined
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        backend.restrictedLaunchKey,
+        backend.codexHistoryReplayDestination,
+        backend.codexSubscriptionTransport,
+        backend.args,
+        backend.env,
+        backend.sessionOptions
+      ])
+    )
+    .digest('hex')
+}
+
 const CODEX_PROVIDER_ID = 'open-science'
 // The bridge needs a bundled classic-tool model to expose function-shaped MCP tools. The native
 // 0.166.0 catalog lists gpt-5.5 in classic mode. The bridge sends the selected upstream model ID.

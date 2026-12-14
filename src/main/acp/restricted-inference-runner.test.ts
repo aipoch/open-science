@@ -344,6 +344,84 @@ const runInput = (
 })
 
 describe('RestrictedInferenceRunner', () => {
+  it.each(['unconfirmed', 'rejected'] as const)(
+    'retries a dedicated %s shutdown before removing the job directory',
+    async (mode) => {
+      const { runner, runtimes } = await makeRunner(backend(claudeCodeFramework), {
+        events: [event({ role: 'assistant', text: 'completed' })],
+        onPrompt: async () => {
+          const close = vi.mocked(runtimes[0].shutdownForQuit)
+          if (mode === 'rejected') close.mockRejectedValueOnce(new Error('cleanup interrupted'))
+          else close.mockResolvedValueOnce({ reaped: false })
+          close.mockImplementationOnce(async () => {
+            expect(
+              await readdir(join(temporaryRoot!, 'runtime-support', 'test-inference'))
+            ).toHaveLength(1)
+            return { reaped: true }
+          })
+        }
+      })
+      await expect(runner.run(runInput())).resolves.toMatchObject({ text: 'completed' })
+      expect(runtimes[0].shutdownForQuit).toHaveBeenCalledTimes(2)
+      expect(await readdir(join(temporaryRoot!, 'runtime-support', 'test-inference'))).toEqual([])
+      await runner.shutdown()
+      expect(runtimes[0].shutdownForQuit).toHaveBeenCalledTimes(2)
+    }
+  )
+
+  it('drains a cancelled late resolution before shutdown without starting its runtime', async () => {
+    const { runner, resolveTarget, runtimes } = await makeRunner(backend(claudeCodeFramework))
+    const resolving = Promise.withResolvers<ResolvedAgentBackend>()
+    const releasing = Promise.withResolvers<void>()
+    const release = vi.fn(() => releasing.promise)
+    resolveTarget.mockReturnValueOnce(resolving.promise)
+    const controller = new AbortController()
+    const pending = runner.run(runInput({ signal: controller.signal }))
+    await vi.waitFor(() => expect(resolveTarget).toHaveBeenCalledOnce())
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ code: 'cancelled' })
+    const finished = vi.fn()
+    const closing = runner.shutdown().then(finished)
+    resolving.resolve(
+      backend(claudeCodeFramework, {
+        messagesBridgeLease: { setTarget: () => true, release }
+      })
+    )
+    try {
+      await vi.waitFor(() => expect(release).toHaveBeenCalledOnce())
+      expect(finished).not.toHaveBeenCalled()
+    } finally {
+      releasing.resolve()
+      await closing
+    }
+    expect(runtimes).toHaveLength(0)
+    expect(await readdir(join(temporaryRoot!, 'runtime-support', 'test-inference'))).toEqual([])
+  })
+
+  it('bounds shutdown when a cancelled provider probe is still writing its profile', async () => {
+    const { runner, resolveTarget, runtimes } = await makeRunner(backend(claudeCodeFramework))
+    const resolving = Promise.withResolvers<ResolvedAgentBackend>()
+    resolveTarget.mockReturnValueOnce(resolving.promise)
+    const controller = new AbortController()
+    const pending = runner.run(runInput({ signal: controller.signal }))
+    await vi.waitFor(() => expect(resolveTarget).toHaveBeenCalledOnce())
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ code: 'cancelled' })
+    const root = join(temporaryRoot!, 'runtime-support', 'test-inference')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const closing = runner.shutdown()
+      await vi.advanceTimersByTimeAsync(1000)
+      await closing
+      expect(await readdir(root)).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+      resolving.reject(new Error('late failure'))
+    }
+    await vi.waitFor(async () => expect(await readdir(root)).toEqual([]))
+    expect(runtimes).toHaveLength(0)
+  })
+
   it.each(['confirmed', 'unconfirmed', 'unconfirmed-success', 'rejected', 'default'] as const)(
     'gates Film cleanup before retry admission: %s',
     async (cleanup) => {
@@ -381,6 +459,9 @@ describe('RestrictedInferenceRunner', () => {
           cause: cleanup === 'unconfirmed-success' ? undefined : original
         })
         // Retain a profile whose files may still belong to a live runtime.
+        expect(await readdir(join(temporaryRoot, 'runtime-support', 'test'))).toHaveLength(1)
+      } else if (cleanup === 'default') {
+        expect(result).toBe(original)
         expect(await readdir(join(temporaryRoot, 'runtime-support', 'test'))).toHaveLength(1)
       } else {
         expect(result).toBe(original)
