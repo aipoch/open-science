@@ -122,7 +122,7 @@ function ResourceStatusIsland({
             setResult(status)
             setFailed(false)
             if (status?.items.every((item) => item.status === 'imported')) {
-              setAction((previous) => (typeof previous === 'object' ? 'succeeded' : previous))
+              setAction((previous) => (typeof previous === 'object' ? 'idle' : previous))
             } else {
               setAction((previous) => (previous === 'succeeded' ? 'idle' : previous))
             }
@@ -167,16 +167,14 @@ function ResourceStatusIsland({
   const recovery =
     importError?.error instanceof AttachmentImportConflict ? importError.error.intent : null
   const busy = action === 'running'
-  const done = action === 'succeeded'
+  const showImportAction = !complete && action !== 'succeeded' && (confirmed || busy || importError)
   const actionLabel = busy
     ? t('Importing…')
-    : done
-      ? t('Imported')
-      : importError
-        ? t('Retry')
-        : kind === 'connector'
-          ? t('Trust and import')
-          : t('Import')
+    : importError
+      ? t('Retry')
+      : kind === 'connector'
+        ? t('Trust and import')
+        : t('Import')
   const Icon = confirmed ? (complete ? CheckCircle2 : Clock) : CircleHelp
   return (
     <div className="shrink-0 pt-1 pb-2" data-testid="package-resource-import-status">
@@ -213,7 +211,7 @@ function ResourceStatusIsland({
                 />
               </button>
             </PopoverTrigger>
-            {((confirmed && !complete) || busy || done || importError) && (
+            {showImportAction && (
               <div className="pointer-events-none col-start-2 row-start-1 flex items-center gap-2 ps-2">
                 <span aria-hidden="true" className="h-4 w-px shrink-0 bg-current opacity-30" />
                 <Button
@@ -221,7 +219,7 @@ function ResourceStatusIsland({
                   size="xs"
                   variant="default"
                   className="pointer-events-auto disabled:pointer-events-auto disabled:opacity-100"
-                  disabled={busy || done}
+                  disabled={busy}
                   aria-busy={busy || undefined}
                   onClick={() => void startImport()}
                 >

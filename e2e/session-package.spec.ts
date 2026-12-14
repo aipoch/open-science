@@ -3489,7 +3489,8 @@ test('validates local resources and exports selected session resources flat', as
     await page.evaluate(() => document.dispatchEvent(new Event('release-skill-attachment-read')))
   }
   await expect(title).toHaveText('该技能已导入')
-  await expect(island.getByRole('button', { name: '已导入', exact: true })).toBeDisabled()
+  // The title remains the only button so users can still open import details.
+  await expect(island.getByRole('button')).toHaveCount(1)
   await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
   await captureImportStatus('resource-after-import.png', '该技能已导入')
   await page.evaluate(async () => {
@@ -3504,11 +3505,13 @@ test('validates local resources and exports selected session resources flat', as
   await banner.getByRole('button', { name: uploadedConnectorName, exact: true }).click()
   await island.getByRole('button', { name: 'Trust and import', exact: true }).click()
   await expect(title).toHaveText('This Connector has been imported')
+  await expect(island.getByRole('button')).toHaveCount(1)
   await expect(attachmentDialog).toHaveCount(0)
   await captureImportStatus('connector-after-import.png', '该连接器已导入')
   await banner.getByRole('button', { name: 'Package UI fixture', exact: true }).click()
   await importButton.click()
   await expect(title).toHaveText('This Specialist has been imported')
+  await expect(island.getByRole('button')).toHaveCount(1)
   await expect(attachmentDialog).toHaveCount(0)
   await captureImportStatus('specialist-after-import.png', '该专家已导入')
   await noteTab.click()
