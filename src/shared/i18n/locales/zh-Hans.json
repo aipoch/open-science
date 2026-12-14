@@ -265,7 +265,10 @@
     "Science package attachments": "研究包附件",
     "These supplemental files and resources were shared with the research package to help you review the methods and results.": "这些随研究包一起分享的补充文件和资源，可以用来了解研究方法、核对结果。",
     "Open introduction.md for notes on what is included and how to use it.": "打开 introduction.md 查看材料清单和使用说明。",
-    "Move or delete the files in this category first.": "请先移动或删除此分类中的文件。",
+    "Delete folder “{{name}}”?": "删除文件夹「{{name}}」？",
+    "Subfolders: {{folders}} · Files: {{files}}": "将同时删除 {{folders}} 个子文件夹和 {{files}} 个文件。",
+    "This will permanently delete the folder and its contents from this Session. This cannot be undone. Original files on your computer will not be affected.": "此文件夹及其内容将从当前会话中永久删除，无法撤销。电脑上的原始文件不受影响。",
+    "Could not delete the folder. Review the attachments and try again.": "无法删除文件夹。请重新核对附件后重试。",
     "Insert attachment link": "插入附件链接",
     "Type @ to link to an included file or resource.": "输入 @ 可链接到已包含的文件或资源。",
     "Resource ID": "资源 ID",
@@ -301,7 +304,6 @@
     "Upload folder": "上传文件夹",
     "Upload options": "上传选项",
     "Upload to {{name}}": "上传到「{{name}}」",
-    "Delete the subfolders first.": "请先删除子文件夹。",
     "Use introduction.md to explain what is included and how to use it. It opens automatically in the preview sidebar when readers open the imported conversation.": "在 introduction.md 中说明包含哪些材料、如何使用。读者打开导入后的会话时，这份说明会自动在右侧预览栏打开。",
     "For images or resources outside the package, use a full HTTPS URL that readers can access.": "对于包外的图片或资源，请使用读者可以访问的完整 HTTPS 地址。",
     "Choose a local .md file to replace the contents of introduction.md": "选择一个本地 .md 文件来替换 introduction.md 的内容",
@@ -8090,6 +8092,7 @@
     "Open conversation: {{title}}": "打开对话：{{title}}",
     "Conversation selection": "对话选择记录",
     "Some conversation changes could not be confirmed as saved. Review the affected conversations and retry before closing the app.": "部分对话改动尚无法确认已保存。请查看受影响的对话，并在关闭应用前重试。",
+    "Changes to this conversation could not be saved. Check free disk space and write access to the data folder, then retry.": "无法保存此对话的更改。请检查磁盘剩余空间，确认数据文件夹允许写入后重试。",
     "Open-Science could not save the latest conversation changes. Retry before closing the app.": "Open-Science 无法保存最新的对话改动。请在关闭应用前重试。",
     "This conversation changed in another window. Local changes are retained. Review the conversation, then retry or discard the retained changes.": "此对话已在另一窗口中更改。本地改动已保留。请查看对话，然后重试或放弃保留的改动。",
     "Discard retained changes for {{title}}": "放弃 {{title}} 的保留改动",
@@ -9354,6 +9357,12 @@
     "Reference lookup failed. Try again.": "文献查询失败。请重试。",
     "The returned metadata has no title.": "返回的元数据没有标题。",
     "Metadata source": "元数据来源",
-    "{{source}} is temporarily unavailable. Try again later.": "{{source}} 暂时不可用。请稍后重试。"
+    "{{source}} is temporarily unavailable. Try again later.": "{{source}} 暂时不可用。请稍后重试。",
+    "Session package attachment": "会话包附件",
+    "Extracting attachment…": "正在解压…",
+    "Extracted": "已解压",
+    "Reused extracted files": "已复用解压目录",
+    "Files in archive": "包内文件",
+    "Could not prepare attachment preview": "无法准备附件预览"
   }
 }

@@ -27,6 +27,7 @@ import {
   useSessionStore
 } from '../../stores/session-store'
 import {
+  createOrderedSessionPersistence,
   resetSessionPersistenceWriteFailuresForTests,
   saveSessionInOrder,
   type SessionPersistenceApi
@@ -731,6 +732,50 @@ describe('Stop before an existing Session prompt reaches Main', () => {
   const saveCurrent = async (): Promise<void> => {
     await saveSessionInOrder(toPersistedSession(useSessionStore.getState().sessions[0]))
   }
+
+  it.each(['confirm', 'stop', 'replace', 'discard', 'timeout'] as const)(
+    'dispatches a waiting question only after its exact previous save is confirmed (%s)',
+    async (outcome) => {
+      const { main, agent } = await existing()
+      if (outcome === 'timeout') vi.useFakeTimers()
+      const saved = { ...main.read()!, pinned: true }
+      const lostReply = Promise.withResolvers<PersistedChatSession>()
+      const persistence = createOrderedSessionPersistence({
+        saveSession: () => lostReply.promise,
+        saveManifest: vi.fn()
+      })
+      persistence.seedAcknowledgedSessions([main.read()!])
+      const prior = persistence.saveSession(saved, { conflictRebaseFields: ['pinned'] })
+      const failed = expect(prior).rejects.toMatchObject({ code: 'payload-write-unconfirmed' })
+      const sending = sendWorkspaceMessage(agent, input, { flushPersistence: persistence.flush })
+      lostReply.reject(new ApplicationCommandError('payload-write-unconfirmed', 'Reply lost'))
+      await failed
+      await settleCleanup()
+      expect(agent.sendPrompt).not.toHaveBeenCalled()
+      if (outcome === 'stop') await cancelWorkspaceRun(agent, input.sessionId)
+      if (outcome === 'discard')
+        persistence.recovery.forget(`session:${input.sessionId}`, 'explicit-discard')
+      if (outcome === 'timeout') {
+        try {
+          await vi.advanceTimersByTimeAsync(30_001)
+        } finally {
+          vi.useRealTimers()
+        }
+      }
+      if (outcome === 'replace') {
+        const target = `session:${input.sessionId}`
+        const retained = persistence.recovery.get(target)!
+        persistence.recovery.retainChanges(target, () => retained.intent!)
+      }
+      await persistence.recovery.reconcile(
+        async () => saved,
+        {},
+        () => true
+      )
+      await sending
+      expect(agent.sendPrompt).toHaveBeenCalledTimes(outcome === 'confirm' ? 1 : 0)
+    }
+  )
 
   it('passes a human submission time through delayed dispatch without persisting it', async () => {
     const { main, agent } = await existing()

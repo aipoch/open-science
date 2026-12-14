@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest'
 import {
   PACKAGE_ATTACHMENT_CATEGORY_LIMIT,
+  PACKAGE_ATTACHMENT_FILE_LIMIT,
   PACKAGE_ATTACHMENT_LIMIT,
   packageAttachmentDraftFromIndex,
   packageAttachmentDraftSchema,
@@ -14,6 +15,12 @@ import {
 } from '../../../shared/package-attachment'
 import type { PackageOperationRequest } from '../../../shared/session-package'
 import { PackageAttachmentSelection } from './PackageAttachmentSelection'
+
+// Exercise the last slot without mounting 1000 file rows in jsdom.
+vi.mock('../../../shared/package-attachment', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../shared/package-attachment')>()),
+  PACKAGE_ATTACHMENT_FILE_LIMIT: 10
+}))
 
 let container: HTMLDivElement
 let root: Root
@@ -315,7 +322,7 @@ it('creates a subcategory inline under a collapsed parent up to the fourth level
   expect(document.activeElement).toBe(create)
 })
 
-it.each([99, 100])(
+it.each([PACKAGE_ATTACHMENT_FILE_LIMIT - 1, PACKAGE_ATTACHMENT_FILE_LIMIT])(
   'checks renamed file contents only when there is capacity (%i saved files)',
   async (count) => {
     const { ui, updates, packageOperation, stageLocalFile } = await render(
@@ -327,14 +334,15 @@ it.each([99, 100])(
     )
     const panel = ui.getByRole('tabpanel', { name: 'Files' })
     const files = [new File(['duplicate'], 'renamed.txt')]
-    if (count < 100) files.push(new File(['fresh'], 'new.txt'), new File(['extra'], 'extra.txt'))
+    if (count < PACKAGE_ATTACHMENT_FILE_LIMIT)
+      files.push(new File(['fresh'], 'new.txt'), new File(['extra'], 'extra.txt'))
     await act(async () =>
       fireEvent.change(panel.querySelector('input[type=file]')!, {
         target: { files }
       })
     )
     const alert = within(panel).getByRole('alert')
-    if (count === 100) {
+    if (count === PACKAGE_ATTACHMENT_FILE_LIMIT) {
       expect(alert.textContent).toContain('Too many attachments.')
       expect(stageLocalFile).not.toHaveBeenCalled()
       expect(updates).toEqual([])
@@ -347,7 +355,7 @@ it.each([99, 100])(
         ([request]) => request.action === 'inspect-attachment-upload'
       )
     ).toHaveLength(2)
-    expect(updates.at(-1)?.files).toHaveLength(100)
+    expect(updates.at(-1)?.files).toHaveLength(PACKAGE_ATTACHMENT_FILE_LIMIT)
     expect(updates.at(-1)?.files.at(-1)).toMatchObject({ originalName: 'new.txt' })
   }
 )
@@ -465,7 +473,7 @@ it('uses the error surface when uploading a replacement note fails', async () =>
 })
 
 it('keeps the existing draft ready to export when a new introduction exceeds capacity', async () => {
-  const index = savedIndex(100)
+  const index = savedIndex(PACKAGE_ATTACHMENT_FILE_LIMIT)
   const { ui, updates, flush } = await render(index)
   const editor = ui.getByRole('textbox', { name: 'introduction.md' }) as HTMLTextAreaElement
 
@@ -667,3 +675,26 @@ it.each([
     }
   }
 )
+
+it('keeps a folder intact when deletion fails and requests a new confirmation', async () => {
+  const index = savedIndex(1, 1)
+  index.files[0].categoryId = 'cat_0'
+  const { ui } = await render(index, async (request) => {
+    if (request.action === 'delete-attachment-folder')
+      throw new Error('Package attachments changed. Review the updated selection.')
+    return null
+  })
+  await act(async () => ui.getByRole('button', { name: 'Delete category' }).click())
+  const confirmation = within(document.body).getByRole('dialog', {
+    name: 'Delete folder “Category 0”?'
+  })
+  await act(async () =>
+    within(confirmation).getByRole('button', { name: 'Confirm deletion' }).click()
+  )
+  expect(ui.getByRole('alert').textContent).toContain('Review')
+  expect(ui.getByRole('button', { name: 'Category 0' })).toBeTruthy()
+  expect(ui.getByText('original-0.txt')).toBeTruthy()
+  expect(
+    within(document.body).queryByRole('dialog', { name: 'Delete folder “Category 0”?' })
+  ).toBeNull()
+})

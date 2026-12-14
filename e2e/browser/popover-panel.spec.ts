@@ -85,11 +85,16 @@ for (const theme of ['light', 'dark']) {
 
       await page.setViewportSize({ width: 840, height: 404 })
       await expectArrowContact(page, panel, side, 'seam')
-      await page.setViewportSize({ width: 840, height: 390 })
+      await page.setViewportSize({ width: 840, height: 392 })
       await expectArrowContact(page, panel, side, 'footer')
       if (theme === 'dark') {
         await page.screenshot({ path: testInfo.outputPath(`${side}.png`), animations: 'disabled' })
       }
+
+      // The trigger still fits, but centering the arrow would put its base on the corner.
+      await page.setViewportSize({ width: 840, height: 385 })
+      await expect(panel.locator('svg[aria-hidden="true"]')).toHaveCSS('visibility', 'hidden')
+      await expect(panel).toBeVisible()
 
       await page.setViewportSize({ width: 840, height: 510 })
       await expectArrowContact(page, panel, side, 'body')

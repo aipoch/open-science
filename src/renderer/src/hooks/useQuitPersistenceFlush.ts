@@ -22,6 +22,18 @@ const flushDrafts = (): void => {
   if (flushComposerDrafts().failed) throw new Error('Draft storage is unavailable.')
 }
 
+const flushConversationWrites = async (offlineTerminalFailure?: boolean): Promise<void> => {
+  await flushSessionPersistence()
+  // Main owns terminal commits. A drained renderer queue cannot confirm a failed Main write.
+  // Only a terminal recovery reopen uses the failures already observed by Session persistence.
+  const failed =
+    offlineTerminalFailure ??
+    (await window.api.sessions.listRuntimeTerminalFailures?.())?.some(
+      ({ terminalCommitFailure }) => terminalCommitFailure === 'storage'
+    )
+  if (failed) throw new Error('A terminal conversation write has not been saved.')
+}
+
 type QuitPersistenceFlushDeps = {
   suppressAutoReviews: () => void
   drainRuntimeEvents: () => Promise<void>
@@ -60,12 +72,14 @@ export const completeQuitPersistenceFlush = async (
   if (failure !== undefined) throw failure
 }
 
-export const useQuitPersistenceFlush = (): QuitPersistenceFlushProjection => {
+export const useQuitPersistenceFlush = (
+  hasTerminalWriteFailure = false
+): QuitPersistenceFlushProjection => {
   const [notice, setNotice] = useState<SessionPersistenceFlushAbortedEvent>()
   const dismissNotice = useCallback(() => setNotice(undefined), [])
   const retryPersistence = useCallback(async (): Promise<void> => {
     await drainWorkspaceRuntimeEventsForPersistence()
-    await flushSessionPersistence()
+    await flushConversationWrites()
     await flushPreviewPersistence()
     flushDrafts()
     setNotice(undefined)
@@ -93,7 +107,8 @@ export const useQuitPersistenceFlush = (): QuitPersistenceFlushProjection => {
           drainRuntimeEvents: request.recoveryReopen
             ? drainWorkspaceRuntimeEventsForQuit
             : drainWorkspaceRuntimeEventsForPersistence,
-          flushPersistence: flushSessionPersistence,
+          flushPersistence: () =>
+            flushConversationWrites(request.recoveryReopen ? hasTerminalWriteFailure : undefined),
           flushPreviewPersistence,
           acknowledge: sendFlushResponse
         })
@@ -103,7 +118,7 @@ export const useQuitPersistenceFlush = (): QuitPersistenceFlushProjection => {
       removeFlushAborted?.()
       removeFlushRequest()
     }
-  }, [])
+  }, [hasTerminalWriteFailure])
 
   return { notice, dismissNotice, retryPersistence }
 }

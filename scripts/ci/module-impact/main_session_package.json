@@ -1,5 +1,6 @@
 {
   "ownerPaths": [
+    "src/main/session-package/package-attachment-preview.ts",
     "scripts/inspect-session-fork-snapshots.mjs",
     "scripts/inspect-session-fork-snapshots.test.ts",
     "src/main/session-package/agent-export.integration.test.ts",

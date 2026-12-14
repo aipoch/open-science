@@ -267,7 +267,10 @@
     "Science package attachments": "Archivos adjuntos del paquete Science",
     "These supplemental files and resources were shared with the research package to help you review the methods and results.": "El paquete Science incluye estos archivos y recursos complementarios para facilitar la revisión de los métodos y resultados.",
     "Open introduction.md for notes on what is included and how to use it.": "Abra introduction.md para consultar qué se incluye y cómo utilizarlo.",
-    "Move or delete the files in this category first.": "Mueva o elimine primero los archivos de esta categoría.",
+    "Delete folder “{{name}}”?": "¿Eliminar la carpeta «{{name}}»?",
+    "Subfolders: {{folders}} · Files: {{files}}": "Subcarpetas: {{folders}} · Archivos: {{files}}",
+    "This will permanently delete the folder and its contents from this Session. This cannot be undone. Original files on your computer will not be affected.": "Se eliminarán de forma permanente la carpeta y su contenido de esta sesión. Esta acción no se puede deshacer. Los archivos originales del equipo se conservarán.",
+    "Could not delete the folder. Review the attachments and try again.": "No se pudo eliminar la carpeta. Revise los archivos adjuntos e inténtelo de nuevo.",
     "Insert attachment link": "Insertar enlace a un adjunto",
     "Type @ to link to an included file or resource.": "Escribe @ para enlazar un archivo o recurso incluido.",
     "Resource ID": "ID del recurso",
@@ -303,7 +306,6 @@
     "Upload folder": "Subir carpeta",
     "Upload options": "Opciones de carga",
     "Upload to {{name}}": "Subir a «{{name}}»",
-    "Delete the subfolders first.": "Elimine primero las subcarpetas.",
     "Use introduction.md to explain what is included and how to use it. It opens automatically in the preview sidebar when readers open the imported conversation.": "Explique en introduction.md qué se incluye y cómo utilizarlo. El archivo se abre automáticamente en la barra lateral de vista previa al abrir la conversación importada.",
     "For images or resources outside the package, use a full HTTPS URL that readers can access.": "Para las imágenes o los recursos externos al paquete, usa una URL HTTPS completa a la que los lectores puedan acceder.",
     "Choose a local .md file to replace the contents of introduction.md": "Seleccione un archivo .md local para reemplazar el contenido de introduction.md",
@@ -8434,6 +8436,7 @@
     "Open conversation: {{title}}": "Abrir conversación: {{title}}",
     "Conversation selection": "Selección de conversación",
     "Some conversation changes could not be confirmed as saved. Review the affected conversations and retry before closing the app.": "No se pudo confirmar que se guardaran algunos cambios de las conversaciones. Revise las conversaciones afectadas y vuelva a intentarlo antes de cerrar la aplicación.",
+    "Changes to this conversation could not be saved. Check free disk space and write access to the data folder, then retry.": "No se pudieron guardar los cambios en esta conversación. Comprueba el espacio disponible y los permisos de escritura de la carpeta de datos y vuelve a intentarlo.",
     "Open-Science could not save the latest conversation changes. Retry before closing the app.": "Open-Science no pudo guardar los últimos cambios de las conversaciones. Vuelva a intentarlo antes de cerrar la aplicación.",
     "This conversation changed in another window. Local changes are retained. Review the conversation, then retry or discard the retained changes.": "Esta conversación cambió en otra ventana. Los cambios locales se conservan. Revise la conversación y vuelva a intentarlo o descarte los cambios conservados.",
     "Discard retained changes for {{title}}": "Descartar los cambios conservados de {{title}}",
@@ -9726,6 +9729,12 @@
     "Reference lookup failed. Try again.": "Falló la búsqueda de referencias. Inténtelo de nuevo.",
     "The returned metadata has no title.": "Los metadatos devueltos no tienen título.",
     "Metadata source": "Fuente de metadatos",
-    "{{source}} is temporarily unavailable. Try again later.": "{{source}} no está disponible temporalmente. Inténtelo de nuevo más tarde."
+    "{{source}} is temporarily unavailable. Try again later.": "{{source}} no está disponible temporalmente. Inténtelo de nuevo más tarde.",
+    "Session package attachment": "Adjunto del paquete de sesión",
+    "Extracting attachment…": "Extrayendo el adjunto…",
+    "Extracted": "Extraído",
+    "Reused extracted files": "Se reutilizaron los archivos extraídos",
+    "Files in archive": "Archivos del paquete",
+    "Could not prepare attachment preview": "No se pudo preparar la vista previa del adjunto"
   }
 }

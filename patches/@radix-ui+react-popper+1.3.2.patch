@@ -1,0 +1,62 @@
+diff --git a/node_modules/@radix-ui/react-popper/dist/index.js b/node_modules/@radix-ui/react-popper/dist/index.js
+--- a/node_modules/@radix-ui/react-popper/dist/index.js
++++ b/node_modules/@radix-ui/react-popper/dist/index.js
+@@ -223,7 +223,7 @@
+     }, [isPositioned, handlePlaced]);
+     const arrowX = middlewareData.arrow?.x;
+     const arrowY = middlewareData.arrow?.y;
+-    const cannotCenterArrow = middlewareData.arrow?.centerOffset !== 0;
++    const cannotCenterArrow = !isArrowCentered(middlewareData.arrow);
+     const [contentZIndex, setContentZIndex] = React.useState();
+     (0, import_react_use_layout_effect.useLayoutEffect)(() => {
+       if (content) setContentZIndex(window.getComputedStyle(content).zIndex);
+@@ -342,13 +342,16 @@
+ function isNotNull(value) {
+   return value !== null;
+ }
++function isArrowCentered(arrow) {
++  // Fractional zoom can leave floating-point residue after Floating UI aligns the arrow.
++  return arrow != null && Math.abs(arrow.centerOffset) < 1e-7;
++}
+ var transformOrigin = (options) => ({
+   name: "transformOrigin",
+   options,
+   fn(data) {
+     const { placement, rects, middlewareData } = data;
+-    const cannotCenterArrow = middlewareData.arrow?.centerOffset !== 0;
+-    const isArrowHidden = cannotCenterArrow;
++    const isArrowHidden = !isArrowCentered(middlewareData.arrow);
+     const arrowWidth = isArrowHidden ? 0 : options.arrowWidth;
+     const arrowHeight = isArrowHidden ? 0 : options.arrowHeight;
+     const [placedSide, placedAlign] = getSideAndAlignFromPlacement(placement);
+diff --git a/node_modules/@radix-ui/react-popper/dist/index.mjs b/node_modules/@radix-ui/react-popper/dist/index.mjs
+--- a/node_modules/@radix-ui/react-popper/dist/index.mjs
++++ b/node_modules/@radix-ui/react-popper/dist/index.mjs
+@@ -188,7 +188,7 @@
+     }, [isPositioned, handlePlaced]);
+     const arrowX = middlewareData.arrow?.x;
+     const arrowY = middlewareData.arrow?.y;
+-    const cannotCenterArrow = middlewareData.arrow?.centerOffset !== 0;
++    const cannotCenterArrow = !isArrowCentered(middlewareData.arrow);
+     const [contentZIndex, setContentZIndex] = React.useState();
+     useLayoutEffect(() => {
+       if (content) setContentZIndex(window.getComputedStyle(content).zIndex);
+@@ -307,13 +307,16 @@
+ function isNotNull(value) {
+   return value !== null;
+ }
++function isArrowCentered(arrow) {
++  // Fractional zoom can leave floating-point residue after Floating UI aligns the arrow.
++  return arrow != null && Math.abs(arrow.centerOffset) < 1e-7;
++}
+ var transformOrigin = (options) => ({
+   name: "transformOrigin",
+   options,
+   fn(data) {
+     const { placement, rects, middlewareData } = data;
+-    const cannotCenterArrow = middlewareData.arrow?.centerOffset !== 0;
+-    const isArrowHidden = cannotCenterArrow;
++    const isArrowHidden = !isArrowCentered(middlewareData.arrow);
+     const arrowWidth = isArrowHidden ? 0 : options.arrowWidth;
+     const arrowHeight = isArrowHidden ? 0 : options.arrowHeight;
+     const [placedSide, placedAlign] = getSideAndAlignFromPlacement(placement);

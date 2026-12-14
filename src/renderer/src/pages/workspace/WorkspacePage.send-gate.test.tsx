@@ -289,7 +289,7 @@ describe('WorkspacePage send gate while compacting', () => {
   const renderPage = async (
     persistenceBlockedSessionIds: readonly string[] = [],
     persistenceWriteIssues: readonly SessionWriteIssue[] = [],
-    onReviewPersistence?: () => void
+    onRetryPersistence?: (target: string) => void
   ): Promise<void> => {
     root = createRoot(container)
     await act(async () => {
@@ -299,7 +299,7 @@ describe('WorkspacePage send gate while compacting', () => {
           isSessionPersistenceReady={true}
           persistenceBlockedSessionIds={persistenceBlockedSessionIds}
           persistenceWriteIssues={persistenceWriteIssues}
-          onReviewPersistence={onReviewPersistence}
+          onRetryPersistence={onRetryPersistence}
           canDeleteConversations={true}
         />
       )
@@ -762,7 +762,7 @@ describe('WorkspacePage send gate while compacting', () => {
     expect(conversationProps.view.persistenceBlocked).toBe(true)
     await act(async () => conversationProps.composer.actions.changeDoc(textDoc('Keep my draft')))
     expect(conversationProps.conversation.availability.submit).toBe(false)
-    conversationProps.sessionTools.reviewPersistence?.()
+    conversationProps.sessionTools.retryPersistence?.('session:sess-a')
     expect(review).toHaveBeenCalledOnce()
   })
 

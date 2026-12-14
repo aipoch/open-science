@@ -265,7 +265,10 @@
     "Science package attachments": "研究パッケージの添付ファイル",
     "These supplemental files and resources were shared with the research package to help you review the methods and results.": "研究パッケージに含まれる補足ファイルとリソースは、研究手法や結果の確認に役立ちます。",
     "Open introduction.md for notes on what is included and how to use it.": "同梱内容や使い方の説明は introduction.md を開いて確認できます。",
-    "Move or delete the files in this category first.": "先にこのカテゴリのファイルを移動または削除してください。",
+    "Delete folder “{{name}}”?": "フォルダー「{{name}}」を削除しますか？",
+    "Subfolders: {{folders}} · Files: {{files}}": "サブフォルダー：{{folders}} 件 · ファイル：{{files}} 件",
+    "This will permanently delete the folder and its contents from this Session. This cannot be undone. Original files on your computer will not be affected.": "このセッションからフォルダーとその中身を完全に削除します。この操作は取り消せません。コンピューター上の元のファイルには影響しません。",
+    "Could not delete the folder. Review the attachments and try again.": "フォルダーを削除できませんでした。添付ファイルを確認して、もう一度お試しください。",
     "Insert attachment link": "添付へのリンクを挿入",
     "Type @ to link to an included file or resource.": "同梱のファイルやリソースへのリンクを挿入するには、@ を入力します。",
     "Resource ID": "リソース ID",
@@ -301,7 +304,6 @@
     "Upload folder": "フォルダーをアップロード",
     "Upload options": "アップロードのオプション",
     "Upload to {{name}}": "「{{name}}」にアップロード",
-    "Delete the subfolders first.": "先にサブフォルダーを削除してください。",
     "Use introduction.md to explain what is included and how to use it. It opens automatically in the preview sidebar when readers open the imported conversation.": "同梱内容と使い方を introduction.md に記載します。読み手がインポートした会話を開くと、プレビューのサイドバーにこのファイルが自動で開きます。",
     "For images or resources outside the package, use a full HTTPS URL that readers can access.": "パッケージ外の画像やリソースには、読者がアクセスできる完全な HTTPS URL を使用してください。",
     "Choose a local .md file to replace the contents of introduction.md": "ローカルの .md ファイルを選択して introduction.md の内容を置き換えます",
@@ -8090,6 +8092,7 @@
     "Open conversation: {{title}}": "会話を開く：{{title}}",
     "Conversation selection": "会話の選択履歴",
     "Some conversation changes could not be confirmed as saved. Review the affected conversations and retry before closing the app.": "会話の一部の変更が保存されたことを確認できませんでした。影響を受けた会話を確認し、アプリを閉じる前に再試行してください。",
+    "Changes to this conversation could not be saved. Check free disk space and write access to the data folder, then retry.": "この会話の変更を保存できませんでした。ディスクの空き容量とデータフォルダーへの書き込み権限を確認してから、再試行してください。",
     "Open-Science could not save the latest conversation changes. Retry before closing the app.": "Open-Science は会話の最新の変更を保存できませんでした。アプリを閉じる前に再試行してください。",
     "This conversation changed in another window. Local changes are retained. Review the conversation, then retry or discard the retained changes.": "この会話は別のウィンドウで変更されました。ローカルの変更は保持されています。会話を確認してから、再試行するか保持された変更を破棄してください。",
     "Discard retained changes for {{title}}": "{{title}} の保持された変更を破棄",
@@ -9354,6 +9357,12 @@
     "Reference lookup failed. Try again.": "文献の検索に失敗しました。再試行してください。",
     "The returned metadata has no title.": "返されたメタデータにタイトルがありません。",
     "Metadata source": "メタデータの取得元",
-    "{{source}} is temporarily unavailable. Try again later.": "{{source}} は一時的に利用できません。しばらくしてから再試行してください。"
+    "{{source}} is temporarily unavailable. Try again later.": "{{source}} は一時的に利用できません。しばらくしてから再試行してください。",
+    "Session package attachment": "セッションパッケージの添付ファイル",
+    "Extracting attachment…": "添付ファイルを展開中…",
+    "Extracted": "展開済み",
+    "Reused extracted files": "展開済みファイルを再利用しました",
+    "Files in archive": "アーカイブ内のファイル",
+    "Could not prepare attachment preview": "添付ファイルのプレビューを準備できませんでした"
   }
 }

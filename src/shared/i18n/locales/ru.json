@@ -268,7 +268,10 @@
     "Science package attachments": "Вложения исследовательского пакета",
     "These supplemental files and resources were shared with the research package to help you review the methods and results.": "Дополнительные файлы и ресурсы из исследовательского пакета помогут вам изучить методы и результаты.",
     "Open introduction.md for notes on what is included and how to use it.": "Откройте introduction.md, чтобы узнать, какие материалы включены и как ими пользоваться.",
-    "Move or delete the files in this category first.": "Сначала переместите или удалите файлы из этой категории.",
+    "Delete folder “{{name}}”?": "Удалить папку «{{name}}»?",
+    "Subfolders: {{folders}} · Files: {{files}}": "Вложенные папки: {{folders}} · Файлы: {{files}}",
+    "This will permanently delete the folder and its contents from this Session. This cannot be undone. Original files on your computer will not be affected.": "Папка и её содержимое будут навсегда удалены из этого сеанса. Это действие нельзя отменить. Исходные файлы на компьютере сохранятся.",
+    "Could not delete the folder. Review the attachments and try again.": "Не удалось удалить папку. Проверьте вложения и повторите попытку.",
     "Insert attachment link": "Вставить ссылку на вложение",
     "Type @ to link to an included file or resource.": "Введите @, чтобы добавить ссылку на включённый файл или ресурс.",
     "Resource ID": "Идентификатор ресурса",
@@ -304,7 +307,6 @@
     "Upload folder": "Загрузить папку",
     "Upload options": "Параметры загрузки",
     "Upload to {{name}}": "Загрузить в «{{name}}»",
-    "Delete the subfolders first.": "Сначала удалите вложенные папки.",
     "Use introduction.md to explain what is included and how to use it. It opens automatically in the preview sidebar when readers open the imported conversation.": "Опишите в introduction.md, какие материалы включены и как ими пользоваться. При открытии импортированного диалога файл автоматически откроется в боковой панели предпросмотра.",
     "For images or resources outside the package, use a full HTTPS URL that readers can access.": "Для изображений и ресурсов вне пакета используйте полный HTTPS-адрес, доступный читателям.",
     "Choose a local .md file to replace the contents of introduction.md": "Выберите локальный файл .md для замены содержимого introduction.md",
@@ -8583,6 +8585,7 @@
     "Open conversation: {{title}}": "Открыть диалог: {{title}}",
     "Conversation selection": "Выбор диалога",
     "Some conversation changes could not be confirmed as saved. Review the affected conversations and retry before closing the app.": "Не удалось подтвердить сохранение некоторых изменений диалогов. Проверьте затронутые диалоги и повторите попытку перед закрытием приложения.",
+    "Changes to this conversation could not be saved. Check free disk space and write access to the data folder, then retry.": "Не удалось сохранить изменения в этом диалоге. Проверьте свободное место на диске и права на запись в папку данных, затем повторите попытку.",
     "Open-Science could not save the latest conversation changes. Retry before closing the app.": "Open-Science не удалось сохранить последние изменения диалогов. Повторите попытку перед закрытием приложения.",
     "This conversation changed in another window. Local changes are retained. Review the conversation, then retry or discard the retained changes.": "Этот диалог изменён в другом окне. Локальные изменения сохранены в памяти. Проверьте диалог, затем повторите попытку или отмените удерживаемые изменения.",
     "Discard retained changes for {{title}}": "Отменить удерживаемые изменения диалога {{title}}",
@@ -9889,6 +9892,12 @@
     "Reference lookup failed. Try again.": "Не удалось выполнить поиск публикаций. Повторите попытку.",
     "The returned metadata has no title.": "В полученных метаданных нет названия.",
     "Metadata source": "Источник метаданных",
-    "{{source}} is temporarily unavailable. Try again later.": "{{source}} временно недоступен. Повторите попытку позже."
+    "{{source}} is temporarily unavailable. Try again later.": "{{source}} временно недоступен. Повторите попытку позже.",
+    "Session package attachment": "Вложение пакета сеанса",
+    "Extracting attachment…": "Распаковка вложения…",
+    "Extracted": "Распаковано",
+    "Reused extracted files": "Использованы ранее распакованные файлы",
+    "Files in archive": "Файлы в архиве",
+    "Could not prepare attachment preview": "Не удалось подготовить предпросмотр вложения"
   }
 }

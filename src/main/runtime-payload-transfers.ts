@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { createLogger } from '@aipoch/diagnostics/node'
 import {
   MAX_RUNTIME_PAYLOAD_BYTES,
+  MAX_RUNTIME_PAYLOAD_TRANSFERS,
   RUNTIME_PAYLOAD_CHANNELS,
   RUNTIME_PAYLOAD_CHANNEL_MAX_BYTES,
   RUNTIME_PAYLOAD_READ_CHANNELS,
@@ -24,8 +25,8 @@ import type { CallerContext } from './caller-context'
 import { parseRpcJson, stringifyRpcJson } from './rpc-json'
 
 const logger = createLogger('runtime-payload-transfers')
-const MAX_TRANSFERS = 4
-const MAX_WAITING_READS = 32
+const MAX_WAITING = 32
+const ADMISSION_WAIT_MS = 10_000
 const MAX_TEMP_BYTES = 1024 * 1024 * 1024
 const IDLE_MS = 60_000
 const LIFETIME_MS = 300_000
@@ -44,6 +45,7 @@ type Transfer = {
   startedAt: number
   dispatched: boolean
   bytes: number
+  reservedBytes: number
   offset: number
   file?: FileHandle
   path?: string
@@ -51,14 +53,14 @@ type Transfer = {
   closed: boolean
   pending: Promise<unknown>
   releasing?: Promise<void>
-  wake?: () => void
   cancelExecution?: () => void
   idleTimer?: ReturnType<typeof setTimeout>
   lifetimeTimer?: ReturnType<typeof setTimeout>
   abort: () => void
 }
 
-type ReadTransferWaiter = {
+type TransferWaiter = {
+  lease: ApplicationCallerLease
   bytes: number
   grant(): void
 }
@@ -71,7 +73,7 @@ export class RuntimePayloadTransfers {
   private reservedBytes = 0
   private pendingReads = 0
   private readonly readWaiters = new Set<() => void>()
-  private readonly readTransferWaiters = new Set<ReadTransferWaiter>()
+  private readonly transferWaiters = new Set<TransferWaiter>()
 
   constructor(private readonly temporaryParent = tmpdir()) {}
 
@@ -81,13 +83,14 @@ export class RuntimePayloadTransfers {
     caller: CallerContext,
     lease: ApplicationCallerLease,
     options: RuntimePayloadOptions,
-    dispatch: Dispatch
+    dispatch: Dispatch,
+    signal: AbortSignal = lease.signal
   ): Promise<unknown> {
     const read = !options.transfer && RUNTIME_PAYLOAD_READ_CHANNELS.has(channel)
     this.authorize(caller, lease)
-    if (read) await this.acquireRead(lease)
+    if (read) await this.acquireRead(lease, signal)
     try {
-      return await this.invokeAdmitted(channel, args, caller, lease, options, dispatch)
+      return await this.invokeAdmitted(channel, args, caller, lease, options, dispatch, signal)
     } finally {
       if (read) {
         this.pendingReads -= 1
@@ -96,18 +99,23 @@ export class RuntimePayloadTransfers {
     }
   }
 
-  private async acquireRead(lease: ApplicationCallerLease): Promise<void> {
+  private async acquireRead(lease: ApplicationCallerLease, signal: AbortSignal): Promise<void> {
     // Bound domain work before its size is known, separately from retained snapshot slots.
-    if (this.pendingReads < MAX_TRANSFERS) {
+    if (this.pendingReads < MAX_RUNTIME_PAYLOAD_TRANSFERS) {
       this.pendingReads += 1
       return
     }
-    if (this.readWaiters.size >= MAX_WAITING_READS)
-      throw new Error('Payload read capacity is temporarily unavailable.')
+    const busy = (): ApplicationCommandError =>
+      new ApplicationCommandError(
+        'payload-capacity-busy',
+        'Payload read capacity is temporarily unavailable.'
+      )
+    if (this.readWaiters.size >= MAX_WAITING) throw busy()
     await new Promise<void>((resolve, reject) => {
       const cleanup = (): void => {
         this.readWaiters.delete(grant)
-        lease.signal.removeEventListener('abort', abort)
+        clearTimeout(timeout)
+        signal.removeEventListener('abort', abort)
       }
       const grant = (): void => {
         cleanup()
@@ -116,11 +124,16 @@ export class RuntimePayloadTransfers {
       }
       const abort = (): void => {
         cleanup()
-        reject(this.callerReleased())
+        reject(lease.signal.aborted ? this.callerReleased() : signal.reason)
       }
+      const timeout = setTimeout(() => {
+        cleanup()
+        reject(busy())
+      }, ADMISSION_WAIT_MS)
+      timeout.unref()
       this.readWaiters.add(grant)
-      lease.signal.addEventListener('abort', abort, { once: true })
-      if (lease.signal.aborted) abort()
+      signal.addEventListener('abort', abort, { once: true })
+      if (signal.aborted) abort()
     })
   }
 
@@ -130,9 +143,11 @@ export class RuntimePayloadTransfers {
     caller: CallerContext,
     lease: ApplicationCallerLease,
     options: RuntimePayloadOptions,
-    dispatch: Dispatch
+    dispatch: Dispatch,
+    signal: AbortSignal
   ): Promise<unknown> {
     this.authorize(caller, lease)
+    signal.throwIfAborted()
     if (options.acceptPayload !== 1) {
       if (options.transfer) throw new Error('Payload transfer capability is required.')
       return dispatch(args)
@@ -151,15 +166,11 @@ export class RuntimePayloadTransfers {
         if (bytes <= RUNTIME_PAYLOAD_INLINE_BYTES && !isRuntimePayloadDescriptor(result))
           return result
         this.authorize(caller, lease)
-        // Do not queue an unbounded number of already materialized results.
-        const entry = this.admit(channel, lease)
+        // Hold completed results in the bounded transfer queue while their document drains.
+        const entry = await this.admitTransfer(channel, caller, lease, bytes, signal)
         try {
           entry.dispatched = true
-          this.reserve(entry, bytes)
-          return await this.use(entry, async () => {
-            await this.activate(entry, caller)
-            return this.publish(entry, result, caller, encoded)
-          })
+          return await this.use(entry, () => this.publish(entry, result, caller, encoded))
         } catch (error) {
           await this.release(entry)
           throw error
@@ -225,8 +236,6 @@ export class RuntimePayloadTransfers {
           }
           if (entry.offset !== entry.bytes) throw new Error('Payload upload is incomplete.')
           const byteLength = entry.bytes
-          // Reserve admission before materializing arguments, while retaining their original length.
-          this.reserve(entry, MAX_RUNTIME_PAYLOAD_BYTES)
           const uploaded = await this.readUploadedArguments(entry, caller, byteLength)
           if (!Array.isArray(uploaded)) throw new Error('Invalid uploaded command arguments.')
           await this.removeFile(entry)
@@ -257,27 +266,23 @@ export class RuntimePayloadTransfers {
       readBytes = stringifyRpcJson(readResult ?? null)
       if (Buffer.byteLength(readBytes) <= RUNTIME_PAYLOAD_INLINE_BYTES) return readResult
     }
-    const entry =
-      readBytes === undefined
-        ? this.admit(channel, lease)
-        : await this.admitRead(channel, caller, lease, Buffer.byteLength(readBytes))
+    // A write holds enough for its result from admission onward. Upload commit never needs
+    // a second admission while holding the slot and input file needed to finish the first.
+    const reservation =
+      readBytes === undefined ? MAX_RUNTIME_PAYLOAD_BYTES : Buffer.byteLength(readBytes)
+    const entry = await this.admitTransfer(channel, caller, lease, reservation, signal)
     try {
       return await this.use(entry, async () => {
+        this.authorize(caller, lease, entry)
+        signal.throwIfAborted()
         if (request?.kind === 'upload') {
-          this.reserve(entry, request.byteLength)
-          await this.activate(entry, caller)
+          entry.bytes = request.byteLength
           await this.createFile(entry)
           this.authorize(caller, lease, entry)
           entry.mode = 'upload'
           return this.descriptor(entry)
         }
-        if (readBytes !== undefined) this.reserve(entry, Buffer.byteLength(readBytes))
-        await this.activate(entry, caller)
-        if (readBytes === undefined) {
-          // Reserve the largest supported result before committing a domain mutation.
-          this.reserve(entry, MAX_RUNTIME_PAYLOAD_BYTES)
-          return this.execute(entry, caller, args, dispatch)
-        }
+        if (readBytes === undefined) return this.execute(entry, caller, args, dispatch)
         return this.publish(entry, readResult, caller, readBytes)
       })
     } catch (error) {
@@ -336,15 +341,13 @@ export class RuntimePayloadTransfers {
     )
   }
 
-  private admitRead(
+  private admitTransfer(
     channel: string,
     caller: CallerContext,
     lease: ApplicationCallerLease,
-    bytes: number
+    bytes: number,
+    signal: AbortSignal
   ): Promise<Transfer> {
-    // Read dispatch has already proved this needs a snapshot. Keep its pending-read admission
-    // until a slot is available, so at most four materialized results can wait here. Small reads
-    // bypass this queue; uploads and mutations still fail admission before dispatching side effects.
     if (bytes > MAX_RUNTIME_PAYLOAD_BYTES)
       return Promise.reject(
         new ApplicationCommandError(
@@ -352,50 +355,74 @@ export class RuntimePayloadTransfers {
           'Payload transfer exceeds the temporary byte budget.'
         )
       )
+    const busy = (): ApplicationCommandError =>
+      new ApplicationCommandError(
+        'payload-capacity-busy',
+        'Payload transfer capacity is temporarily unavailable.'
+      )
+    if (this.transferWaiters.size === 0 && this.canAdmit(lease, bytes)) {
+      this.authorize(caller, lease)
+      signal.throwIfAborted()
+      return Promise.resolve(this.admit(channel, lease, bytes))
+    }
+    if (this.transferWaiters.size >= MAX_WAITING) return Promise.reject(busy())
     return new Promise<Transfer>((resolve, reject) => {
       const cleanup = (): void => {
-        this.readTransferWaiters.delete(waiter)
-        lease.signal.removeEventListener('abort', abort)
+        this.transferWaiters.delete(waiter)
+        clearTimeout(timeout)
+        signal.removeEventListener('abort', abort)
       }
       const abort = (): void => {
         cleanup()
-        reject(this.callerReleased())
-        this.drainReadTransfers()
+        reject(lease.signal.aborted ? this.callerReleased() : signal.reason)
+        this.drainTransfers()
       }
-      const waiter: ReadTransferWaiter = {
+      const timeout = setTimeout(() => {
+        cleanup()
+        reject(busy())
+        this.drainTransfers()
+      }, ADMISSION_WAIT_MS)
+      timeout.unref()
+      const waiter: TransferWaiter = {
+        lease,
         bytes,
         grant: () => {
           cleanup()
           try {
             this.authorize(caller, lease)
-            // Reserve both resources synchronously before resolving; another reader cannot take
-            // the granted slot or bytes before this continuation starts publishing its snapshot.
-            const entry = this.admit(channel, lease)
-            this.reserve(entry, bytes)
-            resolve(entry)
+            signal.throwIfAborted()
+            resolve(this.admit(channel, lease, bytes))
           } catch (error) {
             reject(error)
           }
         }
       }
-      this.readTransferWaiters.add(waiter)
-      lease.signal.addEventListener('abort', abort, { once: true })
-      if (lease.signal.aborted) abort()
-      else this.drainReadTransfers()
+      this.transferWaiters.add(waiter)
+      signal.addEventListener('abort', abort, { once: true })
+      if (signal.aborted) abort()
+      else this.drainTransfers()
     })
   }
 
-  private drainReadTransfers(): void {
-    for (const waiter of this.readTransferWaiters) {
-      if (this.entries.size >= MAX_TRANSFERS || this.reservedBytes + waiter.bytes > MAX_TEMP_BYTES)
-        return
+  private canAdmit(lease: ApplicationCallerLease, bytes: number): boolean {
+    return (
+      !this.documents.has(lease) &&
+      this.entries.size < MAX_RUNTIME_PAYLOAD_TRANSFERS &&
+      this.reservedBytes + bytes <= MAX_TEMP_BYTES
+    )
+  }
+
+  private drainTransfers(): void {
+    // A busy document cannot use capacity yet. Among eligible documents, keep the oldest
+    // waiter first even if a smaller transfer could fit in the remaining budget.
+    for (const waiter of this.transferWaiters) {
+      if (this.documents.has(waiter.lease)) continue
+      if (!this.canAdmit(waiter.lease, waiter.bytes)) break
       waiter.grant()
     }
   }
 
-  private admit(channel: string, lease: ApplicationCallerLease): Transfer {
-    if (this.entries.size >= MAX_TRANSFERS)
-      throw new Error('Payload transfer capacity is temporarily unavailable.')
+  private admit(channel: string, lease: ApplicationCallerLease, reservation: number): Transfer {
     const close = (reason: 'expired' | 'caller-release'): void => {
       void this.release(entry, reason).catch(() => logger.warn('temporary payload cleanup failed'))
     }
@@ -407,6 +434,7 @@ export class RuntimePayloadTransfers {
       startedAt: Date.now(),
       dispatched: false,
       bytes: 0,
+      reservedBytes: reservation,
       offset: 0,
       busy: false,
       closed: false,
@@ -415,20 +443,10 @@ export class RuntimePayloadTransfers {
     }
     this.startLifetime(entry)
     this.entries.set(entry.id, entry)
+    this.documents.set(lease, entry)
+    this.reservedBytes += reservation
     lease.signal.addEventListener('abort', entry.abort, { once: true })
     return entry
-  }
-
-  private async activate(entry: Transfer, caller: CallerContext): Promise<void> {
-    while (this.documents.has(entry.lease)) {
-      await new Promise<void>((resolve) => {
-        entry.wake = resolve
-      })
-      entry.wake = undefined
-      this.authorize(caller, entry.lease, entry)
-    }
-    this.authorize(caller, entry.lease, entry)
-    this.documents.set(entry.lease, entry)
   }
 
   private async use<T>(entry: Transfer, operation: () => Promise<T>): Promise<T> {
@@ -516,18 +534,6 @@ export class RuntimePayloadTransfers {
     }
   }
 
-  private reserve(entry: Transfer, bytes: number): void {
-    if (
-      bytes > MAX_RUNTIME_PAYLOAD_BYTES ||
-      this.reservedBytes - entry.bytes + bytes > MAX_TEMP_BYTES
-    )
-      throw new Error('Payload transfer exceeds the temporary byte budget.')
-    const releasedBytes = entry.bytes - bytes
-    this.reservedBytes += bytes - entry.bytes
-    entry.bytes = bytes
-    if (releasedBytes > 0) this.drainReadTransfers()
-  }
-
   private descriptor(entry: Transfer): RuntimePayloadDescriptor {
     return { $payload: { snapshotId: entry.id, byteLength: entry.bytes } }
   }
@@ -544,11 +550,15 @@ export class RuntimePayloadTransfers {
     if (encoded === undefined && bytes <= RUNTIME_PAYLOAD_INLINE_BYTES) return result
     entry.mode = 'publishing'
     this.startLifetime(entry)
-    if (bytes > entry.bytes) this.reserve(entry, bytes)
+    if (bytes > entry.reservedBytes)
+      throw new Error('Payload transfer exceeds the temporary byte budget.')
     if (!entry.file) await this.createFile(entry)
     // The JSON string captures one immutable revision before asynchronous file writes begin.
     await entry.file!.truncate(0)
-    this.reserve(entry, bytes)
+    this.reservedBytes -= entry.reservedBytes - bytes
+    entry.bytes = bytes
+    entry.reservedBytes = bytes
+    this.drainTransfers()
     for (let position = 0, offset = 0; position < serialized.length;) {
       let end = Math.min(position + RUNTIME_PAYLOAD_PAGE_BYTES / 4, serialized.length)
       const last = serialized.charCodeAt(end - 1)
@@ -661,19 +671,16 @@ export class RuntimePayloadTransfers {
     }
     entry.closed = true
     entry.cancelExecution?.()
-    entry.wake?.()
     clearTimeout(entry.idleTimer)
     clearTimeout(entry.lifetimeTimer)
     entry.lease.signal.removeEventListener('abort', entry.abort)
     entry.releasing = (async () => {
       await entry.pending.catch(() => undefined)
       await this.removeFile(entry)
-      this.reservedBytes -= entry.bytes
+      this.reservedBytes -= entry.reservedBytes
       this.entries.delete(entry.id)
       if (this.documents.get(entry.lease) === entry) this.documents.delete(entry.lease)
-      for (const waiting of this.entries.values())
-        if (waiting.lease === entry.lease) waiting.wake?.()
-      this.drainReadTransfers()
+      this.drainTransfers()
       if (this.entries.size === 0 && this.root) {
         const root = this.root
         this.root = undefined

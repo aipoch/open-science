@@ -1812,16 +1812,34 @@ if (process.argv.includes('--version')) {
             ? rawPrompt.slice(controlStart)
             : rawPrompt
       await captureProviderPrompt(context.params.sessionId, prompt)
+      const storageFollowup = rawPrompt.match(/Continue storage conversation \d+\./gu)?.at(-1)
+      if (storageFollowup) {
+        await context.client.notify(acp.methods.client.session.update, {
+          sessionId: context.params.sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            messageId: `e2e-storage-${fixtureInstanceId}${nextMessageId++}`,
+            content: { type: 'text', text: `Saved reply: ${storageFollowup}` }
+          }
+        })
+        return { stopReason: 'end_turn' }
+      }
       // Keep real imported history in the request, but route this opt-in performance turn before
       // any historical text can match another fixture. This branch never executes a tool.
       if (rawPrompt.includes(OFFICIAL_SCIENCE_UI_STREAM_PROMPT)) {
+        const concurrentSession = rawPrompt.match(
+          /(Session \d+\.) Run the official science UI storage stream\./u
+        )?.[1]
+        const completion = concurrentSession
+          ? `Official science UI stream complete. ${concurrentSession}`
+          : 'Official science UI stream complete.'
         const messageId = `e2e-official-ui-${fixtureInstanceId}${nextMessageId++}`
         for (let chunk = 0; chunk < 64; chunk += 1) {
           const prefix =
             chunk === 0
               ? 'Official science UI stream begins.\n\n'
               : `### Observation ${chunk + 1}\n\n`
-          const suffix = chunk === 63 ? '\n\nOfficial science UI stream complete.\n' : '\n\n'
+          const suffix = chunk === 63 ? `\n\n${completion}\n` : '\n\n'
           const sentence = 'The recorded analysis remains available while this response is saved. '
           const text =
             prefix + sentence.repeat(10).slice(0, 512 - prefix.length - suffix.length) + suffix

@@ -267,7 +267,10 @@
     "Science package attachments": "Pièces jointes du paquet Science",
     "These supplemental files and resources were shared with the research package to help you review the methods and results.": "Les fichiers et ressources complémentaires de ce paquet Science vous aident à examiner les méthodes et les résultats.",
     "Open introduction.md for notes on what is included and how to use it.": "Ouvrez introduction.md pour savoir ce que contient le paquet et comment l’utiliser.",
-    "Move or delete the files in this category first.": "Déplacez ou supprimez d’abord les fichiers de cette catégorie.",
+    "Delete folder “{{name}}”?": "Supprimer le dossier « {{name}} » ?",
+    "Subfolders: {{folders}} · Files: {{files}}": "Sous-dossiers : {{folders}} · Fichiers : {{files}}",
+    "This will permanently delete the folder and its contents from this Session. This cannot be undone. Original files on your computer will not be affected.": "Le dossier et son contenu seront définitivement supprimés de cette session. Cette action est irréversible. Les fichiers d’origine sur votre ordinateur seront conservés.",
+    "Could not delete the folder. Review the attachments and try again.": "Impossible de supprimer le dossier. Vérifiez les pièces jointes et réessayez.",
     "Insert attachment link": "Insérer un lien vers une pièce jointe",
     "Type @ to link to an included file or resource.": "Saisissez @ pour créer un lien vers un fichier ou une ressource inclus.",
     "Resource ID": "Identifiant de la ressource",
@@ -303,7 +306,6 @@
     "Upload folder": "Téléverser un dossier",
     "Upload options": "Options de téléversement",
     "Upload to {{name}}": "Téléverser dans « {{name}} »",
-    "Delete the subfolders first.": "Supprimez d’abord les sous-dossiers.",
     "Use introduction.md to explain what is included and how to use it. It opens automatically in the preview sidebar when readers open the imported conversation.": "Précisez dans introduction.md ce qui est inclus et comment l’utiliser. Le fichier s’ouvre automatiquement dans le panneau latéral d’aperçu à l’ouverture de la conversation importée.",
     "For images or resources outside the package, use a full HTTPS URL that readers can access.": "Pour les images ou les ressources externes au paquet, utilisez une URL HTTPS complète accessible aux lecteurs.",
     "Choose a local .md file to replace the contents of introduction.md": "Choisissez un fichier .md local pour remplacer le contenu de introduction.md",
@@ -8434,6 +8436,7 @@
     "Open conversation: {{title}}": "Ouvrir la conversation: {{title}}",
     "Conversation selection": "Sélection de conversation",
     "Some conversation changes could not be confirmed as saved. Review the affected conversations and retry before closing the app.": "L’enregistrement de certaines modifications de conversation n’a pas pu être confirmé. Vérifiez les conversations concernées et réessayez avant de fermer l’application.",
+    "Changes to this conversation could not be saved. Check free disk space and write access to the data folder, then retry.": "Les modifications de cette conversation n’ont pas pu être enregistrées. Vérifiez l’espace disque disponible et les droits d’écriture sur le dossier de données, puis réessayez.",
     "Open-Science could not save the latest conversation changes. Retry before closing the app.": "Open-Science n’a pas pu enregistrer les dernières modifications des conversations. Réessayez avant de fermer l’application.",
     "This conversation changed in another window. Local changes are retained. Review the conversation, then retry or discard the retained changes.": "Cette conversation a été modifiée dans une autre fenêtre. Les modifications locales sont conservées. Vérifiez la conversation, puis réessayez ou abandonnez les modifications conservées.",
     "Discard retained changes for {{title}}": "Abandonner les modifications conservées pour {{title}}",
@@ -9726,6 +9729,12 @@
     "Reference lookup failed. Try again.": "La recherche de références a échoué. Réessayez.",
     "The returned metadata has no title.": "Les métadonnées renvoyées n’ont pas de titre.",
     "Metadata source": "Source de métadonnées",
-    "{{source}} is temporarily unavailable. Try again later.": "{{source}} est temporairement indisponible. Réessayez plus tard."
+    "{{source}} is temporarily unavailable. Try again later.": "{{source}} est temporairement indisponible. Réessayez plus tard.",
+    "Session package attachment": "Pièce jointe du paquet de session",
+    "Extracting attachment…": "Extraction de la pièce jointe…",
+    "Extracted": "Extraction terminée",
+    "Reused extracted files": "Fichiers extraits réutilisés",
+    "Files in archive": "Fichiers de l’archive",
+    "Could not prepare attachment preview": "Impossible de préparer l’aperçu de la pièce jointe"
   }
 }

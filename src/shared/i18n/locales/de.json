@@ -266,7 +266,10 @@
     "Science package attachments": "Anhänge des Science-Pakets",
     "These supplemental files and resources were shared with the research package to help you review the methods and results.": "Diese ergänzenden Dateien und Ressourcen wurden mit dem Science-Paket geteilt, damit Sie die Methoden und Ergebnisse nachvollziehen können.",
     "Open introduction.md for notes on what is included and how to use it.": "In introduction.md steht, was enthalten ist und wie Sie es verwenden können.",
-    "Move or delete the files in this category first.": "Verschieben oder löschen Sie zuerst die Dateien in dieser Kategorie.",
+    "Delete folder “{{name}}”?": "Ordner „{{name}}“ löschen?",
+    "Subfolders: {{folders}} · Files: {{files}}": "Unterordner: {{folders}} · Dateien: {{files}}",
+    "This will permanently delete the folder and its contents from this Session. This cannot be undone. Original files on your computer will not be affected.": "Der Ordner und sein Inhalt werden dauerhaft aus dieser Sitzung gelöscht. Dies kann nicht rückgängig gemacht werden. Die Originaldateien auf Ihrem Computer bleiben erhalten.",
+    "Could not delete the folder. Review the attachments and try again.": "Der Ordner konnte nicht gelöscht werden. Prüfen Sie die Anhänge und versuchen Sie es erneut.",
     "Insert attachment link": "Anhangslink einfügen",
     "Type @ to link to an included file or resource.": "Geben Sie @ ein, um eine enthaltene Datei oder Ressource zu verlinken.",
     "Resource ID": "Ressourcen-ID",
@@ -302,7 +305,6 @@
     "Upload folder": "Ordner hochladen",
     "Upload options": "Uploadoptionen",
     "Upload to {{name}}": "In „{{name}}“ hochladen",
-    "Delete the subfolders first.": "Löschen Sie zuerst die Unterordner.",
     "Use introduction.md to explain what is included and how to use it. It opens automatically in the preview sidebar when readers open the imported conversation.": "Erklären Sie in introduction.md, was enthalten ist und wie man es verwendet. Wenn Leser die importierte Konversation öffnen, wird die Datei automatisch in der Vorschau-Seitenleiste geöffnet.",
     "For images or resources outside the package, use a full HTTPS URL that readers can access.": "Verwenden Sie für Bilder oder Ressourcen außerhalb des Pakets eine vollständige HTTPS-URL, auf die die Lesenden zugreifen können.",
     "Choose a local .md file to replace the contents of introduction.md": "Lokale .md-Datei auswählen, um den Inhalt von introduction.md zu ersetzen",
@@ -8258,6 +8260,7 @@
     "Open conversation: {{title}}": "Konversation öffnen: {{title}}",
     "Conversation selection": "Konversationsauswahl",
     "Some conversation changes could not be confirmed as saved. Review the affected conversations and retry before closing the app.": "Für einige Konversationsänderungen konnte das Speichern nicht bestätigt werden. Prüfen Sie die betroffenen Konversationen und versuchen Sie es erneut, bevor Sie die App schließen.",
+    "Changes to this conversation could not be saved. Check free disk space and write access to the data folder, then retry.": "Die Änderungen an dieser Konversation konnten nicht gespeichert werden. Prüfe den freien Speicherplatz und die Schreibberechtigung für den Datenordner. Versuche es dann erneut.",
     "Open-Science could not save the latest conversation changes. Retry before closing the app.": "Open-Science konnte die letzten Konversationsänderungen nicht speichern. Versuchen Sie es erneut, bevor Sie die App schließen.",
     "This conversation changed in another window. Local changes are retained. Review the conversation, then retry or discard the retained changes.": "Diese Konversation wurde in einem anderen Fenster geändert. Lokale Änderungen bleiben erhalten. Prüfen Sie die Konversation und versuchen Sie es erneut oder verwerfen Sie die aufbewahrten Änderungen.",
     "Discard retained changes for {{title}}": "Aufbewahrte Änderungen für {{title}} verwerfen",
@@ -9536,6 +9539,12 @@
     "Reference lookup failed. Try again.": "Die Literaturrecherche ist fehlgeschlagen. Versuchen Sie es erneut.",
     "The returned metadata has no title.": "Die zurückgegebenen Metadaten haben keinen Titel.",
     "Metadata source": "Metadatenquelle",
-    "{{source}} is temporarily unavailable. Try again later.": "{{source}} ist vorübergehend nicht verfügbar. Versuchen Sie es später erneut."
+    "{{source}} is temporarily unavailable. Try again later.": "{{source}} ist vorübergehend nicht verfügbar. Versuchen Sie es später erneut.",
+    "Session package attachment": "Sitzungspaket-Anhang",
+    "Extracting attachment…": "Anhang wird entpackt…",
+    "Extracted": "Entpackt",
+    "Reused extracted files": "Entpackte Dateien wiederverwendet",
+    "Files in archive": "Dateien im Archiv",
+    "Could not prepare attachment preview": "Vorschau des Anhangs konnte nicht vorbereitet werden"
   }
 }

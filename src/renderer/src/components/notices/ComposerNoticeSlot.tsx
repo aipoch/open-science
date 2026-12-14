@@ -75,12 +75,14 @@ const ComposerFailureNoticeSlot = ({
   notices,
   handlers,
   onDismiss,
-  primaryButton
+  primaryButton,
+  secondaryButton
 }: {
   notices: readonly ComposerNotice[]
   handlers: NoticeActionHandlers
   onDismiss?: (notice: ComposerNotice) => void
   primaryButton?: NoticeProps['primaryButton']
+  secondaryButton?: NoticeProps['secondaryButton']
 }): React.JSX.Element | null => {
   const { t } = useTranslation()
   const agentFrameworkId = useSettingsStore((state) =>
@@ -420,6 +422,7 @@ const ComposerFailureNoticeSlot = ({
         data-prompt-message-id={current.promptMessageId}
         data-notice-category={current.failure.category}
         level={presentation.level}
+        secondaryButton={secondaryButton}
         primaryButton={primaryButton ? { variant: 'default', ...primaryButton } : undefined}
         className="mb-2 min-w-0 gap-2 [&_pre]:max-h-40 [&_pre]:overflow-auto"
         content={
@@ -508,7 +511,10 @@ export const ComposerNoticeSlot = ({
   ...props
 }: Parameters<typeof ComposerFailureNoticeSlot>[0] & {
   draftConflict?: Pick<NoticeProps, 'description' | 'dismissButton'>
-  persistence?: Pick<NoticeProps, 'role' | 'level' | 'title' | 'description' | 'primaryButton'>
+  persistence?: Pick<
+    NoticeProps,
+    'role' | 'level' | 'title' | 'description' | 'primaryButton' | 'secondaryButton'
+  >
 }): React.JSX.Element => (
   <>
     {draftConflict ? <Notice {...draftConflict} inline level="info" /> : null}
@@ -525,6 +531,7 @@ export const ComposerNoticeSlot = ({
         ]}
         handlers={{}}
         primaryButton={persistence.primaryButton}
+        secondaryButton={persistence.secondaryButton}
       />
     ) : persistence ? (
       <Notice {...persistence} inline className="mb-2" />

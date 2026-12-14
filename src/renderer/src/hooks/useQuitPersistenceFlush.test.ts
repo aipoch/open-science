@@ -59,6 +59,44 @@ afterEach(() => {
 })
 
 describe('completeQuitPersistenceFlush', () => {
+  it('checks observed terminal write failures offline and queries Main again on ordinary quit', async () => {
+    let request!: (value: { requestId: string; recoveryReopen?: true }) => void
+    const sendFlushResponse = vi.fn()
+    const listRuntimeTerminalFailures = vi.fn().mockRejectedValue(new Error('offline'))
+    vi.stubGlobal('window', {
+      api: {
+        sessions: {
+          onFlushRequest: (listener: typeof request) => {
+            request = listener
+            return vi.fn()
+          },
+          sendFlushResponse,
+          listRuntimeTerminalFailures
+        }
+      }
+    })
+    const { rerender, unmount } = renderHook(
+      (blocked: boolean) => useQuitPersistenceFlush(blocked),
+      { initialProps: true }
+    )
+    request({ requestId: 'blocked', recoveryReopen: true })
+    await vi.waitFor(() =>
+      expect(sendFlushResponse).toHaveBeenCalledWith({ requestId: 'blocked', status: 'failed' })
+    )
+    rerender(false)
+    request({ requestId: 'clear', recoveryReopen: true })
+    await vi.waitFor(() =>
+      expect(sendFlushResponse).toHaveBeenCalledWith({ requestId: 'clear', status: 'completed' })
+    )
+    expect(listRuntimeTerminalFailures).not.toHaveBeenCalled()
+    request({ requestId: 'ordinary' })
+    await vi.waitFor(() =>
+      expect(sendFlushResponse).toHaveBeenCalledWith({ requestId: 'ordinary', status: 'failed' })
+    )
+    expect(listRuntimeTerminalFailures).toHaveBeenCalledOnce()
+    unmount()
+  })
+
   it('limits the offline drain to the recovery request and still blocks a failed local save', async () => {
     let request!: (value: { requestId: string; recoveryReopen?: true }) => void
     const sendFlushResponse = vi.fn()
@@ -239,6 +277,46 @@ describe('completeQuitPersistenceFlush', () => {
     expect(flushSessionPersistence).toHaveBeenCalledOnce()
     expect(flushPreviewPersistence).toHaveBeenCalledOnce()
     expect(result.current.notice).toBeUndefined()
+  })
+
+  it('keeps quit blocked through Retry until Main confirms its terminal writes', async () => {
+    let notifyFlush!: (request: { requestId: string }) => void
+    let notifyAborted!: (event: { reason: 'renderer-failed' }) => void
+    const sendFlushResponse = vi.fn()
+    const listRuntimeTerminalFailures = vi
+      .fn()
+      .mockResolvedValue([{ terminalCommitFailure: 'storage' }])
+    vi.stubGlobal('window', {
+      api: {
+        sessions: {
+          onFlushRequest: (listener: typeof notifyFlush) => {
+            notifyFlush = listener
+            return vi.fn()
+          },
+          onFlushAborted: (listener: typeof notifyAborted) => {
+            notifyAborted = listener
+            return vi.fn()
+          },
+          sendFlushResponse,
+          listRuntimeTerminalFailures
+        }
+      }
+    })
+    const { result } = renderHook(() => useQuitPersistenceFlush())
+    notifyFlush({ requestId: 'quit' })
+    await vi.waitFor(() =>
+      expect(sendFlushResponse).toHaveBeenCalledWith({ requestId: 'quit', status: 'failed' })
+    )
+    act(() => notifyAborted({ reason: 'renderer-failed' }))
+    await expect(result.current.retryPersistence()).rejects.toThrow()
+    expect(result.current.notice).toEqual({ reason: 'renderer-failed' })
+    listRuntimeTerminalFailures.mockResolvedValue([{ terminalCommitFailure: 'missing-record' }])
+    await act(() => result.current.retryPersistence())
+    expect(result.current.notice).toBeUndefined()
+    notifyFlush({ requestId: 'retry' })
+    await vi.waitFor(() =>
+      expect(sendFlushResponse).toHaveBeenCalledWith({ requestId: 'retry', status: 'completed' })
+    )
   })
 
   it('keeps the failed quit notice when a complete persistence retry still fails', async () => {
