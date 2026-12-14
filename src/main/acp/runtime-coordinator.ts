@@ -235,6 +235,7 @@ class AcpRuntimeCoordinator {
   private skillsReloadGeneration = 0
   private configurationGeneration = 0
   private readonly sessionRuntimes = new Map<string, AcpRuntime>()
+  private readonly foregroundSessions = new Map<AbortSignal, readonly string[]>()
   private readonly fullAccessSubscriptions = new Map<string, Set<() => void>>()
   private readonly sessionConnectionStatuses = new Map<string, AcpStateSnapshot['status']>()
   private readonly permissionRuntimes = new Map<string, AcpRuntime>()
@@ -3108,10 +3109,50 @@ class AcpRuntimeCoordinator {
     ])
   }
 
+  // A desktop document can show two conversations. Remember their logical ids
+  // even before attachment so a reconnect or model change follows the selection.
+  setForegroundSessions(document: AbortSignal, sessionIds: readonly string[]): void {
+    if (document.aborted) return
+    if (!this.foregroundSessions.has(document)) {
+      if (!sessionIds.length) return
+      document.addEventListener(
+        'abort',
+        () => {
+          this.updateForeground(() => this.foregroundSessions.delete(document))
+        },
+        { once: true }
+      )
+    }
+    this.updateForeground(() => this.foregroundSessions.set(document, sessionIds))
+  }
+
+  private foregroundRuntimes(): Set<AcpRuntime> {
+    const runtimes = new Set<AcpRuntime>()
+    for (const sessions of this.foregroundSessions.values()) {
+      for (const id of sessions) {
+        const runtime = this.sessionRuntimes.get(id)
+        if (runtime) runtimes.add(runtime)
+      }
+    }
+    return runtimes
+  }
+
+  private updateForeground(change: () => void): void {
+    const before = this.foregroundRuntimes()
+    change()
+    const after = this.foregroundRuntimes()
+    // Remove newly visible connections from the idle cache before adding old
+    // ones, otherwise the capacity limit could evict the new foreground.
+    for (const runtime of after) if (!before.has(runtime)) runtime.setForeground(true)
+    for (const runtime of before) if (!after.has(runtime)) runtime.setForeground(false)
+  }
+
   private setSessionRuntime(sessionId: string, runtime: AcpRuntime | undefined): void {
     if (this.sessionRuntimes.get(sessionId) === runtime) return
-    if (runtime) this.sessionRuntimes.set(sessionId, runtime)
-    else this.sessionRuntimes.delete(sessionId)
+    this.updateForeground(() => {
+      if (runtime) this.sessionRuntimes.set(sessionId, runtime)
+      else this.sessionRuntimes.delete(sessionId)
+    })
     for (const rebind of this.fullAccessSubscriptions.get(sessionId) ?? []) rebind()
   }
 

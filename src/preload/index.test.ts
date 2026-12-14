@@ -294,6 +294,7 @@ describe('preload bridge — public surface inventory', () => {
       'acp.revokePermissionGrant',
       'acp.saveAsSkill',
       'acp.sendPrompt',
+      'acp.setForegroundSessions',
       'acp.setPermissionProfile',
       'acp.steerFollowUp',
       'artifacts.cancelReproducibilityCheck',

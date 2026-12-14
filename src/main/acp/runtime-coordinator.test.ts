@@ -367,6 +367,7 @@ const createFakeRuntime = (options: {
     requestRetirement,
     requestProviderReconnect,
     requestIdleRelease: vi.fn(),
+    setForeground: vi.fn(),
     applyReasoningEffortChange,
     applyModelChange,
     captureBackend,
@@ -506,6 +507,26 @@ describe('full-access subscriptions across runtime ownership', () => {
     return { coordinator, created }
   }
 
+  it('moves foreground protection with the logical Session during a model change', async () => {
+    const { coordinator, created } = setup()
+    const document = new AbortController()
+    coordinator.setForegroundSessions(document.signal, ['session'])
+    await coordinator.createSession({ agentTarget: target })
+    const old = created.at(-1)!.runtime
+    expect(old.setForeground).toHaveBeenCalledExactlyOnceWith(true)
+    await coordinator.resumeSession({
+      sessionId: 'session',
+      cwd: '/workspace',
+      agentTarget: { ...target, model: 'new' }
+    })
+    const current = created.at(-1)!.runtime
+    expect(current).not.toBe(old)
+    expect(old.setForeground).toHaveBeenLastCalledWith(false)
+    expect(current.setForeground).toHaveBeenCalledExactlyOnceWith(true)
+    document.abort()
+    expect(current.setForeground).toHaveBeenLastCalledWith(false)
+  })
+
   it('follows a full-to-full handoff and ignores the old owner before notifying a downgrade', async () => {
     const { coordinator, created } = setup()
     await coordinator.createSession({ agentTarget: target })
@@ -611,6 +632,35 @@ describe('full-access subscriptions across runtime ownership', () => {
 })
 
 describe('AcpRuntimeCoordinator', () => {
+  it('holds a shared runtime until the last pane or document releases it', async () => {
+    const runtimes: AcpRuntime[] = []
+    const coordinator = new AcpRuntimeCoordinator((callbacks) => {
+      const { runtime } = createFakeRuntime({
+        frameworkId: 'pi',
+        sessionIds: ['A', 'B'],
+        callbacks
+      })
+      runtimes.push(runtime)
+      return runtime
+    })
+    const first = new AbortController()
+    const second = new AbortController()
+    await coordinator.createSession()
+    await coordinator.createSession()
+    expect(runtimes).toHaveLength(1)
+    const { setForeground } = runtimes[0]
+    coordinator.setForegroundSessions(first.signal, ['A'])
+    coordinator.setForegroundSessions(first.signal, ['A', 'B'])
+    coordinator.setForegroundSessions(second.signal, ['B'])
+    coordinator.setForegroundSessions(first.signal, [])
+    first.abort()
+    expect(setForeground).toHaveBeenCalledExactlyOnceWith(true)
+    second.abort()
+    coordinator.setForegroundSessions(second.signal, ['A'])
+    expect(setForeground).toHaveBeenCalledTimes(2)
+    expect(setForeground).toHaveBeenLastCalledWith(false)
+  })
+
   it('releases an unaccepted context reset so retry can prepare history before sending', async () => {
     const session = materializeSessionConversationGraph({
       id: 'session-1',
