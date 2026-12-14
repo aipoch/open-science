@@ -25,10 +25,8 @@ vi.mock('../lib/acp/workspace-events', () => ({
   resumeAutoReviewsAfterQuitAbort,
   suppressAutoReviewsForQuit: vi.fn()
 }))
-vi.mock('../lib/acp/workspace-runtime-event-owner', () => ({
-  drainWorkspaceRuntimeEventsForQuit
-}))
 vi.mock('../lib/acp/useWorkspaceAgentRuntime', () => ({
+  drainWorkspaceRuntimeEventsForQuit,
   drainWorkspaceRuntimeEventsForPersistence
 }))
 vi.mock('../lib/session-persistence/session-persistence', () => ({

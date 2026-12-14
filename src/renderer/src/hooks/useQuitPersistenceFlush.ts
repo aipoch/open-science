@@ -11,8 +11,10 @@ import {
   resumeAutoReviewsAfterQuitAbort,
   suppressAutoReviewsForQuit
 } from '../lib/acp/workspace-events'
-import { drainWorkspaceRuntimeEventsForPersistence } from '../lib/acp/useWorkspaceAgentRuntime'
-import { drainWorkspaceRuntimeEventsForQuit } from '../lib/acp/workspace-runtime-event-owner'
+import {
+  drainWorkspaceRuntimeEventsForPersistence,
+  drainWorkspaceRuntimeEventsForQuit
+} from '../lib/acp/useWorkspaceAgentRuntime'
 import { flushPreviewPersistence } from '../lib/preview-persistence/preview-persistence'
 import { flushSessionPersistence } from '../lib/session-persistence/session-persistence'
 import { flushComposerDrafts } from '../pages/workspace/composer-draft-storage'
