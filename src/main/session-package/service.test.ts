@@ -2020,6 +2020,45 @@ it(
           createdAt: 1,
           updatedAt: 2,
           rawOutput: { cursor: 'notebook-plot-position', value: 4 }
+        },
+        {
+          id: 'search',
+          executionInvocationId: 'search-id',
+          kind: 'tool',
+          title: 'Web Search',
+          status: 'completed',
+          appOwned: true,
+          providerToolName: 'mcp__open_science_web__web_search',
+          promptMessageId: 'prompt-1',
+          eventIds: [],
+          sortIndex: 3,
+          createdAt: 1,
+          updatedAt: 2,
+          rawOutput: {
+            schema: 'open-science.web.v1',
+            operation: 'search',
+            invocation_id: 'search-id',
+            status: 'ok',
+            request: { query: 'public science' },
+            retrieved_at: '2026-12-03T01:42:57.000Z',
+            duration_ms: 4,
+            sources: [],
+            returned_count: 0
+          },
+          webInvocation: {
+            attempt: 1,
+            configGeneration: 'generation',
+            searchAttempts: [
+              {
+                index: 1,
+                provider: { id: 'exa', auth_mode: 'anonymous', data_policy_version: 'v1' },
+                execution: 'direct_search',
+                started_at: '2026-12-03T01:42:57.000Z',
+                duration_ms: 4,
+                status: 'ok'
+              }
+            ]
+          }
         }
       ],
       messages: [

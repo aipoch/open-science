@@ -153,6 +153,18 @@ const prepareAllowedFetch = (): ReturnType<typeof prepareWebEvidence> =>
   })
 
 describe('portable Web evidence policy and provenance', () => {
+  it('checks credentials alongside public Web authentication modes', async () => {
+    const { plan } = await prepareWebEvidence(session(searchResult()), {
+      resolvePolicy: resolveSessionPackageWebPolicy
+    })
+    const check = (value: unknown): void => assertWebDerivedTextSafe(JSON.stringify(value), plan)
+    expect(() => check({ auth_mode: 'api_key', providerAuthMode: 'platform' })).not.toThrow()
+    expect(() => check({ auth_mode: 'private-value' })).toThrow(/sharing policy/)
+    expect(() => check({ auth_mode: 'api_key', api_key: 'private-value' })).toThrow(
+      /sharing policy/
+    )
+  })
+
   it('omits Web content by default without changing private history', async () => {
     const original = session(searchResult(), fetchResult())
     const before = structuredClone(original)

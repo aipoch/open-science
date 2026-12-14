@@ -1,6 +1,6 @@
 import { usesExtendedSearchProtocol } from '../../shared/web-tools'
 import { createHash, randomUUID } from 'node:crypto'
-import { redactSensitiveText } from '@aipoch/diagnostics'
+import { REDACTED_MARKER, redactSensitiveText } from '@aipoch/diagnostics'
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import type { PersistedToolActivity } from '../../shared/session-message-contract'
 import {
@@ -153,8 +153,10 @@ const projectWebDetails = <T extends PersistedToolActivity>(
   delete next.toolContent
   delete next.terminalOutput
   delete next.toolLocations
+  // The session reader restores evidence before frame bindings. Append it in the same
+  // position on initial export and re-export so unchanged sessions keep their checksum.
+  delete next.packageWebEvidence
   if (packet) next.packageWebEvidence = clone(packet)
-  else delete next.packageWebEvidence
   if (next.webInvocation) {
     delete next.webInvocation.retryEligible
     delete next.webInvocation.searchDispatches
@@ -927,7 +929,13 @@ export function containsWebRuntimeData(
 }
 
 export function assertWebDerivedTextSafe(value: string, plan: WebEvidenceProjectionPlan): void {
-  if (redactSensitiveText(value) !== value) throw new WebEvidencePolicyError()
+  // The diagnostic redactor treats auth fields as secrets. Mask only the public authentication
+  // modes in the scan copy and keep the original text for the sharing policy and checksums.
+  const scan = value.replace(
+    /("(?:auth_mode|providerAuthMode)"\s*:\s*)"(?:anonymous|api_key|platform|managed)"/g,
+    `$1"${REDACTED_MARKER}"`
+  )
+  if (redactSensitiveText(scan) !== scan) throw new WebEvidencePolicyError()
   for (const id of plan.shortContentCopies.keys())
     if (containsShortWebContent(value, plan, id)) throw new WebEvidencePolicyError()
   for (const [id, restricted] of plan.restrictedText)

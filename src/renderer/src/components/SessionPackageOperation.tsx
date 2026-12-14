@@ -1432,7 +1432,7 @@ export const SessionPackageOperation = ({
                               tone="amber"
                               description={packageErrorText(error ?? operation.error, t)}
                             />
-                            {operation.state === 'failed' && !operation.exportBlocked ? (
+                            {operation.state === 'failed' && operation.kind !== 'export' ? (
                               <details className="min-w-0 pt-0.5 text-xs text-muted-foreground open:basis-full">
                                 <summary className="w-fit cursor-pointer rounded-sm hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
                                   {t('Details')}

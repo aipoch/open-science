@@ -186,6 +186,7 @@ const sensitiveReviewTimeoutMs = 10 * 60_000
 
 // Exact application-owned messages only: parser and filesystem errors can contain research data.
 const safeFailureMessages = new Set([
+  'Required Web execution evidence cannot be shared under the current data policy.',
   'Legacy file references must have immutable Versions before packaging.',
   'Session or Notebook references missing file evidence.',
   'Session package exceeds the file count limit.',
@@ -1369,6 +1370,12 @@ export class SessionPackageDesktop {
     if (request) {
       let message: string | undefined
       switch (detail) {
+        case 'Required Web execution evidence cannot be shared under the current data policy.':
+          throw blocked(
+            translate(
+              'This session contains web records that cannot be shared. Choose Export conversation from the session menu to save the messages.'
+            )
+          )
         case 'Legacy file references must have immutable Versions before packaging.':
         case 'Legacy attachments must have immutable Versions before packaging.':
           throw blocked(
@@ -1438,12 +1445,11 @@ export class SessionPackageDesktop {
         message = translate(
           'The package could not be saved in this folder. Choose a writable folder and export again.'
         )
-      throw new Error(
-        message ??
-          translate(
-            'Could not export this session. Try again. If the problem persists, export a diagnostic package from the session menu.'
-          ),
-        { cause: error }
+      if (message) throw new Error(message, { cause: error })
+      throw blocked(
+        translate(
+          'Could not create the session package. Export diagnostics from the session menu for troubleshooting.'
+        )
       )
     }
     if (detail.startsWith('Wait for') || detail.includes('changed during export'))
