@@ -3433,8 +3433,19 @@ test('validates local resources and exports selected session resources flat', as
   await dialog.getByRole('tab', { name: 'Specialists', exact: true }).click()
   await specialist.uncheck()
   await dialog.getByRole('button', { name: 'Choose save location…' }).click()
-  await expect(dialog.getByText('Package operation cancelled', { exact: true })).toBeVisible()
+  // Cancelling the native picker returns to selection with the unsaved draft intact.
+  const attachments = dialog.getByRole('button', { name: 'Attachments', exact: true })
+  await expect(attachments).toHaveAttribute('aria-expanded', 'false')
+  await attachments.click()
+  await dialog.getByRole('tab', { name: 'Specialists', exact: true }).click()
+  await expect(specialist).not.toBeChecked()
   expect(await listSaved()).toEqual(firstSaved)
+  await dialog.locator('[data-package-footer]').getByRole('button', { name: 'Cancel' }).click()
+  await page
+    .getByRole('alertdialog', { name: 'Discard changes?' })
+    .getByRole('button', { name: 'Discard changes' })
+    .click()
+  await expect(dialog.getByText('Package operation cancelled', { exact: true })).toBeVisible()
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
 
   await app.configureSessionPackageDialogs()
