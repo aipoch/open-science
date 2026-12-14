@@ -53,17 +53,17 @@
 
 > Ce document est une traduction de `README.md` en anglais. En cas de divergence, la [version anglaise](../../README.md) fait foi.
 
-### 💡 AIPOCH Open-Science v1.4.3 — Nouveautés
+### 💡 AIPOCH Open-Science v1.4.4 — Nouveautés
 
-_9 décembre 2026_
+_14 décembre 2026_
 
-- **Dicter hors ligne** : sur macOS et Windows, un microphone se trouve à côté de « Envoyer maintenant ». Le moteur vocal et son modèle sont téléchargés une fois, puis votre enregistrement est reconnu sur votre propre machine — les mots restent dans la conversation où vous avez commencé.
-- **Rechercher dans PubMed et importer** : requérez PubMed depuis la bibliothèque de littérature, examinez les résultats et importez les articles de votre choix dans une collection.
-- **Faire de la recherche dans le navigateur** : l'application web locale propose désormais les compétences, les spécialistes, la connexion à Team, les transferts et les téléchargements — les parcours qui exigeaient auparavant l'application de bureau.
-- **Les fichiers circulent par référence** : une pièce jointe n'est plus renvoyée à chaque tour, et le modèle lit exactement la version que vous avez jointe.
-- **Une application plus rapide et plus légère** : un démarrage plus rapide, un seul environnement d'exécution partagé pour les tâches déléguées qui demandent la même configuration et un installeur plus léger.
+- **Dicter aussi dans le navigateur** : Open-Science ouvert dans un navigateur sur la même machine place désormais un microphone à côté de « Envoyer maintenant », et l'enregistrement est transcrit sur votre propre machine — l'audio n'atteint jamais un service.
+- **Des onglets pour les conversations et les aperçus** : faites glisser une conversation ou un aperçu d'un volet vers l'autre, gardez-en plusieurs ouverts à la fois et repliez l'un ou l'autre. La disposition est mémorisée par projet.
+- **Un paquet peut porter un dossier** : partager une conversation sous forme de paquet accepte désormais un dossier de compétence, de connecteur ou de spécialiste, et une pièce jointe importée s'installe directement depuis son aperçu.
+- **Connexion CodeBuddy et GPT-6.3 Astra** : l'écran d'accueil propose une carte **CodeBuddy** pour les sites chinois et internationaux, et GPT-6.3 Astra rejoint la liste de modèles OpenAI avec un contexte de 1 050 000 jetons.
+- **Un film qui montre toute la conversation** : un film de recherche prend maintenant sa scène dans la conversation visible, s'ouvre sur le premier message et laisse au panneau de preuves la place d'être lu.
 
-[Notes complètes v1.4.3](https://github.com/aipoch/open-science/releases/tag/v1.4.3)
+[Notes complètes v1.4.4](https://github.com/aipoch/open-science/releases/tag/v1.4.4)
 
 <a id="share-your-research"></a>
 

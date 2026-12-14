@@ -53,17 +53,17 @@
 
 > Dieses Dokument ist eine Übersetzung der englischen `README.md`. Bei Abweichungen ist die [englische Version](../../README.md) maßgeblich.
 
-### 💡 AIPOCH Open-Science v1.4.3 — Neuerungen
+### 💡 AIPOCH Open-Science v1.4.4 — Neuerungen
 
-_9. Dezember 2026_
+_14. Dezember 2026_
 
-- **Offline diktieren**: Auf macOS und Windows sitzt neben „Jetzt senden" ein Mikrofon. Die Sprach-Engine und ihr Modell werden einmal heruntergeladen, danach wird Ihre Aufnahme auf Ihrem eigenen Rechner erkannt — die Wörter bleiben in der Unterhaltung, in der Sie begonnen haben.
-- **PubMed durchsuchen und importieren**: Durchsuchen Sie PubMed aus der Literaturbibliothek, prüfen Sie die Treffer und importieren Sie die gewünschten Papiere in eine Sammlung.
-- **Recherche im Browser**: Die lokale Weboberfläche bietet nun Fähigkeiten, Spezialisten, die Team-Anmeldung, Übergaben und Downloads — also die Abläufe, die zuvor den Desktop erforderten.
-- **Dateien werden per Verweis übertragen**: Ein Anhang wird nicht bei jeder Interaktion erneut gesendet, und das Modell liest genau die Version, die Sie angehängt haben.
-- **Eine schnellere, kleinere App**: Ein schnellerer Start, eine gemeinsame Laufzeitumgebung für delegierte Aufgaben mit gleicher Einrichtung und ein kleineres Installationspaket.
+- **Auch im Browser diktieren**: Open-Science im Browser auf demselben Rechner setzt jetzt ebenfalls ein Mikrofon neben „Jetzt senden", und die Aufnahme wird auf Ihrem eigenen Rechner erkannt — der Ton erreicht nie einen Dienst.
+- **Tabs für Unterhaltungen und Vorschauen**: Ziehen Sie eine Unterhaltung oder eine Vorschau von einem Bereich in den anderen, halten Sie mehrere gleichzeitig offen und klappen Sie einen Bereich um. Das Layout wird je Projekt gespeichert.
+- **Ein Paket kann einen Ordner mitführen**: Beim Teilen einer Unterhaltung als Paket lässt sich jetzt ein Ordner für Fähigkeiten, Konnektoren oder Spezialisten wählen, und ein importierter Anhang lässt sich direkt aus seiner Vorschau installieren.
+- **CodeBuddy-Anmeldung und GPT-6.3 Astra**: Der Startbildschirm bietet eine **CodeBuddy**-Karte für den chinesischen und den internationalen Standort, und GPT-6.3 Astra ist in der OpenAI-Modellliste mit einem Kontext von 1.050.000 Token aufgenommen.
+- **Ein Film, der das ganze Gespräch zeigt**: Ein Forschungsfilm nimmt seine Szene jetzt aus der sichtbaren Unterhaltung, beginnt mit der ersten Nachricht und lässt der Beweistafel Platz zum Lesen.
 
-[Vollständige Versionshinweise v1.4.3](https://github.com/aipoch/open-science/releases/tag/v1.4.3)
+[Vollständige Versionshinweise v1.4.4](https://github.com/aipoch/open-science/releases/tag/v1.4.4)
 
 <a id="share-your-research"></a>
 
