@@ -324,7 +324,6 @@
     "src/renderer/src/pages/workspace/previews/HtmlPreviewFrame.tsx",
     "src/renderer/src/pages/workspace/previews/PackageIntroductionDownloadNotice.tsx",
     "src/renderer/src/pages/workspace/previews/PackageIntroductionFrame.tsx",
-    "src/renderer/src/lib/package-attachments/package-introduction-images.ts",
     "src/renderer/src/lib/package-attachments/package-introduction-document.ts",
     "src/renderer/src/lib/package-attachments/package-introduction-document.test.ts"
   ],

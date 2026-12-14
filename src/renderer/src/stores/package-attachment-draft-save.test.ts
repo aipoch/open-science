@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { createPackageAttachmentDraftSave } from './package-attachment-draft-save'
+import { createPackageAttachmentDraftSave } from './package-operation-store'
 
 it('debounces separate keystrokes and flushes the last draft without waiting for the timer', async () => {
   vi.useFakeTimers()
