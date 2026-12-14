@@ -292,7 +292,7 @@ it('returns a reaped worker before a file retry completes and joins the retry at
   }
 })
 
-it('retries a locked profile at the next gate without closing the process or bridge twice', async () => {
+it('reports incomplete cleanup until the locked profile is removed without closing the process or bridge twice', async () => {
   const root = await mkdtemp(join(tmpdir(), 'restricted-locked-'))
   const { pool, runtimes, acquire } = harness(root)
   const first = codexBackend()
@@ -316,14 +316,39 @@ it('retries a locked profile at the next gate without closing the process or bri
     await next.lease.shutdownForQuit()
     const gate = pool.shutdownForUpdateGate()
     expect(pool.shutdownForUpdateGate()).toBe(gate)
-    await expect(gate).resolves.toEqual({ reaped: true })
+    await expect(gate).resolves.toEqual({ reaped: false })
+    await expect(pool.shutdownForUpdateGate()).resolves.toEqual({ reaped: false })
+    await expect(pool.shutdown()).resolves.toEqual({ reaped: false })
     await expect(readdir(path)).resolves.toBeDefined()
     busy = false
     await expect(pool.shutdown()).resolves.toEqual({ reaped: true })
     await expect(readdir(path)).rejects.toMatchObject({ code: 'ENOENT' })
+    vi.mocked(rm).mockClear()
+    await expect(pool.shutdown()).resolves.toEqual({ reaped: true })
+    expect(rm).not.toHaveBeenCalled()
     expect(runtimes[0].shutdownForQuit).toHaveBeenCalledOnce()
     expect(first.responsesTransportLease?.unregisterToolLessSession).toHaveBeenCalledOnce()
     expect(first.responsesTransportLease?.release).toHaveBeenCalledOnce()
+  } finally {
+    vi.mocked(rm).mockReset()
+    await pool.shutdown()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('includes profiles first locked during the update gate and recovers on the next update', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'restricted-gate-'))
+  const { pool, acquire, runtimes } = harness(root)
+  try {
+    const call = acquire('a', codexBackend())
+    const path = dirname((await call.open()).sessionId)
+    const remove = vi.mocked(rm).mockRejectedValue(new Error('profile locked'))
+    await expect(pool.shutdownForUpdateGate()).resolves.toEqual({ reaped: false })
+    await expect(readdir(path)).resolves.toBeDefined()
+    remove.mockReset()
+    await expect(pool.shutdownForUpdateGate()).resolves.toEqual({ reaped: true })
+    await expect(readdir(path)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(runtimes[0].shutdownForQuit).toHaveBeenCalledOnce()
   } finally {
     vi.mocked(rm).mockReset()
     await pool.shutdown()

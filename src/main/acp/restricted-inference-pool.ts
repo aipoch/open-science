@@ -433,7 +433,9 @@ export class RestrictedInferencePool {
             if (await this.removeProfile(path)) this.pendingProfileRemovals.delete(path)
           })
         )
-        return { reaped: results.every((result) => result.reaped) }
+        return {
+          reaped: this.pendingProfileRemovals.size === 0 && results.every((result) => result.reaped)
+        }
       })
       .finally(() => {
         this.draining = undefined
