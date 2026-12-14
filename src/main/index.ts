@@ -1,7 +1,10 @@
 import { netFetchStandard } from './network-fetch-electron'
 import { isRuntimeProcessAlive } from './runtime-stop-confirmation'
-import { readServiceLifetime } from './local-service-lifetime'
-import { assertDesktopRuntimeRestartAllowed } from './desktop-runtime-recovery'
+import { readServiceLifetime, type ServiceLifetimeRecord } from './local-service-lifetime'
+import {
+  assertDesktopRuntimeRestartAllowed,
+  RuntimeRecoveryStoppedError
+} from './desktop-runtime-recovery'
 import type { PackageOperationSnapshot } from '../shared/session-package'
 import { randomUUID } from 'node:crypto'
 import {
@@ -123,9 +126,11 @@ import { initializeNodeWindowsProfileKey } from './credential-identity/node-ciph
 import { resolveBootstrapConfigRoot, resolveElectronProfile } from './storage/electron-profile'
 import { resolveDataRoot } from './storage-root'
 import {
+  attachDiscoveredDesktopBackend,
   startOrAttachDesktopBackend,
   desktopBackendPaths,
-  discoverDesktopBackend
+  discoverDesktopBackend,
+  DesktopRuntimeStoppingError
 } from './desktop-runtime-launcher'
 import { connectDesktopRuntime, type DesktopRuntimeClient } from './desktop-runtime-client'
 import { installDesktopRuntimeElectronAdapter } from './desktop-runtime-electron-adapter'
@@ -1248,9 +1253,9 @@ async function startDesktop(): Promise<void> {
     if (/^(session:|project:|acp:state|side-chat:event|notebook:changed)/.test(channel))
       refreshAppTrayNavigation(tray)
   }
-  const attach = async (signal?: AbortSignal): Promise<DesktopRuntimeClient> => {
+  const attach = async (signal?: AbortSignal, backend = launch): Promise<DesktopRuntimeClient> => {
     const attached = await connectDesktopRuntime({
-      ...launch,
+      ...backend,
       signal,
       onStartupState: (next) => {
         if (acceptStartupEvents && attached === client) publishStartup(next)
@@ -1379,7 +1384,10 @@ async function startDesktop(): Promise<void> {
       elapsedMs: status.elapsedMs
     })
   }
-  const repairBackend = async (signal: AbortSignal): Promise<void> => {
+  const repairBackend = async (
+    signal: AbortSignal,
+    onSpawn?: (child: ChildProcess) => void
+  ): Promise<void> => {
     let config =
       client?.runtimeInfo().startupOptions ?? preservedStartupOptions ?? repairStartupOptions
     const endpoint = await discoverDesktopBackend(
@@ -1407,6 +1415,7 @@ async function startDesktop(): Promise<void> {
         ...initialBackendPaths,
         packaged: app.isPackaged,
         signal,
+        onSpawn,
         ...recoveryCredentialInventoryOptions(
           startupCredentialCiphertexts,
           startupCredentialInventoryCapturedAt
@@ -1457,6 +1466,18 @@ async function startDesktop(): Promise<void> {
       await waitForStartupRetry(error)
     }
   }
+  const verifyRecoveryIntent = async (
+    signal: AbortSignal,
+    authorization: ServiceLifetimeRecord | undefined
+  ): Promise<void> => {
+    signal.throwIfAborted()
+    const intent = await readServiceLifetime(
+      configRoot,
+      !isRuntimeProcessAlive(client!.processId())
+    )
+    signal.throwIfAborted()
+    assertDesktopRuntimeRestartAllowed(intent, authorization, updateCommitted || plannedRelaunch)
+  }
   const makeRecovery = (): ReturnType<typeof createDesktopRuntimeRecovery> =>
     createDesktopRuntimeRecovery({
       client: client!,
@@ -1471,21 +1492,8 @@ async function startDesktop(): Promise<void> {
         )
         return intent?.stopping && intent.generation === generation ? intent : undefined
       },
-      restart: async (signal, authorization) => {
-        const verifyRestartIntent = async (): Promise<void> => {
-          signal.throwIfAborted()
-          const intent = await readServiceLifetime(
-            configRoot,
-            !isRuntimeProcessAlive(client!.processId())
-          )
-          assertDesktopRuntimeRestartAllowed(
-            intent,
-            authorization,
-            updateCommitted || plannedRelaunch
-          )
-          signal.throwIfAborted()
-        }
-        await verifyRestartIntent()
+      restart: async (signal, authorization, onSpawn) => {
+        await verifyRecoveryIntent(signal, authorization)
         const config = client!.runtimeInfo().startupOptions
         launch = await startOrAttachDesktopBackend({
           onStatus: reportRecoveryStartup,
@@ -1495,11 +1503,12 @@ async function startDesktop(): Promise<void> {
           ...initialBackendPaths,
           packaged: app.isPackaged,
           signal,
+          onSpawn,
           ...recoveryCredentialInventoryOptions(
             startupCredentialCiphertexts,
             startupCredentialInventoryCapturedAt
           ),
-          beforeLaunch: verifyRestartIntent,
+          beforeLaunch: () => verifyRecoveryIntent(signal, authorization),
           timeoutMs: 10_000,
           args: [
             `--credential-store=${config.credentialStore}`,
@@ -1511,9 +1520,33 @@ async function startDesktop(): Promise<void> {
         startedBackend = launch.startedProcess
         return attach(signal)
       },
+      discover: async (signal, authorization) => {
+        const reviewedStop = authorization ?? repairAuthorization
+        await verifyRecoveryIntent(signal, reviewedStop)
+        const found = await attachDiscoveredDesktopBackend(
+          configRoot,
+          app.getVersion(),
+          signal,
+          (backend) => attach(signal, backend)
+        ).catch((error: unknown) => {
+          if (!(error instanceof DesktopRuntimeStoppingError)) throw error
+          if (error.generation === reviewedStop?.generation) return undefined
+          throw new RuntimeRecoveryStoppedError(error.message)
+        })
+        try {
+          await verifyRecoveryIntent(signal, reviewedStop)
+        } catch (error) {
+          found?.client.close()
+          throw error
+        }
+        if (!found) return undefined
+        // Subsequent same-generation reconnects need the authenticated endpoint, too.
+        launch = { endpoint: found.endpoint }
+        return found.client
+      },
       connect: attach,
-      repair: async (signal) => {
-        await repairBackend(signal)
+      repair: async (signal, onSpawn) => {
+        await repairBackend(signal, onSpawn)
         return attach(signal)
       },
       activate: async (candidate, signal, readyForSnapshots) => {
