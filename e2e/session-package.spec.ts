@@ -226,7 +226,7 @@ test('shows redacted sensitive-content evidence after a failed export', async ({
   await expect(
     dialog.getByText('Sensitive content detected at objects/result.json @42.')
   ).toBeVisible()
-  await dialog.getByText('Details', { exact: true }).click()
+  await expect(dialog.getByText('Details', { exact: true })).toHaveCount(0)
   await expect(dialog.getByText('Sensitive-content evidence', { exact: true })).toBeVisible()
   await dialog.getByText('Sensitive-content evidence', { exact: true }).click()
   await expect(dialog.locator('pre')).toContainText('[redacted]')

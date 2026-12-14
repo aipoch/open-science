@@ -73,6 +73,8 @@ export type WebSnapshotInput = {
 }
 export type WebPackageActivity = PersistedToolActivity & { messageBranchId?: string }
 export type PrepareWebEvidenceOptions = {
+  /** The package service scans the complete candidate and reports findings for review. */
+  packageReview?: boolean
   resolvePolicy?: WebPolicyResolver
   existingEvidence?: PackageWebEvidence
   loadSnapshot?: (
@@ -88,6 +90,7 @@ export type WebEvidenceProjection = {
   plan: WebEvidenceProjectionPlan
 }
 export type WebEvidenceProjectionPlan = {
+  packageReview: boolean
   packets: ReadonlyMap<string, PackageWebActivityEvidence>
   restrictedText: ReadonlyMap<string, readonly string[]>
   shortContentCopies: ReadonlyMap<string, readonly RegExp[]>
@@ -103,7 +106,6 @@ const hash = (value: string): string => createHash('sha256').update(value).diges
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value)
 const clone = <T>(value: T): T => structuredClone(value)
-const text = (value: string, limit: number): string => redactSensitiveText(value).slice(0, limit)
 const safeUrl = (value: string | undefined): string | undefined => {
   if (!value || redactSensitiveText(value) !== value) return undefined
   const schema = packageWebActivityEvidenceSchema.shape.requestUrl
@@ -287,6 +289,11 @@ export async function prepareWebEvidence(
   options: PrepareWebEvidenceOptions = {}
 ): Promise<WebEvidenceProjection> {
   const packets = new Map<string, PackageWebActivityEvidence>()
+  // Do not apply the log redactor before the package scanner sees the original text.
+  // Callers without the package review flow retain the conservative projection.
+  const packageReview = options.packageReview === true
+  const researchText = (value: string): string =>
+    packageReview ? value : redactSensitiveText(value)
   const restrictedText = new Map<string, string[]>()
   const shortContentCopies = new Map<string, RegExp[]>()
   const words = new Intl.Segmenter(undefined, { granularity: 'word' })
@@ -353,15 +360,17 @@ export async function prepareWebEvidence(
           }) ?? UNKNOWN_WEB_SHARING_POLICY
         const query =
           decision.components.query_history === 'allow' && request.query
-            ? redactSensitiveText(request.query)
+            ? researchText(request.query)
             : undefined
-        const url =
-          decision.components.source_manifest === 'allow' ? safeUrl(request.url) : undefined
+        const manifestAllowed = decision.components.source_manifest === 'allow'
+        const url = manifestAllowed ? safeUrl(request.url) : undefined
+        // A URL unsuitable for a link may still occur as plain text in research notes.
+        const restrictUrl = !manifestAllowed || (!packageReview && !url)
         unlinkedRequests.set(activity.id, { ...(query ? { query } : {}), ...(url ? { url } : {}) })
         restrictedText.set(activity.id, [
           ...runtimeValues,
           ...(request.query && request.query !== query ? [request.query] : []),
-          ...(request.url && request.url !== url ? [request.url] : [])
+          ...(request.url && restrictUrl ? [request.url] : [])
         ])
         if (request.query && !query)
           unavailableOmissions.push({ component: 'query_history', reason: 'invalid', count: 1 })
@@ -423,7 +432,7 @@ export async function prepareWebEvidence(
       limit: number,
       component: WebEvidenceComponent
     ): string => {
-      const projected = text(value, limit)
+      const projected = researchText(value).slice(0, limit)
       if (projected !== value) omissions.push({ component, reason: 'redacted', count: 1 })
       return projected
     }
@@ -533,7 +542,7 @@ export async function prepareWebEvidence(
     const synthesis = prior?.synthesis ?? matching?.synthesis
     if (synthesis) {
       if (allow('model_synthesis')) {
-        const safe = redactSensitiveText(synthesis.text)
+        const safe = researchText(synthesis.text)
         if (safe !== synthesis.text)
           omissions.push({ component: 'model_synthesis', reason: 'redacted', count: 1 })
         packet.synthesis = { ...synthesis, text: [...safe].slice(0, 2000).join('') }
@@ -548,7 +557,7 @@ export async function prepareWebEvidence(
       request.url
     if (manifestAllowed && safeUrl(requestUrl)) packet.requestUrl = requestUrl
     else if (requestUrl) {
-      blocked.push(requestUrl)
+      if (!manifestAllowed || !packageReview) blocked.push(requestUrl)
       if (manifestAllowed)
         omissions.push({ component: 'source_manifest', reason: 'redacted', count: 1 })
     }
@@ -655,7 +664,9 @@ export async function prepareWebEvidence(
                 ? { originalUrl: loaded.originalUrl }
                 : {}),
               ...(manifestAllowed && safeUrl(loaded.finalUrl) ? { finalUrl: loaded.finalUrl } : {}),
-              ...(manifestAllowed && loaded.title ? { title: text(loaded.title, 512) } : {}),
+              ...(manifestAllowed && loaded.title
+                ? { title: researchText(loaded.title).slice(0, 512) }
+                : {}),
               fetchedAt: loaded.fetchedAt,
               contentType: loaded.contentType,
               extractorVersion: loaded.extractorVersion,
@@ -810,6 +821,7 @@ export async function prepareWebEvidence(
       ]
     })
   const plan = {
+    packageReview,
     packets: derivedPackets,
     restrictedText,
     shortContentCopies,
@@ -855,7 +867,7 @@ export function projectWebDerivedValue<T>(
         }
       }
       if (!displayText && !externalOutput) return item
-      let safe = externalOutput ? item : redactSensitiveText(item)
+      let safe = externalOutput || plan.packageReview ? item : redactSensitiveText(item)
       for (const restricted of plan.restrictedText.values())
         for (const fragment of restricted)
           if (fragment.length >= 32 || (displayText && safe.trim() === fragment.trim()))
@@ -1014,13 +1026,16 @@ export function containsWebRuntimeData(value: unknown): boolean {
 }
 
 export function assertWebDerivedTextSafe(value: string, plan: WebEvidenceProjectionPlan): void {
-  // The diagnostic redactor treats auth fields as secrets. Mask only the public authentication
-  // modes in the scan copy and keep the original text for the sharing policy and checksums.
-  const scan = value.replace(
-    /("(?:auth_mode|providerAuthMode)"\s*:\s*)"(?:anonymous|api_key|platform|managed)"/g,
-    `$1"${REDACTED_MARKER}"`
-  )
-  if (redactSensitiveText(scan) !== scan) throw new WebEvidencePolicyError()
+  // Web policy still protects runtime fields and denied material during package review.
+  if (!plan.packageReview) {
+    // The diagnostic redactor treats auth fields as secrets. Mask only the public authentication
+    // modes in the scan copy and keep the original text for the sharing policy and checksums.
+    const scan = value.replace(
+      /("(?:auth_mode|providerAuthMode)"\s*:\s*)"(?:anonymous|api_key|platform|managed)"/g,
+      `$1"${REDACTED_MARKER}"`
+    )
+    if (redactSensitiveText(scan) !== scan) throw new WebEvidencePolicyError()
+  }
   for (const id of plan.shortContentCopies.keys())
     if (containsShortWebContent(value, plan, id)) throw new WebEvidencePolicyError()
   for (const [id, restricted] of plan.restrictedText)

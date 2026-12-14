@@ -82,7 +82,7 @@ import { flushSessionPersistence } from '@/lib/session-persistence/session-persi
 const packageErrorText = (error: string | undefined, t: TFunction): string | undefined =>
   error === 'Required Web execution evidence cannot be shared under the current data policy.'
     ? t(
-        'Could not safely remove private data from the session package. Export diagnostics from the session menu for troubleshooting.'
+        'Could not create the session package. Export diagnostics from the session menu for troubleshooting.'
       )
     : error
 
@@ -1455,8 +1455,17 @@ export const SessionPackageOperation = ({
                             <summary className="w-fit cursor-pointer rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
                               {t('Sensitive-content evidence')}
                             </summary>
-                            <pre className="mt-3 whitespace-pre-wrap break-all rounded-md bg-muted/50 p-3 text-xs leading-5 text-muted-foreground">
-                              {JSON.stringify(operation.sensitiveContent, null, 2)}
+                            <pre className="mt-3 whitespace-pre-wrap rounded-md bg-muted/50 p-3 text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">
+                              {operation.sensitiveContent
+                                .map(({ location, context }) => {
+                                  const source = location.startsWith('session.json')
+                                    ? t('Conversation')
+                                    : location.startsWith('records.json')
+                                      ? t('Package contents')
+                                      : location
+                                  return [source, context].join('\n')
+                                })
+                                .join('\n\n')}
                             </pre>
                           </details>
                         ) : null}

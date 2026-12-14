@@ -2482,6 +2482,8 @@ it.each([
   const text = document.body.textContent ?? ''
   expect(text.includes('Package saved. Review sensitive content before sharing.')).toBe(warned)
   expect(text.includes('Sensitive-content evidence')).toBe(warned)
+  expect(text.includes('https://[redacted]@host/...')).toBe(warned)
+  expect(text).not.toContain('valueHash')
   if (!warned) expect(text).toContain('Session package exported')
   expect(text).not.toContain('Export anyway')
 })
@@ -3489,7 +3491,7 @@ it('localizes the known required Web evidence export restriction with an isolate
     resources: {
       test: {
         translation: {
-          'Could not safely remove private data from the session package. Export diagnostics from the session menu for troubleshooting.':
+          'Could not create the session package. Export diagnostics from the session menu for troubleshooting.':
             'Localized export failure'
         }
       }

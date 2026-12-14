@@ -1362,20 +1362,9 @@ export class SessionPackageDesktop {
     if (error instanceof TeamCaseFailure) {
       throw new Error(translateTeamCaseUploadError(error.errorCode, translate), { cause: error })
     }
-    if (detail.includes('Sensitive content detected'))
-      throw new Error(
-        translate('Sensitive content detected. Remove it before exporting the Session package.'),
-        { cause: error }
-      )
     if (request) {
       let message: string | undefined
       switch (detail) {
-        case 'Required Web execution evidence cannot be shared under the current data policy.':
-          throw blocked(
-            translate(
-              'Could not safely remove private data from the session package. Export diagnostics from the session menu for troubleshooting.'
-            )
-          )
         case 'Legacy file references must have immutable Versions before packaging.':
         case 'Legacy attachments must have immutable Versions before packaging.':
           throw blocked(

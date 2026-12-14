@@ -1,6 +1,6 @@
 {
   "common": {
-    "Could not safely remove private data from the session package. Export diagnostics from the session menu for troubleshooting.": "Impossible de retirer les données privées du paquet de la session en toute sécurité. Exportez les diagnostics depuis le menu de la session pour analyser le problème.",
+    "Could not create the session package. Export diagnostics from the session menu for troubleshooting.": "Impossible de créer le paquet de la session. Exportez les données de diagnostic depuis le menu de la session pour identifier la cause du problème.",
     "The conversation changed. Close and reopen export to review it.": "La conversation a changé. Fermez puis rouvrez l’exportation pour la vérifier.",
     "Approval needed": "Approbation nécessaire",
     "Cancel": "Annuler",
@@ -156,14 +156,12 @@
     "The source files or session changed during export. Retry when edits have finished.": "Les fichiers source ou la session ont été modifiés pendant l’exportation. Réessayez une fois les modifications terminées.",
     "There is not enough space to write the package. Free up disk space and export again.": "L’espace disque est insuffisant pour écrire le paquet. Libérez de l’espace, puis relancez l’exportation.",
     "The package could not be saved in this folder. Choose a writable folder and export again.": "Le paquet n’a pas pu être enregistré dans ce dossier. Choisissez un dossier accessible en écriture et relancez l’exportation.",
-    "Could not create the session package. Export diagnostics from the session menu for troubleshooting.": "Impossible de créer le paquet de la session. Exportez les données de diagnostic depuis le menu de la session pour identifier la cause du problème.",
     "Wait for all research activity to finish, then try exporting again.": "Attendez la fin de toutes les activités de recherche, puis réessayez l’exportation.",
     "Credential-like field value": "Valeur de champ pouvant contenir des identifiants",
     "Credential-like assignment": "Affectation pouvant contenir des identifiants",
     "Credential-like URL": "URL pouvant contenir des identifiants",
     "Credential-like token": "Jeton pouvant servir d’identifiant",
     "Sensitive content detected at {{location}}. Check: {{rule}}. Review it before exporting the Session package.": "Contenu sensible détecté à {{location}}. Vérification : {{rule}}. Vérifiez-le avant d’exporter le paquet de session.",
-    "Sensitive content detected. Remove it before exporting the Session package.": "Contenu sensible détecté. Supprimez-le avant d’exporter le paquet de session.",
     "Not enough disk space at {{path}}. The next stage needs at least {{required}} available, including reserved free space; {{available}} is available. Free up at least {{shortfall}}, then try again.": "Espace disque insuffisant dans {{path}}. La prochaine étape nécessite au moins {{required}} disponibles, réserve comprise ; {{available}} sont disponibles. Libérez au moins {{shortfall}}, puis réessayez.",
     "Session package operation in progress": "Opération sur le paquet de session en cours",
     "Temporary files could not be removed. Try cleanup again.": "Les fichiers temporaires n’ont pas pu être supprimés. Réessayez le nettoyage.",

@@ -2639,6 +2639,7 @@ export class SessionPackageService {
     if (options.consumeSnapshot) return undefined
     const projection = await prepareWebEvidence(session, {
       resolvePolicy: options.resolveWebPolicy,
+      packageReview: Boolean(options.onSensitiveContent),
       existingEvidence,
       loadSnapshot: this.options.webEvidence?.loadSnapshot
         ? (id, activity) => this.options.webEvidence!.loadSnapshot!(session, id, activity)
