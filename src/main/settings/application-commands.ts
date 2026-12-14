@@ -16,7 +16,7 @@ import type {
 import { z } from 'zod'
 import { defineApplicationCommandContract } from '../../shared/application-command-contract'
 import { parseSettingsSnapshot } from '../../shared/settings-runtime'
-import { requireDesktopCaller } from '../caller-context'
+import { requireLocalCaller, requireLocalHumanCaller } from '../caller-context'
 import type { PrivateDestinationRequest } from '../../shared/notebook-network-settings'
 import type {
   AppIconPreview,
@@ -63,7 +63,6 @@ import {
   type ApplicationCommandInstallation,
   type ApplicationCommandRegistrar
 } from '../application-command-router'
-import type { CallerContext } from '../caller-context'
 import type { SettingsService } from './service'
 import type {
   ClassificationMutation,
@@ -720,12 +719,6 @@ type CoreSettingsApplicationCommandDependencies = Readonly<{
   listAppIconPreviews?: () => AppIconPreview[]
 }>
 
-const requireLocalCaller = (context: CallerContext, channel: string): void => {
-  if (context.location !== 'local') {
-    throw new Error(`Channel only available from the local app: ${channel}`)
-  }
-}
-
 const registerCoreSettingsApplicationCommands = (
   registrar: ApplicationCommandRegistrar,
   dependencies: CoreSettingsApplicationCommandDependencies
@@ -735,15 +728,15 @@ const registerCoreSettingsApplicationCommands = (
   try {
     scope.registerGroup(settingsCoreApplicationCommandGroup, {
       'settings:resolve-skill-document': ({ args, callerContext }) => {
-        requireDesktopCaller(callerContext)
+        requireLocalHumanCaller(callerContext)
         return dependencies.service.resolveSkillDocument(args[0])
       },
       'settings:list-agent-home-skills': ({ callerContext }) => {
-        requireDesktopCaller(callerContext)
+        requireLocalHumanCaller(callerContext)
         return dependencies.service.listAgentHomeSkills()
       },
       'settings:preview-custom-server-template-export': ({ args, callerContext }) => {
-        requireDesktopCaller(callerContext)
+        requireLocalCaller(callerContext, 'settings:preview-custom-server-template-export')
         return dependencies.service.previewCustomServerTemplateExport(args[0])
       },
 
@@ -880,8 +873,10 @@ const registerCoreSettingsApplicationCommands = (
         dependencies.snapshotCommits.currentSnapshotAfter(
           dependencies.service.addOnboardingKiloProvider()
         ),
-      'settings:preview-agent-home-skill': ({ args }) =>
-        dependencies.service.previewAgentHomeSkill(args[0]),
+      'settings:preview-agent-home-skill': ({ args, callerContext }) => {
+        requireLocalHumanCaller(callerContext)
+        return dependencies.service.previewAgentHomeSkill(args[0])
+      },
       'settings:preview-github-skill': ({ args }) =>
         dependencies.service.previewGitHubSkill(args[0]),
       'settings:preview-skill-zip': ({ args }) => dependencies.service.previewSkillZip(args[0]),

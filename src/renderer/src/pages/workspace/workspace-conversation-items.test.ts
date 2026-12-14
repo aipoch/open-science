@@ -1021,7 +1021,24 @@ describe('workspace conversation items', () => {
       }
     }
 
-    const items = createConversationItems(session, [handoff])
+    const items = createConversationItems(
+      {
+        ...session,
+        historyPage: { revision: 1, hasMore: false, totalItems: 3, messageBranchId: 'active' }
+      },
+      [
+        handoff,
+        {
+          ...handoff,
+          id: 'other',
+          provenance: {
+            ...handoff.provenance,
+            originatingTurnId: 'other-turn',
+            originatingUserMessageId: 'other-user'
+          }
+        }
+      ]
+    )
 
     expect(items.map((item) => item.id)).toEqual([
       'user-1',

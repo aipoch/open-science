@@ -14,6 +14,7 @@ for (const mode of ['Relaxed', 'Strict'] as const) {
   }, testInfo) => {
     await app.completeOnboarding()
     const page = await app.configureFakeAgent()
+    await setTheme(page, mode === 'Strict' ? 'Dark' : 'Light')
     const settings = await openSettingsPage(page, 'Network')
     await settings.getByRole('button', { name: 'Manage access', exact: true }).click()
     if (process.platform !== 'win32')
@@ -101,9 +102,10 @@ for (const mode of ['Relaxed', 'Strict'] as const) {
     const confirmation = page.getByRole('dialog', { name: 'Delete address?', exact: true })
     await remove.click()
     await expect(confirmation).toBeVisible()
+    await expect(confirmation.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
     await expect(confirmation).toContainText('confirmed.local')
     await expect(settings.locator('code').filter({ hasText: 'confirmed.local' })).toBeVisible()
-    await confirmation.screenshot({ path: testInfo.outputPath('delete-confirmation.png') })
+    await page.screenshot({ path: testInfo.outputPath('delete-confirmation.png') })
     await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click()
     await expect(confirmation).toHaveCount(0)
     await expect(remove).toBeFocused()
@@ -115,6 +117,7 @@ for (const mode of ['Relaxed', 'Strict'] as const) {
     await confirmation.getByRole('button', { name: 'Delete', exact: true }).click()
     await expect(settings.locator('code').filter({ hasText: 'confirmed.local' })).toHaveCount(0)
     await expect(confirmation).toHaveCount(0)
+    await expect(add).toBeFocused()
     await settings.getByRole('button', { name: 'Close settings' }).click()
   })
 }

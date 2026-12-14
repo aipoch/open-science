@@ -1188,6 +1188,77 @@ it('reports automatic import readiness with an unknown MCP version when support 
   expect(sdk.checkAgentPackageSource).toHaveBeenCalledWith(sourcePath, expect.any(Object))
 })
 
+it('explains the public sourcePath when import_session receives packagePath', async () => {
+  const { client } = await groupedHarness(vi.fn(), 'core')
+  const result = await client.callTool({
+    name: 'import_session',
+    arguments: { packagePath: 'C:\\packages\\research.science' }
+  })
+
+  expect(result.isError).toBe(true)
+  expect(result.structuredContent).toMatchObject({
+    error: {
+      code: 'invalid_request',
+      message: expect.stringContaining('Unknown field "packagePath"')
+    }
+  })
+  expect(JSON.stringify(result.structuredContent)).toContain('sourcePath')
+  expect(JSON.stringify(result.structuredContent)).toContain('research.science')
+})
+
+it.each([true, false])(
+  'checks package import support in doctor (supported: %s)',
+  async (supported) => {
+    const profile = await mkdtemp(join(tmpdir(), 'osci-doctor-import-'))
+    cleanup.push(() => rm(profile, { recursive: true, force: true }))
+    const sourcePath = join(profile, 'research.science')
+    await writeFile(sourcePath, 'source package')
+    const sdk = {
+      configRoot: profile,
+      health: vi.fn().mockResolvedValue({
+        configRoot: profile,
+        taskCapabilities: supported ? ['agent-package-import'] : ['agent-package-import-readiness']
+      }),
+      doctor: vi.fn().mockResolvedValue({
+        ready: true,
+        checks: {
+          runtime: { status: 'ready' },
+          provider: { status: 'ready' },
+          notebook: { status: 'ready' }
+        },
+        next: []
+      }),
+      checkAgentPackageSource: vi.fn().mockResolvedValue({
+        profile,
+        sourceReadable: true
+      })
+    }
+    const { client } = await groupedHarness(vi.fn().mockResolvedValue(sdk), 'core', {
+      configRoot: profile
+    })
+
+    const result = await client.callTool({
+      name: 'doctor',
+      arguments: { sourcePath, expectedProfile: profile }
+    })
+
+    expect(result.isError).not.toBe(true)
+    expect(result.structuredContent).toMatchObject({
+      result: {
+        readiness: { import: supported ? 'ready' : 'blocked' },
+        checks: {
+          import: supported
+            ? { automaticImportReady: true, profile }
+            : { automaticImportReady: false, reason: 'backend_unsupported' }
+        }
+      }
+    })
+    if (supported)
+      expect(sdk.checkAgentPackageSource).toHaveBeenCalledWith(sourcePath, expect.any(Object))
+    else expect(sdk.checkAgentPackageSource).not.toHaveBeenCalled()
+  }
+)
+
 it('keeps the package import check in Core and rejects caller-supplied version overrides', async () => {
   const { client: core } = await groupedHarness(vi.fn(), 'core', { version: '1.3.5' })
   const { client: research } = await groupedHarness(vi.fn(), 'research')
@@ -1235,6 +1306,155 @@ it('keeps grouped capability discovery available while a dependency is missing',
     }
   })
   expect(connect).not.toHaveBeenCalled()
+})
+
+it('reports the exact tools/list names to the host observation seam', async () => {
+  const onToolsListed = vi.fn()
+  const server = createResearchMcpServer({
+    configRoot: '/test-profile',
+    version: '1.0.3',
+    connect: vi.fn(),
+    group: 'core',
+    onToolsListed
+  })
+  const client = new Client({ name: 'test-agent', version: '1.0.0' })
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  await server.connect(serverTransport)
+  await client.connect(clientTransport)
+  cleanup.push(async () => {
+    await client.close()
+    await server.close()
+  })
+
+  const listed = await client.listTools()
+
+  expect(onToolsListed).toHaveBeenCalledWith({ names: listed.tools.map(({ name }) => name) })
+})
+
+it('does not require a service observation for local capability discovery', async () => {
+  const onReadOnlyCallSucceeded = vi.fn()
+  const observeService = vi.fn()
+  const server = createResearchMcpServer({
+    configRoot: '/test-profile',
+    version: '1.0.3',
+    connect: vi.fn(),
+    group: 'core',
+    onReadOnlyCallSucceeded,
+    observeService
+  })
+  const client = new Client({ name: 'test-agent', version: '1.0.0' })
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  await server.connect(serverTransport)
+  await client.connect(clientTransport)
+  cleanup.push(async () => {
+    await client.close()
+    await server.close()
+  })
+
+  const result = await client.callTool({ name: 'list_capabilities' })
+
+  expect(result.isError).not.toBe(true)
+  expect(observeService).not.toHaveBeenCalled()
+})
+
+it('does not record evidence when the backend changes during a read-only call', async () => {
+  const onReadOnlyCallSucceeded = vi.fn()
+  const first = {
+    profile: '/test-profile',
+    verifiedInstance: { pid: 4410, port: 44100, generation: 'backend-a' }
+  }
+  const second = {
+    profile: '/test-profile',
+    verifiedInstance: { pid: 4411, port: 44101, generation: 'backend-b' }
+  }
+  const observeService = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(second)
+  const server = createResearchMcpServer({
+    configRoot: '/test-profile',
+    version: '1.0.3',
+    connect: vi.fn(async () => ({
+      configRoot: '/test-profile',
+      serviceInstance: first.verifiedInstance,
+      serviceStatus: vi.fn()
+    })),
+    group: 'core',
+    onReadOnlyCallSucceeded,
+    observeService
+  })
+  const client = new Client({ name: 'test-agent', version: '1.0.0' })
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  await server.connect(serverTransport)
+  await client.connect(clientTransport)
+  cleanup.push(async () => {
+    await client.close()
+    await server.close()
+  })
+
+  const result = await client.callTool({ name: 'get_service_status' })
+
+  expect(result.isError).not.toBe(true)
+  expect(onReadOnlyCallSucceeded).not.toHaveBeenCalled()
+})
+
+it('returns a successful read-only result even when the service cannot be observed', async () => {
+  const onReadOnlyCallSucceeded = vi.fn()
+  const observeService = vi.fn().mockRejectedValue(new Error('Service observation unavailable'))
+  const listProjects = vi.fn().mockResolvedValue([{ id: 'project-1' }])
+  const server = createResearchMcpServer({
+    configRoot: '/test-profile',
+    version: '1.0.3',
+    connect: vi.fn(async () => ({ configRoot: '/test-profile', listProjects })),
+    onReadOnlyCallSucceeded,
+    observeService
+  })
+  const client = new Client({ name: 'test-agent', version: '1.0.0' })
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  await server.connect(serverTransport)
+  await client.connect(clientTransport)
+  cleanup.push(async () => {
+    await client.close()
+    await server.close()
+  })
+
+  const result = await client.callTool({ name: 'list_projects' })
+
+  expect(listProjects).toHaveBeenCalledOnce()
+  expect(result.isError).not.toBe(true)
+  expect(result.structuredContent).toEqual({ result: [{ id: 'project-1' }] })
+  expect(onReadOnlyCallSucceeded).not.toHaveBeenCalled()
+})
+
+it('does not record an unavailable service probe even when the instance is observed', async () => {
+  const onReadOnlyCallSucceeded = vi.fn()
+  const observeService = vi.fn(async () => ({
+    verifiedInstance: { pid: 4410, port: 44100, generation: 'backend-a' }
+  }))
+  const server = createResearchMcpServer({
+    configRoot: '/test-profile',
+    version: '1.0.3',
+    connect: vi.fn(),
+    group: 'core',
+    onReadOnlyCallSucceeded,
+    observeService
+  })
+  const client = new Client({ name: 'test-agent', version: '1.0.0' })
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  await server.connect(serverTransport)
+  await client.connect(clientTransport)
+  cleanup.push(async () => {
+    await client.close()
+    await server.close()
+  })
+
+  const result = await client.callTool({
+    name: 'list_capabilities',
+    arguments: { checkService: true }
+  })
+
+  expect(result.isError).not.toBe(true)
+  expect(result.structuredContent).toMatchObject({
+    result: { service: { status: 'unavailable' } }
+  })
+  expect(onReadOnlyCallSucceeded).not.toHaveBeenCalled()
 })
 
 it('keeps grouped capability details available when the group needs reconnecting', async () => {
@@ -1454,10 +1674,22 @@ const rpcCases = [
     'literature:import-records',
     [{ mode: 'preview', content: '@article{a}' }]
   ],
+  [
+    'search_literature_source',
+    { source: 'pubmed', query: 'sleep AND running', offset: 9998, limit: 1 },
+    'literature:search-source',
+    [{ source: 'pubmed', query: 'sleep AND running', offset: 9998, limit: 1 }]
+  ],
   ['get_reference_metadata', { identifier: 'pmid:123' }, 'literature:lookup-metadata', ['pmid:123']]
 ] as const
 
 const writeRpcCases = [
+  [
+    'import_literature',
+    { mode: 'commit', content: '@article{a}', onTrashedMatch: 'reject' },
+    'literature:import-records',
+    [{ mode: 'commit', content: '@article{a}', duplicatePolicy: 'reuse', onTrashedMatch: 'reject' }]
+  ],
   [
     'import_literature',
     { mode: 'preview', content: '@article{a}' },
@@ -1536,6 +1768,10 @@ describe('research MCP tools', () => {
       expect(tool.outputSchema).not.toHaveProperty('$schema')
       expect(typeof tool.annotations?.readOnlyHint).toBe('boolean')
     }
+    expect(tools.find((tool) => tool.name === 'retry_package_cleanup')?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: true
+    })
     expect(connect).not.toHaveBeenCalled()
   })
 
@@ -1626,6 +1862,37 @@ describe('research MCP tools', () => {
     ])
   })
 
+  it('reports a rejected Trash import without linking the Project', async () => {
+    const fetch = rpcFetch(() =>
+      Response.json(
+        {
+          ok: false,
+          error: { code: 'command-failed', message: '[literature-import:trashed-match]' }
+        },
+        { status: 500 }
+      )
+    )
+    const sdk = new OpenScienceClient({ baseUrl: 'http://127.0.0.1:44100', token: 't', fetch })
+    const { client } = await harness(vi.fn(async () => sdk))
+    const response = await client.callTool({
+      name: 'import_literature',
+      arguments: {
+        mode: 'commit',
+        content: '@article{a}',
+        projectId: 'p1',
+        onTrashedMatch: 'reject'
+      }
+    })
+    expect(response.isError).toBe(true)
+    expect(response.structuredContent).toMatchObject({
+      error: {
+        code: 'literature_import_trashed_match',
+        next: [{ action: 'preview_literature_import' }]
+      }
+    })
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
   it('links committed imports to a project and reports committed IDs when linking fails', async () => {
     const fetch = rpcFetch((channel) =>
       channel === 'literature:import-records'
@@ -1710,6 +1977,8 @@ describe('research MCP tools', () => {
     ['preview_literature_import', { content: 'x', projectId: 'p1' }],
     ['preview_literature_import', {}],
     ['import_literature', { mode: 'commit' }],
+    ['import_literature', { mode: 'preview', content: 'x', onTrashedMatch: 'reject' }],
+    ['import_literature', { mode: 'commit', content: 'x', onTrashedMatch: 'restore' }],
     ['import_literature', { mode: 'preview', content: 'x', projectId: 'p1' }],
     ['set_literature_lifecycle', { itemIds: ['i1'], state: 'purged' }],
     ['execute', { command: 'stop' }]
@@ -1742,7 +2011,10 @@ describe('research MCP tools', () => {
       error: {
         code: 'daemon_unavailable',
         next: [
-          { executable: 'open-science', argv: ['start', '--no-open', '--profile', '/test-profile'] }
+          {
+            executable: process.execPath,
+            argv: expect.arrayContaining(['start', '--no-open', '--profile', '/test-profile'])
+          }
         ]
       }
     })

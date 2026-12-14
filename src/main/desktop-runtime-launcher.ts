@@ -625,6 +625,12 @@ export async function startOrAttachDesktopBackend(options: {
   // launch without a fresh snapshot read or remove that unrelated file.
   delete env.OPEN_SCIENCE_CREDENTIAL_INVENTORY_PATH
   delete env.OPEN_SCIENCE_CREDENTIAL_INVENTORY_SHA256
+  if (options.packaged) {
+    // Keep host Node flags out of the bundled runtime, including differently cased Windows keys.
+    for (const name of Object.keys(env)) {
+      if (name.toUpperCase() === 'NODE_OPTIONS') delete env[name]
+    }
+  }
   if (options.credentialInventory) {
     credentialInventoryPath = join(options.configRoot, `.credential-inventory-${attemptId}.json`)
     try {

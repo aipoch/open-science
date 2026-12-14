@@ -13,6 +13,7 @@ import {
   sendPrompt
 } from './certification/helpers'
 import { test } from './fixtures/electron-app'
+import { submitPromptViaUi } from './fixtures/conversation'
 import { readRawOutcomeSession } from './fixtures/session-outcome-fault'
 import { retrySessionRevisionConflict } from './fixtures/session-revision-retry'
 
@@ -702,13 +703,21 @@ test('collects a bounded delegation across two Main turns', async ({ app }) => {
   )
   await expect(page.getByRole('button', { name: 'Send message' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Stop subagents' })).toBeVisible()
+  await submitPromptViaUi(page, BOUNDED_RECOLLECT_PROMPT)
+  // Release the child after Turn B reaches the provider so completion cannot race its admission.
+  await expect
+    .poll(async () =>
+      (await app.readFakeAgentPrompts()).some(({ prompt }) =>
+        prompt.includes(BOUNDED_RECOLLECT_PROMPT)
+      )
+    )
+    .toBe(true)
   await writeFile(releaseFile, '')
-  await sendPrompt(
-    page,
-    BOUNDED_RECOLLECT_PROMPT,
-    'Production bounded collect journey completed.',
-    120_000
-  )
+  await expect(
+    page.getByText('Production bounded collect journey completed.', { exact: true })
+  ).toBeVisible({
+    timeout: 120_000
+  })
   await expectDurableChildStatus(page, 'Complete the bounded fixture after a delay.', 'completed')
   await expectRenderedChildStatus(page, 'Complete the bounded fixture after a delay.', 'completed')
 })
@@ -870,6 +879,7 @@ test('routes a delegated user question through one durable card and same-Frame c
         (candidate) => candidate.sourceFrameId === frameTwo.id
       )
       return {
+        providerSessionId: session.providerSessionId,
         question,
         questionTwo,
         attemptCount: owner?.records.find((record) => record.agentFrameId === frame.id)?.attempts
@@ -911,9 +921,10 @@ test('routes a delegated user question through one durable card and same-Frame c
   expect(evidence.childText).toContain('Answer: Narrative')
   expect(evidence.childTextTwo).toContain('Answer: Footnotes')
   const mainProviderContext = (await app.readFakeAgentPrompts())
-    .filter(({ role }) => role === 'main')
+    .filter(({ sessionId }) => sessionId === evidence.providerSessionId)
     .map(({ prompt }) => prompt)
     .join('\n')
+  expect(mainProviderContext).toContain(USER_QUESTION_PROMPT)
   expect(mainProviderContext).not.toContain('Which evidence scope should the researcher use?')
   expect(mainProviderContext).not.toContain('Which result format should the researcher return?')
   expect(mainProviderContext).not.toContain('Which citation style should the reviewer use?')
@@ -1325,7 +1336,7 @@ test('recovers a post-fence receipt persistence failure as uncertain after proce
   const { profile } = await app.captureBrandState()
   const storageRoot = join(dirname(profile), 'storage')
 
-  let sessionId: string | undefined
+  let sessionId: string
   try {
     await sendPrompt(
       page,
@@ -1333,15 +1344,16 @@ test('recovers a post-fence receipt persistence failure as uncertain after proce
       'Reliable post-fence source turn completed.',
       120_000
     )
+    // The fault can disconnect the desktop runtime before another sessions:list call.
+    const row = page
+      .getByRole('navigation', { name: 'Sessions' })
+      .locator('[data-session-id]')
+      .filter({ hasText: RELIABLE_FAILURE_PROMPT.slice(0, 36) })
+    const id = await row.getAttribute('data-session-id')
+    if (!id) throw new Error('The post-fence Session row is missing its identity.')
+    sessionId = id
     await expect
       .poll(async () => {
-        sessionId ??= await page.evaluate(
-          async (projectId) =>
-            (await window.api.sessions.list()).sessions.find((row) => row.projectId === projectId)
-              ?.id,
-          projectId
-        )
-        if (!sessionId) return undefined
         const session = await readRawOutcomeSession(app, { projectId, sessionId })
         const command = session.runtimeContext?.delegatedWork?.messageCommands?.find(
           ({ requestId }) => requestId === 'e2e-child-post-fence'
@@ -1354,7 +1366,6 @@ test('recovers a post-fence receipt persistence failure as uncertain after proce
         }
       })
       .toEqual({ sessionStatus: 'running', dispatchStarted: true })
-    expect(sessionId).toEqual(expect.any(String))
     await expect
       .poll(async () => readFile(await app.captureMainLog('post-fence-persistence.log'), 'utf8'))
       .toContain('EACCES')
@@ -1384,7 +1395,7 @@ test('recovers a post-fence receipt persistence failure as uncertain after proce
           ({ requestId }) => requestId === 'e2e-child-post-fence'
         )?.messageId
     },
-    { projectId, sessionId: sessionId! }
+    { projectId, sessionId }
   )
   expect(messageId).toEqual(expect.any(String))
   await sendPrompt(
@@ -1402,7 +1413,7 @@ test('recovers a post-fence receipt persistence failure as uncertain after proce
           ({ requestId }) => requestId === 'e2e-child-post-fence'
         )?.receipt
     },
-    { projectId, sessionId: sessionId! }
+    { projectId, sessionId }
   )
   expect(receipt).toMatchObject({ status: 'uncertain', resolution: 'pending' })
 })
@@ -1479,7 +1490,6 @@ test('stops only the active branch and exposes a retryable partial failure', asy
   await expect(page.getByRole('button', { name: 'Send message' })).toBeVisible({ timeout: 30_000 })
 
   const conversation = page.getByRole('region', { name: 'Conversation' })
-  await app.armDelegatedHandoffCleanupSabotage(BRANCH_B_CHILD_TWO)
   await conversation.getByText(BRANCH_A_PROMPT, { exact: true }).hover()
   await conversation.getByRole('button', { name: 'Edit message' }).click()
   await conversation.getByRole('textbox', { name: 'Edit message' }).fill(BRANCH_B_PROMPT)

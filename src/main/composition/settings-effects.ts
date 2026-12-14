@@ -166,8 +166,9 @@ export async function composeSettingsEffects({
   const settingsWorkflows = createSettingsWorkflows(settingsService, {
     runtime: {
       requestProviderReconnect: (providerIds, includeDefault = true) => {
-        void runtime.requestProviderReconnect(providerIds, includeDefault)
+        const reconnect = runtime.requestProviderReconnect(providerIds, includeDefault)
         if (includeDefault) void sideChatRuntime.requestProviderReconnect()
+        return reconnect
       },
       requestAgentFrameworkSwitch: (frameworkId) => {
         void runtime.requestAgentFrameworkSwitch(frameworkId)

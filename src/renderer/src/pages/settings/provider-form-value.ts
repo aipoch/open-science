@@ -598,7 +598,7 @@ export const PROVIDER_KINDS: ProviderKind[] = [
 ]
 
 export type ProviderKindAvailability = {
-  // Desktop CodeBuddy accounts; undefined hides them. Listed ids are already added and stay disabled.
+  // Locally managed CodeBuddy accounts; undefined hides them. Listed ids are already added and stay disabled.
   codeBuddyProviders?: readonly string[]
   showCodexSubscriptions?: boolean
   showClaudeIsolated?: boolean
@@ -607,10 +607,10 @@ export type ProviderKindAvailability = {
 export const providerKindAvailability = (
   frameworkId: AgentFrameworkId,
   providers: readonly { id: string }[],
-  desktop: boolean
+  canManageCodeBuddy: boolean
 ): ProviderKindAvailability => ({
   codeBuddyProviders:
-    frameworkId === 'codebuddy' && desktop ? providers.map(({ id }) => id) : undefined,
+    frameworkId === 'codebuddy' && canManageCodeBuddy ? providers.map(({ id }) => id) : undefined,
   showCodexSubscriptions: frameworkId === 'codex' || frameworkId === 'open-science-agent',
   showClaudeIsolated: frameworkId === 'claude-code'
 })

@@ -167,6 +167,10 @@ Every shape takes an options object `o`:
 
 **Colours** are the palette names from the style standard above. Use the palette helpers for consistent shading.
 
+For a border over a gradient, chart or previous drawing, write `{ fill: null, stroke: 'steel' }`.
+For a filled shape with a border, supply both colours, for example `{ fill: 'ink', stroke: 'gold' }`.
+The built-in Explanation player treats a stroke supplied on its own as an outline. An unstyled closed shape still uses the ink fill.
+
 **Shapes and lines:**
 
 | Call                                       | Draws                                                         |

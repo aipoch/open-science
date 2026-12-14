@@ -69,6 +69,7 @@ type CommitFindingDispositionInput = {
   outcome: ReviewFindingDispositionOutcome
   note?: string
   assessedArtifactVersionId?: string
+  onlyIfOpen?: boolean
 }
 
 const stableJson = (value: unknown): string => {
@@ -974,6 +975,7 @@ class ReviewRepository {
             `Finding ${input.sourceFindingId} does not belong to review ${input.reviewId}.`
           )
         }
+        if (input.onlyIfOpen && finding.resolution !== 'open') continue
         const sourceReview = await tx.review.findUnique({ where: { id: input.reviewId } })
         if (!sourceReview) throw new Error(`Review not found: ${input.reviewId}`)
         const assessmentReview = input.causeReviewId

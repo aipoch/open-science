@@ -7,6 +7,7 @@ import type { NotebookRunRecord } from '../src/shared/notebook'
 import type { PersistedChatSession } from '../src/shared/session-persistence'
 import { createProject, openRecentSession } from './certification/helpers'
 import { capabilityHost, type HarnessRequest, type HarnessReply } from './fixtures/capability-host'
+import { readUploadManifest } from './fixtures/upload-manifest.mjs'
 import { submitPromptViaUi } from './fixtures/conversation'
 import { test as desktopTest } from './fixtures/electron-app'
 import { withNotebookProtection } from './fixtures/notebook-protection'
@@ -78,13 +79,8 @@ await copy(${JSON.stringify(notebookPath)}, '${rejectedFile}')`
           }
         }
       }
-      const inputs = content.match(
-        /<open_science_notebook_inputs>\s*([\s\S]*?)\s*<\/open_science_notebook_inputs>/
-      )
-      const input =
-        inputs &&
-        JSON.parse(inputs[1]).find((file: { filename: string }) => file.filename === 'cohorts.csv')
-      if (!input || !content.includes(prompt)) return 'Missing uploaded measurements.'
+      const input = readUploadManifest(content).find(({ name }) => name === 'cohorts.csv')
+      if (!input?.notebookPath || !content.includes(prompt)) return 'Missing uploaded measurements.'
       notebookPath = input.notebookPath
       const step = {
         title: 'Total the selected cohort',

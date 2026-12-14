@@ -1,10 +1,22 @@
 // 'local' streams a file from an arbitrary absolute filesystem path (the "This computer" browser).
 // Unlike artifact/upload it is not confined to a storage root; the resolver validates + realpaths it.
 export type ManagedPreviewSource =
-  'artifact' | 'upload' | 'compute-output' | 'notebook-input' | 'literature' | 'local'
+  | 'artifact'
+  | 'upload'
+  | 'compute-output'
+  | 'notebook-input'
+  | 'literature'
+  | 'local'
+  | 'packageAttachment'
+  | 'caseAttachment'
 
 export const MANAGED_PREVIEW_LOAD_ERROR = 'open-science-preview-load-error'
 export const IMAGE_PREVIEW_BUSY_MESSAGE = 'Image preview capacity is busy.'
+export const VIDEO_PREVIEW_MIME_BY_EXTENSION: ReadonlyMap<string, string> = new Map([
+  ['mp4', 'video/mp4'],
+  ['m4v', 'video/mp4'],
+  ['webm', 'video/webm']
+])
 
 type ManagedPreviewPresentation = {
   mimeType?: string
@@ -32,6 +44,8 @@ type AcquirePathPreviewRequest = ManagedPreviewPresentation & {
     | { source: 'notebook-input' }
     | { source: 'literature' }
     | { source: 'local' }
+    | { source: 'packageAttachment' }
+    | { source: 'caseAttachment'; projectId?: never; sessionId?: never }
     | { source: 'staged-edit' }
   )
 
@@ -39,13 +53,12 @@ export type AcquireManagedPreviewRequest =
   AcquireManagedVersionPreviewRequest | AcquirePathPreviewRequest
 
 export type ManagedPreviewResource = {
+  sceneFilmPlayer?: true
   id: string
   url: string
   size: number
   mimeType: string
   version: number
-  // The desktop preview authority recognized a published scene Film.
-  sceneVideo?: true
   // Original name from the authorized immutable Version, when one was acquired.
   filename?: string
   // Optional SHA-256 from the main-owned immutable content lease, never a PDF.js fingerprint.

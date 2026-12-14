@@ -265,6 +265,6 @@ La [guía en inglés](../../CONTRIBUTING.md) es la referencia normativa completa
 
 - `packages/` contiene paquetes de dominio independientes y auxiliares nativos. La verificación aislada instala tarballs declarados en consumidores limpios; la instalación en línea es la predeterminada y `--offline` exige una caché completa. Las versiones estables incluyen cinco archivos CLI independientes; la publicación automática en npm sigue aplazada.
 
-- Se requieren las ocho traducciones: de, es, fr, zh-Hans, zh-Hant, ja, ko y ru. Consulte [AGENTS.md](../../AGENTS.md) y el [glosario](../i18n-glossary.md) para la terminología y los contextos.
+- Se requieren las ocho traducciones: de, es, fr, zh-Hans, zh-Hant, ja, ko y ru. Consulte el [glosario](../i18n-glossary.md) para la terminología y los contextos.
 
 [Package workflows](../package-workflows.md) · [Development](development-quick-reference.md)

@@ -9,6 +9,64 @@ import type {
   ProjectFilesSearch
 } from '../../../../shared/project-files'
 import { useProjectFilesIndex, type ProjectFilesIndexState } from './use-project-files-index'
+import { usePackageAttachments } from '@/lib/package-attachments/use-package-attachments'
+
+it('shares one attachment read across concurrent project surfaces and refreshes them together', async () => {
+  const container = document.createElement('div')
+  const root = createRoot(container)
+  const list = vi
+    .fn()
+    .mockResolvedValue([{ title: 'First result', readOnly: false, index: { files: [] } }])
+  const listeners = new Set<(event: ProjectFilesChangedEvent) => void>()
+  const previous = window.api
+  window.api = {
+    packageAttachments: { list },
+    projectFiles: {
+      onChanged: vi.fn((listener) => {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      })
+    }
+  } as unknown as Window['api']
+  const Surface = ({ label }: { label: string }): React.JSX.Element => {
+    const { groups } = usePackageAttachments('shared-project')
+    return (
+      <span>
+        {label}: {groups[0]?.title}
+      </span>
+    )
+  }
+  try {
+    await act(async () => {
+      root.render(
+        <>
+          <Surface label="Banner" />
+          <Surface label="Files" />
+          <Surface label="Mention" />
+        </>
+      )
+    })
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(container.textContent).toBe(
+      'Banner: First resultFiles: First resultMention: First result'
+    )
+    list.mockResolvedValue([{ title: 'After edit', readOnly: false, index: { files: [] } }])
+    await act(async () => {
+      for (const listener of listeners)
+        listener({ projectId: 'other-project', kind: 'upsert', sources: [] })
+    })
+    expect(list).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      for (const listener of listeners)
+        listener({ projectId: 'shared-project', kind: 'upsert', sources: [] })
+    })
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(container.textContent).toBe('Banner: After editFiles: After editMention: After edit')
+  } finally {
+    await act(async () => root.unmount())
+    window.api = previous
+  }
+})
 
 const upload = (id: string): ProjectFileItem => ({
   id: `upload:${id}`,
@@ -532,6 +590,35 @@ describe('useProjectFilesIndex', () => {
     expect(getOverview).toHaveBeenCalledTimes(2)
     expect(current.overview.isIndexComplete).toBe(true)
   })
+
+  it.each(['artifact', 'upload'] as const)(
+    'reflects the selected Session index recovery after a scoped %s update',
+    async (source) => {
+      const recoveredOverview = {
+        totalCount: 2,
+        uploadCount: 0,
+        artifactCount: 2,
+        artifactGroupCount: 1,
+        isIndexComplete: true
+      }
+      vi.mocked(window.api.projectFiles.getOverview)
+        .mockResolvedValueOnce({ ...recoveredOverview, isIndexComplete: false })
+        .mockResolvedValue(recoveredOverview)
+      await renderHook(undefined, { kind: 'sessionArtifacts', sessionId: 'session-1' })
+      expect(current.overview.isIndexComplete).toBe(false)
+
+      await act(async () => {
+        changedListener?.({
+          projectId: 'project-1',
+          sessionId: 'session-1',
+          sources: [source],
+          kind: 'upsert'
+        })
+      })
+
+      expect(current.overview).toEqual(recoveredOverview)
+    }
+  )
 
   it('keeps the repair error after the failed attempt refreshes the index', async () => {
     vi.mocked(window.api.projectFiles.getOverview).mockResolvedValue({

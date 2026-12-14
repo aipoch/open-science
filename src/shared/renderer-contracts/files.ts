@@ -1,3 +1,4 @@
+import type { PackageAttachmentApi } from '../package-attachment'
 // Ordered fragments keep the public registration order when capabilities interleave.
 import type { ArtifactPreviewResult, ReadArtifactPreviewRequest } from '../artifacts'
 
@@ -67,7 +68,7 @@ import {
   callable,
   NATIVE,
   LOCAL,
-  ELECTRON,
+  LOCAL_METHOD,
   value,
   type AcpListener,
   type RemoveListener,
@@ -77,6 +78,7 @@ import {
   MAPPED_ELECTRON,
   WEB,
   RUNTIME_VALIDATED,
+  ELECTRON,
   ELECTRON_EVENT,
   NATIVE_FILE_UPLOAD
 } from './definition'
@@ -140,12 +142,12 @@ export const managedFileVersionsCancelDiffContracts = {
     (
       request: ManagedFileVersionCancelDiffRequest
     ) => Promise<ManagedFileVersionIpcResult<{ cancelled: boolean }>>
-  >()('managed-file-versions', ['managed-file-versions:cancel-diff', ELECTRON]),
+  >()('managed-file-versions', ['managed-file-versions:cancel-diff', LOCAL_METHOD]),
   'managedFileVersions.diffText': callable<
     (
       request: ManagedFileVersionDiffRequest
     ) => Promise<ManagedFileVersionIpcResult<ManagedFileVersionDiffResult>>
-  >()('managed-file-versions', ['managed-file-versions:diff-text', ELECTRON]),
+  >()('managed-file-versions', ['managed-file-versions:diff-text', LOCAL_METHOD]),
   'managedFileVersions.inspect': callable<
     (
       request: ManagedFileVersionInspectRequest
@@ -155,12 +157,12 @@ export const managedFileVersionsCancelDiffContracts = {
     (
       request: ManagedFileVersionSaveTextEditRequest
     ) => Promise<ManagedFileVersionIpcResult<SaveTextEditResult>>
-  >()('managed-file-versions', ['managed-file-versions:save-text-edit', ELECTRON]),
+  >()('managed-file-versions', ['managed-file-versions:save-text-edit', LOCAL_METHOD]),
   'managedFileVersions.saveBinaryEdit': callable<
     (
       request: ManagedFileVersionSaveBinaryEditRequest
     ) => Promise<ManagedFileVersionIpcResult<SaveTextEditResult>>
-  >()('managed-file-versions', ['managed-file-versions:save-binary-edit', ELECTRON])
+  >()('managed-file-versions', ['managed-file-versions:save-binary-edit', LOCAL_METHOD])
 } as const
 
 export const platformContracts = {
@@ -168,6 +170,35 @@ export const platformContracts = {
 } as const
 
 export const projectFilesGetOverviewContracts = {
+  'packageAttachments.expandDroppedPaths': callable<
+    (
+      files: File[],
+      id: string
+    ) => Promise<import('../package-attachment').PackageAttachmentDropResult>
+  >()(
+    'project-files',
+    ['packageAttachments:expand-dropped-paths', ELECTRON, 'package-attachment-drop-files'],
+    { optionalMember: true }
+  ),
+  'packageAttachments.cancelDroppedPaths': callable<(id: string) => Promise<void>>()(
+    'project-files',
+    ['packageAttachments:cancel-dropped-paths', ELECTRON],
+    { optionalMember: true }
+  ),
+  'packageAttachments.list': callable<PackageAttachmentApi['list']>()('project-files', [
+    'packageAttachments:list'
+  ]),
+  'packageAttachments.read': callable<PackageAttachmentApi['read']>()('project-files', [
+    'packageAttachments:read'
+  ]),
+  'packageAttachments.delete': callable<PackageAttachmentApi['delete']>()('project-files', [
+    'packageAttachments:delete'
+  ]),
+  'packageAttachments.stageForChat': callable<PackageAttachmentApi['stageForChat']>()(
+    'project-files',
+    ['packageAttachments:stage-for-chat']
+  ),
+
   'projectFiles.getOverview': callable<
     (request: GetProjectFilesOverviewRequest) => Promise<ProjectFilesOverview>
   >()('project-files', ['project-files:get-overview']),

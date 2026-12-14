@@ -2,6 +2,7 @@ import {
   MAX_COMPOSER_ATTACHMENTS,
   PENDING_UPLOAD_SESSION_ID,
   imageAttachmentMimeType,
+  usesUploadReferences,
   type UploadedAttachment
 } from '../../../../shared/uploads'
 import { usePreviewWorkbenchStore } from '../../stores/preview-workbench-store'
@@ -71,23 +72,30 @@ export const partitionWorkspacePromptAttachments = ({
   historyAttachments = [],
   latestAttachments,
   supportsImageInput,
-  supportsImageRelay
+  supportsImageRelay,
+  agentFrameworkId,
+  referenceOnly = false
 }: {
   historyAttachments?: UploadedAttachment[]
   latestAttachments: UploadedAttachment[]
   supportsImageInput?: boolean
   supportsImageRelay?: boolean
+  agentFrameworkId?: string
+  referenceOnly?: boolean
 }): {
   historyAttachments?: UploadedAttachment[]
   currentAttachments: UploadedAttachment[]
 } => {
-  const currentAttachments = filterWorkspaceHistoryAttachments(
-    latestAttachments,
-    supportsImageInput,
-    supportsImageRelay
-  )
+  const referencesOnly = referenceOnly || usesUploadReferences(agentFrameworkId)
+  const currentAttachments = referencesOnly
+    ? latestAttachments
+    : filterWorkspaceHistoryAttachments(latestAttachments, supportsImageInput, supportsImageRelay)
   const historyLimit = Math.max(0, MAX_COMPOSER_ATTACHMENTS - currentAttachments.length)
-  const retainedHistory = historyLimit > 0 ? historyAttachments.slice(-historyLimit) : []
+  const retainedHistory = referencesOnly
+    ? historyAttachments
+    : historyLimit > 0
+      ? historyAttachments.slice(-historyLimit)
+      : []
   return {
     ...(retainedHistory.length > 0 ? { historyAttachments: retainedHistory } : {}),
     currentAttachments

@@ -27,8 +27,21 @@ export type UsageChild = {
   lastUsedAt?: number
   retainedAfterDelete?: boolean
 }
+// Artifacts row breakdown, present only when recovery quarantine holds bytes: the quarantine under
+// artifacts/<project>/<session>/.provenance/.quarantine and everything else in artifacts/.
+export const ARTIFACT_SAVED_USAGE_CHILD = 'saved'
+export const ARTIFACT_QUARANTINE_USAGE_CHILD = 'recovery-quarantine'
 export type UsageCategory = { key: UsageCategoryKey; bytes: number; children?: UsageChild[] }
-export type StorageUsage = { categories: UsageCategory[]; totalBytes: number }
+// totalBytes counts each file identity once across all categories, so it can be smaller than the
+// sum of category bytes when hard links cross category boundaries. migratableBytes is the size a
+// storage move copies: every relocatable directory plus the copied runtime subtrees (package cache,
+// npm tree, provenance), each file identity once, matching the move's own free-space precheck when
+// the destination supports hard links. computeStorageUsage sets it, but older Web hosts omit it.
+export type StorageUsage = {
+  categories: UsageCategory[]
+  totalBytes: number
+  migratableBytes?: number
+}
 
 export type StorageStatus = {
   dataRoot: string
@@ -63,6 +76,15 @@ export type RevealAppStorageResult = {
   revealed: boolean
   error?: string
 }
+
+// Why main refused to clear the Notebook workload cache. Refusals are expected states, not failures:
+// `notebook-active` while any kernel, shell or package operation may use the cache; `data-root-busy`
+// while the data folder is moving or unavailable; `in-progress` while another clear owns the cache.
+export type NotebookCacheClearRefusal = 'notebook-active' | 'data-root-busy' | 'in-progress'
+
+export type NotebookCacheClearResult =
+  | Readonly<{ ok: true; removedBytes: number; retainedEntries: number }>
+  | Readonly<{ ok: false; reason: NotebookCacheClearRefusal }>
 
 export type ActiveSessionInfo = {
   // The owning project's id (the artifact/notebook storage key). main doesn't hold the human

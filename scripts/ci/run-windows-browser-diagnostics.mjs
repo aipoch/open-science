@@ -140,7 +140,7 @@ export async function runWindowsBrowserDiagnostics(
           '-Command',
           `$ErrorActionPreference = 'Stop'; & ([scriptblock]::Create([IO.File]::ReadAllText('${quotedPath}'))); if (Test-Path variable:LASTEXITCODE) { exit $LASTEXITCODE }`
         ],
-        { stdio: 'inherit' }
+        { stdio: 'inherit', env: { ...process.env, OPEN_SCIENCE_WINDOWS_BROWSER_FIXTURE: '1' } }
       )
       return new Promise((done) => {
         child.once('error', () => done(1))

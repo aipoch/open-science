@@ -1,5 +1,6 @@
 {
   "ownerPaths": [
+    "src/main/web-service/session-film.test.ts",
     "src/main/web-service/agent-session-history.integration.test.ts",
     "src/main/web-service/application-event-projections.test.ts",
     "src/main/web-service/application-event-projections.ts",
@@ -17,6 +18,7 @@
     "src/main/web-service/internal-web-event-stream.test.ts",
     "src/main/web-service/internal-web-event-stream.ts",
     "src/main/web-service/options.ts",
+    "src/main/web-service/session-film.ts",
     "src/main/web-service/packed-web-assets.ts",
     "src/main/web-service/project-file-upload-journal.test.ts",
     "src/main/web-service/project-file-upload-journal.ts",
@@ -41,12 +43,14 @@
     "src/main/web-service/http-server.ts",
     "src/main/web-service/index.ts",
     "src/main/web-service/options.ts",
+    "src/main/web-service/session-film.ts",
     "src/main/web-service/state-file.ts",
     "src/main/web-service/task-api.ts"
   ],
   "consumerModules": [],
   "testFiles": {
     "owner": [
+      "src/main/web-service/session-film.test.ts",
       "src/main/web-service/application-event-projections.test.ts",
       "src/main/web-service/artifact-download.integration.test.ts",
       "src/main/web-service/auth.test.ts",

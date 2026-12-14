@@ -345,6 +345,7 @@
     "@types/papaparse": "^5.5.2"
   },
   "dependencies": {
+    "@aipoch/research-sources": "0.1.0",
     "@xmldom/xmldom": "0.8.15",
     "zod": "^4.6.6",
     "js-yaml": "^4.1.0",

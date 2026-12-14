@@ -21,6 +21,9 @@ import {
 type WebEventRecoveryDialogProps = {
   active: boolean
   phase: WebEventConnectionPhase
+  // First-run setup has no recovered state to protect until the stream has been live once. Without
+  // this, a stream that never connects would cover the wizard with an undismissable overlay.
+  deferInitialConnection?: boolean
 }
 
 // Mount one timer per uninterrupted recovery episode; phase changes and higher-priority
@@ -32,6 +35,7 @@ const WebEventRecoveryDialog = (props: WebEventRecoveryDialogProps): React.JSX.E
     if (!hasConnected) setHasConnected(true)
     return null
   }
+  if (props.deferInitialConnection && !hasConnected) return null
   return <WebEventRecovery {...props} initialConnection={!hasConnected} />
 }
 

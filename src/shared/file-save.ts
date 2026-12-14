@@ -26,7 +26,9 @@ type SavePathFileRequest = {
   suggestedName: string
 }
 
-type SaveManagedFileRequest = SaveManagedVersionFileRequest | SavePathFileRequest
+type SaveManagedFileRequest = (SaveManagedVersionFileRequest | SavePathFileRequest) & {
+  compactResearchFilm?: true
+}
 
 type SaveManagedFileResult = SaveBlobFileResult
 

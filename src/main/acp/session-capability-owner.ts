@@ -59,6 +59,7 @@ import {
 } from '../notebook/shell-runtime'
 import { createCodexBridgeMcpTools, namespaceFor } from '../settings/codex-bridge-tools'
 import type { ResponsesNamespacedTool } from '@aipoch/providers/protocol'
+import type { ResponsesReplayOwner } from '../settings/responses-transport-contract'
 import { notebookExecutionIntent, type NotebookExecutionIntent } from '../notebook/execution-intent'
 
 const log = createLogger('acp')
@@ -93,7 +94,8 @@ const NOTEBOOK_CONTROL_RPC_METHODS = [
   'currentModelCall',
   'listModelsCall',
   'llmCall',
-  'viewImageCall'
+  'viewImageCall',
+  'readPdfPageCall'
 ] as const
 
 export type SessionCapabilityName = (typeof CURRENT_PRIMARY_CAPABILITIES)[number]
@@ -266,6 +268,7 @@ export type SessionCapabilityProvision = Readonly<{
   registerBridgeMcpSession?: (appSessionId: string, providerSessionId: string) => void
   wslSetup?: true
   includeFrameworkMcpServers: (servers: readonly McpServer[]) => SessionCapabilities
+  providerServers?: (servers: McpServer[]) => Promise<McpServer[]>
   prepareCommit?: (appSessionId: string) => Promise<void>
   commit: (appSessionId: string) => void
   release: (ownershipFacts: SessionCapabilityOwnershipFacts) => void | Promise<void>
@@ -299,7 +302,8 @@ type SessionCapabilityOwnerOptions = {
   registerBridgeMcpSession?: (
     sessionId: string,
     tools: ResponsesNamespacedTool[],
-    namespaces: readonly string[]
+    namespaces: readonly string[],
+    owner?: ResponsesReplayOwner
   ) => void
   unregisterBridgeMcpSession?: (sessionId: string) => boolean | undefined
   artifacts?: SessionCapabilityArtifactOptions
@@ -546,7 +550,8 @@ export class AcpSessionCapabilityOwner {
         this.options.registerBridgeMcpSession?.(
           providerSessionId,
           built.bridgeMcpTools ?? [],
-          built.bridgeMcpNamespaces ?? []
+          built.bridgeMcpNamespaces ?? [],
+          request.projectId ? { projectId: request.projectId, sessionId: appSessionId } : undefined
         )
         this.bridgeMcpSessionKeys.set(appSessionId, providerSessionId)
       },
@@ -567,20 +572,24 @@ export class AcpSessionCapabilityOwner {
         const skillServer = servers.find((server) => server.name === SKILL_RUNTIME_MCP_SERVER_NAME)
         if (skillServer && isOwnedSkillRuntimeAcpServer(skillServer)) ownedSkillServer = skillServer
 
-        if (
-          (!request.framework.acceptsStdioMcp || built.descriptor.transport === 'http') &&
-          ownedSkillServer &&
-          servers.includes(ownedSkillServer)
-        ) {
+        // The Skill loader is a stdio Node process per Session. Whenever the in-process host is
+        // available, serve it from there instead: the framework already accepts HTTP MCP servers
+        // (the built-in tools use the same host), and no Session tool then needs its own process.
+        // Without the host it stays stdio, which only a framework that spawns stdio MCP can use.
+        if (ownedSkillServer && servers.includes(ownedSkillServer)) {
           const host = this.options.mcpHttpHost
-          if (!host) throw new Error('Skill HTTP host is unavailable')
-          const converted = host.registerSkillRuntime(ownedSkillServer)
-          skillRuntimeRoutingId = converted.routingId
-          skillRuntimeRelease?.()
-          skillRuntimeRelease = converted.release
-          servers = servers.map((server) =>
-            server === ownedSkillServer ? converted.server : server
-          )
+          if (!host && !request.framework.acceptsStdioMcp) {
+            throw new Error('Skill HTTP host is unavailable')
+          }
+          if (host) {
+            const converted = host.registerSkillRuntime(ownedSkillServer)
+            skillRuntimeRoutingId = converted.routingId
+            skillRuntimeRelease?.()
+            skillRuntimeRelease = converted.release
+            servers = servers.map((server) =>
+              server === ownedSkillServer ? converted.server : server
+            )
+          }
         }
 
         const modelFacingNames = [...built.descriptor.modelFacingMcpServerNames, ...addedNames]
@@ -621,6 +630,15 @@ export class AcpSessionCapabilityOwner {
           })
         })
         return Object.freeze({ mcpServers: built.mcpServers, descriptor: built.descriptor })
+      },
+      providerServers: async (servers: McpServer[]) => {
+        const route = this.options.mcpHttpHost?.desktopTools
+        if (!route) return servers
+        const desktopServers = servers.filter(
+          (server) => canonicalAppMcpServerName(server.name) !== NOTEBOOK_MCP_SERVER_NAME
+        )
+        await route.admit(request.sessionCwd, desktopServers)
+        return []
       },
       prepareCommit: async (appSessionId: string): Promise<void> => {
         if (terminal) throw new Error('ACP session capability provision is already finalized.')
@@ -1579,6 +1597,13 @@ export class AcpSessionCapabilityOwner {
     return this.artifactRoutingIds.get(appSessionId)
   }
 
+  sideChatSessionForRoute(routingId: string): string | undefined {
+    for (const [sessionId, route] of this.sideChatRoutingIds) {
+      if (route === routingId) return sessionId
+    }
+    return undefined
+  }
+
   mcpServerNamesFor(appSessionId: string): readonly string[] {
     return this.descriptors.get(appSessionId)?.canonicalMcpServerNames ?? []
   }
@@ -1655,6 +1680,22 @@ export class AcpSessionCapabilityOwner {
 
   shellRuntimeBindingFor(appSessionId: string): ShellRuntimeBinding | undefined {
     return this.shellRuntimeBindings.get(appSessionId)
+  }
+
+  bindOpenCodeNotebookTurn(
+    appSessionId: string,
+    providerSessionId: string,
+    promptMessageId: string
+  ): (() => void) | undefined {
+    const routingId = this.notebookRoutingIds.get(appSessionId)
+    return routingId
+      ? this.options.mcpHttpHost?.bindOpenCodeNotebookTurn(
+          routingId,
+          providerSessionId,
+          appSessionId,
+          promptMessageId
+        )
+      : undefined
   }
 
   mcpServersFor(appSessionId: string): readonly McpServer[] {
@@ -1749,7 +1790,10 @@ export class AcpSessionCapabilityOwner {
         const host = this.options.mcpHttpHost
         if (!host) throw new Error('Notebook HTTP host is unavailable.')
         const { token } = await host.ensureStarted()
-        rollbackHttpRoute = host.registerNotebook(routingId, environment)
+        rollbackHttpRoute = host.registerNotebook(routingId, {
+          ...environment,
+          memoryTools: notebook.memoryTools ?? true
+        })
         replacement = {
           type: 'http',
           name: old.name,
@@ -1763,7 +1807,7 @@ export class AcpSessionCapabilityOwner {
       let finalized = false
       return {
         mcpServers,
-        providerRefreshRequired: true,
+        providerRefreshRequired: !this.options.mcpHttpHost?.desktopTools,
         commit: (intent = executionIntent) => {
           if (finalized) throw new Error('Notebook capability refresh is already finalized.')
           if (this.mcpServers.get(appSessionId) !== previous)

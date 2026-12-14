@@ -1,3 +1,5 @@
+import { registerPackageAttachmentReceiver } from './project-file-mention-transfer'
+import { MAX_COMPOSER_ATTACHMENTS } from '../../../../shared/uploads'
 import {
   captureProviderValidationSnapshot,
   type ProviderValidationSnapshot
@@ -55,6 +57,7 @@ export type ComposerUploadApi = UploadStagingApi & {
 }
 
 type WorkspaceComposerUploadControllerInput = {
+  attachmentTarget?: { id: string; projectId: string }
   initialDraft: ComposerDraft
   activeDraftKeyRef: { current: string }
   docRef: { current: ComposerDoc }
@@ -67,6 +70,7 @@ type WorkspaceComposerUploadControllerInput = {
   requestCaret: (position: ComposerCaretPosition) => void
   canStageAttachments: boolean
   supportsImageInput: boolean | undefined
+  uploadReferencesEnabled?: boolean
   uploads: ComposerUploadApi
   readingContextSourcesRef: { current: SessionPdfContextSource[] }
   restoreReadingContextSources: (sources: SessionPdfContextSource[]) => void
@@ -99,9 +103,14 @@ type WorkspaceComposerUploadController = {
     undo: (caret?: ComposerCaretPosition) => boolean
     redo: (caret?: ComposerCaretPosition) => boolean
     setError: (error: string | null, detail?: string) => void
+    setPreviewError: (error: string | null) => void
     clearPastedTextUndo: (draftKey?: string) => void
     clearUndo: (draftKey?: string) => void
-    captureUndo: (draftKey?: string, caret?: ComposerCaretPosition) => void
+    captureUndo: (
+      draftKey?: string,
+      caret?: ComposerCaretPosition,
+      previousDoc?: ComposerDoc
+    ) => void
     beginUndoTransaction: (
       draftKey?: string,
       caret?: ComposerCaretPosition
@@ -110,6 +119,7 @@ type WorkspaceComposerUploadController = {
   lifecycle: {
     captureDraftAttachments: () => ComposerDeletionCleanup
     activateDraftAttachments: (draft: ComposerDraft) => void
+    clearPreviewError: () => void
     clearActiveAttachments: () => void
     setActiveAttachments: (attachments: UploadedAttachment[]) => void
     releaseHistoryResources: (snapshots: readonly ComposerDeletionCleanup[]) => void
@@ -146,6 +156,7 @@ export const unfinishedComposerUpload = (transfer: ComposerUploadTransfer): bool
 
 export const useWorkspaceComposerUploadController = ({
   initialDraft,
+  attachmentTarget,
   activeDraftKeyRef,
   docRef,
   annotationsRef,
@@ -157,6 +168,7 @@ export const useWorkspaceComposerUploadController = ({
   requestCaret,
   canStageAttachments,
   supportsImageInput,
+  uploadReferencesEnabled,
   uploads,
   readingContextSourcesRef,
   restoreReadingContextSources,
@@ -176,8 +188,11 @@ export const useWorkspaceComposerUploadController = ({
   const [errorDetail, setErrorDetail] = useState<string>()
   const [errorProviderValidations, setErrorProviderValidations] =
     useState<ProviderValidationSnapshot>()
+  // Preview notices expire with the draft. Provider recovery keeps its existing validation baseline.
+  const hasPreviewError = useRef(false)
   const setError = useCallback(
     (message: string | null, detail?: string, notice?: typeof attachmentNotice): void => {
+      hasPreviewError.current = false
       setAttachmentNotice(notice)
       setErrorText(message)
       setErrorDetail(detail)
@@ -187,6 +202,16 @@ export const useWorkspaceComposerUploadController = ({
     },
     []
   )
+  const setPreviewError = useCallback(
+    (message: string | null): void => {
+      setError(message)
+      hasPreviewError.current = message !== null
+    },
+    [setError]
+  )
+  const clearPreviewError = useCallback((): void => {
+    if (hasPreviewError.current) setError(null)
+  }, [setError])
   const attachmentsRef = useRef(attachments)
   const transfersRef = useRef<ComposerUploadTransfer[]>(initialDraft.attachmentTransfers)
   const controllersRef = useRef<Record<string, AbortController>>({})
@@ -392,9 +417,15 @@ export const useWorkspaceComposerUploadController = ({
     [releaseHistoryResources]
   )
   const captureUndo = useCallback(
-    (draftKey = activeDraftKeyRef.current, caret?: ComposerCaretPosition): void => {
+    (
+      draftKey = activeDraftKeyRef.current,
+      caret?: ComposerCaretPosition,
+      previousDoc?: ComposerDoc
+    ): void => {
       clearRedo(draftKey)
-      pushSnapshot(undoRef, draftKey, currentSnapshot(caret))
+      const snapshot = currentSnapshot(caret)
+      if (previousDoc) snapshot.doc = previousDoc
+      pushSnapshot(undoRef, draftKey, snapshot)
     },
     [activeDraftKeyRef, clearRedo, currentSnapshot, pushSnapshot]
   )
@@ -774,6 +805,30 @@ export const useWorkspaceComposerUploadController = ({
     ]
   )
 
+  useEffect(() => {
+    if (!attachmentTarget || !canStageAttachments) return
+    return registerPackageAttachmentReceiver(async (ref) => {
+      if (
+        ref.projectId !== attachmentTarget.projectId ||
+        attachmentsRef.current.length + transfersRef.current.length >= MAX_COMPOSER_ATTACHMENTS
+      )
+        return false
+      const draftKey = activeDraftKeyRef.current
+      const attachment = await window.api.packageAttachments.stageForChat({
+        ...ref,
+        targetSessionId: attachmentTarget.id
+      })
+      if (
+        activeDraftKeyRef.current !== draftKey ||
+        attachmentsRef.current.length + transfersRef.current.length >= MAX_COMPOSER_ATTACHMENTS
+      ) {
+        await uploads.deleteUpload({ path: attachment.path })
+        return false
+      }
+      commitDraftAttachment(draftKey, crypto.randomUUID(), attachment)
+      return true
+    })
+  }, [attachmentTarget, canStageAttachments, activeDraftKeyRef, uploads, commitDraftAttachment])
   const retryTransfer = useCallback(
     (requested: ComposerUploadTransfer): void => {
       const transfer = transfersRef.current.find((item) => item.transferId === requested.transferId)
@@ -788,7 +843,11 @@ export const useWorkspaceComposerUploadController = ({
         deletionCleanupRef.current[draftKey]
       )
         return
-      if (imageAttachmentMimeType(file.name, file.type) && supportsImageInput !== true) {
+      if (
+        imageAttachmentMimeType(file.name, file.type) &&
+        supportsImageInput !== true &&
+        !uploadReferencesEnabled
+      ) {
         setError(VISION_MODEL_NOT_CONFIGURED_MESSAGE)
         return
       }
@@ -819,6 +878,7 @@ export const useWorkspaceComposerUploadController = ({
       activeDraftKeyRef,
       canStageAttachments,
       supportsImageInput,
+      uploadReferencesEnabled,
       setError,
       reconcileHistorySnapshots,
       updateActiveTransfers,
@@ -831,7 +891,7 @@ export const useWorkspaceComposerUploadController = ({
     (files: File[]): void => {
       if (!canStageAttachments || files.length === 0) return
       const supported =
-        supportsImageInput === true
+        supportsImageInput === true || uploadReferencesEnabled
           ? files
           : files.filter((file) => imageAttachmentMimeType(file.name, file.type) === undefined)
       const omittedImages = supported.length !== files.length
@@ -875,6 +935,7 @@ export const useWorkspaceComposerUploadController = ({
       markChanged,
       runPendingUploads,
       supportsImageInput,
+      uploadReferencesEnabled,
       transfers.length,
       captureUndo,
       updateActiveTransfers,
@@ -1497,6 +1558,7 @@ export const useWorkspaceComposerUploadController = ({
       undo,
       redo,
       setError,
+      setPreviewError,
       clearPastedTextUndo,
       clearUndo,
       captureUndo,
@@ -1505,6 +1567,7 @@ export const useWorkspaceComposerUploadController = ({
     lifecycle: {
       captureDraftAttachments,
       activateDraftAttachments,
+      clearPreviewError,
       clearActiveAttachments,
       setActiveAttachments,
       releaseHistoryResources,

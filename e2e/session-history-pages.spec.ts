@@ -158,6 +158,7 @@ test('continues and cold opens legacy JSON alongside new JSONL without migrating
       ? legacyFile
       : {
           ...legacyFile,
+          codexReplayApprovalVersion: 1,
           session: { ...source, description: '', filesRevision: 0, revision: source.revision! + 1 }
         }
   )

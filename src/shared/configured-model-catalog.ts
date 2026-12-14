@@ -13,7 +13,7 @@ import {
 } from '@aipoch/providers'
 import { isModelStreamingCompatible } from './agent-framework-id'
 import { isModelBridgeSupported } from './provider-bridge-policy'
-import { labModelLabel, readLabModelCapabilities } from './lab'
+import { TEAM_PROVIDER_TYPE, teamModelLabel, readTeamModelCapabilities } from './team'
 import { resolveReasoningEffortProfile } from './reasoning-effort'
 
 import {
@@ -103,9 +103,9 @@ export const buildConfiguredModelInventory = (
       return true
     }
     if (isXaiSubscriptionProvider(provider.type)) return isVendorModelMultimodal('xai', model)
-    if (provider.type === 'lab') {
+    if (provider.type === TEAM_PROVIDER_TYPE) {
       return (
-        readLabModelCapabilities(provider.modelCapabilities?.[model])?.inputModalities.includes(
+        readTeamModelCapabilities(provider.modelCapabilities?.[model])?.inputModalities.includes(
           'image'
         ) ?? false
       )
@@ -172,8 +172,8 @@ export const buildConfiguredModelInventory = (
           ...(provider.localPresetId ? { localPresetId: provider.localPresetId } : {}),
           model,
           label:
-            provider.type === 'lab'
-              ? labModelLabel(model)
+            provider.type === TEAM_PROVIDER_TYPE
+              ? teamModelLabel(model)
               : (provider.manualModels?.find(({ id }) => id === model)?.displayName ??
                 provider.localModels?.find(({ id }) => id === model)?.displayName ??
                 (provider.localModels ? metadata?.name : undefined) ??
@@ -190,9 +190,11 @@ export const buildConfiguredModelInventory = (
           .filter(isCatalogModelAvailable)
           .map((metadata) => entry(metadata.id, metadata))
       }
-      // Lab providers and saved local model lists with zero entries expose no selectable models.
+      // Team providers and saved local model lists with zero entries expose no selectable models.
       const models =
-        provider.type === 'lab' || provider.localModels !== undefined || provider.models.length > 0
+        provider.type === TEAM_PROVIDER_TYPE ||
+        provider.localModels !== undefined ||
+        provider.models.length > 0
           ? provider.models
           : [provider.model ?? '']
       return models.map((model) => entry(model, localModelMetadata(provider, model)))

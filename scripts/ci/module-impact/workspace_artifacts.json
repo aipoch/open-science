@@ -20,7 +20,8 @@
     "src/renderer/src/pages/workspace/project-artifact-download-data.test.ts",
     "src/renderer/src/pages/workspace/project-artifact-download-data.ts",
     "src/renderer/src/pages/workspace/use-artifact-save-progress.test.tsx",
-    "src/renderer/src/pages/workspace/use-artifact-save-progress.ts"
+    "src/renderer/src/pages/workspace/use-artifact-save-progress.ts",
+    "src/renderer/src/pages/workspace/browser-project-archive.ts"
   ],
   "interfacePaths": [
     "src/renderer/src/pages/workspace/ArtifactLiteratureDetailDialog.tsx",
@@ -37,7 +38,8 @@
     "src/renderer/src/pages/workspace/literature-pdf-options.ts",
     "src/renderer/src/pages/workspace/literature-tool-presentation.ts",
     "src/renderer/src/pages/workspace/project-artifact-download-data.ts",
-    "src/renderer/src/pages/workspace/session-artifact-download-data.ts"
+    "src/renderer/src/pages/workspace/session-artifact-download-data.ts",
+    "src/renderer/src/pages/workspace/browser-project-archive.ts"
   ],
   "consumerModules": [],
   "testFiles": {
@@ -233,5 +235,6 @@
     ]
   },
   "capabilityOverlays": [],
-  "fallbackCapability": "renderer_view"
+  "fallbackCapability": "renderer_view",
+  "fullTestReason": "Browser ZIP export adds a project archive writer beyond the reviewed workspace artifact sources. Run full CI until the expanded boundary is reclassified."
 }

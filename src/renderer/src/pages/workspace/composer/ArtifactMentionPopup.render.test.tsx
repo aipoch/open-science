@@ -11,6 +11,7 @@ import type {
   LiteratureItemView
 } from '@aipoch/literature-library/contracts'
 import type { ProjectFileItem } from '../../../../../shared/project-files'
+import { registerPackageAttachmentReceiver } from '../project-file-mention-transfer'
 import { ArtifactMentionPopup } from './ArtifactMentionPopup'
 
 const { createRoot } = createLiteratureTestRenderer({
@@ -197,20 +198,95 @@ const flushSelection = async (): Promise<void> => {
 const renderPopup = async ({
   query = '',
   onSelect = vi.fn(),
-  onClose = vi.fn()
+  onClose = vi.fn(),
+  onAttachmentSelected
 }: {
   query?: string
   onSelect?: (value: unknown) => void
   onClose?: () => void
+  onAttachmentSelected?: () => void
 } = {}): Promise<void> => {
   await act(async () => {
-    root.render(<ArtifactMentionPopup query={query} onSelect={onSelect} onClose={onClose} />)
+    root.render(
+      <ArtifactMentionPopup
+        query={query}
+        onSelect={onSelect}
+        onClose={onClose}
+        onAttachmentSelected={onAttachmentSelected}
+      />
+    )
     await Promise.resolve()
     await Promise.resolve()
   })
 }
 
 describe('ArtifactMentionPopup', () => {
+  it.each(['selected', 'stale', 'failed'])(
+    'guards a pending package attachment selection when it is %s',
+    async (result) => {
+      window.api.packageAttachments = {
+        list: vi.fn().mockResolvedValue([
+          {
+            title: 'Prior research',
+            readOnly: true,
+            index: {
+              schemaVersion: 1,
+              projectId: 'default',
+              sessionId: 'imported',
+              revision: 1,
+              categories: [],
+              files: [
+                {
+                  id: 'att_notes',
+                  name: 'notes.txt',
+                  originalName: 'notes.txt',
+                  categoryId: null,
+                  size: 1,
+                  sha256: 'a'.repeat(64),
+                  mimeType: 'text/plain',
+                  addedAt: '2026-01-01T00:00:00Z'
+                }
+              ]
+            }
+          }
+        ]),
+        read: vi.fn(),
+        delete: vi.fn(),
+        stageForChat: vi.fn()
+      }
+      const pending = Promise.withResolvers<boolean>()
+      const receive = vi.fn(() => pending.promise)
+      const unregister = registerPackageAttachmentReceiver(receive)
+      const onAttachmentSelected = vi.fn()
+      try {
+        await renderPopup({ query: 'notes', onAttachmentSelected })
+        const [option] = options()
+        expect(option.textContent).toContain('Science package attachments')
+        await act(async () => {
+          option.click()
+          option.click()
+        })
+        expect(receive).toHaveBeenCalledExactlyOnceWith({
+          projectId: 'default',
+          sessionId: 'imported',
+          attachmentId: 'att_notes'
+        })
+        if (result === 'stale') await renderPopup({ query: 'other', onAttachmentSelected })
+        await act(async () => {
+          if (result === 'failed') pending.reject(new Error('/private/storage/notes.txt'))
+          else pending.resolve(true)
+        })
+        expect(onAttachmentSelected).toHaveBeenCalledTimes(result === 'selected' ? 1 : 0)
+        if (result === 'failed') {
+          expect(document.body.textContent).toContain('Could not attach the file. Try again.')
+          expect(document.body.textContent).not.toContain('/private/storage/notes.txt')
+        }
+      } finally {
+        unregister()
+      }
+    }
+  )
+
   it('bounds thumbnail reads and drops queued work when the popup closes', async () => {
     const files = Array.from({ length: 230 }, (_, index) => ({
       ...defaultProjectFiles[1],

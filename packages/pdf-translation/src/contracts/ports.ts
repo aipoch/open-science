@@ -2,9 +2,16 @@
 export type TranslationCallerLease = Readonly<{
   leaseId: string
   generation: number
+  /** Stable ownership identity for a lease scoped to an invocation. */
+  owner?: object
   signal: AbortSignal
   isCurrent: () => boolean
 }>
+export const sameTranslationCaller = (
+  left: TranslationCallerLease,
+  right: TranslationCallerLease
+): boolean => (left.owner ?? left) === (right.owner ?? right)
+
 export type TranslationDiagnostics = {
   debug(message: string, fields?: Record<string, unknown>): void
   info(message: string, fields?: Record<string, unknown>): void

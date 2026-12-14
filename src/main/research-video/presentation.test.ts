@@ -2,6 +2,7 @@ import { writeDurableJsonFile } from '@aipoch/durable-files'
 import {
   parseResearchVideoScreenplay,
   ResearchFilmOutputLimitError,
+  SCENE_VIDEO_ALIGNMENT_ENGINE,
   ResearchVideoBuildCleanupError,
   ResearchVideoSpeechCleanupError
 } from '@aipoch/research-film'
@@ -26,6 +27,7 @@ import {
   type ResearchVideoActiveSession
 } from '../../shared/research-video-presentation'
 import {
+  digestFilmInput,
   filmAuthoringCheckpoint,
   PENDING_FILM_OWNER,
   REPAIR_CANDIDATE_DIRECTORY,
@@ -367,7 +369,7 @@ it('projects admitted Film work for both modes and clears it on completion or ca
     expect((await owner.status(replay)).blockingSession).toBeUndefined()
     expect(onOutcome).toHaveBeenCalledExactlyOnceWith({
       ...request,
-      invocationId: expect.any(String),
+      originId: (await owner.status(request)).result!.id,
       outcome: 'completed'
     })
 
@@ -423,7 +425,7 @@ it('clears the Film activity projection when authoring fails', async () => {
     expect(changes.at(-1)).toEqual([])
     expect(onOutcome).toHaveBeenCalledExactlyOnceWith({
       ...request,
-      invocationId: expect.any(String),
+      originId: expect.any(String),
       outcome: 'failed'
     })
   } finally {
@@ -470,7 +472,10 @@ it('cancels the background authoring operation and releases the model lease', as
   await vi.waitFor(() => expect(f.options.writeScreenplay).toHaveBeenCalled())
   owner.cancel({ ...request, sessionId: 'other' })
   expect((await owner.status(request)).progress?.phase).toBe('writing')
-  owner.cancel(request)
+  const startedAt = (await owner.status(request)).progress!.startedAt
+  expect(owner.cancelObserved({ ...request, branchId: 'other-branch' }, startedAt)).toBe(false)
+  expect(owner.cancelObserved(request, startedAt - 1)).toBe(false)
+  expect(owner.cancelObserved(request, startedAt)).toBe(true)
   await vi.waitFor(async () =>
     expect((await owner.status(request)).progress?.phase).toBe('cancelled')
   )
@@ -594,6 +599,126 @@ it.each([undefined, 'scene-video'] as const)(
   }
 )
 
+it.each(['research-explanation', 'operation-replay', 'scene-video'] as const)(
+  'publishes %s for an ordinary session without package services',
+  async (mode) => {
+    const { options } = await fixture()
+    const directory = join(options.dataRoot(), 'artifacts', 'project', 'session')
+    await mkdir(directory, { recursive: true })
+    const path = join(directory, 'lab.html')
+    await writeFile(path, '<meta name="open-science-film" content="scene-v1"><canvas></canvas>')
+    options.loadSession = async () => ({
+      ...session,
+      packageOrigin: undefined,
+      artifacts: [{ id: 'lab', name: 'lab.html', kind: 'managed-file', path }],
+      messages: [session.messages[0], { ...session.messages[1], artifactIds: ['lab'] }]
+    })
+    options.loadReplayRecords = async () => ({ reviews: [], jobs: [] })
+    options.writeReplay = async () =>
+      JSON.stringify({
+        schemaVersion: 1,
+        title: 'Lab',
+        scenes: [
+          { id: 's1', evidenceIds: ['message:result'], narration: 'The trend was uncertain.' }
+        ]
+      })
+    const camera = { eye: [5, 4, 6], aim: [0, 0, 0], fov: 42 }
+    options.writeSceneTour = async () =>
+      JSON.stringify({
+        title: 'Lab',
+        titleLines: ['Lab'],
+        series: '3D Studio',
+        duration: 12,
+        shots: [
+          { at: 0, title: 'Lab', treatment: 'open', start: camera, finish: camera },
+          { at: 4, title: 'End', treatment: 'close', start: camera, finish: camera }
+        ],
+        narration: [
+          { at: 0.3, text: 'Explore the lab.' },
+          { at: 5, role: 'signoff', text: 'Science, Open to All' }
+        ]
+      })
+    const loadImportedFilm = vi.fn(async () => {
+      throw new Error('Ordinary sessions must not read an imported film.')
+    })
+    const owner = createResearchVideoPresentationOwner({ ...options, loadImportedFilm })
+    const scope = { ...request, mode }
+    try {
+      await owner.start(scope)
+      await vi.waitFor(async () => {
+        const status = await owner.status(scope)
+        expect(status.error).toBeUndefined()
+        expect(status.result).toBeDefined()
+        expect(owner.activeSessions()).toEqual([])
+      })
+      expect(options.generate).toHaveBeenCalledOnce()
+      expect((await owner.remove(scope)).result).toBeUndefined()
+      expect(loadImportedFilm).not.toHaveBeenCalled()
+    } finally {
+      await owner.close()
+    }
+  }
+)
+
+it('retains a v1 scene checkpoint without extra evidence and restarts when a review is added', async () => {
+  const { options } = await fixture()
+  const scope = { ...request, mode: 'scene-video' as const }
+  const directory = join(options.dataRoot(), 'artifacts', request.projectId, request.sessionId)
+  await mkdir(directory, { recursive: true })
+  const path = join(directory, 'scene.html')
+  await writeFile(path, '<meta name="open-science-film" content="scene-v1">')
+  options.loadSession = async () => ({
+    ...session,
+    artifacts: [{ id: 'scene', name: 'scene.html', kind: 'managed-file', path }],
+    messages: session.messages.map((m) => ({
+      ...m,
+      artifactIds: m.id === 'result' ? ['scene'] : []
+    }))
+  })
+  options.loadReplayRecords = async () => ({ reviews: [], jobs: [] })
+  options.writeSceneTour = async () => {
+    throw new Error('Model interrupted')
+  }
+  const owner = createResearchVideoPresentationOwner(options)
+  await owner.start(scope)
+  await vi.waitFor(async () =>
+    expect((await owner.status(scope)).error).toContain('Model interrupted')
+  )
+  await owner.close()
+  const base = join(options.dataRoot(), 'research-video-presentations', researchFilmScopeKey(scope))
+  const pointer = join(base, 'pending.json')
+  const pending = JSON.parse(await readFile(pointer, 'utf8'))
+  const { scene } = JSON.parse(await readFile(join(base, 'pending', 'session.json'), 'utf8'))
+  // A scene without additional materials or evidence retains the original v1 input signature.
+  expect(pending.source).toBe(
+    digestFilmInput(
+      JSON.stringify([
+        pending.conversation,
+        [],
+        'session-scene-v1',
+        SCENE_VIDEO_ALIGNMENT_ENGINE,
+        scene
+      ])
+    )
+  )
+  const reopened = createResearchVideoPresentationOwner(options)
+  expect((await reopened.status(scope)).canResume).toBe(true)
+  options.loadReplayRecords = async () => ({
+    reviews: [
+      { id: 'review', messageId: 'result', status: 'complete', text: 'New finding', recordedAt: 1 }
+    ],
+    jobs: []
+  })
+  await reopened.start({ ...scope, resume: true })
+  await vi.waitFor(async () =>
+    expect((await reopened.status(scope)).error).toContain('Model interrupted')
+  )
+  const refreshed = JSON.parse(await readFile(pointer, 'utf8'))
+  expect(refreshed.source).not.toBe(pending.source)
+  expect(refreshed.id).not.toBe(pending.id)
+  await reopened.close()
+})
+
 it('checks for a Film scene during readiness and again before starting generation', async () => {
   const f = await fixture()
   const owner = createResearchVideoPresentationOwner(f.options)
@@ -710,35 +835,62 @@ it.each(['valid', 'modified', 'legacy'] as const)(
   }
 )
 
-it('shows the current animation step after retrying a later failure', async () => {
-  const f = await fixture()
-  f.options.writeScreenplay.mockResolvedValue(
-    JSON.stringify({
-      version: 1,
-      case: 'rainfall',
-      title: 'Rainfall uncertainty',
-      session: 'session.json',
-      scenes: [
+const animationScreenplay = JSON.stringify({
+  version: 1,
+  case: 'rainfall',
+  title: 'Rainfall uncertainty',
+  session: 'session.json',
+  scenes: [
+    {
+      id: 'hook',
+      role: 'hook',
+      msg: 1,
+      lines: [
+        { caption: 'Is this trend certain?' },
+        { caption: 'An Open-Science agent checks the trend.' }
+      ],
+      panels: [
         {
-          id: 'hook',
-          role: 'hook',
-          msg: 1,
-          lines: [{ caption: 'What changed?' }],
-          panels: [
-            { type: 'title', text: 'What changed?' },
-            { type: 'animation', script: 'anims/hook.js', size: 'band', box: 'plain' }
-          ]
+          type: 'title',
+          text: 'Is this **trend**|certain?',
+          context: { label: 'Session', text: 'The observed trend was uncertain.' },
+          note: 'Checked in Open-Science'
         },
         {
-          id: 'outro',
-          role: 'outro',
-          msg: 1,
-          lines: [{ caption: 'Made with Open-Science.' }],
-          panels: [{ type: 'end_card' }]
+          type: 'animation',
+          script: 'anims/hook.js',
+          use: ['anims/rain.js'],
+          size: 'band',
+          box: 'plain'
         }
       ]
-    })
-  )
+    },
+    {
+      id: 'result',
+      role: 'result',
+      msg: 1,
+      lines: [{ caption: 'The observed trend was uncertain.' }],
+      panels: [{ type: 'animation', script: 'anims/hook.js', use: ['anims/rain.js'] }]
+    },
+    {
+      id: 'outro',
+      role: 'outro',
+      msg: 1,
+      lines: [
+        { caption: 'The result remains uncertain.' },
+        { caption: 'AIPOCH Open-Science — the AI research workbench for reproducible science.' }
+      ],
+      panels: [
+        { type: 'report', rows: [{ state: 'open', title: 'Uncertain trend' }] },
+        { type: 'end_card', at: '1' }
+      ]
+    }
+  ]
+})
+
+it('shows the current animation step after retrying a later failure', async () => {
+  const f = await fixture()
+  f.options.writeScreenplay.mockResolvedValue(animationScreenplay)
   const animation = Promise.withResolvers<string>()
   const options = {
     ...f.options,
@@ -768,7 +920,7 @@ it('shows the current animation step after retrying a later failure', async () =
       expect(await owner.status(request)).toMatchObject({
         canResume: true,
         filmStep: 3,
-        progress: { phase: 'failed', completed: 0, total: 1 }
+        progress: { phase: 'failed', completed: 0, total: 2 }
       })
     )
     await owner.close()
@@ -782,39 +934,7 @@ it('shows the current animation step after retrying a later failure', async () =
 
 it('resumes an interrupted scene after restart using the validated screenplay and helper', async () => {
   const f = await fixture()
-  f.options.writeScreenplay.mockResolvedValue(
-    JSON.stringify({
-      version: 1,
-      case: 'rainfall',
-      title: 'Rainfall uncertainty',
-      session: 'session.json',
-      scenes: [
-        {
-          id: 'hook',
-          role: 'hook',
-          msg: 1,
-          lines: [{ caption: 'Is this trend certain?' }],
-          panels: [
-            { type: 'title', text: 'Is this trend certain?' },
-            {
-              type: 'animation',
-              script: 'anims/hook.js',
-              use: ['anims/rain.js'],
-              size: 'band',
-              box: 'plain'
-            }
-          ]
-        },
-        {
-          id: 'outro',
-          role: 'outro',
-          msg: 1,
-          lines: [{ caption: 'Made with Open-Science.' }],
-          panels: [{ type: 'end_card' }]
-        }
-      ]
-    })
-  )
+  f.options.writeScreenplay.mockResolvedValue(animationScreenplay)
   let interrupted = false
   const writeAnimation = vi.fn<NonNullable<Options['writeAnimation']>>(async (_source, input) => {
     if (input.shared) return 'function rain(k) { k.ctx.fillRect(0, 0, 20, 20); }'
@@ -864,7 +984,9 @@ it('resumes an interrupted scene after restart using the validated screenplay an
       progress: { completed: 1, total: 2 }
     })
     await owner.start({ ...request, resume: true })
-    await vi.waitFor(async () => expect((await owner.status(request)).result).toBeDefined())
+    await vi.waitFor(async () =>
+      expect(await owner.status(request)).toMatchObject({ result: expect.anything() })
+    )
     expect(f.options.generate).toHaveBeenCalledOnce()
     expect(f.options.writeScreenplay).toHaveBeenCalledOnce()
   } finally {

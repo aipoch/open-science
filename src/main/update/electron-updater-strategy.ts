@@ -1072,6 +1072,9 @@ export class ElectronUpdaterStrategy implements UpdateStrategy {
       ...this.status,
       state: 'applying',
       error: undefined,
+      reason: undefined,
+      outcome: undefined,
+      canForce: undefined,
       blockedBy: undefined,
       blockedTasks: undefined,
       legacyShellRecovery: undefined

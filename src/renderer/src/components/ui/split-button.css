@@ -58,16 +58,17 @@
   --split-bottom-right: var(--radius-lg);
   border-radius: var(--split-top-left) var(--split-top-right) var(--split-bottom-right)
     var(--split-bottom-left);
-  background: var(--popover);
+  background: var(--popover-panel-surface, var(--popover));
   color: var(--popover-foreground);
   max-width: calc(100vw - 16px);
   max-height: var(--radix-popper-available-height);
   overflow-y: auto;
   overscroll-behavior: contain;
   transform: none;
-  /* A single neutral edge replaces overlapping borders at the contact interval. */
-  box-shadow: none;
   animation: split-button-present 240ms;
+}
+.split-button-panel[data-split-panel]:not([data-popover-panel]) {
+  box-shadow: none;
 }
 .split-button-panel[data-connected='true']::before {
   content: '';
@@ -75,7 +76,7 @@
   left: var(--split-contact-left);
   width: var(--split-contact-width);
   height: 1px;
-  background: var(--popover);
+  background: var(--popover-panel-surface, var(--popover));
   pointer-events: none;
 }
 .split-button-panel[data-side='bottom']::before {

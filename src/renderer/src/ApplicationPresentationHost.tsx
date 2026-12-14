@@ -25,6 +25,7 @@ import { SessionPersistenceAlert } from '@/components/SessionPersistenceAlert'
 import { Button } from '@/components/ui/button'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import { StorageCleanupToast } from '@/components/StorageCleanupToast'
+import { isLocalWebSurface } from '@/lib/session-package-capabilities'
 import { WebEventRecoveryDialog } from '@/components/WebEventRecoveryDialog'
 import { useApplicationEventBindings } from '@/hooks/useApplicationEventBindings'
 import { useApplicationStartup } from '@/hooks/useApplicationStartup'
@@ -231,6 +232,13 @@ const ApplicationPresentationContent = ({
             <OnboardingWizard loadStorageInfo={startup.storageRecovery.loadInfo} showWelcome />
           </Suspense>
         </div>
+        {isLocalWebSurface() && sessions.isHydrated && (
+          <WebEventRecoveryDialog
+            deferInitialConnection
+            active={events.webEventConnectionPhase !== 'live'}
+            phase={events.webEventConnectionPhase}
+          />
+        )}
       </>
     )
   }

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { PersistedChatSession } from '../../shared/session-persistence'
-import { notebookReplayOutput, operationReplaySource } from './replay-source'
+import { notebookReplayOutput, operationReplaySource, sceneResearchEvidence } from './replay-source'
 import { researchVideoGenerationBlock } from './session-source'
 const request = { projectId: 'p', sessionId: 's', mode: 'operation-replay' as const }
 
@@ -288,8 +288,16 @@ it('inherits Notebook evidence before a fork without leaking sibling or later pa
   }
   const source = operationReplaySource(session, request, {
     reviews: [],
-    jobs: [],
+    jobs: ['inherited', 'later', 'sibling', 'unknown', 'current', 'duplicate'].map((id) => ({
+      id,
+      producerRunId: id,
+      status: 'success',
+      text: id,
+      recordedAt: 8
+    })),
     runs: [
+      { ...run, id: 'duplicate', branchId: 'sibling', recordedAt: 6 },
+      { ...run, id: 'duplicate', branchId: 'child', recordedAt: 6 },
       { ...run, id: 'inherited', branchId: 'parent' },
       { ...run, id: 'later', branchId: 'parent', recordedAt: 7 },
       { ...run, id: 'sibling', branchId: 'sibling' },
@@ -298,7 +306,40 @@ it('inherits Notebook evidence before a fork without leaking sibling or later pa
     ]
   })
   expect(source.replay!.events.filter((event) => event.execution).map((event) => event.id)).toEqual(
-    ['notebook:inherited', 'notebook:current']
+    ['notebook:inherited', 'notebook:duplicate', 'notebook:current']
   )
+  expect(
+    source.replay!.events.filter((event) => event.kind === 'remote-job').map((event) => event.id)
+  ).toEqual(['job:inherited', 'job:current'])
   expect(source.replay!.omissions.join(' ')).toContain('provenance')
+})
+
+it('selects scene evidence even when unrelated activities exceed the operation replay limit', () => {
+  const session = {
+    id: 's',
+    projectId: 'p',
+    messages: [{ id: 'q', role: 'user', content: 'Tour the room' }],
+    activities: Array.from({ length: 2000 }, (_, i) => ({
+      id: String(i),
+      promptMessageId: 'q',
+      title: 'Read file'
+    }))
+  } as PersistedChatSession
+  const records = {
+    reviews: [
+      {
+        id: 'r',
+        messageId: 'q',
+        title: 'Result',
+        status: 'complete',
+        text: 'Verified',
+        recordedAt: 1
+      }
+    ],
+    jobs: []
+  }
+  expect(sceneResearchEvidence(session, request, records)).toEqual([
+    { messageId: 'q', title: 'Review snapshot', text: 'Verified' }
+  ])
+  expect(() => operationReplaySource(session, request, records)).toThrow('2000 records')
 })

@@ -8,6 +8,7 @@ import type {
   DiscardMigratedCopyResult,
   MigrationOutcome,
   MigrationProgress,
+  NotebookCacheClearResult,
   RevealAppStorageResult,
   StorageInfo,
   StorageStatus
@@ -33,6 +34,10 @@ export const contracts = {
   >()('storage', ['storage:ack-data-root-handoff-flush', LOCAL]),
   'storage.cancelMigrate': callable<() => Promise<void>>()('storage', [
     'storage:cancel-migrate',
+    LOCAL
+  ]),
+  'storage.clearNotebookCache': callable<() => Promise<NotebookCacheClearResult>>()('storage', [
+    'storage:clear-notebook-cache',
     LOCAL
   ]),
   'storage.commitAndRelaunch': callable<(parent: string) => Promise<MigrationOutcome>>()(

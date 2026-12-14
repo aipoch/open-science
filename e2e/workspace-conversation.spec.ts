@@ -12,7 +12,11 @@ import type { PersistedChatSession } from '../src/shared/session-persistence'
 import type { NotebookRunRecord } from '../src/shared/notebook'
 import { test } from './fixtures/electron-app'
 import { createProjectViaUi, homeNewProjectButton } from './fixtures/project'
-import { activatePermissionDecisionViaDom, submitPromptViaUi } from './fixtures/conversation'
+import {
+  activatePermissionDecisionViaDom,
+  dragIntoTemporaryTabStrip,
+  submitPromptViaUi
+} from './fixtures/conversation'
 
 const PROJECT_NAME = 'Agent journey project'
 const USER_MESSAGE = 'Summarize the deterministic fixture.'
@@ -23,7 +27,9 @@ const CONTEXT_COMPACTION_PROMPT = 'Preview context compaction.'
 const CITATION_PREVIEW_PROMPT = 'Preview a cited source.'
 const AXE_PATH = resolve(process.cwd(), 'node_modules/axe-core/axe.min.js')
 
-test('truncates the model name before wrapping the composer send buttons', async ({ app }) => {
+test('truncates the model name before wrapping the composer send buttons', async ({
+  app
+}, testInfo) => {
   await app.completeOnboarding()
   const page = await app.configureFakeAgent()
   await app.setMainWindowSize(1280, 900)
@@ -56,6 +62,7 @@ test('truncates the model name before wrapping the composer send buttons', async
   await expect.poll(modelWidth).toBeLessThan(wideModelWidth)
   await expect.poll(async () => (await send.boundingBox())!.y).toBe((await add.boundingBox())!.y)
   expect((await send.boundingBox())!.x).toBeGreaterThan((await modelPicker.boundingBox())!.x)
+  await composer.screenshot({ path: testInfo.outputPath('narrow-composer.png') })
   await modelPicker.click()
   await expect(
     page.getByRole('menuitem', { name: /Model Provider and model for this chat/ })
@@ -493,6 +500,7 @@ test('continues on the branch selected through Research MCP while Desktop is att
     expect(reply.isError, JSON.stringify(reply.structuredContent)).not.toBe(true)
     return (reply.structuredContent as { result: Record<string, unknown> }).result
   }
+  let target: string
   try {
     for (const [group, client] of [
       ['core', core],
@@ -509,7 +517,7 @@ test('continues on the branch selected through Research MCP while Desktop is att
     const prior = await call('list_session_branches', scope)
     const branches = prior.items as Array<{ branchId: string; active: boolean }>
     expect(branches).toHaveLength(2)
-    const target = branches.find(({ active }) => !active)!.branchId
+    target = branches.find(({ active }) => !active)!.branchId
     const previous = branches.find(({ active }) => active)!.branchId
     const switched = await call('switch_session_branch', {
       ...scope,
@@ -532,8 +540,10 @@ test('continues on the branch selected through Research MCP while Desktop is att
           string,
           unknown
         >)
-    const waited = await call('wait_run', { runId: receipt.runId, timeoutMs: 20000 })
-    expect(waited.run).toMatchObject({ status: 'completed' })
+    // wait_run can return early for Notebook attention. This text-only turn must finish
+    // on the selected branch without continuing Notebook execution.
+    const getRun = (): Promise<Record<string, unknown>> => call('get_run', { runId: receipt.runId })
+    await expect.poll(getRun, { timeout: 20_000 }).toMatchObject({ status: 'completed' })
     const targetHistory = await call('list_session_history', { ...scope, branchId: target })
     const previousHistory = await call('list_session_history', { ...scope, branchId: previous })
     const contents = (history: Record<string, unknown>): string[] =>
@@ -545,32 +555,32 @@ test('continues on the branch selected through Research MCP while Desktop is att
       'Branch replay: original=true edited=false'
     ])
     expect(contents(previousHistory)).toEqual([revised, AGENT_REPLY])
-    const restarted = await app.restart()
-    const saved = await restarted.evaluate(async () => {
-      const session = (await window.api.sessions.loadAll()).sessions[0]
-      const graph = session.conversationGraph!
-      return {
-        activeBranchId: graph.frames.find(({ id }) => id === graph.activeFrameId)?.activeBranchId,
-        providerSessionId: session.providerSessionId
-      }
-    })
-    expect(saved.activeBranchId).toBe(target)
-    expect(saved.providerSessionId).toBeTruthy()
-    expect(saved.providerSessionId).not.toBe(previousProviderSession)
     await testInfo.attach('branch-continuation', {
       contentType: 'application/json',
       body: JSON.stringify({
         switched,
         requestId,
-        run: waited.run,
+        run: await getRun(),
         targetHistory,
-        previousHistory,
-        saved
+        previousHistory
       })
     })
   } finally {
     await Promise.allSettled([core.close(), research.close()])
   }
+
+  const restarted = await app.restart()
+  const saved = await restarted.evaluate(async () => {
+    const session = (await window.api.sessions.loadAll()).sessions[0]
+    const graph = session.conversationGraph!
+    return {
+      activeBranchId: graph.frames.find(({ id }) => id === graph.activeFrameId)?.activeBranchId,
+      providerSessionId: session.providerSessionId
+    }
+  })
+  expect(saved.activeBranchId).toBe(target)
+  expect(saved.providerSessionId).toBeTruthy()
+  expect(saved.providerSessionId).not.toBe(previousProviderSession)
 })
 
 test('persists Memory toggles after idle provider release and restart', async ({
@@ -1515,14 +1525,14 @@ test.describe('New conversation transition', () => {
     await composer.fill('Study the relationship between dose and response.')
     await expect(start).toBeVisible()
     expect(Math.abs((await composer.boundingBox())!.y - initialTop)).toBeLessThan(2)
-    await page.getByRole('button', { name: 'Analyze data', exact: true }).click()
-    await expect(composer).toContainText('Study the relationship between dose and response.')
-    await expect(composer).toContainText('Analyze my data and explain the main findings.')
+    await start.getByRole('button', { name: 'Statistical analysis', exact: true }).click()
+    await expect(composer).not.toContainText('Study the relationship between dose and response.')
+    await expect(composer).toContainText('select appropriate statistical methods')
     await expect(composer).toBeFocused()
     await composer.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z')
     await expect(composer).toHaveText('Study the relationship between dose and response.')
     await composer.press(process.platform === 'darwin' ? 'Meta+Shift+z' : 'Control+Shift+z')
-    await expect(composer).toContainText('Analyze my data and explain the main findings.')
+    await expect(composer).toContainText('select appropriate statistical methods')
     await expect(dock).toHaveAttribute('data-placement', 'start')
     await capture('02-draft-and-starters.png')
     const rail = page.getByTestId('research-scenario-rail')
@@ -1538,8 +1548,15 @@ test.describe('New conversation transition', () => {
     await page.keyboard.press('Tab')
     const nextIdeas = page.getByRole('button', { name: 'Next research ideas' })
     await nextIdeas.focus()
-    await nextIdeas.press('Enter')
-    await expect(nextIdeas).toHaveAttribute('aria-disabled', 'true')
+    await expect
+      .poll(
+        async () => {
+          await nextIdeas.press('Enter')
+          return nextIdeas.getAttribute('aria-disabled')
+        },
+        { intervals: [500] }
+      )
+      .toBe('true')
     await expect(nextIdeas).toBeFocused()
     await expect(nextIdeas).toBeVisible()
     await page.getByRole('button', { name: 'Draft a report', exact: true }).focus()
@@ -1664,4 +1681,113 @@ test.describe('Notebook memory recovery from a new message', () => {
       expect((await readSession()).id).toBe(before.id)
     })
   }
+})
+
+test('moves session and preview tabs through the opposite tab strip and keeps the two composers independent', async ({
+  app
+}, testInfo) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await app.setMainWindowSize(1400, 900)
+  const capture = async (name: string): Promise<void> => {
+    await testInfo.attach(name, {
+      body: await page.screenshot({ scale: 'css' }),
+      contentType: 'image/png'
+    })
+  }
+  await createProject(page)
+  const main = page.locator('#main-content'),
+    right = page.locator('#right-panel-resizable')
+  const editor = (pane: typeof main): typeof main =>
+    pane.getByRole('textbox', { name: 'Ask anything' })
+  const firstPrompt = 'First conversation for paired tabs'
+  const secondPrompt = 'Second conversation for paired tabs'
+  await editor(main).fill(firstPrompt)
+  await main.getByRole('button', { name: 'Send message', exact: true }).click()
+  await expect(main.getByText(AGENT_REPLY, { exact: true })).toBeVisible()
+  await expect(main.getByTestId('conversation-tab-strip')).toHaveCount(0)
+  await capture('01-single-session')
+  await page.getByRole('button', { name: 'New', exact: true }).click()
+  await expect(main.getByTestId('conversation-tab-strip').getByRole('tab')).toHaveCount(2)
+  await capture('02-new-conversation')
+  await editor(main).fill(secondPrompt)
+  await main.getByRole('button', { name: 'Send message', exact: true }).click()
+  await expect(main.getByText(AGENT_REPLY, { exact: true })).toBeVisible()
+  await editor(main).fill('Second session draft')
+  await page.getByRole('button', { name: 'Files', exact: true }).click()
+  const leftStrip = main.getByTestId('conversation-tab-strip'),
+    rightStrip = right.getByTestId('preview-tab-strip')
+  await expect(leftStrip.getByRole('tab')).toHaveCount(2)
+  await expect(rightStrip.getByRole('tab', { name: 'Files', selected: true })).toBeVisible()
+  await capture('03-open-preview')
+  await leftStrip.getByRole('tab').first().click()
+  await expect(main.getByText(firstPrompt, { exact: true }).last()).toBeVisible()
+  await capture('04-switch-session')
+  await leftStrip.getByRole('tab').last().click()
+  await expect(editor(main)).toHaveText('Second session draft')
+  await leftStrip.getByRole('tab', { selected: true }).dragTo(rightStrip)
+  await expect(leftStrip).toHaveCount(0)
+  await expect(editor(right)).toHaveText('Second session draft')
+  await editor(main).fill('First session draft')
+  await capture('05-session-in-preview')
+  const followUp = 'Follow-up in the right session'
+  const transcript = right.getByRole('region', { name: 'Conversation' })
+  const replies = transcript.getByText(AGENT_REPLY, { exact: true })
+  await expect(replies).toHaveCount(1)
+  const readSessions = async (): Promise<PersistedChatSession[]> =>
+    page.evaluate(async () => (await window.api.sessions.loadAll()).sessions)
+  const sessions = await readSessions()
+  const leftSession = sessions.find(({ messages }) => messages[0]?.content === firstPrompt)
+  const rightSession = sessions.find(({ messages }) => messages[0]?.content === secondPrompt)
+  expect(leftSession?.id).toBeTruthy()
+  expect(rightSession?.id).toBeTruthy()
+
+  await editor(right).fill(followUp)
+  await right.getByRole('button', { name: 'Send message', exact: true }).click()
+  await expect(transcript.getByText(followUp, { exact: true })).toBeVisible()
+  await expect(replies).toHaveCount(2)
+  await expect(replies.last()).toBeVisible()
+  await expect
+    .poll(async () =>
+      (await readSessions()).find(({ id }) => id === rightSession!.id)?.messages.slice(-2)
+    )
+    .toEqual([
+      expect.objectContaining({ role: 'user', content: followUp }),
+      expect.objectContaining({ role: 'agent', content: AGENT_REPLY, status: 'complete' })
+    ])
+  expect((await readSessions()).find(({ id }) => id === leftSession!.id)?.messages).toEqual(
+    leftSession!.messages
+  )
+  await expect(editor(main)).toHaveText('First session draft')
+  await capture('06-send-from-right')
+  await editor(right).fill('Newer draft edited in the right pane')
+  await dragIntoTemporaryTabStrip(page, rightStrip.getByRole('tab', { selected: true }), leftStrip)
+  await expect(editor(main)).toHaveText('Newer draft edited in the right pane')
+  await capture('07-draft-moved-back')
+  await leftStrip.getByRole('tab', { selected: true }).dragTo(rightStrip)
+  await expect(editor(main)).toHaveText('First session draft')
+  const file = rightStrip.getByRole('tab', { name: 'Files', exact: true })
+  const box = await file.boundingBox()
+  if (!box) throw new Error('Missing Files tab')
+  await page.mouse.move(box.x + 8, box.y + 8)
+  await page.mouse.down()
+  await page.mouse.move(box.x - 14, box.y + 8, { steps: 4 })
+  await page.mouse.move(box.x - 22, box.y + 8)
+  await expect(leftStrip).toHaveAttribute('data-tab-drop-target', 'conversation')
+  const target = await leftStrip.boundingBox()
+  if (!target) throw new Error('Missing receiving strip')
+  await page.mouse.move(target.x + 20, target.y + 10, { steps: 5 })
+  await capture('08-temporary-drop-strip')
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await expect(leftStrip).toHaveCount(0)
+  await capture('09-escape-cancelled')
+  await file.dragTo(editor(main))
+  await expect(file).toBeVisible()
+  await expect(leftStrip).toHaveCount(0)
+  await capture('10-outside-cancelled')
+  await dragIntoTemporaryTabStrip(page, file, leftStrip)
+  await expect(leftStrip.getByRole('tab', { name: 'Files', selected: true })).toBeVisible()
+  await capture('11-preview-in-conversation')
+  await expect(editor(right)).toHaveText('Newer draft edited in the right pane')
 })

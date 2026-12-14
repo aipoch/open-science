@@ -1,13 +1,35 @@
+import { findPackageAttachmentDuplicate } from './package-attachment-duplicates'
+import {
+  pendingPackageAttachment,
+  beginPackageAttachmentTransfers,
+  discardPackageAttachmentTransfers
+} from '../uploads/package-attachment-pending'
 import {
   ArchiveAvailabilityError,
   SessionExportBlockedError,
   sessionExportBlockerMessage
 } from '../archive/availability-error'
+import { readBoundedManagedFilePreview } from '../managed-file-preview'
+import { legacySpecialistResources } from './package-resources'
+import {
+  PACKAGE_NOTE_FILENAME,
+  PACKAGE_NOTE_PAGE_BYTES,
+  packageAttachmentDraftFromIndex,
+  packageAttachmentKey,
+  safePackageAttachmentName,
+  type PackageAttachmentDraft
+} from '../../shared/package-attachment'
 import { downloadUseCase, UseCaseDownloadError } from './use-case-download'
+import { resolveSessionPackageWebPolicy } from './web-evidence'
 import type { UseCaseSource } from '../../shared/use-cases'
 import { desktopShellInteraction, desktopFileInteraction } from '../desktop-interaction'
 import { ApplicationCommandError } from '../../shared/application-command-contract'
-import { isInvalidPackageArchive, PACKAGE_REQUIRES_UPDATE } from './archive'
+import {
+  isInvalidPackageArchive,
+  PACKAGE_DOT_SLASH_MEMBER,
+  PACKAGE_REQUIRES_UPDATE
+} from './archive'
+import { PACKAGE_RO_CRATE_MISMATCH } from './ro-crate'
 import {
   PackageSensitiveContentError,
   type PackageSensitiveContentSource
@@ -15,7 +37,7 @@ import {
 import { ForkPendingApprovalError, ForkRecoveryRequiredError } from './fork-session'
 import { NotebookExecutionAdmissionError } from '../notebook/execution-admission'
 import { redactSensitiveText } from '@aipoch/diagnostics'
-import { formatPackageBytes } from '../../shared/session-package'
+import { formatPackageBytes, packageImportPercent } from '../../shared/session-package'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, mkdtemp, opendir, readdir, realpath, rm, stat } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
@@ -34,23 +56,36 @@ import { sanitizeExportFilename } from '../../shared/conversation-export'
 import type { NativeTranslator } from '../locale/main-process-messages'
 import { publishUserFile } from '../user-file-publisher'
 import { PACKAGE_MAX_BYTES } from '../../shared/session-package'
-import { PackageImportRecoveryRequiredError, type SessionPackageService } from './service'
+import {
+  PackageImportRecoveryRequiredError,
+  type SessionPackageImportRecovery,
+  type SessionPackageService
+} from './service'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import { copyFileWithinBudget, digestFileWithinBudget } from '../bounded-file-io'
 import { PackageExportBlockedError, SessionPackageOperation } from './operation'
 import { readExportReceipt, saveExportReceipt } from './export-receipt'
-import { PackageCleanupPendingError, withPackageCleanup } from './cleanup'
+import { readImportReceipt, saveImportReceipt } from './import-receipt'
+import {
+  createOwnedTemporaryDirectory,
+  PackageCleanupPendingError,
+  withPackageCleanup
+} from './cleanup'
 import { assertPackageCapacity, PackageCapacityError } from './capacity'
 import { withPackageTransfer } from './transfer'
-import type { OrgCaseDetail, OrgCaseErrorCode, OrgCaseUploadMetadata } from '../../shared/org-cases'
-import type { UploadOrgCaseInput } from '../settings/lab-api'
-import { OrgCaseFailure } from './org-cases'
+import type {
+  TeamCaseDetail,
+  TeamCaseErrorCode,
+  TeamCaseUploadMetadata
+} from '../../shared/team-cases'
+import type { UploadTeamCaseInput } from '../settings/team-api'
+import { TeamCaseFailure } from './team-cases'
 import type {
   PackageOperationSnapshot,
   PackageOperationRequest
 } from '../../shared/session-package'
 
-type OrgCaseUploader = (input: UploadOrgCaseInput, signal: AbortSignal) => Promise<OrgCaseDetail>
+type TeamCaseUploader = (input: UploadTeamCaseInput, signal: AbortSignal) => Promise<TeamCaseDetail>
 
 const formatExportArchiveFilename = (title: string): string => {
   const today = new Date()
@@ -62,76 +97,74 @@ const formatExportArchiveFilename = (title: string): string => {
   return `${sanitizeExportFilename(title || 'Session', 220)}-${date}.science`
 }
 
-const translateOrgCaseUploadError = (
-  errorCode: OrgCaseErrorCode,
+const translateTeamCaseUploadError = (
+  errorCode: TeamCaseErrorCode,
   translate: NativeTranslator
 ): string => {
   switch (errorCode) {
     case 'unconfigured':
     case 'signed-out':
-      return translate('Sign in to Lab in Settings before uploading organization cases.')
+      return translate('Sign in to team in Settings before uploading team cases.')
     case 'expired':
-      return translate('Your Lab session expired. Sign in again in Lab Settings and try again.')
+      return translate('Your team session expired. Sign in again in team Settings and try again.')
     case 'storage-not-configured':
       return translate(
-        'Object storage for organization case sharing is not configured on this Lab server.'
+        'Object storage for team case sharing is not configured on this team server.'
       )
     case 'storage-unavailable':
-      return translate(
-        'The organization case storage service could not be reached. Try again shortly.'
-      )
+      return translate('The team case storage service could not be reached. Try again shortly.')
     case 'license-inactive':
-      return translate('Your Lab organization does not have an active license for uploading cases.')
+      return translate('Your team does not have an active license for uploading cases.')
     case 'seat-required':
-      return translate('An assigned Lab seat is required before you can upload organization cases.')
+      return translate('An assigned team seat is required before you can upload team cases.')
     case 'org-inactive':
       return translate(
-        'Your Lab organization is currently inactive. Contact your administrator before uploading.'
+        'Your team is currently inactive. Contact your administrator before uploading.'
       )
     case 'account-disabled':
       return translate(
-        'Your Lab account is disabled. Contact your Lab administrator before uploading.'
+        'Your team account is disabled. Contact your team administrator before uploading.'
       )
     case 'no-organization':
-      return translate('Join an organization in Lab before uploading shared cases.')
+      return translate('Join a team before uploading shared cases.')
     case 'forbidden':
-      return translate('Your Lab role does not have permission to upload organization cases.')
+      return translate('Your role does not have permission to upload team cases.')
     case 'rate-limited':
-      return translate('The Lab upload queue is busy. Wait a moment and try again.')
+      return translate('The team upload queue is busy. Wait a moment and try again.')
     case 'upload-in-progress':
       return translate(
-        'This upload is still being processed by Lab. Wait a moment and check the organization case list before retrying.'
+        'This upload is still being processed by team. Wait a moment and check the team case list before retrying.'
       )
     case 'package-too-large':
       return translate(
-        'The Session package exceeds the maximum upload size allowed by your Lab server.'
+        'The Session package exceeds the maximum upload size allowed by your team server.'
       )
     case 'unsupported-package':
       return translate(
-        'This Lab server rejected the package format as unsupported. Update your Lab server or check the package contents.'
+        'This team server rejected the package format as unsupported. Update your team server or check the package contents.'
       )
     case 'package-invalid':
       return translate(
-        'Lab rejected the package or case details. Check the case name and package contents, then try again.'
+        'team rejected the package or case details. Check the case name and package contents, then try again.'
       )
     case 'upload-timeout':
     case 'timeout':
       return translate(
-        'Uploading the Session package to Lab timed out. Check your connection and try again.'
+        'Uploading the Session package to team timed out. Check your connection and try again.'
       )
     case 'network':
       return translate(
-        'Could not connect to Lab. Check your network connection and Lab server address in Settings, then try again.'
+        'Could not connect to team. Check your network connection and team server address in Settings, then try again.'
       )
     case 'invalid-response':
-      return translate('Lab returned an unexpected response while uploading the organization case.')
+      return translate('team returned an unexpected response while uploading the team case.')
     case 'cancelled':
       return translate(
-        'The upload was cancelled because your Lab session changed. Sign in and try again.'
+        'The upload was cancelled because your team session changed. Sign in and try again.'
       )
     default:
       return translate(
-        'Could not upload the Session package to Lab. Check your connection and try again.'
+        'Could not upload the Session package to team. Check your connection and try again.'
       )
   }
 }
@@ -143,6 +176,7 @@ type NativeImportFile = {
   target?: import('../../shared/session-package').SessionPackageImportRequest
   originClientId?: string
   onReleased?: () => void
+  validateBeforeTarget?: boolean
   work?: Promise<void>
   recovery?: PackageImportRecoveryRequiredError
 }
@@ -171,7 +205,7 @@ export class SessionPackageDesktop {
     resolve: (confirmed: boolean) => void
     confirming: boolean
   }
-  private orgCaseUploader?: OrgCaseUploader
+  private teamCaseUploader?: TeamCaseUploader
   private downloadDirectory?: string
   private lastImportFile?: NativeImportFile
   private pendingUseCase?: {
@@ -192,6 +226,7 @@ export class SessionPackageDesktop {
       exportReceiptProfile?: string
       translate: NativeTranslator
       withDataRootWrite: <T>(work: () => Promise<T>) => Promise<T>
+      withPackageCleanupWrite?: <T>(operationId: string, work: () => Promise<T>) => Promise<T>
       afterImport: (
         identity: SessionPackageRequest,
         originClientId: string | undefined,
@@ -199,6 +234,7 @@ export class SessionPackageDesktop {
       ) => Promise<void>
       reserveExport?: (identity: SessionPackageRequest, signal: AbortSignal) => Promise<() => void>
       reserveImport?: (projectId: string, signal: AbortSignal) => Promise<() => void>
+      onAttachmentsCommitted?: (projectId: string, kind?: 'upsert' | 'delete') => void
       onOperationChanged?: (snapshot: PackageOperationSnapshot) => void
       onSensitiveContentFailure?: (
         request: SessionPackageRequest,
@@ -207,25 +243,65 @@ export class SessionPackageDesktop {
       ) => void
       cancelBrowserTransfer?: (id: string) => Promise<void>
       assertCanStart?: () => void
-      uploadOrgCase?: OrgCaseUploader
+      uploadTeamCase?: TeamCaseUploader
     }
   ) {
-    this.operations = new SessionPackageOperation((snapshot) => {
-      options.onOperationChanged?.(snapshot)
-      // Defer until run() has completed ownership release and any active file has settled.
-      if (!this.operations.active) queueMicrotask(() => this.pumpOpenFiles())
+    this.operations = new SessionPackageOperation(
+      (snapshot) => {
+        options.onOperationChanged?.(snapshot)
+        // Defer until run() has completed ownership release and any active file has settled.
+        if (!this.operations.active) queueMicrotask(() => this.pumpOpenFiles())
+      },
+      (snapshot) => this.persistImportReceipt(snapshot)
+    )
+  }
+
+  private async persistImportReceipt(snapshot: PackageOperationSnapshot): Promise<void> {
+    if (!this.options.exportReceiptProfile) return
+    try {
+      await saveImportReceipt(this.options.exportReceiptProfile, snapshot)
+    } catch (error) {
+      createLogger('session-package').warn('Could not save import receipt', {
+        operationId: snapshot.id,
+        ...diagnosticErrorFields(error)
+      })
+    }
+  }
+
+  private async persistImportTarget(identity: SessionPackageRequest): Promise<void> {
+    const snapshot = this.operations.snapshot
+    const profile = this.options.exportReceiptProfile
+    if (!snapshot || !profile) return
+    await saveImportReceipt(profile, {
+      ...snapshot,
+      result: { recovery: { ...identity, operationId: snapshot.id, outcome: 'unconfirmed' } }
     })
   }
 
-  registerOrgCaseUploader(uploader: OrgCaseUploader): () => void {
-    this.orgCaseUploader = uploader
+  private async lookupStoredPackageOperation(
+    request: Extract<PackageOperationRequest, { action: 'lookup-agent-operation' }>
+  ): Promise<PackageOperationSnapshot | null> {
+    const profile = this.options.exportReceiptProfile
+    if (profile) {
+      const receipt = await readImportReceipt(profile, request)
+      if (receipt) return receipt
+      const exported = await readExportReceipt(profile, request)
+      if (exported) return exported
+    }
+    if (!request.operationId || request.correlationId) return null
+    const recovery = await this.options.service.inspectImportRecovery(request.operationId)
+    return this.recoverySnapshot(recovery, undefined, true)
+  }
+
+  registerTeamCaseUploader(uploader: TeamCaseUploader): () => void {
+    this.teamCaseUploader = uploader
     return () => {
-      if (this.orgCaseUploader === uploader) this.orgCaseUploader = undefined
+      if (this.teamCaseUploader === uploader) this.teamCaseUploader = undefined
     }
   }
 
-  private resolveOrgCaseUploader(): OrgCaseUploader | undefined {
-    return this.orgCaseUploader ?? this.options.uploadOrgCase
+  private resolveTeamCaseUploader(): TeamCaseUploader | undefined {
+    return this.teamCaseUploader ?? this.options.uploadTeamCase
   }
 
   reportOpenOverflow(): void {
@@ -235,7 +311,11 @@ export class SessionPackageDesktop {
     )
   }
 
-  enqueueFile(path: string, onReleased?: () => void): Promise<boolean> {
+  enqueueFile(
+    path: string,
+    onReleased?: () => void,
+    validateBeforeTarget = false
+  ): Promise<boolean> {
     const releaseSource = onReleased
     let released = false
     onReleased = releaseSource
@@ -279,7 +359,8 @@ export class SessionPackageDesktop {
           id: randomUUID(),
           path: canonical,
           filename: basename(path),
-          onReleased
+          onReleased,
+          validateBeforeTarget
         })
         this.operations.setPendingImports(
           this.pendingFiles.map(({ id, filename }) => ({ id, filename }))
@@ -315,7 +396,9 @@ export class SessionPackageDesktop {
     this.operations.setPendingImports(
       this.pendingFiles.map(({ id, filename }) => ({ id, filename }))
     )
-    file.work = this.import(undefined, file.originClientId, file.target ?? {}, file.path)
+    file.work = this.import(undefined, file.originClientId, file.target ?? {}, file.path, {
+      validateBeforeTarget: file.validateBeforeTarget
+    })
       .then((result) => {
         if (result) file.onReleased?.()
       })
@@ -360,9 +443,7 @@ export class SessionPackageDesktop {
         (!request.correlationId || current.agent.correlationId === request.correlationId)
       )
         return current
-      return this.options.exportReceiptProfile
-        ? readExportReceipt(this.options.exportReceiptProfile, request)
-        : null
+      return this.lookupStoredPackageOperation(request)
     }
     if (request.action === 'agent-fork') {
       const { session, correlationId } = request
@@ -556,27 +637,202 @@ export class SessionPackageDesktop {
     }
     if (request.action === 'retry-cleanup') {
       this.shutdown.signal.throwIfAborted()
-      if (this.operations.snapshot?.id !== request.operationId)
-        throw new Error('The package operation is no longer active.')
-      return this.operations.retryCleanup(async (signal) => {
-        await this.options.withDataRootWrite(async () => {
-          const errors: unknown[] = []
-          for (const cleanup of this.pendingCleanup) {
-            signal.throwIfAborted()
-            try {
-              await cleanup()
-              this.pendingCleanup.delete(cleanup)
-            } catch (error) {
-              errors.push(error)
+      if (this.operations.snapshot?.id === request.operationId) {
+        if (!this.operations.snapshot.cleanupPending) return this.operations.snapshot
+        if (this.pendingCleanup.size)
+          return this.operations.retryCleanup(async (signal) => {
+            await this.withPackageCleanupWrite(request.operationId, async () => {
+              const errors: unknown[] = []
+              for (const cleanup of this.pendingCleanup) {
+                signal.throwIfAborted()
+                try {
+                  await cleanup()
+                  this.pendingCleanup.delete(cleanup)
+                } catch (error) {
+                  errors.push(error)
+                }
+              }
+              if (errors.length)
+                throw new AggregateError(
+                  errors,
+                  this.options.translate('Temporary files could not be removed. Try cleanup again.')
+                )
+            })
+          })
+      }
+      return this.options.service
+        .inspectImportRecovery(request.operationId)
+        .then(async (recovery) => {
+          if (!recovery) throw new Error('The package operation is no longer available.')
+          const receipt = await this.lookupStoredPackageOperation({
+            action: 'lookup-agent-operation',
+            operationId: request.operationId
+          })
+          await this.withPackageCleanupWrite(request.operationId, () =>
+            this.options.service.recover({ operationId: request.operationId })
+          )
+          if (receipt?.kind === 'import' && receipt.agent?.sourcePath) {
+            const updated: PackageOperationSnapshot = {
+              ...receipt,
+              ...(recovery.committed
+                ? {
+                    state: 'succeeded',
+                    agent: { ...receipt.agent, failure: undefined },
+                    result: {
+                      ...receipt.result,
+                      recovery: undefined,
+                      imported: { projectId: recovery.projectId, sessionId: recovery.sessionId }
+                    },
+                    error: undefined
+                  }
+                : {}),
+              cleanupPending: false
             }
+            await this.persistImportReceipt(updated)
+            return updated
           }
-          if (errors.length)
-            throw new AggregateError(
-              errors,
-              this.options.translate('Temporary files could not be removed. Try cleanup again.')
-            )
+          return this.recoverySnapshot(recovery, undefined, false)
         })
+    }
+    if (
+      request.action === 'inspect-attachment-resource' ||
+      request.action === 'inspect-attachment-upload'
+    ) {
+      const snapshot = this.operations.snapshot
+      const resources = this.options.service.options.resources
+      const { operationId, kind, pendingId } = request
+      if (
+        snapshot?.id !== operationId ||
+        snapshot.kind !== 'export' ||
+        snapshot.state !== 'awaiting-selection' ||
+        !snapshot.summary?.packageAttachments ||
+        snapshot.summary.packageAttachments.readOnly ||
+        (kind !== 'file' && !resources)
+      )
+        throw new Error('Package attachment selection is unavailable.')
+      return (async () => {
+        const file = kind === 'file' ? await pendingPackageAttachment(operationId, pendingId) : null
+        const inspection =
+          kind === 'file' ? undefined : await resources?.inspect(operationId, kind, pendingId)
+        const packageResourceProblem = inspection && 'code' in inspection ? inspection : undefined
+        const packageResourceUpload = inspection && 'sha256' in inspection ? inspection : undefined
+        const current = this.operations.snapshot
+        if (current?.id !== operationId || current.state !== 'awaiting-selection') {
+          throw new Error('Package attachment selection is unavailable.')
+        }
+        const candidate = file
+          ? {
+              file,
+              matchContentOnly:
+                request.action === 'inspect-attachment-upload'
+                  ? request.matchContentOnly
+                  : undefined
+            }
+          : packageResourceUpload
+            ? { resource: packageResourceUpload }
+            : undefined
+        const packageAttachmentDuplicate =
+          candidate &&
+          (await findPackageAttachmentDuplicate(
+            operationId,
+            candidate,
+            current.summary?.packageAttachments?.index,
+            current.packageAttachmentDraft
+          ))
+        if (packageAttachmentDuplicate || packageResourceProblem) {
+          await discardPackageAttachmentTransfers(operationId, [pendingId])
+        }
+        return {
+          ...current,
+          summary: undefined,
+          files: undefined,
+          packageAttachmentDraft: undefined,
+          ...(packageAttachmentDuplicate
+            ? { packageAttachmentDuplicate }
+            : packageResourceProblem
+              ? { packageResourceProblem, packageResourceInvalidFormat: true as const }
+              : { packageResourceUpload })
+        }
+      })().catch(async (error: unknown) => {
+        await discardPackageAttachmentTransfers(operationId, [pendingId])
+        throw error
       })
+    }
+    if (request.action === 'read-attachment-note-page') {
+      const snapshot = this.operations.snapshot
+      if (
+        snapshot?.id !== request.operationId ||
+        snapshot.kind !== 'export' ||
+        snapshot.state !== 'awaiting-selection' ||
+        !snapshot.summary?.packageAttachments ||
+        !snapshot.session
+      )
+        throw new Error('Package attachment selection is unavailable.')
+      const session = snapshot.session
+      const note = snapshot.summary.packageAttachments.index?.files.find(
+        (f) => f.name === PACKAGE_NOTE_FILENAME
+      )
+      const source = request.pendingId
+        ? pendingPackageAttachment(request.operationId, request.pendingId).then((upload) => {
+            if (
+              packageAttachmentKey(safePackageAttachmentName(upload.originalName)) !==
+              PACKAGE_NOTE_FILENAME
+            )
+              throw new Error('Invalid package description.')
+            return upload.path
+          })
+        : note
+          ? this.options.service.packageAttachments
+              .locate(session, note.id)
+              .then((file) => file.path)
+          : Promise.reject(new Error('Unknown package description.'))
+      return source.then(async (path) => {
+        const page = await readBoundedManagedFilePreview(
+          path,
+          { path, offset: request.offset, maxBytes: PACKAGE_NOTE_PAGE_BYTES, encoding: 'utf8' },
+          'Invalid preview encoding.'
+        )
+        return {
+          ...snapshot,
+          summary: undefined,
+          files: undefined,
+          packageAttachmentDraft: undefined,
+          packageNotePage: {
+            offset: request.offset,
+            end: page.nextOffset ?? page.size,
+            text: page.content
+          }
+        }
+      })
+    }
+    if (request.action === 'delete-attachment') {
+      return this.operations.deleteAttachment(request, (session) =>
+        this.options.withDataRootWrite(async () => {
+          const index = await this.options.service.packageAttachments.remove(
+            session,
+            request.attachmentId,
+            request.baseRevision
+          )
+          this.options.onAttachmentsCommitted?.(session.projectId, 'delete')
+          return index
+        })
+      )
+    }
+    if (request.action === 'update-attachment-draft') {
+      const previous = this.operations.snapshot?.packageAttachmentDraft
+      const before = [
+        ...(previous?.files.flatMap((f) => (f.pendingId ? [f.pendingId] : [])) ?? []),
+        ...(previous?.resourceUploads?.map((f) => f.pendingId) ?? [])
+      ]
+      const result = this.operations.respond(request)
+      const after = new Set([
+        ...request.draft.files.map((f) => f.pendingId),
+        ...(request.draft.resourceUploads?.map((f) => f.pendingId) ?? [])
+      ])
+      return discardPackageAttachmentTransfers(
+        request.operationId,
+        before.filter((id) => !after.has(id))
+      ).then(() => result)
     }
     if (request.action !== 'reveal') return this.operations.respond(request)
     const snapshot = this.operations.snapshot
@@ -589,6 +845,43 @@ export class SessionPackageDesktop {
     return desktopShellInteraction()
       .revealPath(snapshot.result.filePath)
       .then(() => snapshot)
+  }
+
+  private withPackageCleanupWrite<T>(operationId: string, work: () => Promise<T>): Promise<T> {
+    return (
+      this.options.withPackageCleanupWrite?.(operationId, work) ??
+      this.options.withDataRootWrite(work)
+    )
+  }
+
+  private recoverySnapshot(
+    recovery: SessionPackageImportRecovery | undefined,
+    correlationId: string | undefined,
+    cleanupPending: boolean
+  ): PackageOperationSnapshot | null {
+    if (!recovery) return null
+    const session = recovery.committed
+      ? { projectId: recovery.projectId, sessionId: recovery.sessionId }
+      : undefined
+    return {
+      id: recovery.operationId,
+      kind: 'import',
+      state: recovery.committed ? 'succeeded' : 'failed',
+      ...(correlationId || !recovery.committed
+        ? {
+            agent: {
+              correlationId: correlationId ?? recovery.operationId,
+              ...(recovery.committed ? {} : { failure: 'import-unconfirmed' as const })
+            }
+          }
+        : {}),
+      importTarget: { projectId: recovery.projectId },
+      progress: { phase: 'cleaning' },
+      ...(session
+        ? { result: { imported: session } }
+        : { result: { recovery: { ...recovery, outcome: 'unconfirmed' as const } } }),
+      ...(session ? { cleanupPending } : {})
+    }
   }
 
   hasActiveTransfer(): boolean {
@@ -861,7 +1154,10 @@ export class SessionPackageDesktop {
       if (temporaryRoot === this.options.service.packageTemporaryRoot)
         await this.options.service.ensurePackageTemporaryRoot()
       else await mkdir(temporaryRoot, { recursive: true, mode: 0o700 })
-      const directory = await mkdtemp(join(temporaryRoot, 'open-science-package-dialog-'))
+      const directory = await createOwnedTemporaryDirectory(
+        temporaryRoot,
+        'open-science-package-dialog-'
+      )
       return await this.acceptCleanup(() =>
         withPackageCleanup(
           async () => {
@@ -928,6 +1224,17 @@ export class SessionPackageDesktop {
         undefined,
         { cause: error }
       )
+    }
+    if (snapshot?.kind === 'import') {
+      if (detail.startsWith(PACKAGE_DOT_SLASH_MEMBER))
+        this.operations.setAgentFailure('invalid-member-name')
+      if (detail.startsWith(PACKAGE_RO_CRATE_MISMATCH))
+        this.operations.setAgentFailure('ro-crate-mismatch')
+      if (
+        detail.startsWith(PACKAGE_DOT_SLASH_MEMBER) ||
+        detail.startsWith(PACKAGE_RO_CRATE_MISMATCH)
+      )
+        void this.persistImportReceipt(this.operations.snapshot!)
     }
     if (error instanceof PackageSourceUnavailableError) {
       this.operations.setAgentFailure('source-unavailable')
@@ -1051,8 +1358,8 @@ export class SessionPackageDesktop {
       throw new Error(translate('The package changed after review. No file was published.'), {
         cause: error
       })
-    if (error instanceof OrgCaseFailure) {
-      throw new Error(translateOrgCaseUploadError(error.errorCode, translate), { cause: error })
+    if (error instanceof TeamCaseFailure) {
+      throw new Error(translateTeamCaseUploadError(error.errorCode, translate), { cause: error })
     }
     if (detail.includes('Sensitive content detected'))
       throw new Error(
@@ -1067,13 +1374,6 @@ export class SessionPackageDesktop {
           throw blocked(
             translate(
               'A historical file reference in this session has no immutable version. Use Export conversation to save the messages.'
-            )
-          )
-        case 'Session package references a missing immutable Version.':
-        case 'Session or Notebook references missing file evidence.':
-          throw blocked(
-            translate(
-              'This session refers to a file version that is unavailable. Restore the original file version from a backup, or export the conversation to save the messages.'
             )
           )
         case 'Wait for the scheduled task to finish before exporting.':
@@ -1105,6 +1405,16 @@ export class SessionPackageDesktop {
               'This session exceeds the 10,000-file package limit. Use Export conversation to save a copy of the messages.'
             )
           )
+        case 'Session package references a missing immutable Version.':
+        case 'Session or Notebook references missing file evidence.':
+        case 'Required Session package evidence is unavailable.':
+        case 'Session package content metadata mismatch.':
+        case 'RO-Crate content metadata mismatch.':
+          throw blocked(
+            translate(
+              'This session could not be packaged. Open the session menu and choose Export conversation to save the messages.'
+            )
+          )
         case 'The Session changed during export. Try again.':
         case 'Research film changed during export.':
           message = translate(
@@ -1113,6 +1423,10 @@ export class SessionPackageDesktop {
           break
       }
       const code = (error as NodeJS.ErrnoException | null)?.code
+      if (snapshot?.progress.phase === 'validating' && (code === 'ENOENT' || code === 'ENOTDIR'))
+        message = translate(
+          'A file needed for verification is missing. Restart Open-Science and export again. If it still fails, export diagnostics from the session menu.'
+        )
       if (code === 'ENOSPC' || code === 'EDQUOT')
         message = translate(
           'There is not enough space to write the package. Free up disk space and export again.'
@@ -1300,6 +1614,7 @@ export class SessionPackageDesktop {
         request,
         async (signal) => {
           operationSignal = signal
+          const attachmentOperationId = this.operations.snapshot!.id
           let release: (() => void) | undefined
           try {
             this.options.assertCanStart?.()
@@ -1312,16 +1627,17 @@ export class SessionPackageDesktop {
             return await this.staged(async (directory) => {
               const archive = join(directory, 'session.science')
               let filePath: string | undefined = destinationPath
-              let orgCaseTarget: OrgCaseUploadMetadata | undefined
+              let teamCaseTarget: TeamCaseUploadMetadata | undefined
               let sessionTitle: string | undefined
               let sensitiveFinding: PackageSensitiveContentError | undefined
               const localSave = (): boolean =>
-                Boolean(filePath && !destinationPath && !agent && !stage && !orgCaseTarget)
+                Boolean(filePath && !destinationPath && !agent && !stage && !teamCaseTarget)
               let archivedDigest: PackageFileDigest | undefined
               const evidence: SensitiveContentEvidence[] = []
               const { webOmissions, fileCount } = await this.options.withDataRootWrite(() =>
                 this.acceptCleanup(() =>
                   this.options.service.exportTo(request, archive, {
+                    resolveWebPolicy: resolveSessionPackageWebPolicy,
                     onArchiveDigest: (digest) => {
                       archivedDigest = digest
                     },
@@ -1337,16 +1653,100 @@ export class SessionPackageDesktop {
                       ? {}
                       : {
                           selectFiles: async (files, budgetSignal, summary, title) => {
-                            const excluded = await this.operations.selectFiles(
-                              files,
-                              budgetSignal,
-                              summary,
-                              title
-                            )
+                            beginPackageAttachmentTransfers(attachmentOperationId)
+                            let excluded: import('../../shared/session-package').PackageFileSelection
+                            for (;;) {
+                              const { packageAttachments: attachmentSelection, ...selection } =
+                                await this.operations.selectFiles(
+                                  files,
+                                  budgetSignal,
+                                  summary,
+                                  title
+                                )
+                              excluded = selection
+                              const index = attachmentSelection?.index
+                              const draft: PackageAttachmentDraft | undefined =
+                                this.operations.snapshot?.packageAttachmentDraft ??
+                                (attachmentSelection &&
+                                !attachmentSelection.readOnly &&
+                                (attachmentSelection.resources?.length ||
+                                  legacySpecialistResources(index ?? null).length)
+                                  ? packageAttachmentDraftFromIndex(index)
+                                  : undefined)
+                              if (!draft) {
+                                if (attachmentSelection)
+                                  await this.options.service.packageAttachments.lockExport(request)
+                                break
+                              }
+                              if (!attachmentSelection || attachmentSelection.readOnly)
+                                throw new Error('Package attachment selection is read-only.')
+                              try {
+                                const prepared = this.options.service.options.resources?.prepare(
+                                  attachmentOperationId,
+                                  attachmentSelection.resources ?? [],
+                                  index ?? null,
+                                  draft,
+                                  budgetSignal
+                                )
+                                await this.options.service.packageAttachments.commit(
+                                  request,
+                                  attachmentOperationId,
+                                  draft,
+                                  true,
+                                  prepared
+                                )
+                                excluded = {
+                                  ...excluded,
+                                  excludedAttachmentResourceKeys: draft.excludedResourceKeys
+                                }
+                                this.options.onAttachmentsCommitted?.(request.projectId)
+                                await discardPackageAttachmentTransfers(attachmentOperationId)
+                                break
+                              } catch (error) {
+                                signal.throwIfAborted()
+                                budgetSignal.throwIfAborted()
+                                const fresh =
+                                  await this.options.service.packageAttachments.selection(
+                                    request,
+                                    false
+                                  )
+                                const oldRevision = draft.baseRevision
+                                draft.baseRevision = fresh.index?.revision ?? 0
+                                if (oldRevision !== draft.baseRevision) {
+                                  const ids = new Set(fresh.index?.files.map((f) => f.id))
+                                  draft.files = draft.files.flatMap((f) =>
+                                    !f.id || ids.has(f.id)
+                                      ? [f]
+                                      : f.pendingId
+                                        ? [{ ...f, id: undefined }]
+                                        : []
+                                  )
+                                  for (const file of fresh.index?.files ?? [])
+                                    if (!draft.files.some((f) => f.id === file.id))
+                                      draft.files.push({
+                                        id: file.id,
+                                        originalName: file.originalName,
+                                        size: file.size,
+                                        categoryId: file.categoryId
+                                      })
+                                }
+                                summary = {
+                                  ...summary,
+                                  packageAttachments: {
+                                    ...fresh,
+                                    resources: attachmentSelection?.resources
+                                  }
+                                }
+                                this.operations.restoreAttachmentDraft(
+                                  draft,
+                                  error instanceof Error ? error.message : String(error)
+                                )
+                              }
+                            }
                             const selectedUpload = this.operations.uploadTarget
                             if (selectedUpload) {
                               signal.throwIfAborted()
-                              orgCaseTarget = selectedUpload
+                              teamCaseTarget = selectedUpload
                               sessionTitle = title
                               this.operations.report({ phase: 'preparing' })
                               return excluded
@@ -1403,7 +1803,7 @@ export class SessionPackageDesktop {
                 await this.waitForSensitiveReview(
                   evidence,
                   {
-                    destination: orgCaseTarget?.name ?? (stage ? undefined : filePath),
+                    destination: teamCaseTarget?.name ?? (stage ? undefined : filePath),
                     fileDigest: reviewedDigest,
                     ...(agent
                       ? {
@@ -1435,9 +1835,9 @@ export class SessionPackageDesktop {
                   throw new SensitiveExportCandidateChangedError()
               }
               const omissionResult = webOmissions?.length ? { webOmissions } : {}
-              if (orgCaseTarget) {
-                const uploader = this.resolveOrgCaseUploader()
-                if (!uploader) throw new OrgCaseFailure('unconfigured')
+              if (teamCaseTarget) {
+                const uploader = this.resolveTeamCaseUploader()
+                if (!uploader) throw new TeamCaseFailure('unconfigured')
                 let archivePath = archive
                 if (reviewedDigest) {
                   // The uploader streams the path after this check; isolate the verified bytes
@@ -1451,7 +1851,7 @@ export class SessionPackageDesktop {
                 const archiveStats = await stat(archivePath)
                 signal.throwIfAborted()
                 const filename = formatExportArchiveFilename(
-                  orgCaseTarget.name || sessionTitle || 'Session'
+                  teamCaseTarget.name || sessionTitle || 'Session'
                 )
                 this.operations.report({
                   phase: 'uploading',
@@ -1463,8 +1863,8 @@ export class SessionPackageDesktop {
                   {
                     archivePath,
                     filename,
-                    name: orgCaseTarget.name,
-                    description: orgCaseTarget.description,
+                    name: teamCaseTarget.name,
+                    description: teamCaseTarget.description,
                     clientUploadId: `upload-${this.operations.snapshot!.id}`,
                     onProgress: (completedBytes, totalBytes) => {
                       if (!uploadSignal.aborted)
@@ -1521,6 +1921,7 @@ export class SessionPackageDesktop {
             }, request)
           } finally {
             release?.()
+            await discardPackageAttachmentTransfers(attachmentOperationId)
           }
         },
         undefined,
@@ -1543,12 +1944,14 @@ export class SessionPackageDesktop {
     options?: {
       readonly nonInteractive?: true
       readonly onReleased?: () => Promise<void>
+      readonly validateBeforeTarget?: boolean
       readonly agent?: AgentPackageOperationReference
     }
   ): Promise<SessionPackageImportResult> {
     let sourcePath = typeof source === 'string' ? source : undefined
     const useCase = typeof source === 'object' ? source.useCase : undefined
     const nonInteractive = options?.nonInteractive === true
+    const validateBeforeTarget = Boolean(useCase || options?.validateBeforeTarget)
     let released: Promise<void> | undefined
     const releaseSource = options?.onReleased
       ? () => (released ??= options.onReleased!())
@@ -1579,6 +1982,7 @@ export class SessionPackageDesktop {
         target: { ...target },
         originClientId,
         onReleased,
+        validateBeforeTarget,
         recovery
       }
       importFile = this.lastImportFile
@@ -1689,14 +2093,13 @@ export class SessionPackageDesktop {
               release?.()
             }
           }
-          const release = target.projectId
+          let release = target.projectId
             ? await this.options.reserveImport?.(target.projectId, signal)
             : undefined
-          let selectedInput: string | undefined
           try {
             return await this.staged(
               async () => {
-                const input = sourcePath ?? selectedInput!
+                const input = sourcePath!
                 rememberSource(input)
                 const info = await stat(input).catch((error: NodeJS.ErrnoException) => {
                   if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code ?? ''))
@@ -1709,6 +2112,33 @@ export class SessionPackageDesktop {
                   throw new PackageSourceUnavailableError('Package source is not a file.')
                 if (info.size > PACKAGE_MAX_BYTES)
                   throw new Error('Session package exceeds the archive limit.')
+                if (!nonInteractive && !target.projectId && !target.projectName) {
+                  if (validateBeforeTarget) {
+                    this.operations.report({ phase: 'validating' })
+                    await this.acceptCleanup(() =>
+                      this.options.service.inspect(input, signal, (progress) =>
+                        this.operations.report({
+                          ...progress,
+                          overallPercent: (packageImportPercent(progress) ?? 0) / 4
+                        })
+                      )
+                    )
+                  }
+                  const selected = await withPackageTransfer((transfer) =>
+                    transfer.waitForUser(() =>
+                      this.operations.waitForImport({ filename: basename(input) }, transfer.signal)
+                    )
+                  )
+                  signal.throwIfAborted()
+                  if (!selected?.projectId && !selected?.projectName)
+                    throw new Error('Choose an import destination.')
+                  target = selected
+                  rememberSource(input)
+                  this.options.assertCanStart?.()
+                  if (target.projectId)
+                    release = await this.options.reserveImport?.(target.projectId, signal)
+                }
+
                 this.operations.report({ phase: 'validating' })
                 let importing = false
                 const result = await this.options.withDataRootWrite(() =>
@@ -1735,8 +2165,19 @@ export class SessionPackageDesktop {
                                 ).length
                               }
                             }
-                          : undefined,
-                        target
+                          : nonInteractive
+                            ? undefined
+                            : async (preview, budgetSignal) => {
+                                await this.operations.waitForImport(
+                                  { preview, filename: basename(input) },
+                                  budgetSignal
+                                )
+                              },
+                        target,
+                        options?.agent ? this.operations.snapshot?.id : undefined,
+                        options?.agent
+                          ? (identity) => this.persistImportTarget(identity)
+                          : undefined
                       )
                       .catch((error: unknown) => {
                         if (error instanceof PackageImportRecoveryRequiredError) {
@@ -1747,7 +2188,7 @@ export class SessionPackageDesktop {
                       })
                   )
                 )
-                return completeImport(result)
+                return await completeImport(result)
               },
               undefined,
               this.options.service.packageTemporaryRoot ?? tmpdir(),
@@ -1769,11 +2210,8 @@ export class SessionPackageDesktop {
                   this.operations.cancel()
                   signal.throwIfAborted()
                 }
-                selectedInput = selected.filePaths[0]
-                if (
-                  !isAbsolute(selectedInput) ||
-                  extname(selectedInput).toLowerCase() !== '.science'
-                )
+                sourcePath = selected.filePaths[0]
+                if (!isAbsolute(sourcePath) || extname(sourcePath).toLowerCase() !== '.science')
                   throw new Error('Invalid Session package path.')
               }
             )

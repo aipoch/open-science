@@ -66,6 +66,9 @@ type WireNotificationInboxControllerDependencies = Readonly<{
   >
 }>
 
+const isFilmCompletion = (input: NotificationInboxRecord): boolean =>
+  input.kind === 'task.completed' && input.dedupeKey.startsWith(RESEARCH_FILM_NOTIFICATION_PREFIX)
+
 const authorizationDedupeKey = (source: NotificationSource, originId: string): string =>
   `authorization:${source}:${originId}`
 
@@ -77,7 +80,7 @@ export const createNotificationInboxController = (
   const createId = dependencies.createId ?? randomUUID
   const now = dependencies.now ?? Date.now
   const deletedSessionIds = new Set<string>()
-  const pendingActionRecords = new Map<string, Promise<void>>()
+  const pendingRecords = new Map<string, Promise<void>>()
   let revision = 1
   let unreadCount = 0
   let latestSequence = 0
@@ -188,7 +191,7 @@ export const createNotificationInboxController = (
     await mutate(() =>
       dependencies.repository.record({
         ...input,
-        id: createId(),
+        id: isFilmCompletion(input) ? input.dedupeKey : createId(),
         ...(sessionId ? { sessionId } : {}),
         ...(readAt === undefined ? {} : { readAt })
       })
@@ -197,16 +200,16 @@ export const createNotificationInboxController = (
 
   const record = (input: NotificationInboxRecord): Promise<void> => {
     const operation = recordNow(input)
-    if (input.actionState !== 'pending') return operation
+    if (input.actionState !== 'pending' && !isFilmCompletion(input)) return operation
 
-    const previous = pendingActionRecords.get(input.dedupeKey)
+    const previous = pendingRecords.get(input.dedupeKey)
     const barrier = previous
       ? Promise.allSettled([previous, operation]).then(() => undefined)
       : operation.catch(() => undefined)
-    pendingActionRecords.set(input.dedupeKey, barrier)
+    pendingRecords.set(input.dedupeKey, barrier)
     void barrier.finally(() => {
-      if (pendingActionRecords.get(input.dedupeKey) === barrier) {
-        pendingActionRecords.delete(input.dedupeKey)
+      if (pendingRecords.get(input.dedupeKey) === barrier) {
+        pendingRecords.delete(input.dedupeKey)
       }
     })
     return operation
@@ -216,7 +219,7 @@ export const createNotificationInboxController = (
     dedupeKey: string,
     actionState: NotificationActionState
   ): Promise<void> => {
-    await pendingActionRecords.get(dedupeKey)
+    await pendingRecords.get(dedupeKey)
     await mutate(() => dependencies.repository.settle(dedupeKey, actionState, now()))
   }
 
@@ -226,8 +229,11 @@ export const createNotificationInboxController = (
     actionState: NotificationActionState
   ): Promise<void> => settleAction(authorizationDedupeKey(source, originId), actionState)
 
-  const markRead = (ids: readonly string[]): Promise<void> =>
-    mutate(() => dependencies.repository.markRead(ids, now()))
+  const markRead = async (ids: readonly string[]): Promise<void> => {
+    // The card can appear while its completion notification is still being recorded.
+    await Promise.all(ids.map((id) => pendingRecords.get(id)))
+    await mutate(() => dependencies.repository.markRead(ids, now()))
+  }
 
   const markAllRead = (throughSequence: number): Promise<void> =>
     mutate(() => dependencies.repository.markAllRead(throughSequence, now()))

@@ -1,3 +1,4 @@
+import { recoverableConversationPrompt } from '../../shared/conversation-recovery'
 import { isDeepStrictEqual } from 'node:util'
 import type { SessionConversationCommand } from '../../shared/conversation-command-contract'
 import {
@@ -8,6 +9,8 @@ import {
 } from '../../shared/conversation-graph'
 import { applySessionConversationCommands } from '../../shared/session-conversation-command'
 import {
+  resolveTurnOutcome,
+  setTurnOutcome,
   isPreparedSessionRun,
   latestOutcomePrompt,
   materializeSessionConversationGraph,
@@ -32,6 +35,7 @@ type Preparation = {
   rollbackCommandId?: string
   // Aborts when the renderer that issued prepare-prompt navigates, crashes or closes.
   caller?: AbortSignal
+  document?: object
 }
 
 // A receipt whose caller is gone can never receive its rollback-prompt or reach admission.
@@ -94,6 +98,9 @@ const acknowledge = (
 // Receipts are process-local authority for undoing only unadmitted optimistic graph commands.
 export class SessionPromptPreparationOwner {
   private readonly preparations = new Map<string, Preparation>()
+  // A Stop can reach the Session lane before the original prepare. Its fence lives only
+  // for the issuing document, including when the user starts another send in that document.
+  private readonly cancelledByDocument = new WeakMap<object, Set<string>>()
   private readonly watchedCallers = new WeakSet<AbortSignal>()
 
   ownsPreparation(session: PersistedChatSession): boolean {
@@ -141,6 +148,7 @@ export class SessionPromptPreparationOwner {
     receipt.ownedState.clear()
     receipt.originalBranch = undefined
     receipt.caller = undefined
+    receipt.document = undefined
   }
 
   // Reports each Session still holding an open receipt of `caller` once that caller goes away.
@@ -193,10 +201,30 @@ export class SessionPromptPreparationOwner {
   apply(
     authority: PersistedChatSession,
     commands: readonly SessionConversationCommand[],
-    caller?: AbortSignal
+    caller?: AbortSignal,
+    document: object | undefined = caller
   ): PersistedChatSession {
+    const key = (id: string): string => JSON.stringify([authority.projectId, authority.id, id])
     let result = materializeSessionConversationGraph(authority) as PersistedChatSession
     for (const command of commands) {
+      if (command.kind === 'rollback-prompt' && command.cancelUnconfirmed) {
+        if (!document || !caller || caller.aborted) throw changedBranch()
+        const receipt = this.preparations.get(command.preparationId)
+        if (receipt && !receipt.closed && receipt.document !== document) throw changedBranch()
+        const cancelled = this.cancelledByDocument.get(document) ?? new Set<string>()
+        cancelled.add(key(command.preparationId))
+        this.cancelledByDocument.set(document, cancelled)
+        if (!receipt || receipt.closed || result.promptPreparation?.id !== command.preparationId) {
+          if (result.promptPreparation?.id === command.preparationId) throw changedBranch()
+          return authority
+        }
+      }
+      if (
+        command.kind === 'prepare-prompt' &&
+        document &&
+        this.cancelledByDocument.get(document)?.has(key(command.id))
+      )
+        throw changedBranch()
       if (result.runtimeConversationCommandIds?.includes(command.id)) continue
       if (command.kind === 'prepare-prompt') {
         // One durable witness must own the whole preparation until admission or rollback.
@@ -224,9 +252,13 @@ export class SessionPromptPreparationOwner {
             throw changedBranch()
           if (
             command.mode === 'resume' &&
-            result.resumeRecovery?.promptMessageId !== command.promptMessageId
+            !recoverableConversationPrompt(result, command.promptMessageId)
           )
             throw new Error('Resume no longer matches the interrupted turn.')
+          if (command.mode === 'resume' && prompt && !prompt.turnOutcome) {
+            const outcome = resolveTurnOutcome(result, command.promptMessageId)
+            if (outcome) result = setTurnOutcome(result, command.promptMessageId, outcome)
+          }
           for (const [id, receipt] of this.preparations) {
             if (
               receipt.sessionId === result.id &&
@@ -249,7 +281,8 @@ export class SessionPromptPreparationOwner {
             expected: structuredClone(result),
             branchIds: new Set(),
             closed: false,
-            caller
+            caller,
+            document
           })
         }
         const previousState = {

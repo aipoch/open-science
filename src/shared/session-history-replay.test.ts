@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
-import { estimateHistoryTokens } from './history-preamble'
+import { estimateHistoryTokens, resolveHistoryReplayBudget } from './history-preamble'
+import { MAX_NOTEBOOK_INPUT_FILENAME_BYTES } from './notebook'
 import type { PersistedChatMessage } from './session-persistence'
-import { buildSessionHistoryReplay } from './session-history-replay'
-import type { PersistedUploadedAttachment } from './uploads'
+import {
+  buildSessionHistoryReplay,
+  buildSessionHistoryAttachmentBindings
+} from './session-history-replay'
+import { formatUploadedFilesManifest, type PersistedUploadedAttachment } from './uploads'
 
 const upload = (id: string, versionId: string, name: string): PersistedUploadedAttachment => ({
   id,
@@ -259,6 +263,231 @@ describe('buildSessionHistoryReplay', () => {
     expect(replay?.historyPreamble).not.toContain('omitted-collection')
   })
 
+  it.each(['opencode', 'open-science-agent'] as const)(
+    'accounts for complete historical upload manifests when selecting turns for %s',
+    (target) => {
+      const messages: PersistedChatMessage[] = Array.from({ length: 6 }, (_, index) => ({
+        id: `turn-${index}`,
+        role: 'user',
+        content: `Turn ${index}`,
+        status: 'complete',
+        eventIds: [],
+        createdAt: index,
+        updatedAt: index,
+        uploads:
+          index === 0
+            ? []
+            : Array.from({ length: 2 }, (_, file) =>
+                upload(
+                  `${index}-${file}`,
+                  `version-${index}-${file}`,
+                  `${index}-${file}-${'long-name-'.repeat(12)}.csv`
+                )
+              )
+      }))
+      const budget = 2500
+      const replay = buildSessionHistoryReplay(messages, { target, budget })!
+      expect(replay.historyPreamble).toContain('Turn 0')
+      expect(replay.historyPreamble).toContain('Turn 5')
+      expect(replay.historyPreamble).toContain('middle turns omitted')
+      const selectedUploads = messages
+        .filter((message) => replay.historyPreamble.includes(message.content))
+        .flatMap((message) => message.uploads ?? [])
+      expect(replay.historyAttachments.map(({ id }) => id)).toEqual(
+        selectedUploads.map(({ id }) => id)
+      )
+      expect(selectedUploads.length).toBeGreaterThan(0)
+      expect(selectedUploads.length).toBeLessThan(10)
+      // The downstream manifest includes the name and resolved Notebook path.
+      const manifestEntries = selectedUploads.map((item) => ({
+        name: item.originalName || item.name,
+        notebookPath: `inputs/${item.name.replace(/\.csv$/, '')}-${'a'.repeat(64)}.csv`
+      }))
+      expect(
+        estimateHistoryTokens(replay.historyPreamble) +
+          estimateHistoryTokens(
+            `\n\n${formatUploadedFilesManifest({ history: manifestEntries, current: [] })}`
+          )
+      ).toBeLessThanOrEqual(budget)
+    }
+  )
+
+  it.each(['opencode', 'open-science-agent'] as const)(
+    'keeps one turn and fits its historical manifest into a 32K context for %s',
+    (target) => {
+      const request: PersistedChatMessage = {
+        id: 'original',
+        role: 'user',
+        content: 'Compare the uploaded results.',
+        status: 'complete',
+        eventIds: [],
+        createdAt: 1,
+        updatedAt: 1,
+        uploads: Array.from({ length: 10 }, (_, index) =>
+          upload(`${index}`, `version-${index}`, `${index}-${'x'.repeat(184)}.pdf`)
+        )
+      }
+      const reply: PersistedChatMessage = {
+        ...request,
+        id: 'reply',
+        role: 'agent',
+        content: 'The first group showed the largest difference.',
+        uploads: undefined
+      }
+      const descriptor = { target, contextWindow: 32_768 }
+      const replay = buildSessionHistoryReplay([request, reply], descriptor)!
+      expect(replay.historyPreamble).toContain(request.content)
+      expect(replay.historyPreamble).toContain(reply.content)
+      expect(replay.historyAttachments.length).toBeGreaterThan(0)
+      expect(replay.historyAttachments.length).toBeLessThan(10)
+      expect(replay.historyAttachments.map(({ versionId }) => versionId)).toEqual(
+        request
+          .uploads!.slice(0, replay.historyAttachments.length)
+          .map(({ versionId }) => versionId)
+      )
+
+      const history = replay.historyAttachments.map((item) => ({
+        name: item.originalName,
+        notebookPath: `inputs/${item.name.slice(0, -4)}-${'a'.repeat(64)}.pdf`
+      }))
+      expect(
+        history.every(
+          ({ notebookPath }) =>
+            notebookPath.slice('inputs/'.length).length <= MAX_NOTEBOOK_INPUT_FILENAME_BYTES
+        )
+      ).toBe(true)
+      const current = [{ name: 'new.pdf', notebookPath: 'inputs/new.pdf' }]
+      const historyCost =
+        estimateHistoryTokens(`\n\n${formatUploadedFilesManifest({ history, current })}`) -
+        estimateHistoryTokens(JSON.stringify(current).slice(1, -1))
+      expect(estimateHistoryTokens(replay.historyPreamble) + historyCost).toBeLessThanOrEqual(
+        resolveHistoryReplayBudget(descriptor)
+      )
+    }
+  )
+
+  it.each(['opencode', 'open-science-agent'] as const)(
+    'keeps a short upload reference and trims a long single reply for %s',
+    (target) => {
+      const request: PersistedChatMessage = {
+        id: 'request',
+        role: 'user',
+        content: 'Analyze the samples.',
+        status: 'complete',
+        eventIds: [],
+        createdAt: 1,
+        updatedAt: 1,
+        uploads: [upload('samples', 'version-samples', 'samples.csv')]
+      }
+      const reply: PersistedChatMessage = {
+        ...request,
+        id: 'reply',
+        role: 'agent',
+        content: `${'Working through results. '.repeat(200)}Final result: 42.`,
+        uploads: undefined
+      }
+      const descriptor = { target, contextWindow: 32_768 }
+      const replay = buildSessionHistoryReplay([request, reply], descriptor)!
+      expect(replay.historyAttachments.map(({ versionId }) => versionId)).toEqual([
+        'version-samples'
+      ])
+      expect(replay.historyPreamble).toContain(request.content)
+      expect(replay.historyPreamble).toContain('earlier response omitted')
+      expect(replay.historyPreamble).toContain('Final result: 42.')
+      const manifest = formatUploadedFilesManifest([
+        { name: 'samples.csv', notebookPath: `inputs/samples-${'a'.repeat(64)}.csv` }
+      ])
+      expect(estimateHistoryTokens(`${replay.historyPreamble}\n\n${manifest}`)).toBeLessThanOrEqual(
+        resolveHistoryReplayBudget(descriptor)
+      )
+    }
+  )
+
+  it.each(['opencode', 'open-science-agent'] as const)(
+    'retains a single message with ten short upload names for %s',
+    (target) => {
+      const message: PersistedChatMessage = {
+        id: 'short-files',
+        role: 'user',
+        content: 'Use these files',
+        status: 'complete',
+        eventIds: [],
+        createdAt: 1,
+        updatedAt: 1,
+        uploads: Array.from({ length: 10 }, (_, index) =>
+          upload(`${index}`, `version-${index}`, `${index}`)
+        )
+      }
+      const replay = buildSessionHistoryReplay([message], { target })!
+      expect(replay.historyPreamble).toContain(message.content)
+      expect(replay.historyAttachments.map(({ id }) => id)).toEqual(
+        message.uploads!.map(({ id }) => id)
+      )
+    }
+  )
+
+  it.each(['opencode', 'open-science-agent'] as const)(
+    'retains a later question when the original attachments cannot fit for %s',
+    (target) => {
+      const messages: PersistedChatMessage[] = [
+        {
+          id: 'original',
+          role: 'user',
+          content: 'Analyze files',
+          status: 'complete',
+          eventIds: [],
+          createdAt: 1,
+          updatedAt: 1,
+          uploads: Array.from({ length: 10 }, (_, index) =>
+            upload(`${index}`, `version-${index}`, `${index}-${'x'.repeat(190)}.csv`)
+          )
+        },
+        {
+          id: 'followup',
+          role: 'user',
+          content: 'What is the conclusion?',
+          status: 'complete',
+          eventIds: [],
+          createdAt: 2,
+          updatedAt: 2
+        }
+      ]
+      for (const budget of [2000, 4000]) {
+        const replay = buildSessionHistoryReplay(messages, { target, budget })!
+        expect(replay.historyPreamble).toContain('What is the conclusion?')
+        expect(replay.historyPreamble).toContain('middle turns omitted')
+        expect(replay.historyAttachments).toEqual([])
+        expect(estimateHistoryTokens(replay.historyPreamble)).toBeLessThanOrEqual(budget)
+      }
+      expect(buildSessionHistoryAttachmentBindings(messages).map(({ id }) => id)).toEqual(
+        messages[0].uploads!.map(({ id }) => id)
+      )
+    }
+  )
+
+  it('keeps metadata-only legacy uploads as unavailable names for reference-only replay', () => {
+    const legacy = { ...upload('legacy', '', 'legacy.bin'), versionId: undefined, path: undefined }
+    const replay = buildSessionHistoryReplay(
+      [
+        {
+          id: 'm',
+          role: 'user',
+          content: 'files',
+          status: 'complete',
+          eventIds: [],
+          createdAt: 1,
+          updatedAt: 1,
+          uploads: [legacy]
+        }
+      ],
+      { target: 'open-science-agent' }
+    )
+    expect(replay?.historyAttachments).toMatchObject([
+      { id: 'legacy', name: 'legacy.bin', path: '' }
+    ])
+    expect(replay?.historyAttachments[0].versionId).toBeUndefined()
+  })
+
   it('does not replay Reading PDFs while preserving ordinary PDF attachments', () => {
     const readingPdf = upload('reading-upload', 'reading-version', 'reading.pdf')
     const ordinaryPdf = upload('ordinary-upload', 'ordinary-version', 'ordinary.pdf')
@@ -299,6 +528,15 @@ describe('buildSessionHistoryReplay', () => {
     })
 
     expect(replay?.historyAttachments.map(({ versionId }) => versionId)).toEqual([
+      'ordinary-version'
+    ])
+    const earlier = { ...messages[0], id: 'earlier', pdfContext: undefined, uploads: [readingPdf] }
+    const referenceReplay = buildSessionHistoryReplay([earlier, ...messages], {
+      target: 'opencode',
+      budget: 10_000
+    })
+    expect(referenceReplay?.historyAttachments.map(({ versionId }) => versionId)).toEqual([
+      'reading-version',
       'ordinary-version'
     ])
   })

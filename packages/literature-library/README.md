@@ -74,6 +74,13 @@ const receipt = await database.transaction(async (store: LibraryImportStore) => 
 })
 ```
 
+When a preview entry matches a reference in Trash, `inspectImportItems` returns
+`status: 'existing'` with `existingItemInTrash: true`. The `'reuse'` call above restores and
+reuses a matching reference in Trash. To keep it in Trash, call
+`importer.importItems(items, undefined, 'reuse', 'reject')`. The importer rechecks identities
+in the write transaction and rejects the entire batch before writing if a match is in Trash,
+even if it moved there after preview. Refresh the preview before retrying.
+
 The caller must roll back **all** writes when an operation rejects, including after partial writes.
 Implement ordinary collection methods even if the consumer currently imports into the library root;
 returning a missing collection must reject collection-specific import rather than silently dropping

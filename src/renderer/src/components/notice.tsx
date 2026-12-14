@@ -118,10 +118,12 @@ const NoticeDiagnostics = ({
   errorCode,
   diagnosticsLabel,
   summaryContent,
+  children,
   className
 }: {
   errorCode: string
   diagnosticsLabel: string
+  children?: ReactNode
   summaryContent?: ReactNode
   className?: string
 }): React.JSX.Element => (
@@ -136,6 +138,7 @@ const NoticeDiagnostics = ({
     <pre className="mt-2 w-full whitespace-pre-wrap rounded-lg bg-muted px-3 py-2.5 font-mono text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">
       {errorCode}
     </pre>
+    {children}
   </details>
 )
 

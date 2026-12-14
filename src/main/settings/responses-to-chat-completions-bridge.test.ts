@@ -2991,3 +2991,69 @@ it('exports and returns the same safe provider explanation for HTTP, JSON and st
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+it('forwards image tool results from earlier turns and the current turn', async () => {
+  const previousImage =
+    'data:image/png;base64,' + (await readFile('resources/icon.png')).toString('base64')
+  const currentImage =
+    'data:image/png;base64,' +
+    (await readFile('docs/images/readme/product-tour-execute.png')).toString('base64')
+  const upstreamFetch = vi.fn<typeof fetch>(async () =>
+    Response.json({
+      choices: [{ message: { role: 'assistant', content: 'Compared both images.' } }]
+    })
+  )
+  const bridge = new ResponsesToChatCompletionsBridge(
+    { baseUrl: 'https://vendor.example/v1', model: 'fixture-vision' },
+    upstreamFetch
+  )
+  try {
+    const connection = await bridge.start()
+    const response = await fetch(connection.baseUrl + '/responses', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + connection.token },
+      body: JSON.stringify({
+        stream: false,
+        input: [
+          { type: 'function_call', call_id: 'previous', name: 'view_image', arguments: '{}' },
+          {
+            type: 'function_call_output',
+            call_id: 'previous',
+            output: [{ type: 'input_image', image_url: previousImage }]
+          },
+          { type: 'message', role: 'user', content: 'Compare the screenshot with the icon.' },
+          { type: 'function_call', call_id: 'current', name: 'view_image', arguments: '{}' },
+          {
+            type: 'function_call_output',
+            call_id: 'current',
+            output: [{ type: 'input_image', image_url: currentImage, detail: 'original' }]
+          }
+        ]
+      })
+    })
+    expect(response.status).toBe(200)
+    await response.json()
+    expect(upstreamFetch).toHaveBeenCalledOnce()
+    const { messages } = JSON.parse(String(upstreamFetch.mock.calls[0]![1]!.body))
+    expect(messages).toEqual(
+      expect.arrayContaining([
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Images from tool call previous:' },
+            { type: 'image_url', image_url: { url: previousImage } }
+          ]
+        },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Images from tool call current:' },
+            { type: 'image_url', image_url: { url: currentImage, detail: 'high' } }
+          ]
+        }
+      ])
+    )
+  } finally {
+    await bridge.close()
+  }
+})

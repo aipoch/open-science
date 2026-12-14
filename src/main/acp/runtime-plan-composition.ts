@@ -13,6 +13,7 @@ import type {
 } from '../../shared/session-plan/contract'
 import { formatPlanProtectedContext, PlanCommandError } from '../../shared/session-plan/contract'
 import { renderAppMcpToolReferences } from '../agent-framework/app-mcp-names'
+import type { NotebookExecutionIntent } from '../notebook/execution-intent'
 import { PlanContextFileStore } from '../session-plan/plan-context-file'
 import {
   SESSION_PLAN_FILE_CHANGED_DURING_PREPARATION,
@@ -770,6 +771,24 @@ const composeAcpRuntimePlanWorkflow = (
             )
           }
         : undefined
+    const sessionScope = { projectId: input.projectId, sessionId: input.sessionId }
+    let feedbackIntent: NotebookExecutionIntent | undefined
+    const captureFeedbackOrigin = (record?: PersistedChatSession): void => {
+      beforeFeedbackPersist?.()
+      const origin = current.originatingPromptMessageId
+      const graph = record?.conversationGraph
+      if (!origin || !graph || !options.notebook?.resolveExecutionIntent) return
+      const branchId = graph.frames.find(({ id }) => id === graph.activeFrameId)?.activeBranchId
+      if (!branchId || !resolveActiveConversationMessages(graph).some(({ id }) => id === origin))
+        return
+      const scope = { ...sessionScope, messageBranchId: branchId }
+      const intent = options.notebook.resolveExecutionIntent(scope, origin)
+      if (
+        intent?.scope.messageBranchId === branchId &&
+        options.notebook.currentExecutionIntent?.(scope) === intent
+      )
+        feedbackIntent = intent
+    }
     const beforeDecisionCommit =
       input.decision !== undefined && approvalInteractionId
         ? (): boolean =>
@@ -785,7 +804,7 @@ const composeAcpRuntimePlanWorkflow = (
         interactionIsLive,
         ...(beforeExternalCommit ? { decisionSource: input.source, beforeExternalCommit } : {}),
         ...(beforeDecisionCommit ? { beforeDecisionCommit } : {}),
-        ...(beforeFeedbackPersist ? { beforeFeedbackPersist } : {})
+        ...(input.decision === undefined ? { beforeFeedbackPersist: captureFeedbackOrigin } : {})
       })
     } catch (error) {
       if (detachedFeedback) {
@@ -802,6 +821,22 @@ const composeAcpRuntimePlanWorkflow = (
         interactionIsLive: false,
         ...(beforeExternalCommit ? { decisionSource: input.source, beforeExternalCommit } : {})
       })
+    }
+    if (
+      'message' in result &&
+      feedbackIntent &&
+      result.message.responseToMessageId === current.originatingPromptMessageId &&
+      options.notebook?.currentExecutionIntent?.(sessionScope) === feedbackIntent
+    ) {
+      options.notebook?.rememberExecutionIntent?.(
+        {
+          ...sessionScope,
+          messageBranchId: feedbackIntent.scope.messageBranchId,
+          restrictToMessageBranch: true
+        },
+        result.message.id,
+        feedbackIntent
+      )
     }
     if ('projection' in result) {
       await attachPlanReference(result, input.projectId, input.sessionId)

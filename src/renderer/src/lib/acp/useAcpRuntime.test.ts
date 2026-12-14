@@ -531,6 +531,40 @@ describe('useAcpRuntime payload construction', () => {
     })
   })
 
+  it('forwards historical bindings without replaying them as attachments', async () => {
+    const { result } = await mountRuntime()
+    const binding = { id: 'old', versionId: 'v1', name: 'same.txt' }
+    await act(async () => {
+      await result.current.sendPrompt(
+        'session-1',
+        'continue',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        [binding] as never
+      )
+    })
+    expect(acpApi.sendPrompt).toHaveBeenCalledWith(
+      expect.objectContaining({
+        historyAttachmentBindings: [binding]
+      })
+    )
+    expect(acpApi.sendPrompt.mock.calls[0][0]).not.toHaveProperty('historyAttachments')
+  })
+
   it('omits the history/resume fields entirely when they are absent or empty', async () => {
     const { result } = await mountRuntime()
 

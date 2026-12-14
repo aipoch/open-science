@@ -5,12 +5,25 @@ export const RUNTIME_PAYLOAD_PAGE_BYTES = 1024 * 1024
 export const RUNTIME_PAYLOAD_INLINE_BYTES = 8 * 1024 * 1024
 // Transport admission is independent of domain codecs; Session projection compatibility is tested.
 export const MAX_RUNTIME_PAYLOAD_BYTES = 512 * 1024 * 1024
+export const RUNTIME_PAYLOAD_CHANNEL_MAX_BYTES = new Map<string, number>([
+  ['artifacts:import-environment-lock', 23 * 1024 * 1024]
+])
 export const RUNTIME_PAYLOAD_UPLOAD_CHANNELS = new Set([
+  'artifacts:import-environment-lock',
+  'managed-file-versions:save-text-edit',
+  'managed-file-versions:save-binary-edit',
   'pdf-translation:generate-pdf',
   'sessions:save-session',
   'sessions:update-configuration'
 ])
 export const RUNTIME_PAYLOAD_READ_CHANNELS = new Set([
+  'settings:export-skill',
+  'specialist:export-save',
+  'artifacts:export-environment-lock',
+  'artifacts:export-reproducibility-receipt',
+  'notebook:export-ipynb',
+  'notebook:export-ipynb-all',
+  'sessions:export-conversation',
   'sessions:load-one',
   'sessions:load-history-page',
   'notebook:run-evidence',

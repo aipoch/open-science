@@ -56,6 +56,11 @@ type PreparedDelegateExecution = Readonly<{
   artifactCurrentRunFile?: string
   runtimeConstructionIsProcessFree?: boolean
   releaseResources?(): Promise<void> | void
+  /**
+   * Set when this Attempt runs inside a runtime that several Attempts share. The pool owns the
+   * process, so the Attempt neither spawns one nor proves its exit; it releases its Session lease.
+   */
+  sharedRuntimeKey?: string
   // Return true only when recovery positively reaped recorded process ownership.
   // A void result asserts no pending receipts but cannot override a failed runtime shutdown.
   confirmProcessCleanup?(): Promise<void | true>

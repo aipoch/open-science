@@ -1,3 +1,4 @@
+import { mixExplanationSound } from './explanation-sound.js'
 import type { ResearchVideoStep } from './progress.js'
 import { mkdir, readFile, writeFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -374,5 +375,6 @@ export async function mixFilmNarration(
         mix[(start + i) * 2 + 1] += value
       }
     }
+  if ('profile' in spec && spec.profile === 'marketing') mixExplanationSound(mix, timeline, 48000)
   return encodeVideoWav(mix, 48000, 2)
 }

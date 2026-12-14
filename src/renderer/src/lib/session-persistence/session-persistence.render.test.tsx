@@ -5,6 +5,7 @@ import {
   DesktopRuntimeWriteNotSubmittedError
 } from '../../../../shared/desktop-runtime-recovery'
 import { useWorkspaceOperationErrors } from '../acp/workspace-operation-error'
+import { rollbackRecoveredWorkspacePrompt } from '../acp/workspace-prompt-preparation'
 import { resetSessionConversationIntentsForTests } from '../../stores/session-conversation-intents'
 import { act } from 'react'
 import {
@@ -38,6 +39,7 @@ import {
 import {
   flushSessionPersistence,
   resetSessionPersistenceWriteFailuresForTests,
+  saveSessionInOrder,
   useSessionPersistence,
   type SessionPersistenceState
 } from './session-persistence'
@@ -120,7 +122,9 @@ describe('session persistence startup', () => {
   })
 
   const Probe = (): React.JSX.Element => {
-    const persistence: SessionPersistenceState = useSessionPersistence()
+    const persistence: SessionPersistenceState = useSessionPersistence(
+      rollbackRecoveredWorkspacePrompt
+    )
 
     return (
       <div
@@ -2198,6 +2202,84 @@ describe('session persistence startup', () => {
     expect(container.querySelector('[data-testid="load-error"]')?.textContent).toBe(
       'sessions available'
     )
+  })
+
+  it('retains a confirmed unadmitted preparation through reconnect for exact storage retry', async () => {
+    const original = createPersistedSession({ revision: 1, runtimeTranscriptOwner: 'main' })
+    const prepare = {
+      kind: 'prepare-prompt',
+      id: 'prepare-disconnected',
+      timestamp: 2,
+      promptMessageId: 'draft',
+      mode: 'new'
+    } as const
+    const durable: PersistedChatSession = {
+      ...original,
+      revision: 2,
+      promptPreparation: {
+        id: prepare.id,
+        projectId: original.projectId,
+        sessionId: original.id,
+        promptMessageId: prepare.promptMessageId,
+        preparedAt: prepare.timestamp,
+        mode: prepare.mode,
+        previousState: { status: 'idle' },
+        expectedState: { status: 'idle' }
+      },
+      runtimeConversationCommandIds: [prepare.id]
+    }
+    const started = Promise.withResolvers<void>()
+    const acknowledgment = Promise.withResolvers<PersistedChatSession>()
+    loadAll.mockReset().mockResolvedValue({ ...emptyLoadResult(), sessions: [original] })
+    window.api.sessions.loadOne = vi.fn(async () => durable)
+    saveSession.mockImplementationOnce(() => {
+      started.resolve()
+      return acknowledgment.promise
+    })
+    await act(async () => root.render(<Probe />))
+    await act(async () => {
+      const pending = saveSessionInOrder(original, undefined, undefined, {
+        conversationCommands: [prepare]
+      })
+      await started.promise
+      useDesktopRuntimeRecoveryStore.setState({ phase: 'disconnected', epoch: ++recoveryEpoch })
+      acknowledgment.reject(new DesktopRuntimeDisconnectedError())
+      await expect(pending).rejects.toMatchObject({ code: 'desktop-runtime-disconnected' })
+    })
+    loadAll.mockResolvedValue({ ...emptyLoadResult(), sessions: [durable] })
+    await act(async () => useDesktopRuntimeRecoveryStore.setState({ phase: 'reconciling' }))
+    await act(async () => useDesktopRuntimeRecoveryStore.setState({ phase: 'connected' }))
+    expect(saveSession).toHaveBeenCalledOnce()
+    expect(container.querySelector('div')?.dataset.writeTargets).toBe('session:session-1')
+    expect(container.querySelector('div')?.dataset.checking).toBe('false')
+    expect(reportRendererFailure.mock.calls).toEqual(
+      expect.arrayContaining([
+        [
+          expect.objectContaining({
+            sessionWrite: expect.objectContaining({
+              recovery: expect.objectContaining({ reason: 'prompt-rollback-required' })
+            })
+          })
+        ]
+      ])
+    )
+    saveSession.mockImplementationOnce(async (_, options) => ({
+      ...durable,
+      revision: 3,
+      promptPreparation: undefined,
+      runtimeConversationCommandIds: [prepare.id, options.conversationCommands[0].id]
+    }))
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="retry-writes"]')!.click()
+    )
+    expect(saveSession).toHaveBeenCalledTimes(2)
+    expect(saveSession).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 2 }), {
+      conversationCommands: [
+        expect.objectContaining({ kind: 'rollback-prompt', preparationId: prepare.id })
+      ]
+    })
+    expect(container.querySelector('div')?.dataset.writeTargets).toBe('')
+    await expect(flushSessionPersistence()).resolves.toBeUndefined()
   })
 
   it('acknowledges reconnect reads while retaining a failed manifest write for explicit retry', async () => {

@@ -1,4 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { startWorkingFileObservation } from './working-file-observer'
 
 import type { NotebookEnvironmentManifest } from '../../shared/notebook'
 import type {
@@ -9,9 +14,13 @@ import type {
 } from '../../shared/notebook'
 import { createRootNotebookLane } from './lane-identity'
 import { NotebookRunTerminalizationOwner } from './run-terminalization'
+import { notebookPromptInputPaths } from './prompt-input-materialization'
 import { reportNotebookEvidence } from './evidence-diagnostics'
 
-vi.mock('./evidence-diagnostics', () => ({ reportNotebookEvidence: vi.fn() }))
+vi.mock('./evidence-diagnostics', () => ({
+  reportNotebookEvidence: vi.fn(),
+  reportNotebookFileAnalysis: vi.fn()
+}))
 
 const session = {
   projectId: 'project-1',
@@ -85,6 +94,36 @@ const completedResult = (
 })
 
 describe('inputs reused across messages', () => {
+  it('attributes a versioned path to only its own identical-content input', async () => {
+    const harness = createHarness()
+    const inputs = ['one', 'two'].map((id) => ({
+      inputFileVersionId: id,
+      sourceKind: 'upload-version' as const,
+      sourceFileId: id,
+      sourceProjectId: session.projectId,
+      sourceSessionId: session.sessionId,
+      filename: 'same.csv',
+      checksum: 'a'.repeat(64),
+      sizeBytes: 42,
+      storageKey: `uploads/${id}`,
+      association: 'turn-attached' as const
+    }))
+    const result = await harness.owner.run({
+      session,
+      runningRun: { ...runningRun('versions'), inputFiles: inputs },
+      invoke: async () => ({
+        ...completedResult(),
+        confirmedReadPaths: [`data/${notebookPromptInputPaths(inputs[0]!)[1]}`]
+      })
+    })
+    expect(
+      result.run.inputFiles?.find((input) => input.inputFileVersionId === 'one')?.accessEvidence
+    ).toBe('file-evidence')
+    expect(
+      result.run.inputFiles?.find((input) => input.inputFileVersionId === 'two')?.accessEvidence
+    ).toBeUndefined()
+  })
+
   it.each(['python', 'r'] as const)(
     'captures only the prior %s input actually read in a later message',
     async (language) => {
@@ -448,6 +487,107 @@ describe('NotebookRunTerminalizationOwner', () => {
       'notify:completed'
     ])
   })
+
+  it('records only a confirmed historical read when no prior Notebook run exists', async () => {
+    const harness = createHarness()
+    const candidates = ['old', 'unread'].map((name) => ({
+      inputFileVersionId: name,
+      sourceKind: 'upload-version' as const,
+      sourceFileId: name,
+      sourceProjectId: session.projectId,
+      sourceSessionId: session.sessionId,
+      filename: `${name}.csv`,
+      checksum: 'a'.repeat(64),
+      sizeBytes: 42,
+      storageKey: `uploads/${name}`,
+      association: 'turn-attached' as const
+    }))
+    const admission = await harness.owner.admit({ session, queuedRun: queuedRun('first-read') })
+    const result = await harness.owner.runAdmitted({
+      session,
+      queuedRun: admission.run,
+      historicalInputCandidates: candidates,
+      invoke: async () => {
+        expect(admission.run.inputFiles).toHaveLength(2)
+        return {
+          ...completedResult(),
+          confirmedReadPaths: [`data/${notebookPromptInputPaths(candidates[0]!)[1]}`]
+        }
+      }
+    })
+    expect(result.run.inputFiles).toEqual([
+      expect.objectContaining({ inputFileVersionId: 'old', accessEvidence: 'file-evidence' })
+    ])
+  })
+
+  it('observes a first real read of a retained upload before recording provenance', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'history-first-read-'))
+    const dataRoot = join(root, 'data')
+    const contents = 'old version bytes'
+    const candidate = {
+      inputFileVersionId: 'v1',
+      sourceKind: 'upload-version' as const,
+      sourceFileId: 'old',
+      sourceProjectId: session.projectId,
+      sourceSessionId: session.sessionId,
+      filename: 'old.csv',
+      checksum: createHash('sha256').update(contents).digest('hex'),
+      sizeBytes: Buffer.byteLength(contents),
+      storageKey: 'uploads/old',
+      association: 'turn-attached' as const
+    }
+    const path = notebookPromptInputPaths(candidate)[1]!
+    try {
+      await mkdir(join(dataRoot, 'inputs'), { recursive: true })
+      await writeFile(join(dataRoot, path), contents)
+      const scopedSession = { ...session, dataRoot, notebookSessionRoot: root }
+      const harness = createHarness()
+      const admitted = await harness.owner.admit({
+        session: scopedSession,
+        queuedRun: queuedRun('observed-first-read')
+      })
+      const result = await harness.owner.runAdmitted({
+        session: scopedSession,
+        queuedRun: admitted.run,
+        historicalInputCandidates: [candidate],
+        invoke: async () => {
+          const observer = await startWorkingFileObservation(
+            {
+              dataRoot,
+              notebookSessionRoot: root,
+              fileEvidenceStorageRoot: root,
+              cwd: dataRoot,
+              code: `open("${path}").read()`,
+              language: 'python',
+              runId: 'observed-first-read',
+              registeredInputFiles: admitted.run.inputFiles
+            },
+            {
+              analyzeSourceFileAccess: async () => ({
+                readState: 'complete',
+                writeState: 'complete',
+                externalState: 'complete',
+                reads: [path],
+                writes: [],
+                reasonCodes: []
+              })
+            }
+          )
+          expect(await readFile(join(dataRoot, path), 'utf8')).toBe(contents)
+          const observed = await observer.finish()
+          expect(observed, JSON.stringify(observed.fileEvidence)).toMatchObject({
+            confirmedReadPaths: [`data/${path}`]
+          })
+          return { ...completedResult(), ...observed }
+        }
+      })
+      expect(result.run.inputFiles).toEqual([
+        expect.objectContaining({ inputFileVersionId: 'v1', accessEvidence: 'file-evidence' })
+      ])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  }, 30_000)
 
   it('returns the same canonical Run when durable admission is repeated', async () => {
     const harness = createHarness()

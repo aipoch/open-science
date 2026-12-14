@@ -23,10 +23,24 @@ const centralEntries = (bytes: Uint8Array): Map<string, CentralEntry> => {
   if (end < minimum) throw new Error('missing ZIP end record')
   const count = view.getUint16(end + 10, true)
   let offset = view.getUint32(end + 16, true)
-  if (count === 0xffff || offset === 0xffffffff) throw new Error('ZIP64 is not supported')
+  if (
+    count === 0xffff ||
+    offset === 0xffffffff ||
+    (end >= 20 && view.getUint32(end - 20, true) === 0x07064b50)
+  )
+    throw new Error('ZIP64 is not supported')
+  if (
+    view.getUint16(end + 4, true) ||
+    view.getUint16(end + 6, true) ||
+    view.getUint16(end + 8, true) !== count
+  )
+    throw new Error('Split ZIP archives are not supported')
+  const centralEnd = offset + view.getUint32(end + 12, true)
+  if (centralEnd !== end || end + 22 + view.getUint16(end + 20, true) !== bytes.byteLength)
+    throw new Error('invalid ZIP end record')
   const entries = new Map<string, CentralEntry>()
   for (let index = 0; index < count; index += 1) {
-    if (offset + 46 > bytes.byteLength || view.getUint32(offset, true) !== 0x02014b50) {
+    if (offset + 46 > centralEnd || view.getUint32(offset, true) !== 0x02014b50) {
       throw new Error('invalid ZIP central directory')
     }
     const madeBy = view.getUint16(offset + 4, true)
@@ -37,8 +51,10 @@ const centralEntries = (bytes: Uint8Array): Map<string, CentralEntry> => {
     const externalAttributes = view.getUint32(offset + 38, true)
     const nameStart = offset + 46
     const nameEnd = nameStart + nameLength
-    if (nameEnd > bytes.byteLength) throw new Error('invalid ZIP entry name')
+    if (nameEnd + extraLength + commentLength > centralEnd)
+      throw new Error('invalid ZIP entry name')
     const name = filenameDecoder.decode(bytes.subarray(nameStart, nameEnd))
+    if (entries.has(name)) throw new Error('Duplicate ZIP entry name')
     const unixMode = madeBy >>> 8 === 3 ? externalAttributes >>> 16 : 0
     const fileType = unixMode & 0o170000
     const link =
@@ -50,6 +66,7 @@ const centralEntries = (bytes: Uint8Array): Map<string, CentralEntry> => {
     entries.set(name, { encrypted: Boolean(flags & 1), ...(link ? { link } : {}) })
     offset = nameEnd + extraLength + commentLength
   }
+  if (offset !== centralEnd) throw new Error('invalid ZIP central directory length')
   return entries
 }
 
@@ -156,6 +173,7 @@ export const scanSpecialistArchive = (
         normalizedPaths.add(normalized)
 
         const attributes = central.get(file.name)
+        if (!attributes) throw new Error('ZIP entry is missing from the validated directory')
         if (attributes?.encrypted) {
           issue(
             diagnostics,
@@ -305,7 +323,7 @@ export const validateSpecialistZip = (
   archiveBytes: Uint8Array,
   catalog: SpecialistPackageCatalogSnapshot,
   parseSkillDocument: SkillDocumentParser = missingSkillDocumentParser
-): SpecialistPackageValidationResult => {
+): SpecialistPackageValidationResult & { archiveFiles?: readonly SpecialistPackageFile[] } => {
   const scanned = scanSpecialistArchive(archiveBytes)
   if (!scanned.files) {
     return {
@@ -333,6 +351,7 @@ export const validateSpecialistZip = (
   const diagnostics = [...scanned.diagnostics, ...result.preview.diagnostics]
   return {
     ...result,
+    archiveFiles: files,
     preview: {
       ...result.preview,
       diagnostics,

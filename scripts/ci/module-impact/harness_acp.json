@@ -1,6 +1,7 @@
 {
   "ownerPaths": [
     "src/main/harness-acp/agent.ts",
+    "src/main/harness-acp/context-owner-index.ts",
     "src/main/harness-acp/mcp.ts",
     "src/main/harness-acp/entry.ts",
     "src/main/harness-acp/node-entry.ts",

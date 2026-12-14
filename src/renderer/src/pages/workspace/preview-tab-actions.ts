@@ -93,7 +93,11 @@ const sharedActions: PreviewTabActionCommand[] = ['close', 'close-others']
 // File tabs add source-specific actions; tool tabs (Files, Notebook, Session Plan, Reviewer,
 // Subagents) offer none here — their operations are content-surface interactions.
 const fileSpecificActions = (item: PreviewFileItem): PreviewTabActionCommand[] =>
-  item.source === 'local' ? ['copy-path', 'download', 'save-as-artifact'] : ['download']
+  item.source === 'local'
+    ? ['copy-path', 'download', 'save-as-artifact']
+    : item.source === 'packageAttachment' || item.source === 'caseAttachment'
+      ? []
+      : ['download']
 
 export const getPreviewTabActionGroups = (
   item: PreviewItem,
@@ -207,6 +211,7 @@ const downloadManagedFile = async (
   deps: PreviewTabActionDeps
 ): Promise<void> => {
   const source = item.source ?? 'artifact'
+  if (source === 'packageAttachment' || source === 'caseAttachment') return
   if (source === 'artifact' || source === 'upload') {
     if (!item.projectId || !item.managedFileId) {
       throw new Error('Managed file download requires a logical identity.')

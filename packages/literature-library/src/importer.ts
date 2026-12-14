@@ -1,5 +1,6 @@
 import {
   LITERATURE_IMPORT_IDENTITY_CONFLICT,
+  LITERATURE_IMPORT_TRASHED_MATCH,
   literatureItemInputSchema,
   type LiteratureDuplicatePolicy,
   type LiteratureItemInput,
@@ -17,7 +18,8 @@ export class LibraryImporter {
   async importItems(
     inputs: readonly LiteratureItemInput[],
     collectionId?: string,
-    duplicatePolicy: LiteratureDuplicatePolicy = 'reuse'
+    duplicatePolicy: LiteratureDuplicatePolicy = 'reuse',
+    onTrashedMatch?: 'reject'
   ): Promise<LiteratureRecordImportReceipt> {
     const items = inputs.map((item) => literatureItemInputSchema.parse(item))
     let nextSortOrder = 0
@@ -34,6 +36,11 @@ export class LibraryImporter {
     const resolutions = duplicatePolicy === 'separate' ? [] : resolveImportItems(identities, items)
     if (resolutions.some(({ conflict }) => conflict))
       throw new Error(LITERATURE_IMPORT_IDENTITY_CONFLICT)
+    if (
+      onTrashedMatch === 'reject' &&
+      [...identities.records.values()].some((item) => item.inTrash)
+    )
+      throw new Error(LITERATURE_IMPORT_TRASHED_MATCH)
     const importedTargets = new Map<number, string>(),
       itemIds: string[] = []
     let createdCount = 0,
@@ -70,7 +77,8 @@ export class LibraryImporter {
     parserWarnings: readonly LiteratureRecordImportEntry['warnings'][] = []
   ): Promise<LiteratureRecordImportEntry[]> {
     const items = inputs.map((item) => literatureItemInputSchema.parse(item))
-    const resolutions = resolveImportItems(await importIdentityMap(this.store, items), items)
+    const identities = await importIdentityMap(this.store, items)
+    const resolutions = resolveImportItems(identities, items)
     return [
       ...items.map((item, index): LiteratureRecordImportEntry => {
         const { target, conflict } = resolutions[index]!
@@ -96,7 +104,12 @@ export class LibraryImporter {
           ...(conflict ? { conflict } : {}),
           warnings,
           item,
-          ...(!conflict && typeof target === 'string' ? { existingItemId: target } : {})
+          ...(!conflict && typeof target === 'string'
+            ? {
+                existingItemId: target,
+                ...(identities.records.get(target)?.inTrash ? { existingItemInTrash: true } : {})
+              }
+            : {})
         }
       }),
       ...errors.map((error, index): LiteratureRecordImportEntry => ({

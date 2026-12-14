@@ -39,7 +39,7 @@ const restoreUnavailableUnlessReady = (current: DatabaseStartupState): DatabaseS
   current.phase === 'ready' ? current : unavailableStartupState
 
 // Per-error-code presentation: semantic tone, icon, and the self-help guidance block. Copy lives
-// here as English source text; the catalogs translate it by exact-match key (see AGENTS.md i18n).
+// here as English source text; the catalogs translate it by exact-match key (see docs/i18n-glossary.md).
 type BlockedGuidance = {
   tone: ErrorNoticeTone
   icon: LucideIcon

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DesktopRuntimeDisconnectedError } from '../../../../shared/desktop-runtime-recovery'
 import { sanitizeSessionConversationCommands } from '../../../../shared/session-conversation-command'
 import { parseUploadVersionReference } from '../../../../shared/uploads'
 import { SessionPromptPreparationOwner } from '../../../../main/session-persistence/prompt-preparation-owner'
@@ -15,6 +16,7 @@ import type {
   AcpRuntimeState
 } from '../../../../shared/acp'
 import { resetSessionConversationIntentsForTests } from '../../stores/session-conversation-intents'
+import { useDesktopRuntimeRecoveryStore } from '../../stores/desktop-runtime-recovery-store'
 import { projectSessionActionability } from '../../stores/session-actionability'
 import {
   createInitialSessionState,
@@ -24,6 +26,7 @@ import {
   retainSessionRecoveryDrafts
 } from '../../stores/session-store'
 import {
+  flushSessionPersistence,
   resetSessionPersistenceWriteFailuresForTests,
   saveSessionInOrder,
   type SessionPersistenceApi
@@ -96,6 +99,7 @@ const mainBoundary = (
   const owner = new SessionPromptPreparationOwner()
   const waiting = gate()
   const durable = new Map<string, PersistedChatSession>()
+  const pausedWrites = new Set<string>()
   const saveSession = vi.fn<SessionPersistenceApi['saveSession']>(async (candidate, options) => {
     const commands = options?.conversationCommands ?? []
     if (failPrepare && commands.some(({ kind }) => kind === 'prepare-prompt')) {
@@ -104,8 +108,11 @@ const mainBoundary = (
     if (
       (pause === 'seed' && !durable.has(candidate.id)) ||
       (pause === 'prepare' && commands.some(({ kind }) => kind === 'prepare-prompt'))
-    )
+    ) {
+      pausedWrites.add(candidate.id)
       await waiting.promise
+      pausedWrites.delete(candidate.id)
+    }
     const authority = durable.get(candidate.id) ?? materializeSessionConversationGraph(candidate)
     // The production sanitizer requires every append's exact Message in its submitted payload.
     for (const command of commands)
@@ -125,6 +132,8 @@ const mainBoundary = (
     return structuredClone(saved)
   })
   const deleteSession = vi.fn(async ({ sessionId }: { sessionId: string }) => {
+    // Main serializes terminal deletion behind writes already executing for this Session.
+    if (pausedWrites.has(sessionId)) await waiting.promise
     durable.delete(sessionId)
     return { status: 'deleted', runtimeDetached: true }
   })
@@ -153,6 +162,7 @@ beforeEach(() => {
   useSessionStore.setState(createInitialSessionState())
   useWorkspaceOperationErrors.setState({ errors: {} })
   useWorkspaceSessionCleanups.setState({ cleanups: {} })
+  useDesktopRuntimeRecoveryStore.setState({ phase: 'connected', epoch: 0, closing: false })
 })
 afterEach(() => {
   revokeComposerDraftStorage()
@@ -165,6 +175,94 @@ const flush = async (): Promise<void> => {
 const input = { text: 'First message', projectId: 'project', cwd: '/workspace' }
 
 describe('first prompt preparation boundaries', () => {
+  it.each(['immediately', 'after the deadline'] as const)(
+    'retains the durable prompt identity for a read-only check when first-send preparation disconnects %s',
+    async (timing) => {
+      vi.useFakeTimers()
+      const written = gate()
+      const acknowledgement = gate()
+      const main = mainBoundary()
+      const save = main.saveSession.getMockImplementation()!
+      main.saveSession.mockImplementation(async (candidate, options) => {
+        const result = await save(candidate, options)
+        if (options?.conversationCommands?.some((command) => command.kind === 'prepare-prompt')) {
+          written.resolve()
+          await acknowledgement.promise
+          throw new DesktopRuntimeDisconnectedError()
+        }
+        return result
+      })
+      const agent = runtime()
+      const sending = sendWorkspaceMessage(agent, input, { awaitPendingPreparation: true })
+      await written.promise
+      if (timing === 'after the deadline') await vi.advanceTimersByTimeAsync(15_000)
+      acknowledgement.resolve()
+      await sending
+      await flush()
+      const pending = useSessionStore.getState().sessions.find((session) => session.isPending)!
+      const marker = main.read()?.promptPreparation
+      expect(marker).toBeDefined()
+      expect(useWorkspaceOperationErrors.getState().failures[pending.id]).toMatchObject({
+        reason: 'internal/payload-write-unconfirmed',
+        sendCheck: {
+          sessionId: 'bound-session',
+          projectId: 'project',
+          id: marker!.id,
+          promptMessageId: marker!.promptMessageId
+        }
+      })
+      expect(agent.sendPrompt).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(['committed', 'not committed'] as const)(
+    'cleans up an unbound Session after reconnect when the unconfirmed seed was %s',
+    async (outcome) => {
+      const main = mainBoundary()
+      const save = main.saveSession.getMockImplementation()!
+      main.saveSession.mockImplementationOnce(async (candidate, options) => {
+        if (outcome === 'committed') await save(candidate, options)
+        useDesktopRuntimeRecoveryStore.setState({ phase: 'disconnected', epoch: 0 })
+        throw new DesktopRuntimeDisconnectedError()
+      })
+      const agent = runtime()
+      await expect(
+        sendWorkspaceMessage(agent, input, { awaitPendingPreparation: true })
+      ).resolves.toBeUndefined()
+      await flush()
+      const pending = useSessionStore.getState().sessions.find(({ isPending }) => isPending)!
+      expect(pending).toMatchObject({
+        pendingBindingSessionId: 'bound-session',
+        pendingRetryable: true
+      })
+      expect(Object.values(useWorkspaceSessionCleanups.getState().cleanups)).toMatchObject([
+        { projectId: 'project', sessionId: 'bound-session' }
+      ])
+      expect(Boolean(main.read())).toBe(outcome === 'committed')
+      expect(main.deleteSession).not.toHaveBeenCalled()
+
+      useDesktopRuntimeRecoveryStore.setState({ phase: 'reconciling', epoch: 1 })
+      await flush()
+      expect(main.deleteSession).not.toHaveBeenCalled()
+      useDesktopRuntimeRecoveryStore.setState({ phase: 'connected', epoch: 1 })
+      await vi.waitFor(() => {
+        expect(main.deleteSession).toHaveBeenCalledExactlyOnceWith({
+          projectId: 'project',
+          sessionId: 'bound-session'
+        })
+        expect(useWorkspaceSessionCleanups.getState().cleanups).toEqual({})
+      })
+      expect(main.read()).toBeUndefined()
+      expect(agent.sendPrompt).not.toHaveBeenCalled()
+      expect(main.saveSession).toHaveBeenCalledOnce()
+      await expect(flushSessionPersistence('session:bound-session')).resolves.toBeUndefined()
+      const sessions = useSessionStore.getState().sessions
+      expect(sessions.map(({ id }) => id)).toEqual([pending.id])
+      expect(sessions[0].pendingBindingSessionId).toBeUndefined()
+      expect(projectSessionActionability(sessions[0]).actions.startTurn.allowed).toBe(true)
+    }
+  )
+
   it.each(['cancel', 'create-failure'] as const)(
     'publishes retryability after %s and admits a follow-up before an old create returns',
     async (outcome) => {

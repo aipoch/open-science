@@ -47,6 +47,7 @@ export type SkillBundlePreview = {
 export type SkillBundlePreviewResult = {
   previews: SkillBundlePreview[]
   skipped: SkippedSkill[]
+  contentSha256?: string
 }
 
 export type SkippedSkill = {

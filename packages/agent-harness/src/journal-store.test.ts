@@ -573,6 +573,72 @@ describe('journal session lifecycle', () => {
     await expect(second.continue()).rejects.toThrow('Reconcile')
     await second.dispose()
   })
+
+  it('drops run-bound steering on recovery after the next model-start checkpoint commits and throws', async () => {
+    const disk = createJournalAgentStore({ directory })
+    const entered = Promise.withResolvers<void>()
+    const admitted = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const stream = vi.fn<AgentModel['stream']>(async function* () {
+      entered.resolve()
+      await release.promise
+      yield done
+    })
+    const first = await openAgentSession({
+      sessionId: 'session',
+      model: { ...model, stream },
+      maxSteps: 3,
+      maxOutputTokens: 64,
+      onEvent(event) {
+        if (event.type === 'checkpoint' && event.checkpoint.inbox?.length) admitted.resolve()
+      },
+      store: {
+        load: disk.load,
+        async commit(id, revision, next) {
+          const accepted = await disk.commit(id, revision, next)
+          if (accepted && next.requests.length === 2 && next.requests[1].status === 'started')
+            throw new Error('model-start checkpoint acknowledgement lost')
+          return accepted
+        }
+      }
+    })
+    const running = expect(first.prompt([{ type: 'text', text: 'first' }])).rejects.toThrow(
+      'model-start checkpoint acknowledgement lost'
+    )
+    await entered.promise
+    const correction = 'original run only'
+    const delivery = first.steerCurrentRun([{ type: 'text', text: correction }])
+    await admitted.promise
+    release.resolve()
+    await running
+    expect(await delivery).toBe('refused')
+    expect(stream).toHaveBeenCalledOnce()
+    await first.dispose()
+
+    const resumedStream = vi.fn<AgentModel['stream']>(async function* () {
+      yield done
+    })
+    const reopened = await openAgentSession({
+      sessionId: 'session',
+      model: { ...model, stream: resumedStream },
+      maxSteps: 3,
+      maxOutputTokens: 64,
+      store: createJournalAgentStore({ directory })
+    })
+    const checkpoint = await reopened.snapshot()
+    expect(checkpoint.requests[1]).toMatchObject({ status: 'started' })
+    expect(checkpoint.inbox).toMatchObject([
+      { runId: checkpoint.run!.id, content: [{ type: 'text', text: correction }] }
+    ])
+    expect(JSON.stringify(checkpoint.messages)).not.toContain(correction)
+    await expect(reopened.continue()).rejects.toThrow('explicit recovery')
+    await reopened.recover(checkpoint.run!.id)
+    expect(await reopened.continue()).toBe('complete')
+    expect(JSON.stringify(resumedStream.mock.calls)).not.toContain(correction)
+    expect((await reopened.snapshot()).inbox).toEqual([])
+    await reopened.dispose()
+  })
+
   it('keeps observer checkpoints immutable and old history shared across updates', async () => {
     const checkpoints: AgentCheckpoint[] = []
     const session = await setup(

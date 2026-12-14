@@ -32,6 +32,8 @@ describe('pubmed connector', () => {
     { query: 'crispr', limit: 40 },
     { query: 'crispr', start_date: '2025/01/01' },
     { query: 'crispr', sort: 'newest' },
+    { query: 'crispr', retstart: 9999 },
+    { query: 'crispr', max_results: -1 },
     { pmid: '35486828' }
   ])('rejects incorrect parameters without sending a request: %j', async (args) => {
     const descriptor = tool('query' in args ? 'search_articles' : 'get_article_metadata')
@@ -45,6 +47,30 @@ describe('pubmed connector', () => {
     ).rejects.toThrow('invalid_arguments')
     expect(fetchImpl).not.toHaveBeenCalled()
   })
+
+  it.each([
+    [0, true],
+    [37, false]
+  ] as const)(
+    'reports remaining matches for a count-only query at offset %i',
+    async (retstart, hasMore) => {
+      const descriptor = tool('search_articles')
+      const args = { query: 'crispr', retstart, max_results: 0 }
+      const fetchImpl = vi
+        .fn()
+        .mockResolvedValue(jsonRes({ esearchresult: { count: '37', idlist: [] } }))
+      createConnectorRegistry(PUBMED_TOOLS).validateToolArguments(descriptor, args)
+      const result = await new ParserEngine({ fetchImpl }).call(descriptor, args, {})
+      expect(fetchImpl).toHaveBeenCalledTimes(1)
+      expect(new URL(fetchImpl.mock.calls[0][0]).searchParams.get('retmax')).toBe('0')
+      expect(result).toMatchObject({
+        total_count: 37,
+        returned_count: 0,
+        pmids: [],
+        has_more: hasMore
+      })
+    }
+  )
 
   it('search_articles: esearch page + total_count/has_more, threads email', async () => {
     const fetchImpl = vi.fn().mockResolvedValueOnce(
@@ -86,6 +112,116 @@ describe('pubmed connector', () => {
       query_translation: 'crispr[All Fields]',
       has_more: true
     })
+  })
+
+  it.each([
+    { error: 'API rate limit exceeded' },
+    { ERROR: 'Invalid database' },
+    { esearchresult: { ERROR: 'Invalid query' } },
+    { esearchresult: { count: '0', idlist: [], errorlist: { fatal: ['Search unavailable'] } } },
+    { esearchresult: { count: '1', idlist: ['123'], error: 'Search unavailable' } }
+  ])('search_articles rejects ESearch error envelopes: %j', async (payload) => {
+    const fetchImpl = vi.fn().mockResolvedValueOnce(jsonRes(payload))
+    await expect(
+      new ParserEngine({ fetchImpl, retries: 0 }).call(
+        tool('search_articles'),
+        { query: 'test' },
+        {}
+      )
+    ).rejects.toThrow(/ESearch returned an error response/)
+  })
+
+  it.each([
+    null,
+    {},
+    { esearchresult: {} },
+    { esearchresult: { count: '0' } },
+    { esearchresult: { idlist: [] } },
+    { esearchresult: { count: '', idlist: [] } },
+    { esearchresult: { count: '-1', idlist: [] } },
+    { esearchresult: { count: '1.5', idlist: [] } },
+    { esearchresult: { count: '9007199254740992', idlist: [] } },
+    { esearchresult: { count: '1', idlist: ['invalid-pmid'] } }
+  ])('search_articles rejects malformed ESearch results: %j', async (payload) => {
+    const fetchImpl = vi.fn().mockResolvedValueOnce(jsonRes(payload))
+    await expect(
+      new ParserEngine({ fetchImpl, retries: 0 }).call(
+        tool('search_articles'),
+        { query: 'test' },
+        {}
+      )
+    ).rejects.toThrow(/ESearch returned an invalid search result/)
+  })
+
+  it('search_articles preserves a valid zero-result response and warnings', async () => {
+    const fetchImpl = vi.fn().mockResolvedValueOnce(
+      jsonRes({
+        esearchresult: {
+          count: '0',
+          idlist: [],
+          errorlist: {},
+          warninglist: { outputmessages: ['No items found.'] }
+        }
+      })
+    )
+    await expect(
+      new ParserEngine({ fetchImpl }).call(tool('search_articles'), { query: 'test' }, {})
+    ).resolves.toMatchObject({ pmids: [], total_count: 0, returned_count: 0, has_more: false })
+  })
+
+  it.each(['0', '1'])(
+    'search_articles preserves usable results and unmatched terms (%s matches)',
+    async (count) => {
+      const pmids = count === '0' ? [] : ['123']
+      const fetchImpl = vi.fn().mockResolvedValueOnce(
+        jsonRes({
+          esearchresult: {
+            count,
+            idlist: pmids,
+            errorlist: {
+              phrasesnotfound: [' unknown phrase ', '', 'unknown phrase'],
+              fieldsnotfound: [' unknownfield ', '   ']
+            },
+            warninglist: {
+              quotedphrasesnotfound: [' "quoted phrase" ', '', 'unknown phrase'],
+              phrasesignored: [' ignored phrase ', '   ', 'unknownfield'],
+              outputmessages: ['A general message must not become an unmatched term.']
+            }
+          }
+        })
+      )
+      await expect(
+        new ParserEngine({ fetchImpl }).call(tool('search_articles'), { query: 'test' }, {})
+      ).resolves.toMatchObject({
+        pmids,
+        total_count: Number(count),
+        unmatched_terms: ['unknown phrase', 'unknownfield', '"quoted phrase"', 'ignored phrase']
+      })
+    }
+  )
+
+  it.each([
+    [9980, 19],
+    [9998, 1]
+  ])('search_articles stops at the accessible boundary (%i + %i)', async (retstart, size) => {
+    const pmids = Array.from({ length: size }, (_, index) => String(index + 1))
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(jsonRes({ esearchresult: { count: '40000', idlist: pmids } }))
+    await expect(
+      new ParserEngine({ fetchImpl }).call(
+        tool('search_articles'),
+        { query: 'test', retstart, max_results: 50 },
+        {}
+      )
+    ).resolves.toMatchObject({
+      pmids,
+      total_count: 40000,
+      has_more: false
+    })
+    expect(new URL(String(fetchImpl.mock.calls[0][0])).searchParams.get('retmax')).toBe(
+      String(size)
+    )
   })
 
   it('get_article_metadata: parses efetch XML into the rich record shape', async () => {
@@ -250,6 +386,9 @@ describe('pubmed connector', () => {
     expect(url).toContain('format=json')
     expect(url).toContain('email=x%40y.org')
     expect(url).toContain('api_key=KEY')
+    expect(new URL(url).searchParams.get('tool')).toBe('open-science')
+    expect(out.request.tool).toBe('open-science')
+    expect(new URLSearchParams(String(out.request.echo)).get('tool')).toBe('open-science')
     expect(out.request.idtype).toBe('pmcid')
     expect(out.records[0]).toEqual({
       pmcid: 'PMC9046468',

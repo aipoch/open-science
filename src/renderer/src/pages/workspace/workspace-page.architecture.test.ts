@@ -185,8 +185,7 @@ describe('workspace page architecture', () => {
       'pages/workspace/SideChatWorkbench.tsx',
       'pages/workspace/WorkspacePage.tsx',
       'pages/workspace/annotations/AnnotationTransferSource.tsx',
-      'pages/workspace/annotations/SideChatAnnotationDrop.tsx',
-      'pages/workspace/workspace-message-queue-controller.ts'
+      'pages/workspace/annotations/SideChatAnnotationDrop.tsx'
     ])
   })
 

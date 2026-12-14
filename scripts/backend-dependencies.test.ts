@@ -334,6 +334,8 @@ describe('desktop-only dependency contents', () => {
         ['fast-uri', '3.1.9', 'benchmark/benchmark.mjs', 'lib/utils.js'],
         ['is-url', '1.2.4', '.travis.yml', 'index.js'],
         ['json-schema-traverse', '1.0.0', 'spec/fixtures/schema.js', 'index.js'],
+        ['lottie-web', '5.13.0', 'build/player/esm/lottie.min.js', 'build/player/lottie.js'],
+        ['marked', '17.0.6', 'lib/marked.umd.js.map', 'lib/marked.esm.js.map'],
         ['papaparse', '5.7.0', 'player/player.js', 'papaparse.js'],
         ['tesseract.js', '6.0.1', 'src/worker/browser/index.js', 'src/worker/node/index.js'],
         ['tesseract.js', '6.0.1', 'dist/worker.min.js', 'dist/worker.min.js.LICENSE.txt'],

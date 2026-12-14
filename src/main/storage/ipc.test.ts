@@ -53,7 +53,10 @@ vi.mock('./remote-data-root', () => ({
 const { initDataRoot } = await import('../storage-root')
 const { createStorageCommandOwner } = await import('./command-owner')
 const { registerStorageIpcHandlers } = await import('./ipc')
+const { prepareNotebookWorkloadCache, runtimeRoot: runtimeRootFor } =
+  await import('@aipoch/environment')
 const {
+  beginMigration,
   clearMigrationPending,
   initializeDataRootWriteAvailability,
   installMigrationQuitGuard,
@@ -201,6 +204,43 @@ afterEach(async () => {
 })
 
 describe('storage IPC handlers', () => {
+  it('clears Notebook workload caches only when no Notebook work or data move can use them', async () => {
+    initDataRoot(dataRoot)
+    const env = prepareNotebookWorkloadCache(runtimeRootFor(dataRoot))
+    await mkdir(env.HF_HUB_CACHE!, { recursive: true })
+    await writeFile(join(env.HF_HUB_CACHE!, 'weights.bin'), Buffer.alloc(300))
+
+    // Adapters that cannot report workload activity fail closed.
+    expect(await createStorageCommandOwner(fakeDeps()).clearNotebookCache()).toEqual({
+      ok: false,
+      reason: 'notebook-active'
+    })
+    const executing = fakeDeps({ hasNotebookWorkloadActivity: () => false })
+    vi.mocked(executing.notebook.getActiveNotebookSessions).mockReturnValue([
+      { projectId: 'project', sessionId: 'session' }
+    ])
+    expect(await createStorageCommandOwner(executing).clearNotebookCache()).toEqual({
+      ok: false,
+      reason: 'notebook-active'
+    })
+    const idle = fakeDeps({ hasNotebookWorkloadActivity: () => false })
+    registerStorageIpcHandlers(idle, createStorageCommandOwner(idle))
+    beginMigration()
+    expect(await invoke('storage:clear-notebook-cache')).toEqual({
+      ok: false,
+      reason: 'data-root-busy'
+    })
+    clearMigrationPending()
+    expect(existsSync(join(env.HF_HUB_CACHE!, 'weights.bin'))).toBe(true)
+
+    expect(await invoke('storage:clear-notebook-cache')).toEqual({
+      ok: true,
+      removedBytes: 300,
+      retainedEntries: 0
+    })
+    expect(readdirSync(env.OPEN_SCIENCE_NOTEBOOK_CACHE_DIR!)).toEqual([])
+  })
+
   it.each(['legacy-sibling', 'both-siblings', 'adopt-disappears', 'move-becomes-adopt'])(
     'requires confirmation again when a preview changes before the command (%s)',
     async (change) => {
@@ -608,6 +648,7 @@ describe('storage IPC handlers', () => {
       'storage:pick-directory',
       'storage:migrate',
       'storage:cancel-migrate',
+      'storage:clear-notebook-cache',
       'storage:validate-data-root',
       'storage:inspect-data-root',
       'storage:set-data-root-and-relaunch',

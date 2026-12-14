@@ -17,16 +17,28 @@ import {
 export const preserveMainTurnOutcomes = (
   submitted: PersistedChatSession,
   authority: PersistedChatSession | undefined,
-  preservePreparation = true
+  preservePreparation = true,
+  materializeLegacyRecovery = false
 ): PersistedChatSession => {
-  const outcomes = new Map(
+  const prompts = new Map(
     [...(authority?.messages ?? []), ...(authority?.conversationGraph?.messages ?? [])]
       .filter(({ role }) => role === 'user')
-      .map((message) => [message.id, message.turnOutcome])
+      .map((message) => [message.id, message])
   )
+  const legacyPrompt =
+    materializeLegacyRecovery && authority ? latestOutcomePrompt(authority) : undefined
+  const legacyOutcome =
+    legacyPrompt && !legacyPrompt.turnOutcome && authority
+      ? resolveTurnOutcome(authority, legacyPrompt.id)
+      : undefined
   const restore = <T extends PersistedChatMessage>(message: T): T => {
     const result = { ...message }
-    const outcome = message.role === 'user' ? outcomes.get(message.id) : undefined
+    const prompt = message.role === 'user' ? prompts.get(message.id) : undefined
+    const outcome =
+      prompt?.turnOutcome ?? (prompt && prompt.id === legacyPrompt?.id ? legacyOutcome : undefined)
+    const history = prompt?.failureHistory
+    if (history) result.failureHistory = structuredClone(history)
+    else delete result.failureHistory
     if (outcome) result.turnOutcome = structuredClone(outcome)
     else delete result.turnOutcome
     return result

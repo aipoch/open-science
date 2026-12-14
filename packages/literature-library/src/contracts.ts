@@ -39,6 +39,8 @@ const LITERATURE_INBOX_STATES = ['pending', 'accepted', 'dismissed'] as const
 export const LITERATURE_IMPORT_IDENTITY_CONFLICT =
   'Import contains conflicting identifiers. Keep separate copies or correct the source file.'
 
+export const LITERATURE_IMPORT_TRASHED_MATCH = '[literature-import:trashed-match]'
+
 const LITERATURE_COLLECTION_NAME_CONFLICT = 'literature_collection_name_conflict'
 
 const LITERATURE_COLLECTION_NAME_MAX_LENGTH = 200
@@ -686,7 +688,7 @@ function recordImportJsonValue(
 
 // Apply one UTF-8 source-size budget to both source kinds. Count records incrementally so an
 // oversized batch never needs a second, combined JSON string in memory.
-const withinRecordImportByteLimit = (source: string | LiteratureItemInput[]): boolean => {
+export const withinRecordImportByteLimit = (source: string | LiteratureItemInput[]): boolean => {
   const encoder = new TextEncoder()
   if (typeof source === 'string')
     return encoder.encode(source).byteLength <= LITERATURE_RECORD_IMPORT_MAX_BYTES
@@ -739,6 +741,7 @@ const importCommitOptions = {
   mode: z.literal('commit'),
   selectedItemIndexes: literatureImportSelectionSchema.optional(),
   duplicatePolicy: literatureDuplicatePolicySchema.optional(),
+  onTrashedMatch: z.literal('reject').optional(),
   collectionId: nonEmptyTextSchema.optional()
 }
 const literatureRecordImportRequestSchema = z.union([
@@ -760,6 +763,7 @@ const literatureRecordImportEntrySchema = z
     warnings: z.array(z.enum(LITERATURE_IMPORT_WARNINGS)),
     item: literatureItemInputSchema.optional(),
     existingItemId: nonEmptyTextSchema.optional(),
+    existingItemInTrash: z.literal(true).optional(),
     conflict: z
       .object({
         identifiers: z.array(literatureIdentifierInputSchema),

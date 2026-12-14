@@ -1,3 +1,6 @@
+import { MAX_ACP_MESSAGE_IMAGE_BYTES_PER_MESSAGE } from '../../shared/acp-image-contract'
+import { extractPdfTextPages } from '../uploads/pdf-text-extraction'
+import { renderPdfPagePreviews } from '../uploads/attachment-media'
 import { imageArtifactContent } from '../image-model/contract'
 import { isPixelLimitedRasterMimeType, readRasterImageDimensions } from '../raster-image-safety'
 import type { ArtifactProducerInputScope } from '../managed-file-versions/read-port'
@@ -67,6 +70,7 @@ import {
 } from '../../shared/memory'
 import {
   NOTEBOOK_REPL_DEFAULT_TIMEOUT_MS,
+  NOTEBOOK_RUN_CONNECTOR_ATTEMPT_LIMIT,
   NOTEBOOK_SHELL_DEFAULT_TIMEOUT_MS,
   NotebookBackgroundRunError,
   type NotebookExecutionRpcMethod,
@@ -104,6 +108,7 @@ import {
   type LocalRpcListenOptions
 } from '../local-rpc-transport'
 import type { MemoryService } from '../memory/service'
+import type { ConnectorCallContext } from '../connectors/service'
 import {
   LOCAL_RESOURCE_BUDGETS,
   PendingRequestBudget,
@@ -124,6 +129,7 @@ import type {
   HostViewImageBackendCaptureOptions,
   HostViewImageCaller,
   HostViewImageContext,
+  HostViewImageServiceOptions,
   HostViewImageResult,
   TransientViewImage
 } from './host-view-image-service'
@@ -147,6 +153,7 @@ import {
   notebookExecutionIntent,
   markNotebookExecutionIntent,
   NotebookExecutionIntent,
+  type NotebookExecutionOriginScope,
   type NotebookExecutionIntentScope
 } from './execution-intent'
 
@@ -170,12 +177,7 @@ type NotebookLocalRpcServerOptions = {
       server: string,
       method: string,
       args: Record<string, unknown>,
-      context?: {
-        sessionId?: string
-        projectId?: string
-        origin?: 'agent' | 'internal'
-        specialistId?: string
-      },
+      context?: ConnectorCallContext,
       signal?: AbortSignal
     ): Promise<unknown>
   }
@@ -306,7 +308,12 @@ type NotebookLocalRpcServerOptions = {
     ): (request: ImageModelRequest) => Promise<ImageModelResult>
   }
   inputRegistry?: Pick<NotebookInputRegistry, 'registerTurn' | 'getTurnInputs' | 'clearSession'> &
-    Partial<Pick<NotebookInputRegistry, 'openTurnContent' | 'openRun' | 'prepareTurn'>>
+    Partial<
+      Pick<
+        NotebookInputRegistry,
+        'openTurnContent' | 'openRun' | 'prepareTurn' | 'openRetainedInput' | 'findRetainedInput'
+      >
+    >
   hostArtifacts?: {
     list(options: unknown, context: { projectId: string; sessionId: string }): Promise<unknown>
     resolvePath(
@@ -401,7 +408,18 @@ type NotebookLocalRpcServerOptions = {
     stage(
       source: unknown,
       options: unknown,
-      context: HostViewImageContext
+      context: HostViewImageContext,
+      prepareTrustedImage?: NonNullable<HostViewImageServiceOptions['prepareImage']>,
+      resolveTrustedSource?: (path: string) => Promise<
+        | {
+            path: string
+            size: number
+            readRange(begin: number, end: number): Promise<Uint8Array>
+            close(): Promise<void>
+            verifyUnchanged(): Promise<void>
+          }
+        | undefined
+      >
     ): Promise<HostViewImageResult>
     complete(
       controlInvocationId: string,
@@ -455,7 +473,10 @@ type NotebookRpcSessionBinding = {
       readonly identity: TrustedControlInvocationIdentity
       readonly intent?: NotebookExecutionIntent
       readonly credential?: string
+      readonly connectorAttempts: Set<string>
+      readonly recordInputRead?: (input: NotebookRunInputFile) => void
       active: boolean
+      pdfReadAbortController: AbortController
     }
   >
   executionCwd?: string
@@ -513,7 +534,7 @@ type DelegatedNotebookConnection = NotebookRpcConnection & {
 }
 
 type BoundArtifactTurn = ActiveArtifactTurnBinding & {
-  pendingRequests: Set<Promise<void>>
+  pendingRequests: Map<Promise<void>, string>
   stopFailure?: NotebookExecutionStopError
   // Keep every failure identity: a newer epoch must not hide an older unresolved process.
   kernelStopFailures?: Set<NotebookExecutionStopError>
@@ -623,6 +644,7 @@ const CONTROL_RPC_METHODS = new Set([
   'currentModelCall',
   'listModelsCall',
   'viewImageCall',
+  'readPdfPageCall',
   'requestUserInput',
   'listAuthorizedDirectories',
   'memoryListCategories',
@@ -1617,7 +1639,7 @@ class NotebookLocalRpcServer {
   }
 
   rememberExecutionIntent(
-    scope: NotebookExecutionIntentScope,
+    scope: NotebookExecutionOriginScope,
     promptId: string,
     intent: NotebookExecutionIntent
   ): void {
@@ -1797,11 +1819,7 @@ class NotebookLocalRpcServer {
       drainWaiters: new Set()
     }
     let intent =
-      scope.executionIntent ??
-      this.service.resolveExecutionIntent?.(
-        { projectId: scope.projectId, sessionId: scope.sessionId },
-        scope.promptMessageId
-      )
+      scope.executionIntent ?? this.service.resolveExecutionIntent?.(scope, scope.promptMessageId)
     if (!intent && this.service.createExecutionIntent) {
       intent = new NotebookExecutionIntent({
         projectId: scope.projectId,
@@ -1812,12 +1830,7 @@ class NotebookLocalRpcServer {
         originMessageId: scope.promptMessageId
       })
     }
-    if (intent)
-      this.service.rememberExecutionIntent?.(
-        { projectId: scope.projectId, sessionId: scope.sessionId },
-        scope.promptMessageId,
-        intent
-      )
+    if (intent) this.service.rememberExecutionIntent?.(scope, scope.promptMessageId, intent)
     const binding: NotebookRpcSessionBinding = {
       sessionId: scope.sessionId,
       projectId: scope.projectId,
@@ -2061,8 +2074,9 @@ class NotebookLocalRpcServer {
       beginControlInvocation(
         context: TrustedControlInvocationIdentity,
         intent?: NotebookExecutionIntent,
-        credential?: string
-      ): (() => void) & { readonly nonce: string }
+        credential?: string,
+        recordInputRead?: (input: NotebookRunInputFile) => void
+      ): (() => readonly string[]) & { readonly nonce: string }
       completeControlInvocation(
         controlInvocationId: string,
         signal?: AbortSignal
@@ -2105,11 +2119,19 @@ class NotebookLocalRpcServer {
       endpoint: connection.endpoint,
       socketPath: connection.socketPath,
       token,
-      beginControlInvocation: (context, intent, credential) => {
+      beginControlInvocation: (context, intent, credential, recordInputRead) => {
         const nonce = randomUUID()
         const identity = Object.freeze({ ...context })
         binding.controlInvocations ??= new Map()
-        const authority = { identity, intent, credential, active: true }
+        const authority = {
+          identity,
+          intent,
+          credential,
+          recordInputRead,
+          active: true,
+          connectorAttempts: new Set<string>(),
+          pdfReadAbortController: new AbortController()
+        }
         binding.controlInvocations.set(nonce, authority)
         // Retain a bounded window for late callbacks from a persistent REPL. Expiring an entry
         // closes future admission; requests that already captured it keep their own authority.
@@ -2122,15 +2144,24 @@ class NotebookLocalRpcServer {
         return Object.assign(
           () => {
             authority.active = false
+            authority.recordInputRead = undefined
+            authority.pdfReadAbortController.abort()
             if (binding.activeControlInvocation === context) {
               delete binding.activeControlInvocation
             }
+            const connectorAttempts = [...authority.connectorAttempts]
+            authority.connectorAttempts.clear()
+            return connectorAttempts
           },
           { nonce }
         )
       },
       completeControlInvocation: async (controlInvocationId, signal) => {
         if (!ownedControlInvocationIds.has(controlInvocationId)) return []
+        for (const authority of binding.controlInvocations?.values() ?? [])
+          if (authority.identity.toolInvocationId === controlInvocationId) {
+            authority.pdfReadAbortController.abort()
+          }
         const images = this.hostViewImage
           ? await this.hostViewImage.complete(controlInvocationId, signal)
           : []
@@ -2139,13 +2170,25 @@ class NotebookLocalRpcServer {
       },
       discardControlInvocation: (controlInvocationId) => {
         if (!ownedControlInvocationIds.has(controlInvocationId)) return
+        for (const authority of binding.controlInvocations?.values() ?? [])
+          if (authority.identity.toolInvocationId === controlInvocationId) {
+            authority.pdfReadAbortController.abort()
+          }
         this.hostViewImage?.discard(controlInvocationId)
         ownedControlInvocationIds.delete(controlInvocationId)
       },
       // Epoch retirement closes RPC admission immediately; already produced images remain owned
       // by their invocation until its completion gate accepts or discards them.
-      revoke: () => this.revokeSessionCapability(token),
+      revoke: () => {
+        for (const authority of binding.controlInvocations?.values() ?? []) {
+          authority.pdfReadAbortController.abort()
+        }
+        this.revokeSessionCapability(token)
+      },
       release: () => {
+        for (const authority of binding.controlInvocations?.values() ?? []) {
+          authority.pdfReadAbortController.abort()
+        }
         for (const controlInvocationId of ownedControlInvocationIds) {
           this.hostViewImage?.discard(controlInvocationId)
         }
@@ -2175,7 +2218,7 @@ class NotebookLocalRpcServer {
       this.claimedDurableExecutionAuthorizations.delete(sessionId)
       this.consumedExecutionToolCalls.delete(sessionId)
     }
-    const boundTurn: BoundArtifactTurn = { ...binding, pendingRequests: new Set() }
+    const boundTurn: BoundArtifactTurn = { ...binding, pendingRequests: new Map() }
     let ownedTurns = this.artifactTurnBindingsByExecution.get(sessionId)
     if (!ownedTurns) {
       ownedTurns = new Map()
@@ -2221,12 +2264,20 @@ class NotebookLocalRpcServer {
       : undefined
   }
 
+  isShellDraining(sessionId: string, ownerExecutionId: string): boolean {
+    const binding = this.artifactTurnBindingsByExecution.get(sessionId)?.get(ownerExecutionId)
+    return Boolean(
+      binding &&
+      (binding.stopFailure?.stop || [...binding.pendingRequests.values()].includes('executeShell'))
+    )
+  }
+
   async clearArtifactTurnBinding(sessionId: string, ownerExecutionId: string): Promise<void> {
     const ownedTurns = this.artifactTurnBindingsByExecution.get(sessionId)
     const binding = ownedTurns?.get(ownerExecutionId)
     if (!binding) return
     // Request ownership outlives the HTTP server reference, including during server shutdown.
-    const draining = [...binding.pendingRequests]
+    const draining = [...binding.pendingRequests.keys()]
     // Replacement already cancelled the old producers. Never revoke the new turn's authority
     // while draining an older owner.
     if (this.activeArtifactTurnBindings.get(sessionId) === binding) {
@@ -2252,7 +2303,7 @@ class NotebookLocalRpcServer {
   async prepareNotebookTurnInputs(
     request: RegisterNotebookTurnInputsRequest
   ): Promise<PreparedNotebookTurnInputs> {
-    if (!this.inputRegistry) return { inputs: [], commit: () => {} }
+    if (!this.inputRegistry) return { inputs: [], commit: () => {}, discard: async () => {} }
     if (!this.inputRegistry.prepareTurn) {
       throw new Error('Notebook input preparation is unavailable.')
     }
@@ -2884,7 +2935,7 @@ class NotebookLocalRpcServer {
                 sessionId,
                 binding
               }
-              binding.pendingRequests.add(activeRequest.settled)
+              binding.pendingRequests.set(activeRequest.settled, method)
               writeProducerSignal = this.codeWriteProducerSignal(bearerToken, sessionId)
             }
           }
@@ -2932,8 +2983,10 @@ class NotebookLocalRpcServer {
             if (method === 'agentsCall' && params.op === 'switch') {
               throw new BackgroundHostMethodUnsafeError('host.agents.switch')
             }
-            if (method === 'viewImageCall') {
-              throw new BackgroundHostMethodUnsafeError('host.viewImage')
+            if (method === 'viewImageCall' || method === 'readPdfPageCall') {
+              throw new BackgroundHostMethodUnsafeError(
+                method === 'viewImageCall' ? 'host.viewImage' : 'host.readPdfPage'
+              )
             }
           }
           if (
@@ -2990,6 +3043,28 @@ class NotebookLocalRpcServer {
               400,
               `${method === 'currentModelCall' ? 'host.currentModel' : 'host.listModels'} RPC params must be empty.`
             )
+          }
+          if (method === 'readPdfPageCall') {
+            if (
+              !sessionBinding.isControl ||
+              !controlAuthority?.active ||
+              controlAuthority.pdfReadAbortController.signal.aborted ||
+              !sessionBinding.projectId
+            )
+              throw new RpcHttpError(
+                403,
+                'host.readPdfPage requires an active trusted control invocation.'
+              )
+            const parsed = z
+              .object({
+                path: z.string().min(1),
+                page: z.number().int().positive(),
+                includeImage: z.boolean().optional(),
+                control_invocation_id: z.unknown().optional()
+              })
+              .strict()
+              .parse(params)
+            params = parsed
           }
           if (method === 'viewImageCall') {
             if (!sessionBinding.isControl || !controlAuthority?.active) {
@@ -3088,7 +3163,7 @@ class NotebookLocalRpcServer {
             ...params,
             sessionId: sessionBinding.sessionId,
             ...(sessionBinding.projectId ? { projectId: sessionBinding.projectId } : {}),
-            ...(method === 'viewImageCall'
+            ...(method === 'viewImageCall' || method === 'readPdfPageCall'
               ? {
                   executionCwd: sessionBinding.executionCwd,
                   controlInvocationId: initialControlInvocation?.toolInvocationId,
@@ -3149,7 +3224,17 @@ class NotebookLocalRpcServer {
                   ? {
                       caller_role: sessionBinding.delegatedWorkRole,
                       _hostCapabilityProjection: hostCapabilities,
-                      _delegationAllowed: delegationAllowed
+                      _delegationAllowed: delegationAllowed,
+                      _readPdfPageAvailable: Boolean(
+                        sessionBinding.isControl &&
+                        controlAuthority?.active &&
+                        !controlAuthority.pdfReadAbortController.signal.aborted &&
+                        initialControlInvocation?.executionMode !== 'background' &&
+                        sessionBinding.projectId &&
+                        this.inputRegistry?.openRetainedInput &&
+                        (!sessionBinding.allowedMethods ||
+                          sessionBinding.allowedMethods.has('readPdfPageCall'))
+                      )
                     }
                   : {}),
             ...(MEMORY_RPC_METHODS.has(method)
@@ -3347,6 +3432,9 @@ class NotebookLocalRpcServer {
         }
       const dispatchSignals = [
         disconnect.signal,
+        ...(method === 'readPdfPageCall' && controlAuthority
+          ? [controlAuthority.pdfReadAbortController.signal]
+          : []),
         ...(userCancellation ? [userCancellation] : []),
         ...(writeProducerSignal ? [writeProducerSignal] : []),
         ...(authenticatedBinding?.capabilityLifetime
@@ -3355,6 +3443,13 @@ class NotebookLocalRpcServer {
       ]
       const dispatchSignal =
         dispatchSignals.length === 1 ? dispatchSignals[0] : AbortSignal.any(dispatchSignals)
+      if (method === 'readPdfPageCall') {
+        const { result, input } = await this.readRegisteredPdfPage(resolvedParams, dispatchSignal)
+        dispatchSignal.throwIfAborted()
+        controlAuthority?.recordInputRead?.(input)
+        writeJson(response, 200, { result, ...terminationMetadata() })
+        return
+      }
       const result =
         method === 'capabilitiesCall'
           ? hostCapabilities
@@ -3382,7 +3477,19 @@ class NotebookLocalRpcServer {
                 checkMemoryAccess,
                 artifactAdmission?.addBytes,
                 undefined,
-                artifactCapability
+                artifactCapability,
+                method === 'mcpCall' && authenticatedBinding?.isControl && controlAuthority?.active
+                  ? (id) => {
+                      if (
+                        controlAuthority.active &&
+                        id.length > 0 &&
+                        id.length <= 512 &&
+                        controlAuthority.connectorAttempts.size <
+                          NOTEBOOK_RUN_CONNECTOR_ATTEMPT_LIMIT
+                      )
+                        controlAuthority.connectorAttempts.add(id)
+                    }
+                  : undefined
               )
 
       writeJson(response, 200, { result, ...terminationMetadata() })
@@ -3487,6 +3594,131 @@ class NotebookLocalRpcServer {
     }
   }
 
+  private async readRegisteredPdfPage(
+    params: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<{
+    input: NotebookRunInputFile
+    result: { page: number; pageCount: number; text: string; truncated: boolean; image?: string }
+  }> {
+    const schema = z
+      .object({
+        path: z.string().min(1),
+        page: z.number().int().positive(),
+        includeImage: z.boolean().optional(),
+        control_invocation_id: z.unknown().optional(),
+        projectId: z.string().min(1),
+        sessionId: z.string().min(1),
+        executionCwd: z.string().optional(),
+        controlInvocationId: z.string().min(1),
+        promptMessageId: z.string().optional(),
+        agentFrameId: z.string().optional(),
+        attemptId: z.string().optional(),
+        role: z.enum(['main', 'delegate']).optional()
+      })
+      .strict()
+    const request = schema.passthrough().parse(params)
+    if (!this.inputRegistry?.openRetainedInput)
+      throw new Error('Registered Notebook inputs are unavailable.')
+    const lease = await this.inputRegistry.openRetainedInput(
+      request.projectId,
+      request.sessionId,
+      request.path
+    )
+    try {
+      let bytes: Promise<Uint8Array> | undefined
+      const source = {
+        size: lease.size,
+        readBytes: async () =>
+          new Uint8Array(
+            await (bytes ??= lease.size
+              ? lease.readRange(0, lease.size)
+              : Promise.resolve(new Uint8Array()))
+          )
+      }
+      let result: Awaited<ReturnType<typeof extractPdfTextPages>>
+      try {
+        result = await extractPdfTextPages(lease.path, [request.page], undefined, signal, source)
+      } catch (error) {
+        signal.throwIfAborted()
+        if (
+          error instanceof Error &&
+          /^Requested PDF page must be between 1 and \d+\.$/u.test(error.message)
+        )
+          throw error
+        throw new Error('Could not read the selected PDF page.')
+      }
+      await lease.verifyUnchanged()
+      let image: string | undefined
+      if (request.includeImage) {
+        try {
+          if (!this.hostViewImage || !request.executionCwd)
+            throw new Error('Visual inspection is unavailable.')
+          await this.hostViewImage.stage(
+            { path: request.path },
+            {},
+            {
+              projectId: request.projectId,
+              sessionId: request.sessionId,
+              agentFrameId: request.agentFrameId,
+              attemptId: request.attemptId,
+              role: request.role,
+              executionCwd: request.executionCwd,
+              controlInvocationId: request.controlInvocationId,
+              signal
+            },
+            async (_filePath, _options, imageSignal) => {
+              const rendered = await renderPdfPagePreviews(
+                lease.path,
+                [request.page],
+                Math.ceil((MAX_ACP_MESSAGE_IMAGE_BYTES_PER_MESSAGE * 4) / 3),
+                imageSignal,
+                source
+              )
+              const preview = rendered.media[0]
+              if (!preview) throw new Error('PDF page image could not be prepared.')
+              const dimensions = readRasterImageDimensions(
+                Buffer.from(preview.data, 'base64'),
+                'image/jpeg'
+              )
+              if (!dimensions) throw new Error('PDF page image dimensions are unavailable.')
+              await lease.verifyUnchanged()
+              return {
+                data: preview.data,
+                mimeType: 'image/jpeg',
+                originalSize: dimensions,
+                outputSize: dimensions
+              }
+            },
+            async () => ({
+              path: lease.path,
+              size: lease.size,
+              readRange: (begin, end) => lease.readRange(begin, end),
+              verifyUnchanged: () => lease.verifyUnchanged(),
+              close: async () => {}
+            })
+          )
+          image = 'attached'
+        } catch {
+          signal.throwIfAborted()
+          image = 'Visual inspection is unavailable for this page or model.'
+        }
+      }
+      return {
+        input: lease.input,
+        result: {
+          page: request.page,
+          pageCount: result.pageCount,
+          text: result.pages[0]?.text ?? '',
+          truncated: result.truncated,
+          ...(image ? { image } : {})
+        }
+      }
+    } finally {
+      await lease.close()
+    }
+  }
+
   // Maps the narrow RPC method names to strongly-typed runtime service calls.
   private async dispatch(
     method: string,
@@ -3495,7 +3727,8 @@ class NotebookLocalRpcServer {
     checkMemoryAccess?: () => Promise<void>,
     onArtifactMetadataBytes?: (bytes: number) => void,
     onExecutionSettled?: (error?: unknown) => void,
-    artifactCapability?: ArtifactRpcCapability
+    artifactCapability?: ArtifactRpcCapability,
+    recordConnectorAttempt?: ConnectorCallContext['recordConnectorAttempt']
   ): Promise<unknown> {
     if (WSL_SETUP_RPC_METHODS.has(method)) {
       if (!this.wslSetup || !this.wslSetupSessions) {
@@ -3850,17 +4083,25 @@ class NotebookLocalRpcServer {
               }
             }
           : undefined
-      return this.hostViewImage.stage(params.source, params.options, {
-        producerScope,
-        projectId,
-        sessionId,
-        agentFrameId: typeof params.agentFrameId === 'string' ? params.agentFrameId : undefined,
-        attemptId: typeof params.attemptId === 'string' ? params.attemptId : undefined,
-        role: params.role === 'delegate' ? 'delegate' : 'main',
-        executionCwd,
-        controlInvocationId,
-        signal
-      })
+      return this.hostViewImage.stage(
+        params.source,
+        params.options,
+        {
+          producerScope,
+          projectId,
+          sessionId,
+          agentFrameId: typeof params.agentFrameId === 'string' ? params.agentFrameId : undefined,
+          attemptId: typeof params.attemptId === 'string' ? params.attemptId : undefined,
+          role: params.role === 'delegate' ? 'delegate' : 'main',
+          executionCwd,
+          controlInvocationId,
+          signal
+        },
+        undefined,
+        (path) =>
+          this.inputRegistry?.findRetainedInput?.(projectId, sessionId, path) ??
+          Promise.resolve(undefined)
+      )
     }
 
     if (method === 'resolveNotebookInput') {
@@ -3937,6 +4178,7 @@ class NotebookLocalRpcServer {
           sessionId,
           ...(projectId ? { projectId } : {}),
           origin: 'agent',
+          ...(recordConnectorAttempt ? { recordConnectorAttempt } : {}),
           ...(sessionId && this.sessionSpecialists.get(sessionId)
             ? { specialistId: this.sessionSpecialists.get(sessionId) }
             : {})
@@ -4300,6 +4542,7 @@ class NotebookLocalRpcServer {
       return hostSdkHelp.query(params.query, {
         callerRole: params.caller_role === 'delegate' ? 'delegate' : 'main',
         delegationAllowed: params._delegationAllowed !== false,
+        readPdfPageAvailable: params._readPdfPageAvailable === true,
         capabilities: capabilities as HostCapabilityProjection
       })
     }
@@ -4506,10 +4749,14 @@ class NotebookLocalRpcServer {
     // `source` controls policy admission and is therefore host-owned authority, not caller metadata.
     // Keep accepting the field on the wire for compatibility, but canonicalize every execution entry
     // point so an Agent cannot claim `user` and bypass Agent-only Runtime creation policy.
+    const { historicalInputCandidates: _untrustedHistoricalInputs, ...safeParams } = params
+    void _untrustedHistoricalInputs
     let trustedParams =
       method === 'beginCodeCell' || method === 'runCell' || method === 'execute'
-        ? { ...params, source: 'agent' }
-        : params
+        ? { ...safeParams, source: 'agent' }
+        : method === 'bindRuntime'
+          ? params // Host admission is tied to this authenticated request object.
+          : safeParams
     if (method === 'execute' && typeof params.sessionId === 'string') {
       const specialistId = this.sessionSpecialists.get(params.sessionId)
       if (specialistId) {
@@ -4591,6 +4838,7 @@ class NotebookLocalRpcServer {
           {
             ...trustedParams,
             registeredInputFiles: lease.getRunInputFiles(),
+            historicalInputCandidates: lease.getHistoricalCandidates?.() ?? [],
             inputRunLeaseId
           },
           signal,

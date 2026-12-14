@@ -52,6 +52,7 @@ export const createEngineAt = (
         return {
           thumbnails,
           result: Promise.reject(new Error('PDF resources or request limits are unsupported.')),
+          pid: null,
           stop: async () => undefined
         }
       }
@@ -140,7 +141,7 @@ export const createEngineAt = (
         return value
       })().finally(() => request.signal.removeEventListener('abort', abort))
       void result.catch(() => undefined)
-      return { result, thumbnails, stop }
+      return { result, thumbnails, pid: child.pid ?? null, stop }
     }
   }
 }

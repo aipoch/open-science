@@ -3,17 +3,38 @@ import { useContext, useEffect, useRef, useState } from 'react'
 import { PreviewInitialPosition } from './PreviewInitialPosition'
 import { usePreviewResourceGeneration } from './usePreviewResourceGeneration'
 
-import type { ArtifactPreviewResult } from '../../../../../shared/artifacts'
+import type {
+  ArtifactPreviewResult,
+  ReadArtifactPreviewRequest
+} from '../../../../../shared/artifacts'
+import {
+  PACKAGE_NOTE_FILENAME,
+  packageAttachmentKey,
+  safePackageAttachmentName
+} from '../../../../../shared/package-attachment'
 import type { ManagedPreviewResource } from '../../../../../shared/preview-resources'
 import type { PreviewFileSource } from '@/stores/preview-workbench-contract'
 
-import { createManagedPreviewRequest } from './preview-file-reader'
-import { isManagedFilePublicationPendingError, isUnavailableFileError } from './preview-errors'
+import { createManagedPreviewRequest, getPreviewFileReader } from './preview-file-reader'
+import {
+  isManagedFilePublicationPendingError,
+  isPackageAttachmentChangedError,
+  isUnavailableFileError
+} from './preview-errors'
 
 export const PREVIEW_TEXT_MAX_BYTES = 1024 * 1024
 const MAX_PREVIEW_BYTES = 10 * 1024 * 1024
+const PACKAGE_NOTE_BOUNDARY_BYTES = 8 * 1024
 const PUBLICATION_RETRY_DELAY_MS = 200
 const PUBLICATION_RETRY_LIMIT = 4
+
+export type PackageNoteCodeContext = { marker: string; length: number } | 'nested' | 'unknown'
+
+export type PackageNotePageBoundary = {
+  code?: PackageNoteCodeContext
+  startsMidLine: boolean
+  endsMidLine: boolean
+}
 
 type PreviewPagination = {
   pageNumber: number
@@ -21,6 +42,7 @@ type PreviewPagination = {
   startingLineNumber?: number
   startsMidLine?: boolean
   endsMidLine?: boolean
+  packageNoteCode?: PackageNoteCodeContext
   byteStart?: number
   byteEnd?: number
   showLastLines?: boolean
@@ -46,6 +68,13 @@ type UsePreviewFileContentRequest = {
   managedFileId?: string
   selectedVersionId?: string
   path: string
+  name?: string
+  isPackageNote?: boolean
+  getPackageNoteCodeAfter?: (
+    content: string,
+    boundary: PackageNotePageBoundary
+  ) => PackageNoteCodeContext | undefined
+  size?: number
   source?: PreviewFileSource
   // Per-page read budget; never an admission limit for the complete file.
   maxBytes?: number
@@ -72,9 +101,63 @@ const readResponseSize = (response: Response, fallback: number): number => {
   return Number.isSafeInteger(size) && size >= 0 ? size : fallback
 }
 
+const packageNotePageEnd = (binary: string, maxBytes: number): number => {
+  let end = Math.min(binary.length, maxBytes)
+  const utf8End = Math.min(binary.length, end + 3)
+  while (end < utf8End && (binary.charCodeAt(end) & 0xc0) === 0x80) end += 1
+  if (binary[end - 1] === '\r' && binary[end] === '\n') end += 1
+  if (end === binary.length) return end
+
+  const lineStart =
+    Math.max(binary.lastIndexOf('\n', end - 1), binary.lastIndexOf('\r', end - 1)) + 1
+  if (lineStart > 0 && end - lineStart <= Math.min(PACKAGE_NOTE_BOUNDARY_BYTES, maxBytes / 4)) {
+    return lineStart
+  }
+
+  // Match the generated link format, including escaped brackets and encoded destinations.
+  const link = /(?<!\\)((?:\\\\)*)\[(?:\\[^\r\n]|[^\\[\]\r\n])*\]\(\.\/[\w%./~-]+\)/gu
+  link.lastIndex = lineStart
+  for (const match of binary.matchAll(link)) {
+    const start = match.index + match[1].length
+    if (start >= end) break
+    if (start > 0 && match.index + match[0].length > end) return start
+  }
+  return end
+}
+
+const readPackageNotePage = async (
+  request: ReadArtifactPreviewRequest & {
+    source: 'packageAttachment' | 'caseAttachment'
+    offset: number
+    maxBytes: number
+  }
+): Promise<ArtifactPreviewResult> => {
+  const maxBytes = Math.min(request.maxBytes, MAX_PREVIEW_BYTES - PACKAGE_NOTE_BOUNDARY_BYTES)
+  // Read raw bytes so an invalid UTF-8 sequence never shifts the next byte offset.
+  const preview = await getPreviewFileReader(request.source)({
+    ...request,
+    encoding: 'base64',
+    maxBytes: maxBytes + PACKAGE_NOTE_BOUNDARY_BYTES
+  })
+  const binary = atob(preview.content)
+  const end = packageNotePageEnd(binary, maxBytes)
+  const content = new Uint8Array(end)
+  for (let i = 0; i < end; i += 1) content[i] = binary.charCodeAt(i)
+  const nextOffset = request.offset + end
+  return {
+    content: new TextDecoder('utf-8', { ignoreBOM: true }).decode(content),
+    encoding: 'utf8',
+    size: preview.size,
+    offset: request.offset,
+    truncated: nextOffset < preview.size,
+    ...(nextOffset < preview.size ? { nextOffset } : {})
+  }
+}
+
 const readManagedPreviewPage = async (
   request: UsePreviewFileContentRequest & {
     source: PreviewFileSource
+    paginatePackageNote: boolean
     maxBytes: number
     encoding: 'utf8' | 'base64'
     offset: number
@@ -82,6 +165,13 @@ const readManagedPreviewPage = async (
   },
   owner?: PreviewResourceOwner
 ): Promise<ArtifactPreviewResult> => {
+  if (request.source === 'packageAttachment' || request.source === 'caseAttachment') {
+    return request.paginatePackageNote &&
+      Number.isSafeInteger(request.maxBytes) &&
+      request.maxBytes > 0
+      ? readPackageNotePage({ ...request, source: request.source })
+      : getPreviewFileReader(request.source)(request)
+  }
   const previewRequest = createManagedPreviewRequest({ ...request, maxBytes: request.maxFileBytes })
   let resource = owner?.resource
   for (let attempt = 0; !resource; attempt += 1) {
@@ -178,6 +268,10 @@ export const usePreviewFileContent = ({
   managedFileId,
   selectedVersionId,
   path,
+  name,
+  isPackageNote,
+  getPackageNoteCodeAfter,
+  size,
   source = 'artifact',
   maxBytes = PREVIEW_TEXT_MAX_BYTES,
   maxFileBytes,
@@ -185,6 +279,13 @@ export const usePreviewFileContent = ({
 }: UsePreviewFileContentRequest): PreviewFileContentLoadState => {
   const generation = usePreviewResourceGeneration()
   const initialPosition = useContext(PreviewInitialPosition)
+  const paginatePackageNote =
+    (source === 'packageAttachment' || source === 'caseAttachment') &&
+    encoding === 'utf8' &&
+    (size === undefined || size > maxBytes) &&
+    (isPackageNote ??
+      (name !== undefined &&
+        packageAttachmentKey(safePackageAttachmentName(name)) === PACKAGE_NOTE_FILENAME))
   const fileKey = JSON.stringify([
     generation,
     projectId ?? null,
@@ -193,16 +294,23 @@ export const usePreviewFileContent = ({
     managedFileId ?? null,
     selectedVersionId ?? null,
     encoding,
+    paginatePackageNote,
     maxBytes,
     initialPosition?.offset,
     maxFileBytes,
     path
   ])
   // Retain locations, not previous page contents, for the pinned resource sequence.
-  const firstPage = {
+  const firstPage: {
+    offset: number
+    startingLineNumber: number
+    startsMidLine: boolean
+    packageNoteCode?: PackageNoteCodeContext
+  } = {
     offset: initialPosition?.offset ?? 0,
     startingLineNumber: initialPosition?.startingLineNumber ?? 1,
-    startsMidLine: Boolean(initialPosition?.offset)
+    startsMidLine: Boolean(initialPosition?.offset),
+    packageNoteCode: paginatePackageNote && initialPosition?.offset ? 'unknown' : undefined
   }
   const [pageState, setPageState] = useState<{
     fileKey: string
@@ -249,6 +357,7 @@ export const usePreviewFileContent = ({
         projectId,
         sessionId,
         source,
+        paginatePackageNote,
         path,
         ...(managedFileId ? { managedFileId } : {}),
         ...(selectedVersionId ? { selectedVersionId } : {}),
@@ -269,7 +378,8 @@ export const usePreviewFileContent = ({
         if (canceled) return
         // Unavailable files (missing / outside storage) surface as a handled preview state; only
         // log genuine read failures to avoid console noise for deleted/relocated files.
-        if (!isUnavailableFileError(error)) console.error('Failed to read file preview', error)
+        if (!isUnavailableFileError(error) && !isPackageAttachmentChangedError(error))
+          console.error('Failed to read file preview', error)
         if (!canceled) setState({ status: 'error', error, requestKey })
       })
 
@@ -279,6 +389,7 @@ export const usePreviewFileContent = ({
     }
   }, [
     encoding,
+    paginatePackageNote,
     managedFileId,
     maxBytes,
     maxFileBytes,
@@ -299,6 +410,11 @@ export const usePreviewFileContent = ({
 
   if (state.status !== 'ready') return state
 
+  const { content, truncated, nextOffset } = state.preview
+  const endsMidLine =
+    encoding === 'utf8' &&
+    truncated &&
+    !(paginatePackageNote ? /[\r\n]$/.test(content) : content.endsWith('\n'))
   const previousPage = (): void => {
     setPageState((current) => {
       const active = current.fileKey === fileKey ? current : activePageState
@@ -314,18 +430,29 @@ export const usePreviewFileContent = ({
     })
   }
   const nextPage = (): void => {
-    if (state.preview.nextOffset === undefined) return
+    if (nextOffset === undefined) return
+
+    const packageNoteCode = paginatePackageNote
+      ? getPackageNoteCodeAfter?.(content, {
+          code: page.packageNoteCode,
+          startsMidLine: page.startsMidLine,
+          endsMidLine
+        })
+      : undefined
 
     setPageState((current) => {
       const active = current.fileKey === fileKey ? current : activePageState
       // Discard forward history when navigation continues from an earlier page.
       const pages = active.pages.slice(0, active.index + 1)
       pages.push({
-        offset: state.preview.nextOffset as number,
+        offset: nextOffset,
         startingLineNumber:
           page.startingLineNumber +
-          (encoding === 'utf8' ? (state.preview.content.match(/\n/g)?.length ?? 0) : 0),
-        startsMidLine: encoding === 'utf8' && !state.preview.content.endsWith('\n')
+          (encoding === 'utf8'
+            ? (content.match(paginatePackageNote ? /\r\n?|\n/g : /\n/g)?.length ?? 0)
+            : 0),
+        startsMidLine: endsMidLine,
+        packageNoteCode
       })
       return { fileKey, pages, index: active.index + 1, showLastLines: false }
     })
@@ -338,8 +465,8 @@ export const usePreviewFileContent = ({
       pageKey: requestKey,
       startingLineNumber: page.startingLineNumber,
       startsMidLine: page.startsMidLine,
-      endsMidLine:
-        encoding === 'utf8' && state.preview.truncated && !state.preview.content.endsWith('\n'),
+      endsMidLine,
+      packageNoteCode: page.packageNoteCode,
       byteStart: offset,
       byteEnd: state.preview.nextOffset ?? state.preview.size,
       showLastLines: activePageState.showLastLines,

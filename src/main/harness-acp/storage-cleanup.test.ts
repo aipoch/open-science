@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { createJournalAgentStore } from '@aipoch/agent-harness'
 import { HarnessStorageCleanup } from './storage-cleanup'
+import { contextOwnerIndexPath } from './context-owner-index'
 import { HarnessToolReceipts } from './tool-receipts'
 
 const roots: string[] = []
@@ -198,4 +199,33 @@ it('excludes native admission in both orderings and retains failed-open ownershi
   const unrelated = reserveAcpSessionStorageCleanup(['untouched-old-owner'])
   expect(unrelated).toBeTypeOf('function')
   unrelated?.()
+})
+
+it('cleans only the deleted Session owner index after durable stores are cleaned', async () => {
+  const f = await fixture()
+  await f.add(a, 'deleted')
+  await f.add(b, 'retained')
+  const path = (sessionId: string): string =>
+    contextOwnerIndexPath(f.options.sessionDirectory, { projectId: 'project', sessionId })
+  for (const [id, provider] of [
+    ['deleted', a],
+    ['retained', b]
+  ]) {
+    await mkdir(path(id), { recursive: true })
+    await writeFile(join(path(id), '.migrated'), '')
+    await writeFile(join(path(id), provider), '')
+  }
+  const lock = join(
+    f.options.sessionDirectory,
+    'checkpoints',
+    createHash('sha256').update(a).digest('hex') + '.journal.lock'
+  )
+  await writeFile(lock, 'owned by stopped fixture')
+  const owner = new HarnessStorageCleanup(f.options)
+  await expect(owner.commit(['deleted'])).rejects.toThrow('lock timeout')
+  expect((await readdir(path('deleted'))).sort()).toEqual(['.migrated', a])
+  await rm(lock)
+  await owner.commit(['deleted'])
+  await expect(readdir(path('deleted'))).rejects.toMatchObject({ code: 'ENOENT' })
+  expect((await readdir(path('retained'))).sort()).toEqual(['.migrated', b])
 })

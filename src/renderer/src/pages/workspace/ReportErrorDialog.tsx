@@ -1,3 +1,4 @@
+import { useLocalizedProviders } from '@/lib/provider-display-name'
 import * as Dialog from '@/components/ui/dialog'
 import { Check, Copy, ExternalLink, FolderOpen, X } from 'lucide-react'
 import { useMemo, useState } from 'react'
@@ -47,7 +48,7 @@ const ReportErrorDialog = ({
 }: ReportErrorDialogProps): React.JSX.Element => {
   const { t } = useTranslation()
   const appVersion = useUpdateStore((state) => state.appInfo?.version)
-  const providers = useSettingsStore((state) => state.providers)
+  const providers = useLocalizedProviders()
   const agentFrameworks = useSettingsStore((state) => state.agentFrameworks)
 
   // Derive environment facts live, while the failed session supplies framework/backend identifiers and

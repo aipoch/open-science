@@ -1,3 +1,4 @@
+import type { TeamSkillsRequest } from '../../../shared/team-skills'
 import type {
   CreateSkillRequest,
   DeleteSkillRequest,
@@ -27,6 +28,7 @@ type SkillSettingsWorkflowStore = Pick<
   | 'importSkill'
   | 'importSkillZip'
   | 'installSkillMarketplace'
+  | 'executeTeamSkill'
   | 'startSkillMarketplaceBatch'
   | 'importSkillZipBatch'
   | 'importAgentHomeSkills'
@@ -100,6 +102,22 @@ class SkillSettingsWorkflows {
         this.effects.notifySkillCatalogChanged()
       } catch {
         return { ok: true, value: { ...result.value, refreshFailed: true } }
+      }
+    }
+    return result
+  }
+
+  async executeTeamSkill(
+    request: TeamSkillsRequest,
+    connection: string,
+    signal: AbortSignal
+  ): WorkflowResult<'executeTeamSkill'> {
+    const result = await this.settings.executeTeamSkill(request, connection, signal)
+    if (result.ok && request.action === 'install') {
+      try {
+        this.effects.notifySkillCatalogChanged()
+      } catch {
+        return { ok: true, value: { ...(result.value as { id: string }), refreshFailed: true } }
       }
     }
     return result

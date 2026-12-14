@@ -1370,6 +1370,10 @@ describe('ComputeRemoteOperationOwner.download (artifact)', () => {
     expect(result.size).toBe(4096)
     expect(result.mimeType).toBe('text/csv')
     expect(result.artifactId).toBeDefined()
+    // The owner PID in the scratch name lets the next host startup reap it after a crash.
+    expect(basename(dirname(result.path))).toMatch(
+      new RegExp(`^cs-import-${process.pid}-[A-Za-z0-9]{6}$`)
+    )
   })
 
   it('throws not_a_file when remote is empty (size=0)', async () => {

@@ -1,3 +1,4 @@
+import { TEAM_PROVIDER_TYPE } from '../../shared/team'
 import { providerNetworkDestinationIsTrusted } from '../../shared/provider-network-authorization'
 import { harnessFramework } from '../agent-framework/harness'
 import { createAgentRunner, type AgentStep, type TurnOutcome } from '@aipoch/agent-harness'
@@ -146,7 +147,7 @@ export class HarnessSessionOwner {
       if (
         !baseline ||
         baseline.disconnectedAt !== undefined ||
-        !['custom', 'official', 'xai-subscription', 'lab'].includes(baseline.type)
+        !['custom', 'official', 'xai-subscription', TEAM_PROVIDER_TYPE].includes(baseline.type)
       )
         throw new Error('Harness provider is unavailable')
       const target = this.projection.resolveRuntimeTarget(
@@ -165,7 +166,7 @@ export class HarnessSessionOwner {
       if (!endpoint || providerValidationFailed(baseline, { model, endpoint }))
         throw new Error('Harness provider is unavailable')
       if (
-        !['xai-subscription', 'lab'].includes(baseline.type) &&
+        !['xai-subscription', TEAM_PROVIDER_TYPE].includes(baseline.type) &&
         baseline.keyRef &&
         !target.provider.key
       )

@@ -1,3 +1,4 @@
+import { traceMainSendWait } from '../send-attempt-diagnostics'
 import { assertTaskRunTracingReady, requiresTaskRunTracing } from './task-run-tracing'
 import { recordMainAgentContext } from './main-agent-process-ownership'
 import { HARNESS_EPHEMERAL_SESSION, HARNESS_OWNER } from '../harness-acp/config'
@@ -12,6 +13,7 @@ import { normalizePermissionProfile } from '../../shared/permission-profiles'
 import type { EffectiveSpecialistSkills } from '@aipoch/specialists'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import type { AcpBackendGenerationView } from './backend-generation-owner'
+import type { ContextUsageTracker, SessionEstimateInput } from './context-usage-tracker'
 import {
   type AcpSessionCapabilityOwner,
   type SessionCapabilityPolicy,
@@ -57,7 +59,6 @@ type AcpProviderSessionCreatorDependencies = Readonly<{
   // undefined when the project has no Agent Context or the lookup fails; failures never block
   // session creation.
   resolveProjectAgentContext?: (projectId: string) => Promise<string | undefined>
-  authorizedDirectories?: { initialize(session: ActiveSession): Promise<void> }
   registerSessionSpecialist?: (sessionId: string, specialistId: string | undefined) => void
   updateCwd: (cwd: string) => void
   pushEvent: (event: CreationEvent) => void
@@ -73,7 +74,12 @@ export class AcpProviderSessionCreator {
   async create(
     request: AcpCreateSessionRequest = {},
     beforePublish?: () => void,
-    delegate?: DelegateSessionContext
+    delegate?: DelegateSessionContext,
+    restricted?: {
+      instructions: string
+      contextUsage: Pick<ContextUsageTracker, 'beginSession'>
+      estimateInput: (sessionId: string) => SessionEstimateInput
+    }
   ): Promise<AcpCreateSessionResponse> {
     let capability: SessionCapabilityProvision | undefined
     let provisionalSession: ActiveSession | undefined
@@ -84,7 +90,9 @@ export class AcpProviderSessionCreator {
       const cwd = resolve(request.cwd || this.deps.currentCwd() || this.deps.defaultCwd)
       const projectId = request.projectId?.trim() || this.deps.defaultProjectId
       log.info('createSession: ensureConnected', this.deps.diagnosticContext())
-      const connection = await this.deps.ensureConnected(cwd)
+      const connection = await traceMainSendWait('acp-connect', () =>
+        this.deps.ensureConnected(cwd)
+      )
       this.deps.assertCurrentConnection(connection)
       const startupBackend = this.deps.currentBackend()
       if (requiresTaskRunTracing(request)) {
@@ -118,7 +126,10 @@ export class AcpProviderSessionCreator {
         },
         role: capability.descriptor.role,
         shellRuntimeAgentContract: capability.shellRuntimeAgentContract,
-        backendSystemPromptAppends: startupBackend.prompt.systemPromptAppends,
+        backendSystemPromptAppends:
+          capability.descriptor.role === 'restricted-inference' && restricted
+            ? [restricted.instructions]
+            : startupBackend.prompt.systemPromptAppends,
         extraSystemPromptAppends: [projectContextAppend, specialist.append].filter(
           (append): append is string => Boolean(append)
         ),
@@ -126,25 +137,34 @@ export class AcpProviderSessionCreator {
         sessionOptions: startupBackend.session.options,
         specialistSkills: specialist.skills
       })
+      const role = capability.descriptor.role
       const sessionCapabilities = capability.includeFrameworkMcpServers(setup.mcpServers ?? [])
+      const providerServers =
+        (await capability.providerServers?.(sessionCapabilities.mcpServers)) ??
+        sessionCapabilities.mcpServers
       log.info('createSession: buildSession', this.deps.diagnosticContext())
-      const session = await connection.agent
-        .buildSession({
-          cwd,
-          mcpServers: sessionCapabilities.mcpServers,
-          ...setup.metaArg,
-          ...(startupBackend.framework.id === 'open-science-agent'
-            ? {
-                _meta: {
-                  ...setup.metaArg._meta,
-                  ...(capability.descriptor.role === 'restricted-inference'
-                    ? { [HARNESS_EPHEMERAL_SESSION]: true }
-                    : { [HARNESS_OWNER]: { projectId } })
-                }
-              }
-            : {})
-        })
-        .start()
+      const session = await traceMainSendWait(
+        'acp-session-new',
+        () =>
+          connection.agent
+            .buildSession({
+              cwd,
+              mcpServers: providerServers,
+              ...setup.metaArg,
+              ...(startupBackend.framework.id === 'open-science-agent'
+                ? {
+                    _meta: {
+                      ...setup.metaArg._meta,
+                      ...(role === 'restricted-inference'
+                        ? { [HARNESS_EPHEMERAL_SESSION]: true }
+                        : { [HARNESS_OWNER]: { projectId } })
+                    }
+                  }
+                : {})
+            })
+            .start(),
+        { detail: 'session/new' }
+      )
       provisionalSession = session
 
       recordMainAgentContext(connection, session.sessionId)
@@ -164,7 +184,6 @@ export class AcpProviderSessionCreator {
       log.info('createSession: configurePermissionProfile', this.deps.diagnosticContext())
       log.info('createSession: applySessionModel', this.deps.diagnosticContext())
       const permissionProfile = normalizePermissionProfile(request.permissionProfile)
-      await this.deps.authorizedDirectories?.initialize(session)
       let backend = this.deps.currentBackend()
       let configuration = await this.deps.configurator.configure({
         backend,
@@ -205,6 +224,14 @@ export class AcpProviderSessionCreator {
           configOptions: structuredClone(configuration.configOptions)
         })
         aggregate.setSessionSetupPromptPrefix(setup.promptPrefix)
+        // Seed the existing Session estimate with the exact metadata instructions before
+        // turn preflight. Prefix-based adapters account for their text during the turn.
+        if (role === 'restricted-inference' && restricted && setup.persistentSystemPrompt) {
+          restricted.contextUsage.beginSession(session.sessionId, {
+            ...restricted.estimateInput(session.sessionId),
+            persistentSystemPrompt: [setup.persistentSystemPrompt]
+          })
+        }
         aggregate.setSpecialistPrefix(specialist.prefix || undefined)
         aggregate.setSpecialistId(request.specialistId)
         provisionedCapability.commit(session.sessionId)

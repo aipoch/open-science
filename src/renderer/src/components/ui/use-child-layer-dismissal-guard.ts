@@ -12,6 +12,7 @@ function forwardContentRef(
 // then hits the backdrop, and Radix can defer the parent's outside event until
 // after the child unmounts. Remember the gesture, not the child's later DOM state.
 export function useChildLayerDismissalGuard(forwardedRef: React.Ref<HTMLDivElement> | undefined): {
+  contentRef: React.RefObject<HTMLDivElement | null>
   setContentRef: React.RefCallback<HTMLDivElement>
   onInteractOutside: (event: {
     detail: { originalEvent: Event }
@@ -40,7 +41,8 @@ export function useChildLayerDismissalGuard(forwardedRef: React.Ref<HTMLDivEleme
     const rememberChildInteraction = (event: PointerEvent): void => {
       if (
         contentRef.current?.querySelector(
-          '[data-slot="select-trigger"][data-state="open"], [aria-haspopup="menu"][data-state="open"], [aria-haspopup="dialog"][data-state="open"]'
+          // A tooltip wrapping the trigger can supply its own data-state.
+          '[data-slot="select-trigger"][aria-expanded="true"], [aria-haspopup="menu"][aria-expanded="true"], [aria-haspopup="dialog"][aria-expanded="true"]'
         )
       ) {
         childDismissals.current.add(event)
@@ -51,6 +53,7 @@ export function useChildLayerDismissalGuard(forwardedRef: React.Ref<HTMLDivEleme
   }, [])
 
   return {
+    contentRef,
     setContentRef,
     onInteractOutside: (event) => {
       if (childDismissals.current.has(event.detail.originalEvent)) event.preventDefault()

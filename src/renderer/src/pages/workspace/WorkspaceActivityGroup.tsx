@@ -67,6 +67,7 @@ type WorkspaceActivityGroupProps = {
   allowFolderAccess?: boolean
   group: ConversationActivityGroupItem
   isExpanded: boolean
+  animate?: boolean
   onToggleGroup: (groupId: string) => void
   expansionOverrides: ActivityExpansionOverrides
   onToggleRow: (activityId: string, nextExpanded: boolean) => void
@@ -319,6 +320,7 @@ const WorkspaceActivityGroup = ({
   allowFolderAccess = false,
   group,
   isExpanded,
+  animate = true,
   onToggleGroup,
   expansionOverrides,
   onToggleRow,
@@ -387,6 +389,7 @@ const WorkspaceActivityGroup = ({
             ) : undefined
           }
           isExpanded={isExpanded}
+          animate={animate}
           onToggle={() => {
             stopAutoScroll()
             onToggleGroup(group.id)

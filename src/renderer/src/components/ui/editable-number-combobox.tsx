@@ -7,7 +7,7 @@ import * as React from 'react'
 import { AlertCircle, Check, ChevronDown, Loader2 } from 'lucide-react'
 
 import { Input } from '@/components/ui/input'
-import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
+import { Popover, PopoverAnchor, PopoverPanel } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
 
 type EditableNumberComboboxPreviewState =
@@ -209,7 +209,8 @@ const EditableNumberCombobox = ({
         </div>
       </PopoverAnchor>
 
-      <PopoverContent
+      <PopoverPanel
+        layout="custom"
         id={listboxId}
         role="listbox"
         aria-label={ariaLabel}
@@ -222,7 +223,7 @@ const EditableNumberCombobox = ({
         onPointerDownOutside={(event) => {
           if (anchorRef.current?.contains(event.target as Node)) event.preventDefault()
         }}
-        className="max-h-64 min-w-48 overflow-y-auto overscroll-contain rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-menu"
+        className="max-h-64 min-w-48 overflow-y-auto overscroll-contain p-1.5"
         style={{ width: anchorWidth }}
       >
         {presets.map((preset, index) => {
@@ -247,7 +248,7 @@ const EditableNumberCombobox = ({
             </div>
           )
         })}
-      </PopoverContent>
+      </PopoverPanel>
     </Popover>
   )
 }

@@ -1,7 +1,7 @@
 import * as AlertDialog from './alert-dialog'
 import { OverlayLayerProvider } from './overlay-layer'
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import * as Dialog from '@/components/ui/dialog'
 import { LiteratureDuplicatePolicyField } from '@/pages/literature/imports/LiteratureDuplicatePolicyField'
@@ -11,6 +11,9 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger
 } from './dropdown-menu'
+import { Popover, PopoverPanel, PopoverTrigger } from './popover'
+import { Select, SelectContent, SelectItem, SelectTrigger } from './select'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './tooltip'
 
 if (!Element.prototype.hasPointerCapture) {
   Element.prototype.hasPointerCapture = (): boolean => false
@@ -20,12 +23,12 @@ if (!Element.prototype.hasPointerCapture) {
 if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = (): void => undefined
 afterEach(cleanup)
 
-const renderDialog = (menu = false): void => {
+const renderDialog = (menu = false, resizable?: boolean): void => {
   render(
     <Dialog.Root defaultOpen>
       <Dialog.Portal>
         <Dialog.Overlay data-testid="overlay" />
-        <Dialog.Content>
+        <Dialog.Content resizable={resizable}>
           <Dialog.Title>Import references</Dialog.Title>
           <Dialog.Description>Review references</Dialog.Description>
           {menu ? (
@@ -54,6 +57,81 @@ const outsideGesture = async (): Promise<void> => {
   })
 }
 
+it.each([undefined, false])('keeps resizing opt-in (resizable=%s)', (resizable) => {
+  renderDialog(false, resizable)
+  expect(screen.queryByRole('button', { name: /Resize dialog from/ })).toBeNull()
+  expect(screen.getByRole('dialog').hasAttribute('data-dialog-resizable')).toBe(false)
+})
+
+it('adjusts a dialog by keyboard or click and dismisses the size controls first', async () => {
+  renderDialog(false, true)
+  const panel = screen.getByRole('dialog', { name: 'Import references' })
+  vi.spyOn(panel, 'offsetWidth', 'get').mockReturnValue(600)
+  vi.spyOn(panel, 'offsetHeight', 'get').mockReturnValue(400)
+  expect(screen.getAllByRole('button', { name: /Resize dialog from/ })).toHaveLength(4)
+  fireEvent.keyDown(screen.getByRole('button', { name: 'Resize dialog from the left' }), {
+    key: 'ArrowLeft'
+  })
+  expect(parseFloat(panel.style.width)).toBeGreaterThan(600)
+  expect(panel.hasAttribute('data-dialog-manual-height')).toBe(false)
+
+  const bottom = screen.getByRole('button', { name: 'Resize dialog from the bottom' })
+  fireEvent.click(bottom)
+  const controls = await screen.findByRole('dialog', { name: 'Resize dialog from the bottom' })
+  fireEvent.click(within(controls).getByRole('button', { name: 'Increase dialog height' }))
+  expect(parseFloat(panel.style.height)).toBeGreaterThan(400)
+  expect(panel.hasAttribute('data-dialog-manual-height')).toBe(true)
+
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  await waitFor(() => expect(controls.isConnected).toBe(false))
+  expect(panel.isConnected).toBe(true)
+  await waitFor(() => expect(document.activeElement).toBe(bottom))
+
+  fireEvent.click(bottom)
+  await screen.findByRole('dialog', { name: 'Resize dialog from the bottom' })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  })
+  await outsideGesture()
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog', { name: 'Resize dialog from the bottom' })).toBeNull()
+  )
+  expect(panel.isConnected).toBe(true)
+  await outsideGesture()
+  await waitFor(() => expect(panel.isConnected).toBe(false))
+})
+
+it.each(['pointercancel', 'lostpointercapture'])('ends a drag on %s', (endEvent) => {
+  renderDialog(false, true)
+  const panel = screen.getByRole('dialog', { name: 'Import references' })
+  vi.spyOn(panel, 'offsetWidth', 'get').mockReturnValue(600)
+  vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue(DOMRect.fromRect({ width: 570 }))
+  const handle = screen.getByRole('button', { name: 'Resize dialog from the right' })
+  const pointer = (type: string, clientX: number, clientY = 0): void => {
+    fireEvent(
+      handle,
+      Object.assign(new Event(type, { bubbles: true }), {
+        pointerId: 1,
+        isPrimary: true,
+        button: 0,
+        clientX,
+        clientY
+      })
+    )
+  }
+  pointer('pointerdown', 600)
+  pointer('pointermove', 600, 50)
+  expect(panel.style.width).toBe('')
+  expect(panel.style.transitionProperty).toBe('')
+  pointer('pointermove', 610, 50)
+  expect(panel.style.width).toBe('620px')
+  expect(panel.style.transitionProperty).toBe('none')
+  pointer(endEvent, 610)
+  pointer('pointermove', 630)
+  expect(panel.style.width).toBe('620px')
+  expect(panel.style.transitionProperty).toBe('')
+})
+
 it.each([false, true])(
   'dismisses only the child on repeated trigger clicks, then allows normal backdrop dismissal (menu=%s)',
   async (menu) => {
@@ -71,6 +149,98 @@ it.each([false, true])(
     }
     await outsideGesture()
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  }
+)
+
+it('dismisses only a select when its trigger also opens a tooltip', async () => {
+  render(
+    <Dialog.Root defaultOpen>
+      <Dialog.Portal>
+        <Dialog.Overlay data-testid="overlay" />
+        <Dialog.Content>
+          <Dialog.Title>Export package</Dialog.Title>
+          <Dialog.Description>Review attachments</Dialog.Description>
+          <Select defaultValue="data">
+            <TooltipProvider>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <SelectTrigger aria-label="Move to category" />
+                </TooltipTrigger>
+                <TooltipContent>Move to category</TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+            <SelectContent>
+              <SelectItem value="data">Data</SelectItem>
+            </SelectContent>
+          </Select>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  )
+  fireEvent.click(screen.getByRole('combobox', { name: 'Move to category' }))
+  await screen.findByRole('listbox')
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  })
+  await outsideGesture()
+  await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+  expect(screen.queryByRole('dialog')).not.toBeNull()
+  await outsideGesture()
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+})
+
+it.each(['menu', 'popover'])(
+  'dismisses only an expanded %s when a tooltip supplies the trigger data-state',
+  async (kind) => {
+    const trigger = (button: React.ReactElement): React.JSX.Element => (
+      <TooltipProvider>
+        <Tooltip>
+          <TooltipTrigger asChild>{button}</TooltipTrigger>
+          <TooltipContent>Attachment actions</TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
+    )
+    render(
+      <Dialog.Root defaultOpen>
+        <Dialog.Portal>
+          <Dialog.Overlay data-testid="overlay" />
+          <Dialog.Content>
+            <Dialog.Title>Export package</Dialog.Title>
+            <Dialog.Description>Review attachments</Dialog.Description>
+            {kind === 'menu' ? (
+              <DropdownMenu>
+                {trigger(<DropdownMenuTrigger>Actions</DropdownMenuTrigger>)}
+                <DropdownMenuContent>
+                  <DropdownMenuItem>Upload files</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : (
+              <Popover>
+                {trigger(<PopoverTrigger>Actions</PopoverTrigger>)}
+                <PopoverPanel aria-label="Delete attachment" arrow={false}>
+                  Delete this file?
+                </PopoverPanel>
+              </Popover>
+            )}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+    )
+    const button = screen.getByRole('button', { name: 'Actions' })
+    if (kind === 'menu') fireEvent.keyDown(button, { key: 'Enter' })
+    else fireEvent.click(button)
+    const child = await (kind === 'menu'
+      ? screen.findByRole('menu')
+      : screen.findByRole('dialog', { name: 'Delete attachment' }))
+    expect(button.getAttribute('aria-expanded')).toBe('true')
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    })
+    await outsideGesture()
+    await waitFor(() => expect(child.isConnected).toBe(false))
+    expect(screen.queryByRole('dialog', { name: 'Export package' })).not.toBeNull()
+    await outsideGesture()
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Export package' })).toBeNull())
   }
 )
 

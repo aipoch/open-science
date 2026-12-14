@@ -7,6 +7,7 @@ import {
   sessionPackageRequestSchema,
   type SessionPackageReceipt
 } from '../../shared/session-package'
+import { isEnvironmentManifestStorageKey } from '../notebook/repository'
 import { SessionProjectionRepository } from '../session-persistence/projection'
 import { SessionRepository } from '../session-persistence/repository'
 import { SessionJournalStore } from '../session-persistence/journal'
@@ -86,6 +87,8 @@ export class SessionPackageDeletion {
     }
     add('artifacts', session.projectId, session.id)
     for (const file of receipt.files) {
+      // Notebook environment manifests are shared across Sessions by checksum.
+      if (isEnvironmentManifestStorageKey(file.localStorageKey)) continue
       const [kind, projectId, sessionId] = file.localStorageKey.split('/')
       if (
         kind === 'execution-file-evidence' &&

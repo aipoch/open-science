@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 
+import { zipSync } from 'fflate'
 import { describe, expect, it, vi } from 'vitest'
 
 import {
@@ -9,6 +10,7 @@ import {
 } from '../src/contracts.js'
 
 import {
+  extractPdfFromArchive,
   LiteratureFullTextFinder,
   type LiteratureFullTextFinderOptions
 } from '../src/full-text-finder.js'
@@ -218,6 +220,136 @@ describe('Literature full-text discovery and attachment', () => {
     await expect(finder.run({ mode: 'progress', itemId: item.id, candidateId })).resolves.toEqual({
       mode: 'progress'
     })
+  })
+  it.each(['challenge', 'html page'])(
+    'falls back to the PMC open-access copy when Europe PMC blocks scripted downloads: %s',
+    async (mode) => {
+      const { finder, options, item } = setup()
+      const challenged = 'https://europepmc.org/articles/PMC12345?pdf=render'
+      options.fetch = vi.fn(async (input) => {
+        const url = new URL(String(input))
+        if (url.hostname === 'pmc.ncbi.nlm.nih.gov') return Response.json({ records: [] })
+        if (url.hostname === 'pmc-oa-opendata.s3.amazonaws.com')
+          return url.searchParams.has('list-type')
+            ? new Response(
+                '<ListBucketResult><IsTruncated>false</IsTruncated><CommonPrefixes><Prefix>PMC12345.1/</Prefix></CommonPrefixes></ListBucketResult>'
+              )
+            : Response.json({
+                pmcid: 'PMC12345',
+                version: 1,
+                doi: '10.1000/example',
+                pdf_url: 's3://pmc-oa-opendata/PMC12345.1/paper.pdf'
+              })
+        return Response.json({
+          resultList: {
+            result: [
+              {
+                doi: '10.1000/example',
+                fullTextUrlList: {
+                  fullTextUrl: [
+                    {
+                      availabilityCode: 'OA',
+                      documentStyle: 'pdf',
+                      site: 'Europe_PMC',
+                      url: challenged
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        })
+      })
+      options.download = vi.fn(async (url) => {
+        if (url === challenged) {
+          if (mode === 'html page') return Buffer.from('<html>Just a moment...</html>')
+          throw new Error('Full-text provider request failed with HTTP 403.')
+        }
+        return Buffer.from('%PDF-1.7\nexample')
+      })
+      const result = await finder.run({ mode: 'search', itemId: item.id })
+      if (result.mode !== 'search') throw new Error('Expected search')
+      const candidate = result.candidates.find(({ provider }) => provider === 'europe-pmc')
+      if (!candidate) throw new Error('Expected a Europe PMC candidate')
+      await expect(
+        finder.run({ mode: 'attach', itemId: item.id, candidateId: candidate.id })
+      ).resolves.toMatchObject({ mode: 'attach' })
+      expect(options.download).toHaveBeenNthCalledWith(
+        2,
+        'https://pmc-oa-opendata.s3.amazonaws.com/PMC12345.1/paper.pdf',
+        expect.any(Number),
+        expect.any(Function),
+        undefined,
+        undefined,
+        undefined,
+        { accept: 'application/pdf' }
+      )
+      expect(options.catalog.attachContent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          filename: 'Example paper.pdf',
+          provenance: expect.objectContaining({ provider: 'europe-pmc' })
+        })
+      )
+    }
+  )
+  it('bounds archive expansion before decompressing PDF entries', () => {
+    const pdf = Buffer.from('%PDF-1.7\nok')
+    expect(
+      extractPdfFromArchive(Buffer.from(zipSync({ 'paper.pdf': new Uint8Array(pdf) })), 1024)
+    ).toEqual(pdf)
+    expect(
+      extractPdfFromArchive(Buffer.from(zipSync({ 'oversized.pdf': new Uint8Array(2048) })), 1024)
+    ).toBeUndefined()
+    const valid = new Uint8Array(600)
+    valid.set(Buffer.from('%PDF-1.7\n'))
+    const cumulative = zipSync({ 'first.pdf': new Uint8Array(600), 'second.pdf': valid })
+    expect(extractPdfFromArchive(Buffer.from(cumulative), 1024)).toBeUndefined()
+  })
+  it('falls back to the Europe PMC bulk archive when the PMC open-access copy is unavailable', async () => {
+    const { finder, options, item } = setup()
+    const s3 = 'https://pmc-oa-opendata.s3.amazonaws.com/PMC12345.1/paper.pdf'
+    options.fetch = vi.fn(async (input) => {
+      const url = new URL(String(input))
+      if (url.hostname === 'pmc.ncbi.nlm.nih.gov')
+        return Response.json({ records: [{ doi: '10.1000/example', pmcid: 'PMC12345' }] })
+      if (url.hostname === 'pmc-oa-opendata.s3.amazonaws.com')
+        return url.searchParams.has('list-type')
+          ? new Response(
+              '<ListBucketResult><IsTruncated>false</IsTruncated><CommonPrefixes><Prefix>PMC12345.1/</Prefix></CommonPrefixes></ListBucketResult>'
+            )
+          : Response.json({
+              pmcid: 'PMC12345',
+              version: 1,
+              doi: '10.1000/example',
+              pdf_url: 's3://pmc-oa-opendata/PMC12345.1/paper.pdf'
+            })
+      return Response.json({ resultList: { result: [] } })
+    })
+    const archiveUrl = 'https://ftp.ebi.ac.uk/pub/databases/pmc/pdf/OA/PMCxxxx002/PMC12345.zip'
+    options.download = vi.fn(async (url) => {
+      if (url === s3) throw new Error('Full-text provider request failed with HTTP 403.')
+      if (url !== archiveUrl) throw new Error('Unexpected download URL')
+      return Buffer.from(
+        zipSync({ 'PMC12345.pdf': new Uint8Array(Buffer.from('%PDF-1.7\nbulk copy')) })
+      )
+    })
+    const result = await finder.run({ mode: 'search', itemId: item.id })
+    if (result.mode !== 'search') throw new Error('Expected search')
+    const candidate = result.candidates.find(({ provider }) => provider === 'pmc')
+    if (!candidate) throw new Error('Expected a PMC candidate')
+    await expect(
+      finder.run({ mode: 'attach', itemId: item.id, candidateId: candidate.id })
+    ).resolves.toMatchObject({ mode: 'attach' })
+    expect(options.download).toHaveBeenLastCalledWith(
+      archiveUrl,
+      expect.any(Number),
+      expect.any(Function),
+      undefined,
+      undefined,
+      undefined,
+      { accept: 'application/zip' }
+    )
+    expect(options.catalog.attachContent).toHaveBeenCalledTimes(1)
   })
   it('returns a source cooldown without publishing an attachment and clears its progress', async () => {
     const { finder, options, item } = setup()

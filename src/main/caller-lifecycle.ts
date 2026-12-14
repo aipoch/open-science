@@ -36,6 +36,21 @@ const callerLeaseOwnershipKey = (lease: ApplicationCallerLease): string => {
   return ownershipKey
 }
 
+const scopeCallerLease = (
+  lease: ApplicationCallerLease,
+  cancellation: AbortSignal
+): ApplicationCallerLease => {
+  const signal = AbortSignal.any([lease.signal, cancellation])
+  const scoped = Object.freeze({
+    ...lease,
+    owner: lease.owner ?? lease,
+    signal,
+    isCurrent: () => lease.isCurrent() && !signal.aborted
+  })
+  leaseOwnershipKeys.set(scoped, callerLeaseOwnershipKey(lease))
+  return scoped
+}
+
 // Owns disconnect state for application callers. Surface adapters retain the release capability;
 // command handlers receive only the immutable lease and its read-only AbortSignal.
 class ApplicationCallerLeaseRegistry {
@@ -91,6 +106,7 @@ export {
   bindCallerLeaseToEvent,
   callerLeaseForEvent,
   callerLeaseOwnershipKey,
-  callerLeaseOwnershipKeyForContext
+  callerLeaseOwnershipKeyForContext,
+  scopeCallerLease
 }
 export type { OwnedApplicationCallerLease }

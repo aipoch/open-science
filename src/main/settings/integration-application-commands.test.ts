@@ -47,7 +47,8 @@ const expectedSkillChannels = [
   'settings:start-skill-marketplace-batch',
   'settings:import-skill-zip-batch',
   'settings:import-agent-home-skills',
-  'settings:export-skill'
+  'settings:export-skill',
+  'settings:organization-skill'
 ] as const
 
 const expectedConnectorChannels = [
@@ -217,7 +218,7 @@ describe('Settings integration application commands', () => {
     expect(settingsApprovalApplicationCommandGroup.commands.map((command) => command.name)).toEqual(
       expectedApprovalChannels
     )
-    expect(groups.reduce((count, group) => count + group.commands.length, 0)).toBe(45)
+    expect(groups.reduce((count, group) => count + group.commands.length, 0)).toBe(46)
     expect(router.dispatcher.commandNames()).toEqual([...expectedChannels].sort())
     expect(settingsChannels).toEqual(
       expect.arrayContaining([
@@ -226,12 +227,13 @@ describe('Settings integration application commands', () => {
         ...expectedApprovalChannels
       ])
     )
-    expect(integrationContracts).toHaveLength(44)
+    expect(integrationContracts).toHaveLength(45)
     expect(
       integrationContracts
         ?.filter(
           (contract) =>
             contract.channel !== 'settings:export-skill' &&
+            contract.channel !== 'settings:organization-skill' &&
             contract.channel !== 'settings:select-custom-server-template' &&
             contract.channel !== 'settings:export-custom-server-template' &&
             contract.channel !== 'settings:import-agent-home-skills' &&
@@ -267,6 +269,7 @@ describe('Settings integration application commands', () => {
       integrationContracts
         ?.filter(
           (contract) =>
+            contract.channel === 'settings:export-skill' ||
             contract.channel === 'settings:authenticate-custom-server' ||
             contract.channel === 'settings:cancel-custom-server-authentication' ||
             contract.channel === 'settings:disconnect-custom-server' ||
@@ -853,87 +856,142 @@ describe('Settings integration application commands', () => {
   })
 })
 
-it('reuses the credential broker for desktop replay and validated human responses', async () => {
-  const { dependencies } = createDependencies()
-  const replay = vi.fn()
-  const broker = new CredentialRequestBroker({
-    generateId: () => 'credential-1',
-    broadcast: vi.fn(),
-    replay
-  })
-  const pending = broker.request({
-    credentialId: 'openalex',
-    connector: 'literature',
-    method: 'search',
-    sessionId: 'session-1'
-  })
-  const router = createApplicationCommandRouter()
-  registerIntegrationSettingsApplicationCommands(router.registrar, {
-    ...dependencies,
-    connectorCredentials: broker
-  })
-  const desktop = createElectronCallerContext(1)
-  try {
-    for (const caller of [
-      createWebCallerContext('local'),
-      createWebCallerContext('remote', { location: 'remote' }),
-      createTaskCallerContext(),
-      { ...desktop, isAuthorizationCurrent: () => false }
-    ]) {
+it.each([createElectronCallerContext(1), createWebCallerContext('local')])(
+  'replays and resolves credentials for a local $surface user',
+  async (local) => {
+    const { dependencies } = createDependencies()
+    const replay = vi.fn()
+    const broker = new CredentialRequestBroker({
+      generateId: () => 'credential-1',
+      broadcast: vi.fn(),
+      replay
+    })
+    const pending = broker.request({
+      credentialId: 'openalex',
+      connector: 'literature',
+      method: 'search',
+      sessionId: 'session-1'
+    })
+    const router = createApplicationCommandRouter()
+    registerIntegrationSettingsApplicationCommands(router.registrar, {
+      ...dependencies,
+      connectorCredentials: broker
+    })
+    try {
+      for (const caller of [
+        createWebCallerContext('remote', { location: 'remote' }),
+        createTaskCallerContext(),
+        { ...local, isAuthorizationCurrent: () => false }
+      ]) {
+        await expect(
+          router.dispatcher.invoke(
+            settingsIntegrationApplicationCommands.respondConnectorCredential,
+            invocation([{ id: 'credential-1', configured: true }], caller)
+          )
+        ).rejects.toThrow()
+        await expect(
+          router.dispatcher.invoke(
+            settingsIntegrationApplicationCommands.replayPendingConnectorCredentials,
+            invocation([], caller)
+          )
+        ).rejects.toThrow()
+      }
+      await router.dispatcher.invoke(
+        settingsIntegrationApplicationCommands.replayPendingConnectorCredentials,
+        invocation([], local)
+      )
+      expect(replay).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ id: 'credential-1', sessionId: 'session-1' })
+      )
       await expect(
         router.dispatcher.invoke(
           settingsIntegrationApplicationCommands.respondConnectorCredential,
-          invocation([{ id: 'credential-1', configured: true }], caller)
+          invocation([{ id: 'credential-1', configured: 'true' } as never], local)
         )
-      ).rejects.toThrow()
-      await expect(
-        router.dispatcher.invoke(
-          settingsIntegrationApplicationCommands.replayPendingConnectorCredentials,
-          invocation([], caller)
-        )
-      ).rejects.toThrow()
-    }
-    await router.dispatcher.invoke(
-      settingsIntegrationApplicationCommands.replayPendingConnectorCredentials,
-      invocation([], desktop)
-    )
-    expect(replay).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ id: 'credential-1', sessionId: 'session-1' })
-    )
-    await expect(
-      router.dispatcher.invoke(
+      ).rejects.toThrow('Invalid Connector credential response')
+      expect(broker.getPending('credential-1')).not.toBeNull()
+      await router.dispatcher.invoke(
         settingsIntegrationApplicationCommands.respondConnectorCredential,
-        invocation([{ id: 'credential-1', configured: 'true' } as never], desktop)
+        invocation([{ id: 'credential-1', configured: true }], local)
       )
-    ).rejects.toThrow('Invalid Connector credential response')
-    expect(broker.getPending('credential-1')).not.toBeNull()
-    await router.dispatcher.invoke(
-      settingsIntegrationApplicationCommands.respondConnectorCredential,
-      invocation([{ id: 'credential-1', configured: true }], desktop)
-    )
-    await expect(pending).resolves.toBe(true)
-    expect(broker.getPending('credential-1')).toBeNull()
-  } finally {
-    broker.cancelAll()
+      await expect(pending).resolves.toBe(true)
+      expect(broker.getPending('credential-1')).toBeNull()
+    } finally {
+      broker.cancelAll()
+    }
   }
-})
+)
 
-it('imports selected Agent-home Skill sources through the existing desktop workflow', async () => {
+it('imports selected Agent-home Skill sources only for local human callers', async () => {
   const { dependencies, skillMethod } = createDependencies()
   const router = createApplicationCommandRouter()
   registerIntegrationSettingsApplicationCommands(router.registrar, dependencies)
   const request = { skills: [{ source: 'agents' as const, slug: 'analysis' }] }
-  for (const caller of [createWebCallerContext('browser'), createTaskCallerContext()]) {
+  for (const caller of [
+    createWebCallerContext('browser', { location: 'remote' }),
+    createTaskCallerContext()
+  ]) {
     await expect(
       router.dispatcher.invoke(
         settingsIntegrationApplicationCommands.importAgentHomeSkills,
         invocation([request], caller)
       )
-    ).rejects.toThrow('desktop app')
+    ).rejects.toThrow('local human caller')
   }
-  await router.dispatcher.invoke(
-    settingsIntegrationApplicationCommands.importAgentHomeSkills,
-    invocation([request], createElectronCallerContext(1))
+  for (const caller of [
+    createWebCallerContext('browser', { location: 'local' }),
+    createElectronCallerContext(1)
+  ]) {
+    await router.dispatcher.invoke(
+      settingsIntegrationApplicationCommands.importAgentHomeSkills,
+      invocation([request], caller)
+    )
+  }
+  expect(skillMethod('importAgentHomeSkills')).toHaveBeenCalledTimes(2)
+  expect(skillMethod('importAgentHomeSkills')).toHaveBeenCalledWith(request)
+})
+
+it('routes organization Skill commands through the desktop workflow with caller lease cancellation', async () => {
+  const { dependencies, skillMethod } = createDependencies()
+  const router = createApplicationCommandRouter()
+  registerIntegrationSettingsApplicationCommands(router.registrar, dependencies)
+  const request = { action: 'categories' as const }
+  const connection = 'https://lab.example.test|org_one|user_one'
+  await expect(
+    router.dispatcher.invoke(
+      settingsIntegrationApplicationCommands.teamSkill,
+      invocation(
+        [request, connection] as const,
+        createWebCallerContext('browser', { location: 'remote' })
+      )
+    )
+  ).rejects.toThrow('local human')
+  await expect(
+    router.dispatcher.invoke(
+      settingsIntegrationApplicationCommands.teamSkill,
+      invocation([request, connection] as const, createTaskCallerContext())
+    )
+  ).rejects.toThrow('local human')
+  const localWebInvocation = invocation(
+    [request, connection] as const,
+    createWebCallerContext('browser', { location: 'local' })
   )
-  expect(skillMethod('importAgentHomeSkills')).toHaveBeenCalledExactlyOnceWith(request)
+  await router.dispatcher.invoke(
+    settingsIntegrationApplicationCommands.teamSkill,
+    localWebInvocation
+  )
+  const desktopInvocation = invocation(
+    [request, connection] as const,
+    createElectronCallerContext(1)
+  )
+  await router.dispatcher.invoke(
+    settingsIntegrationApplicationCommands.teamSkill,
+    desktopInvocation
+  )
+  expect(skillMethod('executeTeamSkill')).toHaveBeenCalledTimes(2)
+  expect(skillMethod('executeTeamSkill')).toHaveBeenLastCalledWith(
+    request,
+    connection,
+    desktopInvocation.callerLease.signal
+  )
 })

@@ -14,7 +14,7 @@ import {
   SelectValue
 } from '@/components/ui/select'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { ErrorNotice } from '@/components/error-notice'
 import { DownloadProgressLine } from '@/components/DownloadProgressLine'
 import {
@@ -1058,9 +1058,10 @@ export const PdfFiguresView = ({
           <TooltipContent>{t('PDF analysis options')}</TooltipContent>
         </Tooltip>
       </TooltipProvider>
-      <PopoverContent
+      <PopoverPanel
         align="end"
-        className="w-60 space-y-3 border border-border bg-popover p-3 text-popover-foreground"
+        className="w-60"
+        bodyClassName="space-y-3 p-3"
         aria-label={t('PDF analysis options')}
       >
         <div className="flex items-center justify-between gap-3">
@@ -1077,7 +1078,7 @@ export const PdfFiguresView = ({
           <RefreshCw className="size-3.5" aria-hidden="true" />
           {t('Analyze again')}
         </Button>
-      </PopoverContent>
+      </PopoverPanel>
     </Popover>
   )
   const progressTrack = (

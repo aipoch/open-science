@@ -2,11 +2,13 @@
   "ownerPaths": [
     "src/main/settings/connector-resource-limits.ts",
     "src/main/settings/device-credential-resource-limits.ts",
-    "src/main/settings/settings-resource-limits.ts"
+    "src/main/settings/settings-resource-limits.ts",
+    "src/shared/settings-resource-limits.ts"
   ],
   "interfacePaths": [
     "src/main/settings/connector-resource-limits.ts",
-    "src/main/settings/settings-resource-limits.ts"
+    "src/main/settings/settings-resource-limits.ts",
+    "src/shared/settings-resource-limits.ts"
   ],
   "consumerModules": [],
   "testFiles": {
@@ -583,5 +585,6 @@
     ]
   },
   "capabilityOverlays": ["e2e_regressions", "e2e_delegation", "windows_sensitive"],
-  "fallbackCapability": "main_runtime"
+  "fallbackCapability": "main_runtime",
+  "fullTestReason": "Browser connector validation now imports shared resource limits outside the reviewed host sources. Run full CI until the shared boundary is reclassified."
 }

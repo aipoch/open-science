@@ -1,3 +1,4 @@
+import { useLocalizedProviders } from '@/lib/provider-display-name'
 import { AlertTriangle, Brain, Check, ChevronDown, ChevronRight, Cpu } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
@@ -15,13 +16,13 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { formatLabModelMultiplier } from '@/lib/lab-model-pricing'
+import { formatTeamModelMultiplier } from '@/lib/team-model-pricing'
 import { cn } from '@/lib/utils'
 import { ProviderKindIcon } from '../settings/provider-icons'
 import { providerKindKey } from '../settings/provider-form-value'
 import { selectFrameworkApiEndpoints, useSettingsStore } from '@/stores/settings-store'
 import type { SessionAgentConfiguration } from '../../../../shared/settings'
-import { LAB_PROVIDER_ID } from '../../../../shared/lab'
+import { TEAM_PROVIDER_ID } from '../../../../shared/team'
 import {
   buildConfiguredModelCatalog,
   type ConfiguredModelCatalogEntry
@@ -95,8 +96,8 @@ const ComposerModelPicker = ({
 }: ComposerModelPickerProps): React.JSX.Element | null => {
   const { t } = useTranslation()
   const { t: tCommon } = useTranslation()
-  const providers = useSettingsStore((state) => state.providers)
-  const labModels = useSettingsStore((state) => state.lab?.models)
+  const providers = useLocalizedProviders()
+  const teamModels = useSettingsStore((state) => state.team?.models)
   const activeProviderId = useSettingsStore((state) => state.activeProviderId)
   const claudeSubscriptionProviderId = useSettingsStore(
     (state) => state.claudeSubscriptionProviderId
@@ -192,7 +193,7 @@ const ComposerModelPicker = ({
         }
       : undefined)
 
-  const labPricingByModel = new Map(labModels?.map((model) => [model.id, model.pricing]))
+  const teamPricingByModel = new Map(teamModels?.map((model) => [model.id, model.pricing]))
 
   // Group options by provider so official vendors show their catalog under one heading.
   const groups = providers
@@ -390,19 +391,19 @@ const ComposerModelPicker = ({
               return (
                 <DropdownMenuGroup key={group.provider.id}>
                   <DropdownMenuLabel>{group.provider.name}</DropdownMenuLabel>
-                  {compatible || group.provider.id === LAB_PROVIDER_ID ? (
+                  {compatible || group.provider.id === TEAM_PROVIDER_ID ? (
                     group.options.map((option) => {
                       const isActive =
                         option.providerId === selectedProviderId && option.model === activeKeyModel
                       const optionCompatible = option.selectable
                       const pricing =
-                        option.providerId === LAB_PROVIDER_ID
-                          ? labPricingByModel.get(option.model)
+                        option.providerId === TEAM_PROVIDER_ID
+                          ? teamPricingByModel.get(option.model)
                           : undefined
                       const pricingHint = pricing
                         ? pricing.free
                           ? t('Free')
-                          : formatLabModelMultiplier(pricing.multiplier)
+                          : formatTeamModelMultiplier(pricing.multiplier)
                         : undefined
 
                       if (!optionCompatible) {

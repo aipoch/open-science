@@ -1,4 +1,18 @@
 export { providerErrorDetails, providerErrorExcerpt } from './transport/body'
+export {
+  PROVIDER_ERROR_CODES,
+  type ProviderErrorReason,
+  type SummarizeProviderError,
+  type UpstreamErrorDiagnostics,
+  PROVIDER_ERROR_BODY_LIMITS,
+  isProviderRequestId,
+  providerRequestIdHeaders,
+  responseErrorDiagnostics,
+  isProviderResponseTimeout,
+  normalizeProviderError,
+  normalizeUpstreamErrorBody,
+  normalizeUpstreamError
+} from './errors/normalize-upstream-error'
 
 /** Portable provider failure classification and bounded redaction. */
 export type ProviderTextGenerationFailure = Readonly<{

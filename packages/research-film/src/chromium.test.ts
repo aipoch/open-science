@@ -56,12 +56,15 @@ it('closes a failed Chromium navigation and retries once in a fresh browser', as
     })
   playwright.evaluate
     .mockResolvedValueOnce({ W: 1920, H: 1080, duration: 2 })
-    .mockResolvedValueOnce({ issues: [], frames: [{ scene: 'hook', time: 0 }] })
+    .mockResolvedValueOnce({
+      issues: [{ scene: 'hook', message: 'test issue' }],
+      frames: [{ scene: 'hook', time: 0 }]
+    })
   try {
     await writeFile(htmlPath, '<meta name="open-science-research-video" content="1">')
     await expect(
       checkFilmInChromium(htmlPath, new AbortController().signal, true)
-    ).resolves.toEqual([])
+    ).resolves.toEqual([{ scene: 'hook', message: '16x9: test issue' }])
     expect(playwright.launch).toHaveBeenCalledTimes(2)
     expect(playwright.close).toHaveBeenCalledTimes(2)
   } finally {

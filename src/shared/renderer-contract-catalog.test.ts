@@ -27,12 +27,27 @@ describe('renderer contract catalog', () => {
     const group = RENDERER_CONTRACT_GROUPS.find(({ capability }) => capability === 'local-models')
     expect(group?.contracts.map(({ publicPath }) => publicPath).sort()).toEqual([
       'localModels.cancel',
+      'localModels.cancelTranscription',
       'localModels.getSnapshot',
       'localModels.install',
+      'localModels.prepareTranscription',
       'localModels.remove',
-      'localModels.setOcrLanguages'
+      'localModels.setOcrLanguages',
+      'localModels.transcribe'
     ])
     for (const contract of group!.contracts) {
+      if (
+        [
+          'localModels.prepareTranscription',
+          'localModels.transcribe',
+          'localModels.cancelTranscription'
+        ].includes(contract.publicPath)
+      ) {
+        expect(contract.surfaceInstallation.electron).toBe('preload')
+        expect(contract.surfaceInstallation.localWeb).toBe('web-rpc')
+        expect(contract.surfaceInstallation.remoteWeb).not.toBe('web-rpc')
+        continue
+      }
       expect(contract.surfaceInstallation).toMatchObject({
         electron: 'preload',
         localWeb: 'web-rpc',
@@ -57,6 +72,20 @@ describe('renderer contract catalog', () => {
       })
     }
   })
+  it('exposes organization Skill operations to local Web and Electron', () => {
+    expect(
+      RENDERER_CONTRACT_CATALOG.find(
+        ({ publicPath }) => publicPath === 'settings.organizationSkill'
+      )
+    ).toMatchObject({
+      surfaceInstallation: {
+        electron: 'preload',
+        localWeb: 'web-rpc',
+        remoteWeb: 'unavailable'
+      }
+    })
+    expect(Object.values(WEB_INVOKE_CHANNELS)).toContain('settings:organization-skill')
+  })
   it('exposes managed file inspection to remote Web without exposing edits', () => {
     const contracts = new Map(
       RENDERER_CONTRACT_CATALOG.map((contract) => [contract.publicPath, contract])
@@ -74,12 +103,18 @@ describe('renderer contract catalog', () => {
       expect(contracts.get(publicPath)?.surfaceInstallation.remoteWeb).not.toBe('web-rpc')
     }
     expect(WEB_INVOKE_CHANNELS['managedFileVersions.inspect']).toBe('managed-file-versions:inspect')
-    expect(Object.values(WEB_INVOKE_CHANNELS)).not.toContain('managed-file-versions:save-text-edit')
-    expect(Object.values(WEB_INVOKE_CHANNELS)).not.toContain(
+    expect(WEB_INVOKE_CHANNELS['managedFileVersions.saveTextEdit']).toBe(
+      'managed-file-versions:save-text-edit'
+    )
+    expect(WEB_INVOKE_CHANNELS['managedFileVersions.saveBinaryEdit']).toBe(
       'managed-file-versions:save-binary-edit'
     )
-    expect(Object.values(WEB_INVOKE_CHANNELS)).not.toContain('managed-file-versions:diff-text')
-    expect(Object.values(WEB_INVOKE_CHANNELS)).not.toContain('managed-file-versions:cancel-diff')
+    expect(WEB_INVOKE_CHANNELS['managedFileVersions.diffText']).toBe(
+      'managed-file-versions:diff-text'
+    )
+    expect(WEB_INVOKE_CHANNELS['managedFileVersions.cancelDiff']).toBe(
+      'managed-file-versions:cancel-diff'
+    )
   })
 
   it('does not expose the retired Runtime Selection API', () => {
@@ -285,6 +320,7 @@ describe('renderer contract catalog', () => {
         parameterCodec.web !== 'surface-native'
     )
     expect(explicitEquivalentTransforms).toEqual([
+      'packageAttachments.expandDroppedPaths',
       'runtime.describeUsage',
       'runtime.getEnablement',
       'runtime.listPackageCounts',
@@ -308,7 +344,7 @@ describe('renderer contract catalog', () => {
     const specialist = RENDERER_CONTRACT_CATALOG.filter(({ publicPath }) =>
       publicPath.startsWith('specialist.')
     )
-    expect(specialist).toHaveLength(34)
+    expect(specialist).toHaveLength(35)
     expect(
       specialist
         .filter(({ surfaceInstallation }) => surfaceInstallation.remoteWeb !== 'unavailable')
@@ -548,6 +584,10 @@ describe('renderer contract catalog', () => {
       'bookmarks.list',
       'bookmarks.resolvePdfSource',
       'bookmarks.updateNote',
+      'caseAttachments.close',
+      'caseAttachments.open',
+      'caseAttachments.progress',
+      'caseAttachments.read',
       'lifecycle.claimRuntimeWriter',
       'literature.addPdf',
       'literature.cancelPdfImport',
@@ -570,6 +610,7 @@ describe('renderer contract catalog', () => {
       'literature.publicationCheck',
       'literature.related',
       'literature.search',
+      'literature.searchSource',
       'literature.sources',
       'literature.studySnapshot',
       'literature.supplementAttachment',
@@ -668,6 +709,10 @@ describe('renderer contract catalog', () => {
       'bookmarks:list',
       'bookmarks:resolve-pdf-source',
       'bookmarks:update-note',
+      'caseAttachments:close',
+      'caseAttachments:open',
+      'caseAttachments:progress',
+      'caseAttachments:read',
       'lifecycle:claim-runtime-writer',
       'literature:add-pdf',
       'literature:cancel-pdf-import',
@@ -690,6 +735,7 @@ describe('renderer contract catalog', () => {
       'literature:publication-check',
       'literature:related',
       'literature:search',
+      'literature:search-source',
       'literature:sources',
       'literature:study-snapshot',
       'literature:supplement-attachment',

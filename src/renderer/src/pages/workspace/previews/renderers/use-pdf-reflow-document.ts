@@ -273,7 +273,8 @@ export function usePdfReflowDocument(
         const output = await api.generatePdf({
           id,
           layout: 'reflow',
-          ...(original.numPages > 1 ? { allowLinkOmission: true } : {}),
+          allowLinkOmission: true,
+          navigationPolicy: 'content-first-best-effort',
           originalRegions: protectedSource.originalRegions,
           data,
           pages: results.source.pages,
@@ -488,6 +489,9 @@ export function usePdfReflowDocument(
           document,
           pages,
           retainedUnitIds: [...retained],
+          navigationOmitted: Boolean(
+            output.omittedLinks?.length || output.omittedNavigationTargets
+          ),
           originalUnitCount:
             retained.size +
             (results.failedUnitIds?.length ?? 0) +

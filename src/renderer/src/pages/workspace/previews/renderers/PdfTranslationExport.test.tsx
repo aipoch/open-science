@@ -54,6 +54,22 @@ it('keeps sidebar export registration visually silent until a save result', () =
   expect(screen.queryByRole('button', { name: 'Export translated PDF' })).toBeNull()
 })
 
+it('discloses omitted navigation without promising that every link is retained', () => {
+  render(
+    <PdfTranslationExport document={{} as PDFDocumentProxy} name="paper.pdf" navigationOmitted />
+  )
+  expect(
+    screen.getByText(
+      'Some links or bookmarks are unavailable in the translated PDF. They remain in the original.'
+    )
+  ).toBeTruthy()
+  expect(
+    screen.queryByText(
+      'Annotations stay in the original PDF. Links are retained in the translated PDF.'
+    )
+  ).toBeNull()
+})
+
 it('deduplicates exports and rejects a late read after the document closes', async () => {
   const save = vi.fn()
   Object.assign(window, { api: { saveBlobFile: save } })

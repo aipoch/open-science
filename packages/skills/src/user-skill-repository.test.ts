@@ -915,13 +915,14 @@ describe('UserSkillRepository', () => {
 
   it('previews a bundle without writing it, and flags an identical already-imported bundle', async () => {
     const repo = new UserSkillRepository(await makeStorage())
-    const zip = buildZip([
+    const entries = [
       {
-        path: 'my-bundle/SKILL.md',
+        path: 'SKILL.md',
         content: Buffer.from('---\nname: Bundled\ndescription: A test bundle.\n---\nbody')
       },
-      { path: 'my-bundle/scripts/run.py', content: Buffer.from('print(1)') }
-    ])
+      { path: 'scripts/run.py', content: Buffer.from('print(1)') }
+    ]
+    const zip = buildZip(entries.map((entry) => ({ ...entry, path: `my-bundle/${entry.path}` })))
 
     const preview = await repo.previewZip(zip)
     expect(preview).toEqual({
@@ -937,8 +938,12 @@ describe('UserSkillRepository', () => {
           subPath: 'my-bundle'
         }
       ],
-      skipped: []
+      skipped: [],
+      contentSha256: expect.stringMatching(/^[a-f0-9]{64}$/)
     })
+    const repacked = buildZip(entries)
+    expect(repacked).not.toEqual(zip)
+    expect((await repo.previewZip(repacked)).contentSha256).toBe(preview.contentSha256)
     // Preview writes nothing.
     expect(await repo.list()).toHaveLength(0)
 
@@ -1648,21 +1653,8 @@ describe('UserSkillRepository', () => {
     expect(await repo.list()).toEqual([])
   })
 
-  it('rejects a filesystem-equivalent path collision on case-insensitive volumes', async () => {
-    const storage = await makeStorage()
-
-    // Only meaningful where the filesystem folds case (macOS/Windows default). On a case-sensitive
-    // volume SKILL.md and skill.md are distinct files and coexist, so there is nothing to reject.
-    const probe = join(storage, 'CaseProbe')
-    await writeFile(probe, 'x')
-    const caseInsensitive = await stat(join(storage, 'caseprobe')).then(
-      () => true,
-      () => false
-    )
-    await rm(probe, { force: true })
-    if (!caseInsensitive) return
-
-    const repo = new UserSkillRepository(storage)
+  it('rejects case-equivalent file paths before importing', async () => {
+    const repo = new UserSkillRepository(await makeStorage())
     const collide: FetchLike = async (url: string) => {
       if (url.includes('/contents/')) {
         return {
@@ -1696,7 +1688,7 @@ describe('UserSkillRepository', () => {
     }
 
     await expect(repo.importFromGitHub(SKILL_URL, collide)).rejects.toThrow(
-      /[Cc]ollision|Conflicting/
+      'Duplicate file path in skill import: skill.md'
     )
     expect(await repo.list()).toEqual([])
   })

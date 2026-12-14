@@ -1,12 +1,15 @@
 import { normalizeLiteratureIdentifierKey } from '@aipoch/literature-citations/contracts'
 
+export const MAX_LITERATURE_LINK_LENGTH = 2048
+
 const hasControlCharacter = (value: string): boolean =>
   [...value].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)
 
 /** Convert supported user input to a bounded identifier; never fetch a user-supplied URL. */
 export function parseLiteratureLink(input: string): string | undefined {
   let value = input.trim()
-  if (!value || value.length > 2048 || hasControlCharacter(value)) return undefined
+  if (!value || value.length > MAX_LITERATURE_LINK_LENGTH || hasControlCharacter(value))
+    return undefined
   if (/^https?:\/\//iu.test(value)) {
     const rawPath = /^https?:\/\/[^/?#]*(\/[^?#]*)?/iu.exec(value)?.[1] ?? ''
     let url: URL

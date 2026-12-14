@@ -4,6 +4,7 @@ import type {
   NotebookMemoryPolicyState,
   NotebookMemoryPolicyStateRequest
 } from '../../shared/notebook-memory'
+import { recoverAnchoredRemoval, removeAnchoredFile } from '../uploads/atomic-no-replace-publisher'
 import { withDataRootWrite } from '../storage/migration-state'
 import {
   forceCloseRetainedInstaller,
@@ -40,6 +41,7 @@ import {
   notebookUserOperation,
   type NotebookExecutionIntent,
   type NotebookExecutionIntentDeletion,
+  type NotebookExecutionOriginScope,
   type NotebookExecutionIntentScope,
   type NotebookExecutionContinuation
 } from './execution-intent'
@@ -575,7 +577,7 @@ class NotebookRuntimeService {
   }
 
   rememberExecutionIntent(
-    scope: NotebookExecutionIntentScope,
+    scope: NotebookExecutionOriginScope,
     promptId: string,
     intent: NotebookExecutionIntent
   ): void {
@@ -1195,7 +1197,7 @@ class NotebookRuntimeService {
   >
   private disposalPromise: Promise<{ reaped: boolean }> | undefined
   private readonly idleReclamation: NotebookIdleReclamation
-  private readonly processMonitor = new NotebookProcessMonitor(() => this.monitoredInterpreters())
+  private readonly processMonitor: NotebookProcessMonitor
   private readonly shellProcess: NotebookShellProcess
   private environmentStartupBarrier: Promise<void> = Promise.resolve()
   private runLifecycleRecovery: Promise<void> | undefined
@@ -1218,6 +1220,10 @@ class NotebookRuntimeService {
   private readonly shellBackgroundExecutionEnabled: boolean
 
   constructor(private readonly options: NotebookRuntimeServiceOptions) {
+    this.processMonitor = new NotebookProcessMonitor(
+      () => this.monitoredInterpreters(),
+      options.configRoot
+    )
     this.pythonRBackgroundExecutionEnabled =
       options.pythonRBackgroundExecutionEnabled ??
       options.backgroundExecutionEnabled ??
@@ -1255,7 +1261,10 @@ class NotebookRuntimeService {
     this.repairPolicy = new NotebookRuntimeRepairPolicy(runtimeRoot)
     this.recoveryCoordinator = new NotebookRecoveryCoordinator(runtimeRoot, this.repairPolicy, {
       ...workingCache,
-      verifyExecutable
+      packArchiveRemoval: { remove: removeAnchoredFile, recover: recoverAnchoredRemoval },
+      verifyExecutable,
+      hasUnreapedKernelProcesses: (environment) => this.hasUnreapedKernelProcesses(environment),
+      platform: options.platform
     })
     this.mcpRpcConnectionResolver = options.getMcpRpcConnection
     const runtimeSettings = options.notebookRuntimeSettings ?? EMPTY_NOTEBOOK_RUNTIME_SETTINGS
@@ -1384,7 +1393,7 @@ class NotebookRuntimeService {
       sessions: () => this.sessions.values(),
       ensureRecovered: () => this.ensureRecovered(),
       assertPrefixRecoverable: (prefix) => this.assertPrefixRecoverable(prefix),
-      hasUnreapedKernelProcesses: (environment) => this.hasUnreapedKernelProcesses(environment),
+      hasUnreapedKernelProcesses: (environment) => this.recheckUnreapedKernelProcesses(environment),
       environmentOperations: this.environmentOperations,
       runtimeRepair: this.runtimeRepair,
       isAgentEnvironmentCreationEnabled: this.agentEnvironmentCreationEnabled,
@@ -1408,7 +1417,7 @@ class NotebookRuntimeService {
       mirrorProbe: options.mirrorProbe,
       resolvePackageMirror: options.getPackageMirror,
       ensureRecovered: (laneKey) => this.ensureRecovered(laneKey),
-      hasUnsettledKernelCleanup: (environment) => this.hasUnsettledKernelCleanup(environment),
+      hasUnsettledKernelCleanup: (environment) => this.recheckUnsettledKernelCleanup(environment),
       loadSession: (request) => this.sessionLifecycle.ensure(request),
       findSession: (sessionId) => this.sessions.get(this.sessionLifecycle.rootLane(sessionId)),
       sessions: () => this.sessions.values(),
@@ -1546,6 +1555,7 @@ class NotebookRuntimeService {
       platform: options.platform,
       shellRuntimeBinding: options.shellRuntimeBinding,
       shellProcess: this.shellProcess,
+      shellStopProcessId: (identity) => this.processMonitor.idForIdentity(identity),
       shellConcurrencyLimit: options.shellConcurrencyLimit,
       getGrantedLocalRoots: options.getGrantedLocalRoots
     })
@@ -1666,7 +1676,7 @@ class NotebookRuntimeService {
       promptMessageId === current?.scope.promptMessageId
         ? current
         : promptMessageId
-          ? this.executionIntents.resolve(scope, promptMessageId)
+          ? this.executionIntents.resolve(request, promptMessageId)
           : undefined
     // A Session summary follows the composer marker. Task interactions keep their own refusal.
     const currentStop = request.includeSessionRefusal && current?.refusalId ? current : undefined
@@ -1878,19 +1888,38 @@ class NotebookRuntimeService {
       (request.sourceIds !== undefined &&
         (!Array.isArray(request.sourceIds) ||
           request.sourceIds.length > 100 ||
-          request.sourceIds.some((id) => typeof id !== 'string')))
+          request.sourceIds.some((id) => typeof id !== 'string'))) ||
+      (request.stopScope !== undefined &&
+        (typeof request.stopScope?.projectId !== 'string' ||
+          typeof request.stopScope.sessionId !== 'string'))
     )
       throw new Error('Invalid kernel source selection.')
     const sourceIds = new Set(request.sourceIds ?? [])
     const snapshot = await this.processMonitor.snapshot()
+    const stoppedSourceIds = new Set(this.processMonitor.stoppedSourceIds(sourceIds))
+    const { stopScope } = request
+    if (stopScope) {
+      await Promise.all(
+        [...sourceIds].map(async (id) => {
+          if (
+            !stoppedSourceIds.has(id) &&
+            (await this.processMonitor.wasConfirmedStopped(id, stopScope))
+          )
+            stoppedSourceIds.add(id)
+        })
+      )
+    }
     const resourceProjectIds = new Set<string>()
     for (const { projectId, sessionId, group } of this.ownedResources())
       if (projectId && sessionId && group !== 'operation') resourceProjectIds.add(projectId)
     return {
       ...snapshot,
       resourceProjectIds: [...resourceProjectIds],
-      instances: snapshot.instances.map(({ lastCell, ...item }) =>
-        sourceIds.has(item.id) ? { ...item, lastCell } : item
+      ...(sourceIds.size ? { stoppedSourceIds: [...stoppedSourceIds] } : {}),
+      instances: snapshot.instances.map(({ lastCell, stopFailure, ...item }) =>
+        sourceIds.has(item.id)
+          ? { ...item, lastCell, ...(stopFailure ? { stopFailure } : {}) }
+          : { ...item, ...(stopFailure ? { stopFailure: { stage: stopFailure.stage } } : {}) }
       )
     }
   }
@@ -1899,9 +1928,30 @@ class NotebookRuntimeService {
     if (!request) throw new Error('Invalid Notebook process selection.')
     const release = this.sessionLifecycle.holdSessionResources(request, 'stop-process')
     try {
+      if (
+        'id' in request &&
+        typeof request.id === 'string' &&
+        typeof request.notebookCleanupId === 'string' &&
+        request.force === undefined &&
+        request.comment === undefined &&
+        this.processMonitor.stoppedSourceIds(new Set([request.id])).length === 0 &&
+        !this.processMonitor.hasResource(request.id) &&
+        (await this.options.processSandbox?.retryConfirmedShellFileCleanup?.({
+          id: request.notebookCleanupId,
+          projectId: request.projectId,
+          sessionId: request.sessionId
+        }))
+      ) {
+        await this.processMonitor.confirmStopped(request.notebookCleanupId, request)
+        return
+      }
       await this.processMonitor.terminateRequest(request)
     } finally {
       release()
+      const session = this.sessions.get(
+        this.sessionLifecycle.rootLane(request.sessionId, request.projectId)
+      )
+      if (session) this.sessionLifecycle.notifyChanged(session)
     }
   }
 
@@ -3290,6 +3340,7 @@ class NotebookRuntimeService {
   // scoped to whichever data kernel was most recently active when repl ran.
   async exportIpynb(request: ExportNotebookKernelRequest): Promise<ExportNotebookResult> {
     const file = await this.exportReader.readKernel(request)
+    if (request.browserDownload) return { saved: true, download: true, file }
     if (this.options.saveIpynb) return this.options.saveIpynb(file.name, file.data)
     return saveIpynbWithDialog(file.name, file.data, this.options.translate)
   }
@@ -3300,6 +3351,13 @@ class NotebookRuntimeService {
   // main button, so the renderer gates the secondary button on `kindsWithRuns.has('python') && has('r')`.
   async exportIpynbAll(request: ExportNotebookAllRequest): Promise<ExportNotebookAllResult> {
     const files = await this.exportReader.readAll(request)
+    if (request.browserDownload) {
+      return {
+        saved: true,
+        download: true,
+        files: files.map(({ kernel, name, data }) => ({ kernel, name, data }))
+      }
+    }
     if (this.options.saveIpynbAll) return this.options.saveIpynbAll(files)
     return saveIpynbAll(files, undefined, this.options.translate)
   }
@@ -3812,6 +3870,26 @@ class NotebookRuntimeService {
     return this.kernelProcessLifecycle.hasReceiptsForEnvironment(environment)
   }
 
+  private async recoverKernelProcessesForEnvironment(environment: string): Promise<void> {
+    try {
+      await this.kernelProcessLifecycle.recover({
+        allowUnverifiedReceipts: true,
+        targetEnvironment: environment
+      })
+    } catch (error) {
+      this.runtimeLogger.warn('Notebook kernel process recovery failed', {
+        lane: `env:${environment}`,
+        ...errorLogFields(error)
+      })
+    }
+  }
+
+  private async recheckUnreapedKernelProcesses(environment: string): Promise<boolean> {
+    if (!this.hasUnreapedKernelProcesses(environment)) return false
+    await this.recoverKernelProcessesForEnvironment(environment)
+    return this.hasUnreapedKernelProcesses(environment)
+  }
+
   private hasUnsettledKernelCleanup(environment: string): boolean {
     // Installers can run alongside current idle interpreters. A detached or previous-owner
     // interpreter may still be executing outside the environment lease.
@@ -3828,6 +3906,12 @@ class NotebookRuntimeService {
       }
     }
     return this.kernelProcessLifecycle.hasReceiptsForEnvironment(environment, { activeEpochIds })
+  }
+
+  private async recheckUnsettledKernelCleanup(environment: string): Promise<boolean> {
+    if (!this.hasUnsettledKernelCleanup(environment)) return false
+    await this.recoverKernelProcessesForEnvironment(environment)
+    return this.hasUnsettledKernelCleanup(environment)
   }
 
   async prepareRuntimeRepair(
@@ -3853,12 +3937,16 @@ class NotebookRuntimeService {
     } else {
       binding = await this.runtimeBindingOwner.requireManagedDefault(language, target.runtimeId)
     }
-    if (
+    const hasPreviousOwner = (): boolean =>
       this.kernelProcessLifecycle.hasReceiptsForEnvironment(environment, {
         previousOwnerOnly: true
       })
-    )
-      throw new Error('Notebook processes using this environment could not be stopped.')
+    if (hasPreviousOwner()) {
+      await this.recoverKernelProcessesForEnvironment(environment)
+      if (hasPreviousOwner()) {
+        throw new Error('Notebook processes using this environment could not be stopped.')
+      }
+    }
     await this.runtimeRepair.prepareExplicitRepair(language, binding)
   }
 
@@ -4097,6 +4185,14 @@ class NotebookRuntimeService {
   // Lists sessions with a cell mid-execution, for the pre-migration active-session warning.
   getActiveNotebookSessions(): { projectId: string; sessionId: string }[] {
     return this.sessionLifecycle.activeSessions()
+  }
+
+  // True while any Notebook workload may read or write the shared workload cache: live or pending
+  // kernels and shells, external reproductions, and tracked package/provision/execution operations.
+  hasWorkloadCacheActivity(): boolean {
+    return (
+      this.ownedResources().length > 0 || this.environmentOperations.snapshot().active.length > 0
+    )
   }
 
   // Main-only original-owner handles; never serialized into Notebook or Session packages.

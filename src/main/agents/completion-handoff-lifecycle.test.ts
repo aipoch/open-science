@@ -380,6 +380,11 @@ describe('CompletionHandoffLifecycle', () => {
       }
     ])
 
+    const [pending] = await lifecycle.getEvents(context.sessionId)
+    await lifecycle.cancelById(pending!.id, context.sessionId)
+    await expect(lifecycle.retryById(pending!.id, context.sessionId)).resolves.toMatchObject({
+      stage: 'awaiting-approval'
+    })
     await lifecycle.settleApproval(approvalContext, false)
     await expect(lifecycle.getEvents(context.sessionId)).resolves.toEqual([])
   })
@@ -583,7 +588,9 @@ describe('CompletionHandoffLifecycle', () => {
       cancelled: true
     })
 
-    await expect(lifecycle.retry(context)).resolves.toMatchObject({
+    const [cancelled] = await lifecycle.getEvents(context.sessionId)
+    expect(cancelled).toMatchObject({ phase: 'failed', cancelled: true })
+    await expect(lifecycle.retryById(cancelled!.id, context.sessionId)).resolves.toMatchObject({
       stage: 'continued',
       cancelled: false
     })

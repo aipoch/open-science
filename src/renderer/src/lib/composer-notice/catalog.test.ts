@@ -12,6 +12,7 @@ import {
   formatNoticeDiagnostics,
   noticeCatalog,
   noticePresentation,
+  noticeSummaryDiagnosticFields,
   reasonCatalog,
   type NoticeActionId
 } from '@/components/notices/composer-notice-catalog'
@@ -46,6 +47,95 @@ for (const statement of contract.statements) {
         categories.push(member.literal.text)
   }
 }
+
+const modelContext = { provider: 'Example Provider', model: 'example-model' }
+
+it.each<ClassifiedFailure>([
+  { category: 'internal', reason: 'internal/payload-expired', diagnostics: modelContext },
+  { category: 'internal', reason: 'internal/payload-write-unconfirmed', diagnostics: modelContext },
+  { category: 'internal', diagnostics: { status: 503, ...modelContext } },
+  { category: 'session', reason: 'session/interrupted', diagnostics: modelContext },
+  { category: 'environment', diagnostics: modelContext },
+  { category: 'input', reason: 'input/context-overflow', diagnostics: modelContext },
+  {
+    category: 'input',
+    reason: 'input/context-overflow',
+    contextOverflowSource: 'local',
+    diagnostics: { protocol: 'responses', code: 'context_length_exceeded', ...modelContext }
+  },
+  {
+    category: 'input',
+    reason: 'input/context-overflow',
+    diagnostics: { protocol: 'responses', code: 'context_length_exceeded', ...modelContext }
+  },
+  {
+    category: 'configuration',
+    reason: 'configuration/model-unavailable',
+    diagnostics: modelContext
+  },
+  {
+    category: 'configuration',
+    reason: 'configuration/model-http-destination-not-allowed',
+    diagnostics: { protocol: 'responses', status: 403, ...modelContext }
+  }
+])('keeps local or unattributed model context out of the summary (%j)', (failure) => {
+  const fields = Object.fromEntries(noticeSummaryDiagnosticFields(failure))
+  expect(fields).not.toHaveProperty('provider')
+  expect(fields).not.toHaveProperty('model')
+  if (failure.diagnostics.status !== undefined)
+    expect(fields.status).toBe(failure.diagnostics.status)
+})
+
+it.each<ClassifiedFailure>([
+  {
+    category: 'configuration',
+    reason: 'configuration/auth-failed',
+    diagnostics: { protocol: 'chat-completions', status: 401, ...modelContext }
+  },
+  {
+    category: 'service',
+    reason: 'service/rate-limited',
+    diagnostics: { protocol: 'messages', status: 429, ...modelContext }
+  },
+  {
+    category: 'input',
+    reason: 'input/context-overflow',
+    diagnostics: {
+      protocol: 'responses',
+      code: 'context_length_exceeded',
+      phase: 'response',
+      ...modelContext
+    }
+  },
+  {
+    category: 'input',
+    reason: 'input/context-overflow',
+    contextOverflowSource: 'provider',
+    diagnostics: { status: 413, code: 'httpConnectionFailed', ...modelContext }
+  },
+  {
+    category: 'input',
+    reason: 'input/context-overflow',
+    diagnostics: { status: 413, ...modelContext }
+  },
+  {
+    category: 'input',
+    reason: 'input/context-overflow',
+    diagnostics: { code: 'ContextOverflowError', ...modelContext }
+  },
+  {
+    category: 'service',
+    reason: 'service/response-interrupted',
+    diagnostics: { phase: 'stream', ...modelContext }
+  },
+  {
+    category: 'service',
+    responseMessage: 'Example service is unavailable',
+    diagnostics: { status: 503, ...modelContext }
+  }
+])('keeps attributed model context in the summary (%j)', (failure) => {
+  expect(Object.fromEntries(noticeSummaryDiagnosticFields(failure))).toMatchObject(modelContext)
+})
 
 it('does not repeat the displayed description when an operation uses it as its raw diagnostic', () => {
   const description = 'Could not optimize your question. Your draft was kept. Please try again.'

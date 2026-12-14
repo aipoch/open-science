@@ -1,6 +1,7 @@
 import { realpath } from 'node:fs/promises'
 import { windowsProcessIsAlive } from '../windows-process-query'
 import { installationFs } from './installation-filesystem'
+import * as diagnostics from '@aipoch/diagnostics/node'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   mkdtempSync,
@@ -11,11 +12,14 @@ import {
   readdirSync,
   existsSync,
   copyFileSync,
-  symlinkSync
+  symlinkSync,
+  readFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn, spawnSync, type SpawnSyncReturns } from 'node:child_process'
+import { once } from 'node:events'
+import { build } from 'esbuild'
 import {
   captureInstallationHelperExit,
   advanceInstallationUpdate,
@@ -24,17 +28,20 @@ import {
   finishInstallationRecoveryAsync,
   assertInstallationStartupAllowed,
   beginInstallationUpdate,
+  beginInstallationUpdateAsync,
   captureInstallationManifest,
   checkInstallationResult,
   finishInstallationRecovery,
   inspectInstallationUpdate,
   inspectInstallationAvailability,
+  replaceInstallationIfIdle,
   inspectInstallationStartup,
   inspectInstallationStartupAsync,
   completeInstallationStartup,
   installationRootForEntry,
   installationStateDirectory,
-  registerInstallationRuntime
+  registerInstallationRuntime,
+  releasePreparingInstallationUpdate
 } from './installation-protection'
 import {
   installationHelperFlags,
@@ -167,6 +174,207 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllEnvs()
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
+})
+
+describe('macOS update occupancy', () => {
+  it.each(['foreign process', 'ps failure', 'lsof timeout'])(
+    'admits preparation, recheck, and handoff with %s and records the evidence',
+    async (finding) => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin')
+      const info = vi.fn()
+      const warn = vi.fn()
+      vi.spyOn(diagnostics, 'createLogger').mockReturnValue({
+        info,
+        warn,
+        debug: vi.fn(),
+        error: vi.fn()
+      })
+      const f = fixture()
+      const pid = process.pid + 100000
+      const inspect = (): number[] => {
+        if (finding !== 'foreign process') throw new Error(finding)
+        return [pid]
+      }
+      const inspectAsync = async (): Promise<number[]> => inspect()
+      await inspectInstallationAvailability({
+        ...f.location,
+        inspectProcesses: inspectAsync,
+        requireIdle: true
+      })
+      const record = await beginInstallationUpdateAsync({
+        ...f.options,
+        inspectProcesses: inspect,
+        targetManifest: { version: f.options.targetVersion, files: {} }
+      })
+      advanceInstallationUpdate(f.location, record.operationId, 'stopping')
+      advanceInstallationUpdate(f.location, record.operationId, 'stopped', true)
+      await expect(
+        advanceInstallationUpdateAsync(f.location, record.operationId, 'handoff', undefined, {
+          inspectProcesses: inspectAsync
+        })
+      ).resolves.toMatchObject({ phase: 'handoff' })
+      if (finding === 'foreign process') {
+        expect(info).toHaveBeenCalledTimes(3)
+        expect(info).toHaveBeenLastCalledWith(expect.any(String), {
+          detail: 'foreign-process',
+          processIds: [pid]
+        })
+      } else {
+        expect(warn).toHaveBeenCalledTimes(3)
+        expect(warn).toHaveBeenLastCalledWith(expect.any(String), {
+          detail: 'occupancy-unknown',
+          reason: { text: finding, truncated: false }
+        })
+      }
+    }
+  )
+
+  it('admits a macOS replacement when the helper ownership scan fails', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin')
+    const f = fixture()
+    const commit = vi.fn()
+    await replaceInstallationIfIdle(
+      {
+        ...f.location,
+        inspectProcesses: async () => [],
+        allowedProcessIds: () => {
+          throw new Error('Crash reporter ownership could not be inspected.')
+        }
+      },
+      { commit }
+    )
+    expect(commit).toHaveBeenCalledOnce()
+  })
+
+  it('lets cancellation win over a failing scanner and a late verification', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin')
+    const f = fixture()
+    const cancellation = new Error('cancelled')
+    const scan = new AbortController()
+    const verify = vi.fn(async () => {})
+    const commit = vi.fn()
+    await expect(
+      replaceInstallationIfIdle(
+        {
+          ...f.location,
+          inspectProcesses: async () => {
+            scan.abort(cancellation)
+            throw new Error('Scan failed after cancellation')
+          }
+        },
+        { verify, commit },
+        scan.signal
+      )
+    ).rejects.toBe(cancellation)
+    expect(verify).not.toHaveBeenCalled()
+    const check = new AbortController()
+    await expect(
+      replaceInstallationIfIdle(
+        { ...f.location, inspectProcesses: async () => [] },
+        { verify: async () => check.abort(cancellation), commit },
+        check.signal
+      )
+    ).rejects.toBe(cancellation)
+    expect(commit).not.toHaveBeenCalled()
+  })
+
+  it('keeps a transaction that starts during verification exclusive even when occupancy is unknown', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin')
+    const f = fixture()
+    const commit = vi.fn()
+    const options = {
+      ...f.location,
+      inspectProcesses: async (): Promise<number[]> => {
+        throw new Error('lsof permission denied')
+      }
+    }
+    await expect(
+      replaceInstallationIfIdle(options, {
+        verify: async () => {
+          beginInstallationUpdate(f.options)
+        },
+        commit
+      })
+    ).rejects.toMatchObject({ reason: 'installation-busy' })
+    expect(commit).not.toHaveBeenCalled()
+    expect(inspectInstallationUpdate(f.location)?.phase).toBe('preparing')
+    await expect(
+      inspectInstallationAvailability({ ...options, requireIdle: true })
+    ).rejects.toMatchObject({ reason: 'installation-busy' })
+  })
+
+  it.runIf(process.platform === 'darwin')(
+    'rejects replacement when another process reserves an update during verification',
+    async () => {
+      const { location, entry, directory, options } = fixture()
+      const writer = join(directory, 'reserve-update.cjs')
+      await build({
+        stdin: {
+          contents: `
+            import {
+              beginInstallationUpdate,
+              releasePreparingInstallationUpdate
+            } from './src/main/update/installation-protection'
+            const options = JSON.parse(process.argv[2])
+            options.runtime.pid = process.pid
+            const { operationId } = beginInstallationUpdate({
+              ...options,
+              inspectProcesses: () => []
+            })
+            process.stdin.on('end', () => releasePreparingInstallationUpdate(options, operationId))
+            process.stdin.resume()
+            process.stdout.write(operationId)
+          `,
+          resolveDir: process.cwd()
+        },
+        outfile: writer,
+        bundle: true,
+        platform: 'node',
+        format: 'cjs',
+        packages: 'external',
+        banner: {
+          js: `require = require('node:module').createRequire(${JSON.stringify(join(process.cwd(), 'package.json'))})`
+        }
+      })
+      const commit = vi.fn(() => writeFileSync(entry, 'new'))
+      let child: ReturnType<typeof spawn> | undefined
+      let exited: Promise<unknown[]> | undefined
+      const verify = async (): Promise<void> => {
+        child = spawn(process.execPath, [writer, JSON.stringify(options)], {
+          stdio: ['pipe', 'pipe', 'inherit']
+        })
+        exited = once(child, 'exit')
+        const [ready] = await Promise.race([
+          once(child.stdout!, 'data'),
+          exited.then(() => {
+            throw new Error('Second installer exited before reserving an update')
+          })
+        ])
+        expect(inspectInstallationUpdate(location)).toMatchObject({
+          operationId: ready.toString(),
+          phase: 'preparing',
+          runtime: { pid: child.pid }
+        })
+      }
+      try {
+        await expect(replaceInstallationIfIdle(location, { verify, commit })).rejects.toMatchObject(
+          {
+            reason: 'installation-busy',
+            message: 'An installation operation is already active.'
+          }
+        )
+        expect(commit).not.toHaveBeenCalled()
+        expect(readFileSync(entry, 'utf8')).toBe('old')
+      } finally {
+        child?.stdin?.end()
+        if (exited) expect(await exited).toEqual([0, null])
+      }
+      await expect(replaceInstallationIfIdle(location, { commit })).resolves.toBeUndefined()
+      expect(commit).toHaveBeenCalledOnce()
+      expect(readFileSync(entry, 'utf8')).toBe('new')
+    },
+    30_000
+  )
 })
 
 it.each(['home', 'explicit', 'environment', 'e2e'] as const)(
@@ -352,6 +560,32 @@ describe('installation protection', () => {
     const next = registerInstallationRuntime({ ...f.location, ...f.runtime })
     next.release()
   })
+  it('releases only the exact preparing reservation to let another profile start', () => {
+    const f = fixture()
+    const deferred = beginInstallationUpdate(f.options)
+    expect(() => releasePreparingInstallationUpdate(f.location, 'another-operation')).toThrow(
+      'cannot be deferred'
+    )
+    expect(inspectInstallationUpdate(f.location)?.operationId).toBe(deferred.operationId)
+    releasePreparingInstallationUpdate(f.location, deferred.operationId)
+
+    const other = registerInstallationRuntime({
+      ...f.location,
+      configRoot: 'other',
+      generation: 'other'
+    })
+    other.release()
+    expect(captureInstallationManifest(f.location.installationRoot, '1')).toEqual(
+      deferred.oldManifest
+    )
+    const retry = beginInstallationUpdate(f.options)
+    expect(retry.operationId).not.toBe(deferred.operationId)
+    advanceInstallationUpdate(f.location, retry.operationId, 'stopping')
+    expect(() => releasePreparingInstallationUpdate(f.location, retry.operationId)).toThrow(
+      'cannot be deferred'
+    )
+    expect(inspectInstallationUpdate(f.location)?.phase).toBe('stopping')
+  })
   it('retains handoff protection on partial replacement and never expires it', () => {
     const f = fixture()
     writeFileSync(f.entry, 'new')
@@ -385,7 +619,8 @@ describe('installation protection', () => {
     )
     expect(inspectInstallationUpdate(f.location)?.operationId).toBe(record.operationId)
   })
-  it('detects unregistered installation processes before persisting or stopping', () => {
+  it('blocks unregistered Linux installation processes before persisting or stopping', () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
     const f = fixture()
     expect(() =>
       beginInstallationUpdate({ ...f.options, inspectProcesses: () => [process.pid + 100000] })
@@ -423,7 +658,7 @@ it.runIf(process.platform === 'linux')(
     const f = fixture()
     const replaceIfIdle = vi.fn()
     const probe = (): Promise<void> =>
-      inspectInstallationAvailability({ ...f.location, replaceIfIdle })
+      replaceInstallationIfIdle(f.location, { commit: replaceIfIdle })
     const executable = join(f.location.installationRoot, 'node')
     copyFileSync(process.execPath, executable)
     const child = spawn(
@@ -507,8 +742,9 @@ it('rejects a concurrent phase change during asynchronous recovery verification'
   expect(inspectInstallationUpdate(f.location)?.phase).toBe('stopping')
 })
 it.each([true, false])(
-  'preserves stopped recovery when foreign processes block handoff (clean: %s)',
+  'preserves stopped Linux recovery when foreign processes block handoff (clean: %s)',
   async (stoppedClean) => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
     const f = fixture()
     const targetManifest = await captureInstallationManifestAsync(f.location.installationRoot, '2')
     const record = beginInstallationUpdate({ ...f.options, targetManifest })

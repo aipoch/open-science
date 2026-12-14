@@ -124,14 +124,16 @@ export type AgentCheckpoint = {
     purpose?: 'compaction'
   }[]
   pending: PendingTool[]
+  /** Unverified effects set aside by the host. Retained independently of model history compaction. */
+  deferred?: PendingTool[]
   /** Follow-up messages submitted while a turn is active. */
-  inbox?: { id: string; content: ContentBlock[] }[]
+  inbox?: { id: string; content: ContentBlock[]; runId?: string }[]
   run?: { id: string; kind: 'turn' | 'compaction' | 'recovery'; status: RunStatus }
 }
 /** A store-backed operational read without messages, compactions or queued prompt content. */
 export type AgentSessionInspection = Pick<
   AgentCheckpoint,
-  'sessionId' | 'revision' | 'run' | 'pending'
+  'sessionId' | 'revision' | 'run' | 'pending' | 'deferred'
 > & {
   requestCount: number
   /** Empty unless requestsFrom was supplied; includes pending and terminal request receipts. */
@@ -147,6 +149,21 @@ export type AgentStore = {
     next: AgentCheckpoint
   ): Promise<boolean>
 }
+export type SummaryFailureReason =
+  | 'length'
+  | 'missing-finish'
+  | 'unexpected-tool-call'
+  | 'invalid-event'
+  | 'invalid-finish'
+  | 'invalid-summary'
+  | 'input-budget'
+  | 'request-rejected'
+
+export type CompactionFallback = {
+  kind: 'unstructured' | 'extractive'
+  reason: SummaryFailureReason | 'summary-too-large'
+}
+
 export type AgentEvent =
   | ({
       type: 'compaction'
@@ -155,7 +172,7 @@ export type AgentEvent =
       compactionId: string
     } & (
       | { status: 'started' | 'failed' | 'cancelled' }
-      | { status: 'finished'; outcome: CompactionOutcome }
+      | { status: 'finished'; outcome: CompactionOutcome; fallback?: CompactionFallback }
     ))
   | {
       type: 'model'
@@ -186,6 +203,12 @@ export type AutomaticCompactionOptions = {
   keepRecentTokens?: number
   measure(request: ModelRequest): number
   maxOutputTokens: number
+  /** Remaining output tokens for the complete summary request, before admission. */
+  availableOutputTokens?: (request: ModelRequest) => number
+  /** Optional adapter used only for summary requests. */
+  model?: AgentModel
+  /** An expanded budget for one retry after truncation, measured against the retry request. */
+  retryMaxOutputTokens?: number | ((request: ModelRequest) => number | undefined)
   /** Additional evidence-retention guidance; the built-in summary contract always applies. */
   instructions?: string
   /** Admission for the summary request, including its output reserve and appended instructions. */
@@ -196,6 +219,10 @@ export type AgentSessionOptions = AgentConfiguration & {
   /** Defaults to a private in-memory store. Supply a durable store for process recovery. */
   store?: AgentStore
   compaction?: AutomaticCompactionOptions
+  /** Host-validated unverified effects inherited when replacing an internal context. */
+  loadDeferredTools?: () => Promise<readonly PendingTool[]>
+  /** Read an authoritative receipt for a matching deferred effect without executing it. */
+  recoverDeferredTool?: (tool: PendingTool, signal: AbortSignal) => Promise<ToolResult | undefined>
   /** Enable bounded tool previews and the session-local read_tool_result capability. Requires compaction measurement. */
   toolResults?: { authorize: AgentTool['authorize'] }
   maxSteps: number
@@ -209,10 +236,11 @@ export type AgentSessionOptions = AgentConfiguration & {
   signal?: AbortSignal
   onEvent?: (event: AgentEvent) => void
   onObserverError?: (error: unknown) => void
-  /** Per-step request projection only; frozen input, balanced tool history, no stored edits. */
+  /** Project frozen history. Preview calls price a candidate without changing future projections. */
   transformContext?: (
     messages: readonly AgentMessage[],
-    signal: AbortSignal
+    signal: AbortSignal,
+    options?: { preview: true }
   ) => readonly AgentMessage[] | Promise<readonly AgentMessage[]>
   /** Snapshotted at open. Denial, exceptions and invalid responses all prevent execution. */
   guards?: readonly ToolGuard[]

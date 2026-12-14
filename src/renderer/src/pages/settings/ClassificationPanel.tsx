@@ -19,7 +19,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { ExternalTextLink } from '@/components/ExternalTextLink'
 import {
   Select,
@@ -404,10 +404,11 @@ const ClassificationBindingRow = ({
                 <Info className="size-4" aria-hidden="true" />
               </button>
             </PopoverTrigger>
-            <PopoverContent
+            <PopoverPanel
               align="end"
               aria-label={smart ? t('Smart collections') : t('About classification models')}
-              className="max-w-xs space-y-3 p-3 text-left leading-5"
+              className="max-w-xs"
+              bodyClassName="space-y-3 p-3 text-left leading-5"
             >
               {smart ? (
                 <>
@@ -436,7 +437,7 @@ const ClassificationBindingRow = ({
                   </p>
                 </>
               )}
-            </PopoverContent>
+            </PopoverPanel>
           </Popover>
         </div>
         <p className="mt-1 text-xs leading-5 text-muted-foreground">

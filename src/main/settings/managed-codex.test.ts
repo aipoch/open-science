@@ -14,6 +14,7 @@ import {
   rm,
   stat,
   symlink,
+  utimes,
   writeFile,
   type FileHandle
 } from 'node:fs/promises'
@@ -208,6 +209,7 @@ import {
   runManagedCodexVersion,
   sanitizeManagedCodexDiagnostic,
   verifyManagedCodexPair,
+  sweepAbandonedManagedCodexInstalls,
   uninstallManagedCodex
 } from './managed-codex'
 
@@ -3152,3 +3154,32 @@ it.each(['pair', 'detection'] as const)(
     }
   }
 )
+
+describe('sweepAbandonedManagedCodexInstalls', () => {
+  it('reaps install scratch of exited hosts and never touches backups or live scratch', async () => {
+    const dataRoot = await mkdtemp(join(tmpdir(), 'codex-install-sweep-'))
+    try {
+      const exited = spawnSync(process.execPath, ['-e', ''])
+      const old = new Date(Date.now() - 25 * 60 * 60 * 1000)
+      const names = {
+        dead: `.codex-install-${exited.pid}-abc123`,
+        own: `.codex-install-${process.pid}-abc123`,
+        legacyOld: '.codex-install-Old001',
+        legacyFresh: '.codex-install-New001',
+        backup: 'codex-managed.backup-0b0e6a2c-1d1e-4f5a-9b8c-7d6e5f4a3b2c',
+        managed: 'codex-managed'
+      }
+      for (const name of Object.values(names)) {
+        await mkdir(join(dataRoot, name, 'runtime'), { recursive: true })
+        await utimes(join(dataRoot, name), old, old)
+      }
+      await utimes(join(dataRoot, names.legacyFresh), new Date(), new Date())
+      await sweepAbandonedManagedCodexInstalls(dataRoot)
+      expect((await readdir(dataRoot)).sort()).toEqual(
+        [names.own, names.legacyFresh, names.backup, names.managed].sort()
+      )
+    } finally {
+      await rm(dataRoot, { recursive: true, force: true })
+    }
+  })
+})

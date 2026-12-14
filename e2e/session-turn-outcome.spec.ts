@@ -91,6 +91,49 @@ const assertNoAttention = async (page: Page, sessionId: string): Promise<void> =
   await expect(row.getByText('Session status: Error', { exact: true })).toHaveCount(0)
 }
 
+test('Retry continues a failed turn on its original branch after partial output', async ({
+  app
+}) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await page.evaluate(() =>
+    window.api.settings.setSessionDetailsModel({ configuration: { mode: 'disabled' } })
+  )
+  await createProject(page, 'Retry a partially completed turn')
+  await submit(page, FAILURE_PROMPT)
+  const notice = await selectNotice(page, 'turn')
+  await showDiagnostics(notice, FAILURE)
+  const before = await sessionForPrompt(page, FAILURE_PROMPT)
+  const prompt = before.messages.find(({ content }) => content === FAILURE_PROMPT)!
+  const partial = before.messages.find(({ content }) =>
+    content.includes('Turn outcome failure checkpoint.')
+  )!
+  expect(partial.role).toBe('agent')
+  const originalCalls = (await app.readFakeAgentPrompts()).filter(({ prompt }) =>
+    prompt.includes(FAILURE_PROMPT)
+  )
+  expect(originalCalls).toHaveLength(1)
+  await notice.getByRole('button', { name: 'Retry', exact: true }).click()
+  await expect
+    .poll(async () => outcomeFor(await sessionForPrompt(page, FAILURE_PROMPT), FAILURE_PROMPT))
+    .toMatchObject({ kind: 'completed' })
+  const after = await sessionForPrompt(page, FAILURE_PROMPT)
+  expect(after.id).toBe(before.id)
+  expect(after.conversationGraph!.branches.map(({ id }) => id)).toEqual(
+    before.conversationGraph!.branches.map(({ id }) => id)
+  )
+  expect(after.messages.filter(({ role }) => role === 'user')).toMatchObject([
+    { id: prompt.id, failureHistory: [expect.objectContaining({ kind: 'failed' })] }
+  ])
+  expect(after.messages.find(({ id }) => id === partial.id)?.content).toContain(partial.content)
+  const calls = (await app.readFakeAgentPrompts()).filter(({ prompt }) =>
+    prompt.includes(FAILURE_PROMPT)
+  )
+  expect(calls).toHaveLength(2)
+  expect(calls[1].sessionId).toBe(originalCalls[0].sessionId)
+  expect(calls[1].prompt).toContain('Continue the interrupted turn from where it stopped.')
+})
+
 test('keeps the failed turn and Operation Error while a later turn succeeds', async ({
   app
 }, testInfo) => {

@@ -403,13 +403,13 @@ describe.each(['sync', 'async'] as const)('%s installation occupancy', (mode) =>
     expect(await inspect('/Applications/Science.app')).toEqual([10, 11, 12])
   })
 
-  it('ignores macOS processes that only hold ordinary descriptors on installation files', async () => {
+  it('finds macOS processes that hold ordinary descriptors on installation files', async () => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin')
     output(
-      '10 unrelated\n',
-      'p10\nf4\nn/Applications/Science.app/Contents/MacOS/Science\np10\nf18\nn/Applications/Science.app/data.json\n'
+      '10 unrelated\n11 something-else\n',
+      'p10\nf4\nn/Applications/Science.app/Contents/MacOS/Science\np10\nf18\nn/Applications/Science.app/data.json\np11\nf5\nn/Applications/Science.app/Contents/Resources/any-name\np12\nf4\nn/Applications/Science.app-old/data.json\n'
     )
-    expect(await inspect('/Applications/Science.app')).toEqual([])
+    expect(await inspect('/Applications/Science.app')).toEqual([10, 11])
   })
 
   function windows(resourcePids: number[]): void {

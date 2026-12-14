@@ -5,8 +5,8 @@ import { useSettingsStore } from './settings-store'
 import { useDesktopRuntimeRecoveryStore } from './desktop-runtime-recovery-store'
 
 // Real end-to-end reachability probed by the main process (the same HTTPS HEAD check the
-// onboarding environment step uses). 'unknown' means a probe is in flight and surfaces render it
-// as "checking"; 'probe-failed' means the check itself could not finish.
+// onboarding environment step uses). 'unknown' means there is no result yet, including on hosts
+// without a probe. 'probe-failed' means an attempted check could not finish.
 export type NetworkConnectivity = 'unknown' | 'reachable' | 'unreachable' | 'probe-failed'
 
 type NetworkStore = {
@@ -58,8 +58,8 @@ export const useNetworkStore = create<NetworkStore>((set, get) => {
     } else {
       const checkConnectivity = window.api?.network?.checkConnectivity
       if (!checkConnectivity) {
-        // Web surface has no probe bridge; the navigator.onLine signal is all there is.
-        reachable = true
+        set({ connectivity: 'unknown' })
+        return
       } else {
         try {
           // The recovery store starts connected before its React subscriber mounts.

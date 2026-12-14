@@ -404,10 +404,33 @@ it('honors a manual refresh requested while the automatic catalog refresh is sti
   await vi.waitFor(() => expect(catalogs).toBe(1))
   body = '# Updated'
   const manual = catalog.refresh(true)
+  for (let caller = 0; caller < 64; caller++) {
+    expect(catalog.refresh()).toBe(automatic)
+    expect(catalog.refresh(true)).toBe(manual)
+  }
   finish(Response.json(entries))
   await automatic
   await manual
+  expect(catalogs).toBe(2)
   expect(await catalog.introduction('research')).toBe('# Updated')
+})
+
+it('runs the queued manual refresh after an automatic refresh fails', async () => {
+  const pending = Promise.withResolvers<Response>()
+  const fetcher = vi
+    .fn()
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce(Response.json(manifest('Recovered')))
+  vi.stubGlobal('fetch', fetcher)
+  const catalog = new UseCaseCatalog(directory)
+  const automatic = expect(catalog.refresh()).rejects.toThrow('offline')
+  const manual = catalog.refresh(true)
+  expect(catalog.refresh(true)).toBe(manual)
+  await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1))
+  pending.reject(new Error('offline'))
+  await automatic
+  await expect(manual).resolves.toMatchObject([{ title: 'Recovered' }])
+  expect(fetcher).toHaveBeenCalledTimes(2)
 })
 
 it('limits background checks to three concurrent requests', async () => {

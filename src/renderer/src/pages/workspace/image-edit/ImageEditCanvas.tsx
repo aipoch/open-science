@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
+import { Popover, PopoverAnchor, PopoverPanel } from '@/components/ui/popover'
 import type { ImageEditRegion } from '../../../../../shared/image-edit-contract'
 import {
   IMAGE_EDIT_LASSO_POINT_LIMIT,
@@ -71,7 +71,7 @@ export function ImageEditCanvas({
   naturalSize: { width: number; height: number }
   regions: ImageEditRegion[]
   popupBoundary?: Element
-  instructionEditor?: ReactNode
+  instructionEditor?: { content: ReactNode; footer: ReactNode }
   tool: ImageEditorTool
   selected?: string
   locked: boolean
@@ -334,14 +334,17 @@ export function ImageEditCanvas({
             return (
               <Popover key={region.id} open onOpenChange={(open) => !open && onCloseInstruction()}>
                 <PopoverAnchor asChild>{marker}</PopoverAnchor>
-                <PopoverContent
+                <PopoverPanel
+                  arrow={false}
                   side="top"
                   sideOffset={8}
                   collisionBoundary={popupBoundary}
                   hideWhenDetached
                   updatePositionStrategy="always"
                   aria-label={t('Edit region {{number}}', { number: region.number })}
-                  className="z-[80] flex w-60 max-w-[var(--radix-popover-content-available-width)] flex-col gap-1 px-0 py-1.5"
+                  className="z-[80] w-60"
+                  bodyClassName="px-0 py-1.5"
+                  footer={instructionEditor.footer}
                   data-preview-escape-boundary
                   onPointerDown={(event) => event.stopPropagation()}
                   onInteractOutside={(event) => event.preventDefault()}
@@ -354,8 +357,8 @@ export function ImageEditCanvas({
                       surface.current?.focus({ preventScroll: true })
                   }}
                 >
-                  {instructionEditor}
-                </PopoverContent>
+                  {instructionEditor.content}
+                </PopoverPanel>
               </Popover>
             )
           })}

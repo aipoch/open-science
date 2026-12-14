@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApplicationCommandError } from '../../../../shared/application-command-contract'
+import { DesktopRuntimeDisconnectedError } from '../../../../shared/desktop-runtime-recovery'
 import {
   SESSION_HISTORY_CURSOR_STALE,
   type SessionHistoryPage
@@ -25,6 +27,7 @@ import {
 } from '../../stores/session-store'
 import { applySessionMetadataReceipt, createStoreSaver } from './session-persistence'
 import { ensureSessionContentLoaded, loadSessionHistoryPage } from './session-history'
+import { useDesktopRuntimeRecoveryStore } from '../../stores/desktop-runtime-recovery-store'
 
 const request = { projectId: 'project', sessionId: 'history' }
 const message = (id: string, createdAt: number): PersistedChatMessage => ({
@@ -67,6 +70,67 @@ beforeEach(() =>
 )
 
 describe('display-only session history pages', () => {
+  it.each([true, false])(
+    'retries a disconnected read only when its session stays selected: %s',
+    async (keepSelection) => {
+      const runtime = useDesktopRuntimeRecoveryStore
+      const original = runtime.getState()
+      runtime.setState({ phase: 'connected', epoch: 0, closing: false })
+      useSessionStore.getState().selectSession(request.sessionId)
+      const api = {
+        loadOne: vi.fn(),
+        loadHistoryPage: vi
+          .fn()
+          .mockRejectedValueOnce(new DesktopRuntimeDisconnectedError())
+          .mockResolvedValueOnce(page())
+      }
+      try {
+        const outcome = Promise.allSettled([loadSessionHistoryPage(request, false, api)])
+        await Promise.resolve()
+        runtime.setState({ phase: 'reconnecting', epoch: 1 })
+        if (!keepSelection) useSessionStore.setState({ selectedSessionId: undefined })
+        runtime.setState({ phase: 'reconciling' })
+        expect((await outcome)[0].status).toBe(keepSelection ? 'fulfilled' : 'rejected')
+        expect(api.loadHistoryPage).toHaveBeenCalledTimes(keepSelection ? 2 : 1)
+        expect(current().historyPage?.revision).toBe(keepSelection ? 4 : undefined)
+      } finally {
+        runtime.setState(original, true)
+      }
+    }
+  )
+  it.each([false, true])(
+    'waits for document release only during reconnect: %s',
+    async (reconnecting) => {
+      const runtime = useDesktopRuntimeRecoveryStore
+      const original = runtime.getState()
+      runtime.setState({ phase: 'connected', epoch: 0, closing: false, reason: undefined })
+      useSessionStore.getState().selectSession(request.sessionId)
+      const failure = new ApplicationCommandError('payload-caller-released', 'Document released.')
+      const api = {
+        loadOne: vi.fn(),
+        loadHistoryPage: vi
+          .fn()
+          .mockImplementationOnce(async () => {
+            if (reconnecting) runtime.setState({ phase: 'reconnecting', epoch: 1 })
+            throw failure
+          })
+          .mockResolvedValueOnce(page())
+      }
+      try {
+        const outcome = Promise.allSettled([loadSessionHistoryPage(request, false, api)])
+        if (reconnecting) {
+          await Promise.resolve()
+          expect(api.loadHistoryPage).toHaveBeenCalledOnce()
+          runtime.setState({ phase: 'reconciling' })
+        }
+        expect((await outcome)[0].status).toBe(reconnecting ? 'fulfilled' : 'rejected')
+        expect(api.loadHistoryPage).toHaveBeenCalledTimes(reconnecting ? 2 : 1)
+      } finally {
+        runtime.setState(original, true)
+      }
+    }
+  )
+
   it.each(['runtime', 'upsert', 'loadOne'] as const)(
     'retains the displayed branch when a page receives complete %s authority',
     async (delivery) => {

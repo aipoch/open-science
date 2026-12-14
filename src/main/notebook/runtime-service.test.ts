@@ -1987,92 +1987,104 @@ describe('notebook runtime service', () => {
     ])
   })
 
-  it('passes the run epoch and its file-analysis context to the executor', async () => {
-    const root = await createStorageRoot()
-    const input: NotebookRunInputFile = {
-      inputFileVersionId: 'frozen-upload-version',
-      sourceKind: 'upload-version',
-      sourceFileId: 'upload',
-      sourceProjectId: 'default-project',
-      sourceSessionId: 'session-1',
-      filename: 'sample.csv',
-      sizeBytes: 10,
-      checksum: 'a'.repeat(64),
-      storageKey: 'upload-key',
-      association: 'turn-attached'
-    }
-    const sourceFileAccessContext = vi.fn(async () => {
-      input.inputFileVersionId = 'changed-after-admission'
-      return {
-        staticStrings: [{ name: 'output_path', value: 'figures/result.png' }],
-        staticCollections: [],
-        localFileWrappers: []
+  it.each([false, true])(
+    'passes the run epoch and its file-analysis context to the executor (history: %s)',
+    async (withHistory) => {
+      const root = await createStorageRoot()
+      const input: NotebookRunInputFile = {
+        inputFileVersionId: 'frozen-upload-version',
+        sourceKind: 'upload-version',
+        sourceFileId: 'upload',
+        sourceProjectId: 'default-project',
+        sourceSessionId: 'session-1',
+        filename: 'sample.csv',
+        sizeBytes: 10,
+        checksum: 'a'.repeat(64),
+        storageKey: 'upload-key',
+        association: 'turn-attached'
       }
-    })
-    const execute = vi.fn(async (request: NotebookExecutionRequest) => ({
-      status: 'completed' as const,
-      stdout: '',
-      stderr: '',
-      traceback: '',
-      cwdAfter: request.cwd,
-      outputs: []
-    }))
-    const service = new NotebookRuntimeService({
-      memoryPolicy: healthyNotebookMemoryPolicy(),
-      configRoot: root,
-      dataRoot: root,
-      projectId: 'default-project',
-      repository: new NotebookRunRepository(root),
-      environmentStateTracker: verifiedPackageMutationTracker(),
-      dependencyAnalyzer: {
-        project: async () => ({ stalenessByRunId: {}, invalidatedByRunId: {} }),
-        sourceFileAccessContext
-      },
-      executorFactory: () => ({
-        execute,
-        shutdown: async () => ({ reaped: true })
-      })
-    })
-
-    const run = await service.execute({
-      sessionId: 'session-1',
-      workspaceCwd: root,
-      code: 'plt.savefig(output_path)',
-      provenanceContext: {
-        rootFrameId: 'root',
-        agentFrameId: 'root',
-        messageBranchId: 'branch',
-        runtimeSegmentId: 'runtime',
-        promptMessageId: 'prompt'
-      },
-      registeredInputFiles: [input]
-    })
-
-    expect(sourceFileAccessContext).toHaveBeenCalledWith(
-      expect.objectContaining({
-        projectId: 'default-project',
-        sessionId: 'session-1',
-        currentRunId: expect.any(String),
-        language: 'python',
-        environment: 'default-python',
-        kernelEpochId: run.kernelEpochId
-      })
-    )
-    expect(run.kernelEpochId).toEqual(expect.any(String))
-    expect(execute).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kernelEpochId: run.kernelEpochId,
-        registeredInputFiles: [
-          expect.objectContaining({ inputFileVersionId: 'frozen-upload-version' })
-        ],
-        sourceFileAccessContext: {
+      const historicalInput = {
+        ...input,
+        inputFileVersionId: 'historical-version',
+        sourceFileId: 'historical'
+      }
+      const sourceFileAccessContext = vi.fn(async () => {
+        input.inputFileVersionId = 'changed-after-admission'
+        return {
           staticStrings: [{ name: 'output_path', value: 'figures/result.png' }],
           staticCollections: [],
           localFileWrappers: []
         }
       })
-    )
-  })
+      const execute = vi.fn(async (request: NotebookExecutionRequest) => ({
+        status: 'completed' as const,
+        stdout: '',
+        stderr: '',
+        traceback: '',
+        cwdAfter: request.cwd,
+        outputs: []
+      }))
+      const service = new NotebookRuntimeService({
+        memoryPolicy: healthyNotebookMemoryPolicy(),
+        configRoot: root,
+        dataRoot: root,
+        projectId: 'default-project',
+        repository: new NotebookRunRepository(root),
+        environmentStateTracker: verifiedPackageMutationTracker(),
+        dependencyAnalyzer: {
+          project: async () => ({ stalenessByRunId: {}, invalidatedByRunId: {} }),
+          sourceFileAccessContext
+        },
+        executorFactory: () => ({
+          execute,
+          shutdown: async () => ({ reaped: true })
+        })
+      })
+
+      const run = await service.execute({
+        sessionId: 'session-1',
+        workspaceCwd: root,
+        code: 'plt.savefig(output_path)',
+        provenanceContext: {
+          rootFrameId: 'root',
+          agentFrameId: 'root',
+          messageBranchId: 'branch',
+          runtimeSegmentId: 'runtime',
+          promptMessageId: 'prompt'
+        },
+        registeredInputFiles: [input],
+        ...(withHistory ? { historicalInputCandidates: [historicalInput] } : {})
+      })
+
+      expect(sourceFileAccessContext).toHaveBeenCalledWith(
+        expect.objectContaining({
+          projectId: 'default-project',
+          sessionId: 'session-1',
+          currentRunId: expect.any(String),
+          language: 'python',
+          environment: 'default-python',
+          kernelEpochId: run.kernelEpochId
+        })
+      )
+      expect(run.kernelEpochId).toEqual(expect.any(String))
+      expect(execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kernelEpochId: run.kernelEpochId,
+          registeredInputFiles: [
+            expect.objectContaining({ inputFileVersionId: 'frozen-upload-version' }),
+            ...(withHistory
+              ? [expect.objectContaining({ inputFileVersionId: 'historical-version' })]
+              : [])
+          ],
+          sourceFileAccessContext: {
+            staticStrings: [{ name: 'output_path', value: 'figures/result.png' }],
+            staticCollections: [],
+            localFileWrappers: []
+          }
+        })
+      )
+    }
+  )
 
   it('executes REPL code when best-effort file-analysis context is unavailable', async () => {
     const root = await createStorageRoot()
@@ -3330,6 +3342,7 @@ describe('notebook runtime service', () => {
     expect(executions).toHaveLength(1)
     expect(executions[0].kind).toBe('repl')
     expect(executions[0].language).toBeUndefined()
+    expect(executions[0]).not.toHaveProperty('registeredInputFiles')
     expect(executions[0]).toMatchObject({
       code: 'return 1',
       mcpRpcEndpoint: 'http://127.0.0.1:1/x',
@@ -3356,6 +3369,41 @@ describe('notebook runtime service', () => {
       status: 'completed',
       source: 'agent'
     })
+    const current: NotebookRunInputFile = {
+      inputFileVersionId: 'current-version',
+      sourceKind: 'upload-version',
+      sourceFileId: 'current',
+      sourceProjectId: 'default-project',
+      sourceSessionId: 'session-1',
+      filename: 'current.csv',
+      sizeBytes: 10,
+      checksum: 'a'.repeat(64),
+      storageKey: 'current-key',
+      association: 'turn-attached'
+    }
+    const historical = {
+      ...current,
+      inputFileVersionId: 'historical-version',
+      sourceFileId: 'historical'
+    }
+    await service.executeControl({
+      sessionId: 'session-1',
+      workspaceCwd: root,
+      code: 'return 2',
+      provenanceContext: {
+        rootFrameId: 'root',
+        agentFrameId: 'root',
+        messageBranchId: 'branch',
+        runtimeSegmentId: 'runtime',
+        promptMessageId: 'prompt'
+      },
+      registeredInputFiles: [current],
+      historicalInputCandidates: [historical]
+    })
+    expect(executions[1].registeredInputFiles).toEqual([
+      expect.objectContaining({ inputFileVersionId: 'current-version' }),
+      expect.objectContaining({ inputFileVersionId: 'historical-version' })
+    ])
   })
 
   it('durably admits queued control executions while preserving the single REPL FIFO lane', async () => {
@@ -4106,7 +4154,8 @@ describe('notebook runtime service', () => {
         artifactIds: []
       },
       undefined,
-      undefined
+      undefined,
+      expect.any(Function)
     )
     expect(beginControlInvocation).toHaveBeenNthCalledWith(
       2,
@@ -4120,7 +4169,8 @@ describe('notebook runtime service', () => {
         artifactIds: []
       },
       undefined,
-      undefined
+      undefined,
+      expect.any(Function)
     )
     expect(releaseInvocation).toHaveBeenCalledTimes(2)
     expect(completeControlInvocation).toHaveBeenCalledTimes(2)
@@ -4205,7 +4255,8 @@ describe('notebook runtime service', () => {
         artifactIds: []
       },
       undefined,
-      undefined
+      undefined,
+      expect.any(Function)
     )
     expect(releaseInvocation).not.toHaveBeenCalled()
     expect(completionInterceptor).not.toHaveBeenCalled()
@@ -4323,7 +4374,8 @@ describe('notebook runtime service', () => {
         originatingUserMessageId: 'durable-root-message'
       }),
       undefined,
-      undefined
+      undefined,
+      expect.any(Function)
     )
   })
 

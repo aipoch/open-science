@@ -1,3 +1,4 @@
+import type { DictationOwner } from './dictation/owner'
 import type { PdfStructureResult } from '@aipoch/pdf-structure/result'
 import type { ArtifactPreviewResult, ReadArtifactPreviewRequest } from '../shared/artifacts'
 import type {
@@ -17,6 +18,7 @@ import type {
   SetGrantedLocalRootAccessRequest
 } from '../shared/local-fs'
 import type {
+  DictationLanguage,
   LocalModelApi,
   LocalModelCapability,
   LocalModelSnapshot,
@@ -75,10 +77,12 @@ import type {
   DataRootValidationResult,
   DiscardMigratedCopyResult,
   MigrationOutcome,
+  NotebookCacheClearResult,
   RevealAppStorageResult,
   StorageInfo,
   StorageStatus
 } from '../shared/storage'
+import { clearNotebookCacheCommandContract } from '../shared/storage-commands'
 import type {
   AppInfo,
   UpdateApplyOptions,
@@ -93,7 +97,7 @@ import {
   type ApplicationCommandRegistrar
 } from './application-command-router'
 import type { BackgroundResultActivityOwner } from './background-result-delivery/ipc'
-import type { CallerContext } from './caller-context'
+import { requireLocalHumanCaller, type CallerContext } from './caller-context'
 import type { CliCommandOwner } from './cli-install/ipc'
 import type { GithubCommandOwner } from './github-ipc'
 import type { PdfStructureReader } from './literature/pdf-structure/reader'
@@ -346,6 +350,11 @@ const storageCommands = Object.freeze({
   cancelMigrate: defineApplicationCommand<'storage:cancel-migrate', readonly [], void>(
     'storage:cancel-migrate'
   ),
+  clearNotebookCache: defineApplicationCommand<
+    'storage:clear-notebook-cache',
+    readonly [],
+    NotebookCacheClearResult
+  >('storage:clear-notebook-cache', clearNotebookCacheCommandContract),
   commitAndRelaunch: defineApplicationCommand<
     'storage:commit-and-relaunch',
     readonly [request: StorageParentRequest],
@@ -461,6 +470,21 @@ const pdfStructureCommands = {
 }
 
 const localModelCommands = Object.freeze({
+  prepareTranscription: defineApplicationCommand<
+    'local-models:prepare-transcription',
+    readonly [string, DictationLanguage],
+    void
+  >('local-models:prepare-transcription'),
+  transcribe: defineApplicationCommand<
+    'local-models:transcribe',
+    readonly [string, string, DictationLanguage?, 'preview'?],
+    string
+  >('local-models:transcribe'),
+  cancelTranscription: defineApplicationCommand<
+    'local-models:cancel-transcription',
+    readonly [string],
+    void
+  >('local-models:cancel-transcription'),
   getSnapshot: defineApplicationCommand<
     'local-models:get-snapshot',
     readonly [capability?: LocalModelCapability],
@@ -468,7 +492,7 @@ const localModelCommands = Object.freeze({
   >('local-models:get-snapshot'),
   install: defineApplicationCommand<
     'local-models:install',
-    readonly [capability?: LocalModelCapability],
+    readonly [capability?: LocalModelCapability, attemptId?: string],
     LocalModelSnapshot
   >('local-models:install'),
   cancel: defineApplicationCommand<
@@ -588,6 +612,7 @@ type HostApplicationCommandDependencies = Readonly<{
     PdfStructureReader,
     'parse' | 'cancel' | 'readThumbnail' | 'clearCache' | 'readCached'
   >
+  dictation?: Pick<DictationOwner, 'prepare' | 'transcribe' | 'cancel'>
   localModels: LocalModelApi
   cli: CliCommandOwner
   github: GithubCommandOwner
@@ -661,6 +686,7 @@ type HostApplicationCommandDependencies = Readonly<{
       target?: RendererSessionPersistenceTarget
     ) => Promise<DataRootValidationResult>
     cancelMigrate: () => void
+    clearNotebookCache: () => Promise<NotebookCacheClearResult>
     commitAndRelaunch: (
       request: StorageParentRequest,
       target?: RendererSessionPersistenceTarget
@@ -881,6 +907,10 @@ const registerHostApplicationCommands = (
         localCommand(callerContext, 'storage:cancel-migrate', () =>
           dependencies.storage.cancelMigrate()
         ),
+      'storage:clear-notebook-cache': ({ callerContext }) =>
+        localCommand(callerContext, 'storage:clear-notebook-cache', () =>
+          dependencies.storage.clearNotebookCache()
+        ),
       'storage:commit-and-relaunch': ({ args, callerContext }) =>
         localCommand(callerContext, 'storage:commit-and-relaunch', () =>
           dependencies.storage.commitAndRelaunch(args[0], dataRootHandoffTarget(callerContext))
@@ -942,8 +972,37 @@ const registerHostApplicationCommands = (
         )
     })
     scope.registerGroup(hostApplicationCommandGroups[9], {
+      'local-models:prepare-transcription': ({
+        callerContext,
+        callerLease,
+        args: [id, language]
+      }) =>
+        localCommand(callerContext, 'local-models:prepare-transcription', () => {
+          if (!dependencies.dictation) throw new Error('Speech recognition is unavailable.')
+          return dependencies.dictation.prepare(id, callerContext, callerLease, language)
+        }),
+      'local-models:transcribe': ({
+        callerContext,
+        callerLease,
+        args: [id, audio, language, mode]
+      }) =>
+        localCommand(callerContext, 'local-models:transcribe', () => {
+          if (!dependencies.dictation) throw new Error('Speech recognition is unavailable.')
+          return dependencies.dictation.transcribe(
+            id,
+            audio,
+            callerContext,
+            callerLease,
+            language,
+            mode
+          )
+        }),
+      'local-models:cancel-transcription': ({ callerContext, callerLease, args: [id] }) =>
+        localCommand(callerContext, 'local-models:cancel-transcription', () =>
+          dependencies.dictation?.cancel(id, callerContext, callerLease)
+        ),
       'local-models:get-snapshot': ({ args }) => dependencies.localModels.getSnapshot(args[0]),
-      'local-models:install': ({ args }) => dependencies.localModels.install(args[0]),
+      'local-models:install': ({ args }) => dependencies.localModels.install(...args),
       'local-models:cancel': ({ args }) => dependencies.localModels.cancel(args[0]),
       'local-models:remove': ({ args }) => dependencies.localModels.remove(args[0]),
       'local-models:set-ocr-languages': ({ args }) =>
@@ -989,15 +1048,16 @@ const registerHostApplicationCommands = (
     })
     scope.registerGroup(hostApplicationCommandGroups[14], {
       'specialist:get-handoff-events': ({ callerContext, args }) => {
-        requireDesktopCaller(callerContext)
+        requireLocalHumanCaller(callerContext)
         return dependencies.completionHandoff.getEvents(args[0])
       },
-      'specialist:retry-handoff': ({ callerContext, args }) => {
-        requireDesktopCaller(callerContext)
-        return dependencies.completionHandoff.retry(args[0])
+      'specialist:retry-handoff': async ({ callerContext, args }) => {
+        requireLocalHumanCaller(callerContext)
+        const handoff = await dependencies.completionHandoff.retry(args[0])
+        return callerContext.surface === 'electron' ? handoff : undefined
       },
       'specialist:cancel-handoff': ({ callerContext, args }) => {
-        requireDesktopCaller(callerContext)
+        requireLocalHumanCaller(callerContext)
         return dependencies.completionHandoff.cancel(args[0])
       }
     })

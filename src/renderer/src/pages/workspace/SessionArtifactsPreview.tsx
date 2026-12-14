@@ -1,3 +1,4 @@
+import { canDownloadArtifacts } from './browser-artifact-download'
 import {
   Download,
   LayoutGrid,
@@ -120,8 +121,7 @@ const SessionArtifactsPreview = ({
     workbench.openPanel()
   }
 
-  const canDownloadAll =
-    typeof window.api?.saveSessionArtifacts === 'function' && Boolean(session) && files.length > 0
+  const canDownloadAll = canDownloadArtifacts('session') && Boolean(session) && files.length > 0
   const canBrowse = Boolean(projectId)
 
   if (!canBrowse) {
@@ -250,7 +250,14 @@ const SessionArtifactsPreview = ({
         {indexIncompleteWarning ? (
           <div className="mx-4 mb-2 flex items-center justify-between gap-3 border-l-2 border-status-warning-foreground/30 dark:border-status-warning-dark-foreground/30 px-3 py-2 text-[11px] text-text-200">
             <span className="min-w-0 flex-1">{indexIncompleteWarning.message}</span>
-            <Button type="button" variant="outline" size="xs" {...indexIncompleteWarning.button} />
+            {indexIncompleteWarning.button && (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                {...indexIncompleteWarning.button}
+              />
+            )}
           </div>
         ) : null}
         {isOverviewFailed ? (

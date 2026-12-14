@@ -1,7 +1,7 @@
 import { ChevronDown, Maximize2, LocateFixed, Minimize2 } from 'lucide-react'
 import { useId } from 'react'
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { useTranslation } from 'react-i18next'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useSessionStore } from '@/stores/session-store'
@@ -45,12 +45,13 @@ export function SideChatWorkbenchContent({
               <ChevronDown className="size-3.5 text-muted-foreground" aria-hidden="true" />
             </Button>
           </PopoverTrigger>
-          <PopoverContent
+          <PopoverPanel
             align="start"
             sideOffset={8}
             collisionPadding={12}
             aria-labelledby={informationTitleId}
-            className="w-[min(360px,calc(100vw-1.5rem))] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto rounded-xl border border-border bg-popover p-4 text-sm text-popover-foreground shadow-menu"
+            className="w-[min(360px,calc(100vw-1.5rem))]"
+            bodyClassName="max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-4 text-sm"
           >
             <h2 id={informationTitleId} className="break-words text-sm font-semibold">
               {parent?.title}
@@ -60,7 +61,7 @@ export function SideChatWorkbenchContent({
                 {parent.description}
               </p>
             ) : null}
-          </PopoverContent>
+          </PopoverPanel>
         </Popover>
       }
       headerAction={

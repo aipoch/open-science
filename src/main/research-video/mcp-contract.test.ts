@@ -57,14 +57,21 @@ async function setup(): Promise<{
   )
   return { client, currentRunFile, context }
 }
-describe('research film user-only entry', () => {
+describe('research film conversation tool isolation', () => {
   it('does not expose generation to conversation MCP or Codex tools', async () => {
     const { client } = await setup()
     const names = (await client.listTools()).tools.map((tool) => tool.name)
     const bridge = createCodexBridgeMcpTools({ artifacts: true }).map((tool) => tool.name)
     expect(names).toContain('write_artifact_file')
     expect(bridge).toContain('write_artifact_file')
-    for (const name of ['research_video_guide', 'generate_research_video']) {
+    for (const name of [
+      'research_video_guide',
+      'generate_research_video',
+      'generate_session_film',
+      'get_session_film',
+      'cancel_session_film',
+      'export_session_film'
+    ]) {
       expect(names).not.toContain(name)
       expect(bridge).not.toContain(name)
       const result = await client.callTool({ name, arguments: {} })

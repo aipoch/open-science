@@ -1,0 +1,84 @@
+import { constants } from 'node:fs'
+import { copyFile, link, mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { readFileWithinLimit } from '@aipoch/durable-files'
+import {
+  packageAttachmentIndexSchema,
+  packageResourceKey,
+  type PackageAttachmentIndex
+} from '../../shared/package-attachment'
+import {
+  sessionPackageRequestSchema,
+  type SessionPackageRequest
+} from '../../shared/session-package'
+import { assertRegularStoragePath } from '../artifacts/provenance-storage'
+import { PACKAGE_MAX_JSON_BYTES } from './archive'
+
+export async function linkOrCopyPackageAttachment(from: string, to: string): Promise<void> {
+  try {
+    await link(from, to)
+  } catch (error) {
+    if (
+      !['EXDEV', 'ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'EMLINK'].includes(
+        (error as NodeJS.ErrnoException).code ?? ''
+      )
+    )
+      throw error
+    await copyFile(from, to, constants.COPYFILE_EXCL)
+  }
+}
+export async function copyPackageAttachmentContents(
+  source: string,
+  destination: string,
+  index: PackageAttachmentIndex
+): Promise<void> {
+  await mkdir(destination, { recursive: true, mode: 0o700 })
+  for (const file of index.files) {
+    await assertRegularStoragePath(source, file.name)
+    const from = join(source, file.name)
+    const to = join(destination, file.name)
+    await linkOrCopyPackageAttachment(from, to)
+  }
+  await writeFile(join(destination, 'attachment.json'), JSON.stringify(index), {
+    flag: 'wx',
+    mode: 0o600
+  })
+}
+
+export async function snapshotPackageAttachments(
+  root: string,
+  session: SessionPackageRequest,
+  destination: string,
+  excludedResourceKeys: readonly string[] = [],
+  archiveIdentity: SessionPackageRequest = session
+): Promise<PackageAttachmentIndex | null> {
+  sessionPackageRequestSchema.parse(session)
+  const key = `uploads/attachment/${session.projectId}/${session.sessionId}`
+  try {
+    await assertRegularStoragePath(root, key + '/attachment.json')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+  const source = join(root, key)
+  const stored = packageAttachmentIndexSchema.parse(
+    JSON.parse(await readFileWithinLimit(join(source, 'attachment.json'), PACKAGE_MAX_JSON_BYTES))
+  )
+  if (stored.projectId !== session.projectId || stored.sessionId !== session.sessionId)
+    throw new Error('Session package attachment ownership mismatch.')
+  const excluded = new Set(excludedResourceKeys)
+  const index = {
+    ...stored,
+    projectId: archiveIdentity.projectId,
+    sessionId: archiveIdentity.sessionId,
+    files: stored.files.filter(
+      ({ resource }) => !resource || !excluded.has(packageResourceKey(resource))
+    ),
+    resourceReferences: stored.resourceReferences?.filter(
+      (resource) => !excluded.has(packageResourceKey(resource))
+    )
+  }
+  if (!index.files.length && !index.resourceReferences?.length) return null
+  await copyPackageAttachmentContents(source, join(destination, 'attachment'), index)
+  return index
+}

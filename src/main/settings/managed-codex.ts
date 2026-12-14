@@ -1,5 +1,10 @@
 import { patchCodexAcpAuthenticationStatusSource } from './codex-authentication-status'
 import { nodeRuntimeEnvironment } from '../node-process-host'
+import {
+  LEGACY_TEMPORARY_MAX_AGE_MS,
+  createOwnedTemporaryDirectory,
+  sweepOwnedTemporaryDirectories
+} from '../owned-temporary-directory'
 import { randomUUID } from 'node:crypto'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createReadStream, type Dirent } from 'node:fs'
@@ -7,7 +12,6 @@ import {
   chmod,
   cp,
   mkdir,
-  mkdtemp,
   open,
   readFile,
   readdir,
@@ -1821,7 +1825,7 @@ const installManagedCodexFiles = async (
   let lastError = 'no registries configured'
 
   for (const registry of registries) {
-    const scratch = await mkdtemp(join(dataRoot, '.codex-install-'))
+    const scratch = await createOwnedTemporaryDirectory(dataRoot, MANAGED_CODEX_INSTALL_PREFIX)
     const stagedRoot = join(scratch, 'runtime')
     const adapterTgz = join(scratch, 'adapter.tgz')
     const codexTgz = join(scratch, 'codex.tgz')
@@ -1979,6 +1983,18 @@ const installManagedCodexFiles = async (
 
   return { result: { installId, ok: false, error: lastError } }
 }
+
+const MANAGED_CODEX_INSTALL_PREFIX = '.codex-install-'
+
+// Install scratch is `<dataRoot>/.codex-install-<pid>-XXXXXX`; its runtime is renamed out before
+// use, so nothing outside the installing process ever reads it. Startup reaps scratch whose owner
+// is gone; the current process and any live owner keep theirs. `codex-managed.backup-*` is NOT
+// swept: a crash between the two renames in replaceDirectory leaves it as the only copy of the
+// previous install, and failed restores retain it for manual recovery (uninstall removes it).
+export const sweepAbandonedManagedCodexInstalls = (dataRoot: string): Promise<string[]> =>
+  sweepOwnedTemporaryDirectories(dataRoot, [MANAGED_CODEX_INSTALL_PREFIX], {
+    legacyMaxAgeMs: LEGACY_TEMPORARY_MAX_AGE_MS
+  })
 
 // Backups are always directories named `codex-managed.backup-<uuid>` (see replaceDirectory) —
 // match that exact shape so uninstall never deletes look-alike entries sharing the prefix.

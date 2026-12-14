@@ -5,6 +5,7 @@ import {
   specialistPackageReportFromPreview,
   type PackageDiagnostic,
   type SpecialistPackageReport,
+  type SpecialistPackagePreview,
   type SpecialistPackageCandidatePreview,
   type SpecialistPackageCatalogSnapshot,
   type SpecialistDeletePreview,
@@ -490,6 +491,30 @@ export class SpecialistPackageService {
     }
     this.notifyDeleteCommitted(request.id)
     return { status: 'deleted' }
+  }
+
+  async validateAttachment(
+    archiveBytes: Uint8Array
+  ): Promise<SpecialistPackagePreview & { contentSha256?: string }> {
+    const { preview, archiveFiles } = validateSpecialistZip(
+      archiveBytes,
+      await this.validationCatalog(),
+      this.options.parseSkillDocument
+    )
+    if (
+      !archiveFiles ||
+      !preview.summary ||
+      preview.diagnostics.some(({ severity }) => severity === 'error')
+    )
+      return preview
+    const members = archiveFiles.map(({ path, bytes }) => [
+      path,
+      createHash('sha256').update(bytes).digest('hex')
+    ])
+    return {
+      ...preview,
+      contentSha256: createHash('sha256').update(JSON.stringify(members)).digest('hex')
+    }
   }
 
   async preview(

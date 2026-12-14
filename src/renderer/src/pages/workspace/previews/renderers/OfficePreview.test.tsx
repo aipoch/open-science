@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { i18next } from '@/i18n'
 import type { PreviewFileItem } from '@/stores/preview-workbench-store'
+import { caseAttachmentPreviewPath } from '../../../../../../shared/case-attachments'
 import {
   OFFICE_PREVIEW_FRAME_MESSAGE_CHANNEL,
   OFFICE_PREVIEW_FRAME_MESSAGE_VERSION
@@ -117,6 +118,27 @@ describe('OfficePreviewRenderer', () => {
     )
     expect(container.querySelector('iframe')).not.toBeNull()
     expect(container.textContent).not.toContain("This file type isn't supported")
+  })
+
+  it('opens a case attachment Office file by its preview lease without a project or session', async () => {
+    const path = caseAttachmentPreviewPath(crypto.randomUUID(), 'att_report', 'a'.repeat(64))
+    await renderPreview(
+      createItem({
+        source: 'caseAttachment',
+        sessionId: '',
+        projectId: undefined,
+        managedFileId: undefined,
+        path
+      })
+    )
+    expect(open).toHaveBeenCalledWith(
+      expect.objectContaining({ source: 'caseAttachment', path, extension: 'docx' })
+    )
+    expect(open.mock.calls[0][0]).not.toHaveProperty('projectId')
+    expect(open.mock.calls[0][0]).not.toHaveProperty('sessionId')
+    expect(container.querySelector('iframe')).not.toBeNull()
+    await act(async () => root.render(null))
+    expect(close).toHaveBeenCalledWith('office-session-1')
   })
 
   beforeEach(() => {

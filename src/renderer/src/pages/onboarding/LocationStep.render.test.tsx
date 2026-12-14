@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { fireEvent, within } from '@testing-library/dom'
+import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../shared/web-caller-location'
+import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../../shared/web-event-connection'
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -25,6 +28,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  document.documentElement.removeAttribute(WEB_EVENT_SURFACE_ATTRIBUTE)
+  document.documentElement.removeAttribute(WEB_CALLER_LOCATION_ATTRIBUTE)
   act(() => root.unmount())
   container.remove()
   document.body.innerHTML = ''
@@ -124,6 +129,32 @@ describe('LocationStep', () => {
     expect(window.api.storage.inspectDataRoot).toHaveBeenCalledWith('/mnt/data')
     expect(container.textContent).toContain('/mnt/data/OpenScience')
     expect(container.textContent).toContain('Open-Science will restart to set this up')
+  })
+
+  it('inspects a typed local Web directory and waits for restart confirmation', async () => {
+    document.documentElement.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
+    document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'local')
+    vi.mocked(window.api.storage.inspectDataRoot).mockResolvedValue({
+      kind: 'move',
+      dataRoot: '/mnt/data/OpenScience'
+    })
+    await renderStep()
+    await clickButton(/^change$/i)
+    const dialog = within(document.body).getByRole('dialog')
+    const input = within(dialog).getByRole('textbox')
+    act(() => fireEvent.change(input, { target: { value: 'relative' } }))
+    await clickButton(/^select$/i)
+    expect(within(dialog).getByRole('alert')).toBeDefined()
+    expect(window.api.storage.inspectDataRoot).not.toHaveBeenCalled()
+    act(() => fireEvent.change(input, { target: { value: '/mnt/data' } }))
+    await clickButton(/^select$/i)
+    expect(window.api.storage.pickDirectory).not.toHaveBeenCalled()
+    expect(window.api.storage.inspectDataRoot).toHaveBeenCalledWith('/mnt/data')
+    await clickButton(/^continue$/i)
+    expect(within(document.body).getByRole('alertdialog').textContent).toContain(
+      '/mnt/data/OpenScience'
+    )
+    expect(window.api.storage.setDataRootAndRelaunch).not.toHaveBeenCalled()
   })
 
   it('Browse with an adopt path shows the used-as-is note', async () => {

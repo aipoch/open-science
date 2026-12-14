@@ -58,7 +58,7 @@ export type OfficePreviewCommands = {
 }
 
 export function createOfficePreviewCommands(
-  resources: Pick<ManagedPreviewResources, 'inspect' | 'acquire' | 'release' | 'releaseOwner'>,
+  resources: Pick<ManagedPreviewResources, 'inspect' | 'acquire' | 'release'>,
   registry: ManagedPreviewOwnerRegistry,
   report: (clientId: string, state: OfficePreviewRuntimeState) => void,
   previewHost: OfficePreviewHost = {
@@ -77,12 +77,19 @@ export function createOfficePreviewCommands(
     { clientId: string; lease: ApplicationCallerLease; release(): void }
   >()
   const supervisor = new OfficePreviewSupervisor({
-    inspectResource: (request) => resources.inspect(getOfficeManagedPreviewRequest(request)),
+    inspectResource: (request, ownerId) =>
+      ownerId === undefined
+        ? resources.inspect(getOfficeManagedPreviewRequest(request))
+        : resources.inspect(getOfficeManagedPreviewRequest(request), ownerId),
     acquireResource: (ownerId, request, snapshot, maxBytes) =>
       resources.acquire(ownerId, getOfficeManagedPreviewRequest(request), { snapshot, maxBytes }),
     releaseResource: (ownerId, resourceId) => {
-      if (callers.has(ownerId)) resources.release(ownerId, { resourceId })
-      else resources.releaseOwner(ownerId)
+      try {
+        resources.release(ownerId, { resourceId })
+      } catch (error) {
+        // The shared registry may have already revoked this specific resource on caller teardown.
+        if (callers.has(ownerId)) throw error
+      }
     },
     createSessionId: randomUUID,
     createRuntimeUrl: createOfficePreviewRuntimeUrl,

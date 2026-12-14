@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -63,6 +63,7 @@ const makeController = (
   },
   runtime: {
     applicationEvents?: ApplicationEventSource
+    dictationAvailable?: boolean
     taskAgent?: TaskAgentPort
     computePreferences?: TaskComputePreferencePort
   } = {}
@@ -90,6 +91,7 @@ const makeController = (
     applicationCommands,
     requestQuit,
     applicationEvents: runtime.applicationEvents ?? new ApplicationEventHub(),
+    dictationAvailable: runtime.dictationAvailable ?? true,
     taskAgent: runtime.taskAgent ?? ({} as never),
     computePreferences: runtime.computePreferences ?? {
       withReservation: async (providerIds, operation) => operation([...new Set(providerIds)]),
@@ -328,6 +330,41 @@ describe('createWebServiceController', () => {
     )
     expect(h.controller.isRunning()).toBe(true)
     expect(h.controller.runningPort()).toBe(44100)
+  })
+
+  it('forwards the host engine capability instead of inferring it from Web files', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dictation-web-capability-'))
+    try {
+      await mkdir(join(root, 'app.asar.unpacked', 'resources'), { recursive: true })
+      await writeFile(join(root, 'app.asar.unpacked', 'resources', 'dictation.cjs'), '')
+      const appInfo = {
+        appPath: join(root, 'app.asar'),
+        appName: 'Open-Science',
+        appVersion: '9.9.9',
+        versions: { electron: 'e', chrome: 'c', node: 'n' },
+        pid: 4242
+      }
+      for (const [engine, worker] of [
+        [true, true],
+        [false, true],
+        [true, false]
+      ] as const) {
+        const { controller, lastOptions } = makeController(
+          { appInfo: () => ({ ...appInfo, appPath: worker ? appInfo.appPath : root }) },
+          vi.fn(),
+          undefined,
+          { dictationAvailable: engine }
+        )
+        try {
+          await controller.ensureStarted(44100, { attached: true })
+          expect(lastOptions().dictationAvailable).toBe(engine && worker)
+        } finally {
+          await controller.close()
+        }
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   it('keeps the bearer token out of daemon stdout when the service starts', async () => {

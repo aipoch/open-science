@@ -1,15 +1,13 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 // Only the Agent's choices are deterministic. Input materialization, Python execution,
 // Notebook history and artifact publication cross the production MCP boundaries.
+import { readUploadManifest } from './upload-manifest.mjs'
+
 export const researchPrompt = 'Plot the attached measurements as a bar chart.'
 
 export async function runResearchAnalysis(sessionId, prompt, withMcpClient, toolResult) {
-  const inputBlock = prompt.match(
-    /<open_science_notebook_inputs>\s*([\s\S]*?)\s*<\/open_science_notebook_inputs>/
-  )
-  const input =
-    inputBlock && JSON.parse(inputBlock[1]).find((item) => item.filename === 'measurements.csv')
-  if (!input)
+  const input = readUploadManifest(prompt).find(({ name }) => name === 'measurements.csv')
+  if (!input?.notebookPath)
     throw new Error('The uploaded measurements did not reach the Agent as a Notebook input.')
   const execution = await withMcpClient(sessionId, 'open-science-notebook', async (client) => {
     const { runtimes } = toolResult(

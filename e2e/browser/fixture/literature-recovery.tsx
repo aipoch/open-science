@@ -35,11 +35,11 @@ if (params.has('foreign-metadata')) {
   ) as Record<string, unknown>
 }
 const linkReferences: string[] = []
-const pendingLinkLookups: Array<() => void> = []
+const pendingLinkLookups: Array<(failed?: boolean) => void> = []
 Object.assign(window, {
   literatureLink: {
     references: linkReferences,
-    completeLookup: (index: number): void => pendingLinkLookups[index]()
+    completeLookup: (index: number, failed?: boolean): void => pendingLinkLookups[index](failed)
   }
 })
 let citationUnavailable = params.has('citation-unavailable')
@@ -151,7 +151,11 @@ window.api = {
     lookupMetadata: async (reference: string) => {
       linkReferences.push(reference)
       if (!params.has('citation-graph') || params.has('hold-paper-details'))
-        await new Promise<void>((resolve) => pendingLinkLookups.push(resolve))
+        await new Promise<void>((resolve, reject) =>
+          pendingLinkLookups.push((failed) =>
+            failed ? reject(new Error('Lookup unavailable')) : resolve()
+          )
+        )
       const arxiv = reference.startsWith('arxiv:')
       const scheme = arxiv
         ? 'arxiv'

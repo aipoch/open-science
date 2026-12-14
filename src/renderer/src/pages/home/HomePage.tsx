@@ -27,7 +27,7 @@ import {
   Trash2,
   X
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { isComputeJobTrackingStopped } from '@aipoch/compute'
 
@@ -268,6 +268,38 @@ const HomePage = ({
   const [markReadErrorSessionIds, setMarkReadErrorSessionIds] = useState<Set<string>>(
     () => new Set()
   )
+  const [projectsListEl, setProjectsListEl] = useState<HTMLDivElement | null>(null)
+  const [projectsListContentEl, setProjectsListContentEl] = useState<HTMLDivElement | null>(null)
+  const [projectsScrollCue, setProjectsScrollCue] = useState<{
+    canScrollUp: boolean
+    canScrollDown: boolean
+  }>({ canScrollUp: false, canScrollDown: false })
+
+  const updateProjectsScrollCue = useCallback((element: HTMLDivElement | null): void => {
+    if (!element) {
+      setProjectsScrollCue((current) =>
+        current.canScrollUp || current.canScrollDown
+          ? { canScrollUp: false, canScrollDown: false }
+          : current
+      )
+      return
+    }
+    const canScrollUp = element.scrollTop > 1
+    const canScrollDown = element.scrollTop + element.clientHeight < element.scrollHeight - 1
+    setProjectsScrollCue((current) =>
+      current.canScrollUp === canScrollUp && current.canScrollDown === canScrollDown
+        ? current
+        : { canScrollUp, canScrollDown }
+    )
+  }, [])
+
+  const handleProjectsListRef = useCallback(
+    (element: HTMLDivElement | null): void => {
+      setProjectsListEl(element)
+      updateProjectsScrollCue(element)
+    },
+    [updateProjectsScrollCue]
+  )
   const effectiveCatalogRecovery: SessionCatalogRecovery =
     catalogRecovery ??
     (hasCompleteSessionCatalog ? { kind: 'ready' } : { kind: 'repairable', reason: 'session-scan' })
@@ -480,6 +512,19 @@ const HomePage = ({
         : 0,
     [persistedSessions, projectToDelete]
   )
+
+  useEffect(() => {
+    if (!projectsListEl) return
+    const frame = requestAnimationFrame(() => updateProjectsScrollCue(projectsListEl))
+    if (typeof ResizeObserver === 'undefined') return () => cancelAnimationFrame(frame)
+    const observer = new ResizeObserver(() => updateProjectsScrollCue(projectsListEl))
+    observer.observe(projectsListEl)
+    if (projectsListContentEl) observer.observe(projectsListContentEl)
+    return () => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+    }
+  }, [projectsListEl, projectsListContentEl, projectSummaries.length, updateProjectsScrollCue])
 
   useEffect(() => {
     // Keep queued navigation intact while Home is the inactive onboarding backdrop.
@@ -1044,191 +1089,235 @@ const HomePage = ({
                         </Button>
                       </div>
                     ) : (
-                      <div className={listCardClassName}>
-                        {projectSummaries.map(
-                          ({
-                            project,
-                            sessionCount,
-                            runningCount,
-                            waitingCount,
-                            lastActivityAt
-                          }) => (
-                            <div
-                              key={project.id}
-                              className={cn(rowClassName, 'relative')}
-                              title={project.description || project.name}
-                            >
-                              <button
-                                type="button"
-                                className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left after:absolute after:inset-0 after:rounded-[inherit]"
-                                onClick={() => openProject(project.id, 'user')}
-                              >
-                                <span className="min-w-0 truncate font-semibold text-text-000">
-                                  {project.name}
-                                </span>
-                                {project.pinned ? (
-                                  <>
-                                    <Star
-                                      className="size-4 shrink-0 fill-current text-session-waiting"
-                                      strokeWidth={2}
-                                      aria-hidden="true"
-                                    />
-                                    <span className="sr-only">{t('Pinned project')}</span>
-                                  </>
-                                ) : null}
-                                {project.isExample ? (
-                                  <span className="shrink-0 rounded bg-bg-300 px-1.5 py-0.5 text-[10px] font-medium text-text-100">
-                                    {t('Example')}
-                                  </span>
-                                ) : null}
-                                {hasCompleteSessionCatalog && waitingCount > 0 ? (
-                                  <span
-                                    className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-session-waiting"
-                                    aria-label={t('{{count}} waiting on you', {
-                                      count: waitingCount
-                                    })}
-                                  >
-                                    <span
-                                      className="size-1.5 rounded-full bg-session-waiting motion-safe:animate-pulse"
-                                      aria-hidden="true"
-                                    />
-                                    <span aria-hidden="true">{waitingCount}</span>
-                                  </span>
-                                ) : null}
-                                {hasCompleteSessionCatalog && runningCount > 0 ? (
-                                  <span
-                                    className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-session-running"
-                                    aria-label={t('{{count}} running', { count: runningCount })}
-                                  >
-                                    <LoaderCircle
-                                      className="size-3 animate-spin motion-reduce:animate-none"
-                                      strokeWidth={2}
-                                      aria-hidden="true"
-                                    />
-                                    <span aria-hidden="true">{runningCount}</span>
-                                  </span>
-                                ) : null}
-                              </button>
-                              <span className="hidden shrink-0 text-xs text-text-100 sm:inline">
-                                {hasCompleteSessionCatalog
-                                  ? t('{{count}} sessions', {
-                                      defaultValue_one: '{{count}} session',
-                                      count: sessionCount
-                                    })
-                                  : t('Session count unavailable')}
-                              </span>
-                              {showArtifactCounts && artifactCounts.has(project.id) ? (
-                                <span className="hidden shrink-0 tabular-nums text-xs text-text-100 sm:inline">
-                                  {t('{{count}} artifacts', {
-                                    defaultValue_one: '{{count}} artifact',
-                                    count: artifactCounts.get(project.id)
-                                  })}
-                                </span>
-                              ) : null}
-                              <span className="hidden w-8 shrink-0 text-right text-xs text-text-000 sm:inline">
-                                {relativeTime(lastActivityAt)}
-                              </span>
-                              <DropdownMenu>
-                                <DropdownMenuTrigger asChild>
+                      // Match the full 5-item Recent sessions card height (5 * 3.625rem rows + 0.75rem
+                      // card padding = 18.875rem / 302px). Project rows stay 54px on both fine-pointer
+                      // (28px action + 2*13px padding) and coarse-pointer (44px action + 2*5px padding)
+                      // so 5 rows fit cleanly and 6+ rows reveal ~5.5 rows.
+                      <div
+                        data-projects-list-card
+                        className="group/projects-card relative overflow-hidden rounded-2xl bg-bg-000 shadow-card"
+                      >
+                        <div
+                          ref={handleProjectsListRef}
+                          data-projects-list
+                          onScroll={(event) => updateProjectsScrollCue(event.currentTarget)}
+                          className="scrollbar-thin-visible max-h-[18.875rem] overflow-y-auto p-1.5"
+                        >
+                          <div ref={setProjectsListContentEl} data-projects-list-content>
+                            {projectSummaries.map(
+                              ({
+                                project,
+                                sessionCount,
+                                runningCount,
+                                waitingCount,
+                                lastActivityAt
+                              }) => (
+                                <div
+                                  key={project.id}
+                                  className={cn(
+                                    rowClassName,
+                                    'relative py-[13px] [@media(pointer:coarse)]:py-[5px]'
+                                  )}
+                                  title={project.description || project.name}
+                                >
                                   <button
                                     type="button"
-                                    className={cn(rowActionClassName, 'relative z-10')}
-                                    aria-label={t('Open actions for {{name}}', {
-                                      name: project.name
-                                    })}
+                                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left after:absolute after:inset-0 after:rounded-[inherit]"
+                                    onClick={() => openProject(project.id, 'user')}
                                   >
-                                    <MoreVertical
-                                      className="size-3.5"
-                                      strokeWidth={2}
-                                      aria-hidden="true"
-                                    />
+                                    <span className="min-w-0 truncate font-semibold text-text-000">
+                                      {project.name}
+                                    </span>
+                                    {project.pinned ? (
+                                      <>
+                                        <Star
+                                          className="size-4 shrink-0 fill-current text-session-waiting"
+                                          strokeWidth={2}
+                                          aria-hidden="true"
+                                        />
+                                        <span className="sr-only">{t('Pinned project')}</span>
+                                      </>
+                                    ) : null}
+                                    {project.isExample ? (
+                                      <span className="shrink-0 rounded bg-bg-300 px-1.5 py-0.5 text-[10px] font-medium text-text-100">
+                                        {t('Example')}
+                                      </span>
+                                    ) : null}
+                                    {hasCompleteSessionCatalog && waitingCount > 0 ? (
+                                      <span
+                                        className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-session-waiting"
+                                        aria-label={t('{{count}} waiting on you', {
+                                          count: waitingCount
+                                        })}
+                                      >
+                                        <span
+                                          className="size-1.5 rounded-full bg-session-waiting motion-safe:animate-pulse"
+                                          aria-hidden="true"
+                                        />
+                                        <span aria-hidden="true">{waitingCount}</span>
+                                      </span>
+                                    ) : null}
+                                    {hasCompleteSessionCatalog && runningCount > 0 ? (
+                                      <span
+                                        className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-session-running"
+                                        aria-label={t('{{count}} running', { count: runningCount })}
+                                      >
+                                        <LoaderCircle
+                                          className="size-3 animate-spin motion-reduce:animate-none"
+                                          strokeWidth={2}
+                                          aria-hidden="true"
+                                        />
+                                        <span aria-hidden="true">{runningCount}</span>
+                                      </span>
+                                    ) : null}
                                   </button>
-                                </DropdownMenuTrigger>
-                                <DropdownMenuContent
-                                  aria-label={t('Project actions')}
-                                  className="w-max min-w-0"
-                                  align="end"
-                                  sideOffset={6}
-                                >
-                                  <DropdownMenuItem
-                                    className="gap-2"
-                                    disabled={pinningProjectIds.has(project.id)}
-                                    onSelect={() => toggleProjectPin(project)}
-                                  >
-                                    <Star
-                                      className={cn('size-4', project.pinned && 'fill-current')}
-                                      strokeWidth={2}
-                                      aria-hidden="true"
-                                    />
-                                    {t(project.pinned ? 'Unpin project' : 'Pin project')}
-                                  </DropdownMenuItem>
-                                  <DropdownMenuItem
-                                    className="gap-2"
-                                    onSelect={() => openEditDialog(project)}
-                                  >
-                                    <Settings
-                                      className="size-4"
-                                      strokeWidth={2}
-                                      aria-hidden="true"
-                                    />
-                                    {t('Settings')}
-                                  </DropdownMenuItem>
-                                  <DropdownMenuItem
-                                    className="gap-2"
-                                    disabled={
-                                      !canArchiveProject(project) ||
-                                      archivingProjectIds.has(project.id)
-                                    }
-                                    aria-describedby={
-                                      archiveUnavailableReason(project)
-                                        ? `archive-reason-${project.id}`
-                                        : undefined
-                                    }
-                                    onSelect={() => archiveProject(project)}
-                                  >
-                                    <Archive
-                                      className="size-4"
-                                      strokeWidth={2}
-                                      aria-hidden="true"
-                                    />
-                                    {/* The verb. Bare 'Archive' is the noun (a .zip) in the file browser. */}
-                                    {archivingProjectIds.has(project.id)
-                                      ? t('Archiving…')
-                                      : t('Archive', { context: 'verb' })}
-                                  </DropdownMenuItem>
-                                  {archiveUnavailableReason(project) ? (
-                                    <p
-                                      id={`archive-reason-${project.id}`}
-                                      className="max-w-64 px-2 pb-2 text-xs text-muted-foreground"
-                                    >
-                                      {archiveUnavailableReason(project)}
-                                    </p>
+                                  <span className="hidden shrink-0 text-xs text-text-100 sm:inline">
+                                    {hasCompleteSessionCatalog
+                                      ? t('{{count}} sessions', {
+                                          defaultValue_one: '{{count}} session',
+                                          count: sessionCount
+                                        })
+                                      : t('Session count unavailable')}
+                                  </span>
+                                  {showArtifactCounts && artifactCounts.has(project.id) ? (
+                                    <span className="hidden shrink-0 tabular-nums text-xs text-text-100 sm:inline">
+                                      {t('{{count}} artifacts', {
+                                        defaultValue_one: '{{count}} artifact',
+                                        count: artifactCounts.get(project.id)
+                                      })}
+                                    </span>
                                   ) : null}
-                                  <DropdownMenuSeparator />
-                                  <DropdownMenuItem
-                                    className="gap-2 text-danger-000 data-[highlighted]:bg-danger-900 data-[highlighted]:text-danger-000"
-                                    disabled={!canDeleteProjects}
-                                    aria-describedby={
-                                      !canDeleteProjects ? `delete-reason-${project.id}` : undefined
-                                    }
-                                    onSelect={() => openDeleteDialog(project)}
-                                  >
-                                    <Trash2 className="size-4" strokeWidth={2} aria-hidden="true" />
-                                    {t('Delete')}
-                                  </DropdownMenuItem>
-                                  {!canDeleteProjects ? (
-                                    <p
-                                      id={`delete-reason-${project.id}`}
-                                      className="max-w-64 px-2 pb-2 text-xs text-muted-foreground"
+                                  <span className="hidden min-w-8 shrink-0 whitespace-nowrap text-right text-xs tabular-nums text-text-000 sm:inline">
+                                    {relativeTime(lastActivityAt)}
+                                  </span>
+                                  <DropdownMenu>
+                                    <DropdownMenuTrigger asChild>
+                                      <button
+                                        type="button"
+                                        className={cn(rowActionClassName, 'relative z-10')}
+                                        aria-label={t('Open actions for {{name}}', {
+                                          name: project.name
+                                        })}
+                                      >
+                                        <MoreVertical
+                                          className="size-3.5"
+                                          strokeWidth={2}
+                                          aria-hidden="true"
+                                        />
+                                      </button>
+                                    </DropdownMenuTrigger>
+                                    <DropdownMenuContent
+                                      aria-label={t('Project actions')}
+                                      className="w-max min-w-0"
+                                      align="end"
+                                      sideOffset={6}
                                     >
-                                      {t('Retry project recovery before deleting projects.')}
-                                    </p>
-                                  ) : null}
-                                </DropdownMenuContent>
-                              </DropdownMenu>
-                            </div>
-                          )
-                        )}
+                                      <DropdownMenuItem
+                                        className="gap-2"
+                                        disabled={pinningProjectIds.has(project.id)}
+                                        onSelect={() => toggleProjectPin(project)}
+                                      >
+                                        <Star
+                                          className={cn('size-4', project.pinned && 'fill-current')}
+                                          strokeWidth={2}
+                                          aria-hidden="true"
+                                        />
+                                        {t(project.pinned ? 'Unpin project' : 'Pin project')}
+                                      </DropdownMenuItem>
+                                      <DropdownMenuItem
+                                        className="gap-2"
+                                        onSelect={() => openEditDialog(project)}
+                                      >
+                                        <Settings
+                                          className="size-4"
+                                          strokeWidth={2}
+                                          aria-hidden="true"
+                                        />
+                                        {t('Settings')}
+                                      </DropdownMenuItem>
+                                      <DropdownMenuItem
+                                        className="gap-2"
+                                        disabled={
+                                          !canArchiveProject(project) ||
+                                          archivingProjectIds.has(project.id)
+                                        }
+                                        aria-describedby={
+                                          archiveUnavailableReason(project)
+                                            ? `archive-reason-${project.id}`
+                                            : undefined
+                                        }
+                                        onSelect={() => archiveProject(project)}
+                                      >
+                                        <Archive
+                                          className="size-4"
+                                          strokeWidth={2}
+                                          aria-hidden="true"
+                                        />
+                                        {/* The verb. Bare 'Archive' is the noun (a .zip) in the file browser. */}
+                                        {archivingProjectIds.has(project.id)
+                                          ? t('Archiving…')
+                                          : t('Archive', { context: 'verb' })}
+                                      </DropdownMenuItem>
+                                      {archiveUnavailableReason(project) ? (
+                                        <p
+                                          id={`archive-reason-${project.id}`}
+                                          className="max-w-64 px-2 pb-2 text-xs text-muted-foreground"
+                                        >
+                                          {archiveUnavailableReason(project)}
+                                        </p>
+                                      ) : null}
+                                      <DropdownMenuSeparator />
+                                      <DropdownMenuItem
+                                        className="gap-2 text-danger-000 data-[highlighted]:bg-danger-900 data-[highlighted]:text-danger-000"
+                                        disabled={!canDeleteProjects}
+                                        aria-describedby={
+                                          !canDeleteProjects
+                                            ? `delete-reason-${project.id}`
+                                            : undefined
+                                        }
+                                        onSelect={() => openDeleteDialog(project)}
+                                      >
+                                        <Trash2
+                                          className="size-4"
+                                          strokeWidth={2}
+                                          aria-hidden="true"
+                                        />
+                                        {t('Delete')}
+                                      </DropdownMenuItem>
+                                      {!canDeleteProjects ? (
+                                        <p
+                                          id={`delete-reason-${project.id}`}
+                                          className="max-w-64 px-2 pb-2 text-xs text-muted-foreground"
+                                        >
+                                          {t('Retry project recovery before deleting projects.')}
+                                        </p>
+                                      ) : null}
+                                    </DropdownMenuContent>
+                                  </DropdownMenu>
+                                </div>
+                              )
+                            )}
+                          </div>
+                        </div>
+                        {/* Suppress edge fades while keyboard focus is inside so outlines stay clear. */}
+                        <div
+                          data-projects-scroll-fade="top"
+                          data-visible={projectsScrollCue.canScrollUp ? 'true' : 'false'}
+                          aria-hidden="true"
+                          className={cn(
+                            'scroll-edge-fade-top pointer-events-none absolute inset-x-0 top-0 z-10 h-8 transition-opacity duration-200 ease-out group-has-[:focus-visible]/projects-card:opacity-0 motion-reduce:transition-none',
+                            projectsScrollCue.canScrollUp ? 'opacity-100' : 'opacity-0'
+                          )}
+                        />
+                        <div
+                          data-projects-scroll-fade="bottom"
+                          data-visible={projectsScrollCue.canScrollDown ? 'true' : 'false'}
+                          aria-hidden="true"
+                          className={cn(
+                            'scroll-edge-fade-bottom pointer-events-none absolute inset-x-0 bottom-0 z-10 h-10 transition-opacity duration-200 ease-out group-has-[:focus-visible]/projects-card:opacity-0 motion-reduce:transition-none',
+                            projectsScrollCue.canScrollDown ? 'opacity-100' : 'opacity-0'
+                          )}
+                        />
                       </div>
                     )}
                   </section>
@@ -1275,7 +1364,7 @@ const HomePage = ({
                                 {projectNames.get(session.projectId) ?? t('Unknown project')}
                               </span>
                             </span>
-                            <span className="shrink-0 text-xs text-text-000">
+                            <span className="shrink-0 whitespace-nowrap text-xs tabular-nums text-text-000">
                               {relativeTime(session.updatedAt)}
                             </span>
                           </button>

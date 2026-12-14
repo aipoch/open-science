@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 
 type LinkFixture = {
-  literatureLink: { references: string[]; completeLookup(index: number): void }
+  literatureLink: { references: string[]; completeLookup(index: number, failed?: boolean): void }
   literatureRecovery: { commands: Array<{ kind: string }> }
 }
 
@@ -15,7 +15,7 @@ for (const [url, reference, label] of [
     await page.getByRole('button', { name: 'Add', exact: true }).click()
     await page.getByRole('menuitem', { name: 'Add from identifiers or links', exact: true }).click()
     await page.getByLabel('DOI, arXiv, PMID, PMCID or links', { exact: true }).fill(url)
-    await page.getByRole('button', { name: 'Find reference', exact: true }).click()
+    await page.getByRole('button', { name: 'Find references', exact: true }).click()
     await expect
       .poll(() => page.evaluate(() => (window as unknown as LinkFixture).literatureLink.references))
       .toEqual([reference])
@@ -37,6 +37,30 @@ for (const foreign of [false, true]) {
     await page.getByRole('button', { name: 'Add', exact: true }).click()
     await page.getByRole('menuitem', { name: 'Add from identifiers or links', exact: true }).click()
     const input = page.getByLabel('DOI, arXiv, PMID, PMCID or links', { exact: true })
+    if (!foreign) {
+      await page.setViewportSize({ width: 375, height: 640 })
+      await input.fill(Array.from({ length: 100 }, (_, i) => `10.1234/paper-${i}`).join('\n'))
+      await expect(page.getByText('Lines: 100 / 100')).toBeVisible()
+      expect(await input.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(
+        true
+      )
+      await expect(page.getByRole('button', { name: 'Find references' })).toBeInViewport()
+      await input.press('ControlOrMeta+Enter')
+      const queue = page.getByRole('table', { name: 'Lookup results' })
+      await expect(queue.getByRole('rowheader')).toHaveCount(100)
+      await queue.getByRole('rowheader').last().scrollIntoViewIfNeeded()
+      await expect(
+        page.getByRole('status').filter({ hasText: 'Completed 0/100 · 100 remaining' })
+      ).toBeInViewport()
+      await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeInViewport()
+      await page.keyboard.press('Escape')
+      await page.reload()
+      await page.getByRole('button', { name: 'All references', exact: true }).click()
+      await page.getByRole('button', { name: 'Add', exact: true }).click()
+      await page
+        .getByRole('menuitem', { name: 'Add from identifiers or links', exact: true })
+        .click()
+    }
     await input.fill('10.1234/paper\ninvalid\nhttps://pubmed.ncbi.nlm.nih.gov/35486828/')
     await input.press('ControlOrMeta+Enter')
     await expect
@@ -44,13 +68,41 @@ for (const foreign of [false, true]) {
         page.evaluate(() => (window as unknown as LinkFixture).literatureLink.references.length)
       )
       .toBe(1)
+    await expect(
+      page.getByRole('status').filter({ hasText: 'Completed 1/3 · 2 remaining' })
+    ).toBeInViewport()
+    const queue = page.getByRole('table', { name: 'Lookup results' })
+    await expect(input).toBeHidden()
+    await expect(queue.getByRole('cell')).toHaveText(['Searching…', 'Lookup failed', 'Queued'])
+    await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeInViewport()
     await page.evaluate(() => (window as unknown as LinkFixture).literatureLink.completeLookup(0))
     await expect
       .poll(() =>
         page.evaluate(() => (window as unknown as LinkFixture).literatureLink.references.length)
       )
       .toBe(2)
-    await page.evaluate(() => (window as unknown as LinkFixture).literatureLink.completeLookup(1))
+    await expect(
+      page.getByRole('status').filter({ hasText: 'Completed 2/3 · 1 remaining' })
+    ).toBeInViewport()
+    await page.evaluate(
+      (fail) => (window as unknown as LinkFixture).literatureLink.completeLookup(1, fail),
+      !foreign
+    )
+    if (!foreign) {
+      const row = queue.getByRole('row').filter({ hasText: '35486828' })
+      await expect(page.getByRole('button', { name: 'Find references' })).toHaveCount(0)
+      await row.getByRole('button', { name: 'Retry' }).click()
+      await expect(row.getByText('Searching…', { exact: true })).toBeVisible()
+      await expect(row).toBeFocused()
+      await expect(page.getByRole('button', { name: 'Review references' })).toBeDisabled()
+      expect(
+        await page.evaluate(() => (window as unknown as LinkFixture).literatureLink.references)
+      ).toEqual(['10.1234/paper', 'pmid:35486828', 'pmid:35486828'])
+      await page.evaluate(() => (window as unknown as LinkFixture).literatureLink.completeLookup(2))
+      await expect(
+        row.getByText('Open access methods for biomedical literature review')
+      ).toBeVisible()
+    }
     await expect(page.getByText('invalid', { exact: true })).toBeVisible()
     if (!foreign) {
       await page.setViewportSize({ width: 375, height: 812 })
@@ -82,8 +134,24 @@ for (const foreign of [false, true]) {
       )
     expect(await readImports()).toEqual([])
     await page.getByRole('button', { name: 'Review references', exact: true }).click()
-    const commit = page.getByRole('button', { name: 'Import references', exact: true })
+    const commit = page.getByRole('button', { name: 'Import selected', exact: true })
     await expect(commit).toBeEnabled()
+    const review = page.getByRole('dialog', { name: 'Import references', exact: true })
+    const firstReference = review.getByRole('checkbox').first()
+    await expect(firstReference).toBeInViewport()
+    const settings = review.getByText('Import settings', { exact: true })
+    const policy = review.getByRole('combobox', { name: 'When identifiers match' })
+    await expect(policy).toBeHidden()
+    await settings.focus()
+    await page.keyboard.press('Enter')
+    await expect(policy).toBeVisible()
+    await page.keyboard.press('Enter')
+    await expect(policy).toBeHidden()
+    await expect(firstReference).toBeChecked()
+    const panelBounds = await review.boundingBox()
+    const rowBounds = await firstReference.boundingBox()
+    expect(rowBounds!.y - panelBounds!.y).toBeLessThan(200)
+    await expect(commit).toBeInViewport()
     const previews = await readImports()
     expect(previews.map((request) => request.mode)).toEqual(['preview'])
     expect(previews[0].items).toHaveLength(2)
@@ -126,7 +194,8 @@ test('linked reference keyboard flow ignores composing Enter and late results af
     await page.evaluate(() => (window as unknown as LinkFixture).literatureLink.references)
   ).toEqual([])
   await input.press('ControlOrMeta+Enter')
-  await expect(page.getByRole('button', { name: 'Searching…', exact: true })).toBeDisabled()
+  await expect(input).toBeHidden()
+  await expect(page.getByRole('status').filter({ hasText: 'Searching…' })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(add).toBeFocused()
@@ -215,8 +284,8 @@ for (const viewport of [
     await page
       .getByLabel('DOI, arXiv, PMID, PMCID or links', { exact: true })
       .fill('https://arxiv.org/abs/2401.12345v2')
-    await expect(page.getByText('Versioned arXiv links use the latest metadata.')).toBeVisible()
-    await page.getByRole('button', { name: 'Find reference', exact: true }).click()
+    await expect(page.getByText('Versioned arXiv links use the latest metadata.')).toHaveCount(0)
+    await page.getByRole('button', { name: 'Find references', exact: true }).click()
     await expect
       .poll(() =>
         page.evaluate(() => (window as unknown as LinkFixture).literatureLink.references.length)

@@ -164,6 +164,7 @@ const withoutTrustedTurnContext = <
     executionInvocationId,
     rootExecutionId,
     registeredInputFiles,
+    historicalInputCandidates,
     registeredHelperSkillIds,
     inputRunLeaseId,
     ...publicRequest
@@ -172,6 +173,7 @@ const withoutTrustedTurnContext = <
   void rootExecutionId
   void executionInvocationId
   void registeredInputFiles
+  void historicalInputCandidates
   void registeredHelperSkillIds
   void inputRunLeaseId
   return publicRequest as Request

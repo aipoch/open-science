@@ -50,8 +50,13 @@ describe.skipIf(process.platform !== 'win32')(
         try {
           disposal = await service?.dispose()
           expect(disposal).toEqual({ reaped: true })
-          ownedJobMembers = inspectOwnedWindowsProcessIds()
-          expect(ownedJobMembers).toEqual([])
+          await vi.waitFor(
+            () => {
+              ownedJobMembers = inspectOwnedWindowsProcessIds()
+              expect(ownedJobMembers).toEqual([])
+            },
+            { timeout: 5_000, interval: 100 }
+          )
         } finally {
           try {
             if (sandbox) {

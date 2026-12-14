@@ -80,6 +80,13 @@ const SHELL_CLEANUP_INCOMPLETE_MESSAGE =
   'SHELL_CLEANUP_INCOMPLETE: Shell execution cleanup did not complete; the result is not trusted.'
 const SHELL_NETWORK_TRANSPORT_UNSUPPORTED_PREFIX = 'WSL2_NETWORK_TRANSPORT_UNSUPPORTED:'
 
+const shellStopFailureFor = (
+  evidence: NotebookSandboxCleanupResult
+): NonNullable<NotebookShellResult['stopFailure']> => ({
+  stage: !evidence.processesTerminated ? 'process' : !evidence.networkClosed ? 'network' : 'files',
+  ...(evidence.temporaryCleanupPath ? { path: evidence.temporaryCleanupPath } : {})
+})
+
 // Result of one bash_execute run. No status/traceback classification: the shell is
 // expected to fail non-zero sometimes, so the caller inspects exitCode directly instead of a
 // completed/failed status flag.
@@ -634,7 +641,9 @@ const runShellCommand = (
       child: ChildProcessWithoutNullStreams,
       windowsProcessControl?: WindowsShellProcessControl
     ) => void
-    onCleanupRetry?: (retry: () => Promise<boolean>) => void
+    onCleanupRetry?: (
+      retry: (requestTermination?: boolean) => Promise<NotebookSandboxCleanupResult>
+    ) => void
     configRoot?: string
   }
 ): Promise<NotebookShellResult> => {
@@ -722,17 +731,24 @@ const runShellCommand = (
           : ''),
       exitCode: null,
       errorCode: 'shell-cleanup-incomplete',
+      ...(cleanupEvidence ? { stopFailure: shellStopFailureFor(cleanupEvidence) } : {}),
+      ...(cleanupEvidence?.temporaryCleanupId
+        ? { temporaryCleanupId: cleanupEvidence.temporaryCleanupId }
+        : {}),
       recovery: { execution, retryAfter: 'cleanup-verified' }
     })
 
     if (options.signal?.aborted) {
       endSandboxExecution?.()
-      let cleanupResult: NotebookSandboxCleanupResult | undefined
-      try {
-        cleanupResult = await cleanupSandboxWithRetry(
+      const cleanupAbortedLaunch = (): Promise<NotebookSandboxCleanupResult> =>
+        cleanupSandboxWithRetry(
           'cancel',
           withNotebookSandboxProcessState({ processesTerminated: true }, 'never-started')
         )
+      options.onCleanupRetry?.(cleanupAbortedLaunch)
+      let cleanupResult: NotebookSandboxCleanupResult | undefined
+      try {
+        cleanupResult = await cleanupAbortedLaunch()
       } catch {
         cleanupResult = undefined
       }
@@ -834,14 +850,15 @@ const runShellCommand = (
       launchOwnership?.abort()
       spawnAdmission?.notStarted()
       endSandboxExecution?.()
+      const cleanupFailedLaunch = (): Promise<NotebookSandboxCleanupResult> =>
+        cleanupSandboxWithRetry(
+          'spawn-failed',
+          withNotebookSandboxProcessState({ processesTerminated: true }, 'never-started')
+        )
+      options.onCleanupRetry?.(cleanupFailedLaunch)
       let complete = false
       try {
-        complete = cleanupCompleted(
-          await cleanupSandboxWithRetry(
-            'spawn-failed',
-            withNotebookSandboxProcessState({ processesTerminated: true }, 'never-started')
-          )
-        )
+        complete = cleanupCompleted(await cleanupFailedLaunch())
       } catch {
         // The stable cleanup failure below preserves the executor's never-reject contract.
       }
@@ -1005,7 +1022,10 @@ const runShellCommand = (
               ...(!processesTerminated && confirmNativeTermination
                 ? {
                     confirmTermination: async () => {
-                      if (!nativeTreeReaped && (await confirmNativeTermination()))
+                      if (
+                        !nativeTreeReaped &&
+                        (await confirmNativeTermination().catch(() => false))
+                      )
                         nativeTreeReaped = true
                       if (nativeTreeReaped) releaseProcessOwnership?.()
                       return nativeTreeReaped
@@ -1036,7 +1056,13 @@ const runShellCommand = (
                     : 'termination-unknown'
               : 'termination-unknown'
           )
-          const retryCleanup = async (): Promise<boolean> => {
+          const retryCleanup = async (
+            requestTermination = false
+          ): Promise<NotebookSandboxCleanupResult> => {
+            // Admission can verify the original proof. Only an explicit stop can request it again.
+            if (requestTermination && !nativeTreeReaped && requestNativeTermination) {
+              nativeTreeReaped = await requestNativeTermination().catch(() => false)
+            }
             const outcome =
               nativeTreeReaped && !processesTerminated
                 ? withNotebookSandboxProcessState(
@@ -1044,12 +1070,12 @@ const runShellCommand = (
                     'started-and-reaped'
                   )
                 : cleanupOutcome
-            const done = cleanupCompleted(await cleanupSandboxWithRetry(cleanupReason, outcome))
-            if (done) releaseProcessOwnership?.()
-            return done
+            const evidence = await cleanupSandboxWithRetry(cleanupReason, outcome)
+            if (cleanupCompleted(evidence)) releaseProcessOwnership?.()
+            return evidence
           }
           options.onCleanupRetry?.(retryCleanup)
-          complete = await retryCleanup()
+          complete = cleanupCompleted(await retryCleanup())
         } catch {
           complete = false
         }
@@ -1376,7 +1402,9 @@ class NotebookShellProcessAdapter implements NotebookShellProcess {
             session.monitoredProcess.identity !== processIdentity
           )
             return { reaped: false, error: new Error(SHELL_CLEANUP_INCOMPLETE_MESSAGE) }
-          const result = await session.shutdown(force ? processIdentity : undefined)
+          const result = await session.shutdown({
+            forceIdentity: force ? processIdentity : undefined
+          })
           if (result.reaped && this.sessions.get(key) === session) this.sessions.delete(key)
           return result
         }
@@ -1405,7 +1433,10 @@ class NotebookShellProcessAdapter implements NotebookShellProcess {
               session.monitoredProcess?.identity !== observed.identity
             )
               throw new Error('Shell process changed. Refresh the list.')
-            const result = await session.shutdown(force ? observed.identity : undefined)
+            const result = await session.shutdown({
+              forceIdentity: force ? observed.identity : undefined,
+              requestTermination: true
+            })
             if (!result.reaped) throw new Error(SHELL_CLEANUP_INCOMPLETE_MESSAGE)
             if (this.sessions.get(key) === session) this.sessions.delete(key)
           }
@@ -1538,11 +1569,12 @@ class NotebookShellProcessAdapter implements NotebookShellProcess {
             if (!(error instanceof ShellPreparationError)) throw error
             return {
               completion: Promise.resolve(error.result),
-              retryCleanup: error.retryCleanup,
+              retryCleanup: async () => ({ complete: (await error.retryCleanup?.()) === true }),
               beginExecution: () => () => undefined
             }
           }
-          let retryCleanup: (() => Promise<boolean>) | undefined
+          let retryCleanup:
+            ((requestTermination?: boolean) => Promise<NotebookSandboxCleanupResult>) | undefined
           return {
             memoryProbe: preparedLaunch.sandboxed?.memoryProbe,
             completion: runShellCommand({
@@ -1572,7 +1604,18 @@ class NotebookShellProcessAdapter implements NotebookShellProcess {
             },
             annotateStderr: (stderr, stdout) =>
               preparedLaunch.sandboxed?.annotateStderr(stderr, stdout) ?? stderr,
-            retryCleanup: async () => (await retryCleanup?.()) ?? false
+            retryCleanup: async (requestTermination) => {
+              const result = await retryCleanup?.(requestTermination)
+              if (!result) return { complete: false }
+              const complete =
+                result.processesTerminated &&
+                result.networkClosed &&
+                result.temporaryResourcesRemoved
+              return {
+                complete,
+                ...(!complete ? { failure: shellStopFailureFor(result) } : {})
+              }
+            }
           }
         },
         async (cell) => {

@@ -548,7 +548,7 @@ beforeEach(() => {
 afterEach(async () => {
   vi.unstubAllEnvs()
   if (cwdDir) {
-    await rm(cwdDir, { recursive: true, force: true })
+    await rm(cwdDir, { recursive: true, force: true, maxRetries: 5 })
     cwdDir = undefined
   }
 })

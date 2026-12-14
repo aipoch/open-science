@@ -18,6 +18,8 @@ export function assertResearchVideoPlayerSize(bytes: number): void {
 }
 
 export type ResearchVideoSessionSource = {
+  researchEvidence?: Array<{ messageId: string; title: string; text: string }>
+  materials?: Array<{ name: string; version?: number; text?: string }>
   sessionNumber?: number
   sessionTitle: string
   project: string
@@ -29,6 +31,7 @@ export type ResearchVideoSessionSource = {
     md: string
     artifactIds: string[]
     csvAttachments?: Array<{ name: string; file?: string }>
+    workspaceVisible?: boolean
   }>
   replay?: {
     schemaVersion: 1
@@ -36,8 +39,11 @@ export type ResearchVideoSessionSource = {
     omissions: string[]
   }
   scene?: {
+    title?: string
+    sceneColor?: string
     versionNumber?: number
     interaction?: { exhibit: string; title: string; narration: string }
+    study?: import('./visual-review.js').SceneStudy
     exhibits?: string[]
     layers?: string[]
     filename: string

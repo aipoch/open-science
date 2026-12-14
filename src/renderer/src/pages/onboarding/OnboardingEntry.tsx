@@ -1,3 +1,4 @@
+import { providerDisplayName } from '@/lib/provider-display-name'
 import { ArrowRight, Check, KeyRound, Settings2 } from 'lucide-react'
 import type { AnimationItem } from 'lottie-web'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -445,7 +446,7 @@ function ReadyConnectionSummary(): React.JSX.Element | null {
   return (
     <div className="onboarding-connection-summary [&_svg]:w-[0.9rem] bg-status-success-surface text-status-success-foreground dark:bg-status-success-dark-surface dark:text-status-success-dark-foreground inline-flex items-center gap-[0.45rem] mt-4 border border-transparent rounded-full py-2 px-[0.8rem] text-[0.75rem]">
       <Check aria-hidden="true" />
-      <span>{provider.name}</span>
+      <span>{providerDisplayName(provider, t)}</span>
       <Icon aria-hidden="true" />
       <span>{label}</span>
     </div>

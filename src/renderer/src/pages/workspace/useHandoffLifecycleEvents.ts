@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
 
+import { WEB_EVENTS_OPEN_EVENT } from '../../../../shared/web-event-connection'
 import type {
   HandoffLifecycleEvent,
   HandoffLifecycleEventSource
@@ -14,7 +15,14 @@ const useHandoffLifecycleEvents = (
   sessionId: string | undefined
 ): readonly HandoffLifecycleEvent[] => {
   useEffect(() => {
-    if (source?.load && sessionId) void source.load(sessionId)
+    if (!source?.load || !sessionId) return
+    // A disconnected Web transport can reject the initial read. Reconcile once replay is live.
+    const refresh = (): void => {
+      void source.load?.(sessionId).catch(() => undefined)
+    }
+    refresh()
+    window.addEventListener(WEB_EVENTS_OPEN_EVENT, refresh)
+    return () => window.removeEventListener(WEB_EVENTS_OPEN_EVENT, refresh)
   }, [sessionId, source])
 
   const subscribe = useCallback(

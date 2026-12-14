@@ -50,7 +50,7 @@ type CertificationHarness = Readonly<{
   driver: DelegatedWorkCertificationDriver
   scopes: PreparedCodexDelegateExecution[]
   processSpawns: string[]
-  agentProcesses: ChildProcessWithoutNullStreams[]
+  agentProcesses: Array<ChildProcessWithoutNullStreams | undefined>
   runtimeConnections: AcpDelegateRuntime[]
 }>
 
@@ -62,7 +62,7 @@ const makeCertificationAdapter = (
   const inputs: DelegateExecutionInput[] = []
   const scopes: PreparedCodexDelegateExecution[] = []
   const processSpawns: string[] = []
-  const agentProcesses: ChildProcessWithoutNullStreams[] = []
+  const agentProcesses: Array<ChildProcessWithoutNullStreams | undefined> = []
   const runtimeConnections: AcpDelegateRuntime[] = []
   let processId = 8_000
   const adapter = createCodexDelegateExecution({
@@ -106,7 +106,7 @@ const makeCertificationAdapter = (
       scopes.push(scope)
       return scope
     },
-    createRuntime(scope, callbacks, agentProcess): AcpDelegateRuntime {
+    createRuntime(scope, callbacks, agentProcess?): AcpDelegateRuntime {
       agentProcesses.push(agentProcess)
       if (failure === 'throw') throw new Error('runtime construction failed')
       if (failure === 'reuse' && runtimeConnections[0]) return runtimeConnections[0]

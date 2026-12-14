@@ -1,9 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { rmSync } from 'node:fs'
-import { chmod, mkdir, mkdtemp } from 'node:fs/promises'
+import { chmod, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import {
+  LEGACY_TEMPORARY_MAX_AGE_MS,
+  OS_TEMPORARY_PREFIXES,
+  createOwnedTemporaryDirectory,
+  sweepOwnedTemporaryDirectories
+} from '../owned-temporary-directory'
 
 type TurnResourceSnapshotSource = Readonly<{
   copyTo: (destinationPath: string, options?: { exclusive?: boolean }) => Promise<void>
@@ -66,8 +72,18 @@ class TurnResourceSnapshotStore {
   private async ensureRoot(): Promise<string> {
     if (this.rootPath) return this.rootPath
     const temporaryRoot = this.options.temporaryRoot ?? tmpdir()
-    if (this.options.temporaryRoot) await mkdir(temporaryRoot, { recursive: true })
-    const rootPath = await mkdtemp(join(temporaryRoot, 'open-science-acp-turn-'))
+    if (this.options.temporaryRoot) {
+      await mkdir(temporaryRoot, { recursive: true })
+      // A Session's own input root is small and owned by this data root. Reap turn scratch left by
+      // a crashed host here; the shared OS temporary folder is swept once at host startup.
+      await sweepOwnedTemporaryDirectories(temporaryRoot, [OS_TEMPORARY_PREFIXES.acpTurn], {
+        legacyMaxAgeMs: LEGACY_TEMPORARY_MAX_AGE_MS
+      })
+    }
+    const rootPath = await createOwnedTemporaryDirectory(
+      temporaryRoot,
+      OS_TEMPORARY_PREFIXES.acpTurn
+    )
     this.rootPath = rootPath
     await chmod(rootPath, 0o700)
     return rootPath

@@ -132,6 +132,18 @@ export const PackageImportSelection = ({
                   </dd>
                 </div>
               </dl>
+              {preview.packageAttachments ? (
+                <p className="text-sm">
+                  {t('{{count}} attachments, {{size}}', {
+                    count: preview.packageAttachments.count,
+                    size: formatPackageBytes(preview.packageAttachments.size),
+                    defaultValue_one: '{{count}} attachment, {{size}}'
+                  })}
+                  {preview.packageAttachments.hasReadme && (
+                    <code className="ml-2">{'introduction.md'}</code>
+                  )}
+                </p>
+              ) : null}
               <PackageWebOmissions omissions={preview.webOmissions} />
               {preview.omissions.length ? (
                 <details className="border-t border-border pt-4 text-sm">

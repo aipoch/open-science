@@ -40,6 +40,13 @@ An approval grants authority to perform an action. Review generated commands, fi
 changes, external destinations, and downloaded content before approving work that handles
 sensitive data.
 
+An imported session package is research material rather than an instruction. Importing one
+through the command line or MCP does not authorize installing software, signing in, running code,
+exporting data, or reading credentials: the imported session is read-only, continuing the work
+needs a fork you approve, and the import copies no provider, model, API key, or OAuth session into
+the receiving profile. A password for an SSH compute host is entered at a hidden local prompt and
+is never passed to the agent.
+
 ## Code and Notebook execution
 
 Python, R, REPL, Notebook Bash, and package-management processes use the app-owned
@@ -115,14 +122,19 @@ and endpoint in Settings when choosing these models.
 
 Read-only Connectors still send query terms, identifiers, filters, or other tool arguments to their
 sources. Literature lookup may query several services with DOI/PMID identifiers; a metadata lookup
-is not an automatic upload of the local PDF. Remote jobs transfer the scripts and selected inputs
-needed for the job. In the Web UI, uploaded files first go to the machine running Open-Science,
-which can be different from the machine running the browser.
+is not an automatic upload of the local PDF. A PubMed search sends the search terms to PubMed, and
+the metadata of each selected result is retrieved from the same service. Remote jobs transfer the
+scripts and selected inputs needed for the job. In the Web UI, uploaded files first go to the machine
+running Open-Science, which can be different from the machine running the browser.
 
 Built-in web search sends the search query and its filters to Exa, a third-party search service,
 without an account. Reading a public page contacts that page's host, which receives the requested
-URL. With a Lab account, Lab model requests go to the Lab server the user signs in to, and sharing
-an organization case uploads the selected session package to that server.
+URL. With a Team account, Team model requests go to the Team server the user signs in to, and
+sharing a team case uploads the selected session package to that server. Browsing and
+installing team skills contacts the same server: installing downloads the published skill package
+from that server's storage, and sharing a local skill uploads the packaged skill to your team.
+Models served by a Team server report each call and turn to that server, which records the points
+they used.
 
 Adding Kilo Gateway without an API key sends an anonymous catalog refresh to Kilo so the eligible
 free models can be listed; no account identity is included. Image and model requests made through a
@@ -136,6 +148,34 @@ the download before use. The managed Claude and OpenCode installers resolve the 
 published version, while the managed Codex and CodeBuddy installers use pinned versions and the Pi
 installer installs its checked-in lockfile dependencies; pinned and lockfile-managed runtimes
 update only with an app release. The built-in Agent performs no such download.
+
+Generating a research film from the local web app downloads a headless browser component on first
+use and caches it on the machine, in the same way a managed framework runtime is fetched; that
+download carries no session content. The finished film is rendered on the machine, and a paired
+browser receives it through a bridge that transfers the film into a sandboxed document with its own
+opaque origin. That document runs the film's scripts, but it has no network connections, cannot
+submit forms, and cannot open windows or navigate the application. The viewer's own page comes from
+the application and admits only local nested documents, such as the scene frames a 3D film player
+uses.
+
+Dictation downloads a speech engine and its language model on demand, and both are checked against
+the same size and digest. The engine comes from the project CDN; the language model comes from the
+project CDN first and falls back to its upstream source. Those downloads carry no session content,
+and the recording is transcribed on the machine rather than sent to a service. The downloaded files
+stay in the app's own storage. Dictation is available on macOS and Windows; the Linux desktop
+build has no speech engine, so the microphone control is not shown there.
+
+An exported session, and a session uploaded as a team case, can include the web research it
+collected — the searches it ran, the sources it linked, the excerpts its providers returned, and
+the text it fetched. That material leaves the machine with the package. Credentials, runtime
+cursors, and presentation handles stay excluded.
+
+A research package can also carry supplemental attachments: the files chosen at export, each with a
+category, a folder to draw them from, and a Markdown description. Those files travel with the
+package through an import, a re-export, and a fork, so they leave the machine with the package and
+reach whoever receives it. A pasted `.science` package is imported rather than attached, and a
+clipboard file that has no filesystem path is staged through the managed upload boundary before the
+import reads it.
 
 Enabling Agent tracing for a project exports trace spans for the built-in Agent's turns, model
 requests, and tool executions to an OTLP/HTTP receiver configured in the app's launch settings or

@@ -66,7 +66,11 @@ test('drops native packages into Workspace and Home and restores a child discuss
   await expect(page.getByRole('button', { name: 'Remove attachment dropped.science' })).toHaveCount(
     0
   )
+  const confirmDrop = importing.getByRole('button', { name: 'Import', exact: true })
+  await expect(confirmDrop).toBeVisible()
+  await expect(importing.locator('dd').filter({ hasText: /^Research exchange$/ })).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('project-package-drop-confirm.png') })
+  await confirmDrop.click()
   await expect(
     importing.getByRole('status').filter({ hasText: /^Session imported$/ })
   ).toBeVisible()
@@ -95,24 +99,44 @@ test('drops native packages into Workspace and Home and restores a child discuss
   const homeBox = await home.boundingBox()
   expect(homeBox).not.toBeNull()
   const homePoint = { x: homeBox!.x + homeBox!.width / 2, y: homeBox!.y + homeBox!.height / 2 }
-  await homeCdp.send('Input.dispatchDragEvent', {
-    type: 'dragEnter',
-    ...homePoint,
-    data: homeData
-  })
-  await homeCdp.send('Input.dispatchDragEvent', {
-    type: 'dragOver',
-    ...homePoint,
-    data: homeData
-  })
-  await expect(homeHint).toBeVisible()
-  const overlayBox = await homeHint.locator('..').locator('..').boundingBox()
-  expect(overlayBox).toEqual(homeBox)
-  await page.screenshot({ path: testInfo.outputPath('home-package-drop.png') })
-  await homeCdp.send('Input.dispatchDragEvent', { type: 'drop', ...homePoint, data: homeData })
-  await expect(homeHint).toHaveCount(0)
+  for (const cancel of [true, false]) {
+    await homeCdp.send('Input.dispatchDragEvent', {
+      type: 'dragEnter',
+      ...homePoint,
+      data: homeData
+    })
+    await homeCdp.send('Input.dispatchDragEvent', {
+      type: 'dragOver',
+      ...homePoint,
+      data: homeData
+    })
+    await expect(homeHint).toBeVisible()
+    const overlayBox = await homeHint.locator('..').locator('..').boundingBox()
+    expect(overlayBox).toEqual(homeBox)
+    await page.screenshot({ path: testInfo.outputPath('home-package-drop.png') })
+    await homeCdp.send('Input.dispatchDragEvent', { type: 'drop', ...homePoint, data: homeData })
+    await expect(homeHint).toHaveCount(0)
+    await expect(
+      importing.getByRole('radio', { name: 'Research exchange', exact: true })
+    ).toBeVisible()
+    await expect(importing.getByRole('button', { name: 'Continue', exact: true })).toBeDisabled()
+    await expect(importing.getByRole('button', { name: 'Import', exact: true })).toHaveCount(0)
+    if (cancel) {
+      await importing.getByRole('button', { name: 'Cancel', exact: true }).click()
+      await expect(
+        importing.getByText('Package operation cancelled', { exact: true })
+      ).toBeVisible()
+      await importing.getByRole('button', { name: 'Close', exact: true }).click()
+      await expect(home).toBeVisible()
+    }
+  }
   await homeCdp.detach()
   await app.setMainWindowSizeAndViewport(1280, 900)
+  await page.screenshot({ path: testInfo.outputPath('home-package-project-selection.png') })
+  await importing.getByRole('radio', { name: 'Research exchange', exact: true }).check()
+  await importing.getByRole('button', { name: 'Continue', exact: true }).click()
+  await expect(importing.getByRole('button', { name: 'Import', exact: true })).toBeVisible()
+  await importing.getByRole('button', { name: 'Import', exact: true }).click()
   await expect(
     importing.getByRole('status').filter({ hasText: /^Session imported$/ })
   ).toBeVisible()
@@ -142,20 +166,10 @@ test('drops native packages into Workspace and Home and restores a child discuss
   await expect(child).toBeVisible()
   const childId = await child.getAttribute('data-session-id')
 
-  // Home imports automatically create a new project even when a project of the same name exists.
-  await page.evaluate(async (id) => {
-    const session = (await window.api.sessions.loadAll()).sessions.find((entry) => entry.id === id)!
-    const project = (await window.api.projects.get(session.projectId))!
-    await window.api.projects.update({
-      id: project.id,
-      expectedUpdatedAt: project.updatedAt,
-      name: 'Imported exchange'
-    })
-  }, childId)
   const restored = await app.restart()
   await restored
     .getByRole('region', { name: 'Projects', exact: true })
-    .getByRole('button', { name: 'Imported exchange', exact: true })
+    .getByRole('button', { name: 'Research exchange', exact: true })
     .click()
   const restoredGroup = restored
     .getByRole('group')
@@ -227,7 +241,7 @@ test('drops native packages into Workspace and Home and restores a child discuss
   const reopened = await app.restart()
   await reopened
     .getByRole('region', { name: 'Projects', exact: true })
-    .getByRole('button', { name: 'Imported exchange', exact: true })
+    .getByRole('button', { name: 'Research exchange', exact: true })
     .click()
   await reopened.locator(`[data-session-id="${childId}"] [data-slot="session-open-button"]`).click()
   const detached = await reopened.evaluate((request) => window.api.sessions.loadOne(request), {
@@ -345,4 +359,56 @@ test('attaches native files across the conversation and excludes both sidebars',
     }
   }
   await cdp.detach()
+})
+
+test('pastes a native .science package into the composer and imports it', async ({
+  app
+}, testInfo) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await createProjectViaUi(page, 'Paste exchange')
+  const composer = page.getByRole('textbox', { name: 'Ask anything' })
+  await expect(composer).toBeVisible()
+
+  // A real clipboard delivers a native File. Read one from a file input so webUtils can resolve it.
+  const archive = join(
+    __dirname,
+    '../src/main/session-package/fixtures/session-package-v0.31.1-minimal.science'
+  )
+  await page.evaluate(() => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.dataset.pasteProbe = 'true'
+    input.style.display = 'none'
+    document.body.append(input)
+  })
+  await page.setInputFiles('input[data-paste-probe="true"]', archive)
+  await page.getByTestId('workspace-file-drop-zone').evaluate((element) => {
+    const file = document.querySelector<HTMLInputElement>('input[data-paste-probe="true"]')
+      ?.files?.[0]
+    if (!file) throw new Error('fixture file not found')
+    const editor = element.querySelector('[contenteditable="true"]')
+    if (!editor) throw new Error('composer editor not found')
+    const event = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'clipboardData', { value: { files: [file] } })
+    editor.dispatchEvent(event)
+  })
+
+  const importing = page.getByRole('dialog', { name: 'Import Session package', exact: true })
+  await expect(importing).toBeVisible({ timeout: 30_000 })
+  await expect(importing.getByText('Legacy research', { exact: true })).toBeVisible()
+  await expect(
+    page.getByRole('button', {
+      name: 'Remove attachment session-package-v0.31.1-minimal.science',
+      exact: true
+    })
+  ).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath('pasted-package-import.png') })
+  await importing.getByRole('button', { name: 'Import', exact: true }).click()
+  await expect(
+    importing.getByRole('status').filter({ hasText: /^Session imported$/ })
+  ).toBeVisible()
+  await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
+  await expect(page.getByRole('region', { name: 'Imported research history' })).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('pasted-package-imported.png') })
 })

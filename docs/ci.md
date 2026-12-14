@@ -184,15 +184,17 @@ diagnosis. Classification and gate validation continue to use trusted base code.
 
 Package Smoke runs `e2e/certification/update-occupancy.spec.ts` against the exact candidate package
 on all five platform/architecture rows. In-place candidates' real `update.recheck()` must admit their
-own runtime, reject a foreign bundled-Node process, recover after that process exits, and pass again
-after restart. Ad-hoc macOS nightlies intentionally use the manual installer strategy, which has no
+own runtime and pass again after restart. A foreign bundled-Node process blocks update readiness on
+Linux until it exits. Windows defers live file locks to the installer, and macOS records foreign
+processes as diagnostics while admitting the update. Ad-hoc macOS nightlies use the manual
+installer strategy, which has no
 update admission API: those candidates instead verify the actual packaged reader's owner identity,
 held SQLite lease and native occupancy, distinguish an unregistered foreign Node, and repeat after
 restart. Reports identify this narrower coverage explicitly; a stable macOS candidate selecting the
 manual fallback fails. Signed stable macOS packages must pass the real updater path. IPC and OS
-occupancy are not mocked. Positive readiness checks wait at most 60 seconds for real admission
-(e.g. a hosted Windows provisioning agent releasing a freshly installed executable); they never
-exempt that agent, and the controlled foreign Node must still block by exact PID. Missing packaged identity or prerequisites fail
+occupancy are not mocked. Positive readiness checks wait at most 60 seconds for real admission,
+including transient provisioning processes. The test checks the controlled foreign Node by exact PID
+on Linux and macOS. Missing packaged identity or prerequisites fail
 the job. Nightly and Release already require Package Smoke before publication, so this is a blocking
 pre-publication check. The existing post-release Windows Upgrade Smoke still covers actual binary
 replacement from older versions; its failure is advisory and cannot retroactively stop a release.
@@ -249,11 +251,47 @@ application in Finder or marking the update ready. An interrupted preparation pr
 application and the authenticated delta. On restart the updater can verify and reuse a completed
 bundle, or restart an unfinished reconstruction from the cached delta.
 
-Explicit installation and eligible ordinary quit verify the prepared bundle and check occupancy
-before atomically exchanging it with the installed app. If another process occupies the installation,
-the prepared app remains available. Across filesystems the updater copies and verifies the prepared
-bundle on the installation volume before the exchange. Subsequent clients reclaim superseded bundles
+Explicit installation and eligible ordinary quit record external file references and scan failures,
+verify the prepared bundle, and recheck the bundle identities and operation record under the
+installation lock before exchanging the bundles. Across filesystems the updater copies and verifies
+the prepared bundle on the installation volume before the exchange. Subsequent clients reclaim superseded bundles
 and abandoned preparation directories at startup. A failed reconstruction falls back to the signed ZIP.
+
+### Reviewed macOS self-update acceptance
+
+Run **Self-update acceptance** from the Actions tab once the workflow is on the default branch.
+Quick mode runs on a fork with read-only permissions. For signed evidence of a fork PR,
+a maintainer dispatches an upstream branch pointing to the exact independently reviewed PR SHA.
+
+Configure the `macos-self-update-acceptance` environment with CI maintainers as required reviewers.
+Enable prevention of self-review and disable administrator bypass. Store
+`ACCEPTANCE_MAC_CSC_LINK`, `ACCEPTANCE_MAC_CSC_KEY_PASSWORD`,
+`ACCEPTANCE_APPLE_API_KEY_P8_BASE64`, `ACCEPTANCE_APPLE_API_KEY_ID` and
+`ACCEPTANCE_APPLE_API_ISSUER` in that environment. For prepared delta add the acceptance-only Ed25519 secret
+`ACCEPTANCE_MAC_SPARKLE_PRIVATE_KEY` (base64 PKCS#8 DER) and matching environment variable
+`ACCEPTANCE_MAC_SPARKLE_PUBLIC_KEY` (base64 raw 32-byte public key). Keep signing keys scoped
+to this environment.
+The deployment reviewer checks the fixed run SHA, including its workflow and build changes, against
+the approved PR head before releasing signing credentials. The plan requires an approval
+on that commit and GitHub's aggregate PR approval. A changed head invalidates the run's summary.
+
+Select a branch using **Use workflow from**. **Run workflow** runs the native admission checks on one Mac. It exercises a live mapped resource and the directory exchange, scan failures, cancellation, invalid candidates and competing writers. Opening or updating a PR does not dispatch this workflow.
+
+For the reviewed final candidate, select **Also verify real signed upgrades** and supply:
+
+- `source_version` — the stable version to assign to the build of the reviewed PR.
+- `target_version` — a newer stable version with official ZIPs for both Mac architectures.
+- `target_sha256_arm64` and `target_sha256_x64` — the SHA-256 digests of those exact release ZIPs.
+
+The build signs and notarizes the source app with a loopback update feed. Its provenance artifact
+records the changes to the checkout. The macOS jobs verify the target ZIP for each architecture
+against its supplied digest. The signed matrix exercises a live resource mapping, an interrupted
+scan, overlapping submissions and an invalid candidate. Successful upgrades must reopen the
+workspace from the original installation. Rejected candidates must leave the source app usable.
+
+The signed option runs the quick checks first. It then verifies both native architectures and
+both installation paths. Every required case needs evidence for the selected SHA and run attempt;
+the summary links the run and its artifacts. Rerun the manual check if the candidate changes.
 
 Process Lifecycle runs its fixed source process collection daily on
 macOS, Linux and Windows at **19:23 UTC** (02:23 the next day in Asia/Saigon), even when the

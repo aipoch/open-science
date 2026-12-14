@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 import { useNotificationInboxStore } from '@/stores/notification-inbox-store'
 import { ErrorNotice } from './error-notice'
-import { Popover, PopoverContent, PopoverTrigger } from './ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from './ui/popover'
 import {
   isVisibleNotificationBell,
   OPEN_NOTIFICATION_CENTER_EVENT,
@@ -123,13 +123,14 @@ const NotificationRecovery = ({
           <Bell className="size-4" aria-hidden="true" />
         </button>
       </PopoverTrigger>
-      <PopoverContent
+      <PopoverPanel
+        layout="custom"
         aria-label={t('Message center')}
-        className="z-[90] max-h-[80dvh] w-80 max-w-[calc(100vw-1rem)] overflow-y-auto bg-bg-000 p-0 text-text-000"
+        className="z-[90] max-h-[80dvh] w-80 max-w-[calc(100vw-1rem)] overflow-y-auto p-0"
         collisionPadding={8}
       >
         {notice}
-      </PopoverContent>
+      </PopoverPanel>
     </Popover>
   )
 }

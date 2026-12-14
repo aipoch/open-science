@@ -90,6 +90,9 @@ const opencodeBackend: AcpBackendGenerationView = {
 
 type HarnessOptions = {
   assertResumeAllowed?: (frameworkId: string) => Promise<void>
+  hasBridgeReasoningCheckpoint?: ConstructorParameters<
+    typeof AcpProviderSessionResumer
+  >[0]['hasBridgeReasoningCheckpoint']
   attached?: boolean
   isWslSetupSession?: () => Promise<boolean>
   attachError?: Error
@@ -337,6 +340,7 @@ const createHarness = (options: HarnessOptions = {}): ResumerHarness => {
       }),
     assertCurrentConnection,
     assertResumeAllowed: options.assertResumeAllowed,
+    hasBridgeReasoningCheckpoint: options.hasBridgeReasoningCheckpoint,
     disconnectTimedOutConnection,
     resumeCapabilityAdvertised: () => options.supportsResume !== false,
     supportsSessionClose: () => options.supportsClose !== false,
@@ -521,6 +525,33 @@ describe('AcpProviderSessionResumer', () => {
       expect(harness.providerSession.dispose).not.toHaveBeenCalled()
     }
   )
+  it('waits for the closed Codex thread before refreshing Notebook credentials', async () => {
+    const harness = createHarness({ attached: true, initialBackend: codexResponsesBackend })
+    const sessionId = harness.providerSession.sessionId
+    harness.request
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(
+        acp.RequestError.internalError({
+          details: `thread ${sessionId} is closing; retry thread/resume after the thread is closed`
+        })
+      )
+      .mockResolvedValueOnce({ sessionId })
+
+    await harness.refreshNotebookConnection({
+      sessionId: 'stable-app-session',
+      cwd: '/workspace',
+      mcpServers: [],
+      assertCurrent: () => undefined
+    })
+
+    expect(harness.request.mock.calls.map(([method]) => method)).toEqual([
+      acp.methods.agent.session.close,
+      acp.methods.agent.session.resume,
+      acp.methods.agent.session.resume
+    ])
+    expect(harness.providerSession.dispose).not.toHaveBeenCalled()
+  })
+
   it('detaches a closed writer when Notebook resume fails so retry can recover it', async () => {
     const harness = createHarness({
       attached: true,
@@ -1224,11 +1255,22 @@ describe('AcpProviderSessionResumer', () => {
         providerSessionId
       })
 
+      const { aggregate } = harness.registry.lookup('stable-app-session')!
+      const context = aggregate.providerContextKey(harness.providerSession)
+      expect(context).toBeDefined()
+      const replacement = {
+        sessionId: providerSessionId,
+        dispose: vi.fn()
+      } as unknown as ActiveSession
+      harness.attachSession.mockReturnValueOnce(replacement)
+
       await expect(harness.reconfigure()).resolves.toMatchObject({
         sessionId: 'stable-app-session',
         providerSessionId
       })
 
+      expect(aggregate.activeSession()).toBe(replacement)
+      expect(aggregate.providerContextKey(replacement)).toBe(context)
       expect(assertResumeAllowed).not.toHaveBeenCalled()
       expect(harness.providerSession.dispose).toHaveBeenCalledOnce()
       expect(harness.registerSessionSpecialist).toHaveBeenCalledWith(
@@ -1248,6 +1290,37 @@ describe('AcpProviderSessionResumer', () => {
       }
       expect(harness.provision).toHaveBeenCalledOnce()
       expect(harness.adopt).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([true, false])(
+    'checks bridge continuity for the persisted provider and project session (available=%s)',
+    async (available) => {
+      const providerSessionId = '019fb8c8-6c66-7f22-9653-17b5b287dbbb'
+      const hasBridgeReasoningCheckpoint = vi.fn(() => available)
+      const harness = createHarness({
+        initialBackend: { ...codexBridgeBackend, providerContinuityToken: 'current-bridge' },
+        providerSessionId,
+        hasBridgeReasoningCheckpoint
+      })
+
+      const result = await harness.resume({
+        providerSessionId,
+        providerContinuityToken: 'previous-bridge'
+      })
+
+      expect(hasBridgeReasoningCheckpoint).toHaveBeenCalledWith(
+        harness.connection,
+        providerSessionId,
+        { projectId: 'project-a', sessionId: 'stable-app-session' }
+      )
+      if (available) {
+        expect(result.providerSessionId).toBe(providerSessionId)
+        expect(harness.adopt).not.toHaveBeenCalled()
+      } else {
+        expect(harness.request).not.toHaveBeenCalled()
+        expect(harness.adopt).toHaveBeenCalledOnce()
+      }
     }
   )
 
@@ -1300,10 +1373,16 @@ describe('AcpProviderSessionResumer', () => {
       resumeError: { code: -32002, message: 'Resource not found' }
     })
 
+    const { aggregate } = harness.registry.lookup('stable-app-session')!
+    const context = aggregate.providerContextKey(harness.providerSession)
+    expect(context).toBeDefined()
+
     await expect(harness.reconfigure()).rejects.toEqual({
       code: -32002,
       message: 'Resource not found'
     })
+    expect(aggregate.activeSession()).toBe(harness.providerSession)
+    expect(aggregate.providerContextKey(harness.providerSession)).toBe(context)
     expect(harness.adopt).not.toHaveBeenCalled()
   })
 
@@ -1751,7 +1830,7 @@ describe('AcpProviderSessionResumer', () => {
     expect(harness.adopt).toHaveBeenCalledOnce()
   })
 
-  it('fresh-adopts a legacy Codex Responses Session after its adapter returns Unknown error', async () => {
+  it('preserves a legacy Codex Responses Session after its adapter returns Unknown error', async () => {
     const harness = createHarness({
       initialBackend: codexResponsesBackend,
       resumeError: { code: -32603, message: 'Unknown error' }
@@ -1763,14 +1842,14 @@ describe('AcpProviderSessionResumer', () => {
         previousFrameworkId: 'codex',
         previousBackendId: codexResponsesBackend.backendId
       })
-    ).resolves.toMatchObject({ contextReset: true })
+    ).rejects.toMatchObject({ code: -32603 })
 
     expect(harness.request).toHaveBeenCalledOnce()
     expect(harness.release).toHaveBeenCalledWith({ ownsStableIdentity: true })
-    expect(harness.adopt).toHaveBeenCalledOnce()
+    expect(harness.adopt).not.toHaveBeenCalled()
   })
 
-  it('fresh-adopts a persisted Codex Responses Session after its adapter returns Unknown error', async () => {
+  it('preserves a persisted Codex Responses Session after its adapter returns Unknown error', async () => {
     const providerSessionId = '019fb8c8-6c66-7f22-9653-17b5b287dbbb'
     const harness = createHarness({
       initialBackend: codexResponsesBackend,
@@ -1783,7 +1862,7 @@ describe('AcpProviderSessionResumer', () => {
         previousFrameworkId: 'codex',
         previousBackendId: codexResponsesBackend.backendId
       })
-    ).resolves.toMatchObject({ contextReset: true })
+    ).rejects.toMatchObject({ code: -32603 })
 
     expect(harness.request).toHaveBeenCalledWith(
       expect.anything(),
@@ -1791,10 +1870,10 @@ describe('AcpProviderSessionResumer', () => {
       expect.objectContaining({ cancellationSignal: expect.any(AbortSignal) })
     )
     expect(harness.release).toHaveBeenCalledWith({ ownsStableIdentity: true })
-    expect(harness.adopt).toHaveBeenCalledOnce()
+    expect(harness.adopt).not.toHaveBeenCalled()
   })
 
-  it('fresh-adopts a persisted Codex Responses Compatibility Session after an opaque internal resume failure', async () => {
+  it('preserves a persisted Codex Responses Compatibility Session after an opaque internal resume failure', async () => {
     const providerSessionId = '019fb8c8-6c66-7f22-9653-17b5b287dbbb'
     const harness = createHarness({
       initialBackend: codexResponsesCompatibilityBackend,
@@ -1807,7 +1886,7 @@ describe('AcpProviderSessionResumer', () => {
         previousFrameworkId: 'codex',
         previousBackendId: codexResponsesCompatibilityBackend.backendId
       })
-    ).resolves.toMatchObject({ contextReset: true })
+    ).rejects.toMatchObject({ code: -32603 })
 
     expect(harness.request).toHaveBeenCalledWith(
       expect.anything(),
@@ -1815,7 +1894,7 @@ describe('AcpProviderSessionResumer', () => {
       expect.objectContaining({ cancellationSignal: expect.any(AbortSignal) })
     )
     expect(harness.release).toHaveBeenCalledWith({ ownsStableIdentity: true })
-    expect(harness.adopt).toHaveBeenCalledOnce()
+    expect(harness.adopt).not.toHaveBeenCalled()
   })
 
   it('fresh-adopts a forked Codex Session when its adapter reports missing rollout details', async () => {
@@ -1865,7 +1944,7 @@ describe('AcpProviderSessionResumer', () => {
     ['Responses', codexResponsesBackend],
     ['Responses Compatibility', codexResponsesCompatibilityBackend]
   ] as const)(
-    'fresh-adopts a persisted Codex %s Session after the ACP router returns empty error data',
+    'preserves a persisted Codex %s Session after the ACP router returns empty error data',
     async (_route, initialBackend) => {
       const providerSessionId = '019fb8c8-6c66-7f22-9653-17b5b287dbbb'
       const harness = createHarness({
@@ -1879,7 +1958,7 @@ describe('AcpProviderSessionResumer', () => {
           previousFrameworkId: 'codex',
           previousBackendId: initialBackend.backendId
         })
-      ).resolves.toMatchObject({ contextReset: true })
+      ).rejects.toMatchObject({ code: -32603 })
 
       expect(harness.request).toHaveBeenCalledWith(
         expect.anything(),
@@ -1887,11 +1966,11 @@ describe('AcpProviderSessionResumer', () => {
         expect.objectContaining({ cancellationSignal: expect.any(AbortSignal) })
       )
       expect(harness.release).toHaveBeenCalledWith({ ownsStableIdentity: true })
-      expect(harness.adopt).toHaveBeenCalledOnce()
+      expect(harness.adopt).not.toHaveBeenCalled()
     }
   )
 
-  it('fresh-adopts a legacy OpenCode Session after its adapter returns Unknown error', async () => {
+  it('preserves a legacy OpenCode Session after its adapter returns Unknown error', async () => {
     const harness = createHarness({
       initialBackend: opencodeBackend,
       resumeError: { code: -32603, message: 'Unknown error' }
@@ -1903,11 +1982,11 @@ describe('AcpProviderSessionResumer', () => {
         previousFrameworkId: 'opencode',
         previousBackendId: opencodeBackend.backendId
       })
-    ).resolves.toMatchObject({ contextReset: true })
+    ).rejects.toMatchObject({ code: -32603 })
 
     expect(harness.request).toHaveBeenCalledOnce()
     expect(harness.release).toHaveBeenCalledWith({ ownsStableIdentity: true })
-    expect(harness.adopt).toHaveBeenCalledOnce()
+    expect(harness.adopt).not.toHaveBeenCalled()
   })
 
   it('releases the provision when the SDK cannot attach the resumed Session', async () => {
@@ -2363,3 +2442,47 @@ describe('AcpProviderSessionResumer', () => {
     })
   })
 })
+
+it.each([
+  { savedProvider: 'openai', hasExternalRoute: false, recoverableTransport: 'auto' },
+  { savedProvider: 'openai', hasExternalRoute: true, recoverableTransport: undefined },
+  { savedProvider: 'imported-route', hasExternalRoute: false, recoverableTransport: undefined }
+])(
+  'returns an explicit recovery for the applicable Codex subscription only: %j',
+  async ({ savedProvider, hasExternalRoute, recoverableTransport }) => {
+    const thread = '019fb8c8-6c66-7f22-9653-17b5b287dbbb'
+    const currentProvider = 'open-science-chatgpt-https'
+    const harness = createHarness({
+      initialBackend: {
+        ...codexResponsesBackend,
+        providerId: 'builtin-codex-subscription',
+        codexConnection: { hasExternalRoute, configuredTransport: 'https' }
+      },
+      providerSessionId: thread,
+      resumeError: {
+        code: -32603,
+        message: 'Internal error',
+        data: {
+          details: `This chat uses ${savedProvider}, but your current provider is ${currentProvider}. Switch to ${savedProvider} to continue.`
+        }
+      }
+    })
+
+    await expect(
+      harness.resume({
+        sessionId: thread,
+        providerSessionId: thread,
+        previousFrameworkId: 'codex',
+        previousBackendId: codexResponsesBackend.backendId
+      })
+    ).rejects.toMatchObject({
+      code: 'CODEX_SESSION_PROVIDER_MISMATCH',
+      parameters: {
+        savedProvider,
+        currentProvider,
+        ...(recoverableTransport ? { recoverableTransport } : {})
+      }
+    })
+    expect(harness.adopt).not.toHaveBeenCalled()
+  }
+)

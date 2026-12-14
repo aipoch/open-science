@@ -97,6 +97,34 @@ describe('electron renderer contract adapter', () => {
     expect(port.invoke).not.toHaveBeenCalled()
   })
 
+  it('passes a staged upload path through without resolving it as a File', async () => {
+    const port = createPort()
+    port.invoke.mockResolvedValue({ ok: true, result: null })
+    const adapter = createElectronRendererContractAdapter(port)
+    await adapter.invoke(
+      'sessions.importPackage',
+      { projectId: 'target' },
+      '/uploads/study.science',
+      { stagedUpload: true }
+    )
+    expect(port.getPathForFile).not.toHaveBeenCalled()
+    expect(port.invoke).toHaveBeenCalledExactlyOnceWith(
+      'sessions:import-package',
+      { projectId: 'target' },
+      '/uploads/study.science',
+      { stagedUpload: true }
+    )
+  })
+
+  it('rejects an unmarked string package path instead of crossing the File boundary', async () => {
+    const port = createPort()
+    const adapter = createElectronRendererContractAdapter(port)
+    await expect(
+      adapter.invoke('sessions.importPackage', { projectId: 'target' }, '/uploads/study.science')
+    ).rejects.toThrow('no native path')
+    expect(port.invoke).not.toHaveBeenCalled()
+  })
+
   it('dispatches a Zotero revision and its reviewed result through the shared contract', async () => {
     const port = createPort()
     const item = literatureItemInputSchema.parse({ itemType: 'journalArticle', title: 'Corrected' })

@@ -190,6 +190,7 @@ export const retainActivePreparationCommands = (
   commands.filter(
     (command) =>
       command.kind === 'rollback-prompt' ||
-      !command.preparationId ||
-      !discardedPreparations.has(command.preparationId)
+      (command.kind === 'prepare-prompt'
+        ? !discardedPreparations.has(command.id)
+        : !command.preparationId || !discardedPreparations.has(command.preparationId))
   )

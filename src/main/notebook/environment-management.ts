@@ -29,7 +29,8 @@ type NotebookEnvironmentManager = {
     request?: Pick<EnvironmentInstallRequest<EnvironmentRequestContext>, 'context' | 'cwd'>
   ) => Promise<{ environment: EnvironmentInfo; reused: boolean }>
   listEnvironments: (signal?: AbortSignal) => EnvironmentInfo[] | Promise<EnvironmentInfo[]>
-  removeEnvironment: (name: string) => void
+  // May return a promise for best-effort post-removal cache cleanup; removal completes after it.
+  removeEnvironment: (name: string) => unknown
 }
 
 type EnvironmentManagementSession = {
@@ -44,7 +45,7 @@ type NotebookEnvironmentManagementOptions = {
   sessions: () => Iterable<EnvironmentManagementSession>
   ensureRecovered: () => Promise<void>
   assertPrefixRecoverable: (prefix: string) => void
-  hasUnreapedKernelProcesses: (environment: string) => boolean
+  hasUnreapedKernelProcesses: (environment: string) => boolean | Promise<boolean>
   environmentOperations: Pick<NotebookEnvironmentOperations, 'runMutation'>
   runtimeRepair: Pick<NotebookRuntimeRepairOwner, 'completeRemovedManagedEnvironment'>
   isAgentEnvironmentCreationEnabled: () => Promise<boolean>
@@ -137,9 +138,10 @@ class NotebookEnvironmentManagementOwner {
             signal?.throwIfAborted()
             this.options.assertPrefixRecoverable(envPrefix(this.options.runtimeRoot, name))
             this.assertUnused(name)
-            if (this.options.hasUnreapedKernelProcesses(name))
+            if (await this.options.hasUnreapedKernelProcesses(name))
               throw new Error('Notebook processes using this environment could not be stopped.')
-            manager.removeEnvironment(name)
+            signal?.throwIfAborted()
+            await manager.removeEnvironment(name)
             this.options.runtimeRepair.completeRemovedManagedEnvironment(name)
             return { removed: { name } }
           },

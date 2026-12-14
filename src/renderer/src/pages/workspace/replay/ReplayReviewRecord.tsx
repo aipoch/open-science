@@ -4,13 +4,15 @@ import { SessionReviewerPanel } from '../SessionReviewerPanel'
 import { WorkspaceActivityGroupSurface } from '../WorkspaceTranscriptSurface'
 import { useReplayTranslation } from './replay-presentation'
 
-// Archived evidence only. Expanding never mounts the live Reviewer controller or its actions.
+// The replay detail reads saved evidence and can return to its source conversation.
 export const ReplayReviewRecord = memo(function ReplayReviewRecord({
   review,
-  showResults
+  showResults,
+  onBackToConversation
 }: {
   review: ReviewWithChecks
   showResults: boolean
+  onBackToConversation?: () => void
 }): React.JSX.Element {
   const { t } = useReplayTranslation()
   const [expanded, setExpanded] = useState(false)
@@ -21,22 +23,24 @@ export const ReplayReviewRecord = memo(function ReplayReviewRecord({
         title={t('Session Reviewer')}
         meta={
           showResults
-            ? review.lifecycle === 'error'
-              ? t('Failed')
-              : review.lifecycle === 'complete'
-                ? review.outcome === 'pass'
-                  ? t('No issues found')
-                  : review.outcome === 'flagged'
-                    ? t('Issues found')
-                    : t('Recorded review incomplete')
-                : t('Recorded review incomplete')
+            ? review.outcome === 'pass'
+              ? t('No issues found')
+              : review.outcome === 'flagged' ||
+                  (review.submittedChecks?.length ?? review.checks.length) > 0
+                ? t('Issues found')
+                : t('Review incomplete')
             : t('Reconstructed activity')
         }
         isExpanded={expanded}
         onToggle={() => setExpanded((value) => !value)}
       >
         {showResults ? (
-          <SessionReviewerPanel review={review} activeFindingId={undefined} historical />
+          <SessionReviewerPanel
+            review={review}
+            activeFindingId={undefined}
+            historical
+            onBackToConversation={onBackToConversation}
+          />
         ) : (
           <p className="p-3 text-xs text-text-300">
             {t('Recorded results appear later in the replay.')}

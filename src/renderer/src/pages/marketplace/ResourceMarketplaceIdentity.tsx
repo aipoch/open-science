@@ -50,6 +50,21 @@ const ResourceMarketplaceIdentity = ({
 
 export { ResourceMarketplaceIdentity }
 
+export const ResourceInstalledActionLabel = ({ armed }: { armed: boolean }): React.JSX.Element => {
+  const { t } = useTranslation()
+  const installed = t('Installed')
+  const uninstall = t('Uninstall')
+  return (
+    <span
+      className="resource-installed-action-label"
+      data-installed-label={installed}
+      data-uninstall-label={uninstall}
+    >
+      <span>{armed ? uninstall : installed}</span>
+    </span>
+  )
+}
+
 export const ResourceCardBody = ({
   identity,
   name,

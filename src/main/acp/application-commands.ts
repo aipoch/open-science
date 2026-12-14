@@ -10,6 +10,7 @@ import type {
   AcpPermissionResponse,
   ElicitationResponse,
   AcpPromptRequest,
+  AcpResetSessionContextRequest,
   AcpSteerFollowUpRequest,
   AcpSteerFollowUpResult,
   AcpResumeSessionRequest,
@@ -204,7 +205,7 @@ const acpCommands = Object.freeze({
   >('acp:continue-interrupted-turn'),
   resetSessionContext: defineApplicationCommand<
     'acp:reset-session-context',
-    readonly [request: AcpResumeSessionRequest],
+    readonly [request: AcpResetSessionContextRequest],
     AcpCreateSessionResponse
   >('acp:reset-session-context'),
   compactSession: defineApplicationCommand<
@@ -309,7 +310,6 @@ type AcpApplicationCommandRuntime = Pick<
   | 'getState'
   | 'connect'
   | 'disconnect'
-  | 'resetSessionContext'
   | 'compactSession'
   | 'cancelPrompt'
   | 'steerFollowUp'
@@ -380,7 +380,20 @@ const registerAcpCommands = (
         if (!canSatisfyHumanApproval(invocation.callerContext)) {
           throw new Error('Only a current human caller can continue an interrupted turn.')
         }
-        return stateCommand(dependencies.workflows.continueInterruptedTurn(invocation.args[0]))
+        return stateCommand(
+          dependencies.workflows.continueInterruptedTurn(
+            withNotebookUserOperation(invocation.args[0], {
+              assertCurrent: () => {
+                if (
+                  !canSatisfyHumanApproval(invocation.callerContext) ||
+                  invocation.callerLease.signal.aborted ||
+                  !invocation.callerLease.isCurrent()
+                )
+                  throw new Error('Notebook user operation expired.')
+              }
+            })
+          )
+        )
       },
       'acp:reset-session-context': (invocation) =>
         preserveSessionSizeLimitCode(() =>
@@ -389,11 +402,11 @@ const registerAcpCommands = (
               ? dependencies.archiveAvailability.withSessionAvailableById(
                   invocation.args[0].sessionId,
                   (projectId) =>
-                    dependencies.runtime.resetSessionContext(
+                    dependencies.workflows.resetSessionContext(
                       bindResumeRequestToProject(invocation.args[0], projectId)
                     )
                 )
-              : dependencies.runtime.resetSessionContext(invocation.args[0])
+              : dependencies.workflows.resetSessionContext(invocation.args[0])
           )
         ),
       'acp:compact-session': (invocation) =>

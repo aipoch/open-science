@@ -8,6 +8,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import JSZip from 'jszip'
 import { utils as spreadsheetUtils, write as writeSpreadsheet } from 'styled-exceljs'
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import {
   appendFile,
   chmod,
@@ -16,7 +17,6 @@ import {
   readFile,
   readdir,
   rename,
-  rm,
   writeFile
 } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -318,17 +318,6 @@ const toolResult = (name, result, { allowToolError = false } = {}) => {
 
 const frameworkServerName = (name) => name.replaceAll('-', '_')
 
-const delegatedArtifactHandoff = async (mcpServers) => {
-  const currentRunFile = mcpServers
-    .flatMap((server) => server.env ?? [])
-    .find((entry) => entry.name === 'OPEN_SCIENCE_ARTIFACT_CURRENT_RUN_FILE')?.value
-  if (!currentRunFile) return {}
-  const executionId = await readFile(currentRunFile, 'utf8')
-    .then((content) => JSON.parse(content).executionId)
-    .catch(() => undefined)
-  return { artifactCurrentRunFile: currentRunFile, artifactExecutionId: executionId }
-}
-
 const submitReviewerPass = async (sessionId, prompt = '') => {
   const server = sessionRoutes
     .get(sessionId)
@@ -346,6 +335,21 @@ const submitReviewerPass = async (sessionId, prompt = '') => {
     }
     const turn = await callTool('read_turn', {})
     const blocks = JSON.parse(turn.content?.[0]?.text ?? '[]')
+    const retryFixture = blocks.find(
+      (block) => block.role === 'user' && block.content?.startsWith('Reviewer retry fixture: ')
+    )
+    if (retryFixture) {
+      const marker = releaseGateFromPrompt(retryFixture.content, 'Reviewer retry fixture: ')
+      if (existsSync(`${marker}-submit`)) {
+        await callTool('submit_findings', { checks: [] })
+      } else if (
+        prompt.startsWith('The previous turn ended without an accepted review submission.')
+      ) {
+        await writeFile(`${marker}-recovery`, 'ready')
+        await waitForReleaseFile(`${marker}-release`)
+      }
+      return true
+    }
     const reproBlock = blocks.find(
       (block) => block.role === 'agent' && block.content?.startsWith('AUTO_REVIEW_REPRO_')
     )
@@ -683,6 +687,9 @@ const planRecoveryJourney = async (context, prompt) => {
       content: { type: 'text', text }
     })
   if (prompt.includes('Continue the interrupted turn from where it stopped.')) {
+    const result = controlResultValue(
+      await executeControlCode(sessionId, 'return { value: 6 * 7 }')
+    )
     await notify({
       sessionUpdate: 'tool_call',
       toolCallId: 'e2e-plan-recovery-continued',
@@ -696,7 +703,7 @@ const planRecoveryJourney = async (context, prompt) => {
       toolCallId: 'e2e-plan-recovery-continued',
       status: 'completed'
     })
-    await say('Plan recovery: continued the pending execution without repeating the checkpoint.')
+    await say(`Plan recovery: Notebook returned ${result.value} after Resume.`)
     return { stopReason: 'end_turn' }
   }
   if (prompt.includes('The user rejected the pending Session Plan.')) {
@@ -704,6 +711,9 @@ const planRecoveryJourney = async (context, prompt) => {
     return { stopReason: 'end_turn' }
   }
   if (prompt.includes('The user approved the pending Session Plan.')) {
+    const result = controlResultValue(
+      await executeControlCode(sessionId, 'return { value: 6 * 6 }')
+    )
     await notify({
       sessionUpdate: 'tool_call',
       toolCallId: 'e2e-plan-recovery-checkpoint',
@@ -725,7 +735,7 @@ const planRecoveryJourney = async (context, prompt) => {
       status: 'in_progress',
       rawInput: { checkpoint: 'after-completed-tool' }
     })
-    await say('Plan recovery: the checkpoint is complete and execution is running; ready for Stop.')
+    await say(`Plan recovery: Notebook returned ${result.value} before Stop.`)
     await waitForSessionCancellation(sessionId)
     return { stopReason: 'cancelled' }
   }
@@ -789,49 +799,13 @@ const planRecoveryJourney = async (context, prompt) => {
   throw new Error('The Plan regression fixture expected an explicit review decision.')
 }
 
-const captureDelegatedHandoff = async (sessionId, task) => {
-  const captureRoot = process.env.OPEN_SCIENCE_E2E_HANDOFF_CAPTURE_ROOT
-  if (!captureRoot) throw new Error('The delegated handoff capture root is unavailable.')
-  const route = sessionRoutes.get(sessionId)
-  const currentRunFile = route?.artifactCurrentRunFile
-  if (!currentRunFile)
-    throw new Error('The delegated Artifact handoff was not routed to the Agent.')
-  await mkdir(captureRoot, { recursive: true })
-  const delegateName = task.includes(DELEGATED_BRANCH_B_TASK_TWO)
-    ? DELEGATED_BRANCH_B_NAME_TWO
-    : task.includes(DELEGATED_BRANCH_B_TASK)
-      ? DELEGATED_BRANCH_B_NAME
-      : task.includes(DELEGATED_BRANCH_A_TASK)
-        ? DELEGATED_BRANCH_A_NAME
-        : task.includes(DELEGATED_WAIT_TASK_TWO)
-          ? DELEGATED_WAIT_NAME_TWO
-          : task.includes(DELEGATED_WAIT_TASK)
-            ? DELEGATED_WAIT_NAME
-            : task
-  const captureKey = Buffer.from(delegateName).toString('base64url')
-  const sabotagePlan = join(captureRoot, `${captureKey}.sabotage`)
-  const shouldSabotage = await readFile(sabotagePlan, 'utf8')
-    .then(() => true)
-    .catch(() => false)
-  if (!shouldSabotage) return
-  await rm(sabotagePlan, { force: true })
-  await writeFile(
-    join(captureRoot, `${captureKey}.json`),
-    JSON.stringify({ executionId: route.artifactExecutionId, handoffPath: currentRunFile })
-  )
-}
-
 const captureProviderPrompt = async (sessionId, prompt) => {
   const captureRoot = process.env.OPEN_SCIENCE_E2E_HANDOFF_CAPTURE_ROOT
   if (!captureRoot) return
   await mkdir(captureRoot, { recursive: true })
   await appendFile(
     join(captureRoot, 'provider-prompts.jsonl'),
-    `${JSON.stringify({
-      sessionId,
-      role: sessionRoutes.get(sessionId)?.artifactCurrentRunFile ? 'delegate' : 'main',
-      prompt
-    })}\n`,
+    `${JSON.stringify({ sessionId, prompt })}\n`,
     'utf8'
   )
 }
@@ -905,13 +879,13 @@ const assertValidModelLimits = () => {
   }
 }
 
-const inlineThinkingModelOptions = () => {
+const inlineThinkingModelOptions = (reviewerSession = false) => {
   const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT ?? '{}')
   const route = Object.entries(config.provider ?? {}).find(
     ([, provider]) => provider?.models?.['MiniMax-M3']
   )
-  if (!route) return []
-  const value = `${route[0]}/MiniMax-M3`
+  const value = reviewerSession ? config.model : route && `${route[0]}/MiniMax-M3`
+  if (!value) return []
   return [
     {
       type: 'select',
@@ -919,7 +893,7 @@ const inlineThinkingModelOptions = () => {
       category: 'model',
       name: 'Model',
       currentValue: value,
-      options: [{ value, name: 'MiniMax-M3' }]
+      options: [{ value, name: value.slice(value.indexOf('/') + 1) }]
     }
   ]
 }
@@ -1787,21 +1761,32 @@ if (process.argv.includes('--version')) {
       sessionRoutes.set(sessionId, {
         cwd: context.params.cwd,
         createGateClosedFile,
-        mcpServers,
-        ...(await delegatedArtifactHandoff(mcpServers))
+        mcpServers
       })
-      return { sessionId, configOptions: inlineThinkingModelOptions() }
+      const reviewerSession = mcpServers.some(
+        (server) => server.name.replaceAll('_', '-') === 'open-science-reviewer'
+      )
+      return { sessionId, configOptions: inlineThinkingModelOptions(reviewerSession) }
     })
     .onRequest(acp.methods.agent.session.setConfigOption, () => ({
       configOptions: inlineThinkingModelOptions()
     }))
+    .onRequest(acp.methods.agent.session.setMode, ({ params: { sessionId, modeId } }) => {
+      const session = sessionRoutes.get(sessionId)
+      const hasReviewerServer = session?.mcpServers.some(
+        (server) => server.name.replaceAll('_', '-') === 'open-science-reviewer'
+      )
+      if (modeId !== 'open-science-reviewer' || !hasReviewerServer) {
+        throw acp.RequestError.invalidParams({}, 'Unknown session mode')
+      }
+      return {}
+    })
     .onRequest(acp.methods.agent.session.resume, async (context) => {
       await failResumeAttachmentWhenRequested(context.params.cwd)
       const mcpServers = context.params.mcpServers ?? []
       sessionRoutes.set(context.params.sessionId, {
         cwd: context.params.cwd,
-        mcpServers,
-        ...(await delegatedArtifactHandoff(mcpServers))
+        mcpServers
       })
       return {}
     })
@@ -2038,7 +2023,10 @@ if (process.argv.includes('--version')) {
       if (prompt.includes(PROVIDER_RUNTIME_FAILURE_PROMPT)) await rejectThroughProviderBridge()
       // Outcome journeys escape the ordinary successful-reply catch below. These checkpoints
       // let the isolated Electron fixture arm an exact write fault before a terminal response.
-      if (prompt.includes('Fail the turn outcome fixture.')) {
+      if (
+        prompt.includes('Fail the turn outcome fixture.') &&
+        !prompt.includes('Continue the interrupted turn from where it stopped.')
+      ) {
         await context.client.notify(acp.methods.client.session.update, {
           sessionId: context.params.sessionId,
           update: {
@@ -2125,10 +2113,6 @@ if (process.argv.includes('--version')) {
       }
 
       if (prompt.includes(DELEGATED_WAIT_MARKER)) {
-        await captureDelegatedHandoff(
-          context.params.sessionId,
-          prompt.includes(DELEGATED_BRANCH_B_TASK_TWO) ? DELEGATED_BRANCH_B_TASK_TWO : prompt
-        )
         await waitForSessionCancellation(context.params.sessionId)
         return { stopReason: 'cancelled' }
       }
@@ -3214,6 +3198,43 @@ if (process.argv.includes('--version')) {
           reply = await withMcpClient(context.params.sessionId, 'open-science-notebook', (client) =>
             exerciseKernelRecovery(client, prompt, toolResult)
           )
+        } else if (prompt.includes('Hold the Notebook Shell stop fixture.')) {
+          const sessionId = context.params.sessionId
+          const outcome = await Promise.race([
+            waitForSessionCancellation(sessionId).then(() => 'cancelled'),
+            withMcpClient(sessionId, 'open-science-notebook', async (client) => {
+              await client.callTool(
+                {
+                  name: 'bash_execute',
+                  arguments: {
+                    command:
+                      "Set-Content -LiteralPath (Join-Path $env:TEMP 'e2e-held-file.txt') -Value 'Notebook stop E2E'; Start-Sleep -Seconds 120"
+                  }
+                },
+                undefined,
+                { timeout: 130_000 }
+              )
+              return 'end_turn'
+            })
+          ])
+          return { stopReason: outcome }
+        } else if (prompt.includes('Check the Notebook Shell recovered.')) {
+          reply = await withMcpClient(
+            context.params.sessionId,
+            'open-science-notebook',
+            async (client) => {
+              const result = await client.callTool(
+                {
+                  name: 'bash_execute',
+                  arguments: { command: "Write-Output 'NOTEBOOK_SHELL_RECOVERED'" }
+                },
+                undefined,
+                { timeout: 120_000 }
+              )
+              if (result.isError) throw new Error(JSON.stringify(result.content))
+              return 'NOTEBOOK_SHELL_RECOVERED'
+            }
+          )
         } else if (prompt.includes('Verify Windows REPL lifecycle.')) {
           reply = await verifyWindowsReplLifecycle(context.params.sessionId)
         } else if (prompt.includes('Start busy Compute kernel.')) {
@@ -4142,6 +4163,38 @@ if (process.argv.includes('--version')) {
             return
           }
           const url = new URL(request.url, 'http://127.0.0.1')
+          if (url.pathname === '/mcp') {
+            // The ACP fixture registers servers in session/new and session/resume. Reflect
+            // those routes in the native discovery API as OpenCode 1.x does.
+            const directory = url.searchParams.get('directory')
+            const statuses = Object.fromEntries(
+              [...sessionRoutes.values()]
+                .filter((route) => route.cwd === directory)
+                .flatMap((route) =>
+                  route.mcpServers.map(({ name }) => [name, { status: 'connected' }])
+                )
+            )
+            if (request.method === 'POST') {
+              try {
+                const chunks = []
+                for await (const chunk of request) chunks.push(chunk)
+                const { name } = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+                if (typeof name !== 'string' || !Object.hasOwn(statuses, name)) {
+                  response.writeHead(400).end()
+                  return
+                }
+              } catch {
+                response.writeHead(400).end()
+                return
+              }
+            } else if (request.method !== 'GET') {
+              response.writeHead(405).end()
+              return
+            }
+            response.writeHead(200, { 'content-type': 'application/json' })
+            response.end(JSON.stringify(statuses))
+            return
+          }
           const match = /^\/session\/([^/]+)\/message\/([^/]+)$/.exec(url.pathname)
           const sessionId = match && decodeURIComponent(match[1])
           const messageId = match && decodeURIComponent(match[2])

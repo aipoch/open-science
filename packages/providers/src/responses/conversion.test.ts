@@ -124,6 +124,21 @@ describe('Responses conversion matrix', () => {
     ).toThrow(/content parts must be objects/)
   })
 
+  it.each([
+    'data:IMAGE/SVG+XML;BASE64,QUFB',
+    'data:image/png;base64,aGVsbG9=',
+    'data:image/png;base64,AR==',
+    'data:image/' + 'x-'.repeat(61) + 'png;base64,YQ=='
+  ])('preserves previously accepted inline image data URLs', (url) => {
+    expect(
+      inputToMessages({
+        input: [
+          { type: 'message', role: 'user', content: [{ type: 'input_image', image_url: url }] }
+        ]
+      })
+    ).toEqual([{ role: 'user', content: [{ type: 'image_url', image_url: { url } }] }])
+  })
+
   it('coalesces parallel tool calls into one assistant message so each tool result pairs correctly', () => {
     expect(
       inputToMessages({

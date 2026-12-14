@@ -1,9 +1,11 @@
+import { ResearchSourceError } from '@aipoch/research-sources/errors'
 import { LiteratureProviderError, LiteratureReferenceResolver } from '@aipoch/literature-discovery'
 import { LiteratureCitationFormatter } from '@aipoch/literature-citations'
 import { LITERATURE_RECORD_IMPORT_MAX_BYTES } from '@aipoch/literature-citations/contracts'
 import { runInNewContext } from 'node:vm'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  LITERATURE_IMPORT_TRASHED_MATCH,
   literatureItemInputSchema,
   literatureRecordImportRequestSchema
 } from '@aipoch/literature-library/contracts'
@@ -80,6 +82,29 @@ const fixture = (): {
 beforeEach(() => vi.clearAllMocks())
 
 describe('Literature command workflows', () => {
+  it.each([
+    [Object.assign(new Error(), { category: 'connector_disabled' }), 'disabled'],
+    [Object.assign(new Error('policy detail'), { category: 'connector_policy_blocked' }), 'denied'],
+    [Object.assign(new Error('prompt detail'), { category: 'approval_unavailable' }), 'denied'],
+    [Object.assign(new Error('decision detail'), { category: 'user_denied' }), 'denied'],
+    [new ResearchSourceError('pubmed', 'rate_limited'), 'rate-limited']
+  ] as const)('exposes only safe source search guidance', async (error, reason) => {
+    const owner = createLiteratureCommandOwner({
+      literatureSourceSearch: { run: vi.fn().mockRejectedValue(error) }
+    } as unknown as Services)
+    await expect(owner.searchSource({ source: 'pubmed', query: 'sleep' })).rejects.toEqual(
+      new ApplicationCommandError('command-failed', '[literature-source-search:' + reason + ']')
+    )
+  })
+
+  it('preserves an uncategorized error even if its message resembles a permission denial', async () => {
+    const error = new Error('tool call denied by user: pubmed/search_articles')
+    const owner = createLiteratureCommandOwner({
+      literatureSourceSearch: { run: vi.fn().mockRejectedValue(error) }
+    } as unknown as Services)
+    await expect(owner.searchSource({ source: 'pubmed', query: 'sleep' })).rejects.toBe(error)
+  })
+
   it.each([
     'ZOTERO_BATCH_POLICY_CONFLICT',
     'ZOTERO_FILL_TYPE_CONFLICT',
@@ -343,7 +368,8 @@ describe('Literature command workflows', () => {
     expect(catalog.importItems).toHaveBeenCalledWith(
       [{ title: 'Reference' }],
       'collection',
-      'reuse'
+      'reuse',
+      undefined
     )
   })
 })
@@ -392,7 +418,12 @@ describe('selected reference import', () => {
       collectionId: 'collection',
       duplicatePolicy: 'reuse'
     })
-    expect(catalog.importItems).toHaveBeenCalledWith([items[0], items[2]], 'collection', 'reuse')
+    expect(catalog.importItems).toHaveBeenCalledWith(
+      [items[0], items[2]],
+      'collection',
+      'reuse',
+      undefined
+    )
     expect(result.entries).toEqual([entries[0], entries[2]])
     expect(result.items).toEqual(items)
     expect(result.imported?.itemIds).toEqual(['first', 'last'])
@@ -444,6 +475,36 @@ describe('selected reference import', () => {
       expect(catalog.importItems).not.toHaveBeenCalled()
     }
   )
+
+  it('preserves the opt-in Trash rejection as a public business error', async () => {
+    const { owner, catalog } = fixture()
+    catalog.importItems.mockRejectedValue(new Error(LITERATURE_IMPORT_TRASHED_MATCH))
+    await expect(
+      owner.importRecords({ mode: 'commit', content: 'source', onTrashedMatch: 'reject' })
+    ).rejects.toMatchObject({ code: 'command-failed', message: LITERATURE_IMPORT_TRASHED_MATCH })
+    expect(catalog.importItems).toHaveBeenCalledWith(
+      [{ title: 'Reference' }],
+      undefined,
+      undefined,
+      'reject'
+    )
+  })
+
+  it('allows the Trash policy only on commit requests', () => {
+    const source = { content: 'source' }
+    expect(
+      literatureRecordImportRequestSchema.parse({
+        ...source,
+        mode: 'commit',
+        onTrashedMatch: 'reject'
+      })
+    ).toEqual({ ...source, mode: 'commit', onTrashedMatch: 'reject' })
+    for (const request of [
+      { ...source, mode: 'preview', onTrashedMatch: 'reject' },
+      { ...source, mode: 'commit', onTrashedMatch: 'restore' }
+    ])
+      expect(literatureRecordImportRequestSchema.safeParse(request).success).toBe(false)
+  })
 
   it('keeps selected identity conflicts authoritative at commit', async () => {
     const { owner, catalog } = fixture()

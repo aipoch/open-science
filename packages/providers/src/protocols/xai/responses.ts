@@ -1,6 +1,9 @@
 type Json = Record<string, unknown>
+
+const isObject = (value: unknown): value is Json =>
+  value !== null && typeof value === 'object' && !Array.isArray(value)
+
 export const sanitizeXaiResponsesRequest = (body: Json): Json => {
-  // Unsupported request metadata is top-level. Schemas and tool output are opaque business data.
   const sanitized = Object.fromEntries(
     Object.entries(body).filter(
       ([key, value]) =>
@@ -16,6 +19,36 @@ export const sanitizeXaiResponsesRequest = (body: Json): Json => {
       ...sanitized.additional_tools
     ]
     delete sanitized.additional_tools
+  }
+  if (Array.isArray(sanitized.tools)) {
+    const forcesWebSearch =
+      isObject(sanitized.tool_choice) && sanitized.tool_choice.type === 'web_search'
+    sanitized.tools = sanitized.tools.flatMap((tool: unknown) => {
+      if (!isObject(tool) || tool.type !== 'web_search') return [tool]
+      // xAI offers live search only. Explicitly selected cached search must fail upstream.
+      if (tool.external_web_access === false) return forcesWebSearch ? [tool] : []
+      const nativeTool = { ...tool }
+      delete nativeTool.external_web_access
+      delete nativeTool.search_context_size
+      return [nativeTool]
+    })
+  }
+  if (Array.isArray(sanitized.input)) {
+    sanitized.input = sanitized.input.map((item: unknown) => {
+      if (
+        !isObject(item) ||
+        item.type !== 'reasoning' ||
+        item.content !== null ||
+        typeof item.encrypted_content !== 'string' ||
+        item.encrypted_content.length === 0
+      ) {
+        return item
+      }
+      // Codex adds this null on replay. xAI requires the original encrypted reasoning item shape.
+      const nativeItem = { ...item }
+      delete nativeItem.content
+      return nativeItem
+    })
   }
   return sanitized
 }

@@ -1943,8 +1943,17 @@ describe('repl_loop local RPC transport', () => {
       let body = ''
       request.on('data', (chunk) => (body += chunk))
       request.on('end', () => {
-        requests.push(JSON.parse(body))
+        const parsed = JSON.parse(body)
+        requests.push(parsed)
         nonces.push(request.headers['x-open-science-control-invocation'])
+        if (parsed.method === 'readPdfPageCall') {
+          response.writeHead(200, { 'content-type': 'application/json' }).end(
+            JSON.stringify({
+              result: { page: 2, pageCount: 3, text: 'page two', truncated: false }
+            })
+          )
+          return
+        }
         response.writeHead(200, { 'content-type': 'application/json' }).end(
           JSON.stringify({
             result: {
@@ -2011,6 +2020,21 @@ describe('repl_loop local RPC transport', () => {
         }
       })
       expect(nonces).toEqual([undefined, 'image-nonce'])
+      const pdf = await send(
+        "return JSON.stringify(await host.readPdfPage({ path: 'inputs/report.pdf', page: 2, includeImage: true }))",
+        { invocationId: 'pdf-invocation', nonce: 'pdf-nonce' }
+      )
+      expect(JSON.parse(pdf.result ?? '{}')).toMatchObject({ page: 2, text: 'page two' })
+      expect(requests[2]).toEqual({
+        method: 'readPdfPageCall',
+        params: {
+          path: 'inputs/report.pdf',
+          page: 2,
+          includeImage: true,
+          control_invocation_id: 'pdf-invocation'
+        }
+      })
+      expect(nonces[2]).toBe('pdf-nonce')
 
       for (const code of [
         "await host.viewImage({ version_id: 'v1' })",
@@ -2021,7 +2045,7 @@ describe('repl_loop local RPC transport', () => {
         )
         expect(invalid.result).toMatch(/unknown option/u)
       }
-      expect(requests).toHaveLength(2)
+      expect(requests).toHaveLength(3)
     } finally {
       child.kill()
       await new Promise<void>((resolve, reject) =>

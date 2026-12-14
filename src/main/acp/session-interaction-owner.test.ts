@@ -175,6 +175,33 @@ describe('AcpSessionInteractionOwner', () => {
     expect(owner.current('session-1')).toBe(scope)
   })
 
+  it.each([true, false])(
+    'only transfers the confirmed Stop deadline when Notebook work is draining (%s)',
+    async (drainingNotebook) => {
+      vi.useFakeTimers()
+      try {
+        const owner = new AcpSessionInteractionOwner()
+        const scope = owner.claim({ sessionId: 'session-1', kind: 'prompt' })
+        const onTimeout = vi.fn()
+        await owner.cancelPrompt({
+          sessionId: scope.sessionId,
+          userInitiated: true,
+          notify: async () => undefined,
+          onAccepted: vi.fn(),
+          onTimeout
+        })
+        await vi.advanceTimersByTimeAsync(4_900)
+        expect(owner.captureTerminal(scope, 'stop', { drainingNotebook })).toBe(true)
+        await vi.advanceTimersByTimeAsync(6_000)
+        expect(onTimeout).toHaveBeenCalledTimes(drainingNotebook ? 0 : 1)
+        expect(owner.current(scope.sessionId)).toBe(scope)
+        owner.release(scope)
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+  )
+
   it('rejects an unconfirmed cancellation at its deadline and releases checkpoints', async () => {
     let fire!: () => void
     const owner = new AcpSessionInteractionOwner({
@@ -225,6 +252,7 @@ describe('AcpSessionInteractionOwner', () => {
       expect((await outcomes).map((outcome) => outcome.status)).toEqual(
         accepted ? ['fulfilled', 'fulfilled'] : ['rejected', 'rejected']
       )
+      expect(owner.isCancellationAccepted(scope, 'runtime')).toBe(accepted)
       expect(owner.isCancellationAccepted(scope, 'user')).toBe(accepted)
       expect(request.notify).toHaveBeenCalledOnce()
       owner.release(scope)

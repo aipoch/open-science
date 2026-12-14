@@ -219,7 +219,10 @@ it('clears failed review navigation before retrying in a new hidden window', asy
     })
   electron.executeJavaScript
     .mockResolvedValueOnce({ W: 1920, H: 1080, duration: 1 })
-    .mockResolvedValueOnce({ issues: [], frames: [{ scene: 'hook', time: 0 }] })
+    .mockResolvedValueOnce({
+      issues: [{ scene: 'hook', message: 'test issue' }],
+      frames: [{ scene: 'hook', time: 0 }]
+    })
   try {
     await writeFile(htmlPath, '<meta name="open-science-research-video" content="1">')
     await expect(
@@ -227,7 +230,7 @@ it('clears failed review navigation before retrying in a new hidden window', asy
         { htmlPath, includeFrames: false, sceneVideo: true },
         new AbortController().signal
       )
-    ).resolves.toEqual({ issues: [], frames: [] })
+    ).resolves.toEqual({ issues: [{ scene: 'hook', message: '16x9: test issue' }], frames: [] })
   } finally {
     await rm(root, { recursive: true, force: true })
   }

@@ -66,10 +66,11 @@ const NetworkPanel = ({
   const packageMirror = useSettingsStore((state) => state.packageMirror)
   const networkProxy = useSettingsStore((state) => state.networkProxy)
   const setPackageMirror = useSettingsStore((state) => state.setPackageMirror)
+  const canProbeRegistries = typeof window.api?.network?.checkConnectivity === 'function'
   const isOnline = useNetworkStore((state) => state.isOnline)
   // End-to-end reachability is owned by the network store (probed on startup, recovery,
   // returning to the window while a previous probe is still failing, and Retry), so this
-  // panel and the header/sidebar indicators never disagree. 'unknown' renders as Checking…;
+  // panel and the header/sidebar indicators never disagree. With a probe, 'unknown' renders as Checking…;
   // 'probe-failed' remains retryable.
   const runtimeEpoch = useDesktopRuntimeRecoveryStore((state) => state.epoch)
   const connectivity = useNetworkStore((state) => state.connectivity)
@@ -227,12 +228,10 @@ const NetworkPanel = ({
             detail: interfaceDetail
           }
 
-  // 'unknown' only ever means a probe is in flight (offline settles on 'unreachable'), so it
-  // always renders as Checking… — including an offline Retry.
-  const isChecking = connectivity === 'unknown'
+  const isChecking = canProbeRegistries && connectivity === 'unknown'
 
   // Tile icon follows the actual link; unknown/unclassified interfaces stay visually neutral.
-  const networkIcon = !isOnline
+  const NetworkIcon = !isOnline
     ? WifiOff
     : networkInfo?.connectionType === 'ethernet'
       ? EthernetPort
@@ -249,22 +248,31 @@ const NetworkPanel = ({
       {!isConfiguring ? (
         <SettingsSection
           title={t('Network status')}
-          description={t(
-            'Checks npmjs and npmmirror. Conda and Python package mirrors are configured separately below.'
-          )}
+          description={
+            canProbeRegistries
+              ? t(
+                  'Checks npmjs and npmmirror. Conda and Python package mirrors are configured separately below.'
+                )
+              : undefined
+          }
           aria-label={t('Network status')}
         >
           <div className="rounded-xl border border-border px-4">
             <div className="flex flex-wrap items-center gap-3 py-4">
               <ul className="min-w-0 flex-1 basis-64 [&>li]:py-0" aria-live="polite">
-                {isChecking ? (
+                {!canProbeRegistries ? (
+                  <li className="flex items-center gap-3 text-sm">
+                    <NetworkIcon aria-hidden="true" className="size-4" />
+                    {isOnline ? t('Connected') : t('Offline')}
+                  </li>
+                ) : isChecking ? (
                   <PendingCheckRow
                     id={NETWORK_CHECK_ID}
                     label={networkLabel}
                     pendingText={t('Checking…')}
                   />
                 ) : (
-                  <EnvironmentCheckRow check={networkCheck} icon={networkIcon} />
+                  <EnvironmentCheckRow check={networkCheck} icon={NetworkIcon} />
                 )}
               </ul>
               <Button
@@ -279,7 +287,8 @@ const NetworkPanel = ({
                 {isChecking ? t('Checking…') : t('Check again')}
               </Button>
             </div>
-            {!isOnline || connectivity === 'unreachable' || connectivity === 'probe-failed' ? (
+            {canProbeRegistries &&
+            (!isOnline || connectivity === 'unreachable' || connectivity === 'probe-failed') ? (
               <div className="mb-4 rounded-lg bg-bg-10 px-4 py-4 ring-1 ring-border-200">
                 <ol className="list-decimal space-y-1 pl-5 text-xs leading-relaxed text-muted-foreground">
                   {!isOnline ? <li>{t('Check your cable or Wi-Fi connection.')}</li> : null}

@@ -38,6 +38,7 @@ import { createDefaultSessionRepository } from '../session-persistence/ipc'
 import { MainMessageAttributionAuthority } from '../session-persistence/message-attribution-authority'
 import { SideChatRuntimeOwner } from '../side-chat/runtime-owner'
 import { resolveConfigRoot, resolveDataRoot } from '../storage-root'
+import { ResponsesReasoningReplayStore } from '../settings/responses-reasoning-replay-store'
 import { createDelegatedActivityProjection } from '../storage/detect-active'
 import {
   markManagedProjectWorkspacesRetained,
@@ -370,7 +371,13 @@ export async function composeSessionAuthority({
     },
     (session) => sessionPackageService.prepareSessionDeletion(session),
     researchFilmLifecycle,
-    webEvidenceLifecycle
+    webEvidenceLifecycle,
+    {
+      deleteSession: (projectId, sessionId) =>
+        new ResponsesReasoningReplayStore(resolveDataRoot()).deleteSession(projectId, sessionId),
+      deleteProject: (projectId) =>
+        new ResponsesReasoningReplayStore(resolveDataRoot()).deleteProject(projectId)
+    }
   )
   packagePublicationOwner.current = sessionPersistenceCoordinator
   return {

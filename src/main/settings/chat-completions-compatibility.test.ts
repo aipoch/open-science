@@ -95,9 +95,13 @@ describe('ChatCompletionsCompatibilityBridge', () => {
     })
   })
 
-  it.each([401, 403])(
-    'observes a definitive %s even when the upstream response is not JSON',
-    async (status) => {
+  it.each([
+    [401, 'credential rejected', 'authentication_error'],
+    [403, 'credential rejected', 'permission_denied'],
+    [503, '<html>private gateway</html>', 'server_error']
+  ] as const)(
+    'retains a non-JSON HTTP %i through the compatibility bridge',
+    async (status, body, code) => {
       const onProviderFailure = vi.fn()
       const bridge = new ChatCompletionsCompatibilityBridge(
         {
@@ -106,11 +110,11 @@ describe('ChatCompletionsCompatibilityBridge', () => {
           model: 'upstream-model',
           onProviderFailure
         },
-        async () => new Response('credential rejected', { status })
+        async () => new Response(body, { status, headers: { 'x-request-id': 'gateway-1' } })
       )
       bridges.push(bridge)
       const connection = await bridge.start()
-      await fetch(`${connection.baseUrl}/v1/chat/completions`, {
+      const response = await fetch(`${connection.baseUrl}/v1/chat/completions`, {
         method: 'POST',
         headers: {
           authorization: `Bearer ${connection.token}`,
@@ -118,6 +122,12 @@ describe('ChatCompletionsCompatibilityBridge', () => {
         },
         body: JSON.stringify({ messages: [] })
       })
+      expect(response.status).toBe(status)
+      expect(response.headers.get('x-request-id')).toBe('gateway-1')
+      const payload = await response.json()
+      expect(payload.error).toMatchObject({ status, code })
+      expect(JSON.stringify(payload)).not.toContain(body)
+      if (status === 503) return expect(onProviderFailure).not.toHaveBeenCalled()
       expect(onProviderFailure).toHaveBeenCalledExactlyOnceWith({
         category: 'auth',
         status,

@@ -92,7 +92,13 @@ it('reports a missing daemon when both candidates refuse connections', async () 
       code: 'daemon_unavailable',
       owner: 'deployment',
       retryable: false,
-      next: [{ action: 'start_service' }]
+      next: [
+        {
+          action: 'start_service',
+          executable: process.execPath,
+          argv: expect.arrayContaining(['start', '--no-open'])
+        }
+      ]
     }
   })
   expect(fetch).toHaveBeenCalledTimes(2)

@@ -1,18 +1,20 @@
-/** Tracks connected UI clients that can answer app-owned permission requests. */
+/** Tracks interactive documents separately from sockets used only for liveness. */
 export class PermissionApprovalPresence {
-  private clients = 0
+  private readonly clients = new Set<{ permissions: boolean; localCredentials: boolean }>()
 
   isAvailable(): boolean {
-    return this.clients > 0
+    return [...this.clients].some((client) => client.permissions)
   }
 
-  acquire(): () => void {
-    this.clients += 1
-    let released = false
+  hasLocalCredentialClient(): boolean {
+    return [...this.clients].some((client) => client.localCredentials)
+  }
+
+  acquire(permissions = true, localCredentials = false): () => void {
+    const client = { permissions, localCredentials }
+    this.clients.add(client)
     return () => {
-      if (released) return
-      released = true
-      this.clients -= 1
+      this.clients.delete(client)
     }
   }
 }

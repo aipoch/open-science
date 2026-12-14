@@ -38,6 +38,7 @@ export async function composeSessionSurfaces({
   applicationEvents,
   wslSetupSessions,
   settingsService,
+  restrictedInferencePool,
   messageAttributionAuthority,
   configRoot,
   artifactReproducibilityAttemptOwnerRef,
@@ -64,6 +65,7 @@ export async function composeSessionSurfaces({
   applicationEvents: ApplicationEvents
   wslSetupSessions: WslSetupSessionOwner
   settingsService: SettingsService
+  restrictedInferencePool?: import('../acp/restricted-inference-pool').RestrictedInferencePool
   messageAttributionAuthority: MainMessageAttributionAuthority
   configRoot: ReturnType<typeof resolveConfigRoot>
   artifactReproducibilityAttemptOwnerRef: {
@@ -139,6 +141,7 @@ export async function composeSessionSurfaces({
         appVersion: dependencies.appVersion,
         configRoot: dependencies.configRoot,
         profileNamespace: 'session-details',
+        restrictedInferencePool,
         allowNativeCodexSubscription: true,
         resolveTarget: (target, context) =>
           dependencies.settingsService.resolveExplicitAgentBackend(target, context)
@@ -253,12 +256,8 @@ export async function composeSessionSurfaces({
     marketplace: marketplaceService,
     sessionReconfiguration: sessionSpecialistReconfiguration,
     onProfilesChanged: () => void runtime.requestSkillsReload(),
-    disposeMarketplace: (id) => marketplaceService.dispose(id),
     desktop: {
-      service: specialistService,
       packages: specialistPackageService,
-      marketplace: marketplaceService,
-      bindings: sessionBindingService,
       translate,
       reportProgress: (clientId, progress) => reportMarketplaceProgress?.(clientId, progress)
     }

@@ -1,0 +1,536 @@
+import { mkdir, mkdtemp, writeFile, readFile, rm, symlink } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { randomUUID, createHash } from 'node:crypto'
+import { afterEach, expect, it, vi, type Mock } from 'vitest'
+import {
+  packageAttachmentDraftNames,
+  packageNoteFileDestination,
+  resolvePackageNoteLink
+} from '../../shared/package-attachment'
+import type { PersistedChatSession, SessionSummary } from '../../shared/session-persistence'
+import { createPackageAttachmentCommands } from './package-attachment-commands'
+import { PackageAttachmentStore } from './package-attachment-store'
+import { snapshotPackageAttachments } from './package-attachment-snapshot'
+import { readArchivePackageAttachments } from './archive'
+import {
+  beginPackageAttachmentTransfers,
+  discardPackageAttachmentTransfers,
+  recordPackageAttachmentTransfer
+} from '../uploads/package-attachment-pending'
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>()
+  return { ...fs, rm: vi.fn(fs.rm) }
+})
+const roots: string[] = []
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
+})
+const identity = { projectId: 'project', sessionId: 'session' }
+const session = (scope: typeof identity): PersistedChatSession => ({
+  id: scope.sessionId,
+  projectId: scope.projectId,
+  title: scope.sessionId,
+  cwd: '',
+  status: 'idle',
+  messages: [],
+  createdAt: 1,
+  updatedAt: 1
+})
+const createCommands = (
+  root: string,
+  store: PackageAttachmentStore
+): {
+  commands: ReturnType<typeof createPackageAttachmentCommands>
+  loadSession: Mock<(projectId: string, sessionId: string) => Promise<PersistedChatSession>>
+  loadSessionSummaries: Mock<() => Promise<SessionSummary[]>>
+} => {
+  const loadSession = vi.fn(async (projectId: string, sessionId: string) =>
+    session({ projectId, sessionId })
+  )
+  const loadSessionSummaries = vi.fn(async (): Promise<SessionSummary[]> =>
+    ['session', 'corrupt', 'imported', 'archived'].map((id) => ({
+      id,
+      projectId: 'project',
+      title: `Summary for ${id}`,
+      ...(id === 'archived' ? { archivedAt: 3 } : {}),
+      number: 1,
+      status: 'idle',
+      presentedStatus: 'idle',
+      pinned: false,
+      revision: 1,
+      activeMessageCount: 0,
+      artifactCount: 0,
+      filesRevision: 0,
+      createdAt: 1,
+      updatedAt: 1,
+      needsStartupRecovery: false
+    }))
+  )
+  const commands = createPackageAttachmentCommands(
+    {
+      projectRepository: { get: vi.fn().mockResolvedValue({ id: 'project' }) },
+      sessionRepository: { loadSession, loadSessionSummaries },
+      sessionPackageService: {
+        options: { storageRoot: root },
+        packageAttachments: store
+      }
+    },
+    { stageVerifiedDraft: vi.fn() },
+    vi.fn()
+  )
+  return { commands, loadSession, loadSessionSummaries }
+}
+const fixture = async (): Promise<{ root: string; dir: string; store: PackageAttachmentStore }> => {
+  const root = await mkdtemp(join(tmpdir(), 'package-attachment-store-'))
+  roots.push(root)
+  return {
+    root,
+    dir: join(root, 'uploads/attachment/project/session'),
+    store: new PackageAttachmentStore(root)
+  }
+}
+it('opens only the expected attachment version and preserves its allowlisted MIME type', async () => {
+  const { root, store } = await fixture()
+  const operationId = randomUUID()
+  const pendingId = randomUUID()
+  const path = join(root, 'pending')
+  const bytes = Buffer.from('A plain text attachment')
+  await writeFile(path, bytes)
+  beginPackageAttachmentTransfers(operationId)
+  try {
+    await recordPackageAttachmentTransfer(`pkg-${operationId}-${randomUUID()}`, {
+      id: pendingId,
+      sessionId: '.pending',
+      path,
+      name: 'results.txt',
+      originalName: 'results.txt',
+      size: bytes.length,
+      mimeType: 'text/plain'
+    })
+    await store.commit(identity, operationId, {
+      baseRevision: 0,
+      categories: [],
+      files: [{ pendingId, originalName: 'results.txt', size: bytes.length, categoryId: null }]
+    })
+    const [file] = (await store.read(identity))!.files
+    await expect(store.openPreview(identity, file.id, '0'.repeat(64))).rejects.toThrow(/changed/)
+    const preview = await store.openPreview(identity, file.id, file.sha256)
+    try {
+      expect(preview.mimeType).toBe('text/plain')
+      expect(await preview.readRange(0, bytes.length)).toEqual(bytes)
+    } finally {
+      await preview.close()
+    }
+  } finally {
+    await discardPackageAttachmentTransfers(operationId)
+  }
+})
+
+it('writes opted-in resource packages flat and retains built-in references without files', async () => {
+  const { root, dir, store } = await fixture()
+  const connector = { kind: 'connector' as const, id: 'pubmed', name: 'PubMed' }
+  const skill = { kind: 'skill' as const, id: 'my-skill', name: 'My Skill' }
+  const bytes = Buffer.from('skill archive')
+  await store.commit(identity, 'op', { baseRevision: 0, categories: [], files: [] }, false, [
+    connector,
+    { ...skill, archive: { fileName: 'my-skill.zip', bytes } }
+  ])
+  const stored = (await store.read(identity))!
+  expect(stored.resourceReferences).toEqual([connector])
+  expect(stored.files).toMatchObject([{ name: 'my-skill.zip', resource: skill }])
+  expect(await readFile(join(dir, 'my-skill.zip'))).toEqual(bytes)
+
+  await expect(store.remove(identity, stored.files[0].id, stored.revision - 1)).rejects.toThrow(
+    /attachments changed/
+  )
+  expect(await readFile(join(dir, 'my-skill.zip'))).toEqual(bytes)
+  await expect(store.remove(identity, stored.files[0].id, stored.revision)).resolves.toMatchObject({
+    revision: stored.revision + 1,
+    files: []
+  })
+  await expect(readFile(join(dir, 'my-skill.zip'))).rejects.toMatchObject({ code: 'ENOENT' })
+  const destination = join(root, 'snapshot')
+  expect(await snapshotPackageAttachments(root, identity, destination)).toBeTruthy()
+  await expect(readArchivePackageAttachments(destination)).resolves.toMatchObject({
+    files: [],
+    resourceReferences: [connector]
+  })
+})
+it('keeps opaque Markdown bytes and clears only the independent pending link', async () => {
+  const { root, dir, store } = await fixture()
+  const operation = randomUUID()
+  const id = randomUUID()
+  const bytes = Buffer.from([0xff, 0x00, 0x03])
+  const path = join(root, 'pending')
+  await writeFile(path, bytes)
+  beginPackageAttachmentTransfers(operation)
+  await recordPackageAttachmentTransfer(`pkg-${operation}-${randomUUID()}`, {
+    id,
+    size: 3,
+    sessionId: '.pending',
+    path,
+    name: 'introduction.md',
+    originalName: 'introduction.md'
+  })
+  await store.commit(
+    identity,
+    operation,
+    {
+      baseRevision: 0,
+      files: [{ originalName: 'introduction.md', size: 3, pendingId: id, categoryId: null }],
+      categories: []
+    },
+    true
+  )
+  await discardPackageAttachmentTransfers(operation)
+  expect(await readFile(join(dir, 'introduction.md'))).toEqual(bytes)
+  const index = (await store.read(identity))!
+  await expect(store.remove(identity, index.files[0].id)).rejects.toThrow(/exported/)
+  store.releaseExport(identity)
+  await store.remove(identity, index.files[0].id)
+  await expect(
+    store.commit(identity, operation, { baseRevision: 1, categories: [], files: [] })
+  ).rejects.toThrow(/changed/)
+})
+
+it('publishes a committed deletion even when byte cleanup must be retried', async () => {
+  const { root, dir, store } = await fixture()
+  const bytes = 'Attachment copied into a chat'
+  await store.commit(identity, 'export', {
+    baseRevision: 0,
+    categories: [],
+    files: [],
+    markdown: bytes
+  })
+  const before = (await store.read(identity))!
+  const original = join(dir, 'introduction.md')
+  const copy = join(root, 'chat-copy.md')
+  await writeFile(copy, await readFile(original))
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+  let busy = true
+  vi.mocked(rm).mockImplementation(async (path, options) => {
+    if (path === original && busy) throw Object.assign(new Error('File is busy'), { code: 'EBUSY' })
+    return fs.rm(path, options)
+  })
+  try {
+    await expect(
+      store.remove(identity, before.files[0].id, before.revision)
+    ).resolves.toMatchObject({
+      revision: before.revision + 1,
+      files: []
+    })
+    await expect(store.read(identity)).resolves.toMatchObject({ files: [] })
+    expect(await readFile(original, 'utf8')).toBe(bytes)
+    busy = false
+    await expect(store.read(identity)).resolves.toMatchObject({ files: [] })
+    await expect(readFile(original)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(copy, 'utf8')).toBe(bytes)
+  } finally {
+    vi.mocked(rm).mockImplementation(fs.rm)
+  }
+})
+
+it('exports a pending file under the same disambiguated name that the note used', async () => {
+  const { root, store } = await fixture()
+  await store.commit(identity, 'op', { baseRevision: 0, categories: [], files: [] }, false, [
+    {
+      kind: 'skill',
+      id: 'methods',
+      name: 'Methods',
+      archive: { fileName: 'Methods.md', bytes: Buffer.from('Skill content') }
+    }
+  ])
+  const before = (await store.read(identity))!
+  const operation = randomUUID()
+  const pendingId = randomUUID()
+  const path = join(root, 'pending')
+  const bytes = Buffer.from('Ordinary attachment content')
+  const row = { originalName: 'methods.md', size: bytes.length, pendingId, categoryId: null }
+  await writeFile(path, bytes)
+  beginPackageAttachmentTransfers(operation)
+  try {
+    await recordPackageAttachmentTransfer('pkg-' + operation + '-' + randomUUID(), {
+      ...row,
+      id: pendingId,
+      sessionId: '.pending',
+      path,
+      name: row.originalName
+    })
+    const destination = packageNoteFileDestination(
+      packageAttachmentDraftNames(before, [row]).get(row)!
+    )
+    await store.commit(identity, operation, {
+      baseRevision: before.revision,
+      categories: [],
+      files: [...before.files, row],
+      markdown: '[Methods attachment](' + destination + ')'
+    })
+    const snapshot = join(root, 'snapshot')
+    await snapshotPackageAttachments(root, identity, snapshot)
+    const exported = (await readArchivePackageAttachments(snapshot))!
+    const target = resolvePackageNoteLink(exported, destination)
+    expect(target).toEqual({ file: expect.objectContaining({ originalName: row.originalName }) })
+    if (target && 'file' in target) {
+      expect(target.file.resource).toBeUndefined()
+      expect(await readFile(join(snapshot, 'attachment', target.file.name))).toEqual(bytes)
+    }
+  } finally {
+    await discardPackageAttachmentTransfers(operation)
+  }
+})
+
+it('allocates distinct names when pending ordinary files compete for one canonical candidate', async () => {
+  const { root, store } = await fixture()
+  await store.commit(identity, 'op', { baseRevision: 0, categories: [], files: [] }, false, [
+    {
+      kind: 'skill',
+      id: 'methods',
+      name: 'Methods',
+      archive: { fileName: 'Methods.md', bytes: Buffer.from('Skill content') }
+    }
+  ])
+  const before = (await store.read(identity))!
+  const operation = randomUUID()
+  const firstId = randomUUID()
+  const sharedName = `att_${firstId}-methods.md`
+  const secondId = randomUUID()
+  const rows = [
+    { pendingId: firstId, originalName: 'methods.md', size: 3, categoryId: null },
+    { pendingId: secondId, originalName: sharedName.toUpperCase(), size: 3, categoryId: null }
+  ]
+  const contents = ['one', 'two']
+  beginPackageAttachmentTransfers(operation)
+  try {
+    for (const [i, row] of rows.entries()) {
+      const path = join(root, row.pendingId)
+      await writeFile(path, contents[i])
+      await recordPackageAttachmentTransfer(`pkg-${operation}-${randomUUID()}`, {
+        ...row,
+        id: row.pendingId,
+        sessionId: '.pending',
+        path,
+        name: row.originalName
+      })
+    }
+    await store.commit(identity, operation, {
+      baseRevision: before.revision,
+      categories: [],
+      files: [...before.files, ...rows]
+    })
+  } finally {
+    await discardPackageAttachmentTransfers(operation)
+  }
+  const after = (await store.read(identity))!
+  for (const [name, text] of [
+    [sharedName, contents[0]],
+    [`att_${secondId}-${sharedName.toUpperCase()}`, contents[1]]
+  ]) {
+    const link = resolvePackageNoteLink(after, packageNoteFileDestination(name))
+    if (!link || !('file' in link)) throw new Error('Expected an ordinary attachment link')
+    expect(link.file.resource).toBeUndefined()
+    const { path } = await store.locate(identity, link.file.id)
+    expect(await readFile(path, 'utf8')).toBe(text)
+  }
+})
+
+it('filters unchecked resources only from the export snapshot, retaining their local bytes', async () => {
+  const { root, dir, store } = await fixture()
+  const specialist = { kind: 'specialist' as const, id: 'analyst', name: 'Analyst' }
+  const connector = { kind: 'connector' as const, id: 'builtin', name: 'Built-in' }
+  const bytes = Buffer.from('local package')
+  await store.commit(identity, 'export', { baseRevision: 0, categories: [], files: [] }, false, [
+    connector,
+    { ...specialist, archive: { fileName: 'analyst.zip', bytes } }
+  ])
+  const index = (await store.read(identity))!
+  const excluded = ['specialist:analyst', 'connector:builtin']
+  await store.commit(identity, 'export', {
+    baseRevision: index.revision,
+    categories: [],
+    files: index.files,
+    excludedResourceKeys: excluded
+  })
+  expect(await store.read(identity)).toEqual(index)
+  expect(await readFile(join(dir, 'analyst.zip'))).toEqual(bytes)
+  expect(
+    await snapshotPackageAttachments(root, identity, join(root, 'hidden'), excluded)
+  ).toBeNull()
+  const snapshot = join(root, 'included')
+  await snapshotPackageAttachments(root, identity, snapshot)
+  await expect(readArchivePackageAttachments(snapshot)).resolves.toMatchObject({
+    files: index.files,
+    resourceReferences: [connector]
+  })
+})
+
+it('binds all preview pages to the attachment version opened before a same-name replacement', async () => {
+  const { root, store } = await fixture()
+  await store.commit(identity, 'export', {
+    baseRevision: 0,
+    categories: [],
+    files: [],
+    markdown: 'old-first page'
+  })
+  const index = (await store.read(identity))!
+  const note = index.files[0]
+  const { commands } = createCommands(root, store)
+  const version = { ...identity, attachmentId: note.id, expectedSha256: note.sha256, maxBytes: 4 }
+  const first = await commands.read({ ...version, offset: 0 })
+  expect(first.content).toBe('old-')
+  await store.commit(identity, 'export', {
+    baseRevision: index.revision,
+    categories: [],
+    files: index.files,
+    markdown: 'new-second page'
+  })
+  await expect(commands.read({ ...version, offset: first.nextOffset })).rejects.toThrow(/reopen/i)
+  const replacement = (await store.read(identity))!.files[0]
+  expect(replacement.id).toBe(note.id)
+  const removal = { ...identity, attachmentId: note.id, expectedSha256: note.sha256 }
+  await expect(commands.delete(removal)).rejects.toThrow(/changed/i)
+  await expect(
+    commands.read({ ...version, expectedSha256: replacement.sha256, offset: 0 })
+  ).resolves.toMatchObject({ content: 'new-' })
+  await expect(
+    commands.delete({ ...removal, expectedSha256: replacement.sha256 })
+  ).resolves.toBeUndefined()
+  await expect(store.read(identity)).resolves.toMatchObject({ files: [] })
+})
+
+it('replaces a legacy Specialist cache as one indexed package and retires its old bytes', async () => {
+  const { root, dir, store } = await fixture()
+  const specialist = { kind: 'specialist' as const, id: 'analyst', name: 'Analyst' }
+  await store.commit(identity, 'export', { baseRevision: 0, categories: [], files: [] }, false, [
+    { ...specialist, archive: { fileName: 'analyst.zip', bytes: Buffer.from('legacy') } }
+  ])
+  const saved = (await store.read(identity))!
+  const complete = Buffer.from('complete package')
+  await store.commit(
+    identity,
+    'export',
+    { baseRevision: saved.revision, categories: [], files: saved.files },
+    true,
+    [
+      {
+        ...specialist,
+        wholeSpecialistPackage: true,
+        archive: { fileName: 'analyst.zip', bytes: complete }
+      }
+    ]
+  )
+  const destination = join(root, 'snapshot')
+  await snapshotPackageAttachments(root, identity, destination)
+  await expect(readArchivePackageAttachments(destination)).resolves.toMatchObject({
+    files: [
+      {
+        id: saved.files[0].id,
+        name: 'analyst.zip',
+        resource: specialist,
+        wholeSpecialistPackage: true
+      }
+    ]
+  })
+  await expect(readFile(join(dir, 'analyst.zip'))).resolves.toEqual(complete)
+  await expect(readFile(join(destination, 'attachment', 'analyst.zip'))).resolves.toEqual(complete)
+})
+
+it('lists project attachments through summaries and skips only the broken Session index', async () => {
+  const { root, dir, store } = await fixture()
+  for (const sessionId of ['session', 'corrupt', 'imported', 'archived', 'missing']) {
+    await store.commit({ ...identity, sessionId }, 'export', {
+      baseRevision: 0,
+      categories: [],
+      files: [],
+      markdown: sessionId
+    })
+  }
+  await writeFile(join(dirname(dir), 'corrupt', 'attachment.json'), 'invalid')
+  await mkdir(join(root, 'artifacts/project/imported/.session-package'), { recursive: true })
+  const { commands, loadSession, loadSessionSummaries } = createCommands(root, store)
+  const groups = await commands.list({ projectId: identity.projectId })
+  expect(groups.map(({ title, readOnly }) => [title, readOnly]).sort()).toEqual([
+    ['Summary for imported', true],
+    ['Summary for session', false]
+  ])
+  expect(loadSessionSummaries).toHaveBeenCalledOnce()
+  expect(loadSession).not.toHaveBeenCalled()
+})
+it('discards precommit bytes and rolls a durable replacement journal forward after restart', async () => {
+  const { root, dir, store } = await fixture()
+  await store.commit(identity, 'op', {
+    baseRevision: 0,
+    categories: [],
+    files: [],
+    markdown: 'before'
+  })
+  const index = (await store.read(identity))!
+  const file = index.files[0]
+  const incoming = join(dir, '.incoming')
+  await mkdir(incoming)
+  await writeFile(join(incoming, file.id), 'after')
+  await new PackageAttachmentStore(root).read(identity)
+  expect(await readFile(join(dir, file.name), 'utf8')).toBe('before')
+  await mkdir(incoming)
+  await writeFile(join(incoming, file.id), 'after')
+  const changed = {
+    ...index,
+    revision: 2,
+    files: [{ ...file, size: 5, sha256: createHash('sha256').update('after').digest('hex') }]
+  }
+  await writeFile(join(dir, '.commit.json'), JSON.stringify(changed))
+  const headless = new PackageAttachmentStore(root)
+  await headless.lockExport(identity)
+  expect(JSON.parse(await readFile(join(dir, 'attachment.json'), 'utf8'))).toEqual(changed)
+  headless.releaseExport(identity)
+  expect(await headless.read(identity)).toEqual(changed)
+  expect(await readFile(join(dir, file.name), 'utf8')).toBe('after')
+})
+it.skipIf(process.platform === 'win32')(
+  'rejects a replaced symlink before reading Markdown after recovery',
+  async () => {
+    const { root, dir, store } = await fixture()
+    await store.commit(identity, 'op', {
+      baseRevision: 0,
+      categories: [],
+      files: [],
+      markdown: 'before'
+    })
+    await rm(join(dir, 'introduction.md'))
+    await writeFile(join(root, 'outside'), 'private')
+    await symlink(join(root, 'outside'), join(dir, 'introduction.md'))
+    await expect(store.selection(identity, false)).rejects.toThrow(/link/)
+  }
+)
+
+it('streams edited Markdown pages while retaining untouched bytes and the original revision on invalid edits', async () => {
+  const { dir, store } = await fixture()
+  const original = 'A'.repeat(600_000) + '尾页'
+  await store.commit(identity, 'op', {
+    baseRevision: 0,
+    files: [],
+    categories: [],
+    markdown: original
+  })
+  const selection = await store.selection(identity, false)
+  expect(selection.markdown).toBeUndefined()
+  const note = selection.index!.files[0]
+  const draft = {
+    baseRevision: 1,
+    files: [note],
+    categories: [],
+    markdownPages: [{ offset: 65536, end: 131072, text: '修改' }]
+  }
+  await expect(
+    store.commit(identity, 'op', {
+      ...draft,
+      markdownPages: [{ offset: 1, end: note.size + 1, text: 'invalid' }]
+    })
+  ).rejects.toThrow(/edit range/)
+  expect(await readFile(join(dir, note.name), 'utf8')).toBe(original)
+  await store.commit(identity, 'op', draft)
+  expect(await readFile(join(dir, note.name), 'utf8')).toBe(
+    original.slice(0, 65536) + '修改' + original.slice(131072)
+  )
+})

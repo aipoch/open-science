@@ -14,7 +14,7 @@ type DownloadState = Readonly<{
 }>
 
 export type ManagedFileDownloadInput = Readonly<{
-  source: SaveManagedFileRequest['source']
+  source: SaveManagedFileRequest['source'] | 'packageAttachment' | 'caseAttachment'
   path: string
   projectId?: string
   fileId?: string
@@ -23,6 +23,7 @@ export type ManagedFileDownloadInput = Readonly<{
   latestVersionId?: string
   latestVersionNumber?: number
   suggestedName: string
+  compactResearchFilm?: true
 }>
 
 export type ManagedFileDownloadController = Readonly<{
@@ -40,7 +41,8 @@ export const useManagedFileDownload = ({
   versionNumber,
   latestVersionId,
   latestVersionNumber,
-  suggestedName
+  suggestedName,
+  compactResearchFilm
 }: ManagedFileDownloadInput): ManagedFileDownloadController => {
   // The object token changes even when navigation later returns to the same request key, so an
   // older completion can never revive Saved/Error state for a newly selected preview identity.
@@ -55,10 +57,12 @@ export const useManagedFileDownload = ({
         versionNumber,
         latestVersionId,
         latestVersionNumber,
-        suggestedName
+        suggestedName,
+        compactResearchFilm
       ])
     }),
     [
+      compactResearchFilm,
       fileId,
       latestVersionId,
       latestVersionNumber,
@@ -97,6 +101,7 @@ export const useManagedFileDownload = ({
   }, [])
 
   const execute = (requestedVersionId?: string | null): Promise<void> => {
+    if (source === 'packageAttachment' || source === 'caseAttachment') return Promise.resolve()
     const activeSave = activeSaveRef.current
     if (activeSave?.identity === identity) return activeSave.promise
 
@@ -119,6 +124,8 @@ export const useManagedFileDownload = ({
     } else {
       request = { source, path, suggestedName }
     }
+
+    if (compactResearchFilm) request.compactResearchFilm = true
 
     const attempt = Symbol('managed-file-save')
     if (resetTimerRef.current !== undefined) window.clearTimeout(resetTimerRef.current)

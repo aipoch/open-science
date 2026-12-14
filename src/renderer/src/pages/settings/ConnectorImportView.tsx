@@ -2,15 +2,16 @@ import { ErrorNotice } from '@/components/error-notice'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 */
 
 import { AlertTriangle, FileJson, Upload } from 'lucide-react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import type {
   ConnectorTemplateDefinition,
   ConnectorTemplateDiagnostic,
-  ConnectorTemplateSelectionResult,
-  SelectCustomServerTemplateRequest
+  ConnectorTemplateSelectionResult
 } from '../../../../shared/settings'
+import { isDesktopRenderer } from '@/lib/interface-scale'
+import { useSettingsStore } from '@/stores/settings-store'
 import { CONNECTOR_TEMPLATE_MAX_BYTES } from '../../../../shared/settings-runtime'
 import { FileDropOverlay } from '@/components/FileDropOverlay'
 import { Button } from '@/components/ui/button'
@@ -45,16 +46,30 @@ export function ConnectorImportView({
 }: ConnectorImportViewProps): React.JSX.Element {
   const { t } = useTranslation()
 
+  const fileInput = useRef<HTMLInputElement>(null)
   const [selection, setSelection] = useState<ConnectorTemplateSelectionResult>()
   const [selectedDefinitionIndex, setSelectedDefinitionIndex] = useState(0)
   const [selecting, setSelecting] = useState(false)
   const [error, setError] = useState<string>()
 
-  const applySelection = async (request?: SelectCustomServerTemplateRequest): Promise<void> => {
+  const applySelection = async (file?: File): Promise<void> => {
     setSelecting(true)
     setError(undefined)
     try {
-      const result = await window.api.settings.selectCustomServerTemplate(request)
+      const request = file && { fileName: file.name, contents: await file.text() }
+      let result: ConnectorTemplateSelectionResult
+      if (isDesktopRenderer()) {
+        result = await window.api.settings.selectCustomServerTemplate(request)
+      } else {
+        if (!request) return
+        const { parseConnectorTemplate } = await import('../../../../shared/connector-template')
+        const { connectors, customServers } = useSettingsStore.getState()
+        const preview = parseConnectorTemplate(request.contents, {
+          existingNames: customServers.map((server) => server.name),
+          bundledIds: connectors.map((connector) => connector.id)
+        })
+        result = { cancelled: false, fileName: request.fileName, preview }
+      }
       if (!result.cancelled) {
         setSelection(result)
         setSelectedDefinitionIndex(0)
@@ -86,7 +101,7 @@ export function ConnectorImportView({
       )
       return
     }
-    await applySelection({ fileName: file.name, contents: await file.text() })
+    await applySelection(file)
   }
 
   const { isDragging, dropZoneProps } = useFileDropZone({
@@ -116,11 +131,24 @@ export function ConnectorImportView({
           </p>
         </div>
 
+        {!isDesktopRenderer() && (
+          <input
+            ref={fileInput}
+            hidden
+            type="file"
+            accept=".json,application/json"
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0]
+              event.currentTarget.value = ''
+              if (file) void handleFiles([file])
+            }}
+          />
+        )}
         <button
           type="button"
           {...dropZoneProps}
           disabled={selecting}
-          onClick={() => void applySelection()}
+          onClick={() => (isDesktopRenderer() ? void applySelection() : fileInput.current?.click())}
           className="relative flex w-full cursor-pointer flex-col items-center gap-3 rounded-lg border border-dashed border-border bg-muted/20 px-6 py-10 text-center transition-colors motion-reduce:transition-none hover:bg-muted/40 disabled:cursor-default disabled:opacity-60"
         >
           {isDragging ? (

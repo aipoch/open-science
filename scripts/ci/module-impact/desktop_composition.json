@@ -271,7 +271,10 @@
     "src/main/composition/session-package-lifecycle.integration.test.ts",
     "src/main/composition/notebook-approvals.test.ts",
     "src/main/composition/image-model.ts",
-    "src/main/composition/image-tasks.ts"
+    "src/main/composition/image-tasks.ts",
+    "src/main/composition/research-sources.ts",
+    "src/main/composition/research-sources.test.ts",
+    "src/main/composition/storage-startup.test.ts"
   ],
   "interfacePaths": [
     "src/main/app-lifecycle.ts",
@@ -338,7 +341,8 @@
     "src/main/desktop-runtime-info.ts",
     "src/main/desktop-startup-recovery.ts",
     "src/main/desktop-update-integration.ts",
-    "src/main/composition/session-packages.ts"
+    "src/main/composition/session-packages.ts",
+    "src/main/composition/research-sources.ts"
   ],
   "consumerModules": ["main_web_service"],
   "testFiles": {
@@ -477,7 +481,9 @@
       "src/main/composition/research-film.test.ts",
       "src/main/composition/background-results.integration.test.ts",
       "src/main/composition/session-package-lifecycle.integration.test.ts",
-      "src/main/composition/notebook-approvals.test.ts"
+      "src/main/composition/notebook-approvals.test.ts",
+      "src/main/composition/research-sources.test.ts",
+      "src/main/composition/storage-startup.test.ts"
     ],
     "contract": [
       "src/preload/index.test.ts",

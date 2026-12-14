@@ -3,16 +3,18 @@ import { access, readFile, stat, writeFile } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { chromium, type Page } from 'playwright-core'
 import sharp from 'sharp'
+import { verifySceneOpeningBrand } from './opening-brand-review.js'
 import {
   assertResearchVideoPlayerSize,
   filmVisualCheckSchema,
   RESEARCH_VIDEO_EXPORT_OPTIONS,
   researchVideoExportTimeout,
+  type FilmVisualResult,
   type FilmVisualIssue,
   type ResearchVideoResolution,
   type ResearchVideoStep
 } from './contracts.js'
-import { exportResearchVideoMp4, type VideoEncoderPaths } from './export-mp4.js'
+import { exportResearchVideoMp4, readFilmNarration, type VideoEncoderPaths } from './export-mp4.js'
 
 // Install only the browser for the pinned controller. Playwright's general CLI also installs
 // a video recorder binary; Film already owns the encoder and probe used for its output.
@@ -156,6 +158,33 @@ async function withPlayer<T>(
   }
 }
 
+export async function inspectSceneInChromium(
+  htmlPath: string,
+  signal: AbortSignal
+): Promise<Pick<FilmVisualResult, 'sceneStudy' | 'sceneTitle' | 'sceneColor'>> {
+  return withPlayer(
+    htmlPath,
+    '16x9',
+    1,
+    true,
+    AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
+    async (page) => {
+      const { sceneStudy, sceneTitle } = filmVisualCheckSchema.parse(
+        await page.evaluate('window.__checkFilm()')
+      )
+      const { dominant } = await sharp(await page.screenshot())
+        .resize(64, 36)
+        .stats()
+      const sceneColor =
+        '#' +
+        [dominant.r, dominant.g, dominant.b]
+          .map((channel) => channel.toString(16).padStart(2, '0'))
+          .join('')
+      return { sceneStudy, sceneTitle, sceneColor }
+    }
+  )
+}
+
 export async function checkFilmInChromium(
   htmlPath: string,
   signal: AbortSignal,
@@ -171,6 +200,14 @@ export async function checkFilmInChromium(
       AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
       async (page) => {
         const result = filmVisualCheckSchema.parse(await page.evaluate('window.__checkFilm()'))
+        if (sceneVideo && !result.sceneStudy && !result.issues.length) {
+          await verifySceneOpeningBrand(
+            result.frames[0]!.time,
+            { width: 1920, height: 1080 },
+            (script) => page.evaluate(script),
+            (clip) => page.screenshot({ clip, type: 'png' })
+          )
+        }
         for (const issue of result.issues)
           issues.push({ ...issue, message: (aspect + ': ' + issue.message).slice(0, 500) })
       }
@@ -206,16 +243,10 @@ export async function renderFilmInChromium(
           researchVideoExportTimeout(request.resolution, duration)
         )
         const audio: unknown = await page.evaluate("window.VIDEO_ASSETS['mix.wav']")
-        const prefix = 'data:audio/wav;base64,'
-        if (
-          typeof audio !== 'string' ||
-          !audio.startsWith(prefix) ||
-          audio.length > 140 * 1024 * 1024
-        )
-          throw new Error('Invalid narration audio')
-        const audioPath = join(dirname(request.htmlPath), 'audio.wav')
+        const narration = readFilmNarration(audio)
+        const audioPath = join(dirname(request.htmlPath), narration.name)
         const outputPath = request.htmlPath + '.mp4'
-        await writeFile(audioPath, Buffer.from(audio.slice(prefix.length), 'base64'), {
+        await writeFile(audioPath, narration.bytes, {
           flag: 'wx',
           signal
         })

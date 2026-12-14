@@ -49,12 +49,39 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  document.documentElement.removeAttribute('data-open-science-web-events')
+  document.documentElement.removeAttribute('data-open-science-web-caller-location')
   act(() => root.unmount())
   container.remove()
   document.body.innerHTML = ''
 })
 
 describe('Connector configuration transfer views', () => {
+  it('validates a locally selected Web file before prefilling the connector form', async () => {
+    document.documentElement.setAttribute('data-open-science-web-events', 'true')
+    document.documentElement.setAttribute('data-open-science-web-caller-location', 'local')
+    const onUse = vi.fn()
+    act(() => root.render(<ConnectorImportView onUse={onUse} onCancel={vi.fn()} />))
+    const input = container.querySelector<HTMLInputElement>('input[type="file"]')!
+    const select = async (contents: string): Promise<void> => {
+      const file = new File([contents], 'research.json', { type: 'application/json' })
+      Object.defineProperty(file, 'text', { value: async () => contents })
+      Object.defineProperty(input, 'files', { configurable: true, value: [file] })
+      await act(async () => {
+        input.dispatchEvent(new Event('change', { bubbles: true }))
+        await vi.dynamicImportSettled()
+      })
+    }
+    await select('not json')
+    expect(buttonNamed('Use configuration')?.disabled).toBe(true)
+    await select(JSON.stringify({ mcpServers: { research: { command: 'research-cli' } } }))
+    expect(onUse).not.toHaveBeenCalled()
+    act(() => buttonNamed('Use configuration')?.click())
+    expect(onUse).toHaveBeenCalledWith(
+      expect.objectContaining({ command: 'research-cli', transport: 'stdio' })
+    )
+  })
+
   it('shows a validated import preview before handing it to the Add form', async () => {
     const contents = JSON.stringify(definition)
     const selectCustomServerTemplate = vi.fn().mockResolvedValue({
@@ -270,6 +297,50 @@ describe('Connector configuration transfer views', () => {
       format: 'mcp-client'
     })
   })
+
+  it.each(['open-science', 'mcp-client'])(
+    'rechecks the %s digest before downloading its reviewed JSON on Web',
+    async (format) => {
+      document.documentElement.setAttribute('data-open-science-web-events', 'true')
+      document.documentElement.setAttribute('data-open-science-web-caller-location', 'local')
+      const current = {
+        connectorId: 'server-id',
+        ready: true,
+        diagnostics: [],
+        definition,
+        digest: 'v2',
+        mcpClientDigest: 'mcp-v2',
+        contents: '{"kind":"open-science.connector"}',
+        mcpClientContents: '{"mcpServers":{}}',
+        suggestedFileName: 'portable.json',
+        mcpClientSuggestedFileName: 'mcp.json'
+      }
+      const previewCustomServerTemplateExport = vi
+        .fn()
+        .mockResolvedValue(current)
+        .mockResolvedValueOnce({ ...current, digest: 'v1', mcpClientDigest: 'mcp-v1' })
+      const saveBlobFile = vi.fn().mockResolvedValue({ saved: true })
+      window.api = {
+        settings: { previewCustomServerTemplateExport },
+        saveBlobFile
+      } as unknown as Window['api']
+      await act(async () => root.render(<ConnectorExportView id="server-id" onDone={vi.fn()} />))
+      const mcp = format === 'mcp-client'
+      if (mcp) act(() => buttonNamed('MCP client config')!.click())
+      await act(async () => buttonNamed('Save configuration')!.click())
+      expect(saveBlobFile).not.toHaveBeenCalled()
+      expect(container.querySelector('[role="alert"]')).not.toBeNull()
+      await act(async () => buttonNamed('Save configuration')!.click())
+      const [file] = saveBlobFile.mock.calls[0]!
+      expect(file.suggestedName).toBe(
+        mcp ? current.mcpClientSuggestedFileName : current.suggestedFileName
+      )
+      expect(new TextDecoder().decode(file.data)).toBe(
+        mcp ? current.mcpClientContents : current.contents
+      )
+      expect(container.textContent).toContain('Download started')
+    }
+  )
 
   it('re-enables Connector export after the user cancels Save As', async () => {
     const previewCustomServerTemplateExport = vi.fn().mockResolvedValue({

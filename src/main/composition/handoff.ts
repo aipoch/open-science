@@ -10,6 +10,7 @@ import { withReproducibilityNotebookLifecycle } from '../artifacts/reproducibili
 import { BackendShutdownCoordinator, UPDATE_SHUTDOWN_BUDGET_MS } from '../lifecycle-shutdown'
 import { createLogger } from '@aipoch/diagnostics/node'
 import { createProductionMicromambaRunner } from '../notebook/environment-runner'
+import type { NotebookRuntimeService } from '../notebook/runtime-service'
 import {
   createWebSessionPersistenceFlush,
   rendererSessionPersistenceFlushBlocksShutdown,
@@ -39,6 +40,7 @@ export async function composeHandoff({
   declareElectronAdapter,
   webSessionPersistenceFlush,
   settingsService,
+  restrictedInferencePool,
   sessionPackageDesktopLifecycle,
   packageHandoffHeld,
   getActiveDelegatedSessions,
@@ -56,6 +58,7 @@ export async function composeHandoff({
   declareElectronAdapter: (name: string, install: () => void | (() => void)) => void
   webSessionPersistenceFlush: ReturnType<typeof createWebSessionPersistenceFlush>
   settingsService: SettingsService
+  restrictedInferencePool?: import('../acp/restricted-inference-pool').RestrictedInferencePool
   sessionPackageDesktopLifecycle: { close: () => Promise<void>; isActive: () => boolean }
   packageHandoffHeld: { current: boolean }
   getActiveDelegatedSessions: () => { projectId: string; sessionId: string }[]
@@ -96,22 +99,24 @@ export async function composeHandoff({
   const shutdownCoordinator = new BackendShutdownCoordinator({
     runtime: {
       shutdownForQuit: async () => {
-        const [main, reviewer] = await Promise.all([
+        const [main, inference, reviewer] = await Promise.all([
           runtime.shutdownForQuit(),
+          restrictedInferencePool?.shutdown(),
           reviewerModelRuntimeShutdown.current
             ? reviewerModelRuntimeShutdown.current.shutdown()
             : Promise.resolve({ reaped: true })
         ])
-        return { reaped: main.reaped && reviewer.reaped }
+        return { reaped: main.reaped && reviewer.reaped && (inference?.reaped ?? true) }
       },
       shutdownForUpdateGate: async () => {
-        const [main, reviewer] = await Promise.all([
+        const [main, inference, reviewer] = await Promise.all([
           runtime.shutdownForUpdateGate(),
+          restrictedInferencePool?.shutdownForUpdateGate(),
           reviewerModelRuntimeShutdown.current
             ? reviewerModelRuntimeShutdown.current.shutdownForUpdateGate()
             : Promise.resolve({ reaped: true })
         ])
-        return { reaped: main.reaped && reviewer.reaped }
+        return { reaped: main.reaped && reviewer.reaped && (inference?.reaped ?? true) }
       }
     },
     notebook: notebookLifecycle,
@@ -219,19 +224,20 @@ export async function composeHandoff({
     return { ...result, blockedTasks: projectUpdateBlockedTasks(active, summaries, blockedBy) }
   }
   const prepareDesktopUpdate: import('../update/strategy').InstallGate = async (options) => {
-    packageHandoffHeld.current = true
-    if (sessionPackageDesktopLifecycle.isActive())
-      throw new Error('Wait for the Session package operation to finish before updating.')
-    releaseSettingsInstallAdmission ??= settingsService.holdInstallAdmission()
-    releaseUpdateAdmission ??= holdUpdateAdmission()
-    let gateResult: InstallReadiness
+    let gateResult: InstallReadiness | undefined
     try {
+      packageHandoffHeld.current = true
+      if (sessionPackageDesktopLifecycle.isActive())
+        throw new Error('Wait for the Session package operation to finish before updating.')
+      releaseSettingsInstallAdmission ??= settingsService.holdInstallAdmission()
+      releaseUpdateAdmission ??= holdUpdateAdmission()
       gateResult = await updateInstallGate(options)
-      if ((!gateResult.completed || !gateResult.reaped) && !gateResult.stopAuthorized)
+    } finally {
+      if (
+        !gateResult ||
+        ((!gateResult.completed || !gateResult.reaped) && !gateResult.stopAuthorized)
+      )
         abortUpdateHandoff()
-    } catch (error) {
-      abortUpdateHandoff()
-      throw error
     }
     const result = {
       ...gateResult,
@@ -293,6 +299,7 @@ export function composeStorageHandoff({
   getActiveSideChatSessions,
   micromambaRunner,
   notebookLifecycle,
+  notebookService,
   runtime,
   sideChatRuntime,
   reviewerModelRuntimeShutdown,
@@ -309,6 +316,7 @@ export function composeStorageHandoff({
   getActiveSideChatSessions: () => { projectId: string; sessionId: string }[]
   micromambaRunner: ReturnType<typeof createProductionMicromambaRunner>
   notebookLifecycle: ReturnType<typeof withReproducibilityNotebookLifecycle>
+  notebookService: Pick<NotebookRuntimeService, 'hasWorkloadCacheActivity'>
   runtime: ReturnType<typeof createAcpRuntime>
   sideChatRuntime: SideChatRuntimeOwner
   reviewerModelRuntimeShutdown: { current: ReviewerRuntimeShutdownOwner | undefined }
@@ -330,6 +338,7 @@ export function composeStorageHandoff({
     hasActivePackageOperation: () => sessionPackageDesktopLifecycle.isActive(),
     runtime,
     notebook: notebookLifecycle,
+    hasNotebookWorkloadActivity: () => notebookService.hasWorkloadCacheActivity(),
     getActivePromptSessions: () => runtime.getActivePromptSessions(),
     getActiveSideChatSessions,
     getActiveDelegatedSessions,

@@ -296,7 +296,7 @@ it.each([
       await extractTar({ cwd: forwardedDocs, file: forwarded }, ['README.md'])
       const forwardedReadme = await readFile(join(forwardedDocs, 'README.md'))
       expect(forwardedReadme.toString('utf8')).toContain(
-        'https://github.com/aipoch/open-science#open-a-science-package-with-an-agent'
+        'https://github.com/aipoch/open-science/blob/main/README.md#connect-your-own-agent-through-mcp'
       )
       const next = await createProvenanceTestFixture()
       const receiver = new SessionPackageService({

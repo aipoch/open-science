@@ -4,6 +4,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { fireEvent } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../shared/web-caller-location'
+import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../../shared/web-event-connection'
 import { OnboardingWizard } from './OnboardingWizard'
 import {
   clickButton,
@@ -33,6 +35,8 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount())
+  document.documentElement.removeAttribute(WEB_EVENT_SURFACE_ATTRIBUTE)
+  document.documentElement.removeAttribute(WEB_CALLER_LOCATION_ATTRIBUTE)
   container.remove()
   document.body.innerHTML = ''
   delete (window as unknown as { api?: unknown }).api
@@ -246,11 +250,16 @@ describe('Onboarding entry flow', () => {
     expect(useSettingsStore.getState().completeOnboarding).not.toHaveBeenCalled()
   })
 
-  it('uses the selected framework’s subscription options and authorizes the selected CodeBuddy site', async () => {
+  it.each(['desktop', 'local', 'remote'])('gates CodeBuddy sign-in on %s', async (surface) => {
     const codeBuddyAccount = vi
       .fn()
       .mockResolvedValueOnce({ ok: false, category: 'auth' })
       .mockResolvedValueOnce({ ok: true, category: 'ok' })
+    if (surface !== 'desktop') {
+      document.documentElement.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
+      document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, surface)
+      Object.assign(window.api, { settings: { codeBuddyAccount } })
+    }
     const setActiveProvider = vi.fn()
     useSettingsStore.setState({ codeBuddyAccount, setActiveProvider })
     await renderEntry()
@@ -279,6 +288,10 @@ describe('Onboarding entry flow', () => {
     await clickButton(/^Back$/)
     await clickButton(/^Back$/)
     await chooseAgent('codebuddy')
+    if (surface === 'remote') {
+      expect(container.querySelector('[data-provider-kind^="builtin-codebuddy-"]')).toBeNull()
+      return
+    }
     expect(container.querySelector('[data-provider-kind="claude-subscription"]')).toBeNull()
     expect(container.querySelector('[data-provider-kind="builtin-codebuddy-china"]')).not.toBeNull()
     await act(async () =>

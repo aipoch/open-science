@@ -108,10 +108,7 @@ describe('ComposerContextUsage', () => {
 
     const popoverId = trigger?.getAttribute('aria-controls')
     const popover = popoverId ? document.getElementById(popoverId) : null
-    expect(popover?.className).toContain('rounded-lg')
-    expect(popover?.className).toContain('border-border')
-    expect(popover?.className).toContain('bg-popover')
-    expect(popover?.className).toContain('shadow-menu')
+    expect(popover?.hasAttribute('data-popover-panel')).toBe(true)
     expect(popover?.className).toContain('w-72')
     expect(popover?.getAttribute('data-align')).toBe('center')
     expect(popover?.querySelector('[data-slot="context-usage-summary"]')?.className).toContain(

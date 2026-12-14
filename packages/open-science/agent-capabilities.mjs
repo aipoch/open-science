@@ -1029,6 +1029,19 @@ registerResource(
   (client, request, options) => client.formatReferences(request, options)
 )
 registerResource(
+  'search_literature_source',
+  'literature',
+  'Search an external literature database without saving records. Pass a PubMed search expression, follow nextOffset for additional results, then preview selected items with preview_literature_import.',
+  {
+    source: z.enum(['pubmed']),
+    query: z.string().trim().min(1).max(4096),
+    offset: z.number().int().min(0).max(9998).optional(),
+    limit: z.number().int().min(1).max(50).optional()
+  },
+  { ...read, openWorldHint: true },
+  (client, request, options) => client.searchLiteratureSource(request, options)
+)
+registerResource(
   'get_reference_metadata',
   'literature',
   'Resolve bibliographic metadata for a DOI (10.x/...), pmid:<n>, pmcid:PMC<n> or arxiv:<id> through external registries. Does not add the record to the library.',
@@ -1072,6 +1085,10 @@ registerResource(
       mode: z.literal('commit'),
       ...literatureImportSource,
       duplicatePolicy: z.enum(['reuse', 'separate', 'fill-missing']).optional(),
+      onTrashedMatch: z
+        .literal('reject')
+        .describe('Reject the whole import if an identity is in Trash.')
+        .optional(),
       collectionId: collectionId.optional(),
       projectId: projectId.describe('Project to link after a confirmed commit.').optional()
     })

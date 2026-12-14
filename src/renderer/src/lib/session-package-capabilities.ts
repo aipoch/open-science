@@ -1,9 +1,11 @@
+import { isDesktopRenderer } from './interface-scale'
 import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../shared/web-caller-location'
 import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../shared/web-event-connection'
 
-const isWebEventSurface = (): boolean =>
+export const isLocalWebSurface = (): boolean =>
   typeof document !== 'undefined' &&
-  document.documentElement.hasAttribute(WEB_EVENT_SURFACE_ATTRIBUTE)
+  document.documentElement.getAttribute(WEB_EVENT_SURFACE_ATTRIBUTE) === 'true' &&
+  document.documentElement.getAttribute(WEB_CALLER_LOCATION_ATTRIBUTE) === 'local'
 
 export const isRemoteWebSurface = (): boolean =>
   typeof document !== 'undefined' &&
@@ -14,9 +16,16 @@ export const isRemoteWebSurface = (): boolean =>
 export const sessionPackageImportAvailable = (): boolean =>
   Boolean(window.api?.sessions?.importPackage) && !isRemoteWebSurface()
 
-// Organization cases use LOCAL IPC routes: available in Electron desktop and Local Web, hidden in Remote Web.
-export const orgCaseSharingAvailable = (): boolean =>
+// Team cases use LOCAL IPC routes: available in Electron desktop and Local Web, hidden in Remote Web.
+export const teamCaseSharingAvailable = (): boolean =>
   Boolean(window.api?.sessions?.orgCasesList) && !isRemoteWebSurface()
 
-// Lab server and account settings are only configurable in the desktop app (LabPanel blocks Web).
-export const labSettingsAvailable = (): boolean => !isWebEventSurface()
+// A remote Web contract can install a rejecting stub. Check the caller as well as the methods.
+export const localSettingsCommandsAvailable = (
+  ...methods: (keyof Window['api']['settings'])[]
+): boolean =>
+  isDesktopRenderer() ||
+  (!isRemoteWebSurface() &&
+    methods.every((method) => typeof window.api?.settings?.[method] === 'function'))
+
+export const teamSettingsAvailable = (): boolean => localSettingsCommandsAvailable('labSetServer')

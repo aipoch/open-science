@@ -15,7 +15,7 @@ import { WebEvidenceLifecycle } from '../web/evidence-lifecycle'
 import { WebRuntimeEvidence } from '../web/runtime-evidence'
 import type { PdfAnnotationAgentTools } from '../pdf-annotations/agent-tools'
 import type { SandboxNetworkApprovalOwner } from './sandbox-network-approval-owner'
-import { AuthorizedDirectoryNotices } from '../local-fs/authorized-directories'
+import { AuthorizedDirectoriesDelivery } from '../local-fs/authorized-directories'
 import { createLogger, diagnosticErrorFields, errorLogFields } from '@aipoch/diagnostics/node'
 import { LiteratureCitationFormatter } from '@aipoch/literature-citations'
 import { LiteratureLatexBundle } from '@aipoch/literature-citations/documents'
@@ -40,11 +40,11 @@ import {
 } from '../../shared/conversation-graph'
 import {
   MAIN_DURABLE_CONTINUATION_LIFECYCLE_CLIENT_ID,
-  MAIN_PERMISSION_WAIT_LIFECYCLE_CLIENT_ID
+  MAIN_PERMISSION_WAIT_LIFECYCLE_CLIENT_ID,
+  MAIN_RUNTIME_TRANSCRIPT_LIFECYCLE_CLIENT_ID
 } from '../../shared/lifecycle-events'
 import type { ShellRuntimeBinding } from '../../shared/notebook'
-import type { PersistedChatSession } from '../../shared/session-persistence'
-import { CODEX_SUBSCRIPTION_PROVIDER_ID } from '../../shared/settings-runtime'
+import { latestTurnAnchor, type PersistedChatSession } from '../../shared/session-persistence'
 import { filterSpecialistConnectorSkills } from '../../shared/specialist'
 import { imageAttachmentMimeType } from '../../shared/uploads'
 import type { ResolvedAgentBackend } from '../agent-framework'
@@ -403,7 +403,8 @@ const createAcpRuntime = ({
     if (!graph || !frame || frame.kind !== 'root')
       throw new Error('Web execution requires the active primary Session branch')
     const path = resolveMessageBranchPath(graph, frame.activeBranchId)
-    const prompt = path.findLast((message) => message.role === 'user')
+    const prompt =
+      path.find(({ id }) => id === session.activeRun?.promptMessageId) ?? latestTurnAnchor(path)
     if (!prompt?.runtimeSegmentId) throw new Error('Web execution has no durable prompt scope')
     return {
       ...binding,
@@ -522,6 +523,16 @@ const createAcpRuntime = ({
           mutateSession: (scope, mutate, options) =>
             sessionPersistenceCoordinator.mutateRuntimeSession(scope, mutate, options),
           finalizeArtifacts: finalizeRuntimeArtifacts,
+          publishSessionUpdated: (session) => {
+            try {
+              broadcastToRenderers('session:updated', {
+                session,
+                originClientId: MAIN_RUNTIME_TRANSCRIPT_LIFECYCLE_CLIENT_ID
+              })
+            } catch (error) {
+              log.warn('runtime attachment Session publication failed', errorLogFields(error))
+            }
+          },
           onTerminalCommitExhausted: (_scope, event, retry, waitForWriteRelease) =>
             sessionPersistenceCoordinator.recordRuntimeTerminalFailure?.(
               event,
@@ -594,20 +605,17 @@ const createAcpRuntime = ({
     : undefined
   const clientCallbacks = delegateCallbacks ?? runtimeCallbacks ?? defaultCallbacks
   const codexTransportFallbackLog = new CodexTransportFallbackLogObserver()
-  const rememberCodexHttps = (): void => {
-    void settingsService
-      .rememberCodexAutoHttpsFallback()
-      .then((remembered) =>
-        remembered
-          ? runtimeCoordinatorRef.current?.requestProviderReconnect(
-              [CODEX_SUBSCRIPTION_PROVIDER_ID],
-              true
-            )
-          : undefined
-      )
-      .catch((error) =>
-        log.warn('Codex automatic transport memory update failed', errorLogFields(error))
-      )
+  let fallbackCount = 0
+  const logCodexFallback = (
+    signalSource: 'stderr' | 'sqlite-log',
+    facts: Parameters<NonNullable<AcpRuntimeCallbacks['onCodexWebSocketFallback']>>[0]
+  ): void => {
+    log.info('Observed a Codex WebSocket fallback', {
+      signalSource,
+      configuredTransport: facts?.configuredTransport ?? 'unknown',
+      codexAutoUseHttps: facts?.codexAutoUseHttps ?? false,
+      fallbackCount: ++fallbackCount
+    })
   }
   const callbacks: AcpRuntimeCallbacks = {
     ...clientCallbacks,
@@ -644,13 +652,18 @@ const createAcpRuntime = ({
       clientCallbacks.onPromptStarted?.(sessionId, turnToken, promptAttemptId)
     },
     onPromptEnded: (sessionId, turnToken) => {
-      if (codexTransportFallbackLog.end(sessionId)) rememberCodexHttps()
+      if (codexTransportFallbackLog.end(sessionId)) {
+        logCodexFallback(
+          'sqlite-log',
+          runtimeCoordinatorRef.current?.captureSessionBackend(sessionId)?.codexConnection
+        )
+      }
       clientCallbacks.onPromptEnded?.(sessionId, turnToken)
     },
     // Retain compatibility with adapters that explicitly publish this diagnostic on stderr.
-    onCodexWebSocketFallback: () => {
-      rememberCodexHttps()
-      clientCallbacks.onCodexWebSocketFallback?.()
+    onCodexWebSocketFallback: (facts) => {
+      logCodexFallback('stderr', facts)
+      clientCallbacks.onCodexWebSocketFallback?.(facts)
     }
   }
 
@@ -662,7 +675,10 @@ const createAcpRuntime = ({
   // The coordinator and the default process must use the same settings snapshot.
   let defaultSelection: ReturnType<typeof settingsService.captureActiveAgentBackendSelection>
   const runtimeCoordinator = new AcpRuntimeCoordinator(
-    (runtimeCallbacks, permissionGrantStore, target, codeBuddySession) => {
+    (runtimeCallbacks, permissionGrantStore, target, codeBuddySession, dedicated) => {
+      const mcpHttpHost = new AgentMcpHttpHost({
+        receiptDirectory: join(dataRoot, 'open-science-agent', 'tool-receipts')
+      })
       const selection = fixedBackend
         ? undefined
         : target
@@ -699,8 +715,7 @@ const createAcpRuntime = ({
           const context = codeBuddySession
             ? { ...runtimeContext, codeBuddySession }
             : runtimeContext
-          return (
-            fixedBackend ??
+          const resolved = await (fixedBackend ??
             (target
               ? settingsService.resolveExplicitAgentBackend(
                   {
@@ -713,8 +728,13 @@ const createAcpRuntime = ({
                   },
                   context
                 )
-              : settingsService.resolveAgentBackend(await selection!, context))
-          )
+              : settingsService.resolveAgentBackend(await selection!, context)))
+          return !delegateMode &&
+            !fixedBackend &&
+            !dedicated &&
+            resolved.framework.id === 'opencode'
+            ? mcpHttpHost.enableDesktopTools(resolved)
+            : resolved
         },
         ...(spawnAgent ? { spawnAgent } : {}),
         ...(spawnProcess ? { spawnProcess } : {}),
@@ -738,9 +758,7 @@ const createAcpRuntime = ({
               })
             },
         schedules: delegateMode ? undefined : schedules,
-        mcpHttpHost: new AgentMcpHttpHost({
-          receiptDirectory: join(dataRoot, 'open-science-agent', 'tool-receipts')
-        }),
+        mcpHttpHost,
         wslSetupSessions,
         ...(pptxAgent ? { pptx: { agent: pptxAgent } } : {}),
         ...(literatureReader && literatureAttachments && sessionPersistenceCoordinator
@@ -1044,7 +1062,7 @@ const createAcpRuntime = ({
           : {}),
         ...(delegateMode ? {} : { uploads: { repository: uploadRepository } }),
         authorizedDirectories: grantedRootsRepository?.authorizedSnapshot
-          ? new AuthorizedDirectoryNotices(() => grantedRootsRepository.authorizedSnapshot!())
+          ? new AuthorizedDirectoriesDelivery(() => grantedRootsRepository.authorizedSnapshot!())
           : undefined,
         grantedRoots: grantedRootsRepository
           ? {
@@ -1129,6 +1147,8 @@ const createAcpRuntime = ({
                   notebookRpcServer.setArtifactTurnBinding(sessionId, binding),
                 clearArtifactTurnBinding: (sessionId, ownerExecutionId) =>
                   notebookRpcServer.clearArtifactTurnBinding(sessionId, ownerExecutionId),
+                isShellDraining: (sessionId, ownerExecutionId) =>
+                  notebookRpcServer.isShellDraining(sessionId, ownerExecutionId),
                 prepareTurnInputs: (request) =>
                   notebookRpcServer.prepareNotebookTurnInputs(request),
                 registerTurnInputs: (request) =>
@@ -1443,7 +1463,8 @@ const createAcpRuntime = ({
       : undefined,
     delegatedWork,
     fixedBackend ? undefined : async () => (await defaultSelection).frameworkId,
-    Boolean(delegateSessions)
+    Boolean(delegateSessions),
+    !delegateMode && !fixedBackend
   )
   runtimeCoordinatorRef.current = runtimeCoordinator
   return runtimeCoordinator

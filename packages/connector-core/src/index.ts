@@ -3,9 +3,9 @@ export { createConnectorRegistry, ConnectorArgumentsError } from './registry'
 export type { ConnectorRegistry } from './registry'
 export type { ConnectorCredentials, ToolContext, ToolDescriptor } from './types'
 export {
-  CONNECTOR_RETRYABLE_STATUS,
+  RETRYABLE_HTTP_STATUS as CONNECTOR_RETRYABLE_STATUS,
+  abortableDelay,
   boundedExponentialBackoff,
-  connectorRetryDelay,
+  httpRetryDelay as connectorRetryDelay,
   withTimeoutSignal
-} from './request-policy'
-export { abortableDelay } from './abortable-delay'
+} from '@aipoch/research-sources/http'

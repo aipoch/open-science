@@ -7,6 +7,7 @@ import type {
   ProviderDeletionScenarioModelHandling,
   SettingsSnapshot,
   RefreshProviderModelsRequest,
+  RestoreCodexSubscriptionTransportRequest,
   SetActiveProviderRequest,
   SetAgentFrameworkRequest,
   SetAgentRoutingRequest,
@@ -48,6 +49,7 @@ type RuntimeSettingsWorkflowStore = Pick<
   | 'logoutIsolatedClaude'
   | 'codeBuddyAccount'
   | 'loginIsolatedCodex'
+  | 'setCodexSubscriptionTransport'
   | 'logoutIsolatedCodex'
   | 'beginXaiOAuthLogin'
   | 'waitXaiOAuthLogin'
@@ -56,7 +58,10 @@ type RuntimeSettingsWorkflowStore = Pick<
 >
 
 type RuntimeSettingsWorkflowEffects = {
-  requestProviderReconnect: (providerIds?: readonly string[], includeDefault?: boolean) => void
+  requestProviderReconnect: (
+    providerIds?: readonly string[],
+    includeDefault?: boolean
+  ) => void | Promise<void>
   requestAgentFrameworkSwitch: (frameworkId?: AgentFrameworkId) => void
 }
 
@@ -110,6 +115,18 @@ class RuntimeSettingsWorkflows {
     }
 
     return result.snapshot
+  }
+
+  async restoreCodexSubscriptionTransport(
+    request: RestoreCodexSubscriptionTransportRequest
+  ): Promise<SettingsSnapshot> {
+    await this.settings.setCodexSubscriptionTransport(request)
+    const snapshot = await this.settings.getSettingsView()
+    await this.effects.requestProviderReconnect(
+      [CODEX_SUBSCRIPTION_PROVIDER_ID],
+      snapshot.activeProviderId === CODEX_SUBSCRIPTION_PROVIDER_ID
+    )
+    return snapshot
   }
 
   async upsertProvider(
@@ -265,13 +282,15 @@ class RuntimeSettingsWorkflows {
   ): ReturnType<RuntimeSettingsWorkflowStore['codeBuddyAccount']> {
     const request = readCodeBuddyAccountRequest(input)
     const result = await this.settings.codeBuddyAccount(request)
-    if (
+    if (request.action === 'activate' && result.ok) {
+      this.effects.requestAgentFrameworkSwitch('codebuddy')
+    } else if (
       (result.ok && (request.action === 'login' || request.action === 'logout')) ||
       (request.action === 'refresh' && result.category === 'auth')
     ) {
       const id = codeBuddyAccounts[request.site].id
-      const snapshot = await this.settings.getSettingsView()
-      this.effects.requestProviderReconnect([id], snapshot.activeProviderId === id)
+      const snapshot = await this.settings.getSettingsView().catch(() => undefined)
+      this.effects.requestProviderReconnect([id], !snapshot || snapshot.activeProviderId === id)
     }
     return result
   }

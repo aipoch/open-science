@@ -1,3 +1,4 @@
+import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
 import type { TFunction } from 'i18next'
 import { useState } from 'react'
@@ -23,33 +24,42 @@ const statusCopy = (handoff: HandoffTranscriptProjection, t: TFunction): string 
     case 'continued':
       return t('Continued with {{target}}', { target })
     case 'failed':
-      return t('Could not continue with {{target}}', { target })
+      return handoff.cancelled
+        ? t('Cancelled handoff to {{target}}', { target })
+        : t('Could not continue with {{target}}', { target })
   }
 }
 
 const HandoffLifecycleStatus = ({
   handoff,
-  onRetry
+  onRetry,
+  onCancel
 }: {
   handoff: HandoffTranscriptProjection
-  onRetry?: () => Promise<void>
+  onRetry?: () => Promise<unknown>
+  onCancel?: () => Promise<void>
 }): React.JSX.Element => {
   const { t } = useTranslation()
 
-  const isFailure = handoff.phase === 'failed'
-  const [isRetrying, setIsRetrying] = useState(false)
-  const [retryError, setRetryError] = useState(false)
-
-  const retry = async (): Promise<void> => {
-    if (!onRetry || isRetrying) return
-    setIsRetrying(true)
-    setRetryError(false)
+  const canRetry = handoff.phase === 'failed'
+  const isFailure = canRetry && !handoff.cancelled
+  const canCancel =
+    handoff.phase === 'switching' ||
+    handoff.phase === 'reconfiguring' ||
+    handoff.phase === 'continuation-start'
+  const action = canRetry ? onRetry : canCancel ? onCancel : undefined
+  const [pending, setPending] = useState(false)
+  const [failedAction, setFailedAction] = useState<typeof handoff.phase>()
+  const runAction = async (): Promise<void> => {
+    if (!action || pending) return
+    setPending(true)
+    setFailedAction(undefined)
     try {
-      await onRetry()
+      await action()
     } catch {
-      setRetryError(true)
+      setFailedAction(handoff.phase)
     } finally {
-      setIsRetrying(false)
+      setPending(false)
     }
   }
 
@@ -71,23 +81,37 @@ const HandoffLifecycleStatus = ({
       {handoff.phase === 'continued' ? (
         <span className="ml-1">{t('The original task continues in this turn.')}</span>
       ) : null}
-      {handoff.failure ? <span className="ml-1">{handoff.failure.message}</span> : null}
-      {isFailure && onRetry ? (
+      {isFailure && handoff.failure ? (
+        <span className="ml-1">{handoff.failure.message}</span>
+      ) : null}
+      {action ? (
         <Button
           type="button"
           variant="outline"
           size="xs"
           className="ml-2"
-          disabled={isRetrying}
-          onClick={() => void retry()}
+          disabled={pending}
+          onClick={() => void runAction()}
         >
-          {isRetrying ? t('Retrying…') : t('Retry handoff')}
+          {canRetry
+            ? pending
+              ? t('Retrying…')
+              : t('Retry handoff')
+            : pending
+              ? t('Cancelling…')
+              : t('Cancel')}
         </Button>
       ) : null}
-      {isFailure && retryError ? (
-        <span className="ml-1">
-          {t('Retry could not start. The saved handoff remains available.')}
-        </span>
+      {action && failedAction === handoff.phase ? (
+        <ErrorNotice
+          inline
+          role="alert"
+          title={
+            canRetry
+              ? t('Retry could not start. The saved handoff remains available.')
+              : t('Could not cancel. Try again.')
+          }
+        />
       ) : null}
     </div>
   )

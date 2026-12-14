@@ -1,5 +1,18 @@
 {
   "ownerPaths": [
+    "src/renderer/src/components/PackageAttachmentResourceTab.tsx",
+    "src/renderer/src/components/PackageAttachmentResizeHandle.tsx",
+    "src/renderer/src/components/PackageAttachmentResizeHandle.test.tsx",
+    "src/renderer/src/components/PackageAttachmentSelection.test.tsx",
+    "src/renderer/src/components/package-attachment-draft-save.ts",
+    "src/renderer/src/components/package-attachment-draft-save.test.ts",
+    "src/renderer/src/components/package-attachment-drop.ts",
+    "src/renderer/src/components/package-resource-upload-error.ts",
+    "src/renderer/src/components/package-resource-upload-error.test.ts",
+    "src/renderer/src/components/PackageAttachmentRow.tsx",
+    "src/renderer/src/components/PackageAttachmentSelection.tsx",
+    "src/renderer/src/components/PackageNoteEditor.tsx",
+    "src/renderer/src/components/PackageNoteMarkdown.tsx",
     "src/renderer/src/components/PackageFileSelection.tsx",
     "src/renderer/src/components/PackageImportQueue.tsx",
     "src/renderer/src/components/PackageImportSelection.test.tsx",
@@ -10,20 +23,28 @@
     "src/renderer/src/components/SessionPackageImportMenu.tsx",
     "src/renderer/src/components/session-package-import-menu-model.test.ts",
     "src/renderer/src/components/session-package-import-menu-model.ts",
-    "src/renderer/src/components/PackageWebOmissions.tsx"
+    "src/renderer/src/components/PackageWebOmissions.tsx",
+    "src/renderer/src/lib/package-attachment-description.ts"
   ],
   "interfacePaths": [
+    "src/renderer/src/components/PackageAttachmentResizeHandle.tsx",
     "src/renderer/src/components/PackageFileSelection.tsx",
+    "src/renderer/src/components/PackageNoteMarkdown.tsx",
     "src/renderer/src/components/PackageImportQueue.tsx",
     "src/renderer/src/components/PackageImportSelection.tsx",
     "src/renderer/src/components/ProjectPackageDropZone.tsx",
     "src/renderer/src/components/SessionPackageImportError.tsx",
     "src/renderer/src/components/SessionPackageImportMenu.tsx",
-    "src/renderer/src/components/session-package-import-menu-model.ts"
+    "src/renderer/src/components/session-package-import-menu-model.ts",
+    "src/renderer/src/lib/package-attachment-description.ts"
   ],
-  "consumerModules": [],
+  "consumerModules": ["workspace_conversation"],
   "testFiles": {
     "owner": [
+      "src/renderer/src/components/PackageAttachmentResizeHandle.test.tsx",
+      "src/renderer/src/components/PackageAttachmentSelection.test.tsx",
+      "src/renderer/src/components/package-attachment-draft-save.test.ts",
+      "src/renderer/src/components/package-resource-upload-error.test.ts",
       "src/renderer/src/components/PackageImportSelection.test.tsx",
       "src/renderer/src/components/ProjectPackageDropZone.test.tsx",
       "src/renderer/src/components/session-package-import-menu-model.test.ts"

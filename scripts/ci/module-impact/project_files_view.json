@@ -1,5 +1,6 @@
 {
   "ownerPaths": [
+    "src/renderer/src/pages/workspace/PackageAttachmentList.tsx",
     "src/renderer/src/pages/workspace/ProjectFilesView.tsx",
     "src/renderer/src/pages/workspace/project-files-presentation-owner.tsx",
     "src/renderer/src/pages/workspace/project-files-preview-owner.ts",
@@ -17,7 +18,13 @@
     "src/renderer/src/pages/workspace/use-project-file-mention-availability.ts",
     "src/renderer/src/pages/workspace/use-project-file-mention-drop.ts"
   ],
-  "consumerModules": ["workspace_page", "workspace_conversation", "workspace_file_presentation"],
+  "consumerModules": [
+    "workspace_page",
+    "workspace_conversation",
+    "workspace_file_presentation",
+    "workspace_composer",
+    "workspace_preview_composition"
+  ],
   "testFiles": {
     "owner": [
       "src/renderer/src/pages/workspace/ProjectFilesView.test.tsx",
@@ -66,5 +73,6 @@
     ]
   },
   "capabilityOverlays": ["renderer_state"],
-  "fallbackCapability": "renderer_view"
+  "fallbackCapability": "renderer_view",
+  "fullTestReason": "Science package attachments add file listing, previews and composer transfers across renderer surfaces. Retain full validation until the expanded source boundary and its consumers are reviewed."
 }

@@ -309,9 +309,14 @@ it.each(['missing', 'failed', 'unsafe-boot'])(
     expect(inspectInstallationStartup(location)).toBeUndefined()
   }
 )
-it.each([false, true])(
-  'uses fresh own UI process metrics while still refusing external occupants: %s',
-  async (external) => {
+it.each([
+  ['linux', false],
+  ['linux', true],
+  ['darwin', true]
+] as const)(
+  'uses fresh UI process metrics and applies the %s policy (external processes: %s)',
+  async (platform, external) => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue(platform)
     vi.spyOn(windowsProcessQuery, 'windowsProcessIsAlive').mockReturnValue(true)
     const root = mkdtempSync(join(tmpdir(), 'startup-live-metrics-'))
     roots.push(root)
@@ -357,7 +362,7 @@ it.each([false, true])(
       if (++scans === 2) own.push(876544) // another legitimate process can appear during verification
       return [...own, ...(external ? [876545] : [])]
     })
-    if (external) {
+    if (platform === 'linux' && external) {
       await expect(blocked.recover()).rejects.toThrow('Another process')
       expect(inspectInstallationUpdate(location)).toBeDefined()
     } else {
@@ -455,6 +460,8 @@ it.each([
 it.each(['live-pid', 'held-lock', 'changed-installation', 'occupied-installation'] as const)(
   'retains same-boot stopping protection for %s',
   async (blocker) => {
+    if (blocker === 'occupied-installation')
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
     vi.spyOn(windowsProcessQuery, 'windowsProcessIsAlive').mockReturnValue(true)
     const { location, configRoot, installationRoot } = interruptedInstallationFixture(
       blocker === 'live-pid' ? process.pid : undefined

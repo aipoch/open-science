@@ -1,11 +1,14 @@
+import { CODEX_SESSION_PROVIDER_MISMATCH } from '../../application-command-contract'
 import { CLAUDE_CLI_INCOMPATIBLE_MESSAGE } from '../../claude-runtime'
 import { CODEX_CLI_INCOMPATIBLE_MESSAGE, MINIMUM_CODEX_ACP_VERSION } from '../../codex-runtime'
 import {
   CALL_STACK_LIMIT_MESSAGE,
   CLAUDE_ACP_MISSING_MESSAGE,
   EXPLICIT_MODEL_PROVIDER_UNAVAILABLE_MESSAGE,
-  LAB_NO_COMPATIBLE_MODEL_MESSAGE,
+  TEAM_NO_COMPATIBLE_MODEL_MESSAGE,
   NO_ACTIVE_PROVIDER_MESSAGE,
+  NOTEBOOK_TOOLS_UNAVAILABLE_CODE,
+  NOTEBOOK_TOOLS_UNAVAILABLE_MESSAGE,
   unwrapIpcErrorDetail
 } from '../messages'
 import type { Recognizer } from '../contract'
@@ -25,7 +28,32 @@ export const recognizeAgentRuntime: Recognizer = ({ text = '', code, origin }) =
     return { category: 'session', reason: 'session/tool-outcome-unknown', diagnostics: {} }
   if (code === 'specialist-reconfigure-failed')
     return { category: 'internal', reason: 'internal/reconfigure', diagnostics: {} }
+  if (origin === 'operation') {
+    if (code === 'codex-session-transport-mismatch') {
+      return {
+        category: 'configuration',
+        reason: 'configuration/codex-session-transport-mismatch',
+        diagnostics: {}
+      }
+    }
+    if (code === CODEX_SESSION_PROVIDER_MISMATCH) {
+      return {
+        category: 'configuration',
+        reason: 'configuration/codex-session-provider-mismatch',
+        diagnostics: {}
+      }
+    }
+  }
   const message = text.trim()
+  if (
+    (origin === 'agent-runtime' && code === NOTEBOOK_TOOLS_UNAVAILABLE_CODE) ||
+    unwrapIpcErrorDetail(message) === NOTEBOOK_TOOLS_UNAVAILABLE_MESSAGE
+  )
+    return {
+      category: 'environment',
+      reason: 'environment/notebook-tools-unavailable',
+      diagnostics: {}
+    }
   if (
     origin === 'operation' &&
     code === 'resume-operation' &&
@@ -77,8 +105,8 @@ export const recognizeAgentRuntime: Recognizer = ({ text = '', code, origin }) =
     }
   }
   if (
-    detail === LAB_NO_COMPATIBLE_MODEL_MESSAGE ||
-    detail === `Agent session resume failed: ${LAB_NO_COMPATIBLE_MODEL_MESSAGE}`
+    detail === TEAM_NO_COMPATIBLE_MODEL_MESSAGE ||
+    detail === `Agent session resume failed: ${TEAM_NO_COMPATIBLE_MODEL_MESSAGE}`
   ) {
     return {
       category: 'configuration',

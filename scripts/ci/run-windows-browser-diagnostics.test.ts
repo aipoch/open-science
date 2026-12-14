@@ -93,7 +93,10 @@ it.each([0, 7])('preserves layout exit %i after a successful sample', async (cod
       expect.stringContaining("layout''s script.tmp"),
       expect.stringContaining('exit $LASTEXITCODE')
     ]),
-    { stdio: 'inherit' }
+    {
+      stdio: 'inherit',
+      env: { ...process.env, OPEN_SCIENCE_WINDOWS_BROWSER_FIXTURE: '1' }
+    }
   )
 })
 

@@ -1,3 +1,4 @@
+import { withSendAttempt, traceMainSendWait } from '../send-attempt-diagnostics'
 import {
   loadSessionHistoryPageRequestSchema,
   sessionReadIpcResult,
@@ -233,17 +234,28 @@ const createSessionPersistenceHandlersWithAttributionAuthority = (
     loadHistoryPage: (request) =>
       repository.loadHistoryPage?.(loadSessionHistoryPageRequestSchema.parse(request)) ??
       Promise.resolve(undefined),
-    saveSession: async (session, options, authority) => {
-      const durable = await repository.loadOne({
-        projectId: session.projectId,
-        sessionId: session.id
-      })
-      const authorized = messageAttributionAuthority.authorizeSessionProjection(session, durable)
-      if (authority) return repository.saveSession(authorized, options, authority)
-      return options
-        ? repository.saveSession(authorized, options)
-        : repository.saveSession(authorized)
-    },
+    saveSession: async (session, options, authority) =>
+      withSendAttempt(
+        options?.sendAttempt,
+        { projectId: session.projectId, sessionId: session.id },
+        () =>
+          traceMainSendWait('receive-save', async () => {
+            const durable = await traceMainSendWait('load-attribution', () =>
+              repository.loadOne({
+                projectId: session.projectId,
+                sessionId: session.id
+              })
+            )
+            const authorized = messageAttributionAuthority.authorizeSessionProjection(
+              session,
+              durable
+            )
+            if (authority) return repository.saveSession(authorized, options, authority)
+            return options
+              ? repository.saveSession(authorized, options)
+              : repository.saveSession(authorized)
+          })
+      ),
     setDelegationPolicy: (projectId, sessionId, policy) => {
       if (!repository.setDelegationPolicy) {
         throw new Error('Session delegation policy mutation is unavailable.')
@@ -411,13 +423,17 @@ const registerSessionPersistenceIpcHandlers = (
         const persist = async (): Promise<PersistedChatSession> => {
           const rendererOptions = sanitizeRendererSaveSessionOptions(options, session)
           // A preparation receipt lives exactly as long as the renderer that issued it.
-          const preparesPrompt = rendererOptions?.conversationCommands?.some(
-            ({ kind }) => kind === 'prepare-prompt'
+          const needsPreparationLease = rendererOptions?.conversationCommands?.some(
+            (command) =>
+              command.kind === 'prepare-prompt' ||
+              (command.kind === 'rollback-prompt' && command.cancelUnconfirmed === true)
           )
-          const result = preparesPrompt
+          const caller = needsPreparationLease ? callerLeaseForEvent(event) : undefined
+          const result = caller
             ? await handlers.saveSession(session, rendererOptions, {
                 taskRunCommit: false,
-                callerSignal: callerLeaseForEvent(event).signal
+                callerSignal: caller.signal,
+                callerDocument: caller.owner ?? caller
               })
             : rendererOptions
               ? await handlers.saveSession(session, rendererOptions)

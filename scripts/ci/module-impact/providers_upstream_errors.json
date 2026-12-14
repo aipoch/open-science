@@ -1,0 +1,31 @@
+{
+  "ownerPaths": [
+    "packages/providers/src/errors/normalize-upstream-error.ts",
+    "packages/providers/src/errors/normalize-upstream-error.test.ts"
+  ],
+  "interfacePaths": ["packages/providers/src/errors/normalize-upstream-error.ts"],
+  "testFiles": {
+    "owner": ["packages/providers/src/errors/normalize-upstream-error.test.ts"],
+    "contract": ["packages/providers/src/boundaries.test.ts"],
+    "consumer": [
+      "src/main/acp/prompt-error.test.ts",
+      "src/main/harness-acp/agent.integration.test.ts",
+      "src/main/session-diagnostics/projection.test.ts",
+      "src/main/settings/chat-completions-compatibility.test.ts",
+      "src/main/settings/protocol-forwarding-bridge.test.ts",
+      "src/main/settings/xai-oauth-provider-bridge.test.ts",
+      "src/shared/failure/classify.test.ts"
+    ]
+  },
+  "consumerModules": [
+    "acp_runtime",
+    "harness_acp",
+    "provider_transport",
+    "providers_package",
+    "session_diagnostics",
+    "settings_backend_resolution",
+    "shared_agent_runtime_policy"
+  ],
+  "capabilityOverlays": ["windows_sensitive", "e2e_regressions", "e2e_delegation"],
+  "fallbackCapability": "main_runtime"
+}

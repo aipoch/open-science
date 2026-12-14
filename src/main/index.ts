@@ -62,7 +62,7 @@ import { pathToFileURL } from 'node:url'
 import type { InterfaceScaleShortcut } from '../shared/interface-scale'
 import type { DatabaseStartupState } from '../shared/database-startup'
 import { DATABASE_STARTUP_CHANNELS } from '../shared/database-startup'
-import type { SettingsSnapshot } from '../shared/settings'
+import type { SetClosePreferenceRequest, SettingsSnapshot } from '../shared/settings'
 import type { LocalePreferenceSnapshot } from '../shared/locale'
 import {
   acquireCredentialBootstrapLease,
@@ -686,8 +686,11 @@ async function startDesktop(): Promise<void> {
     openConnectMobileWindow
   } = await import('./windows')
   const { applyInterfaceScaleShortcut, installWindowShortcuts } = await import('./window-shortcuts')
-  const { registerWindowZoomIpcHandler, registerWindowCloseIpcHandler } =
-    await import('./window-ipc')
+  const {
+    registerWindowZoomIpcHandler,
+    registerWindowCloseIpcHandler,
+    registerMicrophoneIpcHandlers
+  } = await import('./window-ipc')
   const { registerWindowsTitleBarIpc } = await import('./windows-titlebar')
   const { registerWindowFindIpcHandlers } = await import('./window-find-ipc')
   const { createAppIconController, buildAppIconPreviews } = await import('./app-icon')
@@ -733,6 +736,7 @@ async function startDesktop(): Promise<void> {
   if (menu) Menu.setApplicationMenu(menu)
   electronApp.setAppUserModelId(APP_USER_MODEL_ID)
   installWindowShortcuts(app, undefined, isMainWindow)
+  registerMicrophoneIpcHandlers()
   registerWindowZoomIpcHandler()
   registerWindowsTitleBarIpc({ isMainWindow })
   registerWindowCloseIpcHandler()
@@ -894,6 +898,7 @@ async function startDesktop(): Promise<void> {
     'sessions:list',
     'sessions:load-all',
     'sessions:load-one',
+    'sessions:load-history-page',
     'sessions:list-runtime-terminal-failures',
     'projects:list',
     'projects:list-deletion-cleanup',
@@ -2228,7 +2233,9 @@ async function startDesktop(): Promise<void> {
               ? (await settings()).closePreference
               : undefined,
           set: async (preference) => {
-            await client!.invokeHost('settings:set-close-preference', [preference])
+            await client!.invokeHost('settings:set-close-preference', [
+              { preference } satisfies SetClosePreferenceRequest
+            ])
           }
         },
         translate
@@ -2303,13 +2310,11 @@ async function startDesktop(): Promise<void> {
           macBundle,
           macCache,
           () =>
-            inspectInstallationAvailability(
-              {
-                installationRoot: installationRootForEntry(backendPaths.entry),
-                allowedProcessIds: allowedInstallationProcessIds
-              },
-              AbortSignal.timeout(10_000)
-            ),
+            inspectInstallationAvailability({
+              installationRoot: installationRootForEntry(backendPaths.entry),
+              allowedProcessIds: allowedInstallationProcessIds,
+              requireIdle: true
+            }),
           macSparkle
         )
         if (stage) {

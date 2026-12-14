@@ -305,4 +305,42 @@ describe('database startup logging', () => {
       }
     ])
   })
+
+  it('records storage maintenance outcomes without logging idle passes', () => {
+    const { log, records } = createLog()
+    const options = createDatabaseStartupLogging(log, '0.13.0').migrationOptions(vi.fn())
+    const base = { databaseBytes: 4096, freePagesBefore: 0, reclaimedPages: 0, durationMs: 1 }
+
+    options.onStorageMaintenance?.({ ...base, conversion: { status: 'not-needed' } })
+    options.onStorageMaintenance?.({ ...base, conversion: { status: 'converted', durationMs: 3 } })
+    options.onStorageMaintenance?.({
+      ...base,
+      conversion: {
+        status: 'skipped',
+        reason: 'insufficient-free-space',
+        requiredBytes: 2048,
+        availableBytes: 1024
+      }
+    })
+    options.onStorageMaintenance?.({
+      ...base,
+      conversion: { status: 'failed', error: new Error('SQLITE_BUSY: database is locked') }
+    })
+    options.onStorageMaintenanceFailed?.(new Error('statement failed'))
+
+    const maintenance = records.filter(({ message }) =>
+      /storage maintenance|incremental vacuum/.test(message)
+    )
+    expect(maintenance.map(({ level, message }) => ({ level, message }))).toEqual([
+      { level: 'info', message: 'database storage maintenance completed' },
+      { level: 'info', message: 'database incremental vacuum conversion deferred' },
+      { level: 'warn', message: 'database incremental vacuum conversion failed' },
+      { level: 'warn', message: 'database storage maintenance failed' }
+    ])
+    expect(maintenance[1]?.data).toMatchObject({
+      reason: 'insufficient-free-space',
+      requiredBytes: 2048,
+      availableBytes: 1024
+    })
+  })
 })

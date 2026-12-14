@@ -537,6 +537,36 @@ describe('NotebookEnvironmentManagementOwner', () => {
     expect(options.assertPrefixRecoverable).toHaveBeenCalledWith(envPrefix('/runtime', 'analysis'))
   })
 
+  it('waits for post-removal cache cleanup before completing the mutation', async () => {
+    const order: string[] = []
+    let finishCleanup!: () => void
+    const configured = manager()
+    vi.mocked(configured.removeEnvironment).mockImplementation(() => {
+      order.push('remove')
+      return new Promise<void>((resolve) => {
+        finishCleanup = () => {
+          order.push('cleanup-finished')
+          resolve()
+        }
+      })
+    })
+    const { owner } = harness({
+      manager: configured,
+      runtimeRepair: {
+        completeRemovedManagedEnvironment: vi.fn(() => {
+          order.push('repair')
+        })
+      }
+    })
+
+    const removing = owner.manage({ action: 'remove', name: 'analysis' })
+    await vi.waitFor(() => expect(order).toEqual(['remove']))
+    finishCleanup()
+
+    await expect(removing).resolves.toEqual({ removed: { name: 'analysis' } })
+    expect(order).toEqual(['remove', 'cleanup-finished', 'repair'])
+  })
+
   it('preserves repair state when physical removal fails', async () => {
     const configured = manager()
     vi.mocked(configured.removeEnvironment).mockImplementation(() => {

@@ -73,6 +73,40 @@ const FILTERABLE_TOOL_TYPES = new Set([
   'tool_search'
 ])
 
+const DATA_IMAGE_PREFIX = 'data:image/'
+const DATA_IMAGE_BASE64_MARKER = ';base64,'
+
+const isAsciiAlphanumeric = (code: number): boolean =>
+  (code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a)
+
+const isValidBase64ImageDataUrl = (url: string): boolean => {
+  const subtypeStart = DATA_IMAGE_PREFIX.length
+  if (url.slice(0, subtypeStart).toLowerCase() !== DATA_IMAGE_PREFIX) return false
+
+  const subtypeEnd = url.indexOf(';', subtypeStart)
+  if (subtypeEnd <= subtypeStart) return false
+  const payloadStart = subtypeEnd + DATA_IMAGE_BASE64_MARKER.length
+  if (url.slice(subtypeEnd, payloadStart).toLowerCase() !== DATA_IMAGE_BASE64_MARKER) return false
+
+  // Validate in place so request handling does not depend on the runtime's regex optimization.
+  for (let index = subtypeStart; index < subtypeEnd; index++) {
+    const code = url.charCodeAt(index)
+    if (!isAsciiAlphanumeric(code) && code !== 0x2e && code !== 0x2b && code !== 0x2d) return false
+  }
+
+  const payloadLength = url.length - payloadStart
+  if (payloadLength === 0 || payloadLength % 4 !== 0) return false
+
+  let payloadEnd = url.length
+  if (url[payloadEnd - 1] === '=') payloadEnd -= 1
+  if (url[payloadEnd - 1] === '=') payloadEnd -= 1
+  for (let index = payloadStart; index < payloadEnd; index++) {
+    const code = url.charCodeAt(index)
+    if (!isAsciiAlphanumeric(code) && code !== 0x2b && code !== 0x2f) return false
+  }
+  return true
+}
+
 const imageUrlFromPart = (part: JsonObject): JsonObject => {
   if (part.file_id !== undefined && part.file_id !== null) {
     throw new Error('Responses image file_id is not supported by this gateway')
@@ -97,8 +131,7 @@ const imageUrlFromPart = (part: JsonObject): JsonObject => {
   }
 
   if (url.startsWith('data:')) {
-    const match = /^data:image\/[a-z0-9.+-]+;base64,([a-z0-9+/]+={0,2})$/i.exec(url)
-    if (!match || match[1].length % 4 !== 0) {
+    if (!isValidBase64ImageDataUrl(url)) {
       throw new Error('Responses image data URL must contain valid base64 image data')
     }
   } else {

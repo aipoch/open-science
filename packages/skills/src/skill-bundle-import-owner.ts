@@ -29,7 +29,7 @@ import {
 import type { BundledSkill } from './registry'
 import { canonicalSkillDocument } from './skill-document-name'
 import { normalizeImportedSkillName } from './skill-name'
-import { selectSkillManifestRoots } from './skill-bundle-paths'
+import { assertOrdinarySkillPaths, selectSkillManifestRoots } from './skill-bundle-paths'
 import { inspectSkillPackage } from './skill-package-inspection'
 import { extractZip, extractZipLenient } from './zip-extract'
 import type { SkillPackageTransactionOwner } from './skill-package-transaction-owner'
@@ -60,11 +60,7 @@ const githubSourceKey = (url: string): string | undefined => {
 }
 
 const assertOrdinarySkillFiles = (files: readonly FetchedSkillFile[]): void => {
-  for (const file of files) {
-    if (isAppOwnedSkillRootFile(file.relativePath)) {
-      throw new Error(`Skill import may not include the reserved file ${file.relativePath}.`)
-    }
-  }
+  assertOrdinarySkillPaths(files.map(({ relativePath }) => relativePath))
 }
 
 const signatureOf = (files: FetchedSkillFile[]): string => {
@@ -208,10 +204,14 @@ const discoverSkillRoots = (zip: Buffer): SkillDiscovery => {
     addRoot(root.subPath, root.files)
   }
 
+  const budget = {
+    remaining:
+      SKILL_IMPORT_LIMITS.maxBundleBytes - files.reduce((sum, file) => sum + file.content.length, 0)
+  }
   for (const archive of standaloneArchives) {
     let innerRoots: SkillRoot[]
     try {
-      innerRoots = findSkillRoots(extractZip(archive.content))
+      innerRoots = findSkillRoots(extractZip(archive.content, budget))
     } catch (error) {
       skipped.push({ source: archive.path, reason: reasonFromError(error) })
       continue
@@ -338,6 +338,7 @@ export class SkillBundleImportOwner {
     const { roots, skipped } = discoverSkillRoots(zip)
     return this.transactions.runRecovered(async () => {
       const previews: SkillBundlePreview[] = []
+      const contentSignatures: string[] = []
       let previewContentBytes = 0
       for (const root of roots) {
         try {
@@ -353,7 +354,8 @@ export class SkillBundleImportOwner {
           }
 
           assertOrdinarySkillFiles(root.files)
-          const existing = await this.findImportedDirectoryNameBySignature(signatureOf(root.files))
+          const signature = signatureOf(root.files)
+          const existing = await this.findImportedDirectoryNameBySignature(signature)
           const alreadyImported =
             existing !== undefined && (await this.installedMatches(existing, root.files))
           const replaceableId = alreadyImported
@@ -384,11 +386,21 @@ export class SkillBundleImportOwner {
               : {}),
             subPath: root.subPath
           })
+          contentSignatures.push(signature)
         } catch (error) {
           skipped.push({ source: root.subPath || 'skill', reason: reasonFromError(error) })
         }
       }
-      return { previews, skipped }
+      return {
+        previews,
+        skipped,
+        ...(contentSignatures.length > 0 &&
+          skipped.length === 0 && {
+            contentSha256: createHash('sha256')
+              .update(JSON.stringify(contentSignatures.sort()))
+              .digest('hex')
+          })
+      }
     })
   }
 
@@ -1043,6 +1055,7 @@ export class SkillBundleImportOwner {
       guard: () => Promise<void>
     }
   ): Promise<void> {
+    assertOrdinarySkillFiles(files)
     const source = replacement?.source ?? 'imported'
     if (!replacement) await this.store.assertOrdinaryReplacement(source, directoryName)
     const dir = this.store.skillDirectory(source, directoryName)

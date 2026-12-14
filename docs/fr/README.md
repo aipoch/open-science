@@ -53,23 +53,23 @@
 
 > Ce document est une traduction de `README.md` en anglais. En cas de divergence, la [version anglaise](../../README.md) fait foi.
 
-### 💡 AIPOCH Open-Science v1.4.0 — Nouveautés
+### 💡 AIPOCH Open-Science v1.4.3 — Nouveautés
 
-_29 novembre 2026_
+_9 décembre 2026_
 
-- **Un assistant de premier démarrage repensé** : Les nouvelles installations s'ouvrent sur une animation de bienvenue, puis vous guident pour connecter un fournisseur et, en option, un paramétrage avancé, jusqu'à une confirmation prête à l'exploration.
-- **Retrouvez vos sessions plus vite** : La barre latérale des sessions gagne des commandes réduire/développer tout, un tri par dernière mise à jour ou par titre, et une recherche par titre dans les longs projets.
-- **Un lecteur PDF plus rapide et plus complet** : Recherchez le texte sélectionné avec Cmd/Ctrl+F — même à cheval sur plusieurs lignes — avec un rendu plus rapide des pages denses, et des figures ainsi que la gestion des modèles via l'accès web à distance.
-- **Des destinations de modèles partagées avec les Notebooks** : Un fournisseur personnalisé enregistré avec une URL de base HTTP distante peut désormais donner au code du Notebook l'accès à la même destination, avec un avertissement sur le texte en clair et une révocation explicite.
-- **Des sessions et des mises à jour plus stables** : Les Notebooks récupèrent alors qu'un nettoyage précédent est encore en attente, les modèles Anthropic découverts indiquent à nouveau leurs fenêtres de contexte, et les notifications de mise à jour ne se cachent plus sous la barre de titre Windows.
+- **Dicter hors ligne** : sur macOS et Windows, un microphone se trouve à côté de « Envoyer maintenant ». Le moteur vocal et son modèle sont téléchargés une fois, puis votre enregistrement est reconnu sur votre propre machine — les mots restent dans la conversation où vous avez commencé.
+- **Rechercher dans PubMed et importer** : requérez PubMed depuis la bibliothèque de littérature, examinez les résultats et importez les articles de votre choix dans une collection.
+- **Faire de la recherche dans le navigateur** : l'application web locale propose désormais les compétences, les spécialistes, la connexion à Team, les transferts et les téléchargements — les parcours qui exigeaient auparavant l'application de bureau.
+- **Les fichiers circulent par référence** : une pièce jointe n'est plus renvoyée à chaque tour, et le modèle lit exactement la version que vous avez jointe.
+- **Une application plus rapide et plus légère** : un démarrage plus rapide, un seul environnement d'exécution partagé pour les tâches déléguées qui demandent la même configuration et un installeur plus léger.
 
-[Notes complètes v1.4.0](https://github.com/aipoch/open-science/releases/tag/v1.4.0)
+[Notes complètes v1.4.3](https://github.com/aipoch/open-science/releases/tag/v1.4.3)
 
 <a id="share-your-research"></a>
 
 ## Un dossier de recherche à partager, un film à découvrir
 
-Transmettez un [paquet `.science`](https://aipoch.com/docs/guides/research-packages/) avec les branches de conversation, les versions de fichiers, les traces du Notebook et les vérifications de votre choix. Les destinataires peuvent importer le paquet dans leur projet et consulter le dossier en lecture seule pour remonter d’une figure ou d’un tableau aux données utilisées. Les vérifications sont celles de l’expéditeur. Dans l’application de bureau, créez une bifurcation pour obtenir une copie modifiable.
+Transmettez un [paquet `.science`](https://aipoch.com/docs/guides/research-packages/) avec les branches de conversation, les versions de fichiers, les traces du Notebook et les vérifications de votre choix. Vous pouvez y joindre des fichiers complémentaires. Les destinataires peuvent importer le paquet dans leur projet et consulter le dossier en lecture seule pour remonter d’une figure ou d’un tableau aux données utilisées. Les vérifications sont celles de l’expéditeur. Dans l’application de bureau, créez une bifurcation pour obtenir une copie modifiable.
 
 Présentez ce travail dans un [film de recherche](https://aipoch.com/docs/guides/research-films/). Dans l’application de bureau, générez le film à partir d’une branche de conversation terminée. Le modèle configuré prépare la présentation à partir de la session enregistrée et le film comporte une narration en anglais. Visionnez le film puis téléchargez le lecteur HTML ou exportez un MP4. Le paquet `.science` peut aussi contenir le lecteur d’un film déjà généré pour une branche incluse.
 
@@ -147,7 +147,7 @@ L’ancien onglet Modèle devient **Capacités locales** et regroupe l’extract
 
 | Tâche                             | Marche à suivre                                                                                                                                                               |
 | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Examiner la littérature           | Importez des références Zotero, sélectionnez les articles selon vos critères et consultez le PDF original pour vérifier un résultat.                                          |
+| Examiner la littérature           | Importez depuis Zotero ou recherchez et importez des articles depuis PubMed. Sélectionnez-les selon vos critères et vérifiez les résultats dans les PDF originaux.            |
 | Analyser des données              | Exécutez Python ou R dans un Notebook et examinez les tableaux et figures à côté des fichiers sources.                                                                        |
 | Retrouver l’origine d’un résultat | Consultez les entrées, le code et l’historique d’une version dans la vue de provenance. Relancez le calcul si la procédure, les entrées et l’environnement sont disponibles.  |
 | Transmettre un résultat           | Partagez un [paquet `.science`](#share-your-research) pour permettre l’examen des étapes et des versions de fichiers utilisées.                                               |
@@ -167,6 +167,7 @@ AIPOCH a évalué AIPOCH Open-Science sur des tâches allant de la recherche d�
 | Produire une synthèse avec citations        | ScholarQA-CS2                              | Sur 100 questions de validation de ScholarQA-CS2, Open-Science a obtenu un **score composite de qualité de 0.9289/1** avec deepseek-v4-flash. Les références du test officiel utilisent d’autres questions. |
 | Exécuter des workflows de recherche         | ASI-Bench                                  | Lors d’essais locaux ASI-Bench avec le même modèle, Open-Science a obtenu **59.46** en B4 et Codex **55.45**. Les scores B2 étaient presque identiques (**56.11** et **56.09**).                            |
 | Reproduire des expériences ML/NLP           | AstaBench SUPER-Expert                     | **46.30%** sur output_match/mean lors d’un essai local de 45 tâches avec DeepSeek Flash/Max.                                                                                                                |
+| Corriger des logiciels scientifiques        | SWE-bench Science, 119 tâches              | **62 tâches réussies sur 119** (**52.10%**) lors d’un essai local avec GPT-6 Astra.                                                                                                                         |
 | Exécuter des tâches scientifiques           | TB-Science 0.1                             | Sur 70 tâches, **145/210** essais locaux réussis (**69.05%**) avec GPT-6 Astra/max. Ni rang officiel ni relevés individuels publics.                                                                        |
 | Analyser des données biomédicales           | BiomniBench-DA                             | Sur BiomniBench-DA Public 50, deux modèles juges ont attribué **81.04** et **77.06** aux résultats. Leur moyenne à poids égaux était de **79.05**.                                                          |
 | Reproduire des résultats publiés            | CORE-Bench-Hard                            | CORE-Bench-Hard — 36 tâches de test sur 37 réussies en local (97,30 %), nouveaux essais compris.                                                                                                            |
@@ -176,9 +177,9 @@ AIPOCH a évalué AIPOCH Open-Science sur des tâches allant de la recherche d�
 <details>
 <summary>Périmètre et rapports d’évaluation</summary>
 
-**Périmètre de l’évaluation :** ces rapports couvrent des essais locaux ou internes d’août à novembre 2026, avec les modèles et partitions indiqués ; ils n’ont pas été réexécutés pour la version actuelle. Les références sont des instantanés historiques, pas des classements en direct. Les scores de familles de benchmarks différentes ne sont pas directement comparables, et les écarts numériques ne prouvent pas une significativité statistique.
+**Périmètre de l’évaluation :** ces rapports couvrent des essais locaux ou internes d’août à décembre 2026, avec les modèles et partitions indiqués ; ils n’ont pas été réexécutés pour la version actuelle. Les références sont des instantanés historiques, pas des classements en direct. Les scores de familles de benchmarks différentes ne sont pas directement comparables, et les écarts numériques ne prouvent pas une significativité statistique.
 
-Consultez le [rapport AstaBench et ASI-Bench](https://aipoch.com/benchmark/open-science) et le [rapport BiomniBench-DA](https://aipoch.com/blog/open-science-biomnibench-da) pour les détails. Voir aussi le [résultat local TB-Science 0.1](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result). Voir aussi le [résultat local SUPER-Expert](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result).
+Consultez le [rapport AstaBench et ASI-Bench](https://aipoch.com/benchmark/open-science) et le [rapport BiomniBench-DA](https://aipoch.com/blog/open-science-biomnibench-da) pour les détails. Voir aussi le [résultat local TB-Science 0.1](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result). Voir aussi le [résultat local SUPER-Expert](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result). Voir aussi le [résultat local SWE-bench Science](https://aipoch.com/blog/aipoch-open-science-swe-bench-science-local-result).
 
 [CORE-Bench-Hard · Rapport de reproductibilité](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
 

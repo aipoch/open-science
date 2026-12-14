@@ -113,11 +113,13 @@ test('flushes a large completed reply before releasing the queued message', asyn
   await expect(conversation.getByText(AGENT_REPLY, { exact: true }).last()).toBeVisible()
 })
 
-test('Send now returns to a usable queue when the provider cannot inject into the current turn', async ({
+test('Send now defers to the main queue while a Side chat is running and injection is unavailable', async ({
   app
-}) => {
+}, testInfo) => {
   await app.completeOnboarding()
   const page = await app.configureFakeAgent()
+  await app.setMainWindowSize(1400, 1000)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
   await createProjectViaUi(page, 'Send now lifecycle project')
   const textbox = page.getByRole('textbox', { name: 'Ask anything' })
   const send = page.getByRole('button', { name: 'Send message' })
@@ -125,6 +127,18 @@ test('Send now returns to a usable queue when the provider cannot inject into th
   await textbox.fill(WARMUP_PROMPT)
   await send.click()
   await expect(conversation.getByText(AGENT_REPLY, { exact: true })).toHaveCount(1)
+
+  await page.getByTestId('branch-send-menu-trigger').click()
+  await page.getByTestId('menu-side-chat').click()
+  const sidePanel = page.getByTestId('side-chat-panel')
+  // This fixture streams a reply and holds its turn until explicitly cancelled.
+  await sidePanel
+    .getByPlaceholder('Follow up…')
+    .fill('Run the framework Resume acceptance journey.')
+  await sidePanel.getByRole('button', { name: 'Send Side chat follow up' }).click()
+  await expect(
+    sidePanel.getByText('Framework execution ready for Stop.', { exact: true })
+  ).toBeVisible()
 
   const releaseFile = join(await app.createTestDirectory('send-now'), 'release')
   await textbox.fill(`${GATE_PROMPT} Release file: ${JSON.stringify(releaseFile)}`)
@@ -155,6 +169,10 @@ test('Send now returns to a usable queue when the provider cannot inject into th
     timeout: 30000
   })
   await expect(page.getByTestId('composer-queue-trigger')).toHaveCount(0)
+  const cancelSideChat = sidePanel.getByRole('button', { name: 'Cancel Side chat response' })
+  await expect(cancelSideChat).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('main-queue-during-side-chat.png') })
+  await cancelSideChat.click()
   await textbox.fill('Next message after Send now')
   await expect(send).toBeEnabled()
   await send.click()

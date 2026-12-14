@@ -28,8 +28,8 @@ coerce, insert defaults, or remove fields. Validate before calling the engine.
 `ConnectorArgumentsError` distinguishes schema rejection from an unregistered
 descriptor. Application-specific recovery instructions belong to the caller.
 
-The engine owns HTTP retries, body limits, request and whole-call deadlines, and
-abort cleanup. Supply `fetchImpl` for deterministic tests or host transport policy.
+The engine delegates HTTP retries, body limits, request and whole-call deadlines, and
+abort cleanup to `@aipoch/research-sources/http`. Supply `fetchImpl` for deterministic tests or host transport policy.
 Credentials are a readonly string map resolved by the caller for each call. The
 core neither loads nor persists credentials. `requiredCredential` is descriptive
 metadata; authorization and credential prompting are the caller's responsibility.

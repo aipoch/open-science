@@ -7,7 +7,10 @@ export type HarnessRequest = {
   tools?: { function: { name: string; parameters?: unknown } }[]
 }
 export type HarnessReply =
-  string | { tool: string; args: Record<string, unknown>; preamble?: string } | null
+  | string
+  | { tool: string; args: Record<string, unknown>; preamble?: string }
+  | { status: number; error: { type: string; message: string } }
+  | null
 
 export async function capabilityHost(
   app: import('./electron-app').ElectronApp,
@@ -25,6 +28,11 @@ export async function capabilityHost(
     const body = JSON.parse(Buffer.concat(chunks).toString()) as HarnessRequest
     requests.push(body)
     const result = await reply(body)
+    if (result && typeof result === 'object' && 'error' in result) {
+      response.writeHead(result.status, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ error: result.error }))
+      return
+    }
     response.writeHead(200, { 'content-type': 'text/event-stream' })
     if (result === null) {
       response.write(': waiting\n\n')

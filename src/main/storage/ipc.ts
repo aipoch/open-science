@@ -14,6 +14,7 @@ const registerStorageIpcHandlers = (
   ipcMainHandle('storage:accept-missing-data-root', () => owner.acceptMissingDataRoot())
   ipcMainHandle('storage:get-status', () => owner.getStatus())
   ipcMainHandle('storage:get-info', () => owner.getInfo())
+  ipcMainHandle('storage:clear-notebook-cache', () => owner.clearNotebookCache())
   ipcMainHandle('storage:reveal-app-storage', () => owner.revealAppStorage())
   ipcMainHandle('storage:dismiss-legacy-move-prompt', () => owner.dismissLegacyMovePrompt())
   ipcMainHandle('storage:detect-active', () => owner.detectActive())

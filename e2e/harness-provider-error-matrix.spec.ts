@@ -187,6 +187,9 @@ for (const protocol of ['chat-completions', 'responses', 'messages'] as const) {
             'configuration/model-unavailable': 'model_not_found',
             'configuration/endpoint-invalid': 'endpoint_not_found',
             'configuration/auth-failed': 'authentication_error',
+            'configuration/access-denied': 'permission_denied',
+            'service/timeout': 'request_timeout',
+            'input/content-filtered': 'content_filtered',
             'configuration/billing': 'insufficient_quota',
             'configuration/request-invalid': 'invalid_request_error',
             'service/rate-limited': 'rate_limit_exceeded',
@@ -229,7 +232,7 @@ for (const protocol of ['chat-completions', 'responses', 'messages'] as const) {
           const expectedAction =
             item.wire === 'interrupt'
               ? 'resume'
-              : item.reason.startsWith('configuration/')
+              : item.reason.startsWith('configuration/') || item.reason === 'input/content-filtered'
                 ? 'open-provider-settings'
                 : item.reason.startsWith('input/')
                   ? 'compact'

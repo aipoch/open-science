@@ -31,6 +31,24 @@ const register = (
     return entry
   })
 
+const backend = (generation: string): { pid: number; port: number; generation: string } => ({
+  pid: 4410,
+  port: 44100,
+  generation
+})
+
+const verify = async (
+  entry: Awaited<ReturnType<typeof registerMcpGroup>>,
+  group: 'core' | 'research' | 'literature',
+  serviceInstance = backend('backend-a')
+): Promise<void> => {
+  await entry?.recordToolsListed({ names: [group] })
+  await entry?.recordReadOnlyCallSucceeded({
+    capability: `read_${group}`,
+    serviceInstance
+  })
+}
+
 it('reports missing and dependency-waiting MCP groups', async () => {
   const profile = await mkdtemp(join(tmpdir(), 'osci-mcp-readiness-'))
   cleanup.push(profile)
@@ -113,6 +131,56 @@ it('builds all required local MCP server entries for both shell families', () =>
   })
 })
 
+it('carries host configuration source and trust metadata into the MCP registration receipt', async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'osci-mcp-registration-receipt-'))
+  cleanup.push(profile)
+  const entry = await registerMcpGroup({
+    configRoot: profile,
+    group: 'core',
+    version: '1.3.2',
+    capabilityNames: ['get_service_status'],
+    configurationSource: 'project',
+    trustStatus: 'confirmed',
+    processId: 'core-registration',
+    now: () => '2026-11-23T00:00:00.000Z'
+  })
+  await entry?.setState('connected')
+  await entry?.recordToolsListed({ names: ['get_service_status', 'list_capabilities'] })
+
+  const status = await readMcpGroupStatus({
+    configRoot: profile,
+    version: '1.3.2',
+    now: Date.parse('2026-11-23T00:00:05.000Z')
+  })
+
+  expect(status.groups.core).toMatchObject({
+    status: 'connected',
+    configurationSource: 'project',
+    trustStatus: 'confirmed',
+    loadStatus: 'loaded',
+    toolsListed: true,
+    listedCapabilityNames: ['get_service_status', 'list_capabilities'],
+    listedCapabilityDigest: expect.any(String)
+  })
+  expect(status.groups.core.loadedAt).toBe('2026-11-23T00:00:00.000Z')
+  expect(status.groups.core.toolsListedAt).toBe('2026-11-23T00:00:00.000Z')
+  await entry?.close()
+})
+
+it('passes an explicit configuration source to generated host MCP entries', () => {
+  expect(
+    defaultMcpServerConfig({
+      configurationSource: 'user',
+      trustStatus: 'confirmed'
+    })['open-science-core']
+  ).toMatchObject({
+    env: {
+      OPEN_SCIENCE_MCP_CONFIG_SOURCE: 'user',
+      OPEN_SCIENCE_MCP_TRUST_STATUS: 'confirmed'
+    }
+  })
+})
+
 it('requires every group and readiness layer before declaring the full loop ready', async () => {
   const profile = await mkdtemp(join(tmpdir(), 'osci-mcp-readiness-full-'))
   cleanup.push(profile)
@@ -129,20 +197,151 @@ it('requires every group and readiness layer before declaring the full loop read
     )
   )
   await Promise.all(entries.map((entry) => entry?.setState('connected')))
+  const connected = await readMcpGroupStatus({
+    configRoot: profile,
+    version: '1.3.2',
+    readiness: { agent: 'ready', provider: 'ready', notebook: 'ready' },
+    serviceInstance: backend('backend-a'),
+    now: Date.parse('2026-11-23T00:00:05.000Z')
+  })
+  expect(connected.fullLoopReady).toBe(false)
+  await Promise.all(
+    entries.map((entry, index) =>
+      verify(entry, ['core', 'research', 'literature'][index] as 'core' | 'research' | 'literature')
+    )
+  )
   const ready = await readMcpGroupStatus({
     configRoot: profile,
     version: '1.3.2',
     readiness: { agent: 'ready', provider: 'ready', notebook: 'ready' },
+    serviceInstance: backend('backend-a'),
     now: Date.parse('2026-11-23T00:00:05.000Z')
   })
   expect(ready.fullLoopReady).toBe(true)
+  expect(ready.groupsVerified).toBe(true)
   const blocked = await readMcpGroupStatus({
     configRoot: profile,
     version: '1.3.2',
     readiness: { agent: 'ready', provider: 'ready', notebook: 'unconfirmed' },
+    serviceInstance: backend('backend-a'),
     now: Date.parse('2026-11-23T00:00:05.000Z')
   })
   expect(blocked.fullLoopReady).toBe(false)
+  await Promise.all(entries.map((entry) => entry?.close()))
+})
+
+it('requires tools/list and a successful read-only call from every MCP group', async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'osci-mcp-readiness-evidence-'))
+  cleanup.push(profile)
+  const entries = await Promise.all(
+    (['core', 'research', 'literature'] as const).map((group) =>
+      register(profile, group, 'connected')
+    )
+  )
+  const status = (): ReturnType<typeof readMcpGroupStatus> =>
+    readMcpGroupStatus({
+      configRoot: profile,
+      version: '1.3.2',
+      readiness: { agent: 'ready', provider: 'ready', notebook: 'ready' },
+      serviceInstance: backend('backend-a'),
+      now: Date.parse('2026-11-23T00:00:05.000Z')
+    })
+
+  expect((await status()).fullLoopReady).toBe(false)
+  await entries[0]?.recordToolsListed({ names: ['core'] })
+  await entries[0]?.recordReadOnlyCallSucceeded({
+    capability: 'read_core',
+    serviceInstance: backend('backend-a')
+  })
+  await verify(entries[1], 'research')
+  const partial = await status()
+  expect(partial.fullLoopReady).toBe(false)
+  expect(partial.groups.core).toMatchObject({
+    toolsListVerified: true,
+    readOnlyCallVerified: true
+  })
+  expect(partial.groups.literature).toMatchObject({
+    toolsListVerified: false,
+    readOnlyCallVerified: false,
+    readOnlyCallReason: 'tools_list_required'
+  })
+
+  await entries[2]?.recordReadOnlyCallSucceeded({
+    capability: 'read_literature',
+    serviceInstance: backend('backend-a')
+  })
+  expect((await status()).fullLoopReady).toBe(false)
+  await entries[2]?.recordToolsListed({ names: ['literature'] })
+  expect((await status()).fullLoopReady).toBe(true)
+  await Promise.all(entries.map((entry) => entry?.close()))
+})
+
+it('requires fresh verification after the MCP processes reconnect', async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'osci-mcp-readiness-reconnect-'))
+  cleanup.push(profile)
+  const groups = ['core', 'research', 'literature'] as const
+  const stale = await Promise.all(groups.map((group) => register(profile, group, 'connected')))
+  await Promise.all(stale.map((entry, index) => verify(entry, groups[index])))
+  await Promise.all(stale.map((entry) => entry?.close()))
+  const reconnected = await Promise.all(
+    groups.map((group) =>
+      registerMcpGroup({
+        configRoot: profile,
+        group,
+        version: '1.3.2',
+        capabilityNames: [group],
+        processId: `${group}-reconnected-process`,
+        now: () => '2026-11-23T00:00:01.000Z'
+      }).then(async (entry) => {
+        await entry?.setState('connected')
+        return entry
+      })
+    )
+  )
+  const status = (): ReturnType<typeof readMcpGroupStatus> =>
+    readMcpGroupStatus({
+      configRoot: profile,
+      version: '1.3.2',
+      readiness: { agent: 'ready', provider: 'ready', notebook: 'ready' },
+      serviceInstance: backend('backend-a'),
+      now: Date.parse('2026-11-23T00:00:05.000Z')
+    })
+
+  expect((await status()).fullLoopReady).toBe(false)
+  await Promise.all(reconnected.map((entry, index) => verify(entry, groups[index])))
+  expect((await status()).fullLoopReady).toBe(true)
+  await Promise.all(reconnected.map((entry) => entry?.close()))
+})
+
+it('rejects read-only evidence from an earlier backend generation', async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'osci-mcp-readiness-generation-'))
+  cleanup.push(profile)
+  const groups = ['core', 'research', 'literature'] as const
+  const entries = await Promise.all(groups.map((group) => register(profile, group, 'connected')))
+  await Promise.all(entries.map((entry, index) => verify(entry, groups[index])))
+  const status = (generation: string): ReturnType<typeof readMcpGroupStatus> =>
+    readMcpGroupStatus({
+      configRoot: profile,
+      version: '1.3.2',
+      readiness: { agent: 'ready', provider: 'ready', notebook: 'ready' },
+      serviceInstance: backend(generation),
+      now: Date.parse('2026-11-23T00:00:05.000Z')
+    })
+
+  expect((await status('backend-a')).fullLoopReady).toBe(true)
+  const changed = await status('backend-b')
+  expect(changed.fullLoopReady).toBe(false)
+  for (const group of groups) {
+    expect(changed.groups[group]).toMatchObject({
+      toolsListVerified: true,
+      readOnlyCallVerified: false,
+      readOnlyCallReason: 'service_instance_changed'
+    })
+  }
+  await Promise.all(
+    entries.map((entry, index) => verify(entry, groups[index], backend('backend-b')))
+  )
+  expect((await status('backend-b')).fullLoopReady).toBe(true)
   await Promise.all(entries.map((entry) => entry?.close()))
 })
 

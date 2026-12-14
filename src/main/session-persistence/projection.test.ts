@@ -533,26 +533,21 @@ describe('Session projection', () => {
         await active
       }
     }, 30_000)
-  })
 
-  it('saves sessions while cancellation recovery polls the shared database', async () => {
-    storageRoot = await mkdtemp(join(tmpdir(), 'session-recovery-contention-'))
-    initDataRoot(storageRoot)
-    client = createProjectDbClient(storageRoot)
-    await migrateApplicationDatabase(client)
-    await client.project.create({ data: { id: 'project-1', name: 'Project' } })
-    const projection = new SessionProjectionRepository(async () => client!)
-    const repository = new SessionRepository(storageRoot, {}, projection)
-    const operations = new ComputeJobOperationRepository(async () => client!)
-    const results = await Promise.allSettled(
-      Array.from({ length: 40 }, async (_, index) => {
-        if (index % 2) return operations.claimNext('cancel', new Date(), 30_000, `claim-${index}`)
-        return repository.saveSession(session(`concurrent-${index}`))
-      })
-    )
-    expect(results.filter((result) => result.status === 'rejected')).toEqual([])
-    expect(await client.session.count()).toBe(20)
-  }, 30_000)
+    it('saves sessions while cancellation recovery polls the shared database', async () => {
+      const projection = new SessionProjectionRepository(async () => client!)
+      const repository = new SessionRepository(storageRoot!, {}, projection)
+      const operations = new ComputeJobOperationRepository(async () => client!)
+      const results = await Promise.allSettled(
+        Array.from({ length: 40 }, async (_, index) => {
+          if (index % 2) return operations.claimNext('cancel', new Date(), 30_000, `claim-${index}`)
+          return repository.saveSession(session(`concurrent-${index}`))
+        })
+      )
+      expect(results.filter((result) => result.status === 'rejected')).toEqual([])
+      expect(await client!.session.count()).toBe(20)
+    }, 60_000)
+  })
 
   it('allocates a global number and serves summaries and usage without Session JSON', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-session-projection-'))

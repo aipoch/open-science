@@ -137,7 +137,7 @@ describe('REVIEWER_RUBRIC_SYSTEM_PROMPT_APPEND — yaml-grounded disciplines', (
   // 6. Output contract — post-issue-12/13 shape
   // -----------------------------------------------------------------------
   describe('output contract — post-12/13 shape', () => {
-    it('names submit_findings as the single call', () => {
+    it('routes the structured result through submit_findings', () => {
       expect(rubric).toContain('submit_findings')
     })
 
@@ -166,11 +166,10 @@ describe('REVIEWER_RUBRIC_SYSTEM_PROMPT_APPEND — yaml-grounded disciplines', (
       expect(rubric).toMatch(/no.*reasoning|reasoning.*no longer|do not.*reasoning/i)
     })
 
-    it('specifies one accepted submission with validation recovery and no prose', () => {
-      expect(rubric).toMatch(/one accepted|accepted submission/i)
-      expect(rubric).toMatch(/validation error[\s\S]*correct[\s\S]*retry/i)
-      expect(rubric).toMatch(/second accepted|after.*accepted[\s\S]*closed/i)
-      expect(rubric).toMatch(/no.*prose|do not write.*prose/i)
+    it('leaves acceptance to the application and lets the model correct validation errors', () => {
+      expect(rubric).toMatch(/validation feedback[\s\S]*correct[\s\S]*retry/i)
+      expect(rubric).toContain('The application keeps the first accepted submission')
+      expect(rubric).not.toMatch(/then stop|without assistant prose|do not write prose/i)
     })
 
     it('states pass is recorded for user / only warn+fail surfaced', () => {

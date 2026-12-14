@@ -45,6 +45,7 @@ describe('handoff lifecycle transcript projection', () => {
     expect(projection).toEqual([
       {
         id: 'handoff:session-1:turn-1',
+        handoffId: 'handoff-1-continued',
         sessionId: 'session-1',
         originatingTurnId: 'turn-1',
         originatingUserMessageId: 'user-1',
@@ -61,6 +62,20 @@ describe('handoff lifecycle transcript projection', () => {
         }
       }
     ])
+  })
+
+  it('targets the latest committed handoff on a turn even when a previous handoff has a higher sequence', () => {
+    const latest = event({ id: 'next', sequence: 2, commitOrder: 10, phase: 'switching' })
+    const prior = event({ id: 'first', sequence: 9, commitOrder: 9, phase: 'continued' })
+    const legacy = event({ id: 'legacy', sequence: 15, phase: 'failed' })
+    for (const events of [
+      [prior, legacy, latest],
+      [latest, legacy, prior]
+    ]) {
+      const rows = projectHandoffLifecycle(events)
+      expect(rows).toHaveLength(1)
+      expect(rows[0]).toMatchObject({ handoffId: 'next', phase: 'switching' })
+    }
   })
 
   it('uses coordinator sequence to ignore a delayed lifecycle broadcast', () => {

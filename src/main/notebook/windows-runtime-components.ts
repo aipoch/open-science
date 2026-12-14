@@ -2,8 +2,13 @@ import type { DownloadProgress } from '@aipoch/resilient-download'
 import { APP } from '../../shared/app-config'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { lstat, mkdir, mkdtemp, readdir, rename, rm } from 'node:fs/promises'
+import { lstat, mkdir, readdir, rename, rm } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
+import {
+  LEGACY_TEMPORARY_MAX_AGE_MS,
+  createOwnedTemporaryDirectory,
+  sweepOwnedTemporaryDirectories
+} from '../owned-temporary-directory'
 
 export type WindowsRuntimeComponent = 'node' | 'powershell'
 
@@ -128,6 +133,8 @@ export const verifyWindowsRuntimeComponent = async (
   await visit(root, '')
   if (pending.size) throw new Error('Windows runtime component is incomplete.')
 }
+
+const WINDOWS_RUNTIME_STAGING_PREFIX = '.prepare-'
 
 export class WindowsRuntimeComponentStore {
   private readonly preparing = new Map<string, Promise<WindowsRuntimeComponentSelection>>()
@@ -262,7 +269,12 @@ export class WindowsRuntimeComponentStore {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
-    const staging = await mkdtemp(join(parent, '.prepare-'))
+    // Staging is `.prepare-<pid>-XXXXXX`. Reap folders a crashed host left in this parent; a live
+    // owner (including a concurrent install of another release here) keeps its own.
+    await sweepOwnedTemporaryDirectories(parent, [WINDOWS_RUNTIME_STAGING_PREFIX], {
+      legacyMaxAgeMs: LEGACY_TEMPORARY_MAX_AGE_MS
+    })
+    const staging = await createOwnedTemporaryDirectory(parent, WINDOWS_RUNTIME_STAGING_PREFIX)
     try {
       const archivePath = join(staging, 'component.tar.zst')
       request.onProgress?.({ component: release.component, phase: 'downloading' })

@@ -49,24 +49,37 @@ describe('Web RPC contract', () => {
 
     expect(invokePaths.filter((path) => path.startsWith('specialist.'))).toEqual([
       'specialist.abortPackageUpload',
+      'specialist.addMarketplaceSource',
       'specialist.beginPackageUpload',
+      'specialist.cancelHandoff',
       'specialist.cancelMarketplaceCandidate',
       'specialist.cancelPackage',
+      'specialist.create',
       'specialist.delete',
+      'specialist.duplicate',
+      'specialist.exportSpecialist',
+      'specialist.getHandoffEvents',
+      'specialist.getMarketplaceDownloadProgress',
       'specialist.getMarketplaceRelease',
+      'specialist.inspectGitHubMarketplaceSource',
       'specialist.installMarketplace',
       'specialist.installPackage',
       'specialist.list',
       'specialist.listMarketplace',
       'specialist.prepareMarketplaceInstall',
       'specialist.previewDelete',
+      'specialist.previewExport',
       'specialist.previewPackageUpload',
+      'specialist.removeMarketplaceSource',
+      'specialist.resolveSessionSpecialist',
+      'specialist.retryHandoff',
       'specialist.setEnabled',
       'specialist.setSessionSpecialist',
       'specialist.update'
     ])
     expect(eventPaths.filter((path) => path.startsWith('specialist.'))).toEqual([
-      'specialist.onCatalogChanged'
+      'specialist.onCatalogChanged',
+      'specialist.onHandoffLifecycleEvent'
     ])
 
     expect(invokePaths.filter((path) => path.startsWith('permissions.'))).toEqual([

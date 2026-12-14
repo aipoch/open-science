@@ -50,6 +50,14 @@ export const researchNarrationMirrorUrl = (asset: { url: string }): string | und
     : undefined
 }
 
+export const dictationModelCdnUrl = (
+  asset: Pick<LocalModelRevision['assets'][number], 'file' | 'sha256'>
+): string => {
+  if (!/^[a-z0-9][a-z0-9._-]*$/i.test(asset.file) || !/^[a-f0-9]{64}$/.test(asset.sha256))
+    throw new Error('Invalid dictation CDN asset.')
+  return `https://statics.aipoch.com/open-science/dictation-models/${asset.sha256}/${asset.file}`
+}
+
 export const localModelDownloadSources = (
   asset: LocalModelRevision['assets'][number],
   namespace?: string

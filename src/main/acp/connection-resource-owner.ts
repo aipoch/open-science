@@ -7,6 +7,7 @@ import type { OpenCodeServiceLease } from './opencode-service'
 import type { ResponsesNamespacedTool } from '@aipoch/providers/protocol'
 import { createLogger, errorLogFields } from '@aipoch/diagnostics/node'
 import { terminateProcessTree } from '../process-tree'
+import type { ResponsesReplayOwner } from '../settings/responses-transport-contract'
 
 type ResponsesTransportLease = ResolvedAgentBackend['responsesTransportLease']
 type MessagesBridgeLease = ResolvedAgentBackend['messagesBridgeLease']
@@ -309,13 +310,28 @@ export class AcpConnectionResourceOwner {
   registerBridgeMcpSession(
     sessionId: string,
     tools: ResponsesNamespacedTool[],
-    namespaces: readonly string[]
+    namespaces: readonly string[],
+    owner?: ResponsesReplayOwner
   ): void {
-    this.currentResource()?.bridgeLease?.registerMcpSession?.(sessionId, tools, namespaces)
+    const register = this.currentResource()?.bridgeLease?.registerMcpSession
+    if (owner) register?.(sessionId, tools, namespaces, owner)
+    else register?.(sessionId, tools, namespaces)
   }
 
   unregisterBridgeMcpSession(sessionId: string): boolean | undefined {
     return this.current?.bridgeLease?.unregisterMcpSession?.(sessionId)
+  }
+
+  hasBridgeReasoningCheckpoint(
+    connection: ClientConnection,
+    providerSessionId: string,
+    owner: ResponsesReplayOwner
+  ): boolean {
+    const resource = this.currentResource()
+    return (
+      resource?.connection === connection &&
+      resource.bridgeLease?.canResumeReasoning?.(providerSessionId, owner) === true
+    )
   }
 
   setBridgeReasoningEffort(

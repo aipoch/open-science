@@ -1,3 +1,4 @@
+import { usesUploadReferences } from '../../shared/uploads'
 import { assertTaskRunTracingReady } from './task-run-tracing'
 import type { NetworkApprovalRecordStatus } from '../../shared/sandbox-network-approval'
 import { withTaskPromptOwner } from '../../shared/task-continuation'
@@ -65,6 +66,7 @@ import type {
 } from '../agent-framework/types'
 import type { ApprovedSwitchReadBack, ClaudeCodeReplayInput } from '../agents/claude-code-handoff'
 import { LITERATURE_MCP_SERVER_NAME } from '../literature/mcp-contract'
+import { NOTEBOOK_MCP_SERVER_NAME } from '../notebook/mcp-server'
 import type { PlanResponseResult } from '../session-plan/plan-service'
 import { getAppClaudeConfigDir } from '../settings/provider-env'
 import { withDataRootWrite } from '../storage/migration-state'
@@ -81,6 +83,8 @@ import type {
   AcpBackendGenerationView
 } from './backend-generation-owner'
 import type { AcpConnectionCloseWorkflow } from './connection-close-workflow'
+import { AcpOpenCodeNotebook, type OpenCodeNotebookScope } from './opencode-session-tools'
+import { fetchOpenCodeUsageSnapshot } from './opencode-turn-usage'
 import type { AcpConnectionLifecycleWorkflow } from './connection-lifecycle-workflow'
 import type {
   AcpConnectionResourceAttempt,
@@ -286,6 +290,9 @@ class AcpRuntime {
   private readonly spawnAgent: (() => ChildProcessWithoutNullStreams) | undefined
   private readonly backendGeneration: AcpBackendGenerationOwner
   private readonly sessionConfigurator: AcpSessionConfigurator
+  private readonly openCodeNotebook = new AcpOpenCodeNotebook((id) =>
+    this.openCodeNotebookScope(id)
+  )
   private readonly sessionCapabilities: AcpSessionCapabilityOwner
   private readonly sessionUpdateProjector: AcpSessionUpdateProjector
   private readonly providerPromptExecutor: AcpProviderPromptExecutor
@@ -300,6 +307,8 @@ class AcpRuntime {
   private readonly connectionLifecycle: AcpConnectionLifecycleWorkflow
   private readonly modelChanges: AcpModelChangeWorkflow
   private readonly providerSessionCreator: AcpProviderSessionCreator
+  private readonly contextUsageTracker: AcpRuntimeBaseOwners['contextUsageTracker']
+  private readonly contextUsagePolicy: AcpRuntimeSessionOwners['contextUsagePolicy']
   private readonly providerSessionResumer: AcpProviderSessionResumer
   private readonly sessionReplacement: AcpSessionReplacementWorkflow
   private readonly sessionDeletion: AcpSessionDeletionWorkflow
@@ -456,6 +465,7 @@ class AcpRuntime {
       }
     })
     const prompt = composeAcpRuntimePromptOwners(options, base, session, {
+      verifyNotebookConnection: this.openCodeNotebook.verify,
       refreshNotebookConnection: (input) =>
         this.providerSessionResumer.refreshNotebookConnection(input),
       onProviderPromptAccepted: (sessionId) => {
@@ -516,7 +526,10 @@ class AcpRuntime {
         )
         return artifactPublicationContinuationText(files, tool)
       },
-      onPromptEnded: (sessionId, turnToken) => this.nativeFollowUp.releaseTurn(sessionId, turnToken)
+      onPromptEnded: (sessionId, turnToken) =>
+        this.nativeFollowUp.releaseTurn(sessionId, turnToken),
+      acceptBuiltInSteeringReceipt: (sessionId, notification) =>
+        this.nativeFollowUp.acceptBuiltInReceipt(sessionId, notification)
     })
     this.contextCompactionWorkflow = prompt.contextCompactionWorkflow
     this.promptTurnWorkflow = prompt.promptTurnWorkflow
@@ -541,11 +554,11 @@ class AcpRuntime {
           : undefined
       },
       sessionCwd: (sessionId) => this.sessionRegistry.lookup(sessionId)?.aggregate.snapshot().cwd,
-      prepareFollowUp: (request) => this.prepareNativeFollowUpContent(request),
+      prepareFollowUp: (request, signal) => this.prepareNativeFollowUpContent(request, signal),
       ...(this.options.notebook?.prepareTurnInputs
         ? { prepareTurnInputs: this.options.notebook.prepareTurnInputs }
         : {}),
-      publishUserMessage: ({ sessionId, messageId, text, uploads, parts }) => {
+      publishUserMessage: ({ sessionId, messageId, text, steeringOrigin, uploads, parts }) => {
         // Native injection clarifies the currently running dispatch. It never mints another
         // Notebook grant, including when its original intent has already been refused.
         const intent = base.sessionCapabilities.notebookExecutionIntentFor(sessionId)
@@ -562,6 +575,13 @@ class AcpRuntime {
           messageId,
           role: 'user',
           text,
+          ...(steeringOrigin
+            ? {
+                steering: true as const,
+                promptMessageId: steeringOrigin.promptMessageId,
+                promptExecutionId: steeringOrigin.executionId
+              }
+            : {}),
           ...(uploads && uploads.length > 0 ? { uploads: [...uploads] } : {}),
           ...(parts && parts.length > 0 ? { parts: [...parts] } : {})
         })
@@ -584,6 +604,7 @@ class AcpRuntime {
       session,
       lifecycle,
       {
+        verifyNotebookConnection: this.openCodeNotebook.verify,
         clearUserChoiceProvenanceForSession: (sessionId) =>
           this.questionContinuations.clearSession(sessionId),
         releasePromptResourcesForSession: (sessionId) =>
@@ -591,6 +612,8 @@ class AcpRuntime {
       }
     )
     this.providerSessionCreator = providerSessions.providerSessionCreator
+    this.contextUsageTracker = base.contextUsageTracker
+    this.contextUsagePolicy = session.contextUsagePolicy
     this.providerSessionResumer = providerSessions.providerSessionResumer
     this.sessionReplacement = providerSessions.sessionReplacement
     this.sessionDeletion = providerSessions.sessionDeletion
@@ -718,6 +741,14 @@ class AcpRuntime {
     sessionId: string
   ): ReturnType<AcpPermissionContext['pendingNotebookReviews']> {
     return this.permissionContext.pendingNotebookReviews(sessionId)
+  }
+
+  sideChatSessionForRoute(routingId: string): string | undefined {
+    return this.sessionCapabilities.sideChatSessionForRoute(routingId)
+  }
+
+  supportsOpenCodeDesktopSharing(): boolean {
+    return Boolean(this.options.mcpHttpHost?.desktopTools)
   }
 
   captureBackend(): AcpBackendGenerationView {
@@ -988,10 +1019,22 @@ class AcpRuntime {
   async createSession(
     request: AcpCreateSessionRequest = {},
     beforePublish?: () => void,
-    delegate?: DelegateSessionContext
+    delegate?: DelegateSessionContext,
+    restrictedInstructions?: string
   ): Promise<AcpCreateSessionResponse> {
     return this.withOperationLease(() =>
-      this.providerSessionCreator.create(request, beforePublish, delegate)
+      this.providerSessionCreator.create(
+        request,
+        beforePublish,
+        delegate,
+        restrictedInstructions === undefined
+          ? undefined
+          : {
+              instructions: restrictedInstructions,
+              contextUsage: this.contextUsageTracker,
+              estimateInput: (id) => this.contextUsagePolicy.resolve(id).estimateInput
+            }
+      )
     )
   }
 
@@ -1051,19 +1094,34 @@ class AcpRuntime {
   async resumeSession(
     request: AcpResumeSessionRequest,
     writerTransfer?: AcpSessionWriterTransfer,
-    onSessionReady?: () => void
+    onSessionReady?: () => void,
+    literatureMigration?: { enabled: boolean }
   ): Promise<AcpCreateSessionResponse> {
     const resume = async (
       isCurrent: () => boolean = () => true
     ): Promise<AcpCreateSessionResponse> => {
-      const resumed = await this.providerSessionResumer.resume(
-        request,
-        writerTransfer,
-        isCurrent,
-        onSessionReady
-      )
+      // A catalog change must load the same OpenCode conversation, even if a normal
+      // interactive resume would be allowed to start fresh and replay a transcript.
+      if (literatureMigration) {
+        await this.ensureConnected(request.cwd ?? this.options.defaultCwd)
+        if (
+          this.framework.id !== 'opencode' ||
+          this.backend.backendId !== request.previousBackendId
+        )
+          throw new Error('The OpenCode backend changed before Literature reconfiguration.')
+        if (literatureMigration.enabled)
+          this.sessionCapabilities.enableLiterature(request.sessionId)
+      }
+      const resumed = literatureMigration
+        ? await this.providerSessionResumer.reconfigure(request)
+        : await this.providerSessionResumer.resume(
+            request,
+            writerTransfer,
+            isCurrent,
+            onSessionReady
+          )
       const session = this.activeSessionFor(request.sessionId)
-      if (session) await this.options.authorizedDirectories?.initialize(session)
+      if (session) this.openCodeNotebook.invalidate(session)
       if (resumed.contextReset) {
         this.durableContinuationContext.markContextReset(request.sessionId)
       }
@@ -1103,6 +1161,39 @@ class AcpRuntime {
       if (providerSessionId) this.sessionCapabilities.revokeSession(sessionId)
       return providerSessionId
     })
+  }
+
+  captureOpenCodeLiteratureMigration(
+    sessionId: string,
+    enabled: boolean
+  ): AcpResumeSessionRequest | undefined {
+    if (!this.options.literature || !this.supportsOpenCodeDesktopSharing()) return
+    const mounted = this.sessionCapabilities.mcpServerNamesFor(sessionId)
+    if (mounted.includes(LITERATURE_MCP_SERVER_NAME) === enabled) return
+    const entry = this.sessionRegistry.lookup(sessionId)
+    const snapshot = entry?.aggregate.snapshot()
+    if (!entry?.attachment || snapshot?.frameworkId !== 'opencode') return
+    return {
+      sessionId,
+      providerSessionId: entry.attachment.providerSessionId,
+      cwd: snapshot.cwd ?? this.options.defaultCwd,
+      projectId: snapshot.projectId,
+      memoryEnabled: snapshot.memoryEnabled,
+      specialistId: snapshot.specialistId,
+      permissionProfile: snapshot.permissionProfile?.selectedProfile,
+      previousFrameworkId: snapshot.frameworkId,
+      previousBackendId: snapshot.backendId
+    }
+  }
+
+  detachMigratedOpenCodeSession(sessionId: string, providerSessionId: string): void {
+    const attachment = this.sessionRegistry.lookup(sessionId)?.attachment
+    if (!attachment || attachment.providerSessionId !== providerSessionId) return
+    if (this.sessionRegistry.detach(attachment, 'connection')) {
+      attachment.session.dispose()
+      this.sessionCapabilities.revokeSession(sessionId)
+      this.emitState()
+    }
   }
 
   async enableLiteratureContext(sessionId: string): Promise<void> {
@@ -1521,6 +1612,14 @@ class AcpRuntime {
           : undefined
       },
       observeSessionUpdate: (notification) => {
+        const connection = this.connection
+        if (
+          notification.update.sessionUpdate === 'available_commands_update' &&
+          connection &&
+          identity.epoch === this.connectionResources.epoch &&
+          this.backendGeneration.openCodeUsageApi()?.version === 2
+        )
+          this.openCodeNotebook.observeCommands(connection, notification)
         this.providerSessionResumer.observeProgress(notification.sessionId)
         this.permissionContext.observeProviderUpdate(notification)
       },
@@ -1617,6 +1716,15 @@ class AcpRuntime {
   }
 
   // Side-band follow-up into the live prompt. Does not open a second prompt interaction.
+  captureBuiltInSteeringTurn(sessionId: string): (() => boolean) | undefined {
+    if (this.framework.id !== 'open-science-agent') return undefined
+    const live = this.sessionInteractions.current(sessionId)
+    return () =>
+      live?.kind === 'prompt' &&
+      !live.signal.aborted &&
+      this.sessionInteractions.current(sessionId) === live
+  }
+
   async steerFollowUp(
     request: AcpSteerFollowUpRequest,
     isCurrent: () => boolean = () => true
@@ -1635,7 +1743,8 @@ class AcpRuntime {
   }
 
   private async prepareNativeFollowUpContent(
-    request: AcpSteerFollowUpRequest
+    request: AcpSteerFollowUpRequest,
+    signal: AbortSignal
   ): Promise<NativeFollowUpPreparedContent> {
     const referencedSessions = sanitizeSessionReferences(request.parts)
     this.sessionInteractions.authorizeSessionReferences(
@@ -1675,6 +1784,7 @@ class AcpRuntime {
         : {})
     })
     const supportsImageInput = this.backendGeneration.current.context.supportsImageInput
+    const nativeCurrentUploadImages = usesUploadReferences(this.framework.id) && supportsImageInput
     const imageCompatibility = this.options.imageInputCompatibility
     const prepared = await this.promptContent.prepare({
       appSessionId: request.sessionId,
@@ -1687,6 +1797,10 @@ class AcpRuntime {
       ]
         .filter((segment): segment is string => Boolean(segment))
         .join('\n\n'),
+      uploadReferencesOnly: usesUploadReferences(this.framework.id),
+      ...(nativeCurrentUploadImages && request.attachments?.length
+        ? { nativeCurrentUploadImages, reserveNativeUploadImageBudget: signal }
+        : {}),
       historyImages: [],
       historyUploads: [],
       currentUploads: request.attachments ?? [],
@@ -1698,6 +1812,10 @@ class AcpRuntime {
     })
     return finalizeNativeFollowUpPreparedContent({
       content: prepared.content,
+      ...(prepared.unreadableUploads?.length
+        ? { unreadableUploads: prepared.unreadableUploads }
+        : {}),
+      ...(prepared.uploadReferences ? { uploadReferences: prepared.uploadReferences } : {}),
       ...(prepared.turnInputs ? { turnInputs: prepared.turnInputs } : {}),
       projectId: this.liveSessionProjectId(request.sessionId) ?? '',
       sessionId: request.sessionId,
@@ -1709,7 +1827,8 @@ class AcpRuntime {
       historyImageCount: prepared.historyImageCount,
       ...(livePrompt?.kind === 'prompt' ? { signal: livePrompt.signal } : {}),
       ...(imageCompatibility ? { imageCompatibility } : {}),
-      close: prepared.close
+      close: prepared.close,
+      ...(prepared.commitImageBudget ? { commitImageBudget: prepared.commitImageBudget } : {})
     })
   }
 
@@ -1991,6 +2110,10 @@ class AcpRuntime {
             }),
           onAccepted,
           onTimeout: () => {
+            if (this.options.onInferenceCancelTimeout) {
+              this.options.onInferenceCancelTimeout(request.sessionId)
+              return
+            }
             this.pushEvent({
               // This is a teardown diagnostic; disconnect owns the resumable turn terminal.
               kind: 'system',
@@ -2033,6 +2156,14 @@ class AcpRuntime {
     }
 
     return this.getSnapshot()
+  }
+
+  isNotebookShellDraining(sessionId: string): boolean {
+    const interaction = this.sessionInteractions.current(sessionId)
+    return Boolean(
+      interaction?.kind === 'prompt' &&
+      this.options.notebook?.isShellDraining?.(sessionId, interaction.turnToken)
+    )
   }
 
   // Closes the agent-side session when supported, then removes local routing state.
@@ -2370,6 +2501,31 @@ class AcpRuntime {
     this.providerPromptExecutor.observeProviderMessage(params)
   }
 
+  private openCodeNotebookScope(providerSessionId: string): OpenCodeNotebookScope | undefined {
+    const api = this.backendGeneration.openCodeUsageApi()
+    const connection = this.connection
+    if (!api || !connection || this.sessionEnvironment.role() !== 'primary') return
+    const id = this.sessionRegistry.resolveAppSessionId(providerSessionId)
+    const entry = this.sessionRegistry.lookup(id)
+    const snapshot = entry?.aggregate.snapshot()
+    if (
+      !entry?.attachment ||
+      entry.attachment.providerSessionId !== providerSessionId ||
+      snapshot?.frameworkId !== 'opencode' ||
+      !this.sessionCapabilities.mcpServerNamesFor(id).includes(NOTEBOOK_MCP_SERVER_NAME)
+    )
+      return
+    return {
+      api,
+      connection,
+      session: entry.attachment.session,
+      revision: entry.aggregate.specialistBindingRevision(),
+      servers: this.sessionCapabilities.mcpServersFor(id),
+      managedTools: this.options.mcpHttpHost?.desktopTools,
+      interaction: this.sessionInteractions.current(id)
+    }
+  }
+
   // Looks up the workspace root bound to a session for filesystem operations.
   private resolveSessionCwd(sessionId: string): string {
     const sessionCwd = this.sessionRegistry.lookup(sessionId)?.aggregate.snapshot().cwd
@@ -2535,7 +2691,7 @@ class AcpRuntime {
       return
     }
     try {
-      this.options.callbacks?.onCodexWebSocketFallback?.()
+      this.options.callbacks?.onCodexWebSocketFallback?.(this.backend.codexConnection)
     } catch (error) {
       safeLogError('Codex WebSocket fallback observation failed', errorLogFields(error))
     }
@@ -2726,16 +2882,39 @@ class AcpRuntime {
   // appear in the snapshot, and callers are responsible for disposing it. This allows background
   // review to run in parallel with the main session without affecting the main state machine.
   async buildReviewerSession(request: ReviewerSessionRequest): Promise<ReviewerSessionResult> {
-    return this.withOperationLease(() =>
-      this.reviewerSessions.create(request, {
+    return this.withOperationLease(async () => {
+      const built = await this.reviewerSessions.create(request, {
         configureModel: async (connection, session) => {
           const backend = this.backendGeneration.current
-          if (backend.modelRoute === 'codebuddy-subscription')
-            await this.sessionConfigurator.applyModel({ backend, connection, session })
+          const isOpencode = backend.framework.id === 'opencode'
+          if (isOpencode || backend.modelRoute === 'codebuddy-subscription') {
+            await this.sessionConfigurator.applyModel({
+              backend,
+              connection,
+              session,
+              requireConfirmation: isOpencode
+            })
+          }
         },
         ensureConnected: (cwd) => this.ensureConnected(cwd)
       })
-    )
+      const usageApi = this.backendGeneration.openCodeUsageApi()
+      if (this.framework.id !== 'opencode' || !usageApi || usageApi.version === 2) return built
+      return {
+        ...built,
+        // OpenCode v1 can report end_turn at its output limit. This is a fresh Reviewer
+        // Session, so its first prompt needs no history baseline to identify a length stop.
+        initialOutputTruncated: async () => {
+          const snapshot = await fetchOpenCodeUsageSnapshot(
+            usageApi,
+            built.session.sessionId,
+            built.cwd,
+            this.options.opencodeUsageFetch
+          )
+          return snapshot?.lastTruncatedAssistantId !== undefined
+        }
+      }
+    })
   }
 
   private assertCurrentConnectedConnection(connection: ClientConnection): void {

@@ -1,6 +1,14 @@
 import type { Recognizer } from '../contract'
 
 export const recognizeSession: Recognizer = ({ origin, code, text = '' }) => {
+  if (
+    origin === 'operation' &&
+    (code === 'payload-caller-released' ||
+      code === 'payload-expired' ||
+      code === 'payload-write-unconfirmed' ||
+      code === 'payload-prompt-not-sent')
+  )
+    return { category: 'internal', reason: `internal/${code}`, diagnostics: {} }
   if (origin === 'operation' && code === 'resume-operation') {
     if (text.includes('The previous execution is still using this conversation.'))
       return { category: 'session', reason: 'session/previous-execution-active', diagnostics: {} }

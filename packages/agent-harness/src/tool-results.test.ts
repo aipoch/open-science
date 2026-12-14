@@ -595,31 +595,30 @@ it.each(['invalid-text', 'tool-proposal', 'transport-error'] as const)(
         }
       }
       session = await openAgentSession(options)
-      await expect(session.prompt(text('Retrieve the missing receipt.'))).rejects.toThrow(
-        failure === 'invalid-text'
-          ? 'Invalid continuation summary'
-          : failure === 'tool-proposal'
-            ? 'tool-free summary'
-            : 'summary transport failed'
-      )
-      const rejected = await session.snapshot()
-      expect(rejected.messages.slice(0, before.messages.length)).toEqual(before.messages)
-      expect(rejected.compactions).toEqual([])
-      expect(rejected.pending).toEqual([])
-      expect(rejected.requests.at(-1)).toMatchObject({ purpose: 'compaction', status: 'failed' })
-      if (failure !== 'transport-error')
-        expect(rejected.requests.at(-1)?.usage).toEqual({ inputTokens: 31, outputTokens: 7 })
+      const external = failure === 'transport-error'
+      const pending = session.prompt(text('Retrieve the missing receipt.'))
+      if (external) await expect(pending).rejects.toThrow('summary transport failed')
+      else expect(await pending).toBe('complete')
+      const beforeReopen = await session.snapshot()
+      expect(beforeReopen.messages.slice(0, before.messages.length)).toEqual(before.messages)
+      expect(beforeReopen.compactions).toHaveLength(external ? 0 : 1)
+      expect(beforeReopen.pending).toEqual([])
+      const firstSummary = beforeReopen.requests.find((request) => request.purpose === 'compaction')
+      expect(firstSummary).toMatchObject({ status: 'failed' })
+      if (!external) expect(firstSummary?.usage).toEqual({ inputTokens: 31, outputTokens: 7 })
       expect(effects).toBe(1)
-      expect(summaries).toBe(1)
-      expect(reads).toBe(0)
+      expect(summaries).toBe(external ? 1 : 2)
+      expect(reads).toBe(external ? 0 : 1)
       await session.dispose()
       session = await openAgentSession({
         ...options,
         store: createJournalAgentStore({ directory })
       })
-      expect(await session.continue()).toBe('complete')
+      if (external) expect(await session.continue()).toBe('complete')
       const recovered = await session.snapshot()
-      expect(recovered.messages.slice(0, rejected.messages.length)).toEqual(rejected.messages)
+      expect(recovered.messages.slice(0, beforeReopen.messages.length)).toEqual(
+        beforeReopen.messages
+      )
       expect(
         recovered.requests
           .filter((request) => request.purpose === 'compaction')
@@ -632,7 +631,9 @@ it.each(['invalid-text', 'tool-proposal', 'transport-error'] as const)(
       expect(effects).toBe(1)
       expect(reads).toBe(1)
       expect(summaries).toBe(2)
-      expect(events).toEqual(['started', 'failed', 'started', 'finished'])
+      expect(events).toEqual(
+        external ? ['started', 'failed', 'started', 'finished'] : ['started', 'finished']
+      )
     } finally {
       await session.dispose()
       await rm(directory, { recursive: true, force: true })

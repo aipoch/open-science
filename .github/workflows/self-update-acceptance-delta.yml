@@ -1,0 +1,118 @@
+name: Prepare self-update acceptance deltas
+
+on:
+  workflow_call:
+    inputs:
+      acceptance_sha:
+        description: Reviewed self-update acceptance SHA.
+        required: true
+        type: string
+      rows:
+        description: Reviewed acceptance plan matrix.
+        required: true
+        type: string
+      source_version:
+        description: Stable version assigned to the signed source.
+        required: true
+        type: string
+      target_version:
+        description: Stable release version for the official target ZIPs.
+        required: true
+        type: string
+      target_sha256_arm64:
+        description: SHA-256 of the official Apple Silicon macOS ZIP.
+        required: true
+        type: string
+      target_sha256_x64:
+        description: SHA-256 of the official Intel macOS ZIP.
+        required: true
+        type: string
+    secrets:
+      ACCEPTANCE_MAC_SPARKLE_PRIVATE_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Select native runners for requested delta rows
+        id: matrix
+        env:
+          ACCEPTANCE_SHA: ${{ inputs.acceptance_sha }}
+          ROWS: ${{ inputs.rows }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$ACCEPTANCE_SHA" =~ ^[0-9a-f]{40}$ && "$ACCEPTANCE_SHA" == "$GITHUB_SHA" ]]; then
+            echo "::error::Prepared delta generation requires the exact reviewed SHA."
+            exit 1
+          fi
+          matrix=$(jq -ce '
+            [
+              .include[]
+              | select(.path == "prepared_delta" and .platform == "macos" and .implemented == true)
+              | .arch
+            ]
+            | unique
+            | map(
+                if . == "arm64" then {arch: ., runner: "macos-26"}
+                elif . == "x64" then {arch: ., runner: "macos-26-intel"}
+                else error("Invalid delta architecture") end
+              )
+            | select(length > 0)
+            | {include: .}
+          ' <<< "$ROWS")
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  generate:
+    name: Generate signed delta (${{ matrix.arch }})
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    environment: macos-self-update-acceptance
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.acceptance_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+      - name: Download notarized source package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: macos-${{ matrix.arch }}
+          path: source-package
+      - name: Download source build provenance
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: self-update-source-macos-${{ matrix.arch }}
+          path: source-provenance
+      - name: Rebuild and verify the official target before signing
+        env:
+          ACCEPTANCE_SHA: ${{ inputs.acceptance_sha }}
+          ARCH: ${{ matrix.arch }}
+          SELF_UPDATE_SOURCE_VERSION: ${{ inputs.source_version }}
+          SELF_UPDATE_TARGET_VERSION: ${{ inputs.target_version }}
+          SELF_UPDATE_TARGET_SHA256_ARM64: ${{ inputs.target_sha256_arm64 }}
+          SELF_UPDATE_TARGET_SHA256_X64: ${{ inputs.target_sha256_x64 }}
+          ACCEPTANCE_MAC_SPARKLE_PUBLIC_KEY: ${{ vars.ACCEPTANCE_MAC_SPARKLE_PUBLIC_KEY }}
+          ACCEPTANCE_MAC_SPARKLE_PRIVATE_KEY: ${{ secrets.ACCEPTANCE_MAC_SPARKLE_PRIVATE_KEY }}
+          RELEASE_SPARKLE_PUBLIC_KEY: ${{ vars.MAC_SPARKLE_PUBLIC_KEY }}
+        run: |
+          node scripts/ci/self-update-acceptance-delta.mjs "$ARCH" source-package source-provenance prepared-delta
+      - name: Archive signed delta and exact-pair evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: self-update-delta-${{ github.run_attempt }}-${{ matrix.arch }}
+          path: prepared-delta/
+          retention-days: 7
+          if-no-files-found: error

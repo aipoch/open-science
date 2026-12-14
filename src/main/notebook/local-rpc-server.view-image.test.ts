@@ -1,4 +1,5 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { PDFDocument, rgb } from 'pdf-lib'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -73,6 +74,182 @@ const workspace = async (): Promise<string> => {
 }
 
 describe('host.viewImage caller and request ownership', () => {
+  it.each(['native', 'relay', 'none'] as const)(
+    'reads one registered PDF page with native, relayed or unavailable vision: %s',
+    async (route) => {
+      const native = route === 'native'
+      const cwd = await workspace()
+      await mkdir(join(cwd, 'inputs'))
+      const pdf = await PDFDocument.create()
+      pdf.addPage([100, 100]).drawText('FIRST')
+      const second = pdf.addPage([100, 100])
+      second.drawRectangle({ x: 0, y: 0, width: 100, height: 100, color: rgb(0, 0, 1) })
+      second.drawText('SECOND', { color: rgb(1, 1, 1) })
+      pdf
+        .addPage([100, 100])
+        .drawRectangle({ x: 0, y: 0, width: 100, height: 100, color: rgb(1, 0, 0) })
+      const pdfPath = join(cwd, 'immutable.pdf')
+      await writeFile(pdfPath, await pdf.save())
+      const openRetainedInput = vi.fn(async (_project: string, _session: string, path: string) => {
+        if (path !== 'inputs/report.pdf') throw new Error('not registered')
+        const bytes = await readFile(pdfPath)
+        return {
+          path: pdfPath,
+          size: bytes.length,
+          readRange: async (start: number, end: number) => bytes.subarray(start, end),
+          verifyUnchanged: async () => {},
+          close: async () => {}
+        }
+      })
+      const relay = vi.fn(
+        async ({ images }: { images: readonly { data: string }[] }) =>
+          `relayed ${images.length} selected page`
+      )
+      const view = new HostViewImageService({
+        catalog: { readHostArtifactCatalog: async () => [] },
+        managedFileVersions: { openVersion: vi.fn() },
+        captureBackend: () => backend(native),
+        captureVisionRelay: () => route === 'relay',
+        prepareVisionEvidence: relay
+      })
+      server = new NotebookLocalRpcServer({ shutdown: vi.fn() } as never, {
+        transport: 'tcp',
+        hostViewImage: view,
+        inputRegistry: { openRetainedInput, getTurnInputs: () => [] } as never
+      })
+      server.setArtifactTurnBinding('session-1', {
+        projectId: 'project-1',
+        ownerExecutionId: 'execution-1',
+        artifactRunId: 'artifact-run-1',
+        provenanceContext: {
+          rootFrameId: 'root',
+          agentFrameId: 'root',
+          messageBranchId: 'branch',
+          runtimeSegmentId: 'segment',
+          promptMessageId: 'prompt-2'
+        }
+      })
+      const control = await server.issueControlConnection(
+        'session-1',
+        'project-1',
+        'root',
+        undefined,
+        cwd
+      )
+      const invocation = control.beginControlInvocation({
+        turnId: 'turn-2',
+        controlInvocationGeneration: 1,
+        toolInvocationId: 'run-1'
+      })
+      const response = await call(control, invocation.nonce, 'readPdfPageCall', {
+        path: 'inputs/report.pdf',
+        page: 2,
+        includeImage: true
+      })
+      const body = await response.json()
+      expect(response.status, JSON.stringify(body)).toBe(200)
+      expect(body.result).toMatchObject({
+        page: 2,
+        pageCount: 3,
+        text: 'SECOND',
+        image:
+          route === 'none' ? 'Visual inspection is unavailable for this page or model.' : 'attached'
+      })
+      expect(JSON.stringify(body)).not.toContain('FIRST')
+      const scan = await call(control, invocation.nonce, 'readPdfPageCall', {
+        path: 'inputs/report.pdf',
+        page: 3,
+        includeImage: true
+      })
+      expect((await scan.json()).result).toMatchObject({
+        page: 3,
+        text: '',
+        image:
+          route === 'none' ? 'Visual inspection is unavailable for this page or model.' : 'attached'
+      })
+      const rejected = await call(control, invocation.nonce, 'readPdfPageCall', {
+        path: 'inputs/forged.pdf',
+        page: 1
+      })
+      expect(rejected.status).not.toBe(200)
+      const evidence = await control.completeControlInvocation('run-1')
+      if (route === 'none') expect(evidence).toEqual([])
+      else {
+        if (native)
+          expect(evidence).toMatchObject([{ mimeType: 'image/jpeg' }, { mimeType: 'image/jpeg' }])
+        else expect(evidence).toEqual([{ evidence: 'relayed 2 selected page' }])
+        expect(relay).toHaveBeenCalledTimes(native ? 0 : 1)
+        const payload = native ? evidence[0] : relay.mock.calls[0][0].images[0]
+        if (typeof payload?.data !== 'string') throw new Error('Expected page image')
+        const { createCanvas, loadImage } = await import('@napi-rs/canvas')
+        const decoded = await loadImage(Buffer.from(payload.data, 'base64'))
+        const canvas = createCanvas(decoded.width, decoded.height)
+        const ctx = canvas.getContext('2d')
+        ctx.drawImage(decoded, 0, 0)
+        const [red, , blue] = ctx.getImageData(5, 5, 1, 1).data
+        expect(blue).toBeGreaterThan(240)
+        expect(red).toBeLessThan(15)
+      }
+      control.release()
+    }
+  )
+
+  it('does not publish a PDF result when its invocation ends during lease close', async () => {
+    const cwd = await workspace()
+    const pdf = await PDFDocument.create()
+    pdf.addPage([100, 100]).drawText('LATE')
+    const bytes = await pdf.save()
+    const reading = deferred()
+    const resume = deferred()
+    const recordInputRead = vi.fn()
+    const openRetainedInput = vi.fn(async () => ({
+      input: { inputFileVersionId: 'pdf-version' },
+      path: join(cwd, 'unneeded.pdf'),
+      size: bytes.length,
+      readRange: async () => bytes,
+      verifyUnchanged: async () => {},
+      close: async () => {
+        reading.resolve()
+        await resume.promise
+      }
+    }))
+    server = new NotebookLocalRpcServer({ shutdown: vi.fn() } as never, {
+      transport: 'tcp',
+      inputRegistry: { openRetainedInput } as never
+    })
+    const control = await server.issueControlConnection(
+      'session-1',
+      'project-1',
+      'root',
+      undefined,
+      cwd
+    )
+    const invocation = control.beginControlInvocation(
+      { turnId: 'turn', controlInvocationGeneration: 1, toolInvocationId: 'run' },
+      undefined,
+      undefined,
+      recordInputRead
+    )
+    const pending = call(control, invocation.nonce, 'readPdfPageCall', {
+      path: 'inputs/report.pdf',
+      page: 1
+    })
+    await reading.promise
+    await control.completeControlInvocation('run')
+    resume.resolve()
+    expect((await pending).status).not.toBe(200)
+    expect(recordInputRead).not.toHaveBeenCalled()
+    expect(
+      (
+        await call(control, invocation.nonce, 'readPdfPageCall', {
+          path: 'inputs/report.pdf',
+          page: 1
+        })
+      ).status
+    ).toBe(403)
+    control.release()
+  })
+
   it('binds pending-image readback to the trusted current prompt and invalidates it on branch replacement', async () => {
     const stage = vi.fn(async (_source, _options, context) => {
       if (context.producerScope) context.producerScope.assertActive()

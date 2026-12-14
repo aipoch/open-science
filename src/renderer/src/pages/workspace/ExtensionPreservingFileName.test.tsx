@@ -95,6 +95,17 @@ describe('ExtensionPreservingFileName', () => {
     expect(container.querySelector('[data-testid="file-name-tail"]')).toBeNull()
   })
 
+  it('retains part of the ending in a compact attachment row when the full word cannot fit', () => {
+    mockWidths(() => 128)
+    act(() =>
+      root.render(<ExtensionPreservingFileName name="report_analysis_results.csv" keepEnding />)
+    )
+    expect(container.querySelector('[data-testid="file-name-head"]')?.textContent).toBe('report')
+    expect(container.querySelector('[data-testid="file-name-ellipsis"]')?.textContent).toBe('…')
+    expect(container.querySelector('[data-testid="file-name-tail"]')?.textContent).toBe('sults')
+    expect(container.querySelector('[data-testid="file-name-extension"]')?.textContent).toBe('.csv')
+  })
+
   it('falls back to graphemes for a single word wider than the label', () => {
     mockWidths(() => 80)
     renderName('Supercalifragilisticexpialidocious.csv')

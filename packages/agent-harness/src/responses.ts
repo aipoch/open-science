@@ -1,12 +1,12 @@
 import { mediaCapabilities, nativeMedia, requestBody, type InputCapabilities } from './media'
 import { ChatCompletionsError, dataEvents } from './chat-completions'
 import {
-  normalizeProviderError,
-  type SummarizeProviderError,
-  normalizeUpstreamError,
+  classifyStandardProviderError,
+  isProviderResponseTimeout,
   responseErrorDiagnostics,
+  type ProviderErrorOptions,
   type UpstreamErrorDiagnostics
-} from './errors/normalize-upstream-error'
+} from './errors/adapter-error'
 import { frozen, json } from './session-state'
 import type {
   AgentModel,
@@ -17,13 +17,12 @@ import type {
   ToolCall
 } from './session-types'
 
-export type ResponsesModelOptions = {
+export type ResponsesModelOptions = ProviderErrorOptions & {
   endpoint: string
   model: string
   id?: string
   apiKey(signal: AbortSignal): string | Promise<string>
   fetch?: typeof globalThis.fetch
-  summarizeProviderError?: SummarizeProviderError
   parameters?: Readonly<Record<string, Json>>
   maxResponseBytes?: number
   /** Serialized request limit; defaults to 32 MiB. Not a media-token budget. */
@@ -148,6 +147,7 @@ export function createResponsesModel(input: ResponsesModelOptions): AgentModel {
     if (key in parameters) throw new Error('Reserved responses parameter')
   const transport = input.fetch ?? globalThis.fetch
   const limit = input.maxResponseBytes ?? 16 * 1024 * 1024
+  const classifyProviderError = input.classifyProviderError ?? classifyStandardProviderError
   if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('Invalid response limit')
   const requestLimit = input.maxRequestBytes ?? 32 * 1024 * 1024
   if (!Number.isSafeInteger(requestLimit) || requestLimit < 1)
@@ -205,17 +205,20 @@ export function createResponsesModel(input: ResponsesModelOptions): AgentModel {
           },
           body
         })
-      } catch {
+      } catch (error) {
         signal.throwIfAborted()
-        throw new ResponsesError('network')
+        throw new ResponsesError(
+          'network',
+          undefined,
+          isProviderResponseTimeout(error) ? { reason: 'request_timeout' } : {}
+        )
       }
       if (
         !response.ok ||
         !response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')
       ) {
-        const diagnostics = await normalizeUpstreamError(
-          response,
-          signal,
+        const diagnostics = await classifyProviderError(
+          { kind: 'http', response, signal },
           input.summarizeProviderError
         )
         throw new ResponsesError(response.ok ? 'protocol' : 'http', response.status, {
@@ -305,17 +308,20 @@ export function createResponsesModel(input: ResponsesModelOptions): AgentModel {
             continue
           }
           if (type === 'response.completed' || type === 'response.incomplete') {
-            const response = object(event.response)
+            const completed = object(event.response)
             const status =
               type === 'response.completed'
                 ? 'completed'
-                : object(response.incomplete_details).reason
-            if (status === 'content_filter') throw new ResponsesError('limit')
+                : object(completed.incomplete_details).reason
+            if (status === 'content_filter') {
+              phase = 'provider'
+              throw new ResponsesError('limit', response.status, { reason: 'content_filtered' })
+            }
             finish = true
             finishReason =
               status === 'max_output_tokens' ? 'length' : calls.size ? 'tools' : 'complete'
             phase = 'usage'
-            const value = response.usage
+            const value = completed.usage
             if (value) {
               const u = object(value)
               const details = u.input_tokens_details
@@ -336,9 +342,8 @@ export function createResponsesModel(input: ResponsesModelOptions): AgentModel {
               type === 'response.failed' ? object(event.response).error : (event.error ?? event)
             )
             // Preserve the four existing semantic codes; use protocol and fixed enums for other reasons.
-            const diagnostics = normalizeProviderError(
-              { error: detail },
-              undefined,
+            const diagnostics = await classifyProviderError(
+              { kind: 'event', error: { error: detail } },
               input.summarizeProviderError
             )
             const reason = diagnostics.reason
@@ -391,6 +396,7 @@ export function createResponsesModel(input: ResponsesModelOptions): AgentModel {
         if (error instanceof ChatCompletionsError)
           throw new ResponsesError(error.code, error.status, {
             ...responseErrorDiagnostics(response),
+            reason: error.diagnostics?.reason,
             phase: error.diagnostics?.phase ?? phase
           })
         throw new ResponsesError('protocol', undefined, {

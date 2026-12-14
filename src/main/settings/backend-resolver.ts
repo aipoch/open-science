@@ -4,7 +4,7 @@ import { codeBuddyAccountEnvironment } from './codebuddy-profile'
 import { importCodeBuddyHistory, type CodeBuddySessionProfile } from './codebuddy-session-profile'
 import { ProviderRuntimeProjectionOwner } from './provider-runtime-projection'
 import type { StoredProvider } from './types'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 
 import type { GrantedLocalRoot } from '../../shared/local-fs'
@@ -15,7 +15,7 @@ import type { ResolvedReasoningEffort } from '@aipoch/providers'
 import {
   buildActiveModelIncompatibleMessage,
   CODEX_BRIDGE_UNSUPPORTED_MESSAGE,
-  LAB_NO_COMPATIBLE_MODEL_MESSAGE,
+  TEAM_NO_COMPATIBLE_MODEL_MESSAGE,
   NO_ACTIVE_PROVIDER_MESSAGE
 } from '../../shared/failure/messages'
 import type { CodexSubscriptionTransport } from '../../shared/settings'
@@ -35,12 +35,13 @@ import {
 } from '../agent-framework'
 import { codeBuddyStorageDir } from '../agent-framework/codebuddy'
 import { codexStorageDir, codexSubscriptionStorageDir } from '../agent-framework/codex'
+import { desktopPluginFile } from '../agent-framework/opencode-desktop-plugin'
 import { opencodeConfigDir } from '../agent-framework/opencode'
 import { renderConnectorInstructions } from '../connectors/skill-document-renderer'
 import { harnessEntryPath } from '../harness-acp/config'
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-constants'
 import type { AgentRuntimeManager } from './agent-runtime-manager'
-import { BackendRoutePlanner } from './backend-route-planner'
+import { BackendRoutePlanner, supportedReasoningValues } from './backend-route-planner'
 import {
   BackendSelectionOwner,
   type AgentBackendSelection,
@@ -48,7 +49,12 @@ import {
   type ExplicitAgentBackendTarget
 } from './backend-selection-owner'
 import type { ClaudeRuntimeModelConfig } from './claude-config-provision'
-import { ensureCodexAuthHome, resolveEffectiveCodexSubscriptionTransport } from './codex-auth'
+import {
+  ensureCodexAuthHome,
+  inspectAppOwnedCodexAuthentication,
+  readCodexSubscriptionRoute,
+  resolveEffectiveCodexSubscriptionTransport
+} from './codex-auth'
 import type { ConnectorSettingsModule } from './connector-settings'
 import {
   CLAUDE_SHARED_DISCONNECTED_MESSAGE,
@@ -90,6 +96,10 @@ export type AgentBackendResolutionContext = {
   emptyOutputRecovery?: MessagesBridgeTarget['emptyOutputRecovery']
   maxOutputTokens?: number
 }
+
+// Compare upstream configuration before local bridges substitute per-launch URLs and tokens.
+const hashRestrictedLaunch = (inputs: unknown): string =>
+  createHash('sha256').update(JSON.stringify(inputs)).digest('hex')
 
 const userSkillDirectorySystemPromptAppend = (storageRoot: string): string =>
   [
@@ -268,7 +278,7 @@ export class AgentBackendResolver {
         framework
       )
     } catch (error) {
-      if (error instanceof Error && error.message === LAB_NO_COMPATIBLE_MODEL_MESSAGE) {
+      if (error instanceof Error && error.message === TEAM_NO_COMPATIBLE_MODEL_MESSAGE) {
         return undefined
       }
       throw error
@@ -554,12 +564,23 @@ export class AgentBackendResolver {
           storageRoot: this.storageRoot,
           executablePath,
           responsesConnection: lease.connection,
-          reasoningEffort: effort === 'default' ? undefined : effort
+          reasoningEffort: effort === 'default' ? undefined : effort,
+          reasoningEfforts: supportedReasoningValues(target.reasoningEffortProfile)
         })
         return {
           framework,
           providerId: target.providerId,
           providerName: target.providerName,
+          ...(!includeSkills
+            ? {
+                restrictedLaunchKey: hashRestrictedLaunch({
+                  target,
+                  storageRoot: this.storageRoot,
+                  effort,
+                  protocol: lease.route.protocol
+                })
+              }
+            : {}),
           backendId: `open-science-agent:${target.providerId}`,
           modelRoute: 'open-science-agent',
           executablePath,
@@ -588,7 +609,11 @@ export class AgentBackendResolver {
                 }
               }
             : {}),
-          providerTransportLease: { setTarget: () => false, release: lease.release }
+          providerTransportLease: {
+            setTarget: () => false,
+            beginTeamTurn: lease.beginTeamTurn,
+            release: lease.release
+          }
         }
       } catch (error) {
         await lease.release()
@@ -743,6 +768,22 @@ export class AgentBackendResolver {
     if (codexSubscriptionTransport) {
       await this.ensureCodexSubscriptionHome(codexSubscriptionTransport)
     }
+    const { replayDestination: subscriptionDestination, ...codexRoute } =
+      (codexSubscriptionTransport
+        ? await readCodexSubscriptionRoute(this.storageRoot, true).catch(() => undefined)
+        : undefined) ?? {}
+    const codexHistoryReplayDestination =
+      framework.id === 'codex' && (!codexSubscriptionTransport || subscriptionDestination)
+        ? createHash('sha256')
+            .update(
+              JSON.stringify([
+                target.providerId,
+                modelRoute,
+                subscriptionDestination ?? target.configRevision
+              ])
+            )
+            .digest('hex')
+        : undefined
     const backendProviderId = plan.backendProviderId
     let skillDiscovery: Awaited<ReturnType<AgentRuntimeManager['prepareAgentSkillDiscovery']>> = {
       connectorSkillNames: [],
@@ -841,6 +882,13 @@ export class AgentBackendResolver {
       const proxyEnv = usesCodexSystemProxy
         ? await this.runtime.resolveCodexProxyEnvironment()
         : undefined
+      // A native subscription has no Responses bridge. Its replay destination binds
+      // the account and effective provider route, including sanitized imported routes.
+      const restrictedSubscription =
+        !includeSkillAndConnectorContext &&
+        codexSubscriptionTransport &&
+        codexHistoryReplayDestination &&
+        (await inspectAppOwnedCodexAuthentication(this.storageRoot)).state === 'present'
       const sessionModel = modelConfig.sessionModel ?? provider.model
 
       return {
@@ -851,8 +899,53 @@ export class AgentBackendResolver {
           ? { codeBuddySharedSite: provider.codeBuddySite }
           : {}),
         ...(codexSubscriptionTransport ? { codexSubscriptionTransport } : {}),
+        ...(framework.id === 'codex'
+          ? {
+              codexConnection: {
+                codexCliVersion: codexNativeVersion,
+                codexAcpVersion: settings.codex?.version,
+                ...(codexSubscriptionTransport
+                  ? {
+                      configuredTransport: target.provider.codexTransport ?? 'auto',
+                      codexAutoUseHttps: target.provider.codexAutoUseHttps === true,
+                      ...codexRoute
+                    }
+                  : {})
+              }
+            }
+          : {}),
+        ...(!includeSkillAndConnectorContext &&
+        ((framework.id === 'opencode' &&
+          opencodeVersion === '1.19.5' &&
+          transport.providerTransportLease) ||
+          framework.id === 'pi' ||
+          restrictedSubscription ||
+          (framework.id === 'codex' && responsesConnection && !usesCodexSystemProxy))
+          ? {
+              restrictedLaunchKey: hashRestrictedLaunch({
+                target,
+                transport: plan.transport,
+                sessionEffort,
+                supportedReasoningEfforts,
+                storageRoot: this.storageRoot,
+                skillDiscovery,
+                roots: context.grantedLocalRoots,
+                connectorInstructions,
+                persistentSystemPromptAppends,
+                environment: transport.environment,
+                ...(framework.id === 'codex'
+                  ? {
+                      nativePath: settings.codex?.nativePath,
+                      tools: plan.codexBridgeTools,
+                      reviewerTools: plan.reviewerBridgeTools
+                    }
+                  : {})
+              })
+            }
+          : {}),
         backendId: `${framework.id}:${backendProviderId}`,
         modelRoute,
+        ...(codexHistoryReplayDestination ? { codexHistoryReplayDestination } : {}),
         ...(modelRoute === 'codex-bridge' && responsesConnection?.continuityToken
           ? { providerContinuityToken: responsesConnection.continuityToken }
           : {}),
@@ -860,6 +953,15 @@ export class AgentBackendResolver {
         ...(framework.id === 'opencode'
           ? {
               opencodeMajorVersion,
+              ...(opencodeVersion === '1.19.5'
+                ? {
+                    opencodeDesktopPlugin: join(
+                      opencodeConfigDir(this.storageRoot),
+                      'open-science-managed',
+                      desktopPluginFile
+                    )
+                  }
+                : {}),
               opencodeConfigFiles: modelConfig.configFiles?.map((file) => ({ ...file }))
             }
           : {}),

@@ -8,7 +8,7 @@ import {
 } from '@/components/ui/select'
 import { Button } from '@/components/ui/button'
 import { ResearchVideoMenu } from '@/components/research-video-menu'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -69,6 +69,7 @@ export type ReplayPanelProps = {
   onToggleExpanded?: () => void
   onViewChange?: (state: ReplayViewState) => void
   onAskStep?: (context: SessionDiscussionCapture) => void
+  onBackToConversation?: () => void
   onOpenEvidence: (resource: ReplayResource | undefined, step: ReplayStep) => void
   readResource?: ReplayResourceReader
   readNotebookRun?: ReplayNotebookRunReader
@@ -125,6 +126,7 @@ const ReplayPanelContent = ({
   onToggleExpanded,
   onViewChange,
   onAskStep,
+  onBackToConversation,
   onOpenEvidence,
   readResource,
   readNotebookRun = defaultNotebookReader
@@ -655,12 +657,13 @@ const ReplayPanelContent = ({
                 <ChevronDown className="size-3.5 text-muted-foreground" aria-hidden="true" />
               </Button>
             </PopoverTrigger>
-            <PopoverContent
+            <PopoverPanel
+              layout="custom"
               align="start"
               sideOffset={8}
               collisionPadding={12}
               aria-labelledby={informationTitleId}
-              className="w-[min(280px,calc(100vw-1.5rem))] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto rounded-xl border border-border bg-popover p-3 text-sm text-popover-foreground shadow-menu"
+              className="w-[min(280px,calc(100vw-1.5rem))] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-3 text-sm"
             >
               <h2 id={informationTitleId} className="sr-only">
                 {replayDocument.source.title}
@@ -680,7 +683,7 @@ const ReplayPanelContent = ({
                 </div>
               </dl>
               <ReplaySourceDetails source={replayDocument.source} onInspect={pause} />
-            </PopoverContent>
+            </PopoverPanel>
           </Popover>
         </div>
         {onAskStep && (
@@ -990,6 +993,7 @@ const ReplayPanelContent = ({
           runDetails={runDetails}
           followNotebook={notebookFollowing && notebookLimit === undefined}
           conversationFocusRequest={conversationFocusRequest}
+          onBackToConversation={onBackToConversation}
           onInspect={() => {
             setNotebookFollowing(false)
             pause()

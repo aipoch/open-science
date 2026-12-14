@@ -5,6 +5,7 @@ import {
   sanitizeAcpMessageImage
 } from '../../../shared/acp-image-contract'
 import type { AcpModelCallUsage, AcpTurnTokenUsage } from '../../../shared/acp-usage-contract'
+import type { TeamTurnBilling } from '../../../shared/team'
 import { artifactCreatedAtMs, type ArtifactFile } from '../../../shared/artifacts'
 import {
   sanitizeMessageImages,
@@ -56,6 +57,7 @@ export type AttachRunArtifactsInput = {
   turnUsage?: AcpTurnTokenUsage
   turnUsageUnavailable?: true
   modelCallUsage?: readonly AcpModelCallUsage[]
+  teamTurnBilling?: TeamTurnBilling
 }
 
 export type ReplaceMessageArtifactsInput = {
@@ -521,6 +523,7 @@ export const projectRunArtifacts = (
             ...message,
             eventIds: appendUniqueStrings(message.eventIds, [input.eventId]),
             artifactIds: appendUniqueStrings(message.artifactIds, incomingArtifactIds),
+            ...(input.teamTurnBilling ? { teamTurnBilling: input.teamTurnBilling } : {}),
             ...(input.turnUsage
               ? {
                   turnUsage: input.turnUsage,
@@ -559,6 +562,7 @@ export const projectRunArtifacts = (
     responseToMessageId,
     eventIds: [input.eventId],
     artifactIds: incomingArtifactIds,
+    ...(input.teamTurnBilling ? { teamTurnBilling: input.teamTurnBilling } : {}),
     ...(input.turnUsage
       ? {
           turnUsage: input.turnUsage,

@@ -1,4 +1,7 @@
-import { prepareNativeResponsesRequest } from '@aipoch/providers/protocol'
+import {
+  prepareNativeResponsesRequest,
+  sanitizeXaiResponsesRequest
+} from '@aipoch/providers/protocol'
 import { createServer, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { gzipSync } from 'node:zlib'
@@ -1681,6 +1684,7 @@ describe('native Responses compatibility', () => {
       {
         baseUrl: 'https://api.minimaxi.com/v1',
         model: 'MiniMax-M3',
+        sanitizeRequest: sanitizeXaiResponsesRequest,
         reviewerScope: {
           namespacedTools: [
             {
@@ -1708,6 +1712,7 @@ describe('native Responses compatibility', () => {
           model: 'MiniMax-M3',
           prompt_cache_key: 'reviewer-session',
           stream: false,
+          additional_tools: [{ type: 'web_search', external_web_access: true }],
           tools: [
             { type: 'function', name: 'shell_command', parameters: { type: 'object' } },
             {
@@ -1734,6 +1739,7 @@ describe('native Responses compatibility', () => {
       })
       expect(JSON.stringify(upstreamRequests[0])).not.toContain('shell_command')
       expect(JSON.stringify(upstreamRequests[0])).not.toContain('repl_execute')
+      expect(JSON.stringify(upstreamRequests[0])).not.toContain('web_search')
       expect(proxy.unregisterReviewerSession('reviewer-session')).toBe(true)
     } finally {
       await proxy.close()
@@ -1749,7 +1755,11 @@ describe('native Responses compatibility', () => {
       }
     )
     const proxy = new NativeResponsesCompatibilityProxy(
-      { baseUrl: 'https://api.example/v1', model: 'model-a' },
+      {
+        baseUrl: 'https://api.example/v1',
+        model: 'model-a',
+        sanitizeRequest: sanitizeXaiResponsesRequest
+      },
       fetchImpl
     )
     const connection = await proxy.start()
@@ -1766,6 +1776,7 @@ describe('native Responses compatibility', () => {
           model: 'model-a',
           prompt_cache_key: 'reconstruction-session',
           stream: false,
+          additional_tools: [{ type: 'web_search', external_web_access: true }],
           tools: [
             { type: 'function', name: 'shell_command', parameters: { type: 'object' } },
             {

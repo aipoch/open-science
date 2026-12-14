@@ -24,7 +24,7 @@ it.each(['anthropic', 'deepseek', 'minimax'] as const)(
   }
 )
 it.each(['global', 'china'])('preserves minimax %s initial model', (region) => {
-  expect(defaultVendorModel('minimax', region)).toBe('MiniMax-M3.1-Flash')
+  expect(defaultVendorModel('minimax', region)).toBe('MiniMax-M4')
 })
 it('does not infer context limits from removed or unknown suffix aliases', () => {
   expect(resolveModelContextWindow('anthropic', 'claude-opus-4-8[1m]')).toBe(200_000)

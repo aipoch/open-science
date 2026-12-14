@@ -1,6 +1,7 @@
 {
   "ownerPaths": [
     "src/renderer/src/pages/workspace/schedules/ScheduleDialog.tsx",
+    "src/renderer/src/pages/workspace/schedules/ScheduleTimeControls.tsx",
     "src/renderer/src/pages/workspace/schedules/ScheduleMessageCard.tsx",
     "src/renderer/src/pages/workspace/schedules/SchedulePage.tsx",
     "src/renderer/src/pages/workspace/schedules/ScheduleRunPanel.tsx",

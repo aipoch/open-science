@@ -1,3 +1,4 @@
+import type { SessionPackageService } from '../session-package/service'
 import {
   createArtifactReproducibilityCommands,
   type ArtifactReproducibilityCommands
@@ -37,7 +38,8 @@ import {
   coordinateSessionPersistenceWithProjectDeletions,
   createDefaultReviewRepository,
   createDefaultSessionRepository,
-  createSessionPersistenceHandlersWithAttributionAuthority
+  createSessionPersistenceHandlersWithAttributionAuthority,
+  withSessionDeletionCleanup
 } from '../session-persistence/ipc'
 import { RuntimeWriterOwner } from '../session-persistence/runtime-writer'
 import { withDataRootWrite } from '../storage/migration-state'
@@ -64,6 +66,7 @@ export function composeArtifactSurfaces({
   reviewRepository,
   archiveCoordinator,
   sessionPersistenceBackend,
+  sessionPackageService,
   notebookService,
   delegatedWork,
   runtime,
@@ -97,6 +100,7 @@ export function composeArtifactSurfaces({
   reviewRepository: ReturnType<typeof createDefaultReviewRepository>
   archiveCoordinator: ArchiveCoordinator
   sessionPersistenceBackend: ReturnType<typeof coordinateSessionPersistenceWithProjectDeletions>
+  sessionPackageService: SessionPackageService
   notebookService: NotebookRuntimeService
   delegatedWork: ReturnType<typeof createProductionDelegatedWorkComposition>
   runtime: ReturnType<typeof createAcpRuntime>
@@ -198,6 +202,11 @@ export function composeArtifactSurfaces({
       notebookInputRegistry.readPreview(request)
     )
   })
+  const deleteSession = withSessionDeletionCleanup(
+    (projectId, sessionId) => sessionPersistenceBackend.deleteSession(projectId, sessionId),
+    (projectId, sessionId) =>
+      sessionPackageService.packageAttachments.removeSession({ projectId, sessionId })
+  )
   const sessionDeletionOwner = new SessionDeletionOwner({
     runtime,
     backgroundResults: {
@@ -216,9 +225,7 @@ export function composeArtifactSurfaces({
       archiveCoordinator.withSessionDeletionAdmissionById(request.sessionId, work),
     persistence: {
       deleteSession: (request) =>
-        withDataRootWrite(() =>
-          sessionPersistenceBackend.deleteSession(request.projectId, request.sessionId)
-        )
+        withDataRootWrite(() => deleteSession(request.projectId, request.sessionId))
     }
   })
   const runtimeWriter = new RuntimeWriterOwner()

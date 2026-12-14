@@ -2,7 +2,13 @@
 import { randomUUID, createHash } from 'node:crypto'
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { MCP_GROUPS, MCP_GROUP_IDS, mcpServerName } from './agent-mcp-groups.mjs'
+import {
+  MCP_GROUPS,
+  MCP_GROUP_IDS,
+  isMcpConfigurationSource,
+  isMcpTrustStatus,
+  mcpServerName
+} from './agent-mcp-groups.mjs'
 
 export const MCP_GROUP_STATES = Object.freeze([
   'connected',
@@ -69,19 +75,29 @@ export const registerMcpGroup = async ({
   group,
   version,
   capabilityNames = [],
+  configurationSource = 'unknown',
+  trustStatus = 'unconfirmed',
   processId = randomUUID(),
   now = () => new Date().toISOString()
 }) => {
   if (!configRoot || !MCP_GROUP_IDS.includes(group)) return undefined
+  const source = isMcpConfigurationSource(configurationSource) ? configurationSource : 'unknown'
+  const trust = isMcpTrustStatus(trustStatus) ? trustStatus : 'unconfirmed'
   const directory = registryDirectory(configRoot)
   await mkdir(directory, { recursive: true })
   const path = entryPath(directory, group, processId)
   const profile = resolve(configRoot)
   const digest = mcpCapabilityDigest(capabilityNames)
   const startedAt = now()
+  const connectionId = randomUUID()
   let closed = false
   let state = 'starting'
   let toolsListed = false
+  let loadedAt
+  let toolsListedAt
+  let listedCapabilityNames
+  let listedCapabilityDigest
+  let readOnlyCall
   let pending = Promise.resolve()
   const enqueue = (task) => {
     const current = pending.then(task)
@@ -96,11 +112,19 @@ export const registerMcpGroup = async ({
         serverName: mcpServerName(group),
         profile,
         version,
+        configurationSource: source,
+        trustStatus: trust,
+        connectionId,
         capabilityDigest: digest,
         processId,
         pid: process.pid,
         state,
+        ...(loadedAt ? { loadedAt } : {}),
         ...(toolsListed ? { toolsListed: true } : {}),
+        ...(toolsListedAt ? { toolsListedAt } : {}),
+        ...(listedCapabilityNames ? { listedCapabilityNames } : {}),
+        ...(listedCapabilityDigest ? { listedCapabilityDigest } : {}),
+        ...(readOnlyCall ? { readOnlyCall } : {}),
         startedAt,
         lastSeenAt: now()
       })
@@ -111,19 +135,38 @@ export const registerMcpGroup = async ({
     configRoot: profile,
     group,
     processId,
+    connectionId,
     capabilityDigest: digest,
     async setState(nextState) {
       if (!['starting', 'connected'].includes(nextState))
         throw new Error('Invalid MCP group state.')
       state = nextState
+      if (nextState === 'connected' && !loadedAt) loadedAt = now()
       await write()
     },
     async heartbeat() {
       await write()
     },
-    async recordToolsListed() {
-      if (toolsListed) return
+    async recordToolsListed({ names = [] }) {
+      const normalizedNames = [...new Set(names)].filter((name) => typeof name === 'string').sort()
+      const nextDigest = mcpCapabilityDigest(normalizedNames)
+      if (
+        toolsListed &&
+        listedCapabilityDigest === nextDigest &&
+        JSON.stringify(listedCapabilityNames) === JSON.stringify(normalizedNames)
+      )
+        return
       toolsListed = true
+      toolsListedAt ??= now()
+      listedCapabilityNames = normalizedNames
+      listedCapabilityDigest = nextDigest
+      await write()
+    },
+    async recordReadOnlyCallSucceeded({ capability, serviceInstance: observedInstance }) {
+      const instance = serviceInstance(observedInstance)
+      if (typeof capability !== 'string' || !capability || !instance)
+        throw new Error('A read-only capability and current service instance are required.')
+      readOnlyCall = { capability, serviceInstance: instance, succeededAt: now() }
       await write()
     },
     async close() {
@@ -144,6 +187,24 @@ const nextFor = (group, profile) => ({
   args: ['mcp', '--group', group, '--profile', profile]
 })
 
+const serviceInstance = (value) => {
+  if (
+    !Number.isInteger(value?.pid) ||
+    value.pid <= 0 ||
+    !Number.isInteger(value?.port) ||
+    value.port <= 0 ||
+    typeof value.generation !== 'string' ||
+    !value.generation
+  )
+    return undefined
+  return { pid: value.pid, port: value.port, generation: value.generation }
+}
+
+const sameServiceInstance = (observed, current) =>
+  observed?.pid === current?.pid &&
+  observed?.port === current?.port &&
+  observed?.generation === current?.generation
+
 const reconnectableStates = new Set([
   'missing',
   'unavailable',
@@ -156,7 +217,9 @@ export const readMcpGroupStatus = async ({
   configRoot,
   version,
   capabilityDigests = {},
+  missingCapabilities = {},
   serviceStatus = 'unchecked',
+  serviceInstance: currentServiceInstance,
   readiness,
   now = Date.now()
 }) => {
@@ -186,6 +249,10 @@ export const readMcpGroupStatus = async ({
       } else {
         status = current.state === 'connected' ? 'connected' : 'starting'
       }
+      if (status === 'connected' && missingCapabilities[group]?.length) {
+        status = 'unconfirmed'
+        reason = 'service_capability_missing'
+      }
     } else if (groupEntries.length > 0) {
       status = 'unconfirmed'
       reason = 'heartbeat_expired'
@@ -194,20 +261,60 @@ export const readMcpGroupStatus = async ({
       status = 'unavailable'
       reason = 'service_unavailable'
     }
+    const toolsListVerified =
+      current?.toolsListed === true &&
+      typeof current.listedCapabilityDigest === 'string' &&
+      current.listedCapabilityDigest === (capabilityDigests[group] ?? current.capabilityDigest)
+    const expectedInstance = serviceInstance(currentServiceInstance)
+    const readOnlyCallVerified =
+      Boolean(expectedInstance) &&
+      sameServiceInstance(current?.readOnlyCall?.serviceInstance, expectedInstance)
+    const readOnlyCallReason = !toolsListVerified
+      ? 'tools_list_required'
+      : !expectedInstance
+        ? 'service_instance_required'
+        : !current?.readOnlyCall
+          ? 'read_only_call_required'
+          : !readOnlyCallVerified
+            ? 'service_instance_changed'
+            : undefined
     statuses[group] = {
       group,
       serverName: MCP_GROUPS[group].serverName,
       status,
       owner: 'deployment',
       ...(reason ? { reason } : {}),
+      configurationSource:
+        current && isMcpConfigurationSource(current.configurationSource)
+          ? current.configurationSource
+          : 'unknown',
+      trustStatus:
+        current && isMcpTrustStatus(current.trustStatus) ? current.trustStatus : 'unconfirmed',
+      loadStatus: current ? (current.state === 'connected' ? 'loaded' : 'starting') : 'missing',
+      toolsListVerified,
+      readOnlyCallVerified,
+      ...(readOnlyCallReason ? { readOnlyCallReason } : {}),
+      ...(missingCapabilities[group]?.length
+        ? { missingCapabilities: [...missingCapabilities[group]] }
+        : {}),
       ...(current
         ? {
             profile: current.profile,
             version: current.version,
+            ...(current.connectionId ? { connectionId: current.connectionId } : {}),
             capabilityDigest: current.capabilityDigest,
             processId: current.processId,
             pid: current.pid,
+            ...(current.loadedAt ? { loadedAt: current.loadedAt } : {}),
             ...(current.toolsListed === true ? { toolsListed: true } : {}),
+            ...(current.toolsListedAt ? { toolsListedAt: current.toolsListedAt } : {}),
+            ...(current.listedCapabilityNames
+              ? { listedCapabilityNames: current.listedCapabilityNames }
+              : {}),
+            ...(current.listedCapabilityDigest
+              ? { listedCapabilityDigest: current.listedCapabilityDigest }
+              : {}),
+            ...(current.readOnlyCall ? { readOnlyCall: current.readOnlyCall } : {}),
             lastSeenAt: current.lastSeenAt
           }
         : {}),
@@ -233,15 +340,20 @@ export const readMcpGroupStatus = async ({
     }
   }
   const groupsReady = MCP_GROUP_IDS.every((group) => statuses[group].status === 'connected')
-  const readinessReady =
-    readiness?.agent === 'ready' &&
-    readiness?.provider === 'ready' &&
-    readiness?.notebook === 'ready'
+  const callsVerified = MCP_GROUP_IDS.every(
+    (group) => statuses[group].toolsListVerified && statuses[group].readOnlyCallVerified
+  )
+  const readinessReady = readiness
+    ? readiness.agent === 'ready' &&
+      readiness.provider === 'ready' &&
+      readiness.notebook === 'ready'
+    : true
   return {
     profile,
     service: { status: serviceStatus },
     groups: statuses,
-    fullLoopReady: groupsReady && readinessReady,
+    groupsVerified: groupsReady && callsVerified,
+    fullLoopReady: groupsReady && callsVerified && readinessReady,
     ...(readiness ? { readiness } : {}),
     entries: entries.map(
       ({
@@ -249,19 +361,35 @@ export const readMcpGroupStatus = async ({
         serverName,
         profile: entryProfile,
         version: entryVersion,
+        configurationSource,
+        trustStatus,
+        connectionId,
         processId,
         pid,
         lastSeenAt,
-        state
+        state,
+        loadedAt,
+        toolsListedAt,
+        listedCapabilityNames,
+        listedCapabilityDigest,
+        readOnlyCall
       }) => ({
         group,
         serverName,
         profile: entryProfile,
         version: entryVersion,
+        ...(isMcpConfigurationSource(configurationSource) ? { configurationSource } : {}),
+        ...(isMcpTrustStatus(trustStatus) ? { trustStatus } : {}),
+        ...(connectionId ? { connectionId } : {}),
         processId,
         pid,
         lastSeenAt,
-        state
+        state,
+        ...(loadedAt ? { loadedAt } : {}),
+        ...(toolsListedAt ? { toolsListedAt } : {}),
+        ...(listedCapabilityNames ? { listedCapabilityNames } : {}),
+        ...(listedCapabilityDigest ? { listedCapabilityDigest } : {}),
+        ...(readOnlyCall ? { readOnlyCall } : {})
       })
     )
   }

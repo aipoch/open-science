@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next'
 import { Clock, Menu, Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { ErrorNotice } from '@/components/error-notice'
-import { ResizablePanel } from '@/components/ui/resizable'
 import type { ScheduleDraft, ScheduleView } from '../../../../../shared/session-schedules'
 import { ScheduleExamples } from './ScheduleExamples'
 import { ScheduleDialog } from './ScheduleDialog'
@@ -29,7 +28,7 @@ export function ScheduleStarterPanel({
   const [draft, setDraft] = useState<ScheduleDraft | null | undefined>()
   if (!active || (!isEmpty && draft === undefined && !error)) return children
   return (
-    <ResizablePanel id="main-content" defaultSize="60%" minSize="30%">
+    <>
       <section className="relative flex h-full flex-col overflow-auto px-6 py-8">
         {openMobileSidebar && (
           <Button
@@ -78,6 +77,6 @@ export function ScheduleStarterPanel({
           />
         )}
       </section>
-    </ResizablePanel>
+    </>
   )
 }

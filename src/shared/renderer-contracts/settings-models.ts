@@ -24,6 +24,7 @@ import type {
   Preflight,
   RefreshProviderModelsRequest,
   RefreshProviderModelsResult,
+  RestoreCodexSubscriptionTransportRequest,
   SetActiveProviderRequest,
   SetReviewerModelRequest,
   SetPromptOptimizationModelRequest,
@@ -148,6 +149,9 @@ export const settingsLoginIsolatedClaudeContracts = {
     'settings:logout-isolated-codex',
     LOCAL
   ]),
+  'settings.restoreCodexSubscriptionTransport': callable<
+    (request: RestoreCodexSubscriptionTransportRequest) => Promise<SettingsSnapshot>
+  >()('settings', ['settings:restore-codex-subscription-transport', LOCAL]),
   'settings.logoutSharedClaude': callable<() => Promise<ValidateProviderResult>>()('settings', [
     'settings:logout-shared-claude',
     LOCAL

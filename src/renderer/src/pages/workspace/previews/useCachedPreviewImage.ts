@@ -118,7 +118,8 @@ const loadImage = async (
   const decodedBytes = (resource.width ?? 0) * (resource.height ?? 0) * 4
   const estimatedSize = Math.max(resource.size, decodedBytes)
   const dimensions = { width: resource.width, height: resource.height }
-  if (estimatedSize > MAX_CACHED_IMAGE_BYTES) {
+  // Case images belong to the dialog lease and must be revocable when it closes.
+  if (item.source === 'caseAttachment' || estimatedSize > MAX_CACHED_IMAGE_BYTES) {
     return { url: resource.url, size: estimatedSize, managedResourceId: resource.id, ...dimensions }
   }
 

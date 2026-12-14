@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 
 import type {
   PersistedChatMessage,
@@ -120,7 +121,7 @@ type PlanDecisionCommitPrecondition = Readonly<{
 }>
 
 type PlanFeedbackCommitPrecondition = Readonly<{
-  beforeFeedbackPersist?: () => void
+  beforeFeedbackPersist?: (session?: PersistedChatSession) => void
   decisionSource?: TaskInteractionDecisionSource
   beforeExternalCommit?: (session?: PersistedChatSession) => void
 }>
@@ -265,21 +266,48 @@ class PlanService {
       approval: 'pending',
       stepStatuses: {}
     }
+    let revision = current.revision
     let next: SessionRuntimeContext
-    try {
-      next = await this.dependencies.patchRuntimeContext({
-        projectId: input.projectId,
-        sessionId: input.sessionId,
-        expectedRevision: current.revision,
-        plan,
-        ...(archivePlanProjection ? { archivePlanProjection } : {}),
-        sessionStatus: 'waiting-plan-approval'
-      })
-    } catch (error) {
-      if (this.dependencies.isRevisionConflict(error)) {
+    for (;;) {
+      try {
+        next = await this.dependencies.patchRuntimeContext({
+          projectId: input.projectId,
+          sessionId: input.sessionId,
+          expectedRevision: revision,
+          plan,
+          ...(archivePlanProjection
+            ? { archivePlanProjection: { ...archivePlanProjection, revision } }
+            : {}),
+          sessionStatus: 'waiting-plan-approval'
+        })
+        break
+      } catch (error) {
+        if (!this.dependencies.isRevisionConflict(error)) throw error
+        const delivery = current.plan?.delivery
+        if (
+          revision === current.revision &&
+          delivery?.kind === 'review-feedback' &&
+          delivery.state === 'delivering' &&
+          delivery.originatingPromptMessageId === input.interactionId
+        ) {
+          // The provider can generate its revision while acceptance of the same feedback is saving.
+          const latest = await this.dependencies.readRuntimeContext(
+            input.projectId,
+            input.sessionId
+          )
+          if (
+            latest.revision === revision + 1 &&
+            isDeepStrictEqual(latest.plan, {
+              ...current.plan,
+              delivery: { ...delivery, state: 'accepted' }
+            })
+          ) {
+            revision = latest.revision
+            continue
+          }
+        }
         throw new PlanCommandError('revision-conflict', 'The Session Plan changed concurrently.')
       }
-      throw error
     }
     this.dependencies.interactions.register({
       sessionId: input.sessionId,
@@ -367,7 +395,7 @@ class PlanService {
           ? {
               beforePersist: (session?: PersistedChatSession) => {
                 input.beforeExternalCommit?.(session)
-                input.beforeFeedbackPersist?.()
+                input.beforeFeedbackPersist?.(session)
               }
             }
           : {}),

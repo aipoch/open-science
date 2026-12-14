@@ -12,6 +12,7 @@ import {
   MoreHorizontal,
   Pencil,
   Plus,
+  Search,
   Trash2,
   Upload
 } from 'lucide-react'
@@ -32,6 +33,7 @@ export function LiteratureAddMenu({
   label,
   onAddReference,
   onImportZotero,
+  onSearchSource,
   onAddLink,
   onImportPdf,
   onImportReferences
@@ -39,6 +41,7 @@ export function LiteratureAddMenu({
   label?: string
   onAddReference: () => void
   onImportZotero: () => void
+  onSearchSource: (trigger: HTMLButtonElement | null) => void
   onAddLink: (trigger: HTMLButtonElement | null) => void
   onImportPdf: () => void
   onImportReferences: () => void
@@ -70,6 +73,19 @@ export function LiteratureAddMenu({
             <span>{t('Add from identifiers or links')}</span>
             <span className="text-xs text-muted-foreground">
               {t('DOI, arXiv, PMID, PMCID or links')}
+            </span>
+          </span>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          className="gap-2.5"
+          aria-label={t('Search databases and import')}
+          onSelect={() => onSearchSource(linkTrigger.current)}
+        >
+          <Search className="size-4 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 flex flex-col">
+            <span>{t('Search databases and import')}</span>
+            <span className="text-xs text-muted-foreground">
+              {t('Search PubMed and import references')}
             </span>
           </span>
         </DropdownMenuItem>

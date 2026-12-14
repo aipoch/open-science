@@ -257,15 +257,29 @@ if (
   !/"engineType"\s*:\s*"library"/.test(generatedPrisma)
 )
   throw new Error('Prisma runtime pruning requires a generated native library client.')
-for (const engine of prismaEngines) await stat(join(root, 'node_modules/.prisma/client', engine))
-await cp(join(root, 'node_modules/.prisma/client'), join(stage, 'resources/prisma-client'), {
+const clientSource = join(root, 'node_modules/.prisma/client')
+const clientDestination = join(stage, 'resources/prisma-client')
+const sourceEngine = !values.desktop && process.env.PRISMA_QUERY_ENGINE_LIBRARY
+if (sourceEngine) {
+  const require = createRequire(import.meta.url)
+  const { enginesVersion } = require('@prisma/engines-version')
+  if (require(resolve(sourceEngine)).version().commit !== enginesVersion)
+    throw new Error('Standalone Prisma query engine does not match the generated client version.')
+}
+await cp(clientSource, clientDestination, {
   recursive: true,
   dereference: true,
   filter: (path) => {
-    const file = relative(join(root, 'node_modules/.prisma/client'), path)
+    const file = relative(clientSource, path)
+    if (sourceEngine && prismaEngines.includes(file)) return false
     return generatedPrismaIncludes(file, { desktop: values.desktop })
   }
 })
+for (const engine of prismaEngines) {
+  const output = join(clientDestination, engine)
+  if (sourceEngine) await cp(resolve(sourceEngine), output)
+  else await stat(output)
+}
 for (const entry of ['index.js', 'default.js']) {
   await writeFile(
     join(stage, 'node_modules/@prisma/client', entry),

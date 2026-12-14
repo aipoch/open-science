@@ -1,4 +1,4 @@
-import { link, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { stat, link, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -21,12 +21,16 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     }
   ) as unknown as typeof actual.readdir
 
-  return { ...actual, readdir }
+  return { ...actual, stat: vi.fn(actual.stat), readdir }
 })
 
 import { availableBytes, computeStorageUsage } from './usage'
 import { RELOCATABLE_DATA_DIRS } from './data-directories'
-import { STORAGE_USAGE_CATEGORY_KEYS } from '../../shared/storage'
+import {
+  ARTIFACT_QUARANTINE_USAGE_CHILD,
+  ARTIFACT_SAVED_USAGE_CHILD,
+  STORAGE_USAGE_CATEGORY_KEYS
+} from '../../shared/storage'
 
 let dataRoot: string
 
@@ -35,6 +39,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  vi.mocked(stat).mockReset()
   directoryReadFailure.path = undefined
   await rm(dataRoot, { recursive: true, force: true })
 })
@@ -185,6 +190,29 @@ describe('computeStorageUsage', () => {
     expect(usage.totalBytes).toBe(100)
   })
 
+  it('estimates the move size over the copied paths, counting hard links once', async () => {
+    await writeSized(join(dataRoot, 'uploads', 'project-1', 'dataset.csv'), 100)
+    await mkdir(join(dataRoot, 'execution-file-evidence-blobs', 'ab'), { recursive: true })
+    await link(
+      join(dataRoot, 'uploads', 'project-1', 'dataset.csv'),
+      join(dataRoot, 'execution-file-evidence-blobs', 'ab', 'blob.bin')
+    )
+    await writeSized(join(dataRoot, 'notebook-inputs', 'project-1', 'session-1', 'input.csv'), 30)
+    await writeSized(join(dataRoot, 'notebooks', 'project-1', 'session-1', 'run.json'), 20)
+    await writeSized(join(dataRoot, 'runtime', 'pkgs', 'cache.bin'), 400)
+    await writeSized(join(dataRoot, 'runtime', 'provenance', 'environment-locks', 'lock.json'), 5)
+    await writeSized(join(dataRoot, 'runtime', 'envs', 'default-python', 'p.bin'), 200)
+
+    const usage = await computeStorageUsage(dataRoot)
+
+    expect(usage.categories.find(({ key }) => key === 'notebooks')?.bytes).toBe(50)
+    expect(usage.categories.find(({ key }) => key === 'execution-file-evidence')?.bytes).toBe(100)
+    // uploads + its linked evidence blob (once) + inputs + notebooks + pkgs cache + provenance lock;
+    // runtime envs are rebuilt at the new root, not copied.
+    expect(usage.migratableBytes).toBe(100 + 30 + 20 + 400 + 5)
+    expect(usage.totalBytes).toBe(100 + 30 + 20 + 400 + 5 + 200)
+  })
+
   it('accounts for every relocatable data directory', () => {
     expect(STORAGE_USAGE_CATEGORY_KEYS.filter((key) => key !== 'runtime').sort()).toEqual(
       [...RELOCATABLE_DATA_DIRS].sort()
@@ -247,33 +275,110 @@ describe('computeStorageUsage', () => {
     expect(runtime?.bytes).toBe(210)
   })
 
-  // Hard links (inode dedup) are Unix-only; Windows stat ino isn't reliable for this.
-  it.skipIf(process.platform === 'win32')(
-    'counts a package hard-linked from pkgs into an env once (attributed to conda, not the env)',
-    async () => {
-      // The shared package lives in the cache; the env hard-links it (as micromamba does) + 24B unique.
-      await writeSized(join(dataRoot, 'runtime', 'pkgs', 'libbig.bin'), 1000)
-      await mkdir(join(dataRoot, 'runtime', 'envs', 'default-r', 'lib'), { recursive: true })
-      await link(
-        join(dataRoot, 'runtime', 'pkgs', 'libbig.bin'),
-        join(dataRoot, 'runtime', 'envs', 'default-r', 'lib', 'libbig.bin')
-      )
-      await writeSized(join(dataRoot, 'runtime', 'envs', 'default-r', 'unique.bin'), 24)
+  // BigInt stats keep NTFS file IDs exact, so inode dedup also holds on Windows.
+  it('counts a package hard-linked from pkgs into an env once (attributed to conda, not the env)', async () => {
+    // The shared package lives in the cache; the env hard-links it (as micromamba does) + 24B unique.
+    await writeSized(join(dataRoot, 'runtime', 'pkgs', 'libbig.bin'), 1000)
+    await mkdir(join(dataRoot, 'runtime', 'envs', 'default-r', 'lib'), { recursive: true })
+    await link(
+      join(dataRoot, 'runtime', 'pkgs', 'libbig.bin'),
+      join(dataRoot, 'runtime', 'envs', 'default-r', 'lib', 'libbig.bin')
+    )
+    await writeSized(join(dataRoot, 'runtime', 'envs', 'default-r', 'unique.bin'), 24)
 
-      const usage = await computeStorageUsage(dataRoot)
-      const runtime = usage.categories.find((c) => c.key === 'runtime')
+    const usage = await computeStorageUsage(dataRoot)
+    const runtime = usage.categories.find((c) => c.key === 'runtime')
 
-      // conda counts the shared 1000B once; r shows only its 24B unique; total = 1024 (matches `du`).
-      expect(runtime).toEqual({
-        key: 'runtime',
-        bytes: 1024,
-        children: [
-          { name: 'conda', bytes: 1000 },
-          { name: 'r', bytes: 24 }
-        ]
-      })
-    }
-  )
+    // conda counts the shared 1000B once; r shows only its 24B unique; total = 1024 (matches `du`).
+    expect(runtime).toEqual({
+      key: 'runtime',
+      bytes: 1024,
+      children: [
+        { name: 'conda', bytes: 1000 },
+        { name: 'r', bytes: 24 }
+      ]
+    })
+  })
+
+  // The real layout: execution-evidence pool blobs are hard links of files under uploads/ and
+  // artifacts/. Each row keeps its own bytes; the total counts the shared file once.
+  it('counts a file hard-linked across categories once in the total but in each row', async () => {
+    const upload = join(dataRoot, 'uploads', 'project-1', 'input.csv')
+    const artifact = join(dataRoot, 'artifacts', 'project-1', 'session-1', 'out.bin')
+    await writeSized(upload, 64 * 1024)
+    await writeSized(artifact, 1000)
+    const blobs = join(dataRoot, 'execution-file-evidence', 'project-1', 'blobs')
+    await mkdir(blobs, { recursive: true })
+    await link(upload, join(blobs, 'upload-blob'))
+    await link(artifact, join(blobs, 'artifact-blob'))
+
+    const usage = await computeStorageUsage(dataRoot)
+    const bytesOf = (key: string): number | undefined =>
+      usage.categories.find((category) => category.key === key)?.bytes
+
+    expect(bytesOf('uploads')).toBe(64 * 1024)
+    expect(bytesOf('artifacts')).toBe(1000)
+    expect(bytesOf('execution-file-evidence')).toBe(64 * 1024 + 1000)
+    expect(usage.totalBytes).toBe(64 * 1024 + 1000)
+  })
+
+  it('counts immutable Notebook input copies in the Notebooks row', async () => {
+    await writeSized(join(dataRoot, 'notebooks', 'project-1', 'session-1', 'nb.json'), 30)
+    await writeSized(join(dataRoot, 'notebook-inputs', 'project-1', 'session-1', 'data.csv'), 70)
+
+    const usage = await computeStorageUsage(dataRoot)
+
+    expect(usage.categories).toContainEqual({ key: 'notebooks', bytes: 100 })
+    expect(usage.totalBytes).toBe(100)
+  })
+
+  it('counts the no-project fallback evidence blob pool in Execution evidence', async () => {
+    await writeSized(join(dataRoot, 'execution-file-evidence', 'project-1', 'receipt.json'), 20)
+    await writeSized(join(dataRoot, 'execution-file-evidence-blobs', 'blob'), 80)
+
+    const usage = await computeStorageUsage(dataRoot)
+
+    expect(usage.categories).toContainEqual({ key: 'execution-file-evidence', bytes: 100 })
+    expect(usage.totalBytes).toBe(100)
+  })
+
+  it('shows artifact recovery quarantine as an Artifacts child only when it holds bytes', async () => {
+    const realStat = (await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises'))
+      .stat
+    vi.mocked(stat).mockImplementation(async (path, options) => {
+      const info = await realStat(path, options)
+      return Object.assign(info, { ino: options?.bigint ? 0n : 0 })
+    })
+    const session = join(dataRoot, 'artifacts', 'project-1', 'session-1')
+    await writeSized(join(session, 'figure.png'), 300)
+    await writeSized(join(session, '.provenance', 'versions', 'v1', 'figure.png'), 200)
+
+    expect((await computeStorageUsage(dataRoot)).categories).toContainEqual({
+      key: 'artifacts',
+      bytes: 500
+    })
+
+    await writeSized(
+      join(session, '.provenance', '.quarantine', 'staging-invalid', 'artifact-1', 'v2', 'x.bin'),
+      40
+    )
+    await writeSized(
+      join(session, '.provenance', '.quarantine', 'recovered-unlinked', 'artifact-2', 'v3', 'y'),
+      10
+    )
+
+    const usage = await computeStorageUsage(dataRoot)
+
+    expect(usage.categories).toContainEqual({
+      key: 'artifacts',
+      bytes: 550,
+      children: [
+        { name: ARTIFACT_SAVED_USAGE_CHILD, bytes: 500 },
+        { name: ARTIFACT_QUARANTINE_USAGE_CHILD, bytes: 50 }
+      ]
+    })
+    expect(usage.totalBytes).toBe(550)
+  })
 
   it('includes loose top-level files under runtime alongside its subdirectory children', async () => {
     await writeSized(join(dataRoot, 'runtime', 'python', 'p.bin'), 200)

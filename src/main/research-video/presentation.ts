@@ -34,6 +34,7 @@ import {
   ResearchVideoSpeechCleanupError,
   ResearchVideoBuildCleanupError,
   type ResearchFilmAuthor,
+  type ResearchVideoSessionSource,
   type ResearchVideoGenerate
 } from '@aipoch/research-film'
 import { SCENE_VIDEO_ALIGNMENT_ENGINE } from '@aipoch/research-film'
@@ -61,7 +62,7 @@ import {
 import { stageResearchVideoSessionImages } from './session-images'
 import { stageFilmSessionApp } from './session-app'
 import { stageSceneVideoSource } from './scene-source'
-import { operationReplaySource } from './replay-source'
+import { operationReplaySource, sceneResearchEvidence } from './replay-source'
 import { waitForFilmStep } from './wait'
 import { ResearchFilmProviderError } from './provider-failure'
 import type { ResearchFilmLifecycle } from './lifecycle'
@@ -159,6 +160,7 @@ export type ResearchVideoPresentationOwner = {
     surface?: 'electron' | 'web'
   ): Promise<ResearchVideoPresentationStatus>
   remove(request: ResearchVideoPresentationRequest): Promise<ResearchVideoPresentationStatus>
+  cancelObserved(request: ResearchVideoPresentationRequest, expectedStartedAt: number): boolean
   cancel(request: ResearchVideoPresentationRequest): void
   close(): Promise<void>
 }
@@ -171,7 +173,7 @@ export function createResearchVideoPresentationOwner(options: {
   checkReadiness?: (signal?: AbortSignal) => Promise<void>
   onActivityChanged?: (sessions: readonly ResearchVideoActiveSession[]) => void
   onOutcome?: (outcome: {
-    invocationId: string
+    originId: string
     projectId: string
     sessionId: string
     outcome: 'completed' | 'failed'
@@ -181,6 +183,7 @@ export function createResearchVideoPresentationOwner(options: {
     'acquireUse' | 'getSnapshot' | 'installForUse'
   >
   loadSession(projectId: string, sessionId: string): Promise<PersistedChatSession | undefined>
+  loadSceneFiles?: Parameters<typeof stageSceneVideoSource>[5]
   writeScreenplay: ResearchFilmAuthor['writeScreenplay']
   reviewScript?: ResearchFilmAuthor['reviewScript']
   confirmSessionApp?: Parameters<typeof stageFilmSessionApp>[6]
@@ -193,6 +196,17 @@ export function createResearchVideoPresentationOwner(options: {
   ) => Promise<import('@aipoch/research-film').ReplayRecords>
   uploadVersions?: Pick<ManagedFileVersionReadPort, 'openVersion'>
   generate: ResearchVideoGenerate
+  inspectScene?: (
+    directory: string,
+    scene: NonNullable<ResearchVideoSessionSource['scene']>,
+    signal: AbortSignal,
+    surface: 'electron' | 'web'
+  ) => Promise<
+    Pick<
+      NonNullable<ResearchVideoSessionSource['scene']>,
+      'study' | 'sceneColor' | 'title' | 'exhibits' | 'interaction'
+    >
+  >
   verifyScenePlayer?: (htmlPath: string, signal: AbortSignal) => Promise<void>
   reviewPlayer?: Parameters<typeof generateResearchFilm>[0]['reviewPlayer']
   webPlayer?: {
@@ -335,7 +349,8 @@ export function createResearchVideoPresentationOwner(options: {
             session!,
             options.dataRoot(),
             undefined,
-            signal
+            signal,
+            options.loadSceneFiles
           )
           if (!staged.scene)
             throw new FilmDiagnosticError('scene-required', RESEARCH_FILM_SCENE_REQUIRED)
@@ -508,9 +523,9 @@ export function createResearchVideoPresentationOwner(options: {
     const diskController = new AbortController()
     const signal = AbortSignal.any([callerSignal, diskController.signal])
     const invocationId = randomUUID()
-    const reportOutcome = (outcome: 'completed' | 'failed'): void => {
+    const reportOutcome = (outcome: 'completed' | 'failed', originId: string): void => {
       options.onOutcome?.({
-        invocationId,
+        originId,
         projectId: request.projectId,
         sessionId: request.sessionId,
         outcome
@@ -708,6 +723,11 @@ export function createResearchVideoPresentationOwner(options: {
         key = resolvedKey
       }
       const conversation = filmConversationDigest(source)
+      if (request.mode === 'scene-video' && options.loadReplayRecords) {
+        const records = await checkFilmReadiness(() => options.loadReplayRecords!(session), signal)
+        source.researchEvidence = sceneResearchEvidence(session, request, records)
+      }
+      activeBranchId = source.provenance.branchId
       const checksums: string[] = []
       measure('images')
       await checkFilmReadiness(async (preparation) => {
@@ -727,7 +747,8 @@ export function createResearchVideoPresentationOwner(options: {
             session,
             options.dataRoot(),
             undefined,
-            preparation
+            preparation,
+            options.loadSceneFiles
           )
           if (!source.scene)
             throw new FilmDiagnosticError('scene-required', RESEARCH_FILM_SCENE_REQUIRED)
@@ -755,7 +776,7 @@ export function createResearchVideoPresentationOwner(options: {
         if (snapshot.availability !== 'ready' || snapshot.updateAvailable) {
           terminalFailure = { failureCode: 'narration-install-incomplete' }
           states.set(key, { error: 'Narration installation did not finish. Retry to continue.' })
-          reportOutcome('failed')
+          reportOutcome('failed', invocationId)
           return
         }
         const scope = { ...request, branchId: source.provenance.branchId }
@@ -774,7 +795,15 @@ export function createResearchVideoPresentationOwner(options: {
           checksums,
           ...(request.mode === 'operation-replay' ? [REPLAY_RUNTIME_VERSION] : []),
           ...(request.mode === 'scene-video'
-            ? ['session-scene-v1', SCENE_VIDEO_ALIGNMENT_ENGINE, source.scene]
+            ? [
+                'session-scene-v1',
+                SCENE_VIDEO_ALIGNMENT_ENGINE,
+                source.scene,
+                ...(source.materials?.length ? [{ materials: source.materials }] : []),
+                ...(source.researchEvidence?.length
+                  ? [{ researchEvidence: source.researchEvidence }]
+                  : [])
+              ]
             : [])
         ])
       )
@@ -993,8 +1022,16 @@ export function createResearchVideoPresentationOwner(options: {
         )
         if (request.mode === 'scene-video' && source.scene) {
           const selected = source.scene
+          const materials = source.materials
           source = await diskStep(() =>
-            stageSceneVideoSource(source, session, options.dataRoot(), job!, signal)
+            stageSceneVideoSource(
+              source,
+              session,
+              options.dataRoot(),
+              job!,
+              signal,
+              options.loadSceneFiles
+            )
           )
           if (
             !source.scene ||
@@ -1004,6 +1041,15 @@ export function createResearchVideoPresentationOwner(options: {
             throw new FilmDiagnosticError(
               'asset-changed',
               'Research scene changed during preparation.'
+            )
+          if (JSON.stringify(materials) !== JSON.stringify(source.materials))
+            throw new Error('Research evidence changed during preparation.')
+          if (options.inspectScene)
+            Object.assign(
+              source.scene,
+              await waitForFilmStep(signal, () =>
+                options.inspectScene!(job!, source.scene!, signal, surface)
+              )
             )
         }
         let sessionAppMode: 'drawn' | 'live' | undefined
@@ -1204,7 +1250,7 @@ export function createResearchVideoPresentationOwner(options: {
         playerPath: join(outputJob, 'output', 'player.html'),
         sourcePath: join(outputJob, 'output', 'sources.zip')
       }
-      reportOutcome('completed')
+      reportOutcome('completed', completedResult.id)
       // Publication already committed. Do not start more I/O after a timeout.
       if (diskFailure) {
         states.delete(key)
@@ -1292,7 +1338,7 @@ export function createResearchVideoPresentationOwner(options: {
       if (!diskFailure) states.set(key, failureStatus)
       reportActivity(false)
       if ((admitted || installingKey === key) && !cancelled && !completedResult)
-        reportOutcome('failed')
+        reportOutcome('failed', invocationId)
       if (buildUnconfirmed) {
         park(error, failureStatus, 'build')
         // The thread can still touch the pending job. Keep the lifecycle reservation alive so
@@ -1550,7 +1596,10 @@ export function createResearchVideoPresentationOwner(options: {
           request.branchId ??
           graph?.frames.find((frame) => frame.id === graph.rootFrameId)?.activeBranchId
         const scope = { ...request, branchId }
-        const imported = await options.loadImportedFilm?.(scope, { includeUnavailable: true })
+        const imported =
+          session.packageOrigin || session.forkOrigin
+            ? await options.loadImportedFilm?.(scope, { includeUnavailable: true })
+            : undefined
         const base = await directory(scopeKey(scope))
         if (base) {
           await rm(join(base, 'pending'), { recursive: true, force: true })
@@ -1568,6 +1617,19 @@ export function createResearchVideoPresentationOwner(options: {
       } finally {
         removing = false
       }
+    },
+    cancelObserved(request, expectedStartedAt) {
+      const key = scopeKey(request)
+      if (
+        !active ||
+        active.key !== key ||
+        !active.activity ||
+        states.get(key)?.progress?.startedAt !== expectedStartedAt
+      )
+        return false
+      active.controller.abort(new Error('Research explanation cancelled.'))
+      setActivity(active.controller)
+      return true
     },
     cancel(rawRequest: ResearchVideoPresentationRequest): void {
       const key = scopeKey(researchVideoPresentationRequestSchema.parse(rawRequest))

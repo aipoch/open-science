@@ -1,11 +1,18 @@
-import { resolvePromptCachePlacement } from '@aipoch/providers'
+import {
+  getVendorModelReasoningCapability,
+  resolvePromptCachePlacement,
+  type ModelProtocol,
+  type ModelReasoningEffort
+} from '@aipoch/providers'
 import {
   resolveChatReasoningTransport,
+  resolveCompactionReasoningEffort,
   resolveMessagesReasoningTransport,
   resolveResponsesReasoningTransport
 } from '@aipoch/providers/protocol'
-import { resolveProviderOutputLimit } from '../settings/provider-env'
-import { preferredEndpoint } from '../../shared/settings-runtime'
+import { MODEL_REASONING_EFFORTS } from '../../shared/model-preference-contract'
+import { resolveProviderOutputLimit, type ResolvedProvider } from '../settings/provider-env'
+import { isTeamProvider, preferredEndpoint } from '../../shared/settings-runtime'
 import { spawn } from 'node:child_process'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { runtimeMetadataIfConfigured } from '../runtime-metadata'
@@ -39,6 +46,39 @@ function traceEnvFile(executablePath: string): string | undefined {
       : resolve(dirname(executablePath), '../..', '.env')
   } catch {
     return undefined
+  }
+}
+
+function reasoningParameters(
+  protocol: ModelProtocol,
+  provider: ResolvedProvider,
+  effort: ModelReasoningEffort | undefined
+): Record<string, unknown> {
+  if (!effort) return {}
+  const { vendorId, model, reasoningEffortTransport } = provider
+  if (protocol === 'responses') return resolveResponsesReasoningTransport(vendorId, model, effort)
+  if (protocol === 'messages') {
+    const { thinking, outputConfig } = resolveMessagesReasoningTransport(
+      vendorId,
+      model,
+      effort,
+      reasoningEffortTransport
+    )
+    return {
+      ...(thinking && { thinking }),
+      ...(outputConfig && { output_config: outputConfig })
+    }
+  }
+  const { reasoningEffort, thinking, reasoning } = resolveChatReasoningTransport(
+    vendorId,
+    model,
+    effort,
+    reasoningEffortTransport
+  )
+  return {
+    ...(reasoningEffort && { reasoning_effort: reasoningEffort }),
+    ...(thinking && { thinking }),
+    ...(reasoning && { reasoning })
   }
 }
 
@@ -94,23 +134,23 @@ export const harnessFramework: AgentFramework<'open-science-agent'> = {
         provider.apiEndpoints ?? ['responses'],
         harnessFramework.supportedApiTypes
       ) ?? 'responses'
-    const reasoning = context.reasoningEffort
-      ? resolveChatReasoningTransport(
-          provider.vendorId,
-          provider.model,
-          context.reasoningEffort,
-          provider.reasoningEffortTransport
-        )
-      : undefined
-    const messagesReasoning =
-      context.reasoningEffort && protocol === 'messages'
-        ? resolveMessagesReasoningTransport(
-            provider.vendorId,
-            provider.model,
-            context.reasoningEffort,
-            provider.reasoningEffortTransport
-          )
-        : undefined
+    const baseParameters = {
+      ...(protocol === 'responses' && { store: false }),
+      ...(protocol === 'chat-completions' &&
+        /(?:^|\/)minimax-/i.test(provider.model) && { reasoning_split: true })
+    }
+    const lowestEffort = MODEL_REASONING_EFFORTS.find((effort) =>
+      context.reasoningEfforts?.includes(effort)
+    )
+    const compactionEffort = resolveCompactionReasoningEffort({
+      protocol,
+      vendorId: provider.vendorId,
+      model: provider.model,
+      lowestEffort,
+      catalogCapability:
+        provider.vendorId && getVendorModelReasoningCapability(provider.vendorId, provider.model)
+    })
+    const compactionReasoning = reasoningParameters(protocol, provider, compactionEffort)
     const config = harnessConfigSchema.parse({
       protocol,
       promptCachePlacement: resolvePromptCachePlacement(
@@ -122,13 +162,14 @@ export const harnessFramework: AgentFramework<'open-science-agent'> = {
       token: connection.token,
       model: provider.model,
       modelIdentity: provider.agentProviderId,
+      ...(isTeamProvider(provider.type) ? { teamUsage: true } : {}),
       ...(provider.vendorId === 'minimax'
         ? {
             inputCapabilities: {
               images: provider.supportsImageInput === true,
               files: false,
               audio: false,
-              video: /^MiniMax-M3(?:$|[.-])/.test(provider.model)
+              video: provider.model === 'MiniMax-M4' || /^MiniMax-M3(?:$|[.-])/.test(provider.model)
             }
           }
         : { inputCapabilities: { images: provider.supportsImageInput === true } }),
@@ -138,33 +179,13 @@ export const harnessFramework: AgentFramework<'open-science-agent'> = {
       contextWindow,
       maxOutputTokens:
         protocol === 'messages' ? resolveProviderOutputLimit(provider) : provider.maxOutputTokens,
-      parameters:
-        protocol === 'responses'
-          ? {
-              store: false,
-              ...(context.reasoningEffort
-                ? resolveResponsesReasoningTransport(
-                    provider.vendorId,
-                    provider.model,
-                    context.reasoningEffort
-                  )
-                : {})
-            }
-          : protocol === 'messages'
-            ? {
-                ...(messagesReasoning?.thinking ? { thinking: messagesReasoning.thinking } : {}),
-                ...(messagesReasoning?.outputConfig
-                  ? { output_config: messagesReasoning.outputConfig }
-                  : {})
-              }
-            : {
-                ...(/(?:^|\/)minimax-/i.test(provider.model) ? { reasoning_split: true } : {}),
-                ...(reasoning?.reasoningEffort
-                  ? { reasoning_effort: reasoning.reasoningEffort }
-                  : {}),
-                ...(reasoning?.thinking ? { thinking: reasoning.thinking } : {}),
-                ...(reasoning?.reasoning ? { reasoning: reasoning.reasoning } : {})
-              }
+      parameters: {
+        ...baseParameters,
+        ...reasoningParameters(protocol, provider, context.reasoningEffort)
+      },
+      ...(Object.keys(compactionReasoning).length > 0 && {
+        compactionParameters: { ...baseParameters, ...compactionReasoning }
+      })
     })
     return {
       env: {},

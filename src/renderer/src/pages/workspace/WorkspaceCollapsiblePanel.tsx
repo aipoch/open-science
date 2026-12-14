@@ -1,5 +1,5 @@
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 
 const PANEL_EXPAND_TRANSITION = { duration: 0.2, ease: [0.22, 1, 0.36, 1] } as const
 const PANEL_REDUCED_TRANSITION = { duration: 0.12, ease: 'linear' } as const
@@ -57,16 +57,36 @@ const CollapsiblePanelPresence = ({ children }: { children: ReactNode }): React.
   )
 }
 
+const CollapsibleAnimationContext = createContext(true)
+
+const WorkspaceCollapsibleAnimationProvider = ({
+  enabled,
+  children
+}: {
+  enabled: boolean
+  children: ReactNode
+}): React.JSX.Element => (
+  <CollapsibleAnimationContext.Provider value={enabled}>
+    {children}
+  </CollapsibleAnimationContext.Provider>
+)
+
 // Shared expand/collapse animation for tool activity surfaces: height + opacity tween with a
 // reduced-motion opacity-only fallback. Callers keep id/testid/className on their inner element
 // so margins and padding never jump mid-animation.
 const WorkspaceCollapsiblePanel = ({
   isOpen,
   children
-}: WorkspaceCollapsiblePanelProps): React.JSX.Element => (
-  <AnimatePresence initial={false}>
-    {isOpen ? <CollapsiblePanelPresence key="panel">{children}</CollapsiblePanelPresence> : null}
-  </AnimatePresence>
-)
+}: WorkspaceCollapsiblePanelProps): React.JSX.Element | null => {
+  const animate = useContext(CollapsibleAnimationContext)
+  if (!animate) {
+    return isOpen ? <div className="flow-root">{children}</div> : null
+  }
+  return (
+    <AnimatePresence initial={false}>
+      {isOpen ? <CollapsiblePanelPresence key="panel">{children}</CollapsiblePanelPresence> : null}
+    </AnimatePresence>
+  )
+}
 
-export { WorkspaceCollapsiblePanel }
+export { WorkspaceCollapsibleAnimationProvider, WorkspaceCollapsiblePanel }

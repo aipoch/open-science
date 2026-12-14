@@ -307,6 +307,8 @@ roles remain explicit in the tables above.
 
 ## Component Guidelines
 
+Choose a shared renderer component in the [component guide](components.md).
+
 ### App Shell
 
 - Root node: `min-h-svh bg-background text-foreground`.
@@ -403,7 +405,7 @@ inside `SplitButton`. Labels arrive translated from the caller.
 - Examples: [QuestionSkipButton](../src/renderer/src/pages/workspace/QuestionSkipButton.tsx)
   for actions, [PermissionScopeButton](../src/renderer/src/pages/workspace/PermissionScopeButton.tsx)
   for radio choices, and [LibraryChatButton](../src/renderer/src/pages/workspace/previews/LibraryChatButton.tsx)
-  for search and hover/pinning. Preserve the Tooltip focus guard described in `AGENTS.md`.
+  for search and hover/pinning. Preserve the [Tooltip focus guard](#tooltip-on-menu-and-dialog-triggers).
 
 ### External Link
 
@@ -460,7 +462,7 @@ inside `SplitButton`. Labels arrive translated from the caller.
 
 - Use DropdownMenu for action menus, Popover for lightweight auxiliary layers, and Select for single-value selection.
 - `DropdownMenuContent`: `overscroll-contain rounded-[15px] border border-border bg-popover p-1.5 text-popover-foreground shadow-menu`; `shadow-menu` is `0 2px 8px rgb(0 0 0 / 0.08)`. Popovers may keep their domain-specific layout.
-- Shared `PopoverContent` uses `border border-border bg-popover text-popover-foreground shadow-menu`. Nested notices, forms and secondary copy use normal foreground and muted tokens; do not depend on inverse Tooltip colors. Compact Tooltips retain the shared theme-aware inverse treatment; callers must not replace it with fixed black/white colors.
+- Use the shared borderless `PopoverPanel` surface for anchored popovers. Nested notices, forms and secondary copy use normal foreground and muted tokens; do not depend on inverse Tooltip colors. Compact Tooltips retain the shared theme-aware inverse treatment; callers must not replace it with fixed black/white colors.
 - Shared menu label: `px-2 py-1 text-xs text-muted-foreground`.
 - Shared menu items have `min-h-8`, 8px horizontal padding and 6px vertical padding; labels may wrap without a forced 32px height.
 - Shared item hover / keyboard highlight: `bg-muted text-foreground`; disabled items are non-interactive at `opacity-50`.
@@ -472,6 +474,66 @@ inside `SplitButton`. Labels arrive translated from the caller.
 - Select trigger: `h-8 rounded-lg border border-border bg-card px-2.5`; hover and `data-state=open` use `bg-muted`, and keyboard focus uses the shared 3px ring.
 - Select content uses the same overscroll containment, surface, border, radius, and shadow as DropdownMenu. Options are `min-h-8 rounded-lg`; keyboard highlight uses `bg-muted text-foreground`.
 - Menus do not use a page scrim.
+
+#### PopoverPanel
+
+For composition and caller responsibilities, see [PopoverPanel in the component guide](components.md#popoverpanel).
+
+The panel uses borderless surfaces and a shadow in both themes. The arrow follows the final placement
+and matches the surface it touches, including the footer when a side panel shifts near a window edge.
+Group bottom actions in the full-width, subtly tinted footer and use
+`Button size="xs"` for commands. Keep row-specific controls beside the item they act on.
+When a scrollable list has an active editor, keep its save errors visible and let keyboard users move
+directly between that editor and its footer actions. Notebook network settings use this layout to
+confirm address removal and access revocation.
+
+### Shared context menus
+
+Renderer context menus integrate through `src/renderer/src/components/action-menu/`; do not build a
+surface-specific Radix menu. Define actions in a capability catalog, order them in recipes, keep
+effects in owner-provided bindings, mount one `ActionMenuProvider`, and register each region with
+`ActionMenuTarget`. Use a stable resource identity for `identityKey`; the provider owns menu
+snapshots, pending-action deduplication, dismissal, error handling, and focus restoration.
+
+Preview integrations extend
+`src/renderer/src/pages/workspace/preview-actions/preview-action-model.ts` and use
+`PreviewActionMenuAdapterProvider`. Iframe previews register through
+`useRegisterPreviewContextMenuFrame`; retain the main-process protocol/frame/editability checks,
+stale-frame rejection, and `[data-preview-context-menu-passthrough]` behavior. Electron supplies
+child-frame coordinates in the root viewport: normalize DIP `x`/`y` by zoom exactly once in the main
+bridge, then anchor with the resulting renderer CSS pixels. Keep the original `frame` reference,
+add no iframe offset or coordinate heuristic, and keep the pointer menu portal under `document.body`.
+
+Cover catalog/recipe/binding resolution and target lifecycle with unit tests. For iframe changes,
+also use a real Playwright right-click at non-100% Electron zoom and verify passthrough; a synthetic
+`webContents.emit()` event is not sufficient as the only regression test.
+
+### Tooltip on menu and dialog triggers
+
+Radix `Tooltip.Trigger` opens on **focus** as well as hover, and `DropdownMenu`/`Dialog` return
+focus to their trigger on close. Dismissing the menu by clicking elsewhere therefore reopens the
+tooltip even though the pointer is elsewhere (upstream: radix-ui/primitives#2248; no React-side prop
+exists — `ignoreNonKeyboardFocus` was only merged into Radix Vue).
+
+Guard `TooltipTrigger`'s `onFocus` with a `:focus-visible` check on every `Tooltip` +
+`DropdownMenuTrigger` (or `DialogTrigger`) combination. Keyboard Tab can still expose hints, and
+Radix's composed event handlers skip the internal open logic when the event is default-prevented.
+
+```tsx
+<TooltipTrigger
+  asChild
+  onFocus={(event) => {
+    if (!event.currentTarget.matches(':focus-visible')) event.preventDefault()
+  }}
+>
+```
+
+This guard is a mitigation, not a universal modality proof: Chromium can retain `:focus-visible`
+during pointer-origin modal focus restoration, so that case needs a real-browser regression and
+input-modality handling. Avoid the alternatives: `onCloseAutoFocus={(e) => e.preventDefault()}`
+breaks focus return for keyboard/screen reader users, and fully controlled `open` state is more code
+for the same behavior. Reference implementation: `ConversationPanel.tsx` (composer "+" and
+split-send triggers, commit `b363657fd`, PR #798).
 
 ### Tabs / ToggleGroup
 
@@ -713,6 +775,11 @@ The upper-right pin toggles the current Session through the shared Session contr
 
 ### Composer
 
+- Switching Sessions stops desktop microphone capture without waiting for recognition. Final text
+  belongs only to the originating draft, never to the newly selected Session. Changed or sent
+  drafts offer the text for explicit insertion; deleted drafts are not recreated. Escape discards
+  the current recording. Dictation never submits a message or grants another microphone request.
+
 - Outer shell: `mx-auto w-full max-w-[520px] px-6 pb-4`.
 - Panel: `rounded-2xl bg-card px-3 py-2 shadow-sm`; target size is approximately `502px x 92px`.
 - Text area: `min-h-10 max-h-[200px] resize-none bg-transparent px-0 py-1.5 text-[15px] leading-6 outline-none`.
@@ -733,6 +800,7 @@ The upper-right pin toggles the current Session through the shared Session contr
   attachments, permission profile, Specialist, Session, Agent Frame, and Message Branch into a
   renderer-memory queue instead of overlapping the active runtime prompt. The queue drains one item
   at a time after the bound Session becomes sendable, including while another Session is selected.
+  An open or running Side chat allows both automatic dispatch and Send now in its parent Session.
 - Show the queue disclosure at the right edge of the Notebook chrome above the ordinary composer.
   Expanded rows render as a compact list at the top of the form using its existing surface with
   hairline separators rather than nested cards. Dragging over another row moves neighboring rows
@@ -956,7 +1024,7 @@ The upper-right pin toggles the current Session through the shared Session contr
 - `ArrowUp` at the logical start recalls prompt history and `ArrowDown` moves toward the saved scratch draft. Existing Sessions use User Messages from the current visible Branch only; New Conversation uses the most recently active same-Project Sessions' visible opening prompts. Turns with top-level uploads are excluded, while structured Skill and explicit `@` chips are restored. Deleted or Specialist-disallowed Skills become plain `/<name>` text. Mention popups, IME composition, selections, modifier arrows, staged attachments, and normal multiline caret movement retain priority.
 - Composer undo and redo are application-managed across text, mention chips, long pasted text, and staged attachments. `Cmd+Z` / `Cmd+Shift+Z` on macOS and `Ctrl+Z` / `Ctrl+Shift+Z` on Windows and Linux move backward and forward through the current draft's bounded in-memory history. A new edit after undo discards the redo branch; send, clear, prompt-history replacement, customize prefill, and Session deletion clear both directions.
 - Typing `/` at a word boundary opens a **skill popup** above the input: `absolute bottom-full mb-1 z-50 bg-bg-000 border-0.5 border-border-200 rounded-xl shadow p-1.5 min-w-[320px] max-w-[440px] max-h-[min(45vh,18rem)]`. It is a `role="listbox"` of `role="option"` rows — name (`font-medium text-sm truncate`) + source badge (`text-[10px] px-1.5 py-0.5 rounded bg-accent text-accent-foreground`) + 2-line description (`text-xs text-text-300 line-clamp-2`); active row `bg-bg-200 !text-text-000`. Plain `Tab` and `Enter` both select the active option; modified `Shift+Tab` keeps normal backward focus navigation. A footer hint bar shows `↑↓ navigate · Enter / Tab select · Esc close`. The `@` artifact popup follows the same selection contract and leaves plain `Tab` untouched while no selectable result is available.
-- Selecting inserts an inline **skill chip**: `inline-flex items-center px-1.5 py-0.5 mx-0.5 bg-accent text-accent-foreground rounded text-sm font-medium select-all`, `contenteditable="false"`, label `/<Name>`, carrying `data-mention-type="skill" data-skill-id`. Backspace deletes the whole chip; chips are atomic to caret motion.
+- Selecting inserts an inline **skill chip**: `inline-flex px-1.5 mx-0.5 bg-skill-chip text-skill-chip-foreground rounded text-sm font-medium select-none`, `contenteditable="false"`, label `/<Name>`, carrying `data-mention-type="skill" data-skill-id`. Backspace deletes the whole chip; chips are atomic to caret motion. Inline mentions and editable template slots have no vertical padding so inserting one does not increase the height of an otherwise single-line draft.
 - On send, chips serialize to `/<Name>` inline in the visible message, and their skill ids are carried as `forcedSkillIds`: the agent prompt is prefixed with a steering nudge naming the skills. Main Agent can select only Skills currently enabled for Main; the main process rejects stale or forged disabled Skill ids. A Specialist sees its exact assigned scope and may force-load an assigned Skill that is disabled for Main for that turn only (the message text the user sees is unchanged).
 
 ### Settings
@@ -1262,6 +1330,37 @@ expanded state and controls the diagnostic region; the copy action belongs in th
 and appears only while expanded. Keep diagnostics selectable, keyboard-scrollable, and bounded in
 height. Report copy success inline and copy failures next to the diagnostic text. The error summary's
 alert region excludes the diagnostic payload so opening it does not announce the entire JSON blob.
+
+### ErrorNotice API
+
+`src/renderer/src/components/error-notice.tsx` is the generic error facade over `Notice`. Optional
+presentation props are `fullPage`, `inline`, `role`, `level`, `content`, `children`,
+`diagnosticsLabel`, and `dismissButton`. Levels are `info`, `success`, `warning`, and `error`; an
+explicit level overrides the legacy tone. Other sections render only when provided:
+
+- `icon` + `tone` — `teal` (update the app), `amber` (transient / retryable), `red` (data or
+  installation integrity). Tones resolve to the `status-info` / `status-warning` /
+  `status-failure` token families registered in `main.css`; do not reintroduce inline
+  `oklch()`/hex values.
+- `title`, `description`, `errorCode`
+- `help` — `{ whyLabel, why, howLabel, how }`
+- `issueLink` — `{ label, tooltip, onClick }`
+- `secondaryButton` / `primaryButton` — `{ label, onClick, disabled?, loading? }`; `loading` shows
+  a spinner and disables the button.
+
+The component holds no user-visible copy of its own. Consumers include `DatabaseStartupGate`,
+Settings, previews, and conversation recovery.
+
+### Startup issue drafts
+
+`src/renderer/src/lib/startup-issue.ts` provides:
+
+- `buildStartupIssueUrl(error, diagnostics?)` — GitHub `issues/new` URL with a prefilled title and
+  body (What happened / Environment / Steps to reproduce / Error stack). Oversized stacks are
+  trimmed by binary search against the real percent-encoded URL length (~7800-char budget).
+- `StartupIssueDialog` owns the editable diagnostics preview and exact-payload consent. Keep the
+  external GitHub link disabled until the user has reviewed the current URL; editing diagnostics
+  invalidates prior consent.
 
 ## Clickable Area Guidelines
 
