@@ -1,13 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { CODEX_SUBSCRIPTION_PROVIDER_ID } from '../../shared/settings-runtime'
 import type { AcpCreateSessionResponse } from '../../shared/acp'
 import { AgentMcpHttpHost } from '../acp/mcp-http-host'
+import { removeRuntimeProfile } from '../acp/restricted-runtime-profile'
 import type { AcpRuntimeOptions } from '../acp/runtime-contract'
 import { freshSessionAttachment } from '../acp/session-agent-target'
 import { SIDE_CHAT_SESSION_CAPABILITY_POLICY } from '../acp/session-capability-owner'
 import type { ResolvedAgentBackend } from '../agent-framework'
+import { nativeCodexSharingKey } from '../agent-framework/codex'
 import { releaseResolvedAgentBackendLeases } from '../agent-framework/resolved-agent-backend-leases'
 import type { AcpRuntime } from '../acp/runtime'
 
@@ -41,16 +42,7 @@ export const canShareSideChat = (backend: ResolvedAgentBackend): boolean => {
         backend.codexSubscriptionTransport ||
         backend.providerId === CODEX_SUBSCRIPTION_PROVIDER_ID
       ) {
-        return Boolean(
-          backend.providerId === CODEX_SUBSCRIPTION_PROVIDER_ID &&
-          backend.codexSubscriptionTransport &&
-          backend.codexHistoryReplayDestination &&
-          backend.modelRoute === 'codex-responses' &&
-          !bridge &&
-          !backend.providerTransportLease &&
-          !backend.providerConfiguration &&
-          !backend.authentication
-        )
+        return nativeCodexSharingKey(backend) !== undefined
       }
       return Boolean(bridge?.registerHostMessageSession && bridge.unregisterHostMessageSession)
     case 'opencode':
@@ -120,6 +112,7 @@ class SharedSideChatProcess {
   private readonly runtime: SideChatRuntimePort
   private pendingBackend?: ResolvedAgentBackend
   private leases = 0
+  private reaped = false
   private closing?: Promise<{ reaped: boolean }>
   private failed = false
   retired = false
@@ -257,16 +250,20 @@ class SharedSideChatProcess {
   private close(): Promise<{ reaped: boolean }> {
     if (this.closing) return this.closing
     const closing = (async () => {
-      const result = await this.runtime.shutdownForQuit()
-      if (this.pendingBackend) {
-        await releaseResolvedAgentBackendLeases(this.pendingBackend)
-        this.pendingBackend = undefined
+      try {
+        if (!this.reaped) this.reaped = (await this.runtime.shutdownForQuit()).reaped
+      } finally {
+        if (this.pendingBackend) {
+          await releaseResolvedAgentBackendLeases(this.pendingBackend)
+          this.pendingBackend = undefined
+        }
       }
-      if (result.reaped) {
-        await rm(this.root, { recursive: true, force: true })
+      if (this.reaped) {
+        // Windows can briefly retain the database handle after the process exits.
+        await removeRuntimeProfile(this.root, 4)
         this.disposed()
       }
-      return result
+      return { reaped: this.reaped }
     })()
     this.closing = closing
     void closing.then(

@@ -645,6 +645,38 @@ describe('AgentBackendResolver configured and explicit targets', () => {
     await backend.responsesTransportLease?.release()
   })
 
+  it('coalesces concurrent Codex home writes and checks the home again on a later launch', async () => {
+    const provider: StoredProvider = {
+      id: 'builtin-codex-subscription',
+      type: 'codex-isolated',
+      codexAuthMode: 'isolated',
+      name: 'Codex subscription',
+      model: 'gpt-5.4'
+    }
+    const harness = makeHarness({
+      settings: makeSettings({
+        providers: [provider],
+        activeProviderId: provider.id,
+        activeModel: provider.model,
+        agentFrameworkId: 'codex'
+      }),
+      targetOverride: () => ({
+        apiEndpoints: ['responses'],
+        provider: { apiEndpoints: ['responses'] }
+      })
+    })
+    const gate = Promise.withResolvers<undefined>()
+    harness.ensureCodexSubscriptionHome.mockReturnValueOnce(gate.promise)
+    const launch = (): Promise<ResolvedAgentBackend> => harness.resolver.resolveActiveBackend()
+    const pair = Promise.all([launch(), launch()])
+    await vi.waitFor(() => expect(harness.ensureCodexSubscriptionHome).toHaveBeenCalled())
+    gate.resolve(undefined)
+    await pair
+    expect(harness.ensureCodexSubscriptionHome).toHaveBeenCalledOnce()
+    await launch()
+    expect(harness.ensureCodexSubscriptionHome).toHaveBeenCalledTimes(2)
+  })
+
   it.each(['start', 'resume'] as const)(
     '%s Side chat with the same Codex subscription that resolves for Main',
     async (mode) => {
@@ -1846,6 +1878,62 @@ describe('AgentBackendResolver configured and explicit targets', () => {
 })
 
 describe('AgentBackendResolver runtime delegation', () => {
+  it('isolates concurrent Reviewer files without changing the OpenCode launch fingerprint', async () => {
+    const harness = makeHarness()
+    harness.runtime.probeOpencodeVersion.mockResolvedValue('1.19.5')
+    const target = {
+      frameworkId: 'opencode',
+      providerId: 'provider-a',
+      model: { kind: 'provider-default' },
+      reasoningEffort: 'default'
+    } as const
+    const roots = [join(tmpdir(), 'review-a'), join(tmpdir(), 'review-b')]
+    const resolved = await Promise.all(
+      roots.map((root) =>
+        harness.resolver.resolveExplicitTarget(target, {
+          includeSkillAndConnectorContext: false,
+          opencodeProfile: { root }
+        })
+      )
+    )
+    try {
+      expect(resolved[0].restrictedLaunchKey).toBeTruthy()
+      expect(resolved[0].restrictedLaunchKey).toBe(resolved[1].restrictedLaunchKey)
+      resolved.forEach((backend, i) => {
+        expect(JSON.parse(backend.env.OPENCODE_CONFIG_CONTENT!).agent).toMatchObject({
+          title: { disable: true },
+          'open-science-reviewer': { mode: 'primary', permission: { '*': 'deny' } }
+        })
+        expect(backend.env.XDG_CONFIG_HOME).toBe(join(roots[i], 'opencode', 'config'))
+        expect(backend.env.XDG_DATA_HOME).toBe(join(roots[i], 'opencode', 'data'))
+        expect(backend.env.OPENCODE_TEST_HOME).toBe(join(roots[i], 'opencode', 'home'))
+        expect(backend.opencodeDesktopPlugin).toContain(roots[i])
+        expect(backend.opencodeConfigFiles?.length).toBeGreaterThan(0)
+        expect(backend.opencodeConfigFiles?.every((file) => file.path.startsWith(roots[i]))).toBe(
+          true
+        )
+      })
+      expect(harness.runtime.materializeAgentConfigFiles).toHaveBeenCalledTimes(2)
+    } finally {
+      await Promise.all(resolved.map(releaseResolvedAgentBackendLeases))
+    }
+  })
+
+  it('defers restricted Side chat materialization without suppressing normal OpenCode config', async () => {
+    const harness = makeHarness({ settings: makeSettings({ agentFrameworkId: 'opencode' }) })
+    harness.runtime.probeOpencodeVersion.mockResolvedValue('1.19.5')
+    const side = await harness.resolver.resolveActiveBackend({
+      includeSkillAndConnectorContext: false,
+      opencodeProfile: 'deferred'
+    })
+    await releaseResolvedAgentBackendLeases(side)
+    expect(harness.runtime.materializeAgentConfigFiles).not.toHaveBeenCalled()
+    const main = await harness.resolver.resolveActiveBackend()
+    await releaseResolvedAgentBackendLeases(main)
+    expect(JSON.parse(main.env.OPENCODE_CONFIG_CONTENT!).agent.title).toBeUndefined()
+    expect(harness.runtime.materializeAgentConfigFiles).toHaveBeenCalledOnce()
+  })
+
   it('preserves legacy spawn-config error priority by resolving Claude before the provider', async () => {
     const harness = makeHarness({
       settings: makeSettings({ providers: [], activeProviderId: undefined })

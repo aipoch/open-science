@@ -121,6 +121,18 @@ bundle = replaceOne(
   '    const mcp = planAcpMcpServers(options.mcpServers);',
   `    const mcp = planAcpMcpServers(options.mcpServers);
     const discovered = new Set();
+    // A restricted Session has one desktop server and a small fixed tool set.
+    // Advertise only those tools up front. The permission guard still mediates
+    // every call, and ordinary multi-server Sessions keep lazy discovery.
+    if (mcp.servers.length === 1) {
+      const name = mcp.servers[0].name;
+      if (name === "open-science-host-message") {
+        discovered.add("mcp__open_science_host_message__send_message");
+      } else if (name === "open-science-reviewer") {
+        for (const tool of ["read_turn", "query_execution_log", "read_artifact", "submit_findings"])
+          discovered.add("mcp__open_science_reviewer__" + tool);
+      }
+    }
     for (const entry of sessionManager.getBranch()) {
       if (entry.type !== "message") continue;
       const message = entry.message;

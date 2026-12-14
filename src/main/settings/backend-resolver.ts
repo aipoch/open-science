@@ -90,6 +90,8 @@ export type AgentBackendResolutionContext = {
   includeSkillAndConnectorContext?: boolean
   forceCodexNativeResponsesCompatibility?: boolean
   isolateConfiguration?: boolean
+  // A restricted caller either owns a private profile or writes the final config itself.
+  opencodeProfile?: 'deferred' | Readonly<{ root: string }>
   // A disposable single-target runtime can set a process-wide output budget safely.
   useResolvedModelOutputLimit?: boolean
 }
@@ -191,6 +193,20 @@ export class AgentBackendResolver {
   private readonly ensureCodexSubscriptionHome: (
     transport: CodexSubscriptionTransport
   ) => Promise<void>
+  private subscriptionSetup?: { transport: CodexSubscriptionTransport; done: Promise<void> }
+
+  // Concurrent cold starts otherwise both replace config.toml on Windows.
+  // Coalesce only in-flight work, so later account/config changes are rechecked.
+  private prepareSubscriptionHome(transport: CodexSubscriptionTransport): Promise<void> {
+    const pending = this.subscriptionSetup
+    if (pending?.transport === transport) return pending.done
+    const prepare = (): Promise<void> => this.ensureCodexSubscriptionHome(transport)
+    const done = (pending ? pending.done.then(prepare, prepare) : prepare()).finally(() => {
+      if (this.subscriptionSetup?.done === done) this.subscriptionSetup = undefined
+    })
+    this.subscriptionSetup = { transport, done }
+    return done
+  }
 
   constructor(private readonly options: AgentBackendResolverOptions) {
     this.readSettings = options.readSettings
@@ -749,7 +765,7 @@ export class AgentBackendResolver {
         ? resolveEffectiveCodexSubscriptionTransport(target.provider)
         : undefined
     if (codexSubscriptionTransport) {
-      await this.ensureCodexSubscriptionHome(codexSubscriptionTransport)
+      await this.prepareSubscriptionHome(codexSubscriptionTransport)
     }
     const { replayDestination: subscriptionDestination, ...codexRoute } =
       (codexSubscriptionTransport
@@ -818,8 +834,14 @@ export class AgentBackendResolver {
         throw new Error('The Pi model bridge is unavailable.')
       }
       const codeBuddySession = framework.id === 'codebuddy' ? context.codeBuddySession : undefined
+      const opencodeProfile =
+        framework.id === 'opencode' && !includeSkillAndConnectorContext
+          ? context.opencodeProfile
+          : undefined
+      const configRoot =
+        typeof opencodeProfile === 'object' ? opencodeProfile.root : this.storageRoot
       const modelConfig = framework.prepareModelConfig(provider, {
-        storageRoot: this.storageRoot,
+        storageRoot: configRoot,
         ...(codeBuddySession ? { codeBuddySession } : {}),
         executablePath,
         ...(skillDiscovery ? { skillDiscovery } : {}),
@@ -839,6 +861,17 @@ export class AgentBackendResolver {
           ? { systemPromptAppends: persistentSystemPromptAppends }
           : {})
       })
+      // A fixed Reviewer has a private profile. Its native title request has no
+      // consumer. Deferred Side chats replace the entire agent map later.
+      if (
+        typeof opencodeProfile === 'object' &&
+        opencodeVersion === '1.19.5' &&
+        modelConfig.env?.OPENCODE_CONFIG_CONTENT
+      ) {
+        const config = JSON.parse(modelConfig.env.OPENCODE_CONFIG_CONTENT)
+        config.agent.title = { disable: true }
+        modelConfig.env.OPENCODE_CONFIG_CONTENT = JSON.stringify(config)
+      }
       if (codeBuddySession?.providerSessionId) {
         const legacy =
           provider.codeBuddySite && provider.type === 'codebuddy-subscription'
@@ -854,7 +887,9 @@ export class AgentBackendResolver {
           codeBuddySession.providerSessionId
         )
       }
-      await this.runtime.materializeAgentConfigFiles(modelConfig.configFiles)
+      if (opencodeProfile !== 'deferred') {
+        await this.runtime.materializeAgentConfigFiles(modelConfig.configFiles)
+      }
       const opencodeUsagePort =
         framework.id === 'opencode' && opencodeMajorVersion === 1
           ? await this.runtime.reserveOpenCodeUsagePort()
@@ -939,7 +974,7 @@ export class AgentBackendResolver {
               ...(opencodeVersion === '1.19.5'
                 ? {
                     opencodeDesktopPlugin: join(
-                      opencodeConfigDir(this.storageRoot),
+                      opencodeConfigDir(configRoot),
                       'open-science-managed',
                       desktopPluginFile
                     )
