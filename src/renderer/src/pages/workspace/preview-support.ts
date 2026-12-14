@@ -1,7 +1,14 @@
-import type { PreviewFileFormat } from '@/stores/preview-workbench-contract'
+import type { PreviewFileFormat, PreviewFileItem } from '@/stores/preview-workbench-contract'
 import { VIDEO_PREVIEW_MIME_BY_EXTENSION } from '../../../../shared/preview-resources'
 
 const videoMimeTypes = new Set(VIDEO_PREVIEW_MIME_BY_EXTENSION.values())
+
+// Restored Film tabs keep their player ID but not the duration from the original preview.
+export const isLocalFilmPreview = (item: PreviewFileItem): boolean =>
+  item.source === 'local' &&
+  item.format === 'html' &&
+  item.id.startsWith('research-video-') &&
+  item.id.endsWith('-player')
 
 // Single source of truth for which managed-file extensions the preview panel can render inline.
 // Add an entry here and a matching file renderer to light up a new previewable format.
