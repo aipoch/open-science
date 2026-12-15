@@ -290,6 +290,7 @@ export async function composeNotebookBridge({
         return effective.kind === 'specialist' ? [...new Set(effective.skillIds)] : []
       },
       networkAudit: notebookNetworkAuditWriter(configRoot),
+      readAuditNetworkMode: async () => (await settingsService.getNotebookNetwork()).mode,
       connectorService,
       computeService: agentComputeService,
       memoryService,

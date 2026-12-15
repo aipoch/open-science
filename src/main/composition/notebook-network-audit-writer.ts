@@ -1,4 +1,7 @@
-import type { NotebookNetworkAuditData } from '../../shared/notebook-network-audit'
+import type {
+  NotebookNetworkAuditData,
+  NotebookNetworkAuditPage
+} from '../../shared/notebook-network-audit'
 import { type NotebookNetworkAudit, notebookNetworkAudit } from '../notebook/network-audit'
 import { getProjectDbClient } from '../projects/prisma-client'
 
@@ -20,5 +23,51 @@ export function notebookNetworkAuditWriter(
         return { projectName: project?.name, sessionName: project?.sessions[0]?.title }
       }),
     flush: () => journal.flush()
+  }
+}
+
+export async function fillNetworkAuditNames(
+  root: string,
+  page: NotebookNetworkAuditPage
+): Promise<NotebookNetworkAuditPage> {
+  const missing = page.records.filter(({ data }) => !data.projectName || !data.sessionName)
+  if (!missing.length) return page
+  try {
+    const db = await getProjectDbClient(root)
+    const projects = await db.project.findMany({
+      where: { id: { in: [...new Set(missing.map(({ data }) => data.projectId))] } },
+      select: {
+        id: true,
+        name: true,
+        sessions: {
+          where: {
+            id: {
+              in: missing.filter(({ data }) => !data.sessionName).map(({ data }) => data.sessionId)
+            }
+          },
+          select: { id: true, title: true }
+        }
+      }
+    })
+    const byId = new Map(projects.map((project) => [project.id, project]))
+    return {
+      ...page,
+      records: page.records.map((record) => {
+        const { data } = record
+        const project = byId.get(data.projectId)
+        if (!project || (data.projectName && data.sessionName)) return record
+        return {
+          ...record,
+          data: {
+            ...data,
+            projectName: data.projectName || project.name,
+            sessionName:
+              data.sessionName || project.sessions.find(({ id }) => id === data.sessionId)?.title
+          }
+        }
+      })
+    }
+  } catch {
+    return page
   }
 }

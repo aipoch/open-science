@@ -982,7 +982,7 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
             : networkView.kind === 'domains'
               ? t('Agent & Notebook network')
               : networkView.kind === 'logs'
-                ? t('Notebook network logs')
+                ? t('Agent & Notebook network logs')
                 : t('Package mirror')
       }
     }

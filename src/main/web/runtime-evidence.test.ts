@@ -73,7 +73,12 @@ describe('Web runtime evidence branch admission', () => {
     expect(service.fetch).toHaveBeenCalledExactlyOnceWith(
       JSON.stringify(['project', 'session', scope.branchId]),
       input,
-      { invocationId: 'invocation', signal, sessionSlotKey: JSON.stringify(['project', 'session']) }
+      {
+        invocationId: 'invocation',
+        signal,
+        auditScope: { projectId: 'project', sessionId: 'session' },
+        sessionSlotKey: JSON.stringify(['project', 'session'])
+      }
     )
     const authorize = async (): Promise<boolean> => true
     await runtime.commit(scope, 'snapshot', authorize)

@@ -377,7 +377,7 @@ async function discover(input: SessionDiagnosticWorkerInput): Promise<Source[]> 
   })
   sources.push({
     id: 'network-logs',
-    name: 'Notebook network logs',
+    name: 'Agent & Notebook network logs',
     kind: 'network-log',
     root: input.configRoot,
     output: 'logs/network/notebook.json',

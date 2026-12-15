@@ -73,10 +73,8 @@ export const NotebookNetworkAccessSummary = ({
       ? [
           {
             icon: FileText,
-            title: t('Notebook network logs'),
-            description: t(
-              'Notebook gateway connections and connector calls, with their source and result.'
-            ),
+            title: t('Agent & Notebook network logs'),
+            description: t('Agent and Notebook network activity with its source and result.'),
             manage: true,
             actionLabel: t('Open'),
             onManage: onOpenLogs

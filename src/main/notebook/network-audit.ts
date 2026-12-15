@@ -32,6 +32,12 @@ const text = (value: unknown, limit = 512): string | undefined =>
 // Explicit projections keep credentials, URLs, code and untrusted extra fields out of the journal.
 export function projectNetworkAuditData(value: NotebookNetworkAuditData): NotebookNetworkAuditData {
   const common = {
+    actor:
+      value.actor === 'agent' || value.actor === 'notebook'
+        ? value.actor
+        : value.source === 'web' || (value.source === 'connector' && value.runtime !== 'repl')
+          ? ('agent' as const)
+          : ('notebook' as const),
     eventId: text(value.eventId) ?? randomUUID(),
     requestId: text(value.requestId) ?? '',
     projectId: text(value.projectId) ?? '',
@@ -69,26 +75,38 @@ export function projectNetworkAuditData(value: NotebookNetworkAuditData): Notebo
       outcome: value.outcome
     }
   }
-  return {
+  const outcome = ['connected', 'completed', 'failed', 'cancelled', 'timeout'].includes(
+    value.outcome ?? ''
+  )
+    ? value.outcome
+    : undefined
+  const destination = {
     ...common,
-    source: 'gateway',
     runtime: text(value.runtime) ?? '',
-    mode: value.mode,
     host: text(value.host) ?? '',
     port: value.port,
     protocol: value.protocol,
-    address: text(value.address),
-    decision: ['allowed', 'blocked'].includes(value.decision ?? '') ? value.decision : undefined,
-    outcome: ['connected', 'completed', 'failed', 'cancelled', 'timeout'].includes(
-      value.outcome ?? ''
-    )
-      ? value.outcome
-      : undefined,
-    reason: text(value.reason),
     statusCode:
       Number.isInteger(value.statusCode) && value.statusCode! >= 100 && value.statusCode! <= 599
         ? value.statusCode
         : undefined
+  }
+  if (value.source === 'web') {
+    return {
+      ...destination,
+      source: 'web',
+      mode: value.mode,
+      outcome: value.outcome
+    }
+  }
+  return {
+    ...destination,
+    source: 'gateway',
+    mode: value.mode,
+    address: text(value.address),
+    decision: ['allowed', 'blocked'].includes(value.decision ?? '') ? value.decision : undefined,
+    outcome,
+    reason: text(value.reason)
   }
 }
 
@@ -129,8 +147,11 @@ function parse(line: string): NotebookNetworkAuditRecord | undefined {
       )
         return undefined
     } else if (
-      (d.source !== undefined && d.source !== 'gateway') ||
-      !['strict', 'relaxed'].includes(d.mode) ||
+      (d.source !== undefined && d.source !== 'gateway' && d.source !== 'web') ||
+      (d.source === 'web'
+        ? (d.mode !== undefined && !['strict', 'relaxed'].includes(d.mode)) ||
+          !['completed', 'failed', 'cancelled', 'timeout'].includes(d.outcome)
+        : !['strict', 'relaxed'].includes(d.mode)) ||
       typeof d.host !== 'string' ||
       !['http', 'https'].includes(d.protocol) ||
       !Number.isInteger(d.port) ||
@@ -192,7 +213,7 @@ async function* lines(
 function validate(query: NotebookNetworkAuditQuery): void {
   if (!query || typeof query !== 'object' || Array.isArray(query))
     throw new Error('Invalid network log query')
-  if (query.source !== undefined && !['gateway', 'connector'].includes(query.source))
+  if (query.source !== undefined && !['gateway', 'connector', 'web'].includes(query.source))
     throw new Error('Invalid source')
   if (query.mode !== undefined && !['relaxed', 'strict'].includes(query.mode))
     throw new Error('Invalid mode')

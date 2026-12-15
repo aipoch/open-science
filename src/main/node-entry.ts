@@ -74,6 +74,7 @@ import { startDesktopRuntimeTransport } from './desktop-runtime-transport'
 import { initializeApplicationDiagnostics } from './diagnostics/startup'
 import { LocalePreferenceOwner } from './locale/owner'
 import { createNetworkCommandOwner } from './network-ipc'
+import { fillNetworkAuditNames } from './composition/notebook-network-audit-writer'
 import { createRemoteNotificationDelivery } from './notifications/desktop-delivery'
 import {
   configureOfficePreviewHost,
@@ -579,7 +580,7 @@ async function main(): Promise<void> {
     unsubscribeLocale = localeOwner.subscribe((snapshot) =>
       broadcastToRenderers('locale:changed', snapshot)
     )
-    const networkCommands = createNetworkCommandOwner()
+    const networkCommands = createNetworkCommandOwner(fillNetworkAuditNames)
     const { getProjectDbClient, disconnectProjectDbClient } =
       await import('./projects/prisma-client')
     disconnectDatabase = disconnectProjectDbClient

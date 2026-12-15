@@ -159,6 +159,9 @@ const MAX_CONTROL_INVOCATION_HISTORY = 256
 
 type NotebookLocalRpcServerOptions = {
   networkAudit?: Pick<NotebookNetworkAudit, 'record'>
+  readAuditNetworkMode?: () => Promise<
+    import('../../shared/notebook-network-settings').NotebookNetworkMode | undefined
+  >
   token?: string
   host?: string
   requestBytes?: number
@@ -763,6 +766,7 @@ class NotebookLocalRpcServer {
   private readonly isHostSkillsAvailable: NotebookLocalRpcServerOptions['isHostSkillsAvailable']
   private readonly transport: NotebookLocalRpcServerOptions['transport']
   private readonly networkAudit: NotebookLocalRpcServerOptions['networkAudit']
+  private readonly readAuditNetworkMode: NotebookLocalRpcServerOptions['readAuditNetworkMode']
   private readonly connectorService: NotebookLocalRpcServerOptions['connectorService']
   private readonly memoryService: NotebookLocalRpcServerOptions['memoryService']
   private readonly isMemoryEnabledForSession: NotebookLocalRpcServerOptions['isMemoryEnabledForSession']
@@ -875,6 +879,7 @@ class NotebookLocalRpcServer {
     this.resolveSpecialistSkillIds = options.resolveSpecialistSkillIds
     this.transport = options.transport
     this.networkAudit = options.networkAudit
+    this.readAuditNetworkMode = options.readAuditNetworkMode
     this.connectorService = options.connectorService
     this.memoryService = options.memoryService
     this.isMemoryEnabledForSession = options.isMemoryEnabledForSession
@@ -3209,6 +3214,13 @@ class NotebookLocalRpcServer {
       delete resolvedParams.executionInvocationId
       delete resolvedParams.registeredHelperSkillIds
       const authenticatedBinding = authenticatedSessionBinding
+      if (method === 'mcpCall') {
+        resolvedParams.auditActor = authenticatedBinding
+          ? authenticatedBinding.isControl || authenticatedBinding.delegatedNotebook
+            ? 'notebook'
+            : 'agent'
+          : undefined
+      }
       if (authenticatedBinding?.delegatedNotebook && isNotebookLocalRpcMethod(method)) {
         resolvedParams = {
           ...resolvedParams,
@@ -3943,6 +3955,17 @@ class NotebookLocalRpcServer {
       const args = isRecord(params.args) ? params.args : {}
       const sessionId = typeof params.sessionId === 'string' ? params.sessionId : undefined
       const projectId = typeof params.projectId === 'string' ? params.projectId : undefined
+      const actor =
+        params.auditActor === 'agent' || params.auditActor === 'notebook'
+          ? params.auditActor
+          : undefined
+      const shouldAudit = this.networkAudit && actor && projectId && sessionId
+      const mode =
+        params.networkMode === 'strict' || params.networkMode === 'relaxed'
+          ? params.networkMode
+          : shouldAudit && !params.auditRuntime
+            ? await this.readAuditNetworkMode?.().catch(() => undefined)
+            : undefined
       const startedAt = this.now()
       let outcome: NotebookConnectorAuditData['outcome'] = 'failed'
       const requests: ConnectorRequestAudit = { addresses: [], omitted: 0 }
@@ -3963,9 +3986,7 @@ class NotebookLocalRpcServer {
             },
             signal
           )
-        const result = await (this.networkAudit && projectId && sessionId
-          ? captureConnectorRequests(requests, call)
-          : call())
+        const result = await (shouldAudit ? captureConnectorRequests(requests, call) : call())
         // ConnectorService unwraps MCP errors before returning application data.
         outcome = 'completed'
         return result
@@ -3979,10 +4000,11 @@ class NotebookLocalRpcServer {
         }
         throw error
       } finally {
-        if (this.networkAudit && projectId && sessionId) {
+        if (this.networkAudit && actor && projectId && sessionId) {
           try {
             this.networkAudit.record({
               source: 'connector',
+              actor,
               connector: server,
               tool: toolMethod,
               httpAddresses: requests.addresses.length ? requests.addresses : undefined,
@@ -3993,10 +4015,7 @@ class NotebookLocalRpcServer {
               requestId: randomUUID(),
               notebookRunId:
                 typeof params.notebookRunId === 'string' ? params.notebookRunId : undefined,
-              mode:
-                params.networkMode === 'strict' || params.networkMode === 'relaxed'
-                  ? params.networkMode
-                  : undefined,
+              mode,
               outcome,
               durationMs: this.now() - startedAt
             })

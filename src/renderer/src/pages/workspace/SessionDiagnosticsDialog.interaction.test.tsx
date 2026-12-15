@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { fireEvent } from '@testing-library/react'
+import { fireEvent, screen } from '@testing-library/react'
 import { beforeEach, afterEach, expect, it, vi } from 'vitest'
 import { SessionDiagnosticsDialog } from './SessionDiagnosticsDialog'
 
@@ -570,7 +570,7 @@ it('keeps network logs unchecked until explicitly selected for this session', as
     ]
   })
   await render()
-  const network = checkbox('Notebook network logs')
+  const network = screen.getByRole('checkbox', { name: 'Agent & Notebook network logs' })
   expect(network.getAttribute('aria-checked')).toBe('false')
   await act(async () => fireEvent.click(button('Export')))
   expect(exportDiagnostics.mock.lastCall?.[0].selectedItems).toEqual([])

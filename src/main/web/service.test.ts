@@ -270,6 +270,29 @@ describe('durable fetch evidence and bounded results', () => {
     await service.fetch('other-session', { url: 'https://example.org/' })
     expect(transport).toHaveBeenCalledTimes(4)
   })
+  it('audits an Agent network fetch without recording the path, query or a cache hit', async () => {
+    const { store, transport } = await setup()
+    const record = vi.fn()
+    const service = new WebService({ store, transport, networkAudit: { record } })
+    const input = { url: 'https://example.org/private-path?q=private-query' }
+    const context = { auditScope: { projectId: 'project', sessionId: 'session' } }
+    const result = await service.fetch('evidence-scope', input, context)
+    await service.commitSnapshot('evidence-scope', result.document!.snapshot_id)
+    await service.fetch('evidence-scope', input, context)
+    expect(record).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        actor: 'agent',
+        source: 'web',
+        host: 'example.org',
+        port: 443,
+        protocol: 'https',
+        outcome: 'completed',
+        projectId: 'project',
+        sessionId: 'session'
+      })
+    )
+    expect(JSON.stringify(record.mock.calls)).not.toMatch(/private-path|private-query/)
+  })
   it('rejects corrupted persisted evidence without reaching the network', async () => {
     const { root, service, store } = await setup('original')
     const first = await service.fetch('session', { url: 'https://example.org/' })

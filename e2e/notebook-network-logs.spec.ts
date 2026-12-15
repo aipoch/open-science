@@ -3,8 +3,10 @@ import type { ElectronApplication } from 'playwright'
 import { mkdir, writeFile, realpath, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { x as extract } from 'tar'
+import { parse } from 'papaparse'
 import { tmpdir } from 'node:os'
 import type { NotebookNetworkAuditRecord } from '../src/shared/notebook-network-audit'
+import { createProjectDbClient } from '../src/main/projects/prisma-client'
 import { test } from './fixtures/electron-app'
 import { openSettingsPage } from './fixtures/settings-preferences'
 
@@ -22,7 +24,10 @@ test('switches between network log filters with one click and dismisses on leavi
   const mode = settings.getByLabel('Network mode', { exact: true })
   const decision = settings.getByLabel('Decision', { exact: true })
   const result = settings.getByLabel('Result', { exact: true })
-  const heading = settings.getByRole('heading', { name: 'Notebook network logs', exact: true })
+  const heading = settings.getByRole('heading', {
+    name: 'Agent & Notebook network logs',
+    exact: true
+  })
   await mode.click()
   await page.getByRole('menuitemradio', { name: 'Strict', exact: true }).click()
   await decision.click()
@@ -71,6 +76,28 @@ test('queries daily network logs on demand and confirms retention changes', asyn
   const application = (app as unknown as { application: ElectronApplication }).application
   const configRoot = await application.evaluate(() => process.env.OPEN_SCIENCE_CONFIG_ROOT!)
   expect(await realpath(configRoot)).toContain(await realpath(tmpdir()))
+  const db = createProjectDbClient(configRoot)
+  try {
+    await db.project.create({
+      data: {
+        id: 'audit-project',
+        name: 'Current project',
+        sessions: {
+          create: {
+            id: 'audit-session',
+            number: 4100,
+            title: 'Current session',
+            status: 'idle',
+            presentedStatus: 'idle',
+            createdAtMs: Date.now(),
+            updatedAtMs: Date.now()
+          }
+        }
+      }
+    })
+  } finally {
+    await db.$disconnect()
+  }
   const dir = join(configRoot, 'logs/network')
   await mkdir(dir, { recursive: true })
   const now = new Date().toISOString()
@@ -103,6 +130,7 @@ test('queries daily network logs on demand and confirms retention changes', asyn
       ...row('strict', 'connector-run'),
       data: {
         source: 'connector' as const,
+        actor: 'agent' as const,
         requestId: 'call',
         eventId: 'call',
         projectId: 'audit-project',
@@ -132,21 +160,48 @@ test('queries daily network logs on demand and confirms retention changes', asyn
   const page = app.page
   const settings = await openSettingsPage(page, 'Network')
   await expect(
-    page.getByRole('dialog', { name: 'Notebook network logs', exact: true })
+    page.getByRole('dialog', { name: 'Agent & Notebook network logs', exact: true })
   ).toHaveCount(0)
   const access = settings.getByRole('region', { name: 'Agent & Notebook network', exact: true })
   await access.getByRole('button', { name: 'Open', exact: true }).click()
   const logsPage = settings.getByRole('heading', {
-    name: 'Notebook network logs',
+    name: 'Agent & Notebook network logs',
     level: 1,
     exact: true
   })
   await expect(logsPage).toBeVisible()
   await expect(
-    page.getByRole('dialog', { name: 'Notebook network logs', exact: true })
+    settings.getByText(/Agent web fetches follow public-web rules independently/)
+  ).toBeVisible()
+  await expect(
+    page.getByRole('dialog', { name: 'Agent & Notebook network logs', exact: true })
   ).toHaveCount(0)
   await expect(settings.getByRole('cell', { name: 'run-strict', exact: true })).toBeVisible()
   await expect(settings.getByRole('cell', { name: 'run-relaxed', exact: true })).toBeVisible()
+  const strictRow = settings.getByRole('row').filter({ hasText: 'run-strict' })
+  const relaxedRow = settings.getByRole('row').filter({ hasText: 'run-relaxed' })
+  const table = settings.getByRole('table')
+  const headers = table.getByRole('columnheader')
+  const projectColumn = (await headers.allTextContents()).indexOf('Project ID')
+  expect(projectColumn).toBeGreaterThanOrEqual(0)
+  await expect(headers.nth(projectColumn + 1)).toHaveText('Project name')
+  await expect(headers.nth(projectColumn + 2)).toHaveText('Session ID')
+  await expect(headers.nth(projectColumn + 3)).toHaveText('Session name')
+  const identityCells = strictRow.getByRole('cell')
+  await expect(identityCells.nth(projectColumn)).toHaveText('audit-project')
+  await expect(identityCells.nth(projectColumn + 1)).toHaveText('Current project')
+  await expect(identityCells.nth(projectColumn + 2)).toHaveText('audit-session')
+  await expect(identityCells.nth(projectColumn + 3)).toHaveText('Current session')
+  const notebookChip = strictRow.getByText('Notebook', { exact: true })
+  const gatewayChip = strictRow.getByText('Sandbox gateway', { exact: true })
+  await expect(notebookChip).toBeVisible()
+  await expect(gatewayChip).toHaveClass((await notebookChip.getAttribute('class')) ?? '')
+  await expect(strictRow.getByText('Strict', { exact: true })).toHaveClass(
+    /notebook-network-strict/
+  )
+  await expect(relaxedRow.getByText('Relaxed', { exact: true })).toHaveClass(
+    /notebook-network-relaxed/
+  )
   const source = settings.getByRole('button', { name: 'Log source', exact: true })
   await source.click()
   await page.getByRole('menuitemradio', { name: 'Connector', exact: true }).click()
@@ -154,6 +209,7 @@ test('queries daily network logs on demand and confirms retention changes', asyn
   await expect(settings.locator('tbody tr')).toHaveCount(1)
   for (const label of [
     'pubmed',
+    'Agent',
     'search_articles',
     'https://first.test',
     'https://second.test',
@@ -161,10 +217,26 @@ test('queries daily network logs on demand and confirms retention changes', asyn
     'Captured project',
     'Captured session'
   ])
-    await expect(settings.getByText(label, { exact: true })).toBeVisible()
-  await settings.getByText('https://first.test', { exact: true }).hover()
+    await expect(settings.getByRole('table').getByText(label, { exact: true })).toBeVisible()
+  const addressCell = table.getByText('https://first.test', { exact: true })
+  await addressCell.scrollIntoViewIfNeeded()
+  await logsPage.hover()
+  await addressCell.hover({ position: { x: 12, y: 7 } })
   await expect(page.getByRole('tooltip')).toHaveText('https://first.test')
+  await expect(settings.locator('tbody').getByText('Agent', { exact: true })).toHaveClass(
+    (await settings
+      .locator('tbody')
+      .getByText('Connector', { exact: true })
+      .getAttribute('class')) ?? ''
+  )
   await settings.screenshot({ path: testInfo.outputPath('connector-source.png') })
+  await table
+    .getByRole('columnheader', { name: 'Session name', exact: true })
+    .scrollIntoViewIfNeeded()
+  await settings.screenshot({ path: testInfo.outputPath('network-log-name-columns.png') })
+  await table.evaluate((node) => {
+    node.parentElement!.scrollLeft = 0
+  })
   await source.click()
   await page.getByRole('menuitemradio', { name: 'All sources', exact: true }).click()
   await settings.getByRole('button', { name: 'Search', exact: true }).click()
@@ -211,7 +283,6 @@ test('queries daily network logs on demand and confirms retention changes', asyn
     footerBox!.y + footerBox!.height / 2,
     0
   )
-  const table = settings.getByRole('table')
   const header = table.getByRole('columnheader').first()
   const headerBox = await header.boundingBox()
   expect(
@@ -276,6 +347,35 @@ test('queries daily network logs on demand and confirms retention changes', asyn
   await submit.click()
   await expect(settings.getByRole('cell', { name: 'run-relaxed', exact: true })).toHaveCount(0)
   await expect(settings.getByRole('cell', { name: 'run-strict', exact: true })).toBeVisible()
+  const csvPath = testInfo.outputPath('filtered-network-logs.csv')
+  await application.evaluate(({ dialog }, path) => {
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: path })
+  }, csvPath)
+  const exportCsv = settings.getByRole('button', { name: 'Export CSV', exact: true })
+  await expect(exportCsv).toHaveText('')
+  const exportBox = await exportCsv.boundingBox()
+  expect(exportBox!.x).toBeGreaterThanOrEqual(footerBox!.x + footerBox!.width)
+  expect(exportBox!.height).toBeCloseTo(footerBox!.height, 0)
+  expect(exportBox!.width).toBeCloseTo(exportBox!.height, 0)
+  await exportCsv.hover()
+  await expect(page.getByRole('tooltip')).toHaveText(
+    'Export all logs matching the applied filters as CSV.'
+  )
+  await settings.screenshot({ path: testInfo.outputPath('network-log-csv-export.png') })
+  await exportCsv.click()
+  await expect(exportCsv).toBeEnabled()
+  const csv = parse<Record<string, string>>(await readFile(csvPath, 'utf8'), { header: true })
+  expect(csv.errors).toEqual([])
+  expect(csv.data.map((row) => row['Notebook run ID'])).toEqual([
+    'connector-run',
+    'run-strict',
+    'run-older'
+  ])
+  expect(csv.data[0]).toMatchObject({
+    'Network mode': 'Strict',
+    'Project name': 'Captured project',
+    'Session name': 'Captured session'
+  })
   const empty = settings.getByText('No matching network records.', { exact: true })
   await advanced.click()
   await sessionFilter.fill('other-session')
@@ -309,6 +409,17 @@ test('queries daily network logs on demand and confirms retention changes', asyn
   await expect(retentionFilter).toHaveText('30')
   await settings.getByRole('button', { name: 'Back to network', exact: true }).click()
   await expect(access.getByRole('button', { name: 'Open', exact: true })).toBeVisible()
+  await access.getByRole('button', { name: 'Manage access', exact: true }).click()
+  await expect(
+    settings.getByRole('radiogroup', { name: 'Select a network mode to confirm' })
+  ).toHaveAccessibleDescription(/Relaxed and Strict modes apply only to the Notebook sandbox/)
+  await settings.getByRole('radio', { name: 'Strict', exact: true }).click()
+  const confirmation = settings.getByRole('region', { name: 'Confirm network mode change' })
+  await expect(confirmation).toContainText('Notebook follows the full Strict whitelist.')
+  await expect(confirmation).toContainText('Agent network access stays relaxed.')
+  await expect(confirmation).toContainText('only HTTP rules shared with Agents')
+  await settings.screenshot({ path: testInfo.outputPath('strict-network-confirmation.png') })
+  await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click()
   await settings.getByRole('button', { name: 'Close settings', exact: true }).click()
   const archivePath = testInfo.outputPath('network-diagnostics.tar.gz')
   await application.evaluate(({ dialog }, path) => {
@@ -317,7 +428,10 @@ test('queries daily network logs on demand and confirms retention changes', asyn
   const general = await openSettingsPage(page, 'General')
   await general.getByRole('button', { name: 'Export diagnostics…', exact: true }).click()
   const diagnostics = page.getByRole('dialog', { name: 'Export diagnostics', exact: true })
-  const network = diagnostics.getByRole('checkbox', { name: 'Notebook network logs', exact: true })
+  const network = diagnostics.getByRole('checkbox', {
+    name: 'Agent & Notebook network logs',
+    exact: true
+  })
   await expect(network).toBeEnabled()
   await expect(network).not.toBeChecked()
   const selected = diagnostics.getByRole('checkbox', { checked: true })
@@ -338,6 +452,7 @@ test('queries daily network logs on demand and confirms retention changes', asyn
     expect.objectContaining({
       data: expect.objectContaining({
         source: 'connector',
+        actor: 'agent',
         connector: 'pubmed',
         tool: 'search_articles',
         httpAddresses: ['https://first.test', 'https://second.test'],

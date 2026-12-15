@@ -47,6 +47,7 @@ export class WebRuntimeEvidence {
       input,
       {
         ...context,
+        auditScope: { projectId: scope.projectId, sessionId: scope.sessionId },
         sessionSlotKey: webEvidenceScope(scope.projectId, scope.sessionId)
       }
     )

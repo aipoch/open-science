@@ -1,6 +1,9 @@
 import type { NotebookNetworkMode } from './notebook-network-settings'
 
+export type NetworkAuditActor = 'agent' | 'notebook'
+
 type AuditContext = {
+  actor?: NetworkAuditActor
   eventId?: string
   requestId: string
   projectId: string
@@ -50,6 +53,13 @@ export type NotebookNetworkAuditData =
         source?: 'gateway'
         outcome?: 'connected' | 'completed' | 'failed' | 'cancelled' | 'timeout'
       })
+  | (AuditContext &
+      Omit<GatewayFields, 'mode' | 'decision'> & {
+        source: 'web'
+        mode?: NotebookNetworkMode
+        decision?: never
+        outcome: NotebookConnectorAuditData['outcome']
+      })
   | NotebookConnectorAuditData
 export type NotebookNetworkAuditRecord = {
   t: string
@@ -59,7 +69,7 @@ export type NotebookNetworkAuditRecord = {
   data: NotebookNetworkAuditData
 }
 export type NotebookNetworkAuditQuery = {
-  source?: 'gateway' | 'connector'
+  source?: 'gateway' | 'connector' | 'web'
   mode?: NotebookNetworkMode
   projectId?: string
   sessionId?: string

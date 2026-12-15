@@ -607,7 +607,7 @@ describe('Notebook network entry', () => {
     const entry = networkEntry()
     expect(entry.querySelectorAll('li')).toHaveLength(4)
     const logRow = [...entry.querySelectorAll('li')].find((row) =>
-      row.textContent?.includes('Notebook network logs')
+      row.textContent?.includes('Agent & Notebook network logs')
     )!
     expect(logRow).toBeTruthy()
     expect(logRow.querySelector('button')?.textContent).toContain('Open')

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
-import { Check, ChevronDown, SlidersHorizontal } from 'lucide-react'
+import { Check, ChevronDown, Download, LoaderCircle, SlidersHorizontal } from 'lucide-react'
+import { unparse } from 'papaparse'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import {
@@ -33,6 +34,8 @@ import type {
 } from '../../../../shared/notebook-network-audit'
 
 const fieldClass = 'w-44 max-w-full'
+const chipClass = 'inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-[0.7rem] font-medium'
+const neutralChipClass = `${chipClass} bg-muted-foreground/12 text-foreground`
 const retentionPresets = [7, 15, 30, 90, 180, 365]
 
 function localMinute(date: Date): string {
@@ -136,6 +139,7 @@ function NetworkLogContent(): React.JSX.Element {
   const [openFilter, setOpenFilter] = useState<FilterKey | null>(null)
   const [range, setRange] = useState(lastSevenDays)
   const [advanced, setAdvanced] = useState(false)
+  const [exporting, setExporting] = useState(false)
   const [days, setDays] = useState('90'),
     [saving, setSaving] = useState(false)
   const mounted = useRef(true),
@@ -199,7 +203,7 @@ function NetworkLogContent(): React.JSX.Element {
       if (mounted.current) setSaving(false)
     }
   }
-  const sources = { gateway: t('Sandbox gateway'), connector: t('Connector') }
+  const sources = { gateway: t('Sandbox gateway'), connector: t('Connector'), web: t('Web fetch') }
   const outcomes = {
     connected: t('Connected'),
     completed: t('Completed'),
@@ -222,6 +226,93 @@ function NetworkLogContent(): React.JSX.Element {
         ? record.data.outcome
         : (record.data.outcome ?? record.data.decision)
     return value ? labels[value] : t('Unknown')
+  }
+  const headers = [
+    t('Time'),
+    t('Initiated by'),
+    t('Log source'),
+    t('Network mode'),
+    t('Target'),
+    t('Project ID'),
+    t('Project name'),
+    t('Session ID'),
+    t('Session name'),
+    t('Notebook run ID'),
+    t('Result')
+  ]
+  const actorText = ({ actor }: NotebookNetworkAuditRecord['data']): string =>
+    actor === 'agent' ? t('Agent') : t('Notebook')
+  const modeText = ({ mode }: NotebookNetworkAuditRecord['data']): string =>
+    mode === 'strict' ? t('Strict') : mode === 'relaxed' ? t('Relaxed') : ''
+  const omittedText = (count: number): string =>
+    t('{{count}} HTTP addresses omitted', {
+      count,
+      defaultValue_one: '{{count}} HTTP address omitted'
+    })
+  const exportLogs = async (): Promise<void> => {
+    const query = applied.current
+    setExporting(true)
+    setError(undefined)
+    try {
+      // Keep CSV fields literal when opened in a spreadsheet, including values with leading spaces.
+      const csv = { escapeFormulae: /^[\s\uFEFF]*[=+\-@\t\r]/u }
+      const chunks = ['\uFEFF' + unparse([headers], csv)]
+      const warnings = new Set<string>()
+      let cursor: string | undefined
+      do {
+        const result = await readWithDeadline(
+          () => window.api.network.queryNotebookLogs({ ...query, limit: 200, cursor }),
+          30_000
+        )
+        if (!mounted.current) return
+        const rows = result.records.map((record) => {
+          const { data } = record
+          const target =
+            data.source === 'connector'
+              ? [
+                  data.connector,
+                  data.tool,
+                  ...(data.httpAddresses ?? []),
+                  data.httpAddressesOmitted ? omittedText(data.httpAddressesOmitted) : ''
+                ]
+                  .filter(Boolean)
+                  .join('\n')
+              : formatGatewayAuditAddress(data)
+          return [
+            record.t,
+            actorText(data),
+            sources[data.source ?? 'gateway'],
+            modeText(data),
+            target,
+            data.projectId,
+            data.projectName ?? '',
+            data.sessionId,
+            data.sessionName ?? '',
+            data.notebookRunId ?? '',
+            resultText(record)
+          ]
+        })
+        if (rows.length) chunks.push('\r\n', unparse(rows, csv))
+        result.warnings.forEach((warning) => warnings.add(warning))
+        if (result.cursor && result.cursor === cursor) throw new Error('Invalid export cursor')
+        cursor = result.cursor
+      } while (cursor)
+      if (warnings.size && applied.current === query) {
+        setPage(
+          (current) =>
+            current && { ...current, warnings: [...new Set([...current.warnings, ...warnings])] }
+        )
+      }
+      await window.api.saveBlobFile({
+        suggestedName: 'network-logs.csv',
+        mimeType: 'text/csv',
+        data: new TextEncoder().encode(chunks.join('')).buffer
+      })
+    } catch {
+      if (mounted.current) setError(t('Could not export network logs.'))
+    } finally {
+      if (mounted.current) setExporting(false)
+    }
   }
   const field = (
     key: 'address' | 'projectId' | 'sessionId' | 'notebookRunId',
@@ -354,19 +445,10 @@ function NetworkLogContent(): React.JSX.Element {
         ) : null}
         <div aria-busy={busy} className="min-h-24 min-w-0 flex-1 overflow-auto rounded-lg">
           <TooltipProvider delayDuration={300}>
-            <table className="min-w-[60rem] w-full border-collapse text-left text-xs">
+            <table className="min-w-[76rem] w-full border-collapse text-left text-xs">
               <thead className="sticky top-0 z-10 bg-muted">
                 <tr>
-                  {[
-                    t('Time'),
-                    t('Log source'),
-                    t('Network mode'),
-                    t('Target'),
-                    t('Project ID'),
-                    t('Session ID'),
-                    t('Notebook run ID'),
-                    t('Result')
-                  ].map((label) => (
+                  {headers.map((label) => (
                     <th key={label} className="p-2 font-medium">
                       {label}
                     </th>
@@ -383,26 +465,23 @@ function NetworkLogContent(): React.JSX.Element {
                       {new Date(record.t).toLocaleString(i18n.language)}
                     </td>
                     <td className="p-2">
-                      <span
-                        className={`inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-[0.7rem] font-medium ${
-                          record.data.source === 'connector'
-                            ? 'bg-status-success-surface text-status-success-foreground'
-                            : 'bg-status-info-surface text-status-info-foreground'
-                        }`}
-                      >
+                      <span className={neutralChipClass}>{actorText(record.data)}</span>
+                    </td>
+                    <td className="p-2">
+                      <span className={neutralChipClass}>
                         {sources[record.data.source ?? 'gateway']}
                       </span>
                     </td>
                     <td className="p-2">
                       {record.data.mode ? (
                         <span
-                          className={`inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-[0.7rem] font-medium ${
+                          className={`${chipClass} ${
                             record.data.mode === 'strict'
                               ? 'notebook-network-strict'
                               : 'notebook-network-relaxed'
                           }`}
                         >
-                          {record.data.mode === 'strict' ? t('Strict') : t('Relaxed')}
+                          {modeText(record.data)}
                         </span>
                       ) : (
                         '—'
@@ -430,24 +509,17 @@ function NetworkLogContent(): React.JSX.Element {
                       ))}
                       {record.data.source === 'connector' && record.data.httpAddressesOmitted ? (
                         <div className="text-muted-foreground">
-                          {t('{{count}} HTTP addresses omitted', {
-                            count: record.data.httpAddressesOmitted,
-                            defaultValue_one: '{{count}} HTTP address omitted'
-                          })}
+                          {omittedText(record.data.httpAddressesOmitted)}
                         </div>
                       ) : null}
                     </td>
-                    <td className="max-w-40 p-2">
-                      <div className="break-all">{record.data.projectId}</div>
-                      <div className="mt-0.5 break-words text-muted-foreground">
-                        {record.data.projectName || '—'}
-                      </div>
+                    <td className="min-w-24 max-w-40 break-all p-2">{record.data.projectId}</td>
+                    <td className="min-w-32 max-w-56 break-words p-2">
+                      {record.data.projectName || '—'}
                     </td>
-                    <td className="max-w-40 p-2">
-                      <div className="break-all">{record.data.sessionId}</div>
-                      <div className="mt-0.5 break-words text-muted-foreground">
-                        {record.data.sessionName || '—'}
-                      </div>
+                    <td className="min-w-24 max-w-40 break-all p-2">{record.data.sessionId}</td>
+                    <td className="min-w-32 max-w-56 break-words p-2">
+                      {record.data.sessionName || '—'}
                     </td>
                     <td className="max-w-32 break-all p-2">{record.data.notebookRunId ?? '—'}</td>
                     <td className="p-2">{resultText(record)}</td>
@@ -460,8 +532,17 @@ function NetworkLogContent(): React.JSX.Element {
             <p className="p-4 text-sm text-muted-foreground">{t('No matching network records.')}</p>
           ) : null}
         </div>
-        <div className="sticky bottom-0 z-20 flex shrink-0 items-center justify-end gap-3">
-          <div className="ms-auto flex items-center gap-3">
+        <div className="sticky bottom-0 z-20 flex shrink-0 flex-wrap items-center justify-end gap-3">
+          {page?.cursor ? (
+            <Button
+              variant="outline"
+              disabled={busy}
+              onClick={() => void load({ ...applied.current, cursor: page.cursor }, true)}
+            >
+              {t('Load more')}
+            </Button>
+          ) : null}
+          <div className="flex items-center gap-3">
             <label htmlFor="network-log-days" className="text-xs text-muted-foreground">
               {t('Retention days')}
             </label>
@@ -488,16 +569,34 @@ function NetworkLogContent(): React.JSX.Element {
               </SelectContent>
             </Select>
           </div>
-          {page?.cursor ? (
-            <Button
-              className="ms-auto"
-              variant="outline"
-              disabled={busy}
-              onClick={() => void load({ ...applied.current, cursor: page.cursor }, true)}
-            >
-              {t('Load more')}
-            </Button>
-          ) : null}
+          <TooltipProvider>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span className="inline-flex">
+                  <Button
+                    variant="outline"
+                    size="icon"
+                    aria-label={t('Export CSV')}
+                    aria-busy={exporting}
+                    disabled={busy || exporting || !(page?.records.length || page?.cursor)}
+                    onClick={() => void exportLogs()}
+                  >
+                    {exporting ? (
+                      <LoaderCircle
+                        aria-hidden="true"
+                        className="animate-spin motion-reduce:animate-none"
+                      />
+                    ) : (
+                      <Download aria-hidden="true" />
+                    )}
+                  </Button>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent side="top">
+                {t('Export all logs matching the applied filters as CSV.')}
+              </TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
         </div>
       </div>
     </>
@@ -509,9 +608,14 @@ export function NotebookNetworkLogs(): React.JSX.Element {
   return (
     <div className="flex h-full flex-col gap-4 p-5">
       <div>
-        <h1 className="text-lg font-medium">{t('Notebook network logs')}</h1>
+        <h1 className="text-lg font-medium">{t('Agent & Notebook network logs')}</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          {t('Notebook gateway connections and connector calls, with their source and result.')}
+          {t('Agent and Notebook network activity with its source and result.')}
+        </p>
+        <p className="mt-1 text-sm text-muted-foreground">
+          {t(
+            'Agent web fetches follow public-web rules independently of Relaxed and Strict modes and show “—” under Network mode. Agent connector calls show the mode set at the time of the call for reference.'
+          )}
         </p>
         <p className="mt-1 text-sm text-muted-foreground">
           {t('Every 3 days, logs older than the configured retention period are deleted.')}

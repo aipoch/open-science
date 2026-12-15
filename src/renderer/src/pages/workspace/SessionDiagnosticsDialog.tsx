@@ -302,7 +302,7 @@ export const SessionDiagnosticsDialog = ({
           .map((item) =>
             single(
               item,
-              t('Notebook network logs'),
+              t('Agent & Notebook network logs'),
               t(
                 'Includes redacted addresses, connector and tool names, project and session names, and execution identifiers within the selected scope.'
               )

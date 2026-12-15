@@ -802,7 +802,7 @@ it.each([
     'relaxed',
     'Strict',
     'Trusted unsafe networks',
-    'Strict mode uses a whitelist. Connections outside it will be blocked without requesting authorization.'
+    'Notebook follows the full Strict whitelist. Unlisted destinations are blocked without requesting authorization.'
   ],
   ['strict', 'Relaxed', 'Strict whitelist', 'Network access will expand.']
 ] as const)(
@@ -810,10 +810,17 @@ it.each([
   async (mode, target, list, impact) => {
     useSettingsStore.setState({ notebookNetwork: { ...DEFAULT_NOTEBOOK_NETWORK_SETTINGS, mode } })
     await act(async () => root.render(<NotebookNetworkDomainsForm />))
+    const scope = container.querySelector('[role="radiogroup"]')?.getAttribute('aria-describedby')
+    expect(document.getElementById(scope!)?.textContent).toContain(
+      'Relaxed and Strict modes apply only to the Notebook sandbox in all projects. Agent web fetches follow public-web rules, connector calls follow connector permissions, and remote HTTP model endpoints require a trusted address.'
+    )
     await act(async () => modeRadio(target).click())
     expect(useSettingsStore.getState().setNotebookNetwork).not.toHaveBeenCalled()
     expect(container.querySelector(`[aria-label="${list}"]`)).not.toBeNull()
     expect(modePanel()?.textContent).toContain(impact)
+    expect(modePanel()?.textContent?.includes('only HTTP rules shared with Agents')).toBe(
+      target === 'Strict'
+    )
     expect(modePanel()?.textContent).toContain('Not yet applied')
     expect(container.textContent).toContain(
       mode === 'relaxed' ? 'Current: Relaxed' : 'Current: Strict'

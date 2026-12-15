@@ -128,14 +128,36 @@ describe('Notebook network audit', () => {
     for (const key of ['args', 'host', 'protocol', 'port', 'decision'])
       expect(selected.records[0].data).not.toHaveProperty(key)
     expect(await readFile(path, 'utf8')).not.toContain('secret')
-    expect((await store.query({ source: 'gateway' })).records.map((r) => r.data.source)).toEqual([
-      'gateway'
-    ])
+    expect((await store.query({ source: 'gateway' })).records[0].data).toMatchObject({
+      source: 'gateway',
+      actor: 'notebook'
+    })
     expect((await store.query({ source: 'connector', address: 'example' })).records).toEqual([])
     expect(
       (await store.query({ source: 'connector', address: 'pubmed.test' })).records
     ).toHaveLength(1)
     await expect(store.query({ source: 'bogus' as never })).rejects.toThrow()
+  })
+  it('records Agent web fetch targets alongside Notebook gateway records', async () => {
+    const { store } = await setup()
+    store.record(entry)
+    store.record({
+      source: 'web',
+      actor: 'agent',
+      projectId: entry.projectId,
+      sessionId: entry.sessionId,
+      requestId: 'web-request',
+      runtime: 'web',
+      host: 'example.net',
+      port: 443,
+      protocol: 'https',
+      outcome: 'completed'
+    })
+    const page = await store.query({ source: 'web', address: 'https://example.net:443' })
+    expect(page.records.map(({ data }) => data)).toEqual([
+      expect.objectContaining({ source: 'web', actor: 'agent', requestId: 'web-request' })
+    ])
+    expect((await store.query({ source: 'web', decision: 'allowed' })).records).toEqual([])
   })
   it('matches pasted gateway URLs, host names, resolved IPs and ports', async () => {
     const { store } = await setup()

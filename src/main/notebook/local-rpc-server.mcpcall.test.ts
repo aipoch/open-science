@@ -170,6 +170,7 @@ describe('mcpCall RPC', () => {
     expect(entries[1]).toMatchObject({ notebookRunId: 'next-run', mode: 'relaxed' })
     expect(entries[0]).toMatchObject({
       source: 'connector',
+      actor: 'notebook',
       httpAddresses: [
         'https://first.test',
         'https://second.test',
@@ -282,6 +283,7 @@ describe('mcpCall RPC', () => {
     server = new NotebookLocalRpcServer({} as never, {
       transport: 'tcp',
       connectorService,
+      readAuditNetworkMode: async () => 'strict',
       networkAudit: { record }
     })
     const { endpoint, token } = await sessionConnection(server)
@@ -292,6 +294,8 @@ describe('mcpCall RPC', () => {
       body: JSON.stringify({
         method: 'mcpCall',
         params: {
+          auditActor: 'notebook',
+          networkMode: 'relaxed',
           server: 'structures',
           method: 'omnipath_query_regulation',
           args: { accession: 'P00533', direction: 'upstream' }
@@ -310,7 +314,9 @@ describe('mcpCall RPC', () => {
       await vi.waitFor(() => expect(fetchImpl.mock.calls[0][1]?.signal?.aborted).toBe(true))
     }
     await vi.waitFor(() =>
-      expect(record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ outcome }))
+      expect(record).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ actor: 'agent', mode: 'strict', outcome })
+      )
     )
   })
 

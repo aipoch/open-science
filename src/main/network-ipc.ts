@@ -27,8 +27,14 @@ type NetworkIpcDiagnostics = Readonly<{
 // Network status for the settings Network panel. getInfo answers from local OS state (no
 // internet required); checkConnectivity is a real end-to-end HTTPS probe reused from the
 // onboarding environment check, so it can tell "internet broken" apart from "link is up".
-const createNetworkCommandOwner = (): NetworkCommandOwner => ({
-  queryNotebookLogs: (query) => notebookNetworkAudit(resolveConfigRoot()).query(query),
+const createNetworkCommandOwner = (
+  fillNames?: (root: string, page: NotebookNetworkAuditPage) => Promise<NotebookNetworkAuditPage>
+): NetworkCommandOwner => ({
+  async queryNotebookLogs(query) {
+    const root = resolveConfigRoot()
+    const page = await notebookNetworkAudit(root).query(query)
+    return fillNames ? fillNames(root, page) : page
+  },
   setNotebookLogRetention: (days) => notebookNetworkAudit(resolveConfigRoot()).setRetention(days),
   async getInfo() {
     const operation = startDiagnosticOperation(createLogger('network'), {

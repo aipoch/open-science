@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
+import type { NotebookNetworkAuditData } from '../../shared/notebook-network-audit'
+import type { NotebookNetworkAudit } from '../notebook/network-audit'
 import {
   fetchInputSchema,
   webResultSchema,
@@ -16,8 +18,11 @@ import { WebSessionSlots } from './limits'
 
 import type { WebSearchContext } from './search-service'
 
-export type WebFetchContext = WebSearchContext
+export type WebFetchContext = WebSearchContext & {
+  auditScope?: { projectId: string; sessionId: string }
+}
 export type WebServiceOptions = {
+  networkAudit?: Pick<NotebookNetworkAudit, 'record'>
   store: WebSnapshotStore
   transport?: WebTransport
   deadlineMs?: number
@@ -115,7 +120,7 @@ export class WebService {
           cacheHit = !!snapshot
         }
         if (!snapshot) {
-          const resource = await this.transport(url!, signal)
+          const resource = await this.fetchResource(url!, signal, timeout, context, invocationId)
           signal.throwIfAborted()
           const extraction = await extractWebResource(resource, signal)
           signal.throwIfAborted()
@@ -224,6 +229,39 @@ export class WebService {
         status: 'error',
         error: { code: failure.code, retryable: failure.retryable }
       })
+    }
+  }
+
+  private async fetchResource(
+    url: string,
+    signal: AbortSignal,
+    timeout: AbortSignal,
+    context: WebFetchContext,
+    requestId: string
+  ): ReturnType<WebTransport> {
+    const began = performance.now()
+    let outcome: Extract<NotebookNetworkAuditData, { source: 'web' }>['outcome'] = 'completed'
+    try {
+      return await this.transport(url, signal)
+    } catch (error) {
+      outcome = context.signal?.aborted ? 'cancelled' : timeout.aborted ? 'timeout' : 'failed'
+      throw error
+    } finally {
+      if (this.options.networkAudit && context.auditScope) {
+        const destination = new URL(url)
+        this.options.networkAudit.record({
+          ...context.auditScope,
+          actor: 'agent',
+          source: 'web',
+          runtime: 'web',
+          requestId,
+          host: destination.hostname,
+          port: Number(destination.port || (destination.protocol === 'https:' ? 443 : 80)),
+          protocol: destination.protocol === 'https:' ? 'https' : 'http',
+          outcome,
+          durationMs: performance.now() - began
+        })
+      }
     }
   }
 }

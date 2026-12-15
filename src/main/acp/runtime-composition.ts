@@ -10,6 +10,7 @@ import { sanitizeRawToolPayload, sanitizeToolContent } from '../../shared/tool-d
 import { SearchService } from '../web/search-service'
 import { WebSessionSlots } from '../web/limits'
 import { WebService } from '../web/service'
+import { notebookNetworkAuditWriter } from '../composition/notebook-network-audit-writer'
 import { getWebSnapshotStore } from '../web/snapshot-store'
 import { WebEvidenceLifecycle } from '../web/evidence-lifecycle'
 import { WebRuntimeEvidence } from '../web/runtime-evidence'
@@ -372,6 +373,7 @@ const createAcpRuntime = ({
   const webSnapshots = getWebSnapshotStore(join(dataRoot, 'web-evidence'))
   const webSearchService = new SearchService({ sessionSlots: webSessionSlots })
   const webService = new WebService({
+    networkAudit: notebookNetworkAuditWriter(configRoot),
     sessionSlots: webSessionSlots,
     store: webSnapshots
   })
