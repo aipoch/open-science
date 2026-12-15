@@ -40,6 +40,7 @@ vi.mock('@/lib/session-fork', () => ({
 }))
 
 import { ConversationPanel } from './ConversationPanel'
+import { PackageGuideActions } from './previews/PackageGuidePreview'
 import { TabPresentationContext } from './workspace-tab-presentation'
 import type { DictationTarget } from './dictation/draft-delivery'
 import { useNavigationStore } from '@/stores/navigation-store'
@@ -11253,7 +11254,7 @@ it.each(['legacy', 'turn'] as const)(
       expect(history).toBeNull()
       expect(container.textContent).not.toContain(error)
     }
-    expect(container.textContent).toContain('Fork to continue')
+    expect(container.textContent).toContain('Session package guide')
     expect(activeSession).toEqual(original)
 
     renderPanel({ view: { activeSession, actionError: 'Could not fork session' } })
@@ -11297,18 +11298,26 @@ it('offers Fork to continue while leaving the imported conversation read-only', 
     container.querySelector('[data-testid="conversation-composer-dock"]')?.childElementCount
   ).toBe(0)
   renderPanel({ view: { activeSession } })
-  const button = [...container.querySelectorAll('button')].find((button) =>
-    button.textContent?.includes('Fork to continue')
-  )
-  expect(button).toBeDefined()
+  const history = container.querySelector('[aria-label="Imported research history"]')!
+  expect(history.textContent).not.toContain('Fork to continue')
+  expect(history.textContent).not.toContain('View replay')
   expect(
     container.querySelector('[data-testid="ordinary-composer-form"]')?.hasAttribute('inert') ?? true
   ).toBe(true)
-  await act(async () => {
-    button!.click()
-  })
+  await act(async () => history.querySelector('button')!.click())
+  expect(usePreviewWorkbenchStore.getState().items).toContainEqual(
+    expect.objectContaining({
+      toolKind: 'package-guide',
+      projectId: activeSession.projectId,
+      sessionId: activeSession.id
+    })
+  )
+  act(() => root.render(<PackageGuideActions session={activeSession} />))
+  const button = [...container.querySelectorAll('button')].find((button) =>
+    button.textContent?.includes('Fork to continue')
+  )
+  await act(async () => button!.click())
   expect(forkSessionMock).toHaveBeenCalledWith(activeSession)
-  expect(usePreviewWorkbenchStore.getState().items).toEqual([])
   const replay = [...container.querySelectorAll('button')].find((button) =>
     button.textContent?.includes('View replay')
   )!
@@ -11334,7 +11343,7 @@ it('offers Fork to continue while leaving the imported conversation read-only', 
   ).toHaveLength(1)
 })
 
-it('opens an imported replay-only film from the history footer', async () => {
+it('opens an imported replay-only film from the package guide footer', async () => {
   window.api.researchVideo = {
     status: vi.fn(async (scope: { mode?: string }) =>
       scope.mode === 'operation-replay'
@@ -11368,11 +11377,11 @@ it('opens an imported replay-only film from the history footer', async () => {
       manifestChecksum: 'a'.repeat(64)
     }
   }
-  renderPanel({ view: { activeSession } })
+  act(() => root.render(<PackageGuideActions session={activeSession} />))
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
   })
-  const footer = container.querySelector('[aria-label="Imported research history"]')!
+  const footer = container.querySelector('footer')!
   const open = [...footer.querySelectorAll('button')].find((button) =>
     button.textContent?.includes('View research film')
   )
@@ -11508,12 +11517,13 @@ it.each(['question', 'delegated question', 'plan', 'permission', 'delegated perm
     expect(importedHistory?.querySelector('details')).toBeNull()
     expect(importedHistory?.textContent).not.toContain('Package source')
     expect(importedHistory?.textContent).not.toContain('Imported on')
-    expect(importedHistory?.textContent).toContain('View replay')
-    expect(importedHistory?.textContent).toContain('Generate research film')
+    expect(importedHistory?.textContent).toContain('Session package guide')
+    expect(importedHistory?.textContent).not.toContain('View replay')
+    expect(importedHistory?.textContent).not.toContain('Generate research film')
     expect(window.api.researchVideo.start).not.toHaveBeenCalled()
     expect(getConversationHeader().textContent).not.toContain('Generate research film')
     expect(getConversationHeader().querySelector('[aria-label="Play research film"]')).toBeNull()
-    expect(importedHistory?.textContent).toContain('Fork to continue')
+    expect(importedHistory?.textContent).not.toContain('Fork to continue')
     expect(container.querySelector('[data-testid="blocking-composer-overlay"]')).toBeNull()
     expect(container.textContent).not.toContain('Asked by Researcher')
     expect(

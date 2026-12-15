@@ -10,7 +10,8 @@ import {
   openWorkspaceTab,
   previewTab,
   removeWorkspaceTab,
-  useWorkspaceTabs
+  useWorkspaceTabs,
+  type WorkspaceTabs
 } from '@/stores/workspace-tabs-store'
 import {
   openPackageGuide,
@@ -55,7 +56,7 @@ const group: PackageAttachmentGroup = {
 const list = vi.fn<() => Promise<PackageAttachmentGroup[]>>()
 const props = { projectId: 'p', sessionId: 's', isActive: true }
 const button = (name: string): HTMLElement => screen.getByRole('button', { name })
-const layout = () => useWorkspaceTabs.getState().projects.p
+const layout = (): WorkspaceTabs => useWorkspaceTabs.getState().projects.p
 
 beforeEach(() => {
   list.mockReset().mockResolvedValue([group])
@@ -119,7 +120,7 @@ it('never falls back to another Session or a writable draft for an empty import'
     { ...group, index: { ...group.index, sessionId: 'other' } }
   ])
   const open = vi.spyOn(useNavigationStore.getState(), 'openSession').mockReturnValue(true)
-  render(<PackageGuidePreview {...props} title="Empty study" />)
+  render(<PackageGuidePreview {...props} />)
   await screen.findByText('No attachments to display')
   expect(screen.queryByText('data.csv')).toBeNull()
   fireEvent.click(button('Open conversation messages'))

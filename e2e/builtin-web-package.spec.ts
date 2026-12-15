@@ -135,7 +135,7 @@ test('exports unconfirmed Web evidence as omissions and imports it offline witho
       page.getByRole('region', { name: 'Imported research history', exact: true })
     ).toBeVisible()
     await page
-      .getByRole('region', { name: 'Imported research history' })
+      .getByRole('region', { name: 'Session package guide', exact: true })
       .getByRole('button', { name: 'View replay', exact: true })
       .click()
     const replay = page.getByTestId('replay-panel')

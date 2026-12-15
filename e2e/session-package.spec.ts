@@ -14,7 +14,7 @@ import { readPackageArchive, writePackageArchive } from '../src/main/session-pac
 import { findBrowserImportPort } from '../src/main/session-package/test-helpers/browser-import-port'
 import type { Project } from '../src/shared/projects'
 import { createProjectViaUi } from './fixtures/project'
-import { submitPromptViaUi } from './fixtures/conversation'
+import { clickImportedGuideAction, submitPromptViaUi } from './fixtures/conversation'
 
 // Keep the macOS test window from taking focus while exercising visible controls on Windows.
 test.use({ windowMode: process.platform === 'darwin' ? 'hidden' : 'normal' })
@@ -629,7 +629,7 @@ test('exports a Session package and opens the imported Session with its guide an
   await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
   await expect(page.getByRole('region', { name: 'Session package guide' })).toBeVisible()
   await page
-    .getByRole('region', { name: 'Imported research history' })
+    .getByRole('region', { name: 'Session package guide', exact: true })
     .getByRole('button', { name: 'View replay', exact: true })
     .click()
   await expect(
@@ -730,10 +730,7 @@ test('exports a Session package and opens the imported Session with its guide an
     })
     .getByRole('button', { name: new RegExp(`Session status:.*${prompt}`) })
     .click()
-  await app.page
-    .getByRole('region', { name: 'Imported research history', exact: true })
-    .getByRole('button', { name: 'View replay', exact: true })
-    .click()
+  await clickImportedGuideAction(app.page, 'View replay')
   await expect(app.page.getByTestId('replay-panel')).toBeVisible()
   await expect(
     app.page
@@ -2464,7 +2461,7 @@ test('commits supplemental files and Markdown only after confirming the package 
   await importedActions.getByRole('button', { name: 'Session package guide' }).click()
   await expect(dataFile).toBeVisible()
   await expect(importedActions).toBeVisible()
-  await page.getByRole('button', { name: 'Fork to continue', exact: true }).click()
+  await guide.getByRole('button', { name: 'Fork to continue', exact: true }).click()
   await expect(page.getByRole('textbox', { name: 'Ask anything' })).toBeVisible()
   await expect(importedActions).toHaveCount(0)
   await expect(guide).toBeVisible()
@@ -3767,6 +3764,28 @@ test('validates local resources and exports selected session resources flat', as
   const guideRows = guide.getByRole('list').first().locator(':scope > li')
   const rowOrder = ['introduction.md', 'Files', 'Skills', 'Connectors', 'Specialists']
   await expect(guideRows).toHaveCount(rowOrder.length)
+  const guideFooter = guide.locator('footer')
+  const guideHeader = guide.locator('header')
+  const scrollport = guide.locator('[data-slot="scroll-area-viewport"]')
+  await expect(guideFooter.getByRole('button', { name: 'Fork to continue' })).toBeVisible()
+  await expect(guideFooter.getByRole('button', { name: 'Discuss' })).toBeVisible()
+  await expect(guideFooter.getByRole('button', { name: 'Session package guide' })).toHaveCount(0)
+  const originalSize = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
+  await page.setViewportSize({ width: 1040, height: 520 })
+  await expect
+    .poll(() => scrollport.evaluate((el) => el.scrollHeight - el.clientHeight))
+    .toBeGreaterThan(0)
+  const top = await guideHeader.boundingBox()
+  const bottom = await guideFooter.boundingBox()
+  await scrollport.hover()
+  await page.mouse.wheel(0, 900)
+  await expect.poll(() => scrollport.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+  await expect(guideFooter).toBeInViewport({ ratio: 0.99 })
+  expect(await guideHeader.boundingBox()).toEqual(top)
+  expect(await guideFooter.boundingBox()).toEqual(bottom)
+  await page.screenshot({ path: testInfo.outputPath('guide-scrolled.png') })
+  await scrollport.evaluate((el) => (el.scrollTop = 0))
+  await page.setViewportSize(originalSize)
   if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1') {
     await page.evaluate(() => window.api.locale.setPreference({ preference: 'zh-Hans' }))
     await expect(

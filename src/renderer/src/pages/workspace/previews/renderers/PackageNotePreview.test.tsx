@@ -26,7 +26,7 @@ import {
   type PackageAttachmentGroup
 } from '../../../../../../shared/package-attachment'
 import { normalizePersistedPreviewState } from '../../../../../../shared/preview-state'
-import { useWorkspaceTabs, previewTab } from '@/stores/workspace-tabs-store'
+import { useWorkspaceTabs, previewTab, type WorkspaceTabs } from '@/stores/workspace-tabs-store'
 import { openPackageAttachment } from '@/lib/package-attachments/package-attachment-actions'
 import { resolveIntroductionImage } from '@/lib/package-attachments/use-package-introduction'
 import { PREVIEW_TEXT_MAX_BYTES } from '../usePreviewFileContent'
@@ -159,7 +159,7 @@ describe('Package note preview', () => {
     store.collapsePanel()
     fireEvent.click(link)
     const fileId = usePreviewWorkbenchStore.getState().activeItemId!
-    const layout = () => useWorkspaceTabs.getState().projects[project]
+    const layout = (): WorkspaceTabs => useWorkspaceTabs.getState().projects[project]
     expect(layout().conversation.active).toBe(previewTab(fileId))
     expect(usePreviewWorkbenchStore.getState().panelState).toBe('collapsed')
     store.activateItem(fileId, 'preview')

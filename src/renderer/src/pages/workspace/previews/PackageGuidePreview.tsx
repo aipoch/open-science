@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   BookOpen,
+  GitBranch,
+  Play,
   Link2,
   LockKeyhole,
   MessageSquare,
@@ -9,6 +11,12 @@ import {
   PanelRight
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { ResearchVideoButton } from '@/components/research-video-button'
+import { sessionForkAvailable, forkSession } from '@/lib/session-fork'
+import { sessionExportLocked, usePackageOperationStore } from '@/stores/package-operation-store'
+import type { ChatSession } from '@/stores/session-store-contract'
+import { SessionDiscussionButton } from '../SessionDiscussionButton'
+import { createSessionReplayItem } from '../workspace-session-actions'
 import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -49,15 +57,16 @@ export function PackageGuidePreview({
   sessionId,
   isActive,
   onReady,
-  title
+  source
 }: {
-  title?: string
+  source?: ChatSession
   onReady?: (group?: PackageAttachmentGroup) => void
   projectId: string
   sessionId: string
   isActive: boolean
 }): React.JSX.Element {
   const { t } = useTranslation()
+  const title = source?.title
   const { groups, pending, error, refresh } = usePackageAttachments(projectId)
   const group = groups.find(
     (g) => g.readOnly && g.index.sessionId === sessionId && g.index.projectId === projectId
@@ -198,7 +207,64 @@ export function PackageGuidePreview({
           )}
         </div>
       </ScrollArea>
+      {source?.packageOrigin && <PackageGuideActions session={source} />}
     </section>
+  )
+}
+
+// Actions always belong to this guide's import, even when another Session is selected.
+export function PackageGuideActions({ session }: { session: ChatSession }): React.JSX.Element {
+  const { t } = useTranslation()
+  const operation = usePackageOperationStore((state) => state.operation)
+  const { projectId, id: sessionId, conversationGraph } = session
+  const branchId = conversationGraph?.frames.find(
+    (frame) => frame.id === conversationGraph.rootFrameId
+  )?.activeBranchId
+  return (
+    <footer className="shrink-0 px-2.5 pb-2.5 pt-2 @md/attachments:px-3.5 @md/attachments:pb-3.5">
+      {sessionExportLocked(operation, session) ? (
+        <p
+          role="status"
+          className="rounded-xl bg-card px-3 py-3 text-center text-xs text-muted-foreground dark:bg-bg-200"
+        >
+          {operation?.kind === 'fork'
+            ? t('Temporarily read-only during fork')
+            : t('Temporarily read-only during export')}
+        </p>
+      ) : (
+        <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-card p-1.5 dark:bg-bg-200 @min-[560px]/attachments:flex @min-[560px]/attachments:items-center [&_button]:h-auto [&_button]:min-h-9 [&_button]:min-w-0 [&_button]:rounded-lg [&_button]:border-0 [&_button]:px-2 [&_button]:text-xs [&_button]:whitespace-normal [&_button]:shadow-none [&_button]:[overflow-wrap:anywhere] [&_button[data-variant=outline]]:bg-transparent [&_button[data-variant=outline]:hover]:bg-foreground/5">
+          <SessionDiscussionButton projectId={projectId} sessionId={sessionId} />
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() =>
+              usePreviewWorkbenchStore
+                .getState()
+                .upsertAndActivateItem(createSessionReplayItem(projectId, sessionId, session.title))
+            }
+          >
+            <Play className="size-4" aria-hidden="true" />
+            {t('View replay')}
+          </Button>
+          <ResearchVideoButton
+            preferSavedFilm
+            projectId={projectId}
+            sessionId={sessionId}
+            branchId={branchId}
+          />
+          {sessionForkAvailable() && (
+            <Button
+              size="sm"
+              className="font-semibold @min-[560px]/attachments:ms-auto"
+              onClick={() => void forkSession(session)}
+            >
+              <GitBranch className="size-4" aria-hidden="true" />
+              {t('Fork to continue')}
+            </Button>
+          )}
+        </div>
+      )}
+    </footer>
   )
 }
 

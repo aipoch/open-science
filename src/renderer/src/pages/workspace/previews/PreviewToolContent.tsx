@@ -330,17 +330,17 @@ export const PreviewToolContent = ({
       useNavigationStore.getState().openSchedule(activeProjectId)
   }, [activeProjectId, isActive, item.id, item.toolKind])
 
-  const guideTitle = useSessionStore((state) =>
+  const guideSource = useSessionStore((state) =>
     item.toolKind === 'package-guide'
       ? state.sessions.find(
           (session) => session.id === item.sessionId && session.projectId === item.projectId
-        )?.title
+        )
       : undefined
   )
   if (item.toolKind === 'package-guide' && item.projectId)
     return (
       <PackageGuidePreview
-        title={guideTitle}
+        source={guideSource}
         onReady={item.onPackageGuideReady}
         projectId={item.projectId}
         sessionId={item.sessionId}
