@@ -1,4 +1,4 @@
-import { expect } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
 import { realpathSync } from 'node:fs'
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -11,6 +11,27 @@ const name = 'publication-policy.md'
 const original = '# Publication report\n\nOriginal result.\n'
 const edited = '# Publication report\n\nManually corrected result.\n'
 test.use({ windowMode: 'normal' })
+
+const publish = async (
+  page: Page,
+  withoutExecution = false
+): Promise<{ appSessionId: string; artifactId: string; versionId: string }> => {
+  const receipts = page.getByText(/^Artifact provenance verified for session /)
+  const before = await receipts.count()
+  await sendPrompt(
+    page,
+    'Create a provenance artifact. Markdown publication policy' +
+      (withoutExecution ? ' Without execution evidence' : ''),
+    'Artifact provenance verified for session',
+    90000
+  )
+  await expect(receipts).toHaveCount(before + 1)
+  const receipt = receipts.nth(before)
+  const pattern = /session ([^,]+), artifact ([^,]+), version ([^.]+)\./
+  await expect(receipt).toHaveText(pattern)
+  const [, appSessionId, artifactId, versionId] = (await receipt.innerText()).match(pattern)!
+  return { appSessionId, artifactId, versionId }
+}
 
 test('new Markdown publications replace the head while edits, restoration and drafts survive @pr-mainline-files', async ({
   app
@@ -57,24 +78,6 @@ test('new Markdown publications replace the head while edits, restoration and dr
     await testInfo.attach(label, { path, contentType: 'image/png' })
   }
   const projectId = await createProject(page, 'Markdown publication policy')
-  const publish = async (
-    withoutExecution = false
-  ): Promise<{ appSessionId: string; artifactId: string; versionId: string }> => {
-    const before = await page.getByText(/^Artifact provenance verified for session /).count()
-    await sendPrompt(
-      page,
-      'Create a provenance artifact. Markdown publication policy' +
-        (withoutExecution ? ' Without execution evidence' : ''),
-      'Artifact provenance verified for session',
-      90000
-    )
-    const receipts = page.getByText(/^Artifact provenance verified for session /)
-    await expect(receipts).toHaveCount(before + 1)
-    await expect(receipts.last()).toHaveText(/session [^,]+, artifact [^,]+, version [^.]+\./)
-    const receipt = await receipts.last().innerText()
-    const match = receipt.match(/session ([^,]+), artifact ([^,]+), version ([^.]+)\./)!
-    return { appSessionId: match[1], artifactId: match[2], versionId: match[3] }
-  }
   const verifyTaskRead = async (expected: string, version: string): Promise<void> => {
     const reply = sendPrompt(
       page,
@@ -96,7 +99,7 @@ test('new Markdown publications replace the head while edits, restoration and dr
     }
     await reply
   }
-  const first = await publish()
+  const first = await publish(page)
   const identity = { source: 'artifact' as const, projectId, fileId: first.artifactId }
   const inspect = (versionId?: string): Promise<ManagedFileVersionInspectResult> =>
     page.evaluate(
@@ -110,8 +113,8 @@ test('new Markdown publications replace the head while edits, restoration and dr
   const openFile = async (): Promise<void> => {
     await page.getByRole('button', { name: 'Files', exact: true }).click()
     await page
+      .getByRole('tabpanel', { name: 'Files', exact: true })
       .getByRole('button', { name: `Preview generated file ${name}`, exact: true })
-      .last()
       .click()
     const dialog = page.getByRole('dialog', { name: `Preview ${name}` })
     const fullscreen = page.getByRole('button', { name: `Open full screen preview of ${name}` })
@@ -216,7 +219,7 @@ test('new Markdown publications replace the head while edits, restoration and dr
   )
   await expect(provenance).toHaveAttribute('data-continuously-open', 'true')
   await preview.getByRole('button', { name: `Close preview of ${name}` }).click()
-  const third = await publish(true)
+  const third = await publish(page, true)
   expect(third.artifactId).toBe(first.artifactId)
   await openFile()
   await preview.getByRole('button', { name: `Open Provenance for ${name}` }).click()
@@ -372,24 +375,7 @@ test('legacy Markdown v3 opens from an old message card as current after restart
   await expect.poll(() => app.page.evaluate(() => window.api.storage.detectActive())).toEqual([])
   let page = await app.configureFakeAgent()
   const projectId = await createProject(page, 'Legacy Markdown publication')
-  const publish = async (): Promise<{ artifactId: string; versionId: string }> => {
-    await sendPrompt(
-      page,
-      'Create a provenance artifact. Markdown publication policy Without execution evidence',
-      'Artifact provenance verified for session',
-      90000
-    )
-    await expect(page.getByText(/^Artifact provenance verified for session /).last()).toHaveText(
-      /session [^,]+, artifact [^,]+, version [^.]+\./
-    )
-    const receipt = await page
-      .getByText(/^Artifact provenance verified for session /)
-      .last()
-      .innerText()
-    const match = receipt.match(/session ([^,]+), artifact ([^,]+), version ([^.]+)\./)!
-    return { artifactId: match[2], versionId: match[3] }
-  }
-  const first = await publish()
+  const first = await publish(page, true)
   const identity = { source: 'artifact' as const, projectId, fileId: first.artifactId }
   const second = await page.evaluate(
     async ({ identity, first, edited }) => {
@@ -405,7 +391,7 @@ test('legacy Markdown v3 opens from an old message card as current after restart
     },
     { identity, first, edited }
   )
-  const third = await publish()
+  const third = await publish(page, true)
   const storage = await page.evaluate(() => window.api.storage.getStatus())
   if (process.env.MARKDOWN_REPRO_ROOT) {
     expect(
