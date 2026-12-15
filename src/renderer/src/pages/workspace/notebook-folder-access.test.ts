@@ -1,7 +1,10 @@
 import { notebookFolderAccessTargetKind } from '../../../../shared/notebook-folder-access'
 import { describe, expect, it } from 'vitest'
 import type { NotebookRunRecord } from '../../../../shared/notebook'
-import { notebookFolderAccessPath } from './notebook-folder-access'
+import {
+  notebookFolderAccessDirectoryPath,
+  notebookFolderAccessPath
+} from './notebook-folder-access'
 
 const diagnostic = (path: string): string =>
   `<sandbox_violations>\nOPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: ${path} Filesystem access failed; native permissions, read-only mounts, or the sandbox may be responsible.\n</sandbox_violations>\n`
@@ -240,4 +243,176 @@ it.each([
   })
   expect(notebookFolderAccessTargetKind(path, diagnostic)).toBe(kind)
   expect(notebookFolderAccessTargetKind(path, `access failed '${path}'`)).toBeUndefined()
+})
+
+describe('Notebook folder directory target normalization', () => {
+  it('ignores open and mkdir substrings inside the target path itself', () => {
+    const openInPath = '/Users/fixture/open-science/.config/helixlife'
+    expect(
+      notebookFolderAccessTargetKind(
+        openInPath,
+        `EPERM: operation not permitted, mkdir '${openInPath}'`
+      )
+    ).toBe('directory')
+    expect(
+      notebookFolderAccessTargetKind(openInPath, `access failed '${openInPath}'`)
+    ).toBeUndefined()
+
+    const mkdirInPath = '/Users/fixture/mkdir/token.txt'
+    expect(
+      notebookFolderAccessTargetKind(
+        mkdirInPath,
+        `EPERM: operation not permitted, open '${mkdirInPath}'`
+      )
+    ).toBe('file')
+  })
+
+  it.each([
+    {
+      name: 'unquoted POSIX redirect',
+      platform: 'linux',
+      script: 'newidea login --json > /fixture/config/ni-login.log 2>&1',
+      target: '/fixture/config/ni-login.log',
+      stderr: `${diagnostic('/fixture/config/ni-login.log')}/bin/sh: line 3: /fixture/config/ni-login.log: Operation not permitted\n`,
+      expected: '/fixture/config'
+    },
+    {
+      name: 'quoted POSIX clobber redirect',
+      platform: 'darwin',
+      script: 'newidea login >| "/fixture/My Folder/ni-login.log"',
+      target: '/fixture/My Folder/ni-login.log',
+      stderr: `${diagnostic('/fixture/My Folder/ni-login.log')}/bin/sh: line 1: /fixture/My Folder/ni-login.log: Operation not permitted\n`,
+      expected: '/fixture/My Folder'
+    },
+    {
+      name: 'Windows redirect',
+      platform: 'win32',
+      script: String.raw`newidea login --json > C:\Users\fixture\.config\ni-login.log 2>&1`,
+      target: String.raw`C:\Users\fixture\.config\ni-login.log`,
+      stderr: diagnostic(String.raw`C:\Users\fixture\.config\ni-login.log`),
+      expected: String.raw`C:\Users\fixture\.config`
+    }
+  ])(
+    'normalizes $name targets to their parent folder',
+    ({ platform, script, stderr, expected }) => {
+      expect(
+        notebookFolderAccessDirectoryPath(
+          run({
+            script,
+            text: { ...run().text, stderr }
+          }),
+          platform
+        )
+      ).toBe(expected)
+    }
+  )
+
+  it.each([
+    {
+      name: 'POSIX open diagnostic on stdout',
+      platform: 'linux',
+      target: '/fixture/My  Folder/settings.json',
+      expected: '/fixture/My  Folder',
+      stdout: JSON.stringify({
+        error: "EPERM: operation not permitted, open '/fixture/My  Folder/settings.json'"
+      }),
+      stderr: diagnostic('/fixture/My  Folder/settings.json'),
+      outputs: [] as NotebookRunRecord['outputs']
+    },
+    {
+      name: 'Windows UNC writeFile diagnostic on stderr',
+      platform: 'win32',
+      target: String.raw`\\fixture-server\share\My Folder\settings.json`,
+      expected: String.raw`\\fixture-server\share\My Folder`,
+      stdout: '',
+      stderr: `${diagnostic(String.raw`\\fixture-server\share\My Folder\settings.json`)}EPERM: operation not permitted, writeFile '${String.raw`\\fixture-server\share\My Folder\settings.json`}'\n`,
+      outputs: [] as NotebookRunRecord['outputs']
+    },
+    {
+      name: 'structured error output open diagnostic',
+      platform: 'linux',
+      target: '/fixture/config/token.json',
+      expected: '/fixture/config',
+      stdout: '',
+      stderr: '',
+      outputs: [
+        {
+          type: 'error' as const,
+          name: 'Error',
+          message: diagnostic('/fixture/config/token.json'),
+          traceback: "EACCES: permission denied, open '/fixture/config/token.json'"
+        }
+      ]
+    }
+  ])(
+    'normalizes $name file diagnostics while preserving exact paths',
+    ({ platform, stdout, stderr, outputs, expected }) => {
+      expect(
+        notebookFolderAccessDirectoryPath(
+          run({
+            outputs,
+            text: { ...run().text, stdout, stderr }
+          }),
+          platform
+        )
+      ).toBe(expected)
+    }
+  )
+
+  it('keeps mkdir targets and unclassified paths unchanged without inferring extensions', () => {
+    const mkdirTarget = '/fixture/config.dir'
+    expect(
+      notebookFolderAccessDirectoryPath(
+        run({
+          text: {
+            ...run().text,
+            stderr: `${diagnostic(mkdirTarget)}EPERM: operation not permitted, mkdir '${mkdirTarget}'`
+          }
+        }),
+        'linux'
+      )
+    ).toBe(mkdirTarget)
+
+    const unknownTarget = '/fixture/config/settings.json'
+    expect(
+      notebookFolderAccessDirectoryPath(
+        run({
+          text: { ...run().text, stderr: diagnostic(unknownTarget) }
+        }),
+        'linux'
+      )
+    ).toBe(unknownTarget)
+  })
+
+  it.each([
+    { platform: 'linux', script: 'cmd > /ni-login.log', target: '/ni-login.log' },
+    {
+      platform: 'linux',
+      script: 'cmd > /fixture/../ni-login.log',
+      target: '/fixture/../ni-login.log'
+    },
+    {
+      platform: 'win32',
+      script: String.raw`cmd > C:\ni-login.log`,
+      target: String.raw`C:\ni-login.log`
+    },
+    {
+      platform: 'win32',
+      script: String.raw`cmd > \\fixture-server\share\ni-login.log`,
+      target: String.raw`\\fixture-server\share\ni-login.log`
+    }
+  ])(
+    'returns undefined when a file target parent resolves to a root ($target)',
+    ({ platform, script, target }) => {
+      expect(
+        notebookFolderAccessDirectoryPath(
+          run({
+            script,
+            text: { ...run().text, stderr: diagnostic(target) }
+          }),
+          platform
+        )
+      ).toBeUndefined()
+    }
+  )
 })

@@ -1,5 +1,5 @@
 import type { NotebookRunRecord } from './notebook'
-import { isLocalPathRoot, validateLocalPath } from './local-fs'
+import { isLocalPathRoot, parentLocalPath, validateLocalPath } from './local-fs'
 
 const permissionFailure = String.raw`(?:permission denied|operation not permitted|access is denied|read-only file system)`
 
@@ -158,14 +158,50 @@ export const notebookFolderAccessTargetKind = (
   // Shell redirection can fail before the process starts, with no open/mkdir syscall
   // name in the diagnostic. Match the exact target, never infer from a file extension.
   for (const match of command.matchAll(
-    /(?:>>?|<)\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s;|&<>]+))/g
+    /(?:>>?|>\||<)\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s;|&<>]+))/g
   )) {
     if ((match[1] ?? match[2] ?? match[3]) === path) kinds.add('file')
   }
   for (const line of diagnosticLines(diagnostics)) {
     if (!line.includes(path)) continue
-    if (/\bmkdir\b/.test(line)) kinds.add('directory')
-    if (/\b(?:open|readFile|writeFile|unlink|rename)\b/.test(line)) kinds.add('file')
+    const context = line.replaceAll(path, ' ')
+    if (/\bmkdir\b/.test(context)) kinds.add('directory')
+    if (/\b(?:open|readFile|writeFile|unlink|rename)\b/.test(context)) kinds.add('file')
   }
   return kinds.size === 1 ? [...kinds][0] : undefined
+}
+
+const notebookFolderAccessDiagnostics = (run: NotebookRunRecord): string =>
+  [
+    run.text.stderr,
+    run.text.stdout,
+    run.text.traceback,
+    ...run.outputs.flatMap((output) =>
+      output.type === 'stream'
+        ? [output.text]
+        : output.type === 'error'
+          ? [output.message ?? '', output.traceback ?? '']
+          : []
+    )
+  ].join('\n')
+
+// Normalize confirmed file targets (such as shell redirections or open/writeFile diagnostics)
+// to their parent folder so the picker never creates or grants a file path as a directory.
+export const notebookFolderAccessDirectoryPath = (
+  run: NotebookRunRecord,
+  platform: string
+): string | undefined => {
+  const path = notebookFolderAccessPath(run, platform)
+  if (!path) return undefined
+  const kind = notebookFolderAccessTargetKind(
+    path,
+    notebookFolderAccessDiagnostics(run),
+    run.script
+  )
+  if (kind !== 'file') return path
+  const parent = parentLocalPath(path, platform)
+  if (validateLocalPath(parent, platform) !== undefined || isLocalPathRoot(parent, platform)) {
+    return undefined
+  }
+  return parent
 }

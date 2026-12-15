@@ -168,8 +168,11 @@ describe('Notebook folder access recovery', () => {
       const stdout = JSON.stringify({ error: `EPERM: operation not permitted, open '${file}'` })
       const stderr = new ViolationLog().attach('fixture', '', undefined, stdout)
       await open({ ...record, text: { ...record.text, stderr, stdout } })
-      expect(listDir).toHaveBeenCalledWith(file)
+      expect(listDir).not.toHaveBeenCalledWith(file)
       expect(listDir).toHaveBeenCalledWith(parent)
+      expect(
+        document.body.querySelector('[data-testid="notebook-folder-access-notice"]')?.textContent
+      ).toContain(parent)
       expect(grantRoot).not.toHaveBeenCalled()
       await click('[data-testid="grant-access-grant"]')
       await click('[data-testid="grant-folder-access-confirmation"] button:last-of-type')
@@ -305,6 +308,144 @@ describe('Notebook folder access recovery', () => {
     getStatus.mockResolvedValue({ kind: 'setupRequired', platform: 'win32', reasons: [] })
     await act(async () => root.render(<NotebookFolderAccessNotice run={record} />))
     expect(document.body.querySelector('[data-testid="notebook-folder-access-notice"]')).toBeNull()
+  })
+
+  it('normalizes missing shell redirection targets to their parent folder in prompts and notices', async () => {
+    const logPath = `${folder}/ni-login.log`
+    const redirectRun: NotebookRunRecord = {
+      ...record,
+      endedAt: Date.now(),
+      script: `newidea login --json > ${logPath} 2>&1`,
+      text: {
+        stdout: '',
+        traceback: '',
+        plain: [],
+        stderr:
+          `<sandbox_violations>\nOPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: ${logPath} Filesystem access failed; native permissions, read-only mounts, or the sandbox may be responsible.\n</sandbox_violations>\n` +
+          `/bin/sh: line 3: ${logPath}: Operation not permitted\n`
+      }
+    }
+
+    listDir.mockRejectedValue(new Error('ENOENT: no such file or directory'))
+    await act(async () =>
+      root.render(
+        <NotebookFolderAccessPrompt runsById={new Map([[redirectRun.runId, redirectRun]])} />
+      )
+    )
+    await flush()
+
+    expect(document.body.querySelector('[data-testid="grant-folder-access-dialog"]')).not.toBeNull()
+    expect(listDir).not.toHaveBeenCalledWith(logPath)
+    expect(listDir).toHaveBeenCalledWith(folder)
+    await click('[role="radio"][value="rw"]')
+    await click('[data-testid="grant-access-grant"]')
+    expect(document.body.textContent).toContain('Create this folder and grant read/write access?')
+    await click('[data-testid="grant-folder-access-confirmation"] button:last-of-type')
+    expect(grantRoot).toHaveBeenCalledExactlyOnceWith({
+      path: folder,
+      access: 'rw',
+      createDirectory: true
+    })
+
+    listDir.mockClear()
+    grantRoot.mockClear()
+    roots = []
+    useGrantedFoldersStore.setState(createInitialGrantedFoldersState())
+    listDir.mockResolvedValue({ entries: [], resolvedPath: folder, truncated: false })
+    await open(redirectRun)
+    expect(
+      document.body.querySelector('[data-testid="notebook-folder-access-notice"]')?.textContent
+    ).toContain(folder)
+    expect(
+      document.body.querySelector('[data-testid="notebook-folder-access-notice"]')?.textContent
+    ).not.toContain('ni-login.log')
+    expect(listDir).not.toHaveBeenCalledWith(logPath)
+    expect(listDir).toHaveBeenCalledWith(folder)
+    await click('[data-testid="grant-access-grant"]')
+    await click('[data-testid="grant-folder-access-confirmation"] button:last-of-type')
+    expect(grantRoot).toHaveBeenCalledExactlyOnceWith({ path: folder, access: 'ro' })
+
+    const rootRedirectRun: NotebookRunRecord = {
+      ...redirectRun,
+      runId: 'root-redirect-run',
+      script: 'newidea login --json > /ni-login.log 2>&1',
+      text: {
+        ...redirectRun.text,
+        stderr:
+          '<sandbox_violations>\nOPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: /ni-login.log Filesystem access failed; native permissions, read-only mounts, or the sandbox may be responsible.\n</sandbox_violations>\n' +
+          '/bin/sh: line 3: /ni-login.log: Operation not permitted\n'
+      }
+    }
+    await act(async () =>
+      root.render(
+        <>
+          <NotebookFolderAccessPrompt
+            runsById={new Map([[rootRedirectRun.runId, rootRedirectRun]])}
+          />
+          <NotebookFolderAccessNotice run={rootRedirectRun} />
+        </>
+      )
+    )
+    await flush()
+    expect(document.body.querySelector('[data-testid="grant-folder-access-dialog"]')).toBeNull()
+    expect(document.body.querySelector('[data-testid="notebook-folder-access-notice"]')).toBeNull()
+  })
+
+  it('opens the fallback prompt without waiting on network protection and requires localFs', async () => {
+    const winFile = String.raw`C:\Users\fixture\.config\token.json`
+    const winParent = String.raw`C:\Users\fixture\.config`
+    const stdout = JSON.stringify({ error: `EPERM: operation not permitted, open '${winFile}'` })
+    const stderr = new ViolationLog().attach('fixture', '', undefined, stdout)
+    const winRun: NotebookRunRecord = {
+      ...record,
+      runId: 'win-fallback-run',
+      endedAt: Date.now(),
+      text: { ...record.text, stdout, stderr }
+    }
+
+    window.api.platform = 'win32'
+    window.api.localFs.getRoots = async () => ({
+      home: String.raw`C:\Users\fixture`,
+      machineName: 'Fixture'
+    })
+    getStatus.mockResolvedValue({
+      kind: 'setupRequired',
+      platform: 'win32',
+      reasons: ['windowsProfileMissing']
+    })
+
+    await act(async () =>
+      root.render(<NotebookFolderAccessPrompt runsById={new Map([[winRun.runId, winRun]])} />)
+    )
+    await flush()
+    expect(getStatus).not.toHaveBeenCalled()
+    expect(listDir).not.toHaveBeenCalledWith(winFile)
+    expect(listDir).toHaveBeenCalledWith(winParent)
+    expect(document.body.querySelector('[data-testid="grant-folder-access-dialog"]')).not.toBeNull()
+
+    listDir.mockClear()
+    ;(window.api as unknown as { settings?: unknown }).settings = undefined
+    await act(async () =>
+      root.render(
+        <NotebookFolderAccessPrompt
+          runsById={new Map([[`${winRun.runId}-2`, { ...winRun, runId: `${winRun.runId}-2` }]])}
+        />
+      )
+    )
+    await flush()
+    expect(listDir).toHaveBeenCalledWith(winParent)
+    expect(document.body.querySelector('[data-testid="grant-folder-access-dialog"]')).not.toBeNull()
+
+    ;(window.api as unknown as { localFs?: unknown }).localFs = undefined
+    await act(async () =>
+      root.render(
+        <NotebookFolderAccessPrompt
+          runsById={new Map([[`${winRun.runId}-3`, { ...winRun, runId: `${winRun.runId}-3` }]])}
+        />
+      )
+    )
+    await flush()
+    expect(document.body.querySelector('[data-testid="grant-folder-access-dialog"]')).toBeNull()
   })
 
   it('requires a live owner opt-in for notebook panels and conversation rows', async () => {
