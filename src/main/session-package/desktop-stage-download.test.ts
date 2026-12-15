@@ -305,6 +305,20 @@ it.each(['disk', 'team', 'post-upload publication'] as const)(
   async (failure) => {
     const saved = 'Saved Markdown'
     const { root, store, previous, createExportDesktop } = await attachmentExportFixture(saved)
+    const dir = join(root, 'uploads/attachment', request.projectId, request.sessionId)
+    const name = 'introduction.html'
+    const legacy = {
+      ...previous!.files[0],
+      id: 'att_legacy',
+      name,
+      originalName: name,
+      mimeType: 'text/html'
+    }
+    await writeFile(join(dir, name), saved)
+    await writeFile(
+      join(dir, 'attachment.json'),
+      JSON.stringify({ ...previous, files: [...previous!.files, legacy] })
+    )
     const html = '<p>' + 'x'.repeat(PACKAGE_NOTE_INLINE_BYTES) + '</p>'
     const teamDelivery = failure !== 'disk'
     const retryPublication = failure === 'post-upload publication'
@@ -383,6 +397,7 @@ it.each(['disk', 'team', 'post-upload publication'] as const)(
       } else await expect(exporting).rejects.toHaveProperty('cause', deliveryError)
       expect(uploadTeamCase).toHaveBeenCalledTimes(teamDelivery ? 1 : 0)
       expect(await store.read(request)).toEqual(previous)
+      expect(await readFile(join(dir, name), 'utf8')).toBe(saved)
       expect((await store.selection(request, false)).introduction).toBe(saved)
       if (retryPublication) {
         await expect(

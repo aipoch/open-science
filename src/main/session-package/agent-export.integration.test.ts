@@ -1233,6 +1233,15 @@ it('preserves HTML introductions and attached resources through real CLI and Cor
         files: [note]
       })
       expect((await service.inspect(unselected)).packageAttachments).toBeUndefined()
+      const before = await readFile(unselected)
+      const projected = join(root, 'legacy-projected.science')
+      for (const identity of await roundTripAttachments(sdk, unselected, projected)) {
+        const selection = await service.packageAttachments.selection(identity, false)
+        expect(selection.index?.files ?? []).toEqual([])
+        expect(selection.legacyHtmlSource).toBeUndefined()
+      }
+      expect((await service.inspect(projected)).packageAttachments).toBeUndefined()
+      expect(await readFile(unselected)).toEqual(before)
       const oversizedHtml = Buffer.concat([
         Buffer.from(html),
         Buffer.alloc(PACKAGE_INTRODUCTION_HTML_MAX_BYTES + 1 - Buffer.byteLength(html), 32)

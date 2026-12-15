@@ -66,7 +66,6 @@ const optional = async <T>(work: Promise<T>): Promise<T | undefined> =>
     if (error.code !== 'ENOENT') throw error
     return undefined
   })
-const legacyIntroductionDirectory = '.legacy-introduction'
 
 function legacyOrdinaryHtml(
   index: PackageAttachmentIndex | null | undefined
@@ -173,20 +172,29 @@ export class PackageAttachmentStore {
     if (journal) {
       if (journal.projectId !== identity.projectId || journal.sessionId !== identity.sessionId)
         throw new Error('Invalid package attachment journal owner.')
-      if (journal.introductionFormat === 'html') {
-        const previous = await optional(readIndex(dir, 'attachment.json'))
-        if (
-          previous &&
-          (previous.projectId !== identity.projectId || previous.sessionId !== identity.sessionId)
-        )
-          throw new Error('Invalid package attachment owner.')
-        const legacy = legacyOrdinaryHtml(previous)
-        if (previous && legacy)
-          await this.preserveLegacyIntroduction(dir, previous.revision, legacy)
-      }
+      const previous =
+        journal.introductionFormat === 'html'
+          ? await optional(readIndex(dir, 'attachment.json'))
+          : undefined
+      if (
+        previous &&
+        (previous.projectId !== identity.projectId || previous.sessionId !== identity.sessionId)
+      )
+        throw new Error('Invalid package attachment owner.')
       for (const file of journal.files) {
         if (await optional(assertRegularStoragePath(dir, `.incoming/${file.id}`).then(() => true)))
           await rename(join(incoming, file.id), join(dir, file.name))
+      }
+      // Only normalize the old spelling after the atomic replacement has succeeded.
+      const oldName = legacyOrdinaryHtml(previous)?.name
+      const name = PACKAGE_HTML_INTRODUCTION_FILENAME
+      if (oldName && oldName !== name && getPackageIntroduction(journal)?.name === name) {
+        const entries = await readdir(dir)
+        if (entries.includes(oldName)) {
+          await assertRegularStoragePath(dir, name)
+          if (entries.includes(name)) await rm(join(dir, oldName))
+          else await rename(join(dir, oldName), join(dir, name))
+        }
       }
       await defaultFileDurability.syncDirectory(dir)
       await rename(join(dir, '.commit.json'), join(dir, 'attachment.json'))
@@ -198,39 +206,6 @@ export class PackageAttachmentStore {
     await this.pruneUnindexed(identity, dir, index)
   }
 
-  private async preserveLegacyIntroduction(
-    dir: string,
-    revision: number,
-    file: PackageAttachmentIndex['files'][number]
-  ): Promise<void> {
-    const directory = join(dir, legacyIntroductionDirectory)
-    await mkdir(directory, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== 'EEXIST') throw error
-    })
-    await assertRegularStoragePath(dir, legacyIntroductionDirectory)
-    const recordKey = `${legacyIntroductionDirectory}/entry.json`
-    const bytesKey = `${legacyIntroductionDirectory}/original.html`
-    const bytesPath = join(dir, bytesKey)
-    const record = JSON.stringify({ revision, file })
-    if (await optional(assertRegularStoragePath(dir, bytesKey).then(() => true))) {
-      await assertRegularStoragePath(dir, recordKey)
-      if ((await readFileWithinLimit(join(dir, recordKey), Buffer.byteLength(record))) !== record)
-        throw new Error('Legacy package introduction history does not match the journal.')
-    } else {
-      await assertRegularStoragePath(dir, file.name)
-      await optional(assertRegularStoragePath(dir, recordKey))
-      await writeDurableJsonFile(join(dir, recordKey), record)
-      // Move the old directory entry before publishing the new one. This also removes the
-      // case-insensitive collision, and a retried journal never moves a replacement's bytes.
-      await retryFileReplacement(() => rename(join(dir, file.name), bytesPath))
-      await assertRegularStoragePath(dir, bytesKey)
-    }
-    const preview = await this.openIndexedPreview(file, bytesPath)
-    await preview.close()
-    await defaultFileDurability.syncDirectory(directory)
-    await defaultFileDurability.syncDirectory(dir)
-  }
-
   private async pruneUnindexed(
     identity: SessionPackageRequest,
     dir: string,
@@ -239,7 +214,7 @@ export class PackageAttachmentStore {
     const keep = new Set([
       'attachment.json',
       '.session-package-owner',
-      legacyIntroductionDirectory,
+      '.legacy-introduction', // Leave directories created by earlier development builds alone.
       ...this.previewCache.keep(dir, index?.files ?? []),
       ...(index?.files.map((f) => packageAttachmentKey(f.name)) ?? [])
     ])
@@ -525,6 +500,43 @@ export class PackageAttachmentStore {
       return this.publishRemoval(identity, dir, next)
     })
   }
+  async readLegacyHtml(
+    identity: SessionPackageRequest,
+    revision: number,
+    source: NonNullable<PackageNotePage['source']>
+  ): Promise<Buffer> {
+    const dir = this.directory(identity)
+    return this.serial(dir, async () => {
+      const index = await this.readCurrentIndex(identity, dir, true)
+      const file = legacyOrdinaryHtml(index)
+      if (
+        !file ||
+        index?.revision !== revision ||
+        file.id !== source.id ||
+        file.sha256 !== source.sha256
+      )
+        throw new Error('Package attachments changed. Review the updated selection.')
+      return this.verifiedLegacyHtml(dir, file)
+    })
+  }
+
+  private async verifiedLegacyHtml(
+    dir: string,
+    file: PackageAttachmentIndex['files'][number]
+  ): Promise<Buffer> {
+    if (file.size > PACKAGE_INTRODUCTION_HTML_MAX_BYTES)
+      throw new Error('This HTML introduction is too large to preview.')
+    await assertRegularStoragePath(dir, file.name)
+    const preview = await this.openIndexedPreview(file, join(dir, file.name), true)
+    try {
+      const bytes = await preview.readRange(0, file.size)
+      if (!isUtf8(bytes)) throw new Error('Invalid HTML introduction encoding.')
+      return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    } finally {
+      await preview.close()
+    }
+  }
+
   async selection(
     identity: SessionPackageRequest,
     readOnly: boolean
@@ -538,6 +550,7 @@ export class PackageAttachmentStore {
       const stored = await this.readCurrentIndex(identity, dir, true)
       const index = stored && filterInactivePackageIntroduction(stored)
       const note = getPackageIntroduction(index)
+      const legacy = !readOnly && legacyOrdinaryHtml(stored)
       const reservedFileCount = stored?.files.filter(
         (file) => !file.resource && file !== note && isPackageIntroductionFilename(file.name)
       ).length
@@ -558,6 +571,7 @@ export class PackageAttachmentStore {
         index,
         readOnly,
         introduction,
+        ...(legacy && { legacyHtmlSource: { id: legacy.id, sha256: legacy.sha256 } }),
         ...(!readOnly && reservedFileCount ? { reservedFileCount } : {})
       }
     })
@@ -581,6 +595,7 @@ export class PackageAttachmentStore {
         throw new Error('Package attachments changed. Review the updated selection.')
       const introductionFormat = draft.introductionFormat ?? old?.introductionFormat
       const formatChanged = (introductionFormat ?? 'md') !== getPackageIntroductionFormat(old)
+      const legacy = legacyOrdinaryHtml(stored)
       const introductionName = packageIntroductionFilename(introductionFormat ?? 'md')
       const introductionMimeType = introductionFormat === 'html' ? 'text/html' : 'text/markdown'
       const { introduction, introductionPages: pages } = draft
@@ -713,10 +728,14 @@ export class PackageAttachmentStore {
             stagedIds.add(note.id)
           } else files.splice(files.indexOf(note), 1)
         }
+        if (formatChanged && legacy) {
+          if (introduction === undefined) throw new Error('Missing HTML introduction source.')
+          await this.verifiedLegacyHtml(dir, legacy)
+        }
         if (introduction !== undefined) {
           const at = files.findIndex((f) => f.name === introductionName)
           const previous =
-            at < 0 ? old?.files.find((f) => f.name === introductionName) : files.splice(at, 1)[0]
+            at >= 0 ? files.splice(at, 1)[0] : formatChanged ? legacy : getPackageIntroduction(old)
           if (introduction) {
             const id = previous?.id ?? `att_${randomUUID()}`
             const path = join(incoming, id)
@@ -812,9 +831,7 @@ export class PackageAttachmentStore {
           schemaVersion: 1,
           ...identity,
           revision: draft.baseRevision + 1,
-          ...(introductionFormat && (formatChanged || !legacyOrdinaryHtml(stored))
-            ? { introductionFormat }
-            : {}),
+          ...(introductionFormat && (formatChanged || !legacy) ? { introductionFormat } : {}),
           categories,
           files,
           ...(resourceReferences.length ? { resourceReferences } : {})

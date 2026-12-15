@@ -486,6 +486,7 @@ export const packageAttachmentSelectionSchema = z.strictObject({
   index: packageAttachmentIndexSchema.nullable(),
   readOnly: z.boolean(),
   introduction: z.string().optional(),
+  legacyHtmlSource: packageNoteSourceSchema.optional(),
   reservedFileCount: z.number().int().nonnegative().max(PACKAGE_ATTACHMENT_FILE_LIMIT).optional(),
   resources: z
     .array(packageResourceCandidateSchema)

@@ -246,12 +246,8 @@ it('reserves hidden legacy capacity and switches a full attachment selection to 
     expect(result.introduction).toBe(html)
     expect(result.reservedFileCount).toBeUndefined()
     expect(await readdir(dir)).not.toContain(hidden.name)
-    const history = join(dir, '.legacy-introduction')
-    expect(await readFile(join(history, 'original.html'), 'utf8')).toBe('Previous')
-    expect(JSON.parse(await readFile(join(history, 'entry.json'), 'utf8'))).toEqual({
-      revision: full.revision,
-      file: hidden
-    })
+    expect(savedHtml.id).toBe(hidden.id)
+    expect(await readdir(dir)).not.toContain('.legacy-introduction')
     const snapshot = join(root, 'converted-snapshot')
     await snapshotPackageAttachments(root, identity, snapshot)
     expect(await readdir(join(snapshot, 'attachment'))).not.toContain('.legacy-introduction')
@@ -267,9 +263,6 @@ it('reserves hidden legacy capacity and switches a full attachment selection to 
       files: ordinaryFiles
     })
     await expect(readFile(join(dir, 'introduction.html'))).rejects.toMatchObject({ code: 'ENOENT' })
-    expect(await readFile(join(history, 'original.html'), 'utf8')).toBe('Previous')
-    await store.removeSession(identity)
-    await expect(readdir(history)).rejects.toMatchObject({ code: 'ENOENT' })
   } finally {
     await discardPackageAttachmentTransfers(operationId)
   }
@@ -364,45 +357,88 @@ it('prepares a changed format privately and publishes it only after successful d
   expect(await readFile(join(dir, 'introduction.html'), 'utf8')).toBe('<p>New HTML</p>')
 })
 
-it.each(['interrupted index publication', 'linked history directory'] as const)(
-  'recovers a format commit after failure at %s without overwriting legacy HTML',
-  async (failure) => {
-    const { root, dir, store, index: previous } = await fixtureWithIntroduction('Saved Markdown')
-    const bytes = Buffer.from('<p>Historical HTML</p>')
-    const hidden = await addLegacyHtml(dir, previous, bytes)
-    const draft = htmlDraft(previous, '<p>Replacement HTML</p>')
-    const prepared = (await store.commit(identity, 'replace', draft, 'stage-format-change'))!
+it.each(['file', 'index'])(
+  'recovers interrupted %s publication without touching development history',
+  async (step) => {
+    const { root, dir, store, index } = await fixtureWithIntroduction('Saved Markdown')
+    const hidden = await addLegacyHtml(dir, index, Buffer.from('Original'))
     const history = join(dir, '.legacy-introduction')
-    await expect(readdir(history)).rejects.toMatchObject({ code: 'ENOENT' })
-    if (failure === 'linked history directory') {
-      const outside = join(root, 'outside')
-      await mkdir(outside)
-      await symlink(outside, history, process.platform === 'win32' ? 'junction' : 'dir')
-      await expect(prepared.publish()).rejects.toThrow(/link or special file/)
-      expect(await readdir(outside)).toEqual([])
-      expect(await readFile(join(dir, hidden.name))).toEqual(bytes)
-      await rm(history)
-    } else {
-      const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
-      vi.mocked(rename).mockImplementation(async (source, target) => {
-        if (source === join(dir, '.commit.json')) throw new Error('Interrupted index publication')
-        return actual.rename(source, target)
-      })
-      try {
-        await expect(prepared.publish()).rejects.toThrow('Interrupted index publication')
-      } finally {
-        vi.mocked(rename).mockImplementation(actual.rename)
-      }
-    }
-
-    const reopened = new PackageAttachmentStore(root)
-    expect(await reopened.read(identity)).toEqual(prepared.index)
-    expect(await readFile(join(history, 'original.html'))).toEqual(bytes)
-    expect(JSON.parse(await readFile(join(history, 'entry.json'), 'utf8'))).toEqual({
-      revision: previous.revision,
-      file: hidden
+    await mkdir(history)
+    await writeFile(join(history, 'original.html'), 'Unrelated')
+    const draft = htmlDraft(index, '<p>Replacement HTML</p>')
+    const prepared = (await store.commit(identity, 'replace', draft, 'stage-format-change'))!
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+    vi.mocked(rename).mockImplementation(async (source, target) => {
+      if (
+        step === 'file'
+          ? target === join(dir, 'introduction.html')
+          : source === join(dir, '.commit.json')
+      )
+        throw new Error('Interrupted publication')
+      return actual.rename(source, target)
     })
+    try {
+      await expect(prepared.publish()).rejects.toThrow('Interrupted publication')
+      if (step === 'file') expect(await readFile(join(dir, hidden.name), 'utf8')).toBe('Original')
+    } finally {
+      vi.mocked(rename).mockImplementation(actual.rename)
+    }
+    expect(await new PackageAttachmentStore(root).read(identity)).toEqual(prepared.index)
+    expect(await readFile(join(history, 'original.html'), 'utf8')).toBe('Unrelated')
+    expect(await readdir(dir)).not.toContain(hidden.name)
     expect(await readFile(join(dir, 'introduction.html'), 'utf8')).toBe(draft.introduction)
+  }
+)
+
+it('reads legacy HTML only as a verified writable editor source and clears it only on publication', async () => {
+  const { dir, store, index } = await fixtureWithIntroduction('MD')
+  const bytes = Buffer.from('旧 HTML')
+  const hidden = await addLegacyHtml(dir, index, bytes)
+  const source = { id: hidden.id, sha256: hidden.sha256 }
+  expect(await store.selection(identity, false)).toMatchObject({
+    index,
+    introduction: 'MD',
+    legacyHtmlSource: source
+  })
+  expect((await store.selection(identity, true)).legacyHtmlSource).toBeUndefined()
+  await expect(store.locate(identity, hidden.id)).rejects.toThrow(/Unknown/)
+  const read = (): Promise<Buffer> => store.readLegacyHtml(identity, index.revision, source)
+  expect(await read()).toEqual(bytes)
+  await expect(store.readLegacyHtml(identity, index.revision + 1, source)).rejects.toThrow()
+  await expect(
+    store.readLegacyHtml(identity, index.revision, { ...source, id: 'att_other' })
+  ).rejects.toThrow()
+  await expect(
+    store.readLegacyHtml(identity, index.revision, { ...source, sha256: '0'.repeat(64) })
+  ).rejects.toThrow()
+  const draft = htmlDraft(index, '')
+  const cancelled = (await store.commit(identity, 'cancel', draft, 'stage-format-change'))!
+  await cancelled.discard()
+  expect(await read()).toEqual(bytes)
+  const success = (await store.commit(identity, 'clear', draft, 'stage-format-change'))!
+  await success.publish()
+  expect(await store.read(identity)).toMatchObject({ introductionFormat: 'html', files: [] })
+  expect(await readdir(dir)).toEqual(['attachment.json'])
+})
+
+it.each(['oversize', 'invalid UTF-8', 'same-size change', 'missing'])(
+  'rejects %s legacy HTML without replacing it',
+  async (failure) => {
+    const { dir, store, index } = await fixtureWithIntroduction('MD')
+    const bytes =
+      failure === 'oversize'
+        ? Buffer.alloc(PACKAGE_INTRODUCTION_HTML_MAX_BYTES + 1)
+        : Buffer.from([failure === 'invalid UTF-8' ? 255 : 65])
+    const hidden = await addLegacyHtml(dir, index, bytes)
+    const path = join(dir, hidden.name)
+    if (failure === 'same-size change') await writeFile(path, 'B')
+    if (failure === 'missing') await rm(path)
+    await expect(store.readLegacyHtml(identity, index.revision, hidden)).rejects.toThrow()
+    await expect(
+      store.commit(identity, 'invalid', htmlDraft(index, ''), 'stage-format-change')
+    ).rejects.toThrow()
+    expect(await store.read(identity)).toEqual(index)
+    expect((await readStoredIndex(dir)).files).toContainEqual(hidden)
   }
 )
 
@@ -465,7 +501,7 @@ it('preserves a hidden legacy introduction across unrelated attachment edits and
     expect(await reopened.read(identity)).toEqual(exported)
     expect(exported?.introductionFormat).toBeUndefined()
     expect((await readStoredIndex(dir)).files).toContainEqual(hidden)
-    expect(await readFile(join(dir, hidden.name))).toEqual(legacyHtml)
+    expect(await reopened.readLegacyHtml(identity, exported!.revision, hidden)).toEqual(legacyHtml)
   } finally {
     store.releaseExport(identity)
     await discardPackageAttachmentTransfers(operationId)

@@ -1251,34 +1251,51 @@ export function PackageAttachmentSelection({
       storedIntroduction || hasIntroduction(introductionRow(draft, otherFormat), otherSource ?? {})
     )
   const switchFormat = async (selected: PackageIntroductionFormat): Promise<void> => {
-    if (selected === format || controller.current || deleting.current || selection.readOnly) return
-    if (!(await draftSave.flush())) return
-    const current = draftRef.current
-    if (
-      (current.introductionFormat ?? initialFormat) !== format ||
-      controller.current ||
-      deleting.current
-    )
-      return
-    const nextRow = introductionRow(current, selected)
-    const nextSource = sources[selected] ?? (nextRow ? {} : { introduction: '' })
-    if (ordinaryFiles(current).length > ordinaryLimit(selected, nextRow, nextSource)) {
-      setNoteError({ level: 'warning', message: capacityMessage() })
-      return
-    }
-    memory.remember(current, format)
-    setMissingHtmlLink(false)
-    setPositions([0])
-    setLoaded(undefined)
-    setNoteError(undefined)
-    setNoteCapacityRejected(false)
-    // Keep staged IDs referenced so operation cleanup does not discard the inactive draft.
-    const rows = current.files.flatMap((row) => {
-      if (!isIntroduction(row)) return [row]
-      if (row === nextRow) return [{ ...row, deleted: undefined }]
-      return row.pendingId || row.id === storedIntroduction?.id ? [{ ...row, deleted: true }] : []
+    if (selected === format || selection.readOnly) return
+    await runIntake('note', async (signal, report) => {
+      const current = draftRef.current
+      if ((current.introductionFormat ?? initialFormat) !== format) return
+      const nextRow = introductionRow(current, selected)
+      let nextSource = sources[selected]
+      if (selected === 'html' && selection.legacyHtmlSource && !nextSource) {
+        try {
+          const result = await window.api.sessions.packageOperation({
+            action: 'read-legacy-attachment-html',
+            operationId,
+            baseRevision: current.baseRevision
+          })
+          if (signal.aborted || current !== draftRef.current) return
+          const body = result?.htmlDraftBody
+          const introduction =
+            body && decodeIntroduction({ ...body, truncated: false, encoding: 'base64' })
+          if (result?.id !== operationId || introduction === undefined)
+            throw new Error('Invalid HTML introduction.')
+          nextSource = { introduction }
+        } catch (error) {
+          report(t('Attachment unavailable'), error)
+          return
+        }
+      }
+      nextSource ??= nextRow ? {} : { introduction: '' }
+      if (ordinaryFiles(current).length > ordinaryLimit(selected, nextRow, nextSource)) {
+        setNoteError({ level: 'warning', message: capacityMessage() })
+        return
+      }
+      memory.remember(current, format)
+      if (selected === 'html' && selection.legacyHtmlSource) setPreview(false)
+      setMissingHtmlLink(false)
+      setPositions([0])
+      setLoaded(undefined)
+      setNoteError(undefined)
+      setNoteCapacityRejected(false)
+      // Keep staged IDs referenced so operation cleanup does not discard the inactive draft.
+      const rows = current.files.flatMap((row) => {
+        if (!isIntroduction(row)) return [row]
+        if (row === nextRow) return [{ ...row, deleted: undefined }]
+        return row.pendingId || row.id === storedIntroduction?.id ? [{ ...row, deleted: true }] : []
+      })
+      editIntroduction(nextSource, { ...current, files: rows }, selected)
     })
-    editIntroduction(nextSource, { ...current, files: rows }, selected)
   }
   const replaceIntroduction = (file: File): Promise<void> =>
     runIntake('note', async (signal, report) => {

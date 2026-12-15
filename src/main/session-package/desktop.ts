@@ -762,7 +762,10 @@ export class SessionPackageDesktop {
         throw error
       })
     }
-    if (request.action === 'read-attachment-note-page') {
+    if (
+      request.action === 'read-attachment-note-page' ||
+      request.action === 'read-legacy-attachment-html'
+    ) {
       const snapshot = this.operations.snapshot
       if (
         snapshot?.id !== request.operationId ||
@@ -773,7 +776,31 @@ export class SessionPackageDesktop {
       )
         throw new Error('Package attachment selection is unavailable.')
       const session = snapshot.session
-      const index = snapshot.summary.packageAttachments.index
+      const { index, legacyHtmlSource, readOnly } = snapshot.summary.packageAttachments
+      if (request.action === 'read-legacy-attachment-html') {
+        const { operationId, baseRevision } = request
+        if (readOnly || !legacyHtmlSource || index?.revision !== baseRevision)
+          throw new Error('Package attachment selection is unavailable.')
+        return this.options.service.packageAttachments
+          .readLegacyHtml(session, baseRevision, legacyHtmlSource)
+          .then((bytes) => {
+            const current = this.operations.snapshot
+            if (
+              current?.id !== operationId ||
+              current.state !== 'awaiting-selection' ||
+              current.summary?.packageAttachments?.index?.revision !== baseRevision
+            )
+              throw new Error('Package attachment selection is unavailable.')
+            const { id, kind, state, progress } = current
+            return {
+              id,
+              kind,
+              state,
+              progress,
+              htmlDraftBody: { size: bytes.length, content: bytes.toString('base64') }
+            }
+          })
+      }
       const storedFormat = getPackageIntroductionFormat(index)
       return (async () => {
         const readPage = async (

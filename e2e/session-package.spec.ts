@@ -1397,7 +1397,8 @@ test('resizes the centered export dialog and retains the size while editing atta
 async function openIntroductionExport(
   app: ElectronApp,
   title = 'Introduction formats',
-  sessionId = 'introduction-formats'
+  sessionId = 'introduction-formats',
+  legacyHtml?: string
 ): Promise<{
   page: Page
   projectId: string
@@ -1420,6 +1421,33 @@ async function openIntroductionExport(
     createdAt: 1,
     updatedAt: 1
   })
+  if (legacyHtml) {
+    const dir = join(await app.isolatedDataRoot(), 'uploads/attachment', projectId, sessionId)
+    await mkdir(dir, { recursive: true })
+    const name = 'Introduction.HTML'
+    await writeFile(join(dir, name), legacyHtml)
+    const file = {
+      id: 'att_legacy',
+      name,
+      originalName: name,
+      categoryId: null,
+      size: Buffer.byteLength(legacyHtml),
+      sha256: createHash('sha256').update(legacyHtml).digest('hex'),
+      mimeType: 'text/html',
+      addedAt: new Date(0).toISOString()
+    }
+    await writeFile(
+      join(dir, 'attachment.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        projectId,
+        sessionId,
+        revision: 1,
+        categories: [],
+        files: [file]
+      })
+    )
+  }
   const archive = await app.configureSessionPackageDialogs()
   const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
   const open = async (): Promise<void> => {
@@ -1566,10 +1594,21 @@ test('switches introduction formats and saves only the selected HTML draft', asy
 test('opens the imported HTML chart and its indexed CSV in separate workspace tabs', async ({
   app
 }, testInfo) => {
-  const { page, projectId, dialog: editor } = await openIntroductionExport(app)
-  await editor.getByRole('combobox', { name: 'Introduction format' }).click()
-  await page.getByRole('option', { name: 'html', exact: true }).click()
   const fixture = resolve('e2e/fixtures/package-introduction')
+  const html = await readFile(join(fixture, 'introduction.html'), 'utf8')
+  const {
+    page,
+    projectId,
+    dialog: editor
+  } = await openIntroductionExport(app, 'Legacy report', 'legacy-report', html)
+  const format = editor.getByRole('combobox', { name: 'Introduction format' })
+  await expect(format).toHaveText('md')
+  await expect(editor.getByRole('textbox', { name: 'introduction.md' })).toHaveValue('')
+  await format.click()
+  await page.getByRole('option', { name: 'html', exact: true }).click()
+  await expect(editor.getByRole('textbox', { name: 'introduction.html' })).toHaveValue(html)
+  await expect(editor.locator('iframe')).toHaveCount(0)
+  await editor.screenshot({ path: testInfo.outputPath('legacy-html-source.png') })
   const png = testInfo.outputPath('figure.png')
   await sharp(
     Buffer.from(
@@ -1578,16 +1617,9 @@ test('opens the imported HTML chart and its indexed CSV in separate workspace ta
   )
     .png()
     .toFile(png)
-  for (const [button, filename] of [
-    ['Choose a local .html file to replace the contents of introduction.html', 'introduction.html'],
-    ['Upload files', 'example_data.csv']
-  ]) {
-    const chooser = page.waitForEvent('filechooser')
-    await editor.getByRole('button', { name: button, exact: true }).click()
-    await (
-      await chooser
-    ).setFiles(filename.endsWith('.csv') ? [join(fixture, filename), png] : join(fixture, filename))
-  }
+  const chooser = page.waitForEvent('filechooser')
+  await editor.getByRole('button', { name: 'Upload files', exact: true }).click()
+  await (await chooser).setFiles([join(fixture, 'example_data.csv'), png])
   await expect(editor.getByText('example_data.csv', { exact: true })).toBeVisible()
   await editor.getByRole('button', { name: 'Choose save location…' }).click()
   await expect(editor.getByText('Session package exported', { exact: true })).toBeVisible()

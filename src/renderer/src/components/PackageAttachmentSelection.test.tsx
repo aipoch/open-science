@@ -79,9 +79,15 @@ async function render(
   introduction?: string,
   {
     reservedFileCount,
+    legacyHtmlSource,
     expand = true,
     read = vi.fn()
-  }: { reservedFileCount?: number; expand?: boolean; read?: Mock } = {}
+  }: {
+    reservedFileCount?: number
+    legacyHtmlSource?: { id: string; sha256: string }
+    expand?: boolean
+    read?: Mock
+  } = {}
 ): Promise<{
   ui: ReturnType<typeof within>
   stageLocalFile: Mock
@@ -123,7 +129,7 @@ async function render(
     root.render(
       <PackageAttachmentSelection
         operationId={operationId}
-        selection={{ index, readOnly: false, introduction, reservedFileCount }}
+        selection={{ index, readOnly: false, introduction, reservedFileCount, legacyHtmlSource }}
         saved={saved}
         saveRef={saveRef}
         onSize={vi.fn()}
@@ -157,6 +163,64 @@ async function pick(selector: string, ...files: File[]): Promise<void> {
 
 const pickFile = (): Promise<void> =>
   pick('[role="tabpanel"] input[multiple]', new File(['x'], 'new.txt'))
+
+const legacyHtmlSource = { id: 'att_old', sha256: 'b'.repeat(64) }
+it('loads legacy HTML only on manual switch, keeps it in source mode and respects explicit clearing', async () => {
+  const bytes = Buffer.from('<h1>旧 HTML</h1>')
+  const { ui, updates, packageOperation } = await render(
+    introIndex('md'),
+    () => ({
+      ...operationResult,
+      htmlDraftBody: { size: bytes.length, content: bytes.toString('base64') }
+    }),
+    undefined,
+    'M',
+    { legacyHtmlSource, reservedFileCount: 1 }
+  )
+  const format = ui.getByRole('combobox', { name: 'Introduction format' })
+  await act(async () => ui.getByRole('radio', { name: 'Preview' }).click())
+  expect(packageOperation).not.toHaveBeenCalled()
+  await chooseFormat(format, 'html')
+  const editor = (): HTMLTextAreaElement =>
+    ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLTextAreaElement
+  expect(editor().value).toBe(bytes.toString())
+  expect(window.api.previewResources.acquire).not.toHaveBeenCalled()
+  for (const value of ['Edited', '']) {
+    await act(async () => fireEvent.change(editor(), { target: { value } }))
+    await chooseFormat(format, 'md')
+    await chooseFormat(format, 'html')
+    expect(editor().value).toBe(value)
+    expect(updates.at(-1)?.introduction).toBe(value)
+  }
+  expect(
+    packageOperation.mock.calls.filter(([r]) => r.action === 'read-legacy-attachment-html')
+  ).toHaveLength(1)
+})
+
+it('keeps Markdown on a failed legacy read and ignores a late retry after unmount', async () => {
+  const { ui, updates, packageOperation } = await render(
+    introIndex('md'),
+    () => {
+      throw new Error('Changed')
+    },
+    undefined,
+    'M',
+    { legacyHtmlSource }
+  )
+  const format = ui.getByRole('combobox', { name: 'Introduction format' })
+  await chooseFormat(format, 'html')
+  expect(format.textContent).toBe('md')
+  expect(ui.getByRole('alert')).toBeDefined()
+  const retry = Promise.withResolvers<OperationResponse>()
+  packageOperation.mockReturnValueOnce(retry.promise)
+  await chooseFormat(format, 'html')
+  expect(packageOperation).toHaveBeenCalledTimes(2)
+  await act(async () => root.render(null))
+  await act(async () =>
+    retry.resolve({ ...operationResult, htmlDraftBody: { size: 1, content: 'YQ==' } })
+  )
+  expect(updates).toEqual([])
+})
 
 it('only submits the selected introduction while restoring both drafts during format changes', async () => {
   const { ui, updates } = await render(savedIndex())

@@ -331,6 +331,11 @@ export const packageOperationRequestSchema = z
       pendingId: z.uuid().optional()
     }),
     z.strictObject({
+      action: z.literal('read-legacy-attachment-html'),
+      operationId: identity,
+      baseRevision: z.number().int().nonnegative()
+    }),
+    z.strictObject({
       action: z.literal('read-attachment-html-draft'),
       operationId: identity,
       htmlDraftId: z.uuid()
@@ -610,7 +615,7 @@ const packageOperationSnapshotSchema: z.ZodType<PackageOperationSnapshot> = z
     packageAttachmentDuplicate: z.string().min(1).max(512).optional(),
     htmlDraftId: z.uuid().optional(),
     htmlDraftBody: z
-      .strictObject({ size: z.number().int().positive(), content: z.string() })
+      .strictObject({ size: z.number().int().nonnegative(), content: z.string() })
       .optional(),
     packageAttachmentDraft: packageAttachmentDraftSchema.optional(),
     session: sessionPackageRequestSchema.optional(),
