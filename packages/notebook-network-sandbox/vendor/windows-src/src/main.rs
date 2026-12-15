@@ -6378,7 +6378,7 @@ mod windows_host {
                         $file.WriteByte(65)
                         $file.Flush()
                         [IO.File]::WriteAllText('ready', "$PID")
-                        while (![IO.File]::Exists('continue')) { Start-Sleep -Milliseconds 20 }
+                        while (![IO.File]::Exists('continue')) { [Threading.Thread]::Sleep(20) }
                         $file.WriteByte(66)
                         $file.Flush()
                         Denied { [IO.File]::Open($result, 'Open', 'Write', 'ReadWrite, Delete').Dispose() }
@@ -6392,7 +6392,7 @@ mod windows_host {
                     Denied { [IO.File]::Replace($folder + '\replace.csv', $result, $folder + '\backup.csv') }
                     [IO.File]::WriteAllText("done-$writer", "$PID|$([IO.File]::ReadAllText($result))")
                     if ($writer) {
-                        while (![IO.File]::Exists('finish')) { Start-Sleep -Milliseconds 20 }
+                        while (![IO.File]::Exists('finish')) { [Threading.Thread]::Sleep(20) }
                         Denied { [IO.File]::OpenWrite($result).Dispose() }
                         Denied { [IO.File]::WriteAllText($folder + '\new.csv', 'new') }
                     }
