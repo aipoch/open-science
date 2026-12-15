@@ -937,7 +937,7 @@ it.each([
           return context.getImageData(70, 154, 560, 52).data
         }
         // Retaining the unit must preserve both original glyphs and the path.
-        expect(await crop(after)).toEqual(await crop(before))
+        expectSamePixels(await crop(after), await crop(before))
       }
     } finally {
       await target?.destroy()
@@ -1231,7 +1231,7 @@ it.each([
         }).promise
         return context.getImageData(70, 132, 560, 76).data
       }
-      expect(await crop(after)).toEqual(await crop(before))
+      expectSamePixels(await crop(after), await crop(before))
     }
   } finally {
     await target?.destroy()
@@ -2156,10 +2156,10 @@ async function mapUnknownGlyph(pdf: PDFDocument, font: PDFFont): Promise<void> {
     )
 }
 
-async function fixture(): Promise<PdfTranslationPdfRequest> {
+async function fixture(pageCount = 2): Promise<PdfTranslationPdfRequest> {
   const pdf = await PDFDocument.create(),
     font = await pdf.embedFont(StandardFonts.Helvetica)
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; i < pageCount; i++) {
     const page = pdf.addPage([612, 792])
     page.drawText('Cell growth is measured.', { font, x: 40, y: 700, size: 12 })
     page.drawText('p = 0.05; n = 128', { font, x: 40, y: 600, size: 10 })
@@ -2168,15 +2168,15 @@ async function fixture(): Promise<PdfTranslationPdfRequest> {
   return {
     id: 'render',
     data: await pdf.save(),
-    pages: [
-      { width: 612, height: 792 },
-      { width: 612, height: 792 }
-    ],
-    units: [1, 2].map((pageNumber) => ({
+    pages: pdf.getPages().map((page) => page.getSize()),
+    units: Array.from({ length: pageCount }, (_, index) => ({
       source: 'Cell growth is measured.',
       translation: '测量细胞生长。',
       fragments: [
-        { pageNumber, rect: { x: 40 / 612, y: 70 / 792, width: 220 / 612, height: 35 / 792 } }
+        {
+          pageNumber: index + 1,
+          rect: { x: 40 / 612, y: 70 / 792, width: 220 / 612, height: 35 / 792 }
+        }
       ]
     }))
   }
@@ -3387,38 +3387,36 @@ describe('translated PDF writer', () => {
       caller.release()
     }
   })
-  it.each(['\n', '\r\n', '\r'])(
-    'reflows model line wrapping %j without discarding translated text',
-    async (newline) => {
-      const input = await fixture(),
-        caller = lease()
-      let task: ReturnType<typeof getDocument> | undefined
-      try {
-        const units = input.units.map((u) => ({
-          ...u,
-          translation: `第一行${newline}${newline}第二行`
-        }))
-        const result = await new PdfTranslationWriter(entry).generate(
-          { ...input, units, preserveUnsupported: true },
-          caller.lease
-        )
-        task = getDocument({ data: result!, useSystemFonts: true })
-        const doc = await task.promise
-        for (let number = 1; number <= 2; number++) {
-          const text = (await (await doc.getPage(number)).getTextContent()).items
-            .map((i) => ('str' in i ? i.str : ''))
-            .join('')
-            .replace(/\s/gu, '')
-          expect(text).toContain('第一行第二行')
-          expect(text).not.toContain('Cellgrowth')
-        }
-        expect(units[0].translation).toContain(newline)
-      } finally {
-        await task?.destroy()
-        caller.release()
+  it('reflows model line wrapping without discarding translated text', async () => {
+    const newlines = ['\n', '\r\n', '\r']
+    const input = await fixture(newlines.length),
+      caller = lease()
+    let task: ReturnType<typeof getDocument> | undefined
+    try {
+      const units = input.units.map((unit, index) => ({
+        ...unit,
+        translation: `第一行${newlines[index].repeat(2)}第二行`
+      }))
+      const result = await new PdfTranslationWriter(entry).generate(
+        { ...input, units, preserveUnsupported: true },
+        caller.lease
+      )
+      task = getDocument({ data: result!, useSystemFonts: true })
+      const doc = await task.promise
+      for (const [index, newline] of newlines.entries()) {
+        const text = (await (await doc.getPage(index + 1)).getTextContent()).items
+          .map((i) => ('str' in i ? i.str : ''))
+          .join('')
+          .replace(/\s/gu, '')
+        expect(text, JSON.stringify(newline)).toContain('第一行第二行')
+        expect(text, JSON.stringify(newline)).not.toContain('Cellgrowth')
+        expect(units[index].translation).toContain(newline)
       }
+    } finally {
+      await task?.destroy()
+      caller.release()
     }
-  )
+  })
 
   it.each(['9.', '18.', '20.'])(
     'matches bibliography label %s independently of years',
@@ -4412,7 +4410,7 @@ describe('translated PDF writer', () => {
             }).promise
             return context.getImageData(76, 148, 200, 48).data
           }
-          expect(await crop(after)).toEqual(await crop(before))
+          expectSamePixels(await crop(after), await crop(before))
         }
       } finally {
         await target?.destroy()
@@ -4783,7 +4781,7 @@ describe('translated PDF writer', () => {
       expect(text).toContain('测量结果稳定。')
       expect(text).not.toContain('The sample')
       expect(text).not.toContain('Measurements')
-      const graphics = async (page: PDFPageProxy): Promise<Buffer> => {
+      const graphics = async (page: PDFPageProxy): Promise<Uint8ClampedArray> => {
         const viewport = page.getViewport({ scale: 1 }),
           canvas = createCanvas(600, 800),
           context = canvas.getContext('2d')
@@ -4792,9 +4790,9 @@ describe('translated PDF writer', () => {
           canvasContext: context as unknown as CanvasRenderingContext2D,
           viewport
         }).promise
-        return Buffer.from(context.getImageData(0, 550, 600, 250).data)
+        return context.getImageData(0, 550, 600, 250).data
       }
-      expect(await graphics(after)).toEqual(await graphics(before))
+      expectSamePixels(await graphics(after), await graphics(before))
     } finally {
       await translated?.destroy()
       await original.destroy()
@@ -5831,12 +5829,11 @@ describe('translated PDF writer', () => {
     }
   })
 
-  it.each([8, 7.9999, 7.99, 7.5, 6.3])(
-    'keeps the 8 pt output minimum for source size %s',
-    async (size) => {
-      const pdf = await PDFDocument.create(),
-        font = await pdf.embedFont(StandardFonts.Helvetica),
-        caller = lease()
+  it('keeps the 8 pt output minimum across source sizes', async () => {
+    const sizes = [8, 7.9999, 7.99, 7.5, 6.3]
+    const pdf = await PDFDocument.create(),
+      font = await pdf.embedFont(StandardFonts.Helvetica)
+    for (const size of sizes) {
       const page = pdf.addPage([612, 792])
       page.drawText('Cell growth is ', { font, x: 40, y: 700, size })
       page.drawText('measured.', {
@@ -5845,41 +5842,46 @@ describe('translated PDF writer', () => {
         y: 700,
         size
       })
-      let output: ReturnType<typeof getDocument> | undefined
-      try {
-        const result = new PdfTranslationWriter(entry).generate(
-          {
-            id: 'font-minimum',
-            data: await pdf.save(),
-            pages: [{ width: 612, height: 792 }],
-            units: [
+    }
+    const caller = lease()
+    let output: ReturnType<typeof getDocument> | undefined
+    try {
+      const data = await new PdfTranslationWriter(entry).generate(
+        {
+          id: 'font-minimum',
+          data: await pdf.save(),
+          pages: pdf.getPages().map((page) => page.getSize()),
+          units: sizes.map((_, index) => ({
+            source: 'Cell growth is measured.',
+            translation: '细胞生长。',
+            fragments: [
               {
-                source: 'Cell growth is measured.',
-                translation: '细胞生长。',
-                fragments: [
-                  {
-                    pageNumber: 1,
-                    rect: { x: 40 / 612, y: 80 / 792, width: 200 / 612, height: 30 / 792 }
-                  }
-                ]
+                pageNumber: index + 1,
+                rect: { x: 40 / 612, y: 80 / 792, width: 200 / 612, height: 30 / 792 }
               }
             ]
-          },
-          caller.lease
-        )
-        output = getDocument({ data: (await result)!, useSystemFonts: true })
-        const items = (await (await (await output.promise).getPage(1)).getTextContent()).items
+          }))
+        },
+        caller.lease
+      )
+      output = getDocument({ data: data!, useSystemFonts: true })
+      const doc = await output.promise
+      for (const [index, size] of sizes.entries()) {
+        const items = (await (await doc.getPage(index + 1)).getTextContent()).items
           .filter((i) => 'str' in i)
           .filter((i) => i.str.trim())
-        expect(items.map((i) => i.str).join('')).toBe('细胞生长。')
+        expect(items.map((i) => i.str).join(''), `source size ${size}`).toBe('细胞生长。')
         for (const item of items)
-          expect(Math.hypot(item.transform[0], item.transform[1])).toBeGreaterThanOrEqual(8)
-      } finally {
-        await output?.destroy()
-        caller.release()
+          expect(
+            Math.hypot(item.transform[0], item.transform[1]),
+            `source size ${size}`
+          ).toBeGreaterThanOrEqual(8)
       }
+    } finally {
+      await output?.destroy()
+      caller.release()
     }
-  )
+  })
 
   it('retains small source text when its translation cannot fit at 8 pt', async () => {
     const pdf = await PDFDocument.create(),
