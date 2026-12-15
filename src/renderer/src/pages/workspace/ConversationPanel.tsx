@@ -63,6 +63,7 @@ import { mentionProjectFile } from './project-file-mention'
 import { UnavailablePlanNotice } from './session-plan/UnavailablePlanNotice'
 import { sideChatBlock, sideChatBlockMessage } from './side-chat-availability'
 import { useProjectFileMentionDrop } from './use-project-file-mention-drop'
+import { openPackageGuide } from '@/lib/package-attachments/package-attachment-actions'
 import { createSessionReplayItem, DISCUSSION_DRAFT_CONFLICT } from './workspace-session-actions'
 
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 */
@@ -106,6 +107,7 @@ import {
   ChevronDown,
   ChevronRight,
   CircleHelp,
+  Compass,
   FileText,
   GitBranch,
   ListChecks,
@@ -2782,6 +2784,17 @@ const ConversationPanel = ({
                               projectId={activeSession.projectId}
                               sessionId={activeSession.id}
                             />
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="px-2 text-xs"
+                              onClick={() =>
+                                openPackageGuide(activeSession.projectId, activeSession.id)
+                              }
+                            >
+                              <Compass className="size-4" aria-hidden="true" />
+                              {t('Session package guide')}
+                            </Button>
                             <Button
                               variant="outline"
                               size="sm"

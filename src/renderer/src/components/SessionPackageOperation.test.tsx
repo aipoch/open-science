@@ -2785,7 +2785,7 @@ it('shows the Desktop handoff without an approval control in the local Web UI', 
 })
 
 it.each(['import', 'fork'] as const)(
-  'opens replay only after navigation to an imported package, not a fork (%s)',
+  'opens the guide only after navigation to an imported package, not a fork (%s)',
   async (kind) => {
     const operation: PackageOperationSnapshot = {
       id: 'completed-package',
@@ -2823,11 +2823,10 @@ it.each(['import', 'fork'] as const)(
       act(() => continuation!())
       expect(reveal).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
-          toolKind: 'replay',
+          toolKind: 'package-guide',
+          onPackageGuideReady: expect.any(Function),
           projectId: 'target',
-          sessionId: 'imported',
-          replaySourceProjectId: 'target',
-          replaySourceSessionId: 'imported'
+          sessionId: 'imported'
         })
       )
     } else {

@@ -1,3 +1,4 @@
+import { PackageGuidePreview } from './PackageGuidePreview'
 import { ErrorNotice } from '@/components/error-notice'
 import { LoaderCircle } from 'lucide-react'
 import { lazy, Suspense, useEffect, useState } from 'react'
@@ -329,6 +330,23 @@ export const PreviewToolContent = ({
       useNavigationStore.getState().openSchedule(activeProjectId)
   }, [activeProjectId, isActive, item.id, item.toolKind])
 
+  const guideTitle = useSessionStore((state) =>
+    item.toolKind === 'package-guide'
+      ? state.sessions.find(
+          (session) => session.id === item.sessionId && session.projectId === item.projectId
+        )?.title
+      : undefined
+  )
+  if (item.toolKind === 'package-guide' && item.projectId)
+    return (
+      <PackageGuidePreview
+        title={guideTitle}
+        onReady={item.onPackageGuideReady}
+        projectId={item.projectId}
+        sessionId={item.sessionId}
+        isActive={isActive}
+      />
+    )
   if (item.toolKind === 'package-resource' && item.packageResource) {
     const { kind, id, name } = item.packageResource
     const kinds = { skill: t('Skill'), connector: t('Connector'), specialist: t('Specialist') }

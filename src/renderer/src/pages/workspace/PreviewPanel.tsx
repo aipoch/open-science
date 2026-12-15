@@ -15,6 +15,7 @@ import { SideChatWorkbenchContent } from './SideChatWorkbench'
 import {
   BookOpen,
   Clock,
+  Compass,
   Cpu,
   FolderOpen,
   Globe2,
@@ -339,8 +340,24 @@ const PreviewTab = ({
       ? state.sessions.find((session) => session.id === artifactSessionId)?.title
       : undefined
   )
-  const tabTitle =
-    tab.type === 'tool' && tab.toolKind === 'side-chat'
+  const isGuide = tab.type === 'tool' && tab.toolKind === 'package-guide'
+  const multipleGuides = usePreviewWorkbenchStore(
+    (state) =>
+      isGuide &&
+      state.items.some(
+        (item) => item.id !== tab.id && item.type === 'tool' && item.toolKind === 'package-guide'
+      )
+  )
+  const guideSource = useSessionStore((state) =>
+    isGuide && multipleGuides
+      ? state.sessions.find((session) => session.id === tab.sessionId)?.title
+      : undefined
+  )
+  const tabTitle = isGuide
+    ? guideSource
+      ? t('Session package guide · {{title}}', { title: guideSource })
+      : t('Session package guide')
+    : tab.type === 'tool' && tab.toolKind === 'side-chat'
       ? t('Side chat')
       : tab.type === 'tool' && tab.toolKind === 'schedule'
         ? t('Schedule')
@@ -421,6 +438,8 @@ const PreviewTab = ({
               className="size-3.5 shrink-0"
               aria-hidden="true"
             />
+          ) : isGuide ? (
+            <Compass className="size-3.5 shrink-0" aria-hidden="true" />
           ) : tab.toolKind === 'files' ? (
             <FolderOpen className="size-3.5 shrink-0" aria-hidden="true" />
           ) : tab.toolKind === 'schedule' ? (

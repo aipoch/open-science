@@ -1,5 +1,11 @@
-import { openPackageAttachment } from '@/lib/package-attachments/package-attachment-actions'
-import { getPackageIntroduction } from '../../../shared/package-attachment'
+import {
+  openPackageAttachment,
+  openPackageGuide
+} from '@/lib/package-attachments/package-attachment-actions'
+import {
+  getPackageIntroduction,
+  type PackageAttachmentGroup
+} from '../../../shared/package-attachment'
 import { PackageWebOmissions } from './PackageWebOmissions'
 import { importSessionPackage } from '@/lib/session-package-import'
 import {
@@ -74,7 +80,7 @@ import { useSessionStore } from '@/stores/session-store'
 import { useSettingsStore } from '@/stores/settings-store'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import { useTeamCaseStore } from '@/stores/team-cases-store'
-import { createSessionReplayItem } from '@/pages/workspace/workspace-session-actions'
+import { sessionTab, useWorkspaceTabs } from '@/stores/workspace-tabs-store'
 import { drainWorkspaceRuntimeEventsForPersistence } from '@/lib/acp/useWorkspaceAgentRuntime'
 import { forkSession } from '@/lib/session-fork'
 import { flushSessionPersistence } from '@/lib/session-persistence/session-persistence'
@@ -93,27 +99,29 @@ const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
   if (operation.kind !== 'import')
     return useNavigationStore.getState().openSession(projectId, sessionId, 'user')
   return useNavigationStore.getState().openSession(projectId, sessionId, 'user', () => {
-    const session = useSessionStore.getState().sessions.find((item) => item.id === sessionId)
     const revision = useNavigationStore.getState().explicitNavigationRevision
-    void window.api.packageAttachments
-      ?.list({ projectId })
-      .then((groups) => {
-        const group = groups.find((g) => g.index.sessionId === sessionId)
-        const note = getPackageIntroduction(group?.index)
-        if (
-          group &&
-          note &&
-          useNavigationStore.getState().explicitNavigationRevision === revision &&
-          useSessionStore.getState().selectedSessionId === sessionId
-        )
-          openPackageAttachment(group, note)
-      })
-      .catch(() => undefined)
-    usePreviewWorkbenchStore
-      .getState()
-      .upsertAndActivateItem(
-        createSessionReplayItem(projectId, sessionId, session?.title ?? sessionId)
-      )
+    // Wait for the guide to mount and share its index query. The workspace first
+    // synchronizes the selected Session into its tab strip during layout.
+    const source = useWorkspaceTabs.getState().projects[projectId]?.conversation
+    let consumed = false
+    openPackageGuide(projectId, sessionId, (group?: PackageAttachmentGroup) => {
+      if (consumed) return
+      consumed = true
+      if (!group) return
+      const note = getPackageIntroduction(group.index)
+      const layout = useWorkspaceTabs.getState().projects[projectId]
+      if (
+        note &&
+        source &&
+        layout?.conversation === source &&
+        source.active === sessionTab(sessionId) &&
+        !layout.conversationCollapsed &&
+        useNavigationStore.getState().explicitNavigationRevision === revision &&
+        useSessionStore.getState().selectedSessionId === sessionId
+      ) {
+        openPackageAttachment(group, note, 'conversation')
+      }
+    })
   })
 }
 
@@ -1085,6 +1093,27 @@ export const SessionPackageOperation = ({
   const openImported = async (): Promise<void> => {
     try {
       await useProjectStore.getState().loadProjects()
+      // The desktop success receipt can still be open after automatic navigation.
+      const imported = operation.result?.imported
+      if (
+        operation.kind === 'import' &&
+        openedImport.current === operation.id &&
+        imported &&
+        useNavigationStore.getState().view === 'workspace' &&
+        useNavigationStore.getState().activeProjectId === imported.projectId &&
+        useSessionStore.getState().selectedSessionId === imported.sessionId &&
+        usePreviewWorkbenchStore
+          .getState()
+          .items.some(
+            (item) =>
+              item.type === 'tool' &&
+              item.toolKind === 'package-guide' &&
+              item.sessionId === imported.sessionId
+          )
+      ) {
+        dismiss()
+        return
+      }
       if (openPackageSession(operation)) dismiss()
     } catch (caught) {
       setError({
