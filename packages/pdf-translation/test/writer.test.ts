@@ -818,24 +818,97 @@ it.each(['empty', 'painted', 'inherited', 'single-page', 'unchanged', 'retained'
   }
 )
 
-it.each([
-  'visible',
-  'unchanged',
-  'transparent',
-  'distant',
-  'long',
-  'rotated',
-  'reversed',
-  'different-font',
-  'nonadjacent'
-] as const)(
-  'retains unowned inline vector marks without blocking other text (%s)',
-  async (kind) => {
-    const pdf = await PDFDocument.create(),
-      font = await pdf.embedFont(StandardFonts.TimesRoman),
-      otherFont = await pdf.embedFont(StandardFonts.Helvetica),
-      page = pdf.addPage([612, 792]),
-      caller = lease(),
+// Each page has a marked expression followed by an independently translated paragraph.
+async function writeMarkedPages(
+  id: string,
+  data: Uint8Array,
+  samples: {
+    kind: string
+    source: string
+    translation: string
+    retained: boolean
+    rect: { x: number; y: number; width: number; height: number }
+  }[],
+  neighbor = { source: 'Other paragraph.', translation: '其他段落。' }
+): Promise<Uint8Array> {
+  const caller = lease()
+  try {
+    const output = await new PdfTranslationWriter(entry).generateDetailed(
+      {
+        id,
+        data,
+        preserveUnsupported: true,
+        pages: samples.map(() => ({ width: 612, height: 792 })),
+        units: samples.flatMap(({ source, translation, rect }, index) => {
+          const pageNumber = index + 1
+          return [
+            { source, translation, fragments: [{ pageNumber, rect }] },
+            {
+              ...neighbor,
+              fragments: [
+                {
+                  pageNumber,
+                  rect: { x: 39 / 612, y: 128 / 792, width: 270 / 612, height: 24 / 792 }
+                }
+              ]
+            }
+          ]
+        })
+      },
+      caller.lease
+    )
+    expect(output!.layoutFailures, samples.map((s) => s.kind).join(', ')).toEqual(
+      samples.flatMap(({ retained }, index) =>
+        retained
+          ? [
+              {
+                unitIndex: index * 2,
+                code: 'unsupported-layout',
+                phase: 'planning',
+                pageNumbers: [index + 1],
+                fragmentCount: 1
+              }
+            ]
+          : []
+      )
+    )
+    return output!.data
+  } finally {
+    caller.release()
+  }
+}
+
+async function markPixels(
+  page: PDFPageProxy,
+  top: number,
+  height: number
+): Promise<Uint8ClampedArray> {
+  const canvas = createCanvas(1224, 1584),
+    context = canvas.getContext('2d')
+  await page.render({
+    canvas: null,
+    canvasContext: context as unknown as CanvasRenderingContext2D,
+    viewport: page.getViewport({ scale: 2 })
+  }).promise
+  return context.getImageData(70, top, 560, height).data
+}
+
+it('retains unowned inline vector marks without blocking other text', async () => {
+  const pdf = await PDFDocument.create(),
+    font = await pdf.embedFont(StandardFonts.TimesRoman),
+    otherFont = await pdf.embedFont(StandardFonts.Helvetica)
+  const samples = [
+    'visible',
+    'unchanged',
+    'transparent',
+    'distant',
+    'long',
+    'rotated',
+    'reversed',
+    'different-font',
+    'nonadjacent'
+  ].map((kind) => {
+    const page = pdf.addPage([612, 792]),
       left = 'We use conv2 ',
       right = 'x for features.',
       markX = 40 + font.widthOfTextAtSize(left, 12),
@@ -863,380 +936,302 @@ it.each([
       y: 700
     })
     page.drawText('Other paragraph.', { font, size: 12, x: 40, y: 650 })
-    const data = await pdf.save(),
-      original = getDocument({ data: data.slice(), useSystemFonts: true }),
-      source = left + right,
+    const source = left + right,
       translation = kind === 'unchanged' ? source : '采用卷积特征。',
       retained = ['visible', 'rotated', 'reversed'].includes(kind)
-    let target: ReturnType<typeof getDocument> | undefined
-    try {
-      const result = await new PdfTranslationWriter(entry).generateDetailed(
-        {
-          id: 'inline-vector-mark',
-          data,
-          preserveUnsupported: true,
-          pages: [{ width: 612, height: 792 }],
-          units: [
-            {
-              source,
-              translation,
-              fragments: [
-                {
-                  pageNumber: 1,
-                  rect: { x: 39 / 612, y: 78 / 792, width: 270 / 612, height: 24 / 792 }
-                }
-              ]
-            },
-            {
-              source: 'Other paragraph.',
-              translation: '其他段落。',
-              fragments: [
-                {
-                  pageNumber: 1,
-                  rect: { x: 39 / 612, y: 128 / 792, width: 270 / 612, height: 24 / 792 }
-                }
-              ]
-            }
-          ]
-        },
-        caller.lease
-      )
-      expect(result!.layoutFailures).toEqual(
-        retained
-          ? [
-              {
-                unitIndex: 0,
-                code: 'unsupported-layout',
-                phase: 'planning',
-                pageNumbers: [1],
-                fragmentCount: 1
-              }
-            ]
-          : []
-      )
-      target = getDocument({ data: result!.data, useSystemFonts: true })
-      const before = await (await original.promise).getPage(1),
-        after = await (await target.promise).getPage(1),
+    return {
+      kind,
+      source,
+      translation,
+      retained,
+      rect: { x: 39 / 612, y: 78 / 792, width: 270 / 612, height: 24 / 792 }
+    }
+  })
+  const data = await pdf.save(),
+    output = await writeMarkedPages('inline-vector-mark', data, samples),
+    original = getDocument({ data: data.slice(), useSystemFonts: true }),
+    target = getDocument({ data: output, useSystemFonts: true })
+  try {
+    for (const [index, { kind, source, retained }] of samples.entries()) {
+      const before = await (await original.promise).getPage(index + 1),
+        after = await (await target.promise).getPage(index + 1),
         items = (await after.getTextContent()).items.filter((item) => 'str' in item),
         text = items
           .map((item) => item.str)
           .join('')
           .replace(/\s/gu, '')
-      expect(text).toContain('其他段落。')
-      expect(text.includes('采用卷积特征。')).toBe(!retained && kind !== 'unchanged')
+      expect(text, kind).toContain('其他段落。')
+      expect(text.includes('采用卷积特征。'), kind).toBe(!retained && kind !== 'unchanged')
       if (retained || kind === 'unchanged') {
-        expect(text).toContain(source.replace(/\s/gu, ''))
-        const crop = async (page: PDFPageProxy): Promise<Uint8ClampedArray> => {
-          const canvas = createCanvas(1224, 1584),
-            context = canvas.getContext('2d')
-          await page.render({
-            canvas: null,
-            canvasContext: context as unknown as CanvasRenderingContext2D,
-            viewport: page.getViewport({ scale: 2 })
-          }).promise
-          return context.getImageData(70, 154, 560, 52).data
-        }
-        // Retaining the unit must preserve both original glyphs and the path.
-        expectSamePixels(await crop(after), await crop(before))
+        expect(text, kind).toContain(source.replace(/\s/gu, ''))
+        expectSamePixels(await markPixels(after, 154, 52), await markPixels(before, 154, 52))
       }
-    } finally {
-      await target?.destroy()
-      await original.destroy()
-      caller.release()
     }
+  } finally {
+    await target.destroy()
+    await original.destroy()
   }
-)
+})
 
 it.each([
-  'visible',
-  'reversed',
-  'rotated',
-  'unchanged',
-  'transparent',
-  'distant',
-  'curve',
-  'no-radical',
-  'nonadjacent',
-  'move',
-  'move-increment',
-  'missing-increment',
-  'changed-increment',
-  'duplicate-increment',
-  'move-reversed',
-  'move-rotated',
-  'changed',
-  'duplicate',
-  'extended',
-  'combining',
-  'linked',
-  'source-extended',
-  'nested',
-  'multi-object-radicand'
-] as const)('retains unowned radical overbars without blocking other text (%s)', async (kind) => {
-  const increment = kind.endsWith('-increment'),
-    multiple = kind === 'multi-object-radicand',
-    operand = multiple ? 'x' : increment ? '∆' : 'dT',
-    operandRight = multiple ? 148 : increment ? 115.4 : 120.7
-  const pathKind =
-    kind === 'move-reversed' ? 'reversed' : kind === 'move-rotated' ? 'rotated' : kind
-  const pdf = await PDFDocument.create(),
-    font = await pdf.embedFont(StandardFonts.TimesRoman),
-    symbol = await pdf.embedFont(StandardFonts.Symbol),
-    page = pdf.addPage([612, 792]),
-    caller = lease()
-  if (multiple)
-    page.drawText('The measured process admits this complete bounded expression.', {
-      font,
-      size: 12,
-      x: 40,
-      y: 724
-    })
-  page.drawText('Scale ', { font, size: 12, x: 40, y: 700 })
-  if (kind === 'nested') page.drawText('√', { font: symbol, size: 12, x: 93, y: 700 })
-  page.drawText(kind === 'no-radical' ? 'R' : '√', {
-    font: kind === 'no-radical' ? font : symbol,
-    size: 12,
-    x: 100,
-    y: 700
-  })
-  if (kind === 'nonadjacent') page.drawText('Unrelated', { font, size: 12, x: 400, y: 740 })
-  const y = kind === 'distant' ? 720 : 710.7
-  if (kind === 'curve')
-    page.drawSvgPath('M 106.6 0 C 110 1 115 1 120.7 0', {
-      x: 0,
-      y,
-      borderWidth: 0.5,
-      borderColor: rgb(0, 0, 0)
-    })
-  else {
-    if (pathKind === 'rotated')
-      page.pushOperators(pushGraphicsState(), concatTransformationMatrix(0, 1, -1, 0, 106.6, y))
-    page.drawLine({
-      start:
-        pathKind === 'rotated'
-          ? { x: 0, y: 0 }
-          : { x: pathKind === 'reversed' ? operandRight : 106.6, y },
-      end:
-        pathKind === 'rotated'
-          ? { x: 0, y: -14.1 }
-          : { x: pathKind === 'reversed' ? 106.6 : operandRight, y },
-      thickness: 0.5,
-      opacity: kind === 'transparent' ? 0 : 1
-    })
-    if (pathKind === 'rotated') page.pushOperators(popGraphicsState())
-  }
-  page.drawText(operand, { font: increment ? symbol : font, size: 12, x: 107, y: 700 })
-  if (multiple) {
-    page.drawText('2', { font, size: 8, x: 113, y: 704 })
-    page.drawText(' + 2y', { font, size: 12, x: 118, y: 700 })
-  }
-  page.drawText(kind === 'source-extended' ? '2 is bounded.' : ' is bounded.', {
-    font,
-    size: 12,
-    x: multiple ? 149 : increment ? 116 : 121,
-    y: 700
-  })
-  page.drawText('Other paragraph.', { font, size: 12, x: 40, y: 650 })
-  if (kind === 'linked')
-    page.node.set(
-      PDFName.of('Annots'),
-      pdf.context.obj([
-        pdf.context.register(
-          pdf.context.obj({
-            Type: 'Annot',
-            Subtype: 'Link',
-            Rect: [106, 699, 121, 710],
-            Border: [0, 0, 0],
-            A: { S: 'URI', URI: PDFString.of('https://example.org/dT') }
-          })
-        )
-      ])
-    )
-  const moving = ['move', 'move-increment', 'move-reversed', 'move-rotated'].includes(kind),
-    translated = multiple
-      ? '测量过程的完整尺度√x2 + 2y有界。'
-      : moving || kind === 'linked'
-        ? `这个模型给出的总体尺度√${operand}有界。`
-        : kind === 'changed-increment'
-          ? '该尺度√Γ有界。'
-          : kind === 'duplicate-increment'
-            ? '该尺度√∆与√∆有界。'
-            : kind === 'changed'
-              ? '该尺度√dX有界。'
-              : kind === 'duplicate'
-                ? '该尺度√dT与√dT有界。'
-                : kind === 'extended'
-                  ? '该尺度√dTotal有界。'
-                  : kind === 'combining'
-                    ? '该尺度√dT\u0302有界。'
-                    : '该尺度有界。'
-  const data = await pdf.save(),
-    nativeSourceBytes = data.slice(),
-    source = `${multiple ? 'The measured process admits this complete bounded expression. ' : ''}Scale ${kind === 'nested' ? '√' : ''}${kind === 'no-radical' ? 'R' : '√'}${operand}${multiple ? '2 + 2y' : ''}${kind === 'source-extended' ? '2' : ''} is bounded.`,
-    retained = [
+  {
+    name: 'path geometry',
+    kinds: [
       'visible',
       'reversed',
       'rotated',
-      'changed',
+      'unchanged',
+      'transparent',
+      'distant',
+      'curve',
+      'no-radical',
+      'nonadjacent'
+    ]
+  },
+  {
+    name: 'moving a mark',
+    kinds: ['move', 'move-increment', 'move-reversed', 'move-rotated', 'linked']
+  },
+  {
+    name: 'changed operands',
+    kinds: [
       'missing-increment',
       'changed-increment',
       'duplicate-increment',
+      'changed',
       'duplicate',
       'extended',
-      'combining',
-      'linked',
-      'source-extended',
-      'nested',
-      'multi-object-radicand'
-    ].includes(kind),
-    original = getDocument({ data: data.slice(), useSystemFonts: true })
-  let target: ReturnType<typeof getDocument> | undefined
-  try {
-    const output = await new PdfTranslationWriter(entry).generateDetailed(
-      {
-        id: 'radical-overbar',
-        data,
-        preserveUnsupported: true,
-        pages: [{ width: 612, height: 792 }],
-        units: [
-          {
-            source,
-            translation:
-              kind === 'unchanged'
-                ? source
-                : kind === 'source-extended'
-                  ? '该尺度√dT2有界。'
-                  : kind === 'nested'
-                    ? '该尺度√√dT有界。'
-                    : translated,
-            fragments: [
-              {
-                pageNumber: 1,
-                rect: {
-                  x: 39 / 612,
-                  y: (multiple ? 54 : 68) / 792,
-                  width: (multiple ? 340 : 270) / 612,
-                  height: (multiple ? 48 : 34) / 792
-                }
-              }
-            ]
-          },
-          {
-            source: 'Other paragraph.',
-            translation: '其他段落。',
-            fragments: [
-              {
-                pageNumber: 1,
-                rect: { x: 39 / 612, y: 128 / 792, width: 270 / 612, height: 24 / 792 }
-              }
-            ]
-          }
-        ]
-      },
-      caller.lease
-    )
-    expect(output!.layoutFailures).toEqual(
-      retained
-        ? [
-            {
-              unitIndex: 0,
-              code: 'unsupported-layout',
-              phase: 'planning',
-              pageNumbers: [1],
-              fragmentCount: 1
-            }
-          ]
-        : []
-    )
-    const nativeTargetBytes = increment && moving ? output!.data.slice() : undefined
-    target = getDocument({ data: output!.data, useSystemFonts: true })
-    const before = await (await original.promise).getPage(1),
-      after = await (await target.promise).getPage(1),
-      text = (await after.getTextContent()).items
-        .flatMap((item) => ('str' in item ? [item.str] : []))
-        .join('')
-        .replace(/\s/gu, '')
-    expect(text).toContain('其他段落。')
-    expect(text.includes(translated)).toBe(!retained && kind !== 'unchanged')
-    if (moving) {
-      const beforeItems = (await before.getTextContent()).items.filter((item) => 'str' in item),
-        afterItems = (await after.getTextContent()).items.filter((item) => 'str' in item),
-        a = beforeItems.filter((item) => item.str === '√' || item.str === operand),
-        b = afterItems.filter((item) => item.str === '√' || item.str === operand)
-      expect(a).toHaveLength(2)
-      expect(b).toHaveLength(2)
-      expect(b.map((item) => item.str)).toEqual(a.map((item) => item.str))
-      for (let i = 0; i < 2; i++) {
-        expect(b[i].transform.slice(0, 4)).toEqual(a[i].transform.slice(0, 4))
-        expect(b[i].transform[4] - b[0].transform[4]).toBeCloseTo(
-          a[i].transform[4] - a[0].transform[4],
-          3
-        )
-        expect(b[i].transform[5] - b[0].transform[5]).toBeCloseTo(
-          a[i].transform[5] - a[0].transform[5],
-          3
-        )
-      }
-      expect(b[0].transform[4]).not.toBe(a[0].transform[4])
-      if (increment) {
-        const { engine } = await import(pathToFileURL(resolve('resources/pdfium.mjs')).href),
-          native = await engine(),
-          marks: number[][] = [],
-          fonts: string[][] = []
-        for (const bytes of [nativeSourceBytes, nativeTargetBytes!]) {
-          const document = native.open(bytes),
-            page = native.p.FPDF_LoadPage(document.doc, 0)
-          try {
-            const objects: Array<{ obj: number; type: number; bounds: number[]; text?: string }> =
-                native.objects(page),
-              roots = objects.filter((object) => object.text?.trim() === '√'),
-              bars = objects.filter((object) => object.type === 2)
-            expect(roots).toHaveLength(1)
-            expect(bars).toHaveLength(1)
-            marks.push(bars[0].bounds.map((value, axis) => value - roots[0].bounds[axis % 2]))
-            fonts.push(
-              objects
-                .filter((object) => ['√', operand].includes(object.text?.trim() ?? ''))
-                .map((object) => {
-                  const font = native.p.FPDFTextObj_GetFont(object.obj),
-                    length = native.p.FPDFFont_GetBaseFontName(font, 0, 0),
-                    at = native.alloc(length)
-                  try {
-                    expect(native.p.FPDFFont_GetBaseFontName(font, at, length)).toBe(length)
-                    return Buffer.from(native.m.HEAPU8.slice(at, at + length - 1)).toString('utf8')
-                  } finally {
-                    native.free(at)
-                  }
-                })
-            )
-          } finally {
-            native.p.FPDF_ClosePage(page)
-            document.close()
-          }
-        }
-        for (let axis = 0; axis < 4; axis++) expect(marks[1][axis]).toBeCloseTo(marks[0][axis], 3)
-        expect(fonts[0]).toHaveLength(2)
-        expect(fonts[1]).toEqual(fonts[0])
+      'combining'
+    ]
+  },
+  { name: 'source boundaries', kinds: ['source-extended', 'nested', 'multi-object-radicand'] }
+])('retains unowned radical overbars without blocking other text ($name)', async ({ kinds }) => {
+  const pdf = await PDFDocument.create(),
+    font = await pdf.embedFont(StandardFonts.TimesRoman),
+    symbol = await pdf.embedFont(StandardFonts.Symbol)
+  const samples = kinds.map((kind) => {
+    const increment = kind.endsWith('-increment'),
+      multiple = kind === 'multi-object-radicand',
+      operand = multiple ? 'x' : increment ? '∆' : 'dT',
+      operandRight = multiple ? 148 : increment ? 115.4 : 120.7
+    const pathKind =
+      kind === 'move-reversed' ? 'reversed' : kind === 'move-rotated' ? 'rotated' : kind
+    const page = pdf.addPage([612, 792])
+    if (multiple)
+      page.drawText('The measured process admits this complete bounded expression.', {
+        font,
+        size: 12,
+        x: 40,
+        y: 724
+      })
+    page.drawText('Scale ', { font, size: 12, x: 40, y: 700 })
+    if (kind === 'nested') page.drawText('√', { font: symbol, size: 12, x: 93, y: 700 })
+    page.drawText(kind === 'no-radical' ? 'R' : '√', {
+      font: kind === 'no-radical' ? font : symbol,
+      size: 12,
+      x: 100,
+      y: 700
+    })
+    if (kind === 'nonadjacent') page.drawText('Unrelated', { font, size: 12, x: 400, y: 740 })
+    const y = kind === 'distant' ? 720 : 710.7
+    if (kind === 'curve')
+      page.drawSvgPath('M 106.6 0 C 110 1 115 1 120.7 0', {
+        x: 0,
+        y,
+        borderWidth: 0.5,
+        borderColor: rgb(0, 0, 0)
+      })
+    else {
+      if (pathKind === 'rotated')
+        page.pushOperators(pushGraphicsState(), concatTransformationMatrix(0, 1, -1, 0, 106.6, y))
+      page.drawLine({
+        start:
+          pathKind === 'rotated'
+            ? { x: 0, y: 0 }
+            : { x: pathKind === 'reversed' ? operandRight : 106.6, y },
+        end:
+          pathKind === 'rotated'
+            ? { x: 0, y: -14.1 }
+            : { x: pathKind === 'reversed' ? 106.6 : operandRight, y },
+        thickness: 0.5,
+        opacity: kind === 'transparent' ? 0 : 1
+      })
+      if (pathKind === 'rotated') page.pushOperators(popGraphicsState())
+    }
+    page.drawText(operand, { font: increment ? symbol : font, size: 12, x: 107, y: 700 })
+    if (multiple) {
+      page.drawText('2', { font, size: 8, x: 113, y: 704 })
+      page.drawText(' + 2y', { font, size: 12, x: 118, y: 700 })
+    }
+    page.drawText(kind === 'source-extended' ? '2 is bounded.' : ' is bounded.', {
+      font,
+      size: 12,
+      x: multiple ? 149 : increment ? 116 : 121,
+      y: 700
+    })
+    page.drawText('Other paragraph.', { font, size: 12, x: 40, y: 650 })
+    if (kind === 'linked')
+      page.node.set(
+        PDFName.of('Annots'),
+        pdf.context.obj([
+          pdf.context.register(
+            pdf.context.obj({
+              Type: 'Annot',
+              Subtype: 'Link',
+              Rect: [106, 699, 121, 710],
+              Border: [0, 0, 0],
+              A: { S: 'URI', URI: PDFString.of('https://example.org/dT') }
+            })
+          )
+        ])
+      )
+    const moving = ['move', 'move-increment', 'move-reversed', 'move-rotated'].includes(kind),
+      translated = multiple
+        ? '测量过程的完整尺度√x2 + 2y有界。'
+        : moving || kind === 'linked'
+          ? `这个模型给出的总体尺度√${operand}有界。`
+          : kind === 'changed-increment'
+            ? '该尺度√Γ有界。'
+            : kind === 'duplicate-increment'
+              ? '该尺度√∆与√∆有界。'
+              : kind === 'changed'
+                ? '该尺度√dX有界。'
+                : kind === 'duplicate'
+                  ? '该尺度√dT与√dT有界。'
+                  : kind === 'extended'
+                    ? '该尺度√dTotal有界。'
+                    : kind === 'combining'
+                      ? '该尺度√dT\u0302有界。'
+                      : '该尺度有界。'
+    const source = `${multiple ? 'The measured process admits this complete bounded expression. ' : ''}Scale ${kind === 'nested' ? '√' : ''}${kind === 'no-radical' ? 'R' : '√'}${operand}${multiple ? '2 + 2y' : ''}${kind === 'source-extended' ? '2' : ''} is bounded.`,
+      retained = [
+        'visible',
+        'reversed',
+        'rotated',
+        'changed',
+        'missing-increment',
+        'changed-increment',
+        'duplicate-increment',
+        'duplicate',
+        'extended',
+        'combining',
+        'linked',
+        'source-extended',
+        'nested',
+        'multi-object-radicand'
+      ].includes(kind)
+    return {
+      kind,
+      source,
+      retained,
+      moving,
+      increment,
+      operand,
+      translated,
+      translation:
+        kind === 'unchanged'
+          ? source
+          : kind === 'source-extended'
+            ? '该尺度√dT2有界。'
+            : kind === 'nested'
+              ? '该尺度√√dT有界。'
+              : translated,
+      rect: {
+        x: 39 / 612,
+        y: (multiple ? 54 : 68) / 792,
+        width: (multiple ? 340 : 270) / 612,
+        height: (multiple ? 48 : 34) / 792
       }
     }
-    if (retained || kind === 'unchanged') {
-      expect(text).toContain(source.replace(/\s/gu, ''))
-      const crop = async (page: PDFPageProxy): Promise<Uint8ClampedArray> => {
-        const canvas = createCanvas(1224, 1584),
-          context = canvas.getContext('2d')
-        await page.render({
-          canvas: null,
-          canvasContext: context as unknown as CanvasRenderingContext2D,
-          viewport: page.getViewport({ scale: 2 })
-        }).promise
-        return context.getImageData(70, 132, 560, 76).data
+  })
+  const data = await pdf.save(),
+    output = await writeMarkedPages('radical-overbar', data, samples),
+    original = getDocument({ data: data.slice(), useSystemFonts: true }),
+    target = getDocument({ data: output.slice(), useSystemFonts: true })
+  try {
+    for (const [
+      index,
+      { kind, source, retained, moving, increment, operand, translated }
+    ] of samples.entries()) {
+      const before = await (await original.promise).getPage(index + 1),
+        after = await (await target.promise).getPage(index + 1),
+        text = (await after.getTextContent()).items
+          .flatMap((item) => ('str' in item ? [item.str] : []))
+          .join('')
+          .replace(/\s/gu, '')
+      expect(text, kind).toContain('其他段落。')
+      expect(text.includes(translated), kind).toBe(!retained && kind !== 'unchanged')
+      if (moving) {
+        const beforeItems = (await before.getTextContent()).items.filter((item) => 'str' in item),
+          afterItems = (await after.getTextContent()).items.filter((item) => 'str' in item),
+          a = beforeItems.filter((item) => item.str === '√' || item.str === operand),
+          b = afterItems.filter((item) => item.str === '√' || item.str === operand)
+        expect(a).toHaveLength(2)
+        expect(b).toHaveLength(2)
+        expect(b.map((item) => item.str)).toEqual(a.map((item) => item.str))
+        for (let i = 0; i < 2; i++) {
+          expect(b[i].transform.slice(0, 4)).toEqual(a[i].transform.slice(0, 4))
+          expect(b[i].transform[4] - b[0].transform[4]).toBeCloseTo(
+            a[i].transform[4] - a[0].transform[4],
+            3
+          )
+          expect(b[i].transform[5] - b[0].transform[5]).toBeCloseTo(
+            a[i].transform[5] - a[0].transform[5],
+            3
+          )
+        }
+        expect(b[0].transform[4]).not.toBe(a[0].transform[4])
+        if (increment) {
+          const { engine } = await import(pathToFileURL(resolve('resources/pdfium.mjs')).href),
+            native = await engine(),
+            marks: number[][] = [],
+            fonts: string[][] = []
+          for (const bytes of [data, output]) {
+            const document = native.open(bytes),
+              page = native.p.FPDF_LoadPage(document.doc, index)
+            try {
+              const objects: Array<{ obj: number; type: number; bounds: number[]; text?: string }> =
+                  native.objects(page),
+                roots = objects.filter((object) => object.text?.trim() === '√'),
+                bars = objects.filter((object) => object.type === 2)
+              expect(roots).toHaveLength(1)
+              expect(bars).toHaveLength(1)
+              marks.push(bars[0].bounds.map((value, axis) => value - roots[0].bounds[axis % 2]))
+              fonts.push(
+                objects
+                  .filter((object) => ['√', operand].includes(object.text?.trim() ?? ''))
+                  .map((object) => {
+                    const font = native.p.FPDFTextObj_GetFont(object.obj),
+                      length = native.p.FPDFFont_GetBaseFontName(font, 0, 0),
+                      at = native.alloc(length)
+                    try {
+                      expect(native.p.FPDFFont_GetBaseFontName(font, at, length)).toBe(length)
+                      return Buffer.from(native.m.HEAPU8.slice(at, at + length - 1)).toString(
+                        'utf8'
+                      )
+                    } finally {
+                      native.free(at)
+                    }
+                  })
+              )
+            } finally {
+              native.p.FPDF_ClosePage(page)
+              document.close()
+            }
+          }
+          for (let axis = 0; axis < 4; axis++) expect(marks[1][axis]).toBeCloseTo(marks[0][axis], 3)
+          expect(fonts[0]).toHaveLength(2)
+          expect(fonts[1]).toEqual(fonts[0])
+        }
       }
-      expectSamePixels(await crop(after), await crop(before))
+      if (retained || kind === 'unchanged') {
+        expect(text, kind).toContain(source.replace(/\s/gu, ''))
+        expectSamePixels(await markPixels(after, 132, 76), await markPixels(before, 132, 76))
+      }
     }
   } finally {
-    await target?.destroy()
+    await target.destroy()
     await original.destroy()
-    caller.release()
   }
 })
 
@@ -1334,153 +1329,132 @@ it.each(['wildcard', 'identifier', 'unchanged', 'distant'])(
   }
 )
 
-it.each([
-  'move',
-  'move-translated-path',
-  'changed',
-  'duplicate',
-  'overshoot',
-  'triple',
-  'split',
-  'superscript',
-  'literal-space',
-  'foreign'
-])('keeps a whole native root-product object and its prefix bar (%s)', async (kind) => {
+it('keeps a whole native root-product object and its prefix bar', async () => {
   const pdf = await PDFDocument.create(),
     font = await pdf.embedFont(StandardFonts.TimesRoman),
     symbol = await pdf.embedFont(StandardFonts.Symbol),
-    page = pdf.addPage([612, 792]),
-    caller = lease(),
     secondOrigin = 106.6 + font.widthOfTextAtSize('P', 12) + 2.4
-  if (kind === 'foreign')
-    page.drawLine({ start: { x: 112, y: 703 }, end: { x: 112, y: 709 }, thickness: 0.2 })
-  page.drawText('Scale ', { font, size: 12, x: 40, y: 700 })
-  page.drawText('√', { font: symbol, size: 12, x: 100, y: 700 })
-  if (kind === 'move-translated-path')
-    page.pushOperators(pushGraphicsState(), concatTransformationMatrix(1, 0, 0, 1, 106.6, 710.7))
-  page.drawLine({
-    start: {
-      x: kind === 'move-translated-path' ? 0 : 106.6,
-      y: kind === 'move-translated-path' ? 0 : 710.7
-    },
-    end: {
-      x:
-        kind === 'move-translated-path'
-          ? secondOrigin - 0.05 - 106.6
-          : kind === 'overshoot'
-            ? secondOrigin + 9
-            : secondOrigin - 0.05,
-      y: kind === 'move-translated-path' ? 0 : 710.7
-    },
-    thickness: 0.1
-  })
-  if (kind === 'move-translated-path') page.pushOperators(popGraphicsState())
-  page.drawText(
-    kind === 'split' ? 'P' : kind === 'triple' ? 'PQR' : kind === 'literal-space' ? 'P Q' : 'PQ',
-    {
-      font,
-      size: 12,
-      x: 106.6,
-      y: 700
-    }
-  )
-  if (kind === 'split') page.drawText('Q', { font, size: 12, x: secondOrigin, y: 700 })
-  if (kind === 'superscript') page.drawText('2', { font, size: 8, x: secondOrigin + 8, y: 704 })
-  page.drawText(' is bounded.', { font, size: 12, x: secondOrigin + 17, y: 700 })
-  page.drawText('Neighbor.', { font, size: 12, x: 40, y: 650 })
-  // One native object, two glyphs with an actual advance gap; no literal space glyph.
-  const prepared = await PDFDocument.load(await pdf.save()),
-    contents = prepared.getPage(0).node.Contents()!,
-    streams = contents instanceof PDFArray ? contents.asArray() : [contents]
-  for (const ref of streams) {
-    const stream = prepared.context.lookup(ref)
-    if (!(stream instanceof PDFRawStream)) throw Error('Expected native content stream')
-    const text = Buffer.from(decodePDFRawStream(stream).decode())
-      .toString('latin1')
-      .replace('<5051> Tj', '[<50> -200 <51>] TJ')
-      .replace('<505152> Tj', '[<50> -200 <51> -200 <52>] TJ')
-    prepared.context.assign(ref as never, prepared.context.flateStream(text))
-  }
-  const data = await prepared.save(),
-    original = data.slice(),
-    source = `Scale √P Q${kind === 'triple' ? ' R' : kind === 'superscript' ? '2' : ''} is bounded.`,
-    translation = `原生尺度√P ${kind === 'changed' ? 'R' : 'Q'}${kind === 'duplicate' ? '与√P Q' : kind === 'triple' ? ' R' : kind === 'superscript' ? '²' : ''}有界。`,
-    retained = !kind.startsWith('move')
-  try {
-    const output = await new PdfTranslationWriter(entry).generateDetailed(
-      {
-        id: 'native-root-product',
-        data,
-        preserveUnsupported: true,
-        pages: [{ width: 612, height: 792 }],
-        units: [
-          {
-            source,
-            translation,
-            fragments: [
-              {
-                pageNumber: 1,
-                rect: { x: 39 / 612, y: 68 / 792, width: 300 / 612, height: 34 / 792 }
-              }
-            ]
-          },
-          {
-            source: 'Neighbor.',
-            translation: '邻段。',
-            fragments: [
-              {
-                pageNumber: 1,
-                rect: { x: 39 / 612, y: 128 / 792, width: 270 / 612, height: 24 / 792 }
-              }
-            ]
-          }
-        ]
+  const samples = [
+    'move',
+    'move-translated-path',
+    'changed',
+    'duplicate',
+    'overshoot',
+    'triple',
+    'split',
+    'superscript',
+    'literal-space',
+    'foreign'
+  ].map((kind) => {
+    const page = pdf.addPage([612, 792])
+    if (kind === 'foreign')
+      page.drawLine({ start: { x: 112, y: 703 }, end: { x: 112, y: 709 }, thickness: 0.2 })
+    page.drawText('Scale ', { font, size: 12, x: 40, y: 700 })
+    page.drawText('√', { font: symbol, size: 12, x: 100, y: 700 })
+    if (kind === 'move-translated-path')
+      page.pushOperators(pushGraphicsState(), concatTransformationMatrix(1, 0, 0, 1, 106.6, 710.7))
+    page.drawLine({
+      start: {
+        x: kind === 'move-translated-path' ? 0 : 106.6,
+        y: kind === 'move-translated-path' ? 0 : 710.7
       },
-      caller.lease
+      end: {
+        x:
+          kind === 'move-translated-path'
+            ? secondOrigin - 0.05 - 106.6
+            : kind === 'overshoot'
+              ? secondOrigin + 9
+              : secondOrigin - 0.05,
+        y: kind === 'move-translated-path' ? 0 : 710.7
+      },
+      thickness: 0.1
+    })
+    if (kind === 'move-translated-path') page.pushOperators(popGraphicsState())
+    page.drawText(
+      kind === 'split' ? 'P' : kind === 'triple' ? 'PQR' : kind === 'literal-space' ? 'P Q' : 'PQ',
+      {
+        font,
+        size: 12,
+        x: 106.6,
+        y: 700
+      }
     )
-    expect(output!.layoutFailures).toHaveLength(retained ? 1 : 0)
-    const task = getDocument({ data: output!.data.slice(), useSystemFonts: true })
-    try {
-      const text = (await (await (await task.promise).getPage(1)).getTextContent()).items
+    if (kind === 'split') page.drawText('Q', { font, size: 12, x: secondOrigin, y: 700 })
+    if (kind === 'superscript') page.drawText('2', { font, size: 8, x: secondOrigin + 8, y: 704 })
+    page.drawText(' is bounded.', { font, size: 12, x: secondOrigin + 17, y: 700 })
+    page.drawText('Neighbor.', { font, size: 12, x: 40, y: 650 })
+    const source = `Scale √P Q${kind === 'triple' ? ' R' : kind === 'superscript' ? '2' : ''} is bounded.`,
+      translation = `原生尺度√P ${kind === 'changed' ? 'R' : 'Q'}${kind === 'duplicate' ? '与√P Q' : kind === 'triple' ? ' R' : kind === 'superscript' ? '²' : ''}有界。`,
+      retained = !kind.startsWith('move')
+    return {
+      kind,
+      source,
+      translation,
+      retained,
+      rect: { x: 39 / 612, y: 68 / 792, width: 300 / 612, height: 34 / 792 }
+    }
+  })
+  // One native object, two glyphs with an actual advance gap; no literal space glyph.
+  const prepared = await PDFDocument.load(await pdf.save())
+  for (const page of prepared.getPages()) {
+    const contents = page.node.Contents()!,
+      streams = contents instanceof PDFArray ? contents.asArray() : [contents]
+    for (const ref of streams) {
+      const stream = prepared.context.lookup(ref)
+      if (!(stream instanceof PDFRawStream)) throw Error('Expected native content stream')
+      const text = Buffer.from(decodePDFRawStream(stream).decode())
+        .toString('latin1')
+        .replace('<5051> Tj', '[<50> -200 <51>] TJ')
+        .replace('<505152> Tj', '[<50> -200 <51> -200 <52>] TJ')
+      prepared.context.assign(ref as never, prepared.context.flateStream(text))
+    }
+  }
+  const original = await prepared.save(),
+    output = await writeMarkedPages('native-root-product', original, samples, {
+      source: 'Neighbor.',
+      translation: '邻段。'
+    }),
+    task = getDocument({ data: output.slice(), useSystemFonts: true })
+  try {
+    for (const [index, { kind, retained, source, translation }] of samples.entries()) {
+      const text = (await (await (await task.promise).getPage(index + 1)).getTextContent()).items
         .flatMap((i) => ('str' in i ? [i.str] : []))
         .join('')
         .replace(/\s/gu, '')
-      expect(text).toContain('邻段。')
-      expect(text).toContain((retained ? source : translation).replace(/\s/gu, ''))
-    } finally {
-      await task.destroy()
-    }
-    if (!retained) {
-      const { engine } = await import(pathToFileURL(resolve('resources/pdfium.mjs')).href),
-        native = await engine(),
-        snapshots: number[][][] = []
-      for (const bytes of [original, output!.data]) {
-        const document = native.open(bytes),
-          p = native.p.FPDF_LoadPage(document.doc, 0)
-        try {
-          const objects = native.objects(p),
-            root = objects.find((o) => o.text?.trim() === '√')!,
-            variable = objects.find((o) => o.text?.trim() === 'P Q')!,
-            bar = objects.filter((o) => o.type === 2)
-          expect(root).toBeDefined()
-          expect(variable).toBeDefined()
-          expect(bar).toHaveLength(1)
-          snapshots.push(
-            [root, bar[0], variable].map((o) =>
-              o.bounds.map((x, axis) => x - root.bounds[axis % 2])
+      expect(text, kind).toContain('邻段。')
+      expect(text, kind).toContain((retained ? source : translation).replace(/\s/gu, ''))
+      if (!retained) {
+        const { engine } = await import(pathToFileURL(resolve('resources/pdfium.mjs')).href),
+          native = await engine(),
+          snapshots: number[][][] = []
+        for (const bytes of [original, output]) {
+          const document = native.open(bytes),
+            p = native.p.FPDF_LoadPage(document.doc, index)
+          try {
+            const objects = native.objects(p),
+              root = objects.find((o) => o.text?.trim() === '√')!,
+              variable = objects.find((o) => o.text?.trim() === 'P Q')!,
+              bar = objects.filter((o) => o.type === 2)
+            expect(root).toBeDefined()
+            expect(variable).toBeDefined()
+            expect(bar).toHaveLength(1)
+            snapshots.push(
+              [root, bar[0], variable].map((o) =>
+                o.bounds.map((x, axis) => x - root.bounds[axis % 2])
+              )
             )
-          )
-        } finally {
-          native.p.FPDF_ClosePage(p)
-          document.close()
+          } finally {
+            native.p.FPDF_ClosePage(p)
+            document.close()
+          }
         }
+        for (let i = 0; i < 3; i++)
+          for (let axis = 0; axis < 4; axis++)
+            expect(snapshots[1][i][axis]).toBeCloseTo(snapshots[0][i][axis], 3)
       }
-      for (let i = 0; i < 3; i++)
-        for (let axis = 0; axis < 4; axis++)
-          expect(snapshots[1][i][axis]).toBeCloseTo(snapshots[0][i][axis], 3)
     }
   } finally {
-    caller.release()
+    await task.destroy()
   }
 })
 
